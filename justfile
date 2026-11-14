@@ -15,7 +15,7 @@ deny:
 
 # The product name may appear only in crates/brand, docs and manifests.
 brand-check:
-    @! grep -rnI --include='*.rs' -i 'hermitty' crates shells plugins sdk \
+    @! grep -rnI --include='*.rs' -i 'hermitty' crates shells plugins sdk 2>/dev/null \
         | grep -v '^crates/brand/' \
         | grep -v -E '(use|extern crate) hermitty_|hermitty_[a-z_]+::' \
         || (echo 'product name hard-coded outside crates/brand' && exit 1)
