@@ -74,6 +74,8 @@ pub enum Event {
     /// OSC 52 write, allowed by policy. `data` is the decoded payload (any
     /// bytes; usually UTF-8). Empty `data` means the program asked to clear
     /// the selection (ctlseqs: a payload that is neither `?` nor valid base64).
+    /// At most 3/4 of [`Limits::osc_max_bytes`](crate::config::Limits::osc_max_bytes),
+    /// because the parser caps the base64 text.
     ClipboardWrite {
         /// Targets.
         targets: ClipboardTargets,
@@ -83,14 +85,18 @@ pub enum Event {
     /// OSC 52 read. The embedder answers with
     /// [`Terminal::answer_clipboard_read`](crate::Terminal::answer_clipboard_read)
     /// (after prompting the user when the policy is
-    /// [`ClipboardAccess::Ask`](crate::config::ClipboardAccess::Ask)).
+    /// [`ClipboardAccess::Ask`](crate::config::ClipboardAccess::Ask)). At most
+    /// [`Limits::clipboard_requests_max`](crate::config::Limits::clipboard_requests_max)
+    /// reads are outstanding; further reads are refused without an event.
     ClipboardReadRequest {
         /// Request id.
         id: ClipboardRequestId,
         /// Targets.
         targets: ClipboardTargets,
     },
-    /// A desktop notification request (spec 5.5, 5.10).
+    /// A desktop notification request (spec 5.5, 5.10). Title plus body are
+    /// at most [`Limits::notification_max_bytes`](crate::config::Limits::notification_max_bytes),
+    /// cut at a character boundary, with control characters removed.
     Notification {
         /// Origin.
         source: NotificationSource,

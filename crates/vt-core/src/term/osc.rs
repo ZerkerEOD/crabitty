@@ -231,36 +231,25 @@ impl TermState {
 
     /// Validates and interns a link; `None` when rejected.
     fn accept_link(&mut self, params: &[u8], uri: &[u8]) -> Option<HyperlinkId> {
-        let limits = &self.config.limits;
-        if uri.len() > limits.hyperlink_uri_max_bytes
-            || !uri.iter().all(|b| (0x21..=0x7e).contains(b))
-        {
-            return None;
-        }
-        let scheme = uri_scheme(uri)?;
-        if !self
-            .config
-            .hyperlink_schemes
-            .iter()
-            .any(|s| s.as_bytes().eq_ignore_ascii_case(scheme))
-        {
-            return None;
-        }
-        let mut id = None;
+        let mut id: Option<&[u8]> = None;
         for p in params.split(|&b| b == b':') {
             if let Some(v) = p.strip_prefix(b"id=") {
-                if v.len() > limits.hyperlink_id_max_bytes {
-                    return None;
-                }
-                // The payload is valid UTF-8 (the parser re-encodes it), so
-                // this only fails on a split inside a character, which `:`
-                // and `=` cannot cause.
-                let v = std::str::from_utf8(v).ok()?;
-                id = (!v.is_empty()).then(|| v.to_owned());
+                id = Some(v);
             }
         }
-        // `uri` is printable ASCII, checked above.
+        let id = id.filter(|v| !v.is_empty());
+        if !link_acceptable(&self.config, id, uri) {
+            return None;
+        }
+        // Both are checked above: the URI is printable ASCII and the payload
+        // the id comes from is valid UTF-8 (the parser re-encodes it; `:`
+        // and `=` cannot split a character).
+        let id = match id {
+            Some(v) => Some(std::str::from_utf8(v).ok()?.to_owned()),
+            None => None,
+        };
         let uri = std::str::from_utf8(uri).ok()?.to_owned();
+        let limits = &self.config.limits;
         let max = limits.hyperlinks_max;
         // GC roots outside the grids: the pen's link and both saved cursors'.
         let roots: Vec<HyperlinkId> = [
@@ -439,6 +428,32 @@ impl TermState {
 }
 
 // ---------------------------------------------------------------- helpers
+
+/// The OSC 8 acceptance rules of vt-core spec section 4 ("OSC 8") and
+/// section 7: the URI is at most `hyperlink_uri_max_bytes`, every byte is in
+/// 0x21..=0x7E, its RFC 3986 section 3.1 scheme is in
+/// `Config::hyperlink_schemes` (case-insensitive), and the `id` is at most
+/// `hyperlink_id_max_bytes`. Shared with snapshot restore, which must
+/// re-apply the rules to links from an untrusted snapshot.
+pub(crate) fn link_acceptable(
+    config: &crate::config::Config,
+    id: Option<&[u8]>,
+    uri: &[u8],
+) -> bool {
+    let limits = &config.limits;
+    if uri.len() > limits.hyperlink_uri_max_bytes
+        || !uri.iter().all(|b| (0x21..=0x7e).contains(b))
+        || id.is_some_and(|v| v.len() > limits.hyperlink_id_max_bytes)
+    {
+        return false;
+    }
+    uri_scheme(uri).is_some_and(|scheme| {
+        config
+            .hyperlink_schemes
+            .iter()
+            .any(|s| s.as_bytes().eq_ignore_ascii_case(scheme))
+    })
+}
 
 /// Text with control characters (C0, DEL, C1) removed, truncated at a
 /// character boundary to at most `max` bytes. The input is the parser's
