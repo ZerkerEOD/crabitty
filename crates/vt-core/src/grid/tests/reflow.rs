@@ -294,13 +294,25 @@ fn rule3_wide_character_never_splits() {
 }
 
 #[test]
-fn rule3_wide_in_one_column_becomes_blank() {
+fn rule3_wide_in_one_column_is_kept_narrow() {
     let mut g = grid(4, 2);
     let mut p = Pen::new();
     p.print(&mut g, "a\u{4E2D}");
     let mut a = [p.anchor()];
     resize(&mut g, 1, 4, &mut a);
-    assert_eq!(lines(&g), ["a"]);
+    assert_eq!(lines(&g), ["a\u{4E2D}"]);
+    let no_wide = |g: &Grid| {
+        all_rows(g).iter().all(|r| {
+            r.cells().iter().all(|c| {
+                !c.flags().contains(CellFlags::WIDE) && !c.flags().contains(CellFlags::SPACER)
+            })
+        })
+    };
+    assert!(no_wide(&g), "kept as a one-column cell");
+    // It stays narrow when the width grows again.
+    resize(&mut g, 4, 4, &mut a);
+    assert_eq!(lines(&g), ["a\u{4E2D}"]);
+    assert!(no_wide(&g));
 }
 
 #[test]

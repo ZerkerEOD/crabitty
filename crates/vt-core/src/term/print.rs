@@ -208,8 +208,9 @@ impl TermState {
             }
             return;
         }
-        if !self.awm() || col == r.left {
-            // Cannot widen in place and no wrap: stays one column wide.
+        if !self.awm() || col == r.left || !self.wide_fits_after_wrap(&r, col) {
+            // Cannot widen in place and no wrap (or the next row has one
+            // column only): stays one column wide.
             return;
         }
         // Move the cluster to the next row, leaving a wrap spacer.
@@ -279,10 +280,22 @@ impl TermState {
         self.place(c, w, st);
     }
 
+    /// Whether a wide character fits on the row a wrap from column `from`
+    /// moves to (the same column rules as `do_wrap` and `right_limit`).
+    fn wide_fits_after_wrap(&self, r: &crate::grid::ops::Region, from: u16) -> bool {
+        let col = if from >= r.left { r.left } else { 0 };
+        let right = if col <= r.right {
+            r.right
+        } else {
+            self.cols() - 1
+        };
+        col < right
+    }
+
     /// Writes a new cluster starting with `c` of width `w` (1 or 2) at the
     /// cursor, handling pending wrap, wide characters at the edge and IRM,
     /// then advances the cursor.
-    fn place(&mut self, c: char, w: u16, state: GraphemeState) {
+    fn place(&mut self, c: char, mut w: u16, state: GraphemeState) {
         if self.cursor.pending_wrap && self.awm() {
             self.do_wrap();
         }
@@ -291,21 +304,26 @@ impl TermState {
         if w == 2 && self.cursor.col + 1 > right {
             // A wide character does not fit before the edge (spec 5, "Wide
             // characters"): with DECAWM it moves to the next row and the
-            // skipped column becomes a wrap spacer.
+            // skipped column becomes a wrap spacer. Only if it fits there:
+            // a spacer before a character that is not moved would be a
+            // stray wrap spacer.
             if self.awm() {
-                let (row, col) = (self.cursor.row, self.cursor.col);
-                let st = self.erase_style_id();
-                self.grid_mut().set_wrap_spacer(row, col, st);
-                self.do_wrap();
-                right = self.right_limit(&self.region());
+                if self.wide_fits_after_wrap(&r, self.cursor.col) {
+                    let (row, col) = (self.cursor.row, self.cursor.col);
+                    let st = self.erase_style_id();
+                    self.grid_mut().set_wrap_spacer(row, col, st);
+                    self.do_wrap();
+                    right = self.right_limit(&self.region());
+                }
             } else if right > self.left_limit(&r) {
                 let row = self.cursor.row;
                 self.cursor.col = right - 1;
                 self.grid_mut().mark_damaged(row);
             }
             if self.cursor.col + 1 > right {
-                // A one-column region: a wide character cannot be shown.
-                return;
+                // One column only (spec 5, "Wide characters"): the
+                // cluster is stored in one column, so no text is lost.
+                w = 1;
             }
         }
         let (row, col) = (self.cursor.row, self.cursor.col);

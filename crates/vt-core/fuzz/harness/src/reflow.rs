@@ -31,14 +31,18 @@ pub struct Lines {
     pub text: Vec<String>,
     /// Cursor line index and offset `row_in_line * cols + col`.
     pub cursor: (usize, usize),
-    /// Any wide character present.
+    /// Any wide character or wrap spacer present.
     pub has_wide: bool,
+    /// The cursor's logical line ends on the last row of the grid.
+    pub cursor_line_at_bottom: bool,
 }
 
 fn row_text(row: RowRef<'_>, out: &mut String, has_wide: &mut bool) {
     for cell in row.cells() {
         let f = cell.flags();
-        if f.contains(CellFlags::WIDE) {
+        // A wrap spacer can outlive its wide character (the character is
+        // overwritten); rule 2 removes it all the same.
+        if f.contains(CellFlags::WIDE) || f.contains(CellFlags::WRAP_SPACER) {
             *has_wide = true;
         }
         if f.contains(CellFlags::SPACER) || f.contains(CellFlags::WRAP_SPACER) {
@@ -63,6 +67,7 @@ pub fn lines(g: &Grid, cursor_row: u16, cursor_col: u16) -> Lines {
     let mut row_in_line = 0usize;
     let mut cursor = (0, 0);
     let mut has_wide = false;
+    let mut cursor_line_at_bottom = false;
     for i in 0..total {
         let row = if i < h {
             g.history_row(i)
@@ -77,6 +82,9 @@ pub fn lines(g: &Grid, cursor_row: u16, cursor_col: u16) -> Lines {
         if row.wrapped() && i + 1 < total {
             row_in_line += 1;
         } else {
+            if text.len() == cursor.0 && i >= cursor_abs && i + 1 == total {
+                cursor_line_at_bottom = true;
+            }
             text.push(cur.trim_end_matches(' ').to_string());
             cur.clear();
             row_in_line = 0;
@@ -86,6 +94,7 @@ pub fn lines(g: &Grid, cursor_row: u16, cursor_col: u16) -> Lines {
         text,
         cursor,
         has_wide,
+        cursor_line_at_bottom,
     }
 }
 
@@ -137,10 +146,22 @@ fn same_prefix(before: &Lines, after: &Lines, what: &str) {
         "{what}: cursor moved to another logical line"
     );
     assert_eq!(
-        before.text.get(..=n),
-        after.text.get(..=n),
+        before.text.get(..n),
+        after.text.get(..n),
         "{what}: logical-line text changed"
     );
+    let (b, a) = (&before.text[n], &after.text[n]);
+    if after.cursor_line_at_bottom {
+        // Spec 6 rule 5: the cursor row stays in the active area, so rows of
+        // the cursor's line that would fall below the new bottom are
+        // dropped. What is left must be the start of the old text.
+        assert!(
+            b.starts_with(a.as_str()),
+            "{what}: cursor line is not a prefix of its old text\n  before: {b:?}\n  after: {a:?}"
+        );
+    } else {
+        assert_eq!(b, a, "{what}: logical-line text changed");
+    }
 }
 
 fn resize(t: &mut Terminal, size: Size) {

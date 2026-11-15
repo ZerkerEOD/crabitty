@@ -430,6 +430,9 @@ impl Terminal {
     /// partial sequence. Size and configuration are kept.
     pub fn reset(&mut self) {
         self.parser.reset();
+        // RIS sets DECANM (ANSI mode), so the parser grammar follows; a reset
+        // issued in VT52 mode would otherwise leave the two contradicting.
+        self.parser.set_mode(ParserMode::Ansi);
         // RIS state; the primary grid keeps its row-id sequence.
         self.state.full_reset();
         self.state.events.clear();

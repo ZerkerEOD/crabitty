@@ -15,8 +15,10 @@
 //! - When the rows below the cursor alone exceed the new height, the active
 //!   area starts at the cursor row and the rows below the new bottom are
 //!   dropped (the cursor row is kept in the active area).
-//! - A width-only change of 1 column cannot hold a wide character: it
-//!   becomes a blank cell with its style.
+//! - A width of 1 column cannot hold a wide character: it is kept as a
+//!   one-column cell with the same cluster, style and flags (no `WIDE`, no
+//!   spacer), so no text is lost. It stays one column wide when the width
+//!   grows again (spec 6 rule 3).
 //! - When the width does not change, rows are not rewrapped (rule 3 is the
 //!   identity then) and keep their line attributes; only rule 5 applies.
 
@@ -139,8 +141,14 @@ fn layout(line: Line, cols: usize, out: &mut Vec<Row>) -> Vec<(usize, usize, usi
                     .is_some_and(|s| s.flags().contains(CellFlags::SPACER));
             if paired {
                 if cols == 1 {
-                    // Can never fit: a blank with the character's style.
-                    rc.push(Cell::blank(c.style_id()));
+                    // Can never fit: the cluster is kept in one column
+                    // (spec 6 rule 3), so no text is lost. It occupies two
+                    // content indices; `pos` clamps both to column 0.
+                    rc.push(Cell::new(
+                        c.ch(),
+                        c.style_id(),
+                        f.difference(CellFlags::WIDE),
+                    ));
                     k += 2;
                     continue;
                 }
@@ -175,7 +183,7 @@ fn layout(line: Line, cols: usize, out: &mut Vec<Row>) -> Vec<(usize, usize, usi
     let mut links: Vec<Vec<LinkSpan>> = vec![Vec::new(); nrows];
     let mut marks: Vec<Vec<PromptMark>> = vec![Vec::new(); nrows];
     for (k, tail) in line.tails {
-        if k < n && !(cols == 1 && line.cells[k].flags().contains(CellFlags::WIDE)) {
+        if k < n {
             let (r, c) = pos(k);
             graphemes[r].push((c as u16, tail));
         }
@@ -195,7 +203,9 @@ fn layout(line: Line, cols: usize, out: &mut Vec<Row>) -> Vec<(usize, usize, usi
                 end: (c + len) as u16,
                 link,
             });
-            k += len;
+            // Normally `k + len == row_end`; at one column a wide pair is
+            // two content indices in one cell, so continue on the next row.
+            k = row_end;
         }
     }
     for (k, mut m) in line.marks {
