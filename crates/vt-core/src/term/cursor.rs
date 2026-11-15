@@ -683,7 +683,7 @@ mod tests {
         feed(&mut p, &mut t, "\x1b[2G\x1b[1d");
         assert_eq!(pos(&t), (2, 4));
         feed(&mut p, &mut t, "\x1b[6n\x1b[?6n");
-        assert_eq!(take(&mut t), "\x1b[1;2R\x1b[?1;2R");
+        assert_eq!(take(&mut t), "\x1b[1;2R\x1b[?1;2;1R");
     }
 
     #[test]

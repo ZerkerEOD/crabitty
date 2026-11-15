@@ -270,10 +270,36 @@ impl Default for DefaultColors {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
     /// Primary DA reply parameters after `CSI ?` and before `c`. Default
-    /// `64;1;6;22;28` (VT420 class; 132 columns, selective erase, ANSI colour,
-    /// rectangular editing). The value is an open item of the Phase 1 spec.
+    /// `65;1;6;22;28`:
+    /// - `65`, the service class of the VT510 to VT525 (xterm ctlseqs,
+    ///   Primary DA), matching the power-on conformance level (DECSCL 65).
+    ///   The VT510 manual (DA1) has the VT510 itself answer class 64, as a
+    ///   level-4 terminal; ctlseqs gives 65 for the VT5xx family.
+    /// - Only attributes vt-core implements, numbered as in ctlseqs and the
+    ///   VT510 DA1 table: `1` 132 columns (DECCOLM, mode 40), `6` selective
+    ///   erase (DECSCA, DECSED, DECSEL, DECSERA), `22` ANSI colour (SGR
+    ///   colours; ctlseqs "ANSI color, e.g., VT525"), `28` rectangular
+    ///   editing (DECCRA, DECFRA, DECERA, DECCARA, DECRARA).
+    ///
+    /// Not claimed because vt-core lacks them: 2 printer, 3 ReGIS, 4 Sixel,
+    /// 7 soft fonts, 8 UDKs, 9 NRCS, 15 technical characters (designating
+    /// `>` is accepted but not mapped), 16/29 locator, 17 terminal state
+    /// interrogation, 18 user windows. 21 (horizontal scrolling) is left out
+    /// because neither source says which functions it stands for.
     pub da1: String,
-    /// Secondary DA reply parameters after `CSI >` and before `c`.
+    /// Secondary DA reply parameters after `CSI >` and before `c`. Default
+    /// `61;<CONFORMANCE_REV>;0`:
+    /// - `Pp` 61, the VT510's identification code (VT510 manual, DA2;
+    ///   ctlseqs Secondary DA "61 => VT510"), consistent with class 65 in
+    ///   DA1. Programs that derive the VT level from `Pp` (esctest2's DECDSR
+    ///   tests: above 24 means VT400 or later) then expect the level-4
+    ///   report forms vt-core sends (DECXCPR with a page, the 4-parameter
+    ///   keyboard DSR).
+    /// - `Pv` the firmware version: here [`CONFORMANCE_REV`](crate::CONFORMANCE_REV),
+    ///   the engine's behaviour revision (the VT510 used 10 for V1.0 and 20
+    ///   for V2.0).
+    /// - `Pc` 0: "STD keyboard" in the VT510 manual, the ROM cartridge
+    ///   number "always zero" in ctlseqs.
     pub da2: String,
     /// Tertiary DA unit id: eight hex digits in `DCS ! | id ST`.
     pub da3_unit_id: String,
@@ -287,8 +313,8 @@ pub struct Identity {
 impl Default for Identity {
     fn default() -> Self {
         Self {
-            da1: "64;1;6;22;28".into(),
-            da2: "1;0;0".into(),
+            da1: "65;1;6;22;28".into(),
+            da2: format!("61;{};0", crate::CONFORMANCE_REV),
             da3_unit_id: "00000000".into(),
             xtversion: String::new(),
             terminal_name: String::new(),

@@ -93,11 +93,11 @@ can point at an oracle file elsewhere (still hash-checked).
   (`--update-expect` keeps existing reasons, drops passing entries, adds new failures with
   `--reason`). The ratchet applies to `--engine vt-core` by default; other engines only with
   `--expect <file>`.
-- vt-core (2026-11-15): 567 tests, 486 pass (85.7%), 33 known-bug, 48 fail, 0 timeout. The
-  file lists exactly those 48, each with a reason and a `spec`: Xcms colour spaces (21),
+- vt-core (2026-11-15): 567 tests, 487 pass (85.9%), 33 known-bug, 47 fail, 0 timeout. The
+  file lists exactly those 47, each with a reason and a `spec`: Xcms colour spaces (21),
   window operations never performed (9 XTWINOPS tests and DECRQSS DECSLPP after a resize),
-  the DA1/DA2 identity defaults and what follows from
-  them (5), status-line reports (2), tests esctest2's xterm profile expects to fail but
+  the DA1/DA2 identity defaults (4: esctest2 wants xterm's attribute list and VT520 id),
+  status-line reports (2), tests esctest2's xterm profile expects to fail but
   vt-core passes ("Should have failed": DECARM, DECSED/DECSEL ISO protection), XTSMTITLE hex
   title modes (2, not implemented), an OSC 52 read the rig has no clipboard to answer,
   VT510 DECSTR autowrap, SRM permanently set, an OSC 110 test that assumes a black default

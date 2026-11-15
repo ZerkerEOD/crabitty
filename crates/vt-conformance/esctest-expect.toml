@@ -123,28 +123,23 @@ spec = "Xlib 'Color Strings' (XParseColor / XcmsParseColor device-independent sp
 
 [[fail]]
 test = "DA2Tests.test_DA2_0"
-reason = "esctest2 expects xterm's DA2 at VT level 5 (Pp = 64, Pv 314..999). vt-core sends config::Identity.da2, default '1;0;0' (Pp 1 = VT220); the defaults are an owner decision (spec section 15) and are not changed here."
+reason = "esctest2 expects xterm's DA2 at VT level 5 (Pp = 64, VT520, and Pv 314..999, an xterm patch number). vt-core sends config::Identity.da2, default '61;<CONFORMANCE_REV>;0' (Pp 61 = VT510, the VT510 manual's own answer; Pv the engine's conformance revision). Claiming VT520 or an xterm patch level would misreport the engine."
 spec = "xterm ctlseqs Secondary DA (Pp values); docs/specs/vt-core.md sections 4 'Reports' and 15"
 
 [[fail]]
 test = "DA2Tests.test_DA2_NoParameter"
-reason = "As test_DA2_0: vt-core's default Identity.da2 '1;0;0' reports a VT220 (Pp 1); esctest2's xterm profile at level 5 expects Pp 64."
+reason = "As test_DA2_0: vt-core's default Identity.da2 '61;<CONFORMANCE_REV>;0' reports a VT510 (Pp 61); esctest2's xterm profile at level 5 expects Pp 64 and an xterm patch number as Pv."
 spec = "xterm ctlseqs Secondary DA; docs/specs/vt-core.md sections 4 'Reports' and 15"
 
 [[fail]]
 test = "DATests.test_DA_0"
-reason = "esctest2 expects xterm's level-5 DA1 '65;1;2;6;9;15;16;17;18;21;22;28;29'. vt-core sends the default '64;1;6;22;28' (spec section 4), which does not claim a printer (2), NRC sets (9), technical characters (15), locator (16, 29), terminal state interrogation (17), user windows (18) or horizontal scrolling (21) because vt-core has none of them."
+reason = "esctest2 expects xterm's level-5 DA1 '65;1;2;6;9;15;16;17;18;21;22;28;29'. vt-core sends the default '65;1;6;22;28' (spec section 4), which does not claim a printer (2), NRC sets (9), technical characters (15), locator (16, 29), terminal state interrogation (17), user windows (18) or horizontal scrolling (21) because vt-core has none of them."
 spec = "xterm ctlseqs Primary DA attribute list; docs/specs/vt-core.md section 4 'Reports' (DA1 default) and section 15"
 
 [[fail]]
 test = "DATests.test_DA_NoParameter"
-reason = "As test_DA_0: the default DA1 '64;1;6;22;28' claims only the features vt-core has; esctest2's xterm level-5 list includes printer, NRC, technical set, locator, terminal state interrogation, user windows and horizontal scrolling."
+reason = "As test_DA_0: the default DA1 '65;1;6;22;28' claims only the features vt-core has; esctest2's xterm level-5 list includes printer, NRC, technical set, locator, terminal state interrogation, user windows and horizontal scrolling."
 spec = "xterm ctlseqs Primary DA attribute list; docs/specs/vt-core.md section 4 'Reports'"
-
-[[fail]]
-test = "DECDSRTests.test_DECDSR_DSRKeyboard"
-reason = "esctest2 derives the VT level from DA2 Pp: vt-core's default Identity.da2 says VT220 (level 2), so it expects the 2-parameter reply; vt-core sends the VT510 4-parameter form CSI ? 27 ; 1 ; 0 ; 0 n for its conformance level 5. Consistent once DA2 reports a VT5xx terminal type."
-spec = "DEC VT510 DSR keyboard status (CSI ? 27 ; Pn ; Pst ; Ptyp n); xterm ctlseqs DSR 26"
 
 [[fail]]
 test = "DECRQMTests.test_DECRQM_ANSI_SRM"

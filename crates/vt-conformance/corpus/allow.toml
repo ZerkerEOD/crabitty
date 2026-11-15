@@ -623,15 +623,15 @@ spec = "ECMA-48 8.3.6 CAN; vt100.net DEC ANSI parser (CAN to ground); docs/specs
 case = "reports/device-attributes"
 checkpoint = "da1"
 field = "replies"
-reason = "DA1 is configuration (config::Identity); vt-core's default is CSI ? 64;1;6;22;28 c (VT420 class: 132 columns, selective erase, colour, rectangular editing), the oracle's CSI ? 62;22 c."
-spec = "docs/specs/vt-core.md section 4 'Reports' (DA1 default); xterm ctlseqs Primary DA attribute list"
+reason = "DA1 is configuration (config::Identity); vt-core's default is CSI ? 65;1;6;22;28 c (VT510-VT525 class, the power-on conformance level; 132 columns, selective erase, ANSI colour, rectangular editing), the oracle's CSI ? 62;22 c."
+spec = "docs/specs/vt-core.md section 4 'Reports' (DA1 default); xterm ctlseqs Primary DA (class 65 'VT510 to VT525', attribute list); DEC VT510 Programmer Reference, DA1 attribute table"
 
 [[allow]]
-case = "reports/dsr-cpr-variants"
+case = "reports/device-attributes"
 checkpoint = "end"
 field = "replies"
-reason = "DECXCPR: vt-core sends the xterm form without the page (CSI ? r ; c R); the oracle adds page 1 as the VT510 does. esctest2 accepts the short form for a terminal whose DA2 says VT220, as vt-core's default identity does."
-spec = "xterm ctlseqs DSR 6 (DECXCPR: 'CSI ? r ; c R (assumes the default page)'); DEC VT510 DECXCPR ('CSI Pl ; Pc ; Pp R')"
+reason = "DA2 is configuration (config::Identity); vt-core's default is CSI > 61 ; <CONFORMANCE_REV> ; 0 c (Pp 61 = VT510, consistent with the class-65 DA1 and conformance level; Pv the engine's conformance revision), the oracle's CSI > 1 ; 0 ; 0 c (VT220)."
+spec = "docs/specs/vt-core.md section 4 'Reports' (DA2 default); DEC VT510 Programmer Reference, DA2 ('CSI > 61 ; Pv ; 0 c'); xterm ctlseqs Secondary DA (Pp 61 = VT510)"
 
 [[allow]]
 case = "reports/xtgettcap"
