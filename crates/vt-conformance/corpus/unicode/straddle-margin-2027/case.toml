@@ -1,0 +1,101 @@
+schema = 1
+id = "unicode/straddle-margin-2027"
+description = """With mode 2027 set and DECAWM on: U+2764 fits in the last column; VS16 then widens the cluster to two columns (UTS #51), so it no longer fits and moves to the next row, the skipped column becoming a wrap spacer (docs/specs/vt-core.md section 4 'Grapheme clusters', section 5 'Wide characters'); a wide CJK character printed in the last column moves to the next row the same way."""
+cols = 6
+rows = 4
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["unicode", "wide", "wrap", "mode-2027"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[?2027habcde\u2764   <- checkpoint narrow
+#   \ufe0f   <- checkpoint widened
+#   x\r\nvwxyz\u4e2d
+
+[[event]]
+at = 16
+kind = "checkpoint"
+name = "narrow"
+
+[[event]]
+at = 19
+kind = "checkpoint"
+name = "widened"
+
+[[expect]]
+at = "narrow"
+what = "cell"
+row = 0
+col = 5
+field = "text"
+value = "❤"
+spec = "UAX #11: U+2764 is N"
+
+[[expect]]
+at = "narrow"
+what = "cursor"
+value = "0,5 pending"
+spec = "DEC STD 070 last-column flag"
+
+[[expect]]
+at = "widened"
+what = "cell"
+row = 1
+col = 0
+field = "text"
+value = "❤️"
+spec = "UTS #51 ED-9a"
+
+[[expect]]
+at = "widened"
+what = "cell"
+row = 1
+col = 0
+field = "width"
+value = "wide"
+spec = "UTS #51 section 4"
+
+[[expect]]
+at = "widened"
+what = "wrapped"
+row = 0
+value = "true"
+spec = "docs/specs/vt-core.md section 4: the cluster moves to the next row"
+
+[[expect]]
+at = "widened"
+what = "cursor"
+value = "1,2"
+spec = "the moved cluster takes two columns"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 1
+col = 2
+field = "text"
+value = "x"
+spec = "printing continues after the moved cluster"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 3
+col = 0
+field = "text"
+value = "中"
+spec = "docs/specs/vt-core.md section 5: a wide character never splits"
+
+[[expect]]
+at = "end"
+what = "wrapped"
+row = 2
+value = "true"
+spec = "DEC STD 070 autowrap"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "3,2"
+spec = "cursor after the last cluster: the columns of the clusters before it"

@@ -1,0 +1,81 @@
+schema = 1
+id = "unicode/indic-conjuncts-2027"
+description = """With mode 2027 set: Devanagari KA VIRAMA SSA is one cluster (UAX #29 GB9c: InCB=Consonant InCB=Extend* InCB=Linker InCB=Extend* x InCB=Consonant), also with a ZWJ after the virama (ZWJ is InCB=Extend); KA plus the spacing vowel sign AA is one cluster (GB9a); KA VIRAMA before a Latin letter ends the cluster (GB9c needs a consonant). Each cluster takes the one column of its base: in mode 2027 code points that extend a cluster do not move the cursor (terminal-unicode-core section 6.1)."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["unicode", "mode-2027"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[?2027h\u0915\u094d\u0937\u0915\u094d\u200d\u0937\u0915\u093e\u0915\u094daz
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "text"
+value = "क्ष"
+spec = "UAX #29 GB9, GB9c"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "width"
+value = "narrow"
+spec = "UAX #11: U+0915 is N; terminal-unicode-core section 6.1 (mode 2027: extending a cluster does not move the cursor, except VS16)"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 1
+field = "text"
+value = "क्‍ष"
+spec = "UAX #29 GB9, GB9c (ZWJ is InCB=Extend)"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "text"
+value = "का"
+spec = "UAX #29 GB9a"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 3
+field = "text"
+value = "क्"
+spec = "UAX #29 GB9 (x (Extend | ZWJ))"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 4
+field = "text"
+value = "a"
+spec = "UAX #29 GB999: GB9c needs InCB=Consonant"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 5
+field = "text"
+value = "z"
+spec = "UAX #29 GB999"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "0,6"
+spec = "terminal-unicode-core section 6.1 (mode 2027: extending a cluster does not move the cursor)"

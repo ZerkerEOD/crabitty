@@ -1,0 +1,72 @@
+schema = 1
+id = "unicode/regional-indicators-2027"
+description = """With mode 2027 set: five regional indicators in a row pair up from the start (UAX #29 GB12/GB13: break between RI only after an even number of RI), giving flags FR, DE, FR and a lone D; each is two columns (UTS #51: regional indicators have Emoji_Presentation=Yes; an emoji flag sequence, ED-14, is one emoji)."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["unicode", "emoji", "wide", "mode-2027"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[?2027h\U0001f1eb\U0001f1f7\U0001f1e9\U0001f1ea\U0001f1eb\U0001f1f7\U0001f1e9z
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "text"
+value = "🇫🇷"
+spec = "UAX #29 GB12"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "text"
+value = "🇩🇪"
+spec = "UAX #29 GB13"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 4
+field = "text"
+value = "🇫🇷"
+spec = "UAX #29 GB13"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 6
+field = "text"
+value = "🇩"
+spec = "UAX #29 GB13: an odd RI is alone"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 6
+field = "width"
+value = "wide"
+spec = "UTS #51 / emoji-data.txt: U+1F1E9 Emoji_Presentation=Yes"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 8
+field = "text"
+value = "z"
+spec = "UAX #29 GB999"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "0,9"
+spec = "four wide clusters and one narrow one"

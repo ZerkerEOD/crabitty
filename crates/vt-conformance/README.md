@@ -147,18 +147,26 @@ text; `stream.bin` is authoritative. Cases stay under 1 MiB.
   `scroll/`, `origin/`, `wrap/`, `tabs/`, `sgr/`, `charset/`, `alt/`, `save/`, `unicode/`,
   `resize/`, `osc/`, `reports/`, `modes/`, `parser/`, `c0/`), written from ECMA-48, xterm
   ctlseqs, the VT510 manual and DEC STD 070, Unicode UAX #11/#29 and UTS #51, the Kitty
-  underline docs, the OSC 8 and semantic-prompt proposals. (116 cases and 385 expectations in
+  underline docs, the OSC 8 and semantic-prompt proposals. (127 cases and 483 expectations in
   all as of 2026-11-15.)
+- 11 `unicode/*-2027` cases send `CSI ? 2027 h` first, so the oracle clusters graphemes too and
+  vt-core's clustering and widths are compared with it directly (ZWJ sequences, regional
+  indicators, skin tones, VS15/VS16, keycaps, Hangul jamo, Indic conjuncts, combining marks on
+  wide bases, zero-width code points at the margins, a cluster widened at the right margin,
+  tag sequences). Six match exactly; the rest are allow-listed per cell with citations
+  (terminal-unicode-core section 6.1, UAX #29 GB9, UTS #51, and the lone-zero-width policy).
 - 6 recorded sessions in `recorded/` (vim, less, htop, bash with OSC 133 and OSC 7, dialog,
   nano), each with its `record.toml`.
-- Oracle against the expectations (2026-11-15): 345 of 385 hold. The 40 that do not are listed
+- Oracle against the expectations (2026-11-15): 424 of 483 hold. The 59 that do not are listed
   in `corpus/oracle-deviations.toml` with reasons and citations (DEL printed instead of
   ignored, no dispatch of a CSI with more than 32 parameters, no clustering or VS16 widening
   while mode 2027 is reset, unmapped DEC Supplemental and 96-sets, unimplemented rectangle
   functions and title stack, wrapped out-of-range SGR colours, '#' colour strings scaled, a
   pending wrap with DECAWM reset, DECAWM kept by DECSTR, a reply to a CAN-aborted DECRQSS,
-  no XTGETTCAP error reply, a different theme). vt-core meets all 385.
-- `diff --engine vt-core`: 116 cases, zero unexplained divergences. Every intended divergence
+  no XTGETTCAP error reply, a different theme; with 2027 set: cluster widths summed over code
+  points, a skin tone split from a letter, variation selectors discarded, lone zero-width code
+  points dropped). vt-core meets all 483.
+- `diff --engine vt-core`: 127 cases, zero unexplained divergences. Every intended divergence
   is in `corpus/allow.toml`, one entry per case, checkpoint and field (or cell position),
   each with a reason and a specification reference.
 

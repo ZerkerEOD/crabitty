@@ -1,0 +1,81 @@
+schema = 1
+id = "unicode/keycaps-2027"
+description = """With mode 2027 set: keycap sequences. '1' VS16 U+20E3 and '*' VS16 U+20E3 are emoji keycap sequences (UTS #51 ED-14c), two columns; '#' U+20E3 without VS16 is not, and keeps the one column of '#'. U+20E3 COMBINING ENCLOSING KEYCAP is Me, Extend (UAX #29 GB9)."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["unicode", "emoji", "wide", "mode-2027"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[?2027h1\ufe0f\u20e3#\u20e3*\ufe0f\u20e3z
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "text"
+value = "1️⃣"
+spec = "UAX #29 GB9; UTS #51 ED-14c"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "width"
+value = "wide"
+spec = "UTS #51 section 4: emoji presentation"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "text"
+value = "#⃣"
+spec = "UAX #29 GB9 (x (Extend | ZWJ))"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "width"
+value = "narrow"
+spec = "UTS #51 ED-14c: without VS16 not an emoji keycap sequence"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 3
+field = "text"
+value = "*️⃣"
+spec = "UAX #29 GB9; UTS #51 ED-14c"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 3
+field = "width"
+value = "wide"
+spec = "UTS #51 section 4"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 5
+field = "text"
+value = "z"
+spec = "UAX #29 GB999"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "0,6"
+spec = "cursor after the last cluster: the columns of the clusters before it"
