@@ -127,11 +127,17 @@ can point at an oracle file elsewhere (still hash-checked).
   (`+` marks soft-wrapped rows), then rendition (hex digit: bold 1, underline 2, blink 4,
   inverse 8) and colour layers (palette 0–15 as hex, `*` other) for rows that have any. Line
   attributes (DECDWL/DECDHL) are not in the `Engine` trait yet, so menu 4 compares text only.
-- The committed goldens (233 screens) were generated from the oracle and are **UNREVIEWED**
-  (`goldens/manifest.toml`). Two consecutive oracle runs matched them exactly. A person must
-  compare each screen with vttest's instructions, fix wrong screens with a spec citation in the
-  manifest `notes`, and set `status = "REVIEWED"`. Until then `check` against vt-core measures
-  agreement with the oracle, not correctness.
+- The committed goldens (233 screens) were generated from the oracle. `goldens/manifest.toml`
+  records per menu which pauses a person compared with vttest's on-screen description
+  (`reviewed`, set with `vttest review --menu N --pauses … --by …`) and which screens were
+  replaced from vt-core because the oracle's screen is wrong (`[[menu.rebless]]`, set with
+  `vttest bless --engine vt-core --menu N --pause P --reason …`, each with its citation). A
+  menu is `REVIEWED` only when every pause is. A pause not listed under `reviewed` measures
+  agreement with the recorded engine, not correctness.
+- Status (2026-11-15): 97 of 233 screens reviewed, 26 re-blessed from vt-core. Menus 1, 2, 8
+  and 10 are fully reviewed; 3 (9/11), 4 (5/7), 6 (15/18), 7 (2/4), 9 (9/41) and 11 (8/103)
+  are partly reviewed, each with the reason the rest is open in its `notes`.
+  `vttest check --engine vt-core` matches every golden.
 
 ## Corpus
 
@@ -196,7 +202,7 @@ their command lines, menus and printed output; their source is not copied or re-
 1. A CI job that runs `fetch-externals`, `esctest --engine vt-core` (per vt-core change) and
    `vttest check` (nightly), caching `~/.cache/hermitty/conformance/externals` by the hash of
    `externals.toml`.
-2. Human review of the vttest goldens; the rest of menu 11.
+2. Review of the remaining 136 vttest screens (see the manifest notes); the rest of menu 11.
 3. An `Engine` trait addition the harness would use: line attributes (DECDWL/DECDHL) for menu 4.
 4. A Windows ConPTY backend for the bridge (the suites run on Linux CI only, ADR 0118).
 5. Importers for asciicast v2/v3 (lossy) and util-linux `script -O/-T` (exact).

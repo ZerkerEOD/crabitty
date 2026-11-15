@@ -1,28 +1,28 @@
 size 80x24
-cursor row 23 col 75
+cursor row 12 col 28
 screen primary
 text
-00 |         *
-01 |          :5*
-02 |
-03 |             *
-04 |              :3*
-05 |
-06 |                 *
-07 |                  :1*
-08 |
-09 |                     *
-10 |                      :/*
-11 |
-12 |                         *
-13 |                          :-*
-14 |
-15 |                             *
-16 |                              :+*
-17 |
-18 |                                 *
-19 |                                  :)*
-20 |
-21+|                                     7)!*6d!r"f#q$r%f&q'r(f)q*r+f,q-r.f/q0r1f2q3
-22+|r4f5q6r)/The screen should be cleared, and have a centered*/rectangle of "*"s wi
-23 |th "!"s on the inside to the+/left and right. Only this, and,/Push <RETURN>
+00 |         *************************************************************
+01 |         *!                                                         !*
+02 |         *!                                                         !*
+03 |         *!                                                         !*
+04 |         *!                                                         !*
+05 |         *!                                                         !*
+06 |         *!                                                         !*
+07 |         *!                                                         !*
+08 |         *!                                                         !*
+09 |         *!    The screen should be cleared, and have a centered    !*
+10 |         *!    rectangle of "*"s with "!"s on the inside to the     !*
+11 |         *!    left and right. Only this, and nothing more.         !*
+12 |         *!    Push <RETURN>                                        !*
+13 |         *!                                                         !*
+14 |         *!                                                         !*
+15 |         *!                                                         !*
+16 |         *!                                                         !*
+17 |         *!                                                         !*
+18 |         *!                                                         !*
+19 |         *!                                                         !*
+20 |         *!                                                         !*
+21 |         *!                                                         !*
+22 |         *!                                                         !*
+23 |         *************************************************************
