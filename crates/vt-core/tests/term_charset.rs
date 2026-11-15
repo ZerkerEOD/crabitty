@@ -39,16 +39,19 @@ fn single_shifts_affect_one_character() {
 }
 
 #[test]
-fn locking_shifts_into_gr() {
-    // LS1R (ESC ~), LS2R (ESC }), LS3R (ESC |): GR code points 0xA0..0xFF
-    // go through the invoked set.
-    let t = with(10, 1, "\x1b)0\x1b~\u{f1}");
-    assert_eq!(line(&t, 0), "\u{2500}");
-    let t = with(10, 1, "\x1b*0\x1b}\u{f1}");
-    assert_eq!(line(&t, 0), "\u{2500}");
-    let t = with(10, 1, "\x1b+0\x1b|\u{f1}");
-    assert_eq!(line(&t, 0), "\u{2500}");
-    // GL is untouched.
+fn gr_invocation_never_remaps_decoded_text() {
+    // The input is UTF-8: U+00A0 and up arrive as decoded characters, not
+    // as 8-bit GR bytes, so ECMA-35 GR invocation (LS1R `ESC ~`, LS2R
+    // `ESC }`, LS3R `ESC |`) does not apply to them.
+    for seq in ["\x1b)0\x1b~", "\x1b*0\x1b}", "\x1b+0\x1b|"] {
+        let t = with(10, 1, &format!("{seq}\u{f1}"));
+        assert_eq!(line(&t, 0), "\u{f1}", "{seq:?}");
+    }
+    // Latin-1 text printed while line drawing is designated into G0 (GR
+    // is G0 at power-on) stays text; only GL codes are mapped.
+    let t = with(10, 1, "\x1b(0q\u{e9}q");
+    assert_eq!(line(&t, 0), "\u{2500}\u{e9}\u{2500}");
+    // GL is untouched by a GR invocation.
     let t = with(10, 1, "\x1b)0\x1b~q");
     assert_eq!(line(&t, 0), "q");
 }

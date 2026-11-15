@@ -63,8 +63,13 @@ impl TermState {
     }
 
     /// Charset mapping (ECMA-35 as used by DEC): GL code points through the
-    /// set invoked into GL (or the single-shifted set, consumed here);
-    /// U+00A0..=U+00FF through the set invoked into GR.
+    /// set invoked into GL (or the single-shifted set, consumed here).
+    ///
+    /// Characters from U+00A0 up are never mapped. The input is UTF-8, so
+    /// they arrive as decoded characters, not as 8-bit GR bytes, and ECMA-35
+    /// invocation into GR applies to the 8-bit code only. Mapping them would
+    /// corrupt Latin-1 text printed while a line-drawing set is designated.
+    /// The GR invocation (LS1R..LS3R) is stored and reported, nothing more.
     fn map_charset(&mut self, c: char) -> char {
         let cp = c as u32;
         if (0x20..0x7F).contains(&cp) {
@@ -80,24 +85,6 @@ impl TermState {
                 .copied()
                 .unwrap_or_default();
             map_set(set, c)
-        } else if (0xA0..=0xFF).contains(&cp) {
-            self.charsets.single_shift = None;
-            let set = self
-                .charsets
-                .g
-                .get(usize::from(self.charsets.gr))
-                .copied()
-                .unwrap_or_default();
-            match set {
-                // A 94-character set has no code at 10/00 or 15/15 (ECMA-35
-                // 6.3.1): U+00A0 and U+00FF pass through unmapped. Mapping
-                // U+00FF would give DEL, a control, which must never reach
-                // a cell.
-                Charset::DecSpecialGraphics | Charset::Uk if (0xA1..=0xFE).contains(&cp) => {
-                    map_set(set, char::from_u32(cp - 0x80).unwrap_or(c))
-                }
-                _ => c,
-            }
         } else {
             self.charsets.single_shift = None;
             c
