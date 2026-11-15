@@ -1,39 +1,181 @@
 //! Character width and grapheme cluster boundaries.
 //!
 //! Pinned to **Unicode 18.0.0** ([`UNICODE_VERSION`]). The tables are
-//! generated, committed Rust (`tables.rs`, produced by WP-unicode's generator
-//! from the pinned UCD files, each checked by SHA-256) so the build needs no
-//! network and no dependency. Changing the tables bumps
-//! [`CONFORMANCE_REV`](crate::CONFORMANCE_REV), because cell positions depend
-//! on them (ADR 0115 risk "Unicode width tables").
+//! generated, committed Rust (`tables.rs`, produced by
+//! `crates/vt-unicode-gen` from the pinned UCD files, each checked by
+//! SHA-256) so the build needs no network and no dependency. Changing the
+//! tables bumps [`CONFORMANCE_REV`](crate::CONFORMANCE_REV), because cell
+//! positions depend on them (ADR 0115 risk "Unicode width tables").
 //!
 //! Sources: UAX #11 (East Asian Width), UAX #29 (grapheme clusters, including
 //! GB9c with `Indic_Conjunct_Break`), UTS #51 (`Emoji_Presentation`,
 //! `Extended_Pictographic`), UAX #44 (`General_Category`,
 //! `Default_Ignorable_Code_Point`).
+//!
+//! # Table
+//!
+//! One three-level lookup table maps every code point to a packed class
+//! (width code, `Grapheme_Cluster_Break`, `Extended_Pictographic`,
+//! `Indic_Conjunct_Break`, `Emoji`). Identical blocks are stored once; the
+//! block sizes are chosen by the generator for the smallest total, which is
+//! [`TABLE_BYTES`] bytes of static data. A lookup is three dependent loads
+//! plus one into the class array, with no branches on the data; ASCII never
+//! touches the table in [`width`].
+
+#[rustfmt::skip]
+mod tables;
+
+use tables::{
+    CLASSES, EMOJI_BIT, EXT_PICT_BIT, GCB_CONTROL, GCB_CR, GCB_EXTEND, GCB_L, GCB_LF, GCB_LV,
+    GCB_LVT, GCB_MASK, GCB_OTHER, GCB_PREPEND, GCB_RI, GCB_SHIFT, GCB_SPACING_MARK, GCB_T, GCB_V,
+    GCB_ZWJ, INCB_CONSONANT, INCB_EXTEND, INCB_LINKER, INCB_MASK, INCB_SHIFT, LEAF, LO_BITS, MID,
+    MID_BITS, TOP, W_AMBIGUOUS, W_NARROW, W_WIDE, W_ZERO, WIDTH_MASK,
+};
 
 /// The Unicode version of the generated tables.
-pub const UNICODE_VERSION: (u8, u8, u8) = (18, 0, 0);
+pub const UNICODE_VERSION: (u8, u8, u8) = tables::VERSION;
+
+/// Bytes of static data in the generated lookup table (all levels plus the
+/// class array).
+pub const TABLE_BYTES: usize = tables::TABLE_BYTES;
+
+/// The packed class of `c`. Total over every `char`: every index is checked
+/// and an impossible miss yields class 0 instead of a panic.
+#[inline]
+fn class(c: char) -> u16 {
+    let cp = c as u32;
+    let lo_mask = (1u32 << LO_BITS) - 1;
+    let mid_mask = (1u32 << MID_BITS) - 1;
+    let top = TOP
+        .get((cp >> (LO_BITS + MID_BITS)) as usize)
+        .map_or(0, |&v| u32::from(v));
+    let mid = MID
+        .get(((top << MID_BITS) | ((cp >> LO_BITS) & mid_mask)) as usize)
+        .map_or(0, |&v| u32::from(v));
+    let leaf = LEAF
+        .get(((mid << LO_BITS) | (cp & lo_mask)) as usize)
+        .map_or(0, |&v| usize::from(v));
+    CLASSES.get(leaf).copied().unwrap_or(0)
+}
+
+#[inline]
+fn gcb_of(class: u16) -> u8 {
+    ((class >> GCB_SHIFT) & GCB_MASK) as u8
+}
+
+#[inline]
+fn incb_of(class: u16) -> u8 {
+    ((class >> INCB_SHIFT) & INCB_MASK) as u8
+}
 
 /// Column width of a code point when it starts a cluster, before any
-/// cluster-level adjustment (spec "Width"):
+/// cluster-level adjustment (spec "Width"). O(1): ASCII returns before any
+/// table access; everything else is one lookup in the generated table. No
+/// allocation, no panic for any `char`.
 ///
-/// - 0: `General_Category` Mn, Me, and Cf except U+00AD; ZWJ, variation
-///   selectors, `Default_Ignorable_Code_Point`; Hangul medial vowels and final
-///   consonants U+1160..=U+11FF and U+D7B0..=U+D7FF. Such a code point extends
-///   the previous cluster when the grapheme rules allow; otherwise it is
-///   stored alone in a width-1 cell.
-/// - 2: `East_Asian_Width` W or F, or `Emoji_Presentation` = Yes; with
-///   `ambiguous_wide`, also `East_Asian_Width` A.
-/// - 1: everything else printable, including unassigned code points
-///   (UAX #11 section 6.1 recommends treating unassigned code points in the
-///   wide ranges as wide; the generator applies its listed ranges).
+/// The rules, first match wins:
 ///
-/// Controls never reach this function.
+/// 1. **0 for controls** (`General_Category` Cc: C0, DEL, C1). Controls never
+///    reach this function from the executor; the answer is defined anyway.
+/// 2. **2 for Hangul leading consonants** (`Grapheme_Cluster_Break` = L,
+///    U+1100..=U+115F and U+A960..=U+A97C, all `East_Asian_Width` W). This
+///    includes U+115F HANGUL CHOSEONG FILLER although it is
+///    `Default_Ignorable_Code_Point`: it stands for an absent initial in a
+///    syllable whose vowel follows (Unicode chapter 3.12, conjoining jamo).
+/// 3. **0 for zero-width code points**: `General_Category` Mn, Me and Cf
+///    (this includes ZWJ U+200D, ZWNJ, ZWSP U+200B, bidi controls, word
+///    joiner, BOM), every `Default_Ignorable_Code_Point` (UAX #44 section
+///    5.3; this includes the variation selectors VS1..VS256, the tag
+///    characters, U+3164 and U+FFA0 Hangul fillers, and the *unassigned*
+///    default-ignorable ranges such as U+2065 and U+E0080..U+E0FFF), and the
+///    Hangul medial vowels and final consonants U+1160..=U+11FF and
+///    U+D7B0..=U+D7FF (UAX #29 L/V/T jamo: they only ever extend a syllable).
+///    Two Cf exceptions keep their `East_Asian_Width`:
+///    - U+00AD SOFT HYPHEN is rendered as a hyphen in a terminal (it is
+///      `East_Asian_Width` A per UAX #11, so 1, or 2 with `ambiguous_wide`);
+///    - prepended concatenation marks (Cf with `Grapheme_Cluster_Break`
+///      Prepend, for example U+0600 ARABIC NUMBER SIGN, U+070F, U+110BD)
+///      are visible spacing signs (UAX #44 `Prepended_Concatenation_Mark`):
+///      1.
+///
+///    A zero-width code point extends the previous cluster when the grapheme
+///    rules allow; otherwise it is stored alone in a width-1 cell (see
+///    [`cluster_width`]).
+/// 4. **2 for wide**: `East_Asian_Width` W or F (UAX #11 section 4), or
+///    `Emoji_Presentation` = Yes (UTS #51 section 4: default emoji
+///    presentation, two columns). This includes unassigned code points that
+///    UAX #11 section 4.2 defaults to W (the CJK ideograph blocks, planes 2
+///    and 3; `EastAsianWidth.txt` lists them).
+/// 5. **Ambiguous** (`East_Asian_Width` A, UAX #11 section 5): 1, or 2 when
+///    `ambiguous_wide` (East Asian legacy context). Private-use code points
+///    (U+E000..U+F8FF, planes 15 and 16) are A and follow this rule.
+/// 6. **1 for everything else printable**, including unassigned code points
+///    outside the default-W ranges, noncharacters, and U+2028/U+2029.
 pub fn width(c: char, ambiguous_wide: bool) -> u8 {
-    // Stub (WP-unicode): ASCII-only answer.
-    let _ = ambiguous_wide;
-    u8::from(!c.is_control())
+    let cp = c as u32;
+    if cp < 0x7F {
+        return u8::from(cp >= 0x20);
+    }
+    match class(c) & WIDTH_MASK {
+        W_ZERO => 0,
+        W_NARROW => 1,
+        W_WIDE => 2,
+        W_AMBIGUOUS => 1 + u8::from(ambiguous_wide),
+        _ => 1,
+    }
+}
+
+/// Whether `second`, directly after `base` in the same cluster, gives the
+/// cluster emoji presentation, which is two columns (UTS #51 section 4):
+///
+/// - `second` is VS16 U+FE0F and `base` has `Emoji` = Yes (an emoji
+///   presentation sequence, UTS #51 ED-9a). `Emoji` is wider than
+///   `Extended_Pictographic`: it includes the keycap bases `#`, `*` and
+///   `0`..`9`, whose RGI keycap sequences (`#` VS16 U+20E3) are emoji;
+/// - `second` is an `Emoji_Modifier` (U+1F3FB..=U+1F3FF, the skin tones) and
+///   `base` has `Emoji` = Yes (an emoji modifier sequence, ED-13, which UTS #51
+///   section 2.4 says is displayed as emoji, for example U+270C U+1F3FD).
+///
+/// The executor calls this when the second code point joins a cluster whose
+/// first code point has [`width`] 1. VS15 (U+FE0E) never narrows a base that
+/// is already wide.
+pub fn emoji_widens(base: char, second: char) -> bool {
+    let presents = GraphemeState::is_emoji_presentation_selector(second)
+        || ('\u{1F3FB}'..='\u{1F3FF}').contains(&second);
+    presents && class(base) & EMOJI_BIT != 0
+}
+
+/// Column width of a whole extended grapheme cluster (the cell the grid
+/// stores it in):
+///
+/// - empty: 0;
+/// - the [`width`] of its first code point;
+/// - at least 1 when the first code point is zero width and not a control (a
+///   lone zero-width code point is stored alone in a width-1 cell, spec
+///   section 4 "Grapheme clusters");
+/// - 2 when the first code point is 1 wide and [`emoji_widens`] holds for the
+///   first two (UTS #51 emoji presentation and modifier sequences). VS15
+///   never narrows a base that is wide by `East_Asian_Width` or
+///   `Emoji_Presentation`.
+///
+/// Allocation-free; `cluster` is normally one item of [`graphemes`].
+pub fn cluster_width(cluster: &str, ambiguous_wide: bool) -> u8 {
+    let mut chars = cluster.chars();
+    let Some(first) = chars.next() else {
+        return 0;
+    };
+    let mut w = width(first, ambiguous_wide);
+    if w == 0 && !first.is_control() {
+        w = 1;
+    }
+    if w == 1
+        && chars
+            .next()
+            .is_some_and(|second| emoji_widens(first, second))
+    {
+        w = 2;
+    }
+    w
 }
 
 /// Incremental UAX #29 extended-grapheme-cluster state, enough to decide
@@ -41,13 +183,17 @@ pub fn width(c: char, ambiguous_wide: bool) -> u8 {
 /// `Copy` so the executor can keep one per screen for the last printed cell.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct GraphemeState {
-    /// Grapheme_Cluster_Break class of the previous code point (table index).
+    /// Grapheme_Cluster_Break class of the previous code point (table value;
+    /// 0 is "start of text", which breaks before anything: GB1).
     prev: u8,
-    /// Regional indicators seen in the current run (parity for GB12/GB13).
+    /// Parity of the run of regional indicators ending at the previous code
+    /// point (GB12/GB13): 1 when odd.
     ri_count: u8,
-    /// GB11: an Extended_Pictographic Extend* ZWJ sequence is open.
+    /// GB11: the text so far ends with `\p{Extended_Pictographic} Extend*`,
+    /// optionally followed by one ZWJ (then `prev` is ZWJ).
     emoji_zwj: bool,
-    /// GB9c: Indic conjunct state (consonant seen, linker seen).
+    /// GB9c: 1 when the text so far ends with
+    /// `\p{InCB=Linker} \p{InCB=Extend}*`, else 0.
     incb: u8,
 }
 
@@ -63,12 +209,87 @@ impl GraphemeState {
 
     /// Whether `c` continues the current cluster, updating the state either
     /// way (UAX #29 rules GB3 to GB999; GB1/GB2 are implied by
-    /// [`GraphemeState::START`]).
+    /// [`GraphemeState::START`]). Allocation-free and total: any `char` in any
+    /// state.
     pub fn continues(&mut self, c: char) -> bool {
-        // Stub (WP-unicode): every code point starts a new cluster.
-        let _ = c;
-        *self = Self::START;
-        false
+        let cp = c as u32;
+        // ASCII fast path: printable ASCII is Grapheme_Cluster_Break Other,
+        // not Extended_Pictographic and InCB None, so only GB9b (after
+        // Prepend) can join it.
+        if (0x20..0x7F).contains(&cp) {
+            let join = self.prev == GCB_PREPEND;
+            *self = Self {
+                prev: GCB_OTHER,
+                ri_count: 0,
+                emoji_zwj: false,
+                incb: 0,
+            };
+            return join;
+        }
+        let class = class(c);
+        let cur = gcb_of(class);
+        let pict = class & EXT_PICT_BIT != 0;
+        let incb = incb_of(class);
+        let prev = self.prev;
+
+        let join = self.no_break(cur, pict, incb);
+
+        // State after `c`; these are properties of the text, independent of
+        // where the boundaries fall.
+        self.emoji_zwj = if pict {
+            true
+        } else if cur == GCB_EXTEND || cur == GCB_ZWJ {
+            // Extend keeps an open ExtPict Extend* run; one ZWJ may end it.
+            self.emoji_zwj && prev != GCB_ZWJ
+        } else {
+            false
+        };
+        self.incb = match incb {
+            INCB_LINKER => 1,
+            INCB_EXTEND => self.incb,
+            _ => 0,
+        };
+        self.ri_count = if cur == GCB_RI {
+            (self.ri_count ^ 1) & 1
+        } else {
+            0
+        };
+        self.prev = cur;
+        join
+    }
+
+    /// The UAX #29 decision between the previous code point and one with
+    /// `Grapheme_Cluster_Break` `cur`, in rule order; true means "no break".
+    fn no_break(&self, cur: u8, pict: bool, incb: u8) -> bool {
+        let prev = self.prev;
+        // GB1: start of text.
+        if prev == 0 {
+            return false;
+        }
+        // GB3
+        if prev == GCB_CR && cur == GCB_LF {
+            return true;
+        }
+        // GB4, GB5
+        if matches!(prev, GCB_CONTROL | GCB_CR | GCB_LF)
+            || matches!(cur, GCB_CONTROL | GCB_CR | GCB_LF)
+        {
+            return false;
+        }
+        // GB6, GB7, GB8: Hangul syllable sequences.
+        let hangul = (prev == GCB_L && matches!(cur, GCB_L | GCB_V | GCB_LV | GCB_LVT))
+            || (matches!(prev, GCB_LV | GCB_V) && matches!(cur, GCB_V | GCB_T))
+            || (matches!(prev, GCB_LVT | GCB_T) && cur == GCB_T);
+        // GB9, GB9a, GB9b
+        let extend = matches!(cur, GCB_EXTEND | GCB_ZWJ | GCB_SPACING_MARK) || prev == GCB_PREPEND;
+        // GB9c: \p{InCB=Linker} \p{InCB=Extend}* × \p{InCB=Consonant}
+        let conjunct = self.incb != 0 && incb == INCB_CONSONANT;
+        // GB11: \p{Extended_Pictographic} Extend* ZWJ × \p{Extended_Pictographic}
+        let emoji = prev == GCB_ZWJ && self.emoji_zwj && pict;
+        // GB12, GB13: an odd run of regional indicators before this one.
+        let flag = prev == GCB_RI && cur == GCB_RI && self.ri_count & 1 == 1;
+        // GB999 otherwise.
+        hangul || extend || conjunct || emoji || flag
     }
 
     /// Whether `c` is VS16 (U+FE0F), which turns a preceding
@@ -105,9 +326,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stub_contract_holds_for_ascii() {
+    fn ascii_contract() {
         assert_eq!(width('a', false), 1);
         assert_eq!(graphemes("ab").collect::<Vec<_>>(), ["a", "b"]);
         assert!(GraphemeState::is_emoji_presentation_selector('\u{FE0F}'));
+    }
+
+    #[test]
+    fn ascii_fast_path_matches_table() {
+        for b in 0x20u8..0x7F {
+            let c = b as char;
+            assert_eq!(class(c) & WIDTH_MASK, W_NARROW);
+            assert_eq!(class(c) & EXT_PICT_BIT, 0);
+            assert_eq!(incb_of(class(c)), 0);
+            assert_eq!(gcb_of(class(c)), GCB_OTHER);
+        }
+    }
+
+    #[test]
+    fn table_size_is_reported() {
+        const { assert!(TABLE_BYTES > 0 && TABLE_BYTES < 64 * 1024) };
     }
 }
