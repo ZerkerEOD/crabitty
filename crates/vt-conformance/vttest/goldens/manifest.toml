@@ -90,7 +90,7 @@ reason = "DA1 and DA2 report config::Identity (spec section 4 'Reports'): CSI ? 
 [[menu.rebless]]
 pause = 12
 source = "vt-core"
-reason = "DA1 and DA2 report config::Identity (spec section 4 'Reports'): CSI ? 65;1;6;22;28 c and CSI > 61;rev;0 c. The oracle's VT220-class answers describe the oracle, not this engine's configured identity."
+reason = "DA1 and DA2 report config::Identity (spec section 4 'Reports'): CSI ? 65;1;6;22;28 c and CSI > 61;Pv;0 c. The oracle's VT220-class answers describe the oracle, not this engine's configured identity. The conformance harness pins Pv to 0 (conformance_config) so this screen does not change with every CONFORMANCE_REV bump; only the Pv digits differ from the reviewed screen."
 
 [[menu]]
 id = 7

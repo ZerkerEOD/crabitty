@@ -92,5 +92,10 @@ pub fn conformance_config(size: hermitty_vt_core::Size) -> hermitty_vt_core::Con
     // The oracle rig reports 10x20 pixel cells; match it so pixel-size
     // reports compare equal.
     c.cell_pixels = (10, 20);
+    // The default DA2 firmware version is `CONFORMANCE_REV`, which changes
+    // with every behaviour change. Pin it so recorded screens (vttest prints
+    // the DA2 reply) do not need re-blessing at each bump; the default
+    // string is covered by vt-core's own tests.
+    c.identity.da2 = "61;0;0".into();
     c
 }

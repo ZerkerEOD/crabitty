@@ -4,9 +4,9 @@ screen primary
 text
 00 |Testing Secondary Device Attributes (Firmware version)
 01 |
-02 |          <27> [ > 6 1 ; 3 ; 0 c
+02 |          <27> [ > 6 1 ; 0 ; 0 c
 03 |         Pp=61 (VT510)
-04 |         Pv=3, firmware version 0.3
+04 |         Pv=0, firmware version 0.0
 05 |         Pc=0, ROM cartridge registration number ok
 06 |
 07 |
