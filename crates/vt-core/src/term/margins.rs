@@ -73,6 +73,10 @@ impl TermState {
             }
             return;
         }
+        // DECSLRM is a VT420 (level 4) function (VT510 DECSCL levels).
+        if self.conformance_level < 64 {
+            return;
+        }
         let cols = self.cols();
         let left = csi.params.nonzero_or(0, 1);
         let right = csi.params.nonzero_or(1, cols).min(cols);

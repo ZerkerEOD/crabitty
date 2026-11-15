@@ -147,11 +147,13 @@ impl TermState {
         }
     }
 
-    /// DECSERA (`CSI Pt ; Pl ; Pb ; Pr $ {`): as DECERA, keeping protected
-    /// cells.
+    /// DECSERA (`CSI Pt ; Pl ; Pb ; Pr $ {`): as DECERA, keeping cells
+    /// protected by DECSCA. Under the ISO model guarded cells are erased:
+    /// only DEC protection binds the selective functions.
     pub(super) fn decsera(&mut self, csi: &Csi<'_>) {
         if let Some(r) = self.rect_params(csi.params, 0) {
-            self.erase_rect(r, true);
+            let sel = !self.iso_protected();
+            self.erase_rect(r, sel);
         }
     }
 

@@ -386,3 +386,40 @@ fn modes_survive_huge_and_odd_parameter_lists() {
     t.advance(b"\x1b[?65535h\x1b[?1049:1h\x1b[?;;h\x1b[?47;47;1047;1049h\x1b[?1049;47l");
     assert!(cur(&t).0 < 2);
 }
+
+#[test]
+fn decscl_level_gates_decslrm_and_decncsm() {
+    // VT510 DECSCL: DECSLRM is a level-4 (VT420) function, DECNCSM level 5.
+    let mut t = term(10, 3);
+    t.advance(b"\x1b[63\"p\x1b[?69h\x1b[3;5s\x1b[?95h");
+    t.advance(b"\x1b[1;1Habcdefghij");
+    assert_eq!(line(&t, 0), "abcdefghij");
+    assert_eq!(t.mode(Mode::Dec(95)), ModeState::Reset);
+    t.advance(b"\x1b[65\"p\x1b[?95h");
+    assert_eq!(t.mode(Mode::Dec(95)), ModeState::Set);
+}
+
+#[test]
+fn decstr_resets_declrmm() {
+    let mut t = term(10, 3);
+    t.advance(b"\x1b[?69h\x1b[!p");
+    assert_eq!(t.mode(Mode::Dec(69)), ModeState::Reset);
+}
+
+#[test]
+fn ris_returns_deccolm_to_80_columns() {
+    let mut t = term(80, 3);
+    t.advance(b"\x1b[?40h\x1b[?3h");
+    assert_eq!(t.size(), Size::new(132, 3));
+    t.drain_events().for_each(drop);
+    t.advance(b"\x1bc");
+    assert_eq!(t.size(), Size::new(80, 3));
+    assert!(
+        t.drain_events()
+            .any(|e| e == Event::SizeChanged { cols: 80, rows: 3 })
+    );
+    // Out-of-band reset keeps the size.
+    t.advance(b"\x1b[?40h\x1b[?3h");
+    t.reset();
+    assert_eq!(t.size(), Size::new(132, 3));
+}

@@ -193,6 +193,8 @@ impl TermState {
                     self.decrc();
                 }
             }
+            // DECNCSM is a VT510 (level 5) feature (VT510 DECSCL, DECNCSM).
+            95 if self.conformance_level < 65 => {}
             2026 => {
                 let was = self.modes.get(Mode::Dec(2026));
                 if self.modes.set(Mode::Dec(2026), on) && was != on {
@@ -326,6 +328,28 @@ impl TermState {
         self.protection = Protection::Off;
         self.attr_change_rect = false;
         self.conformance_level = 65;
+    }
+
+    /// RIS, before the reset: a screen that DECCOLM made 132 columns wide
+    /// returns to 80 (VT510 RIS: the power-up column mode; DECCOLM reset is
+    /// 80 columns). The embedder learns of it through `Event::SizeChanged`.
+    /// Only the in-band RIS does this; `Terminal::reset` keeps the size.
+    pub(super) fn ris_column_mode(&mut self) {
+        if self.modes.get(Mode::Dec(3)) && self.cols() != 80 {
+            let size = crate::config::clamp_size(Size::new(80, self.rows()));
+            self.resize(size);
+            self.emit(Event::SizeChanged {
+                cols: size.cols,
+                rows: size.rows,
+            });
+        }
+    }
+
+    /// DECSTR, the WP-term-b part: DECLRMM is reset (the left/right margins
+    /// are already full, VT510 DECSTR "margins: full screen"); xterm's DECSTR
+    /// resets it as well (esctest2 `DECSET_DECLRMM_ModeResetByDECSTR`).
+    pub(super) fn soft_reset_modes(&mut self) {
+        self.modes.set(Mode::Dec(69), false);
     }
 }
 

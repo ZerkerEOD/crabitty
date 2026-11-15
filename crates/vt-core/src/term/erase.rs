@@ -75,12 +75,16 @@ impl TermState {
 
     /// DECSED (`CSI ? Ps J`): as ED, keeping cells protected by DECSCA.
     pub(super) fn decsed(&mut self, csi: &Csi<'_>) {
-        self.erase_display(csi.params.get(0).unwrap_or(0), true);
+        // Only DEC protection binds DECSED; guarded (SPA) cells under the
+        // ISO model are erased (xterm ctlseqs distinguishes the two).
+        let sel = !self.iso_protected();
+        self.erase_display(csi.params.get(0).unwrap_or(0), sel);
     }
 
     /// DECSEL (`CSI ? Ps K`): as EL, keeping protected cells.
     pub(super) fn decsel(&mut self, csi: &Csi<'_>) {
-        self.erase_line(csi.params.get(0).unwrap_or(0), true);
+        let sel = !self.iso_protected();
+        self.erase_line(csi.params.get(0).unwrap_or(0), sel);
     }
 
     /// ECH (ECMA-48 8.3.38): erase n cells from the cursor, not past the

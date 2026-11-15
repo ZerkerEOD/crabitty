@@ -282,3 +282,13 @@ fn decscusr_shapes() {
     let t = with(5, 2, "\x1b[4 q\x1b[7 q");
     assert_eq!(t.cursor().shape, CursorShape::Underline);
 }
+
+#[test]
+fn selective_erase_ignores_iso_guard() {
+    // Only DEC protection binds DECSED, DECSEL and DECSERA; guarded (SPA)
+    // characters are erased by them (xterm ctlseqs keeps the models apart).
+    for seq in ["\x1b[?2K", "\x1b[?2J", "\x1b[${"] {
+        let t = with(6, 1, &format!("\x1bVab\x1bW{seq}"));
+        assert_eq!(line(&t, 0), "", "{seq:?}");
+    }
+}
