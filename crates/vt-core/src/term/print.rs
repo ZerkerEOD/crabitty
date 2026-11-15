@@ -21,10 +21,8 @@ use crate::unicode::{self, GraphemeState};
 
 /// Grapheme state after any printable ASCII character: ASCII is
 /// `Grapheme_Cluster_Break` Other whatever came before (UAX #29).
-fn ascii_state() -> GraphemeState {
-    let mut s = GraphemeState::START;
-    let _ = s.continues('a');
-    s
+const fn ascii_state() -> GraphemeState {
+    GraphemeState::AFTER_PLAIN
 }
 
 /// DEC Special Graphics (VT100 User Guide table 3-9, "Special Graphics
@@ -362,12 +360,11 @@ impl TermState {
         }
         // The first byte may join the previous cluster (after a Prepend,
         // UAX #29 GB9b); let the general path decide.
-        if let Some((_, _, prev)) = self.last_print {
-            let mut s = prev;
-            if s.continues(char::from(first)) {
-                self.print_char(char::from(first));
-                bytes = &bytes[1..];
-            }
+        if let Some((_, _, prev)) = self.last_print
+            && prev.joins_plain()
+        {
+            self.print_char(char::from(first));
+            bytes = &bytes[1..];
         }
         let awm = self.awm();
         while !bytes.is_empty() {

@@ -271,6 +271,13 @@ impl GraphemeState {
     /// [`GraphemeState::START`]). Allocation-free and total: any `char` in any
     /// state.
     pub fn continues(&mut self, c: char) -> bool {
+        // Printable ASCII is plain (GCB Other, not ExtPict, InCB None) and
+        // needs no table read.
+        if (' '..='~').contains(&c) {
+            let join = self.joins_plain();
+            *self = Self::AFTER_PLAIN;
+            return join;
+        }
         self.continues_with(props(c))
     }
 
