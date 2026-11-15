@@ -1,0 +1,58 @@
+schema = 1
+id = "osc/palette-set-query"
+description = """OSC 4 sets palette entries from X11 colour strings (rgb:h/h/h scaled, #rgb most significant bits) and answers '?' with rgb:rrrr/gggg/bbbb using the request's terminator; OSC 104 restores an entry. xterm ctlseqs OSC 4, OSC 104; Xlib XParseColor colour strings."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, X11 colour strings, RFC 3986, RFC 4648, RFC 8089, the OSC 8 hyperlink specification, the semantic-prompts proposal); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["osc", "palette", "color-query"]
+oracle = true
+
+# Known divergences (allow-list candidates): at 'q-st' the oracle scales '#abc' to
+# aaaa/bbbb/cccc, but X11 colour strings make '#' digits the most significant bits
+# ('#3a7' = '#3000a0007000'), so vt-core reports a0a0/b0b0/c0c0. At 'reset' the
+# reply is the theme's palette entry, which differs between the two engines.
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e]4;1;rgb:12/34/56\x07\e]4;1;?\x07   <- checkpoint q-bel
+#   \e]4;2;#abc\e\\\e]4;2;?\e\\   <- checkpoint q-st
+#   \e]4;3;rgb:f/8/0;4;#ffff00000000\x07\e]4;3;?;4;?\x07   <- checkpoint q-multi
+#   \e]104;1\x07\e]4;1;?\x07   <- checkpoint reset
+
+[[event]]
+at = 27
+kind = "checkpoint"
+name = "q-bel"
+
+[[event]]
+at = 48
+kind = "checkpoint"
+name = "q-st"
+
+[[event]]
+at = 92
+kind = "checkpoint"
+name = "q-multi"
+
+[[event]]
+at = 108
+kind = "checkpoint"
+name = "reset"
+
+[[expect]]
+at = "q-bel"
+what = "reply"
+value = "\\e]4;1;rgb:1212/3434/5656\\x07"
+spec = "xterm ctlseqs OSC 4 query; reply uses the request's terminator"
+
+[[expect]]
+at = "q-multi"
+what = "reply"
+value = "\\e]4;3;rgb:ffff/8888/0000\\x07\\e]4;4;rgb:ffff/0000/0000\\x07"
+spec = "xterm ctlseqs OSC 4 with several pairs; X11 rgb: scaling"
+
+[[expect]]
+at = "reset"
+what = "reply-prefix"
+value = "\\e]4;1;rgb:"
+spec = "xterm ctlseqs OSC 104 restores the entry (value is the theme's)"

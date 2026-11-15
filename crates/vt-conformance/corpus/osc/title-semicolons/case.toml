@@ -1,0 +1,35 @@
+schema = 1
+id = "osc/title-semicolons"
+description = """OSC 2 takes everything after the first ';' as the title, semicolons included; OSC 1 sets only the icon title. xterm ctlseqs 'OSC Ps ; Pt ST'."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, X11 colour strings, RFC 3986, RFC 4648, RFC 8089, the OSC 8 hyperlink specification, the semantic-prompts proposal); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["osc", "title"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e]2;a;b;c\e\\   <- checkpoint semi
+#   \e]1;icon\x07   <- checkpoint icon
+
+[[event]]
+at = 11
+kind = "checkpoint"
+name = "semi"
+
+[[event]]
+at = 20
+kind = "checkpoint"
+name = "icon"
+
+[[expect]]
+at = "semi"
+what = "title"
+value = "a;b;c"
+spec = "xterm ctlseqs OSC 2"
+
+[[expect]]
+at = "icon"
+what = "title"
+value = "a;b;c"
+spec = "xterm ctlseqs OSC 1 changes the icon name only"

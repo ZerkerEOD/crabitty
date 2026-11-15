@@ -1,0 +1,35 @@
+schema = 1
+id = "reports/xtwinops-size"
+description = """XTWINOPS 18 and 19 report the text area and screen size in characters (CSI 8 ; rows ; cols t and CSI 9 ; rows ; cols t). xterm ctlseqs 'CSI Ps ; Ps ; Ps t'."""
+cols = 12
+rows = 5
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, X11 colour strings, RFC 3986, RFC 4648, RFC 8089, the OSC 8 hyperlink specification, the semantic-prompts proposal); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["reports", "xtwinops"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[18t   <- checkpoint text-area
+#   \e[19t   <- checkpoint screen
+
+[[event]]
+at = 5
+kind = "checkpoint"
+name = "text-area"
+
+[[event]]
+at = 10
+kind = "checkpoint"
+name = "screen"
+
+[[expect]]
+at = "text-area"
+what = "reply"
+value = "\\e[8;5;12t"
+spec = "xterm ctlseqs XTWINOPS 18"
+
+[[expect]]
+at = "screen"
+what = "reply"
+value = "\\e[9;5;12t"
+spec = "xterm ctlseqs XTWINOPS 19"

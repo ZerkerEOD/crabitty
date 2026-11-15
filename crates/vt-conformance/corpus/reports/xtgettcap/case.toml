@@ -1,0 +1,32 @@
+schema = 1
+id = "reports/xtgettcap"
+description = """XTGETTCAP answers Co (colors) with DCS 1 + r 436F=323536 ST and an unknown capability with DCS 0 + r ST. xterm ctlseqs 'Request Termcap/Terminfo String (XTGETTCAP)'."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, X11 colour strings, RFC 3986, RFC 4648, RFC 8089, the OSC 8 hyperlink specification, the semantic-prompts proposal); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["reports", "dcs", "xtgettcap"]
+oracle = true
+
+# Known divergence (allow-list candidate): at 'unknown' the oracle sends nothing;
+# xterm ctlseqs XTGETTCAP and vt-core spec section 4 answer DCS 0 + r ST.
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \eP+q436F\e\\   <- checkpoint colors
+#   \eP+q7A7A\e\\   <- checkpoint unknown
+
+[[event]]
+at = 10
+kind = "checkpoint"
+name = "colors"
+
+[[event]]
+at = 20
+kind = "checkpoint"
+name = "unknown"
+
+[[expect]]
+at = "colors"
+what = "reply"
+value = "\\eP1+r436F=323536\\e\\\\"
+spec = "xterm ctlseqs XTGETTCAP Co"
