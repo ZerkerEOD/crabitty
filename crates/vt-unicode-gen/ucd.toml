@@ -1,0 +1,54 @@
+# Pinned Unicode Character Database files for the vt-core Unicode tables
+# (docs/specs/vt-core.md section 10, ADR 0124). Committed; the files are not.
+#
+# `cargo run -p hermitty-vt-unicode-gen -- fetch` downloads each entry from
+# `base_url` into the user cache directory and checks size and SHA-256 against
+# the pins below. `generate` and `check` re-check every cached file before use
+# and never touch the network.
+#
+# Source: https://www.unicode.org/Public/18.0.0/ ("final data files for
+# version 18.0.0", ucd/ReadMe.txt). Pins recorded 2026-11-15 from that origin.
+# The data files are under the Unicode License v3 (UNICODE-LICENSE.txt in this
+# directory; SPDX Unicode-3.0, on the deny.toml allow-list).
+#
+# Upgrading is a deliberate change: edit `version`, `base_url` and every pin,
+# re-fetch, regenerate, bump vt-core's UNICODE_VERSION and CONFORMANCE_REV, and
+# record the reason in the pull request.
+
+version = "18.0.0"
+base_url = "https://www.unicode.org/Public/18.0.0/"
+
+[[file]]
+path = "ucd/EastAsianWidth.txt"
+size = 204705
+sha256 = "a0cf29eacd00cfcaec4381c6b7c281685f18dbb4e7ff82b4076ccb342ca839aa"
+
+[[file]]
+path = "ucd/extracted/DerivedGeneralCategory.txt"
+size = 282143
+sha256 = "d6b151d2d40ee9b1876d26f417980f45ffae47b6055ccf7203cb31f07a030f94"
+
+[[file]]
+path = "ucd/DerivedCoreProperties.txt"
+size = 1159889
+sha256 = "09c928886a178fcafd93c29e4bd59073a058e5a100b716d425cb563ab50f68c9"
+
+[[file]]
+path = "ucd/auxiliary/GraphemeBreakProperty.txt"
+size = 100009
+sha256 = "0839dcb79e4ac639ecd538b1abf7c9d22e3f9dd265b7e182d33627aa4d75b45a"
+
+[[file]]
+path = "ucd/auxiliary/GraphemeBreakTest.txt"
+size = 137090
+sha256 = "b0cf047ee94485bbdc846de2b902f5f8a815f6b674f9d04223cddadd91c9df31"
+
+[[file]]
+path = "ucd/emoji/emoji-data.txt"
+size = 108719
+sha256 = "80d00f8e616a0ef27fd6b8de3b758c06383b5d917e2977709578e68baf733bf1"
+
+[[file]]
+path = "emoji/emoji-test.txt"
+size = 671655
+sha256 = "8f3735cda1f92a779d78af67cf86066bb1f07143dc22f2ac29394d9bc57ab21a"

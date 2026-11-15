@@ -515,6 +515,17 @@ name = "hermitty-vt-core"
 version = "0.0.0"
 
 [[package]]
+name = "hermitty-vt-unicode-gen"
+version = "0.0.0"
+dependencies = [
+ "hermitty-brand",
+ "serde",
+ "sha2",
+ "toml",
+ "ureq",
+]
+
+[[package]]
 name = "http"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
