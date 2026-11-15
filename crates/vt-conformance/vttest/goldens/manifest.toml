@@ -1,0 +1,233 @@
+# vttest golden snapshots (ADR 0118; spec docs/specs/vt-core.md section 13 item 2).
+#
+# Each menu directory holds one file per pause, captured by
+#   cargo run -p hermitty-vt-conformance -- vttest bless --engine oracle
+# Goldens generated from an engine are CANDIDATES. `reviewed` lists the pauses a
+# person compared with vttest's on-screen description (`vttest review`); a menu is
+# `REVIEWED` only when every pause is listed. A `[[menu.rebless]]` entry records a
+# screen replaced from another engine (`vttest bless --pause`) and why the
+# original was wrong, with the specification reference.
+#
+# The screens contain text that vttest prints (vttest is MIT-X11 licensed,
+# Copyright 1996-2025 Thomas E. Dickey; Copyright 1983-1985 Per Lindberg).
+# vttest itself is never copied here; it is fetched and built by fetch-externals.
+
+[[menu]]
+id = 1
+pauses = 7
+source = "ghostty-vt 1.0.1 (wasm)"
+status = "REVIEWED"
+reviewed_by = "exit-hardening review 2026-11-15"
+notes = "Every screen matches vttest's on-screen description."
+reviewed = [1, 2, 3, 4, 5, 6, 7]
+
+[[menu]]
+id = 2
+pauses = 16
+source = "ghostty-vt 1.0.1 (wasm)"
+status = "REVIEWED"
+reviewed_by = "exit-hardening review 2026-11-15"
+notes = "Every screen matches vttest's description; DECSCNM (light background) is a mode, not in the golden format."
+reviewed = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+
+[[menu]]
+id = 3
+pauses = 11
+source = "ghostty-vt 1.0.1 (wasm)"
+status = "UNREVIEWED"
+reviewed_by = "exit-hardening review 2026-11-15"
+notes = "Pauses 8 and 9 stay unreviewed: the cell after '127: (' depends on what SS2/SS3 do across an ignored DEL, which no DEC document settles. Pause 6's GR halves are U+FFFD because vttest (LC_ALL=C) sends raw 8-bit bytes and vt-core decodes UTF-8 only (spec section 3)."
+reviewed = [1, 2, 3, 4, 5, 6, 7, 10, 11]
+
+[[menu.rebless]]
+pause = 2
+source = "vt-core"
+reason = "The oracle stores DEL (0x7F) as a cell, shifting the G1 column of every 0x60-0x7F row, and shows 0x5F of DEC Special Graphics as '_'. DEL is ignored (VT510 C0 table; spec section 3) and 5/15 of DEC Special Graphics is blank (VT100 User Guide table 3-9)."
+
+[[menu.rebless]]
+pause = 4
+source = "vt-core"
+reason = "vttest designates ESC - A (96-character ISO Latin-1 supplemental, 'Character set A (ISO Latin-1)') into G1-G3; the oracle maps it as the 94-character United Kingdom set. vt-core maps 0x21-0x7E to U+00A1-U+00FE (ECMA-35 96-sets; VT510 SCS). The GR halves are raw 8-bit bytes, invalid UTF-8, so U+FFFD in both engines (spec section 3: input is UTF-8)."
+
+[[menu.rebless]]
+pause = 6
+source = "vt-core"
+reason = "vttest designates ESC - A (96-character ISO Latin-1 supplemental, 'Character set A (ISO Latin-1)') into G1-G3; the oracle maps it as the 94-character United Kingdom set. vt-core maps 0x21-0x7E to U+00A1-U+00FE (ECMA-35 96-sets; VT510 SCS). The GR halves are raw 8-bit bytes, invalid UTF-8, so U+FFFD in both engines (spec section 3: input is UTF-8)."
+
+[[menu.rebless]]
+pause = 8
+source = "vt-core"
+reason = "SS2/SS3 with G2/G3 = ISO Latin-1 (96-set): the oracle prints the GL code unmapped and stores DEL as a cell; vt-core maps 0x20-0x7E through the 96-set (ECMA-35 single shifts; VT510 SS2/SS3). The cell after '127: (' is unverified: DEL is ignored, so the pending single shift applies to the ')' that follows."
+
+[[menu.rebless]]
+pause = 9
+source = "vt-core"
+reason = "SS2/SS3 with G2/G3 = ISO Latin-1 (96-set): the oracle prints the GL code unmapped and stores DEL as a cell; vt-core maps 0x20-0x7E through the 96-set (ECMA-35 single shifts; VT510 SS2/SS3). The cell after '127: (' is unverified: DEL is ignored, so the pending single shift applies to the ')' that follows."
+
+[[menu]]
+id = 4
+pauses = 7
+source = "ghostty-vt 1.0.1 (wasm)"
+status = "UNREVIEWED"
+reviewed_by = "exit-hardening review 2026-11-15"
+notes = "Text only (line attributes are not in the golden format). Pauses 5 and 6 stay unreviewed: the box's right border on double-width rows lands beyond column 40 in both engines (vt-core does not confine the cursor to the left half of a DECDWL/DECDHL row)."
+reviewed = [1, 2, 3, 4, 7]
+
+[[menu]]
+id = 6
+pauses = 18
+source = "ghostty-vt 1.0.1 (wasm)"
+status = "UNREVIEWED"
+reviewed_by = "exit-hardening review 2026-11-15"
+notes = "Pauses 5 and 6 stay unreviewed: the rig types a raw CR for RETURN, so vttest reports '<13> Not expected' under LNM (vt-core's key encoder would send CR LF, spec section 9). Pause 16 stays unreviewed: DECREQTPARM is not implemented (not in the Phase 1 set). No answerback (ENQ) is configured."
+reviewed = [1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18]
+
+[[menu.rebless]]
+pause = 10
+source = "vt-core"
+reason = "DA1 and DA2 report config::Identity (spec section 4 'Reports'): CSI ? 65;1;6;22;28 c and CSI > 61;rev;0 c. The oracle's VT220-class answers describe the oracle, not this engine's configured identity."
+
+[[menu.rebless]]
+pause = 12
+source = "vt-core"
+reason = "DA1 and DA2 report config::Identity (spec section 4 'Reports'): CSI ? 65;1;6;22;28 c and CSI > 61;Pv;0 c. The oracle's VT220-class answers describe the oracle, not this engine's configured identity. The conformance harness pins Pv to 0 (conformance_config) so this screen does not change with every CONFORMANCE_REV bump; only the Pv digits differ from the reviewed screen."
+
+[[menu]]
+id = 7
+pauses = 4
+source = "ghostty-vt 1.0.1 (wasm)"
+status = "UNREVIEWED"
+reviewed_by = "exit-hardening review 2026-11-15"
+notes = "Pause 2 stays unreviewed: VT52 graphics mode is not planned (spec section 11). Pause 3 stays unreviewed: vttest expects DECSCL and S8C1T to be ignored after ESC < (VT510 DECANM: 'Exit VT52 mode. Enter VT100 mode'); vt-core keeps its conformance level and honours DECSCL at every level, as esctest2's xterm profile requires."
+reviewed = [1, 4]
+
+[[menu.rebless]]
+pause = 1
+source = "vt-core"
+reason = "The oracle has no VT52 mode (DECANM reset): it prints the VT52 escapes' operands as text. vt-core implements VT52 mode (VT100 User Guide, VT52 compatible mode; spec section 3)."
+
+[[menu.rebless]]
+pause = 2
+source = "vt-core"
+reason = "The oracle has no VT52 mode (DECANM reset): it prints the VT52 escapes' operands as text. vt-core implements VT52 mode (VT100 User Guide, VT52 compatible mode; spec section 3)."
+
+[[menu.rebless]]
+pause = 3
+source = "vt-core"
+reason = "The oracle has no VT52 mode (DECANM reset): it prints the VT52 escapes' operands as text. vt-core implements VT52 mode (VT100 User Guide, VT52 compatible mode; spec section 3)."
+
+[[menu]]
+id = 8
+pauses = 15
+source = "ghostty-vt 1.0.1 (wasm)"
+status = "REVIEWED"
+reviewed_by = "exit-hardening review 2026-11-15"
+notes = "Every screen matches vttest's description."
+reviewed = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+
+[[menu]]
+id = 9
+pauses = 41
+source = "ghostty-vt 1.0.1 (wasm)"
+status = "UNREVIEWED"
+reviewed_by = "exit-hardening review 2026-11-15"
+notes = "Reviewed: the double-width items (VT510 DECDWL) and the menu screens; the other pauses are unreviewed."
+reviewed = [14, 15, 16, 30, 32, 33, 35, 36, 37]
+
+[[menu.rebless]]
+pause = 15
+source = "vt-core"
+reason = "DECDWL makes the line double width and 'all characters to the right of the screen's center are lost' (VT510 DECDWL); vt-core keeps cols/2 characters, the oracle keeps the whole row. vttest's item 8 text calls losing the right half a 'misfeature'; vt-core follows the DEC manual (spec section 1: the spec wins)."
+
+[[menu.rebless]]
+pause = 16
+source = "vt-core"
+reason = "DECDWL makes the line double width and 'all characters to the right of the screen's center are lost' (VT510 DECDWL); vt-core keeps cols/2 characters, the oracle keeps the whole row. vttest's item 8 text calls losing the right half a 'misfeature'; vt-core follows the DEC manual (spec section 1: the spec wins)."
+
+[[menu.rebless]]
+pause = 32
+source = "vt-core"
+reason = "DECDWL makes the line double width and 'all characters to the right of the screen's center are lost' (VT510 DECDWL); vt-core keeps cols/2 characters, the oracle keeps the whole row. vttest's item 8 text calls losing the right half a 'misfeature'; vt-core follows the DEC manual (spec section 1: the spec wins)."
+
+[[menu.rebless]]
+pause = 33
+source = "vt-core"
+reason = "DECDWL makes the line double width and 'all characters to the right of the screen's center are lost' (VT510 DECDWL); vt-core keeps cols/2 characters, the oracle keeps the whole row. vttest's item 8 text calls losing the right half a 'misfeature'; vt-core follows the DEC manual (spec section 1: the spec wins)."
+
+[[menu.rebless]]
+pause = 35
+source = "vt-core"
+reason = "DECDWL makes the line double width and 'all characters to the right of the screen's center are lost' (VT510 DECDWL); vt-core keeps cols/2 characters, the oracle keeps the whole row. vttest's item 8 text calls losing the right half a 'misfeature'; vt-core follows the DEC manual (spec section 1: the spec wins)."
+
+[[menu.rebless]]
+pause = 36
+source = "vt-core"
+reason = "DECDWL makes the line double width and 'all characters to the right of the screen's center are lost' (VT510 DECDWL); vt-core keeps cols/2 characters, the oracle keeps the whole row. vttest's item 8 text calls losing the right half a 'misfeature'; vt-core follows the DEC manual (spec section 1: the spec wins)."
+
+[[menu]]
+id = 10
+pauses = 11
+source = "ghostty-vt 1.0.1 (wasm)"
+status = "REVIEWED"
+reviewed_by = "exit-hardening review 2026-11-15"
+notes = "Every screen matches vttest's description."
+reviewed = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+
+[[menu]]
+id = 11
+pauses = 103
+source = "ghostty-vt 1.0.1 (wasm)"
+status = "UNREVIEWED"
+reviewed_by = "exit-hardening review 2026-11-15"
+notes = "Reviewed: DECSCA with DECSED/DECSEL, CHT after DECSTR, SL/SR/SU. Pause 17 (soft-wrap flag policy) and 63/70 (DCH on double-width lines) stay unreviewed; the rest of menu 11 is unreviewed."
+reviewed = [16, 31, 79, 81, 83, 96, 98, 100]
+
+[[menu.rebless]]
+pause = 17
+source = "vt-core"
+reason = "Same visible screen. vt-core keeps the soft-wrap flag of rows that ECH/ICH/DCH changed without erasing to the last column (vttest filled them with 81 characters each); the oracle clears it. The flag has no DEC equivalent; vt-core policy, recorded here so regressions show."
+
+[[menu.rebless]]
+pause = 31
+source = "vt-core"
+reason = "Menu 11.1.6 (DECSTR) runs earlier in this script, and DECSTR resets DECAWM (VT510 DECSTR table: 'Autowrap: No autowrap'), so the tab rows do not wrap; the oracle keeps autowrap after DECSTR (its recorded deviation in corpus/oracle-deviations.toml)."
+
+[[menu.rebless]]
+pause = 63
+source = "vt-core"
+reason = "DCH on double-width lines under BCE. Neither engine confines editing to the left half of a DECDWL line: vt-core shifts in cells from the invisible right half (default background at the visible right edge), the oracle ignores DECDWL. Recorded from vt-core to catch regressions; not a reviewed result (open item: DWL margins)."
+
+[[menu.rebless]]
+pause = 70
+source = "vt-core"
+reason = "DCH on double-width lines under BCE. Neither engine confines editing to the left half of a DECDWL line: vt-core shifts in cells from the invisible right half (default background at the visible right edge), the oracle ignores DECDWL. Recorded from vt-core to catch regressions; not a reviewed result (open item: DWL margins)."
+
+[[menu.rebless]]
+pause = 79
+source = "vt-core"
+reason = "SL, SR and SU: the oracle does not implement SL/SR (ECMA-48 8.3.121, 8.3.135) and scrolls differently for SU; vt-core produces the centred vertical column (SL/SR) and the top-row line (SU) that vttest describes."
+
+[[menu.rebless]]
+pause = 81
+source = "vt-core"
+reason = "SL, SR and SU: the oracle does not implement SL/SR (ECMA-48 8.3.121, 8.3.135) and scrolls differently for SU; vt-core produces the centred vertical column (SL/SR) and the top-row line (SU) that vttest describes."
+
+[[menu.rebless]]
+pause = 83
+source = "vt-core"
+reason = "SL, SR and SU: the oracle does not implement SL/SR (ECMA-48 8.3.121, 8.3.135) and scrolls differently for SU; vt-core produces the centred vertical column (SL/SR) and the top-row line (SU) that vttest describes."
+
+[[menu.rebless]]
+pause = 96
+source = "vt-core"
+reason = "SL, SR and SU: the oracle does not implement SL/SR (ECMA-48 8.3.121, 8.3.135) and scrolls differently for SU; vt-core produces the centred vertical column (SL/SR) and the top-row line (SU) that vttest describes."
+
+[[menu.rebless]]
+pause = 98
+source = "vt-core"
+reason = "SL, SR and SU: the oracle does not implement SL/SR (ECMA-48 8.3.121, 8.3.135) and scrolls differently for SU; vt-core produces the centred vertical column (SL/SR) and the top-row line (SU) that vttest describes."
+
+[[menu.rebless]]
+pause = 100
+source = "vt-core"
+reason = "SU (ECMA-48 8.3.147): the oracle scrolls differently; vt-core produces the top-row line of *'s that vttest describes (as pause 83, the BCE variant)."

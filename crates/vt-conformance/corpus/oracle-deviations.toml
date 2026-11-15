@@ -1,0 +1,289 @@
+# Where the oracle (libghostty-vt 1.0.1 wasm) does not meet a corpus case's
+# specification expectation (`[[expect]]` in case.toml). Found by
+#   cargo run -p hermitty-vt-conformance -- expect --engine oracle
+#
+# Where `diff` compares the field, the same divergence between vt-core and
+# the oracle is on the allow-list (`allow.toml`) with the same citation.
+# Decide from the specifications, never from the oracle's source (ADR 0101).
+#
+# `label` is a prefix of the expectation label printed by `expect`.
+
+[[deviation]]
+case = "parser/can-esc-restart"
+at = "end"
+label = "text row 0"
+observed = "DEL (0x7F) in the ground state is stored in a cell and occupies a column"
+reason = "DEL is not a graphic character. The VT510 manual (Chapter 4, 'DEL 7/15: ignored') and vt-core spec section 3 ('DEL (0x7F) is ignored everywhere') say it is ignored."
+spec = "DEC VT510 Programmer Reference, C0 table (DEL ignored); docs/specs/vt-core.md section 3"
+
+[[deviation]]
+case = "parser/many-params"
+at = "many"
+label = "cell row 1 col 2"
+observed = "a CSI with more than 32 parameters is not dispatched at all"
+reason = "ECMA-48 sets no parameter limit. vt-core's policy (spec section 3, section 7) is to keep the first 32 values and still dispatch, so CUP 2;3;1;1... moves the cursor. This is a policy difference, not an oracle bug."
+spec = "docs/specs/vt-core.md sections 3 and 7; ECMA-48 5.4.2"
+
+[[deviation]]
+case = "unicode/emoji-zwj"
+at = "end"
+label = "cell row 0"
+observed = "with mode 2027 at its default (reset), ZWJ sequences and regional-indicator pairs are not joined into one cluster"
+reason = "vt-core reports grapheme clustering (DEC mode 2027) as permanently set (spec section 4), so clusters follow UAX #29 by default. The oracle meets the same expectations once 2027 is set (case unicode/grapheme-mode-2027)."
+spec = "UAX #29 GB11, GB12, GB13; terminal-unicode-core mode 2027; docs/specs/vt-core.md sections 4 and 14"
+
+[[deviation]]
+case = "unicode/vs16-widening"
+at = "end"
+label = "cell row 0"
+observed = "with mode 2027 reset, U+2764 U+FE0F stays width 1, which shifts every following cell"
+reason = "UTS #51: VS16 selects emoji presentation, which is wide; vt-core widens it (spec section 4) because mode 2027 is permanently set. Same root cause as unicode/emoji-zwj."
+spec = "UTS #51 sections 1.4.3 and 4; docs/specs/vt-core.md section 4"
+
+[[deviation]]
+case = "charset/designation-forms"
+at = "end"
+label = "text row 0"
+observed = "DEC Supplemental Graphics (ESC ( %5) and the 96-character Latin-1 set (ESC - A) are not mapped: 0x41 prints as A"
+reason = "The VT510 programmer reference (Character Sets, SCS) designates DEC Supplemental with `%5` (and `<` for the user-preferred supplemental set) and ISO Latin-1 supplemental as a 96-set with `-A`; GL code 0x41 in that set is U+00C1. vt-core maps them (spec section 4: SCS B, 0, A, <, >)."
+spec = "DEC VT510 Programmer Reference, SCS; ECMA-35 section 14 (96-character sets); docs/specs/vt-core.md section 4"
+
+[[deviation]]
+case = "rect/deccara-decsace"
+at = "rect"
+label = "cell row 1 col 1"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECCARA and DECSACE"
+
+[[deviation]]
+case = "rect/deccara-decsace"
+at = "end"
+label = "cell row"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECCARA and DECSACE"
+
+[[deviation]]
+case = "rect/deccra"
+at = "overlap"
+label = "text row"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECCRA"
+
+[[deviation]]
+case = "rect/deccra"
+at = "end"
+label = "text row 3"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECCRA"
+
+[[deviation]]
+case = "rect/decera-decsera"
+at = "sera"
+label = "text row"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECSERA; DEC STD 070 DECSCA"
+
+[[deviation]]
+case = "rect/decera-decsera"
+at = "end"
+label = "text row 0"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECERA"
+
+[[deviation]]
+case = "rect/decfra"
+at = "filled"
+label = "text row"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECFRA"
+
+[[deviation]]
+case = "rect/decfra"
+at = "filled"
+label = "cell row 1 col 1"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECFRA"
+
+[[deviation]]
+case = "rect/decfra"
+at = "end"
+label = "text row 3"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECFRA"
+
+[[deviation]]
+case = "rect/decrara"
+at = "toggled"
+label = "cell row 0"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECRARA"
+
+[[deviation]]
+case = "rect/decrara"
+at = "end"
+label = "cell row 0 col 2"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECRARA"
+
+[[deviation]]
+case = "rect/origin-mode"
+at = "end"
+label = "text row"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECFRA and DECOM"
+
+[[deviation]]
+case = "sgr/invalid-colours"
+at = "end"
+label = "cell row 0 col 0 fg"
+observed = "38;5;256 is taken as palette index 0 (the value wraps modulo 256)"
+reason = "The 256-colour palette has indices 0..255 (xterm ctlseqs SGR 38;5;Ps); a larger value names no colour. vt-core ignores it and applies the remaining parameters, matching the spec rule that an unusable parameter does not abort the rest (vt-core spec section 7: parameter arithmetic never wraps)."
+spec = "xterm ctlseqs SGR 38/48; docs/specs/vt-core.md section 7"
+
+[[deviation]]
+case = "sgr/invalid-colours"
+at = "end"
+label = "cell row 0 col 1 fg"
+observed = "38;2;1;2;300 is taken as rgb(1,2,44) (the component wraps modulo 256)"
+reason = "ITU T.416 13.1.8 colour components are 0..255 for the 8-bit RGB space xterm uses; 300 is not a component value. vt-core ignores the colour instead of wrapping it."
+spec = "ITU T.416 13.1.8; xterm ctlseqs SGR 38;2"
+
+[[deviation]]
+case = "osc/palette-set-query"
+at = "q-st"
+label = "reply"
+observed = "'#abc' is scaled like an rgb: value (each digit repeated): rgb:aaaa/bbbb/cccc"
+reason = "In the old X11 '#' form the digits are the most significant bits of each channel, not a scaled value: '#abc' is a000/b000/c000 (only rgb:h/h/h is scaled). vt-core keeps 8 bits and reports a0a0/b0b0/c0c0."
+spec = "Xlib XParseColor, 'Color Strings' (#RGB forms: the digits are the most significant bits; rgb:h/h/h is scaled); xterm ctlseqs OSC 4"
+
+[[deviation]]
+case = "osc/palette-set-query"
+at = "reset"
+label = "reply"
+observed = "after OSC 104 ; 1 the entry reads rgb:cccc/6666/6666, the oracle's built-in theme colour 1"
+reason = "OSC 104 restores the theme value, and the two engines ship different themes; the expectation states vt-core's default theme (xterm's default colour 1, #cd0000). Not an oracle bug: a configuration difference."
+spec = "xterm ctlseqs OSC 104 ('reset to the color specified by the corresponding X resource')"
+
+[[deviation]]
+case = "osc/title-stack"
+at = "popped"
+label = "title"
+observed = "XTWINOPS 23 (pop title) has no effect: the title stays 'two'"
+reason = "libghostty-vt 1.0.1 does not implement the XTWINOPS 22/23 title stack; xterm ctlseqs defines push (22) and pop (23), and vt-core implements them (spec section 4 'Titles'). `diff` does not compare titles, so there is no allow-list entry."
+spec = "xterm ctlseqs 'CSI Ps ; Ps ; Ps t', Ps = 22 and 23; docs/specs/vt-core.md section 4 'Titles'"
+
+[[deviation]]
+case = "reports/decrqss"
+at = "aborted"
+label = "reply"
+observed = "a DECRQSS cancelled by CAN before ST is still answered"
+reason = "CAN cancels the control string: ECMA-48 8.3.6 says the preceding data is in error and is ignored, and the DEC parser returns to ground without dispatching it. vt-core answers only complete requests (spec sections 3 and 4)."
+spec = "ECMA-48 8.3.6 CAN; vt100.net DEC ANSI parser (CAN from any state to ground); docs/specs/vt-core.md section 3"
+
+[[deviation]]
+case = "reports/xtgettcap"
+at = "unknown"
+label = "reply"
+observed = "an unknown capability gets no reply"
+reason = "xterm ctlseqs XTGETTCAP answers a name it does not know with DCS 0 + r ST, and vt-core spec section 4 requires it, so a program does not wait for a reply that never comes."
+spec = "xterm ctlseqs 'Request Termcap/Terminfo String (XTGETTCAP)'; docs/specs/vt-core.md section 4"
+
+[[deviation]]
+case = "basic/autowrap"
+at = "end"
+label = "cursor"
+observed = "with DECAWM reset, a character written in the last column leaves a pending wrap (the Last Column Flag set)"
+reason = "DEC STD 070's character-display algorithm sets the Last Column Flag at the margin only when Auto Wrap Mode is on; with it off the next character simply overwrites the last column. vt-core follows it."
+spec = "DEC STD 070 (EL-00070-05, 29-Jun-1990) p. 5-141 insert_or_replace_character; p. 5-140 'If Auto Wrap mode is off, the Active Position will not advance beyond the Right Margin'"
+
+[[deviation]]
+case = "wrap/decawm-off"
+at = "nowrap"
+label = "cursor"
+observed = "with DECAWM reset, a character written in the last column leaves a pending wrap (the Last Column Flag set)"
+reason = "DEC STD 070's character-display algorithm sets the Last Column Flag at the margin only when Auto Wrap Mode is on; with it off the next character simply overwrites the last column. vt-core follows it."
+spec = "DEC STD 070 (EL-00070-05, 29-Jun-1990) p. 5-141 insert_or_replace_character; p. 5-140 'If Auto Wrap mode is off, the Active Position will not advance beyond the Right Margin'"
+
+[[deviation]]
+case = "modes/decstr"
+at = "end"
+label = "mode ?7"
+observed = "DECAWM stays set after DECSTR"
+reason = "The VT510 DECSTR table resets autowrap ('No autowrap'); vt-core follows it. The oracle keeps DECAWM set, which is what xterm does deliberately (xterm(1) 'Do Soft Reset': autowrap according to the autoWrap resource)."
+spec = "DEC VT510 Programmer Reference, DECSTR Table 5-9"
+
+[[deviation]]
+case = "unicode/hangul-jamo-2027"
+at = "end"
+label = "cell row 1"
+observed = "a lone V jamo after CR LF is dropped; 'y' lands in column 0"
+reason = "A lone Hangul medial vowel (V jamo U+1161) at the start of a line: vt-core stores a zero-width code point that cannot join any cluster alone in a one-column cell (docs/specs/vt-core.md section 4 'Grapheme clusters'); the oracle drops it. Neither UAX #29 nor terminal-unicode-core says how a cluster that starts with a zero-width code point is displayed (UAX #29 makes it a cluster of its own: GB4/GB5 after CR LF, GB999); this is a documented policy, listed as an open policy choice in section 15."
+spec = "docs/specs/vt-core.md sections 4 and 15; UAX #29 GB4, GB5, GB999"
+
+[[deviation]]
+case = "unicode/hangul-jamo-2027"
+at = "end"
+label = "cursor"
+observed = "the dropped V jamo takes no column"
+reason = "A lone Hangul medial vowel (V jamo U+1161) at the start of a line: vt-core stores a zero-width code point that cannot join any cluster alone in a one-column cell (docs/specs/vt-core.md section 4 'Grapheme clusters'); the oracle drops it. Neither UAX #29 nor terminal-unicode-core says how a cluster that starts with a zero-width code point is displayed (UAX #29 makes it a cluster of its own: GB4/GB5 after CR LF, GB999); this is a documented policy, listed as an open policy choice in section 15."
+spec = "docs/specs/vt-core.md sections 4 and 15; UAX #29 GB4, GB5, GB999"
+
+[[deviation]]
+case = "unicode/indic-conjuncts-2027"
+at = "end"
+label = "cell row 0"
+observed = "conjunct and spacing-mark clusters are two columns wide"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[deviation]]
+case = "unicode/indic-conjuncts-2027"
+at = "end"
+label = "cursor"
+observed = "the cursor ends at column 9"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[deviation]]
+case = "unicode/skin-tones-2027"
+at = "end"
+label = "cell row 0"
+observed = "U+270C U+1F3FD is one column; 'a' U+1F3FD is split into 'a' and a two-column modifier"
+reason = "U+270C followed by a skin-tone modifier is an emoji modifier sequence, which is displayed as an emoji (two columns); vt-core widens it, the oracle keeps U+270C's one column. emoji-test.txt lists 270C 1F3FD as fully-qualified, so no VS16 is needed for emoji presentation. terminal-unicode-core does not mention emoji modifiers; its section 6.2 makes every emoji presentation two columns. A skin-tone modifier after a letter: since Unicode 11 U+1F3FB..U+1F3FF are Grapheme_Cluster_Break Extend (GraphemeBreakProperty.txt 18.0), so 'a' U+1F3FD is one cluster (GB9) and, in mode 2027, extending it does not move the cursor. The oracle splits the modifier off into a separate two-column cell (the display UTS #51 section 2.4 suggests for a modifier that has no base, but not the segmentation UAX #29 defines)."
+spec = "UTS #51 section 2.4 and ED-13 (emoji modifier sequence), emoji-test.txt 18.0 (270C 1F3FD fully-qualified); terminal-unicode-core section 6.2; UAX #29 GB9 and GraphemeBreakProperty.txt 18.0 (1F3FB..1F3FF ; Extend); terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster)"
+
+[[deviation]]
+case = "unicode/vs16-vs15-2027"
+at = "end"
+label = "cell row 0"
+observed = "VS15 after U+1F600 and VS16 after 'a' are not stored in the cell"
+reason = "A variation selector that does not change the width (VS15 after an emoji-default base, VS16 after a letter) is part of the cluster (UAX #29 GB9) and vt-core keeps it in the cell; the oracle discards it, so the cell text loses a code point. Widths and cursor agree."
+spec = "UAX #29 GB9; terminal-unicode-core sections 6.1 and 6.4 (VS15 does not change the width); docs/specs/vt-core.md section 5 (cluster code points kept in the row side table)"
+
+[[deviation]]
+case = "unicode/zero-width-margins-2027"
+at = "end"
+label = "cell row 2"
+observed = "ZWSP at column 0 and a combining mark after CR are dropped"
+reason = "ZWSP (U+200B) right after CR LF, and a combining mark after CR (the cursor is not just after the previous cluster): vt-core stores a zero-width code point that cannot join any cluster alone in a one-column cell (docs/specs/vt-core.md section 4 'Grapheme clusters'); the oracle drops it. Neither UAX #29 nor terminal-unicode-core says how a cluster that starts with a zero-width code point is displayed (UAX #29 makes it a cluster of its own: GB4/GB5 after CR LF, GB999); this is a documented policy, listed as an open policy choice in section 15."
+spec = "docs/specs/vt-core.md sections 4 and 15; UAX #29 GB4, GB5, GB999"
+
+[[deviation]]
+case = "unicode/zero-width-margins-2027"
+at = "end"
+label = "cursor"
+observed = "the dropped code points take no column"
+reason = "ZWSP (U+200B) right after CR LF, and a combining mark after CR (the cursor is not just after the previous cluster): vt-core stores a zero-width code point that cannot join any cluster alone in a one-column cell (docs/specs/vt-core.md section 4 'Grapheme clusters'); the oracle drops it. Neither UAX #29 nor terminal-unicode-core says how a cluster that starts with a zero-width code point is displayed (UAX #29 makes it a cluster of its own: GB4/GB5 after CR LF, GB999); this is a documented policy, listed as an open policy choice in section 15."
+spec = "docs/specs/vt-core.md sections 4 and 15; UAX #29 GB4, GB5, GB999"

@@ -1,0 +1,51 @@
+schema = 1
+id = "modes/synchronized-output"
+description = """DEC mode 2026 (synchronized output) is set and reset and reported through DECRQM; text written while it is set is still stored. terminal-wg synchronized output specification."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["modes", "sync"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[?2026habc   <- checkpoint set
+#   \e[?2026$p   <- checkpoint query
+#   \e[?2026l
+
+[[event]]
+at = 11
+kind = "checkpoint"
+name = "set"
+
+[[event]]
+at = 20
+kind = "checkpoint"
+name = "query"
+
+[[expect]]
+at = "set"
+what = "mode"
+mode = "?2026"
+value = "set"
+spec = "synchronized-output spec"
+
+[[expect]]
+at = "set"
+what = "text"
+row = 0
+value = "abc"
+spec = "the engine stores text; only rendering is held"
+
+[[expect]]
+at = "query"
+what = "reply"
+value = "\\e[?2026;1$y"
+spec = "synchronized-output spec: DECRQM reports 1 while set"
+
+[[expect]]
+at = "end"
+what = "mode"
+mode = "?2026"
+value = "reset"
+spec = "synchronized-output spec"

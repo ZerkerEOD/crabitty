@@ -1,9 +1,14 @@
 # Allow-list of intended divergences between our engine and the oracle
-# (ADR 0101, ADR 0118). Empty in Phase 0.
+# (ADR 0101, ADR 0118).
 #
 # Every entry needs a reason and a specification reference. Decide from the
 # specifications (ECMA-48, DEC STD 070, xterm ctlseqs, Kitty docs), never from
 # the oracle's source.
+#
+# Entries are as narrow as the format allows: one case, one checkpoint, and
+# one field path or one cell position (`cell[r,c]`, which covers that cell's
+# text, width and rendition). Where the oracle misses a case's specification
+# expectation the same divergence is in `oracle-deviations.toml`.
 #
 # [[allow]]
 # case = "basic/wide-chars"
@@ -11,3 +16,973 @@
 # field = "cell[1,5]"       # prefix of the divergence field path
 # reason = "..."
 # spec = "Unicode UAX #11, ..."
+
+[[allow]]
+case = "basic/autowrap"
+checkpoint = "end"
+field = "cursor.pending_wrap"
+reason = "With DECAWM reset a character written in the last column does not set the Last Column Flag, so no wrap is pending; the oracle reports one."
+spec = "DEC STD 070 (EL-00070-05) p. 5-141 insert_or_replace_character: the flag is set only 'if (auto wrap mode == WRAP ON)'; VT510 DECAWM"
+
+[[allow]]
+case = "charset/designation-forms"
+checkpoint = "end"
+field = "cell[0,3]"
+reason = "The oracle does not map DEC Supplemental (ESC ( %5) or the 96-character Latin-1 set (ESC - A); 0x41 there is U+00C1, as vt-core prints."
+spec = "DEC VT510 Programmer Reference, SCS; ECMA-35 section 14 (96-character sets); docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "charset/designation-forms"
+checkpoint = "end"
+field = "cell[0,4]"
+reason = "The oracle does not map DEC Supplemental (ESC ( %5) or the 96-character Latin-1 set (ESC - A); 0x41 there is U+00C1, as vt-core prints."
+spec = "DEC VT510 Programmer Reference, SCS; ECMA-35 section 14 (96-character sets); docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "modes/decstr"
+checkpoint = "end"
+field = "mode Dec(7)"
+reason = "DECSTR resets DECAWM to 'No autowrap'; the oracle keeps it set, as xterm does on purpose (xterm(1) 'Do Soft Reset': autowrap per the autoWrap resource)."
+spec = "DEC VT510 Programmer Reference, DECSTR Table 5-9 ('Autowrap DECAWM: No autowrap')"
+
+[[allow]]
+case = "osc/palette-set-query"
+checkpoint = "q-st"
+field = "replies"
+reason = "At q-st the oracle scales '#abc' like rgb: digits (aaaa/bbbb/cccc) where X11 makes them the most significant bits (a0a0/b0b0/c0c0 at 8 bits); at reset the engines ship different theme colours for entry 1."
+spec = "Xlib XParseColor 'Color Strings' (#RGB: most significant bits); xterm ctlseqs OSC 4 and OSC 104"
+
+[[allow]]
+case = "osc/palette-set-query"
+checkpoint = "reset"
+field = "replies"
+reason = "At q-st the oracle scales '#abc' like rgb: digits (aaaa/bbbb/cccc) where X11 makes them the most significant bits (a0a0/b0b0/c0c0 at 8 bits); at reset the engines ship different theme colours for entry 1."
+spec = "Xlib XParseColor 'Color Strings' (#RGB: most significant bits); xterm ctlseqs OSC 4 and OSC 104"
+
+[[allow]]
+case = "parser/can-esc-restart"
+checkpoint = "end"
+field = "cursor.col"
+reason = "DEL (0x7F) in the ground state is ignored; the oracle stores it in a cell, which moves the cursor and every following character one column."
+spec = "DEC VT510 Programmer Reference, C0 table (DEL ignored); vt100.net DEC ANSI parser (DEL ignored in every state); docs/specs/vt-core.md section 3"
+
+[[allow]]
+case = "parser/can-esc-restart"
+checkpoint = "end"
+field = "cell[0,5]"
+reason = "DEL (0x7F) in the ground state is ignored; the oracle stores it in a cell, which moves the cursor and every following character one column."
+spec = "DEC VT510 Programmer Reference, C0 table (DEL ignored); vt100.net DEC ANSI parser (DEL ignored in every state); docs/specs/vt-core.md section 3"
+
+[[allow]]
+case = "parser/can-esc-restart"
+checkpoint = "end"
+field = "cell[0,6]"
+reason = "DEL (0x7F) in the ground state is ignored; the oracle stores it in a cell, which moves the cursor and every following character one column."
+spec = "DEC VT510 Programmer Reference, C0 table (DEL ignored); vt100.net DEC ANSI parser (DEL ignored in every state); docs/specs/vt-core.md section 3"
+
+[[allow]]
+case = "parser/many-params"
+checkpoint = "many"
+field = "cursor.col"
+reason = "A CSI with more than 32 parameters is still dispatched with the first 32 (vt-core policy); the oracle drops it, so CUP 2;3 is not performed."
+spec = "docs/specs/vt-core.md sections 3 and 7 (excess parameters dropped, sequence dispatched); ECMA-48 5.4.2 sets no limit"
+
+[[allow]]
+case = "parser/many-params"
+checkpoint = "many"
+field = "cursor.row"
+reason = "A CSI with more than 32 parameters is still dispatched with the first 32 (vt-core policy); the oracle drops it, so CUP 2;3 is not performed."
+spec = "docs/specs/vt-core.md sections 3 and 7 (excess parameters dropped, sequence dispatched); ECMA-48 5.4.2 sets no limit"
+
+[[allow]]
+case = "parser/many-params"
+checkpoint = "many"
+field = "cell[0,0]"
+reason = "A CSI with more than 32 parameters is still dispatched with the first 32 (vt-core policy); the oracle drops it, so CUP 2;3 is not performed."
+spec = "docs/specs/vt-core.md sections 3 and 7 (excess parameters dropped, sequence dispatched); ECMA-48 5.4.2 sets no limit"
+
+[[allow]]
+case = "parser/many-params"
+checkpoint = "many"
+field = "cell[1,2]"
+reason = "A CSI with more than 32 parameters is still dispatched with the first 32 (vt-core policy); the oracle drops it, so CUP 2;3 is not performed."
+spec = "docs/specs/vt-core.md sections 3 and 7 (excess parameters dropped, sequence dispatched); ECMA-48 5.4.2 sets no limit"
+
+[[allow]]
+case = "parser/many-params"
+checkpoint = "end"
+field = "cell[0,0]"
+reason = "A CSI with more than 32 parameters is still dispatched with the first 32 (vt-core policy); the oracle drops it, so CUP 2;3 is not performed."
+spec = "docs/specs/vt-core.md sections 3 and 7 (excess parameters dropped, sequence dispatched); ECMA-48 5.4.2 sets no limit"
+
+[[allow]]
+case = "parser/many-params"
+checkpoint = "end"
+field = "cell[1,2]"
+reason = "A CSI with more than 32 parameters is still dispatched with the first 32 (vt-core policy); the oracle drops it, so CUP 2;3 is not performed."
+spec = "docs/specs/vt-core.md sections 3 and 7 (excess parameters dropped, sequence dispatched); ECMA-48 5.4.2 sets no limit"
+
+[[allow]]
+case = "recorded/vim-edit"
+checkpoint = "opened"
+field = "replies"
+reason = "vim queries OSC 10/11 colours and XTQMODKEYS (CSI ? 4 m); vt-core answers them (colour queries are on by default; modifyOtherKeys is 2 after vim's CSI > 4 ; 2 m), the oracle rig does not."
+spec = "xterm ctlseqs OSC 10/11 ('?' queries), XTQMODKEYS 'CSI ? Pp m' reply 'CSI > Pp ; Pv m'; docs/specs/vt-core.md section 4 'Reports'"
+
+[[allow]]
+case = "rect/deccara-decsace"
+checkpoint = "rect"
+field = "cell[1,1]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCARA and DECSACE"
+
+[[allow]]
+case = "rect/deccara-decsace"
+checkpoint = "rect"
+field = "cell[1,2]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCARA and DECSACE"
+
+[[allow]]
+case = "rect/deccara-decsace"
+checkpoint = "rect"
+field = "cell[2,1]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCARA and DECSACE"
+
+[[allow]]
+case = "rect/deccara-decsace"
+checkpoint = "rect"
+field = "cell[2,2]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCARA and DECSACE"
+
+[[allow]]
+case = "rect/deccara-decsace"
+checkpoint = "end"
+field = "cell[1,1]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCARA and DECSACE"
+
+[[allow]]
+case = "rect/deccara-decsace"
+checkpoint = "end"
+field = "cell[1,2]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCARA and DECSACE"
+
+[[allow]]
+case = "rect/deccara-decsace"
+checkpoint = "end"
+field = "cell[2,1]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCARA and DECSACE"
+
+[[allow]]
+case = "rect/deccara-decsace"
+checkpoint = "end"
+field = "cell[2,2]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCARA and DECSACE"
+
+[[allow]]
+case = "rect/deccara-decsace"
+checkpoint = "end"
+field = "cell[2,4]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCARA and DECSACE"
+
+[[allow]]
+case = "rect/deccara-decsace"
+checkpoint = "end"
+field = "cell[2,5]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCARA and DECSACE"
+
+[[allow]]
+case = "rect/deccara-decsace"
+checkpoint = "end"
+field = "cell[3,0]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCARA and DECSACE"
+
+[[allow]]
+case = "rect/deccara-decsace"
+checkpoint = "end"
+field = "cell[3,1]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCARA and DECSACE"
+
+[[allow]]
+case = "rect/deccra"
+checkpoint = "overlap"
+field = "cell[1,1]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCRA"
+
+[[allow]]
+case = "rect/deccra"
+checkpoint = "overlap"
+field = "cell[1,2]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCRA"
+
+[[allow]]
+case = "rect/deccra"
+checkpoint = "overlap"
+field = "cell[1,3]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCRA"
+
+[[allow]]
+case = "rect/deccra"
+checkpoint = "overlap"
+field = "cell[2,1]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCRA"
+
+[[allow]]
+case = "rect/deccra"
+checkpoint = "overlap"
+field = "cell[2,2]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCRA"
+
+[[allow]]
+case = "rect/deccra"
+checkpoint = "overlap"
+field = "cell[2,3]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCRA"
+
+[[allow]]
+case = "rect/deccra"
+checkpoint = "end"
+field = "cell[1,1]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCRA"
+
+[[allow]]
+case = "rect/deccra"
+checkpoint = "end"
+field = "cell[1,2]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCRA"
+
+[[allow]]
+case = "rect/deccra"
+checkpoint = "end"
+field = "cell[1,3]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCRA"
+
+[[allow]]
+case = "rect/deccra"
+checkpoint = "end"
+field = "cell[2,1]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCRA"
+
+[[allow]]
+case = "rect/deccra"
+checkpoint = "end"
+field = "cell[2,2]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCRA"
+
+[[allow]]
+case = "rect/deccra"
+checkpoint = "end"
+field = "cell[2,3]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCRA"
+
+[[allow]]
+case = "rect/deccra"
+checkpoint = "end"
+field = "cell[3,4]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCRA"
+
+[[allow]]
+case = "rect/deccra"
+checkpoint = "end"
+field = "cell[3,5]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECCRA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "sera"
+field = "cell[0,2]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "sera"
+field = "cell[0,3]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "sera"
+field = "cell[0,4]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "sera"
+field = "cell[0,5]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "sera"
+field = "cell[1,0]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "sera"
+field = "cell[1,1]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "sera"
+field = "cell[1,2]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "sera"
+field = "cell[1,3]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "sera"
+field = "cell[1,4]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "sera"
+field = "cell[1,5]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "end"
+field = "cell[0,0]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "end"
+field = "cell[0,1]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "end"
+field = "cell[0,2]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "end"
+field = "cell[0,3]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "end"
+field = "cell[0,4]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "end"
+field = "cell[0,5]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "end"
+field = "cell[1,0]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "end"
+field = "cell[1,1]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "end"
+field = "cell[1,2]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "end"
+field = "cell[1,3]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "end"
+field = "cell[1,4]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decera-decsera"
+checkpoint = "end"
+field = "cell[1,5]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECERA and DECSERA; DEC STD 070 DECSCA"
+
+[[allow]]
+case = "rect/decfra"
+checkpoint = "filled"
+field = "cell[1,1]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECFRA"
+
+[[allow]]
+case = "rect/decfra"
+checkpoint = "filled"
+field = "cell[1,2]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECFRA"
+
+[[allow]]
+case = "rect/decfra"
+checkpoint = "filled"
+field = "cell[1,3]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECFRA"
+
+[[allow]]
+case = "rect/decfra"
+checkpoint = "filled"
+field = "cell[2,1]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECFRA"
+
+[[allow]]
+case = "rect/decfra"
+checkpoint = "filled"
+field = "cell[2,2]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECFRA"
+
+[[allow]]
+case = "rect/decfra"
+checkpoint = "filled"
+field = "cell[2,3]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECFRA"
+
+[[allow]]
+case = "rect/decfra"
+checkpoint = "end"
+field = "cell[1,1]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECFRA"
+
+[[allow]]
+case = "rect/decfra"
+checkpoint = "end"
+field = "cell[1,2]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECFRA"
+
+[[allow]]
+case = "rect/decfra"
+checkpoint = "end"
+field = "cell[1,3]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECFRA"
+
+[[allow]]
+case = "rect/decfra"
+checkpoint = "end"
+field = "cell[2,1]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECFRA"
+
+[[allow]]
+case = "rect/decfra"
+checkpoint = "end"
+field = "cell[2,2]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECFRA"
+
+[[allow]]
+case = "rect/decfra"
+checkpoint = "end"
+field = "cell[2,3]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECFRA"
+
+[[allow]]
+case = "rect/decfra"
+checkpoint = "end"
+field = "cell[3,5]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECFRA"
+
+[[allow]]
+case = "rect/decrara"
+checkpoint = "toggled"
+field = "cell[0,0]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECRARA"
+
+[[allow]]
+case = "rect/decrara"
+checkpoint = "toggled"
+field = "cell[0,1]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECRARA"
+
+[[allow]]
+case = "rect/decrara"
+checkpoint = "end"
+field = "cell[0,0]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECRARA"
+
+[[allow]]
+case = "rect/decrara"
+checkpoint = "end"
+field = "cell[0,1]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECRARA"
+
+[[allow]]
+case = "rect/decrara"
+checkpoint = "end"
+field = "cell[0,2]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECRARA"
+
+[[allow]]
+case = "rect/origin-mode"
+checkpoint = "end"
+field = "cell[1,0]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECFRA and DECOM"
+
+[[allow]]
+case = "rect/origin-mode"
+checkpoint = "end"
+field = "cell[1,1]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECFRA and DECOM"
+
+[[allow]]
+case = "rect/origin-mode"
+checkpoint = "end"
+field = "cell[2,5]"
+reason = "libghostty-vt 1.0.1 does not implement this VT420 rectangular-area function and consumes it with no effect; vt-core implements it (spec section 4 Phase 1 set) and meets the case's expectations."
+spec = "DEC VT510 Programmer Reference, DECFRA and DECOM"
+
+[[allow]]
+case = "reports/decrqss"
+checkpoint = "aborted"
+field = "replies"
+reason = "A DECRQSS cancelled by CAN is never completed and gets no reply; the oracle answers it."
+spec = "ECMA-48 8.3.6 CAN; vt100.net DEC ANSI parser (CAN to ground); docs/specs/vt-core.md section 3"
+
+[[allow]]
+case = "reports/device-attributes"
+checkpoint = "da1"
+field = "replies"
+reason = "DA1 is configuration (config::Identity); vt-core's default is CSI ? 65;1;6;22;28 c (VT510-VT525 class, the power-on conformance level; 132 columns, selective erase, ANSI colour, rectangular editing), the oracle's CSI ? 62;22 c."
+spec = "docs/specs/vt-core.md section 4 'Reports' (DA1 default); xterm ctlseqs Primary DA (class 65 'VT510 to VT525', attribute list); DEC VT510 Programmer Reference, DA1 attribute table"
+
+[[allow]]
+case = "reports/device-attributes"
+checkpoint = "end"
+field = "replies"
+reason = "DA2 is configuration (config::Identity); vt-core's default is CSI > 61 ; <CONFORMANCE_REV> ; 0 c (Pp 61 = VT510, consistent with the class-65 DA1 and conformance level; Pv the engine's conformance revision), the oracle's CSI > 1 ; 0 ; 0 c (VT220)."
+spec = "docs/specs/vt-core.md section 4 'Reports' (DA2 default); DEC VT510 Programmer Reference, DA2 ('CSI > 61 ; Pv ; 0 c'); xterm ctlseqs Secondary DA (Pp 61 = VT510)"
+
+[[allow]]
+case = "reports/xtgettcap"
+checkpoint = "unknown"
+field = "replies"
+reason = "An unknown capability is answered with DCS 0 + r ST; the oracle sends nothing."
+spec = "xterm ctlseqs XTGETTCAP; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "sgr/invalid-colours"
+checkpoint = "end"
+field = "cell[0,0]"
+reason = "38;5;256 and 38;2;1;2;300 name no colour; vt-core ignores them, the oracle wraps the value modulo 256."
+spec = "xterm ctlseqs SGR 38/48 (index 0..255); ITU T.416 13.1.8 (8-bit components); docs/specs/vt-core.md section 7"
+
+[[allow]]
+case = "sgr/invalid-colours"
+checkpoint = "end"
+field = "cell[0,1]"
+reason = "38;5;256 and 38;2;1;2;300 name no colour; vt-core ignores them, the oracle wraps the value modulo 256."
+spec = "xterm ctlseqs SGR 38/48 (index 0..255); ITU T.416 13.1.8 (8-bit components); docs/specs/vt-core.md section 7"
+
+[[allow]]
+case = "unicode/emoji-zwj"
+checkpoint = "end"
+field = "cursor.col"
+reason = "vt-core clusters by UAX #29 at all times (mode 2027 permanently set); the oracle does not join ZWJ sequences or flag pairs while 2027 is reset, so its cells and cursor are shifted."
+spec = "UAX #29 GB11, GB12, GB13; UTS #51; docs/specs/vt-core.md section 4 (mode 2027 permanently set)"
+
+[[allow]]
+case = "unicode/emoji-zwj"
+checkpoint = "end"
+field = "cursor.row"
+reason = "vt-core clusters by UAX #29 at all times (mode 2027 permanently set); the oracle does not join ZWJ sequences or flag pairs while 2027 is reset, so its cells and cursor are shifted."
+spec = "UAX #29 GB11, GB12, GB13; UTS #51; docs/specs/vt-core.md section 4 (mode 2027 permanently set)"
+
+[[allow]]
+case = "unicode/emoji-zwj"
+checkpoint = "end"
+field = "row[0].wrapped"
+reason = "vt-core clusters by UAX #29 at all times (mode 2027 permanently set); the oracle does not join ZWJ sequences or flag pairs while 2027 is reset, so its cells and cursor are shifted."
+spec = "UAX #29 GB11, GB12, GB13; UTS #51; docs/specs/vt-core.md section 4 (mode 2027 permanently set)"
+
+[[allow]]
+case = "unicode/emoji-zwj"
+checkpoint = "end"
+field = "cell[0,0]"
+reason = "vt-core clusters by UAX #29 at all times (mode 2027 permanently set); the oracle does not join ZWJ sequences or flag pairs while 2027 is reset, so its cells and cursor are shifted."
+spec = "UAX #29 GB11, GB12, GB13; UTS #51; docs/specs/vt-core.md section 4 (mode 2027 permanently set)"
+
+[[allow]]
+case = "unicode/emoji-zwj"
+checkpoint = "end"
+field = "cell[0,2]"
+reason = "vt-core clusters by UAX #29 at all times (mode 2027 permanently set); the oracle does not join ZWJ sequences or flag pairs while 2027 is reset, so its cells and cursor are shifted."
+spec = "UAX #29 GB11, GB12, GB13; UTS #51; docs/specs/vt-core.md section 4 (mode 2027 permanently set)"
+
+[[allow]]
+case = "unicode/emoji-zwj"
+checkpoint = "end"
+field = "cell[0,4]"
+reason = "vt-core clusters by UAX #29 at all times (mode 2027 permanently set); the oracle does not join ZWJ sequences or flag pairs while 2027 is reset, so its cells and cursor are shifted."
+spec = "UAX #29 GB11, GB12, GB13; UTS #51; docs/specs/vt-core.md section 4 (mode 2027 permanently set)"
+
+[[allow]]
+case = "unicode/emoji-zwj"
+checkpoint = "end"
+field = "cell[0,5]"
+reason = "vt-core clusters by UAX #29 at all times (mode 2027 permanently set); the oracle does not join ZWJ sequences or flag pairs while 2027 is reset, so its cells and cursor are shifted."
+spec = "UAX #29 GB11, GB12, GB13; UTS #51; docs/specs/vt-core.md section 4 (mode 2027 permanently set)"
+
+[[allow]]
+case = "unicode/emoji-zwj"
+checkpoint = "end"
+field = "cell[0,6]"
+reason = "vt-core clusters by UAX #29 at all times (mode 2027 permanently set); the oracle does not join ZWJ sequences or flag pairs while 2027 is reset, so its cells and cursor are shifted."
+spec = "UAX #29 GB11, GB12, GB13; UTS #51; docs/specs/vt-core.md section 4 (mode 2027 permanently set)"
+
+[[allow]]
+case = "unicode/emoji-zwj"
+checkpoint = "end"
+field = "cell[0,7]"
+reason = "vt-core clusters by UAX #29 at all times (mode 2027 permanently set); the oracle does not join ZWJ sequences or flag pairs while 2027 is reset, so its cells and cursor are shifted."
+spec = "UAX #29 GB11, GB12, GB13; UTS #51; docs/specs/vt-core.md section 4 (mode 2027 permanently set)"
+
+[[allow]]
+case = "unicode/emoji-zwj"
+checkpoint = "end"
+field = "cell[1,0]"
+reason = "vt-core clusters by UAX #29 at all times (mode 2027 permanently set); the oracle does not join ZWJ sequences or flag pairs while 2027 is reset, so its cells and cursor are shifted."
+spec = "UAX #29 GB11, GB12, GB13; UTS #51; docs/specs/vt-core.md section 4 (mode 2027 permanently set)"
+
+[[allow]]
+case = "unicode/emoji-zwj"
+checkpoint = "end"
+field = "cell[1,1]"
+reason = "vt-core clusters by UAX #29 at all times (mode 2027 permanently set); the oracle does not join ZWJ sequences or flag pairs while 2027 is reset, so its cells and cursor are shifted."
+spec = "UAX #29 GB11, GB12, GB13; UTS #51; docs/specs/vt-core.md section 4 (mode 2027 permanently set)"
+
+[[allow]]
+case = "unicode/emoji-zwj"
+checkpoint = "end"
+field = "cell[1,2]"
+reason = "vt-core clusters by UAX #29 at all times (mode 2027 permanently set); the oracle does not join ZWJ sequences or flag pairs while 2027 is reset, so its cells and cursor are shifted."
+spec = "UAX #29 GB11, GB12, GB13; UTS #51; docs/specs/vt-core.md section 4 (mode 2027 permanently set)"
+
+[[allow]]
+case = "unicode/grapheme-mode-2027"
+checkpoint = "end"
+field = "replies"
+reason = "DECRQM for mode 2027: vt-core reports 3 (permanently set) because it always clusters; the oracle reports 1 (set) after the explicit DECSET."
+spec = "terminal-unicode-core proposal (mode 2027, DECRPM 3); DEC STD 070 DECRPM; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/vs16-widening"
+checkpoint = "end"
+field = "cursor.col"
+reason = "vt-core widens VS16 emoji presentation and joins the emoji modifier (mode 2027 permanently set); the oracle keeps U+2764 U+FE0F one column wide and splits the modifier while 2027 is reset."
+spec = "UTS #51 sections 1.4.3 (emoji modifier sequences) and 4 (VS16 emoji presentation); UAX #29 GB9; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/vs16-widening"
+checkpoint = "end"
+field = "cell[0,0]"
+reason = "vt-core widens VS16 emoji presentation and joins the emoji modifier (mode 2027 permanently set); the oracle keeps U+2764 U+FE0F one column wide and splits the modifier while 2027 is reset."
+spec = "UTS #51 sections 1.4.3 (emoji modifier sequences) and 4 (VS16 emoji presentation); UAX #29 GB9; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/vs16-widening"
+checkpoint = "end"
+field = "cell[0,1]"
+reason = "vt-core widens VS16 emoji presentation and joins the emoji modifier (mode 2027 permanently set); the oracle keeps U+2764 U+FE0F one column wide and splits the modifier while 2027 is reset."
+spec = "UTS #51 sections 1.4.3 (emoji modifier sequences) and 4 (VS16 emoji presentation); UAX #29 GB9; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/vs16-widening"
+checkpoint = "end"
+field = "cell[0,2]"
+reason = "vt-core widens VS16 emoji presentation and joins the emoji modifier (mode 2027 permanently set); the oracle keeps U+2764 U+FE0F one column wide and splits the modifier while 2027 is reset."
+spec = "UTS #51 sections 1.4.3 (emoji modifier sequences) and 4 (VS16 emoji presentation); UAX #29 GB9; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/vs16-widening"
+checkpoint = "end"
+field = "cell[0,3]"
+reason = "vt-core widens VS16 emoji presentation and joins the emoji modifier (mode 2027 permanently set); the oracle keeps U+2764 U+FE0F one column wide and splits the modifier while 2027 is reset."
+spec = "UTS #51 sections 1.4.3 (emoji modifier sequences) and 4 (VS16 emoji presentation); UAX #29 GB9; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/vs16-widening"
+checkpoint = "end"
+field = "cell[0,4]"
+reason = "vt-core widens VS16 emoji presentation and joins the emoji modifier (mode 2027 permanently set); the oracle keeps U+2764 U+FE0F one column wide and splits the modifier while 2027 is reset."
+spec = "UTS #51 sections 1.4.3 (emoji modifier sequences) and 4 (VS16 emoji presentation); UAX #29 GB9; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/vs16-widening"
+checkpoint = "end"
+field = "cell[0,5]"
+reason = "vt-core widens VS16 emoji presentation and joins the emoji modifier (mode 2027 permanently set); the oracle keeps U+2764 U+FE0F one column wide and splits the modifier while 2027 is reset."
+spec = "UTS #51 sections 1.4.3 (emoji modifier sequences) and 4 (VS16 emoji presentation); UAX #29 GB9; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/vs16-widening"
+checkpoint = "end"
+field = "cell[0,6]"
+reason = "vt-core widens VS16 emoji presentation and joins the emoji modifier (mode 2027 permanently set); the oracle keeps U+2764 U+FE0F one column wide and splits the modifier while 2027 is reset."
+spec = "UTS #51 sections 1.4.3 (emoji modifier sequences) and 4 (VS16 emoji presentation); UAX #29 GB9; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "wrap/decawm-off"
+checkpoint = "nowrap"
+field = "cursor.pending_wrap"
+reason = "With DECAWM reset a character written in the last column does not set the Last Column Flag, so no wrap is pending; the oracle reports one."
+spec = "DEC STD 070 (EL-00070-05) p. 5-141 insert_or_replace_character: the flag is set only 'if (auto wrap mode == WRAP ON)'; VT510 DECAWM"
+
+[[allow]]
+case = "wrap/wide-at-margin"
+checkpoint = "end"
+field = "cell[2,3]"
+reason = "With DECAWM reset, characters at the right margin overwrite the last position; a two-column character cannot fit in the last column alone, so vt-core writes it over the last two columns, where the oracle drops it. No standard defines this case (see the case description); this is vt-core's reading."
+spec = "DEC STD 070 p. 5-140 ('If Auto Wrap mode is off ... Additional graphic characters received will overwrite this position'); VT510 DECAWM; Unicode UAX #11 (width 2)"
+
+[[allow]]
+case = "wrap/wide-at-margin"
+checkpoint = "end"
+field = "cell[2,4]"
+reason = "With DECAWM reset, characters at the right margin overwrite the last position; a two-column character cannot fit in the last column alone, so vt-core writes it over the last two columns, where the oracle drops it. No standard defines this case (see the case description); this is vt-core's reading."
+spec = "DEC STD 070 p. 5-140 ('If Auto Wrap mode is off ... Additional graphic characters received will overwrite this position'); VT510 DECAWM; Unicode UAX #11 (width 2)"
+
+# Mode 2027 Unicode cases (unicode/*-2027): the oracle clusters graphemes once 2027 is
+# set, so these compare vt-core's clustering and widths with it directly. Six of the
+# eleven cases match exactly; the divergences below are explained case by case.
+
+[[allow]]
+case = "unicode/hangul-jamo-2027"
+checkpoint = "end"
+field = "cursor.col"
+reason = "A lone Hangul medial vowel (V jamo U+1161) at the start of a line: vt-core stores a zero-width code point that cannot join any cluster alone in a one-column cell (docs/specs/vt-core.md section 4 'Grapheme clusters'); the oracle drops it. Neither UAX #29 nor terminal-unicode-core says how a cluster that starts with a zero-width code point is displayed (UAX #29 makes it a cluster of its own: GB4/GB5 after CR LF, GB999); this is a documented policy, listed as an open policy choice in section 15."
+spec = "docs/specs/vt-core.md sections 4 and 15; UAX #29 GB4, GB5, GB999"
+
+[[allow]]
+case = "unicode/hangul-jamo-2027"
+checkpoint = "end"
+field = "cell[1,0]"
+reason = "A lone Hangul medial vowel (V jamo U+1161) at the start of a line: vt-core stores a zero-width code point that cannot join any cluster alone in a one-column cell (docs/specs/vt-core.md section 4 'Grapheme clusters'); the oracle drops it. Neither UAX #29 nor terminal-unicode-core says how a cluster that starts with a zero-width code point is displayed (UAX #29 makes it a cluster of its own: GB4/GB5 after CR LF, GB999); this is a documented policy, listed as an open policy choice in section 15."
+spec = "docs/specs/vt-core.md sections 4 and 15; UAX #29 GB4, GB5, GB999"
+
+[[allow]]
+case = "unicode/hangul-jamo-2027"
+checkpoint = "end"
+field = "cell[1,1]"
+reason = "A lone Hangul medial vowel (V jamo U+1161) at the start of a line: vt-core stores a zero-width code point that cannot join any cluster alone in a one-column cell (docs/specs/vt-core.md section 4 'Grapheme clusters'); the oracle drops it. Neither UAX #29 nor terminal-unicode-core says how a cluster that starts with a zero-width code point is displayed (UAX #29 makes it a cluster of its own: GB4/GB5 after CR LF, GB999); this is a documented policy, listed as an open policy choice in section 15."
+spec = "docs/specs/vt-core.md sections 4 and 15; UAX #29 GB4, GB5, GB999"
+
+[[allow]]
+case = "unicode/indic-conjuncts-2027"
+checkpoint = "end"
+field = "cursor.col"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/indic-conjuncts-2027"
+checkpoint = "end"
+field = "cell[0,0]"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/indic-conjuncts-2027"
+checkpoint = "end"
+field = "cell[0,1]"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/indic-conjuncts-2027"
+checkpoint = "end"
+field = "cell[0,2]"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/indic-conjuncts-2027"
+checkpoint = "end"
+field = "cell[0,3]"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/indic-conjuncts-2027"
+checkpoint = "end"
+field = "cell[0,4]"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/indic-conjuncts-2027"
+checkpoint = "end"
+field = "cell[0,5]"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/indic-conjuncts-2027"
+checkpoint = "end"
+field = "cell[0,6]"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/indic-conjuncts-2027"
+checkpoint = "end"
+field = "cell[0,7]"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/indic-conjuncts-2027"
+checkpoint = "end"
+field = "cell[0,8]"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/skin-tones-2027"
+checkpoint = "end"
+field = "cell[0,2]"
+reason = "U+270C followed by a skin-tone modifier is an emoji modifier sequence, which is displayed as an emoji (two columns); vt-core widens it, the oracle keeps U+270C's one column. emoji-test.txt lists 270C 1F3FD as fully-qualified, so no VS16 is needed for emoji presentation. terminal-unicode-core does not mention emoji modifiers; its section 6.2 makes every emoji presentation two columns."
+spec = "UTS #51 section 2.4 and ED-13 (emoji modifier sequence), emoji-test.txt 18.0 (270C 1F3FD fully-qualified); terminal-unicode-core section 6.2"
+
+[[allow]]
+case = "unicode/skin-tones-2027"
+checkpoint = "end"
+field = "cell[0,3]"
+reason = "A skin-tone modifier after a letter: since Unicode 11 U+1F3FB..U+1F3FF are Grapheme_Cluster_Break Extend (GraphemeBreakProperty.txt 18.0), so 'a' U+1F3FD is one cluster (GB9) and, in mode 2027, extending it does not move the cursor. The oracle splits the modifier off into a separate two-column cell (the display UTS #51 section 2.4 suggests for a modifier that has no base, but not the segmentation UAX #29 defines)."
+spec = "UAX #29 GB9 and GraphemeBreakProperty.txt 18.0 (1F3FB..1F3FF ; Extend); terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster)"
+
+[[allow]]
+case = "unicode/skin-tones-2027"
+checkpoint = "end"
+field = "cell[0,4]"
+reason = "A skin-tone modifier after a letter: since Unicode 11 U+1F3FB..U+1F3FF are Grapheme_Cluster_Break Extend (GraphemeBreakProperty.txt 18.0), so 'a' U+1F3FD is one cluster (GB9) and, in mode 2027, extending it does not move the cursor. The oracle splits the modifier off into a separate two-column cell (the display UTS #51 section 2.4 suggests for a modifier that has no base, but not the segmentation UAX #29 defines)."
+spec = "UAX #29 GB9 and GraphemeBreakProperty.txt 18.0 (1F3FB..1F3FF ; Extend); terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster)"
+
+[[allow]]
+case = "unicode/skin-tones-2027"
+checkpoint = "end"
+field = "cell[0,5]"
+reason = "A skin-tone modifier after a letter: since Unicode 11 U+1F3FB..U+1F3FF are Grapheme_Cluster_Break Extend (GraphemeBreakProperty.txt 18.0), so 'a' U+1F3FD is one cluster (GB9) and, in mode 2027, extending it does not move the cursor. The oracle splits the modifier off into a separate two-column cell (the display UTS #51 section 2.4 suggests for a modifier that has no base, but not the segmentation UAX #29 defines)."
+spec = "UAX #29 GB9 and GraphemeBreakProperty.txt 18.0 (1F3FB..1F3FF ; Extend); terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster)"
+
+[[allow]]
+case = "unicode/skin-tones-2027"
+checkpoint = "end"
+field = "cell[0,6]"
+reason = "A skin-tone modifier after a letter: since Unicode 11 U+1F3FB..U+1F3FF are Grapheme_Cluster_Break Extend (GraphemeBreakProperty.txt 18.0), so 'a' U+1F3FD is one cluster (GB9) and, in mode 2027, extending it does not move the cursor. The oracle splits the modifier off into a separate two-column cell (the display UTS #51 section 2.4 suggests for a modifier that has no base, but not the segmentation UAX #29 defines)."
+spec = "UAX #29 GB9 and GraphemeBreakProperty.txt 18.0 (1F3FB..1F3FF ; Extend); terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster)"
+
+[[allow]]
+case = "unicode/vs16-vs15-2027"
+checkpoint = "end"
+field = "cell[0,3]"
+reason = "A variation selector that does not change the width (VS15 after an emoji-default base, VS16 after a letter) is part of the cluster (UAX #29 GB9) and vt-core keeps it in the cell; the oracle discards it, so the cell text loses a code point. Widths and cursor agree."
+spec = "UAX #29 GB9; terminal-unicode-core sections 6.1 and 6.4 (VS15 does not change the width); docs/specs/vt-core.md section 5 (cluster code points kept in the row side table)"
+
+[[allow]]
+case = "unicode/vs16-vs15-2027"
+checkpoint = "end"
+field = "cell[0,7]"
+reason = "A variation selector that does not change the width (VS15 after an emoji-default base, VS16 after a letter) is part of the cluster (UAX #29 GB9) and vt-core keeps it in the cell; the oracle discards it, so the cell text loses a code point. Widths and cursor agree."
+spec = "UAX #29 GB9; terminal-unicode-core sections 6.1 and 6.4 (VS15 does not change the width); docs/specs/vt-core.md section 5 (cluster code points kept in the row side table)"
+
+[[allow]]
+case = "unicode/zero-width-margins-2027"
+checkpoint = "end"
+field = "cursor.col"
+reason = "ZWSP (U+200B) right after CR LF, and a combining mark after CR (the cursor is not just after the previous cluster): vt-core stores a zero-width code point that cannot join any cluster alone in a one-column cell (docs/specs/vt-core.md section 4 'Grapheme clusters'); the oracle drops it. Neither UAX #29 nor terminal-unicode-core says how a cluster that starts with a zero-width code point is displayed (UAX #29 makes it a cluster of its own: GB4/GB5 after CR LF, GB999); this is a documented policy, listed as an open policy choice in section 15."
+spec = "docs/specs/vt-core.md sections 4 and 15; UAX #29 GB4, GB5, GB999"
+
+[[allow]]
+case = "unicode/zero-width-margins-2027"
+checkpoint = "end"
+field = "cell[2,0]"
+reason = "ZWSP (U+200B) right after CR LF, and a combining mark after CR (the cursor is not just after the previous cluster): vt-core stores a zero-width code point that cannot join any cluster alone in a one-column cell (docs/specs/vt-core.md section 4 'Grapheme clusters'); the oracle drops it. Neither UAX #29 nor terminal-unicode-core says how a cluster that starts with a zero-width code point is displayed (UAX #29 makes it a cluster of its own: GB4/GB5 after CR LF, GB999); this is a documented policy, listed as an open policy choice in section 15."
+spec = "docs/specs/vt-core.md sections 4 and 15; UAX #29 GB4, GB5, GB999"
+
+[[allow]]
+case = "unicode/zero-width-margins-2027"
+checkpoint = "end"
+field = "cell[2,1]"
+reason = "ZWSP (U+200B) right after CR LF, and a combining mark after CR (the cursor is not just after the previous cluster): vt-core stores a zero-width code point that cannot join any cluster alone in a one-column cell (docs/specs/vt-core.md section 4 'Grapheme clusters'); the oracle drops it. Neither UAX #29 nor terminal-unicode-core says how a cluster that starts with a zero-width code point is displayed (UAX #29 makes it a cluster of its own: GB4/GB5 after CR LF, GB999); this is a documented policy, listed as an open policy choice in section 15."
+spec = "docs/specs/vt-core.md sections 4 and 15; UAX #29 GB4, GB5, GB999"

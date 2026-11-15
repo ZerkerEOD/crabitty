@@ -1,0 +1,19 @@
+schema = 1
+id = "parser/can-esc-restart"
+description = """CAN aborts a sequence; ESC inside a sequence starts a new one; DEL is ignored. DEC ANSI parser (vt100.net); ECMA-48 8.3.6 (CAN)."""
+cols = 8
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["parser"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[3\x18a\e[5\e[2Cbc\x7fd
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "a  bcd"
+spec = "DEC parser: CAN to ground, ESC restarts, DEL ignored"

@@ -1,0 +1,27 @@
+schema = 1
+id = "osc/hyperlink-rejected"
+description = """OSC 8 links whose scheme is not allowed or whose URI has no scheme are not attached; the text still prints. OSC 8 hyperlink specification; RFC 3986 3.1; vt-core spec section 4 'OSC 8' and section 7."""
+cols = 30
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, X11 colour strings, RFC 3986, RFC 4648, RFC 8089, the OSC 8 hyperlink specification, the semantic-prompts proposal); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["osc", "hyperlink"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e]8;;javascript:alert(1)\e\\js\e]8;;\e\\ 
+#   \e]8;;noscheme\x07ns\e]8;;\x07 
+#   \e]8;id=k;https://ok.example/\e\\ok\e]8;;\e\\
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "js ns ok"
+spec = "OSC 8 spec: only the link text is displayed"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "0,8"
+spec = "OSC 8 spec"

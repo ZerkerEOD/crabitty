@@ -1,0 +1,54 @@
+schema = 1
+id = "unicode/wide-overwrite"
+description = """Overwriting either half of a wide character erases the whole character. xterm behaviour; vt-core spec section 5 (grid invariant); UAX #11."""
+cols = 6
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["unicode", "wide"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \u4e00\u4e8c\e[1;2Hx   <- checkpoint right-half
+#   \e[1;3Hy
+
+[[event]]
+at = 13
+kind = "checkpoint"
+name = "right-half"
+
+[[expect]]
+at = "right-half"
+what = "cell"
+row = 0
+col = 0
+field = "text"
+value = ""
+spec = "the left half of the broken wide character is blanked"
+
+[[expect]]
+at = "right-half"
+what = "cell"
+row = 0
+col = 1
+field = "text"
+value = "x"
+spec = "UAX #11"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "text"
+value = "y"
+spec = "UAX #11"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 3
+field = "text"
+value = ""
+spec = "the right half of the broken wide character is blanked"

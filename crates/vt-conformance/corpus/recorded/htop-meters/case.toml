@@ -1,0 +1,24 @@
+schema = 1
+id = "recorded/htop-meters"
+description = "htop 3.5 with an empty process list (PID 1 filtered to the nobody account): start-up screen with meters (256-colour SGR, cursor addressing, erase), the help screen, then quit. Values in the meters are whatever the machine showed at recording time."
+cols = 80
+rows = 24
+provenance = "recorded with `vt-conformance record` from htop 3.5.3, scratch HOME and neutral environment, queries answered by ghostty-vt 1.0.1 (wasm); session script in record.toml; scanned for user, host and home names before commit"
+licence = "Apache-2.0 (session script); program output recorded for testing"
+tags = ["recorded", "htop", "tui", "sgr", "alt-screen"]
+oracle = true
+
+[[event]]
+at = 2201
+kind = "checkpoint"
+name = "started"
+
+[[event]]
+at = 5003
+kind = "checkpoint"
+name = "help"
+
+[[event]]
+at = 7286
+kind = "checkpoint"
+name = "back"

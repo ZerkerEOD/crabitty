@@ -1,0 +1,30 @@
+schema = 1
+id = "origin/decom-cpr"
+description = """CPR reports the cursor relative to the scrolling region while DECOM is set. VT510 CPR, DECOM."""
+cols = 6
+rows = 6
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["origin", "reports"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[2;5r\e[?6h\e[2;3H\e[6n   <- checkpoint cpr
+#   \e[?6l\e[6n
+
+[[event]]
+at = 21
+kind = "checkpoint"
+name = "cpr"
+
+[[expect]]
+at = "cpr"
+what = "reply"
+value = "\\e[2;3R"
+spec = "VT510 CPR: in origin mode the report is relative to the margins"
+
+[[expect]]
+at = "end"
+what = "reply"
+value = "\\e[1;1R"
+spec = "VT510 DECOM reset homes the cursor; CPR is absolute"

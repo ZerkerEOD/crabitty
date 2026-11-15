@@ -1,0 +1,28 @@
+size 80x24
+cursor row 11 col 13
+screen primary
+text
+00 |This is the normal character set:
+01 |
+02 |                !"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNO
+03 |               PQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~
+04 |
+05 |This is the special graphics character set:
+06 |
+07 |                !"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNO
+08 |               PQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~
+09 |
+10 |
+11 |Push <RETURN>
+12 |
+13 |
+14 |
+15 |
+16 |
+17 |
+18 |
+19 |
+20 |
+21 |
+22 |
+23 |

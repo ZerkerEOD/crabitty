@@ -1,0 +1,44 @@
+# Pinned external conformance suites (ADR 0118). Committed; the suites are not.
+#
+# These are EXTERNAL TEST TOOLS. They are never vendored, copied or bundled
+# into this Apache-2.0 tree, and their test logic is never re-implemented
+# here. `cargo run -p hermitty-vt-conformance -- fetch-externals` downloads
+# each archive into the user cache, checks its SHA-256 against `sha256`
+# below, unpacks it with the system `tar`, and (vttest only) builds it there
+# with the system C compiler. The suites then run as separate processes on a
+# pseudo-terminal whose other side is an `Engine` (src/pty.rs).
+#
+# `sha256` is the SHA-256 of the GitHub archive for `commit`. It was recorded
+# on 2026-11-15 from two independent downloads that produced identical bytes.
+# GitHub does not formally promise byte-stable archives; if a fetch reports a
+# mismatch, download twice, compare, and only then re-pin in a reviewed change.
+#
+# Upgrading is a deliberate change: edit the pin, re-fetch, re-run the suites,
+# re-baseline `esctest-expect.toml` and the vttest goldens.
+
+[[external]]
+name = "esctest2"
+# Thomas E. Dickey's maintained esctest. HEAD on 2026-11-15 (commit dated
+# 2026-09-13), as pinned in ADR 0118 and report 18.
+repo = "https://github.com/ThomasDickey/esctest2"
+commit = "2798f12149a19c3295e9b4853ab2da4b2eff1b2b"
+archive = "https://github.com/ThomasDickey/esctest2/archive/2798f12149a19c3295e9b4853ab2da4b2eff1b2b.tar.gz"
+sha256 = "04b01a8343045a6801ea9a2a849b339e1b41179197102363a43fab13b25a2e1e"
+size = 77783
+licence = "GPL-2.0-only"
+# Run with python3 as a separate process. Never imported or linked.
+build = "none"
+entry = "esctest/esctest.py"
+
+[[external]]
+name = "vttest"
+# vttest 2.7, patch 20251205: snapshot repository label t20251205 (ADR 0118).
+repo = "https://github.com/ThomasDickey/vttest-snapshots"
+commit = "0229d7171a8574a2bf406c6ce14549f65d810e51"
+archive = "https://github.com/ThomasDickey/vttest-snapshots/archive/0229d7171a8574a2bf406c6ce14549f65d810e51.tar.gz"
+sha256 = "42a9b6dbd0a2542f43667f6aa4cb76b687faab50d5b4f00ab1c659262c1270d9"
+size = 239867
+licence = "MIT-X11"
+# Built in the cache with `sh ./configure` and `make` (system C compiler).
+build = "configure-make"
+entry = "vttest"

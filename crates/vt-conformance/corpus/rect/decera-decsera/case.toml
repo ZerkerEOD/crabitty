@@ -1,0 +1,47 @@
+schema = 1
+id = "rect/decera-decsera"
+description = """DECERA erases a rectangle; DECSERA erases only characters not protected by DECSCA. VT510 DECERA, DECSERA; DEC STD 070 DECSCA."""
+cols = 6
+rows = 4
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, DEC STD 070, ITU T.416); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["rect", "decera", "decsera", "decsca"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   abcdef\r\nghijkl\r\nmnopqr\r\nstuvwx
+#   \e[1;1H\e[1"qAB\e[0"q\e[1;1;2;6${   <- checkpoint sera
+#   \e[1;1;1;6$z
+
+[[event]]
+at = 59
+kind = "checkpoint"
+name = "sera"
+
+[[expect]]
+at = "sera"
+what = "text"
+row = 0
+value = "AB"
+spec = "VT510 DECSERA keeps DECSCA-protected characters"
+
+[[expect]]
+at = "sera"
+what = "text"
+row = 1
+value = ""
+spec = "VT510 DECSERA"
+
+[[expect]]
+at = "sera"
+what = "text"
+row = 2
+value = "mnopqr"
+spec = "VT510 DECSERA: outside the rectangle"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = ""
+spec = "VT510 DECERA ignores DECSCA"

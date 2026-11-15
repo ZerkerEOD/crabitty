@@ -1,0 +1,24 @@
+# Session script for `vt-conformance record` (our own data).
+# Limited to PID 1 and the `nobody` account (an empty list), with a scratch HOME, so no
+# personal processes, user names or paths appear. The recording is still
+# scanned before it is written.
+program = "htop"
+args = ["-u", "nobody", "-p", "1", "-d", "50", "--no-mouse"]
+cols = 80
+rows = 24
+idle_ms = 600
+step_ms = 6000
+description = "htop 3.5 with an empty process list (PID 1 filtered to the nobody account): start-up screen with meters (256-colour SGR, cursor addressing, erase), the help screen, then quit. Values in the meters are whatever the machine showed at recording time."
+tags = ["recorded", "htop", "tui", "sgr", "alt-screen"]
+
+[[step]]
+checkpoint = "started"
+send = "h"
+
+[[step]]
+checkpoint = "help"
+send = "q"
+
+[[step]]
+checkpoint = "back"
+send = "q"

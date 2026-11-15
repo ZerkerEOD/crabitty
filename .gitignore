@@ -4,3 +4,4 @@
 **/fuzz/target
 *.profraw
 .worktrees/
+.claude/

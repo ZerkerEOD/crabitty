@@ -1,0 +1,39 @@
+schema = 1
+id = "scroll/decstbm-invalid"
+description = """DECSTBM with Pt >= Pb is ignored and does not move the cursor; Pb beyond the screen is clamped. VT510 DECSTBM."""
+cols = 4
+rows = 5
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, DEC STD 070, ITU T.416); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["scroll", "decstbm"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   a\r\nb\r\nc\r\nd\r\ne
+#   \e[2;4r\e[3;3H\e[4;2r   <- checkpoint ignored
+#   \e[4;1H\n\e[2;99r\e[5;1H\n
+
+[[event]]
+at = 31
+kind = "checkpoint"
+name = "ignored"
+
+[[expect]]
+at = "ignored"
+what = "cursor"
+value = "2,2"
+spec = "VT510 DECSTBM: invalid parameters ignored"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 1
+value = "d"
+spec = "VT510 DECSTBM: rows 2..5 scrolled"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 4
+value = ""
+spec = "VT510 DECSTBM: Pb clamped to the last line"

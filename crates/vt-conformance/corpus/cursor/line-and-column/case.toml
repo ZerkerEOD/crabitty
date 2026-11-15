@@ -1,0 +1,83 @@
+schema = 1
+id = "cursor/line-and-column"
+description = """CNL and CPL move to column 1 of the next/previous line; CHA, HPA, HPR, VPA, VPR. ECMA-48 8.3.12, 8.3.13, 8.3.9, 8.3.57, 8.3.59, 8.3.158, 8.3.160."""
+cols = 10
+rows = 6
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["cursor"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[2;5H\e[2E   <- checkpoint cnl
+#   \e[6G\e[F   <- checkpoint cpl
+#   \e[7`   <- checkpoint hpa
+#   \e[2a   <- checkpoint hpr
+#   \e[5d   <- checkpoint vpa
+#   \e[e   <- checkpoint vpr
+
+[[event]]
+at = 10
+kind = "checkpoint"
+name = "cnl"
+
+[[event]]
+at = 17
+kind = "checkpoint"
+name = "cpl"
+
+[[event]]
+at = 21
+kind = "checkpoint"
+name = "hpa"
+
+[[event]]
+at = 25
+kind = "checkpoint"
+name = "hpr"
+
+[[event]]
+at = 29
+kind = "checkpoint"
+name = "vpa"
+
+[[event]]
+at = 32
+kind = "checkpoint"
+name = "vpr"
+
+[[expect]]
+at = "cnl"
+what = "cursor"
+value = "3,0"
+spec = "ECMA-48 8.3.12"
+
+[[expect]]
+at = "cpl"
+what = "cursor"
+value = "2,0"
+spec = "ECMA-48 8.3.13"
+
+[[expect]]
+at = "hpa"
+what = "cursor"
+value = "2,6"
+spec = "ECMA-48 8.3.57"
+
+[[expect]]
+at = "hpr"
+what = "cursor"
+value = "2,8"
+spec = "ECMA-48 8.3.59"
+
+[[expect]]
+at = "vpa"
+what = "cursor"
+value = "4,8"
+spec = "ECMA-48 8.3.158"
+
+[[expect]]
+at = "vpr"
+what = "cursor"
+value = "5,8"
+spec = "ECMA-48 8.3.160"

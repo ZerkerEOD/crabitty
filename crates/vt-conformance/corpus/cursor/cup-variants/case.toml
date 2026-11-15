@@ -1,0 +1,100 @@
+schema = 1
+id = "cursor/cup-variants"
+description = """CUP and HVP parameter forms: default (home), row only, column only (empty first parameter), zero treated as one, out of range clamped to the last row/column. ECMA-48 8.3.21 (CUP), 8.3.63 (HVP); xterm ctlseqs 'CSI Ps ; Ps H'."""
+cols = 10
+rows = 6
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["cursor", "cup"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[3;4H\e[HA   <- checkpoint home
+#   \e[4HB   <- checkpoint row-only
+#   \e[;6HC   <- checkpoint col-only
+#   \e[0;0HD   <- checkpoint zero
+#   \e[99;99HE   <- checkpoint clamped
+#   \e[2;3fF
+
+[[event]]
+at = 10
+kind = "checkpoint"
+name = "home"
+
+[[event]]
+at = 15
+kind = "checkpoint"
+name = "row-only"
+
+[[event]]
+at = 21
+kind = "checkpoint"
+name = "col-only"
+
+[[event]]
+at = 28
+kind = "checkpoint"
+name = "zero"
+
+[[event]]
+at = 37
+kind = "checkpoint"
+name = "clamped"
+
+[[expect]]
+at = "home"
+what = "text"
+row = 0
+value = "A"
+spec = "ECMA-48 8.3.21: default parameters are 1"
+
+[[expect]]
+at = "home"
+what = "cursor"
+value = "0,1"
+spec = "ECMA-48 8.3.21"
+
+[[expect]]
+at = "row-only"
+what = "cell"
+row = 3
+col = 0
+field = "text"
+value = "B"
+spec = "ECMA-48 8.3.21: omitted second parameter is 1"
+
+[[expect]]
+at = "col-only"
+what = "cell"
+row = 0
+col = 5
+field = "text"
+value = "C"
+spec = "ECMA-48 8.3.21: empty first parameter is 1"
+
+[[expect]]
+at = "zero"
+what = "cell"
+row = 0
+col = 0
+field = "text"
+value = "D"
+spec = "xterm ctlseqs: a zero parameter is treated as 1"
+
+[[expect]]
+at = "clamped"
+what = "cell"
+row = 5
+col = 9
+field = "text"
+value = "E"
+spec = "VT510 CUP: the cursor stops at the last line and column"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 1
+col = 2
+field = "text"
+value = "F"
+spec = "ECMA-48 8.3.63 (HVP)"

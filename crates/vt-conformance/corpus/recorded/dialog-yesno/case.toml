@@ -1,0 +1,24 @@
+schema = 1
+id = "recorded/dialog-yesno"
+description = "dialog (ncurses) yes/no box: box drawing through the alternate character set, colours, cursor addressing; tab to No, back to Yes, accept."
+cols = 60
+rows = 16
+provenance = "recorded with `vt-conformance record` from dialog 1.3-20260721, scratch HOME and neutral environment, queries answered by ghostty-vt 1.0.1 (wasm); session script in record.toml; scanned for user, host and home names before commit"
+licence = "Apache-2.0 (session script); program output recorded for testing"
+tags = ["recorded", "tui", "dialog", "charset", "sgr", "alt-screen"]
+oracle = true
+
+[[event]]
+at = 1418
+kind = "checkpoint"
+name = "shown"
+
+[[event]]
+at = 1599
+kind = "checkpoint"
+name = "no-focused"
+
+[[event]]
+at = 1796
+kind = "checkpoint"
+name = "yes-focused"

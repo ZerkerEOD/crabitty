@@ -1,0 +1,19 @@
+schema = 1
+id = "charset/g2-g3-locking"
+description = """SCS into G2/G3 (ESC * F, ESC + F) invoked by LS2 (ESC n) and LS3 (ESC o); SI returns to G0. ECMA-35; VT510 character sets."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, DEC STD 070, ITU T.416); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["charset"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e*0\e+A\enq\eo#\x0fq#
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "─£q#"
+spec = "ECMA-35 LS2/LS3; DEC Special Graphics, UK set"

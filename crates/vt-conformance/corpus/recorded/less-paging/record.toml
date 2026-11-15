@@ -1,0 +1,39 @@
+# Session script for `vt-conformance record` (our own data).
+program = "less"
+args = ["-+X", "numbers.txt"]
+cols = 60
+rows = 12
+idle_ms = 300
+description = "less 710 paging a 60-line scratch file: page forward, search, jump to the end, back to the top, quit. Exercises the alternate screen, reverse index scrolling, standout (SGR 7) and erase."
+tags = ["recorded", "less", "alt-screen", "scroll"]
+
+[env]
+LESSHISTFILE = "-"
+
+[[file]]
+path = "numbers.txt"
+text = "line 01 alpha\nline 02 bravo\nline 03 charlie\nline 04 delta\nline 05 echo\nline 06 foxtrot\nline 07 golf\nline 08 hotel\nline 09 india\nline 10 juliett\nline 11 kilo\nline 12 lima\nline 13 mike\nline 14 november\nline 15 oscar\nline 16 papa\nline 17 quebec\nline 18 romeo\nline 19 sierra\nline 20 tango\nline 21 uniform\nline 22 victor\nline 23 whiskey\nline 24 xray\nline 25 yankee\nline 26 zulu\nline 27 needle here\nline 28 alpha\nline 29 bravo\nline 30 charlie\nline 31 delta\nline 32 echo\nline 33 foxtrot\nline 34 golf\nline 35 hotel\nline 36 india\nline 37 juliett\nline 38 kilo\nline 39 lima\nline 40 mike\nline 41 november\nline 42 oscar\nline 43 papa\nline 44 quebec\nline 45 romeo\nline 46 sierra\nline 47 tango\nline 48 uniform\nline 49 victor\nline 50 whiskey\nline 51 xray\nline 52 yankee\nline 53 zulu\nline 54 alpha\nline 55 bravo\nline 56 charlie\nline 57 delta\nline 58 echo\nline 59 foxtrot\nline 60 end of file\n"
+
+[[step]]
+checkpoint = "first-page"
+send = " "
+
+[[step]]
+checkpoint = "second-page"
+send = "/needle\\r"
+
+[[step]]
+checkpoint = "found"
+send = "G"
+
+[[step]]
+checkpoint = "bottom"
+send = "k"
+
+[[step]]
+checkpoint = "up-one"
+send = "g"
+
+[[step]]
+checkpoint = "top"
+send = "q"

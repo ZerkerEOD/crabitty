@@ -1,0 +1,71 @@
+schema = 1
+id = "reports/decrqss"
+description = """DECRQSS answers SGR and DECSTBM with DCS 1 $ r Pt ST and an unsupported request with DCS 0 $ r ST; CAN aborts a request without a reply. VT510 DECRQSS/DECRPSS; xterm ctlseqs DECRQSS (1 = valid); ECMA-48 8.3.6 CAN."""
+cols = 10
+rows = 4
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, X11 colour strings, RFC 3986, RFC 4648, RFC 8089, the OSC 8 hyperlink specification, the semantic-prompts proposal); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["reports", "dcs", "decrqss"]
+oracle = true
+
+# At 'aborted' the oracle answers the DECRQSS cancelled by CAN (recorded in
+# corpus/oracle-deviations.toml and corpus/allow.toml); ECMA-48 8.3.6 says the data
+# before CAN is in error and is ignored, and vt-core spec sections 3 and 7 act only
+# on complete strings.
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \eP$qm\e\\   <- checkpoint sgr
+#   \eP$qr\e\\   <- checkpoint stbm
+#   \eP$qzz\e\\   <- checkpoint invalid
+#   \eP$qm\x18X   <- checkpoint aborted
+
+[[event]]
+at = 7
+kind = "checkpoint"
+name = "sgr"
+
+[[event]]
+at = 14
+kind = "checkpoint"
+name = "stbm"
+
+[[event]]
+at = 22
+kind = "checkpoint"
+name = "invalid"
+
+[[event]]
+at = 29
+kind = "checkpoint"
+name = "aborted"
+
+[[expect]]
+at = "sgr"
+what = "reply"
+value = "\\eP1$r0m\\e\\\\"
+spec = "xterm ctlseqs DECRQSS 'm' with the default rendition"
+
+[[expect]]
+at = "stbm"
+what = "reply"
+value = "\\eP1$r1;4r\\e\\\\"
+spec = "xterm ctlseqs DECRQSS 'r' (full-screen margins)"
+
+[[expect]]
+at = "invalid"
+what = "reply"
+value = "\\eP0$r\\e\\\\"
+spec = "xterm ctlseqs DECRQSS: invalid request DCS 0 $ r ST"
+
+[[expect]]
+at = "aborted"
+what = "text"
+row = 0
+value = "X"
+spec = "DEC parser: CAN returns to ground"
+
+[[expect]]
+at = "aborted"
+what = "reply"
+value = ""
+spec = "ECMA-48 8.3.6 CAN: the preceding data is in error and is ignored, so the request is never completed; vt-core spec section 3 (DCS unhook with aborted) and section 4"

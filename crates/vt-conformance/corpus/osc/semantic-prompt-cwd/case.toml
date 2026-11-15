@@ -1,0 +1,32 @@
+schema = 1
+id = "osc/semantic-prompt-cwd"
+description = """OSC 133 A/B/C/D shell integration marks and OSC 7 working directory print nothing and leave the cursor alone. freedesktop semantic-prompts proposal; OSC 7 (RFC 8089 file URI)."""
+cols = 20
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["osc", "osc133", "osc7"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e]7;file://host/tmp/x\e\\\e]133;A\e\\$ \e]133;B\e\\ls\r\n\e]133;C\e\\out\r\n\e]133;D;0\e\\
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "$ ls"
+spec = "semantic-prompts: marks print nothing"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 1
+value = "out"
+spec = "semantic-prompts"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "2,0"
+spec = "semantic-prompts"

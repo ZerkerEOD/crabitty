@@ -1,0 +1,30 @@
+size 80x24
+cursor row 11 col 13
+screen primary
+text
+00 |
+01 |
+02 |
+03 |
+04 |This is a test of the ANSWERBACK MESSAGE. (To load the A.B.M.
+05 |see the TEST KEYBOARD part of this program). Below here, the
+06 |current answerback message in your terminal should be
+07 |displayed. Finish this test with RETURN.
+08 |
+09 |
+10 |
+11 |Push <RETURN>
+12 |
+13 |
+14 |
+15 |
+16 |
+17 |
+18 |
+19 |
+20 |
+21 |
+22 |
+23 |
+rendition
+09 |8

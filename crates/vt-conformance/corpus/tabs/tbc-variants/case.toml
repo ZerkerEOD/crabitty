@@ -1,0 +1,42 @@
+schema = 1
+id = "tabs/tbc-variants"
+description = """TBC 0 clears the stop at the cursor, 3 clears all, other values are ignored. ECMA-48 8.3.154."""
+cols = 20
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, DEC STD 070, ITU T.416); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["tabs"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[1;9H\e[2g\e[1;1H\x09x   <- checkpoint ignored
+#   \e[1;9H\e[g\e[2;1H\x09y   <- checkpoint cleared
+#   \e[3g\e[2;1H\x09z
+
+[[event]]
+at = 18
+kind = "checkpoint"
+name = "ignored"
+
+[[event]]
+at = 35
+kind = "checkpoint"
+name = "cleared"
+
+[[expect]]
+at = "ignored"
+what = "cursor"
+value = "0,9"
+spec = "ECMA-48 TBC 2 is a line tabulation value"
+
+[[expect]]
+at = "cleared"
+what = "cursor"
+value = "1,17"
+spec = "ECMA-48 TBC 0"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "1,19 pending"
+spec = "ECMA-48 TBC 3: no stops left"

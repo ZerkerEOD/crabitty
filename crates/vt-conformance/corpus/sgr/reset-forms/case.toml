@@ -1,0 +1,57 @@
+schema = 1
+id = "sgr/reset-forms"
+description = """SGR with no parameter, SGR 0 and an empty parameter all reset every attribute. ECMA-48 8.3.117 (default parameter 0)."""
+cols = 6
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["sgr"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[1;31mA\e[mB\e[4;42mC\e[0mD\e[7;33mE\e[;mF
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 1
+field = "attrs"
+value = "none"
+spec = "ECMA-48 8.3.117"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 1
+field = "fg"
+value = "default"
+spec = "ECMA-48 8.3.117"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 3
+field = "bg"
+value = "default"
+spec = "ECMA-48 8.3.117"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 3
+field = "underline"
+value = "none"
+spec = "ECMA-48 8.3.117"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 5
+field = "attrs"
+value = "none"
+spec = "ECMA-48 5.4.2: an empty parameter takes the default 0"

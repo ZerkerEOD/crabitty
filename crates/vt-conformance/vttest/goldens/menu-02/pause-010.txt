@@ -1,0 +1,28 @@
+size 80x24
+cursor row 0 col 13
+screen primary
+text
+00 |Push <RETURN>
+01 |Jump scroll down region [1..24] size 24 Line 29
+02 |Jump scroll down region [1..24] size 24 Line 28
+03 |Jump scroll down region [1..24] size 24 Line 27
+04 |Jump scroll down region [1..24] size 24 Line 26
+05 |Jump scroll down region [1..24] size 24 Line 25
+06 |Jump scroll down region [1..24] size 24 Line 24
+07 |Jump scroll down region [1..24] size 24 Line 23
+08 |Jump scroll down region [1..24] size 24 Line 22
+09 |Jump scroll down region [1..24] size 24 Line 21
+10 |Jump scroll down region [1..24] size 24 Line 20
+11 |Jump scroll down region [1..24] size 24 Line 19
+12 |Jump scroll down region [1..24] size 24 Line 18
+13 |Jump scroll down region [1..24] size 24 Line 17
+14 |Jump scroll down region [1..24] size 24 Line 16
+15 |Jump scroll down region [1..24] size 24 Line 15
+16 |Jump scroll down region [1..24] size 24 Line 14
+17 |Jump scroll down region [1..24] size 24 Line 13
+18 |Jump scroll down region [1..24] size 24 Line 12
+19 |Jump scroll down region [1..24] size 24 Line 11
+20 |Jump scroll down region [1..24] size 24 Line 10
+21 |Jump scroll down region [1..24] size 24 Line 9
+22 |Jump scroll down region [1..24] size 24 Line 8
+23 |Jump scroll down region [1..24] size 24 Line 7

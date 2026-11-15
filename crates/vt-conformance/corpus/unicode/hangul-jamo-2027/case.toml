@@ -1,0 +1,108 @@
+schema = 1
+id = "unicode/hangul-jamo-2027"
+description = """With mode 2027 set: conjoining jamo L V T form one syllable cluster (UAX #29 GB6, GB7), as does a precomposed LV syllable plus T (GB7); a lone L is its own cluster; a T followed by an LV syllable breaks (no rule joins T x LV). The syllable is two columns (UAX #11: L jamo and syllables are W; V and T are zero width in a terminal, docs/specs/vt-core.md 'width'). A lone V at the start of a line cannot join and is stored alone in a one-column cell."""
+cols = 10
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["unicode", "wide", "mode-2027"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[?2027h\u1100\u1161\u11a8\uac00\u11a8\u1100z\r\n\u1161y
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "text"
+value = "각"
+spec = "UAX #29 GB6, GB7"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "width"
+value = "wide"
+spec = "UAX #11: U+1100 is East_Asian_Width W"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "text"
+value = "각"
+spec = "UAX #29 GB7 (LV x T)"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "width"
+value = "wide"
+spec = "UAX #11: U+AC00 is W"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 4
+field = "text"
+value = "ᄀ"
+spec = "UAX #29 GB999 (T then L breaks)"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 4
+field = "width"
+value = "wide"
+spec = "UAX #11"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 6
+field = "text"
+value = "z"
+spec = "UAX #29 GB999"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 1
+col = 0
+field = "text"
+value = "ᅡ"
+spec = "UAX #29 GB4/GB5 after CR LF; docs/specs/vt-core.md section 4: a zero-width code point that cannot join is stored alone in a width-1 cell"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 1
+col = 0
+field = "width"
+value = "narrow"
+spec = "docs/specs/vt-core.md section 4"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 1
+col = 1
+field = "text"
+value = "y"
+spec = "UAX #29 GB999"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "1,2"
+spec = "cursor after the last cluster: the columns of the clusters before it"

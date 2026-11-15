@@ -1,0 +1,32 @@
+size 80x24
+cursor row 14 col 13
+screen primary
+text
+00 |Test of terminal response to IDENTIFY command
+01 |
+02 |Response was  <27> / Z   -- OK (means VT100 emulating VT52)
+03 |
+04 |Verify operating level after restoring ANSI mode
+05 |
+06 |
+07 |Testing DECSCL. A real VT500 will not recognize DECSCL at this point
+08 |You should have to press return to continue:
+09 |         Response was <27> P 1 $ r 6 5 ; 1 " p <27> \ DECSCL recognized -- faild
+10 |
+11 |Testing S8C1T. A real VT500 will not recognize S8C1T at this point
+12 |         Response to CUP(1,1)/DSR(6) <27> [ 1 ; 1 R  ok
+13 |
+14 |Push <RETURN>
+15 |
+16 |
+17 |
+18 |
+19 |
+20 |
+21 |
+22 |
+23 |
+rendition
+02 |.............8888888888
+09 |.....................888888888888888888888888888888888
+12 |....................................8888888888888888

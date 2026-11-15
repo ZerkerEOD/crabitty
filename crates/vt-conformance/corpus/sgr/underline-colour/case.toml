@@ -1,0 +1,39 @@
+schema = 1
+id = "sgr/underline-colour"
+description = """SGR 58 sets the underline colour (semicolon and colon forms), 59 resets it. Kitty underline extension; ITU T.416."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, DEC STD 070, ITU T.416); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["sgr"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[4;58;5;9ma\e[58:2::1:2:3mb\e[59mc
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "underline-color"
+value = "p9"
+spec = "SGR 58;5;n"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 1
+field = "underline-color"
+value = "rgb(1,2,3)"
+spec = "SGR 58:2::r:g:b"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "underline-color"
+value = "default"
+spec = "SGR 59"

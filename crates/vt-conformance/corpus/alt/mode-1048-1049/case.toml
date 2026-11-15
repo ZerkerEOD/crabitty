@@ -1,0 +1,68 @@
+schema = 1
+id = "alt/mode-1048-1049"
+description = """DEC 1048 saves/restores the cursor like DECSC/DECRC; DEC 1049 saves the cursor, switches to a cleared alternate buffer, and restores the cursor on exit. xterm ctlseqs."""
+cols = 8
+rows = 4
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["alt-screen", "save-cursor", "modes"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[2;3H\e[?1048h\e[4;4H\e[?1048l   <- checkpoint 1048
+#   x\e[?1049h   <- checkpoint in-alt
+#   \e[3;5HALT\e[?1049l   <- checkpoint back
+
+[[event]]
+at = 28
+kind = "checkpoint"
+name = "1048"
+
+[[event]]
+at = 37
+kind = "checkpoint"
+name = "in-alt"
+
+[[event]]
+at = 54
+kind = "checkpoint"
+name = "back"
+
+[[expect]]
+at = "1048"
+what = "cursor"
+value = "1,2"
+spec = "xterm ctlseqs DEC 1048 restores the cursor"
+
+[[expect]]
+at = "in-alt"
+what = "screen"
+value = "alternate"
+spec = "xterm ctlseqs DEC 1049"
+
+[[expect]]
+at = "in-alt"
+what = "text"
+row = 1
+value = ""
+spec = "DEC 1049 clears the alternate buffer"
+
+[[expect]]
+at = "back"
+what = "cursor"
+value = "1,3"
+spec = "DEC 1049 restores the cursor saved on entry"
+
+[[expect]]
+at = "back"
+what = "text"
+row = 1
+value = "  x"
+spec = "the primary buffer is unchanged"
+
+[[expect]]
+at = "back"
+what = "mode"
+mode = "?1049"
+value = "reset"
+spec = "xterm ctlseqs"

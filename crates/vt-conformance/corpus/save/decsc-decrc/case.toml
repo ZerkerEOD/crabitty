@@ -1,0 +1,45 @@
+schema = 1
+id = "save/decsc-decrc"
+description = """DECSC saves cursor position, SGR rendition, origin mode and character sets; DECRC restores them. VT510 DECSC/DECRC; xterm ctlseqs ESC 7 / ESC 8."""
+cols = 8
+rows = 4
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["save-cursor"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[2;3H\e[1;31m\e(0\e7\e[m\e(B\e[4;6H\e8q
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 1
+col = 2
+field = "text"
+value = "─"
+spec = "VT510 DECRC restores the character set (G0 = DEC Special Graphics)"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 1
+col = 2
+field = "fg"
+value = "p1"
+spec = "VT510 DECRC restores SGR"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 1
+col = 2
+field = "attrs"
+value = "bold"
+spec = "VT510 DECRC restores SGR"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "1,3"
+spec = "VT510 DECRC restores the position"

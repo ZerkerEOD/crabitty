@@ -503,6 +503,7 @@ dependencies = [
  "hermitty-brand",
  "hermitty-vt-core",
  "minisign-verify",
+ "rustix",
  "serde",
  "sha2",
  "toml",
@@ -513,6 +514,17 @@ dependencies = [
 [[package]]
 name = "hermitty-vt-core"
 version = "0.0.0"
+
+[[package]]
+name = "hermitty-vt-unicode-gen"
+version = "0.0.0"
+dependencies = [
+ "hermitty-brand",
+ "serde",
+ "sha2",
+ "toml",
+ "ureq",
+]
 
 [[package]]
 name = "http"

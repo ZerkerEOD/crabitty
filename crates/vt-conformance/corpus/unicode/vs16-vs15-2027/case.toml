@@ -1,0 +1,117 @@
+schema = 1
+id = "unicode/vs16-vs15-2027"
+description = """With mode 2027 set: VS16 after a text-default emoji (U+2764, U+263A) requests emoji presentation, two columns; VS15 after U+2764 keeps text presentation, one column; VS15 after an emoji-default base (U+1F600) does not narrow it (docs/specs/vt-core.md section 4); VS16 after a letter joins (GB9) but is not an emoji presentation sequence. UTS #51 sections 1.4.3, 4 (ED-8a, ED-9a); UAX #29 GB9."""
+cols = 12
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["unicode", "emoji", "wide", "mode-2027"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[?2027h\u2764\ufe0f\u2764\ufe0e\U0001f600\ufe0e\u263a\ufe0fa\ufe0fz
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "text"
+value = "❤️"
+spec = "UTS #51 ED-9a emoji presentation sequence"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "width"
+value = "wide"
+spec = "UTS #51 section 4: emoji presentation"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "text"
+value = "❤︎"
+spec = "UTS #51 ED-8a text presentation sequence"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "width"
+value = "narrow"
+spec = "UTS #51: text presentation; UAX #11: U+2764 is East_Asian_Width N"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 3
+field = "text"
+value = "😀︎"
+spec = "UAX #29 GB9 (x (Extend | ZWJ))"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 3
+field = "width"
+value = "wide"
+spec = "docs/specs/vt-core.md section 4: VS15 never narrows a wide base (UAX #11 W)"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 5
+field = "text"
+value = "☺️"
+spec = "UTS #51 ED-9a"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 5
+field = "width"
+value = "wide"
+spec = "UTS #51 section 4: emoji presentation"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 7
+field = "text"
+value = "a️"
+spec = "UAX #29 GB9 (x (Extend | ZWJ))"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 7
+field = "width"
+value = "narrow"
+spec = "UTS #51 ED-9a: 'a' is not Emoji, so not an emoji presentation sequence"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 8
+field = "text"
+value = "z"
+spec = "UAX #29 GB999"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "0,9"
+spec = "cursor after the last cluster: the columns of the clusters before it"

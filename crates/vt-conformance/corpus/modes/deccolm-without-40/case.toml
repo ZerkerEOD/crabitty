@@ -1,0 +1,25 @@
+schema = 1
+id = "modes/deccolm-without-40"
+description = """DECCOLM is ignored unless mode 40 (allow 80/132) is set: nothing is cleared, the cursor stays. xterm ctlseqs DECSET 3 and 40."""
+cols = 10
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, DEC STD 070, ITU T.416); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["modes", "deccolm"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   abc\e[2;3H\e[?3h
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "abc"
+spec = "xterm ctlseqs: DECCOLM needs mode 40"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "1,2"
+spec = "xterm ctlseqs: DECCOLM needs mode 40"

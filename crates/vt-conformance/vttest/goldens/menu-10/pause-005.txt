@@ -1,0 +1,28 @@
+size 80x24
+cursor row 3 col 30
+screen primary
+text
+00 |Invoke Terminal Test (DECTST)
+01 |
+02 |The terminal is now RESET.  Next, the built-in confidence test
+03 |will be invoked. Push <RETURN>
+04 |
+05 |
+06 |
+07 |
+08 |
+09 |
+10 |
+11 |
+12 |
+13 |
+14 |
+15 |
+16 |
+17 |
+18 |
+19 |
+20 |
+21 |
+22 |
+23 |

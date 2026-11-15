@@ -1,0 +1,44 @@
+schema = 1
+id = "modes/declrmm-reset"
+description = """Resetting DECLRMM (mode 69) restores full-width left/right margins; with DECLRMM reset CSI s is SCOSC. VT510 DECLRMM, DECSLRM; xterm ctlseqs SCOSC."""
+cols = 10
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, DEC STD 070, ITU T.416); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["modes", "declrmm", "decslrm"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[?69h\e[3;5s\e[?69l\e[1;1Habcdefghij   <- checkpoint full
+#   \e[2;3H\e[s\e[1;1H\e[3;5s\e[3;3H\e[u   <- checkpoint restored
+#   \e[3;1Habcdefghij
+
+[[event]]
+at = 34
+kind = "checkpoint"
+name = "full"
+
+[[event]]
+at = 64
+kind = "checkpoint"
+name = "restored"
+
+[[expect]]
+at = "full"
+what = "text"
+row = 0
+value = "abcdefghij"
+spec = "VT510 DECLRMM reset: margins at the page edges"
+
+[[expect]]
+at = "restored"
+what = "cursor"
+value = "1,2"
+spec = "xterm ctlseqs: CSI s is SCOSC while DECLRMM is reset"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 2
+value = "abcdefghij"
+spec = "xterm ctlseqs: DECSLRM only while DECLRMM is set"

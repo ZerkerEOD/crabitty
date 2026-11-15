@@ -1,0 +1,57 @@
+schema = 1
+id = "sgr/invalid-colours"
+description = """Out-of-range or truncated extended colours are ignored and the following parameters still apply. xterm ctlseqs SGR 38/48."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, DEC STD 070, ITU T.416); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["sgr"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[38;5;256;1ma\e[0;38;2;1;2;300;3mb\e[0;38:3:1:2:3;4mc
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "fg"
+value = "default"
+spec = "xterm ctlseqs: index out of range"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "attrs"
+value = "bold"
+spec = "xterm ctlseqs: parameters after the colour apply"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 1
+field = "fg"
+value = "default"
+spec = "xterm ctlseqs: component out of range"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 1
+field = "attrs"
+value = "italic"
+spec = "xterm ctlseqs"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "underline"
+value = "single"
+spec = "ITU T.416 unknown colour space skipped"

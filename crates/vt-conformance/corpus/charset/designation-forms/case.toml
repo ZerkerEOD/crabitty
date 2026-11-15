@@ -1,0 +1,19 @@
+schema = 1
+id = "charset/designation-forms"
+description = """94-set designations B, 0, A, <, %5 into G0 and a 96-set (- A) into G1; an unknown final keeps the designation. VT510 SCS."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, DEC STD 070, ITU T.416); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["charset"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e(0q\e(Zq\e(Bq\e(%5A\e(B\e-A\x0eA\x0f
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "──qÁÁ"
+spec = "VT510 SCS; ECMA-35 96-sets"

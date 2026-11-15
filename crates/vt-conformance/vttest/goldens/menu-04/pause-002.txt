@@ -1,0 +1,28 @@
+size 80x24
+cursor row 22 col 13
+screen primary
+text
+00 | 80 column mode
+01 |
+02 |
+03 |
+04 |  v------- left margin
+05 |
+06 |  This is a normal-sized line
+07 |
+08 | This is a Double-width line
+09 |
+10 | This is a Double-width-and-height line
+11 | This is a Double-width-and-height line
+12 |
+13 | This is another such line
+14 | This is another such line
+15 |
+16 |  ^------- left margin
+17 |
+18 |
+19 |
+20 |This **is** a double-width line
+21 |
+22 |Push <RETURN>
+23 |

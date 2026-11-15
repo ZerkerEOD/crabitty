@@ -1,0 +1,30 @@
+size 80x24
+cursor row 22 col 13
+screen primary
+text
+00 |Testing Secondary Device Attributes (Firmware version)
+01 |
+02 |          <27> [ > 6 1 ; 0 ; 0 c
+03 |         Pp=61 (VT510)
+04 |         Pv=0, firmware version 0.0
+05 |         Pc=0, ROM cartridge registration number ok
+06 |
+07 |
+08 |
+09 |
+10 |
+11 |
+12 |
+13 |
+14 |
+15 |
+16 |
+17 |
+18 |
+19 |
+20 |
+21 |
+22 |Push <RETURN>
+23 |
+rendition
+02 |.........888888888888888888888888

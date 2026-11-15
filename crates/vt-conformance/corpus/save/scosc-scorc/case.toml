@@ -1,0 +1,21 @@
+schema = 1
+id = "save/scosc-scorc"
+description = """CSI s (SCOSC) and CSI u (SCORC) save and restore the cursor position when DECLRMM is reset. xterm ctlseqs 'Save cursor, available only when DECLRMM is disabled'."""
+cols = 8
+rows = 4
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["save-cursor"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[3;4H\e[s\e[1;1H\e[uZ
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 2
+col = 3
+field = "text"
+value = "Z"
+spec = "xterm ctlseqs SCOSC/SCORC"

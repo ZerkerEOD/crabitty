@@ -1,0 +1,32 @@
+schema = 1
+id = "resize/cursor-follows"
+description = """Shrinking the height keeps the cursor row visible by pushing rows from the top into the scrollback. vt-core spec section 6 (height, step 5)."""
+cols = 6
+rows = 5
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["resize", "scrollback"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   1\r\n2\r\n3\r\n4\r\n5
+#   <resize 6x3 at byte 13>
+
+[[event]]
+at = 13
+kind = "resize"
+cols = 6
+rows = 3
+
+[[expect]]
+at = "end"
+what = "text"
+row = 2
+value = "5"
+spec = "vt-core spec section 6: the cursor row stays in the active area"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "2,1"
+spec = "vt-core spec section 6"

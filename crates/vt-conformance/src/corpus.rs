@@ -89,6 +89,10 @@ pub struct CaseMeta {
     /// Events, by byte offset.
     #[serde(default, rename = "event")]
     pub events: Vec<Event>,
+    /// What the specifications say the state must be at named checkpoints
+    /// (checked by `expect`, independent of the oracle).
+    #[serde(default, rename = "expect")]
+    pub expects: Vec<crate::expect::Expectation>,
 }
 
 /// A loaded, validated case.
@@ -158,6 +162,19 @@ impl Case {
         }
         if m.provenance.trim().is_empty() || m.licence.trim().is_empty() {
             return Err("provenance and licence are required".into());
+        }
+        let names: Vec<&str> = m
+            .events
+            .iter()
+            .filter(|e| e.kind == EventKind::Checkpoint)
+            .filter_map(|e| e.name.as_deref())
+            .chain(std::iter::once("end"))
+            .collect();
+        for (i, x) in m.expects.iter().enumerate() {
+            if !names.contains(&x.at.as_str()) {
+                return Err(format!("expect {i} names unknown checkpoint {:?}", x.at));
+            }
+            x.validate().map_err(|e| format!("expect {i}: {e}"))?;
         }
         Ok(())
     }

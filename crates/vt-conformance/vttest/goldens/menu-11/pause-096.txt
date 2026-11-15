@@ -1,0 +1,28 @@
+size 80x24
+cursor row 23 col 13
+screen primary
+text
+00 |                                       *
+01 |                                       *
+02 |                                       *
+03 |                                       *
+04 |                                       *
+05 |                                       *
+06 |                                       *
+07 |                                       *
+08 |                                       *
+09 |                                       *
+10 |                                       *
+11 |                                       *
+12 |                                       *
+13 |                                       *
+14 |                                       *
+15 |                                       *
+16 |                                       *
+17 |                                       *
+18 |                                       *
+19 |                                       *
+20 |----+----1----+----2----+----3----+----4----+----5----+----6----+----7----+----8
+21 |Test Scroll-Left (SL)
+22 |There should be a vertical column of *'s centered above.
+23 |Push <RETURN>

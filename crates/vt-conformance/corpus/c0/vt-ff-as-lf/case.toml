@@ -1,0 +1,30 @@
+schema = 1
+id = "c0/vt-ff-as-lf"
+description = """VT (0x0B) and FF (0x0C) are processed as LF. xterm ctlseqs 'C0 controls' (VT, FF same as LF)."""
+cols = 6
+rows = 4
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["c0"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   a\x0bb\x0cc
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 1
+col = 1
+field = "text"
+value = "b"
+spec = "xterm ctlseqs: VT is LF"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 2
+col = 2
+field = "text"
+value = "c"
+spec = "xterm ctlseqs: FF is LF"

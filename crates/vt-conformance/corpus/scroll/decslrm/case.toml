@@ -1,0 +1,58 @@
+schema = 1
+id = "scroll/decslrm"
+description = """With DECLRMM (DEC mode 69) set, DECSLRM sets left/right margins: text wraps at the right margin back to the left margin, and LF at the bottom margin scrolls only the columns inside the margins. xterm ctlseqs DECSLRM, DECLRMM; VT510 DECSLRM."""
+cols = 8
+rows = 4
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["scroll-region", "decslrm"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   ABCDEFGH\r\nABCDEFGH\r\nABCDEFGH\r\nABCDEFGH\e[?69h\e[3;6s\e[1;3H1234567   <- checkpoint wrapped
+#   \e[4;3H\n   <- checkpoint scrolled
+
+[[event]]
+at = 63
+kind = "checkpoint"
+name = "wrapped"
+
+[[event]]
+at = 70
+kind = "checkpoint"
+name = "scrolled"
+
+[[expect]]
+at = "wrapped"
+what = "mode"
+mode = "?69"
+value = "set"
+spec = "xterm ctlseqs DECLRMM"
+
+[[expect]]
+at = "wrapped"
+what = "text"
+row = 0
+value = "AB1234GH"
+spec = "VT510 DECSLRM: printing wraps at the right margin"
+
+[[expect]]
+at = "wrapped"
+what = "text"
+row = 1
+value = "AB567FGH"
+spec = "VT510 DECSLRM: wraps to the left margin"
+
+[[expect]]
+at = "scrolled"
+what = "text"
+row = 0
+value = "AB567FGH"
+spec = "VT510: scrolling moves only columns inside the margins"
+
+[[expect]]
+at = "scrolled"
+what = "text"
+row = 3
+value = "AB    GH"
+spec = "VT510: a blank line enters inside the margins"

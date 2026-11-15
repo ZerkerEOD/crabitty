@@ -1,0 +1,43 @@
+schema = 1
+id = "osc/notify-clipboard-cwd"
+description = """OSC 9 and 777 notifications, OSC 52 clipboard writes and reads, and OSC 7 print nothing, move nothing and send no reply: an OSC 52 read is answered only by the embedder. xterm ctlseqs OSC 52; RFC 4648 base64; RFC 8089 file URI; vt-core spec section 4."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, X11 colour strings, RFC 3986, RFC 4648, RFC 8089, the OSC 8 hyperlink specification, the semantic-prompts proposal); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["osc", "osc52", "osc7", "notification"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e]9;hello\x07\e]9;4;1;50\x07\e]777;notify;T;B\e\\   <- checkpoint notify
+#   \e]52;c;aGk=\x07\e]52;c;!!\x07\e]52;c;?\x07   <- checkpoint clip
+#   \e]7;file://host/tmp/a%20b\e\\X
+
+[[event]]
+at = 39
+kind = "checkpoint"
+name = "notify"
+
+[[event]]
+at = 70
+kind = "checkpoint"
+name = "clip"
+
+[[expect]]
+at = "notify"
+what = "cursor"
+value = "0,0"
+spec = "notifications print nothing"
+
+[[expect]]
+at = "clip"
+what = "reply"
+value = ""
+spec = "vt-core spec section 4 'OSC 52': only answer_clipboard_read replies"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "X"
+spec = "OSC strings print nothing"

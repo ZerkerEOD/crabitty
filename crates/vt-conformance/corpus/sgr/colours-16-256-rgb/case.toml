@@ -1,0 +1,102 @@
+schema = 1
+id = "sgr/colours-16-256-rgb"
+description = """SGR 30-37/40-47, 90-97/100-107, 38;5;n / 48;5;n, 38;2;r;g;b, 39/49 resets. ECMA-48 8.3.117; xterm ctlseqs (88/256 colours, direct colour)."""
+cols = 12
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["sgr", "colour"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[33;44mA\e[93;104mB\e[38;5;200;48;5;17mC\e[38;2;1;2;3;48;2;250;251;252mD\e[39mE\e[49mF
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "fg"
+value = "p3"
+spec = "ECMA-48 8.3.117 SGR 33"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "bg"
+value = "p4"
+spec = "ECMA-48 8.3.117 SGR 44"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 1
+field = "fg"
+value = "p11"
+spec = "xterm ctlseqs SGR 93 (bright)"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 1
+field = "bg"
+value = "p12"
+spec = "xterm ctlseqs SGR 104"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "fg"
+value = "p200"
+spec = "xterm ctlseqs 38;5"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "bg"
+value = "p17"
+spec = "xterm ctlseqs 48;5"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 3
+field = "fg"
+value = "rgb(1,2,3)"
+spec = "xterm ctlseqs 38;2"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 3
+field = "bg"
+value = "rgb(250,251,252)"
+spec = "xterm ctlseqs 48;2"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 4
+field = "fg"
+value = "default"
+spec = "ECMA-48 SGR 39"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 5
+field = "bg"
+value = "default"
+spec = "ECMA-48 SGR 49"

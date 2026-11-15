@@ -1,0 +1,45 @@
+schema = 1
+id = "modes/ris"
+description = """RIS (ESC c) resets the terminal to its initial state: screen cleared, cursor home, modes at their power-on values, primary screen. ECMA-48 8.3.105."""
+cols = 6
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["modes", "reset"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   text\e[?1049h\e[?7l\e[4h\ec
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = ""
+spec = "ECMA-48 8.3.105"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "0,0"
+spec = "ECMA-48 8.3.105"
+
+[[expect]]
+at = "end"
+what = "screen"
+value = "primary"
+spec = "xterm: RIS leaves the alternate screen"
+
+[[expect]]
+at = "end"
+what = "mode"
+mode = "?7"
+value = "set"
+spec = "xterm: DECAWM is on after RIS"
+
+[[expect]]
+at = "end"
+what = "mode"
+mode = "4"
+value = "reset"
+spec = "ECMA-48 8.3.105"

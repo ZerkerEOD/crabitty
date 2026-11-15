@@ -1,0 +1,71 @@
+schema = 1
+id = "cursor/relative-clamp"
+description = """CUU, CUD, CUF, CUB with counts past the screen edge stop at the edge; zero counts as one. ECMA-48 8.3.22, 8.3.19, 8.3.20, 8.3.18; DEC VT510 'cursor stops at the margin'."""
+cols = 8
+rows = 5
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["cursor"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[3;4H\e[20A   <- checkpoint up
+#   \e[20B   <- checkpoint down
+#   \e[20C   <- checkpoint right
+#   \e[20D   <- checkpoint left
+#   \e[0C\e[0B   <- checkpoint zero
+
+[[event]]
+at = 11
+kind = "checkpoint"
+name = "up"
+
+[[event]]
+at = 16
+kind = "checkpoint"
+name = "down"
+
+[[event]]
+at = 21
+kind = "checkpoint"
+name = "right"
+
+[[event]]
+at = 26
+kind = "checkpoint"
+name = "left"
+
+[[event]]
+at = 34
+kind = "checkpoint"
+name = "zero"
+
+[[expect]]
+at = "up"
+what = "cursor"
+value = "0,3"
+spec = "ECMA-48 8.3.22; VT510 CUU stops at top"
+
+[[expect]]
+at = "down"
+what = "cursor"
+value = "4,3"
+spec = "ECMA-48 8.3.19"
+
+[[expect]]
+at = "right"
+what = "cursor"
+value = "4,7"
+spec = "ECMA-48 8.3.20"
+
+[[expect]]
+at = "left"
+what = "cursor"
+value = "4,0"
+spec = "ECMA-48 8.3.18"
+
+[[expect]]
+at = "zero"
+what = "cursor"
+value = "4,1"
+spec = "ECMA-48 8.3.20: a parameter value of 0 means 1"

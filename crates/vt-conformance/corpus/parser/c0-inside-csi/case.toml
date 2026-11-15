@@ -1,0 +1,42 @@
+schema = 1
+id = "parser/c0-inside-csi"
+description = """C0 controls inside a control sequence are executed in place and the sequence continues. DEC ANSI parser (vt100.net/emu/dec_ansi_parser): 'execute' in CSI states."""
+cols = 8
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["parser", "c0"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   ab\e[2\x08CX   <- checkpoint bs-inside
+#   \e[1\r\nBY
+
+[[event]]
+at = 8
+kind = "checkpoint"
+name = "bs-inside"
+
+[[expect]]
+at = "bs-inside"
+what = "cell"
+row = 0
+col = 3
+field = "text"
+value = "X"
+spec = "DEC parser: BS executes, then CUF 2 moves from column 2 to 4"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 2
+col = 0
+field = "text"
+value = "Y"
+spec = "DEC parser: CR LF execute, then CUD 1 moves down one more"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "2,1"
+spec = "DEC parser"

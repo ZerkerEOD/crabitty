@@ -1,0 +1,25 @@
+schema = 1
+id = "c0/bel-and-nul"
+description = """BEL and NUL print nothing and do not move the cursor. ECMA-48 8.3.3 (BEL), 8.3.88 (NUL)."""
+cols = 6
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["c0"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   a\x07b\x00c
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "abc"
+spec = "ECMA-48 8.3.3, 8.3.88"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "0,3"
+spec = "ECMA-48 8.3.3"

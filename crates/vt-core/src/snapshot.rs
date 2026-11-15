@@ -1,0 +1,325 @@
+//! Save and restore of the complete engine state, for the session daemon
+//! (spec 5.8, ADR 0115).
+//!
+//! [`SavedState`] is plain data with public fields, grouped like the ADR 0115
+//! snapshot sections so `session-proto` can encode each group as one section.
+//! This crate does not define the wire format. Round-trip rule, tested for
+//! every field: `restore(save(t))` followed by any bytes and resizes gives the
+//! same state as `t` given the same bytes and resizes.
+//!
+//! The parser is saved as its tail ([`ParserTail`](crate::parser::ParserTail), a canonical
+//! form of the bytes since ground), never as internal state.
+//!
+//! # Canonical form
+//!
+//! A save is canonical: two terminals with the same content save equal
+//! states even when their interning histories differ.
+//!
+//! - Style ids are renumbered per grid in order of first use (history, then
+//!   active rows, top to bottom, left to right); styles no cell uses are
+//!   left out. The pen is saved as a [`Style`] value, not an id.
+//! - Hyperlink ids are renumbered in order of first reference (primary
+//!   history and active rows, alternate active rows, live pen, DECSC slot 0,
+//!   slot 1); unreferenced links are left out.
+//! - The live cursor's [`SavedCursor::charsets`] and [`SavedCursor::origin`]
+//!   are saved as defaults and ignored on restore ([`SavedState::charsets`]
+//!   and the DECOM mode bit hold the live values).
+//!
+//! # Fields
+//!
+//! Every field of the executor state, and what happens to it:
+//!
+//! | State | Snapshot | Notes |
+//! |---|---|---|
+//! | size | `size` | with DECCOLM (mode 3) in `modes` |
+//! | active screen | `active_screen` | |
+//! | primary grid | `primary` | rows with cells, wrapped flag, line attribute, grapheme tails, link spans, OSC 133 marks; style table; row ids (`oldest_row_id`, `history_omitted`); geometry epoch |
+//! | alternate grid | `alternate` | only if allocated; never has history |
+//! | which of 47/1047/1049 entered the alternate screen | `modes` | |
+//! | cursor position, pending wrap, pen (rendition, DECSCA, OSC 8 link) | `cursor` | |
+//! | DECSC/SCOSC slots (one per screen; SCOSC shares DECSC's) | `saved_cursors` | position, pen, charsets, DECOM |
+//! | G0-G3, GL, GR, single shift | `charsets` | |
+//! | mode bits | `modes` | those that differ from power-on |
+//! | XTSAVE slots | `saved_modes` | |
+//! | margins, tab stops | `margins`, `tab_stops` | |
+//! | DECSCUSR shape and blink | `cursor_shape`, `cursor_blink` | |
+//! | titles, title stack | `title`, `icon_title`, `title_stack` | |
+//! | OSC 4/5/10/11/12 overrides | `palette_overrides`, `*_override`, `special_color_overrides` | |
+//! | Kitty keyboard stacks, modifyOtherKeys | `kitty_keyboard`, `modify_other_keys` | |
+//! | hyperlink table | `hyperlinks` | |
+//! | OSC 7 directory | `working_directory` | |
+//! | S8C1T | `eight_bit_replies` | |
+//! | ambiguous-width setting | `ambiguous_wide` | overrides the restoring `Config`, since widths must match the saving engine |
+//! | mouse tracking and encoding winners | `mouse_tracking`, `mouse_encoding` | "last set wins" cannot be rebuilt from the mode bits |
+//! | DECSCL level, protection model, DECSACE | `conformance_level`, `protection`, `attr_change_rect` | |
+//! | last printed cluster and character | `last_print`, `last_char` | grapheme joining and REP |
+//! | parser grammar and tail | `parser_mode`, `parser_tail`, `parser_discarding` | |
+//!
+//! Derived, rebuilt on restore: the pen's cached style id, the hot-path mode
+//! cache, the hyperlink lookup map and free list, style-table indexes and
+//! collection threshold, history byte accounting, damage (restore sets full
+//! damage).
+//!
+//! Deliberately not saved:
+//! - Queued replies and events, statistics, the DCS buffer (re-created by
+//!   the parser tail) and a pending parser-mode request (never pending
+//!   between `advance` calls). Anything the tail replay queues on restore is
+//!   discarded.
+//! - The last reported mouse position: per-client input memory.
+//! - Outstanding OSC 52 clipboard read requests and the request-id counter:
+//!   where a read is answered in daemon mode is left to Phase 5 (spec 8). A
+//!   restored terminal has none pending, and an answer for an old id is
+//!   ignored.
+//! - Scrollback caps, and every other [`Config`](crate::Config) policy:
+//!   those come from the restoring side.
+//! - The hyperlink table's sweep back-off and its unreferenced entries: the
+//!   only effect is that a restored terminal whose table is full may accept
+//!   a link one intern earlier than the original would.
+//!
+//! # Validation: reject or clamp
+//!
+//! [`Terminal::restore_state`](crate::Terminal::restore_state) treats the
+//! state as untrusted. It never panics, allocates only in proportion to the
+//! input and the local limits, and returns a terminal that satisfies every
+//! grid and executor invariant. The rule:
+//!
+//! - **Reject** structural corruption that no honest engine of the same
+//!   [`CONFORMANCE_REV`](crate::CONFORMANCE_REV) produces: version or
+//!   revision mismatch; size outside `1..=4096`; wrong row count or width;
+//!   a broken row ([`RowError`]); style table without the default at index
+//!   0, with a repeated style, or larger than its grid's cell count plus
+//!   one ([`RestoreError::Limits`]); a style or link index out of range; a
+//!   cursor, saved cursor, last-print position, margin or tab stop off the
+//!   page; row ids that overflow; history on the alternate screen; an
+//!   unknown, permanent or repeated mode; an enum-like integer out of range
+//!   (charset invocations, single shift, conformance level, protection
+//!   model, modifyOtherKeys, grapheme state); fields that contradict each
+//!   other (alternate active without an alternate grid or without exactly
+//!   one of 47/1047/1049, VT52 grammar disagreeing with DECANM, a mouse
+//!   winner whose mode is not set); a parser tail longer than the largest
+//!   local string cap plus 1 KiB.
+//! - **Clamp** what legitimately differs between the saving and the
+//!   restoring configuration or build: scrollback beyond the local row or
+//!   byte cap (the oldest rows are dropped, row ids preserved); title-stack
+//!   and Kitty-stack depth (the newest entries kept, Kitty flags masked to
+//!   the five defined bits); titles (re-capped and cleaned like OSC 0/2);
+//!   grapheme tails (cut to the local cluster cap); OSC 133 marks per row;
+//!   hyperlinks (each re-checked against the local OSC 8 rules and the local
+//!   table cap; a refused link is removed from every cell and cursor); the
+//!   working directory (dropped if it breaks the OSC 7 rules); repeated
+//!   palette entries (the last wins); 8-bit replies (only under
+//!   `C1Policy::Execute`).
+
+use crate::grid::{Hyperlink, Rgb, Row, RowError, Screen, Size, Style};
+use crate::input::{KittyKeyboardFlags, MouseEncoding, MouseTracking};
+use crate::parser::ParserMode;
+use crate::term::{Charset, CursorShape, Mode, WorkingDirectory};
+
+/// Version of the [`SavedState`] layout. Bumped on any field change; the
+/// daemon refuses to restore a different version.
+pub const SAVED_STATE_VERSION: u32 = 3;
+
+/// What to include in a save.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SaveOptions {
+    /// Newest scrollback rows to include; `None` includes all. The daemon
+    /// sends the visible screens first and pages history on demand
+    /// (ADR 0115).
+    pub history_rows: Option<usize>,
+}
+
+/// One grid.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SavedGrid {
+    /// Styles referred to by the rows' cells: index = `StyleId.0`. Entry 0 is
+    /// the default style.
+    pub styles: Vec<Style>,
+    /// Scrollback rows included, oldest first.
+    pub history: Vec<Row>,
+    /// Scrollback rows that exist but were not included (older than
+    /// `history`).
+    pub history_omitted: u64,
+    /// Row id of the oldest row that exists (omitted ones included).
+    pub oldest_row_id: u64,
+    /// The active area, top to bottom; exactly `size.rows` rows of
+    /// `size.cols` cells.
+    pub active: Vec<Row>,
+    /// Geometry epoch.
+    pub geometry_epoch: u64,
+}
+
+/// Character set state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SavedCharsets {
+    /// G0..G3 designations.
+    pub g: [Charset; 4],
+    /// G-set invoked into GL.
+    pub gl: u8,
+    /// G-set invoked into GR.
+    pub gr: u8,
+    /// Pending single shift (2 or 3).
+    pub single_shift: Option<u8>,
+}
+
+/// A cursor with its pen; the live cursor and DECSC slots use it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct SavedCursor {
+    /// Row in the active area.
+    pub row: u16,
+    /// Column.
+    pub col: u16,
+    /// DEC last-column flag.
+    pub pending_wrap: bool,
+    /// Current rendition.
+    pub style: Style,
+    /// DECSCA / SPA protection for new characters.
+    pub protected: bool,
+    /// Index + 1 into [`SavedState::hyperlinks`] of the open OSC 8 link.
+    pub hyperlink: Option<u32>,
+    /// Character sets (meaningful in DECSC slots; the live set is
+    /// [`SavedState::charsets`]).
+    pub charsets: SavedCharsets,
+    /// DECOM at save time (DECSC slots only).
+    pub origin: bool,
+}
+
+/// Where the last printed grapheme cluster sits and the UAX #29 state after
+/// it: a following code point joins that cluster only while the cursor is
+/// still right after it (spec "Grapheme clusters").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SavedLastPrint {
+    /// Active row of the cluster.
+    pub row: u16,
+    /// Column of the cluster's first cell.
+    pub col: u16,
+    /// [`GraphemeState::to_raw`](crate::unicode::GraphemeState::to_raw).
+    pub grapheme_state: u32,
+}
+
+/// The full engine state (ADR 0115 checklist).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct SavedState {
+    /// [`SAVED_STATE_VERSION`].
+    pub version: u32,
+    /// [`CONFORMANCE_REV`](crate::CONFORMANCE_REV) of the saving engine.
+    pub conformance_rev: u32,
+    /// Size.
+    pub size: Size,
+    /// Active screen.
+    pub active_screen: Screen,
+    /// Primary grid.
+    pub primary: SavedGrid,
+    /// Alternate grid, if allocated.
+    pub alternate: Option<SavedGrid>,
+    /// Live cursor (of the active screen).
+    pub cursor: SavedCursor,
+    /// DECSC slots for primary and alternate.
+    pub saved_cursors: [Option<SavedCursor>; 2],
+    /// Live character sets.
+    pub charsets: SavedCharsets,
+    /// Modes that differ from power-on.
+    pub modes: Vec<(Mode, bool)>,
+    /// XTSAVE slots.
+    pub saved_modes: Vec<(Mode, bool)>,
+    /// Scroll margins: top, bottom, left, right (0-based, inclusive).
+    pub margins: [u16; 4],
+    /// Columns with a tab stop.
+    pub tab_stops: Vec<u16>,
+    /// DECSCUSR shape.
+    pub cursor_shape: CursorShape,
+    /// DECSCUSR blink.
+    pub cursor_blink: bool,
+    /// Window title.
+    pub title: String,
+    /// Icon title.
+    pub icon_title: String,
+    /// XTWINOPS title stack (window, icon), bottom first.
+    pub title_stack: Vec<(String, String)>,
+    /// OSC 4 overrides.
+    pub palette_overrides: Vec<(u8, Rgb)>,
+    /// OSC 10 override.
+    pub foreground_override: Option<Rgb>,
+    /// OSC 11 override.
+    pub background_override: Option<Rgb>,
+    /// OSC 12 override.
+    pub cursor_color_override: Option<Rgb>,
+    /// OSC 5 overrides of the special colours (bold, underline, blink,
+    /// reverse, italic).
+    pub special_color_overrides: [Option<Rgb>; 5],
+    /// Kitty keyboard flag stacks, primary then alternate; top last.
+    pub kitty_keyboard: [Vec<KittyKeyboardFlags>; 2],
+    /// modifyOtherKeys level.
+    pub modify_other_keys: u8,
+    /// Hyperlinks referred to by rows and cursors; id `n` is entry `n - 1`.
+    pub hyperlinks: Vec<Hyperlink>,
+    /// OSC 7 directory.
+    pub working_directory: Option<WorkingDirectory>,
+    /// Replies use 8-bit controls (S8C1T).
+    pub eight_bit_replies: bool,
+    /// Ambiguous-width setting the grid was built with.
+    pub ambiguous_wide: bool,
+    /// Mouse tracking in force: the last of modes 9/1000/1002/1003 set. Not
+    /// derivable from the mode bits when several are set.
+    pub mouse_tracking: MouseTracking,
+    /// Mouse encoding in force: the last of modes 1005/1006/1015/1016 set.
+    pub mouse_encoding: MouseEncoding,
+    /// DECSCL conformance level, 61..=65.
+    pub conformance_level: u16,
+    /// Protection model last selected: 0 none, 1 ISO (SPA), 2 DEC (DECSCA).
+    pub protection: u8,
+    /// DECSACE: DECCARA/DECRARA act on the exact rectangle.
+    pub attr_change_rect: bool,
+    /// Last printed cluster, for grapheme joining.
+    pub last_print: Option<SavedLastPrint>,
+    /// Last printed character, for REP.
+    pub last_char: Option<char>,
+    /// Parser grammar.
+    pub parser_mode: ParserMode,
+    /// Parser tail bytes.
+    pub parser_tail: Vec<u8>,
+    /// Parser tail overflow flag.
+    pub parser_discarding: bool,
+}
+
+/// Why a saved state was refused. Restore never panics and never trusts a
+/// count or index it has not checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreError {
+    /// Unknown [`SAVED_STATE_VERSION`].
+    Version(u32),
+    /// Different conformance revision: replaying bytes could diverge.
+    ConformanceRev(u32),
+    /// Size outside the hard limits, or a row of the wrong width or count.
+    Geometry,
+    /// A row failed validation.
+    Row(RowError),
+    /// A style or hyperlink index is out of range.
+    Index,
+    /// A cursor, margin or tab stop lies outside the grid.
+    Position,
+    /// A table or stack exceeds the local configuration's limits.
+    Limits,
+    /// The parser tail is longer than the local caps allow.
+    ParserTail,
+    /// An enum-like integer is out of range, a mode is unknown or repeated,
+    /// or two fields contradict each other (alternate-screen mode bits and
+    /// the active screen, DECANM and the parser grammar, the mouse winners
+    /// and their mode bits).
+    Value,
+}
+
+impl From<RowError> for RestoreError {
+    fn from(e: RowError) -> Self {
+        Self::Row(e)
+    }
+}
+
+impl std::fmt::Display for RestoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "saved state rejected: {self:?}")
+    }
+}
+
+impl std::error::Error for RestoreError {}

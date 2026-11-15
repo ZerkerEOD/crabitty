@@ -1,0 +1,28 @@
+size 80x24
+cursor row 12 col 28
+screen primary
+text
+00 |         *************************************************************
+01 |         *!                                                         !*
+02 |         *!                                                         !*
+03 |         *!                                                         !*
+04 |         *!                                                         !*
+05 |         *!                                                         !*
+06 |         *!                                                         !*
+07 |         *!                                                         !*
+08 |         *!                                                         !*
+09 |         *!    The screen should be cleared, and have a centered    !*
+10 |         *!    rectangle of "*"s with "!"s on the inside to the     !*
+11 |         *!    left and right. Only this, and nothing more.         !*
+12 |         *!    Push <RETURN>                                        !*
+13 |         *!                                                         !*
+14 |         *!                                                         !*
+15 |         *!                                                         !*
+16 |         *!                                                         !*
+17 |         *!                                                         !*
+18 |         *!                                                         !*
+19 |         *!                                                         !*
+20 |         *!                                                         !*
+21 |         *!                                                         !*
+22 |         *!                                                         !*
+23 |         *************************************************************

@@ -1,0 +1,30 @@
+schema = 1
+id = "reports/device-attributes"
+description = """DA1 (CSI c) and DA2 (CSI > c) are answered. The content is the terminal's identity, so only the reply form is checked here. ECMA-48 8.3.24; xterm ctlseqs DA1/DA2."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["reports", "da"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[c   <- checkpoint da1
+#   \e[>c
+
+[[event]]
+at = 3
+kind = "checkpoint"
+name = "da1"
+
+[[expect]]
+at = "da1"
+what = "reply-prefix"
+value = "\\e[?"
+spec = "xterm ctlseqs: DA1 reply CSI ? Ps c"
+
+[[expect]]
+at = "end"
+what = "reply-prefix"
+value = "\\e[>"
+spec = "xterm ctlseqs: DA2 reply CSI > Pp ; Pv ; Pc c"

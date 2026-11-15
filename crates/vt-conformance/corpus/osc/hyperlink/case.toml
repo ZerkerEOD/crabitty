@@ -1,0 +1,25 @@
+schema = 1
+id = "osc/hyperlink"
+description = """OSC 8 opens and closes a hyperlink; the linked text prints normally and the escape bytes never reach the grid. OSC 8 hyperlink specification (egmontkob gist)."""
+cols = 20
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["osc", "hyperlink"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e]8;id=a1;https://example.com/x\e\\link\e]8;;\e\\ plain
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "link plain"
+spec = "OSC 8 spec: only the link text is displayed"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "0,10"
+spec = "OSC 8 spec"

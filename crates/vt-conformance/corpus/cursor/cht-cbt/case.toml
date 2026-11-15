@@ -1,0 +1,71 @@
+schema = 1
+id = "cursor/cht-cbt"
+description = """CHT advances to the n-th next tab stop, CBT back; both stop at the line ends. ECMA-48 8.3.10 (CHT), 8.3.7 (CBT); default stops every 8 columns (xterm)."""
+cols = 30
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["cursor", "tabs"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[2I   <- checkpoint cht2
+#   \e[Ix   <- checkpoint cht1
+#   \e[Z   <- checkpoint cbt1
+#   \e[9Z   <- checkpoint cbt-clamp
+#   \e[9I   <- checkpoint cht-clamp
+
+[[event]]
+at = 4
+kind = "checkpoint"
+name = "cht2"
+
+[[event]]
+at = 8
+kind = "checkpoint"
+name = "cht1"
+
+[[event]]
+at = 11
+kind = "checkpoint"
+name = "cbt1"
+
+[[event]]
+at = 15
+kind = "checkpoint"
+name = "cbt-clamp"
+
+[[event]]
+at = 19
+kind = "checkpoint"
+name = "cht-clamp"
+
+[[expect]]
+at = "cht2"
+what = "cursor"
+value = "0,16"
+spec = "ECMA-48 8.3.10"
+
+[[expect]]
+at = "cht1"
+what = "cursor"
+value = "0,25"
+spec = "ECMA-48 8.3.10"
+
+[[expect]]
+at = "cbt1"
+what = "cursor"
+value = "0,24"
+spec = "ECMA-48 8.3.7"
+
+[[expect]]
+at = "cbt-clamp"
+what = "cursor"
+value = "0,0"
+spec = "ECMA-48 8.3.7: no stop before column 1 leaves the cursor there"
+
+[[expect]]
+at = "cht-clamp"
+what = "cursor"
+value = "0,29"
+spec = "xterm ctlseqs CHT: stops at the right margin"
