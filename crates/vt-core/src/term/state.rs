@@ -146,6 +146,41 @@ impl TabStops {
         }
         Self { bits }
     }
+
+    /// Whether `col` holds a stop.
+    pub fn get(&self, col: u16) -> bool {
+        self.bits
+            .get(usize::from(col / 64))
+            .is_some_and(|w| w & (1 << (col % 64)) != 0)
+    }
+
+    /// Sets or clears the stop at `col` (ignored outside the bit set).
+    pub fn set(&mut self, col: u16, on: bool) {
+        if let Some(w) = self.bits.get_mut(usize::from(col / 64)) {
+            if on {
+                *w |= 1 << (col % 64);
+            } else {
+                *w &= !(1 << (col % 64));
+            }
+        }
+    }
+
+    /// Clears every stop (TBC 3).
+    pub fn clear_all(&mut self) {
+        self.bits.iter_mut().for_each(|w| *w = 0);
+    }
+
+    /// Resize (spec 6): stops on existing columns stay, columns beyond the
+    /// old width get the default stop every 8.
+    pub fn resize(&mut self, old_cols: u16, new_cols: u16) {
+        self.bits.resize(usize::from(new_cols).div_ceil(64), 0);
+        for c in old_cols..new_cols {
+            self.set(c, c % 8 == 0 && c > 0);
+        }
+        for c in new_cols..(self.bits.len() as u16).saturating_mul(64) {
+            self.set(c, false);
+        }
+    }
 }
 
 /// Colour overrides from OSC 4/10/11/12. Written by WP-osc.
