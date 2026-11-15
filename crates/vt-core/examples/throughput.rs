@@ -21,7 +21,7 @@
 //!
 //! Usage (from `crates/vt-core`):
 //! `cargo run --release --example throughput -- [--runs N] [--mib M]
-//! [--chunk BYTES] [--lf] [--only parser|terminal|memory]`
+//! [--chunk BYTES] [--lf] [--only parser|terminal|memory] [--stream ascii|mixed]`
 
 #[path = "common/streams.rs"]
 #[allow(dead_code)]
@@ -77,6 +77,7 @@ struct Options {
     chunk: usize,
     lf: bool,
     only: Option<String>,
+    stream: Option<String>,
 }
 
 fn options() -> Options {
@@ -86,6 +87,7 @@ fn options() -> Options {
         chunk: 64 << 10,
         lf: false,
         only: None,
+        stream: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -100,6 +102,7 @@ fn options() -> Options {
             "--chunk" => o.chunk = value("--chunk").max(1),
             "--lf" => o.lf = true,
             "--only" => o.only = args.next(),
+            "--stream" => o.stream = args.next(),
             "-h" | "--help" => usage(""),
             other => usage(&format!("unknown argument {other}")),
         }
@@ -112,7 +115,7 @@ fn usage(msg: &str) -> ! {
         eprintln!("{msg}");
     }
     eprintln!(
-        "usage: throughput [--runs N] [--mib M] [--chunk BYTES] [--lf] [--only parser|terminal|memory]"
+        "usage: throughput [--runs N] [--mib M] [--chunk BYTES] [--lf] [--only parser|terminal|memory] [--stream ascii|mixed]"
     );
     std::process::exit(2);
 }
@@ -274,6 +277,7 @@ fn main() {
 
     let streams: Vec<Stream> = [Kind::Ascii, Kind::Mixed]
         .into_iter()
+        .filter(|k| o.stream.as_deref().is_none_or(|x| x == k.name()))
         .map(|kind| {
             let base = streams::block(kind);
             let block = if o.lf { base } else { crlf(&base) };
