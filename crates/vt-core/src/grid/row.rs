@@ -653,7 +653,6 @@ impl Row {
     }
 
     /// Takes the marks out of the row.
-    #[allow(dead_code)] // Used by reflow.
     pub(crate) fn take_marks(&mut self) -> Vec<PromptMark> {
         let m = self
             .extras
@@ -808,20 +807,74 @@ impl Row {
         }
     }
 
-    /// Rebuilds a row from reflowed parts (no validation; the reflow keeps
-    /// the invariants).
-    #[allow(dead_code)] // Used by reflow.
-    pub(crate) fn from_rich(
+    /// Builds a row from reflowed parts: `cells` (at most `cols`, padded with
+    /// empty cells), grapheme tails and link spans by column (out-of-range,
+    /// misplaced or overlapping entries are dropped), and marks (the newest
+    /// [`MAX_MARKS_PER_ROW`] are kept). `GRAPHEME` and `HYPERLINK` flags are
+    /// recomputed from the data, so the result is always consistent.
+    pub(crate) fn assemble(
         cols: u16,
-        cells: &[RichCell],
+        mut cells: Vec<Cell>,
+        mut graphemes: Vec<(u16, Box<str>)>,
+        mut links: Vec<LinkSpan>,
+        mut marks: Vec<PromptMark>,
         wrapped: bool,
-        marks: Vec<PromptMark>,
     ) -> Self {
-        let mut row = Self::new(cols);
-        row.put(0, cells);
+        let n = usize::from(cols);
+        cells.truncate(n);
+        cells.resize(n, Cell::EMPTY);
+        cells.shrink_to_fit();
+        let strip = CellFlags::GRAPHEME | CellFlags::HYPERLINK;
+        for c in &mut cells {
+            *c = c.with_flags(c.flags().difference(strip));
+        }
+        graphemes.sort_by_key(|(c, _)| *c);
+        graphemes.dedup_by_key(|(c, _)| *c);
+        graphemes.retain(|(c, t)| {
+            cells.get(usize::from(*c)).is_some_and(|x| !x.is_empty()) && !t.is_empty()
+        });
+        for (c, _) in &graphemes {
+            let x = &mut cells[usize::from(*c)];
+            *x = x.with_flags(x.flags().union(CellFlags::GRAPHEME));
+        }
+        links.sort_by_key(|s| s.start);
+        let mut merged: Vec<LinkSpan> = Vec::with_capacity(links.len());
+        for mut s in links {
+            s.end = s.end.min(cols);
+            if let Some(m) = merged.last() {
+                s.start = s.start.max(m.end);
+            }
+            if s.start >= s.end {
+                continue;
+            }
+            match merged.last_mut() {
+                Some(m) if m.link == s.link && m.end == s.start => m.end = s.end,
+                _ => merged.push(s),
+            }
+        }
+        for s in &merged {
+            for x in &mut cells[usize::from(s.start)..usize::from(s.end)] {
+                *x = x.with_flags(x.flags().union(CellFlags::HYPERLINK));
+            }
+        }
+        for m in &mut marks {
+            m.col = m.col.min(cols.saturating_sub(1));
+        }
+        if marks.len() > MAX_MARKS_PER_ROW {
+            marks.drain(..marks.len() - MAX_MARKS_PER_ROW);
+        }
+        let mut row = Self {
+            cells,
+            flags: 0,
+            extras: None,
+        };
         row.set_wrapped(wrapped);
-        if !marks.is_empty() {
-            row.extras_mut().marks = marks;
+        if !(graphemes.is_empty() && merged.is_empty() && marks.is_empty()) {
+            row.extras = Some(Box::new(RowExtras {
+                graphemes,
+                links: merged,
+                marks,
+            }));
         }
         row
     }
