@@ -1081,6 +1081,7 @@ dependencies = [
 name = "hermitty-render-wgpu"
 version = "0.0.0"
 dependencies = [
+ "bytemuck",
  "hermitty-render",
  "raw-window-handle",
  "wgpu",

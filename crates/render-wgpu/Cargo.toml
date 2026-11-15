@@ -13,6 +13,7 @@ publish.workspace = true
 # tests); no GLES (Linux ships hermitty-render-gl), no WebGPU.
 [dependencies]
 hermitty-render = { version = "0.0.0", path = "../render" }
+bytemuck.workspace = true
 raw-window-handle.workspace = true
 wgpu.workspace = true
 
