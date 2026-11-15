@@ -583,6 +583,32 @@ impl Row {
         if end > self.cells.len() || bytes.is_empty() {
             return;
         }
+        // Shortcut: no side table and no wide character cut at either edge,
+        // so only the written cells change.
+        if self.extras.is_none()
+            && let Some(cells) = self.cells.get_mut(col..end)
+            && cells
+                .first()
+                .is_some_and(|c| !c.flags().contains(CellFlags::SPACER))
+            && cells
+                .last()
+                .is_some_and(|c| !c.flags().contains(CellFlags::WIDE))
+        {
+            for (dst, &b) in cells.iter_mut().zip(bytes) {
+                *dst = Cell::ascii(b, style);
+            }
+            return;
+        }
+        self.write_ascii_general(col, bytes, style);
+    }
+
+    /// [`Row::write_ascii`] without its shortcut (also the reference its
+    /// test compares against). The caller has checked that the run fits.
+    pub(crate) fn write_ascii_general(&mut self, col: usize, bytes: &[u8], style: StyleId) {
+        let end = col + bytes.len();
+        if end > self.cells.len() || bytes.is_empty() {
+            return;
+        }
         self.prepare_overwrite(col, end);
         if self.extras.is_some() {
             self.drop_graphemes(col, end);

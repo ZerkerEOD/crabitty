@@ -651,11 +651,12 @@ fn row_mut_and_cell_at() {
 }
 
 /// `Row::write_plain` (the executor's shortcut for unflagged writes) must
-/// leave exactly the row `Row::write_char` with no flags leaves, on rows
+/// leave exactly the row `Row::write_char` with no flags leaves, and
+/// `Row::write_ascii` exactly the row of its general path, on rows
 /// holding wide pairs, spacers, grapheme tails and links, at every column
 /// and width, including writes that cut a wide character.
 #[test]
-fn write_plain_equals_write_char() {
+fn write_shortcuts_equal_general_paths() {
     let mut x: u64 = 0x1234_5678_9abc_def1;
     let mut next = move |n: u64| {
         x ^= x << 13;
@@ -686,6 +687,15 @@ fn write_plain_equals_write_char() {
                 a.write_plain(col, c, w, StyleId(3));
                 b.write_char(col, c, w, StyleId(3), CellFlags::NONE);
                 assert_eq!(a, b, "round {round} col {col} width {w}");
+            }
+            // Row::write_ascii's shortcut against its general path.
+            for len in 0..usize::from(cols) + 2 {
+                let bytes: Vec<u8> = (0..len).map(|i| b"ab\x01~"[i % 4]).collect();
+                let mut a = base.clone();
+                let mut b = base.clone();
+                a.write_ascii(col, &bytes, StyleId(3));
+                b.write_ascii_general(col, &bytes, StyleId(3));
+                assert_eq!(a, b, "round {round} col {col} ascii len {len}");
             }
         }
     }
