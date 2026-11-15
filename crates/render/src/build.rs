@@ -419,23 +419,16 @@ pub(crate) fn build_row<F: GlyphSource>(
         let w = i64::from(slot.w) * sx;
         let cell_l = cell_x(gc);
         let cell_r = cell_x(gc + cells).min(grid_right);
-        let (lo, hi) = if squeezed {
-            (cell_l, cell_r)
+        // Spec 6.4: a glyph is clipped to its cells, except that it may
+        // overflow into the next cell when that cell is blank (never past
+        // the grid). A squeezed wide cluster never overflows.
+        let next = gc + cells;
+        let hi = if !squeezed && next < vis_cols && content.is_blank(next as u16) {
+            cell_x(next + 1).min(grid_right)
         } else {
-            // Overflow into a blank neighbour (spec 6.4), never past the grid.
-            let lo = if gc > 0 && content.is_blank(g.col - 1) {
-                cell_x(gc - 1)
-            } else {
-                cell_l
-            };
-            let next = gc + cells;
-            let hi = if next < vis_cols && content.is_blank(next as u16) {
-                cell_x(next + 1).min(grid_right)
-            } else {
-                cell_r
-            };
-            (lo, hi)
+            cell_r
         };
+        let lo = cell_l;
         let Some((x, w, u, uw)) = clip(x0, w, lo, hi, sx, slot.x, slot.w) else {
             continue;
         };
