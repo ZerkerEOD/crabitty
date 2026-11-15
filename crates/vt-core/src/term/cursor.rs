@@ -335,8 +335,13 @@ impl TermState {
         let row = self.cursor.row;
         let col = col.min(limit.max(self.cursor.col));
         // A tab that cannot move (the cursor already at the right margin)
-        // leaves the last-column flag alone: the next character still wraps
-        // (xterm, esctest2 `test_DECSET_MoreFix` with mode 41 reset).
+        // leaves the last-column flag alone: the next character still wraps.
+        // DEC STD 070 appendix D (D.6, p. D-14) lists HT among the controls
+        // that should reset the flag but adds "existing products vary
+        // widely"; the VT420 and VT510 keep it, as xterm does (hardware
+        // results in github.com/mattiase/wraptest results.txt, "TAB cancels
+        // wrap": VT420 n, VT510 n), and esctest2 `test_DECSET_MoreFix`
+        // asserts it. vt-core follows the VT510.
         let keep = self.cursor.pending_wrap && col == self.cursor.col;
         self.set_pos(row, col);
         self.cursor.pending_wrap = keep;

@@ -22,3 +22,9 @@ name = "pending-wrap"
 at = 7
 kind = "checkpoint"
 name = "wrapped"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "2,4 nopending"
+spec = "DEC STD 070 (EL-00070-05) p. 5-141, insert_or_replace_character: at the margin the Last Column Flag is set only 'if (auto wrap mode == WRAP ON)'; with DECAWM reset no wrap is pending"
