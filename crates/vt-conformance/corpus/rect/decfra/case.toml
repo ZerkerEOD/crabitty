@@ -1,0 +1,62 @@
+schema = 1
+id = "rect/decfra"
+description = """DECFRA (CSI Pch;Pt;Pl;Pb;Pr $ x) fills a rectangle with a character in the current rendition; coordinates beyond the page are the last line/column; invalid Pch is ignored. VT510 DECFRA."""
+cols = 6
+rows = 4
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, DEC STD 070, ITU T.416); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["rect", "decfra"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   abcdef\r\nghijkl\r\nmnopqr\r\nstuvwx
+#   \e[H\e[1m\e[42;2;2;3;4$x   <- checkpoint filled
+#   \e[0m\e[43;9;9;9;9$x\e[31;1;1;1;1$x
+
+[[event]]
+at = 51
+kind = "checkpoint"
+name = "filled"
+
+[[expect]]
+at = "filled"
+what = "text"
+row = 1
+value = "g***kl"
+spec = "VT510 DECFRA"
+
+[[expect]]
+at = "filled"
+what = "text"
+row = 2
+value = "m***qr"
+spec = "VT510 DECFRA"
+
+[[expect]]
+at = "filled"
+what = "cell"
+row = 1
+col = 1
+field = "attrs"
+value = "bold"
+spec = "VT510 DECFRA: current visual attributes"
+
+[[expect]]
+at = "filled"
+what = "cursor"
+value = "0,0"
+spec = "VT510 DECFRA does not move the cursor"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 3
+value = "stuvw+"
+spec = "VT510 DECFRA: values beyond the page are the page size"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "abcdef"
+spec = "VT510 DECFRA: Pch 31 is not a graphic character"

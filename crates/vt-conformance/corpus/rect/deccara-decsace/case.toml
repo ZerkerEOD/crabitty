@@ -1,0 +1,73 @@
+schema = 1
+id = "rect/deccara-decsace"
+description = """DECCARA changes bold/underline/blink/inverse; DECSACE 2 selects the exact rectangle, DECSACE 0 (default) the character stream. VT510 DECCARA, DECSACE."""
+cols = 6
+rows = 4
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, DEC STD 070, ITU T.416); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["rect", "deccara", "decsace"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   abcdef\r\nghijkl\r\nmnopqr\r\nstuvwx
+#   \e[2*x\e[2;2;3;3;1;4$r   <- checkpoint rect
+#   \e[0*x\e[3;5;4;2;7$r
+
+[[event]]
+at = 50
+kind = "checkpoint"
+name = "rect"
+
+[[expect]]
+at = "rect"
+what = "cell"
+row = 1
+col = 1
+field = "attrs"
+value = "bold"
+spec = "VT510 DECCARA 1"
+
+[[expect]]
+at = "rect"
+what = "cell"
+row = 1
+col = 1
+field = "underline"
+value = "single"
+spec = "VT510 DECCARA 4"
+
+[[expect]]
+at = "rect"
+what = "cell"
+row = 1
+col = 3
+field = "attrs"
+value = "none"
+spec = "VT510 DECSACE 2: outside the rectangle"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 2
+col = 5
+field = "attrs"
+value = "inverse"
+spec = "VT510 DECSACE 0: stream to the end of the line"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 3
+col = 0
+field = "attrs"
+value = "inverse"
+spec = "VT510 DECSACE 0: stream from the line start"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 3
+col = 2
+field = "attrs"
+value = "none"
+spec = "VT510 DECSACE 0: stream ends at Pr"
