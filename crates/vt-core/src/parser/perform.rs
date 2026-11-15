@@ -55,6 +55,47 @@ impl Params {
         p
     }
 
+    /// Starts a new value (empty until a digit arrives). `sub` marks it as a
+    /// sub-parameter (introduced by `:`). Returns false, changing nothing,
+    /// when [`MAX_PARAMS`] values already exist.
+    pub(super) fn open(&mut self, sub: bool) -> bool {
+        let i = usize::from(self.len);
+        let Some(slot) = self.values.get_mut(i) else {
+            return false;
+        };
+        *slot = 0;
+        let bit = 1u32 << i;
+        self.present &= !bit;
+        if sub && i > 0 {
+            self.sub |= bit;
+        } else {
+            self.sub &= !bit;
+        }
+        self.len += 1;
+        true
+    }
+
+    /// Appends a decimal digit to the last value, saturating at
+    /// [`MAX_PARAM_VALUE`](crate::config::MAX_PARAM_VALUE). Returns whether
+    /// the list changed (a digit after saturation, or a leading zero after a
+    /// zero, changes nothing).
+    pub(super) fn push_digit(&mut self, digit: u8) -> bool {
+        let Some(i) = usize::from(self.len).checked_sub(1) else {
+            return false;
+        };
+        let Some(v) = self.values.get_mut(i) else {
+            return false;
+        };
+        let bit = 1u32 << i;
+        // MAX_PARAM_VALUE is u16::MAX, so u16 saturation is the clamp.
+        const _: () = assert!(crate::config::MAX_PARAM_VALUE == u16::MAX);
+        let new = v.saturating_mul(10).saturating_add(u16::from(digit));
+        let changed = new != *v || self.present & bit == 0;
+        *v = new;
+        self.present |= bit;
+        changed
+    }
+
     /// Number of values, sub-parameters included.
     pub fn len(&self) -> usize {
         usize::from(self.len)
