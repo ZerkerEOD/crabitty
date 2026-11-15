@@ -41,46 +41,31 @@ impl TermState {
         self.modes.get(Mode::Dec(n))
     }
 
-    /// Hot-path mode bits, cached against the mode set (a lookup by `Mode`
-    /// is a linear search of `KNOWN_MODES`).
-    #[inline]
-    fn hot_modes(&self) -> u8 {
-        let m = self.modes;
-        if let Some((k, f)) = self.mode_cache.get()
-            && k == m
-        {
-            return f;
-        }
-        let f = u8::from(m.get(Mode::Dec(7)))
-            | u8::from(m.get(Mode::Dec(69))) << 1
-            | u8::from(m.get(Mode::Dec(6))) << 2
-            | u8::from(m.get(Mode::Ansi(4))) << 3;
-        self.mode_cache.set(Some((m, f)));
-        f
-    }
+    // The hot-path modes read their bit directly (a lookup by `Mode` is a
+    // linear search of `KNOWN_MODES`).
 
     /// DECAWM (mode 7).
     #[inline]
     pub(super) fn awm(&self) -> bool {
-        self.hot_modes() & 1 != 0
+        self.modes.awm()
     }
 
     /// DECLRMM (mode 69).
     #[inline]
     pub(super) fn lrmm(&self) -> bool {
-        self.hot_modes() & 2 != 0
+        self.modes.lrmm()
     }
 
     /// DECOM (mode 6).
     #[inline]
     pub(super) fn origin(&self) -> bool {
-        self.hot_modes() & 4 != 0
+        self.modes.origin()
     }
 
     /// IRM (ANSI mode 4).
     #[inline]
     pub(super) fn irm(&self) -> bool {
-        self.hot_modes() & 8 != 0
+        self.modes.irm()
     }
 
     /// The effective scrolling region, clamped to the screen. Left and right

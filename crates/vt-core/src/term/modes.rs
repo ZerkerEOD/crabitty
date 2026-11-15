@@ -144,9 +144,55 @@ impl Default for Modes {
     }
 }
 
+/// Bit of `mode` in [`Modes`]; a compile error (const panic) if `mode` is
+/// not in [`KNOWN_MODES`].
+const fn known_bit(mode: Mode) -> u64 {
+    let mut i = 0;
+    while i < KNOWN_MODES.len() {
+        let same = match (KNOWN_MODES[i].0, mode) {
+            (Mode::Ansi(a), Mode::Ansi(b)) | (Mode::Dec(a), Mode::Dec(b)) => a == b,
+            _ => false,
+        };
+        if same {
+            return 1 << i;
+        }
+        i += 1;
+    }
+    panic!("mode not in KNOWN_MODES")
+}
+
+const DECAWM_BIT: u64 = known_bit(Mode::Dec(7));
+const DECLRMM_BIT: u64 = known_bit(Mode::Dec(69));
+const DECOM_BIT: u64 = known_bit(Mode::Dec(6));
+const IRM_BIT: u64 = known_bit(Mode::Ansi(4));
+
 impl Modes {
     fn index(mode: Mode) -> Option<usize> {
         KNOWN_MODES.iter().position(|(m, _)| *m == mode)
+    }
+
+    /// DECAWM (mode 7), without the lookup by `Mode`.
+    #[inline]
+    pub(crate) fn awm(self) -> bool {
+        self.bits & DECAWM_BIT != 0
+    }
+
+    /// DECLRMM (mode 69).
+    #[inline]
+    pub(crate) fn lrmm(self) -> bool {
+        self.bits & DECLRMM_BIT != 0
+    }
+
+    /// DECOM (mode 6).
+    #[inline]
+    pub(crate) fn origin(self) -> bool {
+        self.bits & DECOM_BIT != 0
+    }
+
+    /// IRM (ANSI mode 4).
+    #[inline]
+    pub(crate) fn irm(self) -> bool {
+        self.bits & IRM_BIT != 0
     }
 
     /// DECRQM state of `mode`.
@@ -213,6 +259,22 @@ mod tests {
             [(Mode::Dec(2004), true)]
         );
         assert_eq!(ModeState::PermanentlyReset.decrqm_value(), 4);
+    }
+
+    #[test]
+    fn hot_mode_bits_match_lookup() {
+        let mut m = Modes::default();
+        for on in [true, false] {
+            for (mode, f) in [
+                (Mode::Dec(7), Modes::awm as fn(Modes) -> bool),
+                (Mode::Dec(69), Modes::lrmm),
+                (Mode::Dec(6), Modes::origin),
+                (Mode::Ansi(4), Modes::irm),
+            ] {
+                m.set(mode, on);
+                assert_eq!(f(m), m.get(mode), "{mode:?}");
+            }
+        }
     }
 
     #[test]
