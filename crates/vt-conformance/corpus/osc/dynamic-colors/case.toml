@@ -1,0 +1,36 @@
+schema = 1
+id = "osc/dynamic-colors"
+description = """OSC 10 and 11 set the default foreground and background and answer '?' with the request's terminator; OSC 110 restores the foreground (its value is the theme's, so it is not checked). xterm ctlseqs 'dynamic colors' (OSC 10, 11, 110); Xlib XParseColor colour strings."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, X11 colour strings, RFC 3986, RFC 4648, RFC 8089, the OSC 8 hyperlink specification, the semantic-prompts proposal); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["osc", "dynamic-color", "color-query"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e]10;#102030\x07\e]10;?\x07   <- checkpoint fg
+#   \e]11;rgb:f/0/8\e\\\e]11;?\e\\   <- checkpoint bg
+#   \e]110\x07
+
+[[event]]
+at = 20
+kind = "checkpoint"
+name = "fg"
+
+[[event]]
+at = 44
+kind = "checkpoint"
+name = "bg"
+
+[[expect]]
+at = "fg"
+what = "reply"
+value = "\\e]10;rgb:1010/2020/3030\\x07"
+spec = "xterm ctlseqs OSC 10"
+
+[[expect]]
+at = "bg"
+what = "reply"
+value = "\\e]11;rgb:ffff/0000/8888\\e\\\\"
+spec = "xterm ctlseqs OSC 11; X11 rgb: scaling"

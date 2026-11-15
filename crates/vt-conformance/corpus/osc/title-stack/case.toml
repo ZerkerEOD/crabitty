@@ -1,0 +1,47 @@
+schema = 1
+id = "osc/title-stack"
+description = """XTWINOPS 22/23 push and pop the window and icon titles; window move and resize requests are not performed. xterm ctlseqs 'CSI Ps ; Ps ; Ps t' (22, 23; 3, 4, 8); vt-core spec section 4 'Titles'."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, X11 colour strings, RFC 3986, RFC 4648, RFC 8089, the OSC 8 hyperlink specification, the semantic-prompts proposal); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["osc", "title", "xtwinops"]
+oracle = true
+
+# Known divergence (allow-list candidate): the oracle does not implement the
+# XTWINOPS 22/23 title stack, so at 'popped' its title stays 'two'; xterm ctlseqs
+# and vt-core spec section 4 'Titles' restore 'one'.
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e]2;one\x07\e[22;0t\e]2;two\x07   <- checkpoint pushed
+#   \e[23;0t   <- checkpoint popped
+#   \e[3;100;100t\e[4;10;10t\e[8;5;5tok
+
+[[event]]
+at = 23
+kind = "checkpoint"
+name = "pushed"
+
+[[event]]
+at = 30
+kind = "checkpoint"
+name = "popped"
+
+[[expect]]
+at = "pushed"
+what = "title"
+value = "two"
+spec = "xterm ctlseqs OSC 2"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "ok"
+spec = "vt-core spec section 4: window operations are never performed"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "0,2"
+spec = "vt-core spec section 4: resize requests are not performed"
