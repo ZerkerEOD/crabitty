@@ -20,6 +20,52 @@
 //! - **Paste**: C0 controls other than HT, CR and LF, plus DEL and C1, are
 //!   removed (this also defeats `ESC [ 201 ~` injection). With mode 2004 the
 //!   text is wrapped in `CSI 200 ~` … `CSI 201 ~`; without it LF becomes CR.
+//!
+//! **Allocation and size.** Every encoder only appends to `out`. Each call
+//! writes at most the bound documented on it ([`MAX_KEY_BYTES`],
+//! [`MAX_MOUSE_BYTES`], [`MAX_FOCUS_BYTES`], [`PASTE_OVERHEAD_BYTES`]), so a
+//! reused buffer with that much spare capacity is never reallocated. No
+//! encoder panics on any input.
+//!
+//! **Choices where the sources are silent or disagree** (each is also noted
+//! where it is made):
+//! - Legacy modifier parameter: xterm's codes 2..16 (Shift 1, Alt 2, Ctrl 4,
+//!   Meta 8); Super, Hyper and Meta share the Meta slot. Under any Kitty flag
+//!   the Kitty bit values are used instead.
+//! - Legacy Shift+F3 is `CSI 1 ; 2 R` as xterm documents (and terminfo
+//!   expects), although it collides with CPR; under any Kitty flag it is
+//!   `CSI 13 ; 2 ~`, as the Kitty specification requires.
+//! - Legacy keys with no documented xterm sequence (F21..F35, media, lock and
+//!   modifier keys, Pause, PrintScreen, ScrollLock) send nothing; under Kitty
+//!   flags they use CSI u.
+//! - `modifyOtherKeys` level 1 also reports Ctrl on keys Ctrl does not change
+//!   (Ctrl+1, Ctrl+;, Ctrl+Enter); level 2 sends Shift+printable as text;
+//!   levels above 2 act as 2.
+//! - Kitty disambiguate: Enter, Tab and Backspace keep legacy bytes only when
+//!   unmodified; keypad Enter is a non-text keypad key (CSI 57414 u).
+//! - Mouse SGR-pixels coordinates are 1-based like cell coordinates.
+
+mod kitty;
+mod legacy;
+mod mouse;
+mod paste;
+mod write;
+
+/// The most bytes [`encode_key`] writes, plus `4 * event.text.len()` (the
+/// Kitty associated-text field spends at most 4 bytes per byte of text, and
+/// legacy text at most 1).
+pub const MAX_KEY_BYTES: usize = 64;
+
+/// The most bytes [`encode_mouse`] writes (an SGR-pixels report with two
+/// 10-digit coordinates is 29).
+pub const MAX_MOUSE_BYTES: usize = 32;
+
+/// The most bytes [`encode_focus`] writes.
+pub const MAX_FOCUS_BYTES: usize = 3;
+
+/// [`encode_paste`] writes at most `text.len()` plus this many bytes (the two
+/// bracket markers).
+pub const PASTE_OVERHEAD_BYTES: usize = 12;
 
 /// Keyboard modifiers. Bit values follow the Kitty keyboard protocol, whose
 /// wire value is `1 + bits`.
@@ -173,7 +219,10 @@ pub enum Key {
 pub struct KeyEvent {
     /// The key.
     pub key: Key,
-    /// Modifiers held, including lock states.
+    /// Modifiers held, including lock states. For a modifier key itself this
+    /// is the state after the event (Kitty "Modifiers": releasing one of two
+    /// held Control keys still reports Ctrl); the encoder adds the key's own
+    /// bit on press and repeat.
     pub mods: Modifiers,
     /// Press, repeat or release.
     pub kind: KeyEventKind,
@@ -182,7 +231,9 @@ pub struct KeyEvent {
     /// The key's code point on the standard US layout (Kitty "base layout
     /// key"), if different.
     pub base_layout: Option<char>,
-    /// Text the key produces (after IME and dead keys); empty if none.
+    /// Text the key produces (after IME and dead keys); empty if none. A
+    /// character key with no text and no Ctrl/Alt sends nothing in legacy
+    /// encoding. Control characters in it are never sent.
     pub text: String,
 }
 
@@ -328,31 +379,43 @@ pub struct InputModes {
     pub backspace_sends_del: bool,
 }
 
-/// Appends the bytes for `event` to `out`. Returns false when the event
+/// Appends the bytes for `event` to `out` (at most [`MAX_KEY_BYTES`] plus
+/// four times the length of `event.text`). Returns false when the event
 /// produces nothing (for example a release in legacy mode).
 pub fn encode_key(event: &KeyEvent, modes: &InputModes, out: &mut Vec<u8>) -> bool {
-    // Stub (WP-input).
-    let _ = (event, modes, out);
-    false
+    // Bits above the five defined flags are not defined by the protocol and
+    // are ignored.
+    let flags = modes.kitty.0 & KittyKeyboardFlags::ALL.0;
+    if flags != 0 {
+        kitty::encode(event, modes, flags, out)
+    } else {
+        legacy::encode(event, modes, out)
+    }
 }
 
-/// Appends the bytes for `event` to `out`. Returns false when the current
-/// modes do not report it.
+/// Appends the bytes for `event` to `out` (at most [`MAX_MOUSE_BYTES`]).
+/// Returns false when the current modes do not report it.
+///
+/// Motion is reported whenever the modes ask for it; suppressing motion
+/// within the same cell (ctlseqs "Button-event tracking") needs the previous
+/// position and is the caller's job.
 pub fn encode_mouse(event: &MouseEvent, modes: &InputModes, out: &mut Vec<u8>) -> bool {
-    // Stub (WP-input).
-    let _ = (event, modes, out);
-    false
+    mouse::encode(event, modes, out)
 }
 
-/// Appends the focus report to `out` if mode 1004 is set.
+/// Appends the focus report to `out` if mode 1004 is set (ctlseqs
+/// "FocusIn/FocusOut": `CSI I` on gaining focus, `CSI O` on losing it).
 pub fn encode_focus(focused: bool, modes: &InputModes, out: &mut Vec<u8>) -> bool {
-    // Stub (WP-input).
-    let _ = (focused, modes, out);
-    false
+    if !modes.focus_reporting {
+        return false;
+    }
+    out.extend_from_slice(if focused { b"\x1b[I" } else { b"\x1b[O" });
+    true
 }
 
-/// Appends filtered (and, with mode 2004, bracketed) paste bytes to `out`.
+/// Appends filtered (and, with mode 2004, bracketed) paste bytes to `out`:
+/// at most `text.len()` plus [`PASTE_OVERHEAD_BYTES`]. Empty text sends
+/// nothing.
 pub fn encode_paste(text: &str, modes: &InputModes, out: &mut Vec<u8>) {
-    // Stub (WP-input).
-    let _ = (text, modes, out);
+    paste::encode(text, modes, out);
 }
