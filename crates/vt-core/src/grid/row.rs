@@ -148,64 +148,7 @@ impl Row {
         links: Vec<LinkSpan>,
         mut marks: Vec<PromptMark>,
     ) -> Result<Self, RowError> {
-        let n = cells.len();
-        if n == 0 || n > usize::from(crate::config::MAX_COLS) {
-            return Err(RowError::BadWidth);
-        }
-        for (i, c) in cells.iter().enumerate() {
-            let f = c.flags();
-            let next_is_spacer = cells
-                .get(i + 1)
-                .is_some_and(|n| n.flags().contains(CellFlags::SPACER));
-            if f.contains(CellFlags::WIDE)
-                && (f.contains(CellFlags::SPACER) || c.is_empty() || !next_is_spacer)
-            {
-                return Err(RowError::BrokenWide);
-            }
-            if f.contains(CellFlags::SPACER)
-                && (!c.is_empty() || i == 0 || !cells[i - 1].flags().contains(CellFlags::WIDE))
-            {
-                return Err(RowError::BrokenWide);
-            }
-        }
-        let mut prev: Option<u16> = None;
-        for (col, tail) in &graphemes {
-            if usize::from(*col) >= n || prev.is_some_and(|p| p >= *col) {
-                return Err(RowError::BadColumn);
-            }
-            prev = Some(*col);
-            let c = cells[usize::from(*col)];
-            if tail.is_empty() || c.is_empty() || !c.flags().contains(CellFlags::GRAPHEME) {
-                return Err(RowError::FlagMismatch);
-            }
-        }
-        let gcount = cells
-            .iter()
-            .filter(|c| c.flags().contains(CellFlags::GRAPHEME))
-            .count();
-        if gcount != graphemes.len() {
-            return Err(RowError::FlagMismatch);
-        }
-        let mut prev_end = 0u16;
-        for s in &links {
-            if s.start >= s.end || usize::from(s.end) > n || s.start < prev_end {
-                return Err(RowError::BadColumn);
-            }
-            prev_end = s.end;
-        }
-        let mut li = 0;
-        for (i, c) in cells.iter().enumerate() {
-            while li < links.len() && usize::from(links[li].end) <= i {
-                li += 1;
-            }
-            let covered = links.get(li).is_some_and(|s| usize::from(s.start) <= i);
-            if covered != c.flags().contains(CellFlags::HYPERLINK) {
-                return Err(RowError::FlagMismatch);
-            }
-        }
-        if marks.iter().any(|m| usize::from(m.col) >= n) {
-            return Err(RowError::BadColumn);
-        }
+        check_parts(&cells, &graphemes, &links, &marks)?;
         if marks.len() > MAX_MARKS_PER_ROW {
             marks.drain(..marks.len() - MAX_MARKS_PER_ROW);
         }
@@ -341,6 +284,89 @@ impl Row {
         };
         cell.flags().contains(CellFlags::GRAPHEME) == self.grapheme_tail(col).is_some()
             && cell.flags().contains(CellFlags::HYPERLINK) == self.hyperlink(col).is_some()
+    }
+
+    /// Validates a row taken from an untrusted snapshot for a grid of
+    /// `cols` columns and normalises what the engine keeps canonical. Checks
+    /// everything [`Row::from_parts`] checks plus the row width and that a
+    /// `WRAP_SPACER` holds no text. Normalises: grapheme tails are cut to
+    /// `max_codepoints - 1` code points (the local cluster cap), marks
+    /// beyond [`MAX_MARKS_PER_ROW`] are dropped oldest first, adjacent spans
+    /// of the same link are merged and an empty side table is dropped.
+    pub(crate) fn validate_restored(
+        &mut self,
+        cols: u16,
+        max_codepoints: usize,
+    ) -> Result<(), RowError> {
+        if self.cells.len() != usize::from(cols) {
+            return Err(RowError::BadWidth);
+        }
+        match &self.extras {
+            Some(e) => check_parts(&self.cells, &e.graphemes, &e.links, &e.marks)?,
+            None => check_parts::<&str>(&self.cells, &[], &[], &[])?,
+        }
+        if self
+            .cells
+            .iter()
+            .any(|c| c.flags().contains(CellFlags::WRAP_SPACER) && !c.is_empty())
+        {
+            return Err(RowError::BrokenWide);
+        }
+        let keep = max_codepoints.saturating_sub(1).max(1);
+        if let Some(e) = self.extras.as_mut() {
+            for (_, tail) in &mut e.graphemes {
+                if let Some((cut, _)) = tail.char_indices().nth(keep) {
+                    *tail = tail.get(..cut).unwrap_or_default().into();
+                }
+            }
+            if e.marks.len() > MAX_MARKS_PER_ROW {
+                let excess = e.marks.len() - MAX_MARKS_PER_ROW;
+                e.marks.drain(..excess);
+            }
+            merge_spans(&mut e.links);
+        }
+        self.tidy();
+        Ok(())
+    }
+
+    /// Rewrites every cell's style id with `style` and every link span's id
+    /// with `link`. A span whose link maps to `None` is removed and its
+    /// cells lose [`CellFlags::HYPERLINK`]. Adjacent spans that end up with
+    /// the same link are merged. Used to renumber ids when a snapshot is
+    /// taken or restored.
+    pub(crate) fn remap_ids(
+        &mut self,
+        mut style: impl FnMut(StyleId) -> StyleId,
+        mut link: impl FnMut(HyperlinkId) -> Option<HyperlinkId>,
+    ) {
+        for c in &mut self.cells {
+            *c = c.with_style(style(c.style_id()));
+        }
+        let Some(e) = self.extras.as_mut() else {
+            return;
+        };
+        if e.links.is_empty() {
+            return;
+        }
+        let mut dropped: Vec<(usize, usize)> = Vec::new();
+        e.links.retain_mut(|s| match link(s.link) {
+            Some(l) => {
+                s.link = l;
+                true
+            }
+            None => {
+                dropped.push((usize::from(s.start), usize::from(s.end)));
+                false
+            }
+        });
+        merge_spans(&mut e.links);
+        for (a, b) in dropped {
+            let b = b.min(self.cells.len());
+            for c in self.cells.get_mut(a.min(b)..b).unwrap_or_default() {
+                *c = c.with_flags(c.flags().difference(CellFlags::HYPERLINK));
+            }
+        }
+        self.tidy();
     }
 
     // ----- mutation helpers used by the grid operations -----
@@ -916,6 +942,88 @@ impl Row {
         }
         Ok(())
     }
+}
+
+/// Merges adjacent spans of the same link (spans are sorted and disjoint).
+fn merge_spans(links: &mut Vec<LinkSpan>) {
+    links.dedup_by(|next, prev| {
+        if prev.link == next.link && prev.end == next.start {
+            prev.end = next.end;
+            true
+        } else {
+            false
+        }
+    });
+}
+
+/// The structural checks shared by [`Row::from_parts`] and
+/// [`Row::validate_restored`]: width, wide-character pairing, sorted
+/// in-range side-table entries, flag and side-table agreement.
+fn check_parts<S: AsRef<str>>(
+    cells: &[Cell],
+    graphemes: &[(u16, S)],
+    links: &[LinkSpan],
+    marks: &[PromptMark],
+) -> Result<(), RowError> {
+    let n = cells.len();
+    if n == 0 || n > usize::from(crate::config::MAX_COLS) {
+        return Err(RowError::BadWidth);
+    }
+    for (i, c) in cells.iter().enumerate() {
+        let f = c.flags();
+        let next_is_spacer = cells
+            .get(i + 1)
+            .is_some_and(|n| n.flags().contains(CellFlags::SPACER));
+        if f.contains(CellFlags::WIDE)
+            && (f.contains(CellFlags::SPACER) || c.is_empty() || !next_is_spacer)
+        {
+            return Err(RowError::BrokenWide);
+        }
+        if f.contains(CellFlags::SPACER)
+            && (!c.is_empty() || i == 0 || !cells[i - 1].flags().contains(CellFlags::WIDE))
+        {
+            return Err(RowError::BrokenWide);
+        }
+    }
+    let mut prev: Option<u16> = None;
+    for (col, tail) in graphemes {
+        if usize::from(*col) >= n || prev.is_some_and(|p| p >= *col) {
+            return Err(RowError::BadColumn);
+        }
+        prev = Some(*col);
+        let c = cells[usize::from(*col)];
+        if tail.as_ref().is_empty() || c.is_empty() || !c.flags().contains(CellFlags::GRAPHEME) {
+            return Err(RowError::FlagMismatch);
+        }
+    }
+    let gcount = cells
+        .iter()
+        .filter(|c| c.flags().contains(CellFlags::GRAPHEME))
+        .count();
+    if gcount != graphemes.len() {
+        return Err(RowError::FlagMismatch);
+    }
+    let mut prev_end = 0u16;
+    for s in links {
+        if s.start >= s.end || usize::from(s.end) > n || s.start < prev_end {
+            return Err(RowError::BadColumn);
+        }
+        prev_end = s.end;
+    }
+    let mut li = 0;
+    for (i, c) in cells.iter().enumerate() {
+        while li < links.len() && usize::from(links[li].end) <= i {
+            li += 1;
+        }
+        let covered = links.get(li).is_some_and(|s| usize::from(s.start) <= i);
+        if covered != c.flags().contains(CellFlags::HYPERLINK) {
+            return Err(RowError::FlagMismatch);
+        }
+    }
+    if marks.iter().any(|m| usize::from(m.col) >= n) {
+        return Err(RowError::BadColumn);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

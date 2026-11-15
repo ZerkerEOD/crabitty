@@ -672,6 +672,33 @@ impl Terminal {
     /// A deterministic 64-bit digest of the visible state (active grid
     /// cells, cursor, active screen, modes) for divergence detection between
     /// daemon and client (ADR 0115 `Digest` record). Not a security control.
+    ///
+    /// FNV-1a 64 (offset basis `0xcbf29ce484222325`, prime `0x100000001b3`)
+    /// over this byte sequence; integers are little-endian, `bool` is one
+    /// byte 0/1, and a string is its UTF-8 length as `u32` then its bytes:
+    ///
+    /// 1. the ASCII bytes `vt-digest-1`;
+    /// 2. size: columns `u16`, rows `u16`; active screen `u8` (1 alternate);
+    /// 3. cursor: row `u16`, column `u16`, pending wrap, visible (DECTCEM),
+    ///    shape `u8` (0 block, 1 underline, 2 bar), blinking;
+    /// 4. one `bool` per entry of [`KNOWN_MODES`], in that order;
+    /// 5. the window title;
+    /// 6. each active row, top to bottom: line attribute `u8` (0 single,
+    ///    1 double width, 2 double height top, 3 bottom), wrapped; then each
+    ///    cell, left to right: flags `u16` limited to `WIDE`, `SPACER`,
+    ///    `WRAP_SPACER`, `PROTECTED`; the cluster text (empty for an empty
+    ///    cell or a spacer); the resolved style (foreground, background,
+    ///    underline colour as 4 bytes each: `0 0 0 0` default, `1 i 0 0`
+    ///    palette, `2 r g b` direct; attribute bits bold, faint, italic,
+    ///    blink, inverse, invisible, strikethrough, overline from bit 0;
+    ///    underline `u8` 0 none to 5 dashed in declaration order); the link:
+    ///    `u8` 0 none, 1 without `id=`, 2 with, then the `id` string (empty
+    ///    if none) and the URI string.
+    ///
+    /// Not covered: scrollback, row ids, style and link numbering (so two
+    /// terminals that render alike digest alike), the inactive screen,
+    /// palette and colour overrides, the icon title, OSC 133 marks, input
+    /// modes outside [`KNOWN_MODES`] and the parser tail.
     pub fn digest(&self) -> u64 {
         save::digest(&self.state)
     }

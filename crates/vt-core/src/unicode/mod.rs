@@ -297,6 +297,32 @@ impl GraphemeState {
     pub fn is_emoji_presentation_selector(c: char) -> bool {
         c == '\u{FE0F}'
     }
+
+    /// The state packed into a `u32` for snapshots: byte 0 the previous
+    /// class, byte 1 the regional-indicator parity, byte 2 the ZWJ-sequence
+    /// flag, byte 3 the conjunct flag. Stable within one
+    /// [`CONFORMANCE_REV`](crate::CONFORMANCE_REV).
+    pub fn to_raw(self) -> u32 {
+        u32::from(self.prev)
+            | u32::from(self.ri_count) << 8
+            | u32::from(self.emoji_zwj) << 16
+            | u32::from(self.incb) << 24
+    }
+
+    /// Unpacks [`GraphemeState::to_raw`]; `None` if any field is out of its
+    /// range (the value comes from an untrusted snapshot).
+    pub fn from_raw(raw: u32) -> Option<Self> {
+        let [prev, ri_count, zwj, incb] = raw.to_le_bytes();
+        if u16::from(prev) > GCB_MASK || ri_count > 1 || zwj > 1 || incb > 1 {
+            return None;
+        }
+        Some(Self {
+            prev,
+            ri_count,
+            emoji_zwj: zwj == 1,
+            incb,
+        })
+    }
 }
 
 /// Splits `s` into extended grapheme clusters with [`GraphemeState`]; for
@@ -341,6 +367,20 @@ mod tests {
             assert_eq!(incb_of(class(c)), 0);
             assert_eq!(gcb_of(class(c)), GCB_OTHER);
         }
+    }
+
+    #[test]
+    fn raw_state_round_trips_and_rejects_bad_fields() {
+        let mut s = GraphemeState::START;
+        for c in "\u{1F468}\u{200D}\u{1F469}\u{1F1E6}\u{0915}\u{094D}".chars() {
+            let _ = s.continues(c);
+            assert_eq!(GraphemeState::from_raw(s.to_raw()), Some(s));
+        }
+        assert_eq!(GraphemeState::from_raw(0), Some(GraphemeState::START));
+        assert_eq!(GraphemeState::from_raw(16), None);
+        assert_eq!(GraphemeState::from_raw(2 << 8), None);
+        assert_eq!(GraphemeState::from_raw(2 << 16), None);
+        assert_eq!(GraphemeState::from_raw(2 << 24), None);
     }
 
     #[test]

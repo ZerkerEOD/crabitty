@@ -14,10 +14,11 @@ use hermitty_vt_core::grid::{
     Attributes, Cell, CellFlags, Color, Hyperlink, HyperlinkId, LineAttr, LinkSpan, PromptKind,
     PromptMark, Row, Style, StyleId, Underline,
 };
-use hermitty_vt_core::input::KittyKeyboardFlags;
+use hermitty_vt_core::input::{KittyKeyboardFlags, MouseEncoding, MouseTracking};
 use hermitty_vt_core::parser::ParserMode;
 use hermitty_vt_core::snapshot::{
-    SAVED_STATE_VERSION, SaveOptions, SavedCharsets, SavedCursor, SavedGrid, SavedState,
+    SAVED_STATE_VERSION, SaveOptions, SavedCharsets, SavedCursor, SavedGrid, SavedLastPrint,
+    SavedState,
 };
 use hermitty_vt_core::term::{Charset, CursorShape, WorkingDirectory};
 use hermitty_vt_core::{CONFORMANCE_REV, Config, Mode, Screen, Size, Terminal};
@@ -336,6 +337,39 @@ pub fn decode(r: &mut Reader<'_>) -> SavedState {
         }),
         eight_bit_replies: r.bool(),
         ambiguous_wide: r.bool(),
+        mouse_tracking: [
+            MouseTracking::Off,
+            MouseTracking::X10,
+            MouseTracking::Normal,
+            MouseTracking::ButtonEvent,
+            MouseTracking::AnyEvent,
+        ][usize::from(r.u8() % 5)],
+        mouse_encoding: [
+            MouseEncoding::Default,
+            MouseEncoding::Utf8,
+            MouseEncoding::Sgr,
+            MouseEncoding::Urxvt,
+            MouseEncoding::SgrPixels,
+        ][usize::from(r.u8() % 5)],
+        conformance_level: match r.u8() % 8 {
+            0 => r.u16(),
+            v => 60 + u16::from(v),
+        },
+        protection: r.u8() % 4,
+        attr_change_rect: r.bool(),
+        last_print: r.bool().then(|| SavedLastPrint {
+            row: small(r, u32::from(size.rows.max(1))),
+            col: small(r, u32::from(size.cols.max(1))),
+            grapheme_state: if r.bool() {
+                r.u32()
+            } else {
+                u32::from(r.u8() % 16)
+            },
+        }),
+        last_char: r
+            .bool()
+            .then(|| char::from_u32(r.u32() % 0x11_0000))
+            .flatten(),
         parser_mode: if r.bool() {
             ParserMode::Vt52
         } else {
