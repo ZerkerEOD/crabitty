@@ -851,3 +851,211 @@ fn builtin_goldens() {
     }
     golden("builtin", &all);
 }
+
+#[test]
+fn arbitrary_input_never_panics() {
+    let mut fs = system();
+    install(&mut fs, &config(), &crate::tests::all_fonts());
+    // A small deterministic generator (no rand dependency).
+    let mut seed = 0x2545_F491_u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let pool = [
+        "a",
+        "-",
+        ">",
+        "─",
+        "中",
+        "\u{301}",
+        "\u{FE0F}",
+        "\u{200D}",
+        "😀",
+        "\u{2665}",
+        "α",
+        " ",
+        "\u{E0B0}",
+        "\u{10FFFF}",
+        "e\u{301}\u{302}",
+        "",
+    ];
+    for _ in 0..300 {
+        let n = (next() % 12) as usize;
+        let mut cols = 0u16;
+        let texts: Vec<&str> = (0..n).map(|_| pool[next() as usize % pool.len()]).collect();
+        let row: Vec<ShapeCluster<'_>> = texts
+            .iter()
+            .map(|t| {
+                let width = 1 + (next() % 2) as u8;
+                cols = cols.saturating_add(u16::from(width) + (next() % 2) as u16);
+                ShapeCluster {
+                    col: cols,
+                    width,
+                    text: t,
+                    style: match next() % 4 {
+                        0 => FaceStyle::Regular,
+                        1 => FaceStyle::Bold,
+                        2 => FaceStyle::Italic,
+                        _ => FaceStyle::BoldItalic,
+                    },
+                }
+            })
+            .collect();
+        let breaks: Vec<u16> = (0..3).map(|_| (next() % 30) as u16).collect();
+        let mut sorted = breaks.clone();
+        sorted.sort_unstable();
+        for g in shape(&mut fs, &row, &sorted) {
+            let _ = fs.rasterize(g.key);
+        }
+    }
+    for face in 0..12u16 {
+        for glyph in 0..120u32 {
+            for flags in [0u8, 1, 2, 3, 4] {
+                let _ = fs.rasterize(key(FaceId(face), glyph, GlyphFlags(flags)));
+            }
+        }
+    }
+    // Columns at the end of the u16 range.
+    let edge = [ShapeCluster {
+        col: u16::MAX,
+        width: 2,
+        text: "->",
+        style: FaceStyle::Regular,
+    }];
+    shape(&mut fs, &edge, &[]);
+}
+
+fn all_fonts() -> Vec<&'static str> {
+    vec![
+        "TestMono-Regular.ttf",
+        "TestMono-Bold.ttf",
+        "TestFallback-Regular.ttf",
+        "TestColor-COLR.ttf",
+        "TestEmoji-CBDT.ttf",
+        "TestSbix-sbix.ttf",
+    ]
+}
+
+// ------------------------------------------- system fonts (local only)
+
+/// Real-font smoke test: the platform default face, system discovery,
+/// shaping and rasterising mixed text. Needs installed fonts, so it is
+/// ignored in CI (spec 13.2).
+#[test]
+#[ignore = "uses the fonts installed on this machine"]
+fn system_fonts_smoke() {
+    let cfg = FontConfig::default();
+    let mut fs = FontSystem::new(&cfg, Scale(1.25), None).unwrap();
+    let mut job = Discovery::spawn(&cfg);
+    let result = loop {
+        if let Some(r) = job.try_take() {
+            break r.unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    eprintln!("discovered: {:?}", result.faces);
+    eprintln!("fallbacks: {}", result.loaded.fallbacks.len());
+    fs.install_discovery(result);
+    let text = "fn x() -> u8 { 0 } αβγ 中文 😀 ┌─┐ ⣿";
+    let clusters: Vec<_> = text
+        .char_indices()
+        .map(|(i, c)| ShapeCluster {
+            col: i as u16,
+            width: if c > '\u{3000}' { 2 } else { 1 },
+            text: &text[i..i + c.len_utf8()],
+            style: FaceStyle::Regular,
+        })
+        .collect();
+    let out = shape(&mut fs, &clusters, &[]);
+    let missing: Vec<_> = out
+        .iter()
+        .filter(|g| g.key.face == FaceId::MISSING)
+        .collect();
+    for g in &out {
+        fs.rasterize(g.key).unwrap();
+    }
+    eprintln!("{} glyphs, missing {missing:?}", out.len());
+    assert!(missing.is_empty());
+}
+
+/// Timings for the report: opening the primary face from a startup-cache
+/// record (spec 6.2 step 1, target < 1 ms) and the direct family lookup
+/// (step 2, fallback threshold 10 ms). Run with
+/// `cargo test -p <crate> --release -- --ignored --nocapture measure`.
+#[test]
+#[ignore = "timing measurement on this machine's fonts"]
+fn measure_primary_open_and_family_lookup() {
+    use std::time::Instant;
+    fn median(mut v: Vec<f64>) -> f64 {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    }
+    let family = std::env::var("MEASURE_FAMILY").unwrap_or_else(|_| "Noto Sans Mono".into());
+    let cfg = FontConfig {
+        families: vec![family.clone()],
+        ..FontConfig::default()
+    };
+    // Step 2: one family lookup through fontique (fontconfig here).
+    let t = Instant::now();
+    let loc = crate::resolve::primary(Some(&family)).expect("family installed");
+    let first_lookup = t.elapsed().as_secs_f64() * 1e3;
+    let lookups: Vec<f64> = (0..10)
+        .map(|_| {
+            let t = Instant::now();
+            crate::resolve::primary(Some(&family)).unwrap();
+            t.elapsed().as_secs_f64() * 1e3
+        })
+        .collect();
+    let record = FaceRecord::from_path(&loc.0, loc.1, family.as_str()).unwrap();
+    // Step 1: open from the record (stat, mmap, parse, metrics).
+    let opens: Vec<f64> = (0..50)
+        .map(|_| {
+            let t = Instant::now();
+            let fs = FontSystem::new(&cfg, Scale(1.25), Some(&record)).unwrap();
+            std::hint::black_box(fs.metrics());
+            t.elapsed().as_secs_f64() * 1e3
+        })
+        .collect();
+    // Primary open plus shaping and rasterising one line (first glyphs).
+    let first_glyphs: Vec<f64> = (0..20)
+        .map(|_| {
+            let t = Instant::now();
+            let mut fs = FontSystem::new(&cfg, Scale(1.25), Some(&record)).unwrap();
+            let out = shape(&mut fs, &clusters("user@host:~$ ls -la"), &[]);
+            for g in &out {
+                std::hint::black_box(fs.rasterize(g.key).unwrap());
+            }
+            t.elapsed().as_secs_f64() * 1e3
+        })
+        .collect();
+    let mut discovery = Vec::new();
+    for _ in 0..3 {
+        let t = Instant::now();
+        let mut job = Discovery::spawn(&cfg);
+        loop {
+            if let Some(r) = job.try_take() {
+                r.unwrap();
+                break;
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        discovery.push(t.elapsed().as_secs_f64() * 1e3);
+    }
+    eprintln!("face: {}", loc.0.display());
+    eprintln!(
+        "family lookup: first {first_lookup:.2} ms, then median {:.2} ms (n=10)",
+        median(lookups)
+    );
+    eprintln!(
+        "open from record: median {:.3} ms (n=50)",
+        median(opens.clone())
+    );
+    eprintln!(
+        "open + shape + rasterise one prompt line: median {:.3} ms (n=20)",
+        median(first_glyphs)
+    );
+    eprintln!("background discovery: {discovery:.1?} ms");
+}

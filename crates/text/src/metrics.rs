@@ -77,11 +77,13 @@ pub(crate) fn cell_metrics(face: &Face, ppem: f32) -> CellMetrics {
         .or_else(|| advance(' '))
         .or(m.average_width.filter(|w| *w > 0.0))
         .unwrap_or(ppem * 0.6);
-    let cell_width = px(width).max(1);
+    // Font files are untrusted: absurd metrics are capped at a few ems so a
+    // hostile face cannot make cells (and builtin glyph bitmaps) enormous.
+    let cell_width = px(width.min(ppem * 3.0)).max(1);
 
-    let ascent = px(m.ascent.max(0.0));
-    let descent = px((-m.descent).max(0.0));
-    let gap = px(m.leading.max(0.0));
+    let ascent = px(m.ascent.clamp(0.0, ppem * 3.0));
+    let descent = px((-m.descent).clamp(0.0, ppem * 2.0));
+    let gap = px(m.leading.clamp(0.0, ppem));
     let cell_height = (ascent + descent + gap).max(1);
     let baseline = (ascent + gap / 2).min(cell_height);
 

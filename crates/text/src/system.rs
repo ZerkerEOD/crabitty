@@ -303,7 +303,7 @@ impl FontSystem {
                 (Some(prev), Some(f)) => {
                     f.face == assigned.face
                         && f.flags == assigned.flags
-                        && prev.col + u16::from(prev.width.max(1)) == cluster.col
+                        && prev.col.checked_add(u16::from(prev.width.max(1))) == Some(cluster.col)
                         && row.breaks.binary_search(&cluster.col).is_err()
                 }
                 _ => false,
@@ -664,15 +664,20 @@ impl State {
                 break;
             };
             let last = &run[next - 1];
-            let cells = (last.col + u16::from(last.width.max(1))).saturating_sub(start.col);
-            let advance: i32 = positions[i..j].iter().map(|p| px(p.x_advance)).sum();
+            let cells = last
+                .col
+                .saturating_add(u16::from(last.width.max(1)))
+                .saturating_sub(start.col);
+            let advance = positions[i..j]
+                .iter()
+                .fold(0i32, |a, p| a.saturating_add(px(p.x_advance)));
             // Wide clusters are centred in their two cells (spec 6.4).
             let centre = if next - first == 1 && start.width >= 2 {
-                (cw64 * i32::from(start.width) - advance) / 2
+                (cw64 * i32::from(start.width)).saturating_sub(advance) / 2
             } else {
                 0
             };
-            let mut pen = 0;
+            let mut pen = 0i32;
             for k in i..j {
                 let (info, pos) = (&infos[k], &positions[k]);
                 if info.glyph_id != 0 {
@@ -684,10 +689,13 @@ impl State {
                             glyph: info.glyph_id,
                             flags: assigned.flags,
                         },
-                        offset_x64: (pen + px(pos.x_offset) + centre, -px(pos.y_offset)),
+                        offset_x64: (
+                            pen.saturating_add(px(pos.x_offset)).saturating_add(centre),
+                            px(pos.y_offset).saturating_neg(),
+                        ),
                     });
                 }
-                pen += px(pos.x_advance);
+                pen = pen.saturating_add(px(pos.x_advance));
             }
             i = j;
         }

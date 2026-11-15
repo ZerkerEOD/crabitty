@@ -1,0 +1,2 @@
+testdata/fonts/*.ttf binary
+testdata/goldens/*.txt text eol=lf
