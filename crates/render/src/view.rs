@@ -39,6 +39,9 @@ pub struct RenderOptions {
     pub selection_bg: Rgb,
     /// Selection foreground; `None` keeps each cell's foreground.
     pub selection_fg: Option<Rgb>,
+    /// Text colour under a focused block cursor (`colors.cursor_text`);
+    /// `None` uses the cell's background.
+    pub cursor_text: Option<Rgb>,
     /// Window opacity applied to the default background, 0..=1. Phase 2
     /// always passes 1; Phase 3 transparency sets it.
     pub opacity: f32,
@@ -51,6 +54,7 @@ impl Default for RenderOptions {
             bold_is_bright: false,
             selection_bg: Rgb::new(0x44, 0x44, 0x66),
             selection_fg: None,
+            cursor_text: None,
             opacity: 1.0,
         }
     }

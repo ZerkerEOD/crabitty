@@ -1,0 +1,301 @@
+//! Row snapshots taken under the terminal lock (renderer spec section 5.1).
+//!
+//! A [`RowContent`] holds everything that decides a row's pixels: each
+//! column's resolved [`Paint`], the clusters' text, the line attribute and
+//! the cursor column when the cursor is on the row (shaping breaks there).
+//! It is the row cache's key: hashed for lookup and compared in full on a
+//! hit, so a hash collision (which terminal output could try to provoke)
+//! never shows another row's content.
+
+use std::hash::{Hash, Hasher};
+
+use hermitty_text::FaceStyle;
+use hermitty_vt_core::grid::{CellFlags, LineAttr, RowRef};
+
+use crate::color::{Colors, Paint, resolve};
+use crate::{RenderOptions, Span};
+
+/// One grapheme cluster of a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Cluster {
+    pub col: u16,
+    /// Cells the cluster occupies (1 or 2).
+    pub width: u8,
+    /// Byte range in [`RowContent::text`].
+    pub start: u32,
+    pub len: u32,
+    pub style: FaceStyle,
+    /// A two-column cluster stored in one cell (a terminal one column
+    /// wide): its glyph is clipped to the cell.
+    pub squeezed: bool,
+}
+
+/// A captured row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RowContent {
+    /// One per column.
+    pub paints: Vec<Paint>,
+    pub text: String,
+    pub clusters: Vec<Cluster>,
+    pub line_attr: LineAttr,
+    pub cursor_col: Option<u16>,
+}
+
+impl RowContent {
+    pub fn cluster_text(&self, c: &Cluster) -> &str {
+        &self.text[c.start as usize..(c.start + c.len) as usize]
+    }
+
+    /// Whether column `col` holds no visible cluster (glyph overflow rule).
+    pub fn is_blank(&self, col: u16) -> bool {
+        self.clusters
+            .binary_search_by(|c| {
+                if u32::from(c.col) + u32::from(c.width) <= u32::from(col) {
+                    std::cmp::Ordering::Less
+                } else if c.col > col {
+                    std::cmp::Ordering::Greater
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .map_or(true, |i| {
+                let c = &self.clusters[i];
+                self.cluster_text(c) == " "
+            })
+    }
+
+    /// The row-cache hash. Each cell is packed into one word first: one
+    /// hasher step per cell instead of one per field keeps this cheap on a
+    /// full-screen scroll. Lossy packing is fine because hits are verified
+    /// by equality.
+    pub fn hash64(&self) -> u64 {
+        let mut h = FastHasher::default();
+        h.write_usize(self.paints.len());
+        for p in &self.paints {
+            let rgb = |c: hermitty_vt_core::grid::Rgb| {
+                u64::from(c.r) | u64::from(c.g) << 8 | u64::from(c.b) << 16
+            };
+            let w =
+                rgb(p.fg) | rgb(p.bg) << 24 | (p.underline as u64) << 48 | u64::from(p.bits) << 56;
+            h.write_u64(w ^ rgb(p.deco).rotate_left(37));
+        }
+        h.write(self.text.as_bytes());
+        for c in &self.clusters {
+            h.write_u64(
+                u64::from(c.col)
+                    | u64::from(c.width) << 16
+                    | u64::from(c.len) << 24
+                    | (c.style as u64) << 56
+                    | u64::from(c.squeezed) << 60,
+            );
+        }
+        self.line_attr.hash(&mut h);
+        self.cursor_col.hash(&mut h);
+        h.finish()
+    }
+
+    /// Captures `row` with resolved colours. `selected` holds this row's
+    /// selection spans.
+    pub fn capture(
+        &mut self,
+        row: RowRef<'_>,
+        colors: &Colors,
+        opts: &RenderOptions,
+        selected: &[Span],
+        cursor_col: Option<u16>,
+        ambiguous_wide: bool,
+    ) {
+        self.paints.clear();
+        self.text.clear();
+        self.clusters.clear();
+        self.line_attr = row.row().line_attr();
+        self.cursor_col = cursor_col;
+        let mut last_style = None;
+        let mut last_sel = false;
+        let mut last_paint = Paint::default();
+        for cell in row.cells() {
+            let col = self.paints.len() as u16;
+            let sel = selected.iter().any(|s| s.start <= col && col < s.end);
+            let sid = cell.cell().style_id();
+            // Runs of one style are common; resolve once per run.
+            let paint = if last_style == Some(sid) && last_sel == sel {
+                last_paint
+            } else {
+                let style = cell.style();
+                let p = resolve(style, colors, opts, sel);
+                last_style = Some(sid);
+                last_sel = sel;
+                last_paint = p;
+                p
+            };
+            self.paints.push(paint);
+            let flags = cell.flags();
+            if flags.contains(CellFlags::SPACER) || cell.cell().is_empty() {
+                continue;
+            }
+            let start = self.text.len() as u32;
+            cell.write_text(&mut self.text);
+            let len = self.text.len() as u32 - start;
+            let wide = flags.contains(CellFlags::WIDE);
+            let squeezed = !wide && {
+                let first = cell.cell().ch().unwrap_or(' ');
+                !first.is_ascii()
+                    && hermitty_vt_core::unicode::cluster_width(
+                        &self.text[start as usize..],
+                        ambiguous_wide,
+                    ) >= 2
+            };
+            let a = cell.style().attributes;
+            let style = match (a.bold, a.italic) {
+                (false, false) => FaceStyle::Regular,
+                (true, false) => FaceStyle::Bold,
+                (false, true) => FaceStyle::Italic,
+                (true, true) => FaceStyle::BoldItalic,
+            };
+            self.clusters.push(Cluster {
+                col,
+                width: if wide { 2 } else { 1 },
+                start,
+                len,
+                style,
+                squeezed,
+            });
+        }
+    }
+}
+
+/// A small multiplicative hasher (row keys are verified by equality, so
+/// collision resistance is not needed, only speed and spread).
+#[derive(Default)]
+pub(crate) struct FastHasher(u64);
+
+const K: u64 = 0x9E37_79B9_7F4A_7C15;
+
+impl Hasher for FastHasher {
+    fn finish(&self) -> u64 {
+        // Final avalanche (splitmix64).
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let (chunks, rest) = bytes.as_chunks::<8>();
+        for c in chunks {
+            self.write_u64(u64::from_le_bytes(*c));
+        }
+        if !rest.is_empty() {
+            let mut b = [0; 8];
+            b[..rest.len()].copy_from_slice(rest);
+            self.write_u64(u64::from_le_bytes(b) ^ (rest.len() as u64) << 59);
+        }
+    }
+
+    fn write_u8(&mut self, i: u8) {
+        self.write_u64(u64::from(i));
+    }
+
+    fn write_u16(&mut self, i: u16) {
+        self.write_u64(u64::from(i));
+    }
+
+    fn write_u32(&mut self, i: u32) {
+        self.write_u64(u64::from(i));
+    }
+
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(K);
+    }
+
+    fn write_usize(&mut self, i: usize) {
+        self.write_u64(i as u64);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hermitty_vt_core::{Config, Size, Terminal};
+
+    fn term(cols: u16, rows: u16, bytes: &[u8]) -> Terminal {
+        let mut t = Terminal::new(Config {
+            size: Size::new(cols, rows),
+            ..Config::default()
+        });
+        t.advance(bytes);
+        t
+    }
+
+    fn cap(t: &Terminal, row: u16, sel: &[Span], cursor: Option<u16>) -> RowContent {
+        let mut r = RowContent::default();
+        r.capture(
+            t.grid().active_row(row).unwrap(),
+            &Colors::from_terminal(t),
+            &RenderOptions::default(),
+            sel,
+            cursor,
+            false,
+        );
+        r
+    }
+
+    #[test]
+    fn clusters_widths_and_text() {
+        let t = term(10, 2, "a中e\u{301}\x1b[1;3mb".as_bytes());
+        let r = cap(&t, 0, &[], None);
+        assert_eq!(r.paints.len(), 10);
+        let got: Vec<_> = r
+            .clusters
+            .iter()
+            .map(|c| (c.col, c.width, r.cluster_text(c), c.style, c.squeezed))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (0, 1, "a", FaceStyle::Regular, false),
+                (1, 2, "中", FaceStyle::Regular, false),
+                (3, 1, "e\u{301}", FaceStyle::Regular, false),
+                (4, 1, "b", FaceStyle::BoldItalic, false),
+            ]
+        );
+        assert!(r.is_blank(5) && !r.is_blank(2) && !r.is_blank(0));
+    }
+
+    #[test]
+    fn wide_char_in_one_column_is_squeezed() {
+        let t = term(1, 2, "中".as_bytes());
+        let r = cap(&t, 0, &[], None);
+        assert_eq!(r.clusters.len(), 1);
+        assert!(r.clusters[0].squeezed && r.clusters[0].width == 1);
+    }
+
+    #[test]
+    fn hash_and_equality_cover_content_selection_and_cursor() {
+        let t = term(10, 2, b"hello");
+        let a = cap(&t, 0, &[], None);
+        let b = cap(&t, 0, &[], None);
+        assert_eq!(a, b);
+        assert_eq!(a.hash64(), b.hash64());
+        let sel = cap(
+            &t,
+            0,
+            &[Span {
+                row: 0,
+                start: 1,
+                end: 3,
+            }],
+            None,
+        );
+        assert_ne!(a, sel);
+        assert_ne!(a.hash64(), sel.hash64());
+        let cur = cap(&t, 0, &[], Some(2));
+        assert_ne!(a.hash64(), cur.hash64());
+        let t2 = term(10, 2, b"hellp");
+        assert_ne!(a.hash64(), cap(&t2, 0, &[], None).hash64());
+        let t3 = term(10, 2, b"\x1b#6hello");
+        let d = cap(&t3, 0, &[], None);
+        assert_eq!(d.line_attr, LineAttr::DoubleWidth);
+        assert_ne!(a.hash64(), d.hash64());
+    }
+}
