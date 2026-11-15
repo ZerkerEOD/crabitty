@@ -32,7 +32,7 @@ impl TermState {
             // LF, VT, FF (8.3.74, 8.3.161, 8.3.51): all index; LNM adds CR.
             0x0A..=0x0C => {
                 self.index();
-                if self.modes.get(Mode::Ansi(20)) {
+                if self.modes.lnm() {
                     self.carriage_return();
                 }
             }

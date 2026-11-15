@@ -649,3 +649,54 @@ fn row_mut_and_cell_at() {
     assert!(g.cell_at(1, 2).is_none());
     assert!(g.cell_at(2, 0).is_none());
 }
+
+/// `Row::write_plain` (the executor's shortcut for unflagged writes) must
+/// leave exactly the row `Row::write_char` with no flags leaves, and
+/// `Row::write_ascii` exactly the row of its general path, on rows
+/// holding wide pairs, spacers, grapheme tails and links, at every column
+/// and width, including writes that cut a wide character.
+#[test]
+fn write_shortcuts_equal_general_paths() {
+    let mut x: u64 = 0x1234_5678_9abc_def1;
+    let mut next = move |n: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % n.max(1)
+    };
+    for round in 0..400 {
+        let cols = 1 + next(9) as u16;
+        let mut g = grid(cols, 1);
+        for _ in 0..next(8) {
+            let col = next(u64::from(cols)) as u16;
+            match next(5) {
+                0 => g.write_char(0, col, CJK, 2, StyleId(1), CellFlags::NONE),
+                1 => g.write_char(0, col, 'b', 1, StyleId(2), CellFlags::NONE),
+                2 => {
+                    let _ = g.append_to_cluster(0, col, '\u{301}', 8);
+                }
+                3 => g.set_hyperlink(0, col..col + 1, HyperlinkId::new(1)),
+                _ => put(&mut g, 0, col, "zz"),
+            }
+        }
+        let base = g.arow(0).cloned().unwrap_or_default();
+        for col in 0..usize::from(cols) + 1 {
+            for (c, w) in [('\u{3b1}', 1), (CJK, 2)] {
+                let mut a = base.clone();
+                let mut b = base.clone();
+                a.write_plain(col, c, w, StyleId(3));
+                b.write_char(col, c, w, StyleId(3), CellFlags::NONE);
+                assert_eq!(a, b, "round {round} col {col} width {w}");
+            }
+            // Row::write_ascii's shortcut against its general path.
+            for len in 0..usize::from(cols) + 2 {
+                let bytes: Vec<u8> = (0..len).map(|i| b"ab\x01~"[i % 4]).collect();
+                let mut a = base.clone();
+                let mut b = base.clone();
+                a.write_ascii(col, &bytes, StyleId(3));
+                b.write_ascii_general(col, &bytes, StyleId(3));
+                assert_eq!(a, b, "round {round} col {col} ascii len {len}");
+            }
+        }
+    }
+}

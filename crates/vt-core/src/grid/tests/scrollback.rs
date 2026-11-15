@@ -117,3 +117,76 @@ fn memory_accounting_counts_side_tables() {
     }
     assert!(g.memory_bytes() >= base + 40);
 }
+
+/// The steady-state scroll path (`retire_to_history` swapping the evicted
+/// row into the ring) must leave exactly the state of the generic path
+/// (take the row, `push_history`, reuse the spare, reset), whatever the
+/// row and byte caps and whatever the row costs (grapheme tails and links
+/// make rows heavier).
+#[test]
+fn retire_to_history_equals_generic_push() {
+    use crate::grid::{HyperlinkId, Row};
+    use std::collections::VecDeque;
+
+    /// The pre-optimisation full-screen scroll by one row.
+    fn generic_scroll(g: &mut Grid, style: StyleId) {
+        let rows = g.active.len();
+        let cols = g.size.cols;
+        let p = g.top;
+        let old = std::mem::take(&mut g.active[p]);
+        let mut fresh = g.push_history(old).unwrap_or_default();
+        fresh.reset(cols, style);
+        g.active[p] = fresh;
+        g.top = (g.top + 1) % rows;
+        g.full_damage = true;
+    }
+
+    type State = (Vec<Row>, VecDeque<Row>, u64, u64, usize);
+    fn snapshot(g: &Grid) -> State {
+        let rows: Vec<_> = (0..g.size.rows)
+            .map(|r| g.arow(r).cloned().unwrap_or_default())
+            .collect();
+        (rows, g.history.clone(), g.history_bytes, g.first_id, g.top)
+    }
+
+    let mut x: u64 = 0x2545_F491_4F6C_DD1D;
+    let mut next = move |n: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % n.max(1)
+    };
+    for round in 0..60 {
+        let cols = 3 + next(10) as u16;
+        let rows = 1 + next(5) as u16;
+        let mut a = grid(cols, rows);
+        let max_rows = next(8) as u32;
+        let row_cost = u64::from(cols) * 8 + std::mem::size_of::<Row>() as u64;
+        let max_bytes = if next(2) == 0 {
+            4 << 30
+        } else {
+            row_cost * (1 + next(6)) + next(200)
+        };
+        a.set_history_limits(max_rows, max_bytes);
+        let mut b = a.clone();
+        for step in 0..120 {
+            let row = rows - 1;
+            let extra = next(4);
+            for g in [&mut a, &mut b] {
+                put(g, row, 0, "abc");
+                match extra {
+                    0 => {
+                        let _ = g.append_to_cluster(row, 0, '\u{301}', 32);
+                        let _ = g.append_to_cluster(row, 0, '\u{302}', 32);
+                    }
+                    1 => g.set_hyperlink(row, 1..2, HyperlinkId::new(1)),
+                    _ => {}
+                }
+            }
+            a.scroll_up(Region::full(a.size()), 1, StyleId::DEFAULT);
+            generic_scroll(&mut b, StyleId::DEFAULT);
+            assert_eq!(snapshot(&a), snapshot(&b), "round {round} step {step}");
+            a.check().unwrap();
+        }
+    }
+}

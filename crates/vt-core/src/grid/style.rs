@@ -138,8 +138,8 @@ impl StyleId {
 
 /// The interned styles of one grid.
 ///
-/// Interning uses a deterministic hash (FNV-1a over a fixed encoding, no
-/// `RandomState`), so ids depend only on the byte stream. When the number of
+/// Interning uses a deterministic hash (a fixed 14-byte encoding mixed
+/// with the SplitMix64 finaliser, no `RandomState`), so ids depend only on the byte stream. When the number of
 /// live entries exceeds twice the number left by the last collection (minimum
 /// 4096), the grid runs a mark-and-sweep pass over its rows and frees every
 /// entry no cell refers to.
@@ -165,6 +165,11 @@ pub struct StyleTable {
     /// Recently interned ids, kept alive by collections.
     recent: [StyleId; RECENT_ROOTS],
     recent_next: usize,
+    /// Incremented whenever an id may stop meaning the style it was handed
+    /// out for (a collection frees entries; their ids are recycled). An id
+    /// obtained while the generation was `g` is live and unchanged as long
+    /// as the generation is still `g`. Derived state: never saved.
+    generation: u64,
 }
 
 /// Number of recently interned ids treated as roots by a collection.
@@ -182,6 +187,7 @@ impl Default for StyleTable {
             threshold: STYLE_GC_MIN,
             recent: [StyleId::DEFAULT; RECENT_ROOTS],
             recent_next: 0,
+            generation: 0,
         };
         t.index_insert(StyleId::DEFAULT);
         t
@@ -234,6 +240,18 @@ impl StyleTable {
         }
         t.threshold = (2 * t.live).max(STYLE_GC_MIN);
         Some(t)
+    }
+
+    /// The collection generation (see the field). Callers that cache an id
+    /// re-validate it by comparing generations instead of styles.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Continues the generation sequence of a table this one replaces, so
+    /// ids cached against the old table never validate against this one.
+    pub(crate) fn follow_generation(&mut self, previous: u64) {
+        self.generation = previous.wrapping_add(1);
     }
 
     /// Number of id slots (live plus free); ids are below this.
@@ -308,6 +326,7 @@ impl StyleTable {
                 *m = true;
             }
         }
+        self.generation = self.generation.wrapping_add(1);
         self.free.clear();
         self.live = 0;
         for (i, slot) in self.slots.iter_mut().enumerate() {
@@ -363,40 +382,36 @@ impl StyleTable {
     }
 }
 
-/// FNV-1a 64 over a fixed byte encoding of `style` (deterministic on every
-/// platform; not a security control, collisions only cost a probe).
+/// A deterministic 64-bit hash of `style` (the same on every platform; not
+/// a security control, collisions only cost a probe). The style is packed
+/// into 14 bytes (three colours as tag and three bytes, the attribute bits,
+/// the underline style) held in two words, which are mixed with the
+/// SplitMix64 finaliser (Steele, Lea and Flood, "Fast splittable
+/// pseudorandom number generators", 2014) so the low bits the index uses
+/// depend on every input bit.
 fn hash_style(s: &Style) -> u64 {
-    fn color(c: Color, out: &mut [u8; 4]) {
-        *out = match c {
-            Color::Default => [0, 0, 0, 0],
-            Color::Palette(i) => [1, i, 0, 0],
-            Color::Rgb(r, g, b) => [2, r, g, b],
-        };
+    fn color(c: Color) -> u64 {
+        match c {
+            Color::Default => 0,
+            Color::Palette(i) => 1 | u64::from(i) << 8,
+            Color::Rgb(r, g, b) => 2 | u64::from(r) << 8 | u64::from(g) << 16 | u64::from(b) << 24,
+        }
     }
-    let mut bytes = [0u8; 14];
-    let mut c = [0u8; 4];
-    color(s.fg, &mut c);
-    bytes[0..4].copy_from_slice(&c);
-    color(s.bg, &mut c);
-    bytes[4..8].copy_from_slice(&c);
-    color(s.underline_color, &mut c);
-    bytes[8..12].copy_from_slice(&c);
     let a = s.attributes;
-    bytes[12] = u8::from(a.bold)
-        | u8::from(a.faint) << 1
-        | u8::from(a.italic) << 2
-        | u8::from(a.blink) << 3
-        | u8::from(a.inverse) << 4
-        | u8::from(a.invisible) << 5
-        | u8::from(a.strikethrough) << 6
-        | u8::from(a.overline) << 7;
-    bytes[13] = s.underline as u8;
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h
+    let attrs = u64::from(a.bold)
+        | u64::from(a.faint) << 1
+        | u64::from(a.italic) << 2
+        | u64::from(a.blink) << 3
+        | u64::from(a.inverse) << 4
+        | u64::from(a.invisible) << 5
+        | u64::from(a.strikethrough) << 6
+        | u64::from(a.overline) << 7;
+    let lo = color(s.fg) | color(s.bg) << 32;
+    let hi = color(s.underline_color) | attrs << 32 | (s.underline as u64) << 40;
+    let mut z = lo ^ hi.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
 }
 
 /// The xterm default 256-colour palette: the 16 system colours from xterm's

@@ -606,7 +606,6 @@ pub(super) fn restore(
     state.last_print = last_print;
     state.last_char = saved.last_char;
     state.reply_c1 = saved.eight_bit_replies && config.c1 == C1Policy::Execute;
-    state.mode_cache.set(None);
     state.protection = protection;
     state.attr_change_rect = saved.attr_change_rect;
     state.conformance_level = saved.conformance_level;

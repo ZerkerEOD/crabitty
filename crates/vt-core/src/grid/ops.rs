@@ -377,15 +377,11 @@ impl Grid {
             // Full screen: rotate the ring.
             for _ in 0..n {
                 let p = self.top;
-                let old = std::mem::take(&mut self.active[p]);
-                let mut fresh = if to_history {
-                    self.push_history(old).unwrap_or_default()
-                } else {
-                    old
-                };
-                fresh.reset(cols, style);
-                self.active[p] = fresh;
-                self.top = (self.top + 1) % rows;
+                if to_history {
+                    self.retire_to_history(p);
+                }
+                self.active[p].reset(cols, style);
+                self.top = if p + 1 == rows { 0 } else { p + 1 };
             }
             return;
         }
@@ -393,14 +389,10 @@ impl Grid {
             let Some(p) = self.phys(r.top + i) else {
                 continue;
             };
-            let old = std::mem::take(&mut self.active[p]);
-            let mut fresh = if to_history {
-                self.push_history(old).unwrap_or_default()
-            } else {
-                old
-            };
-            fresh.reset(cols, style);
-            self.active[p] = fresh;
+            if to_history {
+                self.retire_to_history(p);
+            }
+            self.active[p].reset(cols, style);
         }
         self.rotate_up(r.top, r.bottom, n);
     }
@@ -560,7 +552,9 @@ impl Grid {
         let next_id = self.first_id + self.history.len() as u64 + self.active.len() as u64;
         let (rows, bytes) = (self.max_history_rows, self.max_history_bytes);
         let epoch = self.epoch;
+        let generation = self.styles.generation();
         *self = Self::new(self.kind, self.size);
+        self.styles.follow_generation(generation);
         self.max_history_rows = rows;
         self.max_history_bytes = bytes;
         self.epoch = epoch;

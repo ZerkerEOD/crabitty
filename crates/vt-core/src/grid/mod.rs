@@ -289,10 +289,16 @@ impl Grid {
     }
 
     /// Physical index of logical active row `row`.
+    #[inline]
     fn phys(&self, row: u16) -> Option<usize> {
         let r = usize::from(row);
         let n = self.active.len();
-        (r < n).then(|| (self.top + r) % n)
+        // `top < n` and `r < n`, so one conditional subtraction replaces
+        // the division of `(top + r) % n`.
+        (r < n).then(|| {
+            let p = self.top + r;
+            if p >= n { p - n } else { p }
+        })
     }
 
     /// Logical active row, shared.
@@ -392,6 +398,35 @@ impl Grid {
     /// plus its slot in the scrollback ring.
     fn history_row_cost(row: &Row) -> u64 {
         (row.heap_bytes() + std::mem::size_of::<Row>()) as u64
+    }
+
+    /// Moves active ring slot `p` into scrollback and leaves a row buffer to
+    /// reuse in the slot (an evicted row, or an empty one); the caller resets
+    /// it. Same result as [`Grid::push_history`] of the taken row.
+    ///
+    /// Steady state (scrollback full at its row cap, the byte cap still
+    /// holding after the swap): the oldest row is evicted and swapped into
+    /// the slot without going through the generic cap loop.
+    pub(super) fn retire_to_history(&mut self, p: usize) {
+        let max_rows = self.max_history_rows as usize;
+        if max_rows > 0
+            && self.history.len() == max_rows
+            && let Some(front) = self.history.front()
+        {
+            let bytes = self.history_bytes - Self::history_row_cost(front)
+                + Self::history_row_cost(&self.active[p]);
+            if bytes <= self.max_history_bytes
+                && let Some(mut row) = self.history.pop_front()
+            {
+                std::mem::swap(&mut row, &mut self.active[p]);
+                self.history.push_back(row);
+                self.history_bytes = bytes;
+                self.first_id += 1;
+                return;
+            }
+        }
+        let old = std::mem::take(&mut self.active[p]);
+        self.active[p] = self.push_history(old).unwrap_or_default();
     }
 
     /// Appends `row` to scrollback and evicts the oldest rows past the caps.

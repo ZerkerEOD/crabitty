@@ -14,7 +14,7 @@
 //! Every motion clears the DEC last-column flag (pending wrap): DEC STD 070
 //! section 5.5 resets it on any cursor-positioning function.
 
-use super::state::{Charsets, Cursor, Pen, SavedCursor};
+use super::state::{Charsets, Cursor, Pen, PenStyleCache, SavedCursor};
 use super::{Mode, TermState};
 use crate::grid::ops::Region;
 use crate::grid::{Style, StyleId};
@@ -41,46 +41,31 @@ impl TermState {
         self.modes.get(Mode::Dec(n))
     }
 
-    /// Hot-path mode bits, cached against the mode set (a lookup by `Mode`
-    /// is a linear search of `KNOWN_MODES`).
-    #[inline]
-    fn hot_modes(&self) -> u8 {
-        let m = self.modes;
-        if let Some((k, f)) = self.mode_cache.get()
-            && k == m
-        {
-            return f;
-        }
-        let f = u8::from(m.get(Mode::Dec(7)))
-            | u8::from(m.get(Mode::Dec(69))) << 1
-            | u8::from(m.get(Mode::Dec(6))) << 2
-            | u8::from(m.get(Mode::Ansi(4))) << 3;
-        self.mode_cache.set(Some((m, f)));
-        f
-    }
+    // The hot-path modes read their bit directly (a lookup by `Mode` is a
+    // linear search of `KNOWN_MODES`).
 
     /// DECAWM (mode 7).
     #[inline]
     pub(super) fn awm(&self) -> bool {
-        self.hot_modes() & 1 != 0
+        self.modes.awm()
     }
 
     /// DECLRMM (mode 69).
     #[inline]
     pub(super) fn lrmm(&self) -> bool {
-        self.hot_modes() & 2 != 0
+        self.modes.lrmm()
     }
 
     /// DECOM (mode 6).
     #[inline]
     pub(super) fn origin(&self) -> bool {
-        self.hot_modes() & 4 != 0
+        self.modes.origin()
     }
 
     /// IRM (ANSI mode 4).
     #[inline]
     pub(super) fn irm(&self) -> bool {
-        self.hot_modes() & 8 != 0
+        self.modes.irm()
     }
 
     /// The effective scrolling region, clamped to the screen. Left and right
@@ -129,26 +114,44 @@ impl TermState {
 
     /// The pen's style id in the active grid, interning on a cache miss.
     ///
-    /// The cached id is checked against the table before use, so an id that
-    /// a collection freed, or one cached for the other grid, is never
-    /// handed out. Callers fetch it immediately before the grid call that
-    /// uses it: an intern between the check and the use could collect it.
-    /// This is the only style id the executor keeps across grid calls
-    /// (the grid pins the 4 most recent interns, spec "Styles").
+    /// The cached id is used only while it was issued by the active grid's
+    /// table and that table has not collected since (same generation), so
+    /// an id that a collection freed, or one cached for the other grid, is
+    /// never handed out. Every change of `pen.style` outside tests goes
+    /// through SGR, DECSTR, RIS, DECRC or restore, which drop or carry the
+    /// cache with the style. Callers fetch it immediately before the grid
+    /// call that uses it: an intern between the check and the use could
+    /// collect it. This is the only style id the executor keeps across grid
+    /// calls (the grid pins the 4 most recent interns, spec "Styles").
+    #[inline]
     pub(super) fn pen_style_id(&mut self) -> StyleId {
-        let style = self.cursor.pen.style;
-        if let Some(id) = self.cursor.pen.style_id {
-            let t = self.grid().styles();
-            if t.contains(id) && *t.get(id) == style {
-                return id;
+        if let Some(c) = self.cursor.pen.style_id {
+            let g = self.grid();
+            if c.screen == g.kind() && c.generation == g.styles().generation() {
+                debug_assert!(
+                    g.styles().contains(c.id) && *g.styles().get(c.id) == self.cursor.pen.style,
+                    "stale pen style cache"
+                );
+                return c.id;
             }
         }
+        self.pen_style_id_slow()
+    }
+
+    #[cold]
+    fn pen_style_id_slow(&mut self) -> StyleId {
+        let style = self.cursor.pen.style;
         let id = if style == Style::DEFAULT {
             StyleId::DEFAULT
         } else {
             self.grid_mut().intern_style(&style)
         };
-        self.cursor.pen.style_id = Some(id);
+        let g = self.grid();
+        self.cursor.pen.style_id = Some(PenStyleCache {
+            id,
+            screen: g.kind(),
+            generation: g.styles().generation(),
+        });
         id
     }
 
@@ -157,15 +160,14 @@ impl TermState {
     /// Not cached; fetch it immediately before the grid call.
     pub(super) fn erase_style_id(&mut self) -> StyleId {
         let bg = self.cursor.pen.style.bg;
+        if bg == Style::DEFAULT.bg {
+            return StyleId::DEFAULT;
+        }
         let style = Style {
             bg,
             ..Style::DEFAULT
         };
-        if style == Style::DEFAULT {
-            StyleId::DEFAULT
-        } else {
-            self.grid_mut().intern_style(&style)
-        }
+        self.grid_mut().intern_style(&style)
     }
 
     /// IND semantics (ECMA-48 8.3.64, DEC STD 070): down one row; at the

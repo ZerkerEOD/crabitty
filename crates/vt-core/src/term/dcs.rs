@@ -289,6 +289,7 @@ mod tests {
         let mut t = TermState::new(Config::default());
         t.cursor.pen.style.attributes.bold = true;
         t.cursor.pen.style.fg = Color::Palette(2);
+        t.cursor.pen.style_id = None;
         t.cursor.pen.protected = true;
         t.margins.top = 2;
         t.margins.bottom = 9;

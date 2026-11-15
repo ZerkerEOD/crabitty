@@ -376,11 +376,16 @@ impl Row {
     /// more than twice what is needed.
     pub(crate) fn reset(&mut self, cols: u16, style: StyleId) {
         let cols = usize::from(cols);
-        self.cells.clear();
-        if self.cells.capacity() > 2 * cols {
-            self.cells.shrink_to(cols);
+        if self.cells.len() == cols && self.cells.capacity() <= 2 * cols {
+            // The common case (a row recycled at the same width): one fill.
+            self.cells.fill(Cell::blank(style));
+        } else {
+            self.cells.clear();
+            if self.cells.capacity() > 2 * cols {
+                self.cells.shrink_to(cols);
+            }
+            self.cells.resize(cols, Cell::blank(style));
         }
-        self.cells.resize(cols, Cell::blank(style));
         self.flags = 0;
         self.extras = None;
     }
@@ -578,6 +583,32 @@ impl Row {
         if end > self.cells.len() || bytes.is_empty() {
             return;
         }
+        // Shortcut: no side table and no wide character cut at either edge,
+        // so only the written cells change.
+        if self.extras.is_none()
+            && let Some(cells) = self.cells.get_mut(col..end)
+            && cells
+                .first()
+                .is_some_and(|c| !c.flags().contains(CellFlags::SPACER))
+            && cells
+                .last()
+                .is_some_and(|c| !c.flags().contains(CellFlags::WIDE))
+        {
+            for (dst, &b) in cells.iter_mut().zip(bytes) {
+                *dst = Cell::ascii(b, style);
+            }
+            return;
+        }
+        self.write_ascii_general(col, bytes, style);
+    }
+
+    /// [`Row::write_ascii`] without its shortcut (also the reference its
+    /// test compares against). The caller has checked that the run fits.
+    pub(crate) fn write_ascii_general(&mut self, col: usize, bytes: &[u8], style: StyleId) {
+        let end = col + bytes.len();
+        if end > self.cells.len() || bytes.is_empty() {
+            return;
+        }
         self.prepare_overwrite(col, end);
         if self.extras.is_some() {
             self.drop_graphemes(col, end);
@@ -585,12 +616,7 @@ impl Row {
             self.tidy();
         }
         for (dst, &b) in self.cells[col..end].iter_mut().zip(bytes) {
-            let c = if (0x20..0x7f).contains(&b) {
-                char::from(b)
-            } else {
-                char::REPLACEMENT_CHARACTER
-            };
-            *dst = Cell::new(Some(c), style, CellFlags::NONE);
+            *dst = Cell::ascii(b, style);
         }
     }
 
@@ -635,6 +661,32 @@ impl Row {
         } else {
             self.cells[col] = Cell::new(Some(c), style, f0);
         }
+    }
+
+    /// [`Row::write_char`] with no flags, taking a shortcut when nothing but
+    /// the written cells changes: no side table, and the write cuts no wide
+    /// character (the first cell is not a spacer, the last not a wide
+    /// half). Otherwise it is `write_char` itself.
+    #[inline]
+    pub(crate) fn write_plain(&mut self, col: usize, c: char, width: usize, style: StyleId) {
+        let end = col + width;
+        if self.extras.is_none()
+            && let Some(cells) = self.cells.get_mut(col..end)
+            && let (Some(first), Some(last)) = (cells.first(), cells.last())
+            && !first.flags().contains(CellFlags::SPACER)
+            && !last.flags().contains(CellFlags::WIDE)
+        {
+            if let [a, b] = cells {
+                *a = Cell::new(Some(c), style, CellFlags::WIDE);
+                *b = Cell::new(None, style, CellFlags::SPACER);
+                return;
+            }
+            if let [a] = cells {
+                *a = Cell::new(Some(c), style, CellFlags::NONE);
+                return;
+            }
+        }
+        self.write_char(col, c, width, style, CellFlags::NONE);
     }
 
     /// Appends `c` to the cluster at `col`. False if the cell holds no code

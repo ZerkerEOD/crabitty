@@ -251,6 +251,17 @@ pub trait Perform {
         }
     }
 
+    /// A run of printable non-ASCII characters (each U+00A0 or above) in the
+    /// ground state, as the parser's UTF-8 fast path decodes them: the same
+    /// characters, in order, that [`Perform::print`] would receive one by
+    /// one. The default forwards to [`Perform::print`]; the executor
+    /// overrides it for throughput.
+    fn print_chars(&mut self, chars: &[char]) {
+        for &c in chars {
+            self.print(c);
+        }
+    }
+
     /// A C0 control (0x00..=0x1F, never ESC) or, under
     /// [`C1Policy::Execute`](crate::config::C1Policy::Execute), a C1 control
     /// (0x80..=0x9F) that is not a sequence introducer. Inside a CSI or escape

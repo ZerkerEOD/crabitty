@@ -327,6 +327,7 @@ mod tests {
         let (mut p, mut t) = st(4, 1, "abcd");
         t.cursor.pen.style.bg = crate::grid::Color::Palette(4);
         t.cursor.pen.style.attributes.bold = true;
+        t.cursor.pen.style_id = None;
         p.advance(&mut t, b"\x1b[1;2H\x1b[K");
         let g = t.grid();
         let s = g.styles().get(g.cell_at(0, 3).unwrap().style_id());
@@ -345,6 +346,7 @@ mod tests {
         for i in 0..20_000u32 {
             t.cursor.pen.style.fg = crate::grid::Color::Rgb((i & 0xff) as u8, (i >> 8) as u8, 1);
             t.cursor.pen.style.bg = crate::grid::Color::Palette((i % 7) as u8);
+            t.cursor.pen.style_id = None;
             p.advance(&mut t, b"x\x1b[K\x1b[@\n");
         }
         t.primary.check().unwrap();
