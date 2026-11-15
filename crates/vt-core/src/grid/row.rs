@@ -376,11 +376,16 @@ impl Row {
     /// more than twice what is needed.
     pub(crate) fn reset(&mut self, cols: u16, style: StyleId) {
         let cols = usize::from(cols);
-        self.cells.clear();
-        if self.cells.capacity() > 2 * cols {
-            self.cells.shrink_to(cols);
+        if self.cells.len() == cols && self.cells.capacity() <= 2 * cols {
+            // The common case (a row recycled at the same width): one fill.
+            self.cells.fill(Cell::blank(style));
+        } else {
+            self.cells.clear();
+            if self.cells.capacity() > 2 * cols {
+                self.cells.shrink_to(cols);
+            }
+            self.cells.resize(cols, Cell::blank(style));
         }
-        self.cells.resize(cols, Cell::blank(style));
         self.flags = 0;
         self.extras = None;
     }
@@ -585,12 +590,7 @@ impl Row {
             self.tidy();
         }
         for (dst, &b) in self.cells[col..end].iter_mut().zip(bytes) {
-            let c = if (0x20..0x7f).contains(&b) {
-                char::from(b)
-            } else {
-                char::REPLACEMENT_CHARACTER
-            };
-            *dst = Cell::new(Some(c), style, CellFlags::NONE);
+            *dst = Cell::ascii(b, style);
         }
     }
 

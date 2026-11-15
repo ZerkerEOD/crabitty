@@ -106,6 +106,17 @@ impl Cell {
         }
     }
 
+    /// A cell holding the printable ASCII byte `b` (anything else becomes
+    /// U+FFFD) with no flags. Branch-free, so a run of them vectorises.
+    #[inline]
+    pub(crate) const fn ascii(b: u8, style: StyleId) -> Self {
+        let printable = b >= 0x20 && b < 0x7f;
+        Self {
+            content: if printable { b as u32 } else { 0xFFFD },
+            style,
+        }
+    }
+
     /// An empty cell carrying `style` (an erased cell keeps the background
     /// that was current, ECMA-48 erase plus xterm background colour erase).
     pub const fn blank(style: StyleId) -> Self {
@@ -157,6 +168,22 @@ impl Cell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ascii_constructor_matches_new() {
+        for b in 0..=255u8 {
+            let c = if (0x20..0x7f).contains(&b) {
+                char::from(b)
+            } else {
+                char::REPLACEMENT_CHARACTER
+            };
+            assert_eq!(
+                Cell::ascii(b, StyleId(3)),
+                Cell::new(Some(c), StyleId(3), CellFlags::NONE),
+                "{b:#x}"
+            );
+        }
+    }
 
     #[test]
     fn packing_round_trips() {
