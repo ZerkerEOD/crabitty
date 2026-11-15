@@ -17,6 +17,7 @@ mod cell;
 mod hyperlink;
 pub(crate) mod ops;
 mod reflow;
+pub(crate) mod restore;
 mod row;
 mod style;
 

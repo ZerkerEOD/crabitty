@@ -216,6 +216,26 @@ impl StyleTable {
             .is_some_and(Option::is_some)
     }
 
+    /// A table holding exactly `styles`, entry `i` getting id `i`, for
+    /// snapshot restore. `None` unless entry 0 is [`Style::DEFAULT`] and no
+    /// style appears twice (a saved table never repeats one: interning looks
+    /// a style up before inserting it).
+    pub(crate) fn from_styles(styles: &[Style]) -> Option<Self> {
+        let (first, rest) = styles.split_first()?;
+        if *first != Style::DEFAULT {
+            return None;
+        }
+        let mut t = Self::default();
+        for s in rest {
+            if t.lookup(s).is_some() {
+                return None;
+            }
+            t.insert(*s);
+        }
+        t.threshold = (2 * t.live).max(STYLE_GC_MIN);
+        Some(t)
+    }
+
     /// Number of id slots (live plus free); ids are below this.
     pub(crate) fn slot_count(&self) -> usize {
         self.slots.len()
