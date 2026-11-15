@@ -560,7 +560,9 @@ impl Grid {
         let next_id = self.first_id + self.history.len() as u64 + self.active.len() as u64;
         let (rows, bytes) = (self.max_history_rows, self.max_history_bytes);
         let epoch = self.epoch;
+        let generation = self.styles.generation();
         *self = Self::new(self.kind, self.size);
+        self.styles.follow_generation(generation);
         self.max_history_rows = rows;
         self.max_history_bytes = bytes;
         self.epoch = epoch;

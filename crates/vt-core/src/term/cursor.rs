@@ -14,7 +14,7 @@
 //! Every motion clears the DEC last-column flag (pending wrap): DEC STD 070
 //! section 5.5 resets it on any cursor-positioning function.
 
-use super::state::{Charsets, Cursor, Pen, SavedCursor};
+use super::state::{Charsets, Cursor, Pen, PenStyleCache, SavedCursor};
 use super::{Mode, TermState};
 use crate::grid::ops::Region;
 use crate::grid::{Style, StyleId};
@@ -129,26 +129,44 @@ impl TermState {
 
     /// The pen's style id in the active grid, interning on a cache miss.
     ///
-    /// The cached id is checked against the table before use, so an id that
-    /// a collection freed, or one cached for the other grid, is never
-    /// handed out. Callers fetch it immediately before the grid call that
-    /// uses it: an intern between the check and the use could collect it.
-    /// This is the only style id the executor keeps across grid calls
-    /// (the grid pins the 4 most recent interns, spec "Styles").
+    /// The cached id is used only while it was issued by the active grid's
+    /// table and that table has not collected since (same generation), so
+    /// an id that a collection freed, or one cached for the other grid, is
+    /// never handed out. Every change of `pen.style` outside tests goes
+    /// through SGR, DECSTR, RIS, DECRC or restore, which drop or carry the
+    /// cache with the style. Callers fetch it immediately before the grid
+    /// call that uses it: an intern between the check and the use could
+    /// collect it. This is the only style id the executor keeps across grid
+    /// calls (the grid pins the 4 most recent interns, spec "Styles").
+    #[inline]
     pub(super) fn pen_style_id(&mut self) -> StyleId {
-        let style = self.cursor.pen.style;
-        if let Some(id) = self.cursor.pen.style_id {
-            let t = self.grid().styles();
-            if t.contains(id) && *t.get(id) == style {
-                return id;
+        if let Some(c) = self.cursor.pen.style_id {
+            let g = self.grid();
+            if c.screen == g.kind() && c.generation == g.styles().generation() {
+                debug_assert!(
+                    g.styles().contains(c.id) && *g.styles().get(c.id) == self.cursor.pen.style,
+                    "stale pen style cache"
+                );
+                return c.id;
             }
         }
+        self.pen_style_id_slow()
+    }
+
+    #[cold]
+    fn pen_style_id_slow(&mut self) -> StyleId {
+        let style = self.cursor.pen.style;
         let id = if style == Style::DEFAULT {
             StyleId::DEFAULT
         } else {
             self.grid_mut().intern_style(&style)
         };
-        self.cursor.pen.style_id = Some(id);
+        let g = self.grid();
+        self.cursor.pen.style_id = Some(PenStyleCache {
+            id,
+            screen: g.kind(),
+            generation: g.styles().generation(),
+        });
         id
     }
 

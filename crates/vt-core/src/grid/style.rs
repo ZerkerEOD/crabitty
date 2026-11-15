@@ -165,6 +165,11 @@ pub struct StyleTable {
     /// Recently interned ids, kept alive by collections.
     recent: [StyleId; RECENT_ROOTS],
     recent_next: usize,
+    /// Incremented whenever an id may stop meaning the style it was handed
+    /// out for (a collection frees entries; their ids are recycled). An id
+    /// obtained while the generation was `g` is live and unchanged as long
+    /// as the generation is still `g`. Derived state: never saved.
+    generation: u64,
 }
 
 /// Number of recently interned ids treated as roots by a collection.
@@ -182,6 +187,7 @@ impl Default for StyleTable {
             threshold: STYLE_GC_MIN,
             recent: [StyleId::DEFAULT; RECENT_ROOTS],
             recent_next: 0,
+            generation: 0,
         };
         t.index_insert(StyleId::DEFAULT);
         t
@@ -234,6 +240,18 @@ impl StyleTable {
         }
         t.threshold = (2 * t.live).max(STYLE_GC_MIN);
         Some(t)
+    }
+
+    /// The collection generation (see the field). Callers that cache an id
+    /// re-validate it by comparing generations instead of styles.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Continues the generation sequence of a table this one replaces, so
+    /// ids cached against the old table never validate against this one.
+    pub(crate) fn follow_generation(&mut self, previous: u64) {
+        self.generation = previous.wrapping_add(1);
     }
 
     /// Number of id slots (live plus free); ids are below this.
@@ -308,6 +326,7 @@ impl StyleTable {
                 *m = true;
             }
         }
+        self.generation = self.generation.wrapping_add(1);
         self.free.clear();
         self.live = 0;
         for (i, slot) in self.slots.iter_mut().enumerate() {

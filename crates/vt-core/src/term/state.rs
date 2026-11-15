@@ -4,7 +4,7 @@
 //! Field ownership: each field names the work package that writes it. Other
 //! packages may read any field.
 
-use crate::grid::{HyperlinkId, Rgb, Style, StyleId};
+use crate::grid::{HyperlinkId, Rgb, Screen, Style, StyleId};
 
 /// Cursor shape set by DECSCUSR (`CSI Ps SP q`, xterm ctlseqs).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -97,11 +97,22 @@ pub(crate) struct Charsets {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Pen {
     pub style: Style,
-    /// Cache of `style` interned in the active grid; invalidated on SGR and
-    /// screen switch.
-    pub style_id: Option<StyleId>,
+    /// Cache of `style` interned in a grid; dropped on SGR. Never saved.
+    pub style_id: Option<PenStyleCache>,
     pub protected: bool,
     pub hyperlink: Option<HyperlinkId>,
+}
+
+/// The pen's interned style id together with what it is valid for: the
+/// screen whose table issued it and that table's collection generation
+/// ([`crate::grid::StyleTable`]). While both match, the id is live and still
+/// names the pen's style, so the hot path re-validates it with two integer
+/// compares instead of comparing styles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct PenStyleCache {
+    pub id: StyleId,
+    pub screen: Screen,
+    pub generation: u64,
 }
 
 /// Which protection model the last protecting function selected
