@@ -637,6 +637,32 @@ impl Row {
         }
     }
 
+    /// [`Row::write_char`] with no flags, taking a shortcut when nothing but
+    /// the written cells changes: no side table, and the write cuts no wide
+    /// character (the first cell is not a spacer, the last not a wide
+    /// half). Otherwise it is `write_char` itself.
+    #[inline]
+    pub(crate) fn write_plain(&mut self, col: usize, c: char, width: usize, style: StyleId) {
+        let end = col + width;
+        if self.extras.is_none()
+            && let Some(cells) = self.cells.get_mut(col..end)
+            && let (Some(first), Some(last)) = (cells.first(), cells.last())
+            && !first.flags().contains(CellFlags::SPACER)
+            && !last.flags().contains(CellFlags::WIDE)
+        {
+            if let [a, b] = cells {
+                *a = Cell::new(Some(c), style, CellFlags::WIDE);
+                *b = Cell::new(None, style, CellFlags::SPACER);
+                return;
+            }
+            if let [a] = cells {
+                *a = Cell::new(Some(c), style, CellFlags::NONE);
+                return;
+            }
+        }
+        self.write_char(col, c, width, style, CellFlags::NONE);
+    }
+
     /// Appends `c` to the cluster at `col`. False if the cell holds no code
     /// point or the cluster already has `max` code points.
     pub(crate) fn append_to_cluster(&mut self, col: usize, c: char, max: usize) -> bool {

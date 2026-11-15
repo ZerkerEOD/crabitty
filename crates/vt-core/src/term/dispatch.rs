@@ -17,6 +17,10 @@ impl Perform for TermState {
         self.print_ascii_run(bytes);
     }
 
+    fn print_chars(&mut self, chars: &[char]) {
+        self.print_char_run(chars);
+    }
+
     fn execute(&mut self, control: u8) {
         self.execute_control(control);
     }

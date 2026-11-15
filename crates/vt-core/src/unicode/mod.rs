@@ -67,6 +67,22 @@ pub(crate) struct Props {
     class: u16,
 }
 
+/// Class bits that must be zero apart from GCB Other for a "plain" code
+/// point: `Grapheme_Cluster_Break` Other, not `Extended_Pictographic`,
+/// `Indic_Conjunct_Break` None.
+const PLAIN_MASK: u16 = (GCB_MASK << GCB_SHIFT) | EXT_PICT_BIT | (INCB_MASK << INCB_SHIFT);
+const PLAIN: u16 = (GCB_OTHER as u16) << GCB_SHIFT;
+
+impl Props {
+    /// `Grapheme_Cluster_Break` Other, not `Extended_Pictographic`, InCB
+    /// None: such a code point starts a new cluster after anything except
+    /// Prepend (see [`GraphemeState::continues_with`]).
+    #[inline]
+    pub(crate) fn is_plain(self) -> bool {
+        self.class & PLAIN_MASK == PLAIN
+    }
+}
+
 /// The properties of `c` (one table read).
 #[inline]
 pub(crate) fn props(c: char) -> Props {
@@ -234,6 +250,22 @@ impl GraphemeState {
         incb: 0,
     };
 
+    /// The state after a plain code point ([`Props::is_plain`]), whatever
+    /// came before it.
+    pub(crate) const AFTER_PLAIN: Self = Self {
+        prev: GCB_OTHER,
+        ri_count: 0,
+        emoji_zwj: false,
+        incb: 0,
+    };
+
+    /// Whether a plain code point ([`Props::is_plain`]) continues the
+    /// current cluster: only after Prepend (UAX #29 GB9b).
+    #[inline]
+    pub(crate) fn joins_plain(&self) -> bool {
+        self.prev == GCB_PREPEND
+    }
+
     /// Whether `c` continues the current cluster, updating the state either
     /// way (UAX #29 rules GB3 to GB999; GB1/GB2 are implied by
     /// [`GraphemeState::START`]). Allocation-free and total: any `char` in any
@@ -250,16 +282,9 @@ impl GraphemeState {
         // letters, CJK, box drawing) breaks after anything except Prepend
         // (GB9b; GB1/GB4 break, no other rule can apply to it), and leaves
         // the plain Other state.
-        const PLAIN_MASK: u16 = (GCB_MASK << GCB_SHIFT) | EXT_PICT_BIT | (INCB_MASK << INCB_SHIFT);
-        const PLAIN: u16 = (GCB_OTHER as u16) << GCB_SHIFT;
-        if p.class & PLAIN_MASK == PLAIN {
-            let join = self.prev == GCB_PREPEND;
-            *self = Self {
-                prev: GCB_OTHER,
-                ri_count: 0,
-                emoji_zwj: false,
-                incb: 0,
-            };
+        if p.is_plain() {
+            let join = self.joins_plain();
+            *self = Self::AFTER_PLAIN;
             return join;
         }
         self.continues_slow(p.class)

@@ -246,12 +246,12 @@ impl Parser {
                 if self.state == State::Ground
                     && let Some((cp, n)) = decode_complete(rest)
                 {
+                    rest = rest.get(n..).unwrap_or(&[]);
                     if cp >= 0xa0 {
-                        performer.print(char::from_u32(cp).unwrap_or(char::REPLACEMENT_CHARACTER));
+                        rest = Self::print_run(performer, cp, rest);
                     } else {
                         self.char(performer, cp);
                     }
-                    rest = rest.get(n..).unwrap_or(&[]);
                     continue;
                 }
             }
@@ -259,6 +259,47 @@ impl Parser {
             rest = after;
         }
         self.sync_tail();
+    }
+
+    /// Ground state, no UTF-8 pending: `first` (U+00A0 or above) was just
+    /// decoded. Decodes the complete, well-formed sequences of further
+    /// code points from U+00A0 up that follow, and hands them all to
+    /// [`Perform::print_chars`] in batches. Stops before anything else
+    /// (ASCII, C1, an ill-formed or incomplete sequence), which the caller
+    /// handles as before. Returns the unconsumed input.
+    #[inline]
+    fn print_run<'a, P: Perform>(p: &mut P, first: u32, mut rest: &'a [u8]) -> &'a [u8] {
+        const RUN: usize = 64;
+        let mut buf = ['\0'; RUN];
+        let mut n = 0;
+        let mut cp = first;
+        loop {
+            if let Some(slot) = buf.get_mut(n) {
+                *slot = char::from_u32(cp).unwrap_or(char::REPLACEMENT_CHARACTER);
+                n += 1;
+            }
+            if n == RUN {
+                p.print_chars(&buf);
+                n = 0;
+            }
+            match rest.first() {
+                Some(&b) if b >= 0xc2 => {}
+                _ => break,
+            }
+            match decode_complete(rest) {
+                Some((next, len)) if next >= 0xa0 => {
+                    cp = next;
+                    rest = rest.get(len..).unwrap_or(&[]);
+                }
+                _ => break,
+            }
+        }
+        if let Some(run) = buf.get(..n)
+            && !run.is_empty()
+        {
+            p.print_chars(run);
+        }
+        rest
     }
 
     /// One ASCII byte with no UTF-8 pending, plus any run of bytes after it

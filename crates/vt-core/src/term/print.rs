@@ -422,6 +422,104 @@ impl TermState {
         }
     }
 
+    /// Prints a run of non-ASCII characters (each U+00A0 or above) from the
+    /// parser's UTF-8 fast path. Must produce exactly the state
+    /// `print_char` gives for each character in turn: plain characters
+    /// that start a new cluster are written by [`TermState::plain_chars`],
+    /// everything else by `print_char`.
+    pub(super) fn print_char_run(&mut self, chars: &[char]) {
+        let mut i = 0;
+        while i < chars.len() {
+            i += self.plain_chars(chars.get(i..).unwrap_or_default());
+            if let Some(&c) = chars.get(i) {
+                self.print_char(c);
+                i += 1;
+            }
+        }
+    }
+
+    /// Writes the leading characters of `chars` that `print_char` would
+    /// place as new one-row clusters without any special case, and returns
+    /// how many it wrote. Such a character is above U+00FF (so no charset
+    /// maps it once no single shift is pending), plain (`Props::is_plain`:
+    /// it starts a new cluster unless it follows Prepend, which the first
+    /// one is checked against) and fits before the right edge (a wide one
+    /// needs two columns); the cursor has no pending wrap; IRM is reset and
+    /// the pen is neither protected nor linked. It is then exactly
+    /// `place(c, w, AFTER_PLAIN)` with no wrap, no insert and no flags.
+    /// The run stops after a character that reaches the edge (the next one
+    /// would wrap or overwrite). The pen style id is fetched right before
+    /// the first write, where `place` fetches it.
+    fn plain_chars(&mut self, chars: &[char]) -> usize {
+        if self.cursor.pending_wrap
+            || self.charsets.single_shift.is_some()
+            || self.irm()
+            || self.cursor.pen.protected
+            || self.cursor.pen.hyperlink.is_some()
+        {
+            return 0;
+        }
+        let amb = self.config.ambiguous_wide;
+        let r = self.region();
+        let right = self.right_limit(&r);
+        let row = self.cursor.row;
+        let mut col = self.cursor.col;
+        if self
+            .last_print
+            .is_some_and(|(_, _, s)| s.joins_plain())
+        {
+            return 0;
+        }
+        // Width of `c` if it qualifies at column `col`.
+        let qualifies = |c: char, col: u16| -> Option<u16> {
+            if (c as u32) <= 0xFF {
+                return None;
+            }
+            let p = unicode::props(c);
+            if !p.is_plain() {
+                return None;
+            }
+            let w: u16 = if unicode::width_with(p, amb) == 2 { 2 } else { 1 };
+            (w == 1 || col < right).then_some(w)
+        };
+        let Some(&first) = chars.first() else {
+            return 0;
+        };
+        let Some(mut w) = qualifies(first, col) else {
+            return 0;
+        };
+        let style = self.pen_style_id();
+        let grid = self.grid_mut();
+        let Some(cells) = grid.arow_mut(row) else {
+            return 0;
+        };
+        let mut n = 0;
+        let mut at_edge = false;
+        let mut last = (col, first);
+        loop {
+            let Some(&c) = chars.get(n) else { break };
+            cells.write_plain(usize::from(col), c, usize::from(w), style);
+            n += 1;
+            last = (col, c);
+            if col + w > right {
+                col += w - 1;
+                at_edge = true;
+                break;
+            }
+            col += w;
+            match chars.get(n).and_then(|&c| qualifies(c, col)) {
+                Some(next) => w = next,
+                None => break,
+            }
+        }
+        grid.mark_damaged(row);
+        self.last_print = Some((row, last.0, GraphemeState::AFTER_PLAIN));
+        self.last_char = Some(last.1);
+        self.cursor.col = col;
+        self.cursor.pending_wrap = at_edge && self.awm();
+        n
+    }
+
     /// Cells from the cursor to the end of the screen (REP's clamp).
     fn cells_left(&self) -> u32 {
         let (rows, cols) = (u32::from(self.rows()), u32::from(self.cols()));
@@ -524,7 +622,13 @@ mod tests {
         let mut row = |r: RowRef<'_>| {
             let mut s = String::new();
             for c in r.cells() {
-                s.push_str(&format!("{}:{:?}:{:?}/", c.text(), c.flags(), c.style()));
+                s.push_str(&format!(
+                    "{}:{:?}:{:?}:{:?}/",
+                    c.text(),
+                    c.flags(),
+                    c.style(),
+                    c.cell().style_id()
+                ));
             }
             s.push_str(&format!("w={}", r.wrapped()));
             out.push(s);
@@ -548,9 +652,21 @@ mod tests {
     }
 
     fn assert_same(bytes: &[u8], size: Size, what: &str) {
-        let (mut pf, mut fast) = state(size);
+        assert_same_with(bytes, size, false, what);
+    }
+
+    fn assert_same_with(bytes: &[u8], size: Size, ambiguous_wide: bool, what: &str) {
+        let config = Config {
+            size,
+            ambiguous_wide,
+            ..Config::default()
+        }
+        .sanitized();
+        let mut pf = Parser::new(&config.limits, config.c1);
+        let mut fast = TermState::new(config.clone());
         pf.advance(&mut fast, bytes);
-        let (mut ps, mut slow) = state(size);
+        let mut ps = Parser::new(&config.limits, config.c1);
+        let mut slow = TermState::new(config);
         ps.advance(&mut Slow(&mut slow), bytes);
         assert_eq!(fast.cursor, slow.cursor, "{what}: cursor");
         assert_eq!(fast.last_print, slow.last_print, "{what}: last_print");
@@ -673,6 +789,125 @@ mod tests {
             }
             let size = Size::new(1 + (next() % 12) as u16, 1 + (next() % 5) as u16);
             assert_same(s.as_bytes(), size, &format!("round {round}: {s:?}"));
+        }
+    }
+
+    /// The non-ASCII run fast path (`print_chars`, `plain_chars`) against
+    /// per-character `print`: runs of plain, wide, ambiguous, Latin-1,
+    /// combining, Prepend, ZWJ, emoji, regional-indicator, Hangul and Indic
+    /// code points, at the edges, with margins, IRM, DECAWM off, pending
+    /// wrap, protected pens (DECSCA and SPA), hyperlinks, charsets and
+    /// single shifts, split across `advance` calls.
+    #[test]
+    fn char_run_fast_path_equals_slow_path_on_generated_streams() {
+        const PIECES: &[&str] = &[
+            "\u{3b1}\u{3b2}\u{3b3}",
+            "\u{430}\u{431}",
+            "\u{2500}\u{2502}\u{250c}\u{2510}",
+            "\u{4e00}\u{4e8c}",
+            "\u{4e00}",
+            "\u{3042}",
+            "\u{e9}",
+            "\u{a0}",
+            "\u{fc}\u{e8}",
+            "\u{2460}\u{2461}",
+            "\u{301}",
+            "\u{200d}",
+            "\u{fe0f}",
+            "\u{1f600}",
+            "\u{1f469}\u{200d}\u{1f4bb}",
+            "\u{2764}\u{fe0f}",
+            "\u{1f1ec}\u{1f1e7}",
+            "\u{600}",
+            "\u{600}\u{3b1}",
+            "\u{1100}\u{1161}\u{11a8}",
+            "\u{ac00}",
+            "\u{915}\u{94d}\u{915}",
+            "\u{e000}",
+            "a",
+            "xy",
+            " ",
+            "\r\n",
+            "\n",
+            "\x08",
+            "\t",
+            "\x1b[H",
+            "\x1b[1;7H",
+            "\x1b[2;3H",
+            "\x1b[9G",
+            "\x1b[K",
+            "\x1b[2@",
+            "\x1b[P",
+            "\x1b[3b",
+            "\x1b[?7l",
+            "\x1b[?7h",
+            "\x1b[4h",
+            "\x1b[4l",
+            "\x1b[?69h\x1b[2;5s",
+            "\x1b[?69l",
+            "\x1b[2;3r",
+            "\x1b[r",
+            "\x1b[31m",
+            "\x1b[38;2;1;2;3m",
+            "\x1b[44m",
+            "\x1b[m",
+            "\x1b[1\"q",
+            "\x1b[0\"q",
+            "\x1bV",
+            "\x1bW",
+            "\x1b]8;;http://x\x1b\\",
+            "\x1b]8;;\x1b\\",
+            "\x1b(0",
+            "\x1b(B",
+            "\x1b)0\x0e",
+            "\x0f",
+            "\x1b*0\x1bN",
+            "\x1bO",
+            "\x1b7",
+            "\x1b8",
+            "\x1b[?1049h",
+            "\x1b[?1049l",
+        ];
+        let mut x: u32 = 0x9e37_79b9;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        for round in 0..400 {
+            let mut s = String::new();
+            for _ in 0..(next() % 120) {
+                s.push_str(PIECES[(next() as usize) % PIECES.len()]);
+            }
+            let size = Size::new(1 + (next() % 12) as u16, 1 + (next() % 5) as u16);
+            let amb = next() % 3 == 0;
+            assert_same_with(s.as_bytes(), size, amb, &format!("round {round}: {s:?}"));
+            // The same bytes split at every few bytes (runs cut mid-way and
+            // inside UTF-8 sequences).
+            let step = 1 + (next() % 7) as usize;
+            let config = Config {
+                size,
+                ambiguous_wide: amb,
+                ..Config::default()
+            }
+            .sanitized();
+            let mut pf = Parser::new(&config.limits, config.c1);
+            let mut fast = TermState::new(config.clone());
+            for chunk in s.as_bytes().chunks(step) {
+                pf.advance(&mut fast, chunk);
+            }
+            let mut ps = Parser::new(&config.limits, config.c1);
+            let mut slow = TermState::new(config);
+            ps.advance(&mut Slow(&mut slow), s.as_bytes());
+            assert_eq!(fast.cursor, slow.cursor, "split {round}");
+            assert_eq!(fast.last_print, slow.last_print, "split {round}");
+            assert_eq!(grid_text(&fast.primary), grid_text(&slow.primary), "split {round}");
+            assert_eq!(
+                fast.alternate.as_ref().map(grid_text),
+                slow.alternate.as_ref().map(grid_text),
+                "split {round}"
+            );
         }
     }
 
