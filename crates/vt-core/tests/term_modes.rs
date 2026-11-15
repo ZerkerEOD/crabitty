@@ -237,11 +237,13 @@ fn decanm_reset_enters_vt52() {
     // VT100 User Guide: DECANM reset selects VT52 mode; ESC < returns.
     let mut t = term(10, 4);
     t.advance(b"\x1b[?2l\x1bY%%X");
-    assert_eq!(cur(&t), (3, 6, false), "line 5 is clamped to the last row");
+    // Line 5 does not exist on 4 rows: the line stays, the column moves
+    // (vttest menu 7 relies on it; see `vt52_cup`).
+    assert_eq!(cur(&t), (0, 6, false), "an out-of-range line is kept");
     assert_eq!(t.mode(Mode::Dec(2)), ModeState::Reset);
     t.advance(b"\x1b<\x1b[1;1HZ");
     assert_eq!(t.mode(Mode::Dec(2)), ModeState::Set);
-    assert_eq!(line(&t, 0), "Z");
+    assert_eq!(line(&t, 0), "Z    X");
 }
 
 #[test]
