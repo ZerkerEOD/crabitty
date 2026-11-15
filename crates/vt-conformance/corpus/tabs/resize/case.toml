@@ -1,0 +1,28 @@
+schema = 1
+id = "tabs/resize"
+description = """After a resize to a wider screen, default tab stops exist on the new columns. xterm ctlseqs (tab stops every 8 columns)."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["tabs", "resize"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   <resize 30x2 at byte 0>
+#   \x09\x09\x09X
+
+[[event]]
+at = 0
+kind = "resize"
+cols = 30
+rows = 2
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 24
+field = "text"
+value = "X"
+spec = "default stops every 8 columns on new columns"

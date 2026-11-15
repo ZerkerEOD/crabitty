@@ -1,0 +1,49 @@
+schema = 1
+id = "scroll/scrollback-push"
+description = """Lines scrolled off the top of the full-screen region go to the scrollback; a partial region does not add to it. xterm ctlseqs (saved lines)."""
+cols = 3
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["scroll", "scrollback"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   a\r\nb\r\nc\r\nd   <- checkpoint full
+#   \e[2;3r\e[3;1H\ne   <- checkpoint region
+
+[[event]]
+at = 10
+kind = "checkpoint"
+name = "full"
+
+[[event]]
+at = 24
+kind = "checkpoint"
+name = "region"
+
+[[expect]]
+at = "full"
+what = "scrollback"
+value = "1"
+spec = "xterm: lines leaving the top of the screen are saved"
+
+[[expect]]
+at = "region"
+what = "scrollback"
+value = "1"
+spec = "xterm: scrolling inside a region below the top saves nothing"
+
+[[expect]]
+at = "region"
+what = "text"
+row = 1
+value = "d"
+spec = "LF at the bottom margin scrolls the region"
+
+[[expect]]
+at = "region"
+what = "text"
+row = 2
+value = "e"
+spec = "LF at the bottom margin scrolls the region"

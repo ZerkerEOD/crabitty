@@ -1,0 +1,42 @@
+# Where the oracle (libghostty-vt 1.0.1 wasm) does not meet a corpus case's
+# specification expectation (`[[expect]]` in case.toml). Found by
+#   cargo run -p hermitty-vt-conformance -- expect --engine oracle
+#
+# Each entry is a CANDIDATE for `allow.toml`: once vt-core implements the
+# specified behaviour, `diff` will show a divergence from the oracle at the
+# same place, and that divergence goes on the allow-list with this citation.
+# Decide from the specifications, never from the oracle's source (ADR 0101).
+#
+# `label` is a prefix of the expectation label printed by `expect`.
+
+[[deviation]]
+case = "parser/can-esc-restart"
+at = "end"
+label = "text row 0"
+observed = "DEL (0x7F) in the ground state is stored in a cell and occupies a column"
+reason = "DEL is not a graphic character. The VT510 manual (Chapter 4, 'DEL 7/15: ignored') and vt-core spec section 3 ('DEL (0x7F) is ignored everywhere') say it is ignored."
+spec = "DEC VT510 Programmer Reference, C0 table (DEL ignored); docs/specs/vt-core.md section 3"
+
+[[deviation]]
+case = "parser/many-params"
+at = "many"
+label = "cell row 1 col 2"
+observed = "a CSI with more than 32 parameters is not dispatched at all"
+reason = "ECMA-48 sets no parameter limit. vt-core's policy (spec section 3, section 7) is to keep the first 32 values and still dispatch, so CUP 2;3;1;1... moves the cursor. This is a policy difference, not an oracle bug."
+spec = "docs/specs/vt-core.md sections 3 and 7; ECMA-48 5.4.2"
+
+[[deviation]]
+case = "unicode/emoji-zwj"
+at = "end"
+label = "cell row 0"
+observed = "with mode 2027 at its default (reset), ZWJ sequences and regional-indicator pairs are not joined into one cluster"
+reason = "vt-core reports grapheme clustering (DEC mode 2027) as permanently set (spec section 4), so clusters follow UAX #29 by default. The oracle meets the same expectations once 2027 is set (case unicode/grapheme-mode-2027)."
+spec = "UAX #29 GB11, GB12, GB13; terminal-unicode-core mode 2027; docs/specs/vt-core.md sections 4 and 14"
+
+[[deviation]]
+case = "unicode/vs16-widening"
+at = "end"
+label = "cell row 0"
+observed = "with mode 2027 reset, U+2764 U+FE0F stays width 1, which shifts every following cell"
+reason = "UTS #51: VS16 selects emoji presentation, which is wide; vt-core widens it (spec section 4) because mode 2027 is permanently set. Same root cause as unicode/emoji-zwj."
+spec = "UTS #51 sections 1.4.3 and 4; docs/specs/vt-core.md section 4"

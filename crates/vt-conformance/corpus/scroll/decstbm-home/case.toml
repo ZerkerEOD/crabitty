@@ -1,0 +1,55 @@
+schema = 1
+id = "scroll/decstbm-home"
+description = """DECSTBM moves the cursor to the home position; invalid margins (top >= bottom) are ignored; CSI r resets to the full screen. xterm ctlseqs DECSTBM; VT510 DECSTBM."""
+cols = 5
+rows = 6
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["scroll-region"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[4;3H\e[2;5r   <- checkpoint set
+#   \e[3;3H\e[4;2r   <- checkpoint invalid
+#   \e[6;1H\nX   <- checkpoint bottom
+
+[[event]]
+at = 12
+kind = "checkpoint"
+name = "set"
+
+[[event]]
+at = 24
+kind = "checkpoint"
+name = "invalid"
+
+[[event]]
+at = 32
+kind = "checkpoint"
+name = "bottom"
+
+[[expect]]
+at = "set"
+what = "cursor"
+value = "0,0"
+spec = "VT510 DECSTBM: cursor to home"
+
+[[expect]]
+at = "invalid"
+what = "cursor"
+value = "2,2"
+spec = "VT510 DECSTBM: bottom must be greater than top"
+
+[[expect]]
+at = "bottom"
+what = "text"
+row = 5
+value = "X"
+spec = "VT510 IND/LF: below the bottom margin, LF at the last line does not scroll"
+
+[[expect]]
+at = "bottom"
+what = "text"
+row = 4
+value = ""
+spec = "nothing scrolled"

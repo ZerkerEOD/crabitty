@@ -1,0 +1,56 @@
+schema = 1
+id = "edit/ich"
+description = """ICH inserts blanks at the cursor, shifting the rest right; characters pushed past the right margin are lost; the cursor does not move. ECMA-48 8.3.64."""
+cols = 8
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["edit", "ich"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   abcdefgh\e[1;3H\e[2@   <- checkpoint ich2
+#   \e[@   <- checkpoint ich1
+#   \e[99@   <- checkpoint ich-big
+
+[[event]]
+at = 18
+kind = "checkpoint"
+name = "ich2"
+
+[[event]]
+at = 21
+kind = "checkpoint"
+name = "ich1"
+
+[[event]]
+at = 26
+kind = "checkpoint"
+name = "ich-big"
+
+[[expect]]
+at = "ich2"
+what = "text"
+row = 0
+value = "ab  cdef"
+spec = "ECMA-48 8.3.64"
+
+[[expect]]
+at = "ich2"
+what = "cursor"
+value = "0,2"
+spec = "ECMA-48 8.3.64"
+
+[[expect]]
+at = "ich1"
+what = "text"
+row = 0
+value = "ab   cde"
+spec = "ECMA-48 8.3.64 default 1"
+
+[[expect]]
+at = "ich-big"
+what = "text"
+row = 0
+value = "ab"
+spec = "ECMA-48 8.3.64"

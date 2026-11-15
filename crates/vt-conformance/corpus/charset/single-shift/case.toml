@@ -1,0 +1,19 @@
+schema = 1
+id = "charset/single-shift"
+description = """SS2 (ESC N) uses G2 for one character only. ECMA-48 8.3.141; VT510 SS2. G2 is designated DEC Special Graphics with ESC * 0."""
+cols = 6
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["charset"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e*0q\eNqq
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "q─q"
+spec = "ECMA-48 8.3.141: single shift affects one character"

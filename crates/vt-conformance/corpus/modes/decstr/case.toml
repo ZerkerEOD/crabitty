@@ -1,0 +1,56 @@
+schema = 1
+id = "modes/decstr"
+description = """DECSTR (CSI ! p) soft reset: IRM off, DECOM off, scrolling margins full screen, SGR default, cursor visible; the screen content is kept. VT510 DECSTR table."""
+cols = 6
+rows = 4
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["modes", "reset"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   keep\e[4h\e[2;3r\e[?6h\e[?25l\e[1m\e[!p\e[4;1H\nX
+
+[[expect]]
+at = "end"
+what = "mode"
+mode = "4"
+value = "reset"
+spec = "VT510 DECSTR: IRM replace"
+
+[[expect]]
+at = "end"
+what = "mode"
+mode = "?6"
+value = "reset"
+spec = "VT510 DECSTR: DECOM absolute"
+
+[[expect]]
+at = "end"
+what = "mode"
+mode = "?25"
+value = "set"
+spec = "VT510 DECSTR: cursor enabled"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 3
+col = 0
+field = "attrs"
+value = "none"
+spec = "VT510 DECSTR: SGR normal"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 2
+value = ""
+spec = "VT510 DECSTR: margins reset, LF at row 4 scrolls the full screen"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = ""
+spec = "the full screen scrolled, so 'keep' moved off the top"

@@ -1,0 +1,84 @@
+schema = 1
+id = "sgr/underline-styles"
+description = """Underline styles 4:0 (none), 4:1 (single), 4:2 (double), 4:3 (curly), 4:4 (dotted), 4:5 (dashed); SGR 21 double underline; SGR 24 resets. Kitty 'Styled underlines'; xterm ctlseqs SGR 21."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["sgr", "underline"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[4:1mA\e[4:2mB\e[4:3mC\e[4:4mD\e[4:5mE\e[4:0mF\e[21mG\e[24mH
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "underline"
+value = "single"
+spec = "Kitty styled underlines 4:1"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 1
+field = "underline"
+value = "double"
+spec = "Kitty 4:2"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "underline"
+value = "curly"
+spec = "Kitty 4:3"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 3
+field = "underline"
+value = "dotted"
+spec = "Kitty 4:4"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 4
+field = "underline"
+value = "dashed"
+spec = "Kitty 4:5"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 5
+field = "underline"
+value = "none"
+spec = "Kitty 4:0"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 6
+field = "underline"
+value = "double"
+spec = "xterm ctlseqs SGR 21: doubly-underlined"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 7
+field = "underline"
+value = "none"
+spec = "ECMA-48 SGR 24"

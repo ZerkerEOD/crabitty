@@ -1,0 +1,25 @@
+schema = 1
+id = "osc/unknown-and-unterminated"
+description = """An unknown OSC is consumed and ignored; CAN aborts an OSC string; text after them prints. ECMA-48 8.3.89 (OSC), 8.3.6 (CAN); DEC parser (vt100.net)."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["osc", "parser"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e]999;whatever\x07a\e]2;never\x18b
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "ab"
+spec = "ECMA-48 8.3.6: CAN cancels the string"
+
+[[expect]]
+at = "end"
+what = "title"
+value = ""
+spec = "the cancelled OSC 2 does not set the title"

@@ -1,0 +1,19 @@
+schema = 1
+id = "charset/so-si"
+description = """ESC ) 0 designates DEC Special Graphics into G1; SO (LS1) invokes G1 into GL, SI (LS0) returns to G0. ECMA-35; ECMA-48 8.3.75 (LS0), 8.3.76 (LS1)."""
+cols = 6
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["charset"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e)0q\x0eq\x0fq
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "q─q"
+spec = "ECMA-48 8.3.76 / 8.3.75"

@@ -1,0 +1,69 @@
+schema = 1
+id = "unicode/grapheme-mode-2027"
+description = """With grapheme clustering mode 2027 explicitly set, a ZWJ sequence, a flag and a VS16 sequence each form one wide cluster; DECRQM reports the mode. terminal-unicode-core proposal (mode 2027); UAX #29 GB11-GB13; UTS #51."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["unicode", "emoji", "wide", "modes"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[?2027h\U0001f468\u200d\U0001f469\u200d\U0001f467\U0001f1eb\U0001f1f7\u2764\ufe0fz   <- checkpoint clusters
+#   \e[?2027$p
+
+[[event]]
+at = 41
+kind = "checkpoint"
+name = "clusters"
+
+[[expect]]
+at = "clusters"
+what = "cell"
+row = 0
+col = 0
+field = "text"
+value = "👨‍👩‍👧"
+spec = "UAX #29 GB11"
+
+[[expect]]
+at = "clusters"
+what = "cell"
+row = 0
+col = 2
+field = "text"
+value = "🇫🇷"
+spec = "UAX #29 GB12/GB13"
+
+[[expect]]
+at = "clusters"
+what = "cell"
+row = 0
+col = 4
+field = "text"
+value = "❤️"
+spec = "UTS #51 VS16"
+
+[[expect]]
+at = "clusters"
+what = "cell"
+row = 0
+col = 4
+field = "width"
+value = "wide"
+spec = "UTS #51: emoji presentation is wide"
+
+[[expect]]
+at = "clusters"
+what = "cell"
+row = 0
+col = 6
+field = "text"
+value = "z"
+spec = "three wide clusters occupy six columns"
+
+[[expect]]
+at = "end"
+what = "reply-prefix"
+value = "\\e[?2027;"
+spec = "DEC STD 070 DECRQM reply form"

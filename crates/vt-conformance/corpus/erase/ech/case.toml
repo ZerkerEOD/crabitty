@@ -1,0 +1,49 @@
+schema = 1
+id = "erase/ech"
+description = """ECH erases n characters from the cursor without moving it or shifting text; default 1; a count past the line end stops at the end. ECMA-48 8.3.38."""
+cols = 8
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["erase", "ech"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   abcdefgh\e[1;2H\e[3X   <- checkpoint ech3
+#   \e[X   <- checkpoint ech1
+#   \e[1;7H\e[99X   <- checkpoint ech-clamp
+
+[[event]]
+at = 18
+kind = "checkpoint"
+name = "ech3"
+
+[[event]]
+at = 21
+kind = "checkpoint"
+name = "ech1"
+
+[[event]]
+at = 32
+kind = "checkpoint"
+name = "ech-clamp"
+
+[[expect]]
+at = "ech3"
+what = "text"
+row = 0
+value = "a   efgh"
+spec = "ECMA-48 8.3.38"
+
+[[expect]]
+at = "ech3"
+what = "cursor"
+value = "0,1"
+spec = "ECMA-48 8.3.38: the cursor does not move"
+
+[[expect]]
+at = "ech-clamp"
+what = "text"
+row = 0
+value = "a   ef"
+spec = "ECMA-48 8.3.38"

@@ -1,0 +1,54 @@
+schema = 1
+id = "reports/decrqm-dec"
+description = """DECRQM for DEC private modes: CSI ? Pd $ p answers CSI ? Pd ; Ps $ y with 1 set, 2 reset, 0 not recognised. DEC STD 070 DECRQM; xterm ctlseqs."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["reports", "decrqm", "modes"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[?7$p   <- checkpoint decawm
+#   \e[?25l\e[?25$p   <- checkpoint dectcem
+#   \e[?1049$p   <- checkpoint altscreen
+#   \e[?9999$p
+
+[[event]]
+at = 6
+kind = "checkpoint"
+name = "decawm"
+
+[[event]]
+at = 19
+kind = "checkpoint"
+name = "dectcem"
+
+[[event]]
+at = 28
+kind = "checkpoint"
+name = "altscreen"
+
+[[expect]]
+at = "decawm"
+what = "reply"
+value = "\\e[?7;1$y"
+spec = "DEC STD 070: DECAWM is set at power-on"
+
+[[expect]]
+at = "dectcem"
+what = "reply"
+value = "\\e[?25;2$y"
+spec = "DEC STD 070: reset"
+
+[[expect]]
+at = "altscreen"
+what = "reply"
+value = "\\e[?1049;2$y"
+spec = "xterm ctlseqs"
+
+[[expect]]
+at = "end"
+what = "reply"
+value = "\\e[?9999;0$y"
+spec = "DEC STD 070: 0 = not recognised"

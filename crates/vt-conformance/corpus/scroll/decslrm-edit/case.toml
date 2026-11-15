@@ -1,0 +1,37 @@
+schema = 1
+id = "scroll/decslrm-edit"
+description = """ICH, DCH and IL respect left/right margins when DECLRMM is set: shifting stops at the right margin, and IL is ignored outside the margins. xterm ctlseqs DECSLRM; VT510 ICH/DCH."""
+cols = 8
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["decslrm", "ich", "dch"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   ABCDEFGH\e[?69h\e[2;6s\e[1;3H\e[@   <- checkpoint ich
+#   \e[2P   <- checkpoint dch
+
+[[event]]
+at = 29
+kind = "checkpoint"
+name = "ich"
+
+[[event]]
+at = 33
+kind = "checkpoint"
+name = "dch"
+
+[[expect]]
+at = "ich"
+what = "text"
+row = 0
+value = "AB CDEGH"
+spec = "VT510 ICH: characters shifted past the right margin are lost"
+
+[[expect]]
+at = "dch"
+what = "text"
+row = 0
+value = "ABDE  GH"
+spec = "VT510 DCH: blanks enter at the right margin"

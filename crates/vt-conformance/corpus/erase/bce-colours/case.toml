@@ -1,0 +1,45 @@
+schema = 1
+id = "erase/bce-colours"
+description = """Background colour erase: ED, EL, ECH and scrolling fill with the current background. xterm ctlseqs (bce); ECMA-48 8.3.117 for SGR 41."""
+cols = 4
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["erase", "bce", "sgr"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[41m\e[2J\e[H\e[42m\e[K   <- checkpoint erased
+#   \e[44m\e[3;1H\n
+
+[[event]]
+at = 20
+kind = "checkpoint"
+name = "erased"
+
+[[expect]]
+at = "erased"
+what = "cell"
+row = 1
+col = 1
+field = "bg"
+value = "p1"
+spec = "xterm bce: ED uses the current background"
+
+[[expect]]
+at = "erased"
+what = "cell"
+row = 0
+col = 3
+field = "bg"
+value = "p2"
+spec = "xterm bce: EL uses the current background"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 2
+col = 0
+field = "bg"
+value = "p4"
+spec = "xterm bce: a scrolled-in line takes the current background"

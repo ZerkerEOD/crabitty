@@ -1,0 +1,32 @@
+schema = 1
+id = "modes/lnm"
+description = """LNM (ANSI mode 20) set: LF also returns to column 1. xterm ctlseqs 'Automatic Newline (LNM)'; VT510 LNM."""
+cols = 6
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["modes", "c0"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[20hab\ncd   <- checkpoint set
+#   \e[20l\nef
+
+[[event]]
+at = 10
+kind = "checkpoint"
+name = "set"
+
+[[expect]]
+at = "set"
+what = "text"
+row = 1
+value = "cd"
+spec = "xterm ctlseqs LNM"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 2
+value = "  ef"
+spec = "LNM reset: LF keeps the column"

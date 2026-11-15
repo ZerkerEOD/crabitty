@@ -1,0 +1,46 @@
+schema = 1
+id = "edit/irm-insert"
+description = """Insert mode (IRM, SM 4) shifts existing text right on print; RM 4 restores replace mode. ECMA-48 7.2.10 (IRM), 8.3.125 (SM), 8.3.106 (RM)."""
+cols = 8
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["edit", "irm", "modes"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   abcdef\e[1;2H\e[4hXY   <- checkpoint insert
+#   \e[4lZ
+
+[[event]]
+at = 18
+kind = "checkpoint"
+name = "insert"
+
+[[expect]]
+at = "insert"
+what = "text"
+row = 0
+value = "aXYbcdef"
+spec = "ECMA-48 7.2.10"
+
+[[expect]]
+at = "insert"
+what = "mode"
+mode = "4"
+value = "set"
+spec = "ECMA-48 8.3.125"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "aXYZcdef"
+spec = "ECMA-48 7.2.10 replace mode"
+
+[[expect]]
+at = "end"
+what = "mode"
+mode = "4"
+value = "reset"
+spec = "ECMA-48 8.3.106"

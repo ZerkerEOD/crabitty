@@ -1,0 +1,84 @@
+schema = 1
+id = "edit/il-dl"
+description = """IL inserts blank lines at the cursor line, pushing lines down and off the bottom; DL deletes lines and pulls lines up; both move the cursor to column 1 (VT510). ECMA-48 8.3.67, 8.3.32."""
+cols = 4
+rows = 5
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["edit", "il", "dl"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   1\r\n2\r\n3\r\n4\r\n5\e[2;3H\e[2L   <- checkpoint il
+#   \e[M   <- checkpoint dl1
+#   \e[9M   <- checkpoint dl-big
+
+[[event]]
+at = 23
+kind = "checkpoint"
+name = "il"
+
+[[event]]
+at = 26
+kind = "checkpoint"
+name = "dl1"
+
+[[event]]
+at = 30
+kind = "checkpoint"
+name = "dl-big"
+
+[[expect]]
+at = "il"
+what = "text"
+row = 1
+value = ""
+spec = "ECMA-48 8.3.67"
+
+[[expect]]
+at = "il"
+what = "text"
+row = 3
+value = "2"
+spec = "ECMA-48 8.3.67"
+
+[[expect]]
+at = "il"
+what = "text"
+row = 4
+value = "3"
+spec = "ECMA-48 8.3.67"
+
+[[expect]]
+at = "il"
+what = "cursor"
+value = "1,0"
+spec = "VT510 IL: the cursor moves to the left margin"
+
+[[expect]]
+at = "dl1"
+what = "text"
+row = 1
+value = ""
+spec = "ECMA-48 8.3.32"
+
+[[expect]]
+at = "dl1"
+what = "text"
+row = 2
+value = "2"
+spec = "ECMA-48 8.3.32"
+
+[[expect]]
+at = "dl-big"
+what = "text"
+row = 1
+value = ""
+spec = "ECMA-48 8.3.32"
+
+[[expect]]
+at = "dl-big"
+what = "text"
+row = 0
+value = "1"
+spec = "ECMA-48 8.3.32"

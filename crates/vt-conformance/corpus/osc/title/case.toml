@@ -1,0 +1,49 @@
+schema = 1
+id = "osc/title"
+description = """OSC 0 and OSC 2 set the window title, terminated by BEL or ST; nothing is printed. xterm ctlseqs 'OSC Ps ; Pt BEL' / 'OSC Ps ; Pt ST'."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["osc", "title"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e]2;first\x07   <- checkpoint bel
+#   \e]0;second title\e\\   <- checkpoint st
+#   ok
+
+[[event]]
+at = 10
+kind = "checkpoint"
+name = "bel"
+
+[[event]]
+at = 28
+kind = "checkpoint"
+name = "st"
+
+[[expect]]
+at = "bel"
+what = "title"
+value = "first"
+spec = "xterm ctlseqs OSC 2"
+
+[[expect]]
+at = "st"
+what = "title"
+value = "second title"
+spec = "xterm ctlseqs OSC 0, ST terminator"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "ok"
+spec = "OSC strings print nothing"
+
+[[expect]]
+at = "st"
+what = "cursor"
+value = "0,0"
+spec = "OSC does not move the cursor"

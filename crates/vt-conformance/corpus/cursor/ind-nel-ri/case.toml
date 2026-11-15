@@ -1,0 +1,83 @@
+schema = 1
+id = "cursor/ind-nel-ri"
+description = """IND (ESC D) moves down and scrolls at the bottom; NEL (ESC E) also returns to column 1; RI (ESC M) moves up and scrolls down at the top. ECMA-48 8.3.86 (NEL), 8.3.104 (RI); IND per DEC VT510 manual."""
+cols = 6
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["cursor", "scroll"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   a\eDb   <- checkpoint ind
+#   \eEc   <- checkpoint nel
+#   \eDd   <- checkpoint scrolled
+#   \e[H\eMe   <- checkpoint ri
+
+[[event]]
+at = 4
+kind = "checkpoint"
+name = "ind"
+
+[[event]]
+at = 7
+kind = "checkpoint"
+name = "nel"
+
+[[event]]
+at = 10
+kind = "checkpoint"
+name = "scrolled"
+
+[[event]]
+at = 16
+kind = "checkpoint"
+name = "ri"
+
+[[expect]]
+at = "ind"
+what = "cursor"
+value = "1,2"
+spec = "VT510 IND: same column, next line"
+
+[[expect]]
+at = "ind"
+what = "text"
+row = 1
+value = " b"
+spec = "VT510 IND"
+
+[[expect]]
+at = "nel"
+what = "text"
+row = 2
+value = "c"
+spec = "ECMA-48 8.3.86"
+
+[[expect]]
+at = "scrolled"
+what = "text"
+row = 0
+value = " b"
+spec = "VT510 IND at the bottom margin scrolls up"
+
+[[expect]]
+at = "scrolled"
+what = "text"
+row = 2
+value = " d"
+spec = "VT510 IND"
+
+[[expect]]
+at = "ri"
+what = "text"
+row = 0
+value = "e"
+spec = "ECMA-48 8.3.104: RI at the top scrolls down"
+
+[[expect]]
+at = "ri"
+what = "text"
+row = 1
+value = " b"
+spec = "ECMA-48 8.3.104"

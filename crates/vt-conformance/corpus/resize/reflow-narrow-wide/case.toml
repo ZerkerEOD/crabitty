@@ -1,0 +1,52 @@
+schema = 1
+id = "resize/reflow-narrow-wide"
+description = """A soft-wrapped logical line reflows when the screen narrows and widens again; a hard line break does not join lines. vt-core spec section 6 (primary screen reflows)."""
+cols = 10
+rows = 4
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["resize", "reflow"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   abcdefghijklm\r\nxyz
+#   <resize 5x4 at byte 18>
+#   <resize 10x4 at byte 18>
+
+[[event]]
+at = 18
+kind = "resize"
+cols = 5
+rows = 4
+
+[[event]]
+at = 18
+kind = "checkpoint"
+name = "narrow"
+
+[[event]]
+at = 18
+kind = "resize"
+cols = 10
+rows = 4
+
+[[expect]]
+at = "end"
+what = "wrapped"
+row = 0
+value = "true"
+spec = "vt-core spec section 6: the first row of the logical line stays wrapped"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 1
+value = "klm"
+spec = "vt-core spec section 6 round trip"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 2
+value = "xyz"
+spec = "hard line breaks are kept"

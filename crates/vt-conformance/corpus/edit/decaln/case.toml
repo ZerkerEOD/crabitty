@@ -1,0 +1,32 @@
+schema = 1
+id = "edit/decaln"
+description = """DECALN (ESC # 8) fills the screen with E and homes the cursor. DEC VT510 manual."""
+cols = 5
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["decaln"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[2;2Hx\e#8
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "EEEEE"
+spec = "VT510 DECALN"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 2
+value = "EEEEE"
+spec = "VT510 DECALN"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "0,0"
+spec = "VT510 DECALN homes the cursor"

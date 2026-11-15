@@ -1,0 +1,43 @@
+schema = 1
+id = "wrap/wide-at-margin"
+description = """A wide character that does not fit before the right margin wraps whole to the next line (DECAWM set). The DECAWM-reset continuation is recorded for oracle comparison only (no specification defines it). Unicode UAX #11; xterm ctlseqs DECAWM."""
+cols = 5
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["wrap", "wide", "unicode"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   abcd\u4e00   <- checkpoint wrapped
+#   \r\n\e[?7lwxyz\u4e01
+
+[[event]]
+at = 7
+kind = "checkpoint"
+name = "wrapped"
+
+[[expect]]
+at = "wrapped"
+what = "cell"
+row = 1
+col = 0
+field = "text"
+value = "一"
+spec = "UAX #11: East Asian Wide; it moves to the next row"
+
+[[expect]]
+at = "wrapped"
+what = "cell"
+row = 1
+col = 1
+field = "width"
+value = "continuation"
+spec = "UAX #11 width 2"
+
+[[expect]]
+at = "wrapped"
+what = "wrapped"
+row = 0
+value = "true"
+spec = "the row soft-wraps"

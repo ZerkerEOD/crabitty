@@ -1,0 +1,72 @@
+schema = 1
+id = "origin/decom"
+description = """DECOM (DEC mode 6): CUP is relative to the top margin and the cursor cannot leave the region; setting DECOM homes the cursor to the region's top-left. VT510 DECOM; xterm ctlseqs."""
+cols = 6
+rows = 6
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["origin", "scroll-region", "modes"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[3;5r\e[?6h   <- checkpoint set
+#   \e[2;2HX   <- checkpoint relative
+#   \e[9;1HY   <- checkpoint clamped
+#   \e[?6l   <- checkpoint reset
+
+[[event]]
+at = 11
+kind = "checkpoint"
+name = "set"
+
+[[event]]
+at = 18
+kind = "checkpoint"
+name = "relative"
+
+[[event]]
+at = 25
+kind = "checkpoint"
+name = "clamped"
+
+[[event]]
+at = 30
+kind = "checkpoint"
+name = "reset"
+
+[[expect]]
+at = "set"
+what = "cursor"
+value = "2,0"
+spec = "VT510 DECOM: the cursor moves to the home position (top margin)"
+
+[[expect]]
+at = "relative"
+what = "cell"
+row = 3
+col = 1
+field = "text"
+value = "X"
+spec = "VT510 DECOM: line numbers relative to the margin"
+
+[[expect]]
+at = "clamped"
+what = "cell"
+row = 4
+col = 0
+field = "text"
+value = "Y"
+spec = "VT510 DECOM: the cursor cannot move below the bottom margin"
+
+[[expect]]
+at = "set"
+what = "mode"
+mode = "?6"
+value = "set"
+spec = "VT510 DECOM"
+
+[[expect]]
+at = "reset"
+what = "cursor"
+value = "0,0"
+spec = "VT510 DECOM reset: the cursor moves to the screen home"
