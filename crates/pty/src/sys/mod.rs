@@ -16,6 +16,12 @@ mod unix;
 #[cfg(unix)]
 pub(crate) use unix::*;
 
+// Safe, platform-neutral helpers for the Windows backend; also compiled for
+// tests everywhere so the quoting and environment rules are checked on
+// Linux too.
+#[cfg(any(windows, test))]
+mod winargs;
+
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
