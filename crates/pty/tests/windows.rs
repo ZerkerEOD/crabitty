@@ -115,7 +115,11 @@ fn large_output_reaches_the_last_line() {
     assert!(wait(pty.child).success());
     let bytes = out.wait_eof();
     let text = plain(&bytes);
-    assert!(text.contains("line4999line5000"), "tail: {:?}", &text[text.len().saturating_sub(200)..]);
+    assert!(
+        text.contains("line4999line5000"),
+        "tail: {:?}",
+        &text[text.len().saturating_sub(200)..]
+    );
 }
 
 #[test]
@@ -179,7 +183,12 @@ fn exit_code() {
 fn terminate_ends_the_session() {
     let pty = spawn(&options(command(
         "powershell.exe",
-        &["-NoLogo", "-NoProfile", "-Command", "Start-Sleep -Seconds 1000"],
+        &[
+            "-NoLogo",
+            "-NoProfile",
+            "-Command",
+            "Start-Sleep -Seconds 1000",
+        ],
     )))
     .unwrap();
     let out = Collector::start(pty.reader);
@@ -215,10 +224,7 @@ fn environment_set_and_removed() {
     assert!(wait(pty.child).success());
     let text = plain(&out.wait_eof());
     // cmd leaves an undefined %VAR% as written.
-    assert!(
-        text.contains("[x y=z] [%PTY_GONE%] [%USERNAME%]"),
-        "{text}"
-    );
+    assert!(text.contains("[x y=z] [%PTY_GONE%] [%USERNAME%]"), "{text}");
 }
 
 #[test]

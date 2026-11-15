@@ -107,7 +107,11 @@ fn large_output_is_exact() {
 fn large_binary_output_without_loss() {
     const LEN: usize = 32 * 1024 * 1024;
     let started = std::time::Instant::now();
-    let pty = spawn(&options(command("head", &["-c", &LEN.to_string(), "/dev/zero"]))).unwrap();
+    let pty = spawn(&options(command(
+        "head",
+        &["-c", &LEN.to_string(), "/dev/zero"],
+    )))
+    .unwrap();
     let out = Collector::start(pty.reader);
     assert!(wait(pty.child).success());
     let bytes = out.wait_eof();
@@ -345,10 +349,7 @@ fn environment_exact_when_not_inherited() {
 #[test]
 fn environment_inherited_with_removals() {
     let mut cmd = command("env", &["-0"]);
-    cmd.env = vec![
-        ("PTY_SET".into(), Some("1".into())),
-        ("HOME".into(), None),
-    ];
+    cmd.env = vec![("PTY_SET".into(), Some("1".into())), ("HOME".into(), None)];
     let pty = spawn(&options(cmd)).unwrap();
     let out = Collector::start(pty.reader);
     assert!(wait(pty.child).success());
