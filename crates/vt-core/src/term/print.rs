@@ -155,7 +155,15 @@ impl TermState {
         let c = self.map_charset(c);
         if let Some((row, col, prev)) = self.last_print {
             let mut s = prev;
-            if s.continues(c) && self.after_cluster(row, col) {
+            if !s.continues(c) {
+                // A break: the state after `c` does not depend on the text
+                // before it (every rule that carries context across a
+                // boundary, GB9c/GB11/GB12, restarts at a breaking code
+                // point), so `s` is the state of a cluster starting at `c`.
+                self.place_new(c, s);
+                return;
+            }
+            if self.after_cluster(row, col) {
                 self.join(row, col, c, s);
                 return;
             }
@@ -200,14 +208,14 @@ impl TermState {
             // The cursor moves past the second column.
             if col + 2 > right {
                 self.cursor.col = col + 1;
-                self.cursor.pending_wrap = self.dec(7);
+                self.cursor.pending_wrap = self.awm();
             } else {
                 self.cursor.col = col + 2;
                 self.cursor.pending_wrap = false;
             }
             return;
         }
-        if !self.dec(7) || col == r.left {
+        if !self.awm() || col == r.left {
             // Cannot widen in place and no wrap: stays one column wide.
             return;
         }
@@ -263,6 +271,11 @@ impl TermState {
     fn print_char_unmapped(&mut self, c: char) {
         let mut st = GraphemeState::START;
         let _ = st.continues(c);
+        self.place_new(c, st);
+    }
+
+    /// Places `c` as a new cluster whose grapheme state is `st`.
+    fn place_new(&mut self, c: char, st: GraphemeState) {
         let w = if unicode::width(c, self.config.ambiguous_wide) == 2 {
             2
         } else {
@@ -275,7 +288,7 @@ impl TermState {
     /// cursor, handling pending wrap, wide characters at the edge and IRM,
     /// then advances the cursor.
     fn place(&mut self, c: char, w: u16, state: GraphemeState) {
-        if self.cursor.pending_wrap && self.dec(7) {
+        if self.cursor.pending_wrap && self.awm() {
             self.do_wrap();
         }
         let r = self.region();
@@ -284,7 +297,7 @@ impl TermState {
             // A wide character does not fit before the edge (spec 5, "Wide
             // characters"): with DECAWM it moves to the next row and the
             // skipped column becomes a wrap spacer.
-            if self.dec(7) {
+            if self.awm() {
                 let (row, col) = (self.cursor.row, self.cursor.col);
                 let st = self.erase_style_id();
                 self.grid_mut().set_wrap_spacer(row, col, st);
@@ -301,7 +314,7 @@ impl TermState {
             }
         }
         let (row, col) = (self.cursor.row, self.cursor.col);
-        if self.modes.get(super::Mode::Ansi(4)) {
+        if self.irm() {
             // IRM (ECMA-48 7.2.10): shift the rest of the line right first;
             // cells pushed past the right edge are lost.
             let st = self.erase_style_id();
@@ -319,7 +332,7 @@ impl TermState {
         let next = col + w;
         if next > right {
             self.cursor.col = col + w - 1;
-            self.cursor.pending_wrap = self.dec(7);
+            self.cursor.pending_wrap = self.awm();
         } else {
             self.cursor.col = next;
             self.cursor.pending_wrap = false;
@@ -331,8 +344,7 @@ impl TermState {
     pub(super) fn print_ascii_run(&mut self, bytes: &[u8]) {
         let mut bytes = bytes;
         let Some(&first) = bytes.first() else { return };
-        if !self.gl_is_ascii() || self.cursor.pen.protected || self.modes.get(super::Mode::Ansi(4))
-        {
+        if !self.gl_is_ascii() || self.cursor.pen.protected || self.irm() {
             for &b in bytes {
                 self.print_char(char::from(b));
             }
@@ -347,7 +359,7 @@ impl TermState {
                 bytes = &bytes[1..];
             }
         }
-        let awm = self.dec(7);
+        let awm = self.awm();
         while !bytes.is_empty() {
             if self.cursor.pending_wrap && awm {
                 self.do_wrap();
@@ -397,13 +409,19 @@ impl TermState {
         }
     }
 
+    /// Cells from the cursor to the end of the screen (REP's clamp).
+    fn cells_left(&self) -> u32 {
+        let (rows, cols) = (u32::from(self.rows()), u32::from(self.cols()));
+        let here = u32::from(self.cursor.row) * cols + u32::from(self.cursor.col);
+        (rows * cols).saturating_sub(here).max(1)
+    }
+
     /// REP (`CSI Pn b`, ECMA-48 8.3.103): repeat the last printed graphic
     /// character (the base of the last cluster); the count is clamped to the
-    /// cells on the screen, since more can only overwrite the same cells.
+    /// cells left on the screen from the cursor.
     pub(super) fn rep(&mut self, csi: &Csi<'_>) {
         let Some(c) = self.last_char else { return };
-        let n = u32::from(csi.params.nonzero_or(0, 1))
-            .min(u32::from(self.cols()) * u32::from(self.rows()));
+        let n = u32::from(csi.params.nonzero_or(0, 1)).min(self.cells_left());
         // Already mapped: print without the charset step and without joining.
         let w = if unicode::width(c, self.config.ambiguous_wide) == 2 {
             2

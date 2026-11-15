@@ -49,15 +49,21 @@ impl TermState {
     }
 
     /// S8C1T (`ESC SP G`): replies use 8-bit C1 controls, UTF-8 encoded.
+    ///
+    /// Only under `C1Policy::Execute`: an engine that ignores C1 on input
+    /// (the default) cannot be talking to a host that uses 8-bit controls,
+    /// and 8-bit replies would desynchronise a 7-bit host's reply parser.
     pub(super) fn s8c1t(&mut self) {
-        self.reply_c1 = true;
+        if self.config.c1 == crate::config::C1Policy::Execute {
+            self.reply_c1 = true;
+        }
     }
 
     /// The cursor position as reported by CPR: 1-based, relative to the
     /// top/left margins under DECOM (DEC STD 070, CPR).
     fn report_pos(&self) -> (u16, u16) {
         let (mut row, mut col) = (self.cursor.row, self.cursor.col);
-        if self.modes.get(Mode::Dec(6)) {
+        if self.origin() {
             let r = self.region();
             row = row.saturating_sub(r.top);
             col = col.saturating_sub(r.left);
@@ -108,9 +114,10 @@ impl TermState {
     pub(super) fn dsr_private(&mut self, csi: &Csi<'_>) {
         let body = match csi.params.get(0) {
             Some(6) => {
-                // DECXCPR: page 1 (xterm ctlseqs assumes the default page).
+                // DECXCPR as xterm ctlseqs gives it: `CSI ? r ; c R` (the
+                // default page is assumed, not reported).
                 let (r, c) = self.report_pos();
-                format!("?{r};{c};1R")
+                format!("?{r};{c}R")
             }
             // No printer.
             Some(15) => "?13n".into(),
@@ -165,7 +172,7 @@ impl TermState {
         let p = csi.params;
         let id = p.get(0).unwrap_or(0);
         let (rows, cols) = (self.rows(), self.cols());
-        let (oy, ox, maxy, maxx) = if self.modes.get(Mode::Dec(6)) {
+        let (oy, ox, maxy, maxx) = if self.origin() {
             let r = self.region();
             (r.top, r.left, r.bottom, r.right)
         } else {

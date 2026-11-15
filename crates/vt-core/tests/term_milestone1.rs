@@ -254,7 +254,7 @@ fn dsr_status_and_cpr() {
     let mut t = with(20, 10, "\x1b[5n\x1b[3;7H\x1b[6n");
     assert_eq!(replies(&mut t), "\x1b[0n\x1b[3;7R");
     t.advance(b"\x1b[?6n");
-    assert_eq!(replies(&mut t), "\x1b[?3;7;1R");
+    assert_eq!(replies(&mut t), "\x1b[?3;7R");
     // Unknown DSR: no reply.
     t.advance(b"\x1b[7n\x1b[?999n");
     assert_eq!(replies(&mut t), "");

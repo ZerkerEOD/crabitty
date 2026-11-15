@@ -145,6 +145,9 @@ pub(crate) struct TermState {
     pub mode_request: Option<ParserMode>,
     /// S8C1T in force: replies use 8-bit C1 controls (WP-term-a).
     pub reply_c1: bool,
+    /// The hot-path mode bits (DECAWM, DECLRMM, DECOM, IRM), derived from
+    /// `modes` and recomputed when `modes` changes (WP-term-a, `cursor.rs`).
+    pub mode_cache: std::cell::Cell<Option<(Modes, u8)>>,
     pub stats: Stats,
 }
 
@@ -193,6 +196,7 @@ impl TermState {
             dcs: None,
             mode_request: None,
             reply_c1: false,
+            mode_cache: std::cell::Cell::new(None),
             stats: Stats::default(),
             config,
         }

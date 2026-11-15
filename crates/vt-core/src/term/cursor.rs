@@ -41,13 +41,55 @@ impl TermState {
         self.modes.get(Mode::Dec(n))
     }
 
+    /// Hot-path mode bits, cached against the mode set (a lookup by `Mode`
+    /// is a linear search of `KNOWN_MODES`).
+    #[inline]
+    fn hot_modes(&self) -> u8 {
+        let m = self.modes;
+        if let Some((k, f)) = self.mode_cache.get()
+            && k == m
+        {
+            return f;
+        }
+        let f = u8::from(m.get(Mode::Dec(7)))
+            | u8::from(m.get(Mode::Dec(69))) << 1
+            | u8::from(m.get(Mode::Dec(6))) << 2
+            | u8::from(m.get(Mode::Ansi(4))) << 3;
+        self.mode_cache.set(Some((m, f)));
+        f
+    }
+
+    /// DECAWM (mode 7).
+    #[inline]
+    pub(super) fn awm(&self) -> bool {
+        self.hot_modes() & 1 != 0
+    }
+
+    /// DECLRMM (mode 69).
+    #[inline]
+    pub(super) fn lrmm(&self) -> bool {
+        self.hot_modes() & 2 != 0
+    }
+
+    /// DECOM (mode 6).
+    #[inline]
+    pub(super) fn origin(&self) -> bool {
+        self.hot_modes() & 4 != 0
+    }
+
+    /// IRM (ANSI mode 4).
+    #[inline]
+    pub(super) fn irm(&self) -> bool {
+        self.hot_modes() & 8 != 0
+    }
+
     /// The effective scrolling region, clamped to the screen. Left and right
     /// margins apply only while DECLRMM (mode 69) is set (VT510, DECSLRM).
     pub(super) fn region(&self) -> Region {
         let (rows, cols) = (self.rows(), self.cols());
         let bottom = self.margins.bottom.min(rows - 1);
         let top = self.margins.top.min(bottom);
-        let (left, right) = if self.dec(69) {
+        let (left, right) = if self.lrmm() {
             let right = self.margins.right.min(cols - 1);
             (self.margins.left.min(right), right)
         } else {
@@ -228,7 +270,7 @@ impl TermState {
     pub(super) fn move_left(&mut self, n: u16) {
         let r = self.region();
         let left = self.left_limit(&r);
-        let reverse = self.dec(7) && (self.dec(45) || self.dec(1045));
+        let reverse = self.awm() && (self.dec(45) || self.dec(1045));
         let (mut row, mut col) = (self.cursor.row, self.cursor.col);
         if !reverse {
             col = col.saturating_sub(n).max(left);
@@ -306,7 +348,7 @@ impl TermState {
     /// margin and confined to the region under DECOM.
     fn abs_row(&self, p: u16) -> u16 {
         let p = p.max(1) - 1;
-        if self.dec(6) {
+        if self.origin() {
             let r = self.region();
             r.top.saturating_add(p).min(r.bottom)
         } else {
@@ -317,7 +359,7 @@ impl TermState {
     /// Column for an absolute column parameter (1-based), likewise.
     fn abs_col(&self, p: u16) -> u16 {
         let p = p.max(1) - 1;
-        if self.dec(6) {
+        if self.origin() {
             let r = self.region();
             r.left.saturating_add(p).min(r.right)
         } else {
@@ -334,7 +376,7 @@ impl TermState {
         self.saved[i] = Some(SavedCursor {
             cursor: self.cursor,
             charsets: self.charsets,
-            origin: self.dec(6),
+            origin: self.origin(),
         });
     }
 
