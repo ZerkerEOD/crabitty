@@ -165,6 +165,7 @@ const DECAWM_BIT: u64 = known_bit(Mode::Dec(7));
 const DECLRMM_BIT: u64 = known_bit(Mode::Dec(69));
 const DECOM_BIT: u64 = known_bit(Mode::Dec(6));
 const IRM_BIT: u64 = known_bit(Mode::Ansi(4));
+const LNM_BIT: u64 = known_bit(Mode::Ansi(20));
 
 impl Modes {
     fn index(mode: Mode) -> Option<usize> {
@@ -193,6 +194,12 @@ impl Modes {
     #[inline]
     pub(crate) fn irm(self) -> bool {
         self.bits & IRM_BIT != 0
+    }
+
+    /// LNM (ANSI mode 20).
+    #[inline]
+    pub(crate) fn lnm(self) -> bool {
+        self.bits & LNM_BIT != 0
     }
 
     /// DECRQM state of `mode`.
@@ -270,6 +277,7 @@ mod tests {
                 (Mode::Dec(69), Modes::lrmm),
                 (Mode::Dec(6), Modes::origin),
                 (Mode::Ansi(4), Modes::irm),
+                (Mode::Ansi(20), Modes::lnm),
             ] {
                 m.set(mode, on);
                 assert_eq!(f(m), m.get(mode), "{mode:?}");

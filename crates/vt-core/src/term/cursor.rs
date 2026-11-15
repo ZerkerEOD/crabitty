@@ -160,15 +160,14 @@ impl TermState {
     /// Not cached; fetch it immediately before the grid call.
     pub(super) fn erase_style_id(&mut self) -> StyleId {
         let bg = self.cursor.pen.style.bg;
+        if bg == Style::DEFAULT.bg {
+            return StyleId::DEFAULT;
+        }
         let style = Style {
             bg,
             ..Style::DEFAULT
         };
-        if style == Style::DEFAULT {
-            StyleId::DEFAULT
-        } else {
-            self.grid_mut().intern_style(&style)
-        }
+        self.grid_mut().intern_style(&style)
     }
 
     /// IND semantics (ECMA-48 8.3.64, DEC STD 070): down one row; at the
