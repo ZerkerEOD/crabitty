@@ -88,8 +88,13 @@ can point at an oracle file elsewhere (still hash-checked).
   (`--update-expect` keeps existing reasons, drops passing entries, adds new failures with
   `--reason`). The ratchet applies to `--engine vt-core` by default; other engines only with
   `--expect <file>`.
-- Today the file lists all 567 tests for the vt-core stub ("WP-A milestone 1 not landed").
-  Regenerate it as soon as CUP, print, ED, EL, DSR, CPR and DECRQCRA land.
+- vt-core (2026-11-15): 567 tests, 484 pass (85.4%), 36 known-bug, 47 fail, 0 timeout. The
+  file lists exactly those 47, each with a reason and a `spec`: Xcms colour spaces (21),
+  window operations never performed (9), the DA1/DA2 identity defaults and what follows from
+  them (5), status-line reports (2), tests esctest2's xterm profile expects to fail but
+  vt-core passes ("Should have failed": DECARM, DECNCSM x2, DECSED/DECSEL ISO protection),
+  VT510 DECSTR autowrap, SRM permanently set, an OSC 110 test that assumes a black default
+  foreground, and one reverse-wrap test that contradicts others in the same run.
 - Oracle baseline (2026-11-15): 567 tests, 191 pass, 42 known-bug, 334 fail, 0 timeout. Most
   failures time out waiting for DECRQCRA, which libghostty-vt does not answer; esctest2 reads
   cell contents only through it.
