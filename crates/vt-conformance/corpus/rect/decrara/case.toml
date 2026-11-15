@@ -1,0 +1,55 @@
+schema = 1
+id = "rect/decrara"
+description = """DECRARA toggles attributes in a rectangle; 0 toggles bold, underline, blink and inverse. VT510 DECRARA."""
+cols = 6
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, DEC STD 070, ITU T.416); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["rect", "decrara", "decsace"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   a\e[1mb\e[0mc
+#   \e[2*x\e[1;1;1;2;1$t   <- checkpoint toggled
+#   \e[1;3;1;3;0$t
+
+[[event]]
+at = 29
+kind = "checkpoint"
+name = "toggled"
+
+[[expect]]
+at = "toggled"
+what = "cell"
+row = 0
+col = 0
+field = "attrs"
+value = "bold"
+spec = "VT510 DECRARA"
+
+[[expect]]
+at = "toggled"
+what = "cell"
+row = 0
+col = 1
+field = "attrs"
+value = "none"
+spec = "VT510 DECRARA"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "attrs"
+value = "bold+blink+inverse"
+spec = "VT510 DECRARA 0"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "underline"
+value = "single"
+spec = "VT510 DECRARA 0"

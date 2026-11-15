@@ -40,3 +40,123 @@ label = "cell row 0"
 observed = "with mode 2027 reset, U+2764 U+FE0F stays width 1, which shifts every following cell"
 reason = "UTS #51: VS16 selects emoji presentation, which is wide; vt-core widens it (spec section 4) because mode 2027 is permanently set. Same root cause as unicode/emoji-zwj."
 spec = "UTS #51 sections 1.4.3 and 4; docs/specs/vt-core.md section 4"
+
+[[deviation]]
+case = "charset/designation-forms"
+at = "end"
+label = "text row 0"
+observed = "DEC Supplemental Graphics (ESC ( %5) and the 96-character Latin-1 set (ESC - A) are not mapped: 0x41 prints as A"
+reason = "The VT510 programmer reference (Character Sets, SCS) designates DEC Supplemental with `%5` (and `<` for the user-preferred supplemental set) and ISO Latin-1 supplemental as a 96-set with `-A`; GL code 0x41 in that set is U+00C1. vt-core maps them (spec section 4: SCS B, 0, A, <, >)."
+spec = "DEC VT510 Programmer Reference, SCS; ECMA-35 section 14 (96-character sets); docs/specs/vt-core.md section 4"
+
+[[deviation]]
+case = "rect/deccara-decsace"
+at = "rect"
+label = "cell row 1 col 1"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECCARA and DECSACE"
+
+[[deviation]]
+case = "rect/deccara-decsace"
+at = "end"
+label = "cell row"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECCARA and DECSACE"
+
+[[deviation]]
+case = "rect/deccra"
+at = "overlap"
+label = "text row"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECCRA"
+
+[[deviation]]
+case = "rect/deccra"
+at = "end"
+label = "text row 3"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECCRA"
+
+[[deviation]]
+case = "rect/decera-decsera"
+at = "sera"
+label = "text row"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECSERA; DEC STD 070 DECSCA"
+
+[[deviation]]
+case = "rect/decera-decsera"
+at = "end"
+label = "text row 0"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECERA"
+
+[[deviation]]
+case = "rect/decfra"
+at = "filled"
+label = "text row"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECFRA"
+
+[[deviation]]
+case = "rect/decfra"
+at = "filled"
+label = "cell row 1 col 1"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECFRA"
+
+[[deviation]]
+case = "rect/decfra"
+at = "end"
+label = "text row 3"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECFRA"
+
+[[deviation]]
+case = "rect/decrara"
+at = "toggled"
+label = "cell row 0"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECRARA"
+
+[[deviation]]
+case = "rect/decrara"
+at = "end"
+label = "cell row 0 col 2"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECRARA"
+
+[[deviation]]
+case = "rect/origin-mode"
+at = "end"
+label = "text row"
+observed = "libghostty-vt 1.0.1 does not implement this VT400 rectangular area operation; the sequence is consumed with no effect"
+reason = "The VT510 programmer reference defines the operation and vt-core implements it (spec section 4 Phase 1 set). `diff` shows the same divergence; it is an allow-list candidate."
+spec = "DEC VT510 Programmer Reference, DECFRA and DECOM"
+
+[[deviation]]
+case = "sgr/invalid-colours"
+at = "end"
+label = "cell row 0 col 0 fg"
+observed = "38;5;256 is taken as palette index 0 (the value wraps modulo 256)"
+reason = "The 256-colour palette has indices 0..255 (xterm ctlseqs SGR 38;5;Ps); a larger value names no colour. vt-core ignores it and applies the remaining parameters, matching the spec rule that an unusable parameter does not abort the rest (vt-core spec section 7: parameter arithmetic never wraps)."
+spec = "xterm ctlseqs SGR 38/48; docs/specs/vt-core.md section 7"
+
+[[deviation]]
+case = "sgr/invalid-colours"
+at = "end"
+label = "cell row 0 col 1 fg"
+observed = "38;2;1;2;300 is taken as rgb(1,2,44) (the component wraps modulo 256)"
+reason = "ITU T.416 13.1.8 colour components are 0..255 for the 8-bit RGB space xterm uses; 300 is not a component value. vt-core ignores the colour instead of wrapping it."
+spec = "ITU T.416 13.1.8; xterm ctlseqs SGR 38;2"

@@ -1,0 +1,33 @@
+schema = 1
+id = "erase/iso-protection"
+description = """SPA/EPA guard characters; with ERM reset (PROTECT) ED, EL and ECH leave guarded positions alone. ECMA-48 8.3.143 SPA, 8.3.49 EPA, 8.3.39 ED, 8.3.41 EL, 8.3.38 ECH, ERM (chapter 7)."""
+cols = 8
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, DEC STD 070, ITU T.416); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["protect", "spa", "erase"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   ab\eVcd\eWef
+#   \e[1;1H\e[K   <- checkpoint el
+#   \e[8X\e[2J
+
+[[event]]
+at = 19
+kind = "checkpoint"
+name = "el"
+
+[[expect]]
+at = "el"
+what = "text"
+row = 0
+value = "  cd"
+spec = "ECMA-48 SPA + EL with ERM PROTECT"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "  cd"
+spec = "ECMA-48 SPA + ECH, ED with ERM PROTECT"

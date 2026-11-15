@@ -104,6 +104,24 @@ pub(crate) struct Pen {
     pub hyperlink: Option<HyperlinkId>,
 }
 
+/// Which protection model the last protecting function selected
+/// (WP-term-b). The grid has one `PROTECTED` cell flag, so the model is
+/// terminal state: ISO protection (SPA/EPA, ECMA-48 8.3.143 and 8.3.49) is
+/// honoured by ED, EL, ECH and DECERA (ECMA-48 ERM in its reset state,
+/// PROTECT); DEC protection (DECSCA, DEC STD 070) only by DECSED, DECSEL
+/// and DECSERA. xterm ctlseqs describes the two as distinct; the last one
+/// used governs the protected cells on screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Protection {
+    /// No protecting function used since power-on or reset.
+    #[default]
+    Off,
+    /// SPA was used last.
+    Iso,
+    /// DECSCA 1 was used last.
+    Dec,
+}
+
 /// Live cursor. Written by WP-term-a.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct Cursor {

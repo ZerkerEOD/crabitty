@@ -101,10 +101,12 @@ impl TermState {
         self.last_char = None;
         self.dcs = None;
         self.reply_c1 = false;
+        self.reset_modes_state();
     }
 
     /// RIS (`ESC c`): full reset. Emits `Event::Reset`.
     pub(super) fn ris(&mut self) {
+        self.ris_column_mode();
         self.full_reset();
         self.emit(Event::Reset);
         self.emit(Event::InputModesChanged);
@@ -189,6 +191,7 @@ impl TermState {
         self.cursor.pending_wrap = false;
         let i = self.screen_index();
         self.saved[i] = None;
+        self.soft_reset_modes();
         self.emit(Event::InputModesChanged);
     }
 }

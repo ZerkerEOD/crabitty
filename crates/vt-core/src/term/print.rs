@@ -364,6 +364,9 @@ impl TermState {
             if self.cursor.pending_wrap && awm {
                 self.do_wrap();
             }
+            // As in `place`: a flag left over from before DECAWM was reset
+            // does not survive a printed character.
+            self.cursor.pending_wrap = false;
             let r = self.region();
             let right = self.right_limit(&r);
             let (row, col) = (self.cursor.row, self.cursor.col);

@@ -60,22 +60,31 @@ impl TermState {
 
     /// ED (ECMA-48 8.3.39), including xterm's `CSI 3 J`.
     pub(super) fn ed(&mut self, csi: &Csi<'_>) {
-        self.erase_display(csi.params.get(0).unwrap_or(0), false);
+        // Guarded (SPA) cells survive under ISO protection (ECMA-48 ERM
+        // reset, PROTECT); ED 3 (scrollback) is not affected.
+        let mode = csi.params.get(0).unwrap_or(0);
+        let sel = mode != 3 && self.iso_protected();
+        self.erase_display(mode, sel);
     }
 
     /// EL (ECMA-48 8.3.41).
     pub(super) fn el(&mut self, csi: &Csi<'_>) {
-        self.erase_line(csi.params.get(0).unwrap_or(0), false);
+        let sel = self.iso_protected();
+        self.erase_line(csi.params.get(0).unwrap_or(0), sel);
     }
 
     /// DECSED (`CSI ? Ps J`): as ED, keeping cells protected by DECSCA.
     pub(super) fn decsed(&mut self, csi: &Csi<'_>) {
-        self.erase_display(csi.params.get(0).unwrap_or(0), true);
+        // Only DEC protection binds DECSED; guarded (SPA) cells under the
+        // ISO model are erased (xterm ctlseqs distinguishes the two).
+        let sel = !self.iso_protected();
+        self.erase_display(csi.params.get(0).unwrap_or(0), sel);
     }
 
     /// DECSEL (`CSI ? Ps K`): as EL, keeping protected cells.
     pub(super) fn decsel(&mut self, csi: &Csi<'_>) {
-        self.erase_line(csi.params.get(0).unwrap_or(0), true);
+        let sel = !self.iso_protected();
+        self.erase_line(csi.params.get(0).unwrap_or(0), sel);
     }
 
     /// ECH (ECMA-48 8.3.38): erase n cells from the cursor, not past the
@@ -85,7 +94,8 @@ impl TermState {
         let (row, col) = (self.cursor.row, self.cursor.col);
         let end = col.saturating_add(n).min(self.cols());
         let st = self.erase_style_id();
-        self.grid_mut().erase(row, col..end, st, false);
+        let sel = self.iso_protected();
+        self.grid_mut().erase(row, col..end, st, sel);
         self.cursor.pending_wrap = false;
     }
 

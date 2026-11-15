@@ -1,0 +1,46 @@
+schema = 1
+id = "modes/xtsave-xtrestore"
+description = """XTSAVE (CSI ? Pm s) and XTRESTORE (CSI ? Pm r) save and restore DEC private modes. xterm ctlseqs."""
+cols = 10
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, DEC STD 070, ITU T.416); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["modes", "xtsave"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[?2004;7s\e[?2004h\e[?7l   <- checkpoint changed
+#   \e[?2004;7r
+
+[[event]]
+at = 23
+kind = "checkpoint"
+name = "changed"
+
+[[expect]]
+at = "changed"
+what = "mode"
+mode = "?2004"
+value = "set"
+spec = "xterm ctlseqs DECSET 2004"
+
+[[expect]]
+at = "changed"
+what = "mode"
+mode = "?7"
+value = "reset"
+spec = "xterm ctlseqs DECRST 7"
+
+[[expect]]
+at = "end"
+what = "mode"
+mode = "?2004"
+value = "reset"
+spec = "xterm ctlseqs XTRESTORE"
+
+[[expect]]
+at = "end"
+what = "mode"
+mode = "?7"
+value = "set"
+spec = "xterm ctlseqs XTRESTORE"

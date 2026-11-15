@@ -1,0 +1,30 @@
+schema = 1
+id = "modes/decom-homes"
+description = """Setting and resetting DECOM moves the cursor to the home position (the top-left margin when set). DEC STD 070 DECOM; VT510 DECOM."""
+cols = 8
+rows = 6
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, DEC STD 070, ITU T.416); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["modes", "origin"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[3;5r\e[4;4H\e[?6h   <- checkpoint set
+#   \e[2;2H\e[?6l
+
+[[event]]
+at = 17
+kind = "checkpoint"
+name = "set"
+
+[[expect]]
+at = "set"
+what = "cursor"
+value = "2,0"
+spec = "VT510 DECOM set: cursor to the home of the margins"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "0,0"
+spec = "VT510 DECOM reset: cursor to the home of the page"

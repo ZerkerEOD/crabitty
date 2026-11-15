@@ -1,0 +1,60 @@
+schema = 1
+id = "rect/decic-decdc"
+description = """DECIC / DECDC insert or delete columns at the cursor column within the scrolling region. VT510 DECIC, DECDC."""
+cols = 6
+rows = 4
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, DEC STD 070, ITU T.416); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["rect", "decic", "decdc"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   abcdef\r\nghijkl\r\nmnopqr\r\nstuvwx
+#   \e[2;3r\e[2;2H\e[2'}   <- checkpoint inserted
+#   \e[1;2H\e['~\e[2;1H\e['~
+
+[[event]]
+at = 47
+kind = "checkpoint"
+name = "inserted"
+
+[[expect]]
+at = "inserted"
+what = "text"
+row = 1
+value = "g  hij"
+spec = "VT510 DECIC"
+
+[[expect]]
+at = "inserted"
+what = "text"
+row = 0
+value = "abcdef"
+spec = "VT510 DECIC: only the scrolling region"
+
+[[expect]]
+at = "inserted"
+what = "cursor"
+value = "1,1"
+spec = "VT510 DECIC does not move the cursor"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "abcdef"
+spec = "VT510 DECDC: no effect outside the region"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 1
+value = "  hij"
+spec = "VT510 DECDC"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 2
+value = "  nop"
+spec = "VT510 DECDC"

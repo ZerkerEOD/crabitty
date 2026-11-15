@@ -1,0 +1,33 @@
+schema = 1
+id = "erase/dec-protection"
+description = """DECSCA protection binds only DECSED/DECSEL; ED and EL erase protected characters. DEC STD 070 DECSCA, DECSED, DECSEL."""
+cols = 8
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, DEC STD 070, ITU T.416); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["protect", "decsca", "erase"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   ab\e[1"qcd\e[0"qef
+#   \e[?2K   <- checkpoint decsel
+#   \e[2K
+
+[[event]]
+at = 21
+kind = "checkpoint"
+name = "decsel"
+
+[[expect]]
+at = "decsel"
+what = "text"
+row = 0
+value = "  cd"
+spec = "DEC STD 070 DECSEL keeps DECSCA-protected characters"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = ""
+spec = "DEC STD 070: EL ignores DECSCA"

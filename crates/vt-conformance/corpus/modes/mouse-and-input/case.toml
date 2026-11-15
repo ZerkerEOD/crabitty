@@ -1,0 +1,54 @@
+schema = 1
+id = "modes/mouse-and-input"
+description = """Mouse tracking/encoding modes and input modes are stored and reported. xterm ctlseqs DECSET 1, 66, 67, 1000, 1002, 1003, 1004, 1006, 1007, 2004."""
+cols = 10
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, DEC STD 070, ITU T.416); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["modes", "mouse"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[?1;66;1000;1006;1004;1007;2004h\e[?1002h\e[?1002l
+
+[[expect]]
+at = "end"
+what = "mode"
+mode = "?1"
+value = "set"
+spec = "xterm ctlseqs DECCKM"
+
+[[expect]]
+at = "end"
+what = "mode"
+mode = "?66"
+value = "set"
+spec = "xterm ctlseqs DECNKM"
+
+[[expect]]
+at = "end"
+what = "mode"
+mode = "?1000"
+value = "set"
+spec = "xterm ctlseqs"
+
+[[expect]]
+at = "end"
+what = "mode"
+mode = "?1002"
+value = "reset"
+spec = "xterm ctlseqs"
+
+[[expect]]
+at = "end"
+what = "mode"
+mode = "?1006"
+value = "set"
+spec = "xterm ctlseqs"
+
+[[expect]]
+at = "end"
+what = "mode"
+mode = "?2004"
+value = "set"
+spec = "xterm ctlseqs"
