@@ -50,6 +50,11 @@ pub struct Limits {
     pub osc_max_bytes: usize,
     /// DCS payload cap for the string handlers that buffer (DECRQSS,
     /// XTGETTCAP). Default 4 KiB; on overflow the request is ignored.
+    ///
+    /// The parser enforces this cap too, which bounds its tail: once the
+    /// data of one DCS exceeds it, the parser aborts the string
+    /// (`dcs_unhook(true)`) and skips to the terminator. A handler that
+    /// needs more (Sixel, later) gets its own cap.
     pub dcs_max_bytes: usize,
     /// APC, PM and SOS payload cap. Phase 1 consumes and ignores these
     /// strings; the cap bounds the parser tail. Default 64 KiB.

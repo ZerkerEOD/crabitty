@@ -1,7 +1,7 @@
 //! Save, restore and digest. Owned by WP-snapshot.
 
 use super::TermState;
-use crate::parser::Parser;
+use crate::parser::{Parser, ParserTail};
 use crate::snapshot::{RestoreError, SAVED_STATE_VERSION, SaveOptions, SavedState};
 
 /// Exports every field of the ADR 0115 checklist.
@@ -27,7 +27,7 @@ pub(super) fn save(state: &TermState, parser: &Parser, options: &SaveOptions) ->
 
 /// Validates `saved` against the local configuration and loads it.
 ///
-/// Stub: checks the header only.
+/// Stub: checks the header and reloads the parser mode and tail only.
 pub(super) fn restore(
     state: &mut TermState,
     parser: &mut Parser,
@@ -39,7 +39,16 @@ pub(super) fn restore(
     if saved.conformance_rev != crate::CONFORMANCE_REV {
         return Err(RestoreError::ConformanceRev(saved.conformance_rev));
     }
-    let _ = (state, parser);
+    // The tail comes from a snapshot and is untrusted; the parser accepts any
+    // bytes and no dispatch can complete while it is replayed.
+    parser.set_mode(saved.parser_mode);
+    parser.restore_tail(
+        state,
+        ParserTail {
+            bytes: &saved.parser_tail,
+            discarding: saved.parser_discarding,
+        },
+    );
     Ok(())
 }
 
