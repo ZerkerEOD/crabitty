@@ -222,11 +222,19 @@ pub(crate) enum MousePosition {
     Pixel(u32, u32),
 }
 
-/// Colour overrides from OSC 4/10/11/12. Written by WP-osc.
+/// Colour overrides from OSC 4/5/10/11/12. Written by WP-osc.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct ColorOverrides {
     pub palette: Vec<(u8, Rgb)>,
     pub foreground: Option<Rgb>,
     pub background: Option<Rgb>,
     pub cursor: Option<Rgb>,
+    /// xterm special colours (OSC 5, or OSC 4 with index 256 + n): bold,
+    /// underline, blink, reverse, italic. Stored and reported only; the
+    /// renderer does not use them.
+    pub special: [Option<Rgb>; SPECIAL_COLORS],
 }
+
+/// Number of xterm special colours (ctlseqs OSC 5: colorBD, colorUL,
+/// colorBL, colorRV, colorIT).
+pub(crate) const SPECIAL_COLORS: usize = 5;

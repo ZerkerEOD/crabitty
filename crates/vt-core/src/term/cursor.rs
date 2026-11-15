@@ -263,10 +263,23 @@ impl TermState {
         self.set_pos(row, col);
     }
 
-    /// Left by `n` (BS, CUB). With reverse wraparound (xterm mode 45, only
-    /// while DECAWM is set) the cursor continues at the right margin of the
-    /// row above; at the top margin it stops, or wraps to the bottom margin
-    /// with extended reverse wraparound (mode 1045).
+    /// Left by `n` (BS, CUB). With reverse wraparound (xterm modes 45 and
+    /// 1045, only while DECAWM is set) the cursor continues at the right
+    /// margin of the row above, and from the top margin at the bottom
+    /// margin.
+    ///
+    /// Reverse wraparound is an xterm feature that ctlseqs names but does
+    /// not define step by step; the rules here are the behaviour esctest2
+    /// asserts for xterm without `--xterm-reverse-wrap` (the X10.4 mode 45
+    /// that 1045 now carries, see esctest2 `test_BS_ReverseWrapGoesToBottom`):
+    /// - while the last-column flag is set the cursor is logically past the
+    ///   right margin, so the first step only clears the flag
+    ///   (`test_BS_ReverseWrapStartingInDoWrapPosition`,
+    ///   `test_DECSET_ReverseWraparoundLastCol_BS`);
+    /// - rows are not required to be soft-wrapped
+    ///   (`test_BS_AfterNoWrappedInlines`).
+    ///
+    /// Modes 45 and 1045 therefore behave alike here.
     pub(super) fn move_left(&mut self, n: u16) {
         let r = self.region();
         let left = self.left_limit(&r);
@@ -277,15 +290,20 @@ impl TermState {
             self.set_pos(row, col);
             return;
         }
-        // Each wrap consumes one step; bounded by the region size so a huge
-        // count cannot loop long.
-        let width = u32::from(r.right.saturating_sub(left)) + 1;
-        let height = u32::from(r.bottom - r.top) + 1;
-        let mut n = u32::from(n) % (width * height).max(1);
-        if n == 0 {
-            n = width * height;
+        let mut n = u32::from(n);
+        if self.cursor.pending_wrap {
+            n -= 1;
         }
         let top = self.top_limit(&r);
+        let bottom = self.bottom_limit(&r);
+        // Each wrap consumes one step; the count is reduced modulo the
+        // area so a huge count cannot loop long.
+        let width = u32::from(r.right.saturating_sub(left)) + 1;
+        let height = u32::from(bottom - top) + 1;
+        let area = (width * height).max(1);
+        if n > area {
+            n = (n - 1) % area + 1;
+        }
         while n > 0 {
             let room = u32::from(col - left.min(col));
             if n <= room {
@@ -293,14 +311,7 @@ impl TermState {
                 break;
             }
             n -= room + 1;
-            if row > top {
-                row -= 1;
-            } else if self.dec(1045) {
-                row = r.bottom;
-            } else {
-                col = left;
-                break;
-            }
+            row = if row > top { row - 1 } else { bottom };
             col = r.right;
         }
         self.set_pos(row, col);
@@ -322,14 +333,21 @@ impl TermState {
             }
         }
         let row = self.cursor.row;
-        self.set_pos(row, col.min(limit.max(self.cursor.col)));
+        let col = col.min(limit.max(self.cursor.col));
+        // A tab that cannot move (the cursor already at the right margin)
+        // leaves the last-column flag alone: the next character still wraps
+        // (xterm, esctest2 `test_DECSET_MoreFix` with mode 41 reset).
+        let keep = self.cursor.pending_wrap && col == self.cursor.col;
+        self.set_pos(row, col);
+        self.cursor.pending_wrap = keep;
     }
 
-    /// Previous tab stop, `n` times; stops at the left margin (CBT, ECMA-48
-    /// 8.3.7).
+    /// Previous tab stop, `n` times (CBT, ECMA-48 8.3.7). The left margin
+    /// does not stop it: "If an attempt is made to move the active position
+    /// past the first character position on the line, then the active
+    /// position stays at column one" (VT510 programmer reference, CBT).
     pub(super) fn tab_backward(&mut self, n: u16) {
-        let r = self.region();
-        let limit = self.left_limit(&r);
+        let limit = 0;
         let mut col = self.cursor.col;
         for _ in 0..n.min(self.cols()) {
             if col <= limit {
@@ -600,7 +618,9 @@ mod tests {
             ("\x1b[99e", (5, 4)),
             ("\x1b[99a", (3, 6)),
             ("\r", (3, 3)),
-            ("\x1b[99Z", (3, 3)),
+            // CBT is not stopped by the left margin (VT510 CBT: "stays at
+            // column one"; esctest2 `test_CBT_IgnoresRegion`).
+            ("\x1b[99Z", (3, 0)),
             ("\x1b[99I", (3, 6)),
         ];
         for (seq, want) in cases {
@@ -703,14 +723,20 @@ mod tests {
 
     #[test]
     fn reverse_wraparound() {
-        // xterm mode 45 (with DECAWM): BS at the left edge continues at the
-        // right edge of the row above; mode 1045 wraps top to bottom.
+        // xterm modes 45 and 1045 (with DECAWM): BS at the left edge
+        // continues at the right edge of the row above, and from the top
+        // row at the bottom row. Mode 45 used to stop at the top here; it
+        // wraps like 1045 because esctest2's xterm profile (pre-383 mode 45,
+        // `test_BS_ReverseWrapGoesToBottom`) expects it to.
+        for mode in [45, 1045] {
+            let (mut p, mut t) = st(5, 3);
+            t.modes.set(Mode::Dec(mode), true);
+            feed(&mut p, &mut t, "\x1b[2;1H\x08");
+            assert_eq!(pos(&t), (0, 4), "{mode}");
+            feed(&mut p, &mut t, "\x1b[1;1H\x08");
+            assert_eq!(pos(&t), (2, 4), "{mode}");
+        }
         let (mut p, mut t) = st(5, 3);
-        t.modes.set(Mode::Dec(45), true);
-        feed(&mut p, &mut t, "\x1b[2;1H\x08");
-        assert_eq!(pos(&t), (0, 4));
-        feed(&mut p, &mut t, "\x1b[1;1H\x08");
-        assert_eq!(pos(&t), (0, 0));
         t.modes.set(Mode::Dec(1045), true);
         feed(&mut p, &mut t, "\x1b[1;1H\x08");
         assert_eq!(pos(&t), (2, 4));
@@ -725,6 +751,51 @@ mod tests {
         t.modes.set(Mode::Dec(7), false);
         feed(&mut p, &mut t, "\x1b[2;1H\x08");
         assert_eq!(pos(&t), (1, 0));
+    }
+
+    #[test]
+    fn reverse_wrap_table() {
+        // (setup after DECAWM + mode, expected (row, col), source). 5x4
+        // screen. Sources: esctest2 BSTests / DECSETTests / CUBTests, which
+        // assert xterm's reverse wraparound (ctlseqs modes 45 and 1045).
+        let cases: &[(&str, (u16, u16), &str)] = &[
+            // Last-column flag set: BS only clears it.
+            (
+                "\x1b[1;4Hab\x08",
+                (0, 4),
+                "BS_ReverseWrapStartingInDoWrapPosition",
+            ),
+            (
+                "\x1b[1;4Hab\x08X",
+                (0, 4),
+                "the X overwrites b, cursor flagged",
+            ),
+            // Without the flag the step moves left.
+            ("\x1b[1;4Ha\x08", (0, 3), "ordinary BS"),
+            // CUB counts the flag as one step.
+            ("\x1b[1;4Hab\x1b[2D", (0, 3), "CUB from the flag"),
+            // Top margin wraps to the bottom margin.
+            (
+                "\x1b[2;3r\x1b[2;1H\x08",
+                (2, 4),
+                "BS_ReverseWrapGoesToBottom",
+            ),
+            // Unwrapped rows are crossed.
+            ("\x1b[3;2H\x1b[7D", (0, 4), "BS_AfterNoWrappedInlines"),
+        ];
+        for mode in [45, 1045] {
+            for (seq, want, why) in cases {
+                let (mut p, mut t) = st(5, 4);
+                t.modes.set(Mode::Dec(mode), true);
+                feed(&mut p, &mut t, seq);
+                assert_eq!(pos(&t), *want, "{mode} {why}: {seq:?}");
+            }
+        }
+        // The X lands on the last column, not one to the left.
+        let (mut p, mut t) = st(5, 4);
+        t.modes.set(Mode::Dec(45), true);
+        feed(&mut p, &mut t, "\x1b[1;4Hab\x08X");
+        assert_eq!(text(&t, 0), "   aX");
     }
 
     #[test]

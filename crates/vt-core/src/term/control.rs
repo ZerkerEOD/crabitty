@@ -17,8 +17,18 @@ impl TermState {
             0x07 => self.emit(Event::Bell),
             // BS (8.3.5): one column left; clears the last-column flag.
             0x08 => self.move_left(1),
-            // HT (8.3.60).
-            0x09 => self.tab_forward(1),
+            // HT (8.3.60). With xterm's more(1) fix (DEC mode 41, the
+            // `curses` resource: "work around a bug in the more(1) program
+            // that causes it to incorrectly display lines that are exactly
+            // the width of the window and are followed by a line beginning
+            // with a tab", xterm(1) `-cu`), a tab while the last-column flag
+            // is set first performs the pending wrap.
+            0x09 => {
+                if self.cursor.pending_wrap && self.awm() && self.dec(41) {
+                    self.do_wrap();
+                }
+                self.tab_forward(1);
+            }
             // LF, VT, FF (8.3.74, 8.3.161, 8.3.51): all index; LNM adds CR.
             0x0A..=0x0C => {
                 self.index();

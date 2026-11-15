@@ -472,6 +472,38 @@ fn colour_overrides() {
 }
 
 #[test]
+fn special_colour_overrides() {
+    // OSC 5 (and OSC 4 with 256 + n) special colours survive the round trip;
+    // the query probe must answer alike on both sides.
+    let mut t = term(
+        10,
+        3,
+        "\x1b]5;0;rgb:11/22/33\x07\x1b]4;260;#445566\x07\x1b]5;9;rgb:1/2/3\x07",
+    );
+    let mut r = probe(&mut t, "");
+    assert_eq!(
+        save(&r).special_color_overrides,
+        [
+            Some(Rgb::new(0x11, 0x22, 0x33)),
+            None,
+            None,
+            None,
+            Some(Rgb::new(0x44, 0x55, 0x66))
+        ]
+    );
+    r.advance(b"\x1b]5;0;?;4;?\x07");
+    assert_eq!(
+        replies(&mut r),
+        "\x1b]5;0;rgb:1111/2222/3333\x07\x1b]5;4;rgb:4444/5555/6666\x07"
+    );
+    let r = probe(&mut t, "\x1b]105;0\x07");
+    assert_eq!(save(&r).special_color_overrides[0], None);
+    assert!(save(&r).special_color_overrides[4].is_some());
+    let r = probe(&mut t, "\x1b]105\x07");
+    assert_eq!(save(&r).special_color_overrides, [None; 5]);
+}
+
+#[test]
 fn working_directory() {
     let mut t = term(10, 3, "\x1b]7;file://host/tmp/a%20b\x07");
     let r = probe(&mut t, "");

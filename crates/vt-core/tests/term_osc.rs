@@ -191,6 +191,132 @@ fn osc104_resets_listed_or_all() {
     assert_eq!(t.palette_color(3), d.palette_color(3));
 }
 
+// ---------------------------------------------------------- special colours
+
+/// The reply to `OSC 5 ; n ; ?` (BEL-terminated).
+fn special(t: &mut Terminal, n: u8) -> String {
+    t.advance(format!("\x1b]5;{n};?\x07").as_bytes());
+    replies(t)
+}
+
+#[test]
+fn osc5_special_colours_set_query_and_reject() {
+    // xterm ctlseqs OSC 5 ; c ; spec: special colours 0..=4 (colorBD,
+    // colorUL, colorBL, colorRV, colorIT); `rgb:` and `#` forms as OSC 4.
+    // Unset, a special colour reads as the theme foreground (xterm(1):
+    // these resources default to XtDefaultForeground).
+    let fg = Terminal::new(cfg()).foreground_color();
+    let theme = format!(
+        "rgb:{:04x}/{:04x}/{:04x}",
+        u16::from(fg.r) * 257,
+        u16::from(fg.g) * 257,
+        u16::from(fg.b) * 257
+    );
+    let cases: &[(&str, u8, String)] = &[
+        ("", 0, theme.clone()),
+        (
+            "\x1b]5;0;rgb:f0f0/f0f0/f0f0\x07",
+            0,
+            "rgb:f0f0/f0f0/f0f0".into(),
+        ),
+        ("\x1b]5;1;#fff\x07", 1, "rgb:f0f0/f0f0/f0f0".into()),
+        ("\x1b]5;2;#808080\x07", 2, "rgb:8080/8080/8080".into()),
+        ("\x1b]5;3;#800800800\x07", 3, "rgb:8080/8080/8080".into()),
+        ("\x1b]5;4;#aaaabbbbcccc\x07", 4, "rgb:aaaa/bbbb/cccc".into()),
+        // Several pairs in one control.
+        ("\x1b]5;0;#111;1;#222\x07", 1, "rgb:2020/2020/2020".into()),
+        // Rejected: unparsable specs and the X11 colour spaces vt-core does
+        // not implement leave the colour alone.
+        ("\x1b]5;0;rgbi:1/1/1\x07", 0, theme.clone()),
+        ("\x1b]5;0;CIEXYZ:1/1/1\x07", 0, theme.clone()),
+        ("\x1b]5;0;red\x07", 0, theme.clone()),
+        ("\x1b]5;0;#12\x07", 0, theme.clone()),
+        ("\x1b]5;0;rgb:1/2\x07", 0, theme.clone()),
+    ];
+    for (set, n, want) in cases {
+        let mut t = with(10, 2, set);
+        assert_eq!(
+            special(&mut t, *n),
+            format!("\x1b]5;{n};{want}\x07"),
+            "{set:?}"
+        );
+    }
+    // Numbers past 4, and non-numbers, are ignored: no reply, no change.
+    let mut t = with(10, 2, "\x1b]5;5;#111;x;#222;1000;#333\x07");
+    for q in ["5", "x", "1000", "-1", ""] {
+        t.advance(format!("\x1b]5;{q};?\x07").as_bytes());
+        assert_eq!(replies(&mut t), "", "{q:?}");
+    }
+    for n in 0..5 {
+        assert_eq!(special(&mut t, n), format!("\x1b]5;{n};{theme}\x07"));
+    }
+}
+
+#[test]
+fn osc5_query_mirrors_terminator_and_honours_policy() {
+    for (st, want_st) in [("\x07", "\x07"), ("\x1b\\", "\x1b\\")] {
+        let mut t = with(10, 2, &format!("\x1b]5;1;#123\x07\x1b]5;1;?{st}"));
+        assert_eq!(
+            replies(&mut t),
+            format!("\x1b]5;1;rgb:1010/2020/3030{want_st}")
+        );
+    }
+    let mut c = cfg();
+    c.reports.color_query = false;
+    let mut t = Terminal::new(c);
+    t.advance(b"\x1b]5;1;?\x07\x1b]4;257;?\x07");
+    assert_eq!(replies(&mut t), "");
+}
+
+#[test]
+fn osc4_past_the_palette_names_the_special_colours() {
+    // ctlseqs OSC 5: "The special colors can also be set by adding the
+    // maximum number of colors (e.g., 88 or 256) to these codes in an OSC 4
+    // control"; XTGETTCAP reports Co=256. The reply keeps the OSC 4 form.
+    let mut t = with(10, 2, "\x1b]4;256;#f00;260;#0f0\x07");
+    t.advance(b"\x1b]4;256;?;260;?\x07");
+    assert_eq!(
+        replies(&mut t),
+        "\x1b]4;256;rgb:f0f0/0000/0000\x07\x1b]4;260;rgb:0000/f0f0/0000\x07"
+    );
+    assert_eq!(special(&mut t, 0), "\x1b]5;0;rgb:f0f0/0000/0000\x07");
+    // OSC 5 is visible through OSC 4 as well.
+    t.advance(b"\x1b]5;3;#00f\x07\x1b]4;259;?\x07");
+    assert_eq!(replies(&mut t), "\x1b]4;259;rgb:0000/0000/f0f0\x07");
+    // 261 and beyond name nothing; the palette is untouched.
+    let d = Terminal::new(cfg());
+    t.advance(b"\x1b]4;261;#fff;999;#fff\x07\x1b]4;261;?\x07");
+    assert_eq!(replies(&mut t), "");
+    for i in 0..=255u8 {
+        assert_eq!(t.palette_color(i), d.palette_color(i));
+    }
+}
+
+#[test]
+fn osc105_resets_listed_or_all_special_colours() {
+    // ctlseqs OSC 105 ; c: reset special colour c; no parameter resets all.
+    let theme = special(&mut Terminal::new(cfg()), 0)
+        .trim_start_matches("\x1b]5;0;")
+        .to_owned();
+    let mut t = with(10, 2, "\x1b]5;0;#111;1;#222;2;#333\x07");
+    t.advance(b"\x1b]105;0;9;x\x07");
+    assert_eq!(special(&mut t, 0), format!("\x1b]5;0;{theme}"));
+    assert_eq!(special(&mut t, 1), "\x1b]5;1;rgb:2020/2020/2020\x07");
+    t.advance(b"\x1b]105\x1b\\");
+    assert_eq!(special(&mut t, 1), format!("\x1b]5;1;{theme}"));
+    assert_eq!(special(&mut t, 2), format!("\x1b]5;2;{theme}"));
+    t.advance(b"\x1b]5;2;#333\x07\x1b]105;\x07");
+    assert_eq!(special(&mut t, 2), format!("\x1b]5;2;{theme}"));
+    // OSC 104 does not touch the special colours, OSC 105 not the palette.
+    let mut t = with(10, 2, "\x1b]5;0;#111\x07\x1b]104\x07\x1b]4;1;#222\x07");
+    assert_eq!(special(&mut t, 0), "\x1b]5;0;rgb:1010/1010/1010\x07");
+    t.advance(b"\x1b]105\x07");
+    assert_eq!(t.palette_color(1), rgb(0x20, 0x20, 0x20));
+    // RIS restores everything.
+    let mut t = with(10, 2, "\x1b]5;0;#111\x07\x1bc");
+    assert_eq!(special(&mut t, 0), format!("\x1b]5;0;{theme}"));
+}
+
 #[test]
 fn dynamic_colors_set_query_reset() {
     // xterm ctlseqs: OSC 10 fg, 11 bg, 12 cursor; 110/111/112 reset.

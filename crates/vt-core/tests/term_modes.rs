@@ -407,6 +407,98 @@ fn decstr_resets_declrmm() {
 }
 
 #[test]
+fn decstr_mode_table() {
+    // (mode, state after DECSTR, source). VT510 DECSTR Table 5-9:
+    // "Autowrap DECAWM: No autowrap", "National replacement character set
+    // DECNRCM: Multinational set"; xterm(1) "Do Soft Reset" (DECSTR): "Set
+    // autowrap and reverse wrapping according to the resource values
+    // autoWrap and reverseWrap" (reverseWrap defaults to false).
+    for (m, src) in [
+        (7, "VT510 DECSTR: no autowrap"),
+        (42, "VT510 DECSTR: DECNRCM multinational"),
+        (45, "xterm(1) soft reset: reverseWrap"),
+        (1045, "xterm(1) soft reset: reverseWrap"),
+        (69, "xterm DECSTR resets DECLRMM"),
+    ] {
+        let mut t = term(10, 3);
+        t.advance(format!("\x1b[?{m}h\x1b[!p").as_bytes());
+        assert_eq!(t.mode(Mode::Dec(m)), ModeState::Reset, "{m}: {src}");
+    }
+    // Reverse wraparound no longer acts once DECAWM is set again.
+    let mut t = term(10, 3);
+    t.advance(b"\x1b[?45h\x1b[!p\x1b[?7h\x1b[3;1H\x08");
+    assert_eq!(cur(&t), (2, 0, false));
+}
+
+#[test]
+fn decstr_returns_protection_to_power_on() {
+    // VT510 DECSTR table: "Select character attribute (DECSCA): Normal".
+    // A character guarded by SPA (ISO protection, ECMA-48 8.3.143) survives
+    // ED; after DECSTR the protection model is back at power-on and ED
+    // erases it (esctest2 runs ECH_respectsISOProtection then ED_0 with a
+    // DECSTR between).
+    let mut t = term(10, 3);
+    t.advance(b"ab\x1bVc\x1bW\x1b[2J");
+    assert_eq!(line(&t, 0), "  c");
+    t.advance(b"\x1b[!p\x1b[2J");
+    assert_eq!(line(&t, 0), "");
+    // DEC protection (DECSCA) still binds DECSED after DECSTR.
+    let mut t = term(10, 3);
+    t.advance(b"\x1b[1\"qa\x1b[0\"q\x1b[!p\x1b[?2J");
+    assert_eq!(line(&t, 0), "a");
+}
+
+#[test]
+fn decrqm_requires_conformance_level_3() {
+    // xterm ctlseqs DECRQM: "For VT300 and up"; esctest2
+    // `test_DECSCL_Level2DoesntSupportDECRQM`.
+    for (level, answered) in [(61, false), (62, false), (63, true), (64, true), (65, true)] {
+        let mut t = term(10, 3);
+        t.advance(format!("\x1b[{level};1\"p\x1b[4$p\x1b[?7$p").as_bytes());
+        let r = replies(&mut t);
+        assert_eq!(!r.is_empty(), answered, "level {level}: {r:?}");
+    }
+}
+
+#[test]
+fn printer_keyboard_and_nrc_modes_are_stored() {
+    // VT510 DECRQM Table 5-8: DECPFF 18, DECPEX 19, DECHEBM 35, DECNRCM 42
+    // are set/reset modes (power-on reset: "No form feed", "Scrolling
+    // region", North American mapping, "8-bit characters (default)"). They
+    // are stored and reported; nothing else changes.
+    for m in [18u16, 19, 35, 42] {
+        let mut t = with(10, 3, "ab");
+        assert_eq!(t.mode(Mode::Dec(m)), ModeState::Reset, "{m}");
+        t.advance(format!("\x1b[?{m}h").as_bytes());
+        assert_eq!(t.mode(Mode::Dec(m)), ModeState::Set, "{m}");
+        t.advance(format!("\x1b[?{m}$p").as_bytes());
+        assert_eq!(replies(&mut t), format!("\x1b[?{m};1$y"));
+        assert_eq!((screen(&t).as_str(), cur(&t)), ("ab||", (0, 2, false)));
+    }
+}
+
+#[test]
+fn more_fix_mode_41() {
+    // xterm(1) `-cu`/`curses`: work around more(1) losing the leading tab of
+    // a line after a line exactly as wide as the window. With mode 41 a tab
+    // while the last-column flag is set wraps first (esctest2
+    // `test_DECSET_MoreFix`); without it the tab stays on the line.
+    let fill = "x".repeat(20);
+    let mut t = term(20, 4);
+    t.advance(format!("\x1b[?41h{fill}\t1").as_bytes());
+    assert_eq!(line(&t, 1), "        1");
+    let mut t = term(20, 4);
+    t.advance(format!("{fill}\t").as_bytes());
+    assert_eq!(cur(&t), (0, 19, true));
+    t.advance(b"2");
+    assert_eq!(line(&t, 1), "2");
+    // Without DECAWM there is no pending wrap and nothing to fix.
+    let mut t = term(20, 4);
+    t.advance(format!("\x1b[?41h\x1b[?7l{fill}\t").as_bytes());
+    assert_eq!(cur(&t), (0, 19, false));
+}
+
+#[test]
 fn ris_returns_deccolm_to_80_columns() {
     let mut t = term(80, 3);
     t.advance(b"\x1b[?40h\x1b[?3h");

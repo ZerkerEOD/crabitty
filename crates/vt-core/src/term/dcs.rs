@@ -105,6 +105,13 @@ impl TermState {
                 self.conformance_level,
                 u8::from(!self.reply_c1)
             )),
+            // DECSACE (VT510): 0 (the default; 1 is "same as 0") selects the
+            // character stream, 2 the rectangle.
+            b"*x" => Some(format!("{}*x", if self.attr_change_rect { 2 } else { 0 })),
+            // DECSNLS and DECSLPP (VT510): lines per screen and lines per
+            // page. There is one page, as tall as the screen.
+            b"*|" => Some(format!("{}*|", self.rows())),
+            b"t" => Some(format!("{}t", self.rows())),
             _ => None,
         };
         match body {
@@ -299,6 +306,27 @@ mod tests {
              \x1bP1$r5 q\x1b\\\x1bP1$r1\"q\x1b\\\x1bP1$r62;1\"p\x1b\\"
         );
         t.replies.clear();
+        // DECSACE, DECSNLS, DECSLPP (VT510 DECRQSS table); 80x24 default.
+        for (rect, req, want) in [
+            (false, &b"*x"[..], "0*x"),
+            (true, b"*x", "2*x"),
+            (false, b"*|", "24*|"),
+            (false, b"t", "24t"),
+            // No status line: not supported (DECSSDT, DECSASD).
+            (false, b"$~", ""),
+            (false, b"$}", ""),
+        ] {
+            t.attr_change_rect = rect;
+            t.decrqss(req);
+            let r = String::from_utf8_lossy(&t.replies).into_owned();
+            t.replies.clear();
+            let want = if want.is_empty() {
+                "\x1bP0$r\x1b\\".to_owned()
+            } else {
+                format!("\x1bP1$r{want}\x1b\\")
+            };
+            assert_eq!(r, want, "{req:?}");
+        }
         for (shape, blink, want) in [
             (CursorShape::Block, true, "1"),
             (CursorShape::Block, false, "2"),

@@ -44,7 +44,7 @@
 //! | margins, tab stops | `margins`, `tab_stops` | |
 //! | DECSCUSR shape and blink | `cursor_shape`, `cursor_blink` | |
 //! | titles, title stack | `title`, `icon_title`, `title_stack` | |
-//! | OSC 4/10/11/12 overrides | `palette_overrides`, `*_override` | |
+//! | OSC 4/5/10/11/12 overrides | `palette_overrides`, `*_override`, `special_color_overrides` | |
 //! | Kitty keyboard stacks, modifyOtherKeys | `kitty_keyboard`, `modify_other_keys` | |
 //! | hyperlink table | `hyperlinks` | |
 //! | OSC 7 directory | `working_directory` | |
@@ -117,7 +117,7 @@ use crate::term::{Charset, CursorShape, Mode, WorkingDirectory};
 
 /// Version of the [`SavedState`] layout. Bumped on any field change; the
 /// daemon refuses to restore a different version.
-pub const SAVED_STATE_VERSION: u32 = 2;
+pub const SAVED_STATE_VERSION: u32 = 3;
 
 /// What to include in a save.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -245,6 +245,9 @@ pub struct SavedState {
     pub background_override: Option<Rgb>,
     /// OSC 12 override.
     pub cursor_color_override: Option<Rgb>,
+    /// OSC 5 overrides of the special colours (bold, underline, blink,
+    /// reverse, italic).
+    pub special_color_overrides: [Option<Rgb>; 5],
     /// Kitty keyboard flag stacks, primary then alternate; top last.
     pub kitty_keyboard: [Vec<KittyKeyboardFlags>; 2],
     /// modifyOtherKeys level.

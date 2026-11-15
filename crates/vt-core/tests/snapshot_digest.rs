@@ -81,18 +81,20 @@ fn digest_sees_visible_changes() {
 /// Hard-coded digests: a change in the encoding, or a platform difference
 /// (endianness, `usize` width), fails here. The value for the empty 20x6
 /// terminal was cross-checked with an independent implementation of the
-/// documented byte order.
+/// documented byte order. Changing `KNOWN_MODES` changes every value (one
+/// byte per entry); they were regenerated when DECPFF, DECPEX, DECHEBM, the
+/// more(1) fix (41) and DECNRCM joined the list.
 #[test]
 fn digest_golden_values() {
     let cases: [(&[u8], u64); 5] = [
-        (b"", 0x35d0_a318_2f6f_d735),
-        (b"hello\r\nworld", 0x133f_1cc7_2e9f_876f),
+        (b"", 0x564e_eecd_0b7c_1217),
+        (b"hello\r\nworld", 0xa648_f036_bbeb_4571),
         (
             b"\x1b[1;31;48;2;1;2;3mX\x1b[m\xe4\xb8\xade\xcc\x81\x1b]8;id=a;https://e.com/\x07L\x1b]2;title\x07",
-            0xf6f5_f167_f0be_1aee,
+            0x5337_adad_8909_e76e,
         ),
-        (b"\x1b[?1049h\x1b[5;5Halt\x1b[?25l\x1b[5 q", 0x227a_5850_c433_cbed),
-        (b"\x1b#6wide\r\n\x1b(0lqqk", 0x374f_cced_6595_6cf6),
+        (b"\x1b[?1049h\x1b[5;5Halt\x1b[?25l\x1b[5 q", 0xca9e_8560_07b1_5645),
+        (b"\x1b#6wide\r\n\x1b(0lqqk", 0xb24c_2d35_6b39_9406),
     ];
     let got: Vec<u64> = cases.iter().map(|(b, _)| term(20, 6, b).digest()).collect();
     let want: Vec<u64> = cases.iter().map(|(_, d)| *d).collect();
