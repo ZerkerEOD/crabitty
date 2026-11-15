@@ -165,7 +165,13 @@ pub fn width(c: char, ambiguous_wide: bool) -> u8 {
     if cp < 0x7F {
         return u8::from(cp >= 0x20);
     }
-    width_with(Props { cp, class: class(c) }, ambiguous_wide)
+    width_with(
+        Props {
+            cp,
+            class: class(c),
+        },
+        ambiguous_wide,
+    )
 }
 
 /// Whether `second`, directly after `base` in the same cluster, gives the
@@ -468,7 +474,9 @@ mod tests {
         states.sort_by_key(|s| s.to_raw());
         states.dedup();
         for cp in 0..=0x10FFFFu32 {
-            let Some(c) = char::from_u32(cp) else { continue };
+            let Some(c) = char::from_u32(cp) else {
+                continue;
+            };
             for &s0 in &states {
                 let (mut fast, mut slow) = (s0, s0);
                 assert_eq!(

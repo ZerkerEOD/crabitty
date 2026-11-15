@@ -461,10 +461,7 @@ impl TermState {
         let right = self.right_limit(&r);
         let row = self.cursor.row;
         let mut col = self.cursor.col;
-        if self
-            .last_print
-            .is_some_and(|(_, _, s)| s.joins_plain())
-        {
+        if self.last_print.is_some_and(|(_, _, s)| s.joins_plain()) {
             return 0;
         }
         // Width of `c` if it qualifies at column `col`.
@@ -476,7 +473,11 @@ impl TermState {
             if !p.is_plain() {
                 return None;
             }
-            let w: u16 = if unicode::width_with(p, amb) == 2 { 2 } else { 1 };
+            let w: u16 = if unicode::width_with(p, amb) == 2 {
+                2
+            } else {
+                1
+            };
             (w == 1 || col < right).then_some(w)
         };
         let Some(&first) = chars.first() else {
@@ -493,8 +494,7 @@ impl TermState {
         let mut n = 0;
         let mut at_edge = false;
         let mut last = (col, first);
-        loop {
-            let Some(&c) = chars.get(n) else { break };
+        while let Some(&c) = chars.get(n) {
             cells.write_plain(usize::from(col), c, usize::from(w), style);
             n += 1;
             last = (col, c);
@@ -899,7 +899,11 @@ mod tests {
             ps.advance(&mut Slow(&mut slow), s.as_bytes());
             assert_eq!(fast.cursor, slow.cursor, "split {round}");
             assert_eq!(fast.last_print, slow.last_print, "split {round}");
-            assert_eq!(grid_text(&fast.primary), grid_text(&slow.primary), "split {round}");
+            assert_eq!(
+                grid_text(&fast.primary),
+                grid_text(&slow.primary),
+                "split {round}"
+            );
             assert_eq!(
                 fast.alternate.as_ref().map(grid_text),
                 slow.alternate.as_ref().map(grid_text),
