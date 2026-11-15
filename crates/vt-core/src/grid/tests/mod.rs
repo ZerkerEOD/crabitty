@@ -1,8 +1,11 @@
 //! Grid unit tests. The mutation contract (`ops.rs`) is crate-internal, so
 //! these live inside the crate.
 
+mod links;
 mod ops;
 mod prop;
+mod reflow;
+mod scrollback;
 mod styles;
 
 use super::ops::Region;
