@@ -6,8 +6,11 @@ Test-only conformance rig for the VT engine (spec section 9 item 18; ADR 0101, A
 
 ## What works (Phase 0)
 
-- **Engine interface.** `hermitty-vt-core` defines the provisional (v0) `Engine` trait and
-  `NullEngine`. The rig drives every engine through that trait.
+- **Engine interface.** `hermitty-vt-core` defines the `Engine` test trait, `NullEngine`, and
+  (Phase 1) implements the trait for its `Terminal`. Methods added in Phase 1 (events, title,
+  scrollback, hyperlinks, key/mouse/paste/focus encoding) default to "unsupported". The rig
+  drives every engine through that trait; `--engine vt-core` selects our engine with
+  `conformance_config` (DECRQCRA enabled). See `docs/specs/vt-core.md`.
 - **Oracle.** libghostty-vt 1.0.1, the official prebuilt `ghostty-vt-1.0.1.wasm`, runs under
   `wasmtime` (no imports, no WASI) and implements the same trait (`src/ghostty.rs`). Replies
   such as CPR are captured by registering a host function in the module's function table as
@@ -40,6 +43,8 @@ cargo run -p hermitty-vt-conformance -- oracle-status
 cargo run -p hermitty-vt-conformance -- diff --engine null
 # Sanity check: the oracle against itself. Exits 0.
 cargo run -p hermitty-vt-conformance -- diff --engine oracle
+# Our engine against the oracle (Phase 1; exits 1 until the engine conforms).
+cargo run -p hermitty-vt-conformance -- diff --engine vt-core
 ```
 
 The cache lives at `<user cache dir>/<brand dir>/conformance/oracles/`. That is

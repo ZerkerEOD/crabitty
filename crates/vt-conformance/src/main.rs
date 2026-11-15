@@ -3,7 +3,7 @@
 //! ```text
 //! fetch-oracle [--from <file>]   download (or install a local copy of) the pinned oracle
 //! oracle-status                  say whether the oracle is cached and verified
-//! diff --engine <null|oracle> [--corpus <dir>]
+//! diff --engine <null|oracle|vt-core> [--corpus <dir>]
 //!                                run the corpus: candidate engine vs the oracle
 //! ```
 //!
@@ -20,7 +20,7 @@ use hermitty_vt_conformance::{BoxError, EngineKind, corpus, diff, ghostty, store
 const USAGE: &str = "usage:
   fetch-oracle [--from <file>]
   oracle-status
-  diff --engine <null|oracle> [--corpus <dir>]";
+  diff --engine <null|oracle|vt-core> [--corpus <dir>]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -75,9 +75,11 @@ fn run(args: &[String]) -> Result<ExitCode, BoxError> {
             Err(msg) => Err(format!("oracle present but unusable: {msg}").into()),
         },
         "diff" => {
-            let engine = flag(rest, "--engine")?.ok_or("diff needs --engine <null|oracle>")?;
-            let kind = EngineKind::parse(&engine)
-                .ok_or_else(|| format!("unknown engine {engine:?}; expected null or oracle"))?;
+            let engine =
+                flag(rest, "--engine")?.ok_or("diff needs --engine <null|oracle|vt-core>")?;
+            let kind = EngineKind::parse(&engine).ok_or_else(|| {
+                format!("unknown engine {engine:?}; expected null, oracle or vt-core")
+            })?;
             let root =
                 flag(rest, "--corpus")?.map_or_else(corpus::default_corpus_dir, PathBuf::from);
             if let Some(msg) =

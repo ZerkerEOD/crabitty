@@ -35,14 +35,18 @@ pub enum EngineKind {
     Null,
     /// The libghostty-vt WebAssembly oracle.
     Oracle,
+    /// Our engine, [`hermitty_vt_core::Terminal`], configured for conformance
+    /// runs (DECRQCRA enabled, as esctest2 requires).
+    VtCore,
 }
 
 impl EngineKind {
-    /// Parses a command-line name (`null`, `oracle`).
+    /// Parses a command-line name (`null`, `oracle`, `vt-core`).
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "null" => Some(Self::Null),
             "oracle" | "ghostty" => Some(Self::Oracle),
+            "vt-core" => Some(Self::VtCore),
             _ => None,
         }
     }
@@ -55,6 +59,21 @@ impl EngineKind {
             Self::Oracle => {
                 ghostty::GhosttyOracle::new(size)?.map(|o| Box::new(o) as Box<dyn Engine>)
             }
+            Self::VtCore => Some(Box::new(hermitty_vt_core::Terminal::new(
+                conformance_config(size),
+            ))),
         })
     }
+}
+
+/// The engine configuration used for conformance runs: defaults, the given
+/// size, and the information-disclosing reports the suites read the screen
+/// through (DECRQCRA for esctest2).
+pub fn conformance_config(size: hermitty_vt_core::Size) -> hermitty_vt_core::Config {
+    let mut c = hermitty_vt_core::Config {
+        size,
+        ..hermitty_vt_core::Config::default()
+    };
+    c.reports.rectangle_checksum = true;
+    c
 }

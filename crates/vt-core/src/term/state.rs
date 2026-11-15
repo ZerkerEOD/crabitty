@@ -1,0 +1,158 @@
+//! Executor state shared by the term work packages, and the public read views
+//! derived from it.
+//!
+//! Field ownership: each field names the work package that writes it. Other
+//! packages may read any field.
+
+use crate::grid::{HyperlinkId, Rgb, Style, StyleId};
+
+/// Cursor shape set by DECSCUSR (`CSI Ps SP q`, xterm ctlseqs).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CursorShape {
+    /// 0, 1, 2: block.
+    #[default]
+    Block,
+    /// 3, 4: underline.
+    Underline,
+    /// 5, 6: bar.
+    Bar,
+}
+
+/// The cursor as the renderer and tests see it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct CursorView {
+    /// 0-based column in the active area.
+    pub col: u16,
+    /// 0-based row in the active area.
+    pub row: u16,
+    /// Wrap pending (DEC last-column flag).
+    pub pending_wrap: bool,
+    /// DECTCEM.
+    pub visible: bool,
+    /// DECSCUSR shape.
+    pub shape: CursorShape,
+    /// Blinking (DECSCUSR odd values, or mode 12).
+    pub blinking: bool,
+}
+
+/// OSC 7 working directory, from a `file://host/path` URI (RFC 8089).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct WorkingDirectory {
+    /// The host part; `None` when empty (local).
+    pub host: Option<String>,
+    /// The percent-decoded path. Not checked against the file system.
+    pub path: String,
+}
+
+/// Counters of input the engine refused or truncated, for diagnostics and
+/// fuzzing. Never reset except by [`Terminal::reset`](crate::Terminal::reset).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Stats {
+    /// Sequences discarded because a buffer cap was reached.
+    pub sequences_discarded: u64,
+    /// CSI or DCS sequences with truncated parameters.
+    pub params_truncated: u64,
+    /// Reply sequences dropped because the reply buffer was full.
+    pub replies_dropped: u64,
+    /// Events dropped because the queue was full.
+    pub events_dropped: u64,
+    /// OSC 8 links rejected (scheme, length, bytes, or store full).
+    pub hyperlinks_rejected: u64,
+    /// Code points dropped from over-long grapheme clusters.
+    pub graphemes_truncated: u64,
+}
+
+/// One of the 94- or 96-character sets a G-set can designate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Charset {
+    /// US ASCII (`B`).
+    #[default]
+    Ascii,
+    /// DEC Special Graphics (`0`), VT100 line drawing.
+    DecSpecialGraphics,
+    /// United Kingdom (`A`): `#` is `£`.
+    Uk,
+    /// DEC Supplemental (`<`, `%5`) in the GR position.
+    DecSupplemental,
+    /// DEC Technical (`>`).
+    DecTechnical,
+}
+
+/// G0–G3 designations and invocations (ECMA-35 / ISO 2022 as used by DEC).
+/// Written by WP-term-b.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Charsets {
+    pub g: [Charset; 4],
+    /// G-set invoked into GL (0..=3).
+    pub gl: u8,
+    /// G-set invoked into GR (0..=3); only affects U+00A0..=U+00FF.
+    pub gr: u8,
+    /// Pending single shift (SS2 = 2, SS3 = 3) for the next printed character.
+    pub single_shift: Option<u8>,
+}
+
+/// The pen: rendition and per-character flags applied to printed cells.
+/// Written by WP-term-b (SGR, DECSCA, OSC 8 sets `hyperlink`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Pen {
+    pub style: Style,
+    /// Cache of `style` interned in the active grid; invalidated on SGR and
+    /// screen switch.
+    pub style_id: Option<StyleId>,
+    pub protected: bool,
+    pub hyperlink: Option<HyperlinkId>,
+}
+
+/// Live cursor. Written by WP-term-a.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Cursor {
+    pub row: u16,
+    pub col: u16,
+    pub pending_wrap: bool,
+    pub pen: Pen,
+}
+
+/// DECSC state (DEC STD 070: position, rendition, character sets, origin
+/// mode, pending wrap, selective-erase attribute). One per screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct SavedCursor {
+    pub cursor: Cursor,
+    pub charsets: Charsets,
+    pub origin: bool,
+}
+
+/// Scroll margins, 0-based inclusive. Written by WP-term-b.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Margins {
+    pub top: u16,
+    pub bottom: u16,
+    pub left: u16,
+    pub right: u16,
+}
+
+/// Tab stops as a bit set over columns. Written by WP-term-a.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct TabStops {
+    pub bits: Vec<u64>,
+}
+
+impl TabStops {
+    /// Stops every 8 columns (VT100 power-on).
+    pub fn every_eight(cols: u16) -> Self {
+        let mut bits = vec![0u64; usize::from(cols).div_ceil(64)];
+        for c in (8..cols).step_by(8) {
+            bits[usize::from(c / 64)] |= 1 << (c % 64);
+        }
+        Self { bits }
+    }
+}
+
+/// Colour overrides from OSC 4/10/11/12. Written by WP-osc.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct ColorOverrides {
+    pub palette: Vec<(u8, Rgb)>,
+    pub foreground: Option<Rgb>,
+    pub background: Option<Rgb>,
+    pub cursor: Option<Rgb>,
+}

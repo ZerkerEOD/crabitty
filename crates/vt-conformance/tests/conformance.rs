@@ -215,3 +215,15 @@ fn allow_list_suppresses_matching_divergences() {
     assert!(res.passed());
     assert!(res.checkpoints.iter().all(|c| c.allowed > 0));
 }
+
+#[test]
+fn vt_core_engine_runs_through_the_rig_offline() {
+    // The Phase 1 stub engine must already be drivable end to end: every
+    // case replays and snapshots without panicking. It is not expected to
+    // conform yet.
+    let vt = |s| EngineKind::VtCore.build(s);
+    let report = diff::run_corpus(&cases(), &vt, &vt, &[]).unwrap();
+    assert_eq!(report.candidate, "vt-core");
+    assert!(report.conforms(), "an engine must agree with itself");
+    assert_eq!(EngineKind::parse("vt-core"), Some(EngineKind::VtCore));
+}

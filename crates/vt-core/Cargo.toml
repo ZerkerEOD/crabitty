@@ -1,6 +1,6 @@
 [package]
 name = "hermitty-vt-core"
-description = "VT engine. Phase 0: only the provisional (v0) Engine interface and a NullEngine."
+description = "VT engine: parser, executor, grid, input encoding, Unicode tables. Phase 1 step 1: fixed interfaces with stub bodies."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,8 +8,9 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-# No dependencies on purpose: this crate is linked into the product, and the
-# conformance rig (wasmtime, network fetch) must never enter its tree.
+# No dependencies, by policy (ADR 0124): Unicode tables are generated into the
+# tree, flags are hand-written newtypes. A dependency here needs an ADR. The
+# conformance rig (wasmtime, network fetch) must never enter this tree.
 [dependencies]
 
 [lints]
