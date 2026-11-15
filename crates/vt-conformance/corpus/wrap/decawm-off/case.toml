@@ -1,0 +1,53 @@
+schema = 1
+id = "wrap/decawm-off"
+description = """With DECAWM reset, characters at the right margin overwrite the last column and the row is not marked wrapped. xterm ctlseqs DECAWM (DEC mode 7)."""
+cols = 4
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["wrap", "modes"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[?7labcdefg   <- checkpoint nowrap
+#   \e[?7h\r\nwxyz1
+
+[[event]]
+at = 12
+kind = "checkpoint"
+name = "nowrap"
+
+[[expect]]
+at = "nowrap"
+what = "text"
+row = 0
+value = "abcg"
+spec = "DECAWM reset: the last column is overwritten"
+
+[[expect]]
+at = "nowrap"
+what = "mode"
+mode = "?7"
+value = "reset"
+spec = "xterm ctlseqs"
+
+[[expect]]
+at = "end"
+what = "wrapped"
+row = 0
+value = "false"
+spec = "row 0 was never auto-wrapped"
+
+[[expect]]
+at = "end"
+what = "wrapped"
+row = 1
+value = "true"
+spec = "DECAWM: an auto-wrapped row is marked wrapped"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 2
+value = "1"
+spec = "DECAWM set: the fifth character wraps"

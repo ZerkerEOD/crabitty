@@ -1,0 +1,56 @@
+schema = 1
+id = "edit/dch"
+description = """DCH deletes n characters at the cursor, shifting the rest left and filling with blanks. ECMA-48 8.3.26."""
+cols = 8
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["edit", "dch"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   abcdefgh\e[1;2H\e[3P   <- checkpoint dch3
+#   \e[P   <- checkpoint dch1
+#   \e[99P   <- checkpoint dch-big
+
+[[event]]
+at = 18
+kind = "checkpoint"
+name = "dch3"
+
+[[event]]
+at = 21
+kind = "checkpoint"
+name = "dch1"
+
+[[event]]
+at = 26
+kind = "checkpoint"
+name = "dch-big"
+
+[[expect]]
+at = "dch3"
+what = "text"
+row = 0
+value = "aefgh"
+spec = "ECMA-48 8.3.26"
+
+[[expect]]
+at = "dch1"
+what = "text"
+row = 0
+value = "afgh"
+spec = "ECMA-48 8.3.26"
+
+[[expect]]
+at = "dch-big"
+what = "text"
+row = 0
+value = "a"
+spec = "ECMA-48 8.3.26"
+
+[[expect]]
+at = "dch-big"
+what = "cursor"
+value = "0,1"
+spec = "ECMA-48 8.3.26: the cursor does not move"

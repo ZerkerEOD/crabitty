@@ -1,0 +1,28 @@
+size 80x24
+cursor row 11 col 39
+screen primary
+text
+00 |
+01 |
+02 |         Menu 11.6.6: Test VT102-style features with BCE
+03 |
+04 |         Choose test type:
+05 |
+06 |          0. Exit
+07 |          1. Test of cursor movements
+08 |          2. Test of screen features
+09 |          3. Test Insert/Delete Char/Line
+10 |
+11 |          Enter choice number (0 - 3):
+12 |
+13 |
+14 |
+15 |
+16 |
+17 |
+18 |
+19 |
+20 |
+21 |
+22 |
+23 |

@@ -1,0 +1,30 @@
+size 80x24
+cursor row 0 col 52
+screen primary
+text
+00 |Exactly half of the box should remain. Push <RETURN>
+01 |
+02 |
+03 |
+04 |
+05 |
+06 |
+07 |
+08 |
+09 |
+10 |
+11 |
+12 |
+13 |
+14 |
+15 |
+16 |
+17 |
+18 |
+19 |┌──────────────────────────────────────┐
+20 |┌──────────────────────────────────────┐
+21 |│                                       │
+22 |│                                       │
+23 |│ * The mad programmer strikes again *  │
+rendition
+23 |..5555555555555555555555555555555555555

@@ -11,16 +11,27 @@
 //! - [`corpus`]: the `case.toml` + `stream.bin` corpus format (report 18).
 //! - [`snapshot`]: normalised screen state read through the trait.
 //! - [`diff`]: the differential runner and its report.
-//!
-//! esctest2 and vttest are not integrated yet; see this crate's `README.md`.
+//! - [`expect`]: specification expectations attached to corpus cases.
+//! - [`externals`]: the pinned external suites (esctest2, vttest) in the user
+//!   cache; never vendored.
+//! - [`pty`]: the PTY bridge that runs an external program against an engine.
+//! - [`esctest`]: the esctest2 runner and its expected-failure ratchet.
+//! - [`vttest`]: scripted vttest replay with golden snapshots.
+//! - [`record`]: recording real programs into corpus cases.
 
 #![forbid(unsafe_code)]
 
 pub mod corpus;
 pub mod diff;
+pub mod esctest;
+pub mod expect;
+pub mod externals;
 pub mod ghostty;
+pub mod pty;
+pub mod record;
 pub mod snapshot;
 pub mod store;
+pub mod vttest;
 
 pub use hermitty_vt_core::Engine;
 

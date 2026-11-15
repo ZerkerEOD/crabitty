@@ -1,0 +1,28 @@
+# Session script for `vt-conformance record` (our own data).
+program = "nano"
+args = ["--ignorercfiles", "--nohelp", "draft.txt"]
+cols = 60
+rows = 12
+idle_ms = 400
+description = "GNU nano without rc files: type two lines into a new file, move the cursor, cut a line, then quit without saving. Exercises scroll regions, insert/delete line and reverse video status bars."
+tags = ["recorded", "tui", "nano", "edit", "scroll-region"]
+
+[[step]]
+checkpoint = "opened"
+send = "one two three\\rfour five six\\r"
+
+[[step]]
+checkpoint = "typed"
+send = "\\x1b[A\\x1b[A"
+
+[[step]]
+checkpoint = "moved"
+send = "\\x0b"
+
+[[step]]
+checkpoint = "cut"
+send = "\\x18"
+
+[[step]]
+checkpoint = "quit-prompt"
+send = "n"

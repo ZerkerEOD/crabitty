@@ -1,0 +1,28 @@
+size 80x24
+cursor row 20 col 40
+screen primary
+text
+00 |
+01 |
+02 |         VT100 test program, version 2.7 (20251205)
+03 |         Line speed 38400bd
+04 |         Choose test type:
+05 |
+06 |          0. Exit
+07 |          1. Test of cursor movements
+08 |          2. Test of screen features
+09 |          3. Test of character sets
+10 |          4. Test of double-sized characters
+11 |          5. Test of keyboard
+12 |          6. Test of terminal reports
+13 |          7. Test of VT52 mode
+14 |          8. Test of VT102 features (Insert/Delete Char/Line)
+15 |          9. Test of known bugs
+16 |          10. Test of reset and self-test
+17 |          11. Test non-VT100 (e.g., VT220, XTERM) terminals
+18 |          12. Modify test-parameters
+19 |
+20 |          Enter choice number (0 - 12):
+21 |
+22 |
+23 |

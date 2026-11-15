@@ -1,0 +1,77 @@
+schema = 1
+id = "erase/ed-variants"
+description = """ED 0 (cursor to end), ED 1 (start to cursor, inclusive), ED 2 (all; cursor does not move). ECMA-48 8.3.39."""
+cols = 6
+rows = 5
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["erase"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   AAAAAA\r\nBBBBBB\r\nCCCCCC\r\nDDDDDD\r\nEEEEEE\e[3;3H\e[J   <- checkpoint ed0
+#   \e[2;4H\e[1J   <- checkpoint ed1
+#   \e[2J   <- checkpoint ed2
+
+[[event]]
+at = 47
+kind = "checkpoint"
+name = "ed0"
+
+[[event]]
+at = 57
+kind = "checkpoint"
+name = "ed1"
+
+[[event]]
+at = 61
+kind = "checkpoint"
+name = "ed2"
+
+[[expect]]
+at = "ed0"
+what = "text"
+row = 2
+value = "CC"
+spec = "ECMA-48 8.3.39 Ps=0"
+
+[[expect]]
+at = "ed0"
+what = "text"
+row = 3
+value = ""
+spec = "ECMA-48 8.3.39 Ps=0"
+
+[[expect]]
+at = "ed0"
+what = "text"
+row = 1
+value = "BBBBBB"
+spec = "ECMA-48 8.3.39"
+
+[[expect]]
+at = "ed1"
+what = "text"
+row = 0
+value = ""
+spec = "ECMA-48 8.3.39 Ps=1"
+
+[[expect]]
+at = "ed1"
+what = "text"
+row = 1
+value = "    BB"
+spec = "ECMA-48 8.3.39 Ps=1: up to and including the cursor"
+
+[[expect]]
+at = "ed2"
+what = "text"
+row = 1
+value = ""
+spec = "ECMA-48 8.3.39 Ps=2"
+
+[[expect]]
+at = "ed2"
+what = "cursor"
+value = "1,3"
+spec = "ECMA-48 8.3.39: ED does not move the cursor"

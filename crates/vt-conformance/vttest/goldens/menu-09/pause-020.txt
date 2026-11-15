@@ -1,0 +1,30 @@
+size 132x24
+cursor row 3 col 8
+screen primary
+text
+00 |        You should see blinking text at the bottom line.
+01 |
+02 |        Enter 0 to exit, 1 to try to invoke the bug again.
+03 |
+04 |
+05 |
+06 |
+07 |
+08 |
+09 |
+10 |
+11 |
+12 |
+13 |
+14 |
+15 |
+16 |
+17 |
+18 |
+19 |
+20 |
+21 |
+22 |
+23 |        If you can see this then the bug did not appear.
+rendition
+23 |........dddddddddddddddddddddddddddddddddddddddddddddddd

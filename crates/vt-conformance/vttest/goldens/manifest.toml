@@ -1,0 +1,92 @@
+# vttest golden snapshots (ADR 0118; spec docs/specs/vt-core.md section 13 item 2).
+#
+# Each menu directory holds one file per pause, captured by
+#   cargo run -p hermitty-vt-conformance -- vttest bless --engine oracle
+# Goldens generated from an engine are CANDIDATES: `status = "UNREVIEWED"`
+# until a person has compared every screen with vttest's on-screen
+# instructions, fixed any wrong screen by hand (citing the spec in `notes`),
+# and set `status = "REVIEWED"` and `reviewed_by`.
+#
+# The screens contain text that vttest prints (vttest is MIT-X11 licensed,
+# Copyright 1996-2025 Thomas E. Dickey; Copyright 1983-1985 Per Lindberg).
+# vttest itself is never copied here; it is fetched and built by fetch-externals.
+
+[[menu]]
+id = 1
+pauses = 7
+source = "ghostty-vt 1.0.1 (wasm)"
+status = "UNREVIEWED"
+reviewed_by = ""
+notes = ""
+
+[[menu]]
+id = 2
+pauses = 16
+source = "ghostty-vt 1.0.1 (wasm)"
+status = "UNREVIEWED"
+reviewed_by = ""
+notes = ""
+
+[[menu]]
+id = 3
+pauses = 11
+source = "ghostty-vt 1.0.1 (wasm)"
+status = "UNREVIEWED"
+reviewed_by = ""
+notes = ""
+
+[[menu]]
+id = 4
+pauses = 7
+source = "ghostty-vt 1.0.1 (wasm)"
+status = "UNREVIEWED"
+reviewed_by = ""
+notes = ""
+
+[[menu]]
+id = 6
+pauses = 18
+source = "ghostty-vt 1.0.1 (wasm)"
+status = "UNREVIEWED"
+reviewed_by = ""
+notes = ""
+
+[[menu]]
+id = 7
+pauses = 4
+source = "ghostty-vt 1.0.1 (wasm)"
+status = "UNREVIEWED"
+reviewed_by = ""
+notes = ""
+
+[[menu]]
+id = 8
+pauses = 15
+source = "ghostty-vt 1.0.1 (wasm)"
+status = "UNREVIEWED"
+reviewed_by = ""
+notes = ""
+
+[[menu]]
+id = 9
+pauses = 41
+source = "ghostty-vt 1.0.1 (wasm)"
+status = "UNREVIEWED"
+reviewed_by = ""
+notes = ""
+
+[[menu]]
+id = 10
+pauses = 11
+source = "ghostty-vt 1.0.1 (wasm)"
+status = "UNREVIEWED"
+reviewed_by = ""
+notes = ""
+
+[[menu]]
+id = 11
+pauses = 103
+source = "ghostty-vt 1.0.1 (wasm)"
+status = "UNREVIEWED"
+reviewed_by = ""
+notes = ""

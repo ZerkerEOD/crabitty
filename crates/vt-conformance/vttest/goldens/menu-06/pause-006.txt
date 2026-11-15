@@ -1,0 +1,31 @@
+size 80x24
+cursor row 8 col 13
+screen primary
+text
+00 |Test of LineFeed/NewLine mode.
+01 |
+02 |NewLine mode set. Push the RETURN key:
+03 | <13>  -- Not expected
+04 |
+05 |NewLine mode reset. Push the RETURN key:
+06 | <13>  -- OK
+07 |
+08 |Push <RETURN>
+09 |
+10 |
+11 |
+12 |
+13 |
+14 |
+15 |
+16 |
+17 |
+18 |
+19 |
+20 |
+21 |
+22 |
+23 |
+rendition
+03 |888888
+06 |888888

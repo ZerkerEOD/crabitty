@@ -1,0 +1,42 @@
+schema = 1
+id = "reports/dsr-cpr-variants"
+description = """DSR 5 (status), DSR 6 (CPR) and DEC DSR 6 (DECXCPR, CSI ? 6 n). ECMA-48 8.3.35, 8.3.14; VT510 DECXCPR ('CSI ? Pl ; Pc ; Pp R')."""
+cols = 10
+rows = 4
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["reports"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[5n   <- checkpoint status
+#   \e[3;7H\e[6n   <- checkpoint cpr
+#   \e[?6n
+
+[[event]]
+at = 4
+kind = "checkpoint"
+name = "status"
+
+[[event]]
+at = 14
+kind = "checkpoint"
+name = "cpr"
+
+[[expect]]
+at = "status"
+what = "reply"
+value = "\\e[0n"
+spec = "ECMA-48 8.3.35"
+
+[[expect]]
+at = "cpr"
+what = "reply"
+value = "\\e[3;7R"
+spec = "ECMA-48 8.3.14"
+
+[[expect]]
+at = "end"
+what = "reply-prefix"
+value = "\\e[?3;7"
+spec = "VT510 DECXCPR"

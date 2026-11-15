@@ -1,0 +1,7 @@
+]133;D;0\]7;file://localhost/tmp/vt-rec/work\[?2004h]133;A\$ ]133;B\echo hello world
+[?2004l]133;C\hello world
+]133;D;0\]7;file://localhost/tmp/vt-rec/work\[?2004h]133;A\$ ]133;B\false
+[?2004l]133;C\]133;D;1\]7;file://localhost/tmp/vt-rec/work\[?2004h]133;A\$ ]133;B\printf '\e[1;32mgreen\e[0m plain\n'
+[?2004l]133;C\[1;32mgreen[0m plain
+]133;D;0\]7;file://localhost/tmp/vt-rec/work\[?2004h]133;A\$ ]133;B\exit
+[?2004l]133;C\exit

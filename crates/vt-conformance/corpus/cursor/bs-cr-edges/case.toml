@@ -1,0 +1,53 @@
+schema = 1
+id = "cursor/bs-cr-edges"
+description = """BS at column 1 does nothing (DECAWM reverse wrap off); CR returns to column 1; LF in the last row scrolls. ECMA-48 8.3.5 (BS), 8.3.15 (CR), 8.3.74 (LF)."""
+cols = 5
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["cursor", "c0"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \x08\x08X   <- checkpoint bs-left
+#   \rY   <- checkpoint cr
+#   \n\nZ
+
+[[event]]
+at = 3
+kind = "checkpoint"
+name = "bs-left"
+
+[[event]]
+at = 5
+kind = "checkpoint"
+name = "cr"
+
+[[expect]]
+at = "bs-left"
+what = "cursor"
+value = "0,1"
+spec = "xterm ctlseqs BS: no move at the left margin"
+
+[[expect]]
+at = "cr"
+what = "text"
+row = 0
+value = "Y"
+spec = "ECMA-48 8.3.15"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = ""
+spec = "ECMA-48 8.3.74: the second LF at the bottom scrolls the Y line off"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 1
+col = 1
+field = "text"
+value = "Z"
+spec = "ECMA-48 8.3.74: column kept (LNM reset)"

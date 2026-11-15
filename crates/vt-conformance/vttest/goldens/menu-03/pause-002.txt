@@ -1,0 +1,34 @@
+size 80x24
+cursor row 23 col 53
+screen primary
+text
+00 |         Selected as G0 (with SI)              Selected as G1 (with SO)
+01 |
+02 |Character set B (US ASCII)
+03 |          !"#$%&'()*+,-./0123456789:;<=>?       !"#$%&'()*+,-./0123456789:;<=>?
+04 |         @ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_      @ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_
+05 |         `abcdefghijklmnopqrstuvwxyz{|}~      `abcdefghijklmnopqrstuvwxyz{|}~
+06 |Character set A (British)
+07 |          !"£$%&'()*+,-./0123456789:;<=>?       !"£$%&'()*+,-./0123456789:;<=>?
+08 |         @ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_      @ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_
+09 |         `abcdefghijklmnopqrstuvwxyz{|}~      `abcdefghijklmnopqrstuvwxyz{|}~
+10 |Character set 0 (DEC Special graphics and line drawing)
+11 |          !"#$%&'()*+,-./0123456789:;<=>?       !"#$%&'()*+,-./0123456789:;<=>?
+12 |         @ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_      @ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_
+13 |         ◆▒␉␌␍␊°±␤␋┘┐┌└┼⎺⎻─⎼⎽├┤┴┬│≤≥π≠£·      ◆▒␉␌␍␊°±␤␋┘┐┌└┼⎺⎻─⎼⎽├┤┴┬│≤≥π≠£·
+14 |Character set 1 (DEC Alternate character ROM standard characters)
+15 |          !"#$%&'()*+,-./0123456789:;<=>?       !"#$%&'()*+,-./0123456789:;<=>?
+16 |         @ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_      @ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_
+17 |         `abcdefghijklmnopqrstuvwxyz{|}~      `abcdefghijklmnopqrstuvwxyz{|}~
+18 |Character set 2 (DEC Alternate character ROM special graphics)
+19 |          !"#$%&'()*+,-./0123456789:;<=>?       !"#$%&'()*+,-./0123456789:;<=>?
+20 |         @ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_      @ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_
+21 |         `abcdefghijklmnopqrstuvwxyz{|}~      `abcdefghijklmnopqrstuvwxyz{|}~
+22 |
+23 |These are the installed character sets. Push <RETURN>
+rendition
+02 |11111111111111111111111111
+06 |1111111111111111111111111
+10 |1111111111111111111111111111111111111111111111111111111
+14 |11111111111111111111111111111111111111111111111111111111111111111
+18 |11111111111111111111111111111111111111111111111111111111111111

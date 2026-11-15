@@ -1,0 +1,28 @@
+size 80x24
+cursor row 15 col 39
+screen primary
+text
+00 |
+01 |
+02 |         Menu 6: Terminal Reports/Responses
+03 |
+04 |         Choose test type:
+05 |
+06 |          0. Exit
+07 |          1. <ENQ> (AnswerBack Message)
+08 |          2. Set/Reset Mode - LineFeed / Newline
+09 |          3. Device Status Report (DSR)                 VT100 & up
+10 |          4. Primary Device Attributes (DA)             VT100 & up
+11 |          5. Secondary Device Attributes (DA)           VT220 & up
+12 |          6. Tertiary Device Attributes (DA)            VT420
+13 |          7. Request Terminal Parameters (DECREQTPARM)  VT100
+14 |
+15 |          Enter choice number (0 - 7):
+16 |
+17 |
+18 |
+19 |
+20 |
+21 |
+22 |
+23 |

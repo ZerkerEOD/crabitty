@@ -1,0 +1,56 @@
+schema = 1
+id = "erase/el-variants"
+description = """EL 0, EL 1 (inclusive), EL 2 on three filled rows; the cursor does not move. ECMA-48 8.3.41."""
+cols = 6
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["erase"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   xxxxxx\r\nyyyyyy\r\nzzzzzz\e[1;3H\e[K   <- checkpoint el0
+#   \e[2;3H\e[1K   <- checkpoint el1
+#   \e[3;3H\e[2K   <- checkpoint el2
+
+[[event]]
+at = 31
+kind = "checkpoint"
+name = "el0"
+
+[[event]]
+at = 41
+kind = "checkpoint"
+name = "el1"
+
+[[event]]
+at = 51
+kind = "checkpoint"
+name = "el2"
+
+[[expect]]
+at = "el0"
+what = "text"
+row = 0
+value = "xx"
+spec = "ECMA-48 8.3.41 Ps=0"
+
+[[expect]]
+at = "el1"
+what = "text"
+row = 1
+value = "   yyy"
+spec = "ECMA-48 8.3.41 Ps=1 (inclusive)"
+
+[[expect]]
+at = "el2"
+what = "text"
+row = 2
+value = ""
+spec = "ECMA-48 8.3.41 Ps=2"
+
+[[expect]]
+at = "el2"
+what = "cursor"
+value = "2,2"
+spec = "ECMA-48 8.3.41"

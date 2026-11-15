@@ -1,0 +1,30 @@
+schema = 1
+id = "save/decrc-without-save"
+description = """DECRC with nothing saved homes the cursor and resets the rendition. VT510 DECRC ('if none saved, the cursor moves to home')."""
+cols = 6
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["save-cursor"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[3;4H\e[1m\e8a
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "text"
+value = "a"
+spec = "VT510 DECRC: home position when nothing was saved"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "attrs"
+value = "none"
+spec = "VT510 DECRC: default rendition when nothing was saved"

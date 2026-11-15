@@ -503,6 +503,7 @@ dependencies = [
  "hermitty-brand",
  "hermitty-vt-core",
  "minisign-verify",
+ "rustix",
  "serde",
  "sha2",
  "toml",

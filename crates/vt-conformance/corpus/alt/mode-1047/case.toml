@@ -1,0 +1,49 @@
+schema = 1
+id = "alt/mode-1047"
+description = """DEC mode 1047: alternate buffer, cleared when leaving it (xterm clears it on exit). xterm ctlseqs 'Use Alternate Screen Buffer, clearing it first if in the Alternate Screen'."""
+cols = 6
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["alt-screen", "modes"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   main\e[?1047hALT   <- checkpoint in-alt
+#   \e[?1047l   <- checkpoint back
+#   \e[?1047h   <- checkpoint again
+
+[[event]]
+at = 15
+kind = "checkpoint"
+name = "in-alt"
+
+[[event]]
+at = 23
+kind = "checkpoint"
+name = "back"
+
+[[event]]
+at = 31
+kind = "checkpoint"
+name = "again"
+
+[[expect]]
+at = "in-alt"
+what = "screen"
+value = "alternate"
+spec = "xterm ctlseqs DEC 1047"
+
+[[expect]]
+at = "back"
+what = "text"
+row = 0
+value = "main"
+spec = "xterm ctlseqs"
+
+[[expect]]
+at = "again"
+what = "text"
+row = 0
+value = ""
+spec = "xterm ctlseqs 1047: the alternate buffer was cleared on exit"

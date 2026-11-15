@@ -1,0 +1,28 @@
+size 80x24
+cursor row 3 col 45
+screen primary
+text
+00 |Reset to Initial State (RIS)
+01 |(VT100 & up, not recommended)
+02 |
+03 |The terminal will now be RESET. Push <RETURN>
+04 |
+05 |
+06 |
+07 |
+08 |
+09 |
+10 |
+11 |
+12 |
+13 |
+14 |
+15 |
+16 |
+17 |
+18 |
+19 |
+20 |
+21 |
+22 |
+23 |

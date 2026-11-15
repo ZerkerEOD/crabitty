@@ -1,0 +1,66 @@
+schema = 1
+id = "sgr/colon-forms"
+description = """ITU T.416 colon forms: 38:2::r:g:b (with colour-space id), 38:2:r:g:b, 48:5:n, 58:2::r:g:b and 58:5:n underline colour, 59 resets it. xterm ctlseqs 'SGR 38:2', Kitty underline colour docs."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["sgr", "colour", "colon"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[38:2::10:20:30mA\e[38:2:40:50:60mB\e[48:5:9mC\e[4;58:2::1:2:3mD\e[58:5:5mE\e[59mF
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "fg"
+value = "rgb(10,20,30)"
+spec = "ITU T.416 13.1.8; xterm ctlseqs"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 1
+field = "fg"
+value = "rgb(40,50,60)"
+spec = "xterm ctlseqs accepts 38:2:r:g:b"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "bg"
+value = "p9"
+spec = "ITU T.416; xterm ctlseqs 48:5"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 3
+field = "underline-color"
+value = "rgb(1,2,3)"
+spec = "Kitty docs: SGR 58"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 4
+field = "underline-color"
+value = "p5"
+spec = "Kitty docs: SGR 58:5"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 5
+field = "underline-color"
+value = "default"
+spec = "Kitty docs: SGR 59"

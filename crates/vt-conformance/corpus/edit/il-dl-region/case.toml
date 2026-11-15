@@ -1,0 +1,71 @@
+schema = 1
+id = "edit/il-dl-region"
+description = """IL and DL act only inside the scrolling region; outside it they are ignored. DECSTBM per xterm ctlseqs; VT510 IL/DL."""
+cols = 4
+rows = 6
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["edit", "il", "dl", "scroll-region"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   1\r\n2\r\n3\r\n4\r\n5\r\n6\e[2;4r\e[2;1H\e[L   <- checkpoint il
+#   \e[3;1H\e[2M   <- checkpoint dl
+#   \e[6;1H\e[L   <- checkpoint outside
+
+[[event]]
+at = 31
+kind = "checkpoint"
+name = "il"
+
+[[event]]
+at = 41
+kind = "checkpoint"
+name = "dl"
+
+[[event]]
+at = 50
+kind = "checkpoint"
+name = "outside"
+
+[[expect]]
+at = "il"
+what = "text"
+row = 1
+value = ""
+spec = "VT510 IL"
+
+[[expect]]
+at = "il"
+what = "text"
+row = 3
+value = "3"
+spec = "VT510 IL: lines past the bottom margin are lost"
+
+[[expect]]
+at = "il"
+what = "text"
+row = 4
+value = "5"
+spec = "VT510 IL: lines below the region do not move"
+
+[[expect]]
+at = "dl"
+what = "text"
+row = 2
+value = ""
+spec = "VT510 DL"
+
+[[expect]]
+at = "dl"
+what = "text"
+row = 3
+value = ""
+spec = "VT510 DL: blank lines enter at the bottom margin"
+
+[[expect]]
+at = "outside"
+what = "text"
+row = 5
+value = "6"
+spec = "VT510 IL: ignored outside the scrolling region"

@@ -1,0 +1,28 @@
+size 80x24
+cursor row 17 col 39
+screen primary
+text
+00 |
+01 |
+02 |         Menu 11.5: ISO-6429 (ECMA-48) Cursor-Movement
+03 |
+04 |         Choose test type:
+05 |
+06 |          0. Exit
+07 |          1. Test Character-Position-Absolute (HPA)
+08 |          2. Test Cursor-Back-Tab (CBT)
+09 |          3. Test Cursor-Character-Absolute (CHA)
+10 |          4. Test Cursor-Horizontal-Index (CHT)
+11 |          5. Test Horizontal-Position-Relative (HPR)
+12 |          6. Test Line-Position-Absolute (VPA)
+13 |          7. Test Next-Line (CNL)
+14 |          8. Test Previous-Line (CPL)
+15 |          9. Test Vertical-Position-Relative (VPR)
+16 |
+17 |          Enter choice number (0 - 9):
+18 |
+19 |
+20 |
+21 |
+22 |
+23 |

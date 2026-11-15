@@ -1,0 +1,39 @@
+schema = 1
+id = "recorded/less-paging"
+description = "less 710 paging a 60-line scratch file: page forward, search, jump to the end, back to the top, quit. Exercises the alternate screen, reverse index scrolling, standout (SGR 7) and erase."
+cols = 60
+rows = 12
+provenance = "recorded with `vt-conformance record` from less 710, scratch HOME and neutral environment, queries answered by ghostty-vt 1.0.1 (wasm); session script in record.toml; scanned for user, host and home names before commit"
+licence = "Apache-2.0 (session script); program output recorded for testing"
+tags = ["recorded", "less", "alt-screen", "scroll"]
+oracle = true
+
+[[event]]
+at = 223
+kind = "checkpoint"
+name = "first-page"
+
+[[event]]
+at = 401
+kind = "checkpoint"
+name = "second-page"
+
+[[event]]
+at = 1206
+kind = "checkpoint"
+name = "found"
+
+[[event]]
+at = 1418
+kind = "checkpoint"
+name = "bottom"
+
+[[event]]
+at = 1458
+kind = "checkpoint"
+name = "up-one"
+
+[[event]]
+at = 1707
+kind = "checkpoint"
+name = "top"

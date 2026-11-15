@@ -1,0 +1,43 @@
+schema = 1
+id = "wrap/reverse-wrap"
+description = """Reverse wraparound (xterm DEC mode 45, with DECAWM): BS at the left margin moves to the last column of the previous line. xterm ctlseqs 'Reverse-wraparound mode'."""
+cols = 5
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["wrap", "modes"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[?45habcdef\r\x08X   <- checkpoint wrapped-back
+#   \e[?45l\e[3;1H\x08Y
+
+[[event]]
+at = 15
+kind = "checkpoint"
+name = "wrapped-back"
+
+[[expect]]
+at = "wrapped-back"
+what = "cell"
+row = 0
+col = 4
+field = "text"
+value = "X"
+spec = "xterm ctlseqs DEC mode 45"
+
+[[expect]]
+at = "wrapped-back"
+what = "mode"
+mode = "?45"
+value = "set"
+spec = "xterm ctlseqs"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 2
+col = 0
+field = "text"
+value = "Y"
+spec = "mode 45 reset: BS stops at the left margin"

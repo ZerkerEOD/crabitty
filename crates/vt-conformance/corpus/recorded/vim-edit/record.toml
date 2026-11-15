@@ -1,0 +1,32 @@
+# Session script for `vt-conformance record` (our own data).
+program = "vim"
+args = ["-u", "NONE", "-i", "NONE", "-N", "-n", "notes.txt"]
+cols = 80
+rows = 24
+idle_ms = 400
+description = "vim 9.2 without user configuration: open a two-line file, insert text, add a line, set line numbers, search, write and quit. Recorded to exercise alternate screen, scroll regions, cursor addressing and erase as a real editor uses them."
+tags = ["recorded", "vim", "alt-screen", "cursor", "erase"]
+
+[[file]]
+path = "notes.txt"
+text = "first line of the scratch file\nsecond line\n"
+
+[[step]]
+checkpoint = "opened"
+send = "ggiHello, \\e"
+
+[[step]]
+checkpoint = "inserted"
+send = "Go a third line\\e"
+
+[[step]]
+checkpoint = "appended"
+send = ":set number\\r"
+
+[[step]]
+checkpoint = "numbered"
+send = "/second\\r"
+
+[[step]]
+checkpoint = "searched"
+send = ":wq\\r"

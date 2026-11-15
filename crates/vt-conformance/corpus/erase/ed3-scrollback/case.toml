@@ -1,0 +1,37 @@
+schema = 1
+id = "erase/ed3-scrollback"
+description = """ED 3 erases the saved lines (scrollback) and leaves the screen alone. xterm ctlseqs 'CSI 3 J'."""
+cols = 4
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["erase", "scrollback"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   1\r\n2\r\n3\r\n4   <- checkpoint filled
+#   \e[3J
+
+[[event]]
+at = 10
+kind = "checkpoint"
+name = "filled"
+
+[[expect]]
+at = "filled"
+what = "scrollback"
+value = "2"
+spec = "xterm ctlseqs: lines scrolled off the top are saved"
+
+[[expect]]
+at = "end"
+what = "scrollback"
+value = "0"
+spec = "xterm ctlseqs ED 3: erase saved lines"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 1
+value = "4"
+spec = "xterm ctlseqs ED 3 leaves the screen"

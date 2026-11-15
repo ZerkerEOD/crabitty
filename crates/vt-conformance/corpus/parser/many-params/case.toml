@@ -1,0 +1,36 @@
+schema = 1
+id = "parser/many-params"
+description = """A CSI with more than 32 parameters is still dispatched with the first values; huge values saturate and clamp. vt-core spec section 3 (parameters); ECMA-48 5.4.2."""
+cols = 8
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["parser"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[2;3;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1HX   <- checkpoint many
+#   \e[99999999999;99999999999HY
+
+[[event]]
+at = 87
+kind = "checkpoint"
+name = "many"
+
+[[expect]]
+at = "many"
+what = "cell"
+row = 1
+col = 2
+field = "text"
+value = "X"
+spec = "vt-core spec section 3: excess parameters dropped, sequence dispatched"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 2
+col = 7
+field = "text"
+value = "Y"
+spec = "vt-core spec section 3: values saturate; CUP clamps"

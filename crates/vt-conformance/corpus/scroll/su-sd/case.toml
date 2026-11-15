@@ -1,0 +1,57 @@
+schema = 1
+id = "scroll/su-sd"
+description = """SU scrolls the content up n lines (new blank lines at the bottom), SD scrolls down. ECMA-48 8.3.147 (SU), 8.3.113 (SD); xterm ctlseqs 'CSI Ps S' / 'CSI Ps T'."""
+cols = 4
+rows = 4
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["scroll"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   1\r\n2\r\n3\r\n4\e[2S   <- checkpoint su
+#   \e[T   <- checkpoint sd
+
+[[event]]
+at = 14
+kind = "checkpoint"
+name = "su"
+
+[[event]]
+at = 17
+kind = "checkpoint"
+name = "sd"
+
+[[expect]]
+at = "su"
+what = "text"
+row = 0
+value = "3"
+spec = "ECMA-48 8.3.147"
+
+[[expect]]
+at = "su"
+what = "text"
+row = 2
+value = ""
+spec = "ECMA-48 8.3.147"
+
+[[expect]]
+at = "sd"
+what = "text"
+row = 0
+value = ""
+spec = "ECMA-48 8.3.113"
+
+[[expect]]
+at = "sd"
+what = "text"
+row = 1
+value = "3"
+spec = "ECMA-48 8.3.113"
+
+[[expect]]
+at = "sd"
+what = "cursor"
+value = "3,1"
+spec = "SU/SD do not move the cursor"

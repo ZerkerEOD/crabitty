@@ -1,0 +1,30 @@
+schema = 1
+id = "reports/decrqm-ansi"
+description = """DECRQM for ANSI modes: CSI Pa $ p answers CSI Pa ; Ps $ y. IRM (4) and LNM (20). DEC STD 070; xterm ctlseqs."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["reports", "decrqm", "modes"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[4h\e[4$p   <- checkpoint irm
+#   \e[20$p
+
+[[event]]
+at = 9
+kind = "checkpoint"
+name = "irm"
+
+[[expect]]
+at = "irm"
+what = "reply"
+value = "\\e[4;1$y"
+spec = "DEC STD 070 DECRQM"
+
+[[expect]]
+at = "end"
+what = "reply"
+value = "\\e[20;2$y"
+spec = "LNM is reset at power-on"

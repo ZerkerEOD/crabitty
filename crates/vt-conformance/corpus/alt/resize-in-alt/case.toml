@@ -1,0 +1,38 @@
+schema = 1
+id = "alt/resize-in-alt"
+description = """Resize while the alternate screen is active; leaving the alternate screen shows the primary buffer at the new size. xterm ctlseqs DEC 1049; vt-core spec section 6."""
+cols = 6
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["alt-screen", "resize"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   prim\e[?1049halt
+#   <resize 8x4 at byte 15>
+#   \e[?1049l
+
+[[event]]
+at = 15
+kind = "resize"
+cols = 8
+rows = 4
+
+[[event]]
+at = 15
+kind = "checkpoint"
+name = "resized"
+
+[[expect]]
+at = "resized"
+what = "screen"
+value = "alternate"
+spec = "the alternate screen stays active across resize"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "prim"
+spec = "the primary buffer survives"

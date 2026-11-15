@@ -1,0 +1,66 @@
+schema = 1
+id = "tabs/hts-tbc"
+description = """HTS sets a tab stop at the cursor; TBC 0 clears the stop at the cursor; TBC 3 clears all stops, after which HT goes to the right margin. ECMA-48 8.3.62 (HTS), 8.3.154 (TBC), 8.3.60 (HT)."""
+cols = 20
+rows = 4
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["tabs"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[1;4H\eH\r\x09A   <- checkpoint hts
+#   \r\n\x09\x09B   <- checkpoint default
+#   \e[2;9H\e[g\r\x09\x09C   <- checkpoint tbc0
+#   \e[3g\r\n\r\x09D
+
+[[event]]
+at = 11
+kind = "checkpoint"
+name = "hts"
+
+[[event]]
+at = 16
+kind = "checkpoint"
+name = "default"
+
+[[event]]
+at = 29
+kind = "checkpoint"
+name = "tbc0"
+
+[[expect]]
+at = "hts"
+what = "cell"
+row = 0
+col = 3
+field = "text"
+value = "A"
+spec = "ECMA-48 8.3.62"
+
+[[expect]]
+at = "default"
+what = "cell"
+row = 1
+col = 8
+field = "text"
+value = "B"
+spec = "default stops every 8 columns (xterm)"
+
+[[expect]]
+at = "tbc0"
+what = "cell"
+row = 1
+col = 16
+field = "text"
+value = "C"
+spec = "ECMA-48 8.3.154 Ps=0 clears the stop at column 9"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 2
+col = 19
+field = "text"
+value = "D"
+spec = "ECMA-48 8.3.154 Ps=3: no stops; HT goes to the last column"

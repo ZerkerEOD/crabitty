@@ -1,0 +1,45 @@
+schema = 1
+id = "unicode/combining"
+description = """Combining marks join the preceding cell (UAX #29 extend); several marks stack; a mark at the start of a line stands alone. Unicode UAX #29, UAX #11."""
+cols = 6
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["unicode", "combining"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   e\u0301a\u0308\u0323x
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "text"
+value = "é"
+spec = "UAX #29 GB9: no break before Extend"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 1
+field = "text"
+value = "ạ̈"
+spec = "UAX #29 GB9"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "text"
+value = "x"
+spec = "UAX #29"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "0,3"
+spec = "combining marks take no column (UAX #11)"

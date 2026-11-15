@@ -30,8 +30,13 @@ const GHOSTTY_SUCCESS: i32 = 0;
 
 // GhosttyTerminalOption (terminal.h)
 const OPT_WRITE_PTY: i32 = 2;
+const OPT_SIZE: i32 = 7;
 
 // GhosttyTerminalData (terminal.h)
+const DATA_COLS: i32 = 1;
+const DATA_ROWS: i32 = 2;
+const DATA_TITLE: i32 = 12;
+const DATA_SCROLLBACK_ROWS: i32 = 15;
 const DATA_CURSOR_X: i32 = 3;
 const DATA_CURSOR_Y: i32 = 4;
 const DATA_CURSOR_PENDING_WRAP: i32 = 5;
@@ -103,10 +108,16 @@ const SCRATCH_LEN: u32 = S_GRAPHEME + GRAPHEME_CAP * 4;
 
 const FEED_CHUNK: usize = 64 * 1024;
 
-/// Per-store host state: replies the module asked us to write to the "pty".
+/// Nominal cell size in pixels reported to XTWINOPS 14/16 queries. The
+/// oracle has no window; any fixed value keeps pixel reports deterministic.
+const CELL_PX: (u32, u32) = (10, 20);
+
+/// Per-store host state: replies the module asked us to write to the "pty",
+/// and the geometry the size callback reports.
 #[derive(Default)]
 struct HostState {
     replies: Vec<u8>,
+    size: Size,
 }
 
 struct Api {
@@ -288,6 +299,30 @@ fn host_reply(
     }
 }
 
+/// `GhosttyTerminalSizeFn`: fills a `GhosttySizeReportSize` (rows u16 at 0,
+/// columns u16 at 2, cell_width u32 at 4, cell_height u32 at 8; checked by
+/// `layout_self_check`) so XTWINOPS size queries (CSI 14/16/18/19 t) are
+/// answered, as a real terminal window would. esctest2 reads the screen
+/// size this way before every test.
+fn host_size(mut caller: Caller<'_, HostState>, _terminal: i32, _userdata: i32, out: i32) -> i32 {
+    let Some(memory) = caller
+        .get_export("memory")
+        .and_then(wasmtime::Extern::into_memory)
+    else {
+        return 0;
+    };
+    let size = caller.data().size;
+    let mut buf = [0u8; 12];
+    buf[0..2].copy_from_slice(&size.rows.to_le_bytes());
+    buf[2..4].copy_from_slice(&size.cols.to_le_bytes());
+    buf[4..8].copy_from_slice(&CELL_PX.0.to_le_bytes());
+    buf[8..12].copy_from_slice(&CELL_PX.1.to_le_bytes());
+    let Ok(start) = usize::try_from(out) else {
+        return 0;
+    };
+    i32::from(memory.write(&mut caller, start, &buf).is_ok())
+}
+
 impl GhosttyOracle {
     /// Creates an oracle terminal of `size`. Returns `Ok(None)` when the oracle
     /// module is not in the cache (callers skip), and an error when it is
@@ -296,7 +331,13 @@ impl GhosttyOracle {
         let Some(c) = compiled()? else {
             return Ok(None);
         };
-        let mut store = Store::new(&c.engine, HostState::default());
+        let mut store = Store::new(
+            &c.engine,
+            HostState {
+                replies: Vec::new(),
+                size: Size::new(size.cols.max(1), size.rows.max(1)),
+            },
+        );
         let instance = Instance::new(&mut store, &c.module, &[])?;
         let memory = instance
             .get_memory(&mut store, "memory")
@@ -329,6 +370,15 @@ impl GhosttyOracle {
             "ghostty_terminal_set(WRITE_PTY)",
             api.terminal_set
                 .call(&mut store, (terminal, OPT_WRITE_PTY, index))?,
+        )?;
+
+        let size_fn = Func::wrap(&mut store, host_size);
+        let index = table.grow(&mut store, 1, Ref::Func(Some(size_fn)))?;
+        let index = i32::try_from(index).map_err(|_| "function table index overflow")?;
+        check(
+            "ghostty_terminal_set(SIZE)",
+            api.terminal_set
+                .call(&mut store, (terminal, OPT_SIZE, index))?,
         )?;
 
         let scratch = api.alloc.call(&mut store, SCRATCH_LEN as i32)?;
@@ -393,6 +443,17 @@ impl GhosttyOracle {
                 &[("mode", 0), ("value", 2)],
                 MODE_CONFIG_SIZE,
             ),
+            (
+                "GhosttySizeReportSize",
+                &[
+                    ("rows", 0),
+                    ("columns", 2),
+                    ("cell_width", 4),
+                    ("cell_height", 8),
+                ],
+                12,
+            ),
+            ("GhosttyString", &[("ptr", 0), ("len", 4)], 8),
         ];
         for (ty, fields, size) in expect {
             match json_struct(&json, ty) {
@@ -726,8 +787,35 @@ impl Inner {
                 .vt_write
                 .call(&mut self.store, (self.terminal, ptr, len))?;
             self.api.free.call(&mut self.store, (ptr, len))?;
+            // DECCOLM and friends may change the size inside the module; keep
+            // the size callback's answer current.
+            let live = self.live_size()?;
+            self.store.data_mut().size = live;
         }
         Ok(())
+    }
+
+    fn live_size(&mut self) -> wasmtime::Result<Size> {
+        let cols = self.get_u16(DATA_COLS)?;
+        let rows = self.get_u16(DATA_ROWS)?;
+        Ok(Size::new(cols, rows))
+    }
+
+    /// Reads a borrowed `GhosttyString` result (ptr u32 at 0, len u32 at 4).
+    fn get_string(&mut self, data: i32) -> wasmtime::Result<String> {
+        self.get(data)?;
+        let ptr = self.rd_u32(S_OUT) as usize;
+        let len = (self.rd_u32(S_OUT + 4) as usize).min(1 << 20);
+        let mut buf = vec![0u8; len];
+        if len > 0 {
+            self.memory.read(&self.store, ptr, &mut buf)?;
+        }
+        Ok(String::from_utf8_lossy(&buf).into_owned())
+    }
+
+    fn get_usize(&mut self, data: i32) -> wasmtime::Result<usize> {
+        self.get(data)?;
+        Ok(self.rd_u32(S_OUT) as usize)
     }
 }
 
@@ -780,10 +868,13 @@ impl Engine for GhosttyOracle {
         );
         fault("resize", check("ghostty_terminal_resize", rc));
         self.size = size;
+        inner.store.data_mut().size = size;
     }
 
     fn feed(&mut self, bytes: &[u8]) {
-        fault("feed", self.inner.get_mut().feed(bytes));
+        let inner = self.inner.get_mut();
+        fault("feed", inner.feed(bytes));
+        self.size = inner.store.data().size;
     }
 
     fn at_ground(&self) -> bool {
@@ -837,5 +928,19 @@ impl Engine for GhosttyOracle {
             return None;
         }
         fault("row_wrapped", self.inner.borrow_mut().row_wrapped(row))
+    }
+
+    fn title(&self) -> Option<String> {
+        Some(fault(
+            "title",
+            self.inner.borrow_mut().get_string(DATA_TITLE),
+        ))
+    }
+
+    fn scrollback_len(&self) -> Option<usize> {
+        Some(fault(
+            "scrollback_len",
+            self.inner.borrow_mut().get_usize(DATA_SCROLLBACK_ROWS),
+        ))
     }
 }

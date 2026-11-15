@@ -1,0 +1,23 @@
+# Session script for `vt-conformance record` (our own data).
+program = "dialog"
+args = ["--title", "Conformance", "--yesno", "Is this a recorded TUI session?", "8", "40"]
+cols = 60
+rows = 16
+idle_ms = 300
+description = "dialog (ncurses) yes/no box: box drawing through the alternate character set, colours, cursor addressing; tab to No, back to Yes, accept."
+tags = ["recorded", "tui", "dialog", "charset", "sgr", "alt-screen"]
+
+[env]
+DIALOGRC = "/dev/null"
+
+[[step]]
+checkpoint = "shown"
+send = "\\t"
+
+[[step]]
+checkpoint = "no-focused"
+send = "\\t"
+
+[[step]]
+checkpoint = "yes-focused"
+send = "\\r"

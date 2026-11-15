@@ -20,21 +20,120 @@ fn oracle_or_skip() -> bool {
 #[test]
 fn corpus_is_well_formed() {
     let cases = cases();
+    let (recorded, authored): (Vec<_>, Vec<_>) = cases
+        .iter()
+        .partition(|c| c.meta.id.starts_with("recorded/"));
+    // Spec section 13 item 3: at least 60 cases, at least 5 recorded sessions.
     assert!(
-        (5..=10).contains(&cases.len()),
-        "starter corpus has {} cases",
-        cases.len()
+        authored.len() >= 60,
+        "{} hand-authored cases",
+        authored.len()
     );
-    for c in &cases {
-        assert!(c.meta.id.starts_with("basic/"), "{}", c.meta.id);
+    assert!(recorded.len() >= 5, "{} recorded sessions", recorded.len());
+    for c in &authored {
         assert!(!c.stream.is_empty(), "{} has an empty stream", c.meta.id);
         assert_eq!(c.meta.licence, "Apache-2.0", "{}", c.meta.id);
+        assert!(
+            c.meta.provenance.contains("hand-written"),
+            "{} provenance",
+            c.meta.id
+        );
+        // Every hand-authored case cites a specification.
+        let d = &c.meta.description;
+        assert!(
+            [
+                "ECMA-48", "xterm", "VT510", "DEC", "UAX", "UTS", "Unicode", "OSC 8", "semantic",
+                "spec", "Kitty", "ITU"
+            ]
+            .iter()
+            .any(|s| d.contains(s)),
+            "{} has no spec citation",
+            c.meta.id
+        );
+    }
+    for c in &recorded {
+        assert!(
+            c.dir.join("record.toml").is_file(),
+            "{} has no session script",
+            c.meta.id
+        );
+        assert!(c.meta.tags.iter().any(|t| t == "recorded"), "{}", c.meta.id);
+    }
+    // Phase 1 feature areas (spec section 11 via section 4) each have a case.
+    let tags: std::collections::BTreeSet<&str> = cases
+        .iter()
+        .flat_map(|c| c.meta.tags.iter().map(String::as_str))
+        .collect();
+    for t in [
+        "cursor",
+        "cup",
+        "erase",
+        "ech",
+        "ich",
+        "dch",
+        "il",
+        "dl",
+        "scroll-region",
+        "decslrm",
+        "origin",
+        "wrap",
+        "tabs",
+        "sgr",
+        "colon",
+        "underline",
+        "charset",
+        "alt-screen",
+        "save-cursor",
+        "irm",
+        "rep",
+        "wide",
+        "combining",
+        "emoji",
+        "resize",
+        "title",
+        "hyperlink",
+        "osc133",
+        "decrqm",
+        "sync",
+    ] {
+        assert!(tags.contains(t), "no case tagged {t}");
     }
     assert!(
         diff::load_allow_list(&corpus::default_corpus_dir())
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn oracle_meets_spec_expectations_or_deviation_is_recorded() {
+    if !oracle_or_skip() {
+        return;
+    }
+    let root = corpus::default_corpus_dir();
+    let make = |s| EngineKind::Oracle.build(s);
+    let rep = hermitty_vt_conformance::expect::run(&cases(), &make)
+        .unwrap()
+        .unwrap();
+    let devs = hermitty_vt_conformance::expect::load_deviations(&root).unwrap();
+    let text = hermitty_vt_conformance::expect::render(&rep, &devs, "oracle");
+    println!("{text}");
+    assert!(rep.checked >= 250, "{} expectations", rep.checked);
+    for f in &rep.mismatches {
+        assert!(
+            hermitty_vt_conformance::expect::is_recorded(&devs, f),
+            "unrecorded oracle deviation: {f:?}"
+        );
+    }
+    // Every recorded deviation still happens (the list does not go stale).
+    for d in &devs {
+        assert!(
+            rep.mismatches
+                .iter()
+                .any(|f| f.case == d.case && f.at == d.at && f.label.starts_with(&d.label)),
+            "stale deviation {d:?}"
+        );
+    }
 }
 
 #[test]

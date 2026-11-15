@@ -1,0 +1,28 @@
+size 80x24
+cursor row 21 col 40
+screen primary
+text
+00 |
+01 |
+02 |         Menu 3: Character-Set Tests
+03 |
+04 |         Choose test type:
+05 |
+06 |          0. Exit
+07 |          1. Reset (G0 ASCII, G1 Latin-1, no NRC mode)
+08 |          2. Enable highlighting of non-ISO-8859-1 mapping
+09 |          3. Enable National Replacement Character (NRC) mode
+10 |          4. Specify G0 (now US ASCII)
+11 |          5. Specify G1 (now ISO Latin-1)
+12 |          6. Specify G2 (now ISO Latin-1)
+13 |          7. Specify G3 (now ISO Latin-1)
+14 |          8. Test VT100 Character Sets
+15 |          9. Test Shift In/Shift Out (SI/SO)
+16 |          10. Test VT220 Locking Shifts
+17 |          11. Test VT220 Single Shifts
+18 |          12* Test Soft Character Sets
+19 |          13. Test Keyboard Layout with G0 Selection
+20 |
+21 |          Enter choice number (0 - 13):
+22 |
+23 |

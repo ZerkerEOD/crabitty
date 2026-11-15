@@ -1,0 +1,57 @@
+schema = 1
+id = "unicode/vs16-widening"
+description = """U+2764 (text presentation by default, width 1) followed by VS16 (U+FE0F) becomes an emoji presentation cluster of width 2; skin tone modifiers join the base. UTS #51 sections 4, 2.4."""
+cols = 8
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["unicode", "emoji", "wide"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \u2764\ufe0fa\U0001f44d\U0001f3fdb
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "text"
+value = "❤️"
+spec = "UTS #51: VS16 requests emoji presentation"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "width"
+value = "wide"
+spec = "vt-core spec section 4: VS16 widens to 2 (UTS #51)"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "text"
+value = "a"
+spec = "UTS #51"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 3
+field = "text"
+value = "👍🏽"
+spec = "UTS #51 emoji modifier sequence"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 5
+field = "text"
+value = "b"
+spec = "UTS #51"

@@ -1,0 +1,32 @@
+size 80x24
+cursor row 22 col 13
+screen primary
+text
+00 |Test of Device Status Report 5 (report terminal status).
+01 |Report is: <27> [ 0 n  -- means "TERMINAL OK"
+02 |
+03 |Test of Device Status Report 6 (report cursor position).
+04 |Report is: <27> [ 5 ; 1 R  -- OK
+05 |
+06 |
+07 |Report is: <27> [ 5 ; 1 R  -- OK
+08 |
+09 |
+10 |
+11 |
+12 |
+13 |
+14 |
+15 |
+16 |
+17 |
+18 |
+19 |
+20 |
+21 |
+22 |Push <RETURN>
+23 |
+rendition
+01 |..........888888888888
+04 |..........8888888888888888
+07 |..........8888888888888888

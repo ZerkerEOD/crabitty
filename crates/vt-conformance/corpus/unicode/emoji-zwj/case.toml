@@ -1,0 +1,48 @@
+schema = 1
+id = "unicode/emoji-zwj"
+description = """An emoji ZWJ sequence (family) and a regional-indicator flag pair each form one wide cluster. UAX #29 GB11, GB12/13; UTS #51."""
+cols = 8
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["unicode", "emoji", "wide"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \U0001f468\u200d\U0001f469\u200d\U0001f467\U0001f1eb\U0001f1f7z
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "text"
+value = "👨‍👩‍👧"
+spec = "UAX #29 GB11; UTS #51"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "width"
+value = "wide"
+spec = "UTS #51: emoji presentation is wide"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "text"
+value = "🇫🇷"
+spec = "UAX #29 GB12/GB13: one flag"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 4
+field = "text"
+value = "z"
+spec = "two wide clusters occupy four columns"
