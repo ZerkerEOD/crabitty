@@ -60,12 +60,17 @@ impl TermState {
 
     /// ED (ECMA-48 8.3.39), including xterm's `CSI 3 J`.
     pub(super) fn ed(&mut self, csi: &Csi<'_>) {
-        self.erase_display(csi.params.get(0).unwrap_or(0), false);
+        // Guarded (SPA) cells survive under ISO protection (ECMA-48 ERM
+        // reset, PROTECT); ED 3 (scrollback) is not affected.
+        let mode = csi.params.get(0).unwrap_or(0);
+        let sel = mode != 3 && self.iso_protected();
+        self.erase_display(mode, sel);
     }
 
     /// EL (ECMA-48 8.3.41).
     pub(super) fn el(&mut self, csi: &Csi<'_>) {
-        self.erase_line(csi.params.get(0).unwrap_or(0), false);
+        let sel = self.iso_protected();
+        self.erase_line(csi.params.get(0).unwrap_or(0), sel);
     }
 
     /// DECSED (`CSI ? Ps J`): as ED, keeping cells protected by DECSCA.
@@ -85,7 +90,8 @@ impl TermState {
         let (row, col) = (self.cursor.row, self.cursor.col);
         let end = col.saturating_add(n).min(self.cols());
         let st = self.erase_style_id();
-        self.grid_mut().erase(row, col..end, st, false);
+        let sel = self.iso_protected();
+        self.grid_mut().erase(row, col..end, st, sel);
         self.cursor.pending_wrap = false;
     }
 
