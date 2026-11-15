@@ -138,43 +138,245 @@ impl StyleId {
 
 /// The interned styles of one grid.
 ///
-/// Interning uses a deterministic hash (no `RandomState`), so ids depend only
-/// on the byte stream. When the table exceeds twice its size after the last
-/// collection (minimum 4096 entries), a mark-and-sweep pass over the grid's
-/// rows drops unreferenced entries and renumbers. Live entries can never
-/// exceed the number of cells in the grid plus one, which the scrollback caps
-/// bound.
+/// Interning uses a deterministic hash (FNV-1a over a fixed encoding, no
+/// `RandomState`), so ids depend only on the byte stream. When the number of
+/// live entries exceeds twice the number left by the last collection (minimum
+/// 4096), the grid runs a mark-and-sweep pass over its rows and frees every
+/// entry no cell refers to.
+///
+/// Ids of live entries never change: freed ids are recycled (lowest first),
+/// so a collection never has to rewrite cells. The few most recently interned
+/// ids are kept alive as roots, so an id the executor has just cached for its
+/// pen survives a collection triggered by the next intern. Live entries can
+/// never exceed the number of cells in the grid plus the roots, which the
+/// scrollback caps bound.
 #[derive(Clone, Debug)]
 pub struct StyleTable {
-    styles: Vec<Style>,
+    /// Slot `i` holds the style of id `i`; `None` is a free slot.
+    slots: Vec<Option<Style>>,
+    /// Free ids, highest first (so `pop` recycles the lowest).
+    free: Vec<u32>,
+    /// Open-addressing index: `id + 1` per slot, 0 for empty. Length is a
+    /// power of two at least twice the live count.
+    index: Vec<u32>,
+    live: usize,
+    /// Live count at which the next intern collects first.
+    threshold: usize,
+    /// Recently interned ids, kept alive by collections.
+    recent: [StyleId; RECENT_ROOTS],
+    recent_next: usize,
 }
+
+/// Number of recently interned ids treated as roots by a collection.
+const RECENT_ROOTS: usize = 4;
+/// Minimum collection threshold (spec "Styles").
+pub(crate) const STYLE_GC_MIN: usize = 4096;
 
 impl Default for StyleTable {
     fn default() -> Self {
-        Self {
-            styles: vec![Style::DEFAULT],
-        }
+        let mut t = Self {
+            slots: vec![Some(Style::DEFAULT)],
+            free: Vec::new(),
+            index: vec![0; 8],
+            live: 1,
+            threshold: STYLE_GC_MIN,
+            recent: [StyleId::DEFAULT; RECENT_ROOTS],
+            recent_next: 0,
+        };
+        t.index_insert(StyleId::DEFAULT);
+        t
     }
 }
 
 impl StyleTable {
-    /// The style for `id`. An unknown id reads as the default style.
+    /// The style for `id`. An unknown or freed id reads as the default style.
     pub fn get(&self, id: StyleId) -> &Style {
         usize::try_from(id.0)
             .ok()
-            .and_then(|i| self.styles.get(i))
+            .and_then(|i| self.slots.get(i))
+            .and_then(Option::as_ref)
             .unwrap_or(&Style::DEFAULT)
     }
 
-    /// Number of entries, the default included.
+    /// Number of live entries, the default included.
     pub fn len(&self) -> usize {
-        self.styles.len()
+        self.live
     }
 
     /// Always false: entry 0 exists.
     pub fn is_empty(&self) -> bool {
-        self.styles.is_empty()
+        self.live == 0
     }
+
+    /// Whether `id` refers to a live entry.
+    pub fn contains(&self, id: StyleId) -> bool {
+        usize::try_from(id.0)
+            .ok()
+            .and_then(|i| self.slots.get(i))
+            .is_some_and(Option::is_some)
+    }
+
+    /// Number of id slots (live plus free); ids are below this.
+    pub(crate) fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// The id of an already interned style.
+    pub(crate) fn lookup(&self, style: &Style) -> Option<StyleId> {
+        let mask = self.index.len() - 1;
+        let mut i = (hash_style(style) as usize) & mask;
+        loop {
+            let v = self.index[i];
+            if v == 0 {
+                return None;
+            }
+            let id = StyleId(v - 1);
+            if self.slots.get((v - 1) as usize).and_then(Option::as_ref) == Some(style) {
+                return Some(id);
+            }
+            i = (i + 1) & mask;
+        }
+    }
+
+    /// Whether inserting a new style must be preceded by a collection.
+    pub(crate) fn wants_collection(&self) -> bool {
+        self.live >= self.threshold
+    }
+
+    /// Records `id` as recently used (a collection root).
+    pub(crate) fn touch(&mut self, id: StyleId) {
+        if self.recent.contains(&id) {
+            return;
+        }
+        self.recent[self.recent_next] = id;
+        self.recent_next = (self.recent_next + 1) % RECENT_ROOTS;
+    }
+
+    /// Inserts a style that is not in the table.
+    pub(crate) fn insert(&mut self, style: Style) -> StyleId {
+        let id = match self.free.pop() {
+            Some(id) => {
+                if let Some(slot) = self.slots.get_mut(id as usize) {
+                    *slot = Some(style);
+                }
+                StyleId(id)
+            }
+            None => {
+                // Live entries are bounded by cells + roots, far below u32.
+                let id = u32::try_from(self.slots.len()).unwrap_or(u32::MAX);
+                self.slots.push(Some(style));
+                StyleId(id)
+            }
+        };
+        self.live += 1;
+        if self.live * 2 > self.index.len() {
+            self.rebuild_index((self.live * 2).next_power_of_two().max(8) * 2);
+        } else {
+            self.index_insert(id);
+        }
+        id
+    }
+
+    /// Frees every entry whose `marked` bit is false (entry 0 and the recent
+    /// roots are always kept), then sets the next threshold.
+    pub(crate) fn sweep(&mut self, marked: &mut [bool]) {
+        if let Some(m) = marked.get_mut(0) {
+            *m = true;
+        }
+        for id in self.recent {
+            if let Some(m) = marked.get_mut(id.0 as usize) {
+                *m = true;
+            }
+        }
+        self.free.clear();
+        self.live = 0;
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            if marked.get(i).copied().unwrap_or(false) && slot.is_some() {
+                self.live += 1;
+            } else {
+                *slot = None;
+            }
+        }
+        // Drop trailing free slots so the table can shrink.
+        while self.slots.len() > 1 && self.slots.last().is_some_and(Option::is_none) {
+            self.slots.pop();
+        }
+        self.free = (0..self.slots.len())
+            .rev()
+            .filter(|&i| self.slots[i].is_none())
+            .map(|i| i as u32)
+            .collect();
+        if self.slots.capacity() > 2 * self.slots.len().max(STYLE_GC_MIN) {
+            self.slots.shrink_to(self.slots.len().max(STYLE_GC_MIN));
+        }
+        self.threshold = (2 * self.live).max(STYLE_GC_MIN);
+        self.rebuild_index((self.live * 2).next_power_of_two().max(8) * 2);
+    }
+
+    /// Approximate heap bytes.
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.slots.capacity() * std::mem::size_of::<Option<Style>>()
+            + self.free.capacity() * 4
+            + self.index.capacity() * 4
+    }
+
+    fn rebuild_index(&mut self, len: usize) {
+        self.index.clear();
+        self.index.resize(len, 0);
+        for i in 0..self.slots.len() {
+            if self.slots[i].is_some() {
+                self.index_insert(StyleId(i as u32));
+            }
+        }
+    }
+
+    fn index_insert(&mut self, id: StyleId) {
+        let Some(Some(style)) = self.slots.get(id.0 as usize) else {
+            return;
+        };
+        let mask = self.index.len() - 1;
+        let mut i = (hash_style(style) as usize) & mask;
+        while self.index[i] != 0 {
+            i = (i + 1) & mask;
+        }
+        self.index[i] = id.0 + 1;
+    }
+}
+
+/// FNV-1a 64 over a fixed byte encoding of `style` (deterministic on every
+/// platform; not a security control, collisions only cost a probe).
+fn hash_style(s: &Style) -> u64 {
+    fn color(c: Color, out: &mut [u8; 4]) {
+        *out = match c {
+            Color::Default => [0, 0, 0, 0],
+            Color::Palette(i) => [1, i, 0, 0],
+            Color::Rgb(r, g, b) => [2, r, g, b],
+        };
+    }
+    let mut bytes = [0u8; 14];
+    let mut c = [0u8; 4];
+    color(s.fg, &mut c);
+    bytes[0..4].copy_from_slice(&c);
+    color(s.bg, &mut c);
+    bytes[4..8].copy_from_slice(&c);
+    color(s.underline_color, &mut c);
+    bytes[8..12].copy_from_slice(&c);
+    let a = s.attributes;
+    bytes[12] = u8::from(a.bold)
+        | u8::from(a.faint) << 1
+        | u8::from(a.italic) << 2
+        | u8::from(a.blink) << 3
+        | u8::from(a.inverse) << 4
+        | u8::from(a.invisible) << 5
+        | u8::from(a.strikethrough) << 6
+        | u8::from(a.overline) << 7;
+    bytes[13] = s.underline as u8;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
 }
 
 /// The xterm default 256-colour palette: the 16 system colours from xterm's

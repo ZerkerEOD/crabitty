@@ -16,12 +16,16 @@
 mod cell;
 mod hyperlink;
 pub(crate) mod ops;
+mod reflow;
 mod row;
 mod style;
 
+#[cfg(test)]
+mod tests;
+
 pub use cell::{Cell, CellFlags};
-pub use hyperlink::{Hyperlink, HyperlinkId};
-pub use row::{LineAttr, LinkSpan, PromptKind, PromptMark, Row, RowError};
+pub use hyperlink::{Hyperlink, HyperlinkId, HyperlinkTable};
+pub use row::{LineAttr, LinkSpan, MAX_MARKS_PER_ROW, PromptKind, PromptMark, Row, RowError};
 pub use style::{Attributes, Color, Rgb, Style, StyleId, StyleTable, Underline, xterm_palette};
 
 use std::collections::VecDeque;
@@ -57,7 +61,7 @@ pub enum Screen {
 /// Row ids increase by one per row ever pushed into the grid and are never
 /// reused, even after eviction (ADR 0115 history paging). The active row `r`
 /// has id `first_active_id + r`. Every resize starts a new geometry epoch, in
-/// which ids are renumbered from the oldest surviving row.
+/// which ids are renumbered from the oldest surviving row, which gets id 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RowId(pub u64);
 
@@ -143,6 +147,24 @@ impl<'a> RowRef<'a> {
             styles,
         })
     }
+
+    /// The row's text: every cell's cluster, with a space for each empty
+    /// cell and nothing for spacers (trailing empty cells included).
+    pub fn text(&self) -> String {
+        let mut s = String::with_capacity(self.row.cells().len());
+        for c in self.cells() {
+            let f = c.flags();
+            if f.contains(CellFlags::SPACER) {
+                continue;
+            }
+            if c.cell().is_empty() {
+                s.push(' ');
+            } else {
+                c.write_text(&mut s);
+            }
+        }
+        s
+    }
 }
 
 /// A read-only view of one cell with everything needed to draw it.
@@ -215,10 +237,15 @@ impl<'a> CellRef<'a> {
 pub struct Grid {
     kind: Screen,
     size: Size,
-    /// Active area. Stub: a plain vector; WP-grid replaces it with the ring.
+    /// Active area as a ring: logical row `r` is `active[(top + r) % rows]`.
     active: Vec<Row>,
+    top: usize,
     /// Scrollback, oldest first. Always empty for the alternate screen.
     history: VecDeque<Row>,
+    /// Sum of [`Grid::history_row_cost`] over `history`.
+    history_bytes: u64,
+    max_history_rows: u32,
+    max_history_bytes: u64,
     styles: StyleTable,
     /// Id of `history[0]` (or of active row 0 when history is empty).
     first_id: u64,
@@ -228,13 +255,20 @@ pub struct Grid {
 }
 
 impl Grid {
-    /// A blank grid.
+    /// A blank grid with the default scrollback caps
+    /// ([`Limits`](crate::config::Limits)); the alternate screen keeps none.
     pub(crate) fn new(kind: Screen, size: Size) -> Self {
+        let size = crate::config::clamp_size(size);
+        let limits = crate::config::Limits::default();
         Self {
             kind,
             size,
             active: (0..size.rows).map(|_| Row::new(size.cols)).collect(),
+            top: 0,
             history: VecDeque::new(),
+            history_bytes: 0,
+            max_history_rows: limits.scrollback_rows,
+            max_history_bytes: limits.scrollback_max_bytes,
             styles: StyleTable::default(),
             first_id: 0,
             epoch: 0,
@@ -253,10 +287,27 @@ impl Grid {
         self.size
     }
 
+    /// Physical index of logical active row `row`.
+    fn phys(&self, row: u16) -> Option<usize> {
+        let r = usize::from(row);
+        let n = self.active.len();
+        (r < n).then(|| (self.top + r) % n)
+    }
+
+    /// Logical active row, shared.
+    pub(crate) fn arow(&self, row: u16) -> Option<&Row> {
+        self.phys(row).map(|p| &self.active[p])
+    }
+
+    /// Logical active row, mutable.
+    pub(crate) fn arow_mut(&mut self, row: u16) -> Option<&mut Row> {
+        self.phys(row).map(|p| &mut self.active[p])
+    }
+
     /// Active row `row` (0 = top).
     pub fn active_row(&self, row: u16) -> Option<RowRef<'_>> {
         Some(RowRef {
-            row: self.active.get(usize::from(row))?,
+            row: self.arow(row)?,
             styles: &self.styles,
         })
     }
@@ -313,31 +364,103 @@ impl Grid {
         }
     }
 
-    /// Approximate heap bytes used by rows (cells and side tables).
-    pub fn memory_bytes(&self) -> u64 {
-        self.active
-            .iter()
-            .chain(self.history.iter())
-            .map(|r| r.heap_bytes() as u64)
-            .sum()
+    /// Scrollback caps in force: (rows, bytes).
+    pub fn history_limits(&self) -> (u32, u64) {
+        (self.max_history_rows, self.max_history_bytes)
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+    /// Approximate heap bytes owned by the grid: the cells and side tables
+    /// of every row, the row structs held by the active ring and the
+    /// scrollback ring (by capacity), the style table and the damage bits.
+    /// Allocator overhead per allocation (typically 8 to 16 bytes per row)
+    /// is not counted.
+    pub fn memory_bytes(&self) -> u64 {
+        let row_struct = std::mem::size_of::<Row>() as u64;
+        let active: u64 = self.active.iter().map(|r| r.heap_bytes() as u64).sum();
+        let ring = self.active.capacity() as u64 * row_struct;
+        let history_slack = (self.history.capacity() - self.history.len()) as u64 * row_struct;
+        active
+            + ring
+            + self.history_bytes
+            + history_slack
+            + self.styles.heap_bytes() as u64
+            + self.damage.capacity() as u64 * 8
+    }
 
-    #[test]
-    fn blank_grid_reads_back() {
-        let g = Grid::new(Screen::Primary, Size::new(3, 2));
-        assert_eq!(g.active_row(1).unwrap().cols(), 3);
-        assert!(g.active_row(2).is_none());
-        let c = g.active_row(0).unwrap().cell(2).unwrap();
-        assert_eq!(c.text(), "");
-        assert_eq!(*c.style(), Style::DEFAULT);
-        assert!(g.damage().is_full());
-        assert_eq!(g.damage().rows().count(), 2);
-        assert_eq!(g.row_by_id(g.active_row_id(1)).unwrap().cols(), 3);
-        assert!(g.memory_bytes() >= 48);
+    /// What one scrollback row counts against the byte cap: its heap bytes
+    /// plus its slot in the scrollback ring.
+    fn history_row_cost(row: &Row) -> u64 {
+        (row.heap_bytes() + std::mem::size_of::<Row>()) as u64
+    }
+
+    /// Appends `row` to scrollback and evicts the oldest rows past the caps.
+    /// Returns an evicted row's buffer for reuse, if any.
+    fn push_history(&mut self, row: Row) -> Option<Row> {
+        self.history_bytes += Self::history_row_cost(&row);
+        self.history.push_back(row);
+        self.enforce_history_caps()
+    }
+
+    /// Evicts oldest rows until both caps hold. Returns one evicted row.
+    fn enforce_history_caps(&mut self) -> Option<Row> {
+        let mut spare = None;
+        while self.history.len() > self.max_history_rows as usize
+            || (self.history_bytes > self.max_history_bytes && !self.history.is_empty())
+        {
+            let Some(r) = self.history.pop_front() else {
+                break;
+            };
+            self.history_bytes = self
+                .history_bytes
+                .saturating_sub(Self::history_row_cost(&r));
+            self.first_id += 1;
+            if spare.is_none() {
+                spare = Some(r);
+            }
+        }
+        if self.history.capacity() > 64 && self.history.capacity() > 4 * self.history.len() {
+            self.history.shrink_to(2 * self.history.len());
+        }
+        spare
+    }
+
+    /// Checks every grid invariant (tests and the op-sequence property).
+    #[cfg(test)]
+    pub(crate) fn check(&self) -> Result<(), String> {
+        let cols = self.size.cols;
+        if self.active.len() != usize::from(self.size.rows) {
+            return Err("active row count".into());
+        }
+        if self.top >= self.active.len() {
+            return Err("ring top out of range".into());
+        }
+        if self.damage.len() != usize::from(self.size.rows).div_ceil(64) {
+            return Err("damage length".into());
+        }
+        if self.kind == Screen::Alternate && !self.history.is_empty() {
+            return Err("alternate screen has history".into());
+        }
+        if self.history.len() > self.max_history_rows as usize {
+            return Err("history row cap".into());
+        }
+        if self.history_bytes > self.max_history_bytes {
+            return Err("history byte cap".into());
+        }
+        let sum: u64 = self.history.iter().map(Self::history_row_cost).sum();
+        if sum != self.history_bytes {
+            return Err(format!("history bytes {} != {}", self.history_bytes, sum));
+        }
+        for (i, r) in self.history.iter().chain(self.active.iter()).enumerate() {
+            r.check(cols).map_err(|e| format!("row {i}: {e}"))?;
+            for c in r.cells() {
+                if !self.styles.contains(c.style_id()) {
+                    return Err(format!("row {i}: dead style {:?}", c.style_id()));
+                }
+            }
+        }
+        if self.styles.len() > self.styles.slot_count() {
+            return Err("style count".into());
+        }
+        Ok(())
     }
 }
