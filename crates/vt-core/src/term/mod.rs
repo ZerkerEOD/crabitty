@@ -73,8 +73,11 @@ use std::collections::VecDeque;
 
 use crate::config::{Config, EngineRole};
 use crate::event::{ClipboardRequestId, ClipboardTargets, Event};
-use crate::grid::{Damage, Grid, Hyperlink, HyperlinkId, Rgb, Screen, Size};
-use crate::input::{InputModes, KeyEvent, KittyKeyboardFlags, MouseEvent};
+use crate::grid::ops::Anchor;
+use crate::grid::{Damage, Grid, Hyperlink, HyperlinkId, HyperlinkTable, Rgb, Screen, Size};
+use crate::input::{
+    InputModes, KeyEvent, KittyKeyboardFlags, MouseEncoding, MouseEvent, MouseTracking,
+};
 use crate::parser::{Parser, ParserMode, ParserTail, Terminator};
 use crate::snapshot::{RestoreError, SaveOptions, SavedState};
 use crate::unicode::GraphemeState;
@@ -117,7 +120,14 @@ pub(crate) struct TermState {
     /// Kitty keyboard flag stacks, per screen; the top is the current value.
     pub kitty: [Vec<KittyKeyboardFlags>; 2],
     pub modify_other_keys: u8,
-    pub hyperlinks: Vec<Hyperlink>,
+    /// Interned OSC 8 links, shared by both grids (WP-osc interns; cells
+    /// and the pen refer to them by id).
+    pub hyperlinks: HyperlinkTable,
+    /// Mouse tracking in force: the last of modes 9/1000/1002/1003 set
+    /// (see [`TermState::mouse_mode_changed`]).
+    pub mouse_tracking: MouseTracking,
+    /// Mouse encoding in force: the last of modes 1005/1006/1015/1016 set.
+    pub mouse_encoding: MouseEncoding,
     pub cwd: Option<WorkingDirectory>,
     pub events: VecDeque<Event>,
     pub replies: Vec<u8>,
@@ -133,14 +143,21 @@ pub(crate) struct TermState {
     /// unhook (never part of a snapshot; recreated by the parser tail).
     pub dcs: Option<(dcs::DcsKind, Vec<u8>)>,
     pub mode_request: Option<ParserMode>,
+    /// S8C1T in force: replies use 8-bit C1 controls (WP-term-a).
+    pub reply_c1: bool,
     pub stats: Stats,
 }
 
 impl TermState {
     fn new(config: Config) -> Self {
         let size = config.size;
+        let mut primary = Grid::new(Screen::Primary, size);
+        primary.set_history_limits(
+            config.limits.scrollback_rows,
+            config.limits.scrollback_max_bytes,
+        );
         Self {
-            primary: Grid::new(Screen::Primary, size),
+            primary,
             alternate: None,
             active: Screen::Primary,
             cursor: Cursor::default(),
@@ -163,7 +180,9 @@ impl TermState {
             colors: ColorOverrides::default(),
             kitty: [Vec::new(), Vec::new()],
             modify_other_keys: 0,
-            hyperlinks: Vec::new(),
+            hyperlinks: HyperlinkTable::default(),
+            mouse_tracking: MouseTracking::Off,
+            mouse_encoding: MouseEncoding::Default,
             cwd: None,
             events: VecDeque::new(),
             replies: Vec::new(),
@@ -173,6 +192,7 @@ impl TermState {
             last_char: None,
             dcs: None,
             mode_request: None,
+            reply_c1: false,
             stats: Stats::default(),
             config,
         }
@@ -226,6 +246,118 @@ impl TermState {
         self.events.push_back(event);
     }
 
+    /// Keeps the mouse tracking and encoding winners in step with modes
+    /// 9/1000/1002/1003 and 1005/1006/1015/1016 (xterm ctlseqs, "Mouse
+    /// Tracking": the modes are alternatives, the last one set wins).
+    ///
+    /// The DECSET/DECRST handler (WP-term-b) calls this for every mode it
+    /// changes, **after** storing the new value in `self.modes`. Setting a
+    /// tracking or encoding mode makes it the winner; resetting the winner
+    /// falls back to the highest-numbered one still set, or to Off/Default.
+    /// Resetting a mode that is not the winner changes nothing. Other modes
+    /// are ignored.
+    pub(crate) fn mouse_mode_changed(&mut self, mode: u16, on: bool) {
+        const TRACKING: [(u16, MouseTracking); 4] = [
+            (1003, MouseTracking::AnyEvent),
+            (1002, MouseTracking::ButtonEvent),
+            (1000, MouseTracking::Normal),
+            (9, MouseTracking::X10),
+        ];
+        const ENCODING: [(u16, MouseEncoding); 4] = [
+            (1016, MouseEncoding::SgrPixels),
+            (1015, MouseEncoding::Urxvt),
+            (1006, MouseEncoding::Sgr),
+            (1005, MouseEncoding::Utf8),
+        ];
+        if let Some(&(_, t)) = TRACKING.iter().find(|(m, _)| *m == mode) {
+            if on {
+                self.mouse_tracking = t;
+            } else if self.mouse_tracking == t {
+                self.mouse_tracking = TRACKING
+                    .iter()
+                    .find(|(m, _)| self.modes.get(Mode::Dec(*m)))
+                    .map_or(MouseTracking::Off, |&(_, t)| t);
+            }
+        } else if let Some(&(_, e)) = ENCODING.iter().find(|(m, _)| *m == mode) {
+            if on {
+                self.mouse_encoding = e;
+            } else if self.mouse_encoding == e {
+                self.mouse_encoding = ENCODING
+                    .iter()
+                    .find(|(m, _)| self.modes.get(Mode::Dec(*m)))
+                    .map_or(MouseEncoding::Default, |&(_, e)| e);
+            }
+        }
+    }
+
+    /// Resize (spec 6): reflows the primary grid, truncates the alternate,
+    /// moves the cursor and both DECSC slots as anchors, resets the margins,
+    /// keeps tab stops on surviving columns and adds the default stops on new
+    /// ones, clears pending wrap and the grapheme join position.
+    fn resize(&mut self, size: Size) {
+        let old_cols = self.config.size.cols;
+        let anchor = |c: &Cursor| Anchor {
+            row: c.row,
+            col: c.col,
+        };
+        let cur = anchor(&self.cursor);
+        let s0 = self.saved[0].map(|s| anchor(&s.cursor));
+        let s1 = self.saved[1].map(|s| anchor(&s.cursor));
+        let alt_active = self.active == Screen::Alternate && self.alternate.is_some();
+        // anchors[0] is the live cursor of that grid when it is active.
+        let mut p_anchors: Vec<Anchor> = Vec::with_capacity(2);
+        let mut a_anchors: Vec<Anchor> = Vec::with_capacity(2);
+        if alt_active {
+            a_anchors.push(cur);
+            a_anchors.extend(s1);
+            p_anchors.extend(s0);
+        } else {
+            p_anchors.push(cur);
+            p_anchors.extend(s0);
+            a_anchors.extend(s1);
+        }
+        self.primary.resize(size, &mut p_anchors);
+        self.primary.set_history_limits(
+            self.config.limits.scrollback_rows,
+            self.config.limits.scrollback_max_bytes,
+        );
+        if let Some(alt) = &mut self.alternate {
+            alt.resize(size, &mut a_anchors);
+        }
+        let (mut p, mut a) = (p_anchors.into_iter(), a_anchors.into_iter());
+        let (live, sp, sa) = if alt_active {
+            (a.next(), p.next(), a.next())
+        } else {
+            (p.next(), p.next(), a.next())
+        };
+        let clamp = |x: Anchor| (x.row.min(size.rows - 1), x.col.min(size.cols - 1));
+        let place = |c: &mut Cursor, x: Option<Anchor>| {
+            let (row, col) = match x {
+                Some(x) => clamp(x),
+                None => (c.row.min(size.rows - 1), c.col.min(size.cols - 1)),
+            };
+            c.row = row;
+            c.col = col;
+            c.pending_wrap = false;
+        };
+        place(&mut self.cursor, live);
+        if let Some(s) = &mut self.saved[0] {
+            place(&mut s.cursor, sp);
+        }
+        if let Some(s) = &mut self.saved[1] {
+            place(&mut s.cursor, sa);
+        }
+        self.config.size = size;
+        self.margins = Margins {
+            top: 0,
+            bottom: size.rows - 1,
+            left: 0,
+            right: size.cols - 1,
+        };
+        self.tabs.resize(old_cols, size.cols);
+        self.last_print = None;
+    }
+
     fn screen_index(&self) -> usize {
         usize::from(self.active == Screen::Alternate)
     }
@@ -241,8 +373,8 @@ impl TermState {
                 .copied()
                 .unwrap_or_default(),
             modify_other_keys: self.modify_other_keys,
-            mouse_tracking: crate::input::MouseTracking::Off,
-            mouse_encoding: crate::input::MouseEncoding::Default,
+            mouse_tracking: self.mouse_tracking,
+            mouse_encoding: self.mouse_encoding,
             focus_reporting: self.modes.get(Mode::Dec(1004)),
             bracketed_paste: self.modes.get(Mode::Dec(2004)),
             alternate_scroll: self.modes.get(Mode::Dec(1007)),
@@ -288,20 +420,20 @@ impl Terminal {
     /// Resizes (spec "Resize and reflow"). Clamped to the hard maxima. Safe
     /// mid-sequence: parser state is unaffected. Damage becomes full.
     pub fn resize(&mut self, size: Size) {
-        let size = crate::config::clamp_size(size);
-        self.state.primary.resize(size, &mut []);
-        if let Some(alt) = &mut self.state.alternate {
-            alt.resize(size, &mut []);
-        }
-        self.state.config.size = size;
+        self.state.resize(crate::config::clamp_size(size));
     }
 
     /// Out-of-band hard reset, equivalent to RIS (`ESC c`) plus dropping any
     /// partial sequence. Size and configuration are kept.
     pub fn reset(&mut self) {
         self.parser.reset();
-        let config = self.state.config.clone();
-        self.state = TermState::new(config);
+        // RIS state; the primary grid keeps its row-id sequence.
+        self.state.full_reset();
+        self.state.events.clear();
+        self.state.replies.clear();
+        self.state.clipboard_requests.clear();
+        self.state.mode_request = None;
+        self.state.stats = Stats::default();
     }
 
     /// Current size.
@@ -431,9 +563,7 @@ impl Terminal {
 
     /// A hyperlink by id.
     pub fn hyperlink_by_id(&self, id: HyperlinkId) -> Option<&Hyperlink> {
-        self.state
-            .hyperlinks
-            .get(usize::try_from(id.get()).ok()? - 1)
+        self.state.hyperlinks.get(id)
     }
 
     /// Takes the next event.
