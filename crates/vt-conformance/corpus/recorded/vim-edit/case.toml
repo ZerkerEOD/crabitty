@@ -1,0 +1,34 @@
+schema = 1
+id = "recorded/vim-edit"
+description = "vim 9.2 without user configuration: open a two-line file, insert text, add a line, set line numbers, search, write and quit. Recorded to exercise alternate screen, scroll regions, cursor addressing and erase as a real editor uses them."
+cols = 80
+rows = 24
+provenance = "recorded with `vt-conformance record` from vim 9.2, scratch HOME and neutral environment, queries answered by ghostty-vt 1.0.1 (wasm); session script in record.toml; scanned for user, host and home names before commit"
+licence = "Apache-2.0 (session script); program output recorded for testing"
+tags = ["recorded", "vim", "alt-screen", "cursor", "erase"]
+oracle = true
+
+[[event]]
+at = 2160
+kind = "checkpoint"
+name = "opened"
+
+[[event]]
+at = 2358
+kind = "checkpoint"
+name = "inserted"
+
+[[event]]
+at = 2638
+kind = "checkpoint"
+name = "appended"
+
+[[event]]
+at = 2898
+kind = "checkpoint"
+name = "numbered"
+
+[[event]]
+at = 3031
+kind = "checkpoint"
+name = "searched"

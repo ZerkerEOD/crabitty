@@ -1,0 +1,34 @@
+# Session script for `vt-conformance record` (our own data).
+# A bash with no rc files and a prompt that emits OSC 133 (A prompt start,
+# B command start, C output start, D exit status) and OSC 7 (working
+# directory, host written as "localhost"), as shells with semantic-prompt
+# integration do.
+program = "bash"
+args = ["--norc", "--noprofile", "-i"]
+cols = 60
+rows = 10
+idle_ms = 300
+description = "bash with semantic-prompt marks: OSC 133 A/B/C/D around each command and OSC 7 with a file URI after each prompt. Runs echo, a failing command, printf with colours, and exit."
+tags = ["recorded", "shell", "osc133", "osc7", "sgr"]
+
+[env]
+PS1 = "\\[\\e]133;A\\e\\\\\\]$ \\[\\e]133;B\\e\\\\\\]"
+PS0 = "\\e]133;C\\e\\\\"
+PROMPT_COMMAND = "printf '\\e]133;D;%s\\e\\\\\\e]7;file://localhost%s\\e\\\\' \"$?\" \"$PWD\""
+HISTFILE = "/dev/null"
+
+[[step]]
+checkpoint = "prompt"
+send = "echo hello world\\r"
+
+[[step]]
+checkpoint = "echoed"
+send = "false\\r"
+
+[[step]]
+checkpoint = "failed"
+send = "printf '\\\\e[1;32mgreen\\\\e[0m plain\\\\n'\\r"
+
+[[step]]
+checkpoint = "coloured"
+send = "exit\\r"

@@ -1,0 +1,29 @@
+schema = 1
+id = "recorded/shell-osc133"
+description = "bash with semantic-prompt marks: OSC 133 A/B/C/D around each command and OSC 7 with a file URI after each prompt. Runs echo, a failing command, printf with colours, and exit."
+cols = 60
+rows = 10
+provenance = "recorded with `vt-conformance record` from bash 5.3, scratch HOME and neutral environment, queries answered by ghostty-vt 1.0.1 (wasm); session script in record.toml; scanned for user, host and home names before commit"
+licence = "Apache-2.0 (session script); program output recorded for testing"
+tags = ["recorded", "shell", "osc133", "osc7", "sgr"]
+oracle = true
+
+[[event]]
+at = 77
+kind = "checkpoint"
+name = "prompt"
+
+[[event]]
+at = 203
+kind = "checkpoint"
+name = "echoed"
+
+[[event]]
+at = 305
+kind = "checkpoint"
+name = "failed"
+
+[[event]]
+at = 461
+kind = "checkpoint"
+name = "coloured"

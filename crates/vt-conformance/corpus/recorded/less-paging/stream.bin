@@ -1,0 +1,81 @@
+[?1049h[22;0;0t[12;1H[?1h=line 01 alpha
+line 02 bravo
+line 03 charlie
+line 04 delta
+line 05 echo
+line 06 foxtrot
+line 07 golf
+line 08 hotel
+line 09 india
+line 10 juliett
+line 11 kilo
+[7mnumbers.txt[27m[K[Kline 12 lima
+line 13 mike
+line 14 november
+line 15 oscar
+line 16 papa
+line 17 quebec
+line 18 romeo
+line 19 sierra
+line 20 tango
+line 21 uniform
+line 22 victor
+:[K[K/[Knn[Kee[Kee[Kdd[Kll[Kee[K[1;1H[Kline 12 lima
+[2;1H[Kline 13 mike
+[3;1H[Kline 14 november
+[4;1H[Kline 15 oscar
+[5;1H[Kline 16 papa
+[6;1H[Kline 17 quebec
+[7;1H[Kline 18 romeo
+[8;1H[Kline 19 sierra
+[9;1H[Kline 20 tango
+[10;1H[Kline 21 uniform
+[11;1H[Kline 22 victor
+[12;1H[1;1H[Kline 12 lima
+[2;1H[Kline 13 mike
+[3;1H[Kline 14 november
+[4;1H[Kline 15 oscar
+[5;1H[Kline 16 papa
+[6;1H[Kline 17 quebec
+[7;1H[Kline 18 romeo
+[8;1H[Kline 19 sierra
+[9;1H[Kline 20 tango
+[10;1H[Kline 21 uniform
+[11;1H[Kline 22 victor
+[12;1H...skipping...
+line 27 [7mneedle[27m here
+line 28 alpha
+line 29 bravo
+line 30 charlie
+line 31 delta
+line 32 echo
+line 33 foxtrot
+line 34 golf
+line 35 hotel
+line 36 india
+line 37 juliett
+:[K[K...skipping...
+line 50 whiskey
+line 51 xray
+line 52 yankee
+line 53 zulu
+line 54 alpha
+line 55 bravo
+line 56 charlie
+line 57 delta
+line 58 echo
+line 59 foxtrot
+line 60 end of file
+[7m(END)[27m[K[K[HMline 49 victor
+[12;1H[K:[K[K[H[2J[HMline 11 kilo
+[HMline 10 juliett
+[HMline 09 india
+[HMline 08 hotel
+[HMline 07 golf
+[HMline 06 foxtrot
+[HMline 05 echo
+[HMline 04 delta
+[HMline 03 charlie
+[HMline 02 bravo
+[HMline 01 alpha
+[12;1H[K:[K[K[K[?1l>[?1049l[23;0;0t

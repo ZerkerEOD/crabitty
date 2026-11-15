@@ -1,0 +1,34 @@
+schema = 1
+id = "recorded/nano-edit"
+description = "GNU nano without rc files: type two lines into a new file, move the cursor, cut a line, then quit without saving. Exercises scroll regions, insert/delete line and reverse video status bars."
+cols = 60
+rows = 12
+provenance = "recorded with `vt-conformance record` from nano 9.3, scratch HOME and neutral environment, queries answered by ghostty-vt 1.0.1 (wasm); session script in record.toml; scanned for user, host and home names before commit"
+licence = "Apache-2.0 (session script); program output recorded for testing"
+tags = ["recorded", "tui", "nano", "edit", "scroll-region"]
+oracle = true
+
+[[event]]
+at = 233
+kind = "checkpoint"
+name = "opened"
+
+[[event]]
+at = 330
+kind = "checkpoint"
+name = "typed"
+
+[[event]]
+at = 352
+kind = "checkpoint"
+name = "moved"
+
+[[event]]
+at = 373
+kind = "checkpoint"
+name = "cut"
+
+[[event]]
+at = 489
+kind = "checkpoint"
+name = "quit-prompt"
