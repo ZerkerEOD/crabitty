@@ -201,3 +201,142 @@ impl TermState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Region-dependent editing and selective erase. Margins, DECSCA and
+    //! IRM setters belong to WP-term-b; the state is set directly.
+
+    use super::super::{Mode, TermState};
+    use crate::config::Config;
+    use crate::grid::Size;
+    use crate::parser::Parser;
+
+    fn st(cols: u16, rows: u16, fill: &str) -> (Parser, TermState) {
+        let config = Config {
+            size: Size::new(cols, rows),
+            ..Config::default()
+        }
+        .sanitized();
+        let mut p = Parser::new(&config.limits, config.c1);
+        let mut t = TermState::new(config);
+        p.advance(&mut t, fill.as_bytes());
+        (p, t)
+    }
+
+    fn screen(t: &TermState) -> String {
+        (0..t.rows())
+            .map(|r| t.grid().active_row(r).unwrap().text().trim_end().to_owned())
+            .collect::<Vec<_>>()
+            .join("|")
+    }
+
+    const FILL: &str = "abcdef\r\nghijkl\r\nmnopqr\r\nstuvwx";
+
+    /// Rows 1..=2, columns 1..=4 (0-based), DECLRMM on.
+    fn region(t: &mut TermState) {
+        t.margins.top = 1;
+        t.margins.bottom = 2;
+        t.margins.left = 1;
+        t.margins.right = 4;
+        t.modes.set(Mode::Dec(69), true);
+    }
+
+    #[test]
+    fn edits_inside_the_region() {
+        // VT510: IL, DL, ICH, DCH, SU, SD, SL, SR act on the region only.
+        let cases: &[(&str, &str)] = &[
+            ("\x1b[2;3H\x1b[L", "abcdef|g    l|mhijkr|stuvwx"),
+            ("\x1b[2;3H\x1b[M", "abcdef|gnopql|m    r|stuvwx"),
+            ("\x1b[2;3H\x1b[@", "abcdef|gh ijl|mnopqr|stuvwx"),
+            ("\x1b[2;3H\x1b[P", "abcdef|ghjk l|mnopqr|stuvwx"),
+            ("\x1b[S", "abcdef|gnopql|m    r|stuvwx"),
+            ("\x1b[T", "abcdef|g    l|mhijkr|stuvwx"),
+            ("\x1b[ @", "abcdef|gijk l|mopq r|stuvwx"),
+            ("\x1b[ A", "abcdef|g hijl|m nopr|stuvwx"),
+        ];
+        for (seq, want) in cases {
+            let (mut p, mut t) = st(6, 4, FILL);
+            region(&mut t);
+            p.advance(&mut t, seq.as_bytes());
+            assert_eq!(screen(&t), *want, "{seq:?}");
+        }
+    }
+
+    #[test]
+    fn il_dl_move_to_left_margin_and_ignore_outside() {
+        let (mut p, mut t) = st(6, 4, FILL);
+        region(&mut t);
+        p.advance(&mut t, b"\x1b[2;4H\x1b[L");
+        assert_eq!((t.cursor.row, t.cursor.col), (1, 1));
+        // Outside the region: no effect, no motion.
+        for seq in [
+            "\x1b[1;3H\x1b[L",
+            "\x1b[4;3H\x1b[M",
+            "\x1b[2;6H\x1b[L",
+            "\x1b[2;1H\x1b[@",
+            "\x1b[2;6H\x1b[P",
+        ] {
+            let (mut p, mut t) = st(6, 4, FILL);
+            region(&mut t);
+            p.advance(&mut t, seq.as_bytes());
+            assert_eq!(screen(&t), "abcdef|ghijkl|mnopqr|stuvwx", "{seq:?}");
+        }
+    }
+
+    #[test]
+    fn selective_erase_keeps_protected_cells() {
+        // DEC STD 070 DECSED/DECSEL with DECSCA: protected cells stay; ED
+        // and EL erase them anyway.
+        let (mut p, mut t) = st(6, 2, "ab");
+        t.cursor.pen.protected = true;
+        p.advance(&mut t, b"cd");
+        t.cursor.pen.protected = false;
+        p.advance(&mut t, b"ef");
+        p.advance(&mut t, b"\x1b[?2K");
+        assert_eq!(screen(&t), "  cd|");
+        p.advance(&mut t, b"\x1b[?2J");
+        assert_eq!(screen(&t), "  cd|");
+        p.advance(&mut t, b"\x1b[1;4H\x1b[?1K");
+        assert_eq!(screen(&t), "  cd|");
+        p.advance(&mut t, b"\x1b[2K");
+        assert_eq!(screen(&t), "|");
+    }
+
+    #[test]
+    fn decsed_3_is_not_erase_saved_lines() {
+        let (mut p, mut t) = st(3, 2, "a\r\nb\r\nc");
+        assert_eq!(t.primary.history_len(), 1);
+        p.advance(&mut t, b"\x1b[?3J");
+        assert_eq!(t.primary.history_len(), 1);
+    }
+
+    #[test]
+    fn erase_uses_background_colour() {
+        // BCE (spec 5 "Styles"): erased cells carry the pen background only.
+        let (mut p, mut t) = st(4, 1, "abcd");
+        t.cursor.pen.style.bg = crate::grid::Color::Palette(4);
+        t.cursor.pen.style.attributes.bold = true;
+        p.advance(&mut t, b"\x1b[1;2H\x1b[K");
+        let g = t.grid();
+        let s = g.styles().get(g.cell_at(0, 3).unwrap().style_id());
+        assert_eq!(s.bg, crate::grid::Color::Palette(4));
+        assert!(!s.attributes.bold);
+        let s0 = g.styles().get(g.cell_at(0, 0).unwrap().style_id());
+        assert_eq!(*s0, crate::grid::Style::DEFAULT);
+    }
+
+    #[test]
+    fn style_ids_stay_valid_across_collections() {
+        // Spec "Styles": the executor keeps at most the pen id across grid
+        // calls and re-validates it, so a collection never leaves a cell
+        // with a dead id.
+        let (mut p, mut t) = st(8, 2, "");
+        for i in 0..20_000u32 {
+            t.cursor.pen.style.fg = crate::grid::Color::Rgb((i & 0xff) as u8, (i >> 8) as u8, 1);
+            t.cursor.pen.style.bg = crate::grid::Color::Palette((i % 7) as u8);
+            p.advance(&mut t, b"x\x1b[K\x1b[@\n");
+        }
+        t.primary.check().unwrap();
+    }
+}

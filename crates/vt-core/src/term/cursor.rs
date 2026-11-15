@@ -530,3 +530,300 @@ impl TermState {
 pub(super) fn default_pen() -> Pen {
     Pen::default()
 }
+
+#[cfg(test)]
+mod tests {
+    //! Margin, origin-mode and reverse-wrap behaviour. The DECSTBM, DECSLRM
+    //! and DECSET setters belong to WP-term-b, so these tests set the state
+    //! fields directly.
+
+    use super::super::{Mode, TermState};
+    use crate::config::Config;
+    use crate::grid::Size;
+    use crate::input::{MouseEncoding, MouseTracking};
+    use crate::parser::Parser;
+
+    fn st(cols: u16, rows: u16) -> (Parser, TermState) {
+        let mut config = Config {
+            size: Size::new(cols, rows),
+            ..Config::default()
+        }
+        .sanitized();
+        config.reports.rectangle_checksum = true;
+        (
+            Parser::new(&config.limits, config.c1),
+            TermState::new(config),
+        )
+    }
+
+    /// Margins rows 2..=5 (1-based 3..6), columns 3..=6, DECLRMM on.
+    fn region(t: &mut TermState) {
+        t.margins.top = 2;
+        t.margins.bottom = 5;
+        t.margins.left = 3;
+        t.margins.right = 6;
+        t.modes.set(Mode::Dec(69), true);
+    }
+
+    fn pos(t: &TermState) -> (u16, u16) {
+        (t.cursor.row, t.cursor.col)
+    }
+
+    fn feed(p: &mut Parser, t: &mut TermState, s: &str) {
+        p.advance(t, s.as_bytes());
+    }
+
+    fn take(t: &mut TermState) -> String {
+        String::from_utf8_lossy(&std::mem::take(&mut t.replies)).into_owned()
+    }
+
+    fn text(t: &TermState, row: u16) -> String {
+        t.grid()
+            .active_row(row)
+            .unwrap()
+            .text()
+            .trim_end()
+            .to_owned()
+    }
+
+    #[test]
+    fn relative_motion_stops_at_margins_from_inside() {
+        // DEC STD 070 / VT510 CUU, CUD, CUF, CUB: inside the region the
+        // margins stop the cursor.
+        let cases: &[(&str, (u16, u16))] = &[
+            ("\x1b[99A", (2, 4)),
+            ("\x1b[99B", (5, 4)),
+            ("\x1b[99C", (3, 6)),
+            ("\x1b[99D", (3, 3)),
+            ("\x1b[99E", (5, 3)),
+            ("\x1b[99F", (2, 3)),
+            ("\x1b[99e", (5, 4)),
+            ("\x1b[99a", (3, 6)),
+            ("\r", (3, 3)),
+            ("\x1b[99Z", (3, 3)),
+            ("\x1b[99I", (3, 6)),
+        ];
+        for (seq, want) in cases {
+            let (mut p, mut t) = st(10, 8);
+            region(&mut t);
+            feed(&mut p, &mut t, &format!("\x1b[4;5H{seq}"));
+            assert_eq!(pos(&t), *want, "{seq:?}");
+        }
+    }
+
+    #[test]
+    fn relative_motion_outside_region_uses_screen_edges() {
+        let cases: &[(&str, (u16, u16))] = &[
+            // Above the region CUD still meets the bottom margin, below it
+            // CUU meets the top margin (the margin lies in the path).
+            ("\x1b[1;1H\x1b[99B", (5, 0)),
+            ("\x1b[8;1H\x1b[99A", (2, 0)),
+            // Above the region CUU and below it CUD reach the screen edge.
+            ("\x1b[2;1H\x1b[99A", (0, 0)),
+            ("\x1b[7;1H\x1b[99B", (7, 0)),
+            // The same horizontally.
+            ("\x1b[1;9H\x1b[99D", (0, 3)),
+            ("\x1b[1;1H\x1b[99C", (0, 6)),
+            ("\x1b[1;2H\x1b[99D", (0, 0)),
+            ("\x1b[1;9H\x1b[99C", (0, 9)),
+            // CR left of the left margin goes to column 0.
+            ("\x1b[1;2H\r", (0, 0)),
+            // Right of the left margin but outside the region rows: still
+            // the left margin (xterm ctlseqs).
+            ("\x1b[1;9H\r", (0, 3)),
+        ];
+        for (seq, want) in cases {
+            let (mut p, mut t) = st(10, 8);
+            region(&mut t);
+            feed(&mut p, &mut t, seq);
+            assert_eq!(pos(&t), *want, "{seq:?}");
+        }
+    }
+
+    #[test]
+    fn origin_mode_positions_are_relative_and_confined() {
+        // DEC STD 070 DECOM: CUP/HVP/CHA/HPA/VPA relative to the margins,
+        // confined to the region; CPR and DECXCPR report relative.
+        let (mut p, mut t) = st(10, 8);
+        region(&mut t);
+        t.modes.set(Mode::Dec(6), true);
+        feed(&mut p, &mut t, "\x1b[H");
+        assert_eq!(pos(&t), (2, 3));
+        feed(&mut p, &mut t, "\x1b[2;3H");
+        assert_eq!(pos(&t), (3, 5));
+        feed(&mut p, &mut t, "\x1b[99;99H");
+        assert_eq!(pos(&t), (5, 6));
+        feed(&mut p, &mut t, "\x1b[2G\x1b[1d");
+        assert_eq!(pos(&t), (2, 4));
+        feed(&mut p, &mut t, "\x1b[6n\x1b[?6n");
+        assert_eq!(take(&mut t), "\x1b[1;2R\x1b[?1;2R");
+    }
+
+    #[test]
+    fn decrqcra_is_relative_under_origin_mode() {
+        let (mut p, mut t) = st(10, 8);
+        feed(&mut p, &mut t, "\x1b[3;4HX");
+        region(&mut t);
+        t.modes.set(Mode::Dec(6), true);
+        feed(&mut p, &mut t, "\x1b[1;1;1;1;1;1*y");
+        assert_eq!(take(&mut t), "\x1bP1!~FFA8\x1b\\");
+    }
+
+    #[test]
+    fn index_scrolls_only_inside_region() {
+        // IND at the bottom margin scrolls the region; below it, no scroll.
+        let (mut p, mut t) = st(10, 8);
+        feed(&mut p, &mut t, "\x1b[3;1Ha\x1b[6;1Hb\x1b[8;1Hc");
+        t.margins.top = 2;
+        t.margins.bottom = 5;
+        feed(&mut p, &mut t, "\x1b[6;1H\x1bD");
+        assert_eq!(text(&t, 2), "");
+        assert_eq!(text(&t, 4), "b");
+        assert_eq!(pos(&t), (5, 0));
+        feed(&mut p, &mut t, "\x1b[8;1H\x1bD");
+        assert_eq!(text(&t, 7), "c");
+        assert_eq!(pos(&t), (7, 0));
+        // RI at the top margin scrolls down.
+        feed(&mut p, &mut t, "\x1b[3;1H\x1bM");
+        assert_eq!(text(&t, 5), "b");
+        assert_eq!(t.primary.history_len(), 0);
+    }
+
+    #[test]
+    fn index_outside_left_right_margins_does_not_scroll() {
+        let (mut p, mut t) = st(10, 4);
+        feed(&mut p, &mut t, "a");
+        region(&mut t);
+        t.margins.top = 0;
+        t.margins.bottom = 3;
+        feed(&mut p, &mut t, "\x1b[4;1H\n");
+        assert_eq!(text(&t, 0), "a");
+        assert_eq!(pos(&t), (3, 0));
+    }
+
+    #[test]
+    fn reverse_wraparound() {
+        // xterm mode 45 (with DECAWM): BS at the left edge continues at the
+        // right edge of the row above; mode 1045 wraps top to bottom.
+        let (mut p, mut t) = st(5, 3);
+        t.modes.set(Mode::Dec(45), true);
+        feed(&mut p, &mut t, "\x1b[2;1H\x08");
+        assert_eq!(pos(&t), (0, 4));
+        feed(&mut p, &mut t, "\x1b[1;1H\x08");
+        assert_eq!(pos(&t), (0, 0));
+        t.modes.set(Mode::Dec(1045), true);
+        feed(&mut p, &mut t, "\x1b[1;1H\x08");
+        assert_eq!(pos(&t), (2, 4));
+        feed(&mut p, &mut t, "\x1b[2;2H\x1b[6D");
+        assert_eq!(pos(&t), (0, 0));
+        feed(&mut p, &mut t, "\x1b[2;2H\x1b[7D");
+        assert_eq!(pos(&t), (2, 4));
+        // A huge count terminates.
+        feed(&mut p, &mut t, "\x1b[65535D");
+        assert!(t.cursor.row < 3);
+        // Without DECAWM there is no reverse wrap.
+        t.modes.set(Mode::Dec(7), false);
+        feed(&mut p, &mut t, "\x1b[2;1H\x08");
+        assert_eq!(pos(&t), (1, 0));
+    }
+
+    #[test]
+    fn decsc_saves_origin_mode_and_decrc_restores_it() {
+        let (mut p, mut t) = st(10, 8);
+        region(&mut t);
+        t.modes.set(Mode::Dec(6), true);
+        feed(&mut p, &mut t, "\x1b[2;2H\x1b7");
+        t.modes.set(Mode::Dec(6), false);
+        feed(&mut p, &mut t, "\x1b[H\x1b8");
+        assert!(t.modes.get(Mode::Dec(6)));
+        assert_eq!(pos(&t), (3, 4));
+    }
+
+    #[test]
+    fn decsc_slots_are_per_screen() {
+        let (mut p, mut t) = st(10, 8);
+        feed(&mut p, &mut t, "\x1b[2;2H\x1b7");
+        t.alternate = Some(crate::grid::Grid::new(
+            crate::grid::Screen::Alternate,
+            Size::new(10, 8),
+        ));
+        t.active = crate::grid::Screen::Alternate;
+        feed(&mut p, &mut t, "\x1b[5;5H\x1b8");
+        assert_eq!(pos(&t), (0, 0), "alternate slot is empty");
+    }
+
+    #[test]
+    fn decbi_decfi_scroll_inside_margins() {
+        // VT510 DECBI/DECFI with margins: only the region's columns move.
+        let (mut p, mut t) = st(10, 3);
+        feed(&mut p, &mut t, "abcdefghij");
+        region(&mut t);
+        t.margins.top = 0;
+        t.margins.bottom = 2;
+        feed(&mut p, &mut t, "\x1b[1;4H\x1b6");
+        assert_eq!(text(&t, 0), "abc defhij");
+        feed(&mut p, &mut t, "\x1b[1;7H\x1b9");
+        assert_eq!(text(&t, 0), "abcdef hij");
+    }
+
+    #[test]
+    fn mouse_mode_last_set_wins() {
+        // xterm ctlseqs "Mouse Tracking": the modes are alternatives.
+        let (_, mut t) = st(10, 3);
+        for (m, on) in [(1000, true), (1002, true)] {
+            t.modes.set(Mode::Dec(m), on);
+            t.mouse_mode_changed(m, on);
+        }
+        assert_eq!(t.input_modes().mouse_tracking, MouseTracking::ButtonEvent);
+        // Resetting a mode that is not the winner changes nothing.
+        t.modes.set(Mode::Dec(1000), false);
+        t.mouse_mode_changed(1000, false);
+        assert_eq!(t.input_modes().mouse_tracking, MouseTracking::ButtonEvent);
+        // Resetting the winner falls back to what is still set.
+        t.modes.set(Mode::Dec(9), true);
+        t.mouse_mode_changed(9, true);
+        t.modes.set(Mode::Dec(1003), true);
+        t.mouse_mode_changed(1003, true);
+        t.modes.set(Mode::Dec(1003), false);
+        t.mouse_mode_changed(1003, false);
+        assert_eq!(t.input_modes().mouse_tracking, MouseTracking::ButtonEvent);
+        for m in [1002, 9] {
+            t.modes.set(Mode::Dec(m), false);
+            t.mouse_mode_changed(m, false);
+        }
+        assert_eq!(t.input_modes().mouse_tracking, MouseTracking::Off);
+        for (m, e) in [
+            (1005, MouseEncoding::Utf8),
+            (1006, MouseEncoding::Sgr),
+            (1015, MouseEncoding::Urxvt),
+            (1016, MouseEncoding::SgrPixels),
+        ] {
+            t.modes.set(Mode::Dec(m), true);
+            t.mouse_mode_changed(m, true);
+            assert_eq!(t.input_modes().mouse_encoding, e);
+        }
+        t.modes.set(Mode::Dec(1016), false);
+        t.mouse_mode_changed(1016, false);
+        assert_eq!(t.input_modes().mouse_encoding, MouseEncoding::Urxvt);
+        t.full_reset();
+        assert_eq!(t.input_modes().mouse_encoding, MouseEncoding::Default);
+    }
+
+    #[test]
+    fn invalid_margins_are_clamped() {
+        // Margins written by another handler are never trusted.
+        let (mut p, mut t) = st(5, 3);
+        t.margins.top = 9;
+        t.margins.bottom = 7;
+        t.margins.left = 60;
+        t.margins.right = 40;
+        t.modes.set(Mode::Dec(69), true);
+        t.modes.set(Mode::Dec(6), true);
+        feed(
+            &mut p,
+            &mut t,
+            "\x1b[H\x1b[9B\x1b[9C\nabc\x1b[L\x1b[M\x1b[@\x1b[P\x1b[S\x1b[T\x1b6\x1b9\x1b[6n",
+        );
+        assert!(t.cursor.row < 3 && t.cursor.col < 5);
+    }
+}

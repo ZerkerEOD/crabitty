@@ -192,3 +192,38 @@ impl TermState {
         self.emit(Event::InputModesChanged);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Mode, TermState};
+    use crate::config::Config;
+    use crate::grid::Size;
+    use crate::parser::{Parser, ParserMode};
+
+    #[test]
+    fn vt52_mode_functions() {
+        // VT100 User Guide, VT52 compatible mode. DECANM reset belongs to
+        // WP-term-b; the parser and the mode are set directly here.
+        let config = Config {
+            size: Size::new(10, 4),
+            ..Config::default()
+        };
+        let mut p = Parser::new(&config.limits, config.c1);
+        let mut t = TermState::new(config);
+        p.advance(&mut t, b"abcdef\r\nghij");
+        t.modes.set(Mode::Dec(2), false);
+        p.set_mode(ParserMode::Vt52);
+        p.advance(&mut t, b"\x1bH\x1bB\x1bC\x1bK");
+        assert_eq!((t.cursor.row, t.cursor.col), (1, 1));
+        assert_eq!(t.primary.active_row(1).unwrap().text().trim_end(), "g");
+        p.advance(&mut t, b"\x1bY\x22\x25X\x1bA\x1bD\x1bJ");
+        assert_eq!((t.cursor.row, t.cursor.col), (1, 5));
+        assert_eq!(t.primary.active_row(2).unwrap().text().trim_end(), "");
+        p.advance(&mut t, b"\x1bZ\x1b=");
+        assert_eq!(t.replies, b"\x1b/Z");
+        assert!(t.modes.get(Mode::Dec(66)));
+        p.advance(&mut t, b"\x1b<");
+        assert!(t.modes.get(Mode::Dec(2)));
+        assert_eq!(p.mode(), ParserMode::Ansi);
+    }
+}
