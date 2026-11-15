@@ -213,7 +213,7 @@ fn readback_follows_the_frame_size() {
 }
 
 /// GPU time of a full 200 by 60 frame (ADR 0117 context). Run with
-/// `cargo test -p hermitty-render-wgpu --release -- --ignored --nocapture measure`.
+/// `cargo test --release -- --ignored --nocapture measure` in crates/render-wgpu.
 #[test]
 #[ignore = "measurement; run explicitly"]
 fn measure_full_frame() {

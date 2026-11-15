@@ -1,6 +1,6 @@
 //! Synthetic frames shared by the image tests of the three backends.
 //!
-//! Test-only. Compiled into the `hermitty-render` unit tests (soft-backend
+//! Test-only. Compiled into the render crate's unit tests (soft-backend
 //! goldens) and included by path into the `render-gl` and `render-wgpu`
 //! tests, which compare their GPU output with the soft backend's. The
 //! including module must have `Frame`, `Pass`, `AtlasUpload`,

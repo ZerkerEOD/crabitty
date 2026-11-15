@@ -1,6 +1,6 @@
 //! Soft-backend semantics and image goldens (renderer spec sections 5.6 and
 //! 13.2). Goldens live in `src/soft/goldens/`; regenerate them with
-//! `RENDER_BLESS=1 cargo test -p hermitty-render soft::` after an intended
+//! `RENDER_BLESS=1 cargo test soft::` in crates/render after an intended
 //! change, and inspect every changed PNG before committing.
 
 use super::scenes::{self, OwnedFrame, OwnedPass, glyph, pm, rect, shape};

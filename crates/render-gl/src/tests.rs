@@ -146,6 +146,10 @@ fn draws_into_the_given_viewport_of_the_given_framebuffer() {
     }
     let d = scenes::diff(&soft, &crop);
     assert!(d.within_tolerance(), "{d:?}");
+    // The binding the draw left is what `current_target` reports.
+    let t = backend.current_target();
+    assert_eq!(t.framebuffer, Some(fbo.fb));
+    assert_eq!(t.viewport, [vx, vy, w as i32, h as i32]);
     // Nothing outside the viewport was touched (the FBO starts zeroed).
     assert!(full.pixels[..4 * fw as usize * top].iter().all(|b| *b == 0));
     assert_eq!(&full.pixels[(top * fw as usize) * 4..][..4], &[0, 0, 0, 0]);
@@ -234,7 +238,7 @@ fn caps_report_the_device_limit() {
 }
 
 /// GPU time of a full 200 by 60 frame (ADR 0117 context). Run with
-/// `cargo test -p hermitty-render-gl --release -- --ignored --nocapture measure`.
+/// `cargo test --release -- --ignored --nocapture measure` in crates/render-gl.
 #[test]
 #[ignore = "measurement; run explicitly"]
 fn measure_full_frame() {

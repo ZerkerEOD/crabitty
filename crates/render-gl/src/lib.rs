@@ -34,7 +34,7 @@ use gl::{Attribute, Gl, Program, TexFormat};
 /// Largest atlas page edge the renderer asks for (spec 5.2).
 const ATLAS_LIMIT: u32 = 4096;
 
-/// Bytes per instance (both kinds; asserted by `hermitty-render`).
+/// Bytes per instance (both kinds; asserted by the render crate).
 const STRIDE: i32 = 32;
 
 /// `GL_CONTEXT_LOST` (GLES 3.2, `KHR_robustness`).
@@ -210,6 +210,20 @@ impl GlBackend {
             g.get_string(glow::RENDERER),
             g.get_string(glow::VERSION)
         )
+    }
+
+    /// The target as the context owner set it up: the currently bound draw
+    /// framebuffer and viewport. GtkGLArea binds its framebuffer before
+    /// emitting `render` (GTK docs), so the shell can call this at the start
+    /// of its render handler instead of querying GL itself. Whether GTK also
+    /// sets the viewport to the area's size is not verified here; the shell
+    /// should compare it with the size it expects (work package L).
+    pub fn current_target(&self) -> GlTarget {
+        let (framebuffer, viewport) = Gl::new(&self.gl).draw_binding();
+        GlTarget {
+            framebuffer,
+            viewport,
+        }
     }
 
     /// Waits until the GPU has finished every command issued so far

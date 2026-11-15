@@ -35,7 +35,7 @@ pub use surface::SurfaceTarget;
 /// Largest atlas page edge the renderer asks for (spec 5.2).
 const ATLAS_LIMIT: u32 = 4096;
 
-/// Bytes per instance (both kinds; asserted by `hermitty-render`).
+/// Bytes per instance (both kinds; asserted by the render crate).
 const STRIDE: u64 = 32;
 
 /// The shared shader source.

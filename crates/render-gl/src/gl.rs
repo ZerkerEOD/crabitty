@@ -99,6 +99,23 @@ impl<'a> Gl<'a> {
         unsafe { self.ctx.get_parameter_i32(pname) }
     }
 
+    /// The framebuffer bound for drawing (`None` for the default one) and
+    /// the viewport, as the context owner left them.
+    pub fn draw_binding(&self) -> (Option<glow::NativeFramebuffer>, [i32; 4]) {
+        let mut vp = [0i32; 4];
+        // SAFETY: context current; GL_VIEWPORT writes exactly four
+        // integers into the four-element slice glow passes; the
+        // framebuffer query returns one name (0 maps to `None`).
+        unsafe {
+            self.ctx.get_parameter_i32_slice(glow::VIEWPORT, &mut vp);
+            (
+                self.ctx
+                    .get_parameter_framebuffer(glow::DRAW_FRAMEBUFFER_BINDING),
+                vp,
+            )
+        }
+    }
+
     /// `glGetString`.
     pub fn get_string(&self, pname: u32) -> String {
         // SAFETY: context current; glow copies the returned C string.
