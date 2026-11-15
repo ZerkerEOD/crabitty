@@ -1,0 +1,2280 @@
+# esctest2 expected-failure ratchet (ADR 0118; spec docs/specs/vt-core.md section 13).
+#
+# A run fails if a test that is NOT listed here fails or times out. A listed
+# test that passes must be removed (the list only shrinks). Every entry has a
+# reason; an entry that records a decision (not just "not implemented yet")
+# also needs `spec`, the specification section that justifies it.
+#
+# Regenerate after a vt-core change with:
+#   cargo run -p hermitty-vt-conformance -- esctest --engine vt-core --update-expect
+
+engine = "vt-core"
+commit = "2798f12149a19c3295e9b4853ab2da4b2eff1b2b"
+
+[[fail]]
+test = "APCTests.test_APC_8bit"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "APCTests.test_APC_Basic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "BSTests.test_BS_AfterNoWrappedInlines"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "BSTests.test_BS_AfterOneWrappedInline"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "BSTests.test_BS_Basic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "BSTests.test_BS_CursorStartsInDoWrapPosition"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "BSTests.test_BS_InitialReverseWraparound"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "BSTests.test_BS_MovesLeftWhenLeftOfLeftMargin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "BSTests.test_BS_NoWrapByDefault"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "BSTests.test_BS_ReverseWrapGoesToBottom"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "BSTests.test_BS_ReverseWrapRequiresDECAWM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "BSTests.test_BS_ReverseWrapStartingInDoWrapPosition"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "BSTests.test_BS_ReverseWrapWithLeftRight"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "BSTests.test_BS_ReversewrapFromLeftEdgeToRightMargin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "BSTests.test_BS_StopsAtLeftMargin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "BSTests.test_BS_StopsAtOrigin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "BSTests.test_BS_WrapsInWraparoundMode"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CBTTests.test_CBT_ExplicitParameter"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CBTTests.test_CBT_IgnoresRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CBTTests.test_CBT_OneTabStopByDefault"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CBTTests.test_CBT_StopsAtLeftEdge"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CHATests.test_CHA_DefaultParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CHATests.test_CHA_ExplicitParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CHATests.test_CHA_IgnoresScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CHATests.test_CHA_OutOfBoundsLarge"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CHATests.test_CHA_RespectsOriginMode"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CHATests.test_CHA_ZeroParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CHTTests.test_CHT_ExplicitParameter"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CHTTests.test_CHT_IgnoresScrollingRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CHTTests.test_CHT_OneTabStopByDefault"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CNLTests.test_CNL_DefaultParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CNLTests.test_CNL_ExplicitParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CNLTests.test_CNL_StopsAtBottomLine"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CNLTests.test_CNL_StopsAtBottomLineWhenBegunBelowScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CNLTests.test_CNL_StopsAtBottomMarginInScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CPLTests.test_CPL_DefaultParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CPLTests.test_CPL_ExplicitParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CPLTests.test_CPL_StopsAtTopLine"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CPLTests.test_CPL_StopsAtTopLineWhenBegunAboveScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CPLTests.test_CPL_StopsAtTopMarginInScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CRTests.test_CR_Basic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CRTests.test_CR_MovesToLeftMarginWhenLeftOfLeftMarginInOriginMode"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CRTests.test_CR_MovesToLeftMarginWhenRightOfLeftMargin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CRTests.test_CR_MovesToLeftOfScreenWhenLeftOfLeftMargin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CRTests.test_CR_StaysPutWhenAtLeftMargin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUBTests.test_CUB_AfterNoWrappedInlines"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUBTests.test_CUB_AfterOneWrappedInline"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUBTests.test_CUB_DefaultParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUBTests.test_CUB_ExplicitParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUBTests.test_CUB_StopsAtLeftEdge"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUBTests.test_CUB_StopsAtLeftEdgeWhenBegunLeftOfScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUBTests.test_CUB_StopsAtLeftMarginInScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUDTests.test_CUD_DefaultParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUDTests.test_CUD_ExplicitParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUDTests.test_CUD_StopsAtBottomLine"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUDTests.test_CUD_StopsAtBottomLineWhenBegunBelowScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUDTests.test_CUD_StopsAtBottomMarginInScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUFTests.test_CUF_DefaultParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUFTests.test_CUF_ExplicitParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUFTests.test_CUF_StopsAtRightEdgeWhenBegunRightOfScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUFTests.test_CUF_StopsAtRightMarginInScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUFTests.test_CUF_StopsAtRightSide"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUPTests.test_CUP_ColumnOnly"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUPTests.test_CUP_DefaultParams"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUPTests.test_CUP_OutOfBoundsParams"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUPTests.test_CUP_RespectsOriginMode"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUPTests.test_CUP_RowOnly"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUPTests.test_CUP_ZeroIsTreatedAsOne"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUUTests.test_CUU_DefaultParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUUTests.test_CUU_ExplicitParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUUTests.test_CUU_StopsAtTopLine"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUUTests.test_CUU_StopsAtTopLineWhenBegunAboveScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "CUUTests.test_CUU_StopsAtTopMarginInScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeColorTests.test_ChangeColor_CIELab"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeColorTests.test_ChangeColor_CIELuv"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeColorTests.test_ChangeColor_CIEXYZ"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeColorTests.test_ChangeColor_CIEuvY"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeColorTests.test_ChangeColor_CIExyY"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeColorTests.test_ChangeColor_Hash12"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeColorTests.test_ChangeColor_Hash3"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeColorTests.test_ChangeColor_Hash6"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeColorTests.test_ChangeColor_Hash9"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeColorTests.test_ChangeColor_Multiple"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeColorTests.test_ChangeColor_RGB"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeColorTests.test_ChangeColor_RGBI"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeColorTests.test_ChangeColor_TekHVC"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeDynamicColorTests.test_ChangeDynamicColor_CIELab"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeDynamicColorTests.test_ChangeDynamicColor_CIELuv"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeDynamicColorTests.test_ChangeDynamicColor_CIEXYZ"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeDynamicColorTests.test_ChangeDynamicColor_CIEuvY"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeDynamicColorTests.test_ChangeDynamicColor_CIExyY"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeDynamicColorTests.test_ChangeDynamicColor_Hash12"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeDynamicColorTests.test_ChangeDynamicColor_Hash3"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeDynamicColorTests.test_ChangeDynamicColor_Hash6"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeDynamicColorTests.test_ChangeDynamicColor_Hash9"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeDynamicColorTests.test_ChangeDynamicColor_Multiple"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeDynamicColorTests.test_ChangeDynamicColor_RGB"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeDynamicColorTests.test_ChangeDynamicColor_RGBI"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeDynamicColorTests.test_ChangeDynamicColor_TekHVC"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeSpecialColorTests.test_ChangeSpecialColor_CIELab"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeSpecialColorTests.test_ChangeSpecialColor_CIELuv"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeSpecialColorTests.test_ChangeSpecialColor_CIEXYZ"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeSpecialColorTests.test_ChangeSpecialColor_CIEuvY"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeSpecialColorTests.test_ChangeSpecialColor_CIExyY"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeSpecialColorTests.test_ChangeSpecialColor_Hash12"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeSpecialColorTests.test_ChangeSpecialColor_Hash3"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeSpecialColorTests.test_ChangeSpecialColor_Hash6"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeSpecialColorTests.test_ChangeSpecialColor_Hash9"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeSpecialColorTests.test_ChangeSpecialColor_Multiple"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeSpecialColorTests.test_ChangeSpecialColor_Multiple2"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeSpecialColorTests.test_ChangeSpecialColor_RGB"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeSpecialColorTests.test_ChangeSpecialColor_RGBI"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ChangeSpecialColorTests.test_ChangeSpecialColor_TekHVC"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DA2Tests.test_DA2_0"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DA2Tests.test_DA2_NoParameter"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DATests.test_DA_0"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DATests.test_DA_NoParameter"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DCHTests.test_DCH_DefaultParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DCHTests.test_DCH_DeleteAllWithMargins"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DCHTests.test_DCH_DoesNothingOutsideLeftRightMargin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DCHTests.test_DCH_ExplicitParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DCHTests.test_DCH_RespectsMargins"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DCHTests.test_DCH_WorksOutsideTopBottomMargin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DCSTests.test_DCS_Unrecognized"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECALNTests.test_DECALN_ClearsMargins"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECALNTests.test_DECALN_FillsScreen"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECALNTests.test_DECALN_MovesCursorHome"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECBITests.test_DECBI_Basic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECBITests.test_DECBI_LeftOfMargin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECBITests.test_DECBI_NoWrapOnLeftEdge"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECBITests.test_DECBI_Scrolls"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECBITests.test_DECBI_WholeScreenScrolls"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECCRATests.test_DECCRA_cursorDoesNotMove"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECCRATests.test_DECCRA_defaultValuesInDest"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECCRATests.test_DECCRA_defaultValuesInSource"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECCRATests.test_DECCRA_destinationPartiallyOffscreen"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECCRATests.test_DECCRA_ignoresMargins"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECCRATests.test_DECCRA_invalidSourceRectDoesNothing"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECCRATests.test_DECCRA_nonOverlappingSourceAndDest"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECCRATests.test_DECCRA_overlappingSourceAndDest"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECCRATests.test_DECCRA_overlyLargeSourceClippedToScreenSize"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECCRATests.test_DECCRA_respectsOriginMode"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECDCTests.test_DECDC_CursorWithinTopBottom"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECDCTests.test_DECDC_DefaultParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECDCTests.test_DECDC_DeleteAll"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECDCTests.test_DECDC_DeleteAllWithLeftRightMargins"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECDCTests.test_DECDC_DeleteWithLeftRightMargins"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECDCTests.test_DECDC_ExplicitParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECDCTests.test_DECDC_IsNoOpWhenCursorBeginsOutsideScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECDSRTests.test_DECDSR_DECCKSR"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECDSRTests.test_DECDSR_DECMSR"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECDSRTests.test_DECDSR_DECXCPR"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECDSRTests.test_DECDSR_DSRDECLocatorStatus"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECDSRTests.test_DECDSR_DSRDataIntegrity"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECDSRTests.test_DECDSR_DSRKeyboard"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECDSRTests.test_DECDSR_DSRMultipleSessionStatus"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECDSRTests.test_DECDSR_DSRPrinterPort"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECDSRTests.test_DECDSR_DSRUDKLocked"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECDSRTests.test_DECDSR_LocatorType"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECERATests.test_DECERA_basic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECERATests.test_DECERA_cursorDoesNotMove"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECERATests.test_DECERA_defaultArgs"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECERATests.test_DECERA_ignoresMargins"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECERATests.test_DECERA_invalidRectDoesNothing"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECERATests.test_DECERA_overlyLargeSourceClippedToScreenSize"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECERATests.test_DECERA_respectsOriginMode"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECFITests.test_DECFI_Basic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECFITests.test_DECFI_NoWrapOnRightEdge"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECFITests.test_DECFI_RightOfMargin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECFITests.test_DECFI_Scrolls"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECFITests.test_DECFI_WholeScreenScrolls"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECFRATests.test_DECFRA_basic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECFRATests.test_DECFRA_cursorDoesNotMove"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECFRATests.test_DECFRA_defaultArgs"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECFRATests.test_DECFRA_ignoresMargins"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECFRATests.test_DECFRA_invalidRectDoesNothing"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECFRATests.test_DECFRA_overlyLargeSourceClippedToScreenSize"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECFRATests.test_DECFRA_respectsOriginMode"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECICTests.test_DECIC_CursorWithinTopBottom"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECICTests.test_DECIC_DefaultParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECICTests.test_DECIC_ExplicitParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECICTests.test_DECIC_IsNoOpWhenCursorBeginsOutsideScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECICTests.test_DECIC_ScrollEntirelyOffRightEdge"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECICTests.test_DECIC_ScrollOffRightEdge"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECICTests.test_DECIC_ScrollOffRightMarginInScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECIDTests.test_DECID_8bit"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECIDTests.test_DECID_Basic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRCTests.test_SaveRestoreCursor_AltVsMain"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRCTests.test_SaveRestoreCursor_Basic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRCTests.test_SaveRestoreCursor_InsertNotAffected"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRCTests.test_SaveRestoreCursor_MoveToHomeWhenNotSaved"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRCTests.test_SaveRestoreCursor_Protection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRCTests.test_SaveRestoreCursor_Reset"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRCTests.test_SaveRestoreCursor_ResetsOriginMode"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRCTests.test_SaveRestoreCursor_ReverseWrapNotAffected"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRCTests.test_SaveRestoreCursor_WorksInLRM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRCTests.test_SaveRestoreCursor_Wrap"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_ANSI_EBM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_ANSI_FEAM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_ANSI_FETM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_ANSI_GATM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_ANSI_HEM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_ANSI_IRM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_ANSI_KAM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_ANSI_LNM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_ANSI_MATM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_ANSI_PUM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_ANSI_SATM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_ANSI_SRM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_ANSI_SRTM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_ANSI_TSM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_ANSI_TTM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_ANSI_VEM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECAAM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECARM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECARSM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECAWM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECBKM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECCANSM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECCKM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECCOLM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECCRTSM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECESKM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECHCCM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECHDPXM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECHEBM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECHEM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECKBUM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECKPM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECLRMM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECMCM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECNAKB"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECNCSM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECNKM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECNRCM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECNULM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECOM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECOSCNM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECPCCM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECPEX"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECPFF"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECRLCM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECRLM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECSCLM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECSCNM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECTCEM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECVCCM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQMTests.test_DECRQM_DEC_DECXRLM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQSSTests.test_DECRQSS_DECELF"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQSSTests.test_DECRQSS_DECLFKC"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQSSTests.test_DECRQSS_DECSACE"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQSSTests.test_DECRQSS_DECSASD"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQSSTests.test_DECRQSS_DECSCA"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQSSTests.test_DECRQSS_DECSCL"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQSSTests.test_DECRQSS_DECSCUSR"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQSSTests.test_DECRQSS_DECSLPP"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQSSTests.test_DECRQSS_DECSLRM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQSSTests.test_DECRQSS_DECSMKR"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQSSTests.test_DECRQSS_DECSNLS"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQSSTests.test_DECRQSS_DECSSDT"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQSSTests.test_DECRQSS_DECSTBM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECRQSSTests.test_DECRQSS_SGR"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSCLTests.test_DECSCL_Level2DoesntSupportDECRQM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSCLTests.test_DECSCL_Level4_SupportsDECSLRMDoesntSupportDECNCSM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSCLTests.test_DECSCL_Level5_SupportsDECNCSM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSCLTests.test_DECSCL_RISOnChange"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSCLTests.test_DSCSCL_Level2Supports7BitControls"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSCLTests.test_DSCSCL_Level3_SupportsDECRQMDoesntSupportDECSLRM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSEDTests.test_DECSED_0"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSEDTests.test_DECSED_0_Protection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSEDTests.test_DECSED_0_WithScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSEDTests.test_DECSED_0_WithScrollRegion_Protection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSEDTests.test_DECSED_1"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSEDTests.test_DECSED_1_Protection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSEDTests.test_DECSED_1_WithScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSEDTests.test_DECSED_1_WithScrollRegion_Protection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSEDTests.test_DECSED_2"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSEDTests.test_DECSED_2_Protection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSEDTests.test_DECSED_2_WithScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSEDTests.test_DECSED_2_WithScrollRegion_Protection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSEDTests.test_DECSED_3"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSEDTests.test_DECSED_3_Protection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSEDTests.test_DECSED_DECSCA_2"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSEDTests.test_DECSED_Default"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSEDTests.test_DECSED_Default_Protection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSEDTests.test_DECSED_doesNotRespectISOProtect"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSELTests.test_DECSEL_0"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSELTests.test_DECSEL_0_Protection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSELTests.test_DECSEL_1"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSELTests.test_DECSEL_1_Protection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSELTests.test_DECSEL_2"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSELTests.test_DECSEL_2_Protection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSELTests.test_DECSEL_Default"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSELTests.test_DECSEL_Default_Protection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSELTests.test_DECSEL_IgnoresScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSELTests.test_DECSEL_IgnoresScrollRegion_Protection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSELTests.test_DECSEL_doesNotRespectISOProtect"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSERATests.test_DECSERA_basic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSERATests.test_DECSERA_cursorDoesNotMove"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSERATests.test_DECSERA_defaultArgs"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSERATests.test_DECSERA_doesNotRespectISOProtect"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSERATests.test_DECSERA_ignoresMargins"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSERATests.test_DECSERA_invalidRectDoesNothing"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSERATests.test_DECSERA_overlyLargeSourceClippedToScreenSize"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSERATests.test_DECSERA_respectsOriginMode"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_ALTBUF"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_Allow80To132"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_DECAWM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_DECAWM_CursorAtRightMargin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_DECAWM_NoLineWrapOnTabWithLeftRightMargin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_DECAWM_OffRespectsLeftRightMargin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_DECAWM_OnRespectsLeftRightMargin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_DECAWM_TabDoesNotWrapAround"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_DECCOLM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_DECLRMM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_DECLRMM_MarginsResetByDECSTR"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_DECLRMM_ModeResetByDECSTR"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_DECNCSM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_DECOM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_DECOM_DECRQCRA"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_DECOM_SoftReset"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_MoreFix"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_OPT_ALTBUF"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_OPT_ALTBUF_CURSOR"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_ResetReverseWraparoundDisablesIt"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_ReverseWraparoundLastCol_BS"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_ReverseWraparound_BS"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_ReverseWraparound_Multi"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_ReverseWraparound_RequiresDECAWM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTests.test_DECSET_SaveRestoreCursor"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTiteInhibitTests.test_SaveRestoreCursor_AltVsMain"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTiteInhibitTests.test_SaveRestoreCursor_Basic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTiteInhibitTests.test_SaveRestoreCursor_InsertNotAffected"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTiteInhibitTests.test_SaveRestoreCursor_MoveToHomeWhenNotSaved"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTiteInhibitTests.test_SaveRestoreCursor_Protection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTiteInhibitTests.test_SaveRestoreCursor_Reset"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTiteInhibitTests.test_SaveRestoreCursor_ResetsOriginMode"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTiteInhibitTests.test_SaveRestoreCursor_ReverseWrapNotAffected"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTiteInhibitTests.test_SaveRestoreCursor_WorksInLRM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSETTiteInhibitTests.test_SaveRestoreCursor_Wrap"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSTBMTests.test_DECSTBM_BottomOfZeroIsBottomOfScreen"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSTBMTests.test_DECSTBM_CursorBelowRegionAtBottomTriesToScroll"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSTBMTests.test_DECSTBM_DefaultRestores"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSTBMTests.test_DECSTBM_MaxSizeOfRegionIsPageSize"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSTBMTests.test_DECSTBM_MovsCursorToOrigin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSTBMTests.test_DECSTBM_NewlineBelowRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSTBMTests.test_DECSTBM_ScrollsOnNewline"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSTBMTests.test_DECSTBM_TopBelowBottom"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSTBMTests.test_DECSTBM_TopOfZeroIsTopOfScreen"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSTRTests.test_DECSTR_CursorStaysPut"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSTRTests.test_DECSTR_DECAWM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSTRTests.test_DECSTR_DECLRMM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSTRTests.test_DECSTR_DECOM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSTRTests.test_DECSTR_DECRLM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSTRTests.test_DECSTR_DECSASD"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSTRTests.test_DECSTR_DECSC"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSTRTests.test_DECSTR_DECSCA"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSTRTests.test_DECSTR_IRM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSTRTests.test_DECSTR_ReverseWraparound"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DECSTRTests.test_DECSTR_STBM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DLTests.test_DL_ClearOutLeftRightAndTopBottomScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DLTests.test_DL_DefaultParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DLTests.test_DL_DeleteMoreThanVisible"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DLTests.test_DL_ExplicitParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DLTests.test_DL_InLeftRightAndTopBottomScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DLTests.test_DL_InLeftRightScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DLTests.test_DL_InScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DLTests.test_DL_OutsideLeftRightAndTopBottomScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DLTests.test_DL_OutsideLeftRightScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "DLTests.test_DL_OutsideScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ECHTests.test_ECH_DefaultParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ECHTests.test_ECH_ExplicitParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ECHTests.test_ECH_IgnoresScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ECHTests.test_ECH_OutsideScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ECHTests.test_ECH_doesNotRespectDECPRotection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ECHTests.test_ECH_respectsISOProtection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "EDTests.test_ED_0"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "EDTests.test_ED_0_WithScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "EDTests.test_ED_1"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "EDTests.test_ED_1_WithScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "EDTests.test_ED_2"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "EDTests.test_ED_2_WithScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "EDTests.test_ED_3"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "EDTests.test_ED_Default"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "EDTests.test_ED_doesNotRespectDECProtection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "EDTests.test_ED_respectsISOProtection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ELTests.test_EL_0"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ELTests.test_EL_1"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ELTests.test_EL_2"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ELTests.test_EL_Default"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ELTests.test_EL_IgnoresScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ELTests.test_EL_doesNotRespectDECProtection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ELTests.test_EL_respectsISOProtection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "FFTests.test_FF_Basic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "FFTests.test_FF_MovesDoesNotScrollOutsideLeftRight"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "FFTests.test_FF_Scrolls"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "FFTests.test_FF_ScrollsInTopBottomRegionStartingAbove"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "FFTests.test_FF_ScrollsInTopBottomRegionStartingWithin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "FFTests.test_FF_StopsAtBottomLineWhenBegunBelowScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "HPATests.test_HPA_DefaultParams"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "HPATests.test_HPA_DoesNotChangeRow"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "HPATests.test_HPA_IgnoresOriginMode"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "HPATests.test_HPA_StopsAtRightEdge"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "HPRTests.test_HPR_DefaultParams"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "HPRTests.test_HPR_DoesNotChangeRow"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "HPRTests.test_HPR_IgnoresOriginMode"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "HPRTests.test_HPR_StopsAtRightEdge"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "HTSTests.test_HTS_8bit"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "HTSTests.test_HTS_Basic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "HVPTests.test_HVP_ColumnOnly"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "HVPTests.test_HVP_DefaultParams"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "HVPTests.test_HVP_OutOfBoundsParams"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "HVPTests.test_HVP_RespectsOriginMode"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "HVPTests.test_HVP_RowOnly"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "HVPTests.test_HVP_ZeroIsTreatedAsOne"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ICHTests.test_ICH_DefaultParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ICHTests.test_ICH_ExplicitParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ICHTests.test_ICH_IsNoOpWhenCursorBeginsOutsideScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ICHTests.test_ICH_ScrollEntirelyOffRightEdge"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ICHTests.test_ICH_ScrollOffRightEdge"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ICHTests.test_ICH_ScrollOffRightMarginInScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ILTests.test_IL_AboveScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ILTests.test_IL_DefaultParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ILTests.test_IL_ExplicitParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ILTests.test_IL_RespectsScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ILTests.test_IL_RespectsScrollRegion_Over"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ILTests.test_IL_ScrollsOffBottom"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "INDTests.test_IND_8bit"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "INDTests.test_IND_Basic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "INDTests.test_IND_MovesDoesNotScrollOutsideLeftRight"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "INDTests.test_IND_Scrolls"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "INDTests.test_IND_ScrollsInTopBottomRegionStartingAbove"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "INDTests.test_IND_ScrollsInTopBottomRegionStartingWithin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "INDTests.test_IND_StopsAtBottomLineWhenBegunBelowScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "LFTests.test_LF_Basic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "LFTests.test_LF_MovesDoesNotScrollOutsideLeftRight"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "LFTests.test_LF_Scrolls"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "LFTests.test_LF_ScrollsInTopBottomRegionStartingAbove"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "LFTests.test_LF_ScrollsInTopBottomRegionStartingWithin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "LFTests.test_LF_StopsAtBottomLineWhenBegunBelowScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ManipulateSelectionDataTests.test_ManipulateSelectionData_default"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "NELTests.test_NEL_8bit"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "NELTests.test_NEL_Basic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "NELTests.test_NEL_MovesDoesNotScrollOutsideLeftRight"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "NELTests.test_NEL_Scrolls"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "NELTests.test_NEL_ScrollsInTopBottomRegionStartingAbove"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "NELTests.test_NEL_ScrollsInTopBottomRegionStartingWithin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "NELTests.test_NEL_StopsAtBottomLineWhenBegunBelowScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "PMTests.test_PM_8bit"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "PMTests.test_PM_Basic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "REPTests.test_REP_DefaultParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "REPTests.test_REP_ExplicitParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "REPTests.test_REP_RespectsLeftRightMargins"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "REPTests.test_REP_RespectsTopBottomMargins"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "RISTests.test_RIS_ClearsScreen"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "RISTests.test_RIS_CursorToOrigin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "RISTests.test_RIS_ExitAltScreen"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "RISTests.test_RIS_RemoveMargins"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "RISTests.test_RIS_ResetDECCOLM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "RISTests.test_RIS_ResetDECOM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "RISTests.test_RIS_ResetTabs"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "RISTests.test_RIS_ResetTitleMode"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "RITests.test_RI_8bit"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "RITests.test_RI_Basic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "RITests.test_RI_MovesDoesNotScrollOutsideLeftRight"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "RITests.test_RI_Scrolls"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "RITests.test_RI_ScrollsInTopBottomRegionStartingBelow"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "RITests.test_RI_ScrollsInTopBottomRegionStartingWithin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "RITests.test_RI_StopsAtTopLineWhenBegunAboveScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "RMTests.test_RM_IRM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ResetColorTests.test_ResetColor_All"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ResetColorTests.test_ResetColor_Standard"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ResetSpecialColorTests.test_ResetSpecialColor_Dynamic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ResetSpecialColorTests.test_ResetSpecialColor_Multiple"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ResetSpecialColorTests.test_ResetSpecialColor_Multiple2"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ResetSpecialColorTests.test_ResetSpecialColor_Single"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "ResetSpecialColorTests.test_ResetSpecialColor_Single2"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "S8C1TTests.test_S8C1T_CSI"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "S8C1TTests.test_S8C1T_DCS"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "S8C1TTests.test_S8C1T_SPA_EPA"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SCORCTests.test_SaveRestoreCursor_AltVsMain"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SCORCTests.test_SaveRestoreCursor_Basic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SCORCTests.test_SaveRestoreCursor_InsertNotAffected"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SCORCTests.test_SaveRestoreCursor_MoveToHomeWhenNotSaved"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SCORCTests.test_SaveRestoreCursor_Protection"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SCORCTests.test_SaveRestoreCursor_Reset"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SCORCTests.test_SaveRestoreCursor_ResetsOriginMode"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SCORCTests.test_SaveRestoreCursor_ReverseWrapNotAffected"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SCORCTests.test_SaveRestoreCursor_WorksInLRM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SCORCTests.test_SaveRestoreCursor_Wrap"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SDTests.test_SD_BigScrollLeftRightAndTopBottomScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SDTests.test_SD_CanClearScreen"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SDTests.test_SD_DefaultParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SDTests.test_SD_ExplicitParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SDTests.test_SD_LeftRightAndTopBottomScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SDTests.test_SD_OutsideLeftRightScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SDTests.test_SD_OutsideTopBottomScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SDTests.test_SD_RespectsLeftRightScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SDTests.test_SD_RespectsTopBottomScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SMTests.test_SM_IRM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SMTests.test_SM_IRM_DoesNotWrapUnlessCursorAtMargin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SMTests.test_SM_IRM_TruncatesAtRightMargin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SMTests.test_SM_LNM"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SMTitleTests.test_SMTitle_SetHexQueryHex"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SMTitleTests.test_SMTitle_SetHexQueryUTF8"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SMTitleTests.test_SMTitle_SetUTF8QueryHex"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SMTitleTests.test_SMTitle_SetUTF8QueryUTF8"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SOSTests.test_SOS_8bit"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SOSTests.test_SOS_Basic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SUTests.test_SU_BigScrollLeftRightAndTopBottomScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SUTests.test_SU_CanClearScreen"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SUTests.test_SU_DefaultParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SUTests.test_SU_ExplicitParam"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SUTests.test_SU_LeftRightAndTopBottomScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SUTests.test_SU_OutsideLeftRightScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SUTests.test_SU_OutsideTopBottomScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SUTests.test_SU_RespectsLeftRightScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "SUTests.test_SU_RespectsTopBottomScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "TBCTests.test_TBC_0"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "TBCTests.test_TBC_3"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "TBCTests.test_TBC_Default"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "TBCTests.test_TBC_NoOp"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "VPATests.test_VPA_DefaultParams"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "VPATests.test_VPA_DoesNotChangeColumn"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "VPATests.test_VPA_IgnoresOriginMode"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "VPATests.test_VPA_StopsAtBottomEdge"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "VPRTests.test_VPR_DefaultParams"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "VPRTests.test_VPR_DoesNotChangeColumn"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "VPRTests.test_VPR_IgnoresOriginMode"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "VPRTests.test_VPR_StopsAtBottomEdge"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "VTTests.test_VT_Basic"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "VTTests.test_VT_MovesDoesNotScrollOutsideLeftRight"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "VTTests.test_VT_Scrolls"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "VTTests.test_VT_ScrollsInTopBottomRegionStartingAbove"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "VTTests.test_VT_ScrollsInTopBottomRegionStartingWithin"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "VTTests.test_VT_StopsAtBottomLineWhenBegunBelowScrollRegion"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermSaveTests.test_XtermSave_SaveResetState"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermSaveTests.test_XtermSave_SaveSetState"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_DECSLPP"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_Fullscreen"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_IconifyDeiconfiy"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_MaximizeWindow_Horizontally"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_MaximizeWindow_HorizontallyAndVertically"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_MaximizeWindow_Vertically"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_MoveToXY"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_MoveToXY_Defaults"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_PushIconAndWindow_PopIcon"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_PushIconAndWindow_PopIconAndWindow"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_PushIconAndWindow_PopWindow"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_PushIconThenWindowThenPopBoth"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_PushIcon_PopIcon"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_PushMultiplePopMultiple_Icon"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_PushMultiplePopMultiple_Window"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_PushWindow_PopWindow"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_ReportIconLabel"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_ReportWindowLabel"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_ResizeChars_BothParameters"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_ResizeChars_DefaultHeight"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_ResizeChars_DefaultWidth"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_ResizeChars_ZeroHeight"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_ResizeChars_ZeroWidth"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_ResizePixels_BothParameters"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_ResizePixels_OmittedHeight"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_ResizePixels_OmittedWidth"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_ResizePixels_ZeroHeight"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
+
+[[fail]]
+test = "XtermWinopsTests.test_XtermWinops_ResizePixels_ZeroWidth"
+reason = "vt-core stub: WP-A milestone 1 (CUP, print, ED, EL, DSR, CPR, DECRQCRA) not landed"
