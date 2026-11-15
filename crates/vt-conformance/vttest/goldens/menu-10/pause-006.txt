@@ -1,0 +1,28 @@
+size 80x24
+cursor row 10 col 31
+screen primary
+text
+00 |
+01 |
+02 |
+03 |
+04 |
+05 |
+06 |
+07 |
+08 |
+09 |If the built-in confidence test found any errors, a code
+10 |is visible above. Push <RETURN>
+11 |
+12 |
+13 |
+14 |
+15 |
+16 |
+17 |
+18 |
+19 |
+20 |
+21 |
+22 |
+23 |

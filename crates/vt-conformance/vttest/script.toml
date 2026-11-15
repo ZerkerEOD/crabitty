@@ -1,0 +1,155 @@
+# vttest navigation script (ADR 0118). Our own data: which keys to type at
+# each vttest menu prompt. Pauses that are not menu prompts ("Push <RETURN>")
+# are answered with a carriage return automatically. Menu 5 (keyboard) is
+# excluded: it needs a person pressing keys.
+#
+# Key syntax: escapes \r \n \t \e \\ \xNN. A leading `[text]` asserts that
+# the menu on screen contains `text` before the key is typed; if not, the
+# menu run stops with a note, so a script that falls out of step never types
+# into the wrong menu.
+#
+# Run with: cargo run -p hermitty-vt-conformance -- vttest show --engine oracle --menu 3
+
+geometry = "24x80.132"
+menu_prompt = "Enter choice number"
+idle_ms = 250
+step_ms = 8000
+
+[[menu]]
+id = 1
+title = "Test of cursor movements"
+keys = ["1\r"]
+
+[[menu]]
+id = 2
+title = "Test of screen features"
+keys = ["2\r"]
+
+[[menu]]
+id = 3
+title = "Test of character sets"
+keys = [
+  "3\r",
+  "[Menu 3:]8\r",  # VT100 character sets
+  "[Menu 3:]9\r",  # SI/SO
+  "[Menu 3:]10\r", # VT220 locking shifts
+  "[Menu 3:]11\r", # VT220 single shifts
+  "[Menu 3:]0\r",
+]
+notes = "Items 1-7 only change settings; 12 (soft character sets, DECDLD) is deferred; 13 (keyboard layout) needs a person; NRC sets are not planned (spec section 11)."
+
+[[menu]]
+id = 4
+title = "Test of double-sized characters"
+keys = ["4\r"]
+notes = "Double width/height is compared as text only: the Engine trait has no line-attribute accessor yet."
+
+[[menu]]
+id = 6
+title = "Test of terminal reports"
+idle_ms = 2500
+keys = [
+  "6\r",
+  "[Menu 6:]1\r", # ENQ answerback
+  "[Menu 6:]2\r", # LNM
+  "[Menu 6:]3\r", # DSR
+  "[Menu 6:]4\r", # DA1
+  "[Menu 6:]5\r", # DA2
+  "[Menu 6:]6\r", # DA3
+  "[Menu 6:]7\r", # DECREQTPARM
+  "[Menu 6:]0\r",
+]
+
+[[menu]]
+id = 7
+title = "Test of VT52 mode"
+idle_ms = 2500
+keys = ["7\r"]
+
+[[menu]]
+id = 8
+title = "Test of VT102 features (Insert/Delete Char/Line)"
+keys = ["8\r"]
+
+[[menu]]
+id = 9
+title = "Test of known bugs"
+keys = [
+  "9\r",
+  "[Bug A]1\r",
+  "[Bug A]2\r",
+  "[Bug A]3\r",
+  "[Bug A]4\r",
+  "[Bug A]5\r",
+  "[Bug A]6\r",
+  "[Bug A]7\r",
+  "[Bug A]8\r",
+  "[Bug A]9\r",
+  "[Bug A]0\r",
+]
+
+[[menu]]
+id = 10
+title = "Test of reset and self-test"
+keys = [
+  "10\r",
+  "[Menu 10:]1\r", # RIS
+  "[Menu 10:]2\r", # DECTST
+  "[Menu 10:]3\r", # DECSTR
+  "[Menu 10:]0\r",
+]
+
+[[menu]]
+id = 11
+title = "Test non-VT100 (e.g., VT220, XTERM) terminals"
+idle_ms = 1500
+keys = [
+  "11\r",
+  "[Menu 11:]1\r",
+  "[Menu 11.1:]2\r",
+  "[Menu 11.1.2:]1\r", # SRM
+  "[Menu 11.1.2:]2\r", # DECTCEM
+  "[Menu 11.1.2:]3\r", # ECH
+  "[Menu 11.1.2:]4\r", # DECSCA
+  "[Menu 11.1.2:]0\r",
+  "[Menu 11.1:]6\r",  # DECSTR
+  "[Menu 11.1:]0\r",
+  "[Menu 11:]5\r",
+  "[Menu 11.5:]1\r", # HPA
+  "[Menu 11.5:]2\r", # CBT
+  "[Menu 11.5:]3\r", # CHA
+  "[Menu 11.5:]4\r", # CHT
+  "[Menu 11.5:]5\r", # HPR
+  "[Menu 11.5:]6\r", # VPA
+  "[Menu 11.5:]7\r", # CNL
+  "[Menu 11.5:]8\r", # CPL
+  "[Menu 11.5:]9\r", # VPR
+  "[Menu 11.5:]0\r",
+  "[Menu 11:]6\r",
+  "[Menu 11.6:]2\r", # colour test pattern
+  "[Menu 11.6:]3\r", # SGR 0 colour reset
+  "[Menu 11.6:]4\r", # BCE ED/EL
+  "[Menu 11.6:]5\r", # BCE ECH/indexing
+  "[Menu 11.6:]6\r", # VT102 features with BCE (submenu 11.6.6)
+  "[Menu 11.6.6:]3\r", # insert/delete char/line with BCE
+  "[Menu 11.6.6:]0\r",
+  "[Menu 11.6:]7\r", # other ISO-6429 features with BCE (submenu 11.6.7)
+  "[Menu 11.6.7:]2\r", # REP with BCE
+  "[Menu 11.6.7:]3\r", # SD with BCE
+  "[Menu 11.6.7:]4\r", # SL with BCE
+  "[Menu 11.6.7:]5\r", # SR with BCE
+  "[Menu 11.6.7:]6\r", # SU with BCE
+  "[Menu 11.6.7:]0\r",
+  "[Menu 11.6:]9\r", # SGR 22-27
+  "[Menu 11.6:]0\r",
+  "[Menu 11:]7\r",
+  "[Menu 11.7:]2\r", # REP
+  "[Menu 11.7:]3\r", # SD
+  "[Menu 11.7:]4\r", # SL
+  "[Menu 11.7:]5\r", # SR
+  "[Menu 11.7:]6\r", # SU
+  "[Menu 11.7:]0\r",
+  "[Menu 11:]0\r",
+]
+max_pauses = 200
+notes = "Scripted: 11.1.2 (VT220 screen display), 11.1.6 (DECSTR), 11.5 (ECMA-48 cursor movement), 11.6 items 2-7 and 9 (colours, BCE; 11.6.6 item 3 and 11.6.7 items 2-6), 11.7 items 2-6 (REP, SD, SL, SR, SU). Not yet: 11.1.1 and 11.1.3 (reports, 8-bit controls), 11.2-11.4 (VT320-VT520), 11.7.1 (protected areas submenu), 11.6.8 (menu 2 with BCE), 11.6.6 items 1-2, 11.8 (xterm: title, alternate screen, window ops). 11.1.4/5/7 (printer, DECDLD, DECUDK) are out of Phase 1 scope."

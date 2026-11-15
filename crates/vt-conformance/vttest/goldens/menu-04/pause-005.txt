@@ -1,0 +1,31 @@
+size 80x24
+cursor row 22 col 53
+screen primary
+text
+00 |
+01 |
+02 |
+03 |
+04 |
+05 |
+06 |
+07 |┌──────────────────────────────────────┐
+08 |┌──────────────────────────────────────┐
+09 |│                                       │
+10 |│                                       │
+11 |│ * The mad programmer strikes again *  │
+12 |│ * The mad programmer strikes again *  │
+13 |│                                      │
+14 |│                                      │
+15 |└──────────────────────────────────────┘
+16 |└──────────────────────────────────────┘
+17 |
+18 |
+19 |
+20 |
+21 |Another test pattern...  a frame with blinking bold text,
+22 |all in double-height double-width size. Push <RETURN>
+23 |
+rendition
+11 |..5555555555555555555555555555555555555
+12 |..555555555555555555555555555555555555

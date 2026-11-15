@@ -1,0 +1,31 @@
+size 80x24
+cursor row 11 col 13
+screen primary
+text
+00 |                      :/*
+01 |
+02 |                         *
+03 |                          :-*
+04 |
+05 |                             *
+06 |                              :+*
+07 |
+08 |Testing S8C1T. A real VT200 will not recognize S8C1T at this point
+09 |         Response to CUP(1,1)/DSR(6) <27> [ 1 ; 1 R  ok
+10 |
+11+|Push <RETURN>                        7)!*6d!r"f#q$r%f&q'r(f)q*r+f,q-r.f/q0r1f2q3
+12+|r4f5q6r)/The screen should be cleared, and have a centered*/rectangle of "*"s wi
+13 |th "!"s on the inside to the+/left and right. Only this, and,/Push <RETURN>
+14+|This is the normal character set:"/ !"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKL
+15+|MNO#/PQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~% This is the special graph
+16+|ics character set:'/ !"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNO(/PQRSTUVWXY
+17 |Z[\]^_`abcdefghijklmnopqrstuvwxyz{|}~+ Push <RETURN>
+18 |Test of terminal response to IDENTIFY command
+19 |
+20 |Response was  <27> [ ? 6 2 ; 2 2 c
+21 |
+22 |Verify operating level after restoring ANSI mode
+23 |
+rendition
+09 |....................................8888888888888888
+20 |.............8888888888888888888888

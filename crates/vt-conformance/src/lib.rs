@@ -18,9 +18,15 @@
 
 pub mod corpus;
 pub mod diff;
+pub mod esctest;
+pub mod expect;
+pub mod externals;
 pub mod ghostty;
+pub mod pty;
+pub mod record;
 pub mod snapshot;
 pub mod store;
+pub mod vttest;
 
 pub use hermitty_vt_core::Engine;
 

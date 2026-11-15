@@ -1,0 +1,28 @@
+size 80x24
+cursor row 17 col 39
+screen primary
+text
+00 |
+01 |
+02 |         Menu 11.6: ISO 6429 colors
+03 |
+04 |         Choose test type:
+05 |
+06 |          0. Exit
+07 |          1. Disable color-switching
+08 |          2. Display color test-pattern
+09 |          3. Test SGR-0 color reset
+10 |          4. Test BCE-style clear line/display (ED, EL)
+11 |          5. Test BCE-style clear line/display (ECH, Indexing)
+12 |          6. Test of VT102-style features with BCE
+13 |          7. Test other ISO-6429 features with BCE
+14 |          8. Test screen features with BCE
+15 |          9. Test screen features with ISO 6429 SGR 22-27 codes
+16 |
+17 |          Enter choice number (0 - 9):
+18 |
+19 |
+20 |
+21 |
+22 |
+23 |

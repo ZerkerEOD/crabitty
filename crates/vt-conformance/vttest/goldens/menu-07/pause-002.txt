@@ -1,0 +1,28 @@
+size 80x24
+cursor row 23 col 53
+screen primary
+text
+00 |              :3*
+01 |
+02 |                 *
+03 |                  :1*
+04 |
+05 |                     *
+06 |                      :/*
+07 |
+08 |                         *
+09 |                          :-*
+10 |
+11 |                             *
+12 |                              :+*
+13 |
+14 |                                 *
+15 |                                  :)*
+16 |
+17+|                                     7)!*6d!r"f#q$r%f&q'r(f)q*r+f,q-r.f/q0r1f2q3
+18+|r4f5q6r)/The screen should be cleared, and have a centered*/rectangle of "*"s wi
+19 |th "!"s on the inside to the+/left and right. Only this, and,/Push <RETURN>
+20+|This is the normal character set:"/ !"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKL
+21+|MNO#/PQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~% This is the special graph
+22+|ics character set:'/ !"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNO(/PQRSTUVWXY
+23 |Z[\]^_`abcdefghijklmnopqrstuvwxyz{|}~+ Push <RETURN>

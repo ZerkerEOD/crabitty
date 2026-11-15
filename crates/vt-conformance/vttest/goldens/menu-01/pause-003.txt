@@ -1,0 +1,28 @@
+size 80x24
+cursor row 21 col 13
+screen primary
+text
+00 |Test of autowrap, mixing control and print characters.
+01 |The left/right margins should have letters in order:
+02+|I                                                                              i
+03 |J                                                                              j
+04 |K                                                                              k
+05 |L                                                                              l
+06+|M                                                                              m
+07 |N                                                                              n
+08 |O                                                                              o
+09 |P                                                                              p
+10+|Q                                                                              q
+11 |R                                                                              r
+12 |S                                                                              s
+13 |T                                                                              t
+14+|U                                                                              u
+15 |V                                                                              v
+16 |W                                                                              w
+17 |X                                                                              x
+18+|Y                                                                              y
+19 |Z                                                                              z
+20 |
+21 |Push <RETURN>
+22 |
+23 |

@@ -1,0 +1,33 @@
+size 80x24
+cursor row 23 col 13
+screen primary
+text
+00 |AAAAA
+01 |AAAAA
+02 |AAAAA
+03 |AAAAA
+04 |
+05 |
+06 |
+07 |           normal      bold        underscored blinking    reversed
+08 |
+09 |stars:     **********  **********  **********  **********  **********
+10 |
+11 |line:      ──────────  ──────────  ──────────  ──────────  ──────────
+12 |
+13 |x'es:      xxxxxxxxxx  xxxxxxxxxx  xxxxxxxxxx  xxxxxxxxxx  xxxxxxxxxx
+14 |
+15 |diamonds:  ◆◆◆◆◆◆◆◆◆◆  ◆◆◆◆◆◆◆◆◆◆  ◆◆◆◆◆◆◆◆◆◆  ◆◆◆◆◆◆◆◆◆◆  ◆◆◆◆◆◆◆◆◆◆
+16 |
+17 |
+18 |
+19 |
+20 |Test of the SAVE/RESTORE CURSOR feature. There should
+21 |be ten characters of each flavour, and a rectangle
+22 |of 5 x 4 A's filling the top left of the screen.
+23 |Push <RETURN>
+rendition
+09 |.......................1111111111..2222222222..4444444444..8888888888
+11 |.......................1111111111..2222222222..4444444444..8888888888
+13 |.......................1111111111..2222222222..4444444444..8888888888
+15 |.......................1111111111..2222222222..4444444444..8888888888
