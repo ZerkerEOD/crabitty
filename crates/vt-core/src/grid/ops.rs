@@ -159,7 +159,8 @@ impl Grid {
         let Some(r) = self.arow_mut(row) else {
             return false;
         };
-        let ok = r.append_to_cluster(usize::from(col), c, max_codepoints);
+        // Hard cap of `Limits::grapheme_max_codepoints` (spec 7), whatever the caller passes.
+        let ok = r.append_to_cluster(usize::from(col), c, max_codepoints.min(256));
         if ok {
             self.mark_damaged(row);
         }
