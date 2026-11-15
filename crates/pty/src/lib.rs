@@ -1,0 +1,256 @@
+//! Pseudoterminals for local sessions (ADR 0112: direct PTY by default).
+//!
+//! **Phase 2 status: fixed interfaces, stub bodies** (renderer spec section
+//! 8; work package P).
+//!
+//! [`spawn`] starts a program on a new pseudoterminal and returns four
+//! handles that move to different threads:
+//!
+//! | Handle | Thread | Blocking |
+//! |---|---|---|
+//! | [`PtyReader`] | the pane's IO thread | `read` blocks until output or EOF |
+//! | [`PtyWriter`] | the pane's writer thread | `write` may block while the child does not read |
+//! | [`PtyControl`] | UI thread (resize), any thread (terminate) | never |
+//! | [`Child`] | the pane's waiter thread | `wait` blocks until exit |
+//!
+//! Unix: `posix_openpt` + `grantpt` + `unlockpt` (rustix), the child becomes
+//! a session leader with the PTY as controlling terminal. Windows: ConPTY,
+//! from the bundled `conpty.dll` loaded by full path when present, else the
+//! inbox kernel32 API (ADR 0110). ConPTY pipes are synchronous only
+//! (Microsoft Learn, `CreatePseudoConsole`), which is why reads and writes
+//! each get their own thread on every platform.
+//!
+//! The crate does not choose the shell or the environment; the core crate
+//! builds the [`Command`] (renderer spec section 8.4).
+
+use std::ffi::OsString;
+use std::fmt;
+use std::io;
+use std::path::PathBuf;
+
+mod sys;
+
+/// Grid size plus pixel size, as `TIOCSWINSZ` and `ResizePseudoConsole`
+/// take it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct WinSize {
+    /// Columns.
+    pub cols: u16,
+    /// Rows.
+    pub rows: u16,
+    /// Grid width in pixels (Unix `ws_xpixel`; ignored by ConPTY).
+    pub pixel_width: u16,
+    /// Grid height in pixels (Unix `ws_ypixel`; ignored by ConPTY).
+    pub pixel_height: u16,
+}
+
+/// The program to run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Command {
+    /// Program path or name (searched on `PATH`).
+    pub program: OsString,
+    /// Arguments, not including the program name.
+    pub args: Vec<OsString>,
+    /// Unix only: pass `-<basename>` as `argv[0]` (login shell convention).
+    pub login: bool,
+    /// Working directory; `None` inherits ours.
+    pub cwd: Option<PathBuf>,
+    /// Start from our environment (`true`) or from an empty one.
+    pub inherit_env: bool,
+    /// Changes applied in order: `Some` sets, `None` removes.
+    pub env: Vec<(OsString, Option<OsString>)>,
+}
+
+/// Which ConPTY implementation to use on Windows. Ignored elsewhere.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ConptySource {
+    /// The bundled `conpty.dll` in `dir` if it loads, else the inbox API.
+    #[default]
+    Auto,
+    /// Only the bundled DLL in the given directory (tests).
+    Bundled(PathBuf),
+    /// Only the inbox kernel32 API (tests, and the fallback).
+    Inbox,
+}
+
+/// Spawn parameters.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SpawnOptions {
+    /// What to run.
+    pub command: Command,
+    /// Initial size.
+    pub size: WinSize,
+    /// Windows: ConPTY selection. `Auto` looks next to the executable.
+    pub conpty: ConptySource,
+}
+
+/// Which implementation a PTY uses (diagnostics, startup trace).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PtyBackend {
+    /// Unix 98 PTY.
+    Unix,
+    /// The bundled ConPTY (`conpty.dll` + `OpenConsole.exe`).
+    ConptyBundled,
+    /// The inbox ConPTY in kernel32.
+    ConptyInbox,
+}
+
+/// How the child ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ExitStatus {
+    /// Exit code, if it exited normally (on Windows always set).
+    pub code: Option<i32>,
+    /// Unix: the signal that terminated it.
+    pub signal: Option<i32>,
+}
+
+impl ExitStatus {
+    /// Exit code 0.
+    pub fn success(&self) -> bool {
+        self.code == Some(0)
+    }
+}
+
+/// PTY failures.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum PtyError {
+    /// Not implemented yet (Phase 2 skeleton) or not available on this
+    /// platform.
+    Unsupported(&'static str),
+    /// Opening or configuring the pseudoterminal failed.
+    Open(io::Error),
+    /// Starting the program failed (not found, not executable, bad cwd).
+    Spawn {
+        /// The program.
+        program: OsString,
+        /// The cause.
+        source: io::Error,
+    },
+    /// Any other OS error.
+    Io(io::Error),
+}
+
+impl fmt::Display for PtyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unsupported(what) => write!(f, "not supported: {what}"),
+            Self::Open(e) => write!(f, "cannot open a pseudoterminal: {e}"),
+            Self::Spawn { program, source } => {
+                write!(f, "cannot start {}: {source}", program.to_string_lossy())
+            }
+            Self::Io(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for PtyError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Open(e) | Self::Io(e) | Self::Spawn { source: e, .. } => Some(e),
+            Self::Unsupported(_) => None,
+        }
+    }
+}
+
+/// Program output. `read` returns `Ok(0)` at end of output (Unix: the slave
+/// side closed, reported by Linux as `EIO` and mapped to 0 here; Windows:
+/// the output pipe closed).
+#[derive(Debug)]
+pub struct PtyReader {
+    inner: sys::Reader,
+}
+
+impl io::Read for PtyReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+/// Program input.
+#[derive(Debug)]
+pub struct PtyWriter {
+    inner: sys::Writer,
+}
+
+impl io::Write for PtyWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Resize and teardown. `Send + Sync`.
+#[derive(Debug)]
+pub struct PtyControl {
+    inner: sys::Control,
+}
+
+impl PtyControl {
+    /// Applies a new size. Unix: `TIOCSWINSZ` on the master, which makes the
+    /// kernel send `SIGWINCH` to the foreground process group. Windows:
+    /// `ResizePseudoConsole`.
+    pub fn resize(&self, size: WinSize) -> Result<(), PtyError> {
+        self.inner.resize(size)
+    }
+
+    /// Ends the session: Unix sends `SIGHUP` to the child's process group
+    /// and closes our master; Windows closes the pseudoconsole (with
+    /// `ReleasePseudoConsole` semantics where available, ADR 0110), which
+    /// ends its clients. Idempotent.
+    pub fn terminate(&self) {
+        self.inner.terminate();
+    }
+
+    /// Which implementation this PTY uses.
+    pub fn backend(&self) -> PtyBackend {
+        self.inner.backend()
+    }
+}
+
+/// The child process.
+#[derive(Debug)]
+pub struct Child {
+    inner: sys::Child,
+}
+
+impl Child {
+    /// Process id.
+    pub fn id(&self) -> u32 {
+        self.inner.id()
+    }
+
+    /// Blocks until the child exits and reaps it.
+    pub fn wait(&mut self) -> Result<ExitStatus, PtyError> {
+        self.inner.wait()
+    }
+}
+
+/// A running program on a new pseudoterminal.
+#[derive(Debug)]
+pub struct Pty {
+    /// Output.
+    pub reader: PtyReader,
+    /// Input.
+    pub writer: PtyWriter,
+    /// Resize and teardown.
+    pub control: PtyControl,
+    /// The child.
+    pub child: Child,
+}
+
+/// Starts `options.command` on a new pseudoterminal of `options.size`.
+///
+/// Guarantees (each covered by an integration test, section 13.3):
+/// - Unix: the child is a session leader whose controlling terminal is the
+///   PTY; it inherits no file descriptor other than 0, 1 and 2; its signal
+///   mask is empty and every signal disposition we changed is back to the
+///   default (notably `SIGPIPE`, which the Rust runtime ignores).
+/// - Windows: no handle is inherited except through the pseudoconsole
+///   attribute; the environment block is built from `command` only.
+pub fn spawn(options: &SpawnOptions) -> Result<Pty, PtyError> {
+    sys::spawn(options)
+}

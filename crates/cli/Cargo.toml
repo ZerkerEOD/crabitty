@@ -1,0 +1,31 @@
+[package]
+# ADR 0119: the binary crate is named after the product; every library crate
+# carries the product prefix.
+name = "hermitty"
+description = "The executable: parses the command line and hands over to the platform shell."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hermitty"
+path = "src/main.rs"
+
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-core = { version = "0.0.0", path = "../core" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+hermitty-shell-gtk = { version = "0.0.0", path = "../../shells/linux-gtk" }
+
+# Work package W adds build.rs with embed-resource (application manifest:
+# PerMonitorV2, UTF-8 code page, longPathAware, SegmentHeap, comctl32 v6;
+# ADR 0110) and the GUI subsystem attribute.
+[target.'cfg(windows)'.dependencies]
+hermitty-shell-windows = { version = "0.0.0", path = "../../shells/windows" }
+
+[lints]
+workspace = true

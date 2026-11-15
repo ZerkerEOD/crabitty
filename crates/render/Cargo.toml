@@ -1,0 +1,19 @@
+[package]
+name = "hermitty-render"
+description = "Backend-neutral terminal renderer core: captures vt-core state, shapes rows, packs the glyph atlas and builds the per-frame instance lists every GPU backend draws. Includes the CPU reference backend used for image goldens."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# No GPU API here (ADR 0102, ADR 0125): the GL and wgpu backends live in
+# hermitty-render-gl and hermitty-render-wgpu and consume `Frame`.
+[dependencies]
+bytemuck.workspace = true
+hermitty-text = { version = "0.0.0", path = "../text" }
+hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
+
+[lints]
+workspace = true

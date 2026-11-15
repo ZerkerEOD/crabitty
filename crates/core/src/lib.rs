@@ -1,0 +1,39 @@
+//! The façade the platform shells consume (spec 4: "core/ façade consumed
+//! by the shells").
+//!
+//! **Phase 2 status: fixed interfaces, stub bodies** (renderer spec
+//! sections 4, 9, 10 and 12; work package K).
+//!
+//! A shell owns its window, GPU context, event loop, clipboard and IME
+//! plumbing. It translates native input into [`InputEvent`]s, implements
+//! [`Host`] and [`Waker`], and drives one [`TerminalWindow`] per window.
+//! Everything else (the engine, panes and their threads, selection, key
+//! bindings, clipboard policy, config apply, the renderer core, the
+//! startup cache and trace) is here, once, for every platform.
+
+#![forbid(unsafe_code)]
+
+pub mod cache;
+pub mod env;
+mod error;
+mod host;
+pub mod input;
+pub mod keybind;
+pub mod launch;
+mod pane;
+pub mod selection;
+pub mod trace;
+mod window;
+
+pub use error::CoreError;
+pub use host::{ClipboardKind, ClipboardToken, Host, PointerShape, PromptId, Waker};
+pub use input::{
+    ImeEvent, InputEvent, KeyInput, MouseInput, MouseInputKind, PhysicalKey, ScrollInput,
+};
+pub use launch::{ExitAfter, Invocation, LaunchOptions};
+pub use pane::{Pane, PaneEvent, PaneOptions, PaneSource};
+pub use window::{RenderReport, TerminalWindow};
+
+/// Re-exported so shells depend on one crate for the renderer types they
+/// handle (surface size, backend trait).
+pub use hermitty_render as render;

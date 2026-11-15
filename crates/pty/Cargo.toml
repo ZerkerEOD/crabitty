@@ -1,0 +1,29 @@
+[package]
+name = "hermitty-pty"
+description = "Pseudoterminals: Unix PTY and Windows ConPTY (bundled conpty.dll with inbox fallback). Spawns the child, resizes, reads, writes and reports exit."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Own crate rather than portable-pty (report 12, section 7; ADR 0112). All
+# FFI is in src/sys/{unix,windows}.rs, the only modules that may use `unsafe`
+# (renderer spec section 15).
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "process", "pty", "std", "stdio", "termios"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Console",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+] }
+
+[lints]
+workspace = true

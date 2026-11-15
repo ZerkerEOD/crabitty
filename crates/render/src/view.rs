@@ -1,0 +1,77 @@
+//! Per-frame inputs that are not terminal state: scroll position,
+//! selection, IME pre-edit, focus, cursor blink and the config banner.
+//! The core crate owns these models and hands the renderer a view of them.
+
+use hermitty_vt_core::grid::Rgb;
+
+/// A highlighted range on one viewport row, `start..end` in columns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Span {
+    /// Viewport row (0 = top of the window).
+    pub row: u16,
+    /// First column.
+    pub start: u16,
+    /// One past the last column.
+    pub end: u16,
+}
+
+/// IME pre-edit text drawn over the grid at the cursor (spec section 8.3).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Preedit {
+    /// The composition string.
+    pub text: String,
+    /// Caret position as a byte offset into `text`, if the IME gave one.
+    pub caret: Option<usize>,
+    /// Byte ranges the IME marks as the selected (converting) segment;
+    /// drawn with a thick underline, the rest with a thin one.
+    pub highlight: Option<(usize, usize)>,
+}
+
+/// Colours and switches from the `[colors]`, `[cursor]` and `[window]`
+/// config sections that the renderer applies (live apply scope).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RenderOptions {
+    /// Padding around the grid, in logical pixels.
+    pub padding: u16,
+    /// Draw SGR 1 text in palette colours 0-7 with colours 8-15.
+    pub bold_is_bright: bool,
+    /// Selection background.
+    pub selection_bg: Rgb,
+    /// Selection foreground; `None` keeps each cell's foreground.
+    pub selection_fg: Option<Rgb>,
+    /// Window opacity applied to the default background, 0..=1. Phase 2
+    /// always passes 1; Phase 3 transparency sets it.
+    pub opacity: f32,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self {
+            padding: 2,
+            bold_is_bright: false,
+            selection_bg: Rgb::new(0x44, 0x44, 0x66),
+            selection_fg: None,
+            opacity: 1.0,
+        }
+    }
+}
+
+/// The non-terminal inputs for one capture.
+#[derive(Clone, Copy, Debug)]
+pub struct ViewInput<'a> {
+    /// Rows scrolled back into history; 0 shows the active area.
+    pub scroll_back: u32,
+    /// Selected ranges in viewport coordinates, sorted by row.
+    pub selection: &'a [Span],
+    /// Pre-edit text, if an IME composition is active. The cursor is not
+    /// drawn while it is.
+    pub preedit: Option<&'a Preedit>,
+    /// A one-line message drawn over the top row (config errors, spec
+    /// section 11.4), or `None`.
+    pub banner: Option<&'a str>,
+    /// Window focus: an unfocused window draws a hollow block cursor.
+    pub focused: bool,
+    /// Cursor blink phase (`true` = visible). The core flips it on its own
+    /// timer only when blinking is enabled and the cursor asks for it.
+    pub cursor_blink_on: bool,
+}

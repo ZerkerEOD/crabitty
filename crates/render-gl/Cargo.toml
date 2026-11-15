@@ -1,0 +1,20 @@
+[package]
+name = "hermitty-render-gl"
+description = "OpenGL ES 3.0 backend for the renderer, drawing on a context someone else owns (GtkGLArea, ADR 0109). Shaders are translated from the shared WGSL at build time."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# glow only (ADR 0102, ADR 0109). The context and its symbol loader belong to
+# the shell; this crate never creates a context or loads libEGL. naga joins as
+# a build-dependency with work package G (WGSL -> GLSL ES 3.00, renderer spec
+# section 5.4).
+[dependencies]
+glow.workspace = true
+hermitty-render = { version = "0.0.0", path = "../render" }
+
+[lints]
+workspace = true

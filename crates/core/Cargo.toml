@@ -1,0 +1,22 @@
+[package]
+name = "hermitty-core"
+description = "The façade the platform shells consume: panes and their IO threads, the engine, input translation and key bindings, selection, clipboard policy, config apply, the renderer glue, the startup cache and the startup trace."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-config = { version = "0.0.0", path = "../config" }
+hermitty-pty = { version = "0.0.0", path = "../pty" }
+hermitty-render = { version = "0.0.0", path = "../render" }
+hermitty-text = { version = "0.0.0", path = "../text" }
+hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
+postcard.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true
