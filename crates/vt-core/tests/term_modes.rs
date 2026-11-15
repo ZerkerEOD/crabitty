@@ -179,9 +179,12 @@ fn declrmm_reset_clears_left_right_margins() {
     let mut t = term(10, 3);
     t.advance(b"\x1b[?69h\x1b[3;5s\x1b[?69l\x1b[?69h\x1b[1;1Habcdefghij");
     assert_eq!(line(&t, 0), "abcdefghij");
-    // While DECLRMM is reset, CSI s is SCOSC, not DECSLRM.
-    t.advance(b"\x1b[?69l\x1b[2;3H\x1b[3;5s\x1b[3;3H\x1b[u");
+    // While DECLRMM is reset, CSI s is SCOSC, not DECSLRM; with parameters
+    // it is neither (xterm ctlseqs lists SCOSC without parameters).
+    t.advance(b"\x1b[?69l\x1b[2;3H\x1b[s\x1b[1;1H\x1b[3;5s\x1b[3;3H\x1b[u");
     assert_eq!(cur(&t), (1, 2, false));
+    t.advance(b"\x1b[3;1Habcdefghij");
+    assert_eq!(line(&t, 2), "abcdefghij");
 }
 
 #[test]
@@ -306,9 +309,11 @@ fn mode_1049_saves_switches_clears_and_restores() {
     // Entering again shows a cleared alternate screen.
     t.advance(b"\x1b[?1049h");
     assert_eq!(screen(&t), "||");
-    // Leaving when not in the alternate screen does not move the cursor.
+    // Resetting while already on the normal screen still restores as DECRC
+    // (ctlseqs gives no exception; the recorded dialog session relies on it).
     t.advance(b"\x1b[?1049l\x1b[3;4H\x1b[?1049l");
-    assert_eq!(cur(&t), (2, 3, false));
+    assert_eq!(cur(&t), (1, 3, false));
+    assert_eq!(t.active_screen(), Screen::Primary);
 }
 
 #[test]

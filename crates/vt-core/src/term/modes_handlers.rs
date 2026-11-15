@@ -182,13 +182,14 @@ impl TermState {
             }
             1049 => {
                 // xterm ctlseqs: save cursor as DECSC, switch, clear;
-                // reset: normal screen, restore as DECRC. The restore
-                // happens only when the alternate screen was left, so a
-                // stray `CSI ? 1049 l` does not move the cursor.
+                // reset: "Use Normal Screen Buffer and restore cursor as in
+                // DECRC", also when the normal screen is already active
+                // (the primary screen's DECSC slot is used).
                 if on {
                     self.decsc();
                     self.enter_alternate(1049, true);
-                } else if self.leave_alternate(false) {
+                } else {
+                    self.leave_alternate(false);
                     self.decrc();
                 }
             }

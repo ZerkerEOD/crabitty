@@ -64,9 +64,13 @@ impl TermState {
     /// and right margins, including the home move.
     pub(super) fn decslrm_or_scosc(&mut self, csi: &Csi<'_>) {
         if !self.lrmm() {
-            // SCOSC takes no parameters (xterm ctlseqs "Save cursor (SCOSC,
-            // also ANSI.SYS) available only when DECLRMM is disabled").
-            self.scosc();
+            // xterm ctlseqs lists SCOSC as `CSI s` without parameters
+            // ("available only when DECLRMM is disabled"); with parameters
+            // the sequence is neither form and is ignored (as SCORC with
+            // parameters is, `cursor.rs`).
+            if csi.params.is_empty() {
+                self.scosc();
+            }
             return;
         }
         let cols = self.cols();
