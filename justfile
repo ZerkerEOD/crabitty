@@ -20,4 +20,8 @@ brand-check:
         | grep -v -E '(use|extern crate) hermitty_|hermitty_[a-z_]+::' \
         || (echo 'product name hard-coded outside crates/brand' && exit 1)
 
-ci: fmt lint test deny brand-check
+# Replays committed fuzz seeds and regressions on stable (no nightly needed).
+fuzz-regressions:
+    cargo test --manifest-path crates/vt-core/fuzz/harness/Cargo.toml
+
+ci: fmt lint test fuzz-regressions deny brand-check
