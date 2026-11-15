@@ -112,6 +112,47 @@ fn bridge_detects_idle_and_input() {
     assert!(out.contains("got abc"), "{out:?}");
 }
 
+/// ADR 0118: esctest2 (GPL-2.0) and vttest are never vendored. Fails if a
+/// file that only those suites ship appears anywhere in the repository.
+#[test]
+fn external_suites_are_not_vendored() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let forbidden = [
+        "esctest.py",
+        "escutil.py",
+        "esccmd.py",
+        "escio.py",
+        "vttest.h",
+        "vttest.1",
+        "esc.h",
+    ];
+    let mut stack = vec![root];
+    let mut hits = Vec::new();
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() {
+                if !matches!(
+                    name.as_str(),
+                    "target" | ".git" | ".claude" | "node_modules"
+                ) {
+                    stack.push(e.path());
+                }
+            } else if forbidden.contains(&name.as_str()) {
+                hits.push(e.path());
+            }
+        }
+    }
+    assert!(
+        hits.is_empty(),
+        "external suite files in the tree: {hits:?}"
+    );
+}
+
 fn esctest_ready() -> bool {
     match externals::esctest().unwrap() {
         externals::Located::Ready(_) => true,

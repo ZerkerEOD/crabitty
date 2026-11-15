@@ -1,14 +1,8 @@
 //! Command-line front end for the conformance rig.
 //!
-//! ```text
-//! fetch-oracle [--from <file>]   download (or install a local copy of) the pinned oracle
-//! oracle-status                  say whether the oracle is cached and verified
-//! diff --engine <null|oracle|vt-core> [--corpus <dir>]
-//!                                run the corpus: candidate engine vs the oracle
-//! ```
-//!
-//! Exit codes for `diff`: 0 conforms, 1 divergences found, 2 the run could not
-//! happen (for example the oracle is not cached).
+//! See [`USAGE`] and the crate README. Exit codes: 0 ok, 1 the check failed
+//! (divergences, ratchet regressions, golden mismatches), 2 the run could not
+//! happen here (oracle, external suite, python3 or a PTY missing).
 
 #![forbid(unsafe_code)]
 
@@ -21,10 +15,20 @@ use hermitty_vt_conformance::{
 };
 use hermitty_vt_core::Size;
 
+/// Command-line usage.
 const USAGE: &str = "usage:
-  fetch-oracle [--from <file>]
+  fetch-oracle [--from <file>]          download (or install) the pinned oracle
   oracle-status
-  diff --engine <null|oracle|vt-core> [--corpus <dir>]";
+  fetch-externals [--from <dir>]        download esctest2 and vttest into the cache, build vttest
+  diff --engine <e> [--corpus <dir>]    corpus: engine vs the oracle
+  expect --engine <e> [--corpus <dir>]  corpus: engine vs the specification expectations
+  show-case --engine <e> --case <id>    print a case's screen at each checkpoint
+  esctest --engine <e> [--include <re>] [--timeout <s>] [--stall-secs <n>] [--out <file>]
+          [--expect <file>] [--update-expect [--reason <text>]] [--cols <n> --rows <n>]
+  vttest <show|bless|check> --engine <e> [--menu <n>]... [--dir <dir>] [--verbose]
+  record --engine <e> --script <record.toml> --id <suite/name> [--program-version <v>]
+  pty-run --engine <e> [--cols <n> --rows <n>] [--max-secs <n>] -- <program> [args...]
+engines: null, oracle, vt-core";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

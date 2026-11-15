@@ -539,11 +539,13 @@ fn write_manifest(dir: &Path, replay: &Replay) -> Result<(), BoxError> {
         });
     }
     old.menus.sort_by_key(|e| e.id);
-    let mut s = String::from(
+    let mut s = String::from(concat!(
         "# vttest golden snapshots (ADR 0118; spec docs/specs/vt-core.md section 13 item 2).\n\
          #\n\
          # Each menu directory holds one file per pause, captured by\n\
-         #   cargo run -p hermitty-vt-conformance -- vttest bless --engine oracle\n\
+         #   cargo run -p ",
+        env!("CARGO_PKG_NAME"),
+        " -- vttest bless --engine oracle\n\
          # Goldens generated from an engine are CANDIDATES: `status = \"UNREVIEWED\"`\n\
          # until a person has compared every screen with vttest's on-screen\n\
          # instructions, fixed any wrong screen by hand (citing the spec in `notes`),\n\
@@ -552,7 +554,7 @@ fn write_manifest(dir: &Path, replay: &Replay) -> Result<(), BoxError> {
          # The screens contain text that vttest prints (vttest is MIT-X11 licensed,\n\
          # Copyright 1996-2025 Thomas E. Dickey; Copyright 1983-1985 Per Lindberg).\n\
          # vttest itself is never copied here; it is fetched and built by fetch-externals.\n",
-    );
+    ));
     for e in &old.menus {
         let _ = write!(
             s,

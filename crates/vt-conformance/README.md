@@ -1,117 +1,179 @@
 # vt-conformance
 
-Test-only conformance rig for the VT engine (spec section 9 item 18; ADR 0101, ADR 0118).
-`publish = false`. It must never become a dependency of a product crate: it pulls in
-`wasmtime` and an HTTP client. CI checks this with `cargo tree` (see `.github/workflows/ci.yml`).
+Test-only conformance rig for the VT engine (spec section 9 item 18; ADR 0101, ADR 0118;
+work package H in `docs/specs/vt-core.md` section 12). `publish = false`. It must never become a
+dependency of a product crate: it pulls in `wasmtime` and an HTTP client. CI checks this with
+`cargo tree` (see `.github/workflows/ci.yml`).
 
-## What works (Phase 0)
+All commands below are `cargo run -p hermitty-vt-conformance -- <command>`. Engines are
+`null` (`NullEngine`), `oracle` (libghostty-vt 1.0.1 wasm) and `vt-core` (our `Terminal` with
+`conformance_config`, which enables DECRQCRA). Exit codes: 0 ok, 1 the check failed, 2 the run
+could not happen here (something not fetched, no python3, no PTY).
 
-- **Engine interface.** `hermitty-vt-core` defines the `Engine` test trait, `NullEngine`, and
-  (Phase 1) implements the trait for its `Terminal`. Methods added in Phase 1 (events, title,
-  scrollback, hyperlinks, key/mouse/paste/focus encoding) default to "unsupported". The rig
-  drives every engine through that trait; `--engine vt-core` selects our engine with
-  `conformance_config` (DECRQCRA enabled). See `docs/specs/vt-core.md`.
-- **Oracle.** libghostty-vt 1.0.1, the official prebuilt `ghostty-vt-1.0.1.wasm`, runs under
-  `wasmtime` (no imports, no WASI) and implements the same trait (`src/ghostty.rs`). Replies
-  such as CPR are captured by registering a host function in the module's function table as
-  the `WRITE_PTY` callback. Struct layouts are checked at run time against the module's own
-  `ghostty_type_json()`.
-- **Pinning.** `oracles.toml` pins the URL, size, SHA-256 and the publisher's minisign key.
-- **Differential runner.** `src/diff.rs` replays each corpus case into the oracle and a candidate
-  engine and compares normalised snapshots at every checkpoint. It compares size, cursor
-  (position, pending wrap, visibility), active screen, parser ground, 13 tracked modes, reply
-  bytes, row soft-wrap flags, and each cell's text, width, colours, attributes and underline.
-  `corpus/allow.toml` holds explained, spec-cited exceptions. It is empty for now.
-- **Starter corpus.** Ten hand-written cases in `corpus/basic/`: plain text, C0 controls, SGR,
-  cursor movement, erase, scroll region, auto-wrap, alternate screen, wide characters, and
-  device status. They were written from ECMA-48 and xterm ctlseqs. No test data comes from any
-  terminal's repository.
+## Parts
+
+| Part | Files | What it does |
+|---|---|---|
+| Oracle | `oracles.toml`, `src/store.rs`, `src/ghostty.rs` | Pinned, signature-checked libghostty-vt wasm under `wasmtime`. Answers replies through `WRITE_PTY`, XTWINOPS size queries through the `SIZE` callback (as a window would), and reports title and scrollback length. |
+| External suites | `externals.toml`, `src/externals.rs` | esctest2 and vttest pinned by commit and archive SHA-256, fetched into the user cache, vttest built there. Never vendored; a test fails if their files appear in the tree. |
+| PTY bridge | `src/pty.rs` | Runs a program on a pseudo-terminal whose other side is an `Engine`. Safe `rustix` PTY/termios/poll calls (`unsafe` stays forbidden). Replies are written back right after each read, so programs that query the terminal get answers at once. Unix only; a stub on other platforms (a ConPTY backend can slot in). |
+| esctest2 runner | `src/esctest.rs`, `esctest-expect.toml` | Runs esctest2 (`--expected-terminal=xterm --max-vt-level=5`), parses per-test outcomes from its log, writes JSON, enforces the ratchet. |
+| vttest replay | `src/vttest.rs`, `vttest/script.toml`, `vttest/goldens/` | Drives vttest menus 1–4 and 6–11 with scripted keystrokes, snapshots the engine at every pause, compares with goldens. |
+| Corpus | `corpus/`, `src/corpus.rs`, `src/diff.rs`, `src/expect.rs` | Differential cases (engine vs oracle) with specification expectations (engine vs spec). |
+| Recorder | `src/record.rs` | Records a real program's output from a PTY into a corpus case. |
 
 ## Commands
 
 ```sh
-# Download the pinned oracle into the user cache, never into git. This is the only network use.
-# It verifies the minisign signature on SHA256SUMS with the pinned key, checks that the signed
-# list names the pinned hash, then checks the downloaded file's size and SHA-256.
-cargo run -p hermitty-vt-conformance -- fetch-oracle
-# Or install a copy you already have. The copy is verified against the pin.
-cargo run -p hermitty-vt-conformance -- fetch-oracle --from ./ghostty-vt-1.0.1.wasm
+# --- fetch (the only network use; everything lands in the user cache) -------------------
+cargo run -p hermitty-vt-conformance -- fetch-oracle       # signature + SHA-256 checked
+cargo run -p hermitty-vt-conformance -- fetch-externals    # esctest2 + vttest, SHA-256 checked;
+                                                           # builds vttest with cc/gcc/clang + make
+# Offline install: put esctest2.tar.gz and vttest.tar.gz (the pinned archives) in a directory.
+cargo run -p hermitty-vt-conformance -- fetch-externals --from ./archives
 
-cargo run -p hermitty-vt-conformance -- oracle-status
+# --- differential corpus --------------------------------------------------------------
+cargo run -p hermitty-vt-conformance -- diff --engine null      # exits 1 (Phase 0 evidence)
+cargo run -p hermitty-vt-conformance -- diff --engine oracle    # oracle vs itself, exits 0
+cargo run -p hermitty-vt-conformance -- diff --engine vt-core   # exits 1 until vt-core conforms
+cargo run -p hermitty-vt-conformance -- expect --engine oracle  # oracle vs spec; exits 0 while every
+                                                                # mismatch is in oracle-deviations.toml
+cargo run -p hermitty-vt-conformance -- expect --engine vt-core
+cargo run -p hermitty-vt-conformance -- show-case --engine oracle --case recorded/vim-edit
 
-# Phase 0 exit evidence: NullEngine against the oracle. This prints the report and exits 1.
-cargo run -p hermitty-vt-conformance -- diff --engine null
-# Sanity check: the oracle against itself. Exits 0.
-cargo run -p hermitty-vt-conformance -- diff --engine oracle
-# Our engine against the oracle (Phase 1; exits 1 until the engine conforms).
-cargo run -p hermitty-vt-conformance -- diff --engine vt-core
+# --- esctest2 -------------------------------------------------------------------------
+cargo run -p hermitty-vt-conformance -- esctest --engine oracle                 # report only
+cargo run -p hermitty-vt-conformance -- esctest --engine vt-core                # + ratchet
+cargo run -p hermitty-vt-conformance -- esctest --engine vt-core --include CUPTests
+cargo run -p hermitty-vt-conformance -- esctest --engine vt-core --update-expect \
+    --reason "why the new failures are expected"                                # rewrite ratchet
+# Results: target/conformance/esctest-<engine>.json (or --out <file>).
+
+# --- vttest ---------------------------------------------------------------------------
+cargo run -p hermitty-vt-conformance -- vttest show  --engine oracle --menu 3   # print each pause
+cargo run -p hermitty-vt-conformance -- vttest check --engine vt-core           # compare with goldens
+cargo run -p hermitty-vt-conformance -- vttest bless --engine oracle --menu 1   # rewrite goldens
+
+# --- recording ------------------------------------------------------------------------
+cargo run -p hermitty-vt-conformance -- record --engine oracle \
+    --script my-session.toml --id recorded/my-session --program-version 1.2
+cargo run -p hermitty-vt-conformance -- pty-run --engine oracle -- some-program   # ad hoc
 ```
 
-The cache lives at `<user cache dir>/<brand dir>/conformance/oracles/`. That is
-`~/.cache/hermitty/...` on Linux and `%LOCALAPPDATA%\hermitty\...` on Windows. The environment
-variable `HERMITTY_VT_ORACLE` (the brand's binary name in upper case, plus `_VT_ORACLE`) can point
-at a file elsewhere. That file is still hash-checked. A file that is present but fails
-verification is an error, never a silent skip.
+`cargo test -p hermitty-vt-conformance` is offline-safe: tests that need the oracle, esctest2,
+vttest or python3 print `SKIP: …` and pass when they are absent. With everything fetched the
+tests also run esctest2's `CUPTests` against the oracle and `NullEngine` and vttest menu 1
+against its goldens (about 15 s). Full suite runs are commands, not tests.
 
-Tests that need the oracle print `SKIP: …` and pass when it is absent, so `cargo test` works
-offline. `null_engine_fails_conformance` in `tests/conformance.rs` asserts that the rig detects
-NullEngine's divergences in every case.
+The cache lives at `<user cache dir>/<brand dir>/conformance/` (`~/.cache/hermitty/…` on Linux,
+`%LOCALAPPDATA%\hermitty\…` on Windows): `oracles/` and `externals/<name>-<commit12>/`. A
+cached file that fails verification is an error, never a silent skip. `HERMITTY_VT_ORACLE`
+can point at an oracle file elsewhere (still hash-checked).
 
-## Corpus format
+## esctest2
 
-Each case is a directory holding `case.toml` (schema 1: id, description with spec references,
-size, provenance, licence, tags, `oracle = true|false`, and `[[event]]` entries at byte offsets:
-`checkpoint` or `resize`) and `stream.bin` (the exact bytes). A checkpoint named `end` is implied
-at the end of the stream. Cases must stay under 1 MiB. The comment block in each `case.toml`
-shows the stream as escaped text for review; `stream.bin` is authoritative.
+- Pin: `2798f12149a19c3295e9b4853ab2da4b2eff1b2b` (GPL-2.0), archive SHA-256 in
+  `externals.toml`. Run as `python3 -E -s esctest.py --expected-terminal=xterm
+  --max-vt-level=5 --timeout=0.2 --logfile=…` on the bridge, in a scratch directory.
+- Outcomes come from the log lines `Run test:`, `Passed.`, `*** TEST … FAILED:` and
+  `Fails as expected` (esctest2's own known bug for the xterm profile, counted as `known-bug`).
+  A started test without an outcome is `timeout`.
+- Timeouts: esctest2's `--timeout` bounds every reply read, so an engine that never answers
+  fails each test in about 0.2 s (the vt-core stub fails all 567 tests in about 2 minutes).
+  The runner also kills the run after 20 s of PTY silence (`--stall-secs`) and marks the open
+  test `timeout`; the whole run is capped at 30 minutes.
+- Ratchet (`esctest-expect.toml`): every `fail`/`timeout` must be listed with a `reason`
+  (and a `spec` once the entry records a decision rather than missing work). An unlisted
+  failure exits 1. A listed test that passes is reported so the list can shrink
+  (`--update-expect` keeps existing reasons, drops passing entries, adds new failures with
+  `--reason`). The ratchet applies to `--engine vt-core` by default; other engines only with
+  `--expect <file>`.
+- Today the file lists all 567 tests for the vt-core stub ("WP-A milestone 1 not landed").
+  Regenerate it as soon as CUP, print, ED, EL, DSR, CPR and DECRQCRA land.
+- Oracle baseline (2026-11-15): 567 tests, 191 pass, 42 known-bug, 334 fail, 0 timeout. Most
+  failures time out waiting for DECRQCRA, which libghostty-vt does not answer; esctest2 reads
+  cell contents only through it.
 
-Normalisation: a cell holding a single space counts as an empty cell. A mode the oracle does not
-know is not compared. Modes the candidate does not know are reported as one divergence.
+## vttest
+
+- Pin: vttest 2.7-20251205, snapshot `0229d7171a8574a2bf406c6ce14549f65d810e51` (MIT-X11),
+  built in the cache. Run as `vttest 24x80.132` with an empty environment (`TERM=vt100`,
+  `LC_ALL=C`, scratch `HOME`).
+- `vttest/script.toml` lists the keys typed at each menu prompt; a `[text]` prefix asserts which
+  menu must be on screen, so a script that falls out of step stops instead of typing into the
+  wrong menu. Other pauses ("Push <RETURN>") get a carriage return. A pause is: no output for
+  `idle_ms` (250 ms; 2.5 s for menus 6 and 7, 1.5 s for 11, because vttest collects a
+  terminal reply until its input goes quiet), replies flushed, parser at ground. A blank screen
+  is vttest sleeping (after RIS/DECTST) and is waited out.
+- Scripted: menus 1, 2, 4, 7, 8 whole; 3 items 8–11; 6 items 1–7; 9 items 1–9; 10 items 1–3;
+  11: 11.1.2 (SRM, DECTCEM, ECH, DECSCA), 11.1.6 (DECSTR), 11.5 (HPA … VPR), 11.6 items 2–5, 9,
+  11.6.6 item 3, 11.6.7 items 2–6, 11.7 items 2–6. Menu 5 (keyboard) is excluded (ADR 0118).
+  Not scripted yet: 11.1.1 and 11.1.3 (VT220 reports, 8-bit controls), 11.2–11.4 (VT320–VT520),
+  11.6.6 items 1–2, 11.6.8, 11.7.1 (protected areas), 11.8 (xterm features). Menu 3 items 12–13
+  and menu 11's printer, DECDLD and DECUDK items are out of Phase 1 scope.
+- Golden format (`goldens/menu-NN/pause-NNN.txt`): size, cursor, active screen, the text
+  (`+` marks soft-wrapped rows), then rendition (hex digit: bold 1, underline 2, blink 4,
+  inverse 8) and colour layers (palette 0–15 as hex, `*` other) for rows that have any. Line
+  attributes (DECDWL/DECDHL) are not in the `Engine` trait yet, so menu 4 compares text only.
+- The committed goldens (233 screens) were generated from the oracle and are **UNREVIEWED**
+  (`goldens/manifest.toml`). Two consecutive oracle runs matched them exactly. A person must
+  compare each screen with vttest's instructions, fix wrong screens with a spec citation in the
+  manifest `notes`, and set `status = "REVIEWED"`. Until then `check` against vt-core measures
+  agreement with the oracle, not correctness.
+
+## Corpus
+
+Each case is a directory with `case.toml` and `stream.bin` (the exact bytes). `case.toml`:
+schema 1, id, description with spec references, size, provenance, licence, tags,
+`oracle = true|false`, `[[event]]` entries at byte offsets (`checkpoint` or `resize`; a
+checkpoint `end` is implied), and optional `[[expect]]` entries: what the cited specification
+says the state is at a checkpoint (text, cursor, reply, cell fields, modes, screen, wrap flag,
+title, scrollback; formats in `src/expect.rs`). The comment block shows the stream as escaped
+text; `stream.bin` is authoritative. Cases stay under 1 MiB.
+
+- 81 hand-authored cases (10 in `basic/`, 71 more across `cursor/`, `erase/`, `edit/`,
+  `scroll/`, `origin/`, `wrap/`, `tabs/`, `sgr/`, `charset/`, `alt/`, `save/`, `unicode/`,
+  `resize/`, `osc/`, `reports/`, `modes/`, `parser/`, `c0/`), written from ECMA-48, xterm
+  ctlseqs, the VT510 manual and DEC STD 070, Unicode UAX #11/#29 and UTS #51, the Kitty
+  underline docs, the OSC 8 and semantic-prompt proposals. 286 expectations.
+- 6 recorded sessions in `recorded/` (vim, less, htop, bash with OSC 133 and OSC 7, dialog,
+  nano), each with its `record.toml`.
+- Oracle against the expectations: 277 of 286 hold. The 9 that do not (4 cases) are listed in
+  `corpus/oracle-deviations.toml` with reasons and citations: DEL printed instead of ignored,
+  no dispatch of a CSI with more than 32 parameters (a vt-core policy), and grapheme clusters
+  and VS16 widening while mode 2027 is reset (vt-core reports 2027 permanently set; the oracle
+  agrees once 2027 is set). These are the allow-list candidates for `corpus/allow.toml` once
+  vt-core implements the specified behaviour.
+
+Normalisation in `diff`: a cell holding a single space counts as empty. A mode the oracle does
+not know is not compared; modes the candidate does not know are one divergence.
+
+## Recording sessions
+
+`record` runs the program with an empty environment: `PATH=/usr/bin:/bin`, a scratch `HOME`
+and working directory (`<tmp>/vt-rec/…`), `TERM=xterm-256color`, `LANG=C.UTF-8`,
+`USER=user`, prompt `$ `, `TZ=UTC`, plus the script's `[env]` and `[[file]]` entries. The
+program must live in `/usr/bin` or `/bin`. Before anything is written the bytes are scanned
+for the current user name, host name and home directory; any hit aborts the recording (this
+caught an htop run that listed the user's processes). Review the screens with `show-case`
+before committing.
 
 ## Clean-room rule
 
 When the oracle and our engine disagree, decide from the specifications (ECMA-48, DEC STD 070,
 xterm ctlseqs, the Kitty protocol docs), never from Ghostty's source. Record intended
 differences in `corpus/allow.toml` with a reason and a spec reference. The adapter uses only the
-published C API headers of libghostty-vt 1.0.1.
+published C API headers of libghostty-vt 1.0.1. esctest2 and vttest are driven only through
+their command lines, menus and printed output; their source is not copied or re-implemented.
 
-## esctest2 and vttest: not integrated yet (stub)
+## Still open
 
-These suites are external tools. They are **never vendored, copied or bundled** into this
-Apache-2.0 tree. esctest2 is GPL-2.0. vttest is under an MIT-X11-style licence. They are fetched
-into the user cache and run as separate processes over a PTY (ADR 0118).
-
-Planned pinning, in `crates/vt-conformance/externals.toml` (not yet created). Each entry records
-the name, upstream repository, full commit SHA, archive SHA-256 and licence:
-
-| Tool | Upstream | Commit (report 18) | Licence |
-|---|---|---|---|
-| esctest2 | https://github.com/ThomasDickey/esctest2 | `2798f12149a19c3295e9b4853ab2da4b2eff1b2b` | GPL-2.0 |
-| vttest 2.7-20251205 | https://github.com/ThomasDickey/vttest-snapshots | `0229d7171a8574a2bf406c6ce14549f65d810e51` | MIT-X11 |
-
-The fetch would download `https://github.com/<owner>/<repo>/archive/<sha>.tar.gz`, check the
-archive SHA-256, and unpack it into `<cache>/conformance/<name>-<sha>/`. vttest would also be
-built there. The archive hashes have not been recorded yet. The first fetch must record them,
-and they must be checked against a second download.
-
-Remaining work for Phase 1:
-
-1. `externals.toml`, plus a `fetch-externals` command that works like `fetch-oracle`.
-2. A CI check that rejects any esctest2 or vttest file inside the repository.
-3. A Unix PTY bridge: run the suite on the slave side, feed master output into `Engine::feed`,
-   write `Engine::take_replies` back to the master, and set the size with `TIOCSWINSZ`. This needs
-   a PTY crate or `unsafe` termios calls in a crate that opts in under the AGENTS.md rules. That
-   choice is still open.
-4. An esctest2 runner (`--expected-terminal=xterm --max-vt-level=5 --timeout=0.2 --logfile=…`)
-   that parses the log and enforces a ratcheting expected-failure list
-   (`conformance/esctest-expect.toml`: test, reason, spec reference). esctest2 reads the screen
-   through DSR, CPR and DECRQCRA, so implement those first.
-5. A vttest runner that replays a committed menu-navigation file (`vttest -c`), takes a snapshot at
-   each pause (parser at ground, PTY idle, no pending output), and compares against reviewed
-   goldens. Menu 5 (keyboard) is excluded. It runs nightly, pending the owner's decision on
-   section 11.
-6. Grow the `Engine` trait (events, scrollback, hyperlinks, key, mouse and paste encoding) and the
-   snapshot to match. Add importers for asciicast v2/v3 (lossy) and `script -O/-T` (exact).
-7. A weekly native-build oracle job (Zig 0.17) to measure wasm/native divergence (ADR 0101).
-8. Cases with `oracle = false` are skipped today. Golden-snapshot comparison for them is still to
-   be built.
+1. A CI job that runs `fetch-externals`, `esctest --engine vt-core` (per vt-core change) and
+   `vttest check` (nightly), caching `~/.cache/hermitty/conformance/externals` by the hash of
+   `externals.toml`.
+2. Human review of the vttest goldens; the rest of menu 11.
+3. An `Engine` trait addition the harness would use: line attributes (DECDWL/DECDHL) for menu 4.
+4. A Windows ConPTY backend for the bridge (the suites run on Linux CI only, ADR 0118).
+5. Importers for asciicast v2/v3 (lossy) and util-linux `script -O/-T` (exact).
+6. A weekly native-build oracle job (Zig 0.17) to measure wasm/native divergence (ADR 0101).
+7. Cases with `oracle = false` can now be checked through their `[[expect]]` entries; none exist yet.

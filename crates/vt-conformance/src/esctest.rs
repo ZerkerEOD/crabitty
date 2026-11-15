@@ -439,7 +439,7 @@ pub fn updated_expect(result: &RunResult, old: Option<&ExpectFile>, reason: &str
         .map(|o| o.fails.iter().map(|e| (e.test.as_str(), e)).collect())
         .unwrap_or_default();
     let mut s = String::new();
-    s.push_str(
+    s.push_str(concat!(
         "# esctest2 expected-failure ratchet (ADR 0118; spec docs/specs/vt-core.md section 13).\n\
          #\n\
          # A run fails if a test that is NOT listed here fails or times out. A listed\n\
@@ -448,8 +448,10 @@ pub fn updated_expect(result: &RunResult, old: Option<&ExpectFile>, reason: &str
          # also needs `spec`, the specification section that justifies it.\n\
          #\n\
          # Regenerate after a vt-core change with:\n\
-         #   cargo run -p hermitty-vt-conformance -- esctest --engine vt-core --update-expect\n\n",
-    );
+         #   cargo run -p ",
+        env!("CARGO_PKG_NAME"),
+        " -- esctest --engine vt-core --update-expect\n\n",
+    ));
     let _ = writeln!(s, "engine = {}", toml_str(&result.engine));
     let _ = writeln!(s, "commit = {}", toml_str(&result.commit));
     for (name, o) in &result.tests {

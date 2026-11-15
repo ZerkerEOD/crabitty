@@ -97,7 +97,7 @@ impl External {
     }
 
     fn marker(&self) -> Result<PathBuf, BoxError> {
-        Ok(self.dir()?.join(".hermitty-verified"))
+        Ok(self.dir()?.join(".verified-sha256"))
     }
 }
 
