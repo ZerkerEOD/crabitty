@@ -23,7 +23,11 @@ fn rendered() -> String {
 fn committed_schema_is_current() {
     let fresh = rendered();
     if std::env::var_os("BLESS").is_some_and(|v| !v.is_empty()) {
-        std::fs::write(COMMITTED, &fresh).expect("write the schema");
+        let path = Path::new(COMMITTED);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).expect("create docs/config");
+        }
+        std::fs::write(path, &fresh).expect("write the schema");
     }
     let committed = std::fs::read_to_string(Path::new(COMMITTED))
         .expect("docs/config/config-v1.schema.json is missing; run the tests with BLESS=1");
@@ -31,7 +35,7 @@ fn committed_schema_is_current() {
     let committed = committed.replace("\r\n", "\n");
     assert!(
         committed == fresh,
-        "docs/config/config-v1.schema.json is stale; run `BLESS=1 cargo test -p hermitty-config --test schema`"
+        "docs/config/config-v1.schema.json is stale; run `BLESS=1 cargo test --test schema` in crates/config"
     );
 }
 
@@ -97,5 +101,8 @@ fn schema_declares_ranges_and_defaults() {
     let font = &v["$defs"]["Font"]["properties"]["size"];
     assert_eq!(font["minimum"].as_f64(), Some(4.0), "{font}");
     assert_eq!(font["maximum"].as_f64(), Some(200.0), "{font}");
-    assert_eq!(v["properties"]["font"]["default"]["size"].as_f64(), Some(11.0));
+    assert_eq!(
+        v["properties"]["font"]["default"]["size"].as_f64(),
+        Some(11.0)
+    );
 }

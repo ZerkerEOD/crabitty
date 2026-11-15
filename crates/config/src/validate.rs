@@ -1,0 +1,451 @@
+//! Validation: the parsed document against [`KINDS`](crate::keys::KINDS),
+//! and a resolved [`Config`] against the same bounds (for snapshots that
+//! did not come from TOML).
+
+use toml::Spanned;
+use toml::de::{DeTable, DeValue};
+
+use crate::keys::{self, ACTIONS, Kind, MAX_CHORD_BYTES, MAX_PALETTE};
+use crate::load::Sink;
+use crate::{ColorValue, Config, SCHEMA_VERSION};
+
+/// Where a diagnostic points.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Located {
+    /// A byte offset into the text.
+    Offset(usize),
+    /// Already a 1-based line and column.
+    LineCol(u32, u32),
+    /// The whole file.
+    Unknown,
+}
+
+fn at<T>(v: &Spanned<T>) -> Located {
+    Located::Offset(v.span().start)
+}
+
+/// Validates a parsed document and returns its known keys as a plain table
+/// (unknown keys dropped with a warning, invalid values dropped with an
+/// error).
+pub(crate) fn walk_document(text: &str, doc: &DeTable<'_>, sink: &mut Sink<'_>) -> toml::Table {
+    // A file from a newer schema is rejected on its version alone; its
+    // other keys would only produce noise.
+    if let Some((_, v)) = doc.iter().find(|(k, _)| k.get_ref() == "version")
+        && let DeValue::Integer(i) = v.get_ref()
+        && let Ok(n) = i64::from_str_radix(i.as_str(), i.radix())
+        && n > i64::from(SCHEMA_VERSION)
+    {
+        sink.error(
+            text,
+            at(v),
+            format!(
+                "this file uses config schema version {n}; this build reads version {SCHEMA_VERSION}"
+            ),
+        );
+        return toml::Table::new();
+    }
+    let mut out = toml::Table::new();
+    walk_table(text, doc, "", &mut out, sink);
+    out
+}
+
+fn walk_table(
+    text: &str,
+    table: &DeTable<'_>,
+    prefix: &str,
+    out: &mut toml::Table,
+    sink: &mut Sink<'_>,
+) {
+    for (key, value) in table {
+        let name: &str = key.get_ref();
+        let path = if prefix.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{prefix}.{name}")
+        };
+        if let Some(kind) = keys::kind_of(&path) {
+            if let Some(v) = check(text, &path, kind, value, sink) {
+                out.insert(name.to_owned(), v);
+            }
+        } else if keys::is_section(&path) {
+            match value.get_ref() {
+                DeValue::Table(sub) => {
+                    let entry = out
+                        .entry(name.to_owned())
+                        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+                    if let toml::Value::Table(sub_out) = entry {
+                        walk_table(text, sub, &path, sub_out, sink);
+                    }
+                }
+                other => sink.error(
+                    text,
+                    at(value),
+                    format!("`{path}` must be a table, found {}", type_name(other)),
+                ),
+            }
+        } else if sink.is_full() {
+            // Counted, not formatted.
+            sink.warning(text, at(key), String::new());
+        } else {
+            let hint = keys::suggest(&path)
+                .map(|s| format!("; did you mean `{s}`?"))
+                .unwrap_or_default();
+            sink.warning(
+                text,
+                at(key),
+                format!("unknown key `{}` is ignored{hint}", clip(&path)),
+            );
+        }
+    }
+}
+
+/// Keys in messages are clipped: a hostile file can have huge keys.
+fn clip(s: &str) -> String {
+    const MAX: usize = 80;
+    if s.chars().count() <= MAX {
+        return s.to_owned();
+    }
+    let mut out: String = s.chars().take(MAX).collect();
+    out.push('…');
+    out
+}
+
+fn type_name(v: &DeValue<'_>) -> &'static str {
+    match v {
+        DeValue::String(_) => "a string",
+        DeValue::Integer(_) => "an integer",
+        DeValue::Float(_) => "a float",
+        DeValue::Boolean(_) => "a boolean",
+        DeValue::Datetime(_) => "a date-time",
+        DeValue::Array(_) => "an array",
+        DeValue::Table(_) => "a table",
+    }
+}
+
+fn mismatch(text: &str, path: &str, kind: Kind, v: &Spanned<DeValue<'_>>, sink: &mut Sink<'_>) {
+    sink.error(
+        text,
+        at(v),
+        format!(
+            "`{path}` expects {}, found {}",
+            kind.expected(),
+            type_name(v.get_ref())
+        ),
+    );
+}
+
+/// A string without NUL (paths and arguments reach `execve` and the
+/// environment, where NUL cannot be represented).
+fn string(text: &str, path: &str, v: &Spanned<DeValue<'_>>, sink: &mut Sink<'_>) -> Option<String> {
+    match v.get_ref() {
+        DeValue::String(s) if s.contains('\0') => {
+            sink.error(text, at(v), format!("`{path}` must not contain NUL"));
+            None
+        }
+        DeValue::String(s) => Some(s.to_string()),
+        _ => {
+            mismatch(text, path, Kind::Str, v, sink);
+            None
+        }
+    }
+}
+
+fn color(
+    text: &str,
+    path: &str,
+    v: &Spanned<DeValue<'_>>,
+    sink: &mut Sink<'_>,
+) -> Option<toml::Value> {
+    match v.get_ref() {
+        DeValue::String(s) => match ColorValue::try_from(s.to_string()) {
+            Ok(c) => Some(toml::Value::String(c.into())),
+            Err(e) => {
+                sink.error(text, at(v), format!("`{path}`: {e}"));
+                None
+            }
+        },
+        _ => {
+            mismatch(text, path, Kind::Color, v, sink);
+            None
+        }
+    }
+}
+
+fn integer(i: &toml::de::DeInteger<'_>) -> Option<i64> {
+    i64::from_str_radix(i.as_str(), i.radix()).ok()
+}
+
+/// Checks one value; `None` when it is invalid (the error is in the sink).
+fn check(
+    text: &str,
+    path: &str,
+    kind: Kind,
+    v: &Spanned<DeValue<'_>>,
+    sink: &mut Sink<'_>,
+) -> Option<toml::Value> {
+    use toml::Value as V;
+    match (kind, v.get_ref()) {
+        (Kind::Bool, DeValue::Boolean(b)) => Some(V::Boolean(*b)),
+        (Kind::Int { min, max }, DeValue::Integer(i)) => match integer(i) {
+            Some(n) if (min..=max).contains(&n) => Some(V::Integer(n)),
+            _ => {
+                sink.error(
+                    text,
+                    at(v),
+                    format!("`{path}` must be between {min} and {max}, found {i}"),
+                );
+                None
+            }
+        },
+        (Kind::Float { min, max }, DeValue::Integer(_) | DeValue::Float(_)) => {
+            let n = match v.get_ref() {
+                DeValue::Integer(i) => integer(i).map(|n| n as f64),
+                DeValue::Float(f) => f.as_str().parse::<f64>().ok(),
+                _ => None,
+            };
+            let raw = match v.get_ref() {
+                DeValue::Integer(i) => i.to_string(),
+                DeValue::Float(f) => f.to_string(),
+                _ => String::new(),
+            };
+            // `-0.0` and NaN fail the range check too.
+            match n {
+                Some(n) if n >= min && n <= max => Some(V::Float(n)),
+                _ => {
+                    sink.error(
+                        text,
+                        at(v),
+                        format!("`{path}` must be between {min} and {max}, found {raw}"),
+                    );
+                    None
+                }
+            }
+        }
+        (Kind::Str, DeValue::String(_)) => string(text, path, v, sink).map(V::String),
+        (Kind::StrList, DeValue::Array(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            let mut ok = true;
+            for item in items.iter() {
+                match string(text, path, item, sink) {
+                    Some(s) => out.push(V::String(s)),
+                    None => ok = false,
+                }
+            }
+            ok.then_some(V::Array(out))
+        }
+        (Kind::Color, DeValue::String(_)) => color(text, path, v, sink),
+        (Kind::ColorList { max_len }, DeValue::Array(items)) => {
+            if items.len() > max_len {
+                sink.error(
+                    text,
+                    at(v),
+                    format!(
+                        "`{path}` has {} entries; at most {max_len} are allowed",
+                        items.len()
+                    ),
+                );
+                return None;
+            }
+            let mut out = Vec::with_capacity(items.len());
+            let mut ok = true;
+            for item in items.iter() {
+                match color(text, path, item, sink) {
+                    Some(c) => out.push(c),
+                    None => ok = false,
+                }
+            }
+            ok.then_some(V::Array(out))
+        }
+        (Kind::Enum(names), DeValue::String(s)) => {
+            if names.contains(&s.as_ref()) {
+                Some(V::String(s.to_string()))
+            } else {
+                sink.error(
+                    text,
+                    at(v),
+                    format!(
+                        "`{path}` must be {}, found \"{}\"",
+                        kind.expected(),
+                        clip(s)
+                    ),
+                );
+                None
+            }
+        }
+        (Kind::EnvMap, DeValue::Table(t)) => {
+            let mut out = toml::Table::new();
+            let mut ok = true;
+            for (name, value) in t {
+                let n: &str = name.get_ref();
+                if n.is_empty() || n.contains(['=', '\0']) {
+                    sink.error(
+                        text,
+                        at(name),
+                        format!(
+                            "`{path}`: \"{}\" is not a valid variable name (empty, `=` or NUL)",
+                            clip(n)
+                        ),
+                    );
+                    ok = false;
+                    continue;
+                }
+                match string(text, &format!("{path}.{}", clip(n)), value, sink) {
+                    Some(s) => {
+                        out.insert(n.to_owned(), V::String(s));
+                    }
+                    None => ok = false,
+                }
+            }
+            ok.then_some(V::Table(out))
+        }
+        (Kind::Keybinds, DeValue::Table(t)) => {
+            let mut out = toml::Table::new();
+            let mut ok = true;
+            for (chord, action) in t {
+                let c: &str = chord.get_ref();
+                if c.is_empty() || c.len() > MAX_CHORD_BYTES || c.contains('\0') {
+                    sink.error(
+                        text,
+                        at(chord),
+                        format!(
+                            "`{path}`: a key chord must be 1 to {MAX_CHORD_BYTES} bytes without NUL"
+                        ),
+                    );
+                    ok = false;
+                    continue;
+                }
+                match action.get_ref() {
+                    DeValue::String(a) if ACTIONS.contains(&a.as_ref()) => {
+                        out.insert(c.to_owned(), V::String(a.to_string()));
+                    }
+                    other => {
+                        let found = match other {
+                            DeValue::String(a) => format!("\"{}\"", clip(a)),
+                            other => type_name(other).to_owned(),
+                        };
+                        sink.error(
+                            text,
+                            at(action),
+                            format!(
+                                "`{path}.{}`: expected an action ({}), found {found}",
+                                clip(c),
+                                keys::quoted_list(ACTIONS)
+                            ),
+                        );
+                        ok = false;
+                    }
+                }
+            }
+            ok.then_some(V::Table(out))
+        }
+        _ => {
+            mismatch(text, path, kind, v, sink);
+            None
+        }
+    }
+}
+
+/// Checks a resolved configuration against the bounds the loader enforces.
+/// Used for configurations that did not come through [`load`](crate::load),
+/// such as a decoded startup snapshot (which lives in a user-writable cache
+/// directory and is therefore untrusted).
+pub fn validate(config: &Config) -> Result<(), String> {
+    let int = |path: &str, v: i64| -> Result<(), String> {
+        let (min, max) = keys::int_range(path);
+        if (min..=max).contains(&v) {
+            Ok(())
+        } else {
+            Err(format!(
+                "`{path}` must be between {min} and {max}, found {v}"
+            ))
+        }
+    };
+    let c = config;
+    int("version", i64::from(c.version))?;
+    let (min, max) = keys::float_range("font.size");
+    let size = f64::from(c.font.size);
+    if !(size >= min && size <= max) {
+        return Err(format!("`font.size` must be between {min} and {max}"));
+    }
+    int(
+        "cursor.blink_interval_ms",
+        i64::from(c.cursor.blink_interval_ms),
+    )?;
+    int("window.columns", i64::from(c.window.columns))?;
+    int("window.rows", i64::from(c.window.rows))?;
+    int("window.padding", i64::from(c.window.padding))?;
+    int("scrollback.lines", i64::from(c.scrollback.lines))?;
+    int("mouse.scroll_lines", i64::from(c.mouse.scroll_lines))?;
+    if c.colors.palette.len() > MAX_PALETTE {
+        return Err(format!(
+            "`colors.palette` has more than {MAX_PALETTE} entries"
+        ));
+    }
+    let nul = |s: &str| s.contains('\0');
+    let strings = c
+        .font
+        .family
+        .iter()
+        .chain(&c.font.features)
+        .chain(&c.shell.args)
+        .chain(c.shell.program.iter())
+        .chain(c.shell.working_directory.iter())
+        .chain(c.shell.term.iter())
+        .chain(c.shell.env.values());
+    for s in strings {
+        if nul(s) {
+            return Err("a string contains NUL".into());
+        }
+    }
+    for k in c.shell.env.keys() {
+        if k.is_empty() || k.contains(['=', '\0']) {
+            return Err("`shell.env` has an invalid variable name".into());
+        }
+    }
+    for k in c.keybinds.keys() {
+        if k.is_empty() || k.len() > MAX_CHORD_BYTES || nul(k) {
+            return Err("`keybinds` has an invalid key chord".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_valid() {
+        assert_eq!(validate(&Config::default()), Ok(()));
+    }
+
+    #[test]
+    fn violations_are_found() {
+        type Mutation = Box<dyn Fn(&mut Config)>;
+        let cases: Vec<Mutation> = vec![
+            Box::new(|c| c.version = 2),
+            Box::new(|c| c.version = 0),
+            Box::new(|c| c.font.size = f32::NAN),
+            Box::new(|c| c.font.size = 3.0),
+            Box::new(|c| c.cursor.blink_interval_ms = 99),
+            Box::new(|c| c.window.columns = 1),
+            Box::new(|c| c.window.rows = 0),
+            Box::new(|c| c.window.padding = 201),
+            Box::new(|c| c.scrollback.lines = 1_000_001),
+            Box::new(|c| c.mouse.scroll_lines = 0),
+            Box::new(|c| c.colors.palette = vec![ColorValue::default(); 257]),
+            Box::new(|c| c.shell.program = Some("a\0b".into())),
+            Box::new(|c| {
+                c.shell.env.insert("A=B".into(), "x".into());
+            }),
+            Box::new(|c| {
+                c.keybinds.insert(String::new(), crate::Action::Copy);
+            }),
+        ];
+        for (i, f) in cases.iter().enumerate() {
+            let mut c = Config::default();
+            f(&mut c);
+            assert!(validate(&c).is_err(), "case {i}");
+        }
+    }
+}

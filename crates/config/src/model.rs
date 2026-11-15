@@ -29,6 +29,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 pub struct Config {
     /// Schema version of the file. Missing means 1. A file with a larger
     /// version than this build understands is rejected with a diagnostic.
+    #[schemars(range(min = 1, max = 1))]
     pub version: u32,
     /// Fonts.
     pub font: Font,
@@ -76,6 +77,7 @@ pub struct Font {
     /// monospace face.
     pub family: Vec<String>,
     /// Size in points (1 pt = 96/72 logical pixels). 4..=200.
+    #[schemars(range(min = 4.0, max = 200.0))]
     pub size: f32,
     /// Extra OpenType features: `"ss01"`, `"-calt"`, `"cv05=2"`.
     pub features: Vec<String>,
@@ -133,6 +135,7 @@ pub struct Colors {
     pub selection_foreground: Option<ColorValue>,
     /// Palette entries 0 upwards (at most 256). Missing entries keep the
     /// xterm defaults.
+    #[schemars(length(max = 256))]
     pub palette: Vec<ColorValue>,
     /// Draw bold text in the bright variant of palette colours 0-7.
     pub bold_is_bright: bool,
@@ -163,6 +166,7 @@ pub struct Cursor {
     /// program asks.
     pub blink: bool,
     /// Half period of the blink, in milliseconds. 100..=5000.
+    #[schemars(range(min = 100, max = 5000))]
     pub blink_interval_ms: u32,
 }
 
@@ -194,10 +198,13 @@ pub enum CursorShape {
 #[serde(default)]
 pub struct Window {
     /// Initial columns. 2..=4096.
+    #[schemars(range(min = 2, max = 4096))]
     pub columns: u16,
     /// Initial rows. 1..=4096.
+    #[schemars(range(min = 1, max = 4096))]
     pub rows: u16,
     /// Padding around the grid in logical pixels. 0..=200.
+    #[schemars(range(min = 0, max = 200))]
     pub padding: u16,
     /// Window decorations.
     pub decorations: Decorations,
@@ -266,6 +273,7 @@ pub enum OnExit {
 #[serde(default)]
 pub struct Scrollback {
     /// Lines kept per terminal. 0..=1000000 (vt-core's hard cap).
+    #[schemars(range(min = 0, max = 1_000_000))]
     pub lines: u32,
 }
 
@@ -332,6 +340,7 @@ pub struct Mouse {
     /// Hide the pointer while typing.
     pub hide_while_typing: bool,
     /// Lines scrolled per wheel notch. 1..=100.
+    #[schemars(range(min = 1, max = 100))]
     pub scroll_lines: u16,
 }
 

@@ -33,7 +33,10 @@ fn at(d: &Diagnostic) -> (u32, u32) {
 
 #[test]
 fn syntax_error_has_position() {
-    let d = only_error(parse_str("font.size = 12\nwindow.rows = = 3\n", Layer::User));
+    let d = only_error(parse_str(
+        "font.size = 12\nwindow.rows = = 3\n",
+        Layer::User,
+    ));
     assert_eq!(d.line, 2, "{d}");
     assert!(d.column >= 1, "{d}");
     assert_eq!(d.layer, Layer::User);
@@ -59,7 +62,10 @@ fn wrong_type_points_at_the_value() {
 fn out_of_range_points_at_the_value() {
     let d = only_error(parse_str("[cursor]\nblink_interval_ms = 50\n", Layer::User));
     assert_eq!(at(&d), (2, 21), "{d}");
-    assert!(d.message.contains("100") && d.message.contains("5000"), "{d}");
+    assert!(
+        d.message.contains("100") && d.message.contains("5000"),
+        "{d}"
+    );
 
     let d = only_error(parse_str("font.size = 3.5", Layer::User));
     assert_eq!(at(&d), (1, 13), "{d}");
@@ -71,7 +77,10 @@ fn out_of_range_points_at_the_value() {
     let ok = parse_str("font.size = 12", Layer::User).unwrap();
     assert_eq!(ok.config.font.size, 12.0);
     // Integers outside i64 are range errors, not panics.
-    let d = only_error(parse_str("scrollback.lines = 99999999999999999999", Layer::User));
+    let d = only_error(parse_str(
+        "scrollback.lines = 99999999999999999999",
+        Layer::User,
+    ));
     assert_eq!(at(&d), (1, 20), "{d}");
 }
 
@@ -79,7 +88,10 @@ fn out_of_range_points_at_the_value() {
 fn bad_enum_value_lists_the_choices() {
     let d = only_error(parse_str("[cursor]\nshape = \"triangle\"\n", Layer::User));
     assert_eq!(at(&d), (2, 9), "{d}");
-    assert!(d.message.contains("block") && d.message.contains("underline"), "{d}");
+    assert!(
+        d.message.contains("block") && d.message.contains("underline"),
+        "{d}"
+    );
 }
 
 #[test]
@@ -133,11 +145,17 @@ fn section_that_is_not_a_table_is_an_error() {
 fn datetime_and_nul_are_rejected() {
     let d = only_error(parse_str("shell.term = 1979-05-27", Layer::User));
     assert_eq!(at(&d), (1, 14), "{d}");
-    let d = only_error(parse_str("shell.program = \"/bin/sh\\u0000x\"", Layer::User));
+    let d = only_error(parse_str(
+        "shell.program = \"/bin/sh\\u0000x\"",
+        Layer::User,
+    ));
     assert_eq!(at(&d), (1, 17), "{d}");
     let d = only_error(parse_str("shell.env = { \"A=B\" = \"1\" }", Layer::User));
     assert_eq!(at(&d), (1, 15), "{d}");
-    let d = only_error(parse_str("keybinds = { \"ctrl+c\" = \"explode\" }", Layer::User));
+    let d = only_error(parse_str(
+        "keybinds = { \"ctrl+c\" = \"explode\" }",
+        Layer::User,
+    ));
     assert_eq!(at(&d), (1, 25), "{d}");
 }
 
@@ -153,7 +171,10 @@ fn columns_count_characters_not_bytes() {
 
 #[test]
 fn crlf_line_endings_give_the_same_positions() {
-    let d = only_error(parse_str("# c\r\n[font]\r\nsize = \"big\"\r\n", Layer::User));
+    let d = only_error(parse_str(
+        "# c\r\n[font]\r\nsize = \"big\"\r\n",
+        Layer::User,
+    ));
     assert_eq!(at(&d), (3, 8), "{d}");
 }
 
@@ -188,6 +209,22 @@ fn unknown_keys_are_warnings_with_position_and_a_suggestion() {
     assert!(w.message.contains("font.szie"), "{w}");
     assert!(w.message.contains("font.size"), "{w}");
     assert_eq!(at(&l.warnings[1]), (4, 2), "{}", l.warnings[1]);
+}
+
+#[test]
+fn diagnostics_per_layer_are_capped() {
+    let text: String = (0..5000).map(|i| format!("k{i} = 1\n")).collect();
+    let l = parse_str(&text, Layer::User).unwrap();
+    assert_eq!(l.warnings.len(), 101);
+    assert!(
+        l.warnings[100].message.contains("4900 more"),
+        "{}",
+        l.warnings[100]
+    );
+    // An error past the cap still rejects the file.
+    let text = format!("{text}font.size = \"x\"\n");
+    let r = parse_str(&text, Layer::User).unwrap_err();
+    assert!(r.diagnostics.iter().any(|d| d.severity == Severity::Error));
 }
 
 // ---- values ----
@@ -339,7 +376,11 @@ B = "3"
         .iter()
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
-    assert_eq!(env, BTreeMap::from([("A", "1"), ("B", "3")]), "tables merge");
+    assert_eq!(
+        env,
+        BTreeMap::from([("A", "1"), ("B", "3")]),
+        "tables merge"
+    );
     assert_eq!(c.keybinds.get("ctrl+a"), Some(&Action::Copy));
     assert_eq!(c.keybinds.get("ctrl+b"), Some(&Action::None));
     assert_eq!(c.version, hermitty_config::SCHEMA_VERSION);
@@ -416,7 +457,11 @@ fn files_over_one_mebibyte_are_rejected() {
     }
     std::fs::write(&user, &text).unwrap();
     let r = load(&sources(None, Some(user.clone()), &[])).unwrap_err();
-    assert!(r.diagnostics[0].message.contains("MiB"), "{}", r.diagnostics[0]);
+    assert!(
+        r.diagnostics[0].message.contains("MiB"),
+        "{}",
+        r.diagnostics[0]
+    );
     assert_eq!(r.diagnostics[0].file.as_deref(), Some(user.as_path()));
 }
 
@@ -443,13 +488,21 @@ fn override_errors_point_into_the_override() {
     assert!(d.column >= 11, "{d}");
     assert!(d.message.contains("font.size=abc"), "{d}");
 
-    let d = &load(&sources(None, None, &["font.size=\"x\""])).unwrap_err().diagnostics[0];
+    let d = &load(&sources(None, None, &["font.size=\"x\""]))
+        .unwrap_err()
+        .diagnostics[0];
     assert_eq!(at(d), (1, 11), "{d}");
 }
 
 #[test]
 fn overrides_are_single_key_values() {
-    for bad in ["", "font.size", "font.size=12\nwindow.rows=3", "[font]", "# c"] {
+    for bad in [
+        "",
+        "font.size",
+        "font.size=12\nwindow.rows=3",
+        "[font]",
+        "# c",
+    ] {
         let r = load(&sources(None, None, &[bad]));
         assert!(r.is_err(), "{bad:?} accepted");
     }

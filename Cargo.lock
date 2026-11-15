@@ -1030,8 +1030,10 @@ version = "0.0.0"
 dependencies = [
  "hermitty-brand",
  "notify",
+ "postcard",
  "schemars",
  "serde",
+ "serde_json",
  "toml",
 ]
 

@@ -112,7 +112,11 @@ fn atomic_rename_save_reloads_and_keeps_working() {
 fn delete_then_recreate() {
     let rig = Rig::new("delete", Some("font.size = 12\n"));
     std::fs::remove_file(rig.file()).unwrap();
-    assert_eq!(rig.next_applied(), Config::default(), "a missing file means defaults");
+    assert_eq!(
+        rig.next_applied(),
+        Config::default(),
+        "a missing file means defaults"
+    );
     std::fs::write(rig.file(), "font.size = 17\n").unwrap();
     assert_eq!(rig.next_applied().font.size, 17.0);
 }

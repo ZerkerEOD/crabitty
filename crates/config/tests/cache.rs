@@ -133,7 +133,7 @@ fn cached_config_equals_parsed_config() {
 }
 
 /// Startup cost: decoding the snapshot versus loading the TOML sources.
-/// Run with `cargo test --release -p hermitty-config --test cache -- --ignored --nocapture`.
+/// Run with `cargo test --release --test cache (in this crate) -- --ignored --nocapture`.
 #[test]
 #[ignore = "timing report, not a check"]
 fn timing_snapshot_versus_toml() {
@@ -161,13 +161,14 @@ fn timing_snapshot_versus_toml() {
     }
     let snap = t.elapsed() / N;
     let t = Instant::now();
+    let fp = sources.fingerprint();
     for _ in 0..N {
-        std::hint::black_box(decode_snapshot(&bytes, 0));
+        std::hint::black_box(decode_snapshot(&bytes, fp).unwrap());
     }
     let decode_only = t.elapsed() / N;
     println!(
         "snapshot: {} bytes; load TOML (read+parse+validate+merge): {toml:?}; \
-         fingerprint+decode+validate: {snap:?}; decode alone (mismatch path): {decode_only:?}",
+         fingerprint+decode+validate: {snap:?}; decode+validate alone: {decode_only:?}",
         bytes.len()
     );
 }
