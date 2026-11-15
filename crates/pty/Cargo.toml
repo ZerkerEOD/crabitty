@@ -13,6 +13,11 @@ publish.workspace = true
 # (renderer spec section 15).
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs", "process", "pty", "std", "stdio", "termios"] }
+# Only for the child-side setup between fork and exec: `sigprocmask`,
+# `sigaction` and the `close_range` syscall number, which rustix 1.1 exposes
+# only through its unstable `runtime` module. Already in the lock file
+# (memmap2, gtk4, notify, mio and others depend on it); MIT OR Apache-2.0.
+libc = "0.2.191"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

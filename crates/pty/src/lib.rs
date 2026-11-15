@@ -1,7 +1,8 @@
 //! Pseudoterminals for local sessions (ADR 0112: direct PTY by default).
 //!
-//! **Phase 2 status: fixed interfaces, stub bodies** (renderer spec section
-//! 8; work package P).
+//! Renderer spec section 8 (work package P): implemented for Unix
+//! (`sys/unix.rs`) and Windows (`sys/windows.rs`); other platforms get a
+//! stub whose [`spawn`] returns [`PtyError::Unsupported`].
 //!
 //! [`spawn`] starts a program on a new pseudoterminal and returns four
 //! handles that move to different threads:
@@ -184,6 +185,10 @@ impl io::Write for PtyWriter {
 }
 
 /// Resize and teardown. `Send + Sync`.
+///
+/// **Dropping it ends the session** exactly as [`PtyControl::terminate`]
+/// does, so keep it for as long as the pane lives (destructuring a [`Pty`]
+/// with `..` drops it).
 #[derive(Debug)]
 pub struct PtyControl {
     inner: sys::Control,
@@ -197,10 +202,16 @@ impl PtyControl {
         self.inner.resize(size)
     }
 
-    /// Ends the session: Unix sends `SIGHUP` to the child's process group
-    /// and closes our master; Windows closes the pseudoconsole (with
-    /// `ReleasePseudoConsole` semantics where available, ADR 0110), which
-    /// ends its clients. Idempotent.
+    /// Ends the session: Unix sends `SIGHUP` (then `SIGCONT`) to the child's
+    /// process group and to the terminal's foreground process group if that
+    /// differs, and closes our master (the reader and writer keep their own
+    /// copies until dropped); Windows closes the pseudoconsole on a
+    /// short-lived thread, which ends its clients. Never blocks. Afterwards
+    /// [`PtyControl::resize`] returns an error. Idempotent.
+    ///
+    /// When the child exits by itself, `Child::wait` on Windows releases
+    /// (`ReleasePseudoConsole` where available, ADR 0110) and closes the
+    /// pseudoconsole, so the reader sees EOF.
     pub fn terminate(&self) {
         self.inner.terminate();
     }
@@ -212,6 +223,10 @@ impl PtyControl {
 }
 
 /// The child process.
+///
+/// Dropping it does not end the program. On Unix a child dropped before
+/// [`Child::wait`] returned is reaped in the background when it exits, so
+/// it never lingers as a zombie.
 #[derive(Debug)]
 pub struct Child {
     inner: sys::Child,
@@ -223,7 +238,10 @@ impl Child {
         self.inner.id()
     }
 
-    /// Blocks until the child exits and reaps it.
+    /// Blocks until the child exits and reaps it. Calling it again returns
+    /// the same status. On Windows it then closes the pseudoconsole, which
+    /// is what lets the reader reach EOF, so the core's waiter thread must
+    /// call it.
     pub fn wait(&mut self) -> Result<ExitStatus, PtyError> {
         self.inner.wait()
     }

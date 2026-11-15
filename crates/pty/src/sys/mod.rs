@@ -3,11 +3,11 @@
 //! argument (AGENTS.md).
 //!
 //! Each platform module provides `Reader`, `Writer`, `Control`, `Child` and
-//! `spawn` with the signatures in `stub.rs`. Until work package P lands, the
-//! platform modules re-export the stub.
+//! `spawn` with the signatures in `stub.rs`; other platforms get the stub,
+//! whose `spawn` reports `Unsupported`.
 
+#[cfg(not(any(unix, windows)))]
 mod stub;
-
 #[cfg(not(any(unix, windows)))]
 pub(crate) use stub::*;
 
@@ -15,6 +15,12 @@ pub(crate) use stub::*;
 mod unix;
 #[cfg(unix)]
 pub(crate) use unix::*;
+
+// Safe, platform-neutral helpers for the Windows backend; also compiled for
+// tests everywhere so the quoting and environment rules are checked on
+// Linux too.
+#[cfg(any(windows, test))]
+mod winargs;
 
 #[cfg(windows)]
 mod windows;
