@@ -124,11 +124,15 @@ impl Perform for Recorder {
             self.pending_mode = Some(ParserMode::Ansi);
             self.in_vt52 = false;
         }
-        self.actions.push(Action::Esc(intermediates.to_vec(), final_byte));
+        self.actions
+            .push(Action::Esc(intermediates.to_vec(), final_byte));
     }
 
     fn osc_dispatch(&mut self, osc: &Osc<'_>) {
-        assert!(std::str::from_utf8(osc.payload).is_ok(), "OSC payload not UTF-8");
+        assert!(
+            std::str::from_utf8(osc.payload).is_ok(),
+            "OSC payload not UTF-8"
+        );
         self.actions
             .push(Action::Osc(osc.payload.to_vec(), osc.terminator));
     }
@@ -261,7 +265,10 @@ pub fn generate(rng: &mut Rng, fragments: usize) -> Vec<u8> {
                 let n = rng.below(40);
                 out.extend((0..n).map(|_| b' ' + (rng.below(95) as u8)));
             }
-            4 => out.extend_from_slice(rng.pick(&["é", "€", "😀", "\u{10ffff}", "\u{a0}"]).as_bytes()),
+            4 => out.extend_from_slice(
+                rng.pick(&["é", "€", "😀", "\u{10ffff}", "\u{a0}"])
+                    .as_bytes(),
+            ),
             5 => out.push(rng.byte()),
             6 => out.push(rng.byte() & 0x1f),
             7 | 8 => {
@@ -283,7 +290,13 @@ pub fn generate(rng: &mut Rng, fragments: usize) -> Vec<u8> {
                 out.extend_from_slice(rng.below(200).to_string().as_bytes());
                 out.push(b';');
                 push_string_body(rng, &mut out, 120);
-                out.extend_from_slice(rng.pick(&[&b"\x07"[..], b"\x1b\\", b"\xc2\x9c", b"\x18", b"\x1bx"]));
+                out.extend_from_slice(rng.pick(&[
+                    &b"\x07"[..],
+                    b"\x1b\\",
+                    b"\xc2\x9c",
+                    b"\x18",
+                    b"\x1bx",
+                ]));
             }
             10 => {
                 out.extend_from_slice(b"\x1bP");

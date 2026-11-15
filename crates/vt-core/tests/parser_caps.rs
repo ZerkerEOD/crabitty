@@ -3,7 +3,7 @@
 
 mod parser_support;
 
-use hermitty_vt_core::config::{C1Policy, Limits, MAX_INTERMEDIATES, MAX_PARAMS, MAX_PARAM_VALUE};
+use hermitty_vt_core::config::{C1Policy, Limits, MAX_INTERMEDIATES, MAX_PARAM_VALUE, MAX_PARAMS};
 use hermitty_vt_core::parser::{Parser, StringKind, Terminator};
 use parser_support::{Action, Recorder, normalize, parse, parse_with};
 
@@ -18,9 +18,21 @@ fn csi_params(n: usize) -> Vec<u8> {
 #[test]
 fn parameter_count_cap() {
     assert_eq!(MAX_PARAMS, 32);
-    for (n, kept, truncated) in [(31, 31, false), (32, 32, false), (33, 32, true), (500, 32, true)] {
+    for (n, kept, truncated) in [
+        (31, 31, false),
+        (32, 32, false),
+        (33, 32, true),
+        (500, 32, true),
+    ] {
         let a = parse(&csi_params(n));
-        let [Action::Csi { params, truncated: t, .. }] = a.as_slice() else {
+        let [
+            Action::Csi {
+                params,
+                truncated: t,
+                ..
+            },
+        ] = a.as_slice()
+        else {
             panic!("{n}: {a:?}");
         };
         assert_eq!(params.len(), kept, "{n} values");
@@ -38,12 +50,16 @@ fn parameter_count_cap() {
     // An empty 33rd value is still a value.
     let mut b = csi_params(32);
     b.insert(b.len() - 1, b';');
-    assert!(matches!(&parse(&b)[0], Action::Csi { params, truncated: true, .. } if params.len() == 32));
+    assert!(
+        matches!(&parse(&b)[0], Action::Csi { params, truncated: true, .. } if params.len() == 32)
+    );
     // The same cap applies to DCS.
     let mut b = csi_params(33);
     b[1] = b'P';
     b.extend_from_slice(b"\x1b\\");
-    assert!(matches!(&parse(&b)[0], Action::Hook { params, truncated: true, .. } if params.len() == 32));
+    assert!(
+        matches!(&parse(&b)[0], Action::Hook { params, truncated: true, .. } if params.len() == 32)
+    );
 }
 
 #[test]
@@ -72,13 +88,24 @@ fn intermediate_cap() {
     assert_eq!(parse(b"\x1b(%5"), vec![Action::Esc(b"(%".to_vec(), b'5')]);
     assert_eq!(parse(b"\x1b(%%5Z"), vec![Action::Print("Z".into())]);
     // CSI
-    assert!(matches!(&parse(b"\x1b[1 q")[0], Action::Csi { intermediates, .. } if intermediates == b" "));
-    assert!(matches!(&parse(b"\x1b[1 !q")[0], Action::Csi { intermediates, .. } if intermediates == b" !"));
+    assert!(
+        matches!(&parse(b"\x1b[1 q")[0], Action::Csi { intermediates, .. } if intermediates == b" ")
+    );
+    assert!(
+        matches!(&parse(b"\x1b[1 !q")[0], Action::Csi { intermediates, .. } if intermediates == b" !")
+    );
     assert_eq!(parse(b"\x1b[1 !\"qZ"), vec![Action::Print("Z".into())]);
     // DCS
-    assert!(matches!(&parse(b"\x1bP$q\x1b\\")[0], Action::Hook { intermediates, .. } if intermediates == b"$"));
-    assert!(matches!(&parse(b"\x1bP$!q\x1b\\")[0], Action::Hook { intermediates, .. } if intermediates == b"$!"));
-    assert_eq!(parse(b"\x1bP$!#qdata\x1b\\Z"), vec![Action::Print("Z".into())]);
+    assert!(
+        matches!(&parse(b"\x1bP$q\x1b\\")[0], Action::Hook { intermediates, .. } if intermediates == b"$")
+    );
+    assert!(
+        matches!(&parse(b"\x1bP$!q\x1b\\")[0], Action::Hook { intermediates, .. } if intermediates == b"$!")
+    );
+    assert_eq!(
+        parse(b"\x1bP$!#qdata\x1b\\Z"),
+        vec![Action::Print("Z".into())]
+    );
 }
 
 fn limits(osc: usize, apc: usize, dcs: usize) -> Limits {
@@ -102,10 +129,17 @@ fn osc_payload_cap() {
                 b.push(b'Z');
                 let a = parse_with(&l, C1Policy::Ignore, &b);
                 if dispatched {
-                    assert!(matches!(&a[0], Action::Osc(p, _) if p.len() == len), "{cap}/{len}");
+                    assert!(
+                        matches!(&a[0], Action::Osc(p, _) if p.len() == len),
+                        "{cap}/{len}"
+                    );
                     assert_eq!(a.len(), 2);
                 } else {
-                    assert_eq!(a, vec![Action::Print("Z".into())], "{cap}/{len}: discarded to terminator");
+                    assert_eq!(
+                        a,
+                        vec![Action::Print("Z".into())],
+                        "{cap}/{len}: discarded to terminator"
+                    );
                 }
             }
         }
@@ -171,11 +205,25 @@ fn dcs_data_cap() {
         let a = parse_with(&l, C1Policy::Ignore, &b);
         assert!(matches!(&a[0], Action::Hook { .. }));
         if ok {
-            assert_eq!(&a[1..], &[Action::Put(vec![b'd'; len]), Action::Unhook(false), Action::Print("Z".into())]);
+            assert_eq!(
+                &a[1..],
+                &[
+                    Action::Put(vec![b'd'; len]),
+                    Action::Unhook(false),
+                    Action::Print("Z".into())
+                ]
+            );
         } else {
             // The data never exceeds the cap; the request is aborted and the
             // rest is skipped up to the terminator.
-            assert_eq!(&a[1..], &[Action::Put(vec![b'd'; cap]), Action::Unhook(true), Action::Print("Z".into())]);
+            assert_eq!(
+                &a[1..],
+                &[
+                    Action::Put(vec![b'd'; cap]),
+                    Action::Unhook(true),
+                    Action::Print("Z".into())
+                ]
+            );
         }
     }
 }
@@ -193,6 +241,12 @@ fn utf8_pending_is_at_most_three_bytes() {
 
 #[test]
 fn osc_terminator_is_reported() {
-    assert_eq!(parse(b"\x1b]52;c;?\x07"), vec![Action::Osc(b"52;c;?".to_vec(), Terminator::Bel)]);
-    assert_eq!(parse(b"\x1b]52;c;?\x1b\\"), vec![Action::Osc(b"52;c;?".to_vec(), Terminator::St)]);
+    assert_eq!(
+        parse(b"\x1b]52;c;?\x07"),
+        vec![Action::Osc(b"52;c;?".to_vec(), Terminator::Bel)]
+    );
+    assert_eq!(
+        parse(b"\x1b]52;c;?\x1b\\"),
+        vec![Action::Osc(b"52;c;?".to_vec(), Terminator::St)]
+    );
 }

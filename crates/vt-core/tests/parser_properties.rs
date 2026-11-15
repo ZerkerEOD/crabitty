@@ -6,9 +6,7 @@ mod parser_support;
 
 use hermitty_vt_core::config::{C1Policy, Limits};
 use hermitty_vt_core::parser::{Parser, ParserTail};
-use parser_support::{
-    Action, Recorder, Rng, corpus_streams, generate, normalize, small_limits,
-};
+use parser_support::{Action, Recorder, Rng, corpus_streams, generate, normalize, small_limits};
 
 struct Run {
     actions: Vec<Action>,
@@ -17,7 +15,11 @@ struct Run {
     mode: hermitty_vt_core::parser::ParserMode,
 }
 
-fn run_chunks<'a>(limits: &Limits, c1: C1Policy, chunks: impl IntoIterator<Item = &'a [u8]>) -> Run {
+fn run_chunks<'a>(
+    limits: &Limits,
+    c1: C1Policy,
+    chunks: impl IntoIterator<Item = &'a [u8]>,
+) -> Run {
     let mut p = Parser::new(limits, c1);
     let mut r = Recorder::with_mode_switching();
     for c in chunks {
@@ -39,15 +41,30 @@ fn assert_same(a: &Run, b: &Run, what: &str) {
 }
 
 /// Whole vs every single split vs byte-at-a-time vs random chunkings.
-fn check_chunk_invariance(limits: &Limits, c1: C1Policy, bytes: &[u8], rng: &mut Rng, every_split: bool, name: &str) {
+fn check_chunk_invariance(
+    limits: &Limits,
+    c1: C1Policy,
+    bytes: &[u8],
+    rng: &mut Rng,
+    every_split: bool,
+    name: &str,
+) {
     let whole = run_chunks(limits, c1, [bytes]);
     if every_split {
         for k in 0..=bytes.len() {
             let (a, b) = bytes.split_at(k);
-            assert_same(&whole, &run_chunks(limits, c1, [a, b]), &format!("{name} split {k}"));
+            assert_same(
+                &whole,
+                &run_chunks(limits, c1, [a, b]),
+                &format!("{name} split {k}"),
+            );
         }
     }
-    assert_same(&whole, &run_chunks(limits, c1, bytes.chunks(1)), &format!("{name} bytewise"));
+    assert_same(
+        &whole,
+        &run_chunks(limits, c1, bytes.chunks(1)),
+        &format!("{name} bytewise"),
+    );
     for _ in 0..8 {
         let mut chunks = Vec::new();
         let mut rest = bytes;
@@ -57,7 +74,11 @@ fn check_chunk_invariance(limits: &Limits, c1: C1Policy, bytes: &[u8], rng: &mut
             chunks.push(a);
             rest = b;
         }
-        assert_same(&whole, &run_chunks(limits, c1, chunks), &format!("{name} random"));
+        assert_same(
+            &whole,
+            &run_chunks(limits, c1, chunks),
+            &format!("{name} random"),
+        );
     }
 }
 
@@ -108,10 +129,16 @@ fn check_tail_replay(limits: &Limits, c1: C1Policy, bytes: &[u8], name: &str) {
         pb.restore_tail(&mut rb, tail);
         let replayed = normalize(&rb.actions);
         assert!(
-            replayed.iter().all(|x| matches!(x, Action::Hook { .. } | Action::Put(_))),
+            replayed
+                .iter()
+                .all(|x| matches!(x, Action::Hook { .. } | Action::Put(_))),
             "{name} split {k}: replay must not complete anything: {replayed:?}"
         );
-        assert_eq!(pb.tail().bytes, &tail_bytes[..], "{name} split {k}: tail round-trips");
+        assert_eq!(
+            pb.tail().bytes,
+            &tail_bytes[..],
+            "{name} split {k}: tail round-trips"
+        );
         assert_eq!(pb.tail().discarding, tail.discarding);
         pb.advance(&mut rb, b);
 
@@ -119,7 +146,11 @@ fn check_tail_replay(limits: &Limits, c1: C1Policy, bytes: &[u8], name: &str) {
         let mut combined = committed(&first).to_vec();
         combined.extend(rb.actions);
         assert_eq!(normalize(&combined), whole.actions, "{name} split {k}");
-        assert_eq!(pb.tail().bytes, &whole.tail[..], "{name} split {k}: final tail");
+        assert_eq!(
+            pb.tail().bytes,
+            &whole.tail[..],
+            "{name} split {k}: final tail"
+        );
         assert_eq!(pb.mode(), whole.mode, "{name} split {k}: mode");
     }
 }
@@ -146,9 +177,24 @@ fn generated_chunk_invariance() {
     let mut rng = Rng::new(0x5eed);
     for i in 0..300 {
         let bytes = generate(&mut rng, 30);
-        let c1 = if i % 2 == 0 { C1Policy::Ignore } else { C1Policy::Execute };
-        let limits = if i % 3 == 0 { Limits::default() } else { small_limits() };
-        check_chunk_invariance(&limits, c1, &bytes, &mut rng, i % 10 == 0, &format!("gen {i}"));
+        let c1 = if i % 2 == 0 {
+            C1Policy::Ignore
+        } else {
+            C1Policy::Execute
+        };
+        let limits = if i % 3 == 0 {
+            Limits::default()
+        } else {
+            small_limits()
+        };
+        check_chunk_invariance(
+            &limits,
+            c1,
+            &bytes,
+            &mut rng,
+            i % 10 == 0,
+            &format!("gen {i}"),
+        );
     }
 }
 
@@ -157,15 +203,26 @@ fn generated_tail_replay() {
     let mut rng = Rng::new(0xdec0de);
     for i in 0..120 {
         let bytes = generate(&mut rng, 14);
-        let c1 = if i % 2 == 0 { C1Policy::Ignore } else { C1Policy::Execute };
-        let limits = if i % 3 == 0 { Limits::default() } else { small_limits() };
+        let c1 = if i % 2 == 0 {
+            C1Policy::Ignore
+        } else {
+            C1Policy::Execute
+        };
+        let limits = if i % 3 == 0 {
+            Limits::default()
+        } else {
+            small_limits()
+        };
         check_tail_replay(&limits, c1, &bytes, &format!("gen {i}"));
     }
 }
 
 #[test]
 fn representative_streams_tail_replay() {
-    let streams: [&[u8]; 9] = [
+    let streams: [&[u8]; 10] = [
+        // DCS ignore (invalid header, then data over the cap) with ST split
+        // between ESC and '\'.
+        b"\x1bP1?data\x1b\\x\x1bPq0123456789012345678901234567890123456789012345678901234\x1b\\y",
         b"plain \x1b[1;31mred\x1b[m and \xe2\x82\xac euro\r\n",
         b"\x1b]0;title\x07\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\",
         b"\x1bP1$qm\x1b\\\x1bP+q544e\x1b\\after",
@@ -211,7 +268,11 @@ fn arbitrary_bytes_never_panic_and_tail_stays_bounded() {
                 };
                 p.advance(&mut r, &chunk);
                 max_tail = max_tail.max(p.tail().bytes.len());
-                assert!(p.tail().bytes.len() <= bound, "limits {i}: tail {} > {bound}", p.tail().bytes.len());
+                assert!(
+                    p.tail().bytes.len() <= bound,
+                    "limits {i}: tail {} > {bound}",
+                    p.tail().bytes.len()
+                );
                 r.actions.clear();
             }
             assert!(max_tail > 0);
@@ -239,7 +300,14 @@ fn long_hostile_sequences_keep_the_tail_small() {
         let mut p = Parser::new(&l, C1Policy::Ignore);
         let mut r = Recorder::new();
         p.advance(&mut r, c);
-        assert!(p.tail().bytes.len() <= tail_bound(&l), "case {i}: {}", p.tail().bytes.len());
-        assert!(p.tail().bytes.len() <= 512 || i == 9, "case {i}: header states stay tiny");
+        assert!(
+            p.tail().bytes.len() <= tail_bound(&l),
+            "case {i}: {}",
+            p.tail().bytes.len()
+        );
+        assert!(
+            p.tail().bytes.len() <= 512 || i == 9,
+            "case {i}: header states stay tiny"
+        );
     }
 }

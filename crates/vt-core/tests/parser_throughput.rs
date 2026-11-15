@@ -1,8 +1,8 @@
 //! Parser-only throughput with a counting `Perform` (spec section 12, WP-P:
-//! ≥ 2 GB/s for ASCII). Ignored by default; run in release mode:
+//! ≥ 2 GB/s for ASCII). Ignored by default; run in release mode from `crates/vt-core`:
 //!
 //! ```text
-//! cargo test --release -p hermitty-vt-core --test parser_throughput -- --ignored --nocapture
+//! cargo test --release --test parser_throughput -- --ignored --nocapture
 //! ```
 
 use std::hint::black_box;
@@ -121,6 +121,22 @@ fn parser_throughput() {
     let pure = measure("ascii (pure printable)", &ascii_pure());
     let lines = measure("ascii (78-col lines, CR LF)", &ascii_lines());
     let mix = measure("mixed SGR/UTF-8", &mixed());
+    let utf8 = measure(
+        "utf-8 text (CJK, accents, emoji)",
+        &repeat("日本語のテキストと café naïve résumé 😀🎉 ελληνικά русский\r\n"),
+    );
+    let sgr = measure(
+        "sgr only",
+        &repeat("\x1b[1;31m\x1b[0m\x1b[38;5;196m\x1b[38:2::10:20:30m\x1b[m"),
+    );
     println!("target: >= 2000 MB/s ASCII with a counting sink");
-    black_box((pure, lines, mix));
+    black_box((pure, lines, mix, utf8, sgr));
+}
+
+fn repeat(s: &str) -> Vec<u8> {
+    let mut v = Vec::with_capacity(BUF);
+    while v.len() + s.len() <= BUF {
+        v.extend_from_slice(s.as_bytes());
+    }
+    v
 }

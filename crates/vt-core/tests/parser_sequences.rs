@@ -41,22 +41,42 @@ fn csi_parameters() {
     assert_eq!(parse(b"\x1b[;m"), vec![csi(&[E, E], None, &[], b'm')]);
     assert_eq!(parse(b"\x1b[1;m"), vec![csi(&[p(1), E], None, &[], b'm')]);
     assert_eq!(parse(b"\x1b[;5H"), vec![csi(&[E, p(5)], None, &[], b'H')]);
-    assert_eq!(parse(b"\x1b[0007;012H"), vec![csi(&[p(7), p(12)], None, &[], b'H')]);
+    assert_eq!(
+        parse(b"\x1b[0007;012H"),
+        vec![csi(&[p(7), p(12)], None, &[], b'H')]
+    );
     // ITU T.416 colour forms with sub-parameters.
     assert_eq!(
         parse(b"\x1b[38:2::10:20:30;4:3m"),
-        vec![csi(&[p(38), s(2), ES, s(10), s(20), s(30), p(4), s(3)], None, &[], b'm')]
+        vec![csi(
+            &[p(38), s(2), ES, s(10), s(20), s(30), p(4), s(3)],
+            None,
+            &[],
+            b'm'
+        )]
     );
     assert_eq!(parse(b"\x1b[:5m"), vec![csi(&[E, s(5)], None, &[], b'm')]);
 }
 
 #[test]
 fn csi_private_markers_and_intermediates() {
-    assert_eq!(parse(b"\x1b[?25h"), vec![csi(&[p(25)], Some(b'?'), &[], b'h')]);
+    assert_eq!(
+        parse(b"\x1b[?25h"),
+        vec![csi(&[p(25)], Some(b'?'), &[], b'h')]
+    );
     assert_eq!(parse(b"\x1b[>c"), vec![csi(&[], Some(b'>'), &[], b'c')]);
-    assert_eq!(parse(b"\x1b[=1;2u"), vec![csi(&[p(1), p(2)], Some(b'='), &[], b'u')]);
-    assert_eq!(parse(b"\x1b[<1u"), vec![csi(&[p(1)], Some(b'<'), &[], b'u')]);
-    assert_eq!(parse(b"\x1b[?2$p"), vec![csi(&[p(2)], Some(b'?'), b"$", b'p')]);
+    assert_eq!(
+        parse(b"\x1b[=1;2u"),
+        vec![csi(&[p(1), p(2)], Some(b'='), &[], b'u')]
+    );
+    assert_eq!(
+        parse(b"\x1b[<1u"),
+        vec![csi(&[p(1)], Some(b'<'), &[], b'u')]
+    );
+    assert_eq!(
+        parse(b"\x1b[?2$p"),
+        vec![csi(&[p(2)], Some(b'?'), b"$", b'p')]
+    );
     assert_eq!(parse(b"\x1b[2 q"), vec![csi(&[p(2)], None, b" ", b'q')]);
     assert_eq!(parse(b"\x1b[ !p"), vec![csi(&[], None, b" !", b'p')]);
     // Private marker after the first byte: ignored, then ground.
@@ -100,7 +120,17 @@ fn escape_sequences() {
 #[test]
 fn can_and_sub_abort_everywhere() {
     for abort in [0x18u8, 0x1a] {
-        for intro in [&b"\x1b"[..], b"\x1b(", b"\x1b[1;2", b"\x1b[ ", b"\x1b[1?", b"\x1bP1", b"\x1b]0;x", b"\x1b_x", b"\x1bP0<"] {
+        for intro in [
+            &b"\x1b"[..],
+            b"\x1b(",
+            b"\x1b[1;2",
+            b"\x1b[ ",
+            b"\x1b[1?",
+            b"\x1bP1",
+            b"\x1b]0;x",
+            b"\x1b_x",
+            b"\x1bP0<",
+        ] {
             let mut bytes = intro.to_vec();
             bytes.push(abort);
             bytes.extend_from_slice(b"mZ");
@@ -113,23 +143,43 @@ fn can_and_sub_abort_everywhere() {
         let mut bytes = b"\x1bPqab".to_vec();
         bytes.push(abort);
         let a = parse(&bytes);
-        assert!(matches!(a.as_slice(), [Action::Hook { .. }, Action::Put(d), Action::Unhook(true), Action::Execute(x)] if d == b"ab" && *x == abort));
+        assert!(
+            matches!(a.as_slice(), [Action::Hook { .. }, Action::Put(d), Action::Unhook(true), Action::Execute(x)] if d == b"ab" && *x == abort)
+        );
     }
 }
 
 #[test]
 fn osc_terminators() {
-    assert_eq!(parse(b"\x1b]0;hi\x07"), vec![Action::Osc(b"0;hi".to_vec(), Terminator::Bel)]);
-    assert_eq!(parse(b"\x1b]0;hi\x1b\\"), vec![Action::Osc(b"0;hi".to_vec(), Terminator::St)]);
-    assert_eq!(parse(b"\x1b]\x07"), vec![Action::Osc(vec![], Terminator::Bel)]);
+    assert_eq!(
+        parse(b"\x1b]0;hi\x07"),
+        vec![Action::Osc(b"0;hi".to_vec(), Terminator::Bel)]
+    );
+    assert_eq!(
+        parse(b"\x1b]0;hi\x1b\\"),
+        vec![Action::Osc(b"0;hi".to_vec(), Terminator::St)]
+    );
+    assert_eq!(
+        parse(b"\x1b]\x07"),
+        vec![Action::Osc(vec![], Terminator::Bel)]
+    );
     // C0 other than BEL, CAN, SUB, ESC is ignored inside the string; so is DEL.
-    assert_eq!(parse(b"\x1b]0;a\nb\x7fc\x07"), vec![Action::Osc(b"0;abc".to_vec(), Terminator::Bel)]);
+    assert_eq!(
+        parse(b"\x1b]0;a\nb\x7fc\x07"),
+        vec![Action::Osc(b"0;abc".to_vec(), Terminator::Bel)]
+    );
     // ESC not followed by '\' aborts the OSC and starts a new sequence.
-    assert_eq!(parse(b"\x1b]0;x\x1b[1m"), vec![csi(&[p(1)], None, &[], b'm')]);
+    assert_eq!(
+        parse(b"\x1b]0;x\x1b[1m"),
+        vec![csi(&[p(1)], None, &[], b'm')]
+    );
     // A raw 0x9C byte is invalid UTF-8, not ST.
     assert_eq!(
         parse(b"\x1b]0;x\x9c\x07"),
-        vec![Action::Osc("0;x\u{fffd}".as_bytes().to_vec(), Terminator::Bel)]
+        vec![Action::Osc(
+            "0;x\u{fffd}".as_bytes().to_vec(),
+            Terminator::Bel
+        )]
     );
     // Unterminated: nothing yet.
     assert_eq!(parse(b"\x1b]0;x"), vec![]);
@@ -169,16 +219,30 @@ fn dcs_is_streamed() {
     assert_eq!(parse(b"\x1bP 1qdata\x1b\\Z"), vec![print("Z")]);
     // C0 in the DCS header is ignored (DEC parser: dcs entry/param ignore).
     let a = parse(b"\x1bP1\n;2|x\x1b\\");
-    assert!(matches!(&a[0], Action::Hook { params, final_byte: b'|', .. } if params == &vec![p(1), p(2)]));
+    assert!(
+        matches!(&a[0], Action::Hook { params, final_byte: b'|', .. } if params == &vec![p(1), p(2)])
+    );
 }
 
 #[test]
 fn sos_pm_apc_strings() {
-    assert_eq!(parse(b"\x1b_Gabc\x1b\\"), vec![Action::Str(StringKind::Apc, b"Gabc".to_vec())]);
-    assert_eq!(parse(b"\x1b^pm\x1b\\"), vec![Action::Str(StringKind::Pm, b"pm".to_vec())]);
-    assert_eq!(parse(b"\x1bXsos\x1b\\"), vec![Action::Str(StringKind::Sos, b"sos".to_vec())]);
+    assert_eq!(
+        parse(b"\x1b_Gabc\x1b\\"),
+        vec![Action::Str(StringKind::Apc, b"Gabc".to_vec())]
+    );
+    assert_eq!(
+        parse(b"\x1b^pm\x1b\\"),
+        vec![Action::Str(StringKind::Pm, b"pm".to_vec())]
+    );
+    assert_eq!(
+        parse(b"\x1bXsos\x1b\\"),
+        vec![Action::Str(StringKind::Sos, b"sos".to_vec())]
+    );
     // BEL is ignored inside these strings; it is an OSC-only terminator.
-    assert_eq!(parse(b"\x1b_a\x07b\x1b\\"), vec![Action::Str(StringKind::Apc, b"ab".to_vec())]);
+    assert_eq!(
+        parse(b"\x1b_a\x07b\x1b\\"),
+        vec![Action::Str(StringKind::Apc, b"ab".to_vec())]
+    );
     // Aborted by ESC that is not ST: not dispatched.
     assert_eq!(parse(b"\x1b_abc\x1b7"), vec![Action::Esc(vec![], b'7')]);
 }
@@ -186,9 +250,15 @@ fn sos_pm_apc_strings() {
 #[test]
 fn c1_ignore_policy_drops_c1_everywhere() {
     // U+009B (CSI) and U+0085 (NEL) as UTF-8.
-    assert_eq!(parse("a\u{9b}31mb\u{85}c".as_bytes()), vec![print("a31mbc")]);
+    assert_eq!(
+        parse("a\u{9b}31mb\u{85}c".as_bytes()),
+        vec![print("a31mbc")]
+    );
     // Inside a sequence: as if absent.
-    assert_eq!(parse("\x1b[3\u{90}1m".as_bytes()), vec![csi(&[p(31)], None, &[], b'm')]);
+    assert_eq!(
+        parse("\x1b[3\u{90}1m".as_bytes()),
+        vec![csi(&[p(31)], None, &[], b'm')]
+    );
     // Inside a string: as if absent, even between ESC and '\'.
     assert_eq!(
         parse("\x1b]0;a\u{9c}b\x1b\u{9c}\\".as_bytes()),
@@ -199,21 +269,55 @@ fn c1_ignore_policy_drops_c1_everywhere() {
 #[test]
 fn c1_execute_policy_acts_as_esc_fe() {
     let x = |b: &[u8]| parse_with(&Limits::default(), C1Policy::Execute, b);
-    assert_eq!(x("\u{9b}31m".as_bytes()), vec![csi(&[p(31)], None, &[], b'm')]);
-    assert_eq!(x("\u{9d}0;t\u{9c}".as_bytes()), vec![Action::Osc(b"0;t".to_vec(), Terminator::St)]);
-    assert_eq!(x("\u{9f}g\u{9c}".as_bytes()), vec![Action::Str(StringKind::Apc, b"g".to_vec())]);
-    assert_eq!(x("\u{98}s\u{9c}".as_bytes()), vec![Action::Str(StringKind::Sos, b"s".to_vec())]);
-    assert_eq!(x("\u{9e}m\u{9c}".as_bytes()), vec![Action::Str(StringKind::Pm, b"m".to_vec())]);
+    assert_eq!(
+        x("\u{9b}31m".as_bytes()),
+        vec![csi(&[p(31)], None, &[], b'm')]
+    );
+    assert_eq!(
+        x("\u{9d}0;t\u{9c}".as_bytes()),
+        vec![Action::Osc(b"0;t".to_vec(), Terminator::St)]
+    );
+    assert_eq!(
+        x("\u{9f}g\u{9c}".as_bytes()),
+        vec![Action::Str(StringKind::Apc, b"g".to_vec())]
+    );
+    assert_eq!(
+        x("\u{98}s\u{9c}".as_bytes()),
+        vec![Action::Str(StringKind::Sos, b"s".to_vec())]
+    );
+    assert_eq!(
+        x("\u{9e}m\u{9c}".as_bytes()),
+        vec![Action::Str(StringKind::Pm, b"m".to_vec())]
+    );
     let a = x("\u{90}qd\u{9c}".as_bytes());
-    assert!(matches!(a.as_slice(), [Action::Hook { final_byte: b'q', .. }, Action::Put(_), Action::Unhook(false)]));
+    assert!(matches!(
+        a.as_slice(),
+        [
+            Action::Hook {
+                final_byte: b'q',
+                ..
+            },
+            Action::Put(_),
+            Action::Unhook(false)
+        ]
+    ));
     // Non-introducer C1: executed, and aborts a sequence in progress.
-    assert_eq!(x("a\u{85}b".as_bytes()), vec![print("a"), Action::Execute(0x85), print("b")]);
-    assert_eq!(x("\x1b[1\u{84}m".as_bytes()), vec![Action::Execute(0x84), print("m")]);
+    assert_eq!(
+        x("a\u{85}b".as_bytes()),
+        vec![print("a"), Action::Execute(0x85), print("b")]
+    );
+    assert_eq!(
+        x("\x1b[1\u{84}m".as_bytes()),
+        vec![Action::Execute(0x84), print("m")]
+    );
     // ST outside a string: back to ground, nothing else.
     assert_eq!(x("\x1b[1\u{9c}m".as_bytes()), vec![print("m")]);
     assert_eq!(x("\u{9c}".as_bytes()), vec![]);
     // An introducer aborts a string in progress.
-    assert_eq!(x("\x1b]0;x\u{9b}m".as_bytes()), vec![csi(&[], None, &[], b'm')]);
+    assert_eq!(
+        x("\x1b]0;x\u{9b}m".as_bytes()),
+        vec![csi(&[], None, &[], b'm')]
+    );
     let a = x("\x1bPqd\u{9b}m".as_bytes());
     assert_eq!(&a[2..], &[Action::Unhook(true), csi(&[], None, &[], b'm')]);
 }

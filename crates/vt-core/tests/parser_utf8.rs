@@ -47,12 +47,29 @@ fn valid_sequences_of_every_length() {
     assert_eq!(decode("😀".as_bytes()), "😀");
     // Boundaries of Table 3-7.
     for c in [
-        '\u{a0}', '\u{7ff}', '\u{800}', '\u{fff}', '\u{1000}', '\u{cfff}', '\u{d7ff}', '\u{e000}',
-        '\u{fffd}', '\u{ffff}', '\u{10000}', '\u{3ffff}', '\u{40000}', '\u{fffff}', '\u{100000}',
+        '\u{a0}',
+        '\u{7ff}',
+        '\u{800}',
+        '\u{fff}',
+        '\u{1000}',
+        '\u{cfff}',
+        '\u{d7ff}',
+        '\u{e000}',
+        '\u{fffd}',
+        '\u{ffff}',
+        '\u{10000}',
+        '\u{3ffff}',
+        '\u{40000}',
+        '\u{fffff}',
+        '\u{100000}',
         '\u{10ffff}',
     ] {
         let mut b = [0; 4];
-        assert_eq!(decode(c.encode_utf8(&mut b).as_bytes()), c.to_string(), "{c:?}");
+        assert_eq!(
+            decode(c.encode_utf8(&mut b).as_bytes()),
+            c.to_string(),
+            "{c:?}"
+        );
     }
 }
 
@@ -101,7 +118,10 @@ fn table_3_8_style_vectors() {
     assert_eq!(decode(b"\xF0\x9F\x98a"), format!("{R}a"));
     assert_eq!(decode(b"\xF0\x9F\x98\xF0\x9F\x98\x80"), format!("{R}😀"));
     assert_eq!(decode(b"\xE2\x82\xE2\x82\xAC"), format!("{R}€"));
-    assert_eq!(decode(b"\xE1\x80\xE2\xF0\x91\x92\xF1\xBF\x41"), format!("{R}{R}{R}{R}A"));
+    assert_eq!(
+        decode(b"\xE1\x80\xE2\xF0\x91\x92\xF1\xBF\x41"),
+        format!("{R}{R}{R}{R}A")
+    );
 }
 
 #[test]
@@ -110,9 +130,16 @@ fn truncated_sequence_at_end_of_chunk_is_held() {
         let mut p = Parser::new(&Limits::default(), C1Policy::Ignore);
         let mut r = Recorder::new();
         p.advance(&mut r, partial);
-        assert!(r.actions.is_empty(), "nothing emitted for a partial sequence");
+        assert!(
+            r.actions.is_empty(),
+            "nothing emitted for a partial sequence"
+        );
         assert!(!p.at_ground());
-        assert_eq!(p.tail().bytes, partial, "partial bytes form the tail (at most 3)");
+        assert_eq!(
+            p.tail().bytes,
+            partial,
+            "partial bytes form the tail (at most 3)"
+        );
         assert!(p.tail().bytes.len() <= 3);
     }
 }
