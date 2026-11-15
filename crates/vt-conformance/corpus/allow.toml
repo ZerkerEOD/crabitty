@@ -1,0 +1,13 @@
+# Allow-list of intended divergences between our engine and the oracle
+# (ADR 0101, ADR 0118). Empty in Phase 0.
+#
+# Every entry needs a reason and a specification reference. Decide from the
+# specifications (ECMA-48, DEC STD 070, xterm ctlseqs, Kitty docs), never from
+# the oracle's source.
+#
+# [[allow]]
+# case = "basic/wide-chars"
+# checkpoint = "end"        # optional; all checkpoints if omitted
+# field = "cell[1,5]"       # prefix of the divergence field path
+# reason = "..."
+# spec = "Unicode UAX #11, ..."

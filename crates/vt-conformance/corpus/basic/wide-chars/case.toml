@@ -1,0 +1,18 @@
+schema = 1
+id = "basic/wide-chars"
+description = """East Asian Wide characters occupy two columns (Unicode UAX #11); a wide character that does not fit in the last column wraps; an emoji presentation character is wide; a combining mark joins the previous cell (Unicode UAX #29)."""
+cols = 6
+rows = 4
+provenance = "hand-written for this corpus from ECMA-48 (5th ed., 1991) and xterm ctlseqs; no third-party test data; authored 2026-11-14"
+licence = "Apache-2.0"
+tags = ["unicode", "wide"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   a\u4e2db   <- checkpoint one-wide
+#   \r\nabcde\u4e2d\U0001f600e\u0301
+
+[[event]]
+at = 5
+kind = "checkpoint"
+name = "one-wide"

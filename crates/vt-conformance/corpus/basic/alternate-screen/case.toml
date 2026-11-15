@@ -1,0 +1,24 @@
+schema = 1
+id = "basic/alternate-screen"
+description = """DEC private mode 1049: save cursor, switch to a cleared alternate screen, then restore. xterm ctlseqs 'DECSET 1049'."""
+cols = 10
+rows = 3
+provenance = "hand-written for this corpus from ECMA-48 (5th ed., 1991) and xterm ctlseqs; no third-party test data; authored 2026-11-14"
+licence = "Apache-2.0"
+tags = ["alt-screen"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   primary\r\nX   <- checkpoint before
+#   \e[?1049halt   <- checkpoint in-alt
+#   \e[?1049l
+
+[[event]]
+at = 10
+kind = "checkpoint"
+name = "before"
+
+[[event]]
+at = 21
+kind = "checkpoint"
+name = "in-alt"

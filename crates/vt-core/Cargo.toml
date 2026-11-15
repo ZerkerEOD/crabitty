@@ -1,0 +1,16 @@
+[package]
+name = "hermitty-vt-core"
+description = "VT engine. Phase 0: only the provisional (v0) Engine interface and a NullEngine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# No dependencies on purpose: this crate is linked into the product, and the
+# conformance rig (wasmtime, network fetch) must never enter its tree.
+[dependencies]
+
+[lints]
+workspace = true

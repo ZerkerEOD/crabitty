@@ -1,0 +1,24 @@
+schema = 1
+id = "basic/scroll-region"
+description = """DECSTBM top/bottom margins, LF at the bottom margin scrolls only the region, RI at the top margin scrolls down, then margins reset. DECSTBM per xterm ctlseqs; ECMA-48 8.3.74 (LF), 8.3.104 (RI)."""
+cols = 10
+rows = 5
+provenance = "hand-written for this corpus from ECMA-48 (5th ed., 1991) and xterm ctlseqs; no third-party test data; authored 2026-11-14"
+licence = "Apache-2.0"
+tags = ["scroll-region"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   1\r\n2\r\n3\r\n4\r\n5   <- checkpoint filled
+#   \e[2;4r\e[4;1H\nX   <- checkpoint scrolled-up
+#   \e[2;1H\eMY\e[r
+
+[[event]]
+at = 13
+kind = "checkpoint"
+name = "filled"
+
+[[event]]
+at = 27
+kind = "checkpoint"
+name = "scrolled-up"

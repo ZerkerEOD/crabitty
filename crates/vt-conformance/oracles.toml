@@ -1,0 +1,25 @@
+# Pinned conformance oracles (ADR 0101). Committed; the binaries are not.
+#
+# `cargo run -p hermitty-vt-conformance -- fetch-oracle` downloads each entry
+# into the user cache directory. It verifies the publisher's minisign signature
+# on SHA256SUMS with `minisign_key`, checks that SHA256SUMS lists exactly the
+# pinned `sha256` for `file`, downloads `file`, and checks its SHA-256 again.
+# Tests re-check the SHA-256 of the cached file before every use.
+#
+# Upgrading is a deliberate change: edit the pin, re-fetch, re-baseline the
+# corpus, and record the reason in the pull request.
+
+[[oracle]]
+name = "ghostty-vt"
+version = "1.0.1"
+licence = "MIT"
+# Official release location, documented in PACKAGING-LIBGHOSTTY.md at tag vt-1.0.1
+# and in docs/due-diligence/01-libghostty-vt-oracle.md.
+base_url = "https://release.files.ghostty.org/libghostty-vt/1.0.1/"
+file = "ghostty-vt-1.0.1.wasm"
+size = 1243719
+sha256 = "2ee8434a58866aa3ce43cebbbf284d684f5f5b64c4f6040fa031cfe789e11646"
+sums_file = "SHA256SUMS"
+# Release signing key, as published in PACKAGING-LIBGHOSTTY.md (vt-1.0.1) and on
+# https://ghostty.org/docs/install/build (both checked 2026-11-14).
+minisign_key = "RWQlAjJC23149WL2sEpT/l0QKy7hMIFhYdQOFy0Z7z7PbneUgvlsnYcV"

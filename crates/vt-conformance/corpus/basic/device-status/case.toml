@@ -1,0 +1,18 @@
+schema = 1
+id = "basic/device-status"
+description = """DSR status (CSI 5 n, reply CSI 0 n) and cursor position report (CSI 6 n, reply CSI row ; col R). ECMA-48 8.3.35 (DSR), 8.3.14 (CPR)."""
+cols = 10
+rows = 3
+provenance = "hand-written for this corpus from ECMA-48 (5th ed., 1991) and xterm ctlseqs; no third-party test data; authored 2026-11-14"
+licence = "Apache-2.0"
+tags = ["reports"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[5n   <- checkpoint status
+#   \e[2;4H\e[6n
+
+[[event]]
+at = 4
+kind = "checkpoint"
+name = "status"

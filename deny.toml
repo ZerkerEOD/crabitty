@@ -20,6 +20,13 @@ allow = [
   "CC0-1.0",
   "BSL-1.0",
 ]
+# Scoped exceptions: permissive licences accepted for one crate only.
+# webpki-roots ships the Mozilla CA root list as data under CDLA-Permissive-2.0
+# (permissive, no copyleft). It is reached only through ureq in the test-only
+# hermitty-vt-conformance crate (oracle download).
+exceptions = [
+  { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+]
 
 [bans]
 multiple-versions = "warn"

@@ -1,0 +1,24 @@
+schema = 1
+id = "basic/erase"
+description = """EL 0/1, ECH, EL with a non-default background, then ED 2. ECMA-48 8.3.41 (EL), 8.3.38 (ECH), 8.3.39 (ED); background colour erase as described in xterm ctlseqs."""
+cols = 10
+rows = 4
+provenance = "hand-written for this corpus from ECMA-48 (5th ed., 1991) and xterm ctlseqs; no third-party test data; authored 2026-11-14"
+licence = "Apache-2.0"
+tags = ["erase", "bce"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   AAAAAAAAAA\r\nBBBBBBBBBB\r\nCCCCCCCCCC\r\nDDDDDDDDD   <- checkpoint filled
+#   \e[1;4H\e[K\e[2;4H\e[1K\e[3;3H\e[4X\e[44m\e[4;6H\e[K\e[m   <- checkpoint erased
+#   \e[2J
+
+[[event]]
+at = 45
+kind = "checkpoint"
+name = "filled"
+
+[[event]]
+at = 91
+kind = "checkpoint"
+name = "erased"

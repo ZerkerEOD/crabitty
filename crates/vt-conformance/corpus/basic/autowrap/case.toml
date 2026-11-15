@@ -1,0 +1,24 @@
+schema = 1
+id = "basic/autowrap"
+description = """Auto-wrap (DECAWM, DEC private mode 7): last-column pending wrap, soft-wrapped row, then with DECAWM reset the last column is overwritten. xterm ctlseqs 'DECSET 7'."""
+cols = 5
+rows = 3
+provenance = "hand-written for this corpus from ECMA-48 (5th ed., 1991) and xterm ctlseqs; no third-party test data; authored 2026-11-14"
+licence = "Apache-2.0"
+tags = ["wrap"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   abcde   <- checkpoint pending-wrap
+#   fg   <- checkpoint wrapped
+#   \e[?7l\r\n12345678
+
+[[event]]
+at = 5
+kind = "checkpoint"
+name = "pending-wrap"
+
+[[event]]
+at = 7
+kind = "checkpoint"
+name = "wrapped"

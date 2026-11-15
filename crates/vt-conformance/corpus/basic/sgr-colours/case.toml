@@ -1,0 +1,12 @@
+schema = 1
+id = "basic/sgr-colours"
+description = """SGR rendition: 8-colour, bright (90-97), 256-colour (38;5), direct colour (38;2), bold, underline, inverse, italic, strikethrough and their resets. ECMA-48 8.3.117; xterm ctlseqs 'Character Attributes'."""
+cols = 30
+rows = 3
+provenance = "hand-written for this corpus from ECMA-48 (5th ed., 1991) and xterm ctlseqs; no third-party test data; authored 2026-11-14"
+licence = "Apache-2.0"
+tags = ["sgr"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[31mR\e[42mG\e[0m \e[1;4mB\e[22;24m \e[91mH\e[39m \e[38;5;196mP\e[38;2;10;20;30mT\e[0m \e[7mI\e[27m \e[3;9mS\e[m.

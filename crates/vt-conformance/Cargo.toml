@@ -1,0 +1,24 @@
+[package]
+name = "hermitty-vt-conformance"
+description = "Test-only conformance rig: differential runner and the libghostty-vt WebAssembly oracle. Never a product dependency."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# Test tooling only. Must never become a dependency of a product crate
+# (ADR 0101, ADR 0118); CI checks this with `cargo tree`.
+publish = false
+
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
+minisign-verify = "0.3.0"
+serde = { version = "1.0.229", features = ["derive"] }
+sha2 = "0.10.9"
+toml = { version = "1.2.1", default-features = false, features = ["parse", "serde", "std"] }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+wasmtime = { version = "50.0.1", default-features = false, features = ["cranelift", "parallel-compilation", "runtime", "std"] }
+
+[lints]
+workspace = true

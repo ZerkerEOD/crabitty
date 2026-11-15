@@ -19,6 +19,19 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --all-features
+      # ADR 0101: the oracle runtime and the rig never enter a product crate.
+      - name: wasmtime and the conformance rig stay out of product crates
+        shell: bash
+        run: |
+          set -euo pipefail
+          users=$(cargo tree --workspace -i wasmtime -e normal,build --prefix none --format '{p}' \
+            | awk '{print $1}' | grep '^hermitty-' | sort -u)
+          rig=$(cargo tree --workspace -i hermitty-vt-conformance -e all --prefix none --format '{p}' \
+            | awk '{print $1}' | sort -u)
+          echo "crates depending on wasmtime: $users"
+          echo "crates depending on the rig: $rig"
+          test "$users" = "hermitty-vt-conformance"
+          test "$rig" = "hermitty-vt-conformance"
   windows:
     runs-on: windows-2022
     steps:
@@ -31,3 +44,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: EmbarkStudios/cargo-deny-action@v2
+  # Spec section 9 item 18: the differential rig runs against the pinned
+  # libghostty-vt oracle and NullEngine must fail it. The linux and windows jobs
+  # above never touch the network; their oracle tests skip. This job fetches the
+  # pinned module once (signature and SHA-256 verified) and caches it by hash.
+  conformance:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/hermitty/conformance/oracles
+          key: vt-oracle-${{ hashFiles('crates/vt-conformance/oracles.toml') }}
+      - run: cargo run -p hermitty-vt-conformance -- fetch-oracle
+      - run: cargo test -p hermitty-vt-conformance -- --nocapture
+      - name: NullEngine must fail the corpus (exit 1)
+        shell: bash
+        run: |
+          set +e
+          cargo run -p hermitty-vt-conformance -- diff --engine null
+          code=$?
+          test "$code" -eq 1

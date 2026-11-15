@@ -1,0 +1,60 @@
+//! Conformance rig for the VT engine (spec section 9 item 18, ADR 0101, ADR 0118).
+//!
+//! **Test tooling only.** This crate is `publish = false` and must never be a
+//! dependency of a product crate: it pulls in `wasmtime` and an HTTP client.
+//!
+//! Parts:
+//! - [`store`]: the pinned oracle manifest (`oracles.toml`), the user cache, and
+//!   the explicit, signature-checked download.
+//! - [`ghostty`]: libghostty-vt 1.0.1 as a WebAssembly module under `wasmtime`,
+//!   implementing the same [`Engine`] trait as our engine.
+//! - [`corpus`]: the `case.toml` + `stream.bin` corpus format (report 18).
+//! - [`snapshot`]: normalised screen state read through the trait.
+//! - [`diff`]: the differential runner and its report.
+//!
+//! esctest2 and vttest are not integrated yet; see this crate's `README.md`.
+
+#![forbid(unsafe_code)]
+
+pub mod corpus;
+pub mod diff;
+pub mod ghostty;
+pub mod snapshot;
+pub mod store;
+
+pub use hermitty_vt_core::Engine;
+
+/// Error type used across the rig. The rig is test tooling, so a boxed error
+/// with a readable message is enough.
+pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
+
+/// Which engine to build for a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineKind {
+    /// [`hermitty_vt_core::NullEngine`]: accepts bytes, reports a blank grid.
+    Null,
+    /// The libghostty-vt WebAssembly oracle.
+    Oracle,
+}
+
+impl EngineKind {
+    /// Parses a command-line name (`null`, `oracle`).
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "null" => Some(Self::Null),
+            "oracle" | "ghostty" => Some(Self::Oracle),
+            _ => None,
+        }
+    }
+
+    /// Builds a fresh engine of `size`. `Ok(None)` means the oracle is not
+    /// available on this machine (callers skip or report how to fetch it).
+    pub fn build(self, size: hermitty_vt_core::Size) -> Result<Option<Box<dyn Engine>>, BoxError> {
+        Ok(match self {
+            Self::Null => Some(Box::new(hermitty_vt_core::NullEngine::new(size))),
+            Self::Oracle => {
+                ghostty::GhosttyOracle::new(size)?.map(|o| Box::new(o) as Box<dyn Engine>)
+            }
+        })
+    }
+}

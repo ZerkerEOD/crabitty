@@ -1,0 +1,24 @@
+schema = 1
+id = "basic/c0-controls"
+description = """BS, HT with default tab stops every 8 columns, CR, LF. ECMA-48 8.3.5 (BS), 8.3.60 (HT), 8.3.15 (CR); BS at column 0 does not move (xterm ctlseqs, 'Backspace')."""
+cols = 20
+rows = 4
+provenance = "hand-written for this corpus from ECMA-48 (5th ed., 1991) and xterm ctlseqs; no third-party test data; authored 2026-11-14"
+licence = "Apache-2.0"
+tags = ["c0", "tab"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   abc\x08X   <- checkpoint bs
+#   \r\n\tT\t|   <- checkpoint tabs
+#   \r\nxy\rZ\r\n\x08Q
+
+[[event]]
+at = 5
+kind = "checkpoint"
+name = "bs"
+
+[[event]]
+at = 11
+kind = "checkpoint"
+name = "tabs"

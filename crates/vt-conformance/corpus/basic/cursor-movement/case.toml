@@ -1,0 +1,18 @@
+schema = 1
+id = "basic/cursor-movement"
+description = """CUP, CUU, CUF, CUD, CUB, CHA, VPA, HVP and clamping of out-of-range CUP. ECMA-48 8.3.21, 8.3.22, 8.3.20, 8.3.19, 8.3.18, 8.3.9, 8.3.158, 8.3.63."""
+cols = 10
+rows = 5
+provenance = "hand-written for this corpus from ECMA-48 (5th ed., 1991) and xterm ctlseqs; no third-party test data; authored 2026-11-14"
+licence = "Apache-2.0"
+tags = ["cursor"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[3;5HA   <- checkpoint after-cup
+#   \e[2AB\e[2CC\e[1BD\e[4DE\e[1GF\e[5dG\e[2;2fH\e[99;99HZ
+
+[[event]]
+at = 7
+kind = "checkpoint"
+name = "after-cup"
