@@ -128,6 +128,9 @@ pub(crate) struct TermState {
     pub mouse_tracking: MouseTracking,
     /// Mouse encoding in force: the last of modes 1005/1006/1015/1016 set.
     pub mouse_encoding: MouseEncoding,
+    /// Last mouse report sent through `Terminal::encode_mouse`, for motion
+    /// de-duplication (WP-input, `keyboard.rs`). Not snapshot state.
+    pub last_mouse: Option<state::LastMouseReport>,
     pub cwd: Option<WorkingDirectory>,
     pub events: VecDeque<Event>,
     pub replies: Vec<u8>,
@@ -186,6 +189,7 @@ impl TermState {
             hyperlinks: HyperlinkTable::default(),
             mouse_tracking: MouseTracking::Off,
             mouse_encoding: MouseEncoding::Default,
+            last_mouse: None,
             cwd: None,
             events: VecDeque::new(),
             replies: Vec::new(),
@@ -273,6 +277,11 @@ impl TermState {
             (1006, MouseEncoding::Sgr),
             (1005, MouseEncoding::Utf8),
         ];
+        if TRACKING.iter().any(|(m, _)| *m == mode) || ENCODING.iter().any(|(m, _)| *m == mode) {
+            // Any tracking or encoding change starts motion de-duplication
+            // afresh (WP-input).
+            self.last_mouse = None;
+        }
         if let Some(&(_, t)) = TRACKING.iter().find(|(m, _)| *m == mode) {
             if on {
                 self.mouse_tracking = t;
@@ -625,9 +634,13 @@ impl Terminal {
         crate::input::encode_key(event, &self.state.input_modes(), out)
     }
 
-    /// Encodes a mouse event for the current modes.
-    pub fn encode_mouse(&self, event: &MouseEvent, out: &mut Vec<u8>) -> bool {
-        crate::input::encode_mouse(event, &self.state.input_modes(), out)
+    /// Encodes a mouse event for the current modes. Motion to the cell (or,
+    /// under mode 1016, the pixel) of the last report is dropped (xterm
+    /// ctlseqs "Button-event tracking"), so this takes `&mut self`: the
+    /// terminal remembers the last reported position until the tracking or
+    /// encoding mode changes. Returns whether bytes were written.
+    pub fn encode_mouse(&mut self, event: &MouseEvent, out: &mut Vec<u8>) -> bool {
+        self.state.encode_mouse(event, out)
     }
 
     /// Encodes a focus change (mode 1004).
