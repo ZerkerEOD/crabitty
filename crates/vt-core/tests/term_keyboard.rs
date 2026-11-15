@@ -10,7 +10,6 @@
 //!   section 7 (Kitty flag stacks 16 per screen, oldest evicted).
 //!
 //! Cases that need the alternate screen (DECSET 1049, WP-term-b) are marked
-//! `#[ignore = "WP-term-b ..."]`; the same behaviour is covered now by the
 //! unit tests in `term/keyboard.rs`, which set the screen directly.
 
 mod term_support;
@@ -322,7 +321,6 @@ fn ris_clears_both_stacks() {
 // --- Per-screen stacks (needs DECSET 1049 from WP-term-b) ----------------
 
 #[test]
-#[ignore = "WP-term-b: DECSET 1049 is a stub in this branch; covered by term/keyboard.rs unit tests"]
 fn screens_have_separate_stacks() {
     // Kitty PE: "Terminals must maintain separate stacks for the main and
     // alternate screens."

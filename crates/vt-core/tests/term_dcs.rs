@@ -29,7 +29,7 @@ fn decrqss_table() {
         ("s", "\x1bP1$r1;80s\x1b\\"),
         (" q", "\x1bP1$r2 q\x1b\\"),
         ("\"q", "\x1bP1$r0\"q\x1b\\"),
-        ("\"p", "\x1bP1$r64;1\"p\x1b\\"),
+        ("\"p", "\x1bP1$r65;1\"p\x1b\\"),
     ];
     for (pt, want) in cases {
         assert_eq!(ask(&mut t, &format!("\x1bP$q{pt}\x1b\\")), want, "{pt:?}");
@@ -84,7 +84,7 @@ fn decrqss_8bit_after_s8c1t() {
     let mut t = Terminal::new(c);
     assert_eq!(
         ask(&mut t, "\x1b G\x1bP$q\"p\x1b\\"),
-        "\u{90}1$r64;0\"p\u{9c}"
+        "\u{90}1$r65;0\"p\u{9c}"
     );
 }
 
@@ -190,5 +190,5 @@ fn dcs_split_across_chunks() {
     for b in b"\x1bP$q\"p\x1b\\" {
         t.advance(&[*b]);
     }
-    assert_eq!(replies(&mut t), "\x1bP1$r64;1\"p\x1b\\");
+    assert_eq!(replies(&mut t), "\x1bP1$r65;1\"p\x1b\\");
 }

@@ -7,7 +7,6 @@
 //! moved to a different character cell", XTMODKEYS); Kitty keyboard
 //! protocol "Progressive enhancement" and "Disambiguate escape codes".
 //!
-//! Tests marked `#[ignore = "WP-term-b ..."]` set their modes with DECSET /
 //! DECKPAM, whose handlers are stubs in this branch. They are written with
 //! the real sequences so they only need the `ignore` removed after the
 //! WP-term-b merge; the same behaviour is covered now by the unit tests in
@@ -171,7 +170,6 @@ fn modify_other_keys_levels_through_xtmodkeys() {
 // --- Modes owned by WP-term-b (DECSET / DECKPAM stubs here) --------------
 
 #[test]
-#[ignore = "WP-term-b: DECSET 1 is a stub in this branch; covered by term/keyboard.rs unit tests"]
 fn application_cursor_keys() {
     let mut t = term80();
     t.advance(b"\x1b[?1h");
@@ -181,7 +179,6 @@ fn application_cursor_keys() {
 }
 
 #[test]
-#[ignore = "WP-term-b: DECKPAM is a stub in this branch; covered by term/keyboard.rs unit tests"]
 fn keypad_application() {
     let mut t = term80();
     let k5 = named(NamedKey::Keypad(KeypadKey::Digit(5)), 0);
@@ -192,7 +189,6 @@ fn keypad_application() {
 }
 
 #[test]
-#[ignore = "WP-term-b: DECSET 2004 is a stub in this branch; covered by term/keyboard.rs unit tests"]
 fn bracketed_paste() {
     let mut t = term80();
     t.advance(b"\x1b[?2004h");
@@ -204,7 +200,6 @@ fn bracketed_paste() {
 }
 
 #[test]
-#[ignore = "WP-term-b: DECSET 1004 is a stub in this branch; covered by term/keyboard.rs unit tests"]
 fn focus_reports() {
     let mut t = term80();
     t.advance(b"\x1b[?1004h");
@@ -215,7 +210,6 @@ fn focus_reports() {
 }
 
 #[test]
-#[ignore = "WP-term-b: DECSET 1049 is a stub in this branch; covered by term/keyboard.rs unit tests"]
 fn kitty_flags_follow_the_active_screen() {
     let mut t = term80();
     t.advance(b"\x1b[>1u\x1b[?1049h");
@@ -237,7 +231,6 @@ fn kitty_flags_follow_the_active_screen() {
 }
 
 #[test]
-#[ignore = "WP-term-b: DECSET 1002/1006 are stubs in this branch; covered by term/keyboard.rs unit tests"]
 fn motion_in_the_same_cell_is_reported_once() {
     // ctlseqs "Button-event tracking": "Motion events are reported only if
     // the mouse pointer has moved to a different character cell."
@@ -257,7 +250,6 @@ fn motion_in_the_same_cell_is_reported_once() {
 }
 
 #[test]
-#[ignore = "WP-term-b: DECSET 1003/1016 are stubs in this branch; covered by term/keyboard.rs unit tests"]
 fn sgr_pixels_reports_every_pixel_change() {
     use MouseEventKind::Motion;
     let mut t = term80();

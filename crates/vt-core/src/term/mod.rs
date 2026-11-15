@@ -30,23 +30,6 @@
 // land. WP-integration removes this allow before the Phase 1 exit review.
 #![allow(dead_code)]
 
-/// Declares CSI handlers with the uniform signature
-/// `fn(&mut self, csi: &Csi<'_>)` and an empty body. Each work package
-/// replaces its stubs with real bodies in place; the signature stays.
-macro_rules! csi_stubs {
-    ($( $(#[$m:meta])* $name:ident ),* $(,)?) => {
-        impl crate::term::TermState {
-            $(
-                $(#[$m])*
-                #[allow(clippy::unused_self)]
-                pub(super) fn $name(&mut self, csi: &crate::parser::Csi<'_>) {
-                    let _ = csi;
-                }
-            )*
-        }
-    };
-}
-
 mod charset;
 mod control;
 mod cursor;
