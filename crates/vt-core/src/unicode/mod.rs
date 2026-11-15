@@ -58,6 +58,39 @@ fn class(c: char) -> u16 {
     CLASSES.get(leaf).copied().unwrap_or(0)
 }
 
+/// The packed properties of one code point, read from the table once and
+/// shared by [`width_with`] and [`GraphemeState::continues_with`] (the
+/// executor needs both for every printed code point).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Props {
+    cp: u32,
+    class: u16,
+}
+
+/// The properties of `c` (one table read).
+#[inline]
+pub(crate) fn props(c: char) -> Props {
+    Props {
+        cp: c as u32,
+        class: class(c),
+    }
+}
+
+/// [`width`] from already looked-up properties.
+#[inline]
+pub(crate) fn width_with(p: Props, ambiguous_wide: bool) -> u8 {
+    if p.cp < 0x7F {
+        return u8::from(p.cp >= 0x20);
+    }
+    match p.class & WIDTH_MASK {
+        W_ZERO => 0,
+        W_NARROW => 1,
+        W_WIDE => 2,
+        W_AMBIGUOUS => 1 + u8::from(ambiguous_wide),
+        _ => 1,
+    }
+}
+
 #[inline]
 fn gcb_of(class: u16) -> u8 {
     ((class >> GCB_SHIFT) & GCB_MASK) as u8
@@ -116,13 +149,7 @@ pub fn width(c: char, ambiguous_wide: bool) -> u8 {
     if cp < 0x7F {
         return u8::from(cp >= 0x20);
     }
-    match class(c) & WIDTH_MASK {
-        W_ZERO => 0,
-        W_NARROW => 1,
-        W_WIDE => 2,
-        W_AMBIGUOUS => 1 + u8::from(ambiguous_wide),
-        _ => 1,
-    }
+    width_with(Props { cp, class: class(c) }, ambiguous_wide)
 }
 
 /// Whether `second`, directly after `base` in the same cluster, gives the
@@ -212,11 +239,20 @@ impl GraphemeState {
     /// [`GraphemeState::START`]). Allocation-free and total: any `char` in any
     /// state.
     pub fn continues(&mut self, c: char) -> bool {
-        let cp = c as u32;
-        // ASCII fast path: printable ASCII is Grapheme_Cluster_Break Other,
-        // not Extended_Pictographic and InCB None, so only GB9b (after
-        // Prepend) can join it.
-        if (0x20..0x7F).contains(&cp) {
+        self.continues_with(props(c))
+    }
+
+    /// [`GraphemeState::continues`] from already looked-up properties.
+    #[inline]
+    pub(crate) fn continues_with(&mut self, p: Props) -> bool {
+        // Fast path: a code point that is Grapheme_Cluster_Break Other, not
+        // Extended_Pictographic and InCB None (all printable ASCII, most
+        // letters, CJK, box drawing) breaks after anything except Prepend
+        // (GB9b; GB1/GB4 break, no other rule can apply to it), and leaves
+        // the plain Other state.
+        const PLAIN_MASK: u16 = (GCB_MASK << GCB_SHIFT) | EXT_PICT_BIT | (INCB_MASK << INCB_SHIFT);
+        const PLAIN: u16 = (GCB_OTHER as u16) << GCB_SHIFT;
+        if p.class & PLAIN_MASK == PLAIN {
             let join = self.prev == GCB_PREPEND;
             *self = Self {
                 prev: GCB_OTHER,
@@ -226,7 +262,10 @@ impl GraphemeState {
             };
             return join;
         }
-        let class = class(c);
+        self.continues_slow(p.class)
+    }
+
+    fn continues_slow(&mut self, class: u16) -> bool {
         let cur = gcb_of(class);
         let pict = class & EXT_PICT_BIT != 0;
         let incb = incb_of(class);
@@ -366,6 +405,49 @@ mod tests {
             assert_eq!(class(c) & EXT_PICT_BIT, 0);
             assert_eq!(incb_of(class(c)), 0);
             assert_eq!(gcb_of(class(c)), GCB_OTHER);
+        }
+    }
+
+    /// The reference: the rule chain alone, without the plain-Other fast
+    /// path or the ASCII shortcut.
+    fn continues_reference(s: &mut GraphemeState, c: char) -> bool {
+        s.continues_slow(class(c))
+    }
+
+    #[test]
+    fn plain_fast_path_equals_rule_chain() {
+        // Every code point after every reachable kind of state: the state
+        // after each code point of a sample covering every GCB value, InCB
+        // value, Extended_Pictographic and RI parity.
+        let samples: Vec<char> = "a\r\n\u{1}\u{301}\u{200D}\u{1F1E6}\u{1F1E6}\u{600}\u{903}\u{1100}\u{1161}\u{11A8}\u{AC00}\u{AC01}\u{915}\u{94D}\u{1F600}\u{FE0F}\u{4E00}"
+            .chars()
+            .collect();
+        let mut states = vec![GraphemeState::START];
+        for &a in &samples {
+            for &b in &samples {
+                let mut s = GraphemeState::START;
+                let _ = continues_reference(&mut s, a);
+                let _ = continues_reference(&mut s, b);
+                states.push(s);
+                let _ = continues_reference(&mut s, a);
+                states.push(s);
+            }
+        }
+        states.sort_by_key(|s| s.to_raw());
+        states.dedup();
+        for cp in 0..=0x10FFFFu32 {
+            let Some(c) = char::from_u32(cp) else { continue };
+            for &s0 in &states {
+                let (mut fast, mut slow) = (s0, s0);
+                assert_eq!(
+                    fast.continues(c),
+                    continues_reference(&mut slow, c),
+                    "{cp:#x} after {s0:?}"
+                );
+                assert_eq!(fast, slow, "{cp:#x} after {s0:?}");
+            }
+            assert_eq!(width_with(props(c), false), width(c, false));
+            assert_eq!(width_with(props(c), true), width(c, true));
         }
     }
 

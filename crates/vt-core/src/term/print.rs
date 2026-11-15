@@ -157,14 +157,16 @@ impl TermState {
     /// (IRM), protected and hyperlink flags from the pen.
     pub(super) fn print_char(&mut self, c: char) {
         let c = self.map_charset(c);
+        // One table read serves the grapheme decision and the width.
+        let props = unicode::props(c);
         if let Some((row, col, prev)) = self.last_print {
             let mut s = prev;
-            if !s.continues(c) {
+            if !s.continues_with(props) {
                 // A break: the state after `c` does not depend on the text
                 // before it (every rule that carries context across a
                 // boundary, GB9c/GB11/GB12, restarts at a breaking code
                 // point), so `s` is the state of a cluster starting at `c`.
-                self.place_new(c, s);
+                self.place_new(c, props, s);
                 return;
             }
             if self.after_cluster(row, col) {
@@ -172,7 +174,9 @@ impl TermState {
                 return;
             }
         }
-        self.print_char_unmapped(c);
+        let mut st = GraphemeState::START;
+        let _ = st.continues_with(props);
+        self.place_new(c, props, st);
     }
 
     /// Appends `c` to the cluster at (`row`, `col`), widening it on VS16 or
@@ -273,14 +277,16 @@ impl TermState {
     /// A zero-width code point that cannot join is stored alone in a
     /// width-1 cell (spec "Grapheme clusters").
     fn print_char_unmapped(&mut self, c: char) {
+        let props = unicode::props(c);
         let mut st = GraphemeState::START;
-        let _ = st.continues(c);
-        self.place_new(c, st);
+        let _ = st.continues_with(props);
+        self.place_new(c, props, st);
     }
 
-    /// Places `c` as a new cluster whose grapheme state is `st`.
-    fn place_new(&mut self, c: char, st: GraphemeState) {
-        let w = if unicode::width(c, self.config.ambiguous_wide) == 2 {
+    /// Places `c` (with properties `props`) as a new cluster whose grapheme
+    /// state is `st`.
+    fn place_new(&mut self, c: char, props: unicode::Props, st: GraphemeState) {
+        let w = if unicode::width_with(props, self.config.ambiguous_wide) == 2 {
             2
         } else {
             1
