@@ -381,7 +381,11 @@ fn row_cache_hits_and_misses_under_damage() {
     let s = r.stats();
     assert_eq!(s.rows_captured, 2);
     assert_eq!((s.row_cache_hits, s.row_cache_misses), (1, 1));
-    assert_eq!(r.fonts().shaped_rows, shaped + 1, "only the changed row is shaped");
+    assert_eq!(
+        r.fonts().shaped_rows,
+        shaped + 1,
+        "only the changed row is shaped"
+    );
 
     // Scroll by one: full damage, rows are ["two", "three", "", "" + cursor].
     // "two" and the blank row 2 were cached before (hits); "three" without

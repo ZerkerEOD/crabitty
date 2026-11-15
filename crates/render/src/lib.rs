@@ -19,6 +19,8 @@
 
 mod atlas;
 mod backend;
+#[cfg(test)]
+mod bench;
 mod build;
 mod capture;
 mod color;

@@ -31,7 +31,7 @@ pub(crate) struct Cluster {
 }
 
 /// A captured row.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RowContent {
     /// One per column.
     pub paints: Vec<Paint>,
@@ -64,9 +64,33 @@ impl RowContent {
             })
     }
 
+    /// The row-cache hash. Each cell is packed into one word first: one
+    /// hasher step per cell instead of one per field keeps this cheap on a
+    /// full-screen scroll. Lossy packing is fine because hits are verified
+    /// by equality.
     pub fn hash64(&self) -> u64 {
         let mut h = FastHasher::default();
-        self.hash(&mut h);
+        h.write_usize(self.paints.len());
+        for p in &self.paints {
+            let rgb = |c: hermitty_vt_core::grid::Rgb| {
+                u64::from(c.r) | u64::from(c.g) << 8 | u64::from(c.b) << 16
+            };
+            let w =
+                rgb(p.fg) | rgb(p.bg) << 24 | (p.underline as u64) << 48 | u64::from(p.bits) << 56;
+            h.write_u64(w ^ rgb(p.deco).rotate_left(37));
+        }
+        h.write(self.text.as_bytes());
+        for c in &self.clusters {
+            h.write_u64(
+                u64::from(c.col)
+                    | u64::from(c.width) << 16
+                    | u64::from(c.len) << 24
+                    | (c.style as u64) << 56
+                    | u64::from(c.squeezed) << 60,
+            );
+        }
+        self.line_attr.hash(&mut h);
+        self.cursor_col.hash(&mut h);
         h.finish()
     }
 
