@@ -1,0 +1,407 @@
+//! Resize: truncate-and-pad for the alternate screen, reflow for the primary
+//! (spec section 6, "Resize and reflow").
+//!
+//! Interpretation notes (where section 6 leaves room):
+//! - Positions inside a logical line (cursor, saved cursor, marks, the old
+//!   top of the active area) are kept as an offset into the line's content
+//!   with wrap spacers removed. Without wrap spacers this is exactly rule 4's
+//!   `row_in_line * old_cols + col`; with them, it keeps the cursor on the
+//!   same character instead of drifting by one per removed spacer.
+//! - Rule 2's cursor protection keeps the cell under the cursor as well, so
+//!   the cursor always lands inside its line after rewrap.
+//! - Rule 5's "blank rows below the cursor, from the bottom" removes only
+//!   the contiguous run of blank rows at the bottom: blank lines between
+//!   content stay.
+//! - When the rows below the cursor alone exceed the new height, the active
+//!   area starts at the cursor row and the rows below the new bottom are
+//!   dropped (the cursor row is kept in the active area).
+//! - A width-only change of 1 column cannot hold a wide character: it
+//!   becomes a blank cell with its style.
+//! - When the width does not change, rows are not rewrapped (rule 3 is the
+//!   identity then) and keep their line attributes; only rule 5 applies.
+
+use std::collections::VecDeque;
+
+use super::cell::{Cell, CellFlags};
+use super::ops::Anchor;
+use super::{Grid, HyperlinkId, LinkSpan, PromptMark, Row, Size};
+
+/// One logical line with wrap spacers removed. Side-table data is kept
+/// sparse so that a long line costs about what its rows cost.
+#[derive(Default)]
+struct Line {
+    cells: Vec<Cell>,
+    /// `(content index, tail)`, sorted.
+    tails: Vec<(usize, Box<str>)>,
+    /// `(start, end, link)` over content indices, sorted, non-overlapping.
+    links: Vec<(usize, usize, HyperlinkId)>,
+    /// `(content index, mark)`.
+    marks: Vec<(usize, PromptMark)>,
+    /// Queries resolved after layout: `(query id, content index)`.
+    queries: Vec<(usize, usize)>,
+    /// Minimum length kept by trimming (cursor protection).
+    keep: usize,
+}
+
+/// Query id of the old first active row (anchors use their index).
+const TOP_QUERY: usize = usize::MAX;
+
+impl Line {
+    /// Appends one old row (its cells and side-table data).
+    fn push_row(&mut self, mut row: Row, row_queries: &[(usize, u16)]) {
+        let marks = row.take_marks();
+        let cells = row.cells();
+        // Content index of each old column (wrap spacers map to the next
+        // content cell).
+        let base = self.cells.len();
+        let mut idx_of = Vec::with_capacity(cells.len() + 1);
+        let mut k = base;
+        for c in cells {
+            idx_of.push(k);
+            if !c.flags().contains(CellFlags::WRAP_SPACER) {
+                k += 1;
+            }
+        }
+        idx_of.push(k);
+        let at = |col: u16| idx_of[usize::from(col).min(cells.len())];
+        for &(q, col) in row_queries {
+            self.queries.push((q, at(col)));
+        }
+        for m in marks {
+            self.marks.push((at(m.col), m));
+        }
+        for (col, tail) in row.graphemes() {
+            let i = usize::from(col);
+            if cells
+                .get(i)
+                .is_some_and(|c| !c.flags().contains(CellFlags::WRAP_SPACER))
+            {
+                self.tails.push((idx_of[i], Box::from(tail)));
+            }
+        }
+        for s in row.hyperlink_spans() {
+            for col in s.start..s.end {
+                let i = usize::from(col);
+                if cells
+                    .get(i)
+                    .is_none_or(|c| c.flags().contains(CellFlags::WRAP_SPACER))
+                {
+                    continue;
+                }
+                let ci = idx_of[i];
+                match self.links.last_mut() {
+                    Some(l) if l.2 == s.link && l.1 == ci => l.1 = ci + 1,
+                    _ => self.links.push((ci, ci + 1, s.link)),
+                }
+            }
+        }
+        self.cells.extend(
+            cells
+                .iter()
+                .filter(|c| !c.flags().contains(CellFlags::WRAP_SPACER))
+                .copied(),
+        );
+    }
+
+    /// Rule 2: drops trailing `Cell::EMPTY` cells, never below `keep`.
+    fn trim(&mut self) {
+        let mut n = self.cells.len();
+        while n > self.keep && self.cells[n - 1] == Cell::EMPTY {
+            n -= 1;
+        }
+        self.cells.truncate(n);
+        // EMPTY cells carry no flags, so no tail or link is cut.
+    }
+}
+
+/// Lays out `line` at `cols` columns (rule 3) and appends the rows to `out`.
+/// Returns the row index (into `out`) and column of each query.
+fn layout(line: Line, cols: usize, out: &mut Vec<Row>) -> Vec<(usize, usize, usize)> {
+    let base = out.len();
+    let n = line.cells.len();
+    let mut starts: Vec<usize> = Vec::new();
+    let mut rows_cells: Vec<Vec<Cell>> = Vec::new();
+    let mut k = 0;
+    if n == 0 {
+        starts.push(0);
+        rows_cells.push(Vec::new());
+    }
+    while k < n {
+        starts.push(k);
+        let mut rc = Vec::with_capacity(cols);
+        while k < n && rc.len() < cols {
+            let c = line.cells[k];
+            let f = c.flags();
+            let paired = f.contains(CellFlags::WIDE)
+                && line
+                    .cells
+                    .get(k + 1)
+                    .is_some_and(|s| s.flags().contains(CellFlags::SPACER));
+            if paired {
+                if cols == 1 {
+                    // Can never fit: a blank with the character's style.
+                    rc.push(Cell::blank(c.style_id()));
+                    k += 2;
+                    continue;
+                }
+                if rc.len() + 1 == cols {
+                    // Would start in the last column: wrap spacer.
+                    rc.push(Cell::new(None, c.style_id(), CellFlags::WRAP_SPACER));
+                    break;
+                }
+                rc.push(c);
+                rc.push(line.cells[k + 1]);
+                k += 2;
+                continue;
+            }
+            if f.contains(CellFlags::WIDE) || f.contains(CellFlags::SPACER) {
+                // A broken pair cannot occur in a valid grid; store a blank.
+                rc.push(Cell::blank(c.style_id()));
+            } else {
+                rc.push(c);
+            }
+            k += 1;
+        }
+        rows_cells.push(rc);
+    }
+    let nrows = rows_cells.len();
+    let row_of = |k: usize| starts.partition_point(|&s| s <= k).saturating_sub(1);
+    let pos = |k: usize| {
+        let r = row_of(k);
+        (r, (k - starts[r]).min(cols - 1))
+    };
+    // Distribute side-table data to rows.
+    let mut graphemes: Vec<Vec<(u16, Box<str>)>> = vec![Vec::new(); nrows];
+    let mut links: Vec<Vec<LinkSpan>> = vec![Vec::new(); nrows];
+    let mut marks: Vec<Vec<PromptMark>> = vec![Vec::new(); nrows];
+    for (k, tail) in line.tails {
+        if k < n && !(cols == 1 && line.cells[k].flags().contains(CellFlags::WIDE)) {
+            let (r, c) = pos(k);
+            graphemes[r].push((c as u16, tail));
+        }
+    }
+    for (s, e, link) in line.links {
+        let e = e.min(n);
+        let mut k = s;
+        while k < e {
+            let (r, c) = pos(k);
+            let row_end = starts.get(r + 1).copied().unwrap_or(n).min(e);
+            let len = (row_end - k).min(cols - c);
+            if len == 0 {
+                break;
+            }
+            links[r].push(LinkSpan {
+                start: c as u16,
+                end: (c + len) as u16,
+                link,
+            });
+            k += len;
+        }
+    }
+    for (k, mut m) in line.marks {
+        let (r, c) = if k < n {
+            pos(k)
+        } else {
+            let r = nrows - 1;
+            (r, (k - starts[r]).min(cols - 1))
+        };
+        m.col = c as u16;
+        marks[r].push(m);
+    }
+    let queries = line
+        .queries
+        .iter()
+        .map(|&(q, k)| {
+            if q == TOP_QUERY && k >= n && n > 0 {
+                // The old top row held only trimmed blanks: start after it.
+                (q, base + nrows, 0)
+            } else if k < n {
+                let (r, c) = pos(k);
+                (q, base + r, c)
+            } else {
+                let r = nrows - 1;
+                (q, base + r, (k - starts[r]).min(cols - 1))
+            }
+        })
+        .collect();
+    for (i, cells) in rows_cells.into_iter().enumerate() {
+        out.push(Row::assemble(
+            cols as u16,
+            cells,
+            std::mem::take(&mut graphemes[i]),
+            std::mem::take(&mut links[i]),
+            std::mem::take(&mut marks[i]),
+            i + 1 < nrows,
+        ));
+    }
+    queries
+}
+
+impl Grid {
+    /// Puts the ring in logical order (`top == 0`).
+    pub(super) fn linearize(&mut self) {
+        let t = self.top;
+        self.active.rotate_left(t);
+        self.top = 0;
+    }
+
+    /// Alternate screen (never reflows):
+    /// - width: every row is cut or padded; a wide character whose spacer
+    ///   would fall outside becomes a blank; wrap flags are cleared;
+    /// - height: rows are removed from, or blank rows added at, the bottom;
+    ///   if the cursor row would fall outside, rows are removed from the top
+    ///   instead, as many as needed; nothing goes to scrollback;
+    /// - anchors move with their rows and are clamped by the caller.
+    pub(super) fn resize_truncate(&mut self, size: Size, anchors: &mut [Anchor]) {
+        self.linearize();
+        if size.cols != self.size.cols {
+            for r in &mut self.active {
+                r.truncate_or_pad(size.cols);
+                r.set_wrapped(false);
+            }
+        }
+        let old_rows = self.active.len();
+        let new_rows = usize::from(size.rows);
+        if new_rows < old_rows {
+            let cursor = anchors
+                .first()
+                .map_or(0, |a| usize::from(a.row).min(old_rows - 1));
+            let from_top = (cursor + 1)
+                .saturating_sub(new_rows)
+                .min(old_rows - new_rows);
+            self.active.drain(..from_top);
+            self.active.truncate(new_rows);
+            for a in anchors.iter_mut() {
+                a.row = a.row.saturating_sub(from_top as u16);
+            }
+        } else {
+            self.active.resize_with(new_rows, || Row::new(size.cols));
+        }
+        self.active.shrink_to_fit();
+    }
+
+    /// Primary screen: rules 1 to 7 of spec section 6.
+    pub(super) fn resize_reflow(&mut self, size: Size, anchors: &mut [Anchor]) {
+        self.linearize();
+        let old_cols = self.size.cols;
+        let new_cols = usize::from(size.cols);
+        let new_rows = usize::from(size.rows);
+        let hist_len = self.history.len();
+        let old_active = self.active.len();
+        // Anchor positions as absolute (row, col) in the old row space.
+        let abs: Vec<(usize, u16)> = anchors
+            .iter()
+            .map(|a| {
+                (
+                    hist_len + usize::from(a.row).min(old_active - 1),
+                    a.col.min(old_cols - 1),
+                )
+            })
+            .collect();
+        let old_rows: Vec<Row> = std::mem::take(&mut self.history)
+            .into_iter()
+            .chain(std::mem::take(&mut self.active))
+            .collect();
+        self.history_bytes = 0;
+
+        // New rows, the new index of the old top row, and anchor positions.
+        let mut rows: Vec<Row>;
+        let mut top: usize;
+        let mut new_abs: Vec<(usize, usize)> = vec![(0, 0); abs.len()];
+        if usize::from(old_cols) == new_cols {
+            rows = old_rows;
+            top = hist_len;
+            for (i, &(r, c)) in abs.iter().enumerate() {
+                new_abs[i] = (r, usize::from(c));
+            }
+        } else {
+            rows = Vec::with_capacity(old_rows.len());
+            top = 0;
+            let mut line = Line::default();
+            let total = old_rows.len();
+            for (i, row) in old_rows.into_iter().enumerate() {
+                let mut q: Vec<(usize, u16)> = Vec::new();
+                for (a, &(r, c)) in abs.iter().enumerate() {
+                    if r == i {
+                        q.push((a, c));
+                    }
+                }
+                if i == hist_len {
+                    q.push((TOP_QUERY, 0));
+                }
+                if let Some(&(_, c)) = q.iter().find(|(a, _)| *a == 0) {
+                    // Rule 2: never trim left of (or at) the cursor.
+                    let k_col = usize::from(c).min(row.cells().len());
+                    let ws = row.cells()[..k_col]
+                        .iter()
+                        .filter(|c| c.flags().contains(CellFlags::WRAP_SPACER))
+                        .count();
+                    line.keep = line.cells.len() + k_col - ws + 1;
+                }
+                let wrapped = row.wrapped();
+                line.push_row(row, &q);
+                if !wrapped || i + 1 == total {
+                    let mut done = std::mem::take(&mut line);
+                    done.trim();
+                    for (qid, r, c) in layout(done, new_cols, &mut rows) {
+                        if qid == TOP_QUERY {
+                            top = r;
+                        } else if let Some(slot) = new_abs.get_mut(qid) {
+                            *slot = (r, c);
+                        }
+                    }
+                }
+            }
+            if hist_len == total {
+                top = rows.len();
+            }
+        }
+        let cursor = new_abs.first().map(|&(r, _)| r);
+
+        // Rule 5: height.
+        top = top.min(rows.len());
+        let active_count = rows.len() - top;
+        if active_count > new_rows {
+            let mut k = active_count - new_rows;
+            while k > 0
+                && rows.len() > top
+                && rows.last().is_some_and(Row::is_blank)
+                && cursor.is_none_or(|c| rows.len() - 1 > c)
+            {
+                rows.pop();
+                k -= 1;
+            }
+            top += k;
+        } else if active_count < new_rows {
+            let k = new_rows - active_count;
+            top -= k.min(top);
+        }
+        if let Some(c) = cursor {
+            if c < top {
+                top = c;
+            } else if c >= top + new_rows {
+                top = c + 1 - new_rows;
+            }
+        }
+        if rows.len() > top + new_rows {
+            rows.truncate(top + new_rows);
+            if let Some(last) = rows.last_mut() {
+                last.set_wrapped(false);
+            }
+        }
+        while rows.len() < top + new_rows {
+            rows.push(Row::new(size.cols));
+        }
+        for (a, &(r, c)) in anchors.iter_mut().zip(&new_abs) {
+            a.row = u16::try_from(r.saturating_sub(top)).unwrap_or(u16::MAX);
+            a.col = u16::try_from(c).unwrap_or(u16::MAX);
+        }
+        self.active = rows.split_off(top);
+        self.active.shrink_to_fit();
+        self.history = VecDeque::from(rows);
+        self.history_bytes = self.history.iter().map(Self::history_row_cost).sum();
+        // Rule 6: caps after reflow.
+        let _ = self.enforce_history_caps();
+        self.first_id = 0;
+    }
+}
