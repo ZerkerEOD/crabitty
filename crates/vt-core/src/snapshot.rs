@@ -11,13 +11,13 @@
 //! never as internal state.
 
 use crate::grid::{Hyperlink, Rgb, Row, RowError, Screen, Size, Style};
-use crate::input::KittyKeyboardFlags;
+use crate::input::{KittyKeyboardFlags, MouseEncoding, MouseTracking};
 use crate::parser::ParserMode;
 use crate::term::{Charset, CursorShape, Mode, WorkingDirectory};
 
 /// Version of the [`SavedState`] layout. Bumped on any field change; the
 /// daemon refuses to restore a different version.
-pub const SAVED_STATE_VERSION: u32 = 1;
+pub const SAVED_STATE_VERSION: u32 = 2;
 
 /// What to include in a save.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -84,6 +84,19 @@ pub struct SavedCursor {
     pub origin: bool,
 }
 
+/// Where the last printed grapheme cluster sits and the UAX #29 state after
+/// it: a following code point joins that cluster only while the cursor is
+/// still right after it (spec "Grapheme clusters").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SavedLastPrint {
+    /// Active row of the cluster.
+    pub row: u16,
+    /// Column of the cluster's first cell.
+    pub col: u16,
+    /// [`GraphemeState::to_raw`](crate::unicode::GraphemeState::to_raw).
+    pub grapheme_state: u32,
+}
+
 /// The full engine state (ADR 0115 checklist).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)]
@@ -144,6 +157,21 @@ pub struct SavedState {
     pub eight_bit_replies: bool,
     /// Ambiguous-width setting the grid was built with.
     pub ambiguous_wide: bool,
+    /// Mouse tracking in force: the last of modes 9/1000/1002/1003 set. Not
+    /// derivable from the mode bits when several are set.
+    pub mouse_tracking: MouseTracking,
+    /// Mouse encoding in force: the last of modes 1005/1006/1015/1016 set.
+    pub mouse_encoding: MouseEncoding,
+    /// DECSCL conformance level, 61..=65.
+    pub conformance_level: u16,
+    /// Protection model last selected: 0 none, 1 ISO (SPA), 2 DEC (DECSCA).
+    pub protection: u8,
+    /// DECSACE: DECCARA/DECRARA act on the exact rectangle.
+    pub attr_change_rect: bool,
+    /// Last printed cluster, for grapheme joining.
+    pub last_print: Option<SavedLastPrint>,
+    /// Last printed character, for REP.
+    pub last_char: Option<char>,
     /// Parser grammar.
     pub parser_mode: ParserMode,
     /// Parser tail bytes.
@@ -172,6 +200,11 @@ pub enum RestoreError {
     Limits,
     /// The parser tail is longer than the local caps allow.
     ParserTail,
+    /// An enum-like integer is out of range, a mode is unknown or repeated,
+    /// or two fields contradict each other (alternate-screen mode bits and
+    /// the active screen, DECANM and the parser grammar, the mouse winners
+    /// and their mode bits).
+    Value,
 }
 
 impl From<RowError> for RestoreError {
