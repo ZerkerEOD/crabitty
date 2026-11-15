@@ -157,11 +157,6 @@ reason = "'Should have failed': esctest2's xterm profile marks this test a known
 spec = "DEC VT510 Programmer Reference, DECARM ('Default: Repeat (set)') and DECRQM Table 5-8 (DECARM not marked permanent)"
 
 [[fail]]
-test = "DECRQMTests.test_DECRQM_DEC_DECNCSM"
-reason = "'Should have failed': for xterm the test requires esctest2's option xtermWinopsEnabled, which the runner does not pass, so esctest2 expects a failure; vt-core implements DECNCSM, the test passes and esctest2 reports the pass as a failure."
-spec = "DEC VT510 Programmer Reference, DECNCSM; esctest2 escargs --options"
-
-[[fail]]
 test = "DECRQSSTests.test_DECRQSS_DECSASD"
 reason = "vt-core has no status line, so it has no active-status-display state to report and answers DECRQSS $} as unsupported (DCS 0 $ r ST)."
 spec = "DEC VT510 Programmer Reference, DECSASD and DECRQSS"
@@ -187,19 +182,29 @@ reason = "'Should have failed': as DECSED, esctest2's xterm profile expects xter
 spec = "DEC STD 070 DECSCA/DECSEL; ECMA-48 8.3.143 SPA and 7.2.8 ERM; xterm ctlseqs"
 
 [[fail]]
-test = "DECSETTests.test_DECSET_DECNCSM"
-reason = "'Should have failed': for xterm the test requires esctest2's option xtermWinopsEnabled, which the runner does not pass; vt-core implements DECNCSM, so the test passes and esctest2 reports the pass as a failure."
-spec = "DEC VT510 Programmer Reference, DECNCSM; esctest2 escargs --options"
-
-[[fail]]
 test = "DECSTRTests.test_DECSTR_DECAWM"
 reason = "vt-core's DECSTR resets autowrap as the VT510 table says; esctest2 asserts xterm's deliberate deviation (xterm(1) 'Do Soft Reset': autowrap according to the autoWrap resource)."
 spec = "DEC VT510 Programmer Reference, DECSTR Table 5-9: 'Autowrap | DECAWM | No autowrap.'"
 
 [[fail]]
+test = "ManipulateSelectionDataTests.test_ManipulateSelectionData_default"
+reason = "With xtermWinopsEnabled esctest2 expects OSC 52 ; ? to be answered with the data written just before. vt-core never touches a clipboard: a read emits Event::ClipboardReadRequest and only the embedder answers, through Terminal::answer_clipboard_read. The conformance rig plays no clipboard, so the read gets no reply. Without the option esctest2 counted this as a known bug, which hid the same gap."
+spec = "docs/specs/vt-core.md section 4 'OSC 52' (reads answered only by the embedder); xterm ctlseqs OSC 52 (Manipulate Selection Data)"
+
+[[fail]]
 test = "ResetSpecialColorTests.test_ResetSpecialColor_Dynamic"
 reason = "esctest2's per-test reset sets the foreground with OSC 10 ; #000 and the test expects OSC 110 to return to that value, which holds only when the configured default foreground is black (xterm's XtDefaultForeground). OSC 110 restores vt-core's theme foreground (#e5e5e5 by default)."
 spec = "xterm ctlseqs OSC 110 ('Reset VT100 text foreground color' to the resource value); docs/specs/vt-core.md section 4 (OSC 110)"
+
+[[fail]]
+test = "SMTitleTests.test_SMTitle_SetHexQueryUTF8"
+reason = "vt-core does not implement XTSMTITLE/XTRMTITLE (CSI > Pm t and CSI > Pm T: set and reset the title modes, which choose hexadecimal or UTF-8 for setting and for querying titles). It ignores them, so a hex title is stored as the literal hex text, or a title is reported as UTF-8 where hex was asked for. With xtermWinopsEnabled esctest2 reports this as a failure; without it the failure was counted as a known bug. Not in the Phase 1 sequence set."
+spec = "xterm ctlseqs CSI > Pm t (XTSMTITLE) and CSI > Pm T (XTRMTITLE); docs/specs/vt-core.md section 4 (Phase 1 sequence set)"
+
+[[fail]]
+test = "SMTitleTests.test_SMTitle_SetUTF8QueryHex"
+reason = "vt-core does not implement XTSMTITLE/XTRMTITLE (CSI > Pm t and CSI > Pm T: set and reset the title modes, which choose hexadecimal or UTF-8 for setting and for querying titles). It ignores them, so a hex title is stored as the literal hex text, or a title is reported as UTF-8 where hex was asked for. With xtermWinopsEnabled esctest2 reports this as a failure; without it the failure was counted as a known bug. Not in the Phase 1 sequence set."
+spec = "xterm ctlseqs CSI > Pm t (XTSMTITLE) and CSI > Pm T (XTRMTITLE); docs/specs/vt-core.md section 4 (Phase 1 sequence set)"
 
 [[fail]]
 test = "XtermWinopsTests.test_XtermWinops_DECSLPP"

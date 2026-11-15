@@ -117,6 +117,15 @@ pub struct Options {
     pub include: Option<String>,
     /// esctest2 `--max-vt-level` (ADR 0118: 5).
     pub max_vt_level: u8,
+    /// Pass esctest2's `--options xtermWinopsEnabled`. esctest2 uses it to
+    /// mean "xterm's window operations are not disallowed": title reports
+    /// (XTWINOPS 20/21), size reports, OSC 52 selection reads and the
+    /// DECCOLM switch that DECNCSM needs (mode 40). Without it esctest2's
+    /// xterm profile expects those tests to fail and reports a pass as
+    /// "Should have failed". The vt-core conformance configuration
+    /// ([`crate::conformance_config`]) enables title and size reports and
+    /// vt-core honours mode 40, so the default is on.
+    pub xterm_winops: bool,
 }
 
 impl Default for Options {
@@ -128,6 +137,7 @@ impl Default for Options {
             deadline: Duration::from_secs(1800),
             include: None,
             max_vt_level: 5,
+            xterm_winops: true,
         }
     }
 }
@@ -249,6 +259,12 @@ pub fn run(kind: EngineKind, opts: &Options) -> Result<Result<RunResult, String>
         format!("--timeout={}", opts.reply_timeout),
         format!("--logfile={}", log.display()),
     ];
+    if opts.xterm_winops {
+        // esctest2 escargs: `--options` takes space-separated values (nargs
+        // "+"), so the value is its own argument.
+        args.push("--options".to_string());
+        args.push("xtermWinopsEnabled".to_string());
+    }
     if let Some(inc) = &opts.include {
         args.push(format!("--include={inc}"));
     }

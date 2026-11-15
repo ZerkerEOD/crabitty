@@ -17,7 +17,7 @@ could not happen here (something not fetched, no python3, no PTY).
 | Oracle | `oracles.toml`, `src/store.rs`, `src/ghostty.rs` | Pinned, signature-checked libghostty-vt wasm under `wasmtime`. Answers replies through `WRITE_PTY`, XTWINOPS size queries through the `SIZE` callback (as a window would), and reports title and scrollback length. |
 | External suites | `externals.toml`, `src/externals.rs` | esctest2 and vttest pinned by commit and archive SHA-256, fetched into the user cache, vttest built there. Never vendored; a test fails if their files appear in the tree. |
 | PTY bridge | `src/pty.rs` | Runs a program on a pseudo-terminal whose other side is an `Engine`. Safe `rustix` PTY/termios/poll calls (`unsafe` stays forbidden). Replies are written back right after each read, so programs that query the terminal get answers at once. Unix only; a stub on other platforms (a ConPTY backend can slot in). |
-| esctest2 runner | `src/esctest.rs`, `esctest-expect.toml` | Runs esctest2 (`--expected-terminal=xterm --max-vt-level=5`), parses per-test outcomes from its log, writes JSON, enforces the ratchet. |
+| esctest2 runner | `src/esctest.rs`, `esctest-expect.toml` | Runs esctest2 (`--expected-terminal=xterm --max-vt-level=5 --options xtermWinopsEnabled`), parses per-test outcomes from its log, writes JSON, enforces the ratchet. |
 | vttest replay | `src/vttest.rs`, `vttest/script.toml`, `vttest/goldens/` | Drives vttest menus 1–4 and 6–11 with scripted keystrokes, snapshots the engine at every pause, compares with goldens. |
 | Corpus | `corpus/`, `src/corpus.rs`, `src/diff.rs`, `src/expect.rs` | Differential cases (engine vs oracle) with specification expectations (engine vs spec). |
 | Recorder | `src/record.rs` | Records a real program's output from a PTY into a corpus case. |
@@ -74,7 +74,12 @@ can point at an oracle file elsewhere (still hash-checked).
 
 - Pin: `2798f12149a19c3295e9b4853ab2da4b2eff1b2b` (GPL-2.0), archive SHA-256 in
   `externals.toml`. Run as `python3 -E -s esctest.py --expected-terminal=xterm
-  --max-vt-level=5 --timeout=0.2 --logfile=…` on the bridge, in a scratch directory.
+  --max-vt-level=5 --timeout=0.2 --logfile=… --options xtermWinopsEnabled` on the bridge, in a
+  scratch directory. esctest2 reads `xtermWinopsEnabled` as "xterm's window operations are
+  allowed" (title and size reports, OSC 52 reads, the DECCOLM switch DECNCSM needs). The
+  conformance configuration enables title and size reports and vt-core honours mode 40, so the
+  runner passes it (`esctest::Options::xterm_winops`). Without it esctest2 reports tests that
+  pass as "Should have failed" and tests that fail as known bugs.
 - Outcomes come from the log lines `Run test:`, `Passed.`, `*** TEST … FAILED:` and
   `Fails as expected` (esctest2's own known bug for the xterm profile, counted as `known-bug`).
   A started test without an outcome is `timeout`.
@@ -88,12 +93,13 @@ can point at an oracle file elsewhere (still hash-checked).
   (`--update-expect` keeps existing reasons, drops passing entries, adds new failures with
   `--reason`). The ratchet applies to `--engine vt-core` by default; other engines only with
   `--expect <file>`.
-- vt-core (2026-11-15): 567 tests, 484 pass (85.4%), 36 known-bug, 47 fail, 0 timeout. The
-  file lists exactly those 47, each with a reason and a `spec`: Xcms colour spaces (21),
+- vt-core (2026-11-15): 567 tests, 486 pass (85.7%), 33 known-bug, 48 fail, 0 timeout. The
+  file lists exactly those 48, each with a reason and a `spec`: Xcms colour spaces (21),
   window operations never performed (9 XTWINOPS tests and DECRQSS DECSLPP after a resize),
   the DA1/DA2 identity defaults and what follows from
   them (5), status-line reports (2), tests esctest2's xterm profile expects to fail but
-  vt-core passes ("Should have failed": DECARM, DECNCSM x2, DECSED/DECSEL ISO protection),
+  vt-core passes ("Should have failed": DECARM, DECSED/DECSEL ISO protection), XTSMTITLE hex
+  title modes (2, not implemented), an OSC 52 read the rig has no clipboard to answer,
   VT510 DECSTR autowrap, SRM permanently set, an OSC 110 test that assumes a black default
   foreground, and one reverse-wrap test that contradicts others in the same run.
 - Oracle baseline (2026-11-15): 567 tests, 191 pass, 42 known-bug, 334 fail, 0 timeout. Most
