@@ -239,4 +239,37 @@ mod tests {
         assert!(t.modes.get(Mode::Dec(2)));
         assert_eq!(p.mode(), ParserMode::Ansi);
     }
+
+    #[test]
+    fn vt52_direct_cursor_address_out_of_range_keeps_that_coordinate() {
+        // vttest menu 7 ("Test of VT52 mode") draws its rectangle with
+        // ESC Y lines and columns beyond the screen and asserts "a centered
+        // rectangle ... Only this, and nothing more": the top border needs an
+        // out-of-range line to leave the line unchanged while the column
+        // moves, and the "Foobar" clean-up needs an out-of-range column to
+        // leave the column unchanged before ESC K. The DEC manuals (VT52,
+        // VT100 user guide, VT102 user guide) give no other rule.
+        let config = Config {
+            size: Size::new(10, 4),
+            ..Config::default()
+        };
+        let mut p = Parser::new(&config.limits, config.c1);
+        let mut t = TermState::new(config);
+        t.modes.set(Mode::Dec(2), false);
+        p.set_mode(ParserMode::Vt52);
+        // Line 2, column 3.
+        p.advance(&mut t, b"\x1bY\x22\x23");
+        assert_eq!((t.cursor.row, t.cursor.col), (2, 3));
+        // Line 26 (out of range), column 5: only the column moves.
+        p.advance(&mut t, b"\x1bY\x3a\x25");
+        assert_eq!((t.cursor.row, t.cursor.col), (2, 5));
+        // Line 1, column 82 (out of range): only the line moves.
+        p.advance(&mut t, b"\x1bY\x21\x72");
+        assert_eq!((t.cursor.row, t.cursor.col), (1, 5));
+        // Both out of range: no move. The last line and column are in range.
+        p.advance(&mut t, b"\x1bY\x7e\x7e");
+        assert_eq!((t.cursor.row, t.cursor.col), (1, 5));
+        p.advance(&mut t, b"\x1bY\x23\x29");
+        assert_eq!((t.cursor.row, t.cursor.col), (3, 9));
+    }
 }
