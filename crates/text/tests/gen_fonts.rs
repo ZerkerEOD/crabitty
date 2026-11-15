@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 
+use skrifa::raw::tables::glyf::CurvePoint;
 use write_fonts::FontBuilder;
 use write_fonts::tables::cmap::Cmap;
 use write_fonts::tables::colr::{
@@ -15,7 +16,6 @@ use write_fonts::tables::colr::{
     PaintColrLayers, PaintGlyph, PaintLinearGradient, PaintSolid,
 };
 use write_fonts::tables::cpal::{ColorRecord, Cpal};
-use skrifa::raw::tables::glyf::CurvePoint;
 use write_fonts::tables::glyf::{Bbox, Contour, GlyfLocaBuilder, Glyph, SimpleGlyph};
 use write_fonts::tables::gsub::{
     Gsub, Ligature, LigatureSet, LigatureSubstFormat1, SubstitutionLookup, SubstitutionLookupList,
@@ -626,7 +626,20 @@ fn test_cbdt() -> Vec<u8> {
     be32(&mut cblc, 1); // numberOfIndexSubtables
     be32(&mut cblc, 0); // colorRef
     // hori and vert SbitLineMetrics (12 bytes each).
-    let line = [13u8, (-3i8) as u8, 16, 1, 0, 0, 0, 0, 13, (-3i8) as u8, 0, 0];
+    let line = [
+        13u8,
+        (-3i8) as u8,
+        16,
+        1,
+        0,
+        0,
+        0,
+        0,
+        13,
+        (-3i8) as u8,
+        0,
+        0,
+    ];
     cblc.extend_from_slice(&line);
     cblc.extend_from_slice(&line);
     be16(&mut cblc, 1); // startGlyphIndex

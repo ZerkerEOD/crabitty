@@ -1,8 +1,18 @@
 //! The font system: loaded faces, metrics, shaping and rasterisation.
 
+use std::collections::HashMap;
+
+use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShapePlan, ShaperFont};
+use skrifa::instance::Size;
+use skrifa::outline::{Engine, HintingInstance, HintingOptions, SmoothMode, Target};
+use skrifa::{GlyphId, MetadataProvider, Tag};
+
+use crate::loaded::Face;
+use crate::metrics::{cell_metrics, ppem_for};
 use crate::{
-    CellMetrics, DiscoveryResult, FaceRecord, FaceSet, FontConfig, GlyphKey, RasterizedGlyph,
-    Scale, ShapeRow, ShapedGlyph, TextError,
+    CellMetrics, DiscoveryResult, FaceId, FaceRecord, FaceSet, FaceStyle, FontConfig, GlyphFlags,
+    GlyphKey, Hinting, RasterizedGlyph, Scale, ShapeCluster, ShapeRow, ShapedGlyph, TextError,
+    builtin, colr, draw, resolve,
 };
 
 /// Loaded faces at one size and scale. Owned by the renderer on the UI
@@ -16,6 +26,87 @@ pub struct FontSystem {
     metrics: CellMetrics,
     generation: u64,
     faces: FaceSet,
+    state: State,
+}
+
+/// One loaded face and where it came from.
+#[derive(Debug)]
+struct Slot {
+    face: Face,
+    /// The file, for error messages.
+    record: Option<FaceRecord>,
+}
+
+/// Which face draws a style, and what must be synthesised.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct StyleFace {
+    face: FaceId,
+    flags: GlyphFlags,
+}
+
+struct State {
+    config: FontConfig,
+    scale: Scale,
+    ppem: f32,
+    /// Indexed by `FaceId.0`. Index 0 is the primary regular face.
+    slots: Vec<Slot>,
+    /// Regular, bold, italic, bold italic.
+    styles: [StyleFace; 4],
+    /// Fallback faces in preference order.
+    fallbacks: Vec<FaceId>,
+    /// Cluster text and style → face and synthesis flags.
+    cluster_faces: HashMap<(String, FaceStyle), StyleFace>,
+    /// Hinting instances per face at the current size (`None`: unhinted).
+    hinters: HashMap<u16, Option<HintingInstance>>,
+    plans: HashMap<(u16, [u8; 4]), ShapePlan>,
+    features: Vec<Feature>,
+    buffer: Option<Buffer>,
+}
+
+impl std::fmt::Debug for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("State")
+            .field("config", &self.config)
+            .field("scale", &self.scale)
+            .field("ppem", &self.ppem)
+            .field("slots", &self.slots)
+            .field("styles", &self.styles)
+            .field("fallbacks", &self.fallbacks)
+            .finish_non_exhaustive()
+    }
+}
+
+fn style_index(style: FaceStyle) -> usize {
+    match style {
+        FaceStyle::Regular => 0,
+        FaceStyle::Bold => 1,
+        FaceStyle::Italic => 2,
+        FaceStyle::BoldItalic => 3,
+    }
+}
+
+/// Synthesis flags for `style` when drawn with a regular face.
+fn synthetic(style: FaceStyle) -> GlyphFlags {
+    match style {
+        FaceStyle::Regular => GlyphFlags::NONE,
+        FaceStyle::Bold => GlyphFlags::EMBOLDEN,
+        FaceStyle::Italic => GlyphFlags::SLANT,
+        FaceStyle::BoldItalic => GlyphFlags(GlyphFlags::EMBOLDEN.0 | GlyphFlags::SLANT.0),
+    }
+}
+
+/// The OpenType features for every run (spec 6.4).
+fn features(config: &FontConfig) -> Vec<Feature> {
+    let mut out = Vec::new();
+    if !config.ligatures {
+        for tag in [b"calt", b"liga", b"dlig"] {
+            out.push(Feature::new(Tag::new(tag), 0, ..));
+        }
+    }
+    for f in &config.features {
+        out.push(Feature::new(Tag::new(&f.tag), f.value, ..));
+    }
+    out
 }
 
 impl FontSystem {
@@ -27,13 +118,26 @@ impl FontSystem {
     /// first family in `config` is resolved through a direct fontconfig or
     /// DirectWrite match for that one family (not an enumeration), and then
     /// the platform's default monospace face.
+    ///
+    /// A record is also ignored when its `family` is not the first
+    /// configured family (the configuration changed since it was written).
     pub fn new(
         config: &FontConfig,
         scale: Scale,
         primary: Option<&FaceRecord>,
     ) -> Result<Self, TextError> {
-        let _ = (config, scale, primary);
-        Err(TextError::Unimplemented("FontSystem::new"))
+        let (face, record) = load_primary(config, primary)?;
+        let state = State::new(config.clone(), scale, face, record.clone());
+        let metrics = state.metrics();
+        Ok(Self {
+            metrics,
+            generation: 1,
+            faces: FaceSet {
+                regular: Some(record),
+                ..FaceSet::default()
+            },
+            state,
+        })
     }
 
     /// Cell and decoration geometry.
@@ -54,38 +158,539 @@ impl FontSystem {
     /// Changes the scale (HiDPI move, fractional scale change). Returns the
     /// new metrics; bumps the generation if anything changed.
     pub fn set_scale(&mut self, scale: Scale) -> CellMetrics {
-        let _ = scale;
+        let scale = scale.sanitized();
+        if scale != self.state.scale {
+            self.state.scale = scale;
+            self.state.resized();
+            self.metrics = self.state.metrics();
+            self.generation += 1;
+        }
         self.metrics
     }
 
     /// Applies a new `[font]` configuration (live apply scope). On error the
     /// previous faces stay in use.
+    ///
+    /// When the first family changes, the primary face is resolved again
+    /// (one family lookup) and the discovered styles and fallbacks are
+    /// dropped; the caller starts a new [`Discovery`](crate::Discovery).
     pub fn set_config(&mut self, config: &FontConfig) -> Result<CellMetrics, TextError> {
-        let _ = config;
-        Err(TextError::Unimplemented("FontSystem::set_config"))
+        if *config == self.state.config {
+            return Ok(self.metrics);
+        }
+        if config.families.first() != self.state.config.families.first() {
+            let (face, record) = load_primary(config, None)?;
+            self.state = State::new(config.clone(), self.state.scale, face, record.clone());
+            self.faces = FaceSet {
+                regular: Some(record),
+                ..FaceSet::default()
+            };
+        } else {
+            self.state.config = config.clone();
+            self.state.features = features(config);
+            self.state.resized();
+        }
+        self.metrics = self.state.metrics();
+        self.generation += 1;
+        Ok(self.metrics)
     }
 
     /// Installs background discovery results. Returns `true` if rows shaped
     /// earlier may now resolve differently (real bold or italic faces, or a
     /// fallback for a previously missing cluster); the renderer then
     /// invalidates its row cache.
+    ///
+    /// Face ids already handed out stay valid, so cached glyphs need no
+    /// reset and the generation is unchanged.
     pub fn install_discovery(&mut self, result: DiscoveryResult) -> bool {
-        let _ = result;
-        false
+        let DiscoveryResult { faces, loaded } = result;
+        let st = &mut self.state;
+        let before = (st.styles, st.fallbacks.len());
+        let mut adopt = |face: Option<Face>, record: &Option<FaceRecord>| {
+            let (face, record) = (face?, record.clone()?);
+            Some(
+                st.find(&record)
+                    .unwrap_or_else(|| st.push(face, Some(record))),
+            )
+        };
+        let bold = adopt(loaded.bold, &faces.bold);
+        let italic = adopt(loaded.italic, &faces.italic);
+        let bold_italic = adopt(loaded.bold_italic, &faces.bold_italic);
+        let style = |face, flags| StyleFace { face, flags };
+        if let Some(b) = bold {
+            st.styles[1] = style(b, GlyphFlags::NONE);
+            self.faces.bold = faces.bold;
+        }
+        if let Some(i) = italic {
+            st.styles[2] = style(i, GlyphFlags::NONE);
+            self.faces.italic = faces.italic;
+        }
+        if let Some(bi) = bold_italic {
+            st.styles[3] = style(bi, GlyphFlags::NONE);
+            self.faces.bold_italic = faces.bold_italic;
+        } else if let Some(b) = bold {
+            st.styles[3] = style(b, GlyphFlags::SLANT);
+        } else if let Some(i) = italic {
+            st.styles[3] = style(i, GlyphFlags::EMBOLDEN);
+        }
+        for (record, face) in loaded.fallbacks {
+            if st.find(&record).is_some() {
+                continue;
+            }
+            if st.slots.len() >= usize::from(FaceId::MISSING.0) {
+                break;
+            }
+            let id = st.push(face, Some(record));
+            st.fallbacks.push(id);
+        }
+        let changed = before != (st.styles, st.fallbacks.len());
+        if changed {
+            st.cluster_faces.clear();
+        }
+        changed
     }
 
     /// Shapes one row. Appends glyphs in column order to `out`. Clusters no
     /// loaded face covers produce a [`FaceId::MISSING`](crate::FaceId::MISSING)
     /// glyph until a fallback is installed. Builtin code points produce
     /// [`FaceId::BUILTIN`](crate::FaceId::BUILTIN) glyphs when enabled.
+    ///
+    /// Runs end at every face or style change, at every gap between
+    /// clusters, and immediately before every column in
+    /// [`ShapeRow::breaks`].
     pub fn shape_row(&mut self, row: &ShapeRow<'_>, out: &mut Vec<ShapedGlyph>) {
-        let _ = (row, out);
+        let st = &mut self.state;
+        let cw64 = i32::from(self.metrics.cell_width) * 64;
+        let mut run: Vec<ShapeCluster<'_>> = Vec::new();
+        let mut run_face: Option<StyleFace> = None;
+        for cluster in row.clusters {
+            let wide_flag = if cluster.width >= 2 {
+                GlyphFlags::WIDE
+            } else {
+                GlyphFlags::NONE
+            };
+            if st.config.builtin_box_drawing
+                && let Some(c) = single_builtin(cluster.text)
+            {
+                st.flush(&mut run, run_face, cw64, out);
+                out.push(ShapedGlyph {
+                    col: cluster.col,
+                    cells: u16::from(cluster.width.max(1)),
+                    key: GlyphKey {
+                        face: FaceId::BUILTIN,
+                        glyph: u32::from(c),
+                        flags: wide_flag,
+                    },
+                    offset_x64: (0, 0),
+                });
+                continue;
+            }
+            let Some(assigned) = st.face_for(cluster.text, cluster.style) else {
+                st.flush(&mut run, run_face, cw64, out);
+                out.push(ShapedGlyph {
+                    col: cluster.col,
+                    cells: u16::from(cluster.width.max(1)),
+                    key: GlyphKey {
+                        face: FaceId::MISSING,
+                        glyph: 0,
+                        flags: wide_flag,
+                    },
+                    offset_x64: (0, 0),
+                });
+                continue;
+            };
+            let continues = match (run.last(), run_face) {
+                (Some(prev), Some(f)) => {
+                    f.face == assigned.face
+                        && f.flags == assigned.flags
+                        && prev.col + u16::from(prev.width.max(1)) == cluster.col
+                        && row.breaks.binary_search(&cluster.col).is_err()
+                }
+                _ => false,
+            };
+            if !continues {
+                st.flush(&mut run, run_face, cw64, out);
+            }
+            run_face = Some(assigned);
+            run.push(*cluster);
+        }
+        st.flush(&mut run, run_face, cw64, out);
     }
 
     /// Rasterises a glyph at the current size and scale. `Ok(None)` means
     /// the glyph has no pixels (a space).
     pub fn rasterize(&mut self, key: GlyphKey) -> Result<Option<RasterizedGlyph>, TextError> {
-        let _ = key;
-        Err(TextError::Unimplemented("FontSystem::rasterize"))
+        let wide = key.flags.contains(GlyphFlags::WIDE);
+        match key.face {
+            FaceId::BUILTIN => {
+                let c = char::from_u32(key.glyph).filter(|c| builtin::is_builtin(*c));
+                return match c {
+                    Some(c) => Ok(builtin::rasterize(c, &self.metrics, wide)),
+                    None => Err(TextError::InvalidFont {
+                        path: Default::default(),
+                        reason: format!("U+{:04X} is not a builtin glyph", key.glyph),
+                    }),
+                };
+            }
+            FaceId::MISSING => return Ok(Some(builtin::replacement_box(&self.metrics, wide))),
+            _ => {}
+        }
+        let st = &mut self.state;
+        let index = usize::from(key.face.0);
+        let Some(slot) = st.slots.get(index) else {
+            return Err(TextError::InvalidFont {
+                path: Default::default(),
+                reason: format!("unknown face {}", key.face.0),
+            });
+        };
+        let fail = |reason: String| TextError::InvalidFont {
+            path: slot
+                .record
+                .as_ref()
+                .map(|r| r.path.clone())
+                .unwrap_or_default(),
+            reason,
+        };
+        let face = &slot.face;
+        let glyph = GlyphId::new(key.glyph);
+        let ppem = st.ppem;
+        if face.has_colr
+            && let Some(Ok(g)) = colr::paint(face, glyph, ppem)
+        {
+            return Ok(g);
+        }
+        if face.has_bitmaps {
+            match draw::bitmap(face, glyph, ppem) {
+                Some(Ok(g)) => return Ok(g),
+                Some(Err(e)) if face.font_ref().outline_glyphs().get(glyph).is_none() => {
+                    return Err(fail(e));
+                }
+                _ => {}
+            }
+        }
+        st.prepare_hinter(key.face);
+        let hinting = st.hinters.get(&key.face.0).and_then(Option::as_ref);
+        let slot = &st.slots[index];
+        draw::outline(
+            &slot.face,
+            glyph,
+            ppem,
+            hinting,
+            key.flags.contains(GlyphFlags::EMBOLDEN),
+            key.flags.contains(GlyphFlags::SLANT),
+        )
+        .map_err(|reason| TextError::InvalidFont {
+            path: slot
+                .record
+                .as_ref()
+                .map(|r| r.path.clone())
+                .unwrap_or_default(),
+            reason,
+        })
+    }
+}
+
+/// The one builtin code point a cluster consists of, if any.
+fn single_builtin(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    let c = chars.next()?;
+    (chars.next().is_none() && builtin::is_builtin(c)).then_some(c)
+}
+
+/// Spec 6.2 steps 1 to 3.
+fn load_primary(
+    config: &FontConfig,
+    cached: Option<&FaceRecord>,
+) -> Result<(Face, FaceRecord), TextError> {
+    let requested = config.families.first().map(String::as_str).unwrap_or("");
+    if let Some(record) = cached
+        && record.family == requested
+        && record.is_current()
+        && let Ok(face) = Face::open(&record.path, record.index)
+    {
+        return Ok((face, record.clone()));
+    }
+    let (path, index) = resolve::primary(config.families.first().map(String::as_str))
+        .ok_or(TextError::NoUsableFace)?;
+    let face = Face::open(&path, index)?;
+    let record =
+        FaceRecord::from_path(&path, index, requested).map_err(|source| TextError::Io {
+            path: path.clone(),
+            source,
+        })?;
+    Ok((face, record))
+}
+
+impl State {
+    fn new(config: FontConfig, scale: Scale, primary: Face, record: FaceRecord) -> Self {
+        let scale = scale.sanitized();
+        let ppem = ppem_for(config.size_pt, scale);
+        let regular = StyleFace {
+            face: FaceId::PRIMARY,
+            flags: GlyphFlags::NONE,
+        };
+        let mut st = Self {
+            features: features(&config),
+            config,
+            scale,
+            ppem,
+            slots: Vec::new(),
+            styles: [regular; 4],
+            fallbacks: Vec::new(),
+            cluster_faces: HashMap::new(),
+            hinters: HashMap::new(),
+            plans: HashMap::new(),
+            buffer: None,
+        };
+        // Spec 6.5: a variable primary face draws bold at wght 700.
+        let bold = primary.with_weight(700.0);
+        st.push(primary, Some(record));
+        st.styles[2].flags = GlyphFlags::SLANT;
+        match bold {
+            Some(face) => {
+                let id = st.push(face, None);
+                st.styles[1] = StyleFace {
+                    face: id,
+                    flags: GlyphFlags::NONE,
+                };
+                st.styles[3] = StyleFace {
+                    face: id,
+                    flags: GlyphFlags::SLANT,
+                };
+            }
+            None => {
+                st.styles[1].flags = GlyphFlags::EMBOLDEN;
+                st.styles[3].flags = synthetic(FaceStyle::BoldItalic);
+            }
+        }
+        st
+    }
+
+    /// The loaded face with the same file and index as `record`.
+    fn find(&self, record: &FaceRecord) -> Option<FaceId> {
+        self.slots
+            .iter()
+            .position(|s| {
+                s.record
+                    .as_ref()
+                    .is_some_and(|r| r.path == record.path && r.index == record.index)
+            })
+            .map(|i| FaceId(i as u16))
+    }
+
+    fn push(&mut self, face: Face, record: Option<FaceRecord>) -> FaceId {
+        let id = FaceId(self.slots.len() as u16);
+        self.slots.push(Slot { face, record });
+        id
+    }
+
+    fn metrics(&self) -> CellMetrics {
+        cell_metrics(&self.slots[0].face, self.ppem)
+    }
+
+    /// Size or hinting inputs changed.
+    fn resized(&mut self) {
+        self.ppem = ppem_for(self.config.size_pt, self.scale);
+        self.hinters.clear();
+        self.cluster_faces.clear();
+    }
+
+    /// Creates the hinting instance for a face at the current size, if the
+    /// hinting mode asks for one; read it from `hinters` afterwards.
+    fn prepare_hinter(&mut self, id: FaceId) {
+        let ppem = self.ppem;
+        let mode = match self.config.hinting {
+            Hinting::Auto if self.scale.0 >= 2.0 => None,
+            Hinting::Auto | Hinting::Light => Some((Engine::Auto(None), SmoothMode::Light)),
+            Hinting::Full => Some((Engine::AutoFallback, SmoothMode::Normal)),
+            Hinting::None => None,
+        };
+        let slots = &self.slots;
+        self.hinters.entry(id.0).or_insert_with(|| {
+            let (engine, smooth) = mode?;
+            let face = &slots.get(usize::from(id.0))?.face;
+            let font = face.font_ref();
+            let outlines = font.outline_glyphs();
+            let options = HintingOptions {
+                engine,
+                target: Target::from(smooth),
+            };
+            HintingInstance::new(&outlines, Size::new(ppem), face.location(), options).ok()
+        });
+    }
+
+    /// The face that draws `text` in `style` (spec 6.3 order: the style's
+    /// face, the primary face, the fallback chain). `None` when no face
+    /// covers it.
+    fn face_for(&mut self, text: &str, style: FaceStyle) -> Option<StyleFace> {
+        let key = (text.to_string(), style);
+        if let Some(hit) = self.cluster_faces.get(&key) {
+            return (hit.face != FaceId::MISSING).then_some(*hit);
+        }
+        let styled = self.styles[style_index(style)];
+        let mut candidates = vec![styled];
+        if styled.face != FaceId::PRIMARY {
+            candidates.push(StyleFace {
+                face: FaceId::PRIMARY,
+                flags: synthetic(style),
+            });
+        }
+        for &id in &self.fallbacks {
+            candidates.push(StyleFace {
+                face: id,
+                flags: synthetic(style),
+            });
+        }
+        // An emoji presentation selector prefers colour faces.
+        let emoji = text.contains('\u{FE0F}');
+        let found = candidates
+            .iter()
+            .filter(|c| !emoji || self.slots[usize::from(c.face.0)].face.is_color())
+            .chain(candidates.iter())
+            .find(|c| self.slots[usize::from(c.face.0)].face.covers(text))
+            .copied()
+            .map(|mut c| {
+                if self.slots[usize::from(c.face.0)].face.is_color() {
+                    // Colour glyphs are not emboldened or slanted.
+                    c.flags = GlyphFlags::NONE;
+                }
+                c
+            });
+        if self.cluster_faces.len() > 8192 {
+            self.cluster_faces.clear();
+        }
+        self.cluster_faces.insert(
+            key,
+            found.unwrap_or(StyleFace {
+                face: FaceId::MISSING,
+                flags: GlyphFlags::NONE,
+            }),
+        );
+        found
+    }
+
+    /// Shapes the pending run and appends its glyphs.
+    fn flush(
+        &mut self,
+        run: &mut Vec<ShapeCluster<'_>>,
+        face: Option<StyleFace>,
+        cw64: i32,
+        out: &mut Vec<ShapedGlyph>,
+    ) {
+        if run.is_empty() {
+            return;
+        }
+        let Some(face) = face else {
+            run.clear();
+            return;
+        };
+        self.shape_run(run, face, cw64, out);
+        run.clear();
+    }
+
+    fn shape_run(
+        &mut self,
+        run: &[ShapeCluster<'_>],
+        assigned: StyleFace,
+        cw64: i32,
+        out: &mut Vec<ShapedGlyph>,
+    ) {
+        let index = usize::from(assigned.face.0);
+        let mut buffer = self.buffer.take().unwrap_or_default();
+        buffer.clear();
+        for (i, cluster) in run.iter().enumerate() {
+            for c in cluster.text.chars() {
+                buffer.push(u32::from(c), i as u32);
+            }
+        }
+        buffer.guess_segment_properties();
+        // The grid is left to right; bidi reordering is out of scope.
+        buffer.set_direction(Direction::LeftToRight);
+        let script = buffer.script();
+        let script_tag = script.map_or(*b"Zyyy", |s| s.tag().to_be_bytes());
+        let face = &self.slots[index].face;
+        let plan = self
+            .plans
+            .entry((assigned.face.0, script_tag))
+            .or_insert_with(|| {
+                ShapePlan::new(
+                    &face.font,
+                    Direction::LeftToRight,
+                    script,
+                    None,
+                    &self.features,
+                )
+            });
+        let shaper = ShaperFont::new(&face.font);
+        let options = ShapeOptions::new()
+            .plan(Some(plan))
+            .features(&self.features);
+        if harfrust::shape(&shaper, &mut buffer, options).is_err() {
+            // Fall back to nominal glyphs, one per cluster.
+            for cluster in run {
+                let glyph = cluster.text.chars().find_map(|c| face.glyph(c));
+                out.push(ShapedGlyph {
+                    col: cluster.col,
+                    cells: u16::from(cluster.width.max(1)),
+                    key: GlyphKey {
+                        face: assigned.face,
+                        glyph: glyph.map_or(0, |g| g.to_u32()),
+                        flags: assigned.flags,
+                    },
+                    offset_x64: (0, 0),
+                });
+            }
+            self.buffer = Some(buffer);
+            return;
+        }
+        let units64 = self.ppem * 64.0 / f32::from(face.upem);
+        let px = |v: i32| (v as f32 * units64).round() as i32;
+        let infos = buffer.glyph_infos();
+        let positions = buffer.glyph_positions();
+        let mut i = 0;
+        while i < infos.len() {
+            let first = infos[i].cluster as usize;
+            let mut j = i;
+            while j < infos.len() && infos[j].cluster as usize == first {
+                j += 1;
+            }
+            // The group covers clusters `first .. next`.
+            let next = infos
+                .get(j)
+                .map_or(run.len(), |g| g.cluster as usize)
+                .max(first + 1)
+                .min(run.len());
+            let Some(start) = run.get(first) else {
+                break;
+            };
+            let last = &run[next - 1];
+            let cells = (last.col + u16::from(last.width.max(1))).saturating_sub(start.col);
+            let advance: i32 = positions[i..j].iter().map(|p| px(p.x_advance)).sum();
+            // Wide clusters are centred in their two cells (spec 6.4).
+            let centre = if next - first == 1 && start.width >= 2 {
+                (cw64 * i32::from(start.width) - advance) / 2
+            } else {
+                0
+            };
+            let mut pen = 0;
+            for k in i..j {
+                let (info, pos) = (&infos[k], &positions[k]);
+                if info.glyph_id != 0 {
+                    out.push(ShapedGlyph {
+                        col: start.col,
+                        cells: cells.max(1),
+                        key: GlyphKey {
+                            face: assigned.face,
+                            glyph: info.glyph_id,
+                            flags: assigned.flags,
+                        },
+                        offset_x64: (pen + px(pos.x_offset) + centre, -px(pos.y_offset)),
+                    });
+                }
+                pen += px(pos.x_advance);
+            }
+            i = j;
+        }
+        self.buffer = Some(buffer);
     }
 }

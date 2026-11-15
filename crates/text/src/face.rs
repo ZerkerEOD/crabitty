@@ -48,6 +48,50 @@ pub struct FaceRecord {
     pub family: String,
 }
 
+impl FaceRecord {
+    /// Records the face at `path` (absolute or relative to the working
+    /// directory) with the file's current size and modification time.
+    /// `family` is the configured family name that selected the face (empty
+    /// for the platform default); [`FontSystem::new`](crate::FontSystem::new)
+    /// reuses a record only for the same first configured family.
+    pub fn from_path(
+        path: impl Into<PathBuf>,
+        index: u32,
+        family: impl Into<String>,
+    ) -> std::io::Result<Self> {
+        let path = path.into();
+        let path = if path.is_absolute() {
+            path
+        } else {
+            std::env::current_dir()?.join(path)
+        };
+        let (len, mtime_ns) = file_stamp(&path)?;
+        Ok(Self {
+            path,
+            index,
+            len,
+            mtime_ns,
+            family: family.into(),
+        })
+    }
+
+    /// Whether the file still has the recorded size and modification time.
+    pub fn is_current(&self) -> bool {
+        file_stamp(&self.path).is_ok_and(|stamp| stamp == (self.len, self.mtime_ns))
+    }
+}
+
+/// Size and modification time (ns since the Unix epoch, negative before it).
+pub(crate) fn file_stamp(path: &std::path::Path) -> std::io::Result<(u64, i128)> {
+    let meta = std::fs::metadata(path)?;
+    let mtime = meta.modified()?;
+    let ns = match mtime.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => d.as_nanos() as i128,
+        Err(e) => -(e.duration().as_nanos() as i128),
+    };
+    Ok((meta.len(), ns))
+}
+
 /// The four style faces of the primary family. Missing styles are
 /// synthesised (embolden, slant) until discovery finds a real face.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
