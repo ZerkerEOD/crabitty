@@ -9,6 +9,106 @@
 //!
 //! The parser is saved as its raw tail ([`ParserTail`](crate::parser::ParserTail)),
 //! never as internal state.
+//!
+//! # Canonical form
+//!
+//! A save is canonical: two terminals with the same content save equal
+//! states even when their interning histories differ.
+//!
+//! - Style ids are renumbered per grid in order of first use (history, then
+//!   active rows, top to bottom, left to right); styles no cell uses are
+//!   left out. The pen is saved as a [`Style`] value, not an id.
+//! - Hyperlink ids are renumbered in order of first reference (primary
+//!   history and active rows, alternate active rows, live pen, DECSC slot 0,
+//!   slot 1); unreferenced links are left out.
+//! - The live cursor's [`SavedCursor::charsets`] and [`SavedCursor::origin`]
+//!   are saved as defaults and ignored on restore ([`SavedState::charsets`]
+//!   and the DECOM mode bit hold the live values).
+//!
+//! # Fields
+//!
+//! Every field of the executor state, and what happens to it:
+//!
+//! | State | Snapshot | Notes |
+//! |---|---|---|
+//! | size | `size` | with DECCOLM (mode 3) in `modes` |
+//! | active screen | `active_screen` | |
+//! | primary grid | `primary` | rows with cells, wrapped flag, line attribute, grapheme tails, link spans, OSC 133 marks; style table; row ids (`oldest_row_id`, `history_omitted`); geometry epoch |
+//! | alternate grid | `alternate` | only if allocated; never has history |
+//! | which of 47/1047/1049 entered the alternate screen | `modes` | |
+//! | cursor position, pending wrap, pen (rendition, DECSCA, OSC 8 link) | `cursor` | |
+//! | DECSC/SCOSC slots (one per screen; SCOSC shares DECSC's) | `saved_cursors` | position, pen, charsets, DECOM |
+//! | G0-G3, GL, GR, single shift | `charsets` | |
+//! | mode bits | `modes` | those that differ from power-on |
+//! | XTSAVE slots | `saved_modes` | |
+//! | margins, tab stops | `margins`, `tab_stops` | |
+//! | DECSCUSR shape and blink | `cursor_shape`, `cursor_blink` | |
+//! | titles, title stack | `title`, `icon_title`, `title_stack` | |
+//! | OSC 4/10/11/12 overrides | `palette_overrides`, `*_override` | |
+//! | Kitty keyboard stacks, modifyOtherKeys | `kitty_keyboard`, `modify_other_keys` | |
+//! | hyperlink table | `hyperlinks` | |
+//! | OSC 7 directory | `working_directory` | |
+//! | S8C1T | `eight_bit_replies` | |
+//! | ambiguous-width setting | `ambiguous_wide` | overrides the restoring `Config`, since widths must match the saving engine |
+//! | mouse tracking and encoding winners | `mouse_tracking`, `mouse_encoding` | "last set wins" cannot be rebuilt from the mode bits |
+//! | DECSCL level, protection model, DECSACE | `conformance_level`, `protection`, `attr_change_rect` | |
+//! | last printed cluster and character | `last_print`, `last_char` | grapheme joining and REP |
+//! | parser grammar and tail | `parser_mode`, `parser_tail`, `parser_discarding` | |
+//!
+//! Derived, rebuilt on restore: the pen's cached style id, the hot-path mode
+//! cache, the hyperlink lookup map and free list, style-table indexes and
+//! collection threshold, history byte accounting, damage (restore sets full
+//! damage).
+//!
+//! Deliberately not saved:
+//! - Queued replies and events, statistics, the DCS buffer (re-created by
+//!   the parser tail) and a pending parser-mode request (never pending
+//!   between `advance` calls). Anything the tail replay queues on restore is
+//!   discarded.
+//! - The last reported mouse position: per-client input memory.
+//! - Outstanding OSC 52 clipboard read requests and the request-id counter:
+//!   where a read is answered in daemon mode is left to Phase 5 (spec 8). A
+//!   restored terminal has none pending, and an answer for an old id is
+//!   ignored.
+//! - Scrollback caps, and every other [`Config`](crate::Config) policy:
+//!   those come from the restoring side.
+//! - The hyperlink table's sweep back-off and its unreferenced entries: the
+//!   only effect is that a restored terminal whose table is full may accept
+//!   a link one intern earlier than the original would.
+//!
+//! # Validation: reject or clamp
+//!
+//! [`Terminal::restore_state`](crate::Terminal::restore_state) treats the
+//! state as untrusted. It never panics, allocates only in proportion to the
+//! input and the local limits, and returns a terminal that satisfies every
+//! grid and executor invariant. The rule:
+//!
+//! - **Reject** structural corruption that no honest engine of the same
+//!   [`CONFORMANCE_REV`](crate::CONFORMANCE_REV) produces: version or
+//!   revision mismatch; size outside `1..=4096`; wrong row count or width;
+//!   a broken row ([`RowError`]); style table without the default at index
+//!   0, with a repeated style, or larger than its grid's cell count plus
+//!   one ([`RestoreError::Limits`]); a style or link index out of range; a
+//!   cursor, saved cursor, last-print position, margin or tab stop off the
+//!   page; row ids that overflow; history on the alternate screen; an
+//!   unknown, permanent or repeated mode; an enum-like integer out of range
+//!   (charset invocations, single shift, conformance level, protection
+//!   model, modifyOtherKeys, grapheme state); fields that contradict each
+//!   other (alternate active without an alternate grid or without exactly
+//!   one of 47/1047/1049, VT52 grammar disagreeing with DECANM, a mouse
+//!   winner whose mode is not set); a parser tail longer than the largest
+//!   local string cap plus 1 KiB.
+//! - **Clamp** what legitimately differs between the saving and the
+//!   restoring configuration or build: scrollback beyond the local row or
+//!   byte cap (the oldest rows are dropped, row ids preserved); title-stack
+//!   and Kitty-stack depth (the newest entries kept, Kitty flags masked to
+//!   the five defined bits); titles (re-capped and cleaned like OSC 0/2);
+//!   grapheme tails (cut to the local cluster cap); OSC 133 marks per row;
+//!   hyperlinks (each re-checked against the local OSC 8 rules and the local
+//!   table cap; a refused link is removed from every cell and cursor); the
+//!   working directory (dropped if it breaks the OSC 7 rules); repeated
+//!   palette entries (the last wins); 8-bit replies (only under
+//!   `C1Policy::Execute`).
 
 use crate::grid::{Hyperlink, Rgb, Row, RowError, Screen, Size, Style};
 use crate::input::{KittyKeyboardFlags, MouseEncoding, MouseTracking};

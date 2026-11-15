@@ -471,7 +471,20 @@ pub(super) fn restore(
         }
     }
 
-    // Grids.
+    // Grids. A saved style table holds only styles its cells use (plus the
+    // default), so a larger one is refused before it is copied.
+    let cells = |g: &SavedGrid| {
+        (g.history.len().saturating_add(usize::from(size.rows)))
+            .saturating_mul(usize::from(size.cols))
+    };
+    if saved
+        .alternate
+        .iter()
+        .chain(std::iter::once(&saved.primary))
+        .any(|g| g.styles.len() > cells(g).saturating_add(1))
+    {
+        return Err(RestoreError::Limits);
+    }
     let max_cp = limits.grapheme_max_codepoints;
     let pg = &saved.primary;
     let primary = Grid::from_parts(

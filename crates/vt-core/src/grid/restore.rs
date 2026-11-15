@@ -93,8 +93,12 @@ impl Grid {
             .and_then(|s| parts.first_id.checked_add(s))
             .ok_or(GridError::Geometry)?;
         // Row ids of every row must stay representable.
-        let total = u64::try_from(parts.history.len() + parts.active.len())
-            .map_err(|_| GridError::Geometry)?;
+        let total = parts
+            .history
+            .len()
+            .checked_add(parts.active.len())
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or(GridError::Geometry)?;
         parts
             .first_id
             .checked_add(total)
