@@ -39,6 +39,11 @@ pub(super) fn restore(
     if saved.conformance_rev != crate::CONFORMANCE_REV {
         return Err(RestoreError::ConformanceRev(saved.conformance_rev));
     }
+    // Titles are saved above, so they must come back (the round-trip
+    // invariant); untrusted, so re-capped and cleaned like OSC 0/1/2.
+    let max = state.config.limits.title_max_bytes;
+    state.title = super::osc::clean_text(saved.title.as_bytes(), max);
+    state.icon_title = super::osc::clean_text(saved.icon_title.as_bytes(), max);
     // The tail comes from a snapshot and is untrusted; the parser accepts any
     // bytes and no dispatch can complete while it is replayed.
     parser.set_mode(saved.parser_mode);

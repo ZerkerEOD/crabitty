@@ -7,6 +7,7 @@
 //! pop the title stack.
 
 use super::TermState;
+use crate::event::Event;
 use crate::parser::{Csi, Terminator};
 
 /// Which introducer a reply starts with (ECMA-48 5.3: `ESC [`, `ESC P`,
@@ -52,8 +53,73 @@ impl TermState {
     /// stack (22, 23) do anything; every other operation is ignored.
     pub(super) fn xtwinops(&mut self, csi: &Csi<'_>) {
         let p = csi.params;
-        if let Some(op @ (14 | 16 | 18 | 19)) = p.get(0) {
-            self.size_report(op);
+        match p.get(0) {
+            Some(op @ (14 | 16 | 18 | 19)) => self.size_report(op),
+            Some(20) => self.title_report(true),
+            Some(21) => self.title_report(false),
+            Some(22) => self.push_title(p.get(1).unwrap_or(0)),
+            Some(23) => self.pop_title(p.get(1).unwrap_or(0)),
+            // 1-13 and 24+ (DECSLPP) act on the window: never performed.
+            _ => {}
+        }
+    }
+
+    /// XTWINOPS 20 (`OSC L label ST`) and 21 (`OSC l title ST`). Off unless
+    /// `ReportPolicy::title_report`: echoing a title into the input stream
+    /// lets a program type text the user did not (spec "Reports"). The
+    /// stored titles are already capped and free of control characters.
+    fn title_report(&mut self, icon: bool) {
+        if !self.config.reports.title_report {
+            return;
+        }
+        let (code, text) = if icon {
+            (b'L', &self.icon_title)
+        } else {
+            (b'l', &self.title)
+        };
+        let mut body = Vec::with_capacity(text.len() + 1);
+        body.push(code);
+        body.extend_from_slice(text.as_bytes());
+        self.reply_seq(ReplyIntro::Osc(Terminator::St), &body);
+    }
+
+    /// XTWINOPS 22 (`CSI 22 ; Ps t`): push the titles on the stack. Ps 0
+    /// both, 1 icon title, 2 window title (xterm ctlseqs). Each entry holds
+    /// both titles; Ps only selects what the matching pop restores. A push
+    /// onto a full stack drops the oldest entry (spec "Titles"). Other Ps
+    /// values are ignored.
+    fn push_title(&mut self, which: u16) {
+        if which > 2 {
+            return;
+        }
+        let depth = self.config.limits.title_stack_depth;
+        if depth == 0 {
+            return;
+        }
+        while self.title_stack.len() >= depth {
+            self.title_stack.remove(0);
+        }
+        self.title_stack
+            .push((self.title.clone(), self.icon_title.clone()));
+    }
+
+    /// XTWINOPS 23 (`CSI 23 ; Ps t`): pop the stack, restoring both titles
+    /// (Ps 0), the icon title (1) or the window title (2). An empty stack
+    /// changes nothing.
+    fn pop_title(&mut self, which: u16) {
+        if which > 2 {
+            return;
+        }
+        let Some((title, icon)) = self.title_stack.pop() else {
+            return;
+        };
+        if which != 1 {
+            self.title = title;
+            self.emit(Event::TitleChanged);
+        }
+        if which != 2 {
+            self.icon_title = icon;
+            self.emit(Event::IconTitleChanged);
         }
     }
 

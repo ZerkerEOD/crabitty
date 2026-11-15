@@ -145,6 +145,10 @@ pub(crate) struct TermState {
     pub mode_request: Option<ParserMode>,
     /// S8C1T in force: replies use 8-bit C1 controls (WP-term-a).
     pub reply_c1: bool,
+    /// DECSCL conformance level as its first parameter, 61..=65 (VT510
+    /// DECSCL). Written by DECSCL (WP-term-b); read by DECRQSS `" p`
+    /// (WP-osc). Power-on 64, matching the VT420-class DA1 default.
+    pub conformance_level: u16,
     /// The hot-path mode bits (DECAWM, DECLRMM, DECOM, IRM), derived from
     /// `modes` and recomputed when `modes` changes (WP-term-a, `cursor.rs`).
     pub mode_cache: std::cell::Cell<Option<(Modes, u8)>>,
@@ -196,6 +200,7 @@ impl TermState {
             dcs: None,
             mode_request: None,
             reply_c1: false,
+            conformance_level: 64,
             mode_cache: std::cell::Cell::new(None),
             stats: Stats::default(),
             config,
@@ -603,11 +608,9 @@ impl Terminal {
         else {
             return false;
         };
-        let _request = self.state.clipboard_requests.remove(i);
-        // Stub (WP-osc): base64-encode `data` into `OSC 52 ; Pc ; b64` with
-        // the request's terminator.
-        let _ = data;
-        false
+        let request = self.state.clipboard_requests.remove(i);
+        // `OSC 52 ; Pc ; base64` with the request's terminator (osc.rs).
+        data.is_some_and(|d| self.state.clipboard_reply(request, d))
     }
 
     /// Damage of the active grid since the last clear.
