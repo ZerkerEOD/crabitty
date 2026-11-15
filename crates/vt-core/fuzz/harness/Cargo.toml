@@ -1,0 +1,19 @@
+[package]
+name = "hermitty-vt-core-fuzz-harness"
+description = "Fuzz target bodies for hermitty-vt-core, shared by the libFuzzer binaries and the stable regression replay test."
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Only vt-core itself: the harness must build on stable without libFuzzer so
+# that `cargo test` replays seeds and regressions in normal CI.
+[dependencies]
+hermitty-vt-core = { path = "../.." }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

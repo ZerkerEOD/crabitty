@@ -1,0 +1,85 @@
+# cargo-fuzz project for hermitty-vt-core (spec docs/specs/vt-core.md section 7).
+#
+# Kept out of the repository workspace: it declares its own workspace below, so
+# the root `cargo` commands, `cargo deny` and `just ci` never see libFuzzer.
+# The target logic lives in `harness/` (no libFuzzer dependency), so stable
+# `cargo test` replays the seeds and committed regressions; see README.md.
+
+[package]
+name = "hermitty-vt-core-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA. The NCSA part covers the
+# bundled LLVM libFuzzer runtime. It pulls in `arbitrary` (MIT OR Apache-2.0)
+# transitively; the targets do not use it.
+libfuzzer-sys = "0.4.13"
+hermitty-vt-core-fuzz-harness = { path = "harness" }
+
+[workspace]
+members = [".", "harness"]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "parser"
+path = "fuzz_targets/parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "split"
+path = "fuzz_targets/split.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "terminal"
+path = "fuzz_targets/terminal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "osc"
+path = "fuzz_targets/osc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "grid_ops"
+path = "fuzz_targets/grid_ops.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "reflow"
+path = "fuzz_targets/reflow.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "restore"
+path = "fuzz_targets/restore.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "input"
+path = "fuzz_targets/input.rs"
+test = false
+doc = false
+bench = false
