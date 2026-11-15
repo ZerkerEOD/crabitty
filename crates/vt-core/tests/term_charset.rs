@@ -77,3 +77,13 @@ fn odd_designations_do_not_panic() {
     );
     assert!(cur(&t).1 <= 9);
 }
+
+/// ECMA-35 6.3.1: a 94-character set invoked into GR has no code at 15/15,
+/// so U+00FF must not map to DEL (found by the `split` fuzz target).
+#[test]
+fn ninety_four_set_in_gr_never_yields_del() {
+    let mut t = hermitty_vt_core::Terminal::new(hermitty_vt_core::Config::default());
+    t.advance("\x1b(0\u{ff}\u{a0}".as_bytes());
+    let row = t.grid().active_row(0).map(|r| r.text()).unwrap_or_default();
+    assert!(!row.contains('\u{7f}'), "DEL stored in a cell: {row:?}");
+}

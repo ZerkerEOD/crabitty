@@ -91,7 +91,11 @@ impl TermState {
                 .copied()
                 .unwrap_or_default();
             match set {
-                Charset::DecSpecialGraphics | Charset::Uk => {
+                // A 94-character set has no code at 10/00 or 15/15 (ECMA-35
+                // 6.3.1): U+00A0 and U+00FF pass through unmapped. Mapping
+                // U+00FF would give DEL, a control, which must never reach
+                // a cell.
+                Charset::DecSpecialGraphics | Charset::Uk if (0xA1..=0xFE).contains(&cp) => {
                     map_set(set, char::from_u32(cp - 0x80).unwrap_or(c))
                 }
                 _ => c,
