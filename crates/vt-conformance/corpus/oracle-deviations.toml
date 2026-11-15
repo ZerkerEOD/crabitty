@@ -223,3 +223,67 @@ label = "mode ?7"
 observed = "DECAWM stays set after DECSTR"
 reason = "The VT510 DECSTR table resets autowrap ('No autowrap'); vt-core follows it. The oracle keeps DECAWM set, which is what xterm does deliberately (xterm(1) 'Do Soft Reset': autowrap according to the autoWrap resource)."
 spec = "DEC VT510 Programmer Reference, DECSTR Table 5-9"
+
+[[deviation]]
+case = "unicode/hangul-jamo-2027"
+at = "end"
+label = "cell row 1"
+observed = "a lone V jamo after CR LF is dropped; 'y' lands in column 0"
+reason = "A lone Hangul medial vowel (V jamo U+1161) at the start of a line: vt-core stores a zero-width code point that cannot join any cluster alone in a one-column cell (docs/specs/vt-core.md section 4 'Grapheme clusters'); the oracle drops it. Neither UAX #29 nor terminal-unicode-core says how a cluster that starts with a zero-width code point is displayed (UAX #29 makes it a cluster of its own: GB4/GB5 after CR LF, GB999); this is a documented policy, listed as an open policy choice in section 15."
+spec = "docs/specs/vt-core.md sections 4 and 15; UAX #29 GB4, GB5, GB999"
+
+[[deviation]]
+case = "unicode/hangul-jamo-2027"
+at = "end"
+label = "cursor"
+observed = "the dropped V jamo takes no column"
+reason = "A lone Hangul medial vowel (V jamo U+1161) at the start of a line: vt-core stores a zero-width code point that cannot join any cluster alone in a one-column cell (docs/specs/vt-core.md section 4 'Grapheme clusters'); the oracle drops it. Neither UAX #29 nor terminal-unicode-core says how a cluster that starts with a zero-width code point is displayed (UAX #29 makes it a cluster of its own: GB4/GB5 after CR LF, GB999); this is a documented policy, listed as an open policy choice in section 15."
+spec = "docs/specs/vt-core.md sections 4 and 15; UAX #29 GB4, GB5, GB999"
+
+[[deviation]]
+case = "unicode/indic-conjuncts-2027"
+at = "end"
+label = "cell row 0"
+observed = "conjunct and spacing-mark clusters are two columns wide"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[deviation]]
+case = "unicode/indic-conjuncts-2027"
+at = "end"
+label = "cursor"
+observed = "the cursor ends at column 9"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[deviation]]
+case = "unicode/skin-tones-2027"
+at = "end"
+label = "cell row 0"
+observed = "U+270C U+1F3FD is one column; 'a' U+1F3FD is split into 'a' and a two-column modifier"
+reason = "U+270C followed by a skin-tone modifier is an emoji modifier sequence, which is displayed as an emoji (two columns); vt-core widens it, the oracle keeps U+270C's one column. emoji-test.txt lists 270C 1F3FD as fully-qualified, so no VS16 is needed for emoji presentation. terminal-unicode-core does not mention emoji modifiers; its section 6.2 makes every emoji presentation two columns. A skin-tone modifier after a letter: since Unicode 11 U+1F3FB..U+1F3FF are Grapheme_Cluster_Break Extend (GraphemeBreakProperty.txt 18.0), so 'a' U+1F3FD is one cluster (GB9) and, in mode 2027, extending it does not move the cursor. The oracle splits the modifier off into a separate two-column cell (the display UTS #51 section 2.4 suggests for a modifier that has no base, but not the segmentation UAX #29 defines)."
+spec = "UTS #51 section 2.4 and ED-13 (emoji modifier sequence), emoji-test.txt 18.0 (270C 1F3FD fully-qualified); terminal-unicode-core section 6.2; UAX #29 GB9 and GraphemeBreakProperty.txt 18.0 (1F3FB..1F3FF ; Extend); terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster)"
+
+[[deviation]]
+case = "unicode/vs16-vs15-2027"
+at = "end"
+label = "cell row 0"
+observed = "VS15 after U+1F600 and VS16 after 'a' are not stored in the cell"
+reason = "A variation selector that does not change the width (VS15 after an emoji-default base, VS16 after a letter) is part of the cluster (UAX #29 GB9) and vt-core keeps it in the cell; the oracle discards it, so the cell text loses a code point. Widths and cursor agree."
+spec = "UAX #29 GB9; terminal-unicode-core sections 6.1 and 6.4 (VS15 does not change the width); docs/specs/vt-core.md section 5 (cluster code points kept in the row side table)"
+
+[[deviation]]
+case = "unicode/zero-width-margins-2027"
+at = "end"
+label = "cell row 2"
+observed = "ZWSP at column 0 and a combining mark after CR are dropped"
+reason = "ZWSP (U+200B) right after CR LF, and a combining mark after CR (the cursor is not just after the previous cluster): vt-core stores a zero-width code point that cannot join any cluster alone in a one-column cell (docs/specs/vt-core.md section 4 'Grapheme clusters'); the oracle drops it. Neither UAX #29 nor terminal-unicode-core says how a cluster that starts with a zero-width code point is displayed (UAX #29 makes it a cluster of its own: GB4/GB5 after CR LF, GB999); this is a documented policy, listed as an open policy choice in section 15."
+spec = "docs/specs/vt-core.md sections 4 and 15; UAX #29 GB4, GB5, GB999"
+
+[[deviation]]
+case = "unicode/zero-width-margins-2027"
+at = "end"
+label = "cursor"
+observed = "the dropped code points take no column"
+reason = "ZWSP (U+200B) right after CR LF, and a combining mark after CR (the cursor is not just after the previous cluster): vt-core stores a zero-width code point that cannot join any cluster alone in a one-column cell (docs/specs/vt-core.md section 4 'Grapheme clusters'); the oracle drops it. Neither UAX #29 nor terminal-unicode-core says how a cluster that starts with a zero-width code point is displayed (UAX #29 makes it a cluster of its own: GB4/GB5 after CR LF, GB999); this is a documented policy, listed as an open policy choice in section 15."
+spec = "docs/specs/vt-core.md sections 4 and 15; UAX #29 GB4, GB5, GB999"

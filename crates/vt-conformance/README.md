@@ -17,7 +17,7 @@ could not happen here (something not fetched, no python3, no PTY).
 | Oracle | `oracles.toml`, `src/store.rs`, `src/ghostty.rs` | Pinned, signature-checked libghostty-vt wasm under `wasmtime`. Answers replies through `WRITE_PTY`, XTWINOPS size queries through the `SIZE` callback (as a window would), and reports title and scrollback length. |
 | External suites | `externals.toml`, `src/externals.rs` | esctest2 and vttest pinned by commit and archive SHA-256, fetched into the user cache, vttest built there. Never vendored; a test fails if their files appear in the tree. |
 | PTY bridge | `src/pty.rs` | Runs a program on a pseudo-terminal whose other side is an `Engine`. Safe `rustix` PTY/termios/poll calls (`unsafe` stays forbidden). Replies are written back right after each read, so programs that query the terminal get answers at once. Unix only; a stub on other platforms (a ConPTY backend can slot in). |
-| esctest2 runner | `src/esctest.rs`, `esctest-expect.toml` | Runs esctest2 (`--expected-terminal=xterm --max-vt-level=5`), parses per-test outcomes from its log, writes JSON, enforces the ratchet. |
+| esctest2 runner | `src/esctest.rs`, `esctest-expect.toml` | Runs esctest2 (`--expected-terminal=xterm --max-vt-level=5 --options xtermWinopsEnabled`), parses per-test outcomes from its log, writes JSON, enforces the ratchet. |
 | vttest replay | `src/vttest.rs`, `vttest/script.toml`, `vttest/goldens/` | Drives vttest menus 1–4 and 6–11 with scripted keystrokes, snapshots the engine at every pause, compares with goldens. |
 | Corpus | `corpus/`, `src/corpus.rs`, `src/diff.rs`, `src/expect.rs` | Differential cases (engine vs oracle) with specification expectations (engine vs spec). |
 | Recorder | `src/record.rs` | Records a real program's output from a PTY into a corpus case. |
@@ -74,7 +74,12 @@ can point at an oracle file elsewhere (still hash-checked).
 
 - Pin: `2798f12149a19c3295e9b4853ab2da4b2eff1b2b` (GPL-2.0), archive SHA-256 in
   `externals.toml`. Run as `python3 -E -s esctest.py --expected-terminal=xterm
-  --max-vt-level=5 --timeout=0.2 --logfile=…` on the bridge, in a scratch directory.
+  --max-vt-level=5 --timeout=0.2 --logfile=… --options xtermWinopsEnabled` on the bridge, in a
+  scratch directory. esctest2 reads `xtermWinopsEnabled` as "xterm's window operations are
+  allowed" (title and size reports, OSC 52 reads, the DECCOLM switch DECNCSM needs). The
+  conformance configuration enables title and size reports and vt-core honours mode 40, so the
+  runner passes it (`esctest::Options::xterm_winops`). Without it esctest2 reports tests that
+  pass as "Should have failed" and tests that fail as known bugs.
 - Outcomes come from the log lines `Run test:`, `Passed.`, `*** TEST … FAILED:` and
   `Fails as expected` (esctest2's own known bug for the xterm profile, counted as `known-bug`).
   A started test without an outcome is `timeout`.
@@ -88,12 +93,13 @@ can point at an oracle file elsewhere (still hash-checked).
   (`--update-expect` keeps existing reasons, drops passing entries, adds new failures with
   `--reason`). The ratchet applies to `--engine vt-core` by default; other engines only with
   `--expect <file>`.
-- vt-core (2026-11-15): 567 tests, 484 pass (85.4%), 36 known-bug, 47 fail, 0 timeout. The
+- vt-core (2026-11-15): 567 tests, 487 pass (85.9%), 33 known-bug, 47 fail, 0 timeout. The
   file lists exactly those 47, each with a reason and a `spec`: Xcms colour spaces (21),
   window operations never performed (9 XTWINOPS tests and DECRQSS DECSLPP after a resize),
-  the DA1/DA2 identity defaults and what follows from
-  them (5), status-line reports (2), tests esctest2's xterm profile expects to fail but
-  vt-core passes ("Should have failed": DECARM, DECNCSM x2, DECSED/DECSEL ISO protection),
+  the DA1/DA2 identity defaults (4: esctest2 wants xterm's attribute list and VT520 id),
+  status-line reports (2), tests esctest2's xterm profile expects to fail but
+  vt-core passes ("Should have failed": DECARM, DECSED/DECSEL ISO protection), XTSMTITLE hex
+  title modes (2, not implemented), an OSC 52 read the rig has no clipboard to answer,
   VT510 DECSTR autowrap, SRM permanently set, an OSC 110 test that assumes a black default
   foreground, and one reverse-wrap test that contradicts others in the same run.
 - Oracle baseline (2026-11-15): 567 tests, 191 pass, 42 known-bug, 334 fail, 0 timeout. Most
@@ -121,11 +127,17 @@ can point at an oracle file elsewhere (still hash-checked).
   (`+` marks soft-wrapped rows), then rendition (hex digit: bold 1, underline 2, blink 4,
   inverse 8) and colour layers (palette 0–15 as hex, `*` other) for rows that have any. Line
   attributes (DECDWL/DECDHL) are not in the `Engine` trait yet, so menu 4 compares text only.
-- The committed goldens (233 screens) were generated from the oracle and are **UNREVIEWED**
-  (`goldens/manifest.toml`). Two consecutive oracle runs matched them exactly. A person must
-  compare each screen with vttest's instructions, fix wrong screens with a spec citation in the
-  manifest `notes`, and set `status = "REVIEWED"`. Until then `check` against vt-core measures
-  agreement with the oracle, not correctness.
+- The committed goldens (233 screens) were generated from the oracle. `goldens/manifest.toml`
+  records per menu which pauses a person compared with vttest's on-screen description
+  (`reviewed`, set with `vttest review --menu N --pauses … --by …`) and which screens were
+  replaced from vt-core because the oracle's screen is wrong (`[[menu.rebless]]`, set with
+  `vttest bless --engine vt-core --menu N --pause P --reason …`, each with its citation). A
+  menu is `REVIEWED` only when every pause is. A pause not listed under `reviewed` measures
+  agreement with the recorded engine, not correctness.
+- Status (2026-11-15): 97 of 233 screens reviewed, 26 re-blessed from vt-core. Menus 1, 2, 8
+  and 10 are fully reviewed; 3 (9/11), 4 (5/7), 6 (15/18), 7 (2/4), 9 (9/41) and 11 (8/103)
+  are partly reviewed, each with the reason the rest is open in its `notes`.
+  `vttest check --engine vt-core` matches every golden.
 
 ## Corpus
 
@@ -141,18 +153,26 @@ text; `stream.bin` is authoritative. Cases stay under 1 MiB.
   `scroll/`, `origin/`, `wrap/`, `tabs/`, `sgr/`, `charset/`, `alt/`, `save/`, `unicode/`,
   `resize/`, `osc/`, `reports/`, `modes/`, `parser/`, `c0/`), written from ECMA-48, xterm
   ctlseqs, the VT510 manual and DEC STD 070, Unicode UAX #11/#29 and UTS #51, the Kitty
-  underline docs, the OSC 8 and semantic-prompt proposals. (116 cases and 385 expectations in
+  underline docs, the OSC 8 and semantic-prompt proposals. (127 cases and 483 expectations in
   all as of 2026-11-15.)
+- 11 `unicode/*-2027` cases send `CSI ? 2027 h` first, so the oracle clusters graphemes too and
+  vt-core's clustering and widths are compared with it directly (ZWJ sequences, regional
+  indicators, skin tones, VS15/VS16, keycaps, Hangul jamo, Indic conjuncts, combining marks on
+  wide bases, zero-width code points at the margins, a cluster widened at the right margin,
+  tag sequences). Six match exactly; the rest are allow-listed per cell with citations
+  (terminal-unicode-core section 6.1, UAX #29 GB9, UTS #51, and the lone-zero-width policy).
 - 6 recorded sessions in `recorded/` (vim, less, htop, bash with OSC 133 and OSC 7, dialog,
   nano), each with its `record.toml`.
-- Oracle against the expectations (2026-11-15): 345 of 385 hold. The 40 that do not are listed
+- Oracle against the expectations (2026-11-15): 424 of 483 hold. The 59 that do not are listed
   in `corpus/oracle-deviations.toml` with reasons and citations (DEL printed instead of
   ignored, no dispatch of a CSI with more than 32 parameters, no clustering or VS16 widening
   while mode 2027 is reset, unmapped DEC Supplemental and 96-sets, unimplemented rectangle
   functions and title stack, wrapped out-of-range SGR colours, '#' colour strings scaled, a
   pending wrap with DECAWM reset, DECAWM kept by DECSTR, a reply to a CAN-aborted DECRQSS,
-  no XTGETTCAP error reply, a different theme). vt-core meets all 385.
-- `diff --engine vt-core`: 116 cases, zero unexplained divergences. Every intended divergence
+  no XTGETTCAP error reply, a different theme; with 2027 set: cluster widths summed over code
+  points, a skin tone split from a letter, variation selectors discarded, lone zero-width code
+  points dropped). vt-core meets all 483.
+- `diff --engine vt-core`: 127 cases, zero unexplained divergences. Every intended divergence
   is in `corpus/allow.toml`, one entry per case, checkpoint and field (or cell position),
   each with a reason and a specification reference.
 
@@ -182,7 +202,7 @@ their command lines, menus and printed output; their source is not copied or re-
 1. A CI job that runs `fetch-externals`, `esctest --engine vt-core` (per vt-core change) and
    `vttest check` (nightly), caching `~/.cache/hermitty/conformance/externals` by the hash of
    `externals.toml`.
-2. Human review of the vttest goldens; the rest of menu 11.
+2. Review of the remaining 136 vttest screens (see the manifest notes); the rest of menu 11.
 3. An `Engine` trait addition the harness would use: line attributes (DECDWL/DECDHL) for menu 4.
 4. A Windows ConPTY backend for the bridge (the suites run on Linux CI only, ADR 0118).
 5. Importers for asciicast v2/v3 (lossy) and util-linux `script -O/-T` (exact).

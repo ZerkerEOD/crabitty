@@ -114,10 +114,12 @@ impl TermState {
     pub(super) fn dsr_private(&mut self, csi: &Csi<'_>) {
         let body = match csi.params.get(0) {
             Some(6) => {
-                // DECXCPR as xterm ctlseqs gives it: `CSI ? r ; c R` (the
-                // default page is assumed, not reported).
+                // DECXCPR with the page, as the VT510 reports it (VT510
+                // DECXCPR: "CSI Pl ; Pc ; Pp R"; vt-core has one page, 1),
+                // keeping the `?` that xterm ctlseqs and programs expect
+                // (ctlseqs: "CSI ? r ; c R", assuming page 1).
                 let (r, c) = self.report_pos();
-                format!("?{r};{c}R")
+                format!("?{r};{c};1R")
             }
             // No printer.
             Some(15) => "?13n".into(),

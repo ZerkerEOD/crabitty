@@ -1,0 +1,108 @@
+schema = 1
+id = "unicode/skin-tones-2027"
+description = """With mode 2027 set: an emoji modifier (skin tone, Grapheme_Cluster_Break Extend) joins the preceding character (UAX #29 GB9). After an emoji presentation base it stays wide; after U+270C (text presentation by default) the emoji modifier sequence is displayed as emoji, two columns (UTS #51 section 2.4, ED-13). After a letter it still joins by GB9 and the cluster keeps the letter's width. At the start of a line a lone modifier is a two-column symbol (East_Asian_Width W)."""
+cols = 10
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["unicode", "emoji", "wide", "mode-2027"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[?2027h\U0001f44d\U0001f3fd\u270c\U0001f3fda\U0001f3fdz\r\n\U0001f3fdy
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "text"
+value = "👍🏽"
+spec = "UAX #29 GB9; UTS #51 ED-13"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "width"
+value = "wide"
+spec = "UTS #51 section 4 / UAX #11: emoji presentation and East_Asian_Width W are two columns"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "text"
+value = "✌🏽"
+spec = "UAX #29 GB9; UTS #51 ED-13"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "width"
+value = "wide"
+spec = "UTS #51 section 2.4: an emoji modifier sequence is displayed as emoji"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 4
+field = "text"
+value = "a🏽"
+spec = "UAX #29 GB9 (x (Extend | ZWJ)); U+1F3FD is Grapheme_Cluster_Break Extend"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 4
+field = "width"
+value = "narrow"
+spec = "terminal-unicode-core section 6.1 (mode 2027: extending a cluster does not move the cursor, except VS16)"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 5
+field = "text"
+value = "z"
+spec = "UAX #29 GB999"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 1
+col = 0
+field = "text"
+value = "🏽"
+spec = "UAX #29 GB4/GB5: nothing to join after CR LF"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 1
+col = 0
+field = "width"
+value = "wide"
+spec = "UAX #11: U+1F3FD is East_Asian_Width W"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 1
+col = 2
+field = "text"
+value = "y"
+spec = "UAX #29 GB999"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "1,3"
+spec = "cursor after the last cluster: the columns of the clusters before it"

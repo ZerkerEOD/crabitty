@@ -124,10 +124,11 @@ impl Default for Style {
 
 /// Index of an interned [`Style`] in a grid's [`StyleTable`].
 ///
-/// Ids are scoped to one grid (primary or alternate) and to its lifetime;
-/// they are not stable across a style garbage collection, which rewrites every
-/// cell that refers to a moved entry. Snapshots re-index styles into their own
-/// table.
+/// Ids are scoped to one grid (primary or alternate) and to its lifetime. A
+/// style garbage collection never renumbers a live id, but it frees ids no
+/// cell uses and recycles them later, so an id held outside the grid is valid
+/// only while the table's generation is unchanged ([`StyleTable`]). Snapshots
+/// re-index styles into their own table.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct StyleId(pub u32);
 

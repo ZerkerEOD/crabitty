@@ -37,6 +37,6 @@ spec = "ECMA-48 8.3.14"
 
 [[expect]]
 at = "end"
-what = "reply-prefix"
-value = "\\e[?3;7"
-spec = "VT510 DECXCPR"
+what = "reply"
+value = "\\e[?3;7;1R"
+spec = "VT510 DECXCPR (line, column, page; vt-core has one page, 1); xterm ctlseqs DSR 6 (the '?' form)"

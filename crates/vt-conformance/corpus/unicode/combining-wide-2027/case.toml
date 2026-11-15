@@ -1,0 +1,81 @@
+schema = 1
+id = "unicode/combining-wide-2027"
+description = """With mode 2027 set: combining marks join wide and narrow bases (UAX #29 GB9) and the cell keeps the base's width: CJK U+4E2D plus U+0301, 'e' plus two marks, hiragana KA plus the combining voiced sound mark U+3099."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["unicode", "wide", "mode-2027"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[?2027h\u4e2d\u0301e\u0301\u0323\u304b\u3099y
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "text"
+value = "中́"
+spec = "UAX #29 GB9 (x (Extend | ZWJ))"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "width"
+value = "wide"
+spec = "UAX #11: U+4E2D is W"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "text"
+value = "ẹ́"
+spec = "UAX #29 GB9 (x (Extend | ZWJ))"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "width"
+value = "narrow"
+spec = "UAX #11"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 3
+field = "text"
+value = "が"
+spec = "UAX #29 GB9 (x (Extend | ZWJ))"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 3
+field = "width"
+value = "wide"
+spec = "UAX #11: U+304B is W"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 5
+field = "text"
+value = "y"
+spec = "UAX #29 GB999"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "0,6"
+spec = "cursor after the last cluster: the columns of the clusters before it"

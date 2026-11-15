@@ -7,11 +7,11 @@ text
 02 |Character set B (US ASCII)                     Selected as G0 (with SI)
 03 |          !"#$%&'()*+,-./0123456789:;<=>?
 04 |         @ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_
-05 |         `abcdefghijklmnopqrstuvwxyz{|}~
+05 |         `abcdefghijklmnopqrstuvwxyz{|}~
 06 |Character set A (ISO Latin-1)                  Selected as G1 (with SO)
-07 |          !"£$%&'()*+,-./0123456789:;<=>?
-08 |         @ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_
-09 |         `abcdefghijklmnopqrstuvwxyz{|}~
+07 |          ¡¢£¤¥¦§¨©ª«¬­®¯°±²³´µ¶·¸¹º»¼½¾¿
+08 |         ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞß
+09 |         àáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþ
 10 |
 11 |
 12 |

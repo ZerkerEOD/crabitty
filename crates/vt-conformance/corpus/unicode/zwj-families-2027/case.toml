@@ -1,0 +1,81 @@
+schema = 1
+id = "unicode/zwj-families-2027"
+description = """With mode 2027 set: a four-person family ZWJ sequence and a kiss sequence (with VS16 inside) are one wide cluster each (UAX #29 GB9, GB11; UTS #51 ED-16 emoji ZWJ sequence); a ZWJ after an emoji joins it (GB9) but the following letter starts a new cluster, because GB11 needs an Extended_Pictographic after the ZWJ (GB999)."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["unicode", "emoji", "wide", "mode-2027"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[?2027h\U0001f468\u200d\U0001f469\u200d\U0001f467\u200d\U0001f466\U0001f469\u200d\u2764\ufe0f\u200d\U0001f48b\u200d\U0001f468\U0001f468\u200daz
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "text"
+value = "👨‍👩‍👧‍👦"
+spec = "UAX #29 GB9, GB11"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 0
+field = "width"
+value = "wide"
+spec = "UTS #51 section 4 / UAX #11: emoji presentation and East_Asian_Width W are two columns"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "text"
+value = "👩‍❤️‍💋‍👨"
+spec = "UAX #29 GB9, GB11 (ExtPict Extend* ZWJ x ExtPict)"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 2
+field = "width"
+value = "wide"
+spec = "UTS #51 section 4 / UAX #11: emoji presentation and East_Asian_Width W are two columns"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 4
+field = "text"
+value = "👨‍"
+spec = "UAX #29 GB9 (x (Extend | ZWJ))"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 6
+field = "text"
+value = "a"
+spec = "UAX #29 GB11 does not apply (a is not Extended_Pictographic); GB999"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 0
+col = 7
+field = "text"
+value = "z"
+spec = "UAX #29 GB999"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "0,8"
+spec = "three wide clusters and two narrow ones"

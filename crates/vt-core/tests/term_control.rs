@@ -61,6 +61,29 @@ fn decstr_soft_reset() {
 }
 
 #[test]
+fn default_identity_is_a_vt5xx_with_the_features_it_has() {
+    // DA1 class 65 (xterm ctlseqs Primary DA: "VT510" to "VT525"), matching
+    // the power-on conformance level 65; attributes 1 (132 columns), 6
+    // (selective erase), 22 (ANSI colour), 28 (rectangular editing) only.
+    // DA2 Pp 61 = VT510 (VT510 Programmer Reference, DA2; xterm ctlseqs
+    // Secondary DA), Pv the conformance revision, Pc 0. DECXCPR then
+    // reports page 1 (VT510 DECXCPR "CSI Pl ; Pc ; Pp R").
+    let mut t = Terminal::new(Config {
+        size: Size::new(10, 4),
+        ..Config::default()
+    });
+    t.advance(b"\x1b[c");
+    assert_eq!(replies(&mut t), "\x1b[?65;1;6;22;28c");
+    t.advance(b"\x1b[>c");
+    assert_eq!(
+        replies(&mut t),
+        format!("\x1b[>61;{};0c", hermitty_vt_core::CONFORMANCE_REV)
+    );
+    t.advance(b"\x1b[2;3H\x1b[?6n");
+    assert_eq!(replies(&mut t), "\x1b[?2;3;1R");
+}
+
+#[test]
 fn device_attributes() {
     // DA1 from Identity (spec 4 "Reports"); DECID answers like DA1.
     let c = Config {

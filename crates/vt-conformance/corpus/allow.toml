@@ -623,15 +623,15 @@ spec = "ECMA-48 8.3.6 CAN; vt100.net DEC ANSI parser (CAN to ground); docs/specs
 case = "reports/device-attributes"
 checkpoint = "da1"
 field = "replies"
-reason = "DA1 is configuration (config::Identity); vt-core's default is CSI ? 64;1;6;22;28 c (VT420 class: 132 columns, selective erase, colour, rectangular editing), the oracle's CSI ? 62;22 c."
-spec = "docs/specs/vt-core.md section 4 'Reports' (DA1 default); xterm ctlseqs Primary DA attribute list"
+reason = "DA1 is configuration (config::Identity); vt-core's default is CSI ? 65;1;6;22;28 c (VT510-VT525 class, the power-on conformance level; 132 columns, selective erase, ANSI colour, rectangular editing), the oracle's CSI ? 62;22 c."
+spec = "docs/specs/vt-core.md section 4 'Reports' (DA1 default); xterm ctlseqs Primary DA (class 65 'VT510 to VT525', attribute list); DEC VT510 Programmer Reference, DA1 attribute table"
 
 [[allow]]
-case = "reports/dsr-cpr-variants"
+case = "reports/device-attributes"
 checkpoint = "end"
 field = "replies"
-reason = "DECXCPR: vt-core sends the xterm form without the page (CSI ? r ; c R); the oracle adds page 1 as the VT510 does. esctest2 accepts the short form for a terminal whose DA2 says VT220, as vt-core's default identity does."
-spec = "xterm ctlseqs DSR 6 (DECXCPR: 'CSI ? r ; c R (assumes the default page)'); DEC VT510 DECXCPR ('CSI Pl ; Pc ; Pp R')"
+reason = "DA2 is configuration (config::Identity); vt-core's default is CSI > 61 ; <CONFORMANCE_REV> ; 0 c (Pp 61 = VT510, consistent with the class-65 DA1 and conformance level; Pv the engine's conformance revision), the oracle's CSI > 1 ; 0 ; 0 c (VT220)."
+spec = "docs/specs/vt-core.md section 4 'Reports' (DA2 default); DEC VT510 Programmer Reference, DA2 ('CSI > 61 ; Pv ; 0 c'); xterm ctlseqs Secondary DA (Pp 61 = VT510)"
 
 [[allow]]
 case = "reports/xtgettcap"
@@ -821,3 +821,168 @@ checkpoint = "end"
 field = "cell[2,4]"
 reason = "With DECAWM reset, characters at the right margin overwrite the last position; a two-column character cannot fit in the last column alone, so vt-core writes it over the last two columns, where the oracle drops it. No standard defines this case (see the case description); this is vt-core's reading."
 spec = "DEC STD 070 p. 5-140 ('If Auto Wrap mode is off ... Additional graphic characters received will overwrite this position'); VT510 DECAWM; Unicode UAX #11 (width 2)"
+
+# Mode 2027 Unicode cases (unicode/*-2027): the oracle clusters graphemes once 2027 is
+# set, so these compare vt-core's clustering and widths with it directly. Six of the
+# eleven cases match exactly; the divergences below are explained case by case.
+
+[[allow]]
+case = "unicode/hangul-jamo-2027"
+checkpoint = "end"
+field = "cursor.col"
+reason = "A lone Hangul medial vowel (V jamo U+1161) at the start of a line: vt-core stores a zero-width code point that cannot join any cluster alone in a one-column cell (docs/specs/vt-core.md section 4 'Grapheme clusters'); the oracle drops it. Neither UAX #29 nor terminal-unicode-core says how a cluster that starts with a zero-width code point is displayed (UAX #29 makes it a cluster of its own: GB4/GB5 after CR LF, GB999); this is a documented policy, listed as an open policy choice in section 15."
+spec = "docs/specs/vt-core.md sections 4 and 15; UAX #29 GB4, GB5, GB999"
+
+[[allow]]
+case = "unicode/hangul-jamo-2027"
+checkpoint = "end"
+field = "cell[1,0]"
+reason = "A lone Hangul medial vowel (V jamo U+1161) at the start of a line: vt-core stores a zero-width code point that cannot join any cluster alone in a one-column cell (docs/specs/vt-core.md section 4 'Grapheme clusters'); the oracle drops it. Neither UAX #29 nor terminal-unicode-core says how a cluster that starts with a zero-width code point is displayed (UAX #29 makes it a cluster of its own: GB4/GB5 after CR LF, GB999); this is a documented policy, listed as an open policy choice in section 15."
+spec = "docs/specs/vt-core.md sections 4 and 15; UAX #29 GB4, GB5, GB999"
+
+[[allow]]
+case = "unicode/hangul-jamo-2027"
+checkpoint = "end"
+field = "cell[1,1]"
+reason = "A lone Hangul medial vowel (V jamo U+1161) at the start of a line: vt-core stores a zero-width code point that cannot join any cluster alone in a one-column cell (docs/specs/vt-core.md section 4 'Grapheme clusters'); the oracle drops it. Neither UAX #29 nor terminal-unicode-core says how a cluster that starts with a zero-width code point is displayed (UAX #29 makes it a cluster of its own: GB4/GB5 after CR LF, GB999); this is a documented policy, listed as an open policy choice in section 15."
+spec = "docs/specs/vt-core.md sections 4 and 15; UAX #29 GB4, GB5, GB999"
+
+[[allow]]
+case = "unicode/indic-conjuncts-2027"
+checkpoint = "end"
+field = "cursor.col"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/indic-conjuncts-2027"
+checkpoint = "end"
+field = "cell[0,0]"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/indic-conjuncts-2027"
+checkpoint = "end"
+field = "cell[0,1]"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/indic-conjuncts-2027"
+checkpoint = "end"
+field = "cell[0,2]"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/indic-conjuncts-2027"
+checkpoint = "end"
+field = "cell[0,3]"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/indic-conjuncts-2027"
+checkpoint = "end"
+field = "cell[0,4]"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/indic-conjuncts-2027"
+checkpoint = "end"
+field = "cell[0,5]"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/indic-conjuncts-2027"
+checkpoint = "end"
+field = "cell[0,6]"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/indic-conjuncts-2027"
+checkpoint = "end"
+field = "cell[0,7]"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/indic-conjuncts-2027"
+checkpoint = "end"
+field = "cell[0,8]"
+reason = "vt-core keeps a Devanagari conjunct (KA VIRAMA SSA, GB9c) and KA plus a spacing vowel sign (GB9a) in one column, the width of the first code point; the oracle forms the same clusters but adds the width of every code point after the first (two columns each), so the cursor moves when the cluster is extended. With mode 2027 set that contradicts the proposal the mode comes from."
+spec = "terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster); UAX #29 GB9a, GB9c; docs/specs/vt-core.md section 4"
+
+[[allow]]
+case = "unicode/skin-tones-2027"
+checkpoint = "end"
+field = "cell[0,2]"
+reason = "U+270C followed by a skin-tone modifier is an emoji modifier sequence, which is displayed as an emoji (two columns); vt-core widens it, the oracle keeps U+270C's one column. emoji-test.txt lists 270C 1F3FD as fully-qualified, so no VS16 is needed for emoji presentation. terminal-unicode-core does not mention emoji modifiers; its section 6.2 makes every emoji presentation two columns."
+spec = "UTS #51 section 2.4 and ED-13 (emoji modifier sequence), emoji-test.txt 18.0 (270C 1F3FD fully-qualified); terminal-unicode-core section 6.2"
+
+[[allow]]
+case = "unicode/skin-tones-2027"
+checkpoint = "end"
+field = "cell[0,3]"
+reason = "A skin-tone modifier after a letter: since Unicode 11 U+1F3FB..U+1F3FF are Grapheme_Cluster_Break Extend (GraphemeBreakProperty.txt 18.0), so 'a' U+1F3FD is one cluster (GB9) and, in mode 2027, extending it does not move the cursor. The oracle splits the modifier off into a separate two-column cell (the display UTS #51 section 2.4 suggests for a modifier that has no base, but not the segmentation UAX #29 defines)."
+spec = "UAX #29 GB9 and GraphemeBreakProperty.txt 18.0 (1F3FB..1F3FF ; Extend); terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster)"
+
+[[allow]]
+case = "unicode/skin-tones-2027"
+checkpoint = "end"
+field = "cell[0,4]"
+reason = "A skin-tone modifier after a letter: since Unicode 11 U+1F3FB..U+1F3FF are Grapheme_Cluster_Break Extend (GraphemeBreakProperty.txt 18.0), so 'a' U+1F3FD is one cluster (GB9) and, in mode 2027, extending it does not move the cursor. The oracle splits the modifier off into a separate two-column cell (the display UTS #51 section 2.4 suggests for a modifier that has no base, but not the segmentation UAX #29 defines)."
+spec = "UAX #29 GB9 and GraphemeBreakProperty.txt 18.0 (1F3FB..1F3FF ; Extend); terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster)"
+
+[[allow]]
+case = "unicode/skin-tones-2027"
+checkpoint = "end"
+field = "cell[0,5]"
+reason = "A skin-tone modifier after a letter: since Unicode 11 U+1F3FB..U+1F3FF are Grapheme_Cluster_Break Extend (GraphemeBreakProperty.txt 18.0), so 'a' U+1F3FD is one cluster (GB9) and, in mode 2027, extending it does not move the cursor. The oracle splits the modifier off into a separate two-column cell (the display UTS #51 section 2.4 suggests for a modifier that has no base, but not the segmentation UAX #29 defines)."
+spec = "UAX #29 GB9 and GraphemeBreakProperty.txt 18.0 (1F3FB..1F3FF ; Extend); terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster)"
+
+[[allow]]
+case = "unicode/skin-tones-2027"
+checkpoint = "end"
+field = "cell[0,6]"
+reason = "A skin-tone modifier after a letter: since Unicode 11 U+1F3FB..U+1F3FF are Grapheme_Cluster_Break Extend (GraphemeBreakProperty.txt 18.0), so 'a' U+1F3FD is one cluster (GB9) and, in mode 2027, extending it does not move the cursor. The oracle splits the modifier off into a separate two-column cell (the display UTS #51 section 2.4 suggests for a modifier that has no base, but not the segmentation UAX #29 defines)."
+spec = "UAX #29 GB9 and GraphemeBreakProperty.txt 18.0 (1F3FB..1F3FF ; Extend); terminal-unicode-core section 6.1 (with mode 2027 set, code points that extend a grapheme cluster do not move the cursor; only VS16 may widen the cluster)"
+
+[[allow]]
+case = "unicode/vs16-vs15-2027"
+checkpoint = "end"
+field = "cell[0,3]"
+reason = "A variation selector that does not change the width (VS15 after an emoji-default base, VS16 after a letter) is part of the cluster (UAX #29 GB9) and vt-core keeps it in the cell; the oracle discards it, so the cell text loses a code point. Widths and cursor agree."
+spec = "UAX #29 GB9; terminal-unicode-core sections 6.1 and 6.4 (VS15 does not change the width); docs/specs/vt-core.md section 5 (cluster code points kept in the row side table)"
+
+[[allow]]
+case = "unicode/vs16-vs15-2027"
+checkpoint = "end"
+field = "cell[0,7]"
+reason = "A variation selector that does not change the width (VS15 after an emoji-default base, VS16 after a letter) is part of the cluster (UAX #29 GB9) and vt-core keeps it in the cell; the oracle discards it, so the cell text loses a code point. Widths and cursor agree."
+spec = "UAX #29 GB9; terminal-unicode-core sections 6.1 and 6.4 (VS15 does not change the width); docs/specs/vt-core.md section 5 (cluster code points kept in the row side table)"
+
+[[allow]]
+case = "unicode/zero-width-margins-2027"
+checkpoint = "end"
+field = "cursor.col"
+reason = "ZWSP (U+200B) right after CR LF, and a combining mark after CR (the cursor is not just after the previous cluster): vt-core stores a zero-width code point that cannot join any cluster alone in a one-column cell (docs/specs/vt-core.md section 4 'Grapheme clusters'); the oracle drops it. Neither UAX #29 nor terminal-unicode-core says how a cluster that starts with a zero-width code point is displayed (UAX #29 makes it a cluster of its own: GB4/GB5 after CR LF, GB999); this is a documented policy, listed as an open policy choice in section 15."
+spec = "docs/specs/vt-core.md sections 4 and 15; UAX #29 GB4, GB5, GB999"
+
+[[allow]]
+case = "unicode/zero-width-margins-2027"
+checkpoint = "end"
+field = "cell[2,0]"
+reason = "ZWSP (U+200B) right after CR LF, and a combining mark after CR (the cursor is not just after the previous cluster): vt-core stores a zero-width code point that cannot join any cluster alone in a one-column cell (docs/specs/vt-core.md section 4 'Grapheme clusters'); the oracle drops it. Neither UAX #29 nor terminal-unicode-core says how a cluster that starts with a zero-width code point is displayed (UAX #29 makes it a cluster of its own: GB4/GB5 after CR LF, GB999); this is a documented policy, listed as an open policy choice in section 15."
+spec = "docs/specs/vt-core.md sections 4 and 15; UAX #29 GB4, GB5, GB999"
+
+[[allow]]
+case = "unicode/zero-width-margins-2027"
+checkpoint = "end"
+field = "cell[2,1]"
+reason = "ZWSP (U+200B) right after CR LF, and a combining mark after CR (the cursor is not just after the previous cluster): vt-core stores a zero-width code point that cannot join any cluster alone in a one-column cell (docs/specs/vt-core.md section 4 'Grapheme clusters'); the oracle drops it. Neither UAX #29 nor terminal-unicode-core says how a cluster that starts with a zero-width code point is displayed (UAX #29 makes it a cluster of its own: GB4/GB5 after CR LF, GB999); this is a documented policy, listed as an open policy choice in section 15."
+spec = "docs/specs/vt-core.md sections 4 and 15; UAX #29 GB4, GB5, GB999"

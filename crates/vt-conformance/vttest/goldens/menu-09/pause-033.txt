@@ -16,7 +16,7 @@ text
 11 |Push <RETURN>
 12 |
 13 |
-14 |This-is-a-long-line-This-is-a-long-line-This-is-a-long-line-This-is-a-long-line-
+14 |This-is-a-long-line-This-is-a-long-line-
 15 |
 16 |
 17 |

@@ -1,0 +1,94 @@
+schema = 1
+id = "unicode/zero-width-margins-2027"
+description = """With mode 2027 set: a combining mark printed while the cursor waits at the right margin (pending wrap) joins the last cell and does not wrap; after a wrap a mark joins the character that wrapped; ZWSP (U+200B, Cf) at column 0 cannot join and is stored alone in a one-column cell; after CR the cursor is not just after the last cluster, so a mark at column 0 is stored alone too (docs/specs/vt-core.md section 4 'Grapheme clusters'; UAX #29 GB9; DEC STD 070 last-column flag)."""
+cols = 5
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-15"
+licence = "Apache-2.0"
+tags = ["unicode", "wrap", "mode-2027"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e[?2027habcde\u0301   <- checkpoint pending
+#   f\u0301   <- checkpoint wrapped
+#   \r\n\u200bg\r\u0301
+
+[[event]]
+at = 15
+kind = "checkpoint"
+name = "pending"
+
+[[event]]
+at = 18
+kind = "checkpoint"
+name = "wrapped"
+
+[[expect]]
+at = "pending"
+what = "cell"
+row = 0
+col = 4
+field = "text"
+value = "é"
+spec = "UAX #29 GB9 (x (Extend | ZWJ))"
+
+[[expect]]
+at = "pending"
+what = "cursor"
+value = "0,4 pending"
+spec = "DEC STD 070: a zero-width join does not move the cursor or clear the last-column flag"
+
+[[expect]]
+at = "wrapped"
+what = "cell"
+row = 1
+col = 0
+field = "text"
+value = "f́"
+spec = "UAX #29 GB9 (x (Extend | ZWJ))"
+
+[[expect]]
+at = "wrapped"
+what = "wrapped"
+row = 0
+value = "true"
+spec = "DEC STD 070 autowrap"
+
+[[expect]]
+at = "wrapped"
+what = "cursor"
+value = "1,1"
+spec = "the mark adds no column"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 2
+col = 0
+field = "text"
+value = "́"
+spec = "docs/specs/vt-core.md section 4: a zero-width code point that cannot join is stored alone in a width-1 cell"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 2
+col = 0
+field = "width"
+value = "narrow"
+spec = "docs/specs/vt-core.md section 4"
+
+[[expect]]
+at = "end"
+what = "cell"
+row = 2
+col = 1
+field = "text"
+value = "g"
+spec = "the ZWSP cell before 'g' was one column"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "2,1"
+spec = "cursor after the last cluster: the columns of the clusters before it"

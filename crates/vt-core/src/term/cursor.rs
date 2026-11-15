@@ -462,10 +462,25 @@ impl TermState {
         }
     }
 
-    /// VT52 `ESC Y line column`: absolute, clamped (VT100 user guide, VT52
-    /// mode "direct cursor address").
+    /// VT52 `ESC Y line column` (VT100 user guide, VT52 mode "direct cursor
+    /// address"): absolute, ignoring margins. The DEC manuals do not say what
+    /// an out-of-range value does; vttest menu 7 ("Test of VT52 mode")
+    /// relies on each out-of-range coordinate leaving that coordinate
+    /// unchanged while the other one moves (its rectangle is drawn with line
+    /// 26 and column 82 on a 24x80 screen), so that is the rule here.
     pub(super) fn vt52_cup(&mut self, line: u8, column: u8) {
-        self.set_pos(u16::from(line), u16::from(column));
+        let (line, column) = (u16::from(line), u16::from(column));
+        let row = if line < self.rows() {
+            line
+        } else {
+            self.cursor.row
+        };
+        let col = if column < self.cols() {
+            column
+        } else {
+            self.cursor.col
+        };
+        self.set_pos(row, col);
     }
 
     // --------------------------------------------------------------- CSI
@@ -683,7 +698,7 @@ mod tests {
         feed(&mut p, &mut t, "\x1b[2G\x1b[1d");
         assert_eq!(pos(&t), (2, 4));
         feed(&mut p, &mut t, "\x1b[6n\x1b[?6n");
-        assert_eq!(take(&mut t), "\x1b[1;2R\x1b[?1;2R");
+        assert_eq!(take(&mut t), "\x1b[1;2R\x1b[?1;2;1R");
     }
 
     #[test]
