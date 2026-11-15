@@ -7,8 +7,8 @@
 //! every field: `restore(save(t))` followed by any bytes and resizes gives the
 //! same state as `t` given the same bytes and resizes.
 //!
-//! The parser is saved as its raw tail ([`ParserTail`](crate::parser::ParserTail)),
-//! never as internal state.
+//! The parser is saved as its tail ([`ParserTail`](crate::parser::ParserTail), a canonical
+//! form of the bytes since ground), never as internal state.
 //!
 //! # Canonical form
 //!
