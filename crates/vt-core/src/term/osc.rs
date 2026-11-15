@@ -1,6 +1,7 @@
 //! Operating system commands. Owned by WP-osc.
 //!
-//! Phase 1 set: 0, 1, 2 (titles), 4 and 104 (palette), 7 (cwd), 8
+//! Phase 1 set: 0, 1, 2 (titles), 4 and 104 (palette), 5 and 105 (special
+//! colours), 7 (cwd), 8
 //! (hyperlinks), 9 and 777 (notifications), 10, 11, 12 and 110, 111, 112
 //! (dynamic colours), 52 (clipboard), 133 (semantic prompts). Every other
 //! command is ignored. All text is capped by `Limits`; nothing here may
@@ -10,7 +11,7 @@
 //! validated here, and every rejection is silent (no reply, no event).
 
 use super::TermState;
-use super::state::WorkingDirectory;
+use super::state::{SPECIAL_COLORS, WorkingDirectory};
 use super::window::ReplyIntro;
 use crate::config::{ClipboardAccess, EngineRole};
 use crate::event::{ClipboardRequestId, ClipboardTargets, Event, NotificationSource};
@@ -42,6 +43,8 @@ impl TermState {
             (2, Some(text)) => self.set_title(text, false),
             (4, Some(args)) => self.osc_palette(args, term),
             (104, args) => self.osc_palette_reset(args.unwrap_or(b"")),
+            (5, Some(args)) => self.osc_special(args, term),
+            (105, args) => self.osc_special_reset(args.unwrap_or(b"")),
             (7, Some(uri)) => self.osc_cwd(uri),
             (8, Some(args)) => self.osc_hyperlink(args),
             (9, Some(text)) => self.osc_notify9(text),
@@ -76,9 +79,21 @@ impl TermState {
     /// for `?`, queries palette entries. An index outside 0..=255 or an
     /// unparsable spec makes that pair ignored (spec section 7); the other
     /// pairs still apply.
+    ///
+    /// Indices 256..=260 name the special colours (ctlseqs OSC 5: "The
+    /// special colors can also be set by adding the maximum number of colors
+    /// (e.g., 88 or 256) to these codes in an OSC 4 control"; XTGETTCAP
+    /// reports 256 colours). The reply keeps the OSC 4 form and index.
     fn osc_palette(&mut self, args: &[u8], term: Terminator) {
         let mut it = args.split(|&b| b == b';');
         while let (Some(index), Some(spec)) = (it.next(), it.next()) {
+            if let Some(n) = parse_index(index)
+                .and_then(|i| i.checked_sub(256))
+                .map(usize::from)
+            {
+                self.special_pair(4, 256, n, spec, term);
+                continue;
+            }
             let Some(index) = parse_u8_index(index) else {
                 continue;
             };
@@ -129,6 +144,68 @@ impl TermState {
             self.colors.palette.clear();
         }
         self.full_damage();
+    }
+
+    /// OSC 5 (`OSC 5 ; c ; spec ; c ; spec … ST`, xterm ctlseqs "Change
+    /// Special Color Number c"): `c` is 0 bold, 1 underline, 2 blink,
+    /// 3 reverse, 4 italic. Same rules as OSC 4: `?` queries, an unknown
+    /// number or an unparsable spec makes that pair ignored.
+    fn osc_special(&mut self, args: &[u8], term: Terminator) {
+        let mut it = args.split(|&b| b == b';');
+        while let (Some(index), Some(spec)) = (it.next(), it.next()) {
+            if let Some(n) = parse_index(index).map(usize::from) {
+                self.special_pair(5, 0, n, spec, term);
+            }
+        }
+    }
+
+    /// One special-colour pair for OSC `cmd` (4 or 5); the reply names the
+    /// colour as `base + n`, the form the request used. `n` beyond the five
+    /// special colours is ignored.
+    fn special_pair(&mut self, cmd: u8, base: usize, n: usize, spec: &[u8], term: Terminator) {
+        if n >= SPECIAL_COLORS {
+            return;
+        }
+        if spec == b"?" {
+            if self.config.reports.color_query {
+                let c = self.special_rgb(n);
+                let body = format!("{cmd};{};{}", base + n, rgb_spec(c));
+                self.reply_seq(ReplyIntro::Osc(term), body.as_bytes());
+            }
+        } else if let Some(c) = parse_color(spec) {
+            self.colors.special[n] = Some(c);
+        }
+    }
+
+    /// A special colour: its override, else the theme foreground (xterm(1):
+    /// colorBD, colorUL, colorBL, colorRV and colorIT default to
+    /// "XtDefaultForeground").
+    fn special_rgb(&self, n: usize) -> Rgb {
+        self.colors
+            .special
+            .get(n)
+            .copied()
+            .flatten()
+            .unwrap_or(self.config.colors.foreground)
+    }
+
+    /// OSC 105 (`OSC 105 ; c ; c … ST`, xterm ctlseqs "Reset Special Color
+    /// Number c"): restores the listed special colours, or all of them when
+    /// no number is given. Invalid numbers are ignored.
+    fn osc_special_reset(&mut self, args: &[u8]) {
+        let mut any = false;
+        for f in args.split(|&b| b == b';').filter(|f| !f.is_empty()) {
+            any = true;
+            if let Some(slot) = parse_index(f)
+                .map(usize::from)
+                .and_then(|n| self.colors.special.get_mut(n))
+            {
+                *slot = None;
+            }
+        }
+        if !any {
+            self.colors.special = [None; SPECIAL_COLORS];
+        }
     }
 
     /// OSC 10, 11, 12 (xterm ctlseqs "dynamic colours"): foreground,
@@ -472,11 +549,15 @@ pub(super) fn clean_text(text: &[u8], max: usize) -> String {
 
 /// A palette index in 0..=255, decimal.
 fn parse_u8_index(f: &[u8]) -> Option<u8> {
+    u8::try_from(parse_index(f)?).ok()
+}
+
+/// A colour number of 1 to 3 decimal digits (0..=999).
+fn parse_index(f: &[u8]) -> Option<u16> {
     if f.is_empty() || f.len() > 3 || !f.iter().all(u8::is_ascii_digit) {
         return None;
     }
-    let v = f.iter().fold(0u16, |n, d| n * 10 + u16::from(d - b'0'));
-    u8::try_from(v).ok()
+    Some(f.iter().fold(0u16, |n, d| n * 10 + u16::from(d - b'0')))
 }
 
 /// The reply form xterm uses: `rgb:rrrr/gggg/bbbb`, 16 bits per channel.

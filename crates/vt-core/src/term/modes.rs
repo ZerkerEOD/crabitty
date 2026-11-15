@@ -64,8 +64,13 @@ pub const KNOWN_MODES: &[(Mode, bool)] = &[
     (Mode::Dec(8), true),     // DECARM: stored, no effect
     (Mode::Dec(9), false),    // X10 mouse
     (Mode::Dec(12), false),   // cursor blink (att610)
+    (Mode::Dec(18), false),   // DECPFF: stored, no effect (no printer)
+    (Mode::Dec(19), false),   // DECPEX: stored, no effect (no printer)
     (Mode::Dec(25), true),    // DECTCEM
+    (Mode::Dec(35), false),   // DECHEBM: stored, no effect (keyboard mapping)
     (Mode::Dec(40), false),   // allow 80/132 switching
+    (Mode::Dec(41), false),   // xterm more(1) fix (HT after the last column)
+    (Mode::Dec(42), false),   // DECNRCM: stored, no effect (no NRC sets)
     (Mode::Dec(45), false),   // reverse wraparound
     (Mode::Dec(47), false),   // alternate screen
     (Mode::Dec(66), false),   // DECNKM
@@ -93,8 +98,27 @@ pub const KNOWN_MODES: &[(Mode, bool)] = &[
 /// permanently enabled (the "terminal-unicode-core" proposal's DECRQM
 /// convention): this engine always clusters. Mode 12 of ANSI (SRM) is
 /// permanently set: no local echo.
+///
+/// The VT510 programmer reference marks these modes "permanently reset"
+/// (DECRQM, Table 5–7: GATM 1, SRTM 5, VEM 7, HEM 10, PUM 11, FEAM 13,
+/// FETM 14, MATM 15, TTM 16, SATM 17, TSM 18, EBM 19; Table 5–8: DECHCCM
+/// 60), and this engine implements none of them either; DECRQM answers 4
+/// (DECRPM "Permanently reset").
 pub const PERMANENT_MODES: &[(Mode, ModeState)] = &[
+    (Mode::Ansi(1), ModeState::PermanentlyReset),
+    (Mode::Ansi(5), ModeState::PermanentlyReset),
+    (Mode::Ansi(7), ModeState::PermanentlyReset),
+    (Mode::Ansi(10), ModeState::PermanentlyReset),
+    (Mode::Ansi(11), ModeState::PermanentlyReset),
     (Mode::Ansi(12), ModeState::PermanentlySet),
+    (Mode::Ansi(13), ModeState::PermanentlyReset),
+    (Mode::Ansi(14), ModeState::PermanentlyReset),
+    (Mode::Ansi(15), ModeState::PermanentlyReset),
+    (Mode::Ansi(16), ModeState::PermanentlyReset),
+    (Mode::Ansi(17), ModeState::PermanentlyReset),
+    (Mode::Ansi(18), ModeState::PermanentlyReset),
+    (Mode::Ansi(19), ModeState::PermanentlyReset),
+    (Mode::Dec(60), ModeState::PermanentlyReset),
     (Mode::Dec(2027), ModeState::PermanentlySet),
 ];
 
@@ -189,5 +213,28 @@ mod tests {
             [(Mode::Dec(2004), true)]
         );
         assert_eq!(ModeState::PermanentlyReset.decrqm_value(), 4);
+    }
+
+    #[test]
+    fn decrqm_states_follow_vt510_tables() {
+        // VT510 DECRQM Tables 5-7 and 5-8: "*" modes are permanently reset;
+        // DECPFF, DECPEX, DECHEBM and DECNRCM are ordinary set/reset modes
+        // (power-on reset per their VT510 pages).
+        let mut m = Modes::default();
+        for a in [1, 5, 7, 10, 11, 13, 14, 15, 16, 17, 18, 19] {
+            assert_eq!(m.state(Mode::Ansi(a)), ModeState::PermanentlyReset, "{a}");
+            assert!(!m.set(Mode::Ansi(a), true), "{a}");
+        }
+        assert_eq!(m.state(Mode::Dec(60)), ModeState::PermanentlyReset);
+        assert_eq!(m.state(Mode::Ansi(12)), ModeState::PermanentlySet);
+        for d in [18, 19, 35, 41, 42] {
+            assert_eq!(m.state(Mode::Dec(d)), ModeState::Reset, "{d}");
+            assert!(m.set(Mode::Dec(d), true));
+            assert_eq!(m.state(Mode::Dec(d)), ModeState::Set, "{d}");
+        }
+        // Permanent modes never sit in KNOWN_MODES.
+        for (p, _) in PERMANENT_MODES {
+            assert!(!KNOWN_MODES.iter().any(|(k, _)| k == p), "{p:?}");
+        }
     }
 }

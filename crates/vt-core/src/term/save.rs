@@ -205,6 +205,7 @@ pub(super) fn save(state: &TermState, parser: &Parser, options: &SaveOptions) ->
         foreground_override: state.colors.foreground,
         background_override: state.colors.background,
         cursor_color_override: state.colors.cursor,
+        special_color_overrides: state.colors.special,
         kitty_keyboard: state.kitty.clone(),
         modify_other_keys: state.modify_other_keys,
         hyperlinks: links.out,
@@ -590,6 +591,7 @@ pub(super) fn restore(
         foreground: saved.foreground_override,
         background: saved.background_override,
         cursor: saved.cursor_color_override,
+        special: saved.special_color_overrides,
     };
     state.kitty = kitty;
     state.modify_other_keys = saved.modify_other_keys;

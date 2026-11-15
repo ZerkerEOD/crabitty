@@ -345,11 +345,24 @@ impl TermState {
         }
     }
 
-    /// DECSTR, the WP-term-b part: DECLRMM is reset (the left/right margins
-    /// are already full, VT510 DECSTR "margins: full screen"); xterm's DECSTR
-    /// resets it as well (esctest2 `DECSET_DECLRMM_ModeResetByDECSTR`).
+    /// DECSTR, the WP-term-b part:
+    /// - DECLRMM is reset (the left/right margins are already full, VT510
+    ///   DECSTR "margins: full screen"); xterm's DECSTR resets it as well
+    ///   (esctest2 `DECSET_DECLRMM_ModeResetByDECSTR`);
+    /// - DECNRCM is reset (VT510 DECSTR table: "National replacement
+    ///   character set: Multinational set");
+    /// - reverse wraparound (xterm modes 45 and 1045) is reset with DECAWM,
+    ///   whose adjunct it is (ctlseqs: it acts only while DECAWM is set);
+    ///   esctest2 `test_DECSTR_ReverseWraparound` asserts it is off after
+    ///   DECSTR;
+    /// - the protection model returns to its power-on state (none): VT510
+    ///   DECSTR table, "Select character attribute (DECSCA): Normal". Cells
+    ///   guarded by SPA earlier no longer stop ED, EL and ECH.
     pub(super) fn soft_reset_modes(&mut self) {
-        self.modes.set(Mode::Dec(69), false);
+        for m in [69, 42, 45, 1045] {
+            self.modes.set(Mode::Dec(m), false);
+        }
+        self.protection = Protection::Off;
     }
 }
 

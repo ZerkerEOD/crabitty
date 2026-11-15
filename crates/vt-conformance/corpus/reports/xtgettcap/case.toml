@@ -8,8 +8,9 @@ licence = "Apache-2.0"
 tags = ["reports", "dcs", "xtgettcap"]
 oracle = true
 
-# Known divergence (allow-list candidate): at 'unknown' the oracle sends nothing;
-# xterm ctlseqs XTGETTCAP and vt-core spec section 4 answer DCS 0 + r ST.
+# At 'unknown' the oracle sends nothing (recorded in corpus/oracle-deviations.toml
+# and corpus/allow.toml); xterm ctlseqs XTGETTCAP and vt-core spec section 4
+# answer DCS 0 + r ST.
 
 # stream.bin, as escaped text (informational; stream.bin is authoritative):
 #   \eP+q436F\e\\   <- checkpoint colors
@@ -30,3 +31,9 @@ at = "colors"
 what = "reply"
 value = "\\eP1+r436F=323536\\e\\\\"
 spec = "xterm ctlseqs XTGETTCAP Co"
+
+[[expect]]
+at = "unknown"
+what = "reply"
+value = "\\eP0+r\\e\\\\"
+spec = "xterm ctlseqs XTGETTCAP: an unknown capability is answered with DCS 0 + r ST; vt-core spec section 4"

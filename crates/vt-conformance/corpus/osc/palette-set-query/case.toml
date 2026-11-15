@@ -8,10 +8,9 @@ licence = "Apache-2.0"
 tags = ["osc", "palette", "color-query"]
 oracle = true
 
-# Known divergences (allow-list candidates): at 'q-st' the oracle scales '#abc' to
-# aaaa/bbbb/cccc, but X11 colour strings make '#' digits the most significant bits
-# ('#3a7' = '#3000a0007000'), so vt-core reports a0a0/b0b0/c0c0. At 'reset' the
-# reply is the theme's palette entry, which differs between the two engines.
+# The oracle misses the expectations at 'q-st' (it scales '#abc' to aaaa/bbbb/cccc)
+# and 'reset' (its theme differs); both are recorded in corpus/oracle-deviations.toml
+# and corpus/allow.toml.
 
 # stream.bin, as escaped text (informational; stream.bin is authoritative):
 #   \e]4;1;rgb:12/34/56\x07\e]4;1;?\x07   <- checkpoint q-bel
@@ -56,3 +55,15 @@ at = "reset"
 what = "reply-prefix"
 value = "\\e]4;1;rgb:"
 spec = "xterm ctlseqs OSC 104 restores the entry (value is the theme's)"
+
+[[expect]]
+at = "q-st"
+what = "reply"
+value = "\\e]4;2;rgb:a0a0/b0b0/c0c0\\e\\\\"
+spec = "Xlib XParseColor: in '#RGB' the digits are the most significant bits (#abc = a000/b000/c000); vt-core keeps 8 bits per channel and replies with each byte doubled (a0 -> a0a0); the reply uses the request's ST terminator (xterm ctlseqs OSC 4)"
+
+[[expect]]
+at = "reset"
+what = "reply"
+value = "\\e]4;1;rgb:cdcd/0000/0000\\x07"
+spec = "xterm ctlseqs OSC 104 restores entry 1 to the theme value; vt-core's default theme (config::DefaultColors) has xterm's default colour 1, #cd0000"

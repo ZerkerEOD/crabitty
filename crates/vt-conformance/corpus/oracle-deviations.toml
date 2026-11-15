@@ -2,9 +2,8 @@
 # specification expectation (`[[expect]]` in case.toml). Found by
 #   cargo run -p hermitty-vt-conformance -- expect --engine oracle
 #
-# Each entry is a CANDIDATE for `allow.toml`: once vt-core implements the
-# specified behaviour, `diff` will show a divergence from the oracle at the
-# same place, and that divergence goes on the allow-list with this citation.
+# Where `diff` compares the field, the same divergence between vt-core and
+# the oracle is on the allow-list (`allow.toml`) with the same citation.
 # Decide from the specifications, never from the oracle's source (ADR 0101).
 #
 # `label` is a prefix of the expectation label printed by `expect`.
@@ -160,3 +159,67 @@ label = "cell row 0 col 1 fg"
 observed = "38;2;1;2;300 is taken as rgb(1,2,44) (the component wraps modulo 256)"
 reason = "ITU T.416 13.1.8 colour components are 0..255 for the 8-bit RGB space xterm uses; 300 is not a component value. vt-core ignores the colour instead of wrapping it."
 spec = "ITU T.416 13.1.8; xterm ctlseqs SGR 38;2"
+
+[[deviation]]
+case = "osc/palette-set-query"
+at = "q-st"
+label = "reply"
+observed = "'#abc' is scaled like an rgb: value (each digit repeated): rgb:aaaa/bbbb/cccc"
+reason = "In the old X11 '#' form the digits are the most significant bits of each channel, not a scaled value: '#abc' is a000/b000/c000 (only rgb:h/h/h is scaled). vt-core keeps 8 bits and reports a0a0/b0b0/c0c0."
+spec = "Xlib XParseColor, 'Color Strings' (#RGB forms: the digits are the most significant bits; rgb:h/h/h is scaled); xterm ctlseqs OSC 4"
+
+[[deviation]]
+case = "osc/palette-set-query"
+at = "reset"
+label = "reply"
+observed = "after OSC 104 ; 1 the entry reads rgb:cccc/6666/6666, the oracle's built-in theme colour 1"
+reason = "OSC 104 restores the theme value, and the two engines ship different themes; the expectation states vt-core's default theme (xterm's default colour 1, #cd0000). Not an oracle bug: a configuration difference."
+spec = "xterm ctlseqs OSC 104 ('reset to the color specified by the corresponding X resource')"
+
+[[deviation]]
+case = "osc/title-stack"
+at = "popped"
+label = "title"
+observed = "XTWINOPS 23 (pop title) has no effect: the title stays 'two'"
+reason = "libghostty-vt 1.0.1 does not implement the XTWINOPS 22/23 title stack; xterm ctlseqs defines push (22) and pop (23), and vt-core implements them (spec section 4 'Titles'). `diff` does not compare titles, so there is no allow-list entry."
+spec = "xterm ctlseqs 'CSI Ps ; Ps ; Ps t', Ps = 22 and 23; docs/specs/vt-core.md section 4 'Titles'"
+
+[[deviation]]
+case = "reports/decrqss"
+at = "aborted"
+label = "reply"
+observed = "a DECRQSS cancelled by CAN before ST is still answered"
+reason = "CAN cancels the control string: ECMA-48 8.3.6 says the preceding data is in error and is ignored, and the DEC parser returns to ground without dispatching it. vt-core answers only complete requests (spec sections 3 and 4)."
+spec = "ECMA-48 8.3.6 CAN; vt100.net DEC ANSI parser (CAN from any state to ground); docs/specs/vt-core.md section 3"
+
+[[deviation]]
+case = "reports/xtgettcap"
+at = "unknown"
+label = "reply"
+observed = "an unknown capability gets no reply"
+reason = "xterm ctlseqs XTGETTCAP answers a name it does not know with DCS 0 + r ST, and vt-core spec section 4 requires it, so a program does not wait for a reply that never comes."
+spec = "xterm ctlseqs 'Request Termcap/Terminfo String (XTGETTCAP)'; docs/specs/vt-core.md section 4"
+
+[[deviation]]
+case = "basic/autowrap"
+at = "end"
+label = "cursor"
+observed = "with DECAWM reset, a character written in the last column leaves a pending wrap (the Last Column Flag set)"
+reason = "DEC STD 070's character-display algorithm sets the Last Column Flag at the margin only when Auto Wrap Mode is on; with it off the next character simply overwrites the last column. vt-core follows it."
+spec = "DEC STD 070 (EL-00070-05, 29-Jun-1990) p. 5-141 insert_or_replace_character; p. 5-140 'If Auto Wrap mode is off, the Active Position will not advance beyond the Right Margin'"
+
+[[deviation]]
+case = "wrap/decawm-off"
+at = "nowrap"
+label = "cursor"
+observed = "with DECAWM reset, a character written in the last column leaves a pending wrap (the Last Column Flag set)"
+reason = "DEC STD 070's character-display algorithm sets the Last Column Flag at the margin only when Auto Wrap Mode is on; with it off the next character simply overwrites the last column. vt-core follows it."
+spec = "DEC STD 070 (EL-00070-05, 29-Jun-1990) p. 5-141 insert_or_replace_character; p. 5-140 'If Auto Wrap mode is off, the Active Position will not advance beyond the Right Margin'"
+
+[[deviation]]
+case = "modes/decstr"
+at = "end"
+label = "mode ?7"
+observed = "DECAWM stays set after DECSTR"
+reason = "The VT510 DECSTR table resets autowrap ('No autowrap'); vt-core follows it. The oracle keeps DECAWM set, which is what xterm does deliberately (xterm(1) 'Do Soft Reset': autowrap according to the autoWrap resource)."
+spec = "DEC VT510 Programmer Reference, DECSTR Table 5-9"

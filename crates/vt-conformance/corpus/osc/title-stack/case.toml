@@ -8,9 +8,8 @@ licence = "Apache-2.0"
 tags = ["osc", "title", "xtwinops"]
 oracle = true
 
-# Known divergence (allow-list candidate): the oracle does not implement the
-# XTWINOPS 22/23 title stack, so at 'popped' its title stays 'two'; xterm ctlseqs
-# and vt-core spec section 4 'Titles' restore 'one'.
+# The oracle does not implement the XTWINOPS 22/23 title stack: at 'popped' its
+# title stays 'two' (corpus/oracle-deviations.toml). `diff` does not compare titles.
 
 # stream.bin, as escaped text (informational; stream.bin is authoritative):
 #   \e]2;one\x07\e[22;0t\e]2;two\x07   <- checkpoint pushed
@@ -45,3 +44,9 @@ at = "end"
 what = "cursor"
 value = "0,2"
 spec = "vt-core spec section 4: resize requests are not performed"
+
+[[expect]]
+at = "popped"
+what = "title"
+value = "one"
+spec = "xterm ctlseqs XTWINOPS 23 (pop title); vt-core spec section 4 'Titles'"

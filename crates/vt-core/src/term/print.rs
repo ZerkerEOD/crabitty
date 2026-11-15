@@ -121,7 +121,7 @@ impl TermState {
     /// Performs a pending wrap: marks the row soft-wrapped (when the wrap
     /// happened at the screen edge, so reflow may join it), then moves to
     /// the left margin of the next line.
-    fn do_wrap(&mut self) {
+    pub(super) fn do_wrap(&mut self) {
         let r = self.region();
         let row = self.cursor.row;
         if self.cursor.col == self.cols() - 1 {

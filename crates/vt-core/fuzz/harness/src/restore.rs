@@ -380,6 +380,8 @@ pub fn decode(r: &mut Reader<'_>) -> SavedState {
             r.take(n).to_vec()
         },
         parser_discarding: r.bool(),
+        // Read last so the bytes earlier fields consume are unchanged.
+        special_color_overrides: [(); 5].map(|()| r.bool().then(|| rgb(r))),
     }
 }
 

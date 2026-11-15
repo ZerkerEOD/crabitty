@@ -54,3 +54,10 @@ what = "text"
 row = 0
 value = ""
 spec = "the full screen scrolled, so 'keep' moved off the top"
+
+[[expect]]
+at = "end"
+what = "mode"
+mode = "?7"
+value = "reset"
+spec = "VT510 DECSTR Table 5-9: 'Autowrap DECAWM: No autowrap'"

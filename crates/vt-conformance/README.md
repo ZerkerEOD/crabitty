@@ -88,8 +88,14 @@ can point at an oracle file elsewhere (still hash-checked).
   (`--update-expect` keeps existing reasons, drops passing entries, adds new failures with
   `--reason`). The ratchet applies to `--engine vt-core` by default; other engines only with
   `--expect <file>`.
-- Today the file lists all 567 tests for the vt-core stub ("WP-A milestone 1 not landed").
-  Regenerate it as soon as CUP, print, ED, EL, DSR, CPR and DECRQCRA land.
+- vt-core (2026-11-15): 567 tests, 484 pass (85.4%), 36 known-bug, 47 fail, 0 timeout. The
+  file lists exactly those 47, each with a reason and a `spec`: Xcms colour spaces (21),
+  window operations never performed (9 XTWINOPS tests and DECRQSS DECSLPP after a resize),
+  the DA1/DA2 identity defaults and what follows from
+  them (5), status-line reports (2), tests esctest2's xterm profile expects to fail but
+  vt-core passes ("Should have failed": DECARM, DECNCSM x2, DECSED/DECSEL ISO protection),
+  VT510 DECSTR autowrap, SRM permanently set, an OSC 110 test that assumes a black default
+  foreground, and one reverse-wrap test that contradicts others in the same run.
 - Oracle baseline (2026-11-15): 567 tests, 191 pass, 42 known-bug, 334 fail, 0 timeout. Most
   failures time out waiting for DECRQCRA, which libghostty-vt does not answer; esctest2 reads
   cell contents only through it.
@@ -135,15 +141,20 @@ text; `stream.bin` is authoritative. Cases stay under 1 MiB.
   `scroll/`, `origin/`, `wrap/`, `tabs/`, `sgr/`, `charset/`, `alt/`, `save/`, `unicode/`,
   `resize/`, `osc/`, `reports/`, `modes/`, `parser/`, `c0/`), written from ECMA-48, xterm
   ctlseqs, the VT510 manual and DEC STD 070, Unicode UAX #11/#29 and UTS #51, the Kitty
-  underline docs, the OSC 8 and semantic-prompt proposals. 286 expectations.
+  underline docs, the OSC 8 and semantic-prompt proposals. (116 cases and 385 expectations in
+  all as of 2026-11-15.)
 - 6 recorded sessions in `recorded/` (vim, less, htop, bash with OSC 133 and OSC 7, dialog,
   nano), each with its `record.toml`.
-- Oracle against the expectations: 277 of 286 hold. The 9 that do not (4 cases) are listed in
-  `corpus/oracle-deviations.toml` with reasons and citations: DEL printed instead of ignored,
-  no dispatch of a CSI with more than 32 parameters (a vt-core policy), and grapheme clusters
-  and VS16 widening while mode 2027 is reset (vt-core reports 2027 permanently set; the oracle
-  agrees once 2027 is set). These are the allow-list candidates for `corpus/allow.toml` once
-  vt-core implements the specified behaviour.
+- Oracle against the expectations (2026-11-15): 345 of 385 hold. The 40 that do not are listed
+  in `corpus/oracle-deviations.toml` with reasons and citations (DEL printed instead of
+  ignored, no dispatch of a CSI with more than 32 parameters, no clustering or VS16 widening
+  while mode 2027 is reset, unmapped DEC Supplemental and 96-sets, unimplemented rectangle
+  functions and title stack, wrapped out-of-range SGR colours, '#' colour strings scaled, a
+  pending wrap with DECAWM reset, DECAWM kept by DECSTR, a reply to a CAN-aborted DECRQSS,
+  no XTGETTCAP error reply, a different theme). vt-core meets all 385.
+- `diff --engine vt-core`: 116 cases, zero unexplained divergences. Every intended divergence
+  is in `corpus/allow.toml`, one entry per case, checkpoint and field (or cell position),
+  each with a reason and a specification reference.
 
 Normalisation in `diff`: a cell holding a single space counts as empty. A mode the oracle does
 not know is not compared; modes the candidate does not know are one divergence.

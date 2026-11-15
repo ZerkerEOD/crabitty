@@ -98,11 +98,36 @@ fn corpus_is_well_formed() {
     ] {
         assert!(tags.contains(t), "no case tagged {t}");
     }
-    assert!(
-        diff::load_allow_list(&corpus::default_corpus_dir())
-            .unwrap()
-            .is_empty()
-    );
+    // The allow-list (empty in Phase 0) holds explained divergences only:
+    // `load_allow_list` rejects an entry without reason or spec; here every
+    // entry must name an existing case and checkpoint and a non-empty field,
+    // so no entry can silence a whole case or the whole corpus.
+    let allow = diff::load_allow_list(&corpus::default_corpus_dir()).unwrap();
+    for a in &allow {
+        let case = cases
+            .iter()
+            .find(|c| c.meta.id == a.case)
+            .unwrap_or_else(|| panic!("allow.toml names unknown case {}", a.case));
+        assert!(
+            !a.field.is_empty(),
+            "allow.toml entry for {} has no field",
+            a.case
+        );
+        let cp = a
+            .checkpoint
+            .as_deref()
+            .unwrap_or_else(|| panic!("allow.toml entry for {} has no checkpoint", a.case));
+        assert!(
+            cp == "end"
+                || case
+                    .meta
+                    .events
+                    .iter()
+                    .any(|e| e.name.as_deref() == Some(cp)),
+            "allow.toml: {} has no checkpoint {cp}",
+            a.case
+        );
+    }
 }
 
 #[test]

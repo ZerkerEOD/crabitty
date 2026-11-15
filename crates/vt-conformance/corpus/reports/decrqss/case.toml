@@ -8,9 +8,10 @@ licence = "Apache-2.0"
 tags = ["reports", "dcs", "decrqss"]
 oracle = true
 
-# Known divergence (allow-list candidate): at 'aborted' the oracle answers the
-# DECRQSS cancelled by CAN; ECMA-48 8.3.6 says the data before CAN is in error and
-# is ignored, and vt-core spec sections 3 and 7 act only on complete strings.
+# At 'aborted' the oracle answers the DECRQSS cancelled by CAN (recorded in
+# corpus/oracle-deviations.toml and corpus/allow.toml); ECMA-48 8.3.6 says the data
+# before CAN is in error and is ignored, and vt-core spec sections 3 and 7 act only
+# on complete strings.
 
 # stream.bin, as escaped text (informational; stream.bin is authoritative):
 #   \eP$qm\e\\   <- checkpoint sgr
@@ -62,3 +63,9 @@ what = "text"
 row = 0
 value = "X"
 spec = "DEC parser: CAN returns to ground"
+
+[[expect]]
+at = "aborted"
+what = "reply"
+value = ""
+spec = "ECMA-48 8.3.6 CAN: the preceding data is in error and is ignored, so the request is never completed; vt-core spec section 3 (DCS unhook with aborted) and section 4"

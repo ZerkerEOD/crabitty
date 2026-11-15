@@ -142,8 +142,18 @@ impl TermState {
         self.reply_framed(Intro::Csi, &body);
     }
 
+    /// DECRQM is a VT300 function (xterm ctlseqs, DECRQM: "For VT300 and
+    /// up, reply DECRPM is ..."): at conformance levels 1 and 2 (DECSCL 61,
+    /// 62) it is not answered.
+    fn decrqm_available(&self) -> bool {
+        self.conformance_level >= 63
+    }
+
     /// DECRQM for ANSI modes (`CSI Ps $ p`): `CSI Ps ; Pm $ y`.
     pub(super) fn decrqm_ansi(&mut self, csi: &Csi<'_>) {
+        if !self.decrqm_available() {
+            return;
+        }
         let p = csi.params.get(0).unwrap_or(0);
         let v = self.modes.state(Mode::Ansi(p)).decrqm_value();
         self.reply_framed(Intro::Csi, &format!("{p};{v}$y"));
@@ -151,6 +161,9 @@ impl TermState {
 
     /// DECRQM for DEC private modes (`CSI ? Ps $ p`): `CSI ? Ps ; Pm $ y`.
     pub(super) fn decrqm_private(&mut self, csi: &Csi<'_>) {
+        if !self.decrqm_available() {
+            return;
+        }
         let p = csi.params.get(0).unwrap_or(0);
         let v = self.modes.state(Mode::Dec(p)).decrqm_value();
         self.reply_framed(Intro::Csi, &format!("?{p};{v}$y"));
