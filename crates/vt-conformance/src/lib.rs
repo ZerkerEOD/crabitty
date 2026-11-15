@@ -86,5 +86,11 @@ pub fn conformance_config(size: hermitty_vt_core::Size) -> hermitty_vt_core::Con
         ..hermitty_vt_core::Config::default()
     };
     c.reports.rectangle_checksum = true;
+    // esctest2 reads titles back through `CSI 21 t`; off by default in the
+    // engine because it lets a program read text it did not write.
+    c.reports.title_report = true;
+    // The oracle rig reports 10x20 pixel cells; match it so pixel-size
+    // reports compare equal.
+    c.cell_pixels = (10, 20);
     c
 }
