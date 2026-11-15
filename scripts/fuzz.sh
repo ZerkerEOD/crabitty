@@ -117,8 +117,8 @@ for t in "${target_list[@]}"; do
     # Fork mode: take the last progress line.
     line="$(grep -E '^#[0-9]+:.*exec/s' "$log" | tail -1 || true)"
     execs="$(echo "$line" | sed -E 's/^#([0-9]+):.*/\1/')"
-    rate="$(echo "$line" | sed -E 's/.*exec\/s: ([0-9]+).*/\1/')"
-    [ -n "$rate" ] && rate="$(( rate * workers ))"
+    # Its exec/s field is per job and drops at shutdown; use the total rate.
+    [ -n "$execs" ] && rate="$(( execs / wall ))"
   fi
   # Minimise at most MAX_MINIMIZE inputs per target (fork mode can record
   # many variants of one bug); identical minimised inputs are stored once.
