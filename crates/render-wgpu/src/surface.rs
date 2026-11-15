@@ -6,7 +6,9 @@
 //! visual) outlives the backend that owns the surface. The Win32 shell
 //! drops the backend in `WM_DESTROY` before the window is gone; wgpu takes
 //! its own reference on an `IDCompositionVisual` (wgpu 30.0.2
-//! `SurfaceTargetUnsafe::CompositionVisual` documentation).
+//! `SurfaceTargetUnsafe::CompositionVisual` documentation: "Its refcount
+//! will be incremented internally and kept live as long as the resulting
+//! Surface is live").
 
 #![allow(unsafe_code)]
 
@@ -31,10 +33,31 @@ pub enum SurfaceTarget {
 }
 
 /// Creates the surface.
+///
+/// The caller (the shell, through
+/// [`WgpuBackend::with_surface`](crate::WgpuBackend::with_surface))
+/// guarantees that the handles are valid and that the window or visual
+/// outlives the returned surface (module docs).
 pub(crate) fn create(
     instance: &wgpu::Instance,
     target: SurfaceTarget,
 ) -> Result<wgpu::Surface<'static>, BackendError> {
-    let _ = (instance, target);
-    Err(BackendError::Unimplemented("surface::create"))
+    let unsafe_target = match target {
+        SurfaceTarget::Window { display, window } => wgpu::SurfaceTargetUnsafe::RawHandle {
+            raw_display_handle: Some(display),
+            raw_window_handle: window,
+        },
+        #[cfg(windows)]
+        SurfaceTarget::CompositionVisual(visual) => {
+            wgpu::SurfaceTargetUnsafe::CompositionVisual(visual.as_ptr())
+        }
+    };
+    // SAFETY: wgpu requires that raw window and display handles are valid
+    // and stay valid until the surface is dropped, and that a composition
+    // visual is a valid `IDCompositionVisual` (wgpu then holds its own
+    // reference). The shells create these handles for live objects and
+    // drop the backend, and with it the surface, before destroying the
+    // window (module docs); `NonNull` rules out a null visual.
+    unsafe { instance.create_surface_unsafe(unsafe_target) }
+        .map_err(|e| BackendError::Device(format!("cannot create a surface: {e}")))
 }

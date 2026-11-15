@@ -9,12 +9,25 @@ repository.workspace = true
 publish.workspace = true
 
 # glow only (ADR 0102, ADR 0109). The context and its symbol loader belong to
-# the shell; this crate never creates a context or loads libEGL. naga joins as
-# a build-dependency with work package G (WGSL -> GLSL ES 3.00, renderer spec
-# section 5.4).
+# the shell; this crate never creates a context or loads libEGL.
 [dependencies]
+bytemuck.workspace = true
 glow.workspace = true
 hermitty-render = { version = "0.0.0", path = "../render" }
+
+# WGSL -> GLSL ES 3.00 / GLSL 330 at build time (renderer spec section 5.4).
+# Pinned to the naga that wgpu 30.0.2 uses, so both backends read the WGSL
+# with the same front end (MIT OR Apache-2.0; already in Cargo.lock through
+# wgpu). `glsl-out` adds no dependencies.
+[build-dependencies]
+naga = { version = "=30.0.2", features = ["wgsl-in", "glsl-out"] }
+
+# Offscreen GL tests only: libEGL is loaded at run time (`dynamic`, through
+# libloading 0.8, already in the tree), so a machine without EGL builds and
+# skips. Renderer spec section 14 names khronos-egl for this. MIT OR
+# Apache-2.0.
+[dev-dependencies]
+khronos-egl = { version = "6.0.0", default-features = false, features = ["1_5", "dynamic"] }
 
 [lints]
 workspace = true
