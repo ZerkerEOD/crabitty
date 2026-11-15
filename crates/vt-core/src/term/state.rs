@@ -183,6 +183,27 @@ impl TabStops {
     }
 }
 
+/// The last mouse report sent, for dropping repeated motion in the same
+/// position (xterm ctlseqs "Button-event tracking": "Motion events are
+/// reported only if the mouse pointer has moved to a different character
+/// cell"). Written by WP-input. Input-side memory, not part of a snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct LastMouseReport {
+    /// Tracking and encoding in force when it was sent; a report made under
+    /// other modes never suppresses one.
+    pub tracking: crate::input::MouseTracking,
+    pub encoding: crate::input::MouseEncoding,
+    /// The cell, or under mode 1016 the pixel, that was reported.
+    pub position: MousePosition,
+}
+
+/// A reported mouse position: a cell, or a pixel under SGR-Pixels (1016).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum MousePosition {
+    Cell(u16, u16),
+    Pixel(u32, u32),
+}
+
 /// Colour overrides from OSC 4/10/11/12. Written by WP-osc.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct ColorOverrides {
