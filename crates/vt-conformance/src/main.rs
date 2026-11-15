@@ -26,6 +26,8 @@ const USAGE: &str = "usage:
   esctest --engine <e> [--include <re>] [--timeout <s>] [--stall-secs <n>] [--out <file>]
           [--expect <file>] [--update-expect [--reason <text>]] [--cols <n> --rows <n>]
   vttest <show|bless|check> --engine <e> [--menu <n>]... [--dir <dir>] [--verbose]
+  vttest bless --engine <e> --menu <n> (--pause <p[,p]> --reason <why, with spec>)...
+  vttest review --menu <n> --pauses <p,p,...> --by <reviewer, date> [--note <text>]
   record --engine <e> --script <record.toml> --id <suite/name> [--program-version <v>]
   pty-run --engine <e> [--cols <n> --rows <n>] [--max-secs <n>] -- <program> [args...]
 engines: null, oracle, vt-core";
@@ -169,7 +171,6 @@ fn cmd_vttest(rest: &[String]) -> Result<ExitCode, BoxError> {
         .first()
         .ok_or("vttest needs an action: bless, check or show")?;
     let opts = &rest[1..];
-    let kind = engine_flag(opts)?;
     let dir = flag(opts, "--dir")?.map_or_else(vttest::default_dir, PathBuf::from);
     let mut only = Vec::new();
     for (i, a) in opts.iter().enumerate() {
@@ -178,6 +179,43 @@ fn cmd_vttest(rest: &[String]) -> Result<ExitCode, BoxError> {
             only.push(v.parse::<u8>()?);
         }
     }
+    if action == "review" {
+        // Bookkeeping only: no run, no engine.
+        let [menu] = only.as_slice() else {
+            return Err("review needs exactly one --menu".into());
+        };
+        let pauses = flag(opts, "--pauses")?
+            .ok_or("review needs --pauses <n,n,...>")?
+            .split(',')
+            .map(|p| p.trim().parse::<usize>())
+            .collect::<Result<Vec<_>, _>>()?;
+        let by = flag(opts, "--by")?.unwrap_or_default();
+        let note = flag(opts, "--note")?;
+        println!(
+            "{}",
+            vttest::mark_reviewed(&dir, *menu, &pauses, &by, note.as_deref())?
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    // `bless --pause <p[,p...]> --reason <text>`, repeatable: each reason
+    // applies to the pauses named since the previous reason.
+    let mut rebless: Vec<(usize, String)> = Vec::new();
+    let mut pending: Vec<usize> = Vec::new();
+    for (i, a) in opts.iter().enumerate() {
+        if a == "--pause" {
+            let v = opts.get(i + 1).ok_or("--pause needs a number")?;
+            for p in v.split(',') {
+                pending.push(p.trim().parse()?);
+            }
+        } else if a == "--reason" {
+            let r = opts.get(i + 1).ok_or("--reason needs a text")?;
+            rebless.extend(pending.drain(..).map(|p| (p, r.clone())));
+        }
+    }
+    if !pending.is_empty() {
+        return Err("every --pause needs a following --reason".into());
+    }
+    let kind = engine_flag(opts)?;
     let verbose = action == "show" || has(opts, "--verbose");
     let replay = match vttest::replay(kind, &dir, &only, verbose)? {
         Ok(r) => r,
@@ -188,6 +226,12 @@ fn cmd_vttest(rest: &[String]) -> Result<ExitCode, BoxError> {
     };
     match action.as_str() {
         "show" => Ok(ExitCode::SUCCESS),
+        "bless" if !rebless.is_empty() => {
+            for line in vttest::rebless_pauses(&dir, &replay, &rebless)? {
+                println!("{line}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         "bless" => {
             for line in vttest::bless(&dir, &replay)? {
                 println!("{line}");
@@ -203,7 +247,7 @@ fn cmd_vttest(rest: &[String]) -> Result<ExitCode, BoxError> {
                     .menus
                     .iter()
                     .find(|e| e.id == m.id)
-                    .map_or("no goldens", |e| e.status.as_str());
+                    .map_or_else(|| "no goldens".to_string(), |e| e.review_summary());
                 let bad = mismatches.iter().filter(|x| x.menu == m.id).count();
                 println!(
                     "menu {:>2}: {:>3} pauses, {} mismatching ({status}){}",

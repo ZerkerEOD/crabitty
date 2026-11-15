@@ -497,14 +497,56 @@ pub struct ManifestEntry {
     pub pauses: usize,
     /// Engine that produced the goldens.
     pub source: String,
-    /// `UNREVIEWED` until a human reviewed every screen, then `REVIEWED`.
+    /// `REVIEWED` when every pause is in `reviewed`, else `UNREVIEWED`.
     pub status: String,
-    /// Reviewer and date, once reviewed.
+    /// Reviewer and date of the latest review.
     #[serde(default)]
     pub reviewed_by: String,
-    /// Notes from the capture run.
+    /// Notes from the capture run and the review.
     #[serde(default)]
     pub notes: String,
+    /// Pauses (1-based, ascending) a person compared with vttest's on-screen
+    /// description and the DEC documents. Every other pause is unreviewed.
+    #[serde(default)]
+    pub reviewed: Vec<usize>,
+    /// Pauses whose golden was replaced by another engine's screen because
+    /// the `source` engine's screen is wrong, each with the reason.
+    #[serde(default, rename = "rebless")]
+    pub reblessed: Vec<Rebless>,
+}
+
+/// One golden screen taken from another engine than the menu's `source`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Rebless {
+    /// Pause number (1-based).
+    pub pause: usize,
+    /// Engine whose screen the golden now holds.
+    pub source: String,
+    /// Why the original golden was wrong, with the specification reference.
+    pub reason: String,
+}
+
+impl ManifestEntry {
+    /// Status implied by `reviewed`.
+    fn derived_status(&self) -> &'static str {
+        if self.pauses > 0 && (1..=self.pauses).all(|p| self.reviewed.contains(&p)) {
+            "REVIEWED"
+        } else {
+            "UNREVIEWED"
+        }
+    }
+
+    /// One-line summary for `check`.
+    pub fn review_summary(&self) -> String {
+        format!(
+            "{}, {}/{} reviewed, {} re-blessed",
+            self.status,
+            self.reviewed.len(),
+            self.pauses,
+            self.reblessed.len()
+        )
+    }
 }
 
 /// Loads the manifest (empty if absent).
@@ -536,9 +578,17 @@ fn write_manifest(dir: &Path, replay: &Replay) -> Result<(), BoxError> {
             status: "UNREVIEWED".into(),
             reviewed_by: String::new(),
             notes: m.notes.join("; "),
+            reviewed: Vec::new(),
+            reblessed: Vec::new(),
         });
     }
-    old.menus.sort_by_key(|e| e.id);
+    save_manifest(dir, &mut old)
+}
+
+/// Writes `manifest.toml`: menus sorted, review lists normalised, each
+/// status derived from its review list.
+fn save_manifest(dir: &Path, manifest: &mut Manifest) -> Result<(), BoxError> {
+    manifest.menus.sort_by_key(|e| e.id);
     let mut s = String::from(concat!(
         "# vttest golden snapshots (ADR 0118; spec docs/specs/vt-core.md section 13 item 2).\n\
          #\n\
@@ -546,16 +596,23 @@ fn write_manifest(dir: &Path, replay: &Replay) -> Result<(), BoxError> {
          #   cargo run -p ",
         env!("CARGO_PKG_NAME"),
         " -- vttest bless --engine oracle\n\
-         # Goldens generated from an engine are CANDIDATES: `status = \"UNREVIEWED\"`\n\
-         # until a person has compared every screen with vttest's on-screen\n\
-         # instructions, fixed any wrong screen by hand (citing the spec in `notes`),\n\
-         # and set `status = \"REVIEWED\"` and `reviewed_by`.\n\
+         # Goldens generated from an engine are CANDIDATES. `reviewed` lists the pauses a\n\
+         # person compared with vttest's on-screen description (`vttest review`); a menu is\n\
+         # `REVIEWED` only when every pause is listed. A `[[menu.rebless]]` entry records a\n\
+         # screen replaced from another engine (`vttest bless --pause`) and why the\n\
+         # original was wrong, with the specification reference.\n\
          #\n\
          # The screens contain text that vttest prints (vttest is MIT-X11 licensed,\n\
          # Copyright 1996-2025 Thomas E. Dickey; Copyright 1983-1985 Per Lindberg).\n\
          # vttest itself is never copied here; it is fetched and built by fetch-externals.\n",
     ));
-    for e in &old.menus {
+    for e in &mut manifest.menus {
+        e.reviewed.sort_unstable();
+        e.reviewed.dedup();
+        let pauses = e.pauses;
+        e.reviewed.retain(|p| (1..=pauses).contains(p));
+        e.reblessed.sort_by_key(|r| r.pause);
+        e.status = e.derived_status().into();
         let _ = write!(
             s,
             "\n[[menu]]\nid = {}\npauses = {}\nsource = {}\nstatus = {}\nreviewed_by = {}\nnotes = {}\n",
@@ -566,10 +623,124 @@ fn write_manifest(dir: &Path, replay: &Replay) -> Result<(), BoxError> {
             q(&e.reviewed_by),
             q(&e.notes)
         );
+        let list: Vec<String> = e.reviewed.iter().map(ToString::to_string).collect();
+        let _ = writeln!(s, "reviewed = [{}]", list.join(", "));
+        for r in &e.reblessed {
+            let _ = write!(
+                s,
+                "\n[[menu.rebless]]\npause = {}\nsource = {}\nreason = {}\n",
+                r.pause,
+                q(&r.source),
+                q(&r.reason)
+            );
+        }
     }
     fs::create_dir_all(dir.join("goldens"))?;
     fs::write(dir.join("goldens").join("manifest.toml"), s)?;
     Ok(())
+}
+
+/// Replaces the goldens of the given pauses with the screens from `replay`
+/// (which must hold exactly that menu, with the goldens' pause count) and
+/// records each reason in the manifest. A replaced pause leaves the
+/// reviewed list until it is reviewed again.
+pub fn rebless_pauses(
+    dir: &Path,
+    replay: &Replay,
+    pauses: &[(usize, String)],
+) -> Result<Vec<String>, BoxError> {
+    let [m] = replay.menus.as_slice() else {
+        return Err("bless --pause needs exactly one --menu".into());
+    };
+    let mut manifest = load_manifest(dir)?;
+    let entry = manifest
+        .menus
+        .iter_mut()
+        .find(|e| e.id == m.id)
+        .ok_or("the menu has no goldens yet; bless the whole menu first")?;
+    if m.pauses.len() != entry.pauses {
+        return Err(format!(
+            "the run has {} pauses, the goldens {}; re-bless the whole menu",
+            m.pauses.len(),
+            entry.pauses
+        )
+        .into());
+    }
+    let mut screens = Vec::new();
+    for (pause, reason) in pauses {
+        if reason.trim().is_empty() {
+            return Err(format!(
+                "pause {pause} needs a --reason (why the golden was wrong, with a spec)"
+            )
+            .into());
+        }
+        let screen = pause
+            .checked_sub(1)
+            .and_then(|i| m.pauses.get(i))
+            .ok_or_else(|| format!("menu {} has no pause {pause}", m.id))?;
+        screens.push((*pause, screen, reason));
+    }
+    let mut log = Vec::new();
+    for (pause, screen, reason) in screens {
+        fs::write(
+            menu_dir(dir, m.id).join(format!("pause-{pause:03}.txt")),
+            screen,
+        )?;
+        entry.reblessed.retain(|r| r.pause != pause);
+        entry.reblessed.push(Rebless {
+            pause,
+            source: replay.engine.clone(),
+            reason: reason.clone(),
+        });
+        entry.reviewed.retain(|&p| p != pause);
+        log.push(format!(
+            "menu {} pause {pause}: golden replaced from {}",
+            m.id, replay.engine
+        ));
+    }
+    save_manifest(dir, &mut manifest)?;
+    Ok(log)
+}
+
+/// Records that a person reviewed `pauses` of `menu` against vttest's
+/// on-screen description; `note` is appended to the menu's notes.
+pub fn mark_reviewed(
+    dir: &Path,
+    menu: u8,
+    pauses: &[usize],
+    by: &str,
+    note: Option<&str>,
+) -> Result<String, BoxError> {
+    if by.trim().is_empty() {
+        return Err("review needs --by (reviewer and date)".into());
+    }
+    let mut manifest = load_manifest(dir)?;
+    let entry = manifest
+        .menus
+        .iter_mut()
+        .find(|e| e.id == menu)
+        .ok_or_else(|| format!("menu {menu} has no goldens"))?;
+    for &p in pauses {
+        if !(1..=entry.pauses).contains(&p) {
+            return Err(format!("menu {menu} has no pause {p}").into());
+        }
+        entry.reviewed.push(p);
+    }
+    entry.reviewed_by = by.to_string();
+    if let Some(n) = note.filter(|n| !n.trim().is_empty()) {
+        if entry.notes.is_empty() {
+            entry.notes = n.to_string();
+        } else {
+            entry.notes = format!("{}; {n}", entry.notes);
+        }
+    }
+    save_manifest(dir, &mut manifest)?;
+    let summary = manifest
+        .menus
+        .iter()
+        .find(|e| e.id == menu)
+        .map_or_else(String::new, ManifestEntry::review_summary);
+    Ok(format!("menu {menu}: {summary}"))
 }
 
 /// One mismatch between a replay and the goldens.
@@ -673,14 +844,67 @@ mod tests {
         let dir = default_dir();
         let m = load_manifest(&dir).unwrap();
         for e in &m.menus {
-            assert!(
-                e.status == "UNREVIEWED" || e.status == "REVIEWED",
-                "menu {}",
-                e.id
-            );
+            assert_eq!(e.status, e.derived_status(), "menu {} status", e.id);
             let md = menu_dir(&dir, e.id);
             let files = fs::read_dir(&md).unwrap().count();
             assert_eq!(files, e.pauses, "menu {} file count", e.id);
+            assert!(
+                e.reviewed.windows(2).all(|w| w[0] < w[1]),
+                "menu {} reviewed list sorted and unique",
+                e.id
+            );
+            for &p in &e.reviewed {
+                assert!((1..=e.pauses).contains(&p), "menu {} pause {p}", e.id);
+            }
+            for r in &e.reblessed {
+                assert!((1..=e.pauses).contains(&r.pause), "menu {}", e.id);
+                assert!(
+                    !r.reason.trim().is_empty(),
+                    "menu {} pause {}",
+                    e.id,
+                    r.pause
+                );
+            }
         }
+    }
+
+    #[test]
+    fn review_and_rebless_round_trip_through_the_manifest() {
+        let dir = std::env::temp_dir().join(format!("vttest-manifest-{}", std::process::id()));
+        let md = menu_dir(&dir, 1);
+        fs::create_dir_all(&md).unwrap();
+        for p in 1..=2 {
+            fs::write(md.join(format!("pause-{p:03}.txt")), "old").unwrap();
+        }
+        let run = |engine: &str, second: &str| Replay {
+            engine: engine.into(),
+            menus: vec![MenuRun {
+                id: 1,
+                pauses: vec!["old".into(), second.into()],
+                notes: vec![],
+            }],
+        };
+        write_manifest(&dir, &run("a", "old")).unwrap();
+        mark_reviewed(&dir, 1, &[2, 1], "me 2026-11-15", Some("checked")).unwrap();
+        let e = load_manifest(&dir).unwrap().menus.remove(0);
+        assert_eq!(e.status, "REVIEWED");
+        assert_eq!(e.reviewed, [1, 2]);
+        rebless_pauses(&dir, &run("b", "new"), &[(2, "spec X".into())]).unwrap();
+        let e = load_manifest(&dir).unwrap().menus.remove(0);
+        assert_eq!(e.status, "UNREVIEWED");
+        assert_eq!(e.reviewed, [1]);
+        assert_eq!(
+            e.reblessed,
+            [Rebless {
+                pause: 2,
+                source: "b".into(),
+                reason: "spec X".into()
+            }]
+        );
+        assert_eq!(fs::read_to_string(md.join("pause-002.txt")).unwrap(), "new");
+        assert!(rebless_pauses(&dir, &run("b", "new"), &[(3, "x".into())]).is_err());
+        assert!(rebless_pauses(&dir, &run("b", "new"), &[(2, " ".into())]).is_err());
+        assert!(mark_reviewed(&dir, 1, &[9], "me", None).is_err());
+        fs::remove_dir_all(&dir).ok();
     }
 }
