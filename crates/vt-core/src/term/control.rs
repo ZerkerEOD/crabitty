@@ -101,6 +101,7 @@ impl TermState {
         self.last_char = None;
         self.dcs = None;
         self.reply_c1 = false;
+        self.reset_modes_state();
     }
 
     /// RIS (`ESC c`): full reset. Emits `Event::Reset`.

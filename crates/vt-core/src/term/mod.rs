@@ -83,7 +83,7 @@ use crate::snapshot::{RestoreError, SaveOptions, SavedState};
 use crate::unicode::GraphemeState;
 
 use modes::Modes;
-use state::{Charsets, ColorOverrides, Cursor, Margins, SavedCursor, TabStops};
+use state::{Charsets, ColorOverrides, Cursor, Margins, Protection, SavedCursor, TabStops};
 
 /// A pending OSC 52 read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +148,14 @@ pub(crate) struct TermState {
     /// The hot-path mode bits (DECAWM, DECLRMM, DECOM, IRM), derived from
     /// `modes` and recomputed when `modes` changes (WP-term-a, `cursor.rs`).
     pub mode_cache: std::cell::Cell<Option<(Modes, u8)>>,
+    /// Protection model last selected by SPA or DECSCA (WP-term-b).
+    pub protection: Protection,
+    /// DECSACE: DECCARA/DECRARA act on the exact rectangle (`true`, Ps 2)
+    /// or on the character stream (`false`, Ps 0/1, power-on) (WP-term-b).
+    pub attr_change_rect: bool,
+    /// DECSCL conformance level, 61..=65 (power-on 65) (WP-term-b; read by
+    /// DECRQSS `" p`).
+    pub conformance_level: u16,
     pub stats: Stats,
 }
 
@@ -197,6 +205,9 @@ impl TermState {
             mode_request: None,
             reply_c1: false,
             mode_cache: std::cell::Cell::new(None),
+            protection: Protection::Off,
+            attr_change_rect: false,
+            conformance_level: 65,
             stats: Stats::default(),
             config,
         }
