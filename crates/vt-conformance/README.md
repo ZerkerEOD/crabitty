@@ -90,7 +90,8 @@ can point at an oracle file elsewhere (still hash-checked).
   `--expect <file>`.
 - vt-core (2026-11-15): 567 tests, 484 pass (85.4%), 36 known-bug, 47 fail, 0 timeout. The
   file lists exactly those 47, each with a reason and a `spec`: Xcms colour spaces (21),
-  window operations never performed (9), the DA1/DA2 identity defaults and what follows from
+  window operations never performed (9 XTWINOPS tests and DECRQSS DECSLPP after a resize),
+  the DA1/DA2 identity defaults and what follows from
   them (5), status-line reports (2), tests esctest2's xterm profile expects to fail but
   vt-core passes ("Should have failed": DECARM, DECNCSM x2, DECSED/DECSEL ISO protection),
   VT510 DECSTR autowrap, SRM permanently set, an OSC 110 test that assumes a black default
