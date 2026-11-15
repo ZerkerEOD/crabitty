@@ -1,8 +1,9 @@
 name: ci
+# Runs on pull requests to main and on demand, not on every push.
 on:
-  push:
-    branches: [main, "phase/**"]
   pull_request:
+    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:

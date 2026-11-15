@@ -14,7 +14,7 @@ name = "ghostty-vt"
 version = "1.0.1"
 licence = "MIT"
 # Official release location, documented in PACKAGING-LIBGHOSTTY.md at tag vt-1.0.1
-# and in docs/due-diligence/01-libghostty-vt-oracle.md.
+# and in reports/due-diligence/01-libghostty-vt-oracle.md.
 base_url = "https://release.files.ghostty.org/libghostty-vt/1.0.1/"
 file = "ghostty-vt-1.0.1.wasm"
 size = 1243719
