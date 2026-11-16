@@ -1,22 +1,65 @@
 //! Panes: one engine fed by one source (ADR 0112 `PaneSource`).
 //!
-//! Threads per local pane (renderer spec section 4.1):
-//! - **IO thread**: blocking `read` of up to 64 KiB, then under the
-//!   terminal lock `Terminal::advance`, `take_replies`, `drain_events`;
+//! Threads per local pane (renderer spec section 4.1, with the IO thread
+//! split in two so reading and parsing overlap):
+//! - **Reader thread**: blocking `read` of up to 64 KiB into one of
+//!   [`READ_BUFFERS`] recycled buffers, handed to the parser thread through
+//!   a bounded channel (when the parser falls behind the reader blocks, the
+//!   kernel buffer fills and the child waits: memory stays bounded).
+//! - **Parser thread** (the spec's IO thread): under the terminal lock
+//!   `Terminal::advance` of one buffer, `take_replies`, `drain_events`;
 //!   unlock; queue replies to the writer, push events to the pane channel,
-//!   set the dirty flag and wake the UI thread if it was clear.
+//!   set the dirty flag and wake the UI thread if no wake is pending.
+//!   Measured on the 64 MiB ASCII flood with `stty -opost`: reading and
+//!   parsing in one thread reached about 66-72% of the PTY ceiling,
+//!   overlapped they reach the ADR 0117 target (work package K report).
 //! - **Writer thread**: drains a channel of byte buffers into the PTY.
 //!   Keyboard input, pastes and engine replies all go through it, so the
 //!   UI thread never blocks on a full PTY.
-//! - **Waiter thread**: `Child::wait`, then posts [`PaneEvent::Exited`].
+//! - **Waiter thread**: `Child::wait` (on Windows that closes the
+//!   pseudoconsole, which is what lets the reader reach end of output),
+//!   then waits up to [`EXIT_DRAIN`] for the reader to reach end of output,
+//!   then posts [`PaneEvent::Exited`]. So "exited" really means no more
+//!   output, except when a background process keeps the terminal open.
+//!
+//! Fairness: the IO thread holds the lock for at most one 64 KiB chunk.
+//! When the UI thread is waiting for the lock ([`Pane::lock`]) the IO
+//! thread yields after its chunk, so a flooding child cannot starve input
+//! handling or rendering. Engine replies are dropped while more than
+//! [`MAX_QUEUED_REPLY_BYTES`] of input is queued for a child that does not
+//! read its input (a reply flood cannot grow memory without bound); user
+//! input is never dropped.
 
-use std::sync::{Arc, Mutex};
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
-use hermitty_pty::{Command, ExitStatus, WinSize};
+use hermitty_pty::{Command, ExitStatus, PtyControl, WinSize};
 use hermitty_vt_core::Terminal;
 use hermitty_vt_core::config::EngineRole;
 
 use crate::{CoreError, Waker};
+
+/// Bytes read and parsed per lock (renderer spec section 4.2).
+pub const READ_CHUNK: usize = 64 * 1024;
+
+/// Read buffers in flight between the reader and the parser thread.
+pub const READ_BUFFERS: usize = 4;
+
+/// Size of one read. Larger than [`READ_CHUNK`] so a flood costs fewer
+/// system calls; the parser still takes the lock for at most one
+/// [`READ_CHUNK`] at a time.
+pub const READ_BUFFER_BYTES: usize = 256 * 1024;
+
+/// How long the waiter thread waits, after the child exited, for the rest
+/// of its output before reporting the exit anyway.
+pub const EXIT_DRAIN: Duration = Duration::from_secs(2);
+
+/// Replies are dropped while more than this many bytes wait for the
+/// child to read them.
+pub const MAX_QUEUED_REPLY_BYTES: usize = 1 << 20;
 
 /// Where a pane's bytes come from. Phase 2 implements the direct PTY;
 /// Phase 5 adds the `sessiond` attach client. The renderer and the engine
@@ -28,7 +71,7 @@ pub trait PaneSource: Send + Sync {
     fn resize(&self, size: WinSize);
     /// Ends the program or detaches. Idempotent.
     fn terminate(&self);
-    /// Whether this side answers device queries: `Primary` for a direct
+    /// Whether this side answers device queries: `Owner` for a direct
     /// PTY, `Mirror` for an attached session whose daemon answers (ADR
     /// 0112: only the engine that owns the PTY answers).
     fn engine_role(&self) -> EngineRole;
@@ -58,10 +101,136 @@ pub struct PaneOptions {
     pub engine: hermitty_vt_core::Config,
 }
 
+/// Flags shared between a pane's threads and the UI thread.
+#[derive(Debug, Default)]
+struct Shared {
+    /// Output arrived since the UI thread last captured.
+    dirty: AtomicBool,
+    /// A wake was requested and `on_wake` has not run since.
+    wake_pending: AtomicBool,
+    /// Any output arrived at all.
+    had_output: AtomicBool,
+    /// The UI thread is waiting for the terminal lock.
+    ui_waiting: AtomicUsize,
+    /// Bytes queued for the writer.
+    queued: AtomicUsize,
+    /// The reader reached end of output.
+    eof: Mutex<bool>,
+    eof_cv: Condvar,
+}
+
+/// Feeds bytes from a source into a pane's engine: the IO path shared by
+/// the local PTY's IO thread and any other [`PaneSource`] (Phase 5 attach
+/// client, tests). Lives on the source's reader thread.
+pub struct PaneInput {
+    terminal: Arc<Mutex<Terminal>>,
+    shared: Arc<Shared>,
+    events: Sender<PaneEvent>,
+    waker: Arc<dyn Waker>,
+    replies: Box<dyn FnMut(Vec<u8>) + Send>,
+    reply_buf: Vec<u8>,
+    event_buf: Vec<hermitty_vt_core::Event>,
+    seen_output: bool,
+}
+
+impl std::fmt::Debug for PaneInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PaneInput").finish_non_exhaustive()
+    }
+}
+
+impl PaneInput {
+    /// Parses `bytes` (callers pass at most [`READ_CHUNK`] at a time),
+    /// forwards replies and events, and wakes the UI thread.
+    pub fn feed(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        if !self.seen_output {
+            self.seen_output = true;
+            crate::trace::mark_once("first_pty_output");
+        }
+        for chunk in bytes.chunks(READ_CHUNK) {
+            {
+                let mut t = lock(&self.terminal);
+                t.advance(chunk);
+                t.take_replies(&mut self.reply_buf);
+                self.event_buf.extend(t.drain_events());
+            }
+            // Set after parsing, so a frame that sees the flag shows output.
+            self.shared.had_output.store(true, Ordering::Release);
+            if !self.reply_buf.is_empty() {
+                (self.replies)(std::mem::take(&mut self.reply_buf));
+            }
+            for e in self.event_buf.drain(..) {
+                let _ = self.events.send(PaneEvent::Engine(e));
+            }
+            self.shared.dirty.store(true, Ordering::Release);
+            self.wake();
+            // Let a waiting UI thread take the lock first.
+            let mut spins = 0;
+            while self.shared.ui_waiting.load(Ordering::Acquire) > 0 && spins < 1000 {
+                std::thread::yield_now();
+                spins += 1;
+            }
+        }
+    }
+
+    /// Reports that the source ended: no more bytes will come.
+    pub fn end_of_output(&mut self) {
+        *lock(&self.shared.eof) = true;
+        self.shared.eof_cv.notify_all();
+    }
+
+    /// Reports an event that is not from the engine (exit, failure).
+    pub fn post(&mut self, event: PaneEvent) {
+        let _ = self.events.send(event);
+        self.wake();
+    }
+
+    fn wake(&self) {
+        if !self.shared.wake_pending.swap(true, Ordering::AcqRel) {
+            self.waker.wake();
+        }
+    }
+}
+
+/// The direct PTY source.
+struct LocalPty {
+    control: PtyControl,
+    input: Mutex<Sender<Vec<u8>>>,
+    shared: Arc<Shared>,
+}
+
+impl PaneSource for LocalPty {
+    fn write(&self, bytes: Vec<u8>) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.shared.queued.fetch_add(bytes.len(), Ordering::AcqRel);
+        let _ = lock(&self.input).send(bytes);
+    }
+
+    fn resize(&self, size: WinSize) {
+        let _ = self.control.resize(size);
+    }
+
+    fn terminate(&self) {
+        self.control.terminate();
+    }
+
+    fn engine_role(&self) -> EngineRole {
+        EngineRole::Owner
+    }
+}
+
 /// One terminal and its source.
 pub struct Pane {
     terminal: Arc<Mutex<Terminal>>,
-    source: Box<dyn PaneSource>,
+    source: Arc<dyn PaneSource>,
+    events: Receiver<PaneEvent>,
+    shared: Arc<Shared>,
+    waker: Arc<dyn Waker>,
 }
 
 impl std::fmt::Debug for Pane {
@@ -70,19 +239,237 @@ impl std::fmt::Debug for Pane {
     }
 }
 
+/// Locks, recovering from a poisoned lock (a panic on another thread must
+/// not take the window down with it).
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A UI-thread lock on the terminal that makes the IO thread yield to it.
+#[derive(Debug)]
+pub struct TerminalGuard<'a> {
+    guard: MutexGuard<'a, Terminal>,
+}
+
+impl std::ops::Deref for TerminalGuard<'_> {
+    type Target = Terminal;
+    fn deref(&self) -> &Terminal {
+        &self.guard
+    }
+}
+
+impl std::ops::DerefMut for TerminalGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Terminal {
+        &mut self.guard
+    }
+}
+
 impl Pane {
     /// Spawns the program on a direct PTY and starts the pane's threads.
     /// Called as early as possible during startup, in parallel with
     /// toolkit initialisation (renderer spec section 12).
     pub fn spawn_local(options: PaneOptions, waker: Arc<dyn Waker>) -> Result<Self, CoreError> {
-        let _ = (options, waker);
-        Err(CoreError::Unimplemented("Pane::spawn_local"))
+        let mut engine = options.engine;
+        engine.size = hermitty_vt_core::Size::new(options.size.cols, options.size.rows);
+        engine.role = EngineRole::Owner;
+        let terminal = Terminal::new(engine);
+        let pty = hermitty_pty::spawn(&hermitty_pty::SpawnOptions {
+            command: options.command,
+            size: options.size,
+            conpty: hermitty_pty::ConptySource::Auto,
+        })?;
+        let hermitty_pty::Pty {
+            mut reader,
+            mut writer,
+            control,
+            mut child,
+        } = pty;
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let shared = Arc::new(Shared::default());
+        let source = Arc::new(LocalPty {
+            control,
+            input: Mutex::new(tx.clone()),
+            shared: shared.clone(),
+        });
+        let (pane, mut input) = Self::assemble(terminal, source.clone(), shared.clone(), waker, {
+            let shared = shared.clone();
+            let tx = Mutex::new(tx);
+            Box::new(move |bytes: Vec<u8>| {
+                if shared.queued.load(Ordering::Acquire) > MAX_QUEUED_REPLY_BYTES {
+                    return;
+                }
+                shared.queued.fetch_add(bytes.len(), Ordering::AcqRel);
+                let _ = lock(&tx).send(bytes);
+            })
+        });
+
+        let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
+            std::thread::Builder::new()
+                .name(name.into())
+                .spawn(f)
+                .map(|_| ())
+                .map_err(|e| CoreError::Pty(hermitty_pty::PtyError::Io(e)))
+        };
+
+        let wshared = shared.clone();
+        spawn(
+            "pane-writer",
+            Box::new(move || {
+                while let Ok(bytes) = rx.recv() {
+                    let n = bytes.len();
+                    let ok = writer.write_all(&bytes).is_ok();
+                    wshared.queued.fetch_sub(n, Ordering::AcqRel);
+                    if !ok {
+                        // The child stopped reading for good; drain the
+                        // queue so the counters stay right.
+                        while let Ok(b) = rx.recv() {
+                            wshared.queued.fetch_sub(b.len(), Ordering::AcqRel);
+                        }
+                        break;
+                    }
+                }
+            }),
+        )?;
+
+        let exit_events = input.events.clone();
+        let exit_waker = input.waker.clone();
+        let exit_shared = shared.clone();
+        // Reader → parser: filled buffers one way, empty ones back.
+        let (full_tx, full_rx) =
+            mpsc::sync_channel::<Result<(Vec<u8>, usize), String>>(READ_BUFFERS);
+        let (empty_tx, empty_rx) = mpsc::sync_channel::<Vec<u8>>(READ_BUFFERS);
+        for _ in 0..READ_BUFFERS {
+            let _ = empty_tx.send(vec![0u8; READ_BUFFER_BYTES]);
+        }
+        spawn(
+            "pane-read",
+            Box::new(move || {
+                while let Ok(mut buf) = empty_rx.recv() {
+                    let r = loop {
+                        match reader.read(&mut buf) {
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                            r => break r,
+                        }
+                    };
+                    let msg = match r {
+                        Ok(0) => break,
+                        Ok(n) => Ok((buf, n)),
+                        Err(e) => Err(format!("read: {e}")),
+                    };
+                    let failed = msg.is_err();
+                    if full_tx.send(msg).is_err() || failed {
+                        break;
+                    }
+                }
+                // Dropping `full_tx` tells the parser: end of output.
+            }),
+        )?;
+        spawn(
+            "pane-io",
+            Box::new(move || {
+                while let Ok(msg) = full_rx.recv() {
+                    match msg {
+                        Ok((buf, n)) => {
+                            input.feed(&buf[..n]);
+                            let _ = empty_tx.send(buf);
+                        }
+                        Err(e) => {
+                            input.post(PaneEvent::Failed(e));
+                            break;
+                        }
+                    }
+                }
+                input.end_of_output();
+            }),
+        )?;
+
+        spawn(
+            "pane-waiter",
+            Box::new(move || {
+                let status = child.wait().ok();
+                {
+                    let eof = lock(&exit_shared.eof);
+                    let _ = exit_shared
+                        .eof_cv
+                        .wait_timeout_while(eof, EXIT_DRAIN, |done| !*done);
+                }
+                let _ = exit_events.send(PaneEvent::Exited(status));
+                if !exit_shared.wake_pending.swap(true, Ordering::AcqRel) {
+                    exit_waker.wake();
+                }
+            }),
+        )?;
+        crate::trace::mark_with("pty_spawned", &[crate::trace::Field::Str("thread", "pty")]);
+        Ok(pane)
+    }
+
+    /// A pane over any [`PaneSource`] (Phase 5 attach client, tests). The
+    /// returned [`PaneInput`] feeds the source's output into the engine;
+    /// engine replies go to `source.write` (the engine discards them itself
+    /// when `terminal` was configured as a mirror).
+    pub fn from_source(
+        terminal: Terminal,
+        source: Arc<dyn PaneSource>,
+        waker: Arc<dyn Waker>,
+    ) -> (Self, PaneInput) {
+        let replies = {
+            let s = source.clone();
+            Box::new(move |b: Vec<u8>| s.write(b))
+        };
+        Self::assemble(
+            terminal,
+            source,
+            Arc::new(Shared::default()),
+            waker,
+            replies,
+        )
+    }
+
+    fn assemble(
+        terminal: Terminal,
+        source: Arc<dyn PaneSource>,
+        shared: Arc<Shared>,
+        waker: Arc<dyn Waker>,
+        replies: Box<dyn FnMut(Vec<u8>) + Send>,
+    ) -> (Self, PaneInput) {
+        let terminal = Arc::new(Mutex::new(terminal));
+        let (etx, erx) = mpsc::channel();
+        let input = PaneInput {
+            terminal: terminal.clone(),
+            shared: shared.clone(),
+            events: etx,
+            waker: waker.clone(),
+            replies,
+            reply_buf: Vec::new(),
+            event_buf: Vec::new(),
+            seen_output: false,
+        };
+        (
+            Self {
+                terminal,
+                source,
+                events: erx,
+                shared,
+                waker,
+            },
+            input,
+        )
     }
 
     /// The engine. Lock it briefly: the IO thread holds it while parsing at
-    /// most 64 KiB, the renderer while capturing damaged rows.
+    /// most 64 KiB, the renderer while capturing damaged rows. Prefer
+    /// [`Pane::lock`] on the UI thread.
     pub fn terminal(&self) -> &Arc<Mutex<Terminal>> {
         &self.terminal
+    }
+
+    /// Locks the engine from the UI thread; the IO thread yields to it
+    /// between chunks.
+    pub fn lock(&self) -> TerminalGuard<'_> {
+        self.shared.ui_waiting.fetch_add(1, Ordering::AcqRel);
+        let guard = lock(&self.terminal);
+        self.shared.ui_waiting.fetch_sub(1, Ordering::AcqRel);
+        TerminalGuard { guard }
     }
 
     /// Queues input bytes.
@@ -98,11 +485,121 @@ impl Pane {
 
     /// The next event, if any. Never blocks.
     pub fn try_event(&self) -> Option<PaneEvent> {
-        None
+        self.events.try_recv().ok()
     }
 
     /// Ends the pane.
     pub fn terminate(&self) {
         self.source.terminate();
+    }
+
+    /// Whether output arrived since the last [`Pane::take_dirty`].
+    pub fn is_dirty(&self) -> bool {
+        self.shared.dirty.load(Ordering::Acquire)
+    }
+
+    /// Clears and returns the dirty flag (the UI thread, before capture).
+    pub fn take_dirty(&self) -> bool {
+        self.shared.dirty.swap(false, Ordering::AcqRel)
+    }
+
+    /// Whether the program has written anything yet.
+    pub fn had_output(&self) -> bool {
+        self.shared.had_output.load(Ordering::Acquire)
+    }
+
+    /// Re-arms the wake-up: called at the start of `on_wake`, so the next
+    /// output or event wakes the UI thread again.
+    pub fn wake_handled(&self) {
+        self.shared.wake_pending.store(false, Ordering::Release);
+    }
+
+    /// The waker the pane wakes the UI thread with.
+    pub fn waker(&self) -> &Arc<dyn Waker> {
+        &self.waker
+    }
+
+    /// The source's role.
+    pub fn engine_role(&self) -> EngineRole {
+        self.source.engine_role()
+    }
+
+    /// Bytes queued for the program and not yet written.
+    pub fn queued_input_bytes(&self) -> usize {
+        self.shared.queued.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicU32;
+
+    #[derive(Default)]
+    struct CountingWaker(AtomicU32);
+    impl Waker for CountingWaker {
+        fn wake(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[derive(Default)]
+    struct Sink(Mutex<Vec<u8>>);
+    impl PaneSource for Sink {
+        fn write(&self, bytes: Vec<u8>) {
+            lock(&self.0).extend(bytes);
+        }
+        fn resize(&self, _: WinSize) {}
+        fn terminate(&self) {}
+        fn engine_role(&self) -> EngineRole {
+            EngineRole::Owner
+        }
+    }
+
+    #[test]
+    fn feed_parses_replies_events_and_coalesces_wakes() {
+        let waker = Arc::new(CountingWaker::default());
+        let sink = Arc::new(Sink::default());
+        let (pane, mut input) = Pane::from_source(
+            Terminal::new(Default::default()),
+            sink.clone(),
+            waker.clone(),
+        );
+        input.feed(b"hi\x07\x1b[6n");
+        input.feed(b"\x1b]2;title\x07");
+        // One wake until the UI thread handles it.
+        assert_eq!(waker.0.load(Ordering::SeqCst), 1);
+        assert!(pane.take_dirty());
+        assert!(!pane.take_dirty());
+        assert!(pane.had_output());
+        // The DSR reply went to the source.
+        assert_eq!(&*lock(&sink.0), b"\x1b[1;3R");
+        let events: Vec<_> = std::iter::from_fn(|| pane.try_event()).collect();
+        assert!(events.contains(&PaneEvent::Engine(hermitty_vt_core::Event::Bell)));
+        assert!(events.contains(&PaneEvent::Engine(hermitty_vt_core::Event::TitleChanged)));
+        pane.wake_handled();
+        input.feed(b"x");
+        assert_eq!(waker.0.load(Ordering::SeqCst), 2);
+        input.post(PaneEvent::Exited(None));
+        pane.wake_handled();
+        input.post(PaneEvent::Failed("x".into()));
+        assert_eq!(waker.0.load(Ordering::SeqCst), 3);
+        assert_eq!(
+            pane.lock().grid().active_row(0).unwrap().text().trim_end(),
+            "hix"
+        );
+    }
+
+    #[test]
+    fn mirror_engine_sends_no_replies() {
+        let sink = Arc::new(Sink::default());
+        let term = Terminal::new(hermitty_vt_core::Config {
+            role: EngineRole::Mirror,
+            ..Default::default()
+        });
+        let (_pane, mut input) =
+            Pane::from_source(term, sink.clone(), Arc::new(CountingWaker::default()));
+        input.feed(b"\x1b[c\x1b[6n");
+        assert!(lock(&sink.0).is_empty());
     }
 }

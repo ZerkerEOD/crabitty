@@ -1,15 +1,19 @@
-//! The executable. Kept tiny: the startup trace starts first, then the
-//! command line is parsed, then the platform shell takes over (renderer
-//! spec section 12). Phase 3's single-instance launcher and later
-//! subcommands (`sessiond`, Phase 5) attach here.
+//! The executable. Kept tiny: the start instant is taken first, then the
+//! command line is parsed, the startup trace started (with `main` at that
+//! first instant), and the platform shell takes over (renderer spec
+//! section 12). The trace is written at exit if the shell did not write it
+//! earlier. Phase 3's single-instance launcher and later subcommands
+//! (`sessiond`, Phase 5) attach here.
 
 #![forbid(unsafe_code)]
 
 use std::process::ExitCode;
+use std::time::Instant;
 
 use hermitty_core::{Invocation, launch, trace};
 
 fn main() -> ExitCode {
+    let start = Instant::now();
     let invocation = match launch::parse_args(std::env::args_os().skip(1)) {
         Ok(i) => i,
         Err(e) => {
@@ -34,9 +38,11 @@ fn main() -> ExitCode {
     };
     if let Some(sink) = options.startup_trace.clone() {
         trace::init(sink);
-        trace::mark("main");
+        trace::mark_instant("main", start, &[]);
     }
-    run(options)
+    let code = run(options);
+    trace::finish();
+    code
 }
 
 #[cfg(target_os = "linux")]

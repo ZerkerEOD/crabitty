@@ -26,6 +26,8 @@ mod capture;
 mod color;
 mod frame;
 mod geometry;
+#[cfg(test)]
+mod realfont;
 mod renderer;
 mod soft;
 mod source;

@@ -18,5 +18,18 @@ hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
 postcard.workspace = true
 serde.workspace = true
 
+# The startup trace reads CLOCK_MONOTONIC, CLOCK_BOOTTIME and the clock tick
+# rate through rustix's safe wrappers (already in the graph through the pty
+# crate; ADR 0117 clock).
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["std", "time", "param"] }
+
+[dev-dependencies]
+# The generated test fonts for window and end-to-end tests (spec 13.2).
+hermitty-text = { version = "0.0.0", path = "../text", features = ["test-fonts"] }
+# The shared input corpus is TOML (spec 9.1); both are already in the graph.
+toml.workspace = true
+serde.workspace = true
+
 [lints]
 workspace = true

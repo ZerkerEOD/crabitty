@@ -15,5 +15,9 @@ bytemuck.workspace = true
 hermitty-text = { version = "0.0.0", path = "../text" }
 hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
 
+# Real-font goldens with the text crate's generated test fonts (spec 13.2).
+[dev-dependencies]
+hermitty-text = { version = "0.0.0", path = "../text", features = ["test-fonts"] }
+
 [lints]
 workspace = true

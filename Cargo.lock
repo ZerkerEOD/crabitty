@@ -1098,7 +1098,9 @@ dependencies = [
  "hermitty-text",
  "hermitty-vt-core",
  "postcard",
+ "rustix",
  "serde",
+ "toml",
 ]
 
 [[package]]

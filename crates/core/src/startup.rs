@@ -1,0 +1,255 @@
+//! The shared part of the startup sequence (renderer spec section 12), so
+//! both shells run the same steps in the same order:
+//!
+//! ```text
+//! main ─► Startup::load (cache, else TOML)            mark config_loaded
+//!   ├─► Startup::spawn_pane (PTY + threads)           mark pty_spawned
+//!   └─► shell: toolkit init, window, surface ─► TerminalWindow::create
+//!         (FontSystem from the cached face record)    mark primary_font_ready
+//!       first frame                                   mark first_frame_submitted
+//!       after it: discovery, watcher, cache verify and write (on_wake)
+//! ```
+//!
+//! Font discovery (fontique enumerates every font, 38-90 ms here) never runs
+//! before the first frame: on a warm start the cached face record opens the
+//! primary face directly; only on a cache miss (first run, font or config
+//! change) does `FontSystem::new` do its one family lookup.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use hermitty_config::{Config, Diagnostic, Severity, Sources};
+use hermitty_pty::WinSize;
+use hermitty_text::{FontSystem, Scale};
+use hermitty_vt_core::Size;
+
+use crate::{CoreError, LaunchOptions, Pane, PaneOptions, Waker, apply, cache, trace};
+
+/// The configuration a window starts with, and where it came from.
+#[derive(Clone, Debug)]
+pub struct Startup {
+    /// The configuration in force (defaults when the files were rejected).
+    pub config: Config,
+    /// Where the layers come from (watched after the first frame).
+    pub sources: Sources,
+    /// [`Sources::fingerprint`] when the config was loaded.
+    pub fingerprint: u64,
+    /// Read from the startup cache instead of the TOML files.
+    pub from_cache: bool,
+    /// The TOML load succeeded (or the cache was valid). When false,
+    /// `config` is the defaults and `diagnostics` holds the errors.
+    pub load_ok: bool,
+    /// Errors (when rejected) or warnings, for the banner.
+    pub diagnostics: Vec<Diagnostic>,
+    /// The cached regular face for `FontSystem::new`.
+    pub primary_face: Option<hermitty_text::FaceRecord>,
+    /// The cache file (`None` when no cache directory is known).
+    pub cache_path: Option<PathBuf>,
+}
+
+impl Startup {
+    /// Loads the configuration for `launch`: the startup cache when it is
+    /// valid for the current sources, else the TOML files. Marks
+    /// `config_loaded` (with `"cached"`).
+    pub fn load(launch: &LaunchOptions) -> Self {
+        let mut sources = Sources::platform_default(launch.config.clone());
+        sources.overrides = launch.overrides.clone();
+        Self::load_from(sources, cache::default_path())
+    }
+
+    /// [`Startup::load`] with explicit sources and cache file (tests, and
+    /// shells that need another layout).
+    pub fn load_from(sources: Sources, cache_path: Option<PathBuf>) -> Self {
+        let fingerprint = sources.fingerprint();
+        if let Some(c) = cache_path
+            .as_deref()
+            .and_then(|p| cache::load_for(p, fingerprint))
+        {
+            trace::mark_with("config_loaded", &[trace::Field::Bool("cached", true)]);
+            return Self {
+                primary_face: c.regular_face(),
+                config: c.config,
+                sources,
+                fingerprint,
+                from_cache: true,
+                load_ok: true,
+                diagnostics: Vec::new(),
+                cache_path,
+            };
+        }
+        let (config, load_ok, diagnostics) = match hermitty_config::load(&sources) {
+            Ok(l) => (l.config, true, l.warnings),
+            Err(r) => (Config::default(), false, r.diagnostics),
+        };
+        trace::mark_with("config_loaded", &[trace::Field::Bool("cached", false)]);
+        Self {
+            config,
+            sources,
+            fingerprint,
+            from_cache: false,
+            load_ok,
+            diagnostics,
+            primary_face: None,
+            cache_path,
+        }
+    }
+
+    /// The text of the banner to show at start, if any: the first error
+    /// (or warning) with `file:line:column`, plus "(N more)".
+    pub fn banner(&self) -> Option<String> {
+        banner_text(&self.diagnostics)
+    }
+
+    /// The initial grid: `window.columns` × `window.rows`. Known before
+    /// any font is loaded, so the PTY spawn does not wait for metrics.
+    pub fn initial_size(&self) -> Size {
+        Size::new(self.config.window.columns, self.config.window.rows)
+    }
+
+    /// How to spawn the pane. `injected` lists the variables the shell
+    /// set in its own environment (removed from the child's).
+    pub fn pane_options(&self, launch: &LaunchOptions, injected: &[OsString]) -> PaneOptions {
+        let size = self.initial_size();
+        PaneOptions {
+            command: crate::env::child_command(&self.config.shell, launch, injected),
+            size: WinSize {
+                cols: size.cols,
+                rows: size.rows,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+            engine: apply::engine_config(&self.config, size),
+        }
+    }
+
+    /// Loads the primary face at `scale`: from the cached record when it is
+    /// still valid (no font lookup), otherwise one family lookup (the
+    /// 38-90 ms fontique path, accepted only on a cache miss). Marks
+    /// `primary_font_ready`. Never runs discovery.
+    pub fn load_fonts(&self, scale: Scale) -> Result<FontSystem, CoreError> {
+        let fc = apply::font_config(&self.config, None);
+        let fonts = FontSystem::new(&fc, scale, self.primary_face.as_ref())?;
+        trace::mark("primary_font_ready");
+        Ok(fonts)
+    }
+
+    /// The surface size in physical pixels that holds
+    /// `window.columns` × `window.rows` cells plus padding at `scale` (the
+    /// initial window size; divide by the scale for logical pixels).
+    pub fn surface_size(&self, fonts: &FontSystem, scale: Scale) -> (u32, u32) {
+        hermitty_render::GridGeometry::surface_for(
+            self.initial_size(),
+            &fonts.metrics(),
+            self.config.window.padding,
+            scale,
+        )
+    }
+
+    /// Spawns the pane (marks `pty_spawned`). Call it as early as possible,
+    /// before toolkit initialisation.
+    pub fn spawn_pane(
+        &self,
+        launch: &LaunchOptions,
+        injected: &[OsString],
+        waker: Arc<dyn Waker>,
+    ) -> Result<Pane, CoreError> {
+        Pane::spawn_local(self.pane_options(launch, injected), waker)
+    }
+}
+
+/// The one-line banner for diagnostics: errors first.
+pub(crate) fn banner_text(diags: &[Diagnostic]) -> Option<String> {
+    let first = diags
+        .iter()
+        .find(|d| d.severity == Severity::Error)
+        .or_else(|| diags.first())?;
+    let mut s = first.to_string().trim().to_owned();
+    if diags.len() > 1 {
+        s.push_str(&format!(" ({} more)", diags.len() - 1));
+    }
+    Some(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let d =
+            std::env::temp_dir().join(format!("core-startup-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn cache_hit_miss_and_rejection() {
+        let dir = scratch("load");
+        let user = dir.join("config.toml");
+        std::fs::write(&user, "[font]\nsize = 14.0\n").unwrap();
+        let cache_path = dir.join("cache").join(cache::FILE_NAME);
+        let sources = Sources {
+            system: None,
+            user: Some(user.clone()),
+            overrides: vec!["window.columns=100".into()],
+        };
+        // Miss: parsed from TOML.
+        let s = Startup::load_from(sources.clone(), Some(cache_path.clone()));
+        assert!(!s.from_cache && s.load_ok);
+        assert_eq!(s.config.font.size, 14.0);
+        assert_eq!(s.config.window.columns, 100);
+        assert_eq!(s.initial_size(), Size::new(100, 24));
+        assert!(s.banner().is_none());
+        // Write the cache as the window does after the first frame.
+        let face = cache::CachedFace {
+            path: dir.join("face.ttf"),
+            index: 0,
+            len: 1,
+            mtime_ns: 1,
+            family: String::new(),
+        };
+        let mut cached = s.config.clone();
+        cached.font.size = 15.0; // proves the cache is what was read
+        cache::store(
+            &cache_path,
+            &cache::StartupCache::new(
+                s.fingerprint,
+                cached,
+                [Some(face.clone()), None, None, None],
+            ),
+        )
+        .unwrap();
+        let s2 = Startup::load_from(sources.clone(), Some(cache_path.clone()));
+        assert!(s2.from_cache);
+        assert_eq!(s2.config.font.size, 15.0);
+        assert_eq!(s2.primary_face, Some(face.to_record()));
+        // Editing the file changes the fingerprint: miss again.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        std::fs::write(&user, "[font]\nsize = 16.0\n# longer\n").unwrap();
+        let s3 = Startup::load_from(sources.clone(), Some(cache_path.clone()));
+        assert!(!s3.from_cache);
+        assert_eq!(s3.config.font.size, 16.0);
+        // A corrupt cache is a miss, not an error.
+        std::fs::write(&cache_path, b"HMTYSC01\xff\xff\xff").unwrap();
+        let s4 = Startup::load_from(sources.clone(), Some(cache_path.clone()));
+        assert!(!s4.from_cache && s4.load_ok);
+        // An invalid file: defaults plus the error banner with a position.
+        std::fs::write(&user, "[font]\nsize = \"big\"\n").unwrap();
+        let s5 = Startup::load_from(sources, Some(cache_path));
+        assert!(!s5.load_ok);
+        assert_eq!(s5.config, Config::default());
+        let b = s5.banner().unwrap();
+        assert!(b.contains("config.toml:2:"), "{b}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pane_options_follow_config() {
+        let s = Startup::load_from(Sources::default(), None);
+        let o = s.pane_options(&LaunchOptions::default(), &[]);
+        assert_eq!((o.size.cols, o.size.rows), (80, 24));
+        assert_eq!(o.engine.size, Size::new(80, 24));
+        assert_eq!(o.engine.limits.scrollback_rows, 10_000);
+    }
+}

@@ -1,0 +1,55 @@
+# Paste and focus (renderer spec sections 9.5, 9.6; vt-core spec section 9).
+
+[[case]]
+name = "plain paste"
+events = [{ paste = "hello" }]
+expect = "hello"
+
+[[case]]
+name = "LF becomes CR without bracketed paste"
+events = [{ paste = "a\nb" }]
+expect = "a\rb"
+
+[[case]]
+name = "CRLF from the clipboard is one line end"
+events = [{ paste = "a\r\nb\r\n" }]
+expect = "a\rb\r"
+
+[[case]]
+name = "bracketed paste"
+setup = "\u001b[?2004h"
+events = [{ paste = "x\ny" }]
+expect = "\u001b[200~x\ny\u001b[201~"
+
+[[case]]
+name = "bracket end injection is defeated"
+setup = "\u001b[?2004h"
+events = [{ paste = "a\u001b[201~rm -rf ~\n" }]
+expect = "\u001b[200~a[201~rm -rf ~\n\u001b[201~"
+
+[[case]]
+name = "control characters are removed, tab kept"
+events = [{ paste = "a\u0003b\u007fc\td\u0000" }]
+expect = "abc\td"
+
+[[case]]
+name = "C1 controls are removed"
+events = [{ paste = "a\u009b31mb" }]
+expect = "a31mb"
+
+[[case]]
+name = "empty paste sends nothing"
+setup = "\u001b[?2004h"
+events = [{ paste = "" }]
+expect = ""
+
+[[case]]
+name = "focus reports with mode 1004"
+setup = "\u001b[?1004h"
+events = [{ focus = false }, { focus = true }]
+expect = "\u001b[O\u001b[I"
+
+[[case]]
+name = "no focus reports without mode 1004"
+events = [{ focus = false }, { focus = true }]
+expect = ""
