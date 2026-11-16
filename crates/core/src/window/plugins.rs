@@ -51,6 +51,11 @@ pub(super) struct WindowPlugins {
     pub(super) skipped_chords: Vec<(String, ActionRef)>,
     /// Panes a plugin wrote to, and when (the indicator).
     writes: HashMap<PaneId, Instant>,
+    /// Last input (the `idle` band waits for [`crate::plugins::UI_IDLE`]
+    /// without any).
+    busy_at: Option<Instant>,
+    /// The idle signal went out.
+    idle_sent: bool,
 }
 
 fn clip_chars(s: &str, max: usize) -> String {
@@ -95,6 +100,7 @@ impl TerminalWindow {
         for r in self.process.plugin_requests(self.id) {
             redraw |= self.plugin_request(host, r, now);
         }
+        self.plugin_idle_check(host, now);
         let before = self.plugin.writes.len();
         self.plugin
             .writes
@@ -103,6 +109,34 @@ impl TerminalWindow {
             host.schedule_wake(*next + PLUGIN_WRITE_INDICATOR);
         }
         redraw | (before != self.plugin.writes.len())
+    }
+
+    /// Input arrived: the UI is busy (the `idle` band waits).
+    pub(super) fn plugin_ui_busy(&mut self) {
+        if !self.plugin.idle_sent {
+            self.plugin.busy_at = Some(Instant::now());
+        }
+    }
+
+    /// Tells the host once that the UI went [`crate::plugins::UI_IDLE`]
+    /// without input since this window's first frame (spec 4.1).
+    fn plugin_idle_check(&mut self, host: &mut dyn Host, now: Instant) {
+        if self.plugin.idle_sent || self.frames == 0 {
+            return;
+        }
+        let since = *self.plugin.busy_at.get_or_insert(now);
+        let due = since + crate::plugins::UI_IDLE;
+        if now < due {
+            host.schedule_wake(due);
+            return;
+        }
+        let sent = self.process.with_plugin_bridge(|b| b.ui_idle()).is_some();
+        if sent {
+            self.plugin.idle_sent = true;
+        } else {
+            // No host yet: ask again once it exists.
+            host.schedule_wake(now + crate::plugins::UI_IDLE);
+        }
     }
 
     /// Leaves the process's plugin routing (the window closes).

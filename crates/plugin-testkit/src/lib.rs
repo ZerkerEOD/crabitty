@@ -562,6 +562,8 @@ impl Builder {
             commands: fake.commands.clone(),
         })
         .map_err(|e| e.to_string())?;
+        // A fake UI is always idle: the `idle` band starts with the index.
+        host.ui_idle();
         let id = manifest.id.to_string();
         let mut kit = Testkit {
             host,

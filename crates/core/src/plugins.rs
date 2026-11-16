@@ -136,7 +136,16 @@ pub trait PluginBridge: Send {
     fn resume(&mut self, plugin: &str) {
         let _ = plugin;
     }
+
+    /// The UI thread has had no input for [`UI_IDLE`] (sent at most once
+    /// per window after its first frame): the host starts the `idle`
+    /// priority band (spec 4.1). Default: ignored.
+    fn ui_idle(&mut self) {}
 }
+
+/// How long the UI must go without input before the `idle` band starts
+/// (spec 4.1: 500 ms, our choice).
+pub const UI_IDLE: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Where an action or event came from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

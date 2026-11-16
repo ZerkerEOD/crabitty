@@ -291,6 +291,10 @@ impl PluginBridge for PluginHost {
         self.send(HostMsg::ReloadGrants);
     }
 
+    fn ui_idle(&mut self) {
+        self.send(HostMsg::UiIdle);
+    }
+
     fn log_tail(&self, plugin: &str) -> Vec<String> {
         self.plugin_log(plugin)
     }

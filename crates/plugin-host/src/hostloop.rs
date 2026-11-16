@@ -45,8 +45,11 @@ use crate::worker::{self, Call, PreCache, WorkerEvent, WorkerMsg};
 
 /// Calls queued while a plugin activates (spec 4.2).
 pub const MAX_PENDING: usize = 64;
-/// The `idle` band starts this long after start (spec 4.1: our choice).
-pub const IDLE_BAND_DELAY: Duration = Duration::from_millis(500);
+/// The `idle` band starts when the core reports the UI idle
+/// (`PluginBridge::ui_idle`: 500 ms without input, spec 4.1), or this long
+/// after the index was read when no report comes (a shell that never
+/// sends one).
+pub const IDLE_BAND_DELAY: Duration = Duration::from_secs(5);
 /// How often the index, grants and development directories are checked.
 pub const STAMP_CHECK: Duration = Duration::from_secs(5);
 /// How often idle plugins are looked for.
@@ -103,6 +106,8 @@ pub enum HostMsg {
     Configure(hermitty_config::model::Plugins),
     /// The grants file changed in this process: re-read it now.
     ReloadGrants,
+    /// The UI went idle (start the `idle` band now).
+    UiIdle,
     /// Stop everything and end the thread.
     Shutdown(Sender<()>),
     /// A worker reports.
@@ -355,6 +360,8 @@ pub struct HostLoop {
     timers: BTreeMap<(Instant, u64), TimerEntry>,
     timer_seq: u64,
     idle_band_at: Option<Instant>,
+    /// The core reported the UI idle.
+    ui_idle: bool,
     next_unload_check: Instant,
     next_stamp_check: Instant,
     index_stamp: FileStamp,
@@ -400,6 +407,7 @@ impl HostLoop {
             timers: BTreeMap::new(),
             timer_seq: 0,
             idle_band_at: None,
+            ui_idle: false,
             next_unload_check: Instant::now() + UNLOAD_CHECK,
             next_stamp_check: Instant::now() + STAMP_CHECK,
             index_stamp: FileStamp::of(&cfg.env.layout.index_file()).unwrap_or_default(),
@@ -538,7 +546,11 @@ impl HostLoop {
             }
         }
         if idle_band {
-            self.idle_band_at = Some(Instant::now() + IDLE_BAND_DELAY);
+            self.idle_band_at = Some(if self.ui_idle {
+                Instant::now()
+            } else {
+                Instant::now() + IDLE_BAND_DELAY
+            });
         }
         // Freshness check after publication (spec 4.1 item 3).
         let mut index = self.current_index();
@@ -1127,7 +1139,7 @@ impl HostLoop {
                                 pane: r.pane.0,
                                 tab: r.tab.0,
                                 window: r.window.0,
-                                command_line: None,
+                                command_line: r.command.clone(),
                                 cwd: r.cwd.clone(),
                                 exit_code: r.exit_code,
                                 started,
@@ -1730,6 +1742,12 @@ impl HostLoop {
             }
             HostMsg::SetEnabled { plugin, enabled } => self.set_enabled(&plugin, enabled),
             HostMsg::Configure(config) => self.config = config,
+            HostMsg::UiIdle => {
+                self.ui_idle = true;
+                if self.idle_band_at.is_some() {
+                    self.idle_band_at = Some(Instant::now());
+                }
+            }
             HostMsg::ReloadGrants => {
                 self.grants_stamp = FileStamp::of(&grants_file(&self.env)).unwrap_or_default();
                 self.reload_grants();
