@@ -24,12 +24,12 @@ pub(crate) const EVDEV_PLAYPAUSE: u32 = 164;
 /// Maps a Linux evdev key code to its W3C physical key.
 ///
 /// Covers the 104-key ANSI and 105-key ISO layouts, the JIS and Korean
-/// extras that [`PhysicalKey`] can name, the numpad, F1 to F24 and `Fn`.
-/// Media and browser keys have no [`PhysicalKey`] variant (W3C names them
-/// `MediaPlayPause`, `AudioVolumeUp` and so on; the core's enum stops at
-/// the writing-system, functional, control-pad, numpad and function
-/// sections), so they return `None` here and are identified by their
-/// keysym instead ([`named_from_keysym`]).
+/// extras, the numpad, F1 to F24, `Fn`, and the media keys of the W3C
+/// "Media keys" section that [`PhysicalKey`] names (play/pause, stop,
+/// next and previous track, mute, volume down and up), with the Linux
+/// column of the W3C code value tables. Other media and browser keys have
+/// no [`PhysicalKey`] variant and return `None`; their logical key comes
+/// from the keysym ([`named_from_keysym`]).
 pub(crate) fn physical_from_evdev(code: u32) -> Option<PhysicalKey> {
     use PhysicalKey as P;
     Some(match code {
@@ -116,12 +116,14 @@ pub(crate) fn physical_from_evdev(code: u32) -> Option<PhysicalKey> {
         81 => P::Numpad3,
         82 => P::Numpad0,
         83 => P::NumpadDecimal,
-        // 84 is unassigned. 85 KEY_ZENKAKUHANKAKU is W3C `Lang5`, 90
-        // KEY_KATAKANA `Lang3`, 91 KEY_HIRAGANA `Lang4`: not in PhysicalKey.
+        // 84 is unassigned.
+        85 => P::Lang5,         // KEY_ZENKAKUHANKAKU
         86 => P::IntlBackslash, // KEY_102ND, the extra ISO key
         87 => P::F11,
         88 => P::F12,
         89 => P::IntlRo,
+        90 => P::Lang3, // KEY_KATAKANA
+        91 => P::Lang4, // KEY_HIRAGANA
         92 => P::Convert,     // KEY_HENKAN
         93 => P::KanaMode,    // KEY_KATAKANAHIRAGANA
         94 => P::NonConvert,  // KEY_MUHENKAN
@@ -141,6 +143,9 @@ pub(crate) fn physical_from_evdev(code: u32) -> Option<PhysicalKey> {
         109 => P::PageDown,
         110 => P::Insert,
         111 => P::Delete,
+        113 => P::AudioVolumeMute, // KEY_MUTE
+        114 => P::AudioVolumeDown, // KEY_VOLUMEDOWN
+        115 => P::AudioVolumeUp,   // KEY_VOLUMEUP
         117 => P::NumpadEqual,
         119 => P::Pause,
         121 => P::NumpadComma,
@@ -151,6 +156,10 @@ pub(crate) fn physical_from_evdev(code: u32) -> Option<PhysicalKey> {
         126 => P::MetaRight,
         127 => P::ContextMenu, // KEY_COMPOSE: the Menu key on PC keyboards
         138 => P::Help,
+        163 => P::MediaTrackNext,     // KEY_NEXTSONG
+        164 => P::MediaPlayPause,     // KEY_PLAYPAUSE
+        165 => P::MediaTrackPrevious, // KEY_PREVIOUSSONG
+        166 => P::MediaStop,          // KEY_STOPCD
         183 => P::F13,
         184 => P::F14,
         185 => P::F15,
@@ -650,6 +659,16 @@ mod tests {
             (117, P::NumpadEqual),
             (138, P::Help),
             (464, P::Fn),
+            (85, P::Lang5),
+            (90, P::Lang3),
+            (91, P::Lang4),
+            (113, P::AudioVolumeMute),
+            (114, P::AudioVolumeDown),
+            (115, P::AudioVolumeUp),
+            (163, P::MediaTrackNext),
+            (164, P::MediaPlayPause),
+            (165, P::MediaTrackPrevious),
+            (166, P::MediaStop),
         ] {
             assert_eq!(physical_from_evdev(code), Some(key), "evdev {code}");
         }
@@ -657,8 +676,9 @@ mod tests {
             let key = physical_from_evdev(code).expect("F13-F24");
             assert_eq!(format!("{key:?}"), format!("F{}", 13 + i));
         }
-        // Unassigned, media and keys PhysicalKey cannot name.
-        for code in [0, 84, 85, 90, 91, 113, 114, 115, 163, 164, 165, 166, 999] {
+        // Unassigned, and keys PhysicalKey cannot name (KEY_PLAYCD,
+        // KEY_PAUSECD, KEY_FASTFORWARD, KEY_REWIND, KEY_RECORD).
+        for code in [0, 84, 200, 201, 208, 168, 167, 999] {
             assert_eq!(physical_from_evdev(code), None, "evdev {code}");
         }
     }
@@ -666,10 +686,10 @@ mod tests {
     #[test]
     fn every_physical_key_is_reachable() {
         let reachable: HashSet<_> = (0..1024).filter_map(physical_from_evdev).collect();
-        // Every one of the enum's 128 variants (50 writing-system, 19
+        // Every one of the enum's 138 variants (50 writing-system, 22
         // functional, 7 control-pad, 4 arrow, 19 numpad, 29 function
-        // section) has an evdev code.
-        assert_eq!(reachable.len(), 128);
+        // section, 7 media) has an evdev code.
+        assert_eq!(reachable.len(), 138);
     }
 
     #[test]
