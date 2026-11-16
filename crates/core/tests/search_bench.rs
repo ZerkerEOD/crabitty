@@ -1,8 +1,8 @@
 //! Search benchmark (`docs/specs/daily-driver.md` sections 5.2, 5.3 and
-//! 19.1). Ignored by default; run in a release build:
+//! 19.1). Ignored by default; run in a release build, from `crates/core`:
 //!
 //! ```text
-//! cargo test --release -p hermitty-core --test search_bench -- --ignored --nocapture --test-threads=1
+//! cargo test --release --test search_bench -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! Targets (spec 5.3, reference laptop): plain search over 100,000 rows ×
