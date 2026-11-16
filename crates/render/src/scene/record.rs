@@ -1,0 +1,454 @@
+//! The recorded Phase 3 scenes (daily-driver spec section 21, rendering):
+//! two panes, a 2×2 split at a divider-drag position, a tab strip with
+//! markers and overflow, a drawn caption, the command palette, the search
+//! bar with highlights, and opacity below 1 over a transparent clear.
+//!
+//! Each scene is built here with the real text stack (`FontSystem` and the
+//! generated test fonts) and stored as an encoded frame in
+//! `src/soft/recorded/`. `soft::scenes::all()` loads those files, so the
+//! soft-backend image goldens (`src/soft/goldens/<name>.png`) and the GL
+//! and wgpu comparisons cover them without fonts. The test below fails
+//! when a stored frame is not what the renderer produces now;
+//! `RENDER_BLESS=1` rewrites the frames (then run the tests again to bless
+//! the PNGs, and inspect every changed image before committing).
+//!
+//! Every scene is 128 × 64 pixels (the GPU harnesses' target size).
+
+use std::time::{Duration, Instant};
+
+use hermitty_text::{Discovery, FontConfig, FontSystem, Hinting, Scale, test_fonts};
+use hermitty_vt_core::{Config, Terminal};
+
+use crate::soft::scenes;
+use crate::{
+    BackendCaps, ChromeIcon, ChromeItem, ChromeText, Highlight, HighlightKind, RectKind,
+    RenderOptions, Renderer, Scene, SceneView, Span, SurfaceSize, TextAlign, ViewInput, ViewKey,
+    Viewport,
+};
+
+const CAPS: BackendCaps = BackendCaps {
+    max_texture_size: 4096,
+    transparent: false,
+};
+
+const W: u32 = 128;
+const H: u32 = 64;
+
+const ACCENT: [u8; 4] = [0xb3, 0x00, 0x1b, 255];
+const DIVIDER: [u8; 4] = [0x55, 0x55, 0x55, 255];
+const STRIP: [u8; 4] = [0x20, 0x20, 0x20, 255];
+const TAB_ACTIVE: [u8; 4] = [0x38, 0x38, 0x38, 255];
+const TEXT: [u8; 4] = [0xed, 0xed, 0xed, 255];
+const TEXT_DIM: [u8; 4] = [0xa3, 0xa3, 0xa3, 255];
+
+/// TestMono 7.5 pt at scale 1 (10 ppem), with the fallback faces.
+fn fonts() -> FontSystem {
+    let config = FontConfig {
+        families: vec!["TestMono".into()],
+        size_pt: 7.5,
+        hinting: Hinting::None,
+        ..FontConfig::default()
+    };
+    let mut fs = FontSystem::new(&config, Scale(1.0), Some(&test_fonts::mono_record()))
+        .expect("TestMono loads");
+    let files = ["TestFallback-Regular.ttf", "TestColor-COLR.ttf"]
+        .iter()
+        .map(|f| test_fonts::path(f))
+        .collect();
+    let mut job = Discovery::spawn_from_files(&config, files);
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(r) = job.try_take() {
+            fs.install_discovery(r.expect("discovery over test files"));
+            break;
+        }
+        assert!(Instant::now() < end, "discovery timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    fs
+}
+
+fn renderer(options: RenderOptions) -> Renderer {
+    Renderer::new(
+        fonts(),
+        options,
+        SurfaceSize {
+            width: W,
+            height: H,
+            scale: Scale(1.0),
+        },
+    )
+}
+
+fn view(focused: bool) -> ViewInput<'static> {
+    ViewInput {
+        scroll_back: 0,
+        selection: &[],
+        preedit: None,
+        banner: None,
+        focused,
+        cursor_blink_on: true,
+        highlights: &[],
+    }
+}
+
+fn vp(x: u32, y: u32, w: u32, h: u32) -> Viewport {
+    Viewport {
+        rect: [x, y, w, h],
+        padding: 1,
+    }
+}
+
+/// A pane: a terminal sized to `viewport` showing `bytes`.
+struct Pane {
+    key: ViewKey,
+    viewport: Viewport,
+    term: Terminal,
+    focused: bool,
+    dim: f32,
+}
+
+impl Pane {
+    fn new(r: &Renderer, key: u64, viewport: Viewport, bytes: &[u8]) -> Self {
+        let g = crate::GridGeometry::compute_in(r.geometry().surface, viewport, &r.metrics());
+        let mut term = Terminal::new(Config {
+            size: g.grid,
+            ..Config::default()
+        });
+        term.advance(bytes);
+        Self {
+            key: ViewKey(key),
+            viewport,
+            term,
+            focused: false,
+            dim: 0.0,
+        }
+    }
+
+    fn scene_view(&self) -> SceneView {
+        SceneView {
+            key: self.key,
+            viewport: self.viewport,
+            dim: self.dim,
+        }
+    }
+}
+
+fn solid(rect: [f32; 4], color: [u8; 4]) -> ChromeItem {
+    ChromeItem::Rect {
+        rect,
+        color,
+        kind: RectKind::Solid,
+        border: 0.0,
+    }
+}
+
+fn text(s: &str, rect: [f32; 4], color: [u8; 4], align: TextAlign) -> ChromeItem {
+    ChromeItem::Text(ChromeText {
+        text: s.into(),
+        rect,
+        color,
+        align,
+        bold: false,
+    })
+}
+
+fn icon(icon: ChromeIcon, rect: [f32; 4], color: [u8; 4]) -> ChromeItem {
+    ChromeItem::Icon { icon, rect, color }
+}
+
+/// Captures every pane (with `highlights` for the focused one) and encodes
+/// the frame.
+fn record(
+    r: &mut Renderer,
+    panes: &mut [Pane],
+    highlights: &[Highlight],
+    selection: &[Span],
+    chrome: &[ChromeItem],
+    overlay: &[ChromeItem],
+) -> Vec<u8> {
+    let now = Instant::now();
+    for p in panes.iter_mut() {
+        let v = ViewInput {
+            highlights: if p.focused { highlights } else { &[] },
+            selection: if p.focused { selection } else { &[] },
+            ..view(p.focused)
+        };
+        r.capture_view(p.key, &mut p.term, &v, p.viewport, now);
+    }
+    let views: Vec<SceneView> = panes.iter().map(Pane::scene_view).collect();
+    let prepared = r.prepare_scene(
+        CAPS,
+        &Scene {
+            views: &views,
+            chrome,
+            overlay,
+        },
+    );
+    scenes::encode_frame(&prepared.frame())
+}
+
+fn two_panes() -> Vec<u8> {
+    let mut r = renderer(RenderOptions::default());
+    let mut left = Pane::new(
+        &r,
+        1,
+        vp(0, 0, 63, H),
+        b"$ ls\r\n\x1b[1;34msrc\x1b[0m \x1b[32mok\x1b[0m\r\n$ ",
+    );
+    left.focused = true;
+    let right = Pane::new(
+        &r,
+        2,
+        vp(64, 0, 64, H),
+        "\x1b[44m top \x1b[0m\r\n\u{3b1}\u{3b2} \u{4e2d}->x\r\n\x1b[3;1H".as_bytes(),
+    );
+    let mut panes = [left, right];
+    let chrome = [solid([63.0, 0.0, 1.0, H as f32], DIVIDER)];
+    record(&mut r, &mut panes, &[], &[], &chrome, &[])
+}
+
+fn split_2x2() -> Vec<u8> {
+    let mut r = renderer(RenderOptions::default());
+    // The vertical divider dragged left of centre; each column split at a
+    // different height.
+    let mut panes = [
+        Pane::new(&r, 1, vp(0, 0, 50, 30), b"\x1b[31mone\x1b[0m"),
+        Pane::new(&r, 2, vp(0, 31, 50, 33), b"\x1b[42mtwo\x1b[0m\r\n2"),
+        Pane::new(&r, 3, vp(51, 0, 77, 40), b"three\r\n\x1b[7m3\x1b[0m\r\n$ "),
+        Pane::new(&r, 4, vp(51, 41, 77, 23), b"\x1b[33mfour\x1b[0m"),
+    ];
+    panes[2].focused = true;
+    for i in [0, 1, 3] {
+        panes[i].dim = 0.3;
+    }
+    let chrome = [
+        solid([50.0, 0.0, 1.0, H as f32], DIVIDER),
+        solid([0.0, 30.0, 50.0, 1.0], DIVIDER),
+        solid([51.0, 40.0, 77.0, 1.0], DIVIDER),
+        // Focused-pane border in the accent colour.
+        ChromeItem::Rect {
+            rect: [51.0, 0.0, 77.0, 40.0],
+            color: ACCENT,
+            kind: RectKind::Hollow,
+            border: 1.0,
+        },
+    ];
+    record(&mut r, &mut panes, &[], &[], &chrome, &[])
+}
+
+/// One tab of the strip: background, title, markers.
+fn tab(
+    items: &mut Vec<ChromeItem>,
+    x: f32,
+    w: f32,
+    title: &str,
+    active: bool,
+    marker: Option<ChromeIcon>,
+) {
+    let h = 16.0;
+    if active {
+        items.push(solid([x, 0.0, w, h], TAB_ACTIVE));
+        items.push(solid([x, h - 2.0, w, 2.0], ACCENT));
+    }
+    let marker_w = if marker.is_some() || active { 9.0 } else { 0.0 };
+    let color = if active { TEXT } else { TEXT_DIM };
+    items.push(text(
+        title,
+        [x + 2.0, 0.0, w - 4.0 - marker_w, h],
+        color,
+        TextAlign::Start,
+    ));
+    if let Some(m) = marker {
+        items.push(icon(
+            m,
+            [x + w - 10.0, 4.0, 7.0, 7.0],
+            [0xe5, 0x24, 0x3b, 255],
+        ));
+    } else if active {
+        items.push(icon(ChromeIcon::Close, [x + w - 9.0, 5.0, 6.0, 6.0], TEXT));
+    }
+}
+
+fn tab_strip() -> Vec<u8> {
+    let mut r = renderer(RenderOptions::default());
+    let mut pane = Pane::new(&r, 1, vp(0, 16, W, 48), b"$ vim main.rs\r\n$ ");
+    pane.focused = true;
+    let mut chrome = vec![solid([0.0, 0.0, W as f32, 16.0], STRIP)];
+    // Five tabs at the minimum width do not fit: titles are ellipsised and
+    // the overflow chevron is shown.
+    tab(&mut chrome, 0.0, 30.0, "bash", true, None);
+    tab(
+        &mut chrome,
+        30.0,
+        26.0,
+        "vim main.rs",
+        false,
+        Some(ChromeIcon::Bell),
+    );
+    tab(
+        &mut chrome,
+        56.0,
+        26.0,
+        "htop",
+        false,
+        Some(ChromeIcon::Activity),
+    );
+    tab(&mut chrome, 82.0, 22.0, "ssh host", false, None);
+    chrome.push(icon(ChromeIcon::Add, [106.0, 4.0, 8.0, 8.0], TEXT));
+    chrome.push(icon(ChromeIcon::ChevronDown, [118.0, 4.0, 8.0, 8.0], TEXT));
+    record(&mut r, &mut [pane], &[], &[], &chrome, &[])
+}
+
+fn caption() -> Vec<u8> {
+    let mut r = renderer(RenderOptions::default());
+    let mut pane = Pane::new(&r, 1, vp(0, 20, W, 44), b"$ ");
+    pane.focused = false;
+    // An unfocused window: caption text at 60% alpha.
+    let faded = [TEXT[0], TEXT[1], TEXT[2], 153];
+    let mut chrome = vec![
+        solid([0.0, 0.0, W as f32, 20.0], STRIP),
+        solid([0.0, 0.0, 50.0, 20.0], TAB_ACTIVE),
+        solid([0.0, 18.0, 50.0, 2.0], ACCENT),
+        text("~/src", [3.0, 0.0, 40.0, 20.0], faded, TextAlign::Start),
+        icon(ChromeIcon::Add, [54.0, 6.0, 8.0, 8.0], faded),
+    ];
+    // Minimise, maximise (hovered), close (pressed: the platform red).
+    chrome.push(icon(ChromeIcon::Minimize, [72.0, 6.0, 8.0, 8.0], TEXT));
+    chrome.push(solid([86.0, 0.0, 21.0, 20.0], [0x40, 0x40, 0x40, 255]));
+    chrome.push(icon(ChromeIcon::Maximize, [92.0, 6.0, 8.0, 8.0], TEXT));
+    chrome.push(solid([107.0, 0.0, 21.0, 20.0], [0xc4, 0x2b, 0x1c, 255]));
+    chrome.push(icon(
+        ChromeIcon::Close,
+        [113.0, 6.0, 8.0, 8.0],
+        [255, 255, 255, 255],
+    ));
+    record(&mut r, &mut [pane], &[], &[], &chrome, &[])
+}
+
+fn palette() -> Vec<u8> {
+    let mut r = renderer(RenderOptions::default());
+    let mut pane = Pane::new(
+        &r,
+        1,
+        vp(0, 0, W, H),
+        b"$ cargo build\r\n\x1b[32m   Compiling\x1b[0m x\r\n$ ",
+    );
+    pane.focused = true;
+    let row = |items: &mut Vec<ChromeItem>, y: f32, title: &str, chord: &str, selected| {
+        if selected {
+            items.push(solid([15.0, y, 98.0, 11.0], ACCENT));
+        }
+        items.push(text(title, [18.0, y, 62.0, 11.0], TEXT, TextAlign::Start));
+        items.push(text(chord, [78.0, y, 33.0, 11.0], TEXT_DIM, TextAlign::End));
+    };
+    let mut overlay = vec![
+        solid([14.0, 4.0, 100.0, 50.0], [0x18, 0x18, 0x18, 245]),
+        ChromeItem::Rect {
+            rect: [14.0, 4.0, 100.0, 50.0],
+            color: [0x55, 0x55, 0x55, 255],
+            kind: RectKind::Hollow,
+            border: 1.0,
+        },
+        icon(ChromeIcon::Search, [18.0, 7.0, 8.0, 8.0], TEXT_DIM),
+        text("spl", [29.0, 5.0, 80.0, 12.0], TEXT, TextAlign::Start),
+        solid([15.0, 17.0, 98.0, 1.0], [0x55, 0x55, 0x55, 255]),
+    ];
+    row(&mut overlay, 19.0, "Split right", "C-S-d", true);
+    row(&mut overlay, 30.0, "Split down", "C-S-e", false);
+    row(&mut overlay, 41.0, "Split pane with profile", "", false);
+    record(&mut r, &mut [pane], &[], &[], &[], &overlay)
+}
+
+fn search_bar() -> Vec<u8> {
+    let mut r = renderer(RenderOptions::default());
+    let mut pane = Pane::new(
+        &r,
+        1,
+        vp(0, 0, W, H),
+        b"\r\nerror: one\r\nok error x\r\nan error\x1b[?25l",
+    );
+    pane.focused = true;
+    let hl = |row, start, end, kind| Highlight {
+        span: Span { row, start, end },
+        kind,
+    };
+    let highlights = [
+        hl(1, 0, 5, HighlightKind::SearchMatch),
+        hl(2, 3, 8, HighlightKind::SearchMatch),
+        hl(2, 3, 8, HighlightKind::SearchCurrent),
+        hl(3, 3, 8, HighlightKind::SearchMatch),
+        hl(3, 0, 2, HighlightKind::LinkHover),
+    ];
+    let selection = [Span {
+        row: 3,
+        start: 5,
+        end: 8,
+    }];
+    let overlay = [
+        solid([58.0, 1.0, 69.0, 12.0], [0x28, 0x28, 0x28, 255]),
+        icon(ChromeIcon::Search, [60.0, 3.0, 8.0, 8.0], TEXT_DIM),
+        text("error", [70.0, 1.0, 32.0, 12.0], TEXT, TextAlign::Start),
+        text("2/3", [100.0, 1.0, 18.0, 12.0], TEXT_DIM, TextAlign::End),
+        icon(ChromeIcon::Close, [118.0, 4.0, 6.0, 6.0], TEXT),
+    ];
+    record(&mut r, &mut [pane], &highlights, &selection, &[], &overlay)
+}
+
+fn opacity() -> Vec<u8> {
+    let mut r = renderer(RenderOptions {
+        opacity: 0.8,
+        ..RenderOptions::default()
+    });
+    let mut left = Pane::new(&r, 1, vp(0, 14, 63, 50), b"\x1b[41m red \x1b[0m bg\r\n$ ");
+    left.focused = true;
+    // The right pane changed its default background (OSC 11): the clear is
+    // transparent and each pane draws its own translucent background.
+    let right = Pane::new(
+        &r,
+        2,
+        vp(64, 14, 64, 50),
+        b"\x1b]11;rgb:20/30/50\x07text\r\n\x1b[42mgreen\x1b[0m",
+    );
+    let chrome = [
+        // A translucent strip (backdrop showing through) and the divider.
+        solid([0.0, 0.0, W as f32, 14.0], [0x10, 0x10, 0x10, 96]),
+        text("tab", [2.0, 0.0, 30.0, 14.0], TEXT, TextAlign::Start),
+        solid([63.0, 14.0, 1.0, 50.0], DIVIDER),
+    ];
+    record(&mut r, &mut [left, right], &[], &[], &chrome, &[])
+}
+
+#[test]
+fn recorded_frames_are_current() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/soft/recorded");
+    let bless = std::env::var_os("RENDER_BLESS").is_some();
+    type Build = fn() -> Vec<u8>;
+    let built: [(&str, Build); 7] = [
+        ("two_panes", two_panes),
+        ("split_2x2", split_2x2),
+        ("tab_strip", tab_strip),
+        ("caption", caption),
+        ("palette", palette),
+        ("search_bar", search_bar),
+        ("opacity", opacity),
+    ];
+    assert_eq!(built.map(|(n, _)| n), scenes::RECORDED);
+    let mut stale = Vec::new();
+    for (name, build) in built {
+        let bytes = build();
+        let frame = scenes::decode_frame(&bytes).expect("encoded frames decode");
+        assert_eq!(frame.size, [W, H], "{name}");
+        frame.with(|f| assert_eq!(scenes::encode_frame(f), bytes, "{name} round trip"));
+        let path = dir.join(format!("{name}.frame"));
+        if bless {
+            std::fs::write(&path, &bytes).unwrap();
+        } else if std::fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
+            stale.push(name);
+        }
+    }
+    assert!(
+        stale.is_empty(),
+        "recorded frames differ (RENDER_BLESS=1 regenerates): {stale:?}"
+    );
+}

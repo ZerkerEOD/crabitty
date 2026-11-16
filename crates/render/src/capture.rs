@@ -12,8 +12,11 @@ use std::hash::{Hash, Hasher};
 use hermitty_text::FaceStyle;
 use hermitty_vt_core::grid::{CellFlags, LineAttr, RowRef};
 
-use crate::color::{Colors, Paint, resolve};
-use crate::{RenderOptions, Span};
+use hermitty_vt_core::grid::Underline;
+
+use crate::color::{Colors, Paint, resolve_marked};
+use crate::view::HighlightColors;
+use crate::{Highlight, HighlightKind, RenderOptions, Span};
 
 /// One grapheme cluster of a row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -95,13 +98,17 @@ impl RowContent {
     }
 
     /// Captures `row` with resolved colours. `selected` holds this row's
-    /// selection spans.
+    /// selection spans, `marks` its highlights (search matches, hovered
+    /// links) drawn with `hl`.
+    #[allow(clippy::too_many_arguments)]
     pub fn capture(
         &mut self,
         row: RowRef<'_>,
         colors: &Colors,
         opts: &RenderOptions,
         selected: &[Span],
+        marks: &[Highlight],
+        hl: &HighlightColors,
         cursor_col: Option<u16>,
         ambiguous_wide: bool,
     ) {
@@ -111,20 +118,32 @@ impl RowContent {
         self.line_attr = row.row().line_attr();
         self.cursor_col = cursor_col;
         let mut last_style = None;
-        let mut last_sel = false;
+        let mut last_mark = Mark::default();
         let mut last_paint = Paint::default();
         for cell in row.cells() {
             let col = self.paints.len() as u16;
-            let sel = selected.iter().any(|s| s.start <= col && col < s.end);
+            let mark = Mark::at(col, selected, marks);
             let sid = cell.cell().style_id();
             // Runs of one style are common; resolve once per run.
-            let paint = if last_style == Some(sid) && last_sel == sel {
+            let paint = if last_style == Some(sid) && last_mark == mark {
                 last_paint
             } else {
                 let style = cell.style();
-                let p = resolve(style, colors, opts, sel);
+                let colours = if mark.selected {
+                    Some((opts.selection_bg, opts.selection_fg))
+                } else {
+                    match mark.search {
+                        2 => Some((hl.search_current_bg, hl.search_current_fg)),
+                        1 => Some((hl.search_match_bg, hl.search_match_fg)),
+                        _ => None,
+                    }
+                };
+                let mut p = resolve_marked(style, colors, colours, opts);
+                if mark.link && p.underline == Underline::None {
+                    p.underline = Underline::Single;
+                }
                 last_style = Some(sid);
-                last_sel = sel;
+                last_mark = mark;
                 last_paint = p;
                 p
             };
@@ -161,6 +180,33 @@ impl RowContent {
                 squeezed,
             });
         }
+    }
+}
+
+/// What marks one cell: selection, search highlight (0 none, 1 match,
+/// 2 current match) and a hovered link.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Mark {
+    selected: bool,
+    search: u8,
+    link: bool,
+}
+
+impl Mark {
+    fn at(col: u16, selected: &[Span], marks: &[Highlight]) -> Self {
+        let inside = |s: &Span| s.start <= col && col < s.end;
+        let mut m = Self {
+            selected: selected.iter().any(inside),
+            ..Self::default()
+        };
+        for h in marks.iter().filter(|h| inside(&h.span)) {
+            match h.kind {
+                HighlightKind::SearchMatch => m.search = m.search.max(1),
+                HighlightKind::SearchCurrent => m.search = 2,
+                HighlightKind::LinkHover => m.link = true,
+            }
+        }
+        m
     }
 }
 
@@ -234,6 +280,8 @@ mod tests {
             &Colors::from_terminal(t),
             &RenderOptions::default(),
             sel,
+            &[],
+            &HighlightColors::default(),
             cursor,
             false,
         );

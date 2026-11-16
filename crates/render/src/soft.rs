@@ -68,7 +68,7 @@ use crate::{
 use crate::{AtlasPageDesc, AtlasUpload, Pass, RectKind};
 
 #[cfg(test)]
-mod scenes;
+pub(crate) mod scenes;
 #[cfg(test)]
 mod tests;
 

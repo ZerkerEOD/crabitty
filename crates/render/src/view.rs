@@ -86,8 +86,9 @@ pub struct ViewInput<'a> {
     /// Search matches and hovered links in viewport coordinates, sorted by
     /// row (Phase 3, `docs/specs/daily-driver.md` sections 5.4 and 14.2).
     /// Drawn like the selection, with the colours of their kind; the
-    /// selection wins where both cover a cell. Phase 2 callers pass `&[]`,
-    /// and until the render work package lands the renderer ignores them.
+    /// selection wins where both cover a cell, the current match wins over
+    /// a match, and a hovered link adds a single underline (colours
+    /// unchanged) where the cell has none. Phase 2 callers pass `&[]`.
     pub highlights: &'a [Highlight],
 }
 
@@ -110,4 +111,32 @@ pub struct Highlight {
     pub span: Span,
     /// How it is drawn.
     pub kind: HighlightKind,
+}
+
+/// Colours of search highlights (`colors.search_match_*` and
+/// `colors.search_current_*`, live apply scope), set with
+/// [`Renderer::set_highlight_colors`](crate::Renderer::set_highlight_colors).
+/// A `None` foreground keeps each cell's text colour. The default is the
+/// default theme's (`hermit-crimson`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HighlightColors {
+    /// Background of a search match.
+    pub search_match_bg: Rgb,
+    /// Text of a search match.
+    pub search_match_fg: Option<Rgb>,
+    /// Background of the current search match.
+    pub search_current_bg: Rgb,
+    /// Text of the current search match.
+    pub search_current_fg: Option<Rgb>,
+}
+
+impl Default for HighlightColors {
+    fn default() -> Self {
+        Self {
+            search_match_bg: Rgb::new(0x7a, 0x00, 0x12),
+            search_match_fg: Some(Rgb::new(0xed, 0xed, 0xed)),
+            search_current_bg: Rgb::new(0xe5, 0x24, 0x3b),
+            search_current_fg: Some(Rgb::new(0x00, 0x00, 0x00)),
+        }
+    }
 }

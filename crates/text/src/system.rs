@@ -1,12 +1,14 @@
 //! The font system: loaded faces, metrics, shaping and rasterisation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use harfrust::{Buffer, Direction, Feature, ShapeOptions, ShapePlan, ShaperFont};
 use skrifa::instance::Size;
 use skrifa::outline::{Engine, HintingInstance, HintingOptions, SmoothMode, Target};
 use skrifa::{GlyphId, MetadataProvider, Tag};
 
+use crate::discovery::{FallbackRequest, MAX_EXTRA_FACES};
 use crate::loaded::Face;
 use crate::metrics::{cell_metrics, ppem_for};
 use crate::{
@@ -61,6 +63,48 @@ struct State {
     plans: HashMap<(u16, [u8; 4]), ShapePlan>,
     features: Vec<Feature>,
     buffer: Option<Buffer>,
+    /// Targeted fallback discovery (daily-driver spec 14.3).
+    fallback: FallbackQueue,
+}
+
+/// Clusters waiting for a targeted fallback search.
+#[derive(Debug, Default)]
+struct FallbackQueue {
+    /// Discovery was installed: from now on a missing cluster is queued.
+    armed: bool,
+    /// Queued clusters, oldest first.
+    pending: Vec<String>,
+    /// Every cluster ever queued (deduplication).
+    asked: HashSet<String>,
+    /// Start of the current rate window and clusters requested in it.
+    window: Option<Instant>,
+    in_window: usize,
+    /// Faces added by targeted results.
+    extra_faces: usize,
+}
+
+/// Distinct clusters requested per second at most (spec 14.3).
+const FALLBACK_CLUSTERS_PER_SECOND: usize = 64;
+/// Clusters remembered for deduplication; beyond this nothing more is
+/// queued (bounds memory against output that prints endless distinct
+/// unknown clusters).
+const MAX_ASKED: usize = 4096;
+/// Clusters waiting at most.
+const MAX_PENDING: usize = 256;
+
+impl FallbackQueue {
+    fn queue(&mut self, text: &str) {
+        if !self.armed
+            || self.extra_faces >= MAX_EXTRA_FACES
+            || self.pending.len() >= MAX_PENDING
+            || self.asked.len() >= MAX_ASKED
+            || self.asked.contains(text)
+        {
+            return;
+        }
+        self.asked.insert(text.to_owned());
+        self.pending.push(text.to_owned());
+    }
 }
 
 impl std::fmt::Debug for State {
@@ -204,8 +248,20 @@ impl FontSystem {
     /// Face ids already handed out stay valid, so cached glyphs need no
     /// reset and the generation is unchanged.
     pub fn install_discovery(&mut self, result: DiscoveryResult) -> bool {
-        let DiscoveryResult { faces, loaded } = result;
+        let DiscoveryResult {
+            faces,
+            loaded,
+            targeted,
+        } = result;
         let st = &mut self.state;
+        if !targeted {
+            st.fallback.armed = true;
+        }
+        let mut budget = if targeted {
+            MAX_EXTRA_FACES.saturating_sub(st.fallback.extra_faces)
+        } else {
+            usize::MAX
+        };
         let before = (st.styles, st.fallbacks.len());
         let mut adopt = |face: Option<Face>, record: &Option<FaceRecord>| {
             let (face, record) = (face?, record.clone()?);
@@ -238,8 +294,12 @@ impl FontSystem {
             if st.find(&record).is_some() {
                 continue;
             }
-            if st.slots.len() >= usize::from(FaceId::MISSING.0) {
+            if st.slots.len() >= usize::from(FaceId::MISSING.0) || budget == 0 {
                 break;
+            }
+            budget -= 1;
+            if targeted {
+                st.fallback.extra_faces += 1;
             }
             let id = st.push(face, Some(record));
             st.fallbacks.push(id);
@@ -249,6 +309,64 @@ impl FontSystem {
             st.cluster_faces.clear();
         }
         changed
+    }
+
+    /// Targeted font-fallback discovery (daily-driver spec 14.3): the
+    /// clusters that drew the replacement box since discovery was installed,
+    /// as a request for [`Discovery::spawn_fallback`](crate::Discovery::spawn_fallback).
+    ///
+    /// Shaping queues every cluster no loaded face covers, once per font
+    /// system (deduplicated), and only after
+    /// [`install_discovery`](Self::install_discovery) installed a full
+    /// discovery: nothing of this runs before the first frame. At most 64
+    /// distinct clusters are requested per second of `now`; the rest wait
+    /// for the next call. `None` when nothing is waiting, the rate window is
+    /// spent, or the 16 extra faces this font system may load are loaded.
+    ///
+    /// The caller runs the request, installs the result with
+    /// `install_discovery`, and re-shapes rows when that returns `true`
+    /// (`Renderer::invalidate_rows`).
+    pub fn request_fallback(&mut self, now: Instant) -> Option<FallbackRequest> {
+        let st = &mut self.state;
+        let q = &mut st.fallback;
+        if !q.armed || q.pending.is_empty() {
+            return None;
+        }
+        if q.extra_faces >= MAX_EXTRA_FACES {
+            q.pending.clear();
+            return None;
+        }
+        let fresh = q
+            .window
+            .is_none_or(|start| now.saturating_duration_since(start) >= Duration::from_secs(1));
+        if fresh {
+            q.window = Some(now);
+            q.in_window = 0;
+        }
+        let n = FALLBACK_CLUSTERS_PER_SECOND
+            .saturating_sub(q.in_window)
+            .min(q.pending.len());
+        if n == 0 {
+            return None;
+        }
+        q.in_window += n;
+        let clusters: Vec<String> = q.pending.drain(..n).collect();
+        let max_faces = MAX_EXTRA_FACES - q.extra_faces;
+        let exclude = st
+            .slots
+            .iter()
+            .filter_map(|s| s.record.as_ref().map(|r| (r.path.clone(), r.index)))
+            .collect();
+        Some(FallbackRequest {
+            clusters,
+            exclude,
+            max_faces,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spend_fallback_budget_for_test(&mut self) {
+        self.state.fallback.extra_faces = MAX_EXTRA_FACES;
     }
 
     /// Shapes one row. Appends glyphs in column order to `out`. Clusters no
@@ -442,6 +560,7 @@ impl State {
             hinters: HashMap::new(),
             plans: HashMap::new(),
             buffer: None,
+            fallback: FallbackQueue::default(),
         };
         // Spec 6.5: a variable primary face draws bold at wght 700.
         let bold = primary.with_weight(700.0);
@@ -557,6 +676,9 @@ impl State {
                 }
                 c
             });
+        if found.is_none() {
+            self.fallback.queue(text);
+        }
         if self.cluster_faces.len() > 8192 {
             self.cluster_faces.clear();
         }

@@ -141,11 +141,29 @@ pub(crate) fn opaque(c: Rgb) -> [u8; 4] {
 }
 
 /// Resolves one cell (rules in the module documentation).
+#[cfg(test)]
 pub(crate) fn resolve(
     style: &Style,
     colors: &Colors,
     opts: &RenderOptions,
     selected: bool,
+) -> Paint {
+    resolve_marked(
+        style,
+        colors,
+        selected.then_some((opts.selection_bg, opts.selection_fg)),
+        opts,
+    )
+}
+
+/// Resolves one cell; `mark` replaces the background and, when set, the
+/// foreground (rule 4: the selection, or a search highlight, which uses the
+/// same rule with its own colours).
+pub(crate) fn resolve_marked(
+    style: &Style,
+    colors: &Colors,
+    mark: Option<(Rgb, Option<Rgb>)>,
+    opts: &RenderOptions,
 ) -> Paint {
     let a = style.attributes;
     let fg_color = match style.fg {
@@ -161,10 +179,10 @@ pub(crate) fn resolve(
     } else {
         !colors.reverse && style.bg == Color::Default
     };
-    if selected {
-        bg = opts.selection_bg;
+    if let Some((mbg, mfg)) = mark {
+        bg = mbg;
         bg_default = false;
-        if let Some(sfg) = opts.selection_fg {
+        if let Some(sfg) = mfg {
             fg = sfg;
         }
     }
