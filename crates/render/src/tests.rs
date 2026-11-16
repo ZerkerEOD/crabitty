@@ -590,12 +590,24 @@ fn configured_cursor_shape_yields_to_decscusr() {
         }
     };
     assert_eq!(shape(b""), "bar", "power-on: the configured shape");
-    assert_eq!(shape(b"\x1b[2 q"), "block", "a steady block the program chose");
+    assert_eq!(
+        shape(b"\x1b[2 q"),
+        "block",
+        "a steady block the program chose"
+    );
     assert_eq!(shape(b"\x1b[1 q"), "block");
     assert_eq!(shape(b"\x1b[4 q"), "underline");
-    assert_eq!(shape(b"\x1b[2 q\x1b[0 q"), "bar", "DECSCUSR 0 returns to the default");
+    assert_eq!(
+        shape(b"\x1b[2 q\x1b[0 q"),
+        "bar",
+        "DECSCUSR 0 returns to the default"
+    );
     assert_eq!(shape(b"\x1b[2 q\x1bc"), "bar", "RIS too");
-    assert_eq!(shape(b"\x1b[2 q\x1b[!p"), "block", "DECSTR keeps the choice");
+    assert_eq!(
+        shape(b"\x1b[2 q\x1b[!p"),
+        "block",
+        "DECSTR keeps the choice"
+    );
 }
 
 #[test]
