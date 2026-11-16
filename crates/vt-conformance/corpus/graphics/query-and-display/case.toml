@@ -1,0 +1,97 @@
+schema = 1
+id = "graphics/query-and-display"
+description = """Kitty graphics protocol (APC G): support detection by a query followed by DA1, a feature query, a refused file transmission, transmit-and-display without cursor movement (C=1), a put of a missing image, and a delete (which never answers). Text is untouched. Protocol page https://sw.kovidgoyal.net/kitty/graphics-protocol/ (retrieved 2026-11-16); inline-images spec."""
+cols = 10
+rows = 3
+provenance = "hand-written for this corpus from the published Kitty graphics protocol documentation; no third-party test data; authored 2026-11-16"
+licence = "Apache-2.0"
+tags = ["graphics", "reports"]
+# The oracle is not compared: image state is outside the Engine trait.
+oracle = false
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\e\\\e[c   <- checkpoint detect
+#   \e_Ga=q,i=32,e=T,U=1,C=1\e\\   <- checkpoint feature
+#   \e_Gi=33,t=f,f=100;L2V0Yy9wYXNzd2Q=\e\\   <- checkpoint file
+#   ab\e_Ga=T,i=34,f=24,s=1,v=1,C=1;AAAA\e\\   <- checkpoint placed
+#   \e_Ga=p,i=99\e\\   <- checkpoint missing
+#   \e_Ga=d,d=I,i=34\e\\cd   <- checkpoint deleted
+
+[[event]]
+at = 38
+kind = "checkpoint"
+name = "detect"
+
+[[event]]
+at = 63
+kind = "checkpoint"
+name = "feature"
+
+[[event]]
+at = 99
+kind = "checkpoint"
+name = "file"
+
+[[event]]
+at = 136
+kind = "checkpoint"
+name = "placed"
+
+[[event]]
+at = 149
+kind = "checkpoint"
+name = "missing"
+
+[[event]]
+at = 168
+kind = "checkpoint"
+name = "deleted"
+
+[[expect]]
+at = "detect"
+what = "reply-prefix"
+value = '\e_Gi=31;OK\e\\\e[?'
+spec = "Kitty graphics protocol, querying support: reply to the query before DA1"
+
+[[expect]]
+at = "feature"
+what = "reply"
+value = '\e_Gi=32,e=T,C=1;OK\e\\'
+spec = "Kitty graphics protocol, querying support for protocol features"
+
+[[expect]]
+at = "file"
+what = "reply"
+value = '\e_Gi=33;EINVAL:transmission medium not supported\e\\'
+spec = "inline-images spec 1 (file media refused by design)"
+
+[[expect]]
+at = "placed"
+what = "reply"
+value = '\e_Gi=34;OK\e\\'
+spec = "Kitty graphics protocol, transmit and display with an id"
+
+[[expect]]
+at = "missing"
+what = "reply"
+value = '\e_Gi=99;ENOENT:image not found\e\\'
+spec = "Kitty graphics protocol, display: ENOENT for an unknown id"
+
+[[expect]]
+at = "deleted"
+what = "reply"
+value = ''
+spec = "inline-images spec 3.1 (deletes do not answer)"
+
+[[expect]]
+at = "placed"
+what = "cursor"
+value = '0,2'
+spec = "Kitty graphics protocol, C=1: the cursor does not move"
+
+[[expect]]
+at = "deleted"
+what = "text"
+row = 0
+value = 'abcd'
+spec = "Kitty graphics protocol: images are not text"
