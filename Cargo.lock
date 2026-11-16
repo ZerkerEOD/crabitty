@@ -1095,6 +1095,7 @@ dependencies = [
  "hermitty-config",
  "hermitty-pty",
  "hermitty-render",
+ "hermitty-render-wgpu",
  "hermitty-text",
  "hermitty-vt-core",
  "postcard",
