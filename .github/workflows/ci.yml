@@ -75,6 +75,14 @@ jobs:
       # of passing tests too.
       - name: ConPTY, window and wgpu tests (observations in the log)
         run: cargo test --all-features --no-fail-fast -p hermitty-pty -p hermitty-shell-windows -p hermitty-render-wgpu -- --nocapture
+      # Phase 3 (daily-driver spec 21, 22.1 item 8): shell integration
+      # through the inbox ConPTY (PowerShell 7 when installed, Windows
+      # PowerShell, cmd), profile detection, and the named pipe between
+      # threads; observations on OBSERVED lines.
+      - name: Windows shell integration, profile detection and pipe (observations in the log)
+        run: |
+          cargo test --all-features --no-fail-fast -p hermitty-core --test windows_shells -- --nocapture --test-threads=1
+          cargo test --all-features --no-fail-fast -p hermitty-ipc --test pipe -- --nocapture
       # Also proves the snapshot digest goldens are identical on Windows.
       - name: fuzz seeds and regressions replay (stable toolchain)
         run: cargo test --manifest-path crates/vt-core/fuzz/harness/Cargo.toml
@@ -129,6 +137,26 @@ jobs:
               $failed += 'no trace written'
             }
             if ($code -ne 0) { $failed += "window smoke (exit $code)" }
+          }
+          # Single instance (spec 10): a first launch without bypass flags
+          # (--startup-trace and --exit-after bypass the instance) serves
+          # the pipe after its first frame; a second launch must be handed
+          # to it and exit at once. Every wait is bounded; the instance is
+          # killed at the end.
+          if ($session -ne 0 -and $interactive) {
+            $first = Start-Process -FilePath $exe -ArgumentList @('-e', 'cmd.exe', '/k', 'echo', 'first') -PassThru -NoNewWindow `
+              -RedirectStandardOutput (Join-Path $dir 'first.stdout.txt') `
+              -RedirectStandardError (Join-Path $dir 'first.stderr.txt')
+            Start-Sleep -Seconds 20
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            $code = Invoke-Bounded @('-e', 'cmd.exe', '/c', 'echo', 'second') 'second' 30
+            $ms = $watch.ElapsedMilliseconds
+            $count = @(Get-Process -Name 'hermitty' -ErrorAction SilentlyContinue).Count
+            Write-Host "OBSERVED: second launch exit $code after $ms ms; processes now $count; first alive: $(-not $first.HasExited)"
+            Get-Content (Join-Path $dir 'second.stderr.txt') -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "second stderr: $_" }
+            Get-Content (Join-Path $dir 'first.stderr.txt') -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "first stderr: $_" }
+            if ($code -ne 0) { $failed += "second launch not handed to the instance (exit $code)" }
+            Get-Process -Name 'hermitty' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           }
           if ($failed.Count -gt 0) {
             $failed | ForEach-Object { Write-Host "::error::smoke: $_" }

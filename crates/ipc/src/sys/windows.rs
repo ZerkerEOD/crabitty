@@ -27,6 +27,58 @@
 //! instance to run a command. Unverified until Windows CI and the owner's
 //! checklist (spec 22.3).
 //!
+//! Review against Microsoft Learn (2026-11-16, WP-X; each item names the
+//! page):
+//! - "CreateNamedPipeW": `FILE_FLAG_FIRST_PIPE_INSTANCE` on an existing
+//!   pipe fails with `ERROR_ACCESS_DENIED` (confirmed). The same code is
+//!   returned when an instance's type, access, instance count or time-out
+//!   differ from the existing instances', so a pipe of our name created by
+//!   another build with other parameters also reads as "instance running";
+//!   the client side then finds it incompatible and starts a separate
+//!   process (spec 10.4), which is the wanted outcome.
+//! - "ConnectNamedPipe": overlapped pending is `ERROR_IO_PENDING`;
+//!   `ERROR_PIPE_CONNECTED` is "a good connection ... even though the
+//!   function returns zero" (handled as connected without waiting, so the
+//!   event need not be signalled); `ERROR_NO_DATA` means the previous
+//!   client closed before the server disconnected (handled: disconnect and
+//!   listen again); the event "should" be manual-reset (it is).
+//! - "CancelIoEx": the OVERLAPPED must not be freed or reused until the
+//!   cancelled operation completed; `GetOverlappedResult(bWait = TRUE)` is
+//!   the documented way to wait, and a cancelled operation reports
+//!   `ERROR_OPERATION_ABORTED` (both done in `overlapped` and
+//!   `wait_connect`).
+//! - "DisconnectNamedPipe": unread data is discarded; the page offers
+//!   `FlushFileBuffers`, which "does not return until the client process
+//!   has read all the data" and so has no time limit. The server instead
+//!   waits at most 200 ms for the client's end-of-file (`SysConn::drop`),
+//!   which a well-behaved client sends after reading the response; a
+//!   client that never reads cannot hold the connection thread.
+//! - "WaitNamedPipeW": with no instance it "returns immediately, regardless
+//!   of the time-out value", without a documented error code; `connect`
+//!   ignores its result and retries `CreateFileW`, whose
+//!   `ERROR_FILE_NOT_FOUND` is documented. A time-out of 0 would mean
+//!   `NMPWAIT_USE_DEFAULT_WAIT`, so at least 1 ms is passed.
+//! - "ProcessIdToSessionId" requires `PROCESS_QUERY_INFORMATION`; it is
+//!   only called for this process, which has every right on itself.
+//! - "OpenProcessToken": the process handle needs
+//!   `PROCESS_QUERY_LIMITED_INFORMATION`. No current page states that a
+//!   medium-integrity process may open an elevated process (or its token)
+//!   with it, and the archived "Windows Integrity Mechanism Design" says
+//!   process and token objects are labelled against lower-integrity
+//!   access. Both directions fail closed here: a non-elevated client that
+//!   cannot read the elevated server's identity gets `Untrusted` and
+//!   starts its own process; an elevated client of a non-elevated server
+//!   is identified but rejected by the integrity comparison. Unverified
+//!   until the owner's checklist (spec 22.3).
+//! - "Well-known SIDs": the integrity level is one of the mandatory-label
+//!   RIDs (low 0x1000, medium 0x2000, medium plus 0x2100, high 0x3000,
+//!   system 0x4000); the code compares the label SID's last sub-authority.
+//! - "Named Pipe Security and Access Rights": a null descriptor would grant
+//!   read access to Everyone; ours is a protected DACL for the user's SID.
+//!   The page suggests the logon SID to keep other sessions of the same
+//!   user out; the session id in the pipe name and the client's identity
+//!   check cover that (a same-user process can do anything the user can).
+//!
 //! All pipe I/O is overlapped with a deadline: a peer that stops talking
 //! costs at most the deadline, and the operation is cancelled
 //! (`CancelIoEx`) and waited for before its buffer goes out of scope.
