@@ -4,8 +4,8 @@
 
 WIT interface `hermitty:plugin/notify-channel@1.0.0-draft.1`.
 
-Notification channel kinds a plugin provides (remote-sessions spec 14):
-`ntfy`, `slack`, `webhook`, ... A user configures channels of these kinds
+Notification channel kinds a plugin provides (remote-sessions spec 14),
+such as `ntfy`, `slack` or `webhook`. A user configures channels of these kinds
 under `[[notify.channel]]`; deliveries run in the plugin with its grants
 (`net:<pattern>` for HTTPS, `net.connect:<host>:<port>` for services).
 Only kinds the manifest declares (`[[channel_kind]]`) are routed here.
