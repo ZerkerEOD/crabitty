@@ -148,7 +148,11 @@ pub fn font_config() -> FontConfig {
 
 /// Config matching [`font_config`].
 pub fn config() -> hermitty_config::Config {
-    let mut c = hermitty_config::Config::default();
+    // The goldens use the Phase 2 colours (the `classic` theme), not the
+    // default theme (daily-driver spec 9.3).
+    let mut c = hermitty_config::parse_str("theme = \"classic\"", hermitty_config::Layer::User)
+        .expect("classic resolves")
+        .config;
     c.font.family = vec!["TestMono".into()];
     c.font.size = 12.0;
     c.font.hinting = hermitty_config::model::Hinting::None;
