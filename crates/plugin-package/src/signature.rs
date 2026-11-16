@@ -193,7 +193,8 @@ impl PublisherList {
         Ok(list)
     }
 
-    fn endorses(&self, key: &str, id: &PluginId) -> bool {
+    /// Whether an unrevoked publisher with `key` may sign `id`.
+    pub fn endorses(&self, key: &str, id: &PluginId) -> bool {
         self.publisher.iter().any(|p| {
             !p.revoked
                 && p.key == key

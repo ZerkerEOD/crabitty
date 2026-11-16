@@ -1,13 +1,34 @@
 //! Capability grants (spec 7.2): what the user allowed, stored per plugin
 //! in the state directory (`grants.toml`), shown on the plugin's details
-//! page and in `+plugin info`, revocable at any time (a revoke
+//! page and in `+plugin grants`, revocable at any time (a revoke
 //! takes effect at once: the host deactivates the plugin and re-activates
 //! it with the smaller set).
+//!
+//! **The "never" cells of the trust table** (spec 7.1) cannot be stored:
+//! [`Grants::grant`] refuses a capability whose mode for the plugin's
+//! trust and tier is [`GrantMode::Never`] (or [`GrantMode::FirstUse`],
+//! which is asked each session and never stored) or that the manifest does
+//! not declare, and [`Grants::sanitize`], run on every load, drops any such
+//! entry a hand-edited or stale file contains, so the host never sees one.
+//!
+//! **Use log** (spec 7.2): [`CapabilityLog`] appends one JSON line per use
+//! (plugin, capability, target, time; never content) to
+//! `<state>/plugins/capability-log.jsonl`, rotated to `.1` at
+//! [`MAX_LOG_BYTES`] (so at most twice that on disk). The first use of
+//! each capability is also kept in `grants.toml` for display.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-use hermitty_plugin_api::{Capability, GrantMode, PluginId};
+use hermitty_plugin_api::{Capability, GrantMode, PluginId, PluginKind, TrustLevel};
 use serde::{Deserialize, Serialize};
+
+/// The log file is rotated when it reaches this size.
+pub const MAX_LOG_BYTES: u64 = 10 << 20;
+/// Longest target recorded in the log.
+pub const MAX_TARGET: usize = 256;
 
 /// One granted capability.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,12 +67,65 @@ impl GrantHow {
     }
 }
 
+/// What a grant is checked against: the installed plugin's trust, tier and
+/// declared capabilities.
+#[derive(Clone, Copy, Debug)]
+pub struct GrantContext<'a> {
+    /// Trust level of the installed plugin.
+    pub trust: TrustLevel,
+    /// Tier.
+    pub kind: PluginKind,
+    /// The manifest's capabilities.
+    pub declared: &'a [Capability],
+}
+
+impl GrantContext<'_> {
+    /// The stored form of granting `cap`, or why it cannot be stored.
+    pub fn check(&self, cap: &Capability) -> Result<GrantHow, GrantError> {
+        if !self.declared.contains(cap) {
+            return Err(GrantError::NotDeclared(cap.to_string()));
+        }
+        match cap.grant(self.trust, self.kind) {
+            GrantMode::Never => Err(GrantError::Never(cap.to_string())),
+            GrantMode::FirstUse => Err(GrantError::FirstUseOnly(cap.to_string())),
+            m => GrantHow::of(m).ok_or_else(|| GrantError::Never(cap.to_string())),
+        }
+    }
+}
+
+/// Why a grant was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GrantError {
+    /// The manifest does not list it.
+    NotDeclared(String),
+    /// The trust table says "never" for this plugin.
+    Never(String),
+    /// Asked at first use each session; never stored.
+    FirstUseOnly(String),
+}
+
+impl std::fmt::Display for GrantError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotDeclared(c) => write!(f, "{c} is not declared in the plugin's manifest"),
+            Self::Never(c) => write!(f, "{c} can never be granted to this plugin"),
+            Self::FirstUseOnly(c) => write!(f, "{c} is asked for at first use, not granted ahead"),
+        }
+    }
+}
+
+impl std::error::Error for GrantError {}
+
 /// Every plugin's grants.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grants {
     /// Per plugin id.
     #[serde(default)]
     pub plugin: BTreeMap<PluginId, Vec<Grant>>,
+    /// First use of each capability (its name), per plugin, seconds since
+    /// the epoch.
+    #[serde(default)]
+    pub used: BTreeMap<PluginId, BTreeMap<String, u64>>,
 }
 
 impl Grants {
@@ -63,11 +137,24 @@ impl Grants {
             .unwrap_or_default()
     }
 
-    /// Records a grant (replacing an equal capability's).
-    pub fn grant(&mut self, id: &PluginId, grant: Grant) {
+    /// Records a grant (replacing an equal capability's), after checking it
+    /// against `ctx`; `how` comes from the trust table, never the caller.
+    pub fn grant(
+        &mut self,
+        id: &PluginId,
+        capability: Capability,
+        at: u64,
+        ctx: GrantContext<'_>,
+    ) -> Result<(), GrantError> {
+        let how = ctx.check(&capability)?;
         let list = self.plugin.entry(id.clone()).or_default();
-        list.retain(|g| g.capability != grant.capability);
-        list.push(grant);
+        list.retain(|g| g.capability != capability);
+        list.push(Grant {
+            capability,
+            how,
+            at,
+        });
+        Ok(())
     }
 
     /// Revokes one capability; `true` if it was granted.
@@ -77,12 +164,265 @@ impl Grants {
         };
         let before = list.len();
         list.retain(|g| &g.capability != cap);
-        before != list.len()
+        let changed = before != list.len();
+        if list.is_empty() {
+            self.plugin.remove(id);
+        }
+        changed
     }
 
     /// Forgets a plugin (uninstall).
     pub fn forget(&mut self, id: &PluginId) {
         self.plugin.remove(id);
+        self.used.remove(id);
+    }
+
+    /// Drops every grant that `ctx` (per plugin; `None` = not installed)
+    /// refuses: undeclared capabilities, "never" and first-use cells, and
+    /// plugins that are gone. Returns how many were dropped. Run on every
+    /// load, so a hand-edited file cannot grant what the table forbids.
+    pub fn sanitize<'a>(
+        &mut self,
+        ctx: impl Fn(&PluginId) -> Option<GrantContext<'a>>,
+    ) -> usize {
+        let mut dropped = 0;
+        self.plugin.retain(|id, list| {
+            let Some(c) = ctx(id) else {
+                dropped += list.len();
+                return false;
+            };
+            let before = list.len();
+            list.retain(|g| c.check(&g.capability).is_ok());
+            // The mode is recomputed: a stored `how` never widens a grant.
+            for g in list.iter_mut() {
+                if let Ok(how) = c.check(&g.capability) {
+                    g.how = how;
+                }
+            }
+            dropped += before - list.len();
+            !list.is_empty()
+        });
+        self.used.retain(|id, _| ctx(id).is_some());
+        dropped
+    }
+
+    /// [`sanitize`](Self::sanitize) for one plugin only (an update checks
+    /// its kept grants against the new version).
+    pub fn sanitize_one(&mut self, id: &PluginId, ctx: GrantContext<'_>) -> usize {
+        let Some(list) = self.plugin.get_mut(id) else {
+            return 0;
+        };
+        let before = list.len();
+        list.retain(|g| ctx.check(&g.capability).is_ok());
+        for g in list.iter_mut() {
+            if let Ok(how) = ctx.check(&g.capability) {
+                g.how = how;
+            }
+        }
+        let dropped = before - list.len();
+        if list.is_empty() {
+            self.plugin.remove(id);
+        }
+        dropped
+    }
+
+    /// Parses `grants.toml` (callers cap the read).
+    pub fn parse(text: &str) -> Result<Self, String> {
+        toml::from_str(text).map_err(|e| e.to_string())
+    }
+
+    /// Serialises.
+    pub fn to_toml(&self) -> String {
+        toml::to_string(self).unwrap_or_default()
+    }
+}
+
+/// One use of a capability, as the host reports it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapabilityUse {
+    /// Seconds since the Unix epoch.
+    pub t: u64,
+    /// Plugin id.
+    pub plugin: String,
+    /// Capability name (`scrollback.read`, `net`, …).
+    pub cap: String,
+    /// What it was used on: a pane id, host, path or program. Never
+    /// content. Clipped to [`MAX_TARGET`] bytes, control characters
+    /// removed.
+    pub target: String,
+}
+
+/// What the host calls for grants and the use log (spec 7.2). Implemented
+/// by [`FileLedger`]; the host may wrap it.
+pub trait CapabilityLedger: Send + Sync {
+    /// The stored grants of `id` (already checked against the trust
+    /// table).
+    fn granted(&self, id: &PluginId) -> Vec<Capability>;
+    /// Records one use: appended to the log, and the first use of each
+    /// capability remembered.
+    fn record_use(&self, plugin: &PluginId, capability: &Capability, target: &str);
+}
+
+/// The bounded, rotating JSON Lines log.
+#[derive(Debug)]
+pub struct CapabilityLog {
+    path: PathBuf,
+    max: u64,
+}
+
+impl CapabilityLog {
+    /// A log at `path`, rotated at `max` bytes.
+    pub fn new(path: impl Into<PathBuf>, max: u64) -> Self {
+        Self {
+            path: path.into(),
+            max,
+        }
+    }
+
+    /// The rotated file.
+    pub fn rotated(&self) -> PathBuf {
+        let mut p = self.path.clone().into_os_string();
+        p.push(".1");
+        PathBuf::from(p)
+    }
+
+    /// Appends one line (rotating first when the file is full).
+    pub fn append(&self, u: &CapabilityUse) -> std::io::Result<()> {
+        let mut u = u.clone();
+        u.target = clean_target(&u.target);
+        let mut line = serde_json::to_vec(&u).map_err(std::io::Error::other)?;
+        line.push(b'\n');
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let len = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
+        if len + line.len() as u64 > self.max {
+            std::fs::rename(&self.path, self.rotated()).or_else(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    Ok(())
+                } else {
+                    Err(e)
+                }
+            })?;
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)?;
+        f.write_all(&line)
+    }
+
+    /// Every line of the rotated and the current file, oldest first;
+    /// unparsable lines are skipped.
+    pub fn read_all(&self) -> Vec<CapabilityUse> {
+        let mut out = Vec::new();
+        for p in [self.rotated(), self.path.clone()] {
+            if let Ok(text) = std::fs::read_to_string(&p) {
+                out.extend(text.lines().filter_map(|l| serde_json::from_str(l).ok()));
+            }
+        }
+        out
+    }
+}
+
+/// Clips a target and removes control and bidirectional-formatting
+/// characters.
+fn clean_target(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            continue;
+        }
+        if out.len() + c.len_utf8() > MAX_TARGET {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The grants file and the log, as the host uses them.
+#[derive(Debug)]
+pub struct FileLedger {
+    grants_path: PathBuf,
+    state: Mutex<Grants>,
+    log: CapabilityLog,
+    now: fn() -> u64,
+}
+
+impl FileLedger {
+    /// Opens the ledger: `grants` (already sanitised by the loader, see
+    /// [`crate::installer::FsInstaller::load_grants`]) is persisted to
+    /// `grants_path` when a first use is recorded.
+    pub fn new(grants_path: PathBuf, grants: Grants, log: CapabilityLog) -> Self {
+        Self {
+            grants_path,
+            state: Mutex::new(grants),
+            log,
+            now: crate::now,
+        }
+    }
+
+    /// The log.
+    pub fn log(&self) -> &CapabilityLog {
+        &self.log
+    }
+}
+
+impl CapabilityLedger for FileLedger {
+    fn granted(&self, id: &PluginId) -> Vec<Capability> {
+        self.state
+            .lock()
+            .map(|g| g.of(id))
+            .unwrap_or_default()
+    }
+
+    fn record_use(&self, plugin: &PluginId, capability: &Capability, target: &str) {
+        let t = (self.now)();
+        let _ = self.log.append(&CapabilityUse {
+            t,
+            plugin: plugin.to_string(),
+            cap: capability.name().to_owned(),
+            target: target.to_owned(),
+        });
+        let Ok(mut g) = self.state.lock() else {
+            return;
+        };
+        let first = g
+            .used
+            .entry(plugin.clone())
+            .or_default()
+            .insert_if_absent(capability.name(), t);
+        if first {
+            let _ = crate::fsutil::write_atomic(&self.grants_path, g.to_toml().as_bytes());
+        }
+    }
+}
+
+trait InsertIfAbsent {
+    fn insert_if_absent(&mut self, k: &str, v: u64) -> bool;
+}
+
+impl InsertIfAbsent for BTreeMap<String, u64> {
+    fn insert_if_absent(&mut self, k: &str, v: u64) -> bool {
+        if self.contains_key(k) {
+            false
+        } else {
+            self.insert(k.to_owned(), v);
+            true
+        }
+    }
+}
+
+/// Reads a grants file; missing means empty.
+pub fn read_grants(path: &Path) -> Result<Grants, String> {
+    match crate::fsutil::read_capped(path, 4 << 20) {
+        Ok(None) => Ok(Grants::default()),
+        Ok(Some(b)) => {
+            let s = String::from_utf8(b).map_err(|_| "grants file is not UTF-8".to_owned())?;
+            Grants::parse(&s)
+        }
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -93,19 +433,85 @@ mod tests {
     #[test]
     fn grant_revoke_round_trip() {
         let id = PluginId::parse("dev.example.x").unwrap();
+        let declared = [Capability::ScrollbackRead, Capability::PtyWrite { any: true }];
+        let ctx = GrantContext {
+            trust: TrustLevel::Signed,
+            kind: PluginKind::Component,
+            declared: &declared,
+        };
         let mut g = Grants::default();
-        g.grant(
-            &id,
-            Grant {
-                capability: Capability::ScrollbackRead,
-                how: GrantHow::Individual,
-                at: 1,
-            },
-        );
-        let text = toml::to_string(&g).unwrap();
-        let back: Grants = toml::from_str(&text).unwrap();
+        g.grant(&id, Capability::ScrollbackRead, 1, ctx).unwrap();
+        assert_eq!(g.plugin[&id][0].how, GrantHow::Individual);
+        // Never cell, undeclared, first use.
+        assert!(matches!(
+            g.grant(&id, Capability::PtyWrite { any: true }, 1, ctx),
+            Err(GrantError::Never(_))
+        ));
+        assert!(matches!(
+            g.grant(&id, Capability::Secrets, 1, ctx),
+            Err(GrantError::NotDeclared(_))
+        ));
+        let text = g.to_toml();
+        let back = Grants::parse(&text).unwrap();
         assert_eq!(back, g);
         assert!(g.revoke(&id, &Capability::ScrollbackRead));
         assert!(g.of(&id).is_empty());
+    }
+
+    #[test]
+    fn sanitize_drops_never_cells_from_a_hand_edited_file() {
+        let text = r#"
+[[plugin."dev.example.x"]]
+capability = "pty.write:any"
+how = "declared"
+at = 1
+
+[[plugin."dev.example.x"]]
+capability = "ui.notify"
+how = "declared"
+at = 1
+
+[[plugin."dev.example.gone"]]
+capability = "ui.notify"
+how = "install"
+at = 1
+"#;
+        let mut g = Grants::parse(text).unwrap();
+        let x = PluginId::parse("dev.example.x").unwrap();
+        let declared = [Capability::PtyWrite { any: true }, Capability::UiNotify];
+        let n = g.sanitize(|id| {
+            (id == &x).then_some(GrantContext {
+                trust: TrustLevel::Unsigned,
+                kind: PluginKind::Component,
+                declared: &declared,
+            })
+        });
+        assert_eq!(n, 2);
+        assert_eq!(g.of(&x), vec![Capability::UiNotify]);
+        // "declared" is recomputed to what the table says.
+        assert_eq!(g.plugin[&x][0].how, GrantHow::Install);
+    }
+
+    #[test]
+    fn log_rotates_and_cleans() {
+        let dir = std::env::temp_dir().join(format!("hpkg-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let log = CapabilityLog::new(dir.join("capability-log.jsonl"), 300);
+        for i in 0..20 {
+            log.append(&CapabilityUse {
+                t: i,
+                plugin: "dev.example.x".into(),
+                cap: "net".into(),
+                target: format!("host\u{1b}[31m\u{202e}{i}"),
+            })
+            .unwrap();
+        }
+        let cur = std::fs::metadata(dir.join("capability-log.jsonl")).unwrap().len();
+        assert!(cur <= 300);
+        assert!(log.rotated().exists());
+        let all = log.read_all();
+        assert!(!all.is_empty() && all.len() < 20);
+        assert!(all.iter().all(|u| !u.target.contains('\u{1b}') && !u.target.contains('\u{202e}')));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

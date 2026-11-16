@@ -1357,11 +1357,14 @@ version = "0.0.0"
 dependencies = [
  "blake2",
  "ed25519-dalek",
+ "flate2",
  "hermitty-brand",
  "hermitty-plugin-api",
  "minisign-verify",
  "semver",
  "serde",
+ "serde_json",
+ "sha2 0.11.1",
  "toml",
 ]
 
