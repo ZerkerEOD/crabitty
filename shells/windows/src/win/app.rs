@@ -13,11 +13,12 @@
 //!
 //! Single-instance requests (spec 10.3, 10.4; ADR 0126), in this order:
 //! mark `ipc_request_received`; check the request with the core
-//! (`Instance::open_request` against no window: profile and working
-//! directory, nothing opened, nothing spawned); reply at once (`Failed`
+//! (`Instance::check_open`: profile and working directory, the target
+//! decided, nothing opened, nothing spawned); reply at once (`Failed`
 //! with the core's message, else `Done`), so the reply never waits for a
-//! pane spawn; then `Instance::open_request` with the most recent window
-//! opens the tab or hands back the window request; bring the window to
+//! pane spawn; then the target window's own `TerminalWindow::open_request`
+//! opens the tab (a new window, from `Instance::startup_for`, when the
+//! target is a window or cannot take part); bring the window to
 //! the front (the client called `AllowSetForegroundWindow` for us); mark
 //! `window_mapped` (a tab: when its window is raised; a new window: when
 //! its first frame is presented).
@@ -29,15 +30,12 @@ use std::sync::{Arc, Mutex};
 
 use hermitty_config::Config;
 use hermitty_config::model::InstanceMode;
-use hermitty_core::instance::{Instance, OpenOutcome, WindowRequest};
+use hermitty_core::instance::{Instance, OpenTarget, WindowRequest};
 use hermitty_core::layout::WindowId;
 use hermitty_core::notify::{DesktopNotification, NotificationId};
 use hermitty_core::render::Renderer;
-use hermitty_core::{
-    ClipboardKind, ClipboardToken, DetachedTab, ExitStatus, Host, PointerShape, PromptId, Startup,
-    TerminalWindow, Waker, trace,
-};
-use hermitty_ipc::{InstanceRequest, Listener, OpenWindow, Response, Server};
+use hermitty_core::{DetachedTab, TerminalWindow, Waker, trace};
+use hermitty_ipc::{InstanceRequest, Listener, Response, Server};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{WM_APP, WM_TIMER};
 
@@ -94,35 +92,6 @@ impl AppLink {
     fn take(&self) -> Option<AppEvent> {
         self.queue.borrow_mut().pop_front()
     }
-}
-
-/// The most recent window's configuration, sources, cached primary face
-/// and surface.
-type Base = (
-    Config,
-    Option<hermitty_config::Sources>,
-    Option<hermitty_text::FaceRecord>,
-    Option<hermitty_core::render::SurfaceSize>,
-);
-
-/// The host for `Instance::open_request` when no window takes part (the
-/// check before the reply, or no window could be borrowed): the core calls
-/// nothing on it then.
-struct NoHost;
-
-impl Host for NoHost {
-    fn request_redraw(&mut self) {}
-    fn schedule_wake(&mut self, _: std::time::Instant) {}
-    fn set_title(&mut self, _: &str) {}
-    fn bell(&mut self) {}
-    fn set_clipboard(&mut self, _: ClipboardKind, _: String) {}
-    fn read_clipboard(&mut self, _: ClipboardKind, _: ClipboardToken) {}
-    fn ask_clipboard_read(&mut self, _: PromptId) {}
-    fn set_pointer(&mut self, _: PointerShape) {}
-    fn set_ime_cursor_area(&mut self, _: [u32; 4]) {}
-    fn request_surface_size(&mut self, _: u32, _: u32) {}
-    fn set_decorations(&mut self, _: bool) {}
-    fn close(&mut self, _: Option<ExitStatus>) {}
 }
 
 /// The process state.
@@ -215,19 +184,11 @@ impl App {
             .or_else(|| self.windows.last().map(|(_, w)| w.clone()))
     }
 
-    /// The configuration, sources and cached face of the most recent window.
-    fn base(&self) -> Option<Base> {
+    /// The configuration of the most recent window.
+    fn recent_config(&self) -> Option<Config> {
         let w = self.most_recent()?;
-        w.with(|s, _| {
-            let t = s.terminal()?;
-            Some((
-                t.config().clone(),
-                t.process_state().config().sources(),
-                t.cached_faces()[0].as_ref().map(|f| f.to_record()),
-                Some(t.renderer().geometry().surface),
-            ))
-        })
-        .flatten()
+        w.with(|s, _| s.terminal().map(|t| t.config().clone()))
+            .flatten()
     }
 
     // ------------------------------------------------------------ events
@@ -381,19 +342,20 @@ impl App {
         request: Option<WindowRequest>,
         detached: Option<DetachedTab>,
     ) -> Option<WindowId> {
-        let (config, sources, face, _) = self.base()?;
         let request = request.unwrap_or_default();
-        let startup = Startup {
-            sources: sources.unwrap_or_default(),
-            fingerprint: 0,
-            from_cache: true,
-            load_ok: true,
-            diagnostics: Vec::new(),
-            primary_face: face,
-            // Next to it is the profile detection cache (`auto:` profiles).
-            cache_path: hermitty_core::cache::default_path(),
-            config,
+        // The configuration in force with the profile applied and the
+        // cached primary face; a moved tab keeps its window's
+        // configuration (its panes keep their profiles).
+        let mut startup = match self.instance.startup_for(&request) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("{}: cannot open a window: {e}", hermitty_brand::BINARY_NAME);
+                return None;
+            }
         };
+        if let Some(tab) = &detached {
+            startup.config = tab.config().clone();
+        }
         let waker = Arc::new(WinWaker::default());
         let launch = request.launch_options();
         let pane = match &detached {
@@ -479,7 +441,7 @@ impl App {
             .process_state()
             .config()
             .current()
-            .or_else(|| self.base().map(|b| b.0))
+            .or_else(|| self.recent_config())
     }
 
     /// Spec 10.3/10.4: every queued request, in order (the order within
@@ -502,52 +464,55 @@ impl App {
                         inc.reply(Response::Failed("no window is open".into()));
                         continue;
                     };
-                    // The core's checks against no window: an unknown
-                    // profile or an unusable directory fails here, and
-                    // nothing is opened or spawned, so the reply never
-                    // waits for a pane spawn (REPLY_TIMEOUT is 100 ms).
-                    if let Err(m) = self
-                        .instance
-                        .open_request(&mut NoHost, &mut [], &open, &config)
-                    {
-                        inc.reply(Response::Failed(m));
-                        continue;
+                    // The core's checks: an unknown profile or an
+                    // unusable directory fails here, and nothing is
+                    // opened or spawned, so the reply never waits for a
+                    // pane spawn (REPLY_TIMEOUT is 100 ms).
+                    match self.instance.check_open(&open, &config) {
+                        Err(m) => inc.reply(Response::Failed(m)),
+                        Ok(target) => {
+                            inc.reply(Response::Done);
+                            self.open(target);
+                        }
                     }
-                    inc.reply(Response::Done);
-                    self.open(&open, &config);
                 }
             }
         }
     }
 
-    /// Realises a checked request: a tab in the most recent window (then
-    /// raised), or a new window.
-    fn open(&mut self, open: &OpenWindow, config: &Config) {
-        let target = self.instance.most_recent().and_then(|id| self.window(id));
-        let instance = &mut self.instance;
-        let outcome = target
-            .and_then(|w| {
-                let hwnd = w.hwnd;
-                w.with(|s, d| s.open_request(hwnd, d, instance, open, config))
-                    .flatten()
-            })
-            // No window could take part (busy in a modal loop, or not
-            // attached yet): the core turns a tab request into a window
-            // request.
-            .unwrap_or_else(|| instance.open_request(&mut NoHost, &mut [], open, config));
-        match outcome {
-            Ok(OpenOutcome::Tab { window, .. }) => {
-                if let Some(w) = self.window(window) {
-                    sys::shell::foreground(w.hwnd);
-                    mark_mapped(window);
+    /// Realises a checked request: a tab through the target window's own
+    /// `TerminalWindow::open_request` (then raised), or a new window.
+    fn open(&mut self, target: OpenTarget) {
+        let req = match target {
+            OpenTarget::Tab(id, req) => {
+                let opened = self.window(id).and_then(|w| {
+                    let hwnd = w.hwnd;
+                    w.with(|s, d| s.open_request(hwnd, d, &req)).flatten()
+                });
+                match opened {
+                    Some(Ok(_)) => {
+                        if let Some(w) = self.window(id) {
+                            sys::shell::foreground(w.hwnd);
+                            mark_mapped(id);
+                        }
+                        return;
+                    }
+                    Some(Err(e)) => {
+                        eprintln!("{}: {e}", hermitty_brand::BINARY_NAME);
+                        return;
+                    }
+                    // The window could not take part (busy in a modal
+                    // loop, gone, or not attached yet): a new window.
+                    None => WindowRequest {
+                        as_tab: false,
+                        ..req
+                    },
                 }
             }
-            Ok(OpenOutcome::NewWindow(req)) => {
-                if let Some(id) = self.new_window(Some(req), None) {
-                    self.mapping.push(id);
-                }
-            }
-            Err(e) => eprintln!("{}: {e}", hermitty_brand::BINARY_NAME),
+            OpenTarget::NewWindow(req) => req,
+        };
+        if let Some(id) = self.new_window(Some(req), None) {
+            self.mapping.push(id);
         }
     }
 
