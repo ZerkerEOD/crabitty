@@ -1,0 +1,40 @@
+# Written for the importer tests; colours are invented.
+[colors.primary]
+foreground = "#c0c1c2"
+background = "0x101112"
+dim_foreground = "#808182"
+
+[colors.cursor]
+text = "#101112"
+cursor = "#c0ffee"
+
+[colors.selection]
+text = "#ffeedd"
+background = "#334455"
+
+[colors.normal]
+black = "#a0b000"
+red = "#a0b001"
+green = "#a0b002"
+yellow = "#a0b003"
+blue = "#a0b004"
+magenta = "#a0b005"
+cyan = "#a0b006"
+white = "#a0b007"
+
+[colors.bright]
+black = "#a0b008"
+red = "#a0b009"
+green = "#a0b00a"
+yellow = "#a0b00b"
+blue = "#a0b00c"
+magenta = "#a0b00d"
+cyan = "#a0b00e"
+white = "#a0b00f"
+
+[colors.vi_mode_cursor]
+text = "CellBackground"
+cursor = "CellForeground"
+
+[font]
+size = 12.0

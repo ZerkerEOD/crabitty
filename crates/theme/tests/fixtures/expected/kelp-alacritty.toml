@@ -1,0 +1,22 @@
+# Imported from the Alacritty colour scheme format.
+# Not mapped:
+#   `colors.primary.dim_foreground` is not a theme colour
+#   `colors.vi_mode_cursor` is not a theme colour
+#   `font` is not a colour setting
+name = "fallback"
+title = "Fallback"
+variant = "dark"
+
+[colors]
+foreground = "#c0c1c2"
+background = "#101112"
+cursor = "#c0ffee"
+cursor_text = "#101112"
+selection_background = "#334455"
+selection_foreground = "#ffeedd"
+palette = [
+  "#a0b000", "#a0b001", "#a0b002", "#a0b003",
+  "#a0b004", "#a0b005", "#a0b006", "#a0b007",
+  "#a0b008", "#a0b009", "#a0b00a", "#a0b00b",
+  "#a0b00c", "#a0b00d", "#a0b00e", "#a0b00f",
+]

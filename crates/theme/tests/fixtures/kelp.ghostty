@@ -1,0 +1,28 @@
+# Written for the importer tests; colours are invented.
+background = 101112
+foreground = #c0c1c2
+cursor-color = #c0ffee
+cursor-text = #101112
+selection-background = #334455
+selection-foreground = #ffeedd
+
+palette = 0=#a0b000
+palette = 1=#a0b001
+palette = 2=#a0b002
+palette = 3=#a0b003
+palette = 4=#a0b004
+palette = 5=#a0b005
+palette = 6=#a0b006
+palette = 7=#a0b007
+palette = 8=#a0b008
+palette = 9=#a0b009
+palette = 10=#a0b00a
+palette = 11=#a0b00b
+palette = 12=#a0b00c
+palette = 13=#a0b00d
+palette = 14=#a0b00e
+palette = 15=#a0b00f
+
+# Not colours of ours.
+font-size = 13
+cursor-style = block

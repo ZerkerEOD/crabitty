@@ -1,0 +1,23 @@
+# Written for the importer tests; colours are invented.
+# Current tinted-theming form: `system`, `name`, `variant`, `palette`.
+system: "base16"
+name: "Kelp Forest"
+author: "Fixture Author"
+variant: "dark"
+palette:
+  base00: "#101112" # background, ANSI 0
+  base01: "#202122"
+  base02: "#334455" # selection
+  base03: "#a0b008"
+  base04: "#404142"
+  base05: "#c0c1c2" # foreground, ANSI 7
+  base06: "#d0d1d2"
+  base07: "#a0b00f"
+  base08: "#a0b001"
+  base09: "#e0e1e2"
+  base0A: "#a0b003"
+  base0B: "#a0b002"
+  base0C: "#a0b006"
+  base0D: "#a0b004"
+  base0E: "#a0b005"
+  base0F: "#f0f1f2"

@@ -1,0 +1,38 @@
+// Written for the importer tests; colours are invented. A trimmed
+// settings.json (JSON with comments and a trailing comma, as Windows
+// Terminal writes and accepts) holding two schemes.
+{
+    "defaultProfile": "{00000000-0000-0000-0000-000000000000}",
+    "profiles": { "list": [] },
+    "schemes": [
+        {
+            "name": "Kelp Forest",
+            "foreground": "#C0C1C2",
+            "background": "#101112",
+            "cursorColor": "#C0FFEE",
+            "selectionBackground": "#334455",
+            "black": "#A0B000",
+            "red": "#A0B001",
+            "green": "#A0B002",
+            "yellow": "#A0B003",
+            "blue": "#A0B004",
+            "purple": "#A0B005",
+            "cyan": "#A0B006",
+            "white": "#A0B007",
+            "brightBlack": "#A0B008",
+            "brightRed": "#A0B009",
+            "brightGreen": "#A0B00A",
+            "brightYellow": "#A0B00B",
+            "brightBlue": "#A0B00C",
+            "brightPurple": "#A0B00D",
+            "brightCyan": "#A0B00E",
+            "brightWhite": "#A0B00F", /* trailing comma below is JSONC */
+        },
+        {
+            "name": "Kelp Light",
+            "foreground": "#101112",
+            "background": "#F0F1F2",
+            "red": "#A01111"
+        }
+    ]
+}
