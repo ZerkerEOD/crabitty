@@ -151,8 +151,9 @@ pub enum ChromeItem {
     /// Text.
     Text(ChromeText),
     /// An icon centred in `rect`: drawn in the largest whole-pixel square
-    /// that fits, filling it (the core passes the icon's box, not the
-    /// button's).
+    /// that fits (one pixel less when that puts its centred strokes on
+    /// whole pixels), filling it, with strokes one logical pixel wide (the
+    /// core passes the icon's box, not the button's).
     Icon {
         /// The icon.
         icon: ChromeIcon,

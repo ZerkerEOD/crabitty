@@ -191,6 +191,24 @@ pub mod metrics {
     pub const ACCENT_BAR: u16 = 2;
     /// Thickness of a tab's progress bar.
     pub const PROGRESS_BAR: u16 = 2;
+    /// The box every procedural icon is drawn in (caption buttons, tab
+    /// close, new tab, chevron, markers, search bar and palette): about the
+    /// cap height of the default 11 pt text, as Windows 11 draws its
+    /// 10 px caption glyphs (our choice). Strokes are one logical pixel.
+    pub const ICON: u16 = 10;
+}
+
+/// The box an icon is drawn in: [`metrics::ICON`] logical pixels (never
+/// more than `area`), centred in `area` (a button or a marker slot).
+pub fn icon_box(area: [f32; 4], scale: f32) -> [f32; 4] {
+    let [x, y, w, h] = area;
+    let side = (px(metrics::ICON, scale) as f32).min(w).min(h).max(0.0);
+    [
+        x + ((w - side) / 2.0).floor(),
+        y + ((h - side) / 2.0).floor(),
+        side,
+        side,
+    ]
 }
 
 /// Logical to physical pixels.
@@ -502,7 +520,7 @@ pub fn strip_items(
             if on {
                 out.push(ChromeItem::Icon {
                     icon,
-                    rect: rectf([text_x, r[1], marker, r[3]]),
+                    rect: icon_box(rectf([text_x, r[1], marker, r[3]]), scale),
                     color: if icon == ChromeIcon::Bell {
                         dim(colors.accent, alpha)
                     } else {
@@ -531,7 +549,7 @@ pub fn strip_items(
             }
             out.push(ChromeItem::Icon {
                 icon: ChromeIcon::Close,
-                rect: rectf(*close),
+                rect: icon_box(rectf(*close), scale),
                 color: fg,
             });
         }
@@ -554,7 +572,7 @@ pub fn strip_items(
         }
         out.push(ChromeItem::Icon {
             icon,
-            rect: rectf(r),
+            rect: icon_box(rectf(r), scale),
             color: fg,
         });
     };
@@ -726,6 +744,52 @@ mod tests {
         assert_eq!(l.tab_at_x(10.0), Some(TabId(1)));
         assert_eq!(l.tab_at_x(300.0), None);
     }
+
+    /// Every icon of the strip gets the same box, about the text's cap
+    /// height, centred in its button; hover backgrounds fill the button
+    /// (spec 4.3; the caption glyphs were as tall as the strip).
+    #[test]
+    fn icons_share_one_box_centred_in_their_buttons_at_four_scales() {
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            let mut m = model(2, CaptionMode::Drawn);
+            m.tabs[1].bell = true;
+            let l = StripLayout::compute(&m, 1200, scale, &measure(scale));
+            let colors = ChromeColors::from_config(&Colors::default());
+            let state = ChromeState {
+                hover: Some(ChromeHit::Caption(CaptionButton::Maximize)),
+                pressed: None,
+            };
+            let items = strip_items(&m, &l, &colors, &state, scale, false);
+            let side = px(metrics::ICON, scale) as f32;
+            let icons: Vec<[f32; 4]> = items
+                .iter()
+                .filter_map(|i| match i {
+                    ChromeItem::Icon { rect, .. } => Some(*rect),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(icons.len(), 7, "close, bell, add, chevron, 3 buttons");
+            for r in &icons {
+                assert_eq!((r[2], r[3]), (side, side), "scale {scale}: {r:?}");
+            }
+            // The caption buttons: equal widths, glyph centred (to the
+            // pixel) in each, hover filling the button.
+            let widths: Vec<u32> = l.buttons.iter().map(|(_, r)| r[2]).collect();
+            assert!(widths.iter().all(|w| *w == widths[0]), "{widths:?}");
+            for ((_, b), g) in l.buttons.iter().zip(&icons[4..]) {
+                let b = rectf(*b);
+                let (cx, cy) = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
+                assert!((g[0] + side / 2.0 - cx).abs() <= 0.5, "scale {scale}");
+                assert!((g[1] + side / 2.0 - cy).abs() <= 0.5, "scale {scale}");
+            }
+            assert!(items.contains(&solid(l.buttons[1].1, colors.hover)));
+            // Never larger than the strip's text cell would allow.
+            assert!(side < px(STRIP_TEXT_GUARD, scale) as f32);
+        }
+    }
+
+    /// Icons stay well below the 30 px strip (half of it, logical).
+    const STRIP_TEXT_GUARD: u16 = 15;
 
     #[test]
     fn items_mark_active_tab_markers_and_hover() {

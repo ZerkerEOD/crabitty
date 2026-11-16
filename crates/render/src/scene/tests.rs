@@ -597,12 +597,14 @@ fn icons_are_cached_and_centred() {
     let f = p.frame();
     assert_eq!(f.uploads.len(), 2);
     let rects: Vec<[f32; 4]> = f.passes[1].glyphs.iter().map(|g| g.rect).collect();
+    // A 1 px stroke at scale 1: the 10 px boxes draw 9 px squares, so the
+    // centred strokes fall on whole pixels.
     assert_eq!(
         rects,
         [
-            [10.0, 0.0, 10.0, 10.0],
-            [40.0, 0.0, 10.0, 10.0],
-            [60.0, 0.0, 10.0, 10.0]
+            [11.0, 1.0, 9.0, 9.0],
+            [41.0, 1.0, 9.0, 9.0],
+            [61.0, 1.0, 9.0, 9.0]
         ]
     );
     drop(p);

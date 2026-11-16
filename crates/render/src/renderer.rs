@@ -1096,10 +1096,16 @@ impl<F: GlyphSource> Renderer<F> {
                     if !rect.iter().all(|v| v.is_finite()) || w < 1.0 || h < 1.0 {
                         continue;
                     }
-                    let side = w.min(h).floor();
-                    let side = side.min(512.0) as u16;
+                    // One stroke weight for every icon, tied to the scale;
+                    // the side has the stroke's parity so centred lines
+                    // fall on whole pixels.
+                    let stroke = self.icon_stroke();
+                    let mut side = w.min(h).floor().min(512.0) as u16;
+                    if side > stroke && (side - stroke) % 2 == 1 {
+                        side -= 1;
+                    }
                     let Some(crate::build::GlyphEntry::Slot { slot, .. }) =
-                        self.glyph_cache.icon(*icon, side, &mut self.atlas)
+                        self.glyph_cache.icon(*icon, side, stroke, &mut self.atlas)
                     else {
                         continue;
                     };
@@ -1116,6 +1122,13 @@ impl<F: GlyphSource> Renderer<F> {
                 }
             }
         }
+    }
+
+    /// The stroke of chrome icons: one logical pixel, rounded, at least one
+    /// physical pixel (daily-driver spec 4.3).
+    fn icon_stroke(&self) -> u16 {
+        let s = self.geometry.surface.scale.sanitized().0;
+        (s.round() as u16).max(1)
     }
 
     /// One line of chrome text in the primary face, ellipsised to its box.

@@ -39,9 +39,9 @@ pub(crate) struct AtlasFull;
 #[derive(Debug, Default)]
 pub(crate) struct GlyphCache {
     map: HashMap<GlyphKey, GlyphEntry>,
-    /// Procedural chrome icons by icon and pixel size (same atlas, same
-    /// lifetime as the glyphs).
-    icons: HashMap<(ChromeIcon, u16), GlyphEntry>,
+    /// Procedural chrome icons by icon, pixel size and stroke (same atlas,
+    /// same lifetime as the glyphs).
+    icons: HashMap<(ChromeIcon, u16, u16), GlyphEntry>,
     /// Rasterisations this frame (statistics).
     pub rasterized: u32,
 }
@@ -52,15 +52,21 @@ impl GlyphCache {
         self.icons.clear();
     }
 
-    /// Looks up or draws `icon` in a `side` × `side` pixel square. A full
-    /// atlas yields `None` (not drawn this frame; chrome never forces a
-    /// reset).
-    pub fn icon(&mut self, icon: ChromeIcon, side: u16, atlas: &mut Atlas) -> Option<GlyphEntry> {
-        if let Some(e) = self.icons.get(&(icon, side)) {
+    /// Looks up or draws `icon` in a `side` × `side` pixel square with
+    /// `stroke`-pixel lines. A full atlas yields `None` (not drawn this
+    /// frame; chrome never forces a reset).
+    pub fn icon(
+        &mut self,
+        icon: ChromeIcon,
+        side: u16,
+        stroke: u16,
+        atlas: &mut Atlas,
+    ) -> Option<GlyphEntry> {
+        if let Some(e) = self.icons.get(&(icon, side, stroke)) {
             return Some(*e);
         }
         self.rasterized += 1;
-        let data = crate::scene::icon_mask(icon, side);
+        let data = crate::scene::icon_mask(icon, side, stroke);
         let entry = match atlas.insert(AtlasFormat::Mask8, side, side, &data) {
             Ok(slot) => GlyphEntry::Slot {
                 slot,
@@ -71,7 +77,7 @@ impl GlyphCache {
             Err(InsertError::TooLarge) => GlyphEntry::Failed,
             Err(InsertError::Full) => return None,
         };
-        self.icons.insert((icon, side), entry);
+        self.icons.insert((icon, side, stroke), entry);
         Some(entry)
     }
 
