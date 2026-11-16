@@ -20,6 +20,8 @@
 use hermitty_config::{Action, ActionRef};
 use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, KeypadKey, Modifiers, NamedKey};
 
+use crate::action::{ActionError, ActionRegistry, BUILTIN_ACTIONS};
+
 /// The modifier bits bindings consider.
 const BINDING_MODS: u8 =
     Modifiers::CTRL.0 | Modifiers::SHIFT.0 | Modifiers::ALT.0 | Modifiers::SUPER.0;
@@ -174,7 +176,66 @@ impl Chord {
     }
 }
 
-/// Defaults merged under `[keybinds]` (our choice; both platforms):
+fn key_name(key: Key) -> String {
+    use KeypadKey as K;
+    use NamedKey as N;
+    let s = match key {
+        Key::Char('+') => "Plus",
+        Key::Char('-') => "Minus",
+        Key::Char(' ') => "Space",
+        Key::Char(c) => return c.to_uppercase().collect(),
+        Key::Named(n) => match n {
+            N::Escape => "Esc",
+            N::Enter => "Enter",
+            N::Tab => "Tab",
+            N::Backspace => "Backspace",
+            N::Insert => "Insert",
+            N::Delete => "Delete",
+            N::Left => "Left",
+            N::Right => "Right",
+            N::Up => "Up",
+            N::Down => "Down",
+            N::PageUp => "Page Up",
+            N::PageDown => "Page Down",
+            N::Home => "Home",
+            N::End => "End",
+            N::Menu => "Menu",
+            N::F(f) => return format!("F{f}"),
+            N::Keypad(K::Digit(d)) => return format!("Num {d}"),
+            N::Keypad(K::Add) => "Num +",
+            N::Keypad(K::Subtract) => "Num -",
+            N::Keypad(K::Multiply) => "Num *",
+            N::Keypad(K::Divide) => "Num /",
+            N::Keypad(K::Enter) => "Num Enter",
+            N::Keypad(K::Decimal) => "Num .",
+            other => return format!("{other:?}"),
+        },
+    };
+    s.to_owned()
+}
+
+/// Display form for menus and the palette: `Ctrl+Shift+T`, `Shift+Page Up`,
+/// `Ctrl+Plus`, `F11` (modifiers in the order Ctrl, Alt, Shift, Super).
+impl std::fmt::Display for Chord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (bit, name) in [
+            (Modifiers::CTRL, "Ctrl+"),
+            (Modifiers::ALT, "Alt+"),
+            (Modifiers::SHIFT, "Shift+"),
+            (Modifiers::SUPER, "Super+"),
+        ] {
+            if self.mods.contains(bit) {
+                f.write_str(name)?;
+            }
+        }
+        f.write_str(&key_name(self.key))
+    }
+}
+
+/// The Phase 2 defaults (our choice; both platforms), kept as the record
+/// of what Phase 2 bound: Phase 3 builds the table from
+/// [`default_bindings`] (the registry's `default_chords`), which contains
+/// every pair below with the same meaning (a test checks it):
 /// Ctrl+Shift+C copy, Ctrl+Shift+V paste, Shift+Insert paste selection
 /// (Linux) or paste (Windows), Ctrl+Insert copy, Ctrl+Plus / Ctrl+Minus /
 /// Ctrl+0 font size, Shift+PageUp / Shift+PageDown scroll a page,
@@ -193,40 +254,135 @@ pub const DEFAULT_BINDINGS: &[(&str, Action)] = &[
     ("shift+end", Action::ScrollToBottom),
 ];
 
+/// A problem with one `[keybinds]` entry, shown in the warning banner. The
+/// entry does not apply; every other entry does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeymapWarning {
+    /// The chord does not parse.
+    Chord(ChordError),
+    /// The chord parses but the action cannot run: an unknown namespaced id
+    /// (its plugin may be disabled) or an argument that does not fit. The
+    /// chord's default binding, if any, is still removed, and the key goes
+    /// to the program.
+    Action {
+        /// The chord as written.
+        chord: String,
+        /// Why.
+        error: ActionError,
+    },
+}
+
+impl std::fmt::Display for KeymapWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Chord(e) => e.fmt(f),
+            Self::Action { chord, error } => write!(f, "key binding {chord:?}: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for KeymapWarning {}
+
 /// The resolved binding table.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Keymap {
     bindings: Vec<(Chord, ActionRef)>,
 }
 
+/// The default chords of every built-in action
+/// (`action::BUILTIN_ACTIONS`, spec section 6.3), parsed, in table order.
+pub fn default_bindings() -> Vec<(Chord, ActionRef)> {
+    let mut out = Vec::new();
+    for spec in BUILTIN_ACTIONS {
+        let Ok(action) = ActionRef::parse(spec.id) else {
+            continue;
+        };
+        for chord in spec.default_chords {
+            if let Ok(c) = Chord::parse(chord) {
+                out.push((c, action.clone()));
+            }
+        }
+    }
+    out
+}
+
 impl Keymap {
-    /// Defaults overlaid with `[keybinds]`. Unparsable chords are returned
-    /// as errors for the banner; the rest apply. `"none"` removes a
-    /// binding (default or not).
+    /// Defaults (the registry's `default_chords`, spec section 6.3)
+    /// overlaid with `[keybinds]`. Unparsable chords are returned as errors
+    /// for the banner; the rest apply. `"none"` removes a binding (default
+    /// or not).
     ///
-    /// Phase 3 (daily-driver spec section 6.3): the defaults become the
-    /// `default_chords` of `action::BUILTIN_ACTIONS`, and unknown or
-    /// unavailable actions are reported like chord errors.
+    /// Actions are not checked here: a binding to an unknown namespaced id
+    /// stays in the table. Windows use [`build_checked`](Self::build_checked),
+    /// which reports such bindings and leaves them out.
     pub fn build(
         config: &std::collections::BTreeMap<String, ActionRef>,
     ) -> (Self, Vec<ChordError>) {
-        let mut bindings: Vec<(Chord, ActionRef)> = DEFAULT_BINDINGS
-            .iter()
-            .filter_map(|(k, a)| Chord::parse(k).ok().map(|c| (c, ActionRef::from(*a))))
+        let (map, warnings) = Self::build_with(config, None);
+        let errors = warnings
+            .into_iter()
+            .filter_map(|w| match w {
+                KeymapWarning::Chord(e) => Some(e),
+                KeymapWarning::Action { .. } => None,
+            })
             .collect();
-        let mut errors = Vec::new();
+        (map, errors)
+    }
+
+    /// Like [`build`](Self::build), and every bound action is checked with
+    /// [`ActionRegistry::check`]: an unknown namespaced id or a bad argument
+    /// becomes a [`KeymapWarning::Action`] and the binding is left out (the
+    /// chord's default binding is removed all the same, so the key reaches
+    /// the program rather than running something the user replaced).
+    pub fn build_checked(
+        config: &std::collections::BTreeMap<String, ActionRef>,
+        registry: &ActionRegistry,
+    ) -> (Self, Vec<KeymapWarning>) {
+        Self::build_with(config, Some(registry))
+    }
+
+    fn build_with(
+        config: &std::collections::BTreeMap<String, ActionRef>,
+        registry: Option<&ActionRegistry>,
+    ) -> (Self, Vec<KeymapWarning>) {
+        let mut bindings = default_bindings();
+        let mut warnings = Vec::new();
         for (k, a) in config {
             match Chord::parse(k) {
                 Ok(c) => {
                     bindings.retain(|(b, _)| *b != c);
-                    if a.id() != Action::None.id() {
-                        bindings.push((c, a.clone()));
+                    if a.id() == Action::None.id() {
+                        continue;
                     }
+                    if let Some(r) = registry
+                        && let Err(error) = r.check(a)
+                    {
+                        warnings.push(KeymapWarning::Action {
+                            chord: k.clone(),
+                            error,
+                        });
+                        continue;
+                    }
+                    bindings.push((c, a.clone()));
                 }
-                Err(e) => errors.push(e),
+                Err(e) => warnings.push(KeymapWarning::Chord(e)),
             }
         }
-        (Self { bindings }, errors)
+        (Self { bindings }, warnings)
+    }
+
+    /// Every binding, defaults first, then `[keybinds]` in key order.
+    pub fn bindings(&self) -> &[(Chord, ActionRef)] {
+        &self.bindings
+    }
+
+    /// The first chord bound to exactly `action` (same id and argument),
+    /// for display in the palette and menus.
+    pub fn chord_for(&self, action: &ActionRef) -> Option<Chord> {
+        self.bindings
+            .iter()
+            .find(|(_, a)| a == action)
+            .map(|(c, _)| *c)
     }
 
     /// The action bound to a key press, if any. Releases never match.
