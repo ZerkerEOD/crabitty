@@ -4,12 +4,9 @@
 //!
 //! The plugin is the small test service binary (`plugin-rpc-test-service`,
 //! built by `cargo test --workspace --all-features` and by the Windows CI
-//! job before this test). This test executable itself is not used as the
-//! plugin when that binary exists: it links the whole host (DirectWrite,
-//! user32), and on Windows CI it exited inside the AppContainer before
-//! printing anything (a loader failure, presumably user32 initialisation
-//! without access to the runner's window station). Without
-//! the binary this executable is the fallback: started by the supervisor,
+//! job before this test), as in the Linux tests: a plugin-sized program
+//! rather than this executable, which links the whole host. Without the
+//! binary this executable is the fallback: started by the supervisor,
 //! it finds the RPC handles in its environment and [`service_role`] runs
 //! the same test service; every other test returns at once in that
 //! process. Observations are printed on `OBSERVED` lines.

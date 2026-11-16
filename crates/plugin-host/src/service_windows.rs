@@ -57,7 +57,7 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
     GetExitCodeProcess, InitializeProcThreadAttributeList,
     PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
@@ -539,6 +539,12 @@ pub(crate) fn spawn(plan: &LaunchPlan) -> Result<Spawned, ServiceError> {
     // list whose referenced values `handles`, `child_policy`,
     // `lpac_policy` and `caps` are all still in scope); inheritance is
     // limited to the handle list.
+    // DETACHED_PROCESS, not CREATE_NO_WINDOW: with CREATE_NO_WINDOW a
+    // console process gets a console host (conhost.exe) started for it,
+    // which the job's one-process limit and the child-process policy
+    // forbid; on Windows CI the plugin then died in its DLL
+    // initialisation (0xC0000142) before printing anything. The plugin's
+    // standard streams are the pipes above; it needs no console.
     let ok = unsafe {
         CreateProcessW(
             app.as_ptr(),
@@ -549,7 +555,7 @@ pub(crate) fn spawn(plan: &LaunchPlan) -> Result<Spawned, ServiceError> {
             CREATE_SUSPENDED
                 | EXTENDED_STARTUPINFO_PRESENT
                 | CREATE_UNICODE_ENVIRONMENT
-                | CREATE_NO_WINDOW,
+                | DETACHED_PROCESS,
             env.as_ptr().cast(),
             cwd.as_ref().map_or(null(), |c| c.as_ptr()),
             &si.StartupInfo,
