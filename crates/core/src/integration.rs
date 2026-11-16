@@ -124,6 +124,10 @@ pub fn script_files() -> Vec<(String, String)> {
         (format!("bash/{name}.bash"), render(BASH)),
         ("zsh/.zshenv".to_owned(), render(ZSH)),
         (format!("fish/vendor_conf.d/{name}.fish"), render(FISH)),
+        (
+            format!("terminfo/{}.terminfo", hermitty_brand::TERM_NAME),
+            crate::env::TERMINFO_SOURCE.to_owned(),
+        ),
     ]
 }
 

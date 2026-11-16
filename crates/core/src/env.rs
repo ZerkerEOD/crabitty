@@ -255,6 +255,45 @@ pub fn default_term(windows: bool, var: &dyn Fn(&str) -> Option<OsString>) -> &'
     }
 }
 
+/// The `install_terminfo` action (spec 14.1; run on the user's request
+/// only): writes the source into the private directory of spec 7.2 and
+/// runs `tic -x -o ~/.terminfo <file>`. Returns the directory the entry
+/// was compiled into.
+pub fn install_terminfo() -> std::io::Result<PathBuf> {
+    let base = crate::integration::default_base_dir()
+        .ok_or_else(|| std::io::Error::other("no private directory (XDG_RUNTIME_DIR, HOME)"))?;
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute())
+        .ok_or_else(|| std::io::Error::other("HOME is not set"))?;
+    install_terminfo_with(&base, &home, Path::new("tic"))
+}
+
+/// [`install_terminfo`] with its directories and the `tic` program passed
+/// in.
+pub fn install_terminfo_with(base: &Path, home: &Path, tic: &Path) -> std::io::Result<PathBuf> {
+    let dir = crate::integration::materialise(base).map_err(std::io::Error::other)?;
+    let file = dir
+        .join("terminfo")
+        .join(format!("{}.terminfo", hermitty_brand::TERM_NAME));
+    let target = home.join(".terminfo");
+    let out = std::process::Command::new(tic)
+        .arg("-x")
+        .arg("-o")
+        .arg(&target)
+        .arg(&file)
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    if !out.status.success() {
+        return Err(std::io::Error::other(format!(
+            "tic failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(target)
+}
+
 /// Whether ncurses would find the compiled entry `name` (terminfo(5),
 /// "Fetching Compiled Descriptions"): `$TERMINFO`, `~/.terminfo`, each
 /// entry of `$TERMINFO_DIRS` (an empty entry means the system directory),
