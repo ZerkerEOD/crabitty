@@ -24,7 +24,6 @@
 //! plugin can never alter another plugin, the index, the AOT cache or its
 //! own grants.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -56,53 +55,23 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// The platform's directories from the environment (`env` is
-    /// `std::env::var_os` outside tests). Linux and other Unix:
-    /// `$XDG_DATA_HOME/<dir>` (else `~/.local/share/<dir>`),
-    /// `$XDG_STATE_HOME/<dir>` (`~/.local/state`), `$XDG_CACHE_HOME/<dir>`
-    /// (`~/.cache`), and `config_dir` (the directory of the user's config
-    /// file). Windows: `%LOCALAPPDATA%\<dir>\{data,state,cache}`. Relative
-    /// values are ignored, as the XDG specification requires. `None` when
-    /// no base directory can be found.
-    pub fn from_env(
-        env: &dyn Fn(&str) -> Option<OsString>,
-        windows: bool,
-        config_dir: PathBuf,
-        bundled: Option<PathBuf>,
-    ) -> Option<Self> {
-        let dir = hermitty_brand::DIR_NAME;
-        let abs = |name: &str| {
-            env(name)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .filter(|p| is_absolute(p, windows))
-        };
-        if windows {
-            let base = abs("LOCALAPPDATA")?.join(dir);
-            return Some(Self {
-                data: base.join("data"),
-                state: base.join("state"),
-                cache: base.join("cache"),
-                config: config_dir,
-                bundled,
-            });
+    /// The store over the application's directories
+    /// ([`hermitty_config::dirs::AppDirs`], the one resolver every
+    /// executable uses).
+    pub fn from_dirs(d: hermitty_config::dirs::AppDirs) -> Self {
+        Self {
+            data: d.data,
+            state: d.state,
+            cache: d.cache,
+            config: d.config,
+            bundled: d.bundled,
         }
-        let home = abs("HOME");
-        let pick = |var: &str, fallback: &[&str]| {
-            abs(var)
-                .or_else(|| {
-                    home.as_ref()
-                        .map(|h| fallback.iter().fold(h.clone(), |p, s| p.join(s)))
-                })
-                .map(|p| p.join(dir))
-        };
-        Some(Self {
-            data: pick("XDG_DATA_HOME", &[".local", "share"])?,
-            state: pick("XDG_STATE_HOME", &[".local", "state"])?,
-            cache: pick("XDG_CACHE_HOME", &[".cache"])?,
-            config: config_dir,
-            bundled,
-        })
+    }
+
+    /// The store of this user and executable; `None` without a home
+    /// directory.
+    pub fn platform() -> Option<Self> {
+        hermitty_config::dirs::AppDirs::from_env().map(Self::from_dirs)
     }
 
     /// `<data>/plugins`.
@@ -200,6 +169,11 @@ impl Layout {
             .collect()
     }
 
+    /// The registry client's cache (index and downloaded archives).
+    pub fn registry_cache_dir(&self) -> PathBuf {
+        self.cache.join("plugins").join("registry")
+    }
+
     /// Cached copies of installed archives.
     pub fn archive_cache_dir(&self) -> PathBuf {
         self.cache.join("plugins").join("archives")
@@ -231,17 +205,6 @@ impl Layout {
             .chain(self.bundled.as_ref())
             .any(|d| path.starts_with(d))
     }
-}
-
-/// `Path::is_absolute` for the platform under test, not the host.
-fn is_absolute(p: &Path, windows: bool) -> bool {
-    let s = p.to_string_lossy();
-    if !windows {
-        return s.starts_with('/');
-    }
-    let b = s.as_bytes();
-    (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/'))
-        || s.starts_with("\\\\")
 }
 
 /// Why an install step failed.
@@ -425,45 +388,14 @@ mod tests {
     }
 
     #[test]
-    fn layout_from_env() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |k: &str| {
-                pairs
-                    .iter()
-                    .find(|(n, _)| *n == k)
-                    .map(|(_, v)| OsString::from(v))
-            }
-        };
-        let dir = hermitty_brand::DIR_NAME;
-        let l = Layout::from_env(&env(&[("HOME", "/h")]), false, "/cfg".into(), None).unwrap();
-        assert_eq!(l.data, Path::new("/h/.local/share").join(dir));
-        assert_eq!(l.state, Path::new("/h/.local/state").join(dir));
-        assert_eq!(l.cache, Path::new("/h/.cache").join(dir));
-        let l = Layout::from_env(
-            &env(&[
-                ("HOME", "/h"),
-                ("XDG_DATA_HOME", "/x"),
-                ("XDG_CACHE_HOME", "rel"),
-            ]),
-            false,
-            "/cfg".into(),
-            None,
-        )
-        .unwrap();
-        assert_eq!(l.data, Path::new("/x").join(dir));
-        assert_eq!(l.cache, Path::new("/h/.cache").join(dir));
-        assert!(Layout::from_env(&env(&[]), false, "/cfg".into(), None).is_none());
-        let w = Layout::from_env(
-            &env(&[("LOCALAPPDATA", r"C:\Users\u\AppData\Local")]),
-            true,
-            "c".into(),
-            None,
-        )
-        .unwrap();
-        assert!(
-            w.data
-                .to_string_lossy()
-                .starts_with(r"C:\Users\u\AppData\Local")
-        );
+    fn layout_from_the_application_directories() {
+        let env = |k: &str| (k == "HOME").then(|| std::ffi::OsString::from("/h"));
+        let d = hermitty_config::dirs::AppDirs::resolve(false, &env, None).unwrap();
+        let l = Layout::from_dirs(d.clone());
+        assert_eq!(l.data, d.data);
+        assert_eq!(l.state, d.state);
+        assert_eq!(l.cache, d.cache);
+        assert_eq!(l.config, d.config);
+        assert_eq!(l.grants_file(), d.state.join("plugins").join("grants.toml"));
     }
 }

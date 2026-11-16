@@ -303,102 +303,9 @@ pub fn bridge_factory() -> Option<Arc<dyn BridgeFactory>> {
         .clone()
 }
 
-/// The per-user directories the plugin store uses (spec 7.6), from the
-/// environment: Linux `$XDG_DATA_HOME`, `$XDG_STATE_HOME`,
-/// `$XDG_CACHE_HOME` and `$XDG_CONFIG_HOME` (else `~/.local/share`,
-/// `~/.local/state`, `~/.cache`, `~/.config`), each with the brand's
-/// directory name; Windows `%APPDATA%` (data, config) and
-/// `%LOCALAPPDATA%` (state, cache). Relative values are ignored (XDG Base
-/// Directory specification). Bundled plugins: `<exe dir>/plugins` on
-/// Windows, `<prefix>/lib/<dir>/plugins` on Linux (the GUI binary lives in
-/// `<prefix>/lib/<dir>/` or next to the launcher in `<prefix>/bin`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PluginDirs {
-    /// Data.
-    pub data: std::path::PathBuf,
-    /// State.
-    pub state: std::path::PathBuf,
-    /// Cache.
-    pub cache: std::path::PathBuf,
-    /// Config.
-    pub config: std::path::PathBuf,
-    /// Bundled plugins, if a candidate directory exists.
-    pub bundled: Option<std::path::PathBuf>,
-}
-
-impl PluginDirs {
-    /// For this user and executable; `None` without a home directory.
-    pub fn from_env() -> Option<Self> {
-        let exe = std::env::current_exe().ok();
-        Self::resolve(cfg!(windows), &|k| std::env::var_os(k), exe.as_deref())
-    }
-
-    /// [`from_env`](Self::from_env) with the environment and executable
-    /// given (tests).
-    pub fn resolve(
-        windows: bool,
-        env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
-        exe: Option<&std::path::Path>,
-    ) -> Option<Self> {
-        use std::path::PathBuf;
-        let abs = |k: &str| {
-            env(k)
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .filter(|p| {
-                    if windows {
-                        let s = p.to_string_lossy();
-                        let b = s.as_bytes();
-                        (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':')
-                            || s.starts_with("\\\\")
-                    } else {
-                        p.is_absolute()
-                    }
-                })
-        };
-        let dir = hermitty_brand::DIR_NAME;
-        let (data, state, cache, config) = if windows {
-            let roaming = abs("APPDATA")?;
-            let local = abs("LOCALAPPDATA").unwrap_or_else(|| roaming.clone());
-            (
-                roaming.join(dir),
-                local.join(dir).join("state"),
-                local.join(dir),
-                roaming.join(dir),
-            )
-        } else {
-            let home = abs("HOME");
-            let base =
-                |var: &str, rel: &str| abs(var).or_else(|| home.as_ref().map(|h| h.join(rel)));
-            (
-                base("XDG_DATA_HOME", ".local/share")?.join(dir),
-                base("XDG_STATE_HOME", ".local/state")?.join(dir),
-                base("XDG_CACHE_HOME", ".cache")?.join(dir),
-                base("XDG_CONFIG_HOME", ".config")?.join(dir),
-            )
-        };
-        let bundled = exe.and_then(std::path::Path::parent).and_then(|bin| {
-            let candidates = if windows {
-                vec![bin.join("plugins")]
-            } else {
-                vec![
-                    bin.join("plugins"),
-                    bin.parent()
-                        .map(|p| p.join("lib").join(dir).join("plugins"))
-                        .unwrap_or_default(),
-                ]
-            };
-            candidates.into_iter().find(|c| c.is_dir())
-        });
-        Some(Self {
-            data,
-            state,
-            cache,
-            config,
-            bundled,
-        })
-    }
-}
+/// Where the plugin store lives: the application's directories, resolved
+/// in one place for the GUI, the tool and the store (plugins spec 7.6).
+pub use hermitty_config::dirs::AppDirs as PluginDirs;
 
 /// Menu location of a contribution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1055,53 +962,6 @@ impl PluginBridge for NullBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsString;
-    use std::path::{Path, PathBuf};
-
-    #[test]
-    fn plugin_dirs_follow_the_platform_rules() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |k: &str| {
-                pairs
-                    .iter()
-                    .find(|(n, _)| *n == k)
-                    .map(|(_, v)| OsString::from(*v))
-            }
-        };
-        let dir = hermitty_brand::DIR_NAME;
-        let linux = PluginDirs::resolve(
-            false,
-            &env(&[
-                ("HOME", "/h"),
-                ("XDG_CACHE_HOME", "/c"),
-                ("XDG_DATA_HOME", "rel"),
-            ]),
-            None,
-        )
-        .unwrap();
-        assert_eq!(linux.cache, PathBuf::from("/c").join(dir));
-        assert_eq!(
-            linux.data,
-            Path::new("/h/.local/share").join(dir),
-            "relative ignored"
-        );
-        assert_eq!(linux.state, Path::new("/h/.local/state").join(dir));
-        assert_eq!(linux.config, Path::new("/h/.config").join(dir));
-        assert_eq!(linux.bundled, None);
-        assert_eq!(PluginDirs::resolve(false, &env(&[]), None), None);
-        let win = PluginDirs::resolve(
-            true,
-            &env(&[("APPDATA", r"C:\R"), ("LOCALAPPDATA", r"C:\L")]),
-            None,
-        )
-        .unwrap();
-        assert_eq!(win.data, PathBuf::from(r"C:\R").join(dir));
-        assert_eq!(win.cache, PathBuf::from(r"C:\L").join(dir));
-        assert_eq!(
-            PluginDirs::resolve(true, &env(&[("APPDATA", "rel")]), None),
-            None
-        );
-    }
 
     #[test]
     fn bounded_output_drops_and_counts() {

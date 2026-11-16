@@ -1,0 +1,104 @@
+//! The plugin host as the GUI (Linux) and the Windows shell create it
+//! (plugins spec 4.1, 7.6, 9.1): one [`BridgeFactory`] for both, so both
+//! find the store where the `+plugin` tool installs (`Layout::platform`, the
+//! one directory resolver) and get the same services.
+//!
+//! Installing the factory runs no plugin code; the core asks it for a host
+//! only after the first frame and only with `plugins.enabled`.
+
+use std::sync::Arc;
+
+use hermitty_core::plugins::{BridgeFactory, NullBridge, PluginBridge, PluginsConfig};
+use hermitty_plugin_package::store::Layout;
+
+use crate::bridge::{HostOptions, PluginHost};
+use crate::env::HostServices;
+use crate::seams::{ClipboardSource, Compiler};
+
+type LayoutFn = dyn Fn() -> Option<Layout> + Send + Sync;
+
+/// Creates the process's plugin host.
+#[derive(Clone)]
+pub struct PlatformFactory {
+    layout: Arc<LayoutFn>,
+    clipboard: Option<Arc<dyn ClipboardSource>>,
+    compiler: Option<Arc<dyn Compiler>>,
+}
+
+impl std::fmt::Debug for PlatformFactory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlatformFactory").finish_non_exhaustive()
+    }
+}
+
+impl Default for PlatformFactory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PlatformFactory {
+    /// The store of this user (`Layout::platform`) with the default
+    /// services.
+    pub fn new() -> Self {
+        Self {
+            layout: Arc::new(Layout::platform),
+            clipboard: None,
+            compiler: None,
+        }
+    }
+
+    /// Uses `layout` instead of resolving the store from the environment
+    /// (tests resolve it with the same resolver from a given environment).
+    #[must_use]
+    pub fn with_layout(mut self, layout: Layout) -> Self {
+        self.layout = Arc::new(move || Some(layout.clone()));
+        self
+    }
+
+    /// Clipboard reads for `clipboard.read` (the shell's clipboard).
+    #[must_use]
+    pub fn with_clipboard(mut self, clipboard: Arc<dyn ClipboardSource>) -> Self {
+        self.clipboard = Some(clipboard);
+        self
+    }
+
+    /// The AOT compiler (default: the plugin tool next to the executable).
+    #[must_use]
+    pub fn with_compiler(mut self, compiler: Arc<dyn Compiler>) -> Self {
+        self.compiler = Some(compiler);
+        self
+    }
+
+    /// The services the host gets for `layout`.
+    pub fn services(&self, layout: &Layout) -> HostServices {
+        let _ = layout;
+        let mut s = HostServices::default();
+        if let Some(c) = &self.clipboard {
+            s.clipboard = c.clone();
+        }
+        if let Some(c) = &self.compiler {
+            s.compiler = c.clone();
+        }
+        s
+    }
+
+    /// The host itself (not yet started), or `None` without a store.
+    pub fn host(&self, config: &PluginsConfig) -> Option<PluginHost> {
+        let layout = (self.layout)()?;
+        let services = self.services(&layout);
+        let mut options = HostOptions::new(layout, config.plugins.clone());
+        options.services = services;
+        Some(PluginHost::new(options))
+    }
+}
+
+impl BridgeFactory for PlatformFactory {
+    fn create(&self, config: &PluginsConfig) -> Box<dyn PluginBridge> {
+        match self.host(config) {
+            Some(h) => Box::new(h),
+            // No home directory: no plugin store, no plugins.
+            None => Box::new(NullBridge::default()),
+        }
+    }
+}

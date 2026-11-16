@@ -11,6 +11,8 @@ publish.workspace = true
 [dependencies]
 hermitty-brand = { version = "0.0.0", path = "../brand" }
 hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
+# The one resolver of the application's directories (plugins spec 7.6).
+hermitty-config = { version = "0.0.0", path = "../config" }
 # Minisign signature verification (Ed25519 over BLAKE2b-512, trusted
 # comment covered by the global signature). MIT, no dependencies.
 minisign-verify = "0.3.0"

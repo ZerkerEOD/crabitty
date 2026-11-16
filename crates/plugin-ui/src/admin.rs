@@ -60,25 +60,11 @@ impl GrantsFile {
         Self { path }
     }
 
-    /// `<state>/<dir>/plugins/grants.toml`: `$XDG_STATE_HOME` (else
-    /// `~/.local/state`) on Unix, `%LOCALAPPDATA%\<dir>\state` on Windows.
-    /// The installer writes the same file (plugins spec 7.6).
+    /// The grants file of the plugin store (`Layout::grants_file` of
+    /// `Layout::platform`, the resolver the installer and the host use;
+    /// plugins spec 7.6).
     pub fn default_path() -> Option<PathBuf> {
-        let dir = hermitty_brand::DIR_NAME;
-        let abs = |v: &str| {
-            std::env::var_os(v)
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-        };
-        let state = if cfg!(windows) {
-            abs("LOCALAPPDATA")?.join(dir).join("state")
-        } else {
-            match abs("XDG_STATE_HOME") {
-                Some(s) => s.join(dir),
-                None => abs("HOME")?.join(".local").join("state").join(dir),
-            }
-        };
-        Some(state.join("plugins").join("grants.toml"))
+        hermitty_plugin_package::store::Layout::platform().map(|l| l.grants_file())
     }
 
     /// The path.

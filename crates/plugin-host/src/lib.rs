@@ -38,6 +38,7 @@ pub mod indexio;
 pub mod limits;
 pub mod net;
 pub mod order;
+pub mod platform;
 pub mod pluginlog;
 pub mod runtime;
 pub mod sanitize;

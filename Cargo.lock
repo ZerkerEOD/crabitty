@@ -1662,6 +1662,7 @@ dependencies = [
  "ed25519-dalek",
  "flate2",
  "hermitty-brand",
+ "hermitty-config",
  "hermitty-plugin-api",
  "minisign-verify",
  "semver",
@@ -1735,6 +1736,7 @@ version = "0.0.0"
 dependencies = [
  "hermitty-brand",
  "hermitty-config",
+ "hermitty-core",
  "hermitty-plugin-api",
  "hermitty-plugin-host",
  "hermitty-plugin-package",

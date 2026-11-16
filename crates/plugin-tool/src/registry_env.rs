@@ -3,10 +3,8 @@
 //! and the client itself.
 //!
 //! The directories follow the plugin layout (plugins spec 7.6, plugin-package
-//! `store::Layout`): `<state>/plugins/` and `<cache>/plugins/registry/`.
-//! Integration note: when the package work package adds a platform
-//! `Layout` constructor, [`store`] should use it instead of resolving the
-//! directories here.
+//! `store::Layout::platform`, the one resolver): `<state>/plugins/` and
+//! `<cache>/plugins/registry/`.
 
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -45,29 +43,12 @@ pub fn config_dir() -> Option<PathBuf> {
     sources().user?.parent().map(PathBuf::from)
 }
 
-fn abs_env(name: &str) -> Option<PathBuf> {
-    std::env::var_os(name)
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-}
-
 /// The client's directories, or `None` when no home directory is known.
 pub fn store() -> Option<Store> {
-    let dir = hermitty_brand::DIR_NAME;
-    let (state, cache) = if cfg!(windows) {
-        let base = abs_env("LOCALAPPDATA")?.join(dir);
-        (base.join("state"), base.join("cache"))
-    } else {
-        let home = abs_env("HOME");
-        let state =
-            abs_env("XDG_STATE_HOME").or_else(|| home.as_ref().map(|h| h.join(".local/state")))?;
-        let cache =
-            abs_env("XDG_CACHE_HOME").or_else(|| home.as_ref().map(|h| h.join(".cache")))?;
-        (state.join(dir), cache.join(dir))
-    };
+    let layout = hermitty_plugin_package::store::Layout::platform()?;
     Some(Store {
-        state_dir: state.join("plugins"),
-        cache_dir: cache.join("plugins").join("registry"),
+        state_dir: layout.state_dir(),
+        cache_dir: layout.registry_cache_dir(),
     })
 }
 

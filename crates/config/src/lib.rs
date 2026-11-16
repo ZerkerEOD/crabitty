@@ -20,6 +20,7 @@ mod action_ref;
 mod cache;
 mod color;
 mod diff;
+pub mod dirs;
 pub mod edit;
 #[cfg(test)]
 mod fuzz;
