@@ -952,8 +952,13 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
             if scaled_up.is_ok() {
                 let scaled = wait(patient(5), || (scale_of(&shell) - 1.25).abs() < 0.01).await;
                 settle(&shell, Duration::from_millis(300), Duration::from_secs(3)).await;
+                // Only a surface really at 1.25 is worth a screenshot (a
+                // compositor without fractional scaling shrinks the
+                // logical size instead).
                 say(&lines, "caption_125", scaled);
-                check_frame(&shell, &plan, &lines, "caption_125").await;
+                if scaled {
+                    check_frame(&shell, &plan, &lines, "caption_125").await;
+                }
                 let _ = tool("wlr-randr", &[output[0], output[1], output[2], "1"]).await;
                 wait(patient(5), || (scale_of(&shell) - 1.0).abs() < 0.01).await;
                 settle(&shell, Duration::from_millis(300), Duration::from_secs(3)).await;
