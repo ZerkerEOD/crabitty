@@ -1,8 +1,9 @@
 //! Startup stage times the shell observes (renderer spec section 12).
 //!
 //! The marks also go to `hermitty_core::trace` (the versioned trace of ADR
-//! 0117); these copies exist so the smoke tests can report the split
-//! without depending on the trace writer.
+//! 0117, written with `--startup-trace`); these copies exist only so the
+//! smoke-test driver can report the split. Nothing is printed in normal
+//! runs.
 
 use std::fmt::Write as _;
 use std::time::Instant;
@@ -29,6 +30,8 @@ pub(crate) struct Stages {
     pub pty_spawned: Option<Instant>,
     /// `gtk::init` returned.
     pub toolkit_init: Option<Instant>,
+    /// Primary font loaded and `TerminalWindow` built.
+    pub fonts_ready: Option<Instant>,
     /// Window, area and controllers built.
     pub window_built: Option<Instant>,
     /// The window was presented (`gtk_window_present` returned).
@@ -41,6 +44,8 @@ pub(crate) struct Stages {
     pub first_frame_submitted: Option<Instant>,
     /// First frame on screen.
     pub first_frame_presented: Option<(Instant, PresentSource)>,
+    /// First frame with program output on screen.
+    pub first_content_presented: Option<(Instant, PresentSource)>,
 }
 
 impl Stages {
@@ -79,20 +84,26 @@ impl Stages {
         };
         line("pty_spawned", self.pty_spawned, "");
         line("toolkit_init", self.toolkit_init, "");
+        line("fonts_ready", self.fonts_ready, "");
         line("window_built", self.window_built, "");
         line("window_presented", self.window_presented, "");
         line("gl_context", self.gl_context, "");
         line("window_realized", self.window_realized, "");
         line("first_frame_submitted", self.first_frame_submitted, "");
-        if let Some((t, src)) = self.first_frame_presented {
-            line(
-                "first_frame_presented",
-                Some(t),
-                match src {
-                    PresentSource::Feedback => " feedback",
-                    PresentSource::Swap => " swap",
-                },
-            );
+        for (name, p) in [
+            ("first_frame_presented", self.first_frame_presented),
+            ("first_content_presented", self.first_content_presented),
+        ] {
+            if let Some((t, src)) = p {
+                line(
+                    name,
+                    Some(t),
+                    match src {
+                        PresentSource::Feedback => " feedback",
+                        PresentSource::Swap => " swap",
+                    },
+                );
+            }
         }
         out
     }

@@ -638,7 +638,10 @@ mod tests {
         assert!(pane.had_output() && pane.is_dirty());
         {
             let t = pane.lock();
-            assert_eq!(t.grid().active_row(0).unwrap().text().trim_end(), "cannot start");
+            assert_eq!(
+                t.grid().active_row(0).unwrap().text().trim_end(),
+                "cannot start"
+            );
             assert_eq!(t.grid().active_row(1).unwrap().text().trim_end(), "second");
         }
         let events: Vec<_> = std::iter::from_fn(|| pane.try_event()).collect();

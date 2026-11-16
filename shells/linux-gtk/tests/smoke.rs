@@ -1,20 +1,25 @@
-//! Window smoke tests (renderer spec section 13.5), each in an isolated
-//! display so nothing opens on the user's session:
+//! Window smoke tests (renderer spec sections 13.4 and 13.5), each in an
+//! isolated display so nothing opens on the user's session:
 //!
-//! - X11: `xvfb-run` (a private Xvfb server);
+//! - X11: `xvfb-run` (a private Xvfb server; Mesa llvmpipe);
 //! - Wayland: `cage` with `WLR_BACKENDS=headless` (a private wlroots
 //!   compositor without outputs on any real screen).
 //!
 //! Each test re-runs this test binary as the child (`smoke_child`, which
 //! does nothing unless `SMOKE_CHILD=1`) inside the display, with
 //! `WAYLAND_DISPLAY`, `DISPLAY` and the compositor instance variables of
-//! the parent session removed. Tests skip, with a message on standard
-//! error, where the display tools are missing (hosted CI installs its own).
+//! the parent session removed, and with `HOME` and the XDG directories in
+//! a fresh temporary directory (htop and btop write their configuration
+//! there, and the startup cache goes there). Tests skip, with a message on
+//! standard error, where the display tools or the programs are missing.
+//!
+//! `SMOKE_SHOT_DIR`, when set, receives PNG screenshots of the read-backs.
 
 #![cfg(target_os = "linux")]
 
 use std::io::Read;
-use std::path::Path;
+use std::os::unix::process::CommandExt as _;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -60,18 +65,72 @@ impl Run {
             Some(l[at + prefix.len()..].trim_end().to_owned())
         })
     }
+
+    fn want(&self, key: &str) -> String {
+        self.line(key)
+            .unwrap_or_else(|| panic!("no `smoke {key}` line"))
+    }
+
+    /// Checks a `frame_<name>` line: a non-blank read-back whose cells
+    /// match the grid (at most 1% of the judged cells, the cursor and
+    /// anti-aliasing at cell edges aside).
+    fn frame_ok(&self, name: &str) {
+        let l = self.want(&format!("frame_{name}"));
+        let field = |k: &str| -> usize {
+            l.split_whitespace()
+                .find_map(|w| w.strip_prefix(k))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or_else(|| panic!("{k} in {l}"))
+        };
+        let (colours, judged, bad) = (field("colours="), field("judged="), field("mismatched="));
+        assert!(colours >= 2, "{name}: blank read-back: {l}");
+        assert!(judged >= 100, "{name}: too few cells judged: {l}");
+        assert!(
+            bad * 100 <= judged,
+            "{name}: frame does not match the grid: {l}"
+        );
+    }
 }
 
 /// One display at a time: `xvfb-run -a` picks its display number racily,
 /// so two concurrent runs can share one server and kill each other's.
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+fn scratch(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("shell-gtk-smoke-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("scratch dir");
+    d
+}
+
+const XVFB: &[&str] = &["xvfb-run", "-a", "-s", "-screen 0 1280x800x24"];
+const CAGE: &[&str] = &["cage", "--"];
+
+fn x11_env() -> Vec<(&'static str, String)> {
+    vec![("GDK_BACKEND", "x11".into()), ("SMOKE_KIND", "x11".into())]
+}
+
+fn wayland_env() -> Vec<(&'static str, String)> {
+    vec![
+        ("WLR_BACKENDS", "headless".into()),
+        ("WLR_LIBINPUT_NO_DEVICES", "1".into()),
+        ("GDK_BACKEND", "wayland".into()),
+        ("SMOKE_KIND", "wayland".into()),
+    ]
+}
+
 /// Runs `wrapper... <this test binary> smoke_child` with `env`.
-fn run_child(wrapper: &[&str], env: &[(&str, &str)]) -> Run {
+fn run_child(name: &str, wrapper: &[&str], env: &[(&str, String)]) -> Run {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = scratch(name);
+    let config = dir.join("config.toml");
+    std::fs::write(&config, "[cursor]\nblink = false\n").expect("config");
     let exe = std::env::current_exe().expect("test binary path");
     let mut cmd = Command::new(wrapper[0]);
-    cmd.args(&wrapper[1..])
+    // Own process group, so a timeout kills the display server and the
+    // child too (they hold the output pipes open).
+    cmd.process_group(0)
+        .args(&wrapper[1..])
         .arg(exe)
         .args(["--exact", "smoke_child", "--nocapture", "--test-threads=1"])
         .stdin(Stdio::null())
@@ -86,14 +145,35 @@ fn run_child(wrapper: &[&str], env: &[(&str, &str)]) -> Run {
         "SWAYSOCK",
         "XAUTHORITY",
         "GDK_BACKEND",
+        "XDG_SESSION_TYPE",
+        "DBUS_SESSION_BUS_ADDRESS",
     ] {
         cmd.env_remove(k);
+    }
+    for (k, sub) in [
+        ("HOME", "home"),
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_STATE_HOME", "state"),
+    ] {
+        let d = dir.join(sub);
+        let _ = std::fs::create_dir_all(&d);
+        cmd.env(k, d);
     }
     // Start-up rule 1 of ADR 0109 (the child is a test thread, so the
     // shell's own pre-thread `set_var` is not used here).
     cmd.env("GSK_RENDERER", "gl")
         .env("GDK_DISABLE", "vulkan")
-        .env("SMOKE_CHILD", "1");
+        .env("SMOKE_CHILD", "1")
+        .env("SMOKE_CONFIG", &config)
+        .env("LANG", "C.UTF-8")
+        .env("LC_ALL", "C.UTF-8");
+    if let Some(shots) = std::env::var_os("SMOKE_SHOT_DIR") {
+        let d = PathBuf::from(shots).join(name);
+        let _ = std::fs::create_dir_all(&d);
+        cmd.env("SMOKE_SHOTS", d);
+    }
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -115,7 +195,10 @@ fn run_child(wrapper: &[&str], env: &[(&str, &str)]) -> Run {
         if let Some(st) = child.try_wait().expect("wait") {
             break Some(st);
         }
-        if start.elapsed() > Duration::from_secs(90) {
+        if start.elapsed() > Duration::from_secs(180) {
+            let _ = Command::new("kill")
+                .args(["-KILL", "--", &format!("-{}", child.id())])
+                .status();
             let _ = child.kill();
             let _ = child.wait();
             break None;
@@ -128,9 +211,10 @@ fn run_child(wrapper: &[&str], env: &[(&str, &str)]) -> Run {
         stderr: e.join().unwrap_or_default(),
     };
     eprintln!(
-        "--- child stdout ---\n{}\n--- child stderr ---\n{}\n--- status {status:?}",
+        "--- {name} child stdout ---\n{}\n--- child stderr ---\n{}\n--- status {status:?}",
         run.stdout, run.stderr
     );
+    let _ = std::fs::remove_dir_all(&dir);
     run
 }
 
@@ -148,173 +232,219 @@ fn toolkit_warnings(stderr: &str) -> Vec<&str> {
 
 fn check_common(run: &Run) {
     assert!(run.ok, "child failed");
-    let gl = run.line("gl").expect("GL context line");
-    assert!(!gl.is_empty());
-    let colours: usize = run
-        .line("readback_colours")
-        .expect("read-back")
-        .parse()
-        .expect("colour count");
-    assert!(colours >= 2, "frame read back blank ({colours} colours)");
-    assert_eq!(
-        run.line("readback_found").as_deref(),
-        Some("[true, true, true]"),
-        "placeholder colours (background, block, strip) in the read-back"
-    );
-    let resized = run.line("resized").expect("resize observed");
-    assert!(resized.contains("viewport"), "{resized}");
-    assert!(run.line("readback_after").is_some());
-    assert_eq!(
-        run.line("clipboard").as_deref(),
-        Some(
-            "[(ClipboardToken(0), Some(\"smoke Clipboard \u{e9}\")), \
-             (ClipboardToken(1), Some(\"smoke Primary \u{e9}\"))]"
-        ),
-        "clipboard and primary round trip"
-    );
-    assert!(run.line("closing").is_some(), "closed cleanly");
+    assert!(!run.want("gl").is_empty());
     assert!(
         run.stdout.contains("stage first_frame_presented"),
         "presentation recorded"
     );
+    assert!(run.line("exiting").is_some(), "scenario finished");
     let warnings = toolkit_warnings(&run.stderr);
     assert!(warnings.is_empty(), "toolkit warnings: {warnings:#?}");
 }
 
-#[test]
-fn window_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "xprop"]) {
-        return;
-    }
-    let run = run_child(
-        &["xvfb-run", "-a", "-s", "-screen 0 1280x800x24"],
-        &[
-            ("GDK_BACKEND", "x11"),
-            ("SMOKE_KIND", "x11"),
-            ("SMOKE_INPUT", "1"),
-        ],
+fn check_shell(run: &Run, wayland: bool) {
+    check_common(run);
+    assert_eq!(run.want("prompt"), "true");
+    run.frame_ok("prompt");
+    assert_eq!(run.want("typed"), "true", "typed keys reached the shell");
+    assert_eq!(run.want("title_osc2"), "true");
+    assert_eq!(run.want("title_osc0"), "true");
+    run.frame_ok("colour_emoji");
+    assert_eq!(run.want("primary"), "Some(\"clip-42-board\")");
+    assert_eq!(run.want("clipboard"), "Some(\"clip-42-board\")");
+    assert_eq!(run.want("paste"), "true", "paste round trip");
+    let reload = run.want("reload_colour");
+    assert!(!reload.contains("applied_after_ms=None"), "{reload}");
+    assert!(run.want("reload_font").starts_with("true"));
+    assert!(run.want("resized").contains("grid="));
+    assert!(run.want("stty_size").starts_with("true"), "SIGWINCH size");
+    run.frame_ok("after_resize");
+    assert_eq!(
+        run.want("closed_by_exit"),
+        "Some(Some(ExitStatus { code: Some(0), signal: None }))",
+        "the shell's exit closed the window"
     );
-    check_common(&run);
-    let class = run.line("wm_class").expect("WM_CLASS read");
-    assert!(
-        class.contains(&format!("\"{}\"", hermitty_brand::APP_ID)),
-        "WM_CLASS {class}"
-    );
-    let keys = run.line("keys").expect("keys typed");
-    for want in [
-        "Press/Char('a')/Some(KeyA)/mods=0/text=\"a\"",
-        "text=\"A\"",
-        "Named(Tab)",
-        "Named(F(5))",
-        "Named(Keypad(Enter))",
-        "Named(Escape)",
-        "Some(KeyC)/mods=4",
-    ] {
-        assert!(keys.contains(want), "{want} missing from {keys}");
+    if wayland {
+        // GtkGLArea's framebuffer follows GTK's surface scale exactly:
+        // viewport = ceil(logical x surface scale).
+        let scaled = run.want("scaled");
+        let field = |name: &str| -> String {
+            scaled
+                .split_whitespace()
+                .find_map(|w| w.strip_prefix(name))
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let scale: f64 = field("surface_scale=").parse().expect("surface scale");
+        let (lw, lh) = field("logical=")
+            .split_once('x')
+            .map(|(w, h)| (w.parse::<f64>().unwrap(), h.parse::<f64>().unwrap()))
+            .expect("logical size");
+        let want = format!(
+            "viewport=[0, 0, {}, {}]",
+            (lw * scale).ceil(),
+            (lh * scale).ceil()
+        );
+        assert!(scaled.contains(&want), "{want}: {scaled}");
+        run.frame_ok("scaled");
     }
 }
 
 #[test]
-fn window_under_headless_cage() {
-    if skip_unless(&["cage", "wlr-randr"]) {
+fn shell_session_under_xvfb() {
+    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "xprop", "sh"]) {
         return;
     }
-    let run = run_child(
-        &["cage", "--"],
-        &[
-            ("WLR_BACKENDS", "headless"),
-            ("WLR_LIBINPUT_NO_DEVICES", "1"),
-            ("GDK_BACKEND", "wayland"),
-            ("SMOKE_KIND", "wayland"),
-            ("SMOKE_SCALE", "1.25"),
-        ],
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "shell".into()));
+    let run = run_child("shell-x11", XVFB, &env);
+    check_shell(&run, false);
+    let class = run.want("wm_class");
+    assert!(
+        class.contains(&format!("\"{}\"", hermitty_brand::APP_ID)),
+        "WM_CLASS {class}"
     );
-    check_common(&run);
+}
+
+#[test]
+fn shell_session_under_headless_cage() {
+    if skip_unless(&["cage", "wlr-randr", "sh"]) {
+        return;
+    }
+    let mut env = wayland_env();
+    env.push(("SMOKE_SCENARIO", "shell".into()));
+    env.push(("SMOKE_SCALE", "1.25".into()));
+    let run = run_child("shell-wayland", CAGE, &env);
+    check_shell(&run, true);
     assert!(
         run.stdout.contains("feedback"),
         "presentation time from wp_presentation"
     );
-    // GtkGLArea's framebuffer follows GTK's surface scale exactly:
-    // viewport = ceil(logical x surface scale).
-    let scaled = run.line("scaled").expect("scale change observed");
-    let field = |name: &str| -> String {
-        scaled
-            .split_whitespace()
-            .find_map(|w| w.strip_prefix(name))
-            .unwrap_or_default()
-            .to_owned()
+}
+
+fn app(name: &str, wayland: bool) {
+    let tools: &[&str] = if wayland {
+        &["cage", "wlr-randr"]
+    } else {
+        &["xvfb-run", "Xvfb", "xdotool"]
     };
-    let scale: f64 = field("surface_scale=").parse().expect("surface scale");
-    let (lw, lh) = field("logical=")
-        .split_once('x')
-        .map(|(w, h)| (w.parse::<f64>().unwrap(), h.parse::<f64>().unwrap()))
-        .expect("logical size");
-    let want = format!(
-        "viewport=[0, 0, {}, {}]",
-        (lw * scale).ceil(),
-        (lh * scale).ceil()
+    if skip_unless(tools) || skip_unless(&[name]) {
+        return;
+    }
+    let mut env = if wayland { wayland_env() } else { x11_env() };
+    env.push(("SMOKE_SCENARIO", "app".into()));
+    env.push(("SMOKE_APP", name.into()));
+    let kind = if wayland { "wayland" } else { "x11" };
+    let run = run_child(
+        &format!("{name}-{kind}"),
+        if wayland { CAGE } else { XVFB },
+        &env,
     );
+    check_common(&run);
+    assert_eq!(run.want("app_started"), "true", "{name} drew its screen");
+    run.frame_ok(name);
+    assert!(run.want("resized").contains("grid="));
+    assert_eq!(
+        run.want("app_redrawn"),
+        "true",
+        "{name} redrew after resize"
+    );
+    run.frame_ok(&format!("{name}_resized"));
+    match name {
+        "vim" => {
+            let tildes: usize = run.want("app_tildes").parse().unwrap();
+            assert!(tildes >= 10, "vim's empty-buffer lines: {tildes}");
+        }
+        "btop" => assert_eq!(run.want("app_box"), "true", "btop's box corners"),
+        _ => {}
+    }
     assert!(
-        scaled.contains(&want),
-        "framebuffer does not follow the surface scale ({want}): {scaled}"
+        run.want("closed_by_exit")
+            .starts_with("Some(Some(ExitStatus { code: Some(0)"),
+        "{name} quit and the window closed"
     );
-    assert!(run.line("fractional").is_some());
+}
+
+#[test]
+fn vim_under_xvfb() {
+    app("vim", false);
+}
+
+#[test]
+fn vim_under_headless_cage() {
+    app("vim", true);
+}
+
+#[test]
+fn htop_under_xvfb() {
+    app("htop", false);
+}
+
+#[test]
+fn htop_under_headless_cage() {
+    app("htop", true);
+}
+
+#[test]
+fn btop_under_xvfb() {
+    app("btop", false);
+}
+
+#[test]
+fn btop_under_headless_cage() {
+    app("btop", true);
+}
+
+fn check_spawn_fail(run: &Run) {
+    check_common(run);
+    assert_eq!(run.want("error_text"), "true", "{}", run.want("error_rows"));
+    assert!(
+        run.want("error_rows")
+            .contains("/nonexistent/smoke-program")
+    );
+    assert!(run.want("banner").contains("Press a key to close"));
+    run.frame_ok("spawn_fail");
+    assert_eq!(run.want("closed_by_exit"), "Some(None)", "a key closed it");
+}
+
+#[test]
+fn spawn_failure_under_xvfb() {
+    if skip_unless(&["xvfb-run", "Xvfb", "xdotool"]) {
+        return;
+    }
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "spawn_fail".into()));
+    check_spawn_fail(&run_child("spawn-x11", XVFB, &env));
 }
 
 /// The GLX path of the GL loader (`glXGetProcAddressARB`) and a desktop GL
 /// core context: GTK falls back to GLX on X11 when EGL is disabled.
 #[test]
-fn window_under_xvfb_glx() {
-    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "xprop"]) {
+fn spawn_failure_under_xvfb_glx() {
+    if skip_unless(&["xvfb-run", "Xvfb", "xdotool"]) {
         return;
     }
-    let run = run_child(
-        &["xvfb-run", "-a", "-s", "-screen 0 1280x800x24"],
-        &[
-            ("GDK_BACKEND", "x11"),
-            ("GDK_DISABLE", "vulkan,egl"),
-            ("SMOKE_KIND", "x11"),
-        ],
-    );
-    check_common(&run);
-    let gl = run.line("gl").unwrap_or_default();
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "spawn_fail".into()));
+    env.push(("GDK_DISABLE", "vulkan,egl".into()));
+    let run = run_child("spawn-glx", XVFB, &env);
+    check_spawn_fail(&run);
+    let gl = run.want("gl");
     assert!(gl.contains("GdkX11GLContextGLX"), "{gl}");
 }
 
-/// Protocol-level checks on Wayland: the `xdg_toplevel` app id, and what
-/// GTK does with a fractional scale (logged by libwayland with
-/// `WAYLAND_DEBUG=client`; the log is printed for the record).
+/// Protocol-level checks on Wayland: the `xdg_toplevel` app id (logged by
+/// libwayland with `WAYLAND_DEBUG=client`).
 #[test]
-fn wayland_app_id_and_fractional_protocol() {
-    if skip_unless(&["cage", "wlr-randr"]) {
+fn spawn_failure_under_headless_cage_and_app_id() {
+    if skip_unless(&["cage"]) {
         return;
     }
-    let run = run_child(
-        &["cage", "--"],
-        &[
-            ("WLR_BACKENDS", "headless"),
-            ("WLR_LIBINPUT_NO_DEVICES", "1"),
-            ("GDK_BACKEND", "wayland"),
-            ("SMOKE_KIND", "wayland"),
-            ("SMOKE_SCALE", "1.25"),
-            ("WAYLAND_DEBUG", "client"),
-        ],
-    );
-    assert!(run.ok, "child failed");
+    let mut env = wayland_env();
+    env.push(("SMOKE_SCENARIO", "spawn_fail".into()));
+    env.push(("WAYLAND_DEBUG", "client".into()));
+    let run = run_child("spawn-wayland", CAGE, &env);
+    check_spawn_fail(&run);
     let app_id = format!("set_app_id(\"{}\")", hermitty_brand::APP_ID);
     assert!(run.stderr.contains(&app_id), "{app_id} not sent");
-    // For the record: whether the compositor offers fractional scaling,
-    // and what GTK asked of wp_viewport.
-    let fractional = run
-        .stderr
-        .lines()
-        .any(|l| l.contains("global(") && l.contains("wp_fractional_scale_manager_v1"));
-    eprintln!("compositor offers wp_fractional_scale_manager_v1: {fractional}");
-    for l in run.stderr.lines().filter(|l| {
-        l.contains("preferred_buffer_scale")
-            || l.contains("set_destination")
-            || l.contains("preferred_scale(")
-    }) {
-        eprintln!("protocol: {l}");
-    }
 }

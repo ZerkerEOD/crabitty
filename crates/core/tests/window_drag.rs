@@ -94,7 +94,8 @@ fn selection_autoscrolls_past_the_top_and_bottom_edges() {
     let sel = h.window.selection_text().unwrap();
     assert!(sel.lines().count() >= 4, "{sel:?}");
     // A wake before the next step is due does nothing.
-    h.window.on_wake(&mut h.host, now - Duration::from_millis(1));
+    h.window
+        .on_wake(&mut h.host, now - Duration::from_millis(1));
     assert_eq!(h.window.scroll_back(), 3);
     // Back inside the grid: autoscroll stops.
     mouse(&mut h, MouseInputKind::Motion, x, y);

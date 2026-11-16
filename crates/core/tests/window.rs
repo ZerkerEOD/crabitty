@@ -553,14 +553,35 @@ fn cursor_blinks_only_when_enabled_and_asked() {
     let mut c = config();
     c.cursor.blink = true;
     c.cursor.blink_interval_ms = 100;
-    assert!(blink_timer(c.clone(), b"").is_some(), "not chosen: configured blink");
-    assert!(blink_timer(c.clone(), b"\x1b[2 q").is_none(), "steady block chosen");
-    assert!(blink_timer(c.clone(), b"\x1b[6 q").is_none(), "steady bar chosen");
-    assert!(blink_timer(c.clone(), b"\x1b[1 q").is_some(), "blinking block chosen");
-    assert!(blink_timer(c.clone(), b"\x1b[2 q\x1b[0 q").is_some(), "DECSCUSR 0");
+    assert!(
+        blink_timer(c.clone(), b"").is_some(),
+        "not chosen: configured blink"
+    );
+    assert!(
+        blink_timer(c.clone(), b"\x1b[2 q").is_none(),
+        "steady block chosen"
+    );
+    assert!(
+        blink_timer(c.clone(), b"\x1b[6 q").is_none(),
+        "steady bar chosen"
+    );
+    assert!(
+        blink_timer(c.clone(), b"\x1b[1 q").is_some(),
+        "blinking block chosen"
+    );
+    assert!(
+        blink_timer(c.clone(), b"\x1b[2 q\x1b[0 q").is_some(),
+        "DECSCUSR 0"
+    );
     // Mode 12 reset (xterm's cnorm) does not override the configuration.
-    assert!(blink_timer(c.clone(), b"\x1b[?12l").is_some(), "mode 12 alone");
+    assert!(
+        blink_timer(c.clone(), b"\x1b[?12l").is_some(),
+        "mode 12 alone"
+    );
     c.cursor.blink = false;
     assert!(blink_timer(c.clone(), b"").is_none(), "blinking disabled");
-    assert!(blink_timer(c, b"\x1b[1 q").is_none(), "disabled whatever the program asks");
+    assert!(
+        blink_timer(c, b"\x1b[1 q").is_none(),
+        "disabled whatever the program asks"
+    );
 }

@@ -122,8 +122,8 @@ pub(crate) fn physical_from_evdev(code: u32) -> Option<PhysicalKey> {
         87 => P::F11,
         88 => P::F12,
         89 => P::IntlRo,
-        90 => P::Lang3, // KEY_KATAKANA
-        91 => P::Lang4, // KEY_HIRAGANA
+        90 => P::Lang3,       // KEY_KATAKANA
+        91 => P::Lang4,       // KEY_HIRAGANA
         92 => P::Convert,     // KEY_HENKAN
         93 => P::KanaMode,    // KEY_KATAKANAHIRAGANA
         94 => P::NonConvert,  // KEY_MUHENKAN
