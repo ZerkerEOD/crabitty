@@ -15,16 +15,16 @@ struct Factory;
 impl BridgeFactory for Factory {
     fn create(&self, config: &PluginsConfig) -> Box<dyn PluginBridge> {
         match PluginDirs::from_env() {
-            Some(d) => Box::new(PluginHost::new(HostOptions {
-                layout: Layout {
+            Some(d) => Box::new(PluginHost::new(HostOptions::new(
+                Layout {
                     data: d.data,
                     state: d.state,
                     cache: d.cache,
                     config: d.config,
                     bundled: d.bundled,
                 },
-                config: config.plugins.clone(),
-            })),
+                config.plugins.clone(),
+            ))),
             // No profile directory: no plugin store, no plugins.
             None => Box::new(NullBridge::default()),
         }

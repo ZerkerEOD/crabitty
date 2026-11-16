@@ -123,6 +123,7 @@ fn record(exit: i32) -> CommandRecord {
         finished_at: SystemTime::now(),
         exit_code: Some(exit),
         cwd: Some("/tmp".into()),
+        command: Some("make test".into()),
     }
 }
 

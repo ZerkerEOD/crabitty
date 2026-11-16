@@ -26,6 +26,19 @@ hermitty-plugin-host = { version = "0.0.0", path = "../plugin-host" }
 hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
 # The RPC descriptor number and environment name the launcher hands on.
 hermitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
+# The AOT compiler (spec 4.3): the host's pinned wasmtime plus Cranelift.
+# Only this executable links a compiler. Apache-2.0 WITH LLVM-exception.
+wasmtime = { version = "=48.0.8", default-features = false, features = ["runtime", "component-model", "std", "cranelift"] }
+# The registry subcommands (search, outdated, registry): the client and its
+# HTTPS transport (ADR 0108 amendment "Registry transport"), and the user
+# config for plugins.registry_url.
+hermitty-config = { version = "0.0.0", path = "../config" }
+hermitty-plugin-registry = { version = "0.0.0", path = "../plugin-registry" }
+semver = "1.0.28"
+# `enable`/`disable` edit `plugins.disabled` through the config crate's
+# lossless editor; the other package commands read `[plugins]` (WP-PKG).
+# `list`/`info`/`grants --json`. MIT OR Apache-2.0; already in the graph.
+serde_json = "1.0.154"
 
 # The Linux sandbox launcher (`sandbox-exec`, spec 8.2; ADR 0114). Vetted
 # crates instead of hand-written system calls:
@@ -42,19 +55,6 @@ landlock = "0.4.7"
 seccompiler = "0.5.0"
 rustix = { workspace = true, features = ["fs", "process", "stdio", "std", "thread"] }
 libc = "0.2.191"
-# The AOT compiler (spec 4.3): the host's pinned wasmtime plus Cranelift.
-# Only this executable links a compiler. Apache-2.0 WITH LLVM-exception.
-wasmtime = { version = "=48.0.8", default-features = false, features = ["runtime", "component-model", "std", "cranelift"] }
-# The registry subcommands (search, outdated, registry): the client and its
-# HTTPS transport (ADR 0108 amendment "Registry transport"), and the user
-# config for plugins.registry_url.
-hermitty-config = { version = "0.0.0", path = "../config" }
-hermitty-plugin-registry = { version = "0.0.0", path = "../plugin-registry" }
-semver = "1.0.28"
-# `enable`/`disable` edit `plugins.disabled` through the config crate's
-# lossless editor; the other package commands read `[plugins]` (WP-PKG).
-# `list`/`info`/`grants --json`. MIT OR Apache-2.0; already in the graph.
-serde_json = "1.0.154"
 
 [lints]
 workspace = true
