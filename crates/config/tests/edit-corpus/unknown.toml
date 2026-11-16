@@ -1,0 +1,15 @@
+# Keys this build does not know are kept as they are.
+future_key = "kept"
+
+[font]
+size = 11.0
+weight = "bold" # unknown key in a known section
+
+[plugins]
+enabled = ["a", "b"]
+
+[[plugins.list]]
+name = "first"
+
+[[plugins.list]]
+name = "second"

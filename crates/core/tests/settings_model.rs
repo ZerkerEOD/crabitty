@@ -1,0 +1,377 @@
+//! The settings screen's model (daily-driver spec section 12): generated
+//! from `SETTINGS` and the JSON Schema, one row per key, search with the
+//! palette's fuzzy rule, value sources, and set-then-load for every
+//! editable key.
+
+use std::collections::BTreeSet;
+
+use hermitty_config::edit::{self, Edit, Table, Value};
+use hermitty_config::{ApplyScope, Config, Layer, SETTINGS, Sources, parse_str};
+use hermitty_core::settings::{LayerValues, SettingsModel, ValueKind, ValueSource, Widget};
+
+const CORPUS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../config/tests/edit-corpus"
+);
+
+fn model() -> SettingsModel {
+    SettingsModel::build(&Config::default())
+}
+
+#[test]
+fn one_row_per_key_in_table_order() {
+    let m = model();
+    let rows: Vec<_> = m.rows.iter().map(|r| r.path).collect();
+    let table: Vec<_> = SETTINGS.iter().map(|s| s.path).collect();
+    assert_eq!(rows, table);
+    let unique: BTreeSet<_> = rows.iter().collect();
+    assert_eq!(unique.len(), rows.len());
+    for (row, s) in m.rows.iter().zip(SETTINGS) {
+        assert_eq!(row.scope, s.scope, "{}", row.path);
+        assert_eq!(m.row(row.path), Some(row));
+    }
+    assert_eq!(m.row("font.nope"), None);
+}
+
+#[test]
+fn every_row_has_text_and_a_type() {
+    for row in &model().rows {
+        assert!(!row.title.is_empty(), "{} has no title", row.path);
+        assert!(!row.description.is_empty(), "{} has no description", row.path);
+        assert!(
+            !row.title.ends_with('.') && !row.title.contains('\n'),
+            "{}: {:?}",
+            row.path,
+            row.title
+        );
+        for text in [&row.title, &row.help, &row.description] {
+            assert!(!text.contains("Phase 3"), "{}: {text}", row.path);
+            assert!(!text.contains('\n'), "{}: {text:?}", row.path);
+        }
+        assert!(!row.page.is_empty());
+    }
+}
+
+#[test]
+fn widgets_and_kinds_come_from_the_schema() {
+    let m = model();
+    let r = |p: &str| m.row(p).unwrap_or_else(|| panic!("{p}"));
+    assert_eq!(
+        r("font.size").widget,
+        Widget::Number {
+            min: 4.0,
+            max: 200.0,
+            integer: false
+        }
+    );
+    assert_eq!(
+        r("font.size").kind,
+        ValueKind::Float {
+            min: 4.0,
+            max: 200.0,
+            step: 0.5
+        }
+    );
+    assert_eq!(
+        r("window.opacity").kind,
+        ValueKind::Float {
+            min: 0.05,
+            max: 1.0,
+            step: 0.05
+        }
+    );
+    assert_eq!(
+        r("mouse.scroll_lines").kind,
+        ValueKind::Integer {
+            min: 1,
+            max: 100,
+            step: 1
+        }
+    );
+    assert_eq!(
+        r("cursor.shape").widget,
+        Widget::Choice(vec!["block".into(), "bar".into(), "underline".into()])
+    );
+    match &r("cursor.shape").kind {
+        ValueKind::Enum(choices) => {
+            assert_eq!(choices[1].value, "bar");
+            assert_eq!(choices[1].description, "Vertical bar.");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(r("font.ligatures").widget, Widget::Toggle);
+    assert_eq!(r("font.ligatures").kind, ValueKind::Bool);
+    assert_eq!(r("colors.foreground").widget, Widget::Color { optional: false });
+    assert_eq!(r("colors.cursor").widget, Widget::Color { optional: true });
+    assert_eq!(r("colors.palette").kind, ValueKind::ColorList { max_len: 256 });
+    assert_eq!(r("font.family").kind, ValueKind::FontFamilies);
+    assert_eq!(r("font.family").widget, Widget::TextList);
+    assert_eq!(r("font.features").kind, ValueKind::StringList);
+    assert_eq!(r("shell.program").kind, ValueKind::String { optional: true });
+    assert_eq!(
+        r("selection.word_separators").kind,
+        ValueKind::String { optional: false }
+    );
+    assert_eq!(r("shell.program").widget, Widget::Text);
+    assert_eq!(r("theme").widget, Widget::Theme);
+    assert_eq!(r("keybinds").widget, Widget::Keybinds);
+    assert_eq!(r("keybinds").kind, ValueKind::KeyChordMap);
+    assert_eq!(r("profile").widget, Widget::Profiles);
+    assert_eq!(r("shell.env").widget, Widget::EnvMap);
+    assert_eq!(r("shell.env").kind, ValueKind::StringMap);
+    // Read-only in Phase 3 (spec 12.3).
+    assert!(!r("shell.env").editable);
+    assert!(!r("version").editable);
+    assert_eq!(r("version").widget, Widget::Unsupported);
+    for p in ["font.size", "theme", "keybinds", "profile", "colors.palette", "shell.args"] {
+        assert!(r(p).editable, "{p}");
+    }
+}
+
+#[test]
+fn every_scalar_list_and_colour_key_is_editable() {
+    for row in &model().rows {
+        let expect = !matches!(row.path, "version" | "shell.env");
+        assert_eq!(row.editable, expect, "{}", row.path);
+        assert_eq!(row.widget == Widget::Unsupported, row.path == "version");
+    }
+}
+
+#[test]
+fn defaults_and_current_values() {
+    let mut c = Config::default();
+    c.font.size = 15.0;
+    c.colors.cursor = Some(hermitty_config::ColorValue::new(1, 2, 3));
+    let m = SettingsModel::build(&c);
+    let r = |p: &str| m.row(p).unwrap();
+    assert_eq!(r("font.size").default, Some(Value::Float(11.0)));
+    assert_eq!(r("font.size").current, Some(Value::Float(15.0)));
+    assert!(!r("font.size").is_default());
+    assert!(r("font.ligatures").is_default());
+    assert_eq!(r("colors.cursor").default, None, "unset by default");
+    assert_eq!(r("colors.cursor").current, Some(Value::from("#010203")));
+    assert_eq!(r("theme").default, Some(Value::from("hermit-crimson")));
+    assert_eq!(r("keybinds").default, Some(Value::Table(Table::new())));
+    assert_eq!(r("cursor.shape").current, Some(Value::from("block")));
+}
+
+#[test]
+fn scope_hints() {
+    let m = model();
+    assert_eq!(m.row("font.size").unwrap().scope, ApplyScope::Live);
+    assert_eq!(m.row("font.size").unwrap().scope_hint(), None);
+    assert_eq!(
+        m.row("shell.program").unwrap().scope_hint(),
+        Some("Applies to new tabs and windows")
+    );
+    assert_eq!(
+        m.row("instance.mode").unwrap().scope_hint(),
+        Some("Applies after a restart")
+    );
+}
+
+#[test]
+fn pages_are_the_top_level_sections() {
+    let m = model();
+    let pages = m.pages();
+    let ids: Vec<_> = pages.iter().map(|p| p.id).collect();
+    assert_eq!(ids[0], "general");
+    assert!(ids.contains(&"font") && ids.contains(&"keybinds") && ids.contains(&"profile"));
+    let unique: BTreeSet<_> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len());
+    assert_eq!(m.row("theme").unwrap().page, "general");
+    assert_eq!(m.row("font.size").unwrap().page, "font");
+    assert_eq!(m.row("shell_integration.enabled").unwrap().page, "shell_integration");
+    for p in &pages {
+        assert!(!p.title.is_empty());
+        assert!(m.rows.iter().any(|r| r.page == p.id));
+    }
+    assert_eq!(
+        pages.iter().find(|p| p.id == "shell_integration").unwrap().title,
+        "Shell integration"
+    );
+}
+
+// ------------------------------------------------------------ search
+
+#[test]
+fn search_table() {
+    let m = model();
+    let first = |q: &str| m.search(q).first().map(|r| r.path);
+    assert_eq!(m.search("").len(), m.rows.len(), "empty query keeps all");
+    assert_eq!(first("font.size"), Some("font.size"));
+    assert_eq!(first("FONT.SIZE"), Some("font.size"), "case-insensitive");
+    assert_eq!(first("opacity"), Some("window.opacity"));
+    assert_eq!(first("blink_interval"), Some("cursor.blink_interval_ms"));
+    assert_eq!(first("scrollback.lines"), Some("scrollback.lines"));
+    assert!(m.search("zzzzqqq").is_empty());
+    // Every result matches; results are unique.
+    let hits = m.search("lig");
+    assert!(hits.iter().any(|r| r.path == "font.ligatures"));
+    let unique: BTreeSet<_> = hits.iter().map(|r| r.path).collect();
+    assert_eq!(unique.len(), hits.len());
+    // Word starts beat scattered letters.
+    let hits = m.search("fs");
+    let pos = |p: &str| hits.iter().position(|r| r.path == p);
+    assert!(pos("font.size") < pos("notifications.osc"), "{hits:?}");
+}
+
+#[test]
+fn search_is_deterministic_and_bounded() {
+    let m = model();
+    let a: Vec<_> = m.search("color").iter().map(|r| r.path).collect();
+    let b: Vec<_> = m.search("color").iter().map(|r| r.path).collect();
+    assert_eq!(a, b);
+    // A long hostile query costs little and matches nothing.
+    let q = "a".repeat(10_000);
+    assert!(m.search(&q).is_empty());
+}
+
+// ------------------------------------------------------------ sources
+
+#[test]
+fn value_sources_follow_the_layers() {
+    let layers = LayerValues {
+        system: edit::parse_table("[font]\nsize = 13.0\n[cursor]\nshape = \"bar\"\n"),
+        user: edit::parse_table("[cursor]\nshape = \"underline\"\n[keybinds]\n\"ctrl+a\" = \"copy\"\n"),
+        command_line: edit::parse_table("window.padding = 9"),
+    };
+    let m = SettingsModel::build_with_layers(&Config::default(), &layers);
+    let src = |p: &str| m.row(p).unwrap().source;
+    assert_eq!(src("font.size"), ValueSource::System);
+    assert_eq!(src("cursor.shape"), ValueSource::User);
+    assert_eq!(src("window.padding"), ValueSource::CommandLine);
+    assert_eq!(src("keybinds"), ValueSource::User);
+    assert_eq!(src("font.ligatures"), ValueSource::Default);
+    assert_eq!(src("colors.accent"), ValueSource::Theme);
+    assert_eq!(src("colors.palette"), ValueSource::Theme);
+    assert_eq!(src("colors.bold_is_bright"), ValueSource::Default);
+    // Without layers everything is a default (or the theme's).
+    let plain = model();
+    assert_eq!(plain.row("font.size").unwrap().source, ValueSource::Default);
+}
+
+#[test]
+fn layers_are_read_from_the_sources() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("settings-layers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let system = dir.join("system.toml");
+    let user = dir.join("user.toml");
+    std::fs::write(&system, "\u{feff}[font]\r\nsize = 13.0\r\n").unwrap();
+    std::fs::write(&user, "[mouse]\nscroll_lines = 4\n").unwrap();
+    let sources = Sources {
+        system: Some(system),
+        user: Some(user),
+        overrides: vec!["cursor.blink=false".into(), "not toml".into()],
+    };
+    let layers = LayerValues::read(&sources);
+    let loaded = hermitty_config::load(&Sources {
+        overrides: vec!["cursor.blink=false".into()],
+        ..sources.clone()
+    })
+    .unwrap();
+    let m = SettingsModel::build_with_layers(&loaded.config, &layers);
+    assert_eq!(m.row("font.size").unwrap().source, ValueSource::System);
+    assert_eq!(m.row("mouse.scroll_lines").unwrap().source, ValueSource::User);
+    assert_eq!(m.row("cursor.blink").unwrap().source, ValueSource::CommandLine);
+    assert_eq!(m.row("mouse.scroll_lines").unwrap().current, Some(Value::Integer(4)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ------------------------------------------------------------ set, then load
+
+/// A value different from the default for each kind.
+fn sample(path: &str, kind: &ValueKind) -> Vec<Value> {
+    let strs = |v: &[&str]| Value::Array(v.iter().map(|s| Value::from(*s)).collect());
+    match kind {
+        ValueKind::Bool => vec![Value::from(true), Value::from(false)],
+        ValueKind::Integer { min, max, .. } => {
+            vec![Value::Integer(*min), Value::Integer(*max), Value::Integer((min + max) / 2)]
+        }
+        ValueKind::Float { min, max, .. } => {
+            // Values f32 represents exactly.
+            let mid = ((min + max) / 2.0 * 4.0).round() / 4.0;
+            vec![Value::Float(mid), Value::Float(*max)]
+        }
+        ValueKind::Enum(choices) => choices.iter().map(|c| Value::from(c.value.as_str())).collect(),
+        ValueKind::String { .. } => vec![Value::from("x y"), Value::from("'quoted' \"too\"")],
+        ValueKind::Color { .. } => vec![Value::from("#123abc")],
+        ValueKind::ColorList { .. } => vec![strs(&["#000000", "#ffffff"]), strs(&[])],
+        ValueKind::StringList | ValueKind::FontFamilies => {
+            vec![strs(&["a", "b c"]), strs(&[])]
+        }
+        ValueKind::Theme => {
+            let mut t = Table::new();
+            t.insert("dark".into(), "night".into());
+            t.insert("light".into(), "day".into());
+            vec![Value::from("sand-dollar"), Value::Table(t)]
+        }
+        ValueKind::KeyChordMap => {
+            let mut t = Table::new();
+            t.insert("ctrl+shift+f12".into(), "copy".into());
+            t.insert("ctrl+alt+1".into(), "new_tab:Work".into());
+            vec![Value::Table(t)]
+        }
+        ValueKind::StringMap => {
+            let mut t = Table::new();
+            t.insert("EDITOR".into(), "vi".into());
+            vec![Value::Table(t)]
+        }
+        // Rejected by the loader until work package WP-P.
+        ValueKind::Profiles => Vec::new(),
+        #[allow(unreachable_patterns)]
+        other => panic!("{path}: no sample for {other:?}"),
+    }
+}
+
+#[test]
+fn set_then_load_gives_the_value_for_every_editable_key() {
+    let m = model();
+    let bases = [
+        String::new(),
+        std::fs::read_to_string(format!("{CORPUS}/comments.toml")).unwrap(),
+        std::fs::read_to_string(format!("{CORPUS}/inline.toml")).unwrap(),
+        std::fs::read_to_string(format!("{CORPUS}/dotted.toml")).unwrap(),
+        std::fs::read_to_string(format!("{CORPUS}/unusual.toml")).unwrap(),
+        std::fs::read_to_string(format!("{CORPUS}/arrays.toml"))
+            .unwrap()
+            .replace('\n', "\r\n"),
+    ];
+    let mut checked = 0;
+    for row in m.rows.iter().filter(|r| r.editable) {
+        for value in sample(row.path, &row.kind) {
+            for base in &bases {
+                let out = edit::apply_edits(base, &[row.set(value.clone())])
+                    .unwrap_or_else(|e| panic!("{} = {value:?} on {base:?}: {e}", row.path));
+                let cfg = parse_str(&out, Layer::User)
+                    .unwrap_or_else(|r| panic!("{out}\n{:?}", r.diagnostics))
+                    .config;
+                assert_eq!(
+                    edit::value_at(&cfg, row.path).as_ref(),
+                    Some(&value),
+                    "{} on {base:?}:\n{out}",
+                    row.path
+                );
+                // Reset brings the default back.
+                let reset = edit::apply_edits(&out, &[row.reset()]).unwrap();
+                let cfg = parse_str(&reset, Layer::User).unwrap().config;
+                assert_eq!(edit::value_at(&cfg, row.path), row.default, "reset {}", row.path);
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 300, "{checked}");
+}
+
+#[test]
+fn unset_optional_colour_goes_back_to_the_theme() {
+    let m = model();
+    let row = m.row("colors.cursor").unwrap();
+    let out = edit::apply_edits("", &[row.set(Value::from("#ff0000"))]).unwrap();
+    assert_eq!(out, "[colors]\ncursor = \"#ff0000\"\n");
+    let back = edit::apply_edits(&out, &[row.reset()]).unwrap();
+    assert_eq!(back, "");
+    assert_eq!(row.reset(), Edit::unset("colors.cursor"));
+}

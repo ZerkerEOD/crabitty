@@ -1,0 +1,24 @@
+# Hermitty config, hand-written.
+# Second line of the file comment.
+
+theme = "hermit-crimson" # the default, for now
+
+# Fonts I like.
+[font] # section comment
+# above the family
+family = ["JetBrains Mono", "Noto Color Emoji"]   # two families
+size = 12.5 # points
+
+  # indented comment between keys
+ligatures = false
+
+# Cursor settings follow.
+
+[cursor]
+shape = "bar"
+# trailing comment inside cursor
+
+[window]
+# only a comment here
+padding = 4
+# end of file comment
