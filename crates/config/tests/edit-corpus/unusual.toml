@@ -1,0 +1,14 @@
+version=1
+	[ font ]   # spaces inside the header
+	size   =   15.0	# tabs and spaces
+	"ligatures" = false
+[ 'cursor' ]
+'shape' = 'block'
+blink_interval_ms = 1_000
+
+
+
+[keybinds]
+"ctrl+shift+c" = "copy"
+'ctrl+shift+v' = 'paste'
+"ctrl+." = "none"
