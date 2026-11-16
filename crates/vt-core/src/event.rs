@@ -51,8 +51,9 @@ pub enum NotificationSource {
     /// reassembled per identifier (`i`), at most 8 notifications in
     /// assembly at once (the oldest is dropped for a new one); `p=title`,
     /// `p=body` and base64 payloads (`e=1`) are read, and a `p=?` query is
-    /// answered. Other keys (urgency, icons, buttons, close reports) are
-    /// ignored.
+    /// answered; the urgency `u=0|1|2` is carried as
+    /// [`Event::Notification::urgency`]. Other keys (icons, buttons, close
+    /// reports) are ignored.
     Osc99,
 }
 
@@ -129,6 +130,10 @@ pub enum Event {
         title: String,
         /// Body.
         body: String,
+        /// OSC 99 `u`: 0 low, 1 normal, 2 critical (kitty "Desktop
+        /// notifications"); `None` when absent or not one of those values,
+        /// and always for OSC 9 and OSC 777.
+        urgency: Option<u8>,
     },
     /// The program changed the grid size itself (DECCOLM with mode 40 set).
     /// The engine has already resized; the embedder should resize the window

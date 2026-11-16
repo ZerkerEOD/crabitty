@@ -266,8 +266,18 @@ impl TerminalWindow {
                     ReadAction::Ask(kind) => self.ask_clipboard(host, id, req, kind),
                 }
             }
-            Event::Notification { title, body, .. } => {
-                return self.notify_trigger(host, id, Trigger::Program { title, body }, now);
+            Event::Notification {
+                title,
+                body,
+                urgency,
+                ..
+            } => {
+                let t = Trigger::Program {
+                    title,
+                    body,
+                    urgency,
+                };
+                return self.notify_trigger(host, id, t, now);
             }
             Event::SizeChanged { cols, rows } => {
                 if self.single_view() {

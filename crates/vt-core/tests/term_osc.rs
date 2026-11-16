@@ -604,6 +604,7 @@ fn osc9_notification() {
                 source: NotificationSource::Osc9,
                 title: String::new(),
                 body: "hello; world".into(),
+                urgency: None,
             }]
         );
     }
@@ -632,6 +633,7 @@ fn osc777_notification_and_caps() {
             source: NotificationSource::Osc777,
             title: "Title".into(),
             body: "Body; more".into(),
+            urgency: None,
         }]
     );
     let mut t = with(10, 2, "\x1b]777;other;a;b\x07\x1b]777;notify\x07");
@@ -641,6 +643,7 @@ fn osc777_notification_and_caps() {
             source: NotificationSource::Osc777,
             title: String::new(),
             body: String::new(),
+            urgency: None,
         }]
     );
     let mut c = cfg();
@@ -655,6 +658,7 @@ fn osc777_notification_and_caps() {
             source: NotificationSource::Osc777,
             title: "0123456789".into(),
             body: "abcdef".into(),
+            urgency: None,
         }
     );
     assert_eq!(
@@ -663,6 +667,7 @@ fn osc777_notification_and_caps() {
             source: NotificationSource::Osc9,
             title: String::new(),
             body: "0123456789abcde".into(),
+            urgency: None,
         }
     );
 }
