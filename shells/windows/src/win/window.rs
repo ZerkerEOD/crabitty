@@ -680,7 +680,7 @@ impl Shell {
     /// Windows turns the material off itself (transparency effects off,
     /// battery saver) DWM fills the backdrop with a solid colour, so the
     /// strip stays readable without our bar (spec 16; unverified until the
-    /// owner's checklist W-20).
+    /// owner's Windows checklist).
     fn apply_backdrop(&mut self, hwnd: HWND, deferred: &mut Vec<Deferred>) {
         let Some(t) = &self.terminal else { return };
         let w = &t.config().window;
@@ -1264,7 +1264,7 @@ impl Shell {
                     // and posted wakes to us; drawing right here as well
                     // keeps the content in step with the frame instead of
                     // waiting for the queue to empty (spec 4.1 revisit
-                    // note; owner checklist W-3).
+                    // note; on the owner's Windows checklist).
                     if self.in_size_move {
                         self.paint(hwnd, deferred);
                     }

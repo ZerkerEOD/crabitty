@@ -16,7 +16,7 @@
 //!      themed dialogs and the task dialog API);
 //!    - `requestedExecutionLevel` `asInvoker`.
 //! 2. Release builds use the GUI subsystem (no console window flashes when
-//!    started from Explorer; spec 10.2, owner checklist W-1), set through
+//!    started from Explorer; spec 10.2, on the owner's Windows checklist), set through
 //!    the linker so `main.rs` stays platform-neutral:
 //!    `/SUBSYSTEM:WINDOWS` with the console entry point `mainCRTStartup`
 //!    (Rust's `main` is unchanged). `--version`, `--help` and argument

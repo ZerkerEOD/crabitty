@@ -10,7 +10,7 @@
 //!   with `DisplayName` (and optionally `IconUri`), the documented hive is
 //!   `HKEY_LOCAL_MACHINE`. Phase 3 writes the same values under
 //!   `HKEY_CURRENT_USER` (spec 11.4: per-user, no elevation; unverified
-//!   that it is honoured, owner checklist W-21).
+//!   that it is honoured; on the owner's Windows checklist).
 //! - "SetCurrentProcessExplicitAppUserModelID": at most 128 characters,
 //!   no spaces; set before any window is shown.
 //! - "Toast content schema": `<toast launch>`, `<visual><binding
