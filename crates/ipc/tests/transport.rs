@@ -32,7 +32,8 @@ struct Runtime {
 impl Runtime {
     fn new(name: &str) -> Self {
         static N: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
+        // Under /tmp itself: a socket address holds at most 107 bytes.
+        let dir = Path::new("/tmp").join(format!(
             "ipc-t-{}-{}-{name}",
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)

@@ -18,7 +18,8 @@ use hermitty_launch::ServerRole;
 
 #[test]
 fn racing_launches_end_with_one_server_and_the_rest_joined() {
-    let root = std::env::temp_dir().join(format!("launch-race-{}", std::process::id()));
+    // Under /tmp itself: a socket address holds at most 107 bytes.
+    let root = std::path::Path::new("/tmp").join(format!("launch-race-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::DirBuilder::new()
         .mode(0o700)

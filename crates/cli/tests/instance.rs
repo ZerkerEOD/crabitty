@@ -56,9 +56,16 @@ struct Sandbox {
 }
 
 impl Sandbox {
+    /// Under `/tmp` itself, not `TMPDIR`: a socket address holds at most
+    /// 107 bytes, which a long temporary directory would overflow. The
+    /// root is private (mode 0700) and removed on drop.
     fn new(name: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("launch-{}-{name}", std::process::id()));
+        let root = Path::new("/tmp").join(format!("launch-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
         for d in ["run", "home", "config", "cache"] {
             std::fs::DirBuilder::new()
                 .mode(0o700)
@@ -542,12 +549,14 @@ fn terminfo_and_import_theme_from_the_command_line() {
 }
 
 /// The real GTK host as the instance: a first launch under Xvfb serves the
-/// endpoint, a second launch opens a second window in it and exits 0.
-/// Needs the GTK shell to serve (work package G flips
-/// `SHELL_SERVES_INSTANCE` in `crates/gui`); asserts with `xdotool` that
-/// the first process owns two windows afterwards.
+/// endpoint, a second launch opens a second window in it and exits 0;
+/// `xdotool` then counts two windows of the first process. Both run a
+/// `sleep`, so neither window has closed when they are counted.
+///
+/// Under Xvfb the endpoint is keyed by `DISPLAY` (which `xvfb-run` picks),
+/// not by the sandbox's made-up `WAYLAND_DISPLAY`, so the script waits for
+/// any instance socket in the sandbox's endpoint directory.
 #[test]
-#[ignore = "needs WP-G: the GTK shell serving the instance"]
 fn second_launch_opens_a_window_in_the_first_process_under_xvfb() {
     require_gui();
     for tool in ["xvfb-run", "Xvfb", "xdotool"] {
@@ -561,17 +570,25 @@ fn second_launch_opens_a_window_in_the_first_process_under_xvfb() {
     let sb = Sandbox::new("xvfb2");
     let script = r#"set -u
 "$BIN" -e sh -c 'sleep 30' & first=$!
-i=0; while [ ! -S "$SOCK" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done
-"$BIN" -e true; echo "second=$?"
-sleep 1
-echo "windows=$(xdotool search --onlyvisible --pid $first | wc -l)"
+up() { for s in "$SOCKDIR"/instance-*.sock; do [ -S "$s" ] && return 0; done; return 1; }
+i=0; while ! up && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done
+up && echo "listening" || echo "no socket after 20 s"
+"$BIN" -e sh -c 'sleep 30'; echo "second=$?"
+i=0; n=0
+while [ $i -lt 100 ]; do
+  n=$(xdotool search --onlyvisible --pid $first 2>/dev/null | wc -l)
+  [ "$n" -ge 2 ] && break
+  sleep 0.1; i=$((i+1))
+done
+echo "windows=$n"
 kill $first"#;
+    let sockdir = sb.endpoint().parent().unwrap().to_path_buf();
     let out = sb
         .command(Path::new("xvfb-run"))
         .env_remove("WAYLAND_DISPLAY")
         .env("GDK_BACKEND", "x11")
         .env("BIN", launcher())
-        .env("SOCK", sb.endpoint())
+        .env("SOCKDIR", sockdir)
         .args(["-a", "-s", "-screen 0 1280x800x24", "sh", "-c", script])
         .output()
         .unwrap();
