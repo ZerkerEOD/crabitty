@@ -1,8 +1,10 @@
 //! The Linux shell (GTK4).
 //!
-//! **Phase 2 status: skeleton** (renderer spec section 10.1; work package
-//! L). The shell owns: process start-up rules for GTK (ADR 0109), the
-//! `GtkWindow` and its `GtkGLArea`, the GL symbol loader, translation of
+//! **Phase 2 status: implemented against the core's interface** (renderer
+//! spec section 10.1; work package L); the terminal itself starts once the
+//! core's startup entry points exist (`linux/bridge.rs`).
+//!
+//! The shell owns: process start-up rules for GTK (ADR 0109), the `GtkWindow` and its `GtkGLArea`, the GL symbol loader, translation of
 //! GTK key, pointer, scroll and focus events into
 //! [`hermitty_core::InputEvent`], the `GtkIMMulticontext`, `GdkClipboard`
 //! (clipboard and primary), the OSC 52 read prompt, the waker on the GLib
@@ -18,6 +20,15 @@ use hermitty_core::LaunchOptions;
 
 #[cfg(target_os = "linux")]
 mod linux;
+
+/// Window smoke-test entry point (renderer spec section 13.5), used by
+/// `tests/smoke.rs` inside an isolated X11 or Wayland display. Not part of
+/// the product's behaviour.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub fn smoke_from_env() -> Result<Vec<String>, String> {
+    linux::smoke::run_from_env()
+}
 
 /// Runs the application until its window closes.
 pub fn run(options: LaunchOptions) -> ExitCode {
