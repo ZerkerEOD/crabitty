@@ -7,7 +7,11 @@
 //! Skeleton: `check` and `verify` work; the other commands are specified
 //! and print that they are not implemented yet (exit status 2).
 
-#![forbid(unsafe_code)]
+// `unsafe` stays denied; only the launcher's two descriptor calls opt in
+// (`sandbox_exec::linux::sys`, each with its safety argument).
+#![deny(unsafe_code)]
+
+mod sandbox_exec;
 
 use std::process::ExitCode;
 
@@ -155,6 +159,7 @@ fn main() -> ExitCode {
             }
         },
         Some("verify") => verify(&args[1..]),
+        Some("sandbox-exec") => sandbox_exec::main(&args[1..]),
         Some(cmd)
             if COMMANDS
                 .iter()

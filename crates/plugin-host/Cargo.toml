@@ -24,5 +24,31 @@ sha2 = "0.11.1"
 # WITH LLVM-exception. Pinned exactly; upgraded LTS to LTS.
 wasmtime = { version = "=48.0.8", default-features = false, features = ["runtime", "component-model", "std"] }
 
+# Service plugins (WP-SVC; spec 8). rustix (already in the graph):
+# `openat` without following links, `fstat`, `renameat`, `fsync` for the
+# brokered file access, and killing a spawned program's process group.
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "process", "std"] }
+
+# windows-sys (already in the graph): AppContainer profile, job object,
+# process creation with attributes, anonymous pipes, DACL entries for the
+# container on the plugin's own directories, `GetFinalPathNameByHandleW`.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Security_Isolation",
+  "Win32_Storage_FileSystem",
+  "Win32_System_JobObjects",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+  "Win32_System_WindowsProgramming",
+] }
+
+[dev-dependencies]
+# The end-to-end tests build the plugin side of the protocol themselves.
+hermitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
+
 [lints]
 workspace = true

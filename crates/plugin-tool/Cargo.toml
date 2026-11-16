@@ -21,6 +21,24 @@ path = "src/main.rs"
 hermitty-brand = { version = "0.0.0", path = "../brand" }
 hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
 hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
+# The RPC descriptor number and environment name the launcher hands on.
+hermitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
+
+# The Linux sandbox launcher (`sandbox-exec`, spec 8.2; ADR 0114). Vetted
+# crates instead of hand-written system calls:
+# - landlock 0.4.7 (MIT OR Apache-2.0; enumflags2, libc, thiserror): the
+#   Landlock ruleset, best-effort down to the running kernel's ABI.
+# - seccompiler 0.5.0 (Apache-2.0 OR BSD-3-Clause; libc only without its
+#   `json` feature): compiles and installs the seccomp-bpf filter.
+# - rustix (already in the graph): parent-death signal, setsid, rlimits,
+#   no-new-privs, fstat, dup2 to standard input; all safe wrappers.
+# - libc (already in the graph): `close_range`, `dup2` to descriptor 3 and
+#   the system call numbers of the filter.
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "0.4.7"
+seccompiler = "0.5.0"
+rustix = { workspace = true, features = ["fs", "process", "stdio", "std", "thread"] }
+libc = "0.2.191"
 
 [lints]
 workspace = true

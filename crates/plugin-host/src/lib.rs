@@ -28,5 +28,12 @@ pub mod events;
 pub mod order;
 pub mod runtime;
 pub mod service;
+pub mod service_argv;
+pub mod service_broker;
+pub mod service_fs;
+#[cfg(target_os = "linux")]
+pub mod service_linux;
+#[cfg(windows)]
+pub mod service_windows;
 
 pub use bridge::{HostOptions, PluginHost};
