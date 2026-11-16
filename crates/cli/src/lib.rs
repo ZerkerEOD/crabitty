@@ -19,7 +19,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -246,30 +246,39 @@ pub fn exec_gui(args: &[std::ffi::OsString], separate: bool) -> ExitCode {
     ExitCode::FAILURE
 }
 
-/// Theme names: lower-case ASCII letters, digits and `-`, 1 to 64 bytes
-/// (they become file names).
+/// Theme names: lower-case words of ASCII letters and digits joined by
+/// single `-`, 1 to 64 bytes (they become file names; the theme crate's
+/// rule).
 pub fn theme_name_is_valid(name: &str) -> bool {
-    (1..=64).contains(&name.len())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && !name.starts_with('-')
+    hermitty_theme::is_valid_name(name)
 }
 
-/// `<config dir>/themes`: next to the user config file.
-fn themes_dir() -> Option<PathBuf> {
-    let user = hermitty_config::Sources::platform_default(None).user?;
-    Some(user.parent()?.join("themes"))
+/// One theme `+import-theme` wrote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportedTheme {
+    /// Its name (`theme = "..."`).
+    pub name: String,
+    /// The file written.
+    pub path: PathBuf,
+    /// What the importer could not map (one line each).
+    pub unmapped: Vec<String>,
 }
 
 /// `+import-theme FILE [--name NAME] [--force]` (spec 9.4): converts a
-/// scheme into `<config dir>/themes/<name>.toml`; never overwrites
-/// without `--force`. Runs in this process, never in an instance.
+/// scheme into `<config dir>/themes/<name>.toml` and prints each file
+/// written and what could not be mapped; never overwrites without
+/// `--force`. Runs in this process, never in an instance. Exit 0 when every
+/// theme was written, 1 otherwise.
 pub fn import_theme(args: &ImportTheme) -> ExitCode {
-    match import_theme_into(args, themes_dir()) {
-        Ok(written) => {
-            for p in written {
-                println!("{}", p.display());
+    let sources = hermitty_config::Sources::platform_default(None);
+    let mut out = std::io::stdout().lock();
+    match import_theme_into(args, &sources) {
+        Ok(themes) => {
+            for t in themes {
+                let _ = writeln!(out, "{} ({})", t.path.display(), t.name);
+                for u in &t.unmapped {
+                    let _ = writeln!(out, "  not mapped: {u}");
+                }
             }
             ExitCode::SUCCESS
         }
@@ -280,85 +289,78 @@ pub fn import_theme(args: &ImportTheme) -> ExitCode {
     }
 }
 
-/// [`import_theme`] into an explicit directory (tests).
-pub fn import_theme_into(args: &ImportTheme, dir: Option<PathBuf>) -> Result<Vec<PathBuf>, String> {
+/// [`import_theme`] with the theme directory of `sources` (tests pass a
+/// private one): the theme crate's pipeline, `import::read_file` (a
+/// regular file, size-capped), the format from the file name or else
+/// sniffed from the bytes, `import::import_report`, the optional `--name`,
+/// then `Sources::write_theme` (validated, never replacing without
+/// `--force`). The file's contents are untrusted: only parsed, never
+/// executed or followed.
+pub fn import_theme_into(
+    args: &ImportTheme,
+    sources: &hermitty_config::Sources,
+) -> Result<Vec<ImportedTheme>, String> {
+    use hermitty_theme::import;
+    let shown = args.file.display();
+    let bytes = import::read_file(&args.file).map_err(|e| format!("{shown}: {e}"))?;
     let file_name = args
         .file
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let format = hermitty_theme::import::detect(&file_name)
-        .ok_or_else(|| format!("unknown scheme format: {}", args.file.display()))?;
-    let mut bytes = Vec::new();
-    std::fs::File::open(&args.file)
-        .and_then(|f| {
-            f.take(hermitty_theme::MAX_THEME_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)
-        })
-        .map_err(|e| format!("{}: {e}", args.file.display()))?;
-    let fallback = args
+    let format = import::detect(&file_name)
+        .or_else(|| import::sniff(&bytes))
+        .ok_or_else(|| format!("{shown}: unknown colour scheme format"))?;
+    let stem = args
         .file
         .file_stem()
-        .map(|s| {
-            s.to_string_lossy()
-                .to_ascii_lowercase()
-                .replace([' ', '_'], "-")
-        })
+        .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let themes = hermitty_theme::import::import(&bytes, format, &fallback)
-        .map_err(|e| format!("{}: {e}", args.file.display()))?;
-    if args.name.is_some() && themes.len() != 1 {
-        return Err(format!(
-            "--name needs a file with one scheme; this one has {}",
-            themes.len()
-        ));
+    let fallback = hermitty_theme::slug(&stem).unwrap_or_else(|| "imported".into());
+    let mut imported =
+        import::import_report(&bytes, format, &fallback).map_err(|e| format!("{shown}: {e}"))?;
+    if imported.is_empty() {
+        return Err(format!("{shown}: the file holds no colour scheme"));
     }
-    let dir = dir.ok_or("no config directory")?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mut written = Vec::new();
-    for mut theme in themes {
-        if let Some(n) = &args.name {
-            theme.name = n.clone();
-        }
-        if !theme_name_is_valid(&theme.name) {
+    if let Some(n) = &args.name {
+        if imported.len() != 1 {
             return Err(format!(
-                "invalid theme name {:?} (lower-case letters, digits and -; use --name)",
-                theme.name
+                "--name needs a file with one scheme; this one has {}",
+                imported.len()
             ));
         }
-        let path = dir.join(format!("{}.toml", theme.name));
-        let mut open = std::fs::OpenOptions::new();
-        open.write(true);
-        if args.force {
-            open.create(true).truncate(true);
-        } else {
-            open.create_new(true);
+        if !theme_name_is_valid(n) {
+            return Err(format!(
+                "invalid theme name {n:?} (lower-case words of letters and digits joined by -)"
+            ));
         }
-        let mut f = open.open(&path).map_err(|e| match e.kind() {
-            std::io::ErrorKind::AlreadyExists => {
-                format!("{} exists (use --force to replace it)", path.display())
-            }
-            _ => format!("{}: {e}", path.display()),
-        })?;
-        f.write_all(hermitty_theme::to_toml(&theme).as_bytes())
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        written.push(path);
+        imported[0].theme.name = n.clone();
+    }
+    let mut written = Vec::new();
+    for i in imported {
+        let name = i.theme.name.clone();
+        let path = sources.write_theme(&name, &i.to_toml(), args.force)?;
+        written.push(ImportedTheme {
+            name,
+            path,
+            unmapped: i.unmapped,
+        });
     }
     Ok(written)
 }
 
-/// `+terminfo` (spec 14.1): prints the terminfo source.
-///
-/// The source file (`terminfo/<TERM_NAME>.terminfo`) is work package
-/// WP-I's; until it exists this reports that the entry is not in this
-/// build.
+/// `+terminfo` (spec 14.1): prints our terminfo source, for
+/// `... +terminfo | ssh host -- tic -x -`. Exit 0.
 pub fn print_terminfo() -> ExitCode {
-    eprintln!(
-        "{}: +terminfo: the {} terminfo entry is not part of this build yet",
-        hermitty_brand::BINARY_NAME,
-        hermitty_brand::TERM_NAME
-    );
-    ExitCode::FAILURE
+    let mut out = std::io::stdout().lock();
+    if out
+        .write_all(hermitty_core::env::TERMINFO_SOURCE.as_bytes())
+        .and_then(|()| out.flush())
+        .is_err()
+    {
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
@@ -466,21 +468,157 @@ mod tests {
     fn theme_names() {
         assert!(theme_name_is_valid("dracula"));
         assert!(theme_name_is_valid("tokyo-night-2"));
-        for bad in ["", "-x", "Dracula", "a/b", "../x", "a.b", &"a".repeat(65)] {
+        for bad in [
+            "",
+            "-x",
+            "x-",
+            "a--b",
+            "Dracula",
+            "a/b",
+            "../x",
+            "a.b",
+            &"a".repeat(65),
+        ] {
             assert!(!theme_name_is_valid(bad), "{bad}");
         }
     }
 
+    /// A private config directory: `<dir>/config.toml` (not created) and
+    /// the theme directory next to it.
+    fn private_sources(tag: &str) -> (PathBuf, hermitty_config::Sources) {
+        let dir = std::env::temp_dir().join(format!("launch-themes-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sources = hermitty_config::Sources {
+            user: Some(dir.join("config.toml")),
+            ..hermitty_config::Sources::default()
+        };
+        (dir, sources)
+    }
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../theme/tests/fixtures")
+            .join(name)
+    }
+
     #[test]
     fn import_theme_refuses_unknown_formats_and_missing_files() {
-        let dir = std::env::temp_dir().join(format!("launch-themes-{}", std::process::id()));
-        let args = |file: &str| ImportTheme {
-            file: file.into(),
+        let (dir, sources) = private_sources("refuse");
+        let args = |file: PathBuf| ImportTheme {
+            file,
             name: None,
             force: false,
         };
-        assert!(import_theme_into(&args("README"), Some(dir.clone())).is_err());
-        assert!(import_theme_into(&args("/nonexistent/x.conf"), Some(dir.clone())).is_err());
+        let readme = dir.join("README");
+        std::fs::write(&readme, "just text\n").unwrap();
+        assert!(import_theme_into(&args(readme), &sources).is_err());
+        assert!(import_theme_into(&args("/nonexistent/x.conf".into()), &sources).is_err());
+        // A directory is not a scheme file.
+        assert!(import_theme_into(&args(dir.clone()), &sources).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_theme_fixtures_name_force_and_unmapped() {
+        let (dir, sources) = private_sources("fixtures");
+        let themes = dir.join("themes");
+        let mut names = Vec::new();
+        for f in [
+            "kelp-alacritty.toml",
+            "kelp-base16.yaml",
+            "kelp-base24.yaml",
+            "kelp.ghostty",
+            "kelp.itermcolors",
+            "kelp-kitty.conf",
+        ] {
+            let n = format!("t-{}", names.len());
+            let args = ImportTheme {
+                file: fixture(f),
+                name: Some(n.clone()),
+                force: false,
+            };
+            let w = import_theme_into(&args, &sources).unwrap_or_else(|e| panic!("{f}: {e}"));
+            assert_eq!(w.len(), 1, "{f}");
+            assert_eq!(w[0].name, n);
+            assert_eq!(w[0].path, themes.join(format!("{n}.toml")));
+            // What was written loads as a theme of that name.
+            let text = std::fs::read_to_string(&w[0].path).unwrap();
+            assert_eq!(hermitty_theme::parse(&text).unwrap().name, n, "{f}");
+            names.push(n);
+        }
+        // Listed by the config crate like any user theme.
+        let listed: Vec<String> = sources.list_themes().into_iter().map(|l| l.name).collect();
+        for n in &names {
+            assert!(listed.contains(n), "{n} not in {listed:?}");
+        }
+        // No --force: an existing theme is never replaced.
+        let again = ImportTheme {
+            file: fixture("kelp.ghostty"),
+            name: Some("t-0".into()),
+            force: false,
+        };
+        let before = std::fs::read(themes.join("t-0.toml")).unwrap();
+        assert!(import_theme_into(&again, &sources).is_err());
+        assert_eq!(std::fs::read(themes.join("t-0.toml")).unwrap(), before);
+        // --force replaces it.
+        let forced = ImportTheme {
+            force: true,
+            ..again
+        };
+        import_theme_into(&forced, &sources).unwrap();
+        assert_ne!(std::fs::read(themes.join("t-0.toml")).unwrap(), before);
+        // A bad --name is refused before anything is written.
+        let bad = ImportTheme {
+            file: fixture("kelp.ghostty"),
+            name: Some("../evil".into()),
+            force: true,
+        };
+        assert!(import_theme_into(&bad, &sources).is_err());
+        assert!(!dir.join("evil.toml").exists());
+        // Without --name the scheme's own name (or the file's) is used.
+        let plain = ImportTheme {
+            file: fixture("kelp-kitty.conf"),
+            name: None,
+            force: false,
+        };
+        let w = import_theme_into(&plain, &sources).unwrap();
+        assert!(hermitty_theme::is_valid_name(&w[0].name), "{:?}", w[0].name);
+        // A Windows Terminal file may hold several schemes: each is
+        // written, and --name is refused for it.
+        let wt = ImportTheme {
+            file: fixture("kelp-wt.json"),
+            name: None,
+            force: true,
+        };
+        let w = import_theme_into(&wt, &sources).unwrap();
+        assert!(w.len() > 1, "{w:?}");
+        assert!(w.iter().all(|t| t.path.is_file()));
+        let wt_named = ImportTheme {
+            name: Some("one".into()),
+            force: true,
+            ..wt
+        };
+        assert!(import_theme_into(&wt_named, &sources).is_err());
+        // What could not be mapped is reported (iTerm2 files carry more
+        // than the theme format holds, such as the bold colour).
+        let iterm = ImportTheme {
+            file: fixture("kelp.itermcolors"),
+            name: Some("iterm-report".into()),
+            force: false,
+        };
+        let w = import_theme_into(&iterm, &sources).unwrap();
+        let text = std::fs::read_to_string(&w[0].path).unwrap();
+        for u in &w[0].unmapped {
+            assert!(text.contains(u.as_str()), "{u} listed in the file");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn terminfo_source_is_the_embedded_entry() {
+        let src = hermitty_core::env::TERMINFO_SOURCE;
+        assert!(src.contains(hermitty_brand::TERM_NAME), "{src}");
+        assert!(src.contains("use=xterm-256color"));
     }
 }

@@ -488,12 +488,57 @@ fn local_commands_never_contact_an_instance() {
     let h = run_launcher(&sb, &["--help"], &[]);
     assert_eq!(h.code, Some(0));
     let t = run_launcher(&sb, &["+terminfo"], &[]);
-    assert_eq!(t.code, Some(1), "not in this build yet: {}", t.stderr);
+    assert_eq!(t.code, Some(0), "{}", t.stderr);
     let i = run_launcher(&sb, &["+import-theme", "/nonexistent/x.conf"], &[]);
     assert_eq!(i.code, Some(1));
     let bad = run_launcher(&sb, &["--bogus"], &[]);
     assert_eq!(bad.code, Some(2));
     assert!(inst.next(Duration::from_millis(300)).is_none());
+}
+
+/// `+terminfo` prints the embedded source on standard output;
+/// `+import-theme` writes into the private config directory's theme
+/// directory, prints the file and what was not mapped, refuses to replace
+/// without `--force`, and exits 1 on a bad file. Neither starts a GUI.
+#[test]
+fn terminfo_and_import_theme_from_the_command_line() {
+    let sb = Sandbox::new("plus-commands");
+    let out = sb.command(&launcher()).arg("+terminfo").output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        hermitty_core::env::TERMINFO_SOURCE
+    );
+
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../theme/tests/fixtures/kelp.ghostty");
+    let import = |extra: &[&str]| {
+        let mut c = sb.command(&launcher());
+        c.arg("+import-theme").arg(&fixture).args(extra);
+        c.output().unwrap()
+    };
+    let first = import(&["--name", "kelp-cli"]);
+    let stdout = String::from_utf8_lossy(&first.stdout).into_owned();
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "{stdout}{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let theme = sb
+        .root
+        .join("config")
+        .join(hermitty_brand::DIR_NAME)
+        .join("themes")
+        .join("kelp-cli.toml");
+    assert!(theme.is_file(), "{stdout}");
+    assert!(stdout.contains("kelp-cli.toml"), "{stdout}");
+    let again = import(&["--name", "kelp-cli"]);
+    assert_eq!(again.status.code(), Some(1), "no --force: not replaced");
+    let forced = import(&["--name", "kelp-cli", "--force"]);
+    assert_eq!(forced.status.code(), Some(0));
+    let bad = import(&["--name", "Not A Name"]);
+    assert_eq!(bad.status.code(), Some(1));
 }
 
 /// The real GTK host as the instance: a first launch under Xvfb serves the
