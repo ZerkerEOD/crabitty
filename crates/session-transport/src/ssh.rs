@@ -1,0 +1,931 @@
+//! SSH stdio (spec 7.2; ADR 0104 and 0105 as amended for Phase 5): the
+//! system `ssh` as a child with pipes, its argv and environment, the alias
+//! and remote-command rules, and the stderr classifier.
+//!
+//! Nothing here goes through a local shell: `ssh` gets an argument vector.
+//! `ssh` joins the remote words with spaces for the remote login shell, so
+//! every remote word is checked to hold no shell syntax
+//! ([`validate_remote_command`]).
+
+use std::ffi::OsString;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::{BadAlias, PeerInfo, PeerKind, SshFailure, SshTarget, Transport, TransportError};
+
+/// Longest alias (spec 7.2).
+const MAX_ALIAS: usize = 255;
+/// Longest remote word (our choice).
+const MAX_REMOTE_WORD: usize = 1024;
+/// Most stderr bytes kept for the classifier (the last ones).
+const MAX_STDERR: usize = 64 << 10;
+/// How long a reader that saw end of file waits for `ssh` to exit before
+/// it classifies what it has.
+const EXIT_WAIT: Duration = Duration::from_secs(5);
+
+/// Options of an `ssh` run beyond the [`SshTarget`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SshOptions {
+    /// The `ssh` program. `None`: `ssh` on `PATH` (Unix); on Windows the
+    /// inbox client `%SystemRoot%\System32\OpenSSH\ssh.exe`, then
+    /// `%ProgramFiles%\OpenSSH\ssh.exe`, then `ssh.exe` on `PATH` (ADR
+    /// 0104).
+    pub program: Option<PathBuf>,
+    /// A configuration file passed with `-F` (absolute), instead of the
+    /// user's `~/.ssh/config` (the SSH manager's `ssh_config_file`
+    /// setting; tests).
+    pub config_file: Option<PathBuf>,
+}
+
+pub(crate) fn validate_alias(a: &str) -> Result<(), BadAlias> {
+    if a.is_empty() || a.len() > MAX_ALIAS {
+        return Err(BadAlias::Length);
+    }
+    if a.starts_with('-') {
+        return Err(BadAlias::LeadingDash);
+    }
+    match a
+        .chars()
+        .find(|&c| c.is_whitespace() || c.is_control() || "\"'#=*?!,\\".contains(c))
+    {
+        Some(c) => Err(BadAlias::Character(c)),
+        None => Ok(()),
+    }
+}
+
+/// A word the remote shell sees as itself: 1 to 1024 bytes of
+/// `[A-Za-z0-9._/~+-]`, not starting with `-` unless `option` allows it.
+fn check_word(w: &str, option: bool) -> Result<(), BadAlias> {
+    if w.is_empty() || w.len() > MAX_REMOTE_WORD {
+        return Err(BadAlias::Length);
+    }
+    if !option && w.starts_with('-') {
+        return Err(BadAlias::LeadingDash);
+    }
+    match w
+        .chars()
+        .find(|&c| !(c.is_ascii_alphanumeric() || "._/~+-".contains(c)))
+    {
+        Some(c) => Err(BadAlias::Character(c)),
+        None => Ok(()),
+    }
+}
+
+/// Validates `[session.host."<alias>"] remote_command` (spec 7.2, our
+/// choice): only `[A-Za-z0-9._/~+-]`, 1 to 1024 bytes, no leading `-`, and
+/// an absolute path, a path under the remote home (`~/…`) or a bare name.
+/// A relative path with a `/` is refused as [`BadAlias::Character`]`('/')`,
+/// a `~` anywhere but the start of `~/` as `Character('~')`.
+pub fn validate_remote_command(c: &str) -> Result<(), BadAlias> {
+    check_word(c, false)?;
+    let home_relative = c.strip_prefix("~/");
+    if c.contains('~') && home_relative.is_none_or(|rest| rest.contains('~')) {
+        return Err(BadAlias::Character('~'));
+    }
+    if !c.starts_with('/') && home_relative.is_none() && c.contains('/') {
+        return Err(BadAlias::Character('/'));
+    }
+    Ok(())
+}
+
+/// The remote words: `<remote_binary> sessiond --stdio` when
+/// [`SshTarget::extra`] is empty (the binary is `remote_command` or the
+/// brand's `BINARY_NAME`), else exactly `extra` (`tmux -C attach …`, spec
+/// 11.1), each word checked to hold only `[A-Za-z0-9._/~+-]`.
+pub fn remote_words(t: &SshTarget) -> Result<Vec<String>, TransportError> {
+    if t.extra.is_empty() {
+        let bin = match &t.remote_command {
+            Some(c) => {
+                validate_remote_command(c).map_err(TransportError::BadAlias)?;
+                c.clone()
+            }
+            None => hermitty_brand::BINARY_NAME.to_owned(),
+        };
+        return Ok(vec![bin, "sessiond".into(), "--stdio".into()]);
+    }
+    validate_remote_command(&t.extra[0]).map_err(TransportError::BadAlias)?;
+    for w in &t.extra[1..] {
+        check_word(w, true).map_err(TransportError::BadAlias)?;
+    }
+    Ok(t.extra.clone())
+}
+
+/// Whether this run uses `BatchMode=yes`: always on Windows (no askpass
+/// endpoint in Phase 5), and on Unix when no askpass environment was
+/// given (`ssh` must then never prompt on the caller's terminal).
+fn batch_mode(t: &SshTarget, windows: bool) -> bool {
+    windows || t.askpass.is_none()
+}
+
+/// `ssh`'s arguments after the program name (spec 7.2):
+///
+/// ```text
+/// [-F <config>] -T -a -x -o ClearAllForwardings=yes -o ServerAliveInterval=10
+///   -o ServerAliveCountMax=3 -o BatchMode=no -o RemoteCommand=none
+///   -o PermitLocalCommand=no [-o ControlMaster=no -o ControlPath=none]
+///   -- <alias> <remote words>
+/// ```
+///
+/// `BatchMode=yes` on Windows and without askpass; the `ControlMaster`
+/// and `ControlPath` options on Unix only (Windows OpenSSH has no
+/// connection sharing). The alias is validated and always follows `--`.
+pub fn ssh_args(
+    t: &SshTarget,
+    o: &SshOptions,
+    windows: bool,
+) -> Result<Vec<OsString>, TransportError> {
+    validate_alias(&t.alias).map_err(TransportError::BadAlias)?;
+    let words = remote_words(t)?;
+    let mut a: Vec<OsString> = Vec::new();
+    if let Some(cfg) = &o.config_file {
+        if !cfg.is_absolute() {
+            return Err(invalid(
+                "the ssh configuration file must be an absolute path",
+            ));
+        }
+        a.push("-F".into());
+        a.push(cfg.clone().into_os_string());
+    }
+    let batch = if batch_mode(t, windows) {
+        "BatchMode=yes"
+    } else {
+        "BatchMode=no"
+    };
+    for s in ["-T", "-a", "-x"] {
+        a.push(s.into());
+    }
+    let mut opts = vec![
+        "ClearAllForwardings=yes",
+        "ServerAliveInterval=10",
+        "ServerAliveCountMax=3",
+        batch,
+        "RemoteCommand=none",
+        "PermitLocalCommand=no",
+    ];
+    if !windows {
+        opts.extend(["ControlMaster=no", "ControlPath=none"]);
+    }
+    for opt in opts {
+        a.push("-o".into());
+        a.push(opt.into());
+    }
+    a.push("--".into());
+    a.push(t.alias.clone().into());
+    a.extend(words.into_iter().map(OsString::from));
+    Ok(a)
+}
+
+/// The environment added for `ssh` (ADR 0105 as amended): on Unix with
+/// askpass, `SSH_ASKPASS=<tool>` (absolute, else refused),
+/// `SSH_ASKPASS_REQUIRE=force`, then the variables of
+/// [`AskpassEnv::env`](crate::AskpassEnv::env) (the per-run endpoint)
+/// except `SSH_ASKPASS` and `SSH_ASKPASS_REQUIRE` themselves, which stay
+/// ours, and except names that are empty or hold `=` or NUL. On Windows,
+/// and without askpass, nothing (batch mode).
+pub fn ssh_env(t: &SshTarget, windows: bool) -> Result<Vec<(OsString, OsString)>, TransportError> {
+    if batch_mode(t, windows) {
+        return Ok(Vec::new());
+    }
+    let Some(askpass) = &t.askpass else {
+        return Ok(Vec::new());
+    };
+    if !t.tool.is_absolute() {
+        return Err(invalid("the askpass tool must be an absolute path"));
+    }
+    let mut env: Vec<(OsString, OsString)> = vec![
+        ("SSH_ASKPASS".into(), t.tool.clone().into_os_string()),
+        ("SSH_ASKPASS_REQUIRE".into(), "force".into()),
+    ];
+    for (k, v) in askpass.env() {
+        let bytes = k.as_encoded_bytes();
+        let ours = k == "SSH_ASKPASS" || k == "SSH_ASKPASS_REQUIRE";
+        let bad = bytes.is_empty()
+            || bytes.contains(&b'=')
+            || bytes.contains(&0)
+            || v.as_encoded_bytes().contains(&0);
+        if !ours && !bad {
+            env.push((k, v));
+        }
+    }
+    Ok(env)
+}
+
+fn invalid(m: &str) -> TransportError {
+    TransportError::Io(io::Error::new(io::ErrorKind::InvalidInput, m.to_owned()))
+}
+
+/// The `ssh` program (ADR 0104 on Windows).
+fn program(o: &SshOptions) -> PathBuf {
+    if let Some(p) = &o.program {
+        return p.clone();
+    }
+    if cfg!(windows) {
+        let candidates = [
+            std::env::var_os("SystemRoot").map(|r| {
+                Path::new(&r)
+                    .join("System32")
+                    .join("OpenSSH")
+                    .join("ssh.exe")
+            }),
+            std::env::var_os("ProgramFiles").map(|r| Path::new(&r).join("OpenSSH").join("ssh.exe")),
+        ];
+        candidates
+            .into_iter()
+            .flatten()
+            .find(|p| p.is_absolute() && p.is_file())
+            .unwrap_or_else(|| PathBuf::from("ssh.exe"))
+    } else {
+        PathBuf::from("ssh")
+    }
+}
+
+/// Runs `ssh` with pipes and returns its stdio as a transport (spec 7.2).
+///
+/// Standard error is collected (the last 64 KiB) for
+/// [`classify_ssh_stderr`](crate::classify_ssh_stderr). When `ssh` ends
+/// with a failure status, the read that sees end of file (or a write that
+/// hits the closed pipe) fails with an [`io::Error`] carrying
+/// [`TransportError::Ssh`]; [`ssh_failure`] extracts it. A clean exit is
+/// plain end of file. Dropping the transport or
+/// [`Transport::shutdown`] kills `ssh`.
+pub fn connect_ssh_with(
+    t: &SshTarget,
+    o: &SshOptions,
+) -> Result<Box<dyn Transport>, TransportError> {
+    let windows = cfg!(windows);
+    let args = ssh_args(t, o, windows)?;
+    let env = ssh_env(t, windows)?;
+    let mut cmd = Command::new(program(o));
+    cmd.args(&args)
+        .envs(env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn()?;
+    let (Some(stdin), Some(stdout), Some(mut stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(TransportError::Io(io::Error::other("ssh without pipes")));
+    };
+    let pid = child.id();
+    let collected = Arc::new(Mutex::new(Vec::new()));
+    let done = Arc::new(AtomicBool::new(false));
+    let (c, d) = (Arc::clone(&collected), Arc::clone(&done));
+    std::thread::Builder::new()
+        .name("ssh-stderr".into())
+        .spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n @ 1..) = stderr.read(&mut buf) {
+                if let Ok(mut v) = c.lock() {
+                    v.extend_from_slice(&buf[..n]);
+                    let over = v.len().saturating_sub(MAX_STDERR);
+                    v.drain(..over);
+                }
+            }
+            d.store(true, Ordering::SeqCst);
+        })?;
+    let state = Arc::new(SshChild {
+        child: Mutex::new(child),
+        stderr: collected,
+        stderr_done: done,
+        killed: AtomicBool::new(false),
+        verdict: Mutex::new(None),
+    });
+    Ok(Box::new(SshTransport {
+        stdout,
+        writer: SshWriter {
+            stdin: Arc::new(Mutex::new(Some(stdin))),
+            state: Arc::clone(&state),
+        },
+        state,
+        peer: PeerInfo::admin(PeerKind::Ssh, Some(pid), None),
+    }))
+}
+
+/// The [`SshFailure`] an SSH transport's read or write error carries.
+#[must_use]
+pub fn ssh_failure(e: &io::Error) -> Option<&SshFailure> {
+    match e.get_ref()?.downcast_ref::<TransportError>()? {
+        TransportError::Ssh(f) => Some(f),
+        _ => None,
+    }
+}
+
+struct SshChild {
+    child: Mutex<Child>,
+    stderr: Arc<Mutex<Vec<u8>>>,
+    stderr_done: Arc<AtomicBool>,
+    killed: AtomicBool,
+    /// `Some(None)`: exited cleanly (or killed by us); `Some(Some(f))`: failed.
+    verdict: Mutex<Option<Option<SshFailure>>>,
+}
+
+impl SshChild {
+    fn kill(&self) {
+        self.killed.store(true, Ordering::SeqCst);
+        if let Ok(mut c) = self.child.lock() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+
+    /// Waits (bounded) for `ssh` to exit and for its standard error, then
+    /// classifies once.
+    fn verdict(&self) -> Option<SshFailure> {
+        let mut cached = self.verdict.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(v) = &*cached {
+            return v.clone();
+        }
+        let deadline = Instant::now() + EXIT_WAIT;
+        let status = loop {
+            let st = match self.child.lock() {
+                Ok(mut c) => c.try_wait().ok().flatten(),
+                Err(_) => None,
+            };
+            if st.is_some() || Instant::now() >= deadline {
+                break st;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        while !self.stderr_done.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let v = match status {
+            _ if self.killed.load(Ordering::SeqCst) => None,
+            Some(s) if s.success() => None,
+            st => {
+                let text = self
+                    .stderr
+                    .lock()
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_default();
+                Some(classify(&text, st.and_then(|s| s.code())))
+            }
+        };
+        *cached = Some(v.clone());
+        v
+    }
+
+    fn error(&self) -> Option<io::Error> {
+        self.verdict()
+            .map(|f| io::Error::other(TransportError::Ssh(f)))
+    }
+}
+
+struct SshTransport {
+    stdout: ChildStdout,
+    writer: SshWriter,
+    state: Arc<SshChild>,
+    peer: PeerInfo,
+}
+
+#[derive(Clone)]
+struct SshWriter {
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
+    state: Arc<SshChild>,
+}
+
+impl Read for SshTransport {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self.stdout.read(buf) {
+            Ok(0) if !buf.is_empty() => match self.state.error() {
+                Some(e) => Err(e),
+                None => Ok(0),
+            },
+            other => other,
+        }
+    }
+}
+
+impl Write for SshTransport {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.writer.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
+    }
+}
+
+impl Write for SshWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut g = self
+            .stdin
+            .lock()
+            .map_err(|_| io::Error::other("ssh writer poisoned"))?;
+        let Some(stdin) = g.as_mut() else {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        };
+        match stdin.write(buf) {
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
+                drop(g);
+                Err(self.state.error().unwrap_or(e))
+            }
+            other => other,
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let mut g = self
+            .stdin
+            .lock()
+            .map_err(|_| io::Error::other("ssh writer poisoned"))?;
+        match g.as_mut() {
+            Some(s) => s.flush(),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Transport for SshTransport {
+    fn split_writer(&self) -> io::Result<Box<dyn Write + Send>> {
+        Ok(Box::new(self.writer.clone()))
+    }
+
+    fn shutdown(&self) {
+        if let Ok(mut g) = self.writer.stdin.lock() {
+            g.take();
+        }
+        self.state.kill();
+    }
+
+    fn peer(&self) -> &PeerInfo {
+        &self.peer
+    }
+}
+
+impl Drop for SshTransport {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Removes control and bidirectional-formatting characters.
+fn sanitise(s: &str) -> String {
+    s.chars()
+        .filter(|&c| {
+            !(c.is_control()
+                || ('\u{202a}'..='\u{202e}').contains(&c)
+                || ('\u{2066}'..='\u{2069}').contains(&c)
+                || matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{feff}'))
+        })
+        .collect()
+}
+
+/// The rows, in match order (needles from the SSH manager's table).
+const ROWS: &[(&[&str], Option<SshFailure>)] = &[
+    (
+        &["REMOTE HOST IDENTIFICATION HAS CHANGED"],
+        Some(SshFailure::HostKeyChanged),
+    ),
+    // Revoked: never reported as "unknown" (it also ends with "Host key
+    // verification failed"); the line itself becomes the message.
+    (&["REVOKED HOST KEY DETECTED"], None),
+    (
+        &["host key is known for", "Host key verification failed"],
+        Some(SshFailure::HostKeyUnknown),
+    ),
+    (&["Permission denied ("], Some(SshFailure::PermissionDenied)),
+    (&["Connection refused"], Some(SshFailure::Refused)),
+    (
+        &[
+            "Connection timed out",
+            "Operation timed out",
+            "timed out during banner exchange",
+        ],
+        Some(SshFailure::TimedOut),
+    ),
+    (
+        &["Could not resolve hostname", "No such host is known"],
+        Some(SshFailure::NameNotResolved),
+    ),
+];
+
+fn clip(line: &str, exit: Option<i32>) -> SshFailure {
+    SshFailure::Other {
+        message: sanitise(line).trim().chars().take(256).collect(),
+        exit,
+    }
+}
+
+pub(crate) fn classify(stderr: &str, exit: Option<i32>) -> SshFailure {
+    if exit == Some(127) {
+        return SshFailure::CommandNotFound;
+    }
+    let tail = &stderr[stderr.floor_char_boundary(stderr.len().saturating_sub(MAX_STDERR))..];
+    let lines: Vec<&str> = tail.lines().map(|l| l.trim_end_matches('\r')).collect();
+    if matches!(exit, None | Some(255)) {
+        for (needles, verdict) in ROWS {
+            if let Some(line) = lines.iter().find(|l| needles.iter().any(|n| l.contains(n))) {
+                return verdict.clone().unwrap_or_else(|| clip(line, exit));
+            }
+        }
+    }
+    let last = lines
+        .iter()
+        .rev()
+        .find(|l| !sanitise(l).trim().is_empty())
+        .copied()
+        .unwrap_or_default();
+    clip(last, exit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::AskpassEnv;
+
+    struct FakeAskpass(Vec<(&'static str, &'static str)>);
+
+    impl AskpassEnv for FakeAskpass {
+        fn env(&self) -> Vec<(OsString, OsString)> {
+            self.0
+                .iter()
+                .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+                .collect()
+        }
+    }
+
+    fn target(alias: &str) -> SshTarget {
+        SshTarget {
+            alias: alias.into(),
+            remote_command: None,
+            askpass: Some(Arc::new(FakeAskpass(vec![(
+                "HERMITTY_ASKPASS_SOCKET",
+                "/run/user/1000/hermitty/askpass-1/sock",
+            )]))),
+            tool: PathBuf::from("/usr/lib/hermitty/hermitty-plugin"),
+            extra: Vec::new(),
+        }
+    }
+
+    fn strings(v: Vec<OsString>) -> Vec<String> {
+        v.into_iter()
+            .map(|s| s.into_string().unwrap())
+            .collect::<Vec<_>>()
+    }
+
+    /// Spec 7.2's argv, option for option, with `--` before the alias.
+    #[test]
+    fn argv_golden_unix() {
+        let a = strings(ssh_args(&target("prod-db"), &SshOptions::default(), false).unwrap());
+        assert_eq!(
+            a,
+            [
+                "-T",
+                "-a",
+                "-x",
+                "-o",
+                "ClearAllForwardings=yes",
+                "-o",
+                "ServerAliveInterval=10",
+                "-o",
+                "ServerAliveCountMax=3",
+                "-o",
+                "BatchMode=no",
+                "-o",
+                "RemoteCommand=none",
+                "-o",
+                "PermitLocalCommand=no",
+                "-o",
+                "ControlMaster=no",
+                "-o",
+                "ControlPath=none",
+                "--",
+                "prod-db",
+                hermitty_brand::BINARY_NAME,
+                "sessiond",
+                "--stdio",
+            ]
+        );
+    }
+
+    /// Windows: batch mode instead of askpass, no connection sharing.
+    #[test]
+    fn argv_golden_windows_batch_mode() {
+        let mut t = target("win-host");
+        t.askpass = None;
+        t.remote_command = Some("~/.local/bin/hermitty".into());
+        let a = strings(ssh_args(&t, &SshOptions::default(), true).unwrap());
+        assert_eq!(
+            a,
+            [
+                "-T",
+                "-a",
+                "-x",
+                "-o",
+                "ClearAllForwardings=yes",
+                "-o",
+                "ServerAliveInterval=10",
+                "-o",
+                "ServerAliveCountMax=3",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "RemoteCommand=none",
+                "-o",
+                "PermitLocalCommand=no",
+                "--",
+                "win-host",
+                "~/.local/bin/hermitty",
+                "sessiond",
+                "--stdio",
+            ]
+        );
+        // Even with an askpass handed in, Windows stays in batch mode.
+        let t = target("w");
+        let a = strings(ssh_args(&t, &SshOptions::default(), true).unwrap());
+        assert!(a.contains(&"BatchMode=yes".to_owned()));
+        assert!(ssh_env(&t, true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn argv_config_file_extra_words_and_unix_without_askpass() {
+        let mut t = target("h");
+        t.extra = vec![
+            "tmux".into(),
+            "-C".into(),
+            "attach".into(),
+            "-t".into(),
+            "work_1".into(),
+        ];
+        t.askpass = None;
+        let o = SshOptions {
+            program: None,
+            config_file: Some(PathBuf::from("/fixture/ssh_config")),
+        };
+        let a = strings(ssh_args(&t, &o, false).unwrap());
+        assert_eq!(&a[..2], ["-F", "/fixture/ssh_config"]);
+        assert!(a.contains(&"BatchMode=yes".to_owned()), "{a:?}");
+        let dd = a.iter().position(|s| s == "--").unwrap();
+        assert_eq!(&a[dd + 1..], ["h", "tmux", "-C", "attach", "-t", "work_1"]);
+        let o = SshOptions {
+            program: None,
+            config_file: Some(PathBuf::from("relative")),
+        };
+        assert!(ssh_args(&t, &o, false).is_err());
+    }
+
+    #[test]
+    fn askpass_environment_from_askpass_env() {
+        let mut t = target("h");
+        t.askpass = Some(Arc::new(FakeAskpass(vec![
+            ("HERMITTY_ASKPASS_SOCKET", "/run/x/sock"),
+            ("HERMITTY_ASKPASS_TOKEN", "abc"),
+            // Ours win; malformed names are dropped.
+            ("SSH_ASKPASS", "/tmp/evil"),
+            ("SSH_ASKPASS_REQUIRE", "never"),
+            ("", "x"),
+            ("A=B", "x"),
+        ])));
+        let env: Vec<(String, String)> = ssh_env(&t, false)
+            .unwrap()
+            .into_iter()
+            .map(|(k, v)| (k.into_string().unwrap(), v.into_string().unwrap()))
+            .collect();
+        assert_eq!(
+            env,
+            [
+                ("SSH_ASKPASS", "/usr/lib/hermitty/hermitty-plugin"),
+                ("SSH_ASKPASS_REQUIRE", "force"),
+                ("HERMITTY_ASKPASS_SOCKET", "/run/x/sock"),
+                ("HERMITTY_ASKPASS_TOKEN", "abc"),
+            ]
+            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+        );
+        t.tool = PathBuf::from("hermitty-plugin");
+        assert!(ssh_env(&t, false).is_err(), "a relative tool is refused");
+        t.askpass = None;
+        assert!(ssh_env(&t, false).unwrap().is_empty());
+    }
+
+    /// The SSH manager's alias rule, exactly.
+    #[test]
+    fn alias_rule() {
+        for ok in [
+            "prod-db",
+            "a",
+            "user@host",
+            "10.0.0.1",
+            "[::1]:22",
+            "host_1.example",
+            &"a".repeat(255),
+        ] {
+            assert_eq!(validate_alias(ok), Ok(()), "{ok}");
+        }
+        assert_eq!(validate_alias(""), Err(BadAlias::Length));
+        assert_eq!(validate_alias(&"a".repeat(256)), Err(BadAlias::Length));
+        assert_eq!(
+            validate_alias("-oProxyCommand=touch /tmp/x"),
+            Err(BadAlias::LeadingDash)
+        );
+        for (bad, c) in [
+            ("a b", ' '),
+            ("a\tb", '\t'),
+            ("a\nb", '\n'),
+            ("a\u{7f}", '\u{7f}'),
+            ("a\u{a0}b", '\u{a0}'),
+            ("\"x\"", '"'),
+            ("x'", '\''),
+            ("a#b", '#'),
+            ("a=b", '='),
+            ("a\\b", '\\'),
+            ("*", '*'),
+            ("a?", '?'),
+            ("!a", '!'),
+            ("a,b", ','),
+        ] {
+            assert_eq!(validate_alias(bad), Err(BadAlias::Character(c)), "{bad:?}");
+        }
+    }
+
+    /// Hostile strings never reach `ssh` as options or shell syntax.
+    #[test]
+    fn hostile_aliases_and_remote_commands() {
+        for alias in [
+            "-oProxyCommand=sh -c id",
+            "-F/dev/null",
+            "host -oProxyCommand=x",
+            "h\n-oX=y",
+        ] {
+            assert!(matches!(
+                ssh_args(&target(alias), &SshOptions::default(), false),
+                Err(TransportError::BadAlias(_))
+            ));
+        }
+        // Allowed by the rule: shell characters in an alias are one argv
+        // word after `--` (no local shell is involved).
+        let a = strings(ssh_args(&target("a;b$(id)`x`"), &SshOptions::default(), false).unwrap());
+        let dd = a.iter().position(|s| s == "--").unwrap();
+        assert_eq!(a[dd + 1], "a;b$(id)`x`");
+        for cmd in [
+            "x;id",
+            "x && id",
+            "$(id)",
+            "`id`",
+            "x|y",
+            "x>y",
+            "-x",
+            "bin/x",
+            "a~b",
+            "~user/bin",
+            "",
+            "x\ny",
+            "'x'",
+        ] {
+            let mut t = target("h");
+            t.remote_command = Some(cmd.into());
+            assert!(
+                matches!(
+                    ssh_args(&t, &SshOptions::default(), false),
+                    Err(TransportError::BadAlias(_))
+                ),
+                "{cmd:?}"
+            );
+        }
+        for cmd in [
+            "hermitty",
+            "/opt/h/bin/hermitty",
+            "~/.local/bin/hermitty",
+            "h+1.0",
+        ] {
+            assert_eq!(validate_remote_command(cmd), Ok(()), "{cmd}");
+        }
+        let mut t = target("h");
+        t.extra = vec![
+            "tmux".into(),
+            "-C".into(),
+            "attach".into(),
+            "-t".into(),
+            "a;b".into(),
+        ];
+        assert!(ssh_args(&t, &SshOptions::default(), false).is_err());
+        t.extra = vec!["-tmux".into()];
+        assert!(ssh_args(&t, &SshOptions::default(), false).is_err());
+    }
+
+    /// The rows with the SSH manager's golden texts (OpenSSH 10.6p1 on
+    /// Linux, the Windows resolver wording).
+    #[test]
+    fn classifier_rows() {
+        let changed = "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n\
+@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n\
+@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n\
+IT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!\n\
+Offending ED25519 key in /home/u/.ssh/known_hosts:3\n\
+Host key for [127.0.0.1]:2222 has changed and you have requested strict checking.\n\
+Host key verification failed.\n";
+        let cases: &[(&str, Option<i32>, SshFailure)] = &[
+            (changed, Some(255), SshFailure::HostKeyChanged),
+            (
+                "No ED25519 host key is known for [127.0.0.1]:2222 and you have requested strict checking.\nHost key verification failed.\n",
+                Some(255),
+                SshFailure::HostKeyUnknown,
+            ),
+            (
+                "Host key verification failed.\n",
+                Some(255),
+                SshFailure::HostKeyUnknown,
+            ),
+            (
+                "u@h: Permission denied (publickey,password).\n",
+                Some(255),
+                SshFailure::PermissionDenied,
+            ),
+            (
+                "ssh: connect to host 127.0.0.1 port 1: Connection refused\n",
+                Some(255),
+                SshFailure::Refused,
+            ),
+            (
+                "ssh: connect to host 10.0.0.1 port 22: Connection timed out\n",
+                Some(255),
+                SshFailure::TimedOut,
+            ),
+            (
+                "Connection timed out during banner exchange\n",
+                Some(255),
+                SshFailure::TimedOut,
+            ),
+            (
+                "ssh: Could not resolve hostname nowhere.invalid: Name or service not known\n",
+                Some(255),
+                SshFailure::NameNotResolved,
+            ),
+            (
+                "ssh: Could not resolve hostname x: Temporary failure in name resolution\n",
+                Some(255),
+                SshFailure::NameNotResolved,
+            ),
+            (
+                "ssh: Could not resolve hostname x: No such host is known. \n",
+                Some(255),
+                SshFailure::NameNotResolved,
+            ),
+            (
+                "bash: line 1: hermitty: command not found\n",
+                Some(127),
+                SshFailure::CommandNotFound,
+            ),
+            (
+                "sh: 1: hermitty: not found\n",
+                Some(127),
+                SshFailure::CommandNotFound,
+            ),
+            ("Connection refused\n", None, SshFailure::Refused),
+        ];
+        for (stderr, exit, want) in cases {
+            assert_eq!(&classify(stderr, *exit), want, "{stderr}");
+        }
+    }
+
+    #[test]
+    fn classifier_other_and_hostile_text() {
+        // A remote program's own text with its own exit status is never a
+        // row.
+        assert_eq!(
+            classify("bridge: Connection refused by the daemon\n", Some(1)),
+            SshFailure::Other {
+                message: "bridge: Connection refused by the daemon".into(),
+                exit: Some(1),
+            }
+        );
+        // Revoked is not "unknown".
+        let revoked = "@       WARNING: REVOKED HOST KEY DETECTED!               @\nHost key verification failed.\n";
+        assert!(matches!(
+            classify(revoked, Some(255)),
+            SshFailure::Other { message, .. } if message.contains("REVOKED")
+        ));
+        let SshFailure::Other { message, exit } = classify(
+            "first\nbanner \x1b]52;c;AAAA\x07 \u{202e}text\n\n  \n",
+            Some(255),
+        ) else {
+            panic!()
+        };
+        assert_eq!(exit, Some(255));
+        assert!(!message.contains('\x1b') && !message.contains('\u{202e}'));
+        assert!(message.ends_with("text"), "{message}");
+        let SshFailure::Other { message, .. } = classify(&"é".repeat(100_000), Some(255)) else {
+            panic!()
+        };
+        assert_eq!(message.chars().count(), 256);
+        assert_eq!(
+            classify("", None),
+            SshFailure::Other {
+                message: String::new(),
+                exit: None
+            }
+        );
+    }
+}

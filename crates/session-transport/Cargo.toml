@@ -22,7 +22,7 @@ hermitty-session-proto = { version = "0.0.0", path = "../session-proto", default
 
 # SO_PEERCRED, setsid, flock and Unix sockets through safe wrappers.
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["fs", "net", "process", "std"] }
+rustix = { workspace = true, features = ["fs", "net", "process", "std", "system"] }
 
 # The named pipe, its DACL and token queries (`src/sys/windows.rs` only;
 # type-checked on Linux, run by Windows CI).
@@ -38,3 +38,10 @@ windows-sys = { workspace = true, features = [
 
 [lints]
 workspace = true
+
+# Runs without libtest: the same executable is also the stand-in session
+# executable (`daemon --detach`) and the bridge, whose standard output
+# must carry only the daemon's bytes.
+[[test]]
+name = "e2e"
+harness = false
