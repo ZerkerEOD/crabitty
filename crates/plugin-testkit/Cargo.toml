@@ -21,5 +21,10 @@ toml = { workspace = true, features = ["display"] }
 # LLVM-exception. A test-support crate: never linked into the GUI.
 wasmtime = { version = "=48.0.8", default-features = false, features = ["runtime", "component-model", "std", "cranelift", "wat"] }
 
+[dev-dependencies]
+# The Go service test (tests/go_service.rs) drives the supervisor directly.
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
+
 [lints]
 workspace = true
