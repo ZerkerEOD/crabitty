@@ -42,6 +42,8 @@ toml.workspace = true
 # The end-to-end test launches the service through the real supervisor and
 # sandbox launcher, as `crates/plugin-host/tests/service_e2e.rs` does.
 hermitty-plugin-host = { version = "0.0.0", path = "../../crates/plugin-host" }
+hermitty-plugin-testkit = { version = "0.0.0", path = "../../crates/plugin-testkit" }
+hermitty-core = { version = "0.0.0", path = "../../crates/core" }
 hermitty-plugin-package = { version = "0.0.0", path = "../../crates/plugin-package" }
 
 [lints]

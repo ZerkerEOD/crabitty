@@ -1,7 +1,7 @@
 //! Window smoke tests (renderer spec sections 13.4 and 13.5), each in an
 //! isolated display so nothing opens on the user's session:
 //!
-//! - X11: `xvfb-run` (a private Xvfb server; Mesa llvmpipe);
+//! - X11: `scripts/xvfb-private.sh` (a private Xvfb server; Mesa llvmpipe);
 //! - Wayland: `cage` with `WLR_BACKENDS=headless` (a private wlroots
 //!   compositor without outputs on any real screen).
 //!
@@ -43,6 +43,13 @@ use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+/// The private X server wrapper (`scripts/xvfb-private.sh`): the server
+/// picks its own display with `-displayfd` and the command starts only once
+/// it accepts connections. `xvfb-run -a` raced when several tests (or test
+/// binaries) started servers at once: two runs chose one display number,
+/// the loser's command ran on the winner's server and died with it.
+const XVFB_PRIVATE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/xvfb-private.sh");
 
 /// The child: opens the window and runs the plan from the environment.
 #[test]
@@ -133,8 +140,9 @@ impl Run {
     }
 }
 
-/// One display at a time: `xvfb-run -a` picks its display number racily,
-/// so two concurrent runs can share one server and kill each other's.
+/// One display at a time within this binary: each run starts a whole GTK
+/// process with llvmpipe, and parallel runs only add load (the display
+/// race of `xvfb-run -a` is gone with [`XVFB_PRIVATE`]).
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// A private directory (mode 0700) for one run, under `/tmp` itself rather
@@ -150,7 +158,7 @@ fn scratch(name: &str) -> PathBuf {
     d
 }
 
-const XVFB: &[&str] = &["xvfb-run", "-a", "-s", "-screen 0 1280x800x24"];
+const XVFB: &[&str] = &[XVFB_PRIVATE, "-s", "-screen 0 1280x800x24"];
 /// The child runs without cage's `DISPLAY` (see the module documentation).
 ///
 /// cage itself keeps its Wayland socket in the runtime directory it was
@@ -224,6 +232,10 @@ fn run_child_prepared(
         "HYPRLAND_INSTANCE_SIGNATURE",
         "SWAYSOCK",
         "XAUTHORITY",
+        // Never the user's agent (the bundled SSH manager's programs
+        // would be handed it).
+        "SSH_AUTH_SOCK",
+        "SSH_AGENT_PID",
         "GDK_BACKEND",
         "XDG_SESSION_TYPE",
         "GSK_RENDERER",
@@ -483,7 +495,7 @@ fn check_shell(run: &Run, wayland: bool) {
 
 #[test]
 fn shell_session_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "xprop", "sh"]) {
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "xprop", "sh"]) {
         return;
     }
     let mut env = x11_env();
@@ -548,7 +560,7 @@ fn app(name: &str, wayland: bool) {
     let tools: &[&str] = if wayland {
         &["cage", "wlr-randr"]
     } else {
-        &["xvfb-run", "Xvfb", "xdotool"]
+        &["Xvfb", "xauth", "xdotool"]
     };
     if skip_unless(tools) || skip_unless(&[name]) || (wayland && cage_cannot_change_outputs()) {
         return;
@@ -631,7 +643,7 @@ fn check_spawn_fail(run: &Run) {
 
 #[test]
 fn spawn_failure_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "xdotool"]) {
+    if skip_unless(&["Xvfb", "xauth", "xdotool"]) {
         return;
     }
     let mut env = x11_env();
@@ -643,7 +655,7 @@ fn spawn_failure_under_xvfb() {
 /// core context: GTK falls back to GLX on X11 when EGL is disabled.
 #[test]
 fn spawn_failure_under_xvfb_glx() {
-    if skip_unless(&["xvfb-run", "Xvfb", "xdotool"]) {
+    if skip_unless(&["Xvfb", "xauth", "xdotool"]) {
         return;
     }
     let mut env = x11_env();
@@ -800,7 +812,7 @@ fn check_daily(run: &Run, drawn: bool) {
 
 #[test]
 fn daily_driver_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "sh", "sleep"]) {
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "sh", "sleep"]) {
         return;
     }
     let mut env = x11_env();
@@ -814,7 +826,7 @@ fn daily_driver_under_xvfb() {
 /// pointer events.
 #[test]
 fn daily_driver_drawn_caption_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "sh", "sleep"]) {
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "sh", "sleep"]) {
         return;
     }
     let mut env = x11_env();
@@ -918,7 +930,7 @@ fn check_images(run: &Run) {
 
 #[test]
 fn images_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "sh", "sleep", "cat", "seq"]) {
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "sh", "sleep", "cat", "seq"]) {
         return;
     }
     let mut env = x11_env();
@@ -1076,7 +1088,7 @@ fn fake_bus_child() {
 /// colour scheme reaches the core.
 #[test]
 fn notifications_with_a_fake_server_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "dbus-daemon", "sh", "sleep"]) {
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "dbus-daemon", "sh", "sleep"]) {
         return;
     }
     let bus = PrivateBus::start("notify", true);
@@ -1146,7 +1158,7 @@ fn notifications_with_a_fake_server_under_xvfb() {
 /// the terminal keeps working.
 #[test]
 fn notifications_fail_quietly_without_a_server_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "dbus-daemon", "sh", "sleep"]) {
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "dbus-daemon", "sh", "sleep"]) {
         return;
     }
     let bus = PrivateBus::start("quiet", false);
@@ -1193,7 +1205,7 @@ fn launcher() -> Option<PathBuf> {
 /// opens a tab, and an unknown profile is refused.
 #[test]
 fn second_launch_opens_a_window_in_the_same_process_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "sh"]) {
+    if skip_unless(&["Xvfb", "xauth", "sh"]) {
         return;
     }
     second_launch(false);
@@ -1251,7 +1263,7 @@ fn second_launch(wayland: bool) {
 /// 10.4), which here runs `true` and exits.
 #[test]
 fn a_stopped_instance_falls_back_to_a_new_process_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "sh", "kill"]) {
+    if skip_unless(&["Xvfb", "xauth", "sh", "kill"]) {
         return;
     }
     let Some(launcher) = launcher() else { return };
@@ -1274,7 +1286,7 @@ end=$(date +%s%N)
 echo "second=$code ms=$(( (end-start)/1000000 ))"
 kill -CONT $first; kill $first; wait $first 2>/dev/null
 "#;
-    let mut cmd = Command::new("xvfb-run");
+    let mut cmd = Command::new(XVFB_PRIVATE);
     for k in [
         "WAYLAND_DISPLAY",
         "DISPLAY",
@@ -1300,10 +1312,10 @@ kill -CONT $first; kill $first; wait $first 2>/dev/null
         .env("GTK_A11Y", "test")
         .env("GDK_BACKEND", "x11")
         .env("BIN", &launcher)
-        .args(["-a", "-s", "-screen 0 1280x800x24", "sh", "-c", script])
+        .args(["-s", "-screen 0 1280x800x24", "sh", "-c", script])
         .stdin(Stdio::null())
         .output()
-        .expect("xvfb-run");
+        .expect("xvfb-private");
     let text =
         String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     eprintln!("{text}");
@@ -1419,7 +1431,7 @@ fn check_plugins(run: &Run) {
 
 #[test]
 fn plugin_ui_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "sh", "sleep"]) {
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "sh", "sleep"]) {
         return;
     }
     let mut env = x11_env();
@@ -1485,7 +1497,7 @@ fn check_park(run: &Run) {
 
 #[test]
 fn parked_panes_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "sh", "sleep"]) {
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "sh", "sleep"]) {
         return;
     }
     let mut env = x11_env();
@@ -1623,7 +1635,7 @@ fn trace_marks(trace: &str) -> Vec<(String, u64)> {
 /// trace before `first_frame_presented`.
 #[test]
 fn plugin_end_to_end_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "sh"]) {
+    if skip_unless(&["Xvfb", "xauth", "sh"]) {
         return;
     }
     let (Some(tool), Some(launcher)) = (plugin_tool(), launcher()) else {
@@ -1676,4 +1688,111 @@ fn plugin_end_to_end_under_xvfb() {
         "plugin e2e: first_frame_presented at {:.2} ms after t0",
         ff_t as f64 / 1e6
     );
+}
+
+/// The bundled plugins (plugins spec 12.3, 14.7): the SSH manager and the
+/// audit log, laid out by `scripts/stage-bundled-plugins.sh` from the
+/// workspace's binaries into a bundled directory the GUI's host is given,
+/// run through the real launcher. Their palette entries and status
+/// segments appear after the first frame, the SSH host list opens, a
+/// command in an integrated bash pane reaches the audit log, the
+/// indicator lights, and a parked task, the segments and the indicator
+/// are read back together (screenshots with `SMOKE_SHOT_DIR`). No plugin
+/// mark precedes `first_frame_presented`.
+fn bundled_run(theme: &str, theme_name: &str) {
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "bash", "ssh"]) {
+        return;
+    }
+    let Some(tool) = plugin_tool() else { return };
+    let target = tool.parent().expect("target dir").to_path_buf();
+    for exe in ["ssh-manager", "audit-log"] {
+        if !target.join(exe).is_file() {
+            eprintln!("SKIPPED: {exe} not built (`just test` builds it)");
+            return;
+        }
+    }
+    let trace = Path::new("/tmp").join(format!(
+        "shell-gtk-smoke-{}-bundled-{theme}-trace.jsonl",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&trace);
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "bundled".into()));
+    env.push(("SMOKE_THEME", theme.into()));
+    env.push(("SMOKE_PLUGIN_TOOL", tool.display().to_string()));
+    env.push(("SMOKE_TRACE", trace.display().to_string()));
+    let stage =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/stage-bundled-plugins.sh");
+    let theme_name = theme_name.to_owned();
+    let run = run_child_prepared(&format!("bundled-{theme}"), XVFB, &env, &move |dir| {
+        let bundled = dir.join("bundled");
+        let st = Command::new(&stage)
+            .arg(&target)
+            .arg(&bundled)
+            .status()
+            .expect("stage the bundled plugins");
+        assert!(st.success(), "staging failed");
+        let ssh = dir.join("home/.ssh");
+        std::fs::create_dir_all(&ssh).expect("fixture .ssh");
+        std::fs::write(
+            ssh.join("config"),
+            "Host web\n  HostName 10.0.0.5\n  Port 2200\n\nHost db\n  HostName db.internal\n",
+        )
+        .expect("fixture ssh config");
+        let config = dir.join("bundled-config.toml");
+        std::fs::write(
+            &config,
+            format!(
+                "theme = \"{theme_name}\"\n\n[cursor]\nblink = false\n\n[tabs]\nshow = \"always\"\n\n\
+                 [shell]\nprogram = \"/bin/bash\"\n\n\
+                 [plugin.\"io.zerkersec.ssh-manager\"]\nssh_config_file = \"{}\"\n",
+                ssh.join("config").display()
+            ),
+        )
+        .expect("config");
+        vec![
+            ("SMOKE_BUNDLED", bundled.display().to_string()),
+            ("SMOKE_CONFIG", config.display().to_string()),
+        ]
+    });
+    check_common(&run);
+    assert_eq!(run.want("prompt"), "true");
+    assert_eq!(run.want("bundled_palette"), "true");
+    let status = run.want("bundled_status");
+    assert!(status.starts_with("true"), "{status}");
+    assert_eq!(run.want("ssh_hosts_panel"), "ok true");
+    assert_eq!(run.want("audit_logged"), "true");
+    let indicator = run.want("indicator");
+    assert!(indicator.starts_with("true"), "{indicator}");
+    assert_eq!(run.want("parked"), "ok true");
+    run.frame_ok(&format!("bundled_{theme}"));
+    let text = std::fs::read_to_string(&trace).unwrap_or_default();
+    let _ = std::fs::remove_file(&trace);
+    let marks = trace_marks(&text);
+    let ff = marks
+        .iter()
+        .position(|(n, _)| n == "first_frame_presented")
+        .unwrap_or_else(|| panic!("no first_frame_presented in\n{text}"));
+    assert!(
+        marks.iter().any(|(n, _)| n == "plugin_activated"),
+        "the bundled plugins activated:\n{text}"
+    );
+    for (i, (n, t)) in marks.iter().enumerate() {
+        if n.starts_with("plugin_") {
+            assert!(
+                i > ff && *t >= marks[ff].1,
+                "{n} before the first frame:\n{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn bundled_plugins_dark_under_xvfb() {
+    bundled_run("dark", "hermit-crimson");
+}
+
+#[test]
+fn bundled_plugins_light_under_xvfb() {
+    bundled_run("light", "coral-reef");
 }

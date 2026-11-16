@@ -41,6 +41,9 @@ use super::timing::Stages;
 use super::window::{ExitWhen, FrameInfo, Hooks, Shell};
 use super::{RunConfig, bridge, run_ui, startup, waker};
 
+/// The bundled plugins in the GUI's real plugin host.
+#[path = "smoke_bundled.rs"]
+mod bundled;
 /// The Phase 3 scenarios (tabs, splits, chrome, menus, prompts, palette,
 /// search, windows, settings, About, notifications, single instance).
 #[path = "smoke_daily.rs"]
@@ -1038,6 +1041,9 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
     if plan.scenario == "plugin_e2e" {
         plugin_e2e::install_host();
     }
+    if plan.scenario == "bundled" {
+        bundled::install_host();
+    }
     startup::set_identity();
     let lines: Lines = Rc::new(RefCell::new(Vec::new()));
     let frames: Frames = Rc::new(RefCell::new(Vec::new()));
@@ -1103,6 +1109,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
                 "plugins" => ctx.spawn_local(plugins::plugins_scenario(shell, plan, lines)),
                 "park" => ctx.spawn_local(park::park_scenario(shell, plan, lines)),
                 "plugin_e2e" => ctx.spawn_local(plugin_e2e::scenario(shell, plan, lines)),
+                "bundled" => ctx.spawn_local(bundled::scenario(shell, plan, lines)),
                 "images" => ctx.spawn_local(images::scenario(shell, plan, lines)),
                 _ => ctx.spawn_local(shell_scenario(shell, plan, frames, lines)),
             };

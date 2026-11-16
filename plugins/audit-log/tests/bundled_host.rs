@@ -1,0 +1,265 @@
+//! The audit log as a bundled service plugin in the real plugin host
+//! (`docs/specs/plugins.md` 8.6, 12.2, 12.3): the test kit's
+//! `load_service` installs the workspace's `audit-log` binary with the
+//! shipped manifest at trust level Bundled; the host activates it in its
+//! band through the real `sandbox-exec` launcher; command records pushed
+//! into the core's command log (the audit seam a pane's shell integration
+//! feeds) reach it through the host's real event stream; its host calls
+//! (keychain, settings, status, panels, file dialog, files) run through the
+//! component host's implementations. Nothing answers in the host's place.
+//!
+//! The keychain is the test kit's in-memory store, or a store that refuses
+//! every call (no keychain). Everything lives under the test kit's
+//! temporary root. Needs the workspace binaries (`just test` builds them).
+
+#![cfg(target_os = "linux")]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use hermitty_core::events::CommandRecord;
+use hermitty_core::layout::{PaneId, TabId, WindowId};
+use hermitty_core::plugins::{PanelContent, PluginRequest, PluginState, UiEvent};
+use hermitty_plugin_api::TrustLevel;
+use hermitty_plugin_audit_log::chain;
+use hermitty_plugin_audit_log::keys::KEY_NAME;
+use hermitty_plugin_audit_log::verify::{self, Mode, Options};
+use hermitty_plugin_host::seams::SecretStore;
+use hermitty_plugin_testkit::{FakePanes, Testkit};
+
+// The in-memory keychain is read directly (its map) below.
+
+const MANIFEST: &str = include_str!("../plugin.toml");
+const ID: &str = "io.zerkersec.audit-log";
+const SECRET: &str = "ghp_E2Esecret0123456789abcdefghijklmnopqr";
+
+/// A keychain that is not there.
+struct NoKeychain;
+
+impl SecretStore for NoKeychain {
+    fn get(&self, _: &str, _: &str) -> Result<Option<String>, String> {
+        Err("no keychain is available: test".into())
+    }
+    fn set(&self, _: &str, _: &str, _: &str) -> Result<(), String> {
+        Err("no keychain is available: test".into())
+    }
+    fn delete(&self, _: &str, _: &str) -> Result<(), String> {
+        Err("no keychain is available: test".into())
+    }
+}
+
+fn start(root: &Path, secrets: Option<Arc<dyn SecretStore>>) -> Testkit {
+    assert!(
+        hermitty_plugin_testkit::default_tool().is_some(),
+        "the plugin tool is missing: build the workspace binaries first"
+    );
+    let mut b = Testkit::load_service(env!("CARGO_BIN_EXE_audit-log"))
+        .manifest(MANIFEST)
+        .trust(TrustLevel::Bundled)
+        .grant_all()
+        .root(root)
+        .pane(FakePanes::pane(1, "bash"), &[])
+        .setting("redact_patterns", r#"["internal-[0-9]{4}"]"#);
+    if let Some(s) = secrets {
+        b = b.secrets(s);
+    }
+    let mut kit = b.start().expect("the host starts");
+    kit.wait_for("activation", |k| k.state() == Some(PluginState::Active));
+    kit
+}
+
+fn root(tag: &str) -> PathBuf {
+    let r = std::env::temp_dir().join(format!("audit-host-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&r);
+    r
+}
+
+fn command(line: &str, exit: i32) -> CommandRecord {
+    let now = Instant::now();
+    CommandRecord {
+        window: WindowId(1),
+        tab: TabId(1),
+        pane: PaneId(1),
+        input_started: None,
+        output_started: Some(now),
+        finished: now,
+        duration: Some(Duration::from_millis(100)),
+        finished_at: SystemTime::now(),
+        exit_code: Some(exit),
+        cwd: Some("file://web1/home/u".into()),
+        command: Some(line.into()),
+    }
+}
+
+fn data_dir(kit: &Testkit) -> PathBuf {
+    kit.layout()
+        .data_dir(&hermitty_plugin_api::PluginId::parse(ID).unwrap())
+}
+
+fn all_bytes(dir: &Path) -> Vec<u8> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                out.extend(all_bytes(&p));
+            } else if let Ok(b) = std::fs::read(&p) {
+                out.extend(b);
+            }
+        }
+    }
+    out
+}
+
+fn contains(hay: &[u8], needle: &str) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle.as_bytes())
+}
+
+fn status_text(kit: &Testkit) -> Option<String> {
+    kit.contributions()
+        .status
+        .iter()
+        .find(|s| s.plugin == ID && s.item == "state")
+        .map(|s| s.text.clone())
+}
+
+fn commands_logged(kit: &Testkit) -> usize {
+    all_bytes(&data_dir(kit).join("log"))
+        .split(|&b| b == b'\n')
+        .filter(|l| contains(l, "\"kind\":\"command\""))
+        .count()
+}
+
+#[test]
+fn bundled_audit_log_records_commands_from_the_event_stream_and_verifies() {
+    let r = root("main");
+    let mut kit = start(&r, None);
+    kit.wait_for("the status segment", |k| {
+        status_text(k).is_some_and(|t| t.starts_with("Audit"))
+    });
+    // The core's command log, as a pane with shell integration feeds it.
+    kit.fake
+        .commands
+        .push(command(&format!("export GITHUB_TOKEN={SECRET}"), 0));
+    kit.fake
+        .commands
+        .push(command("deploy internal-4242 --force", 1));
+    kit.fake.commands.push(command("ls -la", 0));
+    kit.wait_for("three command records", |k| commands_logged(k) >= 3);
+
+    // Verify through the action.
+    kit.take_requests();
+    kit.run_action("verify", None);
+    let report = kit.wait_request("the verify panel", |r| match r {
+        PluginRequest::ShowPanel(m) if m.panel == "verify" => match &m.content {
+            PanelContent::Text(t) => Some(t.clone()),
+            _ => None,
+        },
+        _ => None,
+    });
+    assert!(report.starts_with("OK: the chain verifies"), "{report}");
+    let key_hex = {
+        let s = kit.fake.secrets.0.lock().unwrap();
+        let (service, v) = s
+            .iter()
+            .find_map(|((service, name), v)| (name == KEY_NAME).then_some((service, v)))
+            .expect("the signing key is in the keychain");
+        assert!(service.ends_with(ID), "namespaced to the plugin: {service}");
+        v.strip_prefix("ed25519:").unwrap().to_owned()
+    };
+    let public = chain::Signer::from_seed(&chain::unhex::<32>(&key_hex).unwrap()).public();
+    assert!(report.contains(&chain::hex(&public)), "{report}");
+
+    // The list shows the redacted command lines.
+    kit.take_requests();
+    kit.run_action("show", None);
+    let rows = kit.wait_request("the log panel", |r| match r {
+        PluginRequest::ShowPanel(m) if m.panel == "log" => match &m.content {
+            PanelContent::List { rows, .. } => Some(rows.clone()),
+            _ => None,
+        },
+        _ => None,
+    });
+    let shown = format!("{rows:?}");
+    assert!(shown.contains("[REDACTED:"), "{shown}");
+    assert!(shown.contains("[REDACTED:user-1]"), "{shown}");
+    assert!(!shown.contains(SECRET), "{shown}");
+
+    // Export through the host's file dialog and `files.write`.
+    let out = r.join("export.jsonl");
+    kit.take_requests();
+    kit.run_action("export", None);
+    let prompt = kit.wait_request("the save dialog", |r| match r {
+        PluginRequest::ChooseFile {
+            prompt, save: true, ..
+        } => Some(*prompt),
+        _ => None,
+    });
+    kit.ui_event(UiEvent::FileChosen(prompt, out.clone()));
+    kit.wait_for("the export file", |_| {
+        std::fs::metadata(&out).is_ok_and(|m| m.len() > 0)
+    });
+    let export = std::fs::read(&out).unwrap();
+    let rep = verify::verify_segments(
+        &[("export".into(), export.clone())],
+        Mode::Export,
+        &Options {
+            expected_key: Some(public),
+            ..Options::default()
+        },
+    );
+    assert!(rep.ok() && rep.sealed, "{rep}");
+    assert!(!contains(&export, SECRET));
+
+    // Disabled live: the session ends with a checkpoint; the log in its
+    // data directory verifies offline and holds no secret.
+    kit.set_enabled(false);
+    kit.wait_for("disabled", |k| k.state() == Some(PluginState::Disabled));
+    let rep = verify::verify_path(
+        &data_dir(&kit),
+        &Options {
+            expected_key: Some(public),
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert!(rep.ok(), "{rep}");
+    let everything = all_bytes(&data_dir(&kit));
+    assert!(!contains(&everything, SECRET));
+    assert!(
+        !contains(&everything, &key_hex),
+        "the signing key reached a file"
+    );
+    // Records while disabled are a gap the next session reports first.
+    kit.fake.commands.push(command("while-disabled", 0));
+    kit.set_enabled(true);
+    kit.wait_for("active again", |k| k.state() == Some(PluginState::Active));
+    kit.fake.commands.push(command("after", 0));
+    kit.wait_for("the record after", |k| {
+        contains(&all_bytes(&data_dir(k).join("log")), "\"after\"")
+    });
+    let log = all_bytes(&data_dir(&kit).join("log"));
+    assert!(contains(&log, "\"kind\":\"gap\""), "a gap record");
+    assert!(!contains(&log, "while-disabled"));
+    drop(kit);
+    let _ = std::fs::remove_dir_all(&r);
+}
+
+#[test]
+fn bundled_audit_log_without_a_keychain_continues_unsigned() {
+    let r = root("nokey");
+    let mut kit = start(&r, Some(Arc::new(NoKeychain)));
+    kit.fake.commands.push(command("id", 0));
+    kit.wait_for("the record", |k| commands_logged(k) >= 1);
+    kit.wait_for("the unsigned status", |k| {
+        status_text(k).is_some_and(|t| t.contains("unsigned"))
+    });
+    kit.shutdown();
+    let rep = verify::verify_path(&data_dir(&kit), &Options::default()).unwrap();
+    assert!(rep.ok() && rep.signed == 0 && rep.unsigned > 0, "{rep}");
+    assert_eq!(rep.gaps.get("signing-unavailable"), Some(&1), "{rep}");
+    assert!(!contains(&all_bytes(&data_dir(&kit)), "ed25519:"));
+    drop(kit);
+    let _ = std::fs::remove_dir_all(&r);
+}

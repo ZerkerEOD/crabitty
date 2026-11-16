@@ -1656,10 +1656,12 @@ dependencies = [
  "ed25519-dalek",
  "getrandom 0.2.17",
  "hermitty-brand",
+ "hermitty-core",
  "hermitty-plugin-api",
  "hermitty-plugin-host",
  "hermitty-plugin-package",
  "hermitty-plugin-rpc",
+ "hermitty-plugin-testkit",
  "regex",
  "serde_json",
  "sha2 0.11.1",
@@ -1747,10 +1749,12 @@ name = "hermitty-plugin-ssh-manager"
 version = "0.0.0"
 dependencies = [
  "hermitty-brand",
+ "hermitty-core",
  "hermitty-plugin-api",
  "hermitty-plugin-host",
  "hermitty-plugin-package",
  "hermitty-plugin-rpc",
+ "hermitty-plugin-testkit",
  "sha2 0.11.1",
 ]
 

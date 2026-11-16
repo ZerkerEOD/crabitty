@@ -1,0 +1,224 @@
+//! The bundled plugins in the GUI (`docs/specs/plugins.md` 12.3, 14.7):
+//! the GUI's plugin host (the platform factory, as the GUI binary installs
+//! it) finds the SSH manager and the audit log in a bundled directory laid
+//! out as the install prefix is (`SMOKE_BUNDLED`: `<id>/plugin.toml`,
+//! `<id>/bin/<executable>`, the workspace's binaries), starts them through
+//! the plugin tool's sandbox launcher in their bands, and the scenario
+//! checks: their palette entries and status segments appear; the SSH host
+//! list panel opens from the action; a command run in a bash pane with
+//! shell integration reaches the audit log's files; the high-risk indicator
+//! lights (the audit log receives command lines, `terminal.commands`); a
+//! running task is parked. One read-back shows the tray band, the plugin
+//! status segments and the indicator together (the theme is the test's
+//! choice, so the test runs once dark and once light). The test reads the
+//! start-up trace for the plugin marks' order.
+//!
+//! Isolation: the test's HOME and XDG directories, no session bus (so no
+//! keychain: the audit log runs unsigned), no agent socket, and the SSH
+//! manager reads the fixture configuration named by its
+//! `ssh_config_file` setting.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use gtk4::prelude::*;
+use hermitty_config::ActionRef;
+
+use super::super::window::Shell;
+use super::{
+    Lines, Plan, check_frame, grid, patient, say, sleep, tool, type_line, wait, x11_window,
+};
+
+/// The SSH manager's id.
+pub(crate) const SSH: &str = "io.zerkersec.ssh-manager";
+/// The audit log's id.
+pub(crate) const AUDIT: &str = "io.zerkersec.audit-log";
+
+/// Installs the GUI's plugin host factory over the platform store, with
+/// the bundled directory and the plugin tool the test names.
+pub(crate) fn install_host() {
+    let mut f = hermitty_plugin_host::platform::PlatformFactory::new();
+    if let Some(t) = std::env::var_os("SMOKE_PLUGIN_TOOL") {
+        f = f.with_tool(t.into());
+    }
+    if let Some(b) = std::env::var_os("SMOKE_BUNDLED")
+        && let Some(mut layout) = hermitty_plugin_package::store::Layout::platform()
+    {
+        layout.bundled = Some(PathBuf::from(b));
+        f = f.with_layout(layout);
+    }
+    hermitty_core::plugins::set_bridge_factory(std::sync::Arc::new(f));
+}
+
+fn listed(shell: &Rc<Shell>, action: &str) -> bool {
+    shell
+        .with_term(|t, _| {
+            t.plugin_contributions()
+                .palette
+                .iter()
+                .any(|e| e.action.to_string() == action)
+        })
+        .unwrap_or(false)
+}
+
+fn segment(shell: &Rc<Shell>, plugin: &str) -> Option<String> {
+    shell
+        .with_term(|t, _| {
+            t.plugin_status()
+                .into_iter()
+                .find(|s| s.plugin == plugin)
+                .map(|s| s.text)
+        })
+        .flatten()
+}
+
+fn audit_log_text() -> String {
+    let Some(data) = std::env::var_os("XDG_DATA_HOME") else {
+        return String::new();
+    };
+    let dir = Path::new(&data)
+        .join(hermitty_brand::DIR_NAME)
+        .join("plugins")
+        .join(AUDIT)
+        .join("data")
+        .join("log");
+    let mut out = String::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            out.push_str(&std::fs::read_to_string(e.path()).unwrap_or_default());
+        }
+    }
+    out
+}
+
+fn parked(shell: &Rc<Shell>) -> usize {
+    shell.with_term(|t, _| t.parked_panes().len()).unwrap_or(0)
+}
+
+fn perform(shell: &Rc<Shell>, action: &str) -> String {
+    let Ok(a) = ActionRef::parse(action) else {
+        return format!("bad action {action}");
+    };
+    shell
+        .with_term(|t, h| match t.perform(h, &a) {
+            Ok(()) => "ok".to_owned(),
+            Err(e) => e.to_string(),
+        })
+        .unwrap_or_else(|| "no window".into())
+}
+
+pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
+    let theme = std::env::var("SMOKE_THEME").unwrap_or_else(|_| "dark".into());
+    let x11 = if plan.wayland {
+        None
+    } else {
+        x11_window(&shell).await
+    };
+    if let Some(id) = &x11 {
+        let _ = tool("xdotool", &["windowfocus", "--sync", id]).await;
+    }
+    let prompt = wait(patient(15), || {
+        grid(&shell)
+            .iter()
+            .any(|r| r.trim_end().ends_with('$') || r.trim_end().ends_with('#'))
+    })
+    .await;
+    say(&lines, "prompt", prompt);
+
+    // Contributions of both bundled plugins, after the first frame.
+    let entries = wait(patient(20), || {
+        listed(&shell, &format!("{SSH}.hosts")) && listed(&shell, &format!("{AUDIT}.show"))
+    })
+    .await;
+    say(&lines, "bundled_palette", entries);
+    let segments = wait(patient(20), || {
+        segment(&shell, SSH).is_some() && segment(&shell, AUDIT).is_some()
+    })
+    .await;
+    say(
+        &lines,
+        "bundled_status",
+        format!(
+            "{segments} ssh={:?} audit={:?}",
+            segment(&shell, SSH),
+            segment(&shell, AUDIT)
+        ),
+    );
+
+    // The SSH host list from the fixture configuration.
+    let ran = perform(&shell, &format!("{SSH}.hosts"));
+    let opened = match shell.app() {
+        Some(app) => {
+            wait(patient(15), || {
+                app.panels.borrow().get(SSH, "hosts").is_some()
+            })
+            .await
+        }
+        None => false,
+    };
+    say(&lines, "ssh_hosts_panel", format!("{ran} {opened}"));
+    if let Some(app) = shell.app()
+        && let Some(p) = app.panels.borrow().get(SSH, "hosts")
+    {
+        say(&lines, "ssh_hosts_title", p.title());
+        p.window.close();
+    }
+    if let Some(id) = &x11 {
+        let _ = tool("xdotool", &["windowfocus", "--sync", id]).await;
+    }
+
+    // A command in the integrated bash pane reaches the audit log.
+    let marker = format!("audit-marker-{}", std::process::id());
+    type_line(&shell, &plan, &format!("echo {marker}")).await;
+    let logged = wait(patient(20), || audit_log_text().contains(&marker)).await;
+    say(&lines, "audit_logged", logged);
+    let lit = wait(patient(5), || {
+        shell
+            .with_term(|t, _| t.plugin_indicator().is_some())
+            .unwrap_or(false)
+    })
+    .await;
+    say(
+        &lines,
+        "indicator",
+        format!(
+            "{lit} {:?}",
+            shell
+                .with_term(|t, _| t.plugin_indicator().map(str::to_owned))
+                .flatten()
+        ),
+    );
+
+    // A parked running task beside the segments and the indicator.
+    type_line(
+        &shell,
+        &plan,
+        "for i in 1 2 3 4 5 6 7 8; do echo tick $i; sleep 1; done",
+    )
+    .await;
+    wait(patient(5), || grid(&shell).iter().any(|r| r == "tick 1")).await;
+    let r = perform(&shell, "park_pane");
+    let one = wait(patient(5), || parked(&shell) == 1).await;
+    say(&lines, "parked", format!("{r} {one}"));
+    sleep(600).await;
+    let still_lit = shell
+        .with_term(|t, _| t.plugin_indicator().is_some())
+        .unwrap_or(false);
+    say(&lines, "together", format!("indicator={still_lit}"));
+    check_frame(&shell, &plan, &lines, &format!("bundled_{theme}")).await;
+
+    // Let the parked task end, so closing the window asks nothing.
+    wait(patient(15), || {
+        shell
+            .with_term(|t, _| {
+                t.tray()
+                    .tasks()
+                    .iter()
+                    .all(|k| !matches!(k.state, hermitty_core::park::TaskState::Running))
+            })
+            .unwrap_or(true)
+    })
+    .await;
+    say(&lines, "exiting", "");
+    shell.window.close();
+}
