@@ -12,9 +12,10 @@
 //! - Controls: switch (bool), spin button (numbers in the schema's
 //!   range), drop-down (enums; the theme list), entry (strings; string
 //!   lists as comma-separated text), colour button (`#rrggbb`). Key
-//!   bindings, profiles and maps are read-only here in this version, with
-//!   "Open config file" (spec 12.3 lists them as editable: not done yet,
-//!   see the report).
+//!   bindings, profiles, `shell.env`, a `{ dark, light }` theme and the
+//!   file's version have no editor here in this version: the row says why
+//!   (`SettingRow::read_only_reason`) and has a working "Open config file"
+//!   button (spec 12.3 lists them as editable: not done yet).
 //! - Writes go through the lossless editor (`hermitty_config::edit`):
 //!   comments and formatting stay, the file is replaced atomically and
 //!   refused when it changed since it was read (then read again and
@@ -42,6 +43,7 @@ pub(crate) fn source_label(s: ValueSource) -> &'static str {
         ValueSource::System => "System file",
         ValueSource::User => "Your config file",
         ValueSource::CommandLine => "Command line (-o)",
+        ValueSource::Session => "This session",
         ValueSource::Theme => "Theme",
     }
 }
@@ -381,6 +383,9 @@ impl Inner {
 
     /// The control for a row, wired to write its key.
     fn control_for(self: &Rc<Self>, r: &SettingRow) -> gtk4::Widget {
+        if let Some(reason) = r.read_only_reason() {
+            return self.open_config_control(reason);
+        }
         let path = r.path;
         let editable = r.editable && r.source != ValueSource::CommandLine;
         let weak = Rc::downgrade(self);
@@ -460,23 +465,46 @@ impl Inner {
                 b.connect_rgba_notify(move |b| set(Value::String(hex(&b.rgba()))));
                 b.upcast()
             }
-            _ => {
-                let b = gtk4::Button::with_label("Open config file");
-                let from = self.from.clone();
-                b.connect_clicked(move |_| {
-                    if let Some(s) = from.upgrade()
-                        && let Ok(a) = hermitty_config::ActionRef::parse("open_config_file")
-                    {
-                        s.menu_chosen(a);
-                    }
-                });
-                b.upcast()
-            }
+            _ => self.open_config_control(""),
         };
         if !editable {
             w.set_sensitive(false);
         }
         w
+    }
+
+    /// A row without an editor: why, and "Open config file" (always
+    /// sensitive; it runs `open_config_file` in the window the settings
+    /// came from).
+    fn open_config_control(&self, reason: &str) -> gtk4::Widget {
+        let b = gtk4::Button::with_label("Open config file");
+        b.set_widget_name("open_config");
+        let from = self.from.clone();
+        let app = self.app.clone();
+        b.connect_clicked(move |_| {
+            let shell = from
+                .upgrade()
+                .or_else(|| app.upgrade().and_then(|a| a.shells().into_iter().next()));
+            if let Some(s) = shell
+                && let Ok(a) = hermitty_config::ActionRef::parse("open_config_file")
+            {
+                s.menu_chosen(a);
+            }
+        });
+        if reason.is_empty() {
+            return b.upcast();
+        }
+        let col = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        let why = gtk4::Label::new(Some(reason));
+        why.set_widget_name("read_only_reason");
+        why.set_xalign(0.0);
+        why.set_wrap(true);
+        why.set_max_width_chars(28);
+        why.add_css_class("dim-label");
+        col.append(&why);
+        b.set_halign(gtk4::Align::Start);
+        col.append(&b);
+        col.upcast()
     }
 
     /// The theme picker: bundled and user themes once listed (after the
@@ -532,7 +560,16 @@ impl Inner {
             r => r,
         };
         match result {
-            Ok(()) => self.status.set_text(""),
+            Ok(()) => {
+                self.status.set_text("");
+                // The saved theme replaces the session's (palette) choice,
+                // as `Instance::apply_setting` does.
+                if edits.iter().any(|e| e.path == ["theme"])
+                    && let Some(s) = self.from.upgrade()
+                {
+                    s.with_term(|t, _| t.process_state().config().set_theme(None));
+                }
+            }
             Err(e) => self.status.set_text(&format!("Not saved: {e}")),
         }
     }
@@ -575,5 +612,6 @@ mod tests {
         assert_eq!(hex(&c), "#ff8000");
         assert_eq!(source_label(ValueSource::User), "Your config file");
         assert_eq!(source_label(ValueSource::CommandLine), "Command line (-o)");
+        assert_eq!(source_label(ValueSource::Session), "This session");
     }
 }

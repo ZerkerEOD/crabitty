@@ -31,6 +31,9 @@ pub(crate) struct Input {
     pub user_config: Option<PathBuf>,
     /// Theme names for the picker.
     pub themes: Vec<String>,
+    /// The process's shared state: saving `theme` here drops the session's
+    /// theme choice (the palette's `set_theme`).
+    pub process: hermitty_core::instance::ProcessState,
 }
 
 const ID_SEARCH: u16 = 10;
@@ -64,6 +67,7 @@ struct RowCtl {
 pub(crate) struct Settings {
     user_config: Option<PathBuf>,
     themes: Vec<String>,
+    process: hermitty_core::instance::ProcessState,
     model: SettingsModel,
     pages: Vec<(&'static str, String)>,
     page: usize,
@@ -91,11 +95,13 @@ pub(crate) fn open(class: &WindowClass<Settings>, input: Input) -> Option<Window
         model,
         user_config,
         themes,
+        process,
     } = input;
     let pages = model.pages().into_iter().map(|p| (p.id, p.title)).collect();
     let state = Settings {
         user_config,
         themes,
+        process,
         model,
         pages,
         page: 0,
@@ -227,6 +233,13 @@ impl Settings {
                     Vec::new(),
                     t.clone(),
                 ),
+                // No editor here: the button opens the file (the help
+                // text says why).
+                Control::OpenConfig => (
+                    ui::child(hwnd, Kind::Button, id, "Open config file", [0; 4]),
+                    Vec::new(),
+                    String::new(),
+                ),
             };
             let reset = view
                 .can_reset
@@ -341,9 +354,35 @@ impl Settings {
             self.status("The config file location is not known");
             return;
         };
+        let theme = e.path == ["theme"];
         match hermitty_core::instance::apply_edits_to(&path, &[e]) {
-            Ok(()) => self.status("Saved"),
+            Ok(()) => {
+                // The saved theme replaces the session's choice (as
+                // `Instance::apply_setting` does).
+                if theme {
+                    self.process.config().set_theme(None);
+                }
+                self.status("Saved");
+            }
             Err(err) => self.status(&err.to_string()),
+        }
+    }
+
+    /// "Open config file": creates the user file when missing and opens
+    /// it with its default application.
+    fn open_config(&self, hwnd: HWND) {
+        match self.user_config.clone() {
+            Some(p) if shellexec::open_file_allowed(&p) => {
+                if !p.exists() {
+                    let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
+                    let _ = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&p);
+                }
+                let _ = sys::shell::open_file(hwnd, &p);
+            }
+            _ => self.status("The config file location is not known"),
         }
     }
 
@@ -363,19 +402,7 @@ impl Settings {
                     self.rebuild(hwnd);
                 }
             }
-            (ID_OPEN, BN_CLICKED) => match self.user_config.clone() {
-                Some(p) if shellexec::open_file_allowed(&p) => {
-                    if !p.exists() {
-                        let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
-                        let _ = std::fs::OpenOptions::new()
-                            .write(true)
-                            .create_new(true)
-                            .open(&p);
-                    }
-                    let _ = sys::shell::open_file(hwnd, &p);
-                }
-                _ => self.status("The config file location is not known"),
-            },
+            (ID_OPEN, BN_CLICKED) => self.open_config(hwnd),
             (id, code) if id >= ID_ROWS => {
                 let i = usize::from((id - ID_ROWS) / 2);
                 let reset = (id - ID_ROWS) % 2 == 1;
@@ -383,6 +410,10 @@ impl Settings {
                 let Some(row) = self.model.row(r.path).cloned() else {
                     return;
                 };
+                if !reset && code == BN_CLICKED && row.read_only_reason().is_some() {
+                    self.open_config(hwnd);
+                    return;
+                }
                 let edit = if reset && code == BN_CLICKED {
                     Some(row.reset())
                 } else if reset {

@@ -1,8 +1,9 @@
 //! The settings screen's model (`docs/specs/daily-driver.md` section 12).
 //!
-//! Generated, never hand-listed: one row per [`SETTINGS`] entry, with the
-//! title and help text taken from the JSON Schema descriptions (the doc
-//! comments of the config types), the value type and widget from the
+//! Generated, never hand-listed: one row per [`SETTINGS`] entry, with a
+//! short title from the key (humanised, or the [`TITLES`] table where that
+//! reads badly) and the help text taken from the JSON Schema descriptions
+//! (the doc comments of the config types), the value type and widget from the
 //! schema's type, range and enum values, the default and current values
 //! from the configuration, and the apply scope from the scope table. A
 //! test fails when a key has no row, so the screen cannot drift from the
@@ -76,6 +77,10 @@ pub enum ValueSource {
     User,
     /// A `-o` override on the command line (not editable here).
     CommandLine,
+    /// Chosen for this session only (the palette's theme choice), in no
+    /// file; choosing a value on the settings screen saves it to the user
+    /// file and drops the session choice.
+    Session,
     /// The theme: a colour key no layer sets.
     Theme,
 }
@@ -150,9 +155,10 @@ pub struct SettingRow {
     pub path: &'static str,
     /// Page (the top-level section; `general` for top-level keys).
     pub page: &'static str,
-    /// Title (from the schema's first description sentence).
+    /// A short label: a few words, no code, no closing punctuation (the
+    /// key humanised, or [`TITLES`]).
     pub title: String,
-    /// Help text (the rest of the description; may be empty).
+    /// Help text shown under the title: the whole cleaned description.
     pub help: String,
     /// Control.
     pub widget: Widget,
@@ -197,6 +203,30 @@ impl SettingRow {
     pub fn is_default(&self) -> bool {
         self.current == self.default
     }
+
+    /// Why the screen has no editor for this row in this version, if it
+    /// has none: key bindings, profiles, `shell.env`, a `theme` that
+    /// follows the system appearance (`{ dark, light }`) and the file's
+    /// `version`. Both shells show it next to an "Open config file"
+    /// button, which always works.
+    pub fn read_only_reason(&self) -> Option<&'static str> {
+        match (&self.widget, &self.current) {
+            (Widget::Keybinds, _) => {
+                Some("Key bindings are edited in the config file in this version.")
+            }
+            (Widget::Profiles, _) => {
+                Some("Profiles are edited in the config file in this version.")
+            }
+            (Widget::EnvMap, _) => {
+                Some("Environment variables are edited in the config file in this version.")
+            }
+            (Widget::Theme, Some(Value::Table(_))) => Some(
+                "A theme that follows the system's light or dark mode is edited in the config file.",
+            ),
+            (Widget::Unsupported, _) => Some("Set by the config file's format, not a preference."),
+            _ => None,
+        }
+    }
 }
 
 /// A page of the settings window.
@@ -218,6 +248,8 @@ pub struct LayerValues {
     pub user: Option<Table>,
     /// Every `-o` override, merged.
     pub command_line: Option<Table>,
+    /// Session choices above every file (the palette's theme choice).
+    pub session: Option<Table>,
 }
 
 impl LayerValues {
@@ -239,13 +271,27 @@ impl LayerValues {
             system: file(&sources.system),
             user: file(&sources.user),
             command_line,
+            session: None,
         }
+    }
+
+    /// Records the session's theme choice (`set_theme`), shown as
+    /// [`ValueSource::Session`].
+    pub fn with_session_theme(mut self, theme: Option<&str>) -> Self {
+        self.session = theme.map(|t| {
+            let mut table = Table::new();
+            table.insert("theme".to_owned(), Value::String(t.to_owned()));
+            table
+        });
+        self
     }
 
     /// The highest layer that sets `path`, if any.
     pub fn source_of(&self, path: &str) -> Option<ValueSource> {
         let has = |t: &Option<Table>| t.as_ref().is_some_and(|t| edit::lookup(t, path).is_some());
-        if has(&self.command_line) {
+        if has(&self.session) {
+            Some(ValueSource::Session)
+        } else if has(&self.command_line) {
             Some(ValueSource::CommandLine)
         } else if has(&self.user) {
             Some(ValueSource::User)
@@ -296,7 +342,9 @@ impl SettingsModel {
                     .find(|(p, _)| p == s.path)
                     .map(|(_, i)| i.clone())
                     .unwrap_or_else(|| SchemaInfo::unknown(s.path));
-                let (title, help, description) = split_description(&info.description, s.path);
+                let description = describe(&info.description, s.path);
+                let title = title_for(s.path);
+                let help = description.clone();
                 let editable = s.path != "version" && info.kind != ValueKind::StringMap;
                 let widget = if s.path == "version" {
                     Widget::Unsupported
@@ -464,41 +512,80 @@ fn clean(text: &str) -> String {
     s.trim().to_owned()
 }
 
-/// Title (first sentence, no final period), help (the rest) and the whole
-/// cleaned description.
-fn split_description(raw: &str, path: &str) -> (String, String, String) {
-    let mut d = clean(raw);
-    if d.is_empty() {
-        d = path.to_owned();
+/// The cleaned description shown as a row's help text; the key when the
+/// schema has none.
+fn describe(raw: &str, path: &str) -> String {
+    let d = clean(raw);
+    if d.is_empty() { path.to_owned() } else { d }
+}
+
+/// Titles where the humanised key reads badly or says too little out of
+/// its page (search results mix pages). Every other key's title is its
+/// last component with `_` as spaces, capitalised.
+pub const TITLES: &[(&str, &str)] = &[
+    ("version", "Config file version"),
+    ("profile", "Profiles"),
+    ("profile_detection.enabled", "Detect installed shells"),
+    ("profile_detection.hidden", "Hidden detected profiles"),
+    ("font.family", "Font family"),
+    ("font.size", "Font size"),
+    ("font.features", "OpenType features"),
+    ("font.hinting", "Hinting"),
+    ("font.builtin_box_drawing", "Built-in box drawing"),
+    ("colors.cursor", "Cursor colour"),
+    ("colors.cursor_text", "Text under the cursor"),
+    ("colors.palette", "ANSI colours"),
+    ("colors.bold_is_bright", "Bold text in bright colours"),
+    ("colors.accent", "Accent colour"),
+    ("colors.divider", "Split divider"),
+    ("cursor.shape", "Cursor shape"),
+    ("cursor.blink", "Blinking cursor"),
+    ("cursor.blink_interval_ms", "Blink interval in ms"),
+    ("window.columns", "Columns of a new window"),
+    ("window.rows", "Rows of a new window"),
+    ("window.blur", "Blur behind the window"),
+    ("shell.program", "Shell program"),
+    ("shell.args", "Shell arguments"),
+    ("shell.login", "Login shell"),
+    ("shell.working_directory", "Start directory"),
+    ("shell.env", "Environment variables"),
+    ("shell.term", "TERM variable"),
+    ("shell.on_exit", "When the shell exits"),
+    ("scrollback.lines", "Scrollback lines"),
+    ("clipboard.confirm_multiline_paste", "Confirm multi-line paste"),
+    ("mouse.hide_while_typing", "Hide pointer while typing"),
+    ("mouse.scroll_lines", "Lines per wheel step"),
+    ("tabs.show", "Show the tab bar"),
+    ("tabs.working_directory", "New tab directory"),
+    ("tabs.confirm_close", "Confirm closing"),
+    ("splits.inactive_dim", "Dim inactive panes"),
+    ("splits.working_directory", "New pane directory"),
+    ("search.case", "Case sensitivity"),
+    ("search.regex", "Regular expressions"),
+    ("search.wrap", "Wrap around"),
+    ("search.max_matches", "Most matches"),
+    ("shell_integration.enabled", "Shell integration"),
+    ("notifications.enabled", "Notifications"),
+    ("notifications.when", "When to notify"),
+    ("notifications.osc", "Notifications from programs"),
+    ("notifications.bell", "Notify on bell"),
+    ("notifications.command_finished_seconds", "Long command threshold"),
+    ("links.detect_urls", "Detect URLs"),
+    ("links.modifier", "Link modifier"),
+    ("links.confirm", "Confirm opening links"),
+    ("instance.mode", "Single instance"),
+    ("instance.open", "A second launch opens"),
+    ("keybinds", "Key bindings"),
+];
+
+/// The short title of a key: [`TITLES`], else its last component
+/// humanised (`tab_bar_background` → "Tab bar background").
+pub fn title_for(path: &str) -> String {
+    if let Some((_, t)) = TITLES.iter().find(|(p, _)| *p == path) {
+        return (*t).to_owned();
     }
-    let (mut depth, mut tick) = (0i32, false);
-    let mut cut = None;
-    let chars: Vec<(usize, char)> = d.char_indices().collect();
-    for (n, &(i, c)) in chars.iter().enumerate() {
-        match c {
-            '`' => tick = !tick,
-            '(' if !tick => depth += 1,
-            ')' if !tick => depth -= 1,
-            '.' if !tick && depth <= 0 => {
-                let next = chars.get(n + 1).map(|&(_, c)| c);
-                if next.is_none_or(char::is_whitespace) {
-                    cut = Some(i);
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    let (title, help) = match cut {
-        Some(i) => (d[..i].trim().to_owned(), d[i + 1..].trim().to_owned()),
-        None => (d.trim().trim_end_matches('.').to_owned(), String::new()),
-    };
-    let title = if title.is_empty() {
-        path.to_owned()
-    } else {
-        title
-    };
-    (title, help, d)
+    let last = path.rsplit('.').next().unwrap_or(path);
+    page_title(last)
 }
 
 // ------------------------------------------------------------ schema
@@ -810,26 +897,26 @@ mod tests {
     }
 
     #[test]
-    fn descriptions_split_into_title_and_help() {
-        let (t, h, d) = split_description(
-            "Size in points (1 pt = 96/72 logical\npixels). 4..=200.",
-            "font.size",
+    fn descriptions_are_cleaned_and_titles_are_short() {
+        assert_eq!(
+            describe("Size in points (1 pt = 96/72 logical\npixels). 4..=200.", "font.size"),
+            "Size in points (1 pt = 96/72 logical pixels). 4..=200."
         );
-        assert_eq!(t, "Size in points (1 pt = 96/72 logical pixels)");
-        assert_eq!(h, "4..=200.");
-        assert_eq!(d, "Size in points (1 pt = 96/72 logical pixels). 4..=200.");
-        let (t, h, _) = split_description("Tabs. Phase 3.", "tabs.x");
-        assert_eq!((t.as_str(), h.as_str()), ("Tabs", ""));
-        let (t, _, _) = split_description("Uses `a.b` then. Next.", "p");
-        assert_eq!(t, "Uses `a.b` then");
+        assert_eq!(describe("Tabs. Phase 3.", "tabs.x"), "Tabs.");
         assert_eq!(
             clean("`TERM` for the child (spec 5.5; daily-driver spec section 14.1)."),
             "`TERM` for the child."
         );
         assert_eq!(clean("Mica Alt (ADR 0110), Acrylic."), "Mica Alt, Acrylic.");
         assert_eq!(clean("Keep (this one)."), "Keep (this one).");
-        let (t, _, d) = split_description("", "x.y");
-        assert_eq!((t.as_str(), d.as_str()), ("x.y", "x.y"));
+        assert_eq!(describe("", "x.y"), "x.y");
+        assert_eq!(title_for("theme"), "Theme");
+        assert_eq!(title_for("colors.tab_bar_background"), "Tab bar background");
+        assert_eq!(title_for("font.size"), "Font size");
+        // Every override names a real key.
+        for (p, _) in TITLES {
+            assert!(SETTINGS.iter().any(|s| s.path == *p), "{p}");
+        }
     }
 
     #[test]

@@ -626,6 +626,7 @@ impl App {
                 .themes()
                 .map(|l| l.iter().map(|t| t.name.clone()).collect())
                 .unwrap_or_default(),
+            process: self.instance.process_state().clone(),
         }
     }
 

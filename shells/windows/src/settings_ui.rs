@@ -31,8 +31,12 @@ pub(crate) enum Control {
     /// A one-line edit; the text is parsed with [`parse_input`] when the
     /// control loses focus or Enter is pressed.
     Edit(String),
-    /// Text that cannot be edited here, with "Open config file".
+    /// Text that cannot be edited here.
     ReadOnly(String),
+    /// A row without an editor in this version (key bindings, profiles,
+    /// `shell.env`, `theme = { dark, light }`, `version`): an "Open config
+    /// file" button; the help text says why.
+    OpenConfig,
 }
 
 /// One row as the window shows it.
@@ -59,6 +63,7 @@ pub(crate) fn source_label(s: ValueSource) -> &'static str {
         ValueSource::System => "System file",
         ValueSource::User => "Your config file",
         ValueSource::CommandLine => "Command line (-o)",
+        ValueSource::Session => "This session",
         ValueSource::Theme => "Theme",
     }
 }
@@ -206,7 +211,10 @@ pub(crate) fn parse_input(kind: &ValueKind, text: &str) -> Result<Option<Value>,
 /// The view of `row`; `themes` lists the theme names for the picker.
 pub(crate) fn row_view(row: &SettingRow, themes: &[String]) -> RowView {
     let current = row.current.as_ref();
-    let control = if !row.editable {
+    let reason = row.read_only_reason();
+    let control = if reason.is_some() {
+        Control::OpenConfig
+    } else if !row.editable {
         Control::ReadOnly(format_value(current))
     } else {
         match (&row.widget, &row.kind) {
@@ -244,12 +252,25 @@ pub(crate) fn row_view(row: &SettingRow, themes: &[String]) -> RowView {
             _ => Control::Edit(format_value(current)),
         }
     };
+    // The reason, and what the file says now (a `{ dark, light }` theme).
+    let help = match reason {
+        Some(r) => {
+            let now = format_value(current);
+            let now = if now.is_empty() || matches!(row.widget, Widget::Unsupported) {
+                String::new()
+            } else {
+                format!(" Now: {now}.")
+            };
+            format!("{} {r}{now}", row.help).trim().to_owned()
+        }
+        None => row.help.clone(),
+    };
     RowView {
         path: row.path,
         title: row.title.clone(),
         hint: hint(row),
-        help: row.help.clone(),
-        can_reset: row.editable && row.source == ValueSource::User,
+        help,
+        can_reset: row.editable && row.source == ValueSource::User && reason.is_none(),
         control,
     }
 }
@@ -440,6 +461,11 @@ mod tests {
         for row in &model.rows {
             let v = row_view(row, &["hermit-crimson".into(), "classic".into()]);
             assert_eq!(v.path, row.path);
+            if row.read_only_reason().is_some() {
+                assert_eq!(v.control, Control::OpenConfig, "{}", row.path);
+                assert!(v.help.contains(row.read_only_reason().unwrap()));
+                continue;
+            }
             if !row.editable {
                 assert!(matches!(v.control, Control::ReadOnly(_)), "{}", row.path);
                 continue;

@@ -345,7 +345,8 @@ impl Instance {
         let layers = svc
             .base_sources()
             .map(|s| crate::settings::LayerValues::read(&s))
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .with_session_theme(svc.theme().as_deref());
         crate::settings::SettingsModel::build_with_layers(&config, &layers)
     }
 
@@ -360,14 +361,20 @@ impl Instance {
     /// validated), and on `EditError::Changed` (another writer saved
     /// between the read and the write) reads and applies once more. The
     /// running config watcher then delivers the reload to every window like
-    /// any other save; nothing is applied here.
+    /// any other save; nothing is applied here. An edit of `theme` (the
+    /// settings screen's theme picker) also drops the session's theme
+    /// choice (`set_theme` from the palette), so the saved theme shows.
     pub fn apply_setting(&mut self, edits: &[Edit]) -> Result<(), EditError> {
         let path = self.user_config_path().ok_or_else(|| {
             EditError::Io(std::io::Error::other(
                 "no user config file location is known",
             ))
         })?;
-        apply_edits_to(&path, edits)
+        apply_edits_to(&path, edits)?;
+        if edits.iter().any(|e| e.path == ["theme"]) {
+            self.process.config().set_theme(None);
+        }
+        Ok(())
     }
 
     /// A window closed; returns whether it was the last (the process ends).
