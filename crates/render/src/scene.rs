@@ -273,6 +273,8 @@ impl<F: GlyphSource> Renderer<F> {
 
 mod icons;
 #[cfg(test)]
+mod record;
+#[cfg(test)]
 mod tests;
 
 pub(crate) use icons::icon_mask;
