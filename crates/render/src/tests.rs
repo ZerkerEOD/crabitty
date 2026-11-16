@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use hermitty_text::Scale;
+use hermitty_vt_core::term::CursorShape;
 use hermitty_vt_core::{Config, Size, Terminal};
 
 use crate::testfont::{FAIL_CHAR, FakeFonts, ICON_CHAR};
@@ -559,6 +560,42 @@ fn cursor_rect(scale: f32, setup: &[u8], focused: bool) -> (GridGeometry, Render
 struct RenderStatsCursor {
     below: Option<crate::RectInstance>,
     above: Option<crate::RectInstance>,
+}
+
+/// `cursor.shape` applies until the program chooses a shape with DECSCUSR
+/// 1-6, and again after DECSCUSR 0 or RIS (spec 7.2).
+#[test]
+fn configured_cursor_shape_yields_to_decscusr() {
+    let bar = RenderOptions {
+        cursor_shape: CursorShape::Bar,
+        ..RenderOptions::default()
+    };
+    let shape = |setup: &[u8]| {
+        let mut t = term(10, 3, setup);
+        let mut r = renderer_for(&t, 1.0, bar.clone());
+        r.capture(&mut t, &view(), Instant::now());
+        let cell = r.geometry().cell_rect(0, 0).map(|v| v as f32);
+        let p = r.prepare_frame(CAPS);
+        let f = p.frame();
+        let white = |v: &[crate::RectInstance]| {
+            v.iter()
+                .find(|b| b.color == [0xe5, 0xe5, 0xe5, 255])
+                .map(|b| b.rect)
+        };
+        match (white(f.passes[0].below), white(f.passes[0].above)) {
+            (Some(b), None) if b == cell => "block",
+            (None, Some(a)) if a[2] < cell[2] => "bar",
+            (None, Some(_)) => "underline",
+            other => panic!("cursor {other:?}"),
+        }
+    };
+    assert_eq!(shape(b""), "bar", "power-on: the configured shape");
+    assert_eq!(shape(b"\x1b[2 q"), "block", "a steady block the program chose");
+    assert_eq!(shape(b"\x1b[1 q"), "block");
+    assert_eq!(shape(b"\x1b[4 q"), "underline");
+    assert_eq!(shape(b"\x1b[2 q\x1b[0 q"), "bar", "DECSCUSR 0 returns to the default");
+    assert_eq!(shape(b"\x1b[2 q\x1bc"), "bar", "RIS too");
+    assert_eq!(shape(b"\x1b[2 q\x1b[!p"), "block", "DECSTR keeps the choice");
 }
 
 #[test]

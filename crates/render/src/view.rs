@@ -45,6 +45,10 @@ pub struct RenderOptions {
     /// Window opacity applied to the default background, 0..=1. Phase 2
     /// always passes 1; Phase 3 transparency sets it.
     pub opacity: f32,
+    /// `cursor.shape`: the shape drawn while the program has not chosen
+    /// one with DECSCUSR 1-6 (`CursorView::shape_chosen`; renderer spec
+    /// section 7.2). A shape the program chose wins.
+    pub cursor_shape: hermitty_vt_core::term::CursorShape,
 }
 
 impl Default for RenderOptions {
@@ -56,6 +60,7 @@ impl Default for RenderOptions {
             selection_fg: None,
             cursor_text: None,
             opacity: 1.0,
+            cursor_shape: hermitty_vt_core::term::CursorShape::Block,
         }
     }
 }

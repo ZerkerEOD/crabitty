@@ -54,6 +54,7 @@ pub fn render_options(config: &Config) -> RenderOptions {
         selection_fg: c.selection_foreground.map(rgb),
         cursor_text: c.cursor_text.map(rgb),
         opacity: 1.0,
+        cursor_shape: cursor_shape(config),
     }
 }
 
@@ -108,9 +109,8 @@ pub fn engine_config(config: &Config, size: Size) -> hermitty_vt_core::Config {
     .sanitized()
 }
 
-/// `cursor.shape` in vt-core's terms. vt-core cannot yet tell DECSCUSR 0
-/// from an explicit block (see the work package K report), so this is not
-/// applied to the drawn cursor in Phase 2.
+/// `cursor.shape` in vt-core's terms: the renderer draws it while the
+/// program has not chosen a shape (`CursorView::shape_chosen`; spec 7.2).
 pub fn cursor_shape(config: &Config) -> VtCursorShape {
     match config.cursor.shape {
         CursorShape::Block => VtCursorShape::Block,

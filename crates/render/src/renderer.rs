@@ -280,7 +280,11 @@ impl<F: GlyphSource> Renderer<F> {
         let cursor = CursorSnap {
             vrow: (vrow < nrows).then_some(vrow as u16),
             col: tc.col,
-            shape: tc.shape,
+            shape: if tc.shape_chosen {
+                tc.shape
+            } else {
+                self.options.cursor_shape
+            },
             visible: tc.visible,
         };
 

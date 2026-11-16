@@ -1025,12 +1025,16 @@ impl TerminalWindow {
                 host.schedule_wake(until);
             }
         }
-        // Cursor blink.
-        let blinking = {
+        // Cursor blink (spec 7.2): `cursor.blink` while the program has not
+        // chosen a style; a style chosen with DECSCUSR 1-6 blinks only when
+        // it asks and `cursor.blink` allows it.
+        let wants_blink = {
             let t = self.pane.lock();
-            t.cursor().blinking
+            let c = t.cursor();
+            !c.shape_chosen || c.blinking
         };
-        let active = self.config.cursor.blink && blinking && self.focused && self.preedit.is_none();
+        let active =
+            self.config.cursor.blink && wants_blink && self.focused && self.preedit.is_none();
         if active {
             let interval = self.blink_interval();
             match self.next_blink {
