@@ -1,0 +1,5 @@
+# request payload: fs.replace("~/.ssh/config.d/x.conf", "Host x\n")
+# 42 bytes
+0a 66 73 2e 72 65 70 6c 61 63 65 16 7e 2f 2e 73
+73 68 2f 63 6f 6e 66 69 67 2e 64 2f 78 2e 63 6f
+6e 66 07 48 6f 73 74 20 78 0a

@@ -1,0 +1,3 @@
+# frame on channel 2, flags END|HANDLE, response returned ok(0); the descriptor travels beside it
+# 12 bytes
+03 00 00 00 02 00 00 00 0a 00 00 00
