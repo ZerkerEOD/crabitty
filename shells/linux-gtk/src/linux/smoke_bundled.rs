@@ -157,9 +157,11 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
         None => false,
     };
     say(&lines, "ssh_hosts_panel", format!("{ran} {opened}"));
-    if let Some(app) = shell.app()
-        && let Some(p) = app.panels.borrow().get(SSH, "hosts")
-    {
+    // Taken out of the registry first: closing the window updates it.
+    let panel = shell
+        .app()
+        .and_then(|app| app.panels.borrow().get(SSH, "hosts"));
+    if let Some(p) = panel {
         say(&lines, "ssh_hosts_title", p.title());
         p.window.close();
     }

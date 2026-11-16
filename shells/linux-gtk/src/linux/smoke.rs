@@ -106,6 +106,8 @@ impl Plan {
             ("app", "vim") => v(&["vim", "-u", "NONE", "-i", "NONE", "-N", "-n"]),
             ("app", "htop") => v(&["htop"]),
             ("app", "btop") => v(&["btop"]),
+            // The configured shell (bash with shell integration).
+            ("bundled", _) => Vec::new(),
             _ => v(&["sh"]),
         }
     }
