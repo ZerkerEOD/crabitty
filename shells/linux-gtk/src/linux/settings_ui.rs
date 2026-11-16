@@ -536,19 +536,11 @@ impl Inner {
             return;
         };
         // The core reads the file with its stamp, writes it losslessly and
-        // retries once when another writer saved in between.
+        // retries once when another writer saved in between; a saved
+        // `theme` replaces the session's (palette) choice.
         let result = app.instance.borrow_mut().apply_setting(&edits);
         match result {
-            Ok(()) => {
-                self.status.set_text("");
-                // The saved theme replaces the session's (palette) choice,
-                // as `Instance::apply_setting` does.
-                if edits.iter().any(|e| e.path == ["theme"])
-                    && let Some(s) = self.from.upgrade()
-                {
-                    s.with_term(|t, _| t.process_state().config().set_theme(None));
-                }
-            }
+            Ok(()) => self.status.set_text(""),
             Err(e) => self.status.set_text(&format!("Not saved: {e}")),
         }
     }

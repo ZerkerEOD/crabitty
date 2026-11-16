@@ -118,7 +118,10 @@ fn transparent_strip_frame_clears_only_the_strip() {
     w.set_caption_mode(&mut host, CaptionMode::Drawn);
     let strip = w.strip_layout();
     // Right of the profile menu, left of the caption buttons.
-    let free = (strip.profile_menu[0] + strip.profile_menu[2] + 20, strip.strip[3] / 2);
+    let free = (
+        strip.profile_menu[0] + strip.profile_menu[2] + 20,
+        strip.strip[3] / 2,
+    );
     let pane = (400u32, 400u32);
     let alpha = |img: &hermitty_render::Image, (x, y): (u32, u32)| {
         img.pixels[((y * img.width + x) * 4 + 3) as usize]

@@ -552,7 +552,10 @@ pub const TITLES: &[(&str, &str)] = &[
     ("shell.term", "TERM variable"),
     ("shell.on_exit", "When the shell exits"),
     ("scrollback.lines", "Scrollback lines"),
-    ("clipboard.confirm_multiline_paste", "Confirm multi-line paste"),
+    (
+        "clipboard.confirm_multiline_paste",
+        "Confirm multi-line paste",
+    ),
     ("mouse.hide_while_typing", "Hide pointer while typing"),
     ("mouse.scroll_lines", "Lines per wheel step"),
     ("tabs.show", "Show the tab bar"),
@@ -569,7 +572,10 @@ pub const TITLES: &[(&str, &str)] = &[
     ("notifications.when", "When to notify"),
     ("notifications.osc", "Notifications from programs"),
     ("notifications.bell", "Notify on bell"),
-    ("notifications.command_finished_seconds", "Long command threshold"),
+    (
+        "notifications.command_finished_seconds",
+        "Long command threshold",
+    ),
     ("links.detect_urls", "Detect URLs"),
     ("links.modifier", "Link modifier"),
     ("links.confirm", "Confirm opening links"),
@@ -899,7 +905,10 @@ mod tests {
     #[test]
     fn descriptions_are_cleaned_and_titles_are_short() {
         assert_eq!(
-            describe("Size in points (1 pt = 96/72 logical\npixels). 4..=200.", "font.size"),
+            describe(
+                "Size in points (1 pt = 96/72 logical\npixels). 4..=200.",
+                "font.size"
+            ),
             "Size in points (1 pt = 96/72 logical pixels). 4..=200."
         );
         assert_eq!(describe("Tabs. Phase 3.", "tabs.x"), "Tabs.");

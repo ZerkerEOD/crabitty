@@ -382,8 +382,7 @@ impl App {
         let waker: Arc<dyn hermitty_core::Waker> = self.waker.clone();
         let prepared = bridge::prepare_from(startup, &options, &self.injected, waker);
         let display = gdk::Display::default().ok_or("no display")?;
-        let (term, size) =
-            bridge::build(prepared, &display).map_err(|e| e.to_string())?;
+        let (term, size) = bridge::build(prepared, &display).map_err(|e| e.to_string())?;
         let shell = self.add_window(
             term,
             size,

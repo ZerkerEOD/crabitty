@@ -217,8 +217,7 @@ impl Startup {
         caption: crate::chrome::CaptionMode,
     ) -> (u32, u32) {
         let (w, h) = self.surface_size(fonts, scale);
-        let strip =
-            crate::chrome::strip_height(self.config.tabs.show, caption, false, 1, scale.0);
+        let strip = crate::chrome::strip_height(self.config.tabs.show, caption, false, 1, scale.0);
         (w, h + strip)
     }
 

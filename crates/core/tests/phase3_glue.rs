@@ -793,7 +793,11 @@ fn the_settings_theme_picker_saves_and_replaces_the_session_theme() {
     use hermitty_core::settings::ValueSource;
     let mut t = TwoWindows::new("theme-session", "", None);
     let source = |t: &TwoWindows| t.instance.settings_model().row("theme").unwrap().source;
-    assert_eq!(source(&t), ValueSource::User, "the test config names a theme");
+    assert_eq!(
+        source(&t),
+        ValueSource::User,
+        "the test config names a theme"
+    );
     let theme_of = |w: &TerminalWindow| match &w.config().theme {
         hermitty_config::model::ThemeSetting::Name(n) => n.clone(),
         other => format!("{other:?}"),
@@ -808,7 +812,11 @@ fn the_settings_theme_picker_saves_and_replaces_the_session_theme() {
     t.instance
         .apply_setting(&[hermitty_config::edit::Edit::set("theme", "abyssal")])
         .unwrap();
-    assert!(std::fs::read_to_string(&t.user).unwrap().contains("abyssal"));
+    assert!(
+        std::fs::read_to_string(&t.user)
+            .unwrap()
+            .contains("abyssal")
+    );
     assert_eq!(t.a.window.process_state().config().theme(), None);
     t.until("the saved theme in both windows", |t| {
         theme_of(&t.a.window) == "abyssal" && theme_of(&t.b.window) == "abyssal"
