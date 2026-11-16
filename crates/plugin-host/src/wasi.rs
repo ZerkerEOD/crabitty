@@ -264,15 +264,29 @@ impl PluginCtx {
         }
     }
 
-    /// Sleeps until `until`, but never past the call's deadline (the epoch
-    /// check traps right after, when the deadline passed).
-    fn wait_until(&self, until: Instant) {
+    /// Sleeps until `until`, but never past the call's deadline. A wait
+    /// that would end after the deadline sleeps to the deadline and then
+    /// ends the call as timed out (spec 4.6). It must not return to the
+    /// guest and leave the trap to the epoch check: the epoch ticker counts
+    /// sleeps of [`crate::runtime::EPOCH_TICK`], which always end late, so
+    /// at the deadline the epoch is behind by the sum of their overshoots
+    /// (more on a loaded machine), and a guest that returns from its export
+    /// right after the wait would finish the call without ever reaching the
+    /// epoch deadline: a 30 s sleep would then "succeed" after the call's
+    /// timeout instead of failing with "took too long".
+    fn wait_until(&mut self, until: Instant) -> wasmtime::Result<()> {
         let cap = self.call_deadline();
-        let until = until.min(cap);
+        let capped = until > cap;
+        let end = until.min(cap);
         let now = Instant::now();
-        if until > now {
-            std::thread::sleep(until - now);
+        if end > now {
+            std::thread::sleep(end - now);
         }
+        if capped {
+            self.timed_out = true;
+            return Err(wasmtime::Trap::Interrupt.into());
+        }
+        Ok(())
     }
 }
 
@@ -286,8 +300,7 @@ impl poll::HostPollable for PluginCtx {
             Pollable::Ready => return Ok(()),
             Pollable::At(t) => *t,
         };
-        self.wait_until(at);
-        Ok(())
+        self.wait_until(at)
     }
     fn drop(&mut self, rep: Resource<Pollable>) -> wasmtime::Result<()> {
         self.table.delete(rep)?;
@@ -308,7 +321,7 @@ impl poll::Host for PluginCtx {
             }
         }
         if let Some(t) = earliest {
-            self.wait_until(t);
+            self.wait_until(t)?;
         }
         let mut out = Vec::new();
         for (i, r) in in_.iter().enumerate() {
@@ -617,4 +630,93 @@ pub fn add_to_linker(linker: &mut wasmtime::component::Linker<PluginCtx>) -> was
         linker,
         |c| c,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use hermitty_plugin_api::TrustLevel;
+    use hermitty_plugin_api::manifest::Manifest;
+    use hermitty_plugin_package::store::Layout;
+
+    use super::{monotonic_clock, poll};
+    use crate::caps::GrantSet;
+    use crate::ctx::PluginCtx;
+    use crate::env::{HostEnv, HostServices, PluginShared, RequestQueue};
+    use crate::pluginlog::PluginLog;
+    use crate::runtime::Limits;
+
+    const MANIFEST: &str = "manifest = 1\nid = \"dev.example.wait\"\nname = \"Wait\"\n\
+        version = \"1.0.0\"\napi = \"1.0.0-draft.1\"\nkind = \"component\"\n\
+        [entry]\ncomponent = \"p.wasm\"\n";
+
+    /// A store's data with no epoch ticker at all: only the WASI shim's own
+    /// deadline handling can end a wait.
+    fn ctx(deadline_in: Duration) -> PluginCtx {
+        let manifest = Arc::new(Manifest::parse(MANIFEST.as_bytes()).unwrap());
+        let base = std::env::temp_dir().join(format!("wasi-wait-{}", std::process::id()));
+        let layout = Layout {
+            data: base.join("data"),
+            state: base.join("state"),
+            cache: base.join("cache"),
+            config: base.join("config"),
+            bundled: None,
+        };
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let env = Arc::new(HostEnv::new(
+            Arc::new(RequestQueue::default()),
+            Arc::new(hermitty_core::plugins::NoPanes),
+            HostServices::default(),
+            tx,
+            layout,
+        ));
+        let grants = Arc::new(GrantSet::compute(&manifest, TrustLevel::Bundled, &[]));
+        let shared = PluginShared::new(
+            manifest,
+            TrustLevel::Bundled,
+            grants,
+            Arc::new(PluginLog::default()),
+            Limits::default(),
+            env,
+        );
+        let mut c = PluginCtx::new(Arc::new(shared));
+        c.deadline = Instant::now() + deadline_in;
+        c
+    }
+
+    // Regression: a WASI sleep past the call's deadline returned to the
+    // guest at the deadline and relied on the epoch check to trap, but the
+    // epoch lags the wall clock, so a guest returning right after its
+    // sleep finished the call "successfully" (the limits test
+    // `waiting_in_wasi_is_bounded_by_the_deadline` failed under load).
+    #[test]
+    fn a_wait_past_the_deadline_ends_the_call_as_timed_out() {
+        let mut c = ctx(Duration::from_millis(50));
+        let t = Instant::now();
+        let p = monotonic_clock::Host::subscribe_duration(&mut c, 30_000_000_000).unwrap();
+        let r = poll::HostPollable::block(&mut c, p);
+        let took = t.elapsed();
+        assert!(r.is_err(), "the wait must end the call");
+        assert!(c.timed_out, "classified as a timeout");
+        assert!(took >= Duration::from_millis(40), "{took:?}");
+        assert!(took < Duration::from_secs(5), "{took:?}");
+
+        let mut c = ctx(Duration::from_millis(50));
+        let p = monotonic_clock::Host::subscribe_duration(&mut c, 30_000_000_000).unwrap();
+        assert!(poll::Host::poll(&mut c, vec![p]).is_err());
+        assert!(c.timed_out);
+    }
+
+    #[test]
+    fn a_wait_inside_the_deadline_returns() {
+        let mut c = ctx(Duration::from_secs(10));
+        let p = monotonic_clock::Host::subscribe_duration(&mut c, 20_000_000).unwrap();
+        assert!(poll::HostPollable::block(&mut c, p).is_ok());
+        assert!(!c.timed_out);
+        let p = monotonic_clock::Host::subscribe_duration(&mut c, 1_000_000).unwrap();
+        assert_eq!(poll::Host::poll(&mut c, vec![p]).unwrap(), [0]);
+        assert!(!c.timed_out);
+    }
 }
