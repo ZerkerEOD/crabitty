@@ -6,7 +6,7 @@
 //! Fixture format (`tests/fixtures/*.hex`): `#` starts a comment to the
 //! end of the line; the rest is pairs of hexadecimal digits, whitespace
 //! anywhere between pairs. Regenerate after a deliberate wire change with
-//! `BLESS=1 cargo test -p hermitty-plugin-rpc --test golden` and review the
+//! `BLESS=1 cargo test` on this test (the plugin-rpc crate, `--test golden`) and review the
 //! diff; a wire change also bumps `PROTOCOL_VERSION`.
 
 use std::path::PathBuf;
