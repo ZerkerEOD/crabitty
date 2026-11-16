@@ -355,6 +355,12 @@ fn conpty_frame_soft_versus_wgpu_within_tolerance() {
             soft: SoftBackend::new(),
             gpu: WgpuBackend::offscreen(ctx),
         };
+        // Every frame so far went to `live.soft`, which holds the atlas
+        // pages and uploads; `both` is a new backend pair with none of
+        // them, so the window must send the whole atlas again (the same
+        // contract as a lost device; `crates/core/tests/backend_switch.rs`
+        // shows the frame is rejected without it).
+        live.window.gpu_reset();
         let (mut soft, mut gpu) = (Image::default(), Image::default());
         live.window
             .render(&mut both, (&mut soft, &mut gpu), Instant::now())

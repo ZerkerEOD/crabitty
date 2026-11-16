@@ -30,6 +30,15 @@ pub fn smoke_from_env() -> Result<Vec<String>, String> {
     linux::smoke::run_from_env()
 }
 
+/// The GTK variables for the smoke tests' child process, for the GTK
+/// version this process links (start-up rule 1 of ADR 0109; `force_glx`
+/// makes GDK use GLX on X11). Not part of the product's behaviour.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub fn smoke_gtk_env(force_glx: bool) -> Vec<(&'static str, &'static str)> {
+    linux::startup::smoke_env(gtk4::minor_version(), force_glx)
+}
+
 /// Runs the application until its window closes.
 pub fn run(options: LaunchOptions) -> ExitCode {
     #[cfg(target_os = "linux")]

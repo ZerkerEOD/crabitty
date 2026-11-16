@@ -28,7 +28,7 @@ mod ime;
 mod input;
 mod keys;
 pub(crate) mod smoke;
-mod startup;
+pub(crate) mod startup;
 mod sys;
 mod timing;
 mod waker;

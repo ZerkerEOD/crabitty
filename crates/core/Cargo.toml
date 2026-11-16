@@ -30,6 +30,9 @@ hermitty-text = { version = "0.0.0", path = "../text", features = ["test-fonts"]
 # The shared input corpus is TOML (spec 9.1); both are already in the graph.
 toml.workspace = true
 serde.workspace = true
+# A window's frames through the wgpu backend after a backend switch
+# (tests/backend_switch.rs; Vulkan on Linux). Test-only.
+hermitty-render-wgpu = { version = "0.0.0", path = "../render-wgpu" }
 
 [lints]
 workspace = true

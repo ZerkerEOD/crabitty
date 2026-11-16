@@ -13,6 +13,26 @@
 //! there, and the startup cache goes there). Tests skip, with a message on
 //! standard error, where the display tools or the programs are missing.
 //!
+//! The child's environment does not depend on the host's desktop services
+//! (the same rules as `crates/cli/tests/startup_trace.rs`):
+//! - no session bus: `DBUS_SESSION_BUS_ADDRESS` names a socket that does
+//!   not exist (removing the variable is not enough: GIO then finds
+//!   `$XDG_RUNTIME_DIR/bus`, or autolaunches a bus with `dbus-launch`);
+//! - `GTK_A11Y=test`, GTK's in-process accessibility backend (the AT-SPI
+//!   backend warns where no `org.a11y.Bus` service exists, as on CI);
+//! - the GTK variables of start-up rule 1 for the GTK version linked
+//!   (`hermitty_shell_gtk::smoke_gtk_env`: GTK 4.14 has no `GDK_DISABLE`);
+//! - under cage the child runs without `DISPLAY`, so nothing starts cage's
+//!   lazy Xwayland (Mesa's Vulkan device-select layer connects to it when
+//!   EGL tries zink on a machine without a DRM render node, which cost
+//!   about 5 s on the CI runner);
+//! - checks read standard output and standard error together where it
+//!   matters: Debian's and Ubuntu's `xvfb-run` run the program as
+//!   `"$@" 2>&1`, Arch's keeps the streams apart.
+//!
+//! `WLR_RENDERER=pixman` in the environment makes cage behave as on the
+//! CI runner (no DRM render node for clients; llvmpipe).
+//!
 //! `SMOKE_SHOT_DIR`, when set, receives PNG screenshots of the read-backs.
 
 #![cfg(target_os = "linux")]
@@ -51,6 +71,7 @@ fn skip_unless(tools: &[&str]) -> bool {
 
 struct Run {
     ok: bool,
+    status: Option<std::process::ExitStatus>,
     stdout: String,
     stderr: String,
 }
@@ -67,8 +88,25 @@ impl Run {
     }
 
     fn want(&self, key: &str) -> String {
-        self.line(key)
-            .unwrap_or_else(|| panic!("no `smoke {key}` line"))
+        self.line(key).unwrap_or_else(|| {
+            panic!(
+                "no `smoke {key}` line; the child reported: {:?}",
+                self.reported()
+            )
+        })
+    }
+
+    /// Every `smoke ...` line, for failure messages.
+    fn reported(&self) -> Vec<&str> {
+        self.stdout
+            .lines()
+            .filter_map(|l| l.find("smoke ").map(|at| &l[at..]))
+            .collect()
+    }
+
+    /// Standard output then standard error (`xvfb-run` may merge them).
+    fn all_output(&self) -> String {
+        format!("{}{}", self.stdout, self.stderr)
     }
 
     /// Checks a `frame_<name>` line: a non-blank read-back whose cells
@@ -104,7 +142,15 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 const XVFB: &[&str] = &["xvfb-run", "-a", "-s", "-screen 0 1280x800x24"];
-const CAGE: &[&str] = &["cage", "--"];
+/// The child runs without cage's `DISPLAY` (see the module documentation).
+const CAGE: &[&str] = &["cage", "--", "env", "-u", "DISPLAY"];
+
+/// A socket path that never exists: GIO fails to connect at once.
+const NO_SESSION_BUS: &str = "unix:path=/nonexistent/session-bus";
+
+/// The whole child run, display start-up included. The scenarios' own
+/// waits return as soon as their condition holds; this only bounds a hang.
+const CHILD_LIMIT: Duration = Duration::from_secs(420);
 
 fn x11_env() -> Vec<(&'static str, String)> {
     vec![("GDK_BACKEND", "x11".into()), ("SMOKE_KIND", "x11".into())]
@@ -146,10 +192,14 @@ fn run_child(name: &str, wrapper: &[&str], env: &[(&str, String)]) -> Run {
         "XAUTHORITY",
         "GDK_BACKEND",
         "XDG_SESSION_TYPE",
-        "DBUS_SESSION_BUS_ADDRESS",
+        "GSK_RENDERER",
+        "GDK_DISABLE",
+        "GDK_DEBUG",
     ] {
         cmd.env_remove(k);
     }
+    cmd.env("DBUS_SESSION_BUS_ADDRESS", NO_SESSION_BUS)
+        .env("GTK_A11Y", "test");
     for (k, sub) in [
         ("HOME", "home"),
         ("XDG_CONFIG_HOME", "config"),
@@ -163,9 +213,10 @@ fn run_child(name: &str, wrapper: &[&str], env: &[(&str, String)]) -> Run {
     }
     // Start-up rule 1 of ADR 0109 (the child is a test thread, so the
     // shell's own pre-thread `set_var` is not used here).
-    cmd.env("GSK_RENDERER", "gl")
-        .env("GDK_DISABLE", "vulkan")
-        .env("SMOKE_CHILD", "1")
+    for (k, v) in hermitty_shell_gtk::smoke_gtk_env(false) {
+        cmd.env(k, v);
+    }
+    cmd.env("SMOKE_CHILD", "1")
         .env("SMOKE_CONFIG", &config)
         .env("LANG", "C.UTF-8")
         .env("LC_ALL", "C.UTF-8");
@@ -195,7 +246,7 @@ fn run_child(name: &str, wrapper: &[&str], env: &[(&str, String)]) -> Run {
         if let Some(st) = child.try_wait().expect("wait") {
             break Some(st);
         }
-        if start.elapsed() > Duration::from_secs(180) {
+        if start.elapsed() > CHILD_LIMIT {
             let _ = Command::new("kill")
                 .args(["-KILL", "--", &format!("-{}", child.id())])
                 .status();
@@ -207,21 +258,25 @@ fn run_child(name: &str, wrapper: &[&str], env: &[(&str, String)]) -> Run {
     };
     let run = Run {
         ok: status.is_some_and(|s| s.success()),
+        status,
         stdout: o.join().unwrap_or_default(),
         stderr: e.join().unwrap_or_default(),
     };
     eprintln!(
-        "--- {name} child stdout ---\n{}\n--- child stderr ---\n{}\n--- status {status:?}",
-        run.stdout, run.stderr
+        "--- {name} child stdout ---\n{}\n--- child stderr ---\n{}\n--- status {status:?} after {:.1} s",
+        run.stdout,
+        run.stderr,
+        start.elapsed().as_secs_f64()
     );
     let _ = std::fs::remove_dir_all(&dir);
     run
 }
 
-/// GLib/GTK log lines at warning level or above, from our process. The
-/// compositor's own log (cage, wlroots, Xwayland) is excluded.
-fn toolkit_warnings(stderr: &str) -> Vec<&str> {
-    stderr
+/// GLib/GTK log lines at warning level or above, from our process, on
+/// either stream. The compositor's own log (cage, wlroots, Xwayland) is
+/// excluded.
+fn toolkit_warnings(output: &str) -> Vec<&str> {
+    output
         .lines()
         .filter(|l| {
             (l.contains("-WARNING **") || l.contains("-CRITICAL **") || l.contains("-ERROR **"))
@@ -231,14 +286,20 @@ fn toolkit_warnings(stderr: &str) -> Vec<&str> {
 }
 
 fn check_common(run: &Run) {
-    assert!(run.ok, "child failed");
+    assert!(
+        run.ok,
+        "child failed: status {:?}; reported {:#?}",
+        run.status,
+        run.reported()
+    );
     assert!(!run.want("gl").is_empty());
     assert!(
         run.stdout.contains("stage first_frame_presented"),
         "presentation recorded"
     );
     assert!(run.line("exiting").is_some(), "scenario finished");
-    let warnings = toolkit_warnings(&run.stderr);
+    let output = run.all_output();
+    let warnings = toolkit_warnings(&output);
     assert!(warnings.is_empty(), "toolkit warnings: {warnings:#?}");
 }
 
@@ -447,7 +508,9 @@ fn spawn_failure_under_xvfb_glx() {
     }
     let mut env = x11_env();
     env.push(("SMOKE_SCENARIO", "spawn_fail".into()));
-    env.push(("GDK_DISABLE", "vulkan,egl".into()));
+    for (k, v) in hermitty_shell_gtk::smoke_gtk_env(true) {
+        env.push((k, v.into()));
+    }
     let run = run_child("spawn-glx", XVFB, &env);
     check_spawn_fail(&run);
     let gl = run.want("gl");
@@ -467,5 +530,5 @@ fn spawn_failure_under_headless_cage_and_app_id() {
     let run = run_child("spawn-wayland", CAGE, &env);
     check_spawn_fail(&run);
     let app_id = format!("set_app_id(\"{}\")", hermitty_brand::APP_ID);
-    assert!(run.stderr.contains(&app_id), "{app_id} not sent");
+    assert!(run.all_output().contains(&app_id), "{app_id} not sent");
 }
