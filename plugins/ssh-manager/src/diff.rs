@@ -22,7 +22,13 @@ fn split(b: &[u8]) -> Vec<String> {
             l.trim_end_matches('\n')
                 .trim_end_matches('\r')
                 .chars()
-                .map(|c| if c.is_control() && c != '\t' { '\u{fffd}' } else { c })
+                .map(|c| {
+                    if c.is_control() && c != '\t' {
+                        '\u{fffd}'
+                    } else {
+                        c
+                    }
+                })
                 .collect()
         })
         .collect()
@@ -150,8 +156,12 @@ mod tests {
         let d = unified("x", b"", b"Host a\n");
         assert!(d.contains("+Host a"));
         // Huge inputs fall back without the table.
-        let big_a: Vec<u8> = (0..3000).flat_map(|i| format!("a{i}\n").into_bytes()).collect();
-        let big_b: Vec<u8> = (0..3000).flat_map(|i| format!("b{i}\n").into_bytes()).collect();
+        let big_a: Vec<u8> = (0..3000)
+            .flat_map(|i| format!("a{i}\n").into_bytes())
+            .collect();
+        let big_b: Vec<u8> = (0..3000)
+            .flat_map(|i| format!("b{i}\n").into_bytes())
+            .collect();
         assert!(unified("x", &big_a, &big_b).lines().count() > 6000);
         let d = unified("x", b"x\x1b[2Jy\n", b"z\n");
         assert!(!d.contains('\x1b'));

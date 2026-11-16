@@ -273,12 +273,7 @@ pub fn remove_known_host_command(host: &str, known_hosts: &str) -> Option<Comman
             .all(|b| b.is_ascii_alphanumeric() || b".:-_[]%".contains(&b));
     ok.then(|| Command {
         program: "ssh-keygen".into(),
-        args: vec![
-            "-R".into(),
-            host.into(),
-            "-f".into(),
-            known_hosts.into(),
-        ],
+        args: vec!["-R".into(), host.into(), "-f".into(), known_hosts.into()],
         timeout_ms: 10_000,
         ..Command::default()
     })
@@ -368,14 +363,18 @@ pub fn agent_state(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> AgentStat
 /// `IdentityAgent` (Unix sockets; Windows pipes written `//./pipe/<name>`).
 pub fn known_agents(windows: bool) -> Vec<(&'static str, &'static str)> {
     if windows {
-        vec![
-            ("Windows OpenSSH agent (also 1Password and Bitwarden)", "//./pipe/openssh-ssh-agent"),
-        ]
+        vec![(
+            "Windows OpenSSH agent (also 1Password and Bitwarden)",
+            "//./pipe/openssh-ssh-agent",
+        )]
     } else {
         vec![
             ("1Password", "~/.1password/agent.sock"),
             ("Bitwarden", "~/.bitwarden-ssh-agent.sock"),
-            ("Bitwarden (Snap)", "~/snap/bitwarden/current/.bitwarden-ssh-agent.sock"),
+            (
+                "Bitwarden (Snap)",
+                "~/snap/bitwarden/current/.bitwarden-ssh-agent.sock",
+            ),
             (
                 "Bitwarden (Flatpak)",
                 "~/.var/app/com.bitwarden.desktop/data/.bitwarden-ssh-agent.sock",
@@ -401,7 +400,17 @@ mod tests {
         let c = generate_command(&spec, AskpassSeam::Unavailable, None).unwrap();
         assert_eq!(
             c.args,
-            ["-q", "-t", "ed25519", "-f", "~/.ssh/id_ed25519_work", "-C", "me@laptop", "-N", ""]
+            [
+                "-q",
+                "-t",
+                "ed25519",
+                "-f",
+                "~/.ssh/id_ed25519_work",
+                "-C",
+                "me@laptop",
+                "-N",
+                ""
+            ]
         );
         spec.passphrase = true;
         assert_eq!(

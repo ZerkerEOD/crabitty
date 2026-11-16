@@ -108,7 +108,9 @@ pub fn call_result<H: HostApi + ?Sized, T: Value>(
     match Result::<T, WitError>::from_bytes(&bytes) {
         Ok(Ok(v)) => Ok(v),
         Ok(Err(e)) => Err(HostError::Wit(e)),
-        Err(e) => Err(HostError::Failed(format!("malformed result of {name}: {e}"))),
+        Err(e) => Err(HostError::Failed(format!(
+            "malformed result of {name}: {e}"
+        ))),
     }
 }
 
@@ -134,7 +136,10 @@ impl HostApi for RpcHost<'_> {
     fn read(&mut self, path: &str, limit: usize) -> Result<Vec<u8>, HostError> {
         let (resp, handle) = self
             .conn
-            .call(names::FS_OPEN, &(path.to_owned(), OpenMode::Read).to_bytes())
+            .call(
+                names::FS_OPEN,
+                &(path.to_owned(), OpenMode::Read).to_bytes(),
+            )
             .map_err(io)?;
         let bytes = returned(resp)?;
         let r = FsOpenResult::from_bytes(&bytes).map_err(io)?;
@@ -181,15 +186,13 @@ impl HostApi for RpcHost<'_> {
     fn list_dir(&mut self, path: &str) -> Result<Vec<String>, HostError> {
         // Not in the host yet (spec 12.1 amendment: the smallest change is
         // an `fs.list` beside `fs.stat`, same grant rules, names only).
-        call_result::<_, Vec<String>>(self, "fs.list", (path.to_owned(),).to_bytes()).map_err(
-            |e| {
-                if e.is_unsupported() {
-                    HostError::Wit(WitError::Unsupported("directory listing".into()))
-                } else {
-                    e
-                }
-            },
-        )
+        call_result::<_, Vec<String>>(self, "fs.list", (path.to_owned(),).to_bytes()).map_err(|e| {
+            if e.is_unsupported() {
+                HostError::Wit(WitError::Unsupported("directory listing".into()))
+            } else {
+                e
+            }
+        })
     }
 
     fn run(&mut self, cmd: &Command) -> Result<Output, HostError> {

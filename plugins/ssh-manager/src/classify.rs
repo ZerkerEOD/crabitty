@@ -122,7 +122,11 @@ pub const RULES: &[Rule] = &[
     Rule {
         id: "config.bad",
         family: Family::Local,
-        needles: &["Bad configuration option", "bad configuration options", "Unsupported option"],
+        needles: &[
+            "Bad configuration option",
+            "bad configuration options",
+            "Unsupported option",
+        ],
         title: "ssh rejects the configuration",
         advice: "A line of the configuration is not understood by this ssh. Fix or remove it.",
         platforms: "linux windows",
@@ -140,7 +144,11 @@ pub const RULES: &[Rule] = &[
     Rule {
         id: "net.timeout",
         family: Family::Network,
-        needles: &["Connection timed out", "Operation timed out", "timed out during banner exchange"],
+        needles: &[
+            "Connection timed out",
+            "Operation timed out",
+            "timed out during banner exchange",
+        ],
         title: "The connection timed out",
         advice: "The host did not answer. Check that it is up, the port, and any firewall or VPN.",
         platforms: "linux windows",
@@ -176,7 +184,11 @@ pub const RULES: &[Rule] = &[
     Rule {
         id: "net.closed",
         family: Family::Network,
-        needles: &["Connection closed by", "Connection reset by", "kex_exchange_identification"],
+        needles: &[
+            "Connection closed by",
+            "Connection reset by",
+            "kex_exchange_identification",
+        ],
         title: "The server closed the connection",
         advice: "The server ended the connection before login (limits, a blocklist, or the service is not SSH).",
         platforms: "linux windows",
@@ -330,9 +342,11 @@ fn path_line(s: &str) -> Option<(String, usize)> {
 pub fn classify(stderr: &[u8]) -> Diagnosis {
     let text = String::from_utf8_lossy(&stderr[..stderr.len().min(MAX_STDERR)]);
     let lines: Vec<&str> = text.lines().map(|l| l.trim_end_matches('\r')).collect();
-    let rule = RULES
-        .iter()
-        .find(|r| lines.iter().any(|l| r.needles.iter().any(|n| l.contains(n))));
+    let rule = RULES.iter().find(|r| {
+        lines
+            .iter()
+            .any(|l| r.needles.iter().any(|n| l.contains(n)))
+    });
     let mut c = Captures::default();
     for (i, l) in lines.iter().enumerate() {
         if let Some(rest) = l.strip_prefix("The fingerprint for the ")
@@ -417,26 +431,83 @@ mod tests {
     #[test]
     fn table() {
         let cases: &[(&str, &str)] = &[
-            ("@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n", "hostkey.changed"),
-            ("@       WARNING: REVOKED HOST KEY DETECTED!               @\n", "hostkey.revoked"),
-            ("No ED25519 host key is known for [127.0.0.1]:2222 and you have requested strict checking.\nHost key verification failed.\n", "hostkey.unknown"),
+            (
+                "@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n",
+                "hostkey.changed",
+            ),
+            (
+                "@       WARNING: REVOKED HOST KEY DETECTED!               @\n",
+                "hostkey.revoked",
+            ),
+            (
+                "No ED25519 host key is known for [127.0.0.1]:2222 and you have requested strict checking.\nHost key verification failed.\n",
+                "hostkey.unknown",
+            ),
             ("Host key verification failed.\n", "hostkey.unknown"),
-            ("u@h: Permission denied (publickey,password).\n", "auth.denied"),
-            ("Received disconnect from 1.2.3.4 port 22:2: Too many authentication failures\n", "auth.too_many"),
-            ("sign_and_send_pubkey: signing failed for ED25519 \"k\" from agent: agent refused operation\nu@h: Permission denied (publickey).\n", "auth.agent_refused"),
-            ("@         WARNING: UNPROTECTED PRIVATE KEY FILE!          @\n", "key.unprotected"),
-            ("Load key \"/k\": incorrect passphrase supplied to decrypt private key\n", "key.passphrase"),
-            ("/home/u/.ssh/config: line 3: Bad configuration option: foo\n/home/u/.ssh/config: terminating, 1 bad configuration options\n", "config.bad"),
-            ("ssh: Could not resolve hostname nowhere.invalid: Name or service not known\n", "dns.failed"),
-            ("ssh: Could not resolve hostname x: Temporary failure in name resolution\n", "dns.failed"),
-            ("ssh: Could not resolve hostname x: No such host is known. \n", "dns.failed"),
-            ("ssh: connect to host 10.0.0.1 port 22: Connection timed out\n", "net.timeout"),
-            ("Connection timed out during banner exchange\n", "net.timeout"),
-            ("ssh: connect to host 127.0.0.1 port 1: Connection refused\n", "net.refused"),
-            ("ssh: connect to host 10.9.9.9 port 22: No route to host\n", "net.unreachable"),
-            ("ssh: connect to host 10.9.9.9 port 22: Network is unreachable\n", "net.unreachable"),
-            ("Unable to negotiate with 1.2.3.4 port 22: no matching host key type found. Their offer: ssh-rsa\n", "kex.negotiate"),
-            ("kex_exchange_identification: read: Connection reset by peer\n", "net.closed"),
+            (
+                "u@h: Permission denied (publickey,password).\n",
+                "auth.denied",
+            ),
+            (
+                "Received disconnect from 1.2.3.4 port 22:2: Too many authentication failures\n",
+                "auth.too_many",
+            ),
+            (
+                "sign_and_send_pubkey: signing failed for ED25519 \"k\" from agent: agent refused operation\nu@h: Permission denied (publickey).\n",
+                "auth.agent_refused",
+            ),
+            (
+                "@         WARNING: UNPROTECTED PRIVATE KEY FILE!          @\n",
+                "key.unprotected",
+            ),
+            (
+                "Load key \"/k\": incorrect passphrase supplied to decrypt private key\n",
+                "key.passphrase",
+            ),
+            (
+                "/home/u/.ssh/config: line 3: Bad configuration option: foo\n/home/u/.ssh/config: terminating, 1 bad configuration options\n",
+                "config.bad",
+            ),
+            (
+                "ssh: Could not resolve hostname nowhere.invalid: Name or service not known\n",
+                "dns.failed",
+            ),
+            (
+                "ssh: Could not resolve hostname x: Temporary failure in name resolution\n",
+                "dns.failed",
+            ),
+            (
+                "ssh: Could not resolve hostname x: No such host is known. \n",
+                "dns.failed",
+            ),
+            (
+                "ssh: connect to host 10.0.0.1 port 22: Connection timed out\n",
+                "net.timeout",
+            ),
+            (
+                "Connection timed out during banner exchange\n",
+                "net.timeout",
+            ),
+            (
+                "ssh: connect to host 127.0.0.1 port 1: Connection refused\n",
+                "net.refused",
+            ),
+            (
+                "ssh: connect to host 10.9.9.9 port 22: No route to host\n",
+                "net.unreachable",
+            ),
+            (
+                "ssh: connect to host 10.9.9.9 port 22: Network is unreachable\n",
+                "net.unreachable",
+            ),
+            (
+                "Unable to negotiate with 1.2.3.4 port 22: no matching host key type found. Their offer: ssh-rsa\n",
+                "kex.negotiate",
+            ),
+            (
+                "kex_exchange_identification: read: Connection reset by peer\n",
+                "net.closed",
+            ),
             ("Connection closed by 1.2.3.4 port 22\n", "net.closed"),
             ("something new from a future ssh\n", "unknown"),
         ];

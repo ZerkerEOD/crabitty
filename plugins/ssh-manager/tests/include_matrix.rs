@@ -6,7 +6,9 @@
 
 use hermitty_plugin_ssh_manager::fake::FakeHost;
 use hermitty_plugin_ssh_manager::hosts::inventory;
-use hermitty_plugin_ssh_manager::include::{Graph, MAX_DEPTH, MAX_FILES, Options, Problem, resolve};
+use hermitty_plugin_ssh_manager::include::{
+    Graph, MAX_DEPTH, MAX_FILES, Options, Problem, resolve,
+};
 
 const GRANTS: &[&str] = &["fs.read:~/.ssh/config,~/.ssh/config.d/*,~/.ssh/extra,~/.ssh/deep/*"];
 
@@ -96,7 +98,10 @@ fn outside_grants_is_reported_and_never_asked_for() {
 #[test]
 fn absolute_paths_are_left_to_the_broker() {
     let mut h = FakeHost::new(GRANTS);
-    h.file("~/.ssh/config", b"Include /etc/ssh/ssh_config.d/*.conf /tmp/x\n");
+    h.file(
+        "~/.ssh/config",
+        b"Include /etc/ssh/ssh_config.d/*.conf /tmp/x\n",
+    );
     let g = run(&mut h);
     assert_eq!(paths(&g), ["~/.ssh/config"]);
     // The broker refused (the fake applies its rule): reported.
@@ -110,11 +115,20 @@ fn absolute_paths_are_left_to_the_broker() {
 #[test]
 fn cycles_and_self_includes_are_cut() {
     let mut h = FakeHost::new(GRANTS);
-    h.file("~/.ssh/config", b"Include config\nInclude config.d/a\nHost top\n");
+    h.file(
+        "~/.ssh/config",
+        b"Include config\nInclude config.d/a\nHost top\n",
+    );
     h.file("~/.ssh/config.d/a", b"Include config.d/b\nHost a\n");
-    h.file("~/.ssh/config.d/b", b"Include config.d/a ~/.ssh/config\nHost b\n");
+    h.file(
+        "~/.ssh/config.d/b",
+        b"Include config.d/a ~/.ssh/config\nHost b\n",
+    );
     let g = run(&mut h);
-    assert_eq!(paths(&g), ["~/.ssh/config", "~/.ssh/config.d/a", "~/.ssh/config.d/b"]);
+    assert_eq!(
+        paths(&g),
+        ["~/.ssh/config", "~/.ssh/config.d/a", "~/.ssh/config.d/b"]
+    );
     let cycles = g
         .problems
         .iter()
@@ -138,7 +152,11 @@ fn depth_is_limited() {
     let g = run(&mut h);
     assert_eq!(g.files.len(), MAX_DEPTH + 1);
     assert!(g.files.iter().all(|f| f.depth <= MAX_DEPTH));
-    assert!(g.problems.iter().any(|p| matches!(p, Problem::TooDeep { .. })));
+    assert!(
+        g.problems
+            .iter()
+            .any(|p| matches!(p, Problem::TooDeep { .. }))
+    );
 }
 
 #[test]
@@ -201,9 +219,17 @@ fn conditional_includes_tokens_and_encodings() {
             .count(),
         2
     );
-    assert!(g.problems.iter().any(|p| matches!(p, Problem::Utf16 { .. })));
+    assert!(
+        g.problems
+            .iter()
+            .any(|p| matches!(p, Problem::Utf16 { .. }))
+    );
     assert!(g.problems.iter().any(|p| matches!(p, Problem::Bom { .. })));
-    assert!(g.problems.iter().any(|p| matches!(p, Problem::Binary { .. })));
+    assert!(
+        g.problems
+            .iter()
+            .any(|p| matches!(p, Problem::Binary { .. }))
+    );
     for p in &g.problems {
         assert!(!p.describe().is_empty());
     }
@@ -216,10 +242,21 @@ fn command_directives_are_found() {
         "~/.ssh/config",
         b"Host a\n  ProxyCommand nc %h %p\nMatch exec \"true\"\n  User x\nInclude extra\n",
     );
-    h.file("~/.ssh/extra", b"Host b\n  LocalCommand id\n  KnownHostsCommand /bin/kh\n");
+    h.file(
+        "~/.ssh/extra",
+        b"Host b\n  LocalCommand id\n  KnownHostsCommand /bin/kh\n",
+    );
     let g = run(&mut h);
     let d = g.command_directives();
     let kinds: Vec<&str> = d.iter().map(|(_, _, k)| k.as_str()).collect();
-    assert_eq!(kinds, ["proxycommand", "match exec", "localcommand", "knownhostscommand"]);
+    assert_eq!(
+        kinds,
+        [
+            "proxycommand",
+            "match exec",
+            "localcommand",
+            "knownhostscommand"
+        ]
+    );
     assert!(g.evaluation_runs_commands());
 }

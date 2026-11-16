@@ -105,13 +105,16 @@ impl Default for Paths {
 enum Intent {
     ConnectPick(Placement, Option<u64>),
     Delete(String),
-    Forget {
-        host: String,
-        file: String,
-    },
+    Forget { host: String, file: String },
     Filter,
     Effective(String),
 }
+
+/// A validated form: alias, options to write (empty values remove), and
+/// metadata.
+pub type Planned = (String, Vec<(String, Vec<String>)>, HostMeta);
+/// Validation messages per form field.
+pub type FieldErrors = BTreeMap<&'static str, String>;
 
 /// One file of a pending change.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -332,11 +335,7 @@ impl<S: Store> App<S> {
                 ),
                 other => (other.main_config(), other.base(), Vec::new()),
             };
-            let graph = include::resolve(
-                h,
-                &self.grants,
-                &include::Options { main, base, known },
-            );
+            let graph = include::resolve(h, &self.grants, &include::Options { main, base, known });
             let hosts = hosts::inventory(&graph);
             sources.push(Source {
                 env: Some(env),
@@ -457,7 +456,11 @@ impl<S: Store> App<S> {
                 },
                 tooltip: Some(format!("{n} SSH hosts")),
                 action: Some("hosts".into()),
-                tone: if problems > 0 { Tone::Warning } else { Tone::Normal },
+                tone: if problems > 0 {
+                    Tone::Warning
+                } else {
+                    Tone::Normal
+                },
             }),
         );
         ok_or_log(&mut self.messages, "status", r);
@@ -581,7 +584,8 @@ impl<S: Store> App<S> {
             return self.show_hosts(h);
         }
         let id = ui::open_prompt(h, window, Prompt::Pick(items)).map_err(|e| e.to_string())?;
-        self.prompts.insert(id, Intent::ConnectPick(placement, window));
+        self.prompts
+            .insert(id, Intent::ConnectPick(placement, window));
         Ok(())
     }
 
@@ -590,7 +594,12 @@ impl<S: Store> App<S> {
     fn group_of(&self, si: usize, e: &HostEntry) -> String {
         let src = &self.sources[si];
         let env = src.env.as_ref().map(Environment::label).unwrap_or_default();
-        let base = match self.meta.hosts.get(&e.alias).filter(|m| !m.group.is_empty()) {
+        let base = match self
+            .meta
+            .hosts
+            .get(&e.alias)
+            .filter(|m| !m.group.is_empty())
+        {
             Some(m) => m.group.clone(),
             None => src
                 .graph
@@ -649,7 +658,10 @@ impl<S: Store> App<S> {
                 detail.push_str(&format!(" · via {}", jumps.join(" → ")));
             }
             if let Some(t) = m.and_then(|m| m.last_connected) {
-                detail.push_str(&format!(" · last {}", format_age(now_secs().saturating_sub(t))));
+                detail.push_str(&format!(
+                    " · last {}",
+                    format_age(now_secs().saturating_sub(t))
+                ));
             }
             let diag = self.diagnoses.get(&e.alias);
             let tone = match diag.map(Diagnosis::id) {
@@ -798,10 +810,25 @@ impl<S: Store> App<S> {
             error: errors.get(id).cloned(),
         };
         vec![
-            f("alias", "Alias", Some("The name you connect with (Host)."), FieldKind::Text(false)),
-            f("hostname", "Host name", Some("Name or address (HostName)."), FieldKind::Text(false)),
+            f(
+                "alias",
+                "Alias",
+                Some("The name you connect with (Host)."),
+                FieldKind::Text(false),
+            ),
+            f(
+                "hostname",
+                "Host name",
+                Some("Name or address (HostName)."),
+                FieldKind::Text(false),
+            ),
             f("user", "User", None, FieldKind::Text(false)),
-            f("port", "Port", Some("Empty for ssh's default (22)."), FieldKind::Text(false)),
+            f(
+                "port",
+                "Port",
+                Some("Empty for ssh's default (22)."),
+                FieldKind::Text(false),
+            ),
             f(
                 "identity",
                 "Identity file",
@@ -814,10 +841,30 @@ impl<S: Store> App<S> {
                 Some("ProxyJump: [user@]host[:port], comma-separated."),
                 FieldKind::Text(false),
             ),
-            f("identities_only", "Only offer this key (IdentitiesOnly)", None, FieldKind::Toggle),
-            f("agent", "Agent (IdentityAgent)", None, FieldKind::Choice(agent_choices)),
-            f("group", "Group", Some("Kept by this plugin, not in ssh_config."), FieldKind::Text(false)),
-            f("tags", "Tags", Some("Comma-separated."), FieldKind::Text(false)),
+            f(
+                "identities_only",
+                "Only offer this key (IdentitiesOnly)",
+                None,
+                FieldKind::Toggle,
+            ),
+            f(
+                "agent",
+                "Agent (IdentityAgent)",
+                None,
+                FieldKind::Choice(agent_choices),
+            ),
+            f(
+                "group",
+                "Group",
+                Some("Kept by this plugin, not in ssh_config."),
+                FieldKind::Text(false),
+            ),
+            f(
+                "tags",
+                "Tags",
+                Some("Comma-separated."),
+                FieldKind::Text(false),
+            ),
             f("env", "Environment", None, FieldKind::Choice(env_choices)),
             f("notes", "Notes", None, FieldKind::Multiline),
         ]
@@ -879,8 +926,7 @@ impl<S: Store> App<S> {
         &self,
         v: &FormEvent,
         editing: Option<&str>,
-    ) -> Result<(String, Vec<(String, Vec<String>)>, HostMeta), BTreeMap<&'static str, String>>
-    {
+    ) -> Result<Planned, FieldErrors> {
         let mut err: BTreeMap<&'static str, String> = BTreeMap::new();
         let alias = v.get("alias").trim().to_owned();
         if let Err(e) = crate::alias::validate(&alias) {
@@ -899,14 +945,21 @@ impl<S: Store> App<S> {
                 .all(|c| c.is_ascii_alphanumeric() || ".-_:[]%".contains(c))
         };
         let hostname = v.get("hostname").trim().to_owned();
-        if !hostname.is_empty() && (hostname.starts_with('-') || !simple(&hostname) || hostname.len() > 255) {
-            err.insert("hostname", "Letters, digits, '.', '-', '_', ':' and brackets only.".into());
+        if !hostname.is_empty()
+            && (hostname.starts_with('-') || !simple(&hostname) || hostname.len() > 255)
+        {
+            err.insert(
+                "hostname",
+                "Letters, digits, '.', '-', '_', ':' and brackets only.".into(),
+            );
         }
         let user = v.get("user").trim().to_owned();
         if !user.is_empty()
             && (user.starts_with('-')
                 || user.len() > 64
-                || !user.chars().all(|c| c.is_ascii_alphanumeric() || "._-@\\$".contains(c)))
+                || !user
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-@\\$".contains(c)))
         {
             err.insert("user", "Letters, digits, '.', '_', '-', '@' only.".into());
         }
@@ -921,7 +974,10 @@ impl<S: Store> App<S> {
                 || identity.chars().any(char::is_control)
                 || identity.starts_with('-'))
         {
-            err.insert("identity", "A file path without quotes or control characters.".into());
+            err.insert(
+                "identity",
+                "A file path without quotes or control characters.".into(),
+            );
         }
         let jump = v.get("jump").trim().to_owned();
         if !jump.is_empty()
@@ -929,7 +985,9 @@ impl<S: Store> App<S> {
                 || !jump
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || "@.:_,[]-".contains(c))
-                || jump.split(',').any(|j| j.trim().starts_with('-') || j.trim().is_empty()))
+                || jump
+                    .split(',')
+                    .any(|j| j.trim().starts_with('-') || j.trim().is_empty()))
         {
             err.insert("jump", "[user@]host[:port], comma-separated.".into());
         }
@@ -978,7 +1036,10 @@ impl<S: Store> App<S> {
                 .take(meta::MAX_TAGS)
                 .collect(),
             env,
-            notes: notes.chars().filter(|c| *c == '\n' || !c.is_control()).collect(),
+            notes: notes
+                .chars()
+                .filter(|c| *c == '\n' || !c.is_control())
+                .collect(),
             last_connected: editing
                 .and_then(|a| self.meta.hosts.get(a))
                 .and_then(|m| m.last_connected),
@@ -1014,16 +1075,18 @@ impl<S: Store> App<S> {
     }
 
     /// Plans the change for a submitted form.
-    pub fn plan_form(&mut self, v: &FormEvent) -> Result<Option<Change>, BTreeMap<&'static str, String>> {
+    pub fn plan_form(
+        &mut self,
+        v: &FormEvent,
+    ) -> Result<Option<Change>, BTreeMap<&'static str, String>> {
         let editing = self.editing.clone();
         let (alias, opts, m) = self.validate_form(v, editing.as_ref().map(|(a, _)| a.as_str()))?;
         let Some(src) = self.native() else {
             return Err([("alias", "nothing was read yet".to_owned())].into());
         };
         let mut files = Vec::new();
-        let summary;
         let old_alias = editing.as_ref().map(|(a, _)| a.clone());
-        match &editing {
+        let summary = match &editing {
             Some((orig, _)) => {
                 let e = self.entry(orig).cloned().ok_or_else(|| {
                     BTreeMap::from([("alias", "the host is gone; reload".to_owned())])
@@ -1041,8 +1104,7 @@ impl<S: Store> App<S> {
                 let mut doc = file.doc.clone();
                 let header = Some(e.header);
                 for (k, vals) in &opts {
-                    let vals: Vec<Vec<String>> =
-                        vals.iter().map(|v| vec![v.clone()]).collect();
+                    let vals: Vec<Vec<String>> = vals.iter().map(|v| vec![v.clone()]).collect();
                     // Leave untouched what the form did not change.
                     let current: Vec<Vec<String>> = e
                         .all(&k.to_ascii_lowercase())
@@ -1052,7 +1114,11 @@ impl<S: Store> App<S> {
                     let unchanged = if k == "IdentityFile" {
                         current.first().map(|c| c.join(" ")) == vals.first().map(|c| c.join(" "))
                     } else {
-                        current.iter().take(1).map(|c| c.join(" ")).collect::<Vec<_>>()
+                        current
+                            .iter()
+                            .take(1)
+                            .map(|c| c.join(" "))
+                            .collect::<Vec<_>>()
                             == vals.iter().map(|c| c.join(" ")).collect::<Vec<_>>()
                     };
                     if unchanged {
@@ -1063,9 +1129,8 @@ impl<S: Store> App<S> {
                         // Keep the further identity files as they are.
                         vals.extend(current[1..].iter().cloned());
                     }
-                    doc.set_option(header, k, &vals).map_err(|er| {
-                        BTreeMap::from([("alias", format!("{k}: {er}"))])
-                    })?;
+                    doc.set_option(header, k, &vals)
+                        .map_err(|er| BTreeMap::from([("alias", format!("{k}: {er}"))]))?;
                 }
                 if alias != *orig {
                     let pats: Vec<String> = e
@@ -1086,7 +1151,7 @@ impl<S: Store> App<S> {
                         hand_edited: file.path != self.settings.managed_file,
                     });
                 }
-                summary = format!("Edit {orig}");
+                format!("Edit {orig}")
             }
             None => {
                 let managed = self.settings.managed_file.clone();
@@ -1097,12 +1162,14 @@ impl<S: Store> App<S> {
                     )]));
                 }
                 let (old, existed) = match src.graph.index_of(&managed) {
-                    Some(i) => (src.graph.files[i].bytes.clone(), !src.graph.files[i].missing),
+                    Some(i) => (
+                        src.graph.files[i].bytes.clone(),
+                        !src.graph.files[i].missing,
+                    ),
                     None => (Vec::new(), false),
                 };
-                let mut doc = Document::parse(&old).map_err(|e| {
-                    BTreeMap::from([("alias", format!("{managed}: {e}"))])
-                })?;
+                let mut doc = Document::parse(&old)
+                    .map_err(|e| BTreeMap::from([("alias", format!("{managed}: {e}"))]))?;
                 if doc.lines.is_empty() {
                     doc.insert_line(
                         0,
@@ -1145,9 +1212,9 @@ impl<S: Store> App<S> {
                         hand_edited: true,
                     });
                 }
-                summary = format!("Add {alias}");
+                format!("Add {alias}")
             }
-        }
+        };
         Ok(Some(Change {
             files,
             aliases: vec![alias.clone()],
@@ -1222,7 +1289,9 @@ impl<S: Store> App<S> {
     }
 
     fn evaluation_runs_commands(&self) -> bool {
-        self.sources.iter().any(|s| s.graph.evaluation_runs_commands())
+        self.sources
+            .iter()
+            .any(|s| s.graph.evaluation_runs_commands())
     }
 
     /// Applies the pending change. Returns the report shown.
@@ -1379,8 +1448,16 @@ impl<S: Store> App<S> {
             args.extend(["-F".to_owned(), c.clone()]);
         }
         args.extend(
-            ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", alias, "true"]
-                .map(str::to_owned),
+            [
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=10",
+                "--",
+                alias,
+                "true",
+            ]
+            .map(str::to_owned),
         );
         let out = h
             .run(&Command {
@@ -1428,7 +1505,8 @@ impl<S: Store> App<S> {
             text.push_str(&format!(
                 "\nIf the administrator confirms the new key, remove the old one with ssh-keygen -R {host} -f {file} (the button below asks again first). The next connection will then ask you to accept the new key.\n"
             ));
-            self.prompts.retain(|_, i| !matches!(i, Intent::Forget { .. }));
+            self.prompts
+                .retain(|_, i| !matches!(i, Intent::Forget { .. }));
             buttons.push(Button::new("forget", "Remove the old key…", Tone::Error));
             self.forget_target = Some((alias.to_owned(), host.clone(), file.clone()));
         }
@@ -1469,11 +1547,17 @@ impl<S: Store> App<S> {
 
     /// Removes a host's recorded keys with `ssh-keygen -R` (after the
     /// user confirmed).
-    pub fn forget(&mut self, h: &mut dyn HostApi, host: &str, file: &str) -> Result<String, String> {
+    pub fn forget(
+        &mut self,
+        h: &mut dyn HostApi,
+        host: &str,
+        file: &str,
+    ) -> Result<String, String> {
         let cmd = keys::remove_known_host_command(host, file).ok_or("bad host")?;
         let out = h.run(&cmd).map_err(|e| e.to_string())?;
         if out.code == Some(0) {
-            self.diagnoses.retain(|_, d| d.captures.host.as_deref() != Some(host));
+            self.diagnoses
+                .retain(|_, d| d.captures.host.as_deref() != Some(host));
             self.forget_target = None;
             Ok(format!(
                 "The recorded key of {host} was removed from {file}. The next connection asks you to accept the server's key: compare its fingerprint first.\n"
@@ -1481,7 +1565,12 @@ impl<S: Store> App<S> {
         } else {
             Err(format!(
                 "ssh-keygen -R failed: {}",
-                classify::sanitise(String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or(""))
+                classify::sanitise(
+                    String::from_utf8_lossy(&out.stderr)
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                )
             ))
         }
     }
@@ -1501,8 +1590,14 @@ impl<S: Store> App<S> {
             }
             Err(why) => why,
         };
-        ui::show_text(h, panels::REPORT, &format!("Effective settings: {alias}"), &text, Vec::new())
-            .map_err(|e| e.to_string())
+        ui::show_text(
+            h,
+            panels::REPORT,
+            &format!("Effective settings: {alias}"),
+            &text,
+            Vec::new(),
+        )
+        .map_err(|e| e.to_string())
     }
 
     fn effective_or_ask(&mut self, h: &mut dyn HostApi, alias: &str) -> Result<(), String> {
@@ -1531,12 +1626,17 @@ impl<S: Store> App<S> {
         if !self.grants.may_spawn("ssh-add") {
             return Err("running ssh-add is not granted".into());
         }
-        let out = h.run(&keys::list_agent_command()).map_err(|e| e.to_string())?;
+        let out = h
+            .run(&keys::list_agent_command())
+            .map_err(|e| e.to_string())?;
         let text = match keys::agent_state(out.code, &out.stdout, &out.stderr) {
             keys::AgentState::Keys(ids) => {
                 let mut s = format!("{} keys in the agent:\n\n", ids.len());
                 for i in ids {
-                    s.push_str(&format!("{} {} {} ({})\n", i.bits, i.fingerprint, i.comment, i.key_type));
+                    s.push_str(&format!(
+                        "{} {} {} ({})\n",
+                        i.bits, i.fingerprint, i.comment, i.key_type
+                    ));
                 }
                 s
             }
@@ -1545,7 +1645,8 @@ impl<S: Store> App<S> {
                 if self.grants.has("agent.sock") {
                     "No agent is running (or it does not answer).\n".into()
                 } else {
-                    "The agent is not available to this plugin (agent.sock is not granted).\n".into()
+                    "The agent is not available to this plugin (agent.sock is not granted).\n"
+                        .into()
                 }
             }
             keys::AgentState::Error(e) => format!("ssh-add failed: {e}\n"),
@@ -1564,7 +1665,12 @@ impl<S: Store> App<S> {
         }
         let strip = |p: &str| -> Option<String> {
             let p = p.trim();
-            for suffix in ["/.ssh/config", "\\.ssh\\config", "/.ssh/known_hosts", "\\.ssh\\known_hosts"] {
+            for suffix in [
+                "/.ssh/config",
+                "\\.ssh\\config",
+                "/.ssh/known_hosts",
+                "\\.ssh\\known_hosts",
+            ] {
                 if let Some(home) = p.strip_suffix(suffix)
                     && (home.starts_with('/') || home.get(1..2) == Some(":"))
                 {
@@ -1600,21 +1706,26 @@ impl<S: Store> App<S> {
         self.home.clone()
     }
 
-    fn show_key_form(&mut self, h: &mut dyn HostApi, errors: Option<(&FormEvent, BTreeMap<&str, String>)>) -> Result<(), String> {
+    fn show_key_form(
+        &mut self,
+        h: &mut dyn HostApi,
+        errors: Option<(&FormEvent, BTreeMap<&str, String>)>,
+    ) -> Result<(), String> {
         let (vals, errs) = match errors {
             Some((v, e)) => (Some(v), e),
             None => (None, BTreeMap::new()),
         };
         let val = |k: &str, d: &str| vals.map_or_else(|| d.to_owned(), |v| v.get(k).to_owned());
         let can_ask = self.askpass == AskpassSeam::Available;
-        let f = |id: &str, label: &str, help: Option<String>, kind: FieldKind, value: String| Field {
-            id: id.into(),
-            label: label.into(),
-            help,
-            kind,
-            value: ui::clip(&value, limits::VALUE),
-            error: errs.get(id).cloned(),
-        };
+        let f =
+            |id: &str, label: &str, help: Option<String>, kind: FieldKind, value: String| Field {
+                id: id.into(),
+                label: label.into(),
+                help,
+                kind,
+                value: ui::clip(&value, limits::VALUE),
+                error: errs.get(id).cloned(),
+            };
         let fields = vec![
             f(
                 "type",
@@ -1622,7 +1733,10 @@ impl<S: Store> App<S> {
                 Some("FIDO types need a security key and a recent OpenSSH.".into()),
                 FieldKind::Choice(vec![
                     ("ed25519".into(), "Ed25519 (recommended)".into()),
-                    ("ed25519-sk".into(), "Ed25519 on a security key (FIDO2)".into()),
+                    (
+                        "ed25519-sk".into(),
+                        "Ed25519 on a security key (FIDO2)".into(),
+                    ),
                     ("ecdsa-sk".into(), "ECDSA on a security key (FIDO2)".into()),
                 ]),
                 val("type", "ed25519"),
@@ -1634,7 +1748,13 @@ impl<S: Store> App<S> {
                 FieldKind::Text(false),
                 val("name", ""),
             ),
-            f("comment", "Comment", None, FieldKind::Text(false), val("comment", "")),
+            f(
+                "comment",
+                "Comment",
+                None,
+                FieldKind::Text(false),
+                val("comment", ""),
+            ),
             f(
                 "passphrase",
                 "Protect with a passphrase",
@@ -1646,8 +1766,20 @@ impl<S: Store> App<S> {
                 FieldKind::Toggle,
                 val("passphrase", if can_ask { "true" } else { "false" }),
             ),
-            f("resident", "FIDO: store on the security key", None, FieldKind::Toggle, val("resident", "false")),
-            f("verify", "FIDO: require the PIN", None, FieldKind::Toggle, val("verify", "false")),
+            f(
+                "resident",
+                "FIDO: store on the security key",
+                None,
+                FieldKind::Toggle,
+                val("resident", "false"),
+            ),
+            f(
+                "verify",
+                "FIDO: require the PIN",
+                None,
+                FieldKind::Toggle,
+                val("verify", "false"),
+            ),
         ];
         ui::show_form(
             h,
@@ -1663,9 +1795,14 @@ impl<S: Store> App<S> {
     }
 
     /// Generates a key from the key form. Returns the report.
-    pub fn generate_key(&mut self, h: &mut dyn HostApi, v: &FormEvent) -> Result<String, BTreeMap<&'static str, String>> {
+    pub fn generate_key(
+        &mut self,
+        h: &mut dyn HostApi,
+        v: &FormEvent,
+    ) -> Result<String, BTreeMap<&'static str, String>> {
         let one = |k: &'static str, m: String| BTreeMap::from([(k, m)]);
-        let kind = KeyType::parse(v.get("type")).ok_or_else(|| one("type", "Choose a type.".into()))?;
+        let kind =
+            KeyType::parse(v.get("type")).ok_or_else(|| one("type", "Choose a type.".into()))?;
         let spec = KeySpec {
             kind,
             name: v.get("name").trim().to_owned(),
@@ -1691,19 +1828,22 @@ impl<S: Store> App<S> {
         })?;
         let tilde = spec.path();
         if self.grants.may_write(&tilde) == Some(false) {
-            return Err(one("name", format!("{tilde} is not a file this plugin may create.")));
+            return Err(one(
+                "name",
+                format!("{tilde} is not a file this plugin may create."),
+            ));
         }
         // Existence: fs.stat needs a read grant, which private keys never
         // get; when it is denied, ssh-keygen itself refuses to overwrite
         // (it asks on standard input, which is empty, and exits).
-        match h.stat(&tilde) {
-            Ok(_) => return Err(one("name", format!("{tilde} already exists."))),
-            Err(_) => {}
+        if h.stat(&tilde).is_ok() {
+            return Err(one("name", format!("{tilde} already exists.")));
         }
         let Some(home) = self.discover_home(h) else {
             return Err(one(
                 "name",
-                "The home directory is not known yet (ssh and ssh-keygen need absolute paths).".into(),
+                "The home directory is not known yet (ssh and ssh-keygen need absolute paths)."
+                    .into(),
             ));
         };
         let abs = format!("{home}/{}", tilde.trim_start_matches("~/"));
@@ -1718,10 +1858,18 @@ impl<S: Store> App<S> {
                 return Err(one("name", format!("{tilde} already exists.")));
             }
             let d = classify::classify(&out.stderr);
-            let first = classify::sanitise(String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or(""));
+            let first = classify::sanitise(
+                String::from_utf8_lossy(&out.stderr)
+                    .lines()
+                    .next()
+                    .unwrap_or(""),
+            );
             return Err(one(
                 "name",
-                format!("ssh-keygen failed: {}", d.rule.map_or(first, |r| r.title.to_owned())),
+                format!(
+                    "ssh-keygen failed: {}",
+                    d.rule.map_or(first, |r| r.title.to_owned())
+                ),
             ));
         }
         let fp = h
@@ -1731,7 +1879,10 @@ impl<S: Store> App<S> {
             .and_then(|v| v.into_iter().next());
         let mut s = format!("Created {tilde} and {tilde}.pub.\n");
         if let Some(i) = fp {
-            s.push_str(&format!("Fingerprint: {} ({})\n", i.fingerprint, i.key_type));
+            s.push_str(&format!(
+                "Fingerprint: {} ({})\n",
+                i.fingerprint, i.key_type
+            ));
         }
         s.push_str("Use it for a host by setting its identity file to this path.\n");
         Ok(s)
@@ -1744,7 +1895,10 @@ impl<S: Store> App<S> {
         match ev {
             UiEvent::Row(r) if r.panel == panels::HOSTS => {
                 if r.row.starts_with('!') {
-                    if let Some(i) = r.row.strip_prefix("!problem:").and_then(|i| i.parse::<usize>().ok())
+                    if let Some(i) = r
+                        .row
+                        .strip_prefix("!problem:")
+                        .and_then(|i| i.parse::<usize>().ok())
                         && let Some(p) = self.problems().get(i).cloned()
                     {
                         return ui::show_text(h, panels::REPORT, "To check", &p, Vec::new())
@@ -1816,7 +1970,11 @@ impl<S: Store> App<S> {
                     }
                     Ok(None) => Ok(()),
                     Err(errors) => {
-                        let entry = self.editing.as_ref().and_then(|(a, _)| self.entry(a)).cloned();
+                        let entry = self
+                            .editing
+                            .as_ref()
+                            .and_then(|(a, _)| self.entry(a))
+                            .cloned();
                         let fields = self.form_fields(entry.as_ref(), None, Some(&f), &errors);
                         ui::show_form(
                             h,
@@ -1859,7 +2017,8 @@ impl<S: Store> App<S> {
                         Err(e) => ("Not undone", e),
                     };
                     self.last_report = text.clone();
-                    ui::show_text(h, panels::DIFF, title, &text, Vec::new()).map_err(|e| e.to_string())
+                    ui::show_text(h, panels::DIFF, title, &text, Vec::new())
+                        .map_err(|e| e.to_string())
                 }
                 _ => {
                     self.pending = None;
@@ -1900,7 +2059,8 @@ impl<S: Store> App<S> {
                             Err(e) => ("Key not removed", e),
                         };
                         self.last_report = text.clone();
-                        ui::show_text(h, panels::REPORT, title, &text, Vec::new()).map_err(|e| e.to_string())
+                        ui::show_text(h, panels::REPORT, title, &text, Vec::new())
+                            .map_err(|e| e.to_string())
                     }
                     Intent::Effective(alias) => self.show_effective(h, &alias),
                     _ => Ok(()),
@@ -1938,7 +2098,9 @@ impl<S: Store> App<S> {
         let e = self.entry(alias).cloned().ok_or("unknown host")?;
         let path = self.sources[0].graph.files[e.file].path.clone();
         if !self.writable(&path) {
-            return Err(format!("{alias} is defined in {path}, which this plugin may not change"));
+            return Err(format!(
+                "{alias} is defined in {path}, which this plugin may not change"
+            ));
         }
         let id = ui::open_prompt(
             h,
@@ -1962,8 +2124,14 @@ impl<S: Store> App<S> {
         let file = &self.sources[0].graph.files[e.file];
         let mut doc = file.doc.clone();
         if e.patterns.len() > 1 {
-            let rest: Vec<String> = e.patterns.iter().filter(|p| **p != alias).cloned().collect();
-            doc.set_host_patterns(e.header, &rest).map_err(|x| x.to_string())?;
+            let rest: Vec<String> = e
+                .patterns
+                .iter()
+                .filter(|p| **p != alias)
+                .cloned()
+                .collect();
+            doc.set_host_patterns(e.header, &rest)
+                .map_err(|x| x.to_string())?;
         } else {
             doc.remove_block(e.header).map_err(|x| x.to_string())?;
         }

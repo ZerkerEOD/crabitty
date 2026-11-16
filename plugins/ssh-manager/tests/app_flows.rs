@@ -15,8 +15,8 @@ use hermitty_plugin_ssh_manager::fake::FakeHost;
 use hermitty_plugin_ssh_manager::host::{MemStore, Store};
 use hermitty_plugin_ssh_manager::keys::AskpassSeam;
 use hermitty_plugin_ssh_manager::ui::{
-    self, Button, Entry, Field, FormEvent, ListRow, OpenRequest, Placement, Profile, Prompt, RowEvent,
-    UiEvent, limits,
+    self, Button, Entry, Field, FormEvent, ListRow, OpenRequest, Placement, Profile, Prompt,
+    RowEvent, UiEvent, limits,
 };
 
 const MANAGED: &str = "~/.ssh/config.d/hermitty.conf";
@@ -69,11 +69,15 @@ fn script(c: &Command) -> Output {
             stderr: b"debug1: Reading configuration data /home/u/.ssh/config\n".to_vec(),
             ..ok("host localhost\n")
         },
-        ("ssh", [.., "-G", "--", alias]) => {
-            ok(&format!("host {alias}\nhostname {alias}.resolved\nport 22\nuserknownhostsfile /home/u/.ssh/known_hosts /home/u/.ssh/known_hosts2\n"))
+        ("ssh", [.., "-G", "--", alias]) => ok(&format!(
+            "host {alias}\nhostname {alias}.resolved\nport 22\nuserknownhostsfile /home/u/.ssh/known_hosts /home/u/.ssh/known_hosts2\n"
+        )),
+        ("ssh-add", ["-l"]) => {
+            ok("256 SHA256:kJZLTDgyyNT5LbQRW7DwF7kbSFWDOFbVymU1a/1A8zY me@laptop (ED25519)\n")
         }
-        ("ssh-add", ["-l"]) => ok("256 SHA256:kJZLTDgyyNT5LbQRW7DwF7kbSFWDOFbVymU1a/1A8zY me@laptop (ED25519)\n"),
-        ("ssh-keygen", ["-l", "-f", f]) => ok(&format!("256 SHA256:kJZLTDgyyNT5LbQRW7DwF7kbSFWDOFbVymU1a/1A8zY {f} (ED25519)\n")),
+        ("ssh-keygen", ["-l", "-f", f]) => ok(&format!(
+            "256 SHA256:kJZLTDgyyNT5LbQRW7DwF7kbSFWDOFbVymU1a/1A8zY {f} (ED25519)\n"
+        )),
         ("ssh-keygen", _) => ok(""),
         _ => Output {
             code: Some(255),
@@ -189,15 +193,22 @@ fn connecting_opens_a_pane_running_the_users_ssh() {
     let (mut h, runs) = setup(MAIN);
     let mut a = app();
     a.activate(&mut h).unwrap();
-    a.run_action(&mut h, "connect", Some("db"), Some(7)).unwrap();
+    a.run_action(&mut h, "connect", Some("db"), Some(7))
+        .unwrap();
     let (req,): (OpenRequest,) = last(&h, "terminal.open");
-    assert_eq!(req.argv.as_deref(), Some(&["ssh".to_owned(), "--".into(), "db".into()][..]));
+    assert_eq!(
+        req.argv.as_deref(),
+        Some(&["ssh".to_owned(), "--".into(), "db".into()][..])
+    );
     assert_eq!(req.placement, Placement::NewTab);
     assert_eq!(req.window, Some(7));
     assert!(a.meta.hosts["db"].last_connected.is_some());
     assert!(a.store.load("hosts.meta").is_some());
     // Option injection through an alias is refused before anything runs.
-    assert!(a.run_action(&mut h, "connect", Some("-oProxyCommand=x"), None).is_err());
+    assert!(
+        a.run_action(&mut h, "connect", Some("-oProxyCommand=x"), None)
+            .is_err()
+    );
     // Split from the list.
     a.on_ui(
         &mut h,
@@ -213,7 +224,9 @@ fn connecting_opens_a_pane_running_the_users_ssh() {
     // Pick prompt: "SSH: Connect to…" without an argument.
     a.run_action(&mut h, "connect", None, None).unwrap();
     let (id, p) = last_prompt(&h);
-    let Prompt::Pick(items) = p else { panic!("pick") };
+    let Prompt::Pick(items) = p else {
+        panic!("pick")
+    };
     assert_eq!(items.len(), 3);
     a.on_ui(&mut h, UiEvent::Picked(id, "web1".into())).unwrap();
     let (req,): (OpenRequest,) = last(&h, "terminal.open");
@@ -226,13 +239,19 @@ fn connecting_opens_a_pane_running_the_users_ssh() {
 fn the_list_stays_within_the_panel_limits() {
     let mut big = Vec::new();
     for i in 0..12_000 {
-        big.extend_from_slice(format!("Host h{i:05}-{}\n  HostName x\n", "y".repeat(200)).as_bytes());
+        big.extend_from_slice(
+            format!("Host h{i:05}-{}\n  HostName x\n", "y".repeat(200)).as_bytes(),
+        );
     }
     let (mut h, _) = setup(&big);
     let mut a = app();
     a.activate(&mut h).unwrap();
     for i in 0..20 {
-        let m = a.meta.hosts.entry(format!("h{i:05}-{}", "y".repeat(200))).or_default();
+        let m = a
+            .meta
+            .hosts
+            .entry(format!("h{i:05}-{}", "y".repeat(200)))
+            .or_default();
         m.tags = (0..10).map(|t| format!("tag-number-{t}-long")).collect();
         m.env = "prod".into();
     }
@@ -245,8 +264,16 @@ fn the_list_stays_within_the_panel_limits() {
     for r in &rows {
         assert!(r.id.len() <= limits::ID);
         assert!(r.title.chars().count() <= limits::ROW_TITLE);
-        assert!(r.detail.as_ref().is_none_or(|d| d.chars().count() <= limits::ROW_DETAIL));
-        assert!(r.group.as_ref().is_none_or(|g| g.chars().count() <= limits::GROUP));
+        assert!(
+            r.detail
+                .as_ref()
+                .is_none_or(|d| d.chars().count() <= limits::ROW_DETAIL)
+        );
+        assert!(
+            r.group
+                .as_ref()
+                .is_none_or(|g| g.chars().count() <= limits::GROUP)
+        );
         assert!(r.badges.len() <= limits::BADGES);
         assert!(r.badges.iter().all(|b| b.chars().count() <= limits::BADGE));
     }
@@ -254,7 +281,10 @@ fn the_list_stays_within_the_panel_limits() {
     assert!(actions.len() <= limits::BUTTONS && buttons.len() <= limits::BUTTONS);
     // Profiles and palette entries are capped too.
     let (profiles,): (Vec<Profile>,) = last(&h, "profiles.set-profiles");
-    assert!(profiles.is_empty(), "aliases over 64 characters get no profile");
+    assert!(
+        profiles.is_empty(),
+        "aliases over 64 characters get no profile"
+    );
     let (entries,): (Vec<Entry>,) = last(&h, "palette.set-entries");
     assert_eq!(entries.len(), 0, "arguments over 200 bytes get no entry");
     // Filtering.
@@ -346,7 +376,15 @@ fn a_file_changed_underneath_is_never_overwritten() {
     a.show_form(&mut h, Some("db"), None).unwrap();
     a.on_ui(
         &mut h,
-        submit(panels::EDIT, "save", &[("alias", "db"), ("hostname", "db2.example"), ("port", "2222")]),
+        submit(
+            panels::EDIT,
+            "save",
+            &[
+                ("alias", "db"),
+                ("hostname", "db2.example"),
+                ("port", "2222"),
+            ],
+        ),
     )
     .unwrap();
     // Someone edits the file while the review is open.
@@ -384,7 +422,12 @@ fn editing_a_hand_written_host_changes_only_its_lines() {
         submit(
             panels::EDIT,
             "save",
-            &[("alias", "db-main"), ("hostname", "db.example"), ("port", ""), ("user", "admin")],
+            &[
+                ("alias", "db-main"),
+                ("hostname", "db.example"),
+                ("port", ""),
+                ("user", "admin"),
+            ],
         ),
     )
     .unwrap();
@@ -479,17 +522,29 @@ fn invalid_input_is_refused_with_field_errors() {
     .unwrap();
     assert!(a.pending.is_none());
     let f = form(&h);
-    for id in ["alias", "hostname", "port", "user", "identity", "jump", "agent", "env"] {
+    for id in [
+        "alias", "hostname", "port", "user", "identity", "jump", "agent", "env",
+    ] {
         assert!(
             f.iter().find(|x| x.id == id).unwrap().error.is_some(),
             "{id} has no error"
         );
     }
-    assert!(h.calls[before..].iter().all(|(n, _)| n != "ui.show-text-panel"));
+    assert!(
+        h.calls[before..]
+            .iter()
+            .all(|(n, _)| n != "ui.show-text-panel")
+    );
     // An alias already defined.
     a.on_ui(&mut h, submit(panels::EDIT, "save", &[("alias", "db")]))
         .unwrap();
-    assert!(form(&h)[0].error.as_deref().unwrap().contains("already defined"));
+    assert!(
+        form(&h)[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("already defined")
+    );
 }
 
 #[test]
@@ -557,11 +612,18 @@ fn a_changed_host_key_is_shown_and_removed_only_after_confirmation() {
     a.run_action(&mut h, "check", Some("db"), None).unwrap();
     let (panel, _, body, buttons) = text(&h);
     assert_eq!(panel, panels::REPORT);
-    assert!(body.contains("SHA256:bgag2OkEyxQA+UH9S8SRnh0gebPn94GV0LxFxS5sJ50"), "{body}");
-    let recorded = hermitty_plugin_ssh_manager::known_hosts::parse_line(&format!("h ssh-ed25519 {blob}"))
-        .unwrap()
-        .fingerprint();
-    assert!(body.contains(&format!("Fingerprint recorded at line 2: {recorded}")), "{body}");
+    assert!(
+        body.contains("SHA256:bgag2OkEyxQA+UH9S8SRnh0gebPn94GV0LxFxS5sJ50"),
+        "{body}"
+    );
+    let recorded =
+        hermitty_plugin_ssh_manager::known_hosts::parse_line(&format!("h ssh-ed25519 {blob}"))
+            .unwrap()
+            .fingerprint();
+    assert!(
+        body.contains(&format!("Fingerprint recorded at line 2: {recorded}")),
+        "{body}"
+    );
     assert!(body.contains("~/.ssh/known_hosts, line 2"));
     assert_eq!(buttons[0].id, "forget");
     // A notification that names only the alias.
@@ -570,11 +632,22 @@ fn a_changed_host_key_is_shown_and_removed_only_after_confirmation() {
     // The row shows the problem.
     a.show_hosts(&mut h).unwrap();
     let (_, rows, _, _) = list(&h);
-    assert_eq!(rows.iter().find(|r| r.id == "db").unwrap().tone, ui::Tone::Error);
+    assert_eq!(
+        rows.iter().find(|r| r.id == "db").unwrap().tone,
+        ui::Tone::Error
+    );
     // Nothing is removed without the confirmation.
-    a.on_ui(&mut h, UiEvent::Button(panels::REPORT.into(), "forget".into()))
-        .unwrap();
-    assert!(!runs.borrow().iter().any(|c| c.args.contains(&"-R".to_owned())));
+    a.on_ui(
+        &mut h,
+        UiEvent::Button(panels::REPORT.into(), "forget".into()),
+    )
+    .unwrap();
+    assert!(
+        !runs
+            .borrow()
+            .iter()
+            .any(|c| c.args.contains(&"-R".to_owned()))
+    );
     let (id, p) = last_prompt(&h);
     let Prompt::Confirm(c) = p else { panic!() };
     assert!(c.destructive && c.detail.contains("SHA256:bgag2OkEyxQA"));
@@ -586,7 +659,10 @@ fn a_changed_host_key_is_shown_and_removed_only_after_confirmation() {
         .cloned()
         .unwrap();
     assert_eq!(rm.program, "ssh-keygen");
-    assert_eq!(rm.args, ["-R", "[db.example]:2222", "-f", "~/.ssh/known_hosts"]);
+    assert_eq!(
+        rm.args,
+        ["-R", "[db.example]:2222", "-f", "~/.ssh/known_hosts"]
+    );
     // Never weakened: no command the plugin ran disables host-key checks.
     for c in runs.borrow().iter() {
         let joined = c.args.join(" ").to_lowercase();
@@ -598,10 +674,22 @@ fn a_changed_host_key_is_shown_and_removed_only_after_confirmation() {
 #[test]
 fn check_classifies_failures_and_success() {
     for (stderr, expect) in [
-        ("ssh: Could not resolve hostname db.example: Name or service not known\n", "resolved"),
-        ("ssh: connect to host db.example port 2222: Connection timed out\n", "timed out"),
-        ("deploy@db.example: Permission denied (publickey).\n", "refused the login"),
-        ("No ED25519 host key is known for [db.example]:2222\nHost key verification failed.\n", "not known yet"),
+        (
+            "ssh: Could not resolve hostname db.example: Name or service not known\n",
+            "resolved",
+        ),
+        (
+            "ssh: connect to host db.example port 2222: Connection timed out\n",
+            "timed out",
+        ),
+        (
+            "deploy@db.example: Permission denied (publickey).\n",
+            "refused the login",
+        ),
+        (
+            "No ED25519 host key is known for [db.example]:2222\nHost key verification failed.\n",
+            "not known yet",
+        ),
     ] {
         let (mut h, _) = setup(MAIN);
         let s = stderr.to_owned();
@@ -645,17 +733,40 @@ fn keys_are_generated_without_ever_handling_a_passphrase() {
     // Asking for a passphrase without the host's dialog is refused.
     a.on_ui(
         &mut h,
-        submit(panels::KEY, "generate", &[("type", "ed25519"), ("name", "work"), ("passphrase", "true")]),
+        submit(
+            panels::KEY,
+            "generate",
+            &[
+                ("type", "ed25519"),
+                ("name", "work"),
+                ("passphrase", "true"),
+            ],
+        ),
     )
     .unwrap();
     let f = form(&h);
-    assert!(f.iter().find(|x| x.id == "passphrase").unwrap().error.is_some());
+    assert!(
+        f.iter()
+            .find(|x| x.id == "passphrase")
+            .unwrap()
+            .error
+            .is_some()
+    );
     assert!(runs.borrow().iter().all(|c| c.program != "ssh-keygen"));
     // Without a passphrase: ssh-keygen with an absolute path (ssh-keygen
     // does not expand ~), then its fingerprint.
     a.on_ui(
         &mut h,
-        submit(panels::KEY, "generate", &[("type", "ed25519"), ("name", "work"), ("comment", "me@laptop"), ("passphrase", "false")]),
+        submit(
+            panels::KEY,
+            "generate",
+            &[
+                ("type", "ed25519"),
+                ("name", "work"),
+                ("comment", "me@laptop"),
+                ("passphrase", "false"),
+            ],
+        ),
     )
     .unwrap();
     let keygen = runs
@@ -666,27 +777,65 @@ fn keys_are_generated_without_ever_handling_a_passphrase() {
         .unwrap();
     assert_eq!(
         keygen.args,
-        ["-q", "-t", "ed25519", "-f", "/home/u/.ssh/id_ed25519_work", "-C", "me@laptop", "-N", ""]
+        [
+            "-q",
+            "-t",
+            "ed25519",
+            "-f",
+            "/home/u/.ssh/id_ed25519_work",
+            "-C",
+            "me@laptop",
+            "-N",
+            ""
+        ]
     );
     let (_, _, body, _) = text(&h);
-    assert!(body.contains("SHA256:kJZLTDgyyNT5LbQRW7DwF7kbSFWDOFbVymU1a/1A8zY"), "{body}");
+    assert!(
+        body.contains("SHA256:kJZLTDgyyNT5LbQRW7DwF7kbSFWDOFbVymU1a/1A8zY"),
+        "{body}"
+    );
     // With the host's askpass the passphrase goes to ssh-keygen directly.
     a.askpass = AskpassSeam::Available;
     a.on_ui(
         &mut h,
-        submit(panels::KEY, "generate", &[("type", "ed25519"), ("name", "two"), ("passphrase", "true")]),
+        submit(
+            panels::KEY,
+            "generate",
+            &[("type", "ed25519"), ("name", "two"), ("passphrase", "true")],
+        ),
     )
     .unwrap();
-    let keygen = runs.borrow().iter().rev().find(|c| c.args.contains(&"-t".to_owned())).cloned().unwrap();
+    let keygen = runs
+        .borrow()
+        .iter()
+        .rev()
+        .find(|c| c.args.contains(&"-t".to_owned()))
+        .cloned()
+        .unwrap();
     assert!(!keygen.args.contains(&"-N".to_owned()));
     // An existing key is never overwritten.
     h.file("~/.ssh/id_ed25519_old", b"");
     h.grants.read.push("~/.ssh/id_ed25519_old".into());
     let n = runs.borrow().len();
-    a.on_ui(&mut h, submit(panels::KEY, "generate", &[("type", "ed25519"), ("name", "old")]))
-        .unwrap();
-    assert!(form(&h).iter().any(|x| x.error.as_deref().is_some_and(|e| e.contains("exists"))));
-    assert!(runs.borrow()[n..].iter().all(|c| !c.args.contains(&"-t".to_owned())));
+    a.on_ui(
+        &mut h,
+        submit(
+            panels::KEY,
+            "generate",
+            &[("type", "ed25519"), ("name", "old")],
+        ),
+    )
+    .unwrap();
+    assert!(
+        form(&h)
+            .iter()
+            .any(|x| x.error.as_deref().is_some_and(|e| e.contains("exists")))
+    );
+    assert!(
+        runs.borrow()[n..]
+            .iter()
+            .all(|c| !c.args.contains(&"-t".to_owned()))
+    );
 }
 
 #[test]
@@ -717,7 +866,9 @@ fn a_host_without_ui_calls_degrades_without_failing() {
     let mut a = app();
     a.activate(&mut h).unwrap();
     assert!(a.messages.iter().any(|m| m.contains("profiles")));
-    let e = a.run_action(&mut h, "connect", Some("db"), None).unwrap_err();
+    let e = a
+        .run_action(&mut h, "connect", Some("db"), None)
+        .unwrap_err();
     assert!(e.contains("unknown function"), "{e}");
     assert!(a.run_action(&mut h, "hosts", None, None).is_err());
 }
@@ -729,13 +880,26 @@ fn metadata_only_edits_for_files_the_plugin_may_not_write() {
     refs[1] = "fs.write:~/.ssh/config.d/hermitty.conf";
     let mut h = FakeHost::new(&refs);
     h.file("~/.ssh/config", MAIN);
-    let mut a = App::new(&refs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(), MemStore::default());
+    let mut a = App::new(
+        &refs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+        MemStore::default(),
+    );
     a.activate(&mut h).unwrap();
     a.show_form(&mut h, Some("db"), None).unwrap();
-    assert!(form(&h)[0].error.as_deref().unwrap().contains("may not change"));
+    assert!(
+        form(&h)[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("may not change")
+    );
     a.on_ui(
         &mut h,
-        submit(panels::EDIT, "save", &[("alias", "db"), ("hostname", "changed"), ("group", "Data")]),
+        submit(
+            panels::EDIT,
+            "save",
+            &[("alias", "db"), ("hostname", "changed"), ("group", "Data")],
+        ),
     )
     .unwrap();
     assert_eq!(h.files["~/.ssh/config"], MAIN);
@@ -743,7 +907,8 @@ fn metadata_only_edits_for_files_the_plugin_may_not_write() {
     // The managed file's directory is missing and the Include cannot be
     // added: adding a host says so instead of writing anything.
     a.run_action(&mut h, "add-host", None, None).unwrap();
-    a.on_ui(&mut h, submit(panels::EDIT, "save", &[("alias", "zz")])).unwrap();
+    a.on_ui(&mut h, submit(panels::EDIT, "save", &[("alias", "zz")]))
+        .unwrap();
     assert!(form(&h)[0].error.as_deref().unwrap().contains("Include"));
     let _ = WitError::Gone;
 }

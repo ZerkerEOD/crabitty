@@ -97,14 +97,19 @@ pub fn valid_user(name: &str) -> bool {
 pub fn parse_wsl_list(out: &[u8]) -> Vec<String> {
     let body = out.strip_prefix(&[0xff, 0xfe]).unwrap_or(out);
     let units: Vec<u16> = body
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .take(1 << 16)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .map(|c| u16::from_le_bytes(*c))
         .collect();
     let text = String::from_utf16_lossy(&units);
     let mut v: Vec<String> = text
         .lines()
-        .map(|l| l.trim_matches(|c: char| c.is_whitespace() || c == '\0').to_owned())
+        .map(|l| {
+            l.trim_matches(|c: char| c.is_whitespace() || c == '\0')
+                .to_owned()
+        })
         .filter(|l| valid_distro(l))
         .collect();
     v.dedup();
@@ -129,7 +134,8 @@ pub fn parse_wsl_setting(s: &str) -> Vec<Environment> {
 
 /// Win32-OpenSSH's places (ADR 0104), for display and the owner's
 /// checklist.
-pub const WINDOWS_SSH_DIRS: &[&str] = &[r"%SystemRoot%\System32\OpenSSH", r"%ProgramFiles%\OpenSSH"];
+pub const WINDOWS_SSH_DIRS: &[&str] =
+    &[r"%SystemRoot%\System32\OpenSSH", r"%ProgramFiles%\OpenSSH"];
 /// Win32-OpenSSH's system-wide configuration.
 pub const WINDOWS_SYSTEM_CONFIG: &str = r"%ProgramData%\ssh\ssh_config";
 
@@ -160,7 +166,10 @@ mod tests {
             envs[0].main_config(),
             r"\\wsl.localhost\Ubuntu-24.04\home\me\.ssh\config"
         );
-        assert_eq!(Environment::Native.connect_argv("web").unwrap(), ["ssh", "--", "web"]);
+        assert_eq!(
+            Environment::Native.connect_argv("web").unwrap(),
+            ["ssh", "--", "web"]
+        );
         assert!(Environment::Native.connect_argv("-x").is_err());
     }
 }

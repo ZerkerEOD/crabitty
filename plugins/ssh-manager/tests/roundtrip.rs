@@ -78,7 +78,10 @@ fn corpus_is_understood() {
             })
             .unwrap()
     };
-    assert_eq!(opt(&d, "identityfile"), s(&["~/.ssh/keys/with space/id_ed25519"]));
+    assert_eq!(
+        opt(&d, "identityfile"),
+        s(&["~/.ssh/keys/with space/id_ed25519"])
+    );
     assert_eq!(opt(&d, "remotecommand"), s(&["echo", "#not a comment"]));
     assert_eq!(opt(&d, "port"), s(&["2022"]));
     assert!(matches!(d.lines.last().unwrap().kind, Kind::Comment));
@@ -96,10 +99,16 @@ fn corpus_is_understood() {
     );
 
     let d = doc("patterns.conf");
-    assert_eq!(d.hosts()[0], s(&["*.prod.example.com", "!legacy.prod.example.com"]));
+    assert_eq!(
+        d.hosts()[0],
+        s(&["*.prod.example.com", "!legacy.prod.example.com"])
+    );
 
     let d = doc("windows.conf");
-    assert_eq!(opt(&d, "identityfile"), s(&[r"C:\Users\me\.ssh\id_ed25519"]));
+    assert_eq!(
+        opt(&d, "identityfile"),
+        s(&[r"C:\Users\me\.ssh\id_ed25519"])
+    );
     assert_eq!(opt(&d, "user"), s(&[r"CORP\admin"]));
 
     let d = doc("bom.conf");
@@ -137,8 +146,20 @@ fn odd_inputs_are_byte_identical() {
     roundtrip(format!("Host {}\n", "x".repeat(100_000)).as_bytes());
     roundtrip(format!("Host {}\n", "a ".repeat(10_000)).as_bytes());
     // Over the limits: refused, never a panic.
-    assert!(Document::parse(&vec![b'a'; hermitty_plugin_ssh_manager::config::MAX_BYTES + 1]).is_err());
-    assert!(Document::parse(&vec![b'\n'; hermitty_plugin_ssh_manager::config::MAX_LINES + 1]).is_err());
+    assert!(
+        Document::parse(&vec![
+            b'a';
+            hermitty_plugin_ssh_manager::config::MAX_BYTES + 1
+        ])
+        .is_err()
+    );
+    assert!(
+        Document::parse(&vec![
+            b'\n';
+            hermitty_plugin_ssh_manager::config::MAX_LINES + 1
+        ])
+        .is_err()
+    );
     // Too many arguments: kept, not understood.
     let d = Document::parse(format!("Host {}\n", "a ".repeat(5000)).as_bytes()).unwrap();
     assert_eq!(d.lines[0].kind, Kind::Other);
@@ -184,7 +205,8 @@ fn edits_on_a_real_world_file() {
     let src = &c["odd-comments.conf"];
     let mut d = Document::parse(src).unwrap();
     let b = d.find_host("jump").unwrap();
-    d.set_option(b.header, "User", &[vec!["root".into()]]).unwrap();
+    d.set_option(b.header, "User", &[vec!["root".into()]])
+        .unwrap();
     d.set_option(b.header, "HostName", &[vec!["jump2.example.org".into()]])
         .unwrap();
     let out = String::from_utf8(d.write()).unwrap();
@@ -208,18 +230,15 @@ fn edits_on_a_real_world_file() {
     // The quoted host: set a value that needs quotes.
     let mut d = Document::parse(src).unwrap();
     let b = d.find_host("quoted alias").unwrap();
-    d.set_option(
-        b.header,
-        "IdentityFile",
-        &[vec!["~/.ssh/other key".into()]],
-    )
-    .unwrap();
+    d.set_option(b.header, "IdentityFile", &[vec!["~/.ssh/other key".into()]])
+        .unwrap();
     let out = String::from_utf8(d.write()).unwrap();
     assert!(out.contains("    IdentityFile \"~/.ssh/other key\"   # quoted path\n"));
     // A CRLF file gets CRLF lines.
     let mut d = Document::parse(&c["crlf-mixed.conf"]).unwrap();
     let b = d.find_host("crlf").unwrap();
-    d.set_option(b.header, "Port", &[vec!["2200".into()]]).unwrap();
+    d.set_option(b.header, "Port", &[vec!["2200".into()]])
+        .unwrap();
     assert!(
         String::from_utf8(d.write())
             .unwrap()
@@ -227,8 +246,12 @@ fn edits_on_a_real_world_file() {
     );
     // A Windows path round-trips through the editor.
     let mut d = Document::parse(b"Host w\n").unwrap();
-    d.set_option(Some(0), "IdentityFile", &[vec![r"C:\Users\me\.ssh\id".into()]])
-        .unwrap();
+    d.set_option(
+        Some(0),
+        "IdentityFile",
+        &[vec![r"C:\Users\me\.ssh\id".into()]],
+    )
+    .unwrap();
     let re = Document::parse(&d.write()).unwrap();
     assert_eq!(
         re.lines[1].kind,

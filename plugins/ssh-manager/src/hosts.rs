@@ -85,7 +85,12 @@ impl HostEntry {
     pub fn forwards(&self) -> Vec<Forward> {
         self.options
             .iter()
-            .filter(|(k, _)| matches!(k.as_str(), "localforward" | "remoteforward" | "dynamicforward"))
+            .filter(|(k, _)| {
+                matches!(
+                    k.as_str(),
+                    "localforward" | "remoteforward" | "dynamicforward"
+                )
+            })
             .map(|(k, v)| Forward {
                 kind: k.clone(),
                 spec: v.clone(),
@@ -96,7 +101,10 @@ impl HostEntry {
     /// `host[:port]` for display.
     pub fn target(&self) -> String {
         let host = self.get("hostname").unwrap_or(&self.alias);
-        let user = self.get("user").map(|u| format!("{u}@")).unwrap_or_default();
+        let user = self
+            .get("user")
+            .map(|u| format!("{u}@"))
+            .unwrap_or_default();
         match self.get("port") {
             Some(p) if p != "22" => format!("{user}{host}:{p}"),
             _ => format!("{user}{host}"),
@@ -110,16 +118,31 @@ pub fn is_concrete(pattern: &str) -> bool {
     !pattern.contains(['*', '?', '!']) && crate::alias::validate(pattern).is_ok()
 }
 
+/// Most entries in the inventory.
+pub const MAX_ENTRIES: usize = 20_000;
+/// Most lines walked: a file included from many places is walked each
+/// time (as ssh reads it), so diamond-shaped include graphs are bounded
+/// by this budget rather than by their depth alone.
+pub const WALK_BUDGET: usize = 1_000_000;
+
 /// The inventory of `graph`, in ssh's reading order.
 pub fn inventory(graph: &Graph) -> Vec<HostEntry> {
     let mut out = Vec::new();
+    let mut budget = WALK_BUDGET;
     if !graph.files.is_empty() {
-        visit(graph, 0, false, 0, &mut out);
+        visit(graph, 0, false, 0, &mut out, &mut budget);
     }
     out
 }
 
-fn visit(graph: &Graph, file: usize, conditional: bool, depth: usize, out: &mut Vec<HostEntry>) {
+fn visit(
+    graph: &Graph,
+    file: usize,
+    conditional: bool,
+    depth: usize,
+    out: &mut Vec<HostEntry>,
+    budget: &mut usize,
+) {
     if depth > crate::include::MAX_DEPTH {
         return;
     }
@@ -127,12 +150,19 @@ fn visit(graph: &Graph, file: usize, conditional: bool, depth: usize, out: &mut 
     let mut current: Vec<usize> = Vec::new();
     let mut in_block = false;
     for (i, l) in doc.lines.iter().enumerate() {
+        if *budget == 0 || out.len() >= MAX_ENTRIES {
+            return;
+        }
+        *budget -= 1;
         match &l.kind {
             Kind::Host(patterns) => {
                 in_block = true;
                 current.clear();
                 for p in patterns {
-                    if is_concrete(p) && !current.iter().any(|&c| out[c].alias == *p) {
+                    if out.len() < MAX_ENTRIES
+                        && is_concrete(p)
+                        && !current.iter().any(|&c| out[c].alias == *p)
+                    {
                         let duplicate = out.iter().any(|e| e.alias == *p);
                         out.push(HostEntry {
                             alias: p.clone(),
@@ -161,7 +191,7 @@ fn visit(graph: &Graph, file: usize, conditional: bool, depth: usize, out: &mut 
             Kind::Include(_) => {
                 let targets: Vec<usize> = graph.targets(file, i).collect();
                 for t in targets {
-                    visit(graph, t, conditional || in_block, depth + 1, out);
+                    visit(graph, t, conditional || in_block, depth + 1, out, budget);
                 }
             }
             _ => {}
@@ -202,7 +232,10 @@ mod tests {
             "~/.ssh/config",
             b"Include config.d/*\nHost a b *.x !c\n  HostName a.example\n  User u\n  Port 2200\n  LocalForward 8080 localhost:80\n  ProxyJump j1,j2\nMatch host z\n  Include config.d/cond\nHost a\n  User other\n",
         );
-        h.file("~/.ssh/config.d/one.conf", b"Host one\n  IdentityFile ~/.ssh/id_one\n");
+        h.file(
+            "~/.ssh/config.d/one.conf",
+            b"Host one\n  IdentityFile ~/.ssh/id_one\n",
+        );
         h.file("~/.ssh/config.d/cond", b"Host condhost\n");
         let grants = h.grants.clone();
         let g = resolve(

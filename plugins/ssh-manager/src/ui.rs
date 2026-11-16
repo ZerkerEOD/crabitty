@@ -534,7 +534,11 @@ pub fn set_status<H: HostApi + ?Sized>(
     item: &str,
     status: Option<Status>,
 ) -> Result<(), HostError> {
-    call_result(h, "ui.set-status", (item.to_owned(), None::<u64>, status).to_bytes())
+    call_result(
+        h,
+        "ui.set-status",
+        (item.to_owned(), None::<u64>, status).to_bytes(),
+    )
 }
 
 /// `ui.open-prompt`; returns the prompt id.

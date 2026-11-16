@@ -144,7 +144,10 @@ mod tests {
         assert_eq!(e.hosts, "[127.0.0.1]:2222");
         assert!(e.fingerprint().starts_with("SHA256:") && e.fingerprint().len() == 50);
         let file = format!("# c\n\n@revoked * ssh-ed25519 {pk}\n{line}");
-        assert_eq!(entry_at(file.as_bytes(), 3).unwrap().marker.as_deref(), Some("@revoked"));
+        assert_eq!(
+            entry_at(file.as_bytes(), 3).unwrap().marker.as_deref(),
+            Some("@revoked")
+        );
         assert_eq!(entry_at(file.as_bytes(), 4).unwrap(), e);
         assert!(entry_at(file.as_bytes(), 1).is_none());
         assert!(entry_at(file.as_bytes(), 0).is_none());

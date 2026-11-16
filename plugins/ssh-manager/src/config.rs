@@ -101,11 +101,7 @@ pub struct TooLarge;
 
 impl std::fmt::Display for TooLarge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "over {} MiB or {MAX_LINES} lines",
-            MAX_BYTES / (1 << 20)
-        )
+        write!(f, "over {} MiB or {MAX_LINES} lines", MAX_BYTES / (1 << 20))
     }
 }
 
@@ -214,11 +210,7 @@ impl Document {
             .iter()
             .filter(|l| l.raw.ends_with(b"\r\n"))
             .count();
-        let lf = self
-            .lines
-            .iter()
-            .filter(|l| l.raw.ends_with(b"\n"))
-            .count();
+        let lf = self.lines.iter().filter(|l| l.raw.ends_with(b"\n")).count();
         if crlf * 2 > lf { "\r\n" } else { "\n" }
     }
 
@@ -294,8 +286,8 @@ impl Document {
     /// Replaces line `at` with `text` (plus the line's own ending, or the
     /// document's).
     fn replace_line(&mut self, at: usize, text: &str) {
-        let eol = line_ending(&self.lines[at].raw)
-            .map_or_else(|| self.eol().to_owned(), str::to_owned);
+        let eol =
+            line_ending(&self.lines[at].raw).map_or_else(|| self.eol().to_owned(), str::to_owned);
         let eol = if at + 1 == self.lines.len() && line_ending(&self.lines[at].raw).is_none() {
             String::new()
         } else {
@@ -376,12 +368,7 @@ impl Document {
             let line = line - removed;
             if let Some(args) = rendered.get(n) {
                 let t = text_of(&self.lines[line].raw);
-                let lay = layout(t.strip_prefix('\u{feff}').unwrap_or(t));
-                let sep = if lay.sep.is_empty() { " " } else { lay.sep };
-                let new = format!(
-                    "{}{}{}{}{}",
-                    lay.indent, lay.keyword, sep, args, lay.trailer
-                );
+                let new = rebuild(t.strip_prefix('\u{feff}').unwrap_or(t), args);
                 self.replace_line(line, &new);
             } else {
                 self.remove_lines(line..line + 1);
@@ -415,20 +402,12 @@ impl Document {
         header: usize,
         patterns: &[String],
     ) -> Result<(), EditError> {
-        if !matches!(
-            self.lines.get(header).map(|l| &l.kind),
-            Some(Kind::Host(_))
-        ) {
+        if !matches!(self.lines.get(header).map(|l| &l.kind), Some(Kind::Host(_))) {
             return Err(EditError::NoSuchBlock);
         }
         let args = render_args(patterns)?;
         let t = text_of(&self.lines[header].raw);
-        let lay = layout(t.strip_prefix('\u{feff}').unwrap_or(t));
-        let sep = if lay.sep.is_empty() { " " } else { lay.sep };
-        let new = format!(
-            "{}{}{}{}{}",
-            lay.indent, lay.keyword, sep, args, lay.trailer
-        );
+        let new = rebuild(t.strip_prefix('\u{feff}').unwrap_or(t), &args);
         self.replace_line(header, &new);
         Ok(())
     }
@@ -446,7 +425,8 @@ impl Document {
             start -= 1;
         }
         let mut end = b.end;
-        while end > b.body_start && matches!(self.lines[end - 1].kind, Kind::Comment | Kind::Blank) {
+        while end > b.body_start && matches!(self.lines[end - 1].kind, Kind::Comment | Kind::Blank)
+        {
             end -= 1;
         }
         let preceded = start == 0 || matches!(self.lines[start - 1].kind, Kind::Blank);
@@ -560,7 +540,10 @@ pub fn render_args(args: &[String]) -> Result<String, EditError> {
         }
         let chars: Vec<char> = a.chars().collect();
         if chars.iter().enumerate().any(|(i, &c)| {
-            c == '\\' && chars.get(i + 1).is_none_or(|n| matches!(n, '\\' | '\'' | ' ' | '\t'))
+            c == '\\'
+                && chars
+                    .get(i + 1)
+                    .is_none_or(|n| matches!(n, '\\' | '\'' | ' ' | '\t'))
         }) {
             return Err(EditError::BadValue(
                 "a backslash before a quote, a space, another backslash or at the end".into(),
@@ -593,6 +576,24 @@ fn line_ending(raw: &[u8]) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// A directive line `t` with its arguments replaced by `args`: the
+/// indentation, the keyword as spelled, the separator and a trailing
+/// comment are kept (a comment that touched the old arguments is set off
+/// by a space, or it would join the new value).
+fn rebuild(t: &str, args: &str) -> String {
+    let lay = layout(t);
+    let sep = if lay.sep.is_empty() { " " } else { lay.sep };
+    let gap = if lay.trailer.starts_with('#') {
+        " "
+    } else {
+        ""
+    };
+    format!(
+        "{}{}{sep}{args}{gap}{}",
+        lay.indent, lay.keyword, lay.trailer
+    )
 }
 
 /// The parts of a directive line.
@@ -711,15 +712,14 @@ pub fn split_args(s: &str) -> Result<Split, SplitError> {
                             closed = true;
                             break;
                         }
-                        if d == '\\' {
-                            if let Some(&(k, e)) = it.peek()
-                                && (e == q || e == '\\')
-                            {
-                                it.next();
-                                end = k + e.len_utf8();
-                                word.push(e);
-                                continue;
-                            }
+                        if d == '\\'
+                            && let Some(&(k, e)) = it.peek()
+                            && (e == q || e == '\\')
+                        {
+                            it.next();
+                            end = k + e.len_utf8();
+                            word.push(e);
+                            continue;
                         }
                         word.push(d);
                     }
@@ -884,7 +884,8 @@ mod tests {
 
     #[test]
     fn append_and_remove_blocks() {
-        let mut d = Document::parse(b"# top\nHost a\n  User x\n# about b\nHost b\n  User y").unwrap();
+        let mut d =
+            Document::parse(b"# top\nHost a\n  User x\n# about b\nHost b\n  User y").unwrap();
         let at = d
             .append_host(&s(&["c"]), &[("HostName".into(), s(&["c.example"]))])
             .unwrap();

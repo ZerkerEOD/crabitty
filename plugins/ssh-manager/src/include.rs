@@ -434,7 +434,14 @@ impl<H: HostApi + ?Sized> State<'_, H> {
         self.stack.pop();
     }
 
-    fn follow(&mut self, from: usize, line: usize, target: &str, depth: usize, at: &(String, usize)) {
+    fn follow(
+        &mut self,
+        from: usize,
+        line: usize,
+        target: &str,
+        depth: usize,
+        at: &(String, usize),
+    ) {
         let Some(norm) = crate::glob::normalise(target) else {
             self.graph.problems.push(Problem::OutsideGrants {
                 path: target.to_owned(),
@@ -486,7 +493,11 @@ impl<H: HostApi + ?Sized> State<'_, H> {
                     next.push(joined(part));
                     continue;
                 }
-                let dir = if pre.is_empty() { "/".to_owned() } else { pre.clone() };
+                let dir = if pre.is_empty() {
+                    "/".to_owned()
+                } else {
+                    pre.clone()
+                };
                 let listed = if self.grants.may_list(&dir) == Some(false) {
                     Err(HostError::Wit(hermitty_plugin_rpc::api::WitError::Denied(
                         "fs.read".into(),

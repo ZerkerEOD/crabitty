@@ -207,11 +207,13 @@ mod tests {
                 last_connected: Some(1_700_000_000),
             },
         );
-        m.backups.insert("~/.ssh/config".into(), "backups/1-config".into());
+        m.backups
+            .insert("~/.ssh/config".into(), "backups/1-config".into());
         let b = m.to_bytes();
         assert_eq!(Meta::parse(&b), m);
         assert_eq!(Meta::parse(b"nonsense"), Meta::default());
-        let hostile = b"ssh-manager-meta 1\n-bad\tgroup\tx\nok\tenv\tmars\nok\tgroup\tg\n\xff\xfe\tx\n";
+        let hostile =
+            b"ssh-manager-meta 1\n-bad\tgroup\tx\nok\tenv\tmars\nok\tgroup\tg\n\xff\xfe\tx\n";
         let p = Meta::parse(hostile);
         assert_eq!(p.hosts.len(), 1);
         assert_eq!(p.hosts["ok"].env, "");

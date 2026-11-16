@@ -24,7 +24,11 @@ pub fn has_magic(s: &str) -> bool {
 /// `ssh_config(5)` "PATTERNS": `*` and `?` wildcards (case-insensitive,
 /// as host names are).
 pub fn host_matches(pattern: &str, host: &str) -> bool {
-    wild(&pattern.to_ascii_lowercase(), &host.to_ascii_lowercase(), false)
+    wild(
+        &pattern.to_ascii_lowercase(),
+        &host.to_ascii_lowercase(),
+        false,
+    )
 }
 
 /// Whether `host` matches a `Host` line's pattern list: at least one
@@ -93,7 +97,11 @@ pub fn normalise(path: &str) -> Option<String> {
         }
     }
     let body = out.join(&sep.to_string());
-    Some(if absolute { format!("{sep}{body}") } else { body })
+    Some(if absolute {
+        format!("{sep}{body}")
+    } else {
+        body
+    })
 }
 
 /// Wildcard match: `*` any run, `?` one character, and with `classes`
