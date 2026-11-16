@@ -366,7 +366,17 @@ impl Plugin for Probe {
                 }
             }
             if let Event::Output(o) = e {
-                say(&format!("OUTPUT {} {}", o.pane, o.lines.join("|")));
+                let joined = o.lines.join("|");
+                if joined.len() > 200 {
+                    say(&format!(
+                        "OUTPUT {} long len={} ellipsis={}",
+                        o.pane,
+                        joined.len(),
+                        joined.ends_with('\u{2026}')
+                    ));
+                } else {
+                    say(&format!("OUTPUT {} {joined}", o.pane));
+                }
             }
             if let Event::CommandFinished(c) = e {
                 say(&format!("COMMAND pane={} exit={:?}", c.pane, c.exit_code));

@@ -1813,6 +1813,8 @@ impl HostLoop {
             HostMsg::Reload { plugin } => self.reload(&plugin),
             HostMsg::AddDev { dir, reply } => {
                 let r = self.add_dev(dir);
+                // The caller may run its actions at once.
+                self.flush_dirty();
                 let _ = reply.send(r);
             }
             HostMsg::Sync(reply) => {
