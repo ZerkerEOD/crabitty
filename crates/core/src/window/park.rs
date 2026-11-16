@@ -24,8 +24,8 @@ use crate::layout::{Axis, LayoutError, PaneId, Rect, SplitTree, TabId};
 use crate::notify::Trigger;
 use crate::palette::PaletteMode;
 use crate::park::{
-    CTRL_Z_DOUBLE, CtrlZ, CtrlZFacts, PREVIEW_INTERVAL, ParkedTask, TITLE_MAX_CHARS,
-    TaskSelector, TaskState, TrayError, ctrl_z_decision, preview_lines,
+    CTRL_Z_DOUBLE, CtrlZ, CtrlZFacts, PREVIEW_INTERVAL, ParkedTask, TITLE_MAX_CHARS, TaskSelector,
+    TaskState, TrayError, ctrl_z_decision, preview_lines,
 };
 use crate::profile::is_wsl;
 use crate::tray::{TaskView, TrayHit, TrayLayout, TrayView, band_height, tray_items};
@@ -175,7 +175,13 @@ impl TerminalWindow {
                     failed: matches!(
                         t.state,
                         TaskState::Done { exit: Some(c) } if c != 0
-                    ) || matches!(t.state, TaskState::Ended { signal: Some(_), .. }),
+                    ) || matches!(
+                        t.state,
+                        TaskState::Ended {
+                            signal: Some(_),
+                            ..
+                        }
+                    ),
                     preview: t.preview.clone(),
                 })
                 .collect(),
@@ -234,7 +240,11 @@ impl TerminalWindow {
             None => TaskState::Idle,
         };
         let mut task = ParkedTask::new(id, tab, now, state);
-        task.started = st.prompt.output.filter(|_| state.is_running()).unwrap_or(now);
+        task.started = st
+            .prompt
+            .output
+            .filter(|_| state.is_running())
+            .unwrap_or(now);
         task.title = self.task_title(id);
         task
     }
@@ -242,7 +252,10 @@ impl TerminalWindow {
     /// `park_pane` (spec 3): the focused pane goes into the tray and a new
     /// shell of its profile takes its place. Returns the replacement, or
     /// `None` when parking was refused (the banner says why).
-    pub(super) fn park_focused(&mut self, host: &mut dyn Host) -> Result<Option<PaneId>, ActionError> {
+    pub(super) fn park_focused(
+        &mut self,
+        host: &mut dyn Host,
+    ) -> Result<Option<PaneId>, ActionError> {
         let id = self.focused_pane();
         if self.tray.is_full() {
             self.show_banner(TrayError::Full.to_string(), BannerKind::Warning);
@@ -306,7 +319,9 @@ impl TerminalWindow {
             if let Some(st) = self.panes.remove(&new) {
                 st.pane.terminate();
             }
-            return Err(ActionError::Unavailable("the focused pane cannot be parked"));
+            return Err(ActionError::Unavailable(
+                "the focused pane cannot be parked",
+            ));
         }
         // Cannot fail: fullness was checked above.
         let _ = self.tray.push(task);
@@ -483,7 +498,11 @@ impl TerminalWindow {
     /// The last pane of the last tab closes while tasks are parked (spec
     /// 6): the most recently parked one takes its place instead of the
     /// window closing. Returns whether it did.
-    pub(super) fn restore_instead_of_closing(&mut self, host: &mut dyn Host, closing: PaneId) -> bool {
+    pub(super) fn restore_instead_of_closing(
+        &mut self,
+        host: &mut dyn Host,
+        closing: PaneId,
+    ) -> bool {
         let Ok(parked) = self.tray.resolve(TaskSelector::Last) else {
             return false;
         };
@@ -522,7 +541,11 @@ impl TerminalWindow {
             self.dismiss_now(host, id);
             return Ok(());
         }
-        let title = self.tray.get(id).map(|t| t.title.clone()).unwrap_or_default();
+        let title = self
+            .tray
+            .get(id)
+            .map(|t| t.title.clone())
+            .unwrap_or_default();
         let prompt = PromptId(self.next_token);
         self.next_token += 1;
         let request = ConfirmRequest {
@@ -593,7 +616,11 @@ impl TerminalWindow {
         } else {
             shown.join(", ")
         };
-        let noun = if names.len() == 1 { "task is" } else { "tasks are" };
+        let noun = if names.len() == 1 {
+            "task is"
+        } else {
+            "tasks are"
+        };
         Some(format!(
             "{} parked {noun} still running: {list}; closing the window ends them.",
             names.len()
@@ -1090,7 +1117,10 @@ impl TerminalWindow {
     fn visible_rects(&self) -> Vec<(PaneId, Rect)> {
         if self.single_view() {
             let g = self.renderer.geometry();
-            vec![(self.focused_pane(), [0, 0, g.surface.width, g.surface.height])]
+            vec![(
+                self.focused_pane(),
+                [0, 0, g.surface.width, g.surface.height],
+            )]
         } else {
             self.layout().panes
         }

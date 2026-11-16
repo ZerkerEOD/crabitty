@@ -347,7 +347,10 @@ fn check_jobs(s: &mut Session, running_text: &str, stopped_text: &str) {
         matches!(s.marks.last(), Some((PromptKind::OutputStart, _)))
     });
     // While it runs, nothing may be typed.
-    assert_eq!(s.typing(Some(1), false), Err("the shell is not at a prompt"));
+    assert_eq!(
+        s.typing(Some(1), false),
+        Err("the shell is not at a prompt")
+    );
     s.settle();
     s.writer.write_all(b"\x1a").unwrap();
     s.wait_jobs("a stopped job", |s| s.table().len() == 2);
@@ -373,7 +376,10 @@ fn check_jobs(s: &mut Session, running_text: &str, stopped_text: &str) {
     assert_eq!(s.typing(Some(3), false), Err("no such job"));
     s.writer.write_all(b"x").unwrap();
     s.settle();
-    assert_eq!(s.typing(Some(2), false), Err("the command line is not empty"));
+    assert_eq!(
+        s.typing(Some(2), false),
+        Err("the command line is not empty")
+    );
     s.writer.write_all(b"\x7f").unwrap();
     s.settle();
     assert_eq!(s.typing(Some(2), false), Ok(2));
@@ -400,7 +406,11 @@ fn check_jobs(s: &mut Session, running_text: &str, stopped_text: &str) {
     s.run("kill %1");
     s.run("true");
     s.wait_jobs("no jobs", |s| s.table().is_empty());
-    assert_eq!(s.jobs.refused, refused + 1, "only the forged report was refused");
+    assert_eq!(
+        s.jobs.refused,
+        refused + 1,
+        "only the forged report was refused"
+    );
 }
 
 /// The marks with prompt redraws (an A..B repeated without a command in

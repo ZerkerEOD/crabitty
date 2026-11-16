@@ -754,7 +754,9 @@ impl TerminalWindow {
             CloseTarget::Window => true,
             CloseTarget::Tab(_) => self.tabs.len() == 1,
             CloseTarget::Pane(p) => {
-                self.tabs.len() == 1 && self.tabs[0].tree.contains(p) && self.tabs[0].tree.is_single()
+                self.tabs.len() == 1
+                    && self.tabs[0].tree.contains(p)
+                    && self.tabs[0].tree.is_single()
                     && self.tray.is_empty()
             }
             CloseTarget::OtherTabs(_) | CloseTarget::Parked(_) => false,
@@ -828,18 +830,14 @@ impl TerminalWindow {
             .iter()
             .filter(|p| !self.tray.contains(**p))
             .any(|p| {
-                self.panes.get(p).is_some_and(|s| {
-                    s.exited.is_none() && s.pane.program_running() == Some(true)
-                })
+                self.panes
+                    .get(p)
+                    .is_some_and(|s| s.exited.is_none() && s.pane.program_running() == Some(true))
             });
         let detail = match parked {
-            Some(p) if visible_running => format!(
-                "A program is still running in {place}. {p}"
-            ),
+            Some(p) if visible_running => format!("A program is still running in {place}. {p}"),
             Some(p) => p,
-            None => format!(
-                "A program is still running in {place}. Closing it ends the program."
-            ),
+            None => format!("A program is still running in {place}. Closing it ends the program."),
         };
         let request = ConfirmRequest {
             title: question,

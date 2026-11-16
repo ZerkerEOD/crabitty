@@ -974,7 +974,10 @@ mod tests {
         assert_eq!(t.layout(bounds, &PARAMS).panes, [(c, bounds)]);
         // Errors: unknown old pane, new pane already present.
         assert_eq!(t.replace(d, a), Err(LayoutError::NoSuchPane(a)));
-        assert_eq!(t.replace(PaneId(99), d), Err(LayoutError::NoSuchPane(PaneId(99))));
+        assert_eq!(
+            t.replace(PaneId(99), d),
+            Err(LayoutError::NoSuchPane(PaneId(99)))
+        );
         t.check().unwrap();
     }
 

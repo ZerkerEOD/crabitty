@@ -251,7 +251,7 @@ open = "window"
 
 [parking]
 # Parked panes leave the layout for the window's tray and keep running
-# (park_pane, Ctrl+Shift+B; restore_parked, Ctrl+Shift+G).
+# (park_pane, Ctrl+Shift+B; restore_parked, Ctrl+Shift+J).
 # Show a live preview of each parked pane's last lines in the tray. (live)
 preview = true
 # Lines of preview per parked pane, 1 to 20. (live)

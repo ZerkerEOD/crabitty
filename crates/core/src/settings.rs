@@ -749,7 +749,7 @@ pub const TITLES: &[(&str, &str)] = &[
     ("parking.preview", "Preview parked panes"),
     ("parking.preview_rows", "Preview lines"),
     ("parking.restore_replaces", "Restoring replaces"),
-    ("parking.notify", "Notify when a parked task ends"),
+    ("parking.notify", "Notify when parked tasks end"),
     ("parking.ctrl_z", "Ctrl+Z parks a running command"),
     ("jobs.enabled", "Report shell jobs"),
     ("jobs.notify", "Notify when a job finishes"),

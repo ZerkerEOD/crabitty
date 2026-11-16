@@ -136,7 +136,8 @@ impl ParkedTask {
 
     /// The card's right-hand status text at `now`.
     pub fn status(&self, now: Instant) -> String {
-        self.state.label(now.saturating_duration_since(self.started))
+        self.state
+            .label(now.saturating_duration_since(self.started))
     }
 }
 
@@ -159,7 +160,8 @@ impl TaskSelector {
         let Some(a) = arg else {
             return Some(Self::Only);
         };
-        let digits = |s: &str| !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit());
+        let digits =
+            |s: &str| !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit());
         if a == "last" {
             Some(Self::Last)
         } else if let Some(k) = a.strip_prefix("id=") {
@@ -432,7 +434,10 @@ mod tests {
         assert_eq!(tray.resolve(TaskSelector::Only), Err(TrayError::Ambiguous));
         assert_eq!(tray.resolve(TaskSelector::Position(1)), Ok(PaneId(10)));
         assert_eq!(tray.resolve(TaskSelector::Position(2)), Ok(PaneId(11)));
-        assert_eq!(tray.resolve(TaskSelector::Position(3)), Err(TrayError::NoTask));
+        assert_eq!(
+            tray.resolve(TaskSelector::Position(3)),
+            Err(TrayError::NoTask)
+        );
         assert_eq!(tray.resolve(TaskSelector::Last), Ok(PaneId(11)));
         assert_eq!(tray.resolve(TaskSelector::Id(10)), Ok(PaneId(10)));
         assert_eq!(tray.resolve(TaskSelector::Id(99)), Err(TrayError::NoTask));
@@ -451,8 +456,14 @@ mod tests {
     fn selector_arguments() {
         assert_eq!(TaskSelector::parse(None), Some(TaskSelector::Only));
         assert_eq!(TaskSelector::parse(Some("last")), Some(TaskSelector::Last));
-        assert_eq!(TaskSelector::parse(Some("3")), Some(TaskSelector::Position(3)));
-        assert_eq!(TaskSelector::parse(Some("id=42")), Some(TaskSelector::Id(42)));
+        assert_eq!(
+            TaskSelector::parse(Some("3")),
+            Some(TaskSelector::Position(3))
+        );
+        assert_eq!(
+            TaskSelector::parse(Some("id=42")),
+            Some(TaskSelector::Id(42))
+        );
         for bad in ["0", "-1", "x", "id=", "id=x", "123456", "", "1.5", "last "] {
             assert_eq!(TaskSelector::parse(Some(bad)), None, "{bad:?}");
         }
@@ -467,7 +478,10 @@ mod tests {
             "running 3h 02m"
         );
         assert_eq!(TaskState::Done { exit: Some(0) }.label(d), "done · exit 0");
-        assert_eq!(TaskState::Done { exit: Some(2) }.label(d), "failed · exit 2");
+        assert_eq!(
+            TaskState::Done { exit: Some(2) }.label(d),
+            "failed · exit 2"
+        );
         assert_eq!(TaskState::Idle.label(d), "idle");
         assert_eq!(
             TaskState::Ended {

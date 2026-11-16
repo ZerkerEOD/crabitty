@@ -86,10 +86,7 @@ pub fn band_height(expanded: bool, preview_rows: u16, cell_height: u32, scale: f
     let border = px(1, scale).max(1);
     let title = px(metrics::TITLE, scale);
     if expanded {
-        border
-            + title
-            + u32::from(preview_rows) * cell_height
-            + 2 * px(metrics::PREVIEW_PAD, scale)
+        border + title + u32::from(preview_rows) * cell_height + 2 * px(metrics::PREVIEW_PAD, scale)
     } else {
         border + title
     }
@@ -255,7 +252,10 @@ pub fn tray_items(
             out.push(solid(*card, colors.hover));
         }
         if t.unseen {
-            out.push(solid([cx, cy, px(UNSEEN_BAR, scale).min(cw), ch], colors.accent));
+            out.push(solid(
+                [cx, cy, px(UNSEEN_BAR, scale).min(cw), ch],
+                colors.accent,
+            ));
         }
         if i + 1 < layout.cards.len() || layout.more.is_some() {
             let sw = px(1, scale).max(1);
@@ -267,7 +267,10 @@ pub fn tray_items(
         }
         let title_row = [cx, cy, cw, layout.title];
         let mut tx = cx + pad;
-        for (on, icon) in [(t.bell, ChromeIcon::Bell), (t.activity, ChromeIcon::Activity)] {
+        for (on, icon) in [
+            (t.bell, ChromeIcon::Bell),
+            (t.activity, ChromeIcon::Activity),
+        ] {
             if on {
                 out.push(ChromeItem::Icon {
                     icon,
@@ -418,7 +421,11 @@ mod tests {
             let l = TrayLayout::compute(&view(9, true), band, scale);
             let (r, n) = l.more.unwrap();
             assert_eq!(l.cards.len() + n, 9);
-            assert!(l.cards.iter().all(|(_, c, _)| c[2] >= px(metrics::CARD_MIN, scale)));
+            assert!(
+                l.cards
+                    .iter()
+                    .all(|(_, c, _)| c[2] >= px(metrics::CARD_MIN, scale))
+            );
             assert!(r[0] + r[2] <= l.toggle[0]);
         }
     }
@@ -428,10 +435,19 @@ mod tests {
         let band = [0, 400, 800, band_height(true, 3, 16, 1.0)];
         let l = TrayLayout::compute(&view(2, true), band, 1.0);
         let (id0, c0, x0) = l.cards[0];
-        assert_eq!(l.hit(f64::from(c0[0] + 30), f64::from(c0[1] + 40)), TrayHit::Card(id0));
-        assert_eq!(l.hit(f64::from(x0[0] + 2), f64::from(x0[1] + 2)), TrayHit::Close(id0));
+        assert_eq!(
+            l.hit(f64::from(c0[0] + 30), f64::from(c0[1] + 40)),
+            TrayHit::Card(id0)
+        );
+        assert_eq!(
+            l.hit(f64::from(x0[0] + 2), f64::from(x0[1] + 2)),
+            TrayHit::Close(id0)
+        );
         let t = l.toggle;
-        assert_eq!(l.hit(f64::from(t[0] + 2), f64::from(t[1] + 2)), TrayHit::Toggle);
+        assert_eq!(
+            l.hit(f64::from(t[0] + 2), f64::from(t[1] + 2)),
+            TrayHit::Toggle
+        );
         assert_eq!(l.hit(10.0, 10.0), TrayHit::None);
         assert_eq!(l.hit(10.0, 400.0), TrayHit::Band, "the top border");
     }

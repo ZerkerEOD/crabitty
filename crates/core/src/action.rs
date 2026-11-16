@@ -383,7 +383,7 @@ pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
         "Restore Parked Task Here",
         C::Pane,
         K::Parked,
-        &["ctrl+shift+g"],
+        &["ctrl+shift+j"],
     ),
     a(
         "restore_parked_split",
@@ -700,9 +700,7 @@ impl ActionRegistry {
                 None => Ok(ActionArg::Mode(PaletteMode::Actions)),
                 Some(m) => PaletteMode::parse(m)
                     .map(ActionArg::Mode)
-                    .ok_or_else(|| {
-                        bad("expected actions, tabs, profiles, themes, parked or jobs")
-                    }),
+                    .ok_or_else(|| bad("expected actions, tabs, profiles, themes, parked or jobs")),
             },
             ArgKind::Direction => arg
                 .and_then(Direction::parse)

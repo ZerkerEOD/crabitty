@@ -386,7 +386,9 @@ impl PaneJobs {
         facts: TypingFacts,
     ) -> Result<u16, &'static str> {
         if self.token.is_none() {
-            return Err("the shell does not report jobs (needs shell integration in bash, zsh or fish)");
+            return Err(
+                "the shell does not report jobs (needs shell integration in bash, zsh or fish)",
+            );
         }
         if facts.exited {
             return Err("the program in this pane has ended");
@@ -475,26 +477,77 @@ mod tests {
     #[test]
     fn hostile_reports_are_refused_whole() {
         let cases: &[(&[u8], ReportError)] = &[
-            (b"jobs;0123456789abcdef0123456789abcdee;1:r:x", ReportError::Token),
+            (
+                b"jobs;0123456789abcdef0123456789abcdee;1:r:x",
+                ReportError::Token,
+            ),
             (b"jobs;;1:r:x", ReportError::Token),
             (b"jobs;0123;1:r:x", ReportError::Token),
-            (b"jobz;0123456789abcdef0123456789abcdef;", ReportError::Shape),
+            (
+                b"jobz;0123456789abcdef0123456789abcdef;",
+                ReportError::Shape,
+            ),
             (b"jobs;0123456789abcdef0123456789abcdef", ReportError::Shape),
-            (b"jobs;0123456789abcdef0123456789abcdef;1:r:x;2:r:y", ReportError::Shape),
-            (b"jobs;0123456789abcdef0123456789abcdef;1:r:\x1b[31m", ReportError::Shape),
-            (b"jobs;0123456789abcdef0123456789abcdef;1:r:\xc3\xa9", ReportError::Shape),
-            (b"jobs;0123456789abcdef0123456789abcdef;0:r:x", ReportError::Entry),
-            (b"jobs;0123456789abcdef0123456789abcdef;10000:r:x", ReportError::Entry),
-            (b"jobs;0123456789abcdef0123456789abcdef;-1:r:x", ReportError::Entry),
-            (b"jobs;0123456789abcdef0123456789abcdef;+1:r:x", ReportError::Entry),
-            (b"jobs;0123456789abcdef0123456789abcdef;1 :r:x", ReportError::Entry),
-            (b"jobs;0123456789abcdef0123456789abcdef;1:x:x", ReportError::Entry),
-            (b"jobs;0123456789abcdef0123456789abcdef;1:r", ReportError::Entry),
-            (b"jobs;0123456789abcdef0123456789abcdef;1:r:x,", ReportError::Entry),
-            (b"jobs;0123456789abcdef0123456789abcdef;1:r:a,1:s:b", ReportError::Duplicate),
-            (b"jobs;0123456789abcdef0123456789abcdef;1:r:%zz", ReportError::Encoding),
-            (b"jobs;0123456789abcdef0123456789abcdef;1:r:%c3", ReportError::Encoding),
-            (b"jobs;0123456789abcdef0123456789abcdef;1:r:%", ReportError::Encoding),
+            (
+                b"jobs;0123456789abcdef0123456789abcdef;1:r:x;2:r:y",
+                ReportError::Shape,
+            ),
+            (
+                b"jobs;0123456789abcdef0123456789abcdef;1:r:\x1b[31m",
+                ReportError::Shape,
+            ),
+            (
+                b"jobs;0123456789abcdef0123456789abcdef;1:r:\xc3\xa9",
+                ReportError::Shape,
+            ),
+            (
+                b"jobs;0123456789abcdef0123456789abcdef;0:r:x",
+                ReportError::Entry,
+            ),
+            (
+                b"jobs;0123456789abcdef0123456789abcdef;10000:r:x",
+                ReportError::Entry,
+            ),
+            (
+                b"jobs;0123456789abcdef0123456789abcdef;-1:r:x",
+                ReportError::Entry,
+            ),
+            (
+                b"jobs;0123456789abcdef0123456789abcdef;+1:r:x",
+                ReportError::Entry,
+            ),
+            (
+                b"jobs;0123456789abcdef0123456789abcdef;1 :r:x",
+                ReportError::Entry,
+            ),
+            (
+                b"jobs;0123456789abcdef0123456789abcdef;1:x:x",
+                ReportError::Entry,
+            ),
+            (
+                b"jobs;0123456789abcdef0123456789abcdef;1:r",
+                ReportError::Entry,
+            ),
+            (
+                b"jobs;0123456789abcdef0123456789abcdef;1:r:x,",
+                ReportError::Entry,
+            ),
+            (
+                b"jobs;0123456789abcdef0123456789abcdef;1:r:a,1:s:b",
+                ReportError::Duplicate,
+            ),
+            (
+                b"jobs;0123456789abcdef0123456789abcdef;1:r:%zz",
+                ReportError::Encoding,
+            ),
+            (
+                b"jobs;0123456789abcdef0123456789abcdef;1:r:%c3",
+                ReportError::Encoding,
+            ),
+            (
+                b"jobs;0123456789abcdef0123456789abcdef;1:r:%",
+                ReportError::Encoding,
+            ),
         ];
         for (payload, want) in cases {
             assert_eq!(
