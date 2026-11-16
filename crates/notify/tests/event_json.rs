@@ -188,7 +188,10 @@ fn spec_example_parses() {
     }"#;
     let e = Event::from_json(s, &EventLimits::default()).unwrap();
     assert_eq!(e.kind, EventKind::CommandFinished);
-    assert_eq!(hermitty_notify::format_rfc3339(e.time_ms), "2026-11-16T14:03:07.412Z");
+    assert_eq!(
+        hermitty_notify::format_rfc3339(e.time_ms),
+        "2026-11-16T14:03:07.412Z"
+    );
     assert_eq!(e.untrusted, ["pane.title", "pane.cwd", "tab.title"]);
     assert_eq!(e.data["exit_code"], 2);
 }
@@ -233,20 +236,43 @@ fn program_controlled_fields_are_sanitised_marked_and_capped() {
     assert!(body.len() <= 256 && body.chars().all(|c| c == 'é'));
     assert_eq!(
         back.untrusted,
-        ["pane.title", "pane.cwd", "tab.title", "data.title", "data.body"]
+        [
+            "pane.title",
+            "pane.cwd",
+            "tab.title",
+            "data.title",
+            "data.body"
+        ]
     );
     for c in j.chars() {
         assert!(!c.is_control(), "control character in {j:?}");
     }
     // Excerpt, command and plugin data are untrusted too.
-    let mut m = base(EventKind::OutputMatched, Origin::Daemon, "01JD3K7Q8W2N5X0V6B9C4M1R7T");
-    m.data = json!({"trigger": "t", "excerpt": "a\x00b"}).as_object().unwrap().clone();
+    let mut m = base(
+        EventKind::OutputMatched,
+        Origin::Daemon,
+        "01JD3K7Q8W2N5X0V6B9C4M1R7T",
+    );
+    m.data = json!({"trigger": "t", "excerpt": "a\x00b"})
+        .as_object()
+        .unwrap()
+        .clone();
     let m = Event::from_json(&m.to_json(), &EventLimits::default()).unwrap();
     assert_eq!(m.data["excerpt"], "ab");
     assert_eq!(m.untrusted, ["data.excerpt"]);
-    let mut c = base(EventKind::CommandFinished, Origin::Daemon, "01JD3K7Q8W2N5X0V6B9C4M1R7T");
-    c.data = json!({"command": "rm -rf /tmp/x\r"}).as_object().unwrap().clone();
-    assert_eq!(c.normalized(&EventLimits::default()).untrusted, ["data.command"]);
+    let mut c = base(
+        EventKind::CommandFinished,
+        Origin::Daemon,
+        "01JD3K7Q8W2N5X0V6B9C4M1R7T",
+    );
+    c.data = json!({"command": "rm -rf /tmp/x\r"})
+        .as_object()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        c.normalized(&EventLimits::default()).untrusted,
+        ["data.command"]
+    );
     let mut p = base(
         EventKind::Plugin {
             id: "io.example.agents".into(),
@@ -255,13 +281,22 @@ fn program_controlled_fields_are_sanitised_marked_and_capped() {
         Origin::Plugin("io.example.agents".into()),
         "01JD3K7Q8W2N5X0V6B9C4M1R7T",
     );
-    p.data = json!({"k\x1b": ["\u{2066}x", {"y": "\x07z"}]}).as_object().unwrap().clone();
+    p.data = json!({"k\x1b": ["\u{2066}x", {"y": "\x07z"}]})
+        .as_object()
+        .unwrap()
+        .clone();
     let p = p.normalized(&EventLimits::default());
-    assert_eq!(p.data, *json!({"k": ["x", {"y": "z"}]}).as_object().unwrap());
+    assert_eq!(
+        p.data,
+        *json!({"k": ["x", {"y": "z"}]}).as_object().unwrap()
+    );
     assert_eq!(p.untrusted, ["data"]);
     // Oversized plugin data is replaced, never cut into invalid JSON.
     let mut big = p.clone();
-    big.data = json!({"x": vec!["y".repeat(200); 40]}).as_object().unwrap().clone();
+    big.data = json!({"x": vec!["y".repeat(200); 40]})
+        .as_object()
+        .unwrap()
+        .clone();
     assert_eq!(
         big.normalized(&EventLimits::default()).data,
         *json!({"truncated": true}).as_object().unwrap()
@@ -284,37 +319,83 @@ fn schema_is_checked() {
         Event::from_json(&variant(|v| v["v"] = json!(2)), &l),
         Err(EventError::Version(2))
     );
-    let bad: Vec<(&str, Box<dyn Fn(&mut serde_json::Value)>)> = vec![
-        ("no v", Box::new(|v| drop(v.as_object_mut().unwrap().remove("v")))),
+    type Mutation = Box<dyn Fn(&mut serde_json::Value)>;
+    let bad: Vec<(&str, Mutation)> = vec![
+        (
+            "no v",
+            Box::new(|v| drop(v.as_object_mut().unwrap().remove("v"))),
+        ),
         ("v string", Box::new(|v| v["v"] = json!("1"))),
-        ("id short", Box::new(|v| v["id"] = json!("01JD3K7Q8W2N5X0V6B9C4M1R7"))),
-        ("id lower", Box::new(|v| v["id"] = json!("01jd3k7q8w2n5x0v6b9c4m1r7t"))),
-        ("id overflow", Box::new(|v| v["id"] = json!("81JD3K7Q8W2N5X0V6B9C4M1R7T"))),
-        ("id letter I", Box::new(|v| v["id"] = json!("01JD3K7Q8W2N5X0V6B9C4M1RIT"))),
+        (
+            "id short",
+            Box::new(|v| v["id"] = json!("01JD3K7Q8W2N5X0V6B9C4M1R7")),
+        ),
+        (
+            "id lower",
+            Box::new(|v| v["id"] = json!("01jd3k7q8w2n5x0v6b9c4m1r7t")),
+        ),
+        (
+            "id overflow",
+            Box::new(|v| v["id"] = json!("81JD3K7Q8W2N5X0V6B9C4M1R7T")),
+        ),
+        (
+            "id letter I",
+            Box::new(|v| v["id"] = json!("01JD3K7Q8W2N5X0V6B9C4M1RIT")),
+        ),
         ("type", Box::new(|v| v["type"] = json!("command.started"))),
         ("plugin id", Box::new(|v| v["type"] = json!("plugin:Bad/x"))),
         ("time", Box::new(|v| v["time"] = json!("yesterday"))),
         ("time number", Box::new(|v| v["time"] = json!(T))),
         ("origin", Box::new(|v| v["origin"] = json!("kernel"))),
-        ("origin plugin", Box::new(|v| v["origin"] = json!("plugin:x"))),
-        ("host id", Box::new(|v| v["host"]["id"] = json!("3F9C0A1E5B7D2C48"))),
+        (
+            "origin plugin",
+            Box::new(|v| v["origin"] = json!("plugin:x")),
+        ),
+        (
+            "host id",
+            Box::new(|v| v["host"]["id"] = json!("3F9C0A1E5B7D2C48")),
+        ),
         ("host id len", Box::new(|v| v["host"]["id"] = json!("3f9c"))),
         ("tags", Box::new(|v| v["host"]["tags"] = json!("prod"))),
         ("tag type", Box::new(|v| v["host"]["tags"] = json!([1]))),
-        ("many tags", Box::new(|v| v["host"]["tags"] = json!(vec!["t"; 33]))),
-        ("no label", Box::new(|v| drop(v["host"].as_object_mut().unwrap().remove("label")))),
+        (
+            "many tags",
+            Box::new(|v| v["host"]["tags"] = json!(vec!["t"; 33])),
+        ),
+        (
+            "no label",
+            Box::new(|v| drop(v["host"].as_object_mut().unwrap().remove("label"))),
+        ),
         ("session", Box::new(|v| v["session"] = json!("deploy"))),
         ("session id", Box::new(|v| v["session"]["id"] = json!(-1))),
-        ("pane parked", Box::new(|v| v["pane"]["parked"] = json!("no"))),
+        (
+            "pane parked",
+            Box::new(|v| v["pane"]["parked"] = json!("no")),
+        ),
         ("pane cwd", Box::new(|v| v["pane"]["cwd"] = json!(5))),
         ("tab title", Box::new(|v| v["tab"]["title"] = json!(null))),
         ("data", Box::new(|v| v["data"] = json!([]))),
-        ("exit code", Box::new(|v| v["data"]["exit_code"] = json!("2"))),
-        ("duration", Box::new(|v| v["data"]["duration_ms"] = json!(-5))),
-        ("command", Box::new(|v| v["data"]["command"] = json!(["ls"]))),
-        ("untrusted", Box::new(|v| v["untrusted"] = json!("pane.title"))),
+        (
+            "exit code",
+            Box::new(|v| v["data"]["exit_code"] = json!("2")),
+        ),
+        (
+            "duration",
+            Box::new(|v| v["data"]["duration_ms"] = json!(-5)),
+        ),
+        (
+            "command",
+            Box::new(|v| v["data"]["command"] = json!(["ls"])),
+        ),
+        (
+            "untrusted",
+            Box::new(|v| v["untrusted"] = json!("pane.title")),
+        ),
         ("untrusted items", Box::new(|v| v["untrusted"] = json!([1]))),
-        ("untrusted many", Box::new(|v| v["untrusted"] = json!(vec!["x"; 65]))),
+        (
+            "untrusted many",
+            Box::new(|v| v["untrusted"] = json!(vec!["x"; 65])),
+        ),
         ("array", Box::new(|v| *v = json!([1]))),
     ];
     for (what, f) in bad {

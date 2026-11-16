@@ -401,11 +401,7 @@ impl Rule {
     }
 
     fn conditions(&self) -> impl Iterator<Item = &Cond> {
-        self.any
-            .iter()
-            .chain(&self.all)
-            .chain(&self.none)
-            .flatten()
+        self.any.iter().chain(&self.all).chain(&self.none).flatten()
     }
 
     fn when_holds(&self, c: &Ctx<'_>) -> bool {
@@ -460,10 +456,13 @@ impl Cooldowns {
 
     fn prune(&mut self, now: u64) {
         let max = MAX_COOLDOWN.as_millis() as u64;
-        self.last
-            .retain(|_, t| *t > now || now - *t < max);
+        self.last.retain(|_, t| *t > now || now - *t < max);
         while self.last.len() >= MAX_COOLDOWN_ENTRIES {
-            let Some(oldest) = self.last.iter().min_by_key(|(_, t)| **t).map(|(k, _)| k.clone())
+            let Some(oldest) = self
+                .last
+                .iter()
+                .min_by_key(|(_, t)| **t)
+                .map(|(k, _)| k.clone())
             else {
                 break;
             };
@@ -473,8 +472,19 @@ impl Cooldowns {
 
     /// Triggers' cooldown (13.3): whether trigger `name` may raise
     /// `output.matched` for `pane` at `now`; records it when it may.
-    pub fn allow_trigger(&mut self, name: &str, pane: u64, cooldown: Duration, now: SystemTime) -> bool {
-        self.allow(name, Scope::Trigger(pane), cooldown.as_millis() as u64, ms(now))
+    pub fn allow_trigger(
+        &mut self,
+        name: &str,
+        pane: u64,
+        cooldown: Duration,
+        now: SystemTime,
+    ) -> bool {
+        self.allow(
+            name,
+            Scope::Trigger(pane),
+            cooldown.as_millis() as u64,
+            ms(now),
+        )
     }
 
     /// Entries held.
@@ -510,16 +520,15 @@ type TomlTable = toml::Table;
 fn valid_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= NAME_MAX
-        && s
-            .chars()
-            .all(|c| !c.is_control() && !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+        && s.chars().all(|c| {
+            !c.is_control() && !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+        })
 }
 
 fn valid_ident(s: &str, max: usize) -> bool {
     !s.is_empty()
         && s.len() <= max
-        && s
-            .bytes()
+        && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
@@ -610,7 +619,12 @@ fn parse_time_window(v: &toml::Value) -> Result<TimeWindow, String> {
         Some("UTC") => true,
         Some(_) => return Err("`time_window.tz` must be \"local\" or \"UTC\"".into()),
     };
-    Ok(TimeWindow { from, to, days, utc })
+    Ok(TimeWindow {
+        from,
+        to,
+        days,
+        utc,
+    })
 }
 
 fn parse_glob(v: &toml::Value, k: &str) -> Result<Glob, String> {
@@ -620,11 +634,15 @@ fn parse_glob(v: &toml::Value, k: &str) -> Result<Glob, String> {
 }
 
 fn parse_int(v: &toml::Value, k: &str) -> Result<i64, String> {
-    v.as_integer().ok_or_else(|| format!("`{k}` must be an integer"))
+    v.as_integer()
+        .ok_or_else(|| format!("`{k}` must be an integer"))
 }
 
 fn parse_cond(k: &str, v: &toml::Value) -> Result<Cond, String> {
-    let b = || v.as_bool().ok_or_else(|| format!("`{k}` must be true or false"));
+    let b = || {
+        v.as_bool()
+            .ok_or_else(|| format!("`{k}` must be true or false"))
+    };
     Ok(match k {
         "session_focused" => Cond::SessionFocused(b()?),
         "pane_visible" => Cond::PaneVisible(b()?),
@@ -649,7 +667,11 @@ fn parse_cond(k: &str, v: &toml::Value) -> Result<Cond, String> {
             if a.is_empty() || a.len() > 64 {
                 return Err("`exit_code_in` must hold 1 to 64 codes".into());
             }
-            Cond::ExitCodeIn(a.iter().map(|x| parse_int(x, k)).collect::<Result<_, _>>()?)
+            Cond::ExitCodeIn(
+                a.iter()
+                    .map(|x| parse_int(x, k))
+                    .collect::<Result<_, _>>()?,
+            )
         }
         "duration_gte" => Cond::DurationGte(
             v.as_str()
@@ -719,7 +741,9 @@ fn parse_rule(t: &TomlTable, name: String) -> Result<Rule, String> {
         ],
     )?;
     if name.starts_with(BUILTIN_PREFIX) {
-        return Err(format!("names starting with `{BUILTIN_PREFIX}` are reserved"));
+        return Err(format!(
+            "names starting with `{BUILTIN_PREFIX}` are reserved"
+        ));
     }
     let ev = t
         .get("events")
@@ -927,7 +951,10 @@ impl RuleSet {
         let mut d = Diags::default();
         let mut rejected = 0;
         let mut channels: Vec<ChannelSpec> = Vec::new();
-        for (i, c) in entries(t, "channel", &mut d, &mut rejected).into_iter().enumerate() {
+        for (i, c) in entries(t, "channel", &mut d, &mut rejected)
+            .into_iter()
+            .enumerate()
+        {
             let name = match entry_name(c) {
                 Ok(n) => n,
                 Err(m) => {
@@ -961,7 +988,10 @@ impl RuleSet {
         }
 
         let mut rules: Vec<Rule> = Vec::new();
-        for (i, r) in entries(t, "rule", &mut d, &mut rejected).into_iter().enumerate() {
+        for (i, r) in entries(t, "rule", &mut d, &mut rejected)
+            .into_iter()
+            .enumerate()
+        {
             let name = match entry_name(r) {
                 Ok(n) => n,
                 Err(m) => {
@@ -1097,7 +1127,9 @@ impl RuleSet {
             };
             if cd.allow(&r.name, scope, r.cooldown_ms, now_ms) {
                 for c in &r.channels {
-                    let Some(spec) = self.channel(c) else { continue };
+                    let Some(spec) = self.channel(c) else {
+                        continue;
+                    };
                     if out.iter().any(|d| &d.channel == c) {
                         continue;
                     }

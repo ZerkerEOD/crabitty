@@ -30,7 +30,12 @@ fn notify(src: &str) -> toml::Table {
 fn load(src: &str) -> (RuleSet, Vec<String>) {
     let (mut rs, d) = RuleSet::load(&notify(src));
     rs.set_zone(Arc::new(Zone::utc()));
-    (rs, d.into_iter().map(|d| format!("{:?}: {}", d.item, d.message)).collect())
+    (
+        rs,
+        d.into_iter()
+            .map(|d| format!("{:?}: {}", d.item, d.message))
+            .collect(),
+    )
 }
 
 fn event(kind: EventKind) -> Event {
@@ -63,15 +68,18 @@ fn event(kind: EventKind) -> Event {
 
 fn finished(code: i64, ms: u64) -> Event {
     let mut e = event(EventKind::CommandFinished);
-    e.data = json!({"exit_code": code, "duration_ms": ms, "command": "make release", "parked": false})
-        .as_object()
-        .unwrap()
-        .clone();
+    e.data =
+        json!({"exit_code": code, "duration_ms": ms, "command": "make release", "parked": false})
+            .as_object()
+            .unwrap()
+            .clone();
     e
 }
 
 fn channels(ds: &[Delivery]) -> Vec<(&str, &str)> {
-    ds.iter().map(|d| (d.rule.as_str(), d.channel.as_str())).collect()
+    ds.iter()
+        .map(|d| (d.rule.as_str(), d.channel.as_str()))
+        .collect()
 }
 
 const NO_DEFAULTS: &str = "[notify]\ndefault_rules = false\n";
@@ -125,19 +133,32 @@ include_command = false
     assert_eq!(ds[0].kind, "slack");
     assert!(!ds[0].include_command);
     // Cooldown: same pane within 2 minutes delivers nothing.
-    assert!(rs.evaluate(&finished(2, 60_000), &away, at(T + 60_000), &mut cd).is_empty());
+    assert!(
+        rs.evaluate(&finished(2, 60_000), &away, at(T + 60_000), &mut cd)
+            .is_empty()
+    );
     assert_eq!(
-        rs.evaluate(&finished(2, 60_000), &away, at(T + 120_000), &mut cd).len(),
+        rs.evaluate(&finished(2, 60_000), &away, at(T + 120_000), &mut cd)
+            .len(),
         1
     );
     let mut cd = Cooldowns::default();
     // Focused and active: no `any` holds.
-    assert!(rs.evaluate(&finished(2, 60_000), &here, at(T), &mut cd).is_empty());
+    assert!(
+        rs.evaluate(&finished(2, 60_000), &here, at(T), &mut cd)
+            .is_empty()
+    );
     // Exit code 0: `all` fails.
-    assert!(rs.evaluate(&finished(0, 60_000), &away, at(T), &mut cd).is_empty());
+    assert!(
+        rs.evaluate(&finished(0, 60_000), &away, at(T), &mut cd)
+            .is_empty()
+    );
     // 23:00 UTC is inside the quiet window: `none` fails.
     let night = T + 9 * 3_600_000; // 23:03
-    assert!(rs.evaluate(&finished(2, 1), &away, at(night), &mut cd).is_empty());
+    assert!(
+        rs.evaluate(&finished(2, 1), &away, at(night), &mut cd)
+            .is_empty()
+    );
     // Plugin events match the plugin pattern.
     let p = event(EventKind::Plugin {
         id: "io.zerkersec.agents".into(),
@@ -151,33 +172,137 @@ include_command = false
 /// Each condition with an event and facts that make it hold and fail.
 #[test]
 fn every_condition() {
-    type Case = (&'static str, Box<dyn Fn(&mut Event, &mut Facts)>, Box<dyn Fn(&mut Event, &mut Facts)>);
+    type Case = (
+        &'static str,
+        Box<dyn Fn(&mut Event, &mut Facts)>,
+        Box<dyn Fn(&mut Event, &mut Facts)>,
+    );
     let cases: Vec<Case> = vec![
-        ("{ session_focused = true }", Box::new(|_, f| f.session_focused = true), Box::new(|_, _| {})),
-        ("{ pane_visible = false }", Box::new(|_, _| {}), Box::new(|_, f| f.pane_visible = true)),
-        ("{ client_attached = true }", Box::new(|_, f| f.client_attached = true), Box::new(|_, _| {})),
-        ("{ app_running = false }", Box::new(|_, _| {}), Box::new(|_, f| f.app_running = true)),
-        ("{ idle_minutes_gte = 10 }", Box::new(|_, f| f.idle_minutes = Some(10)), Box::new(|_, f| f.idle_minutes = Some(9))),
-        ("{ idle_minutes_gte = 1000 }", Box::new(|_, f| f.idle_minutes = None), Box::new(|_, f| f.idle_minutes = Some(0))),
-        ("{ host_tag = \"e?\" }", Box::new(|_, _| {}), Box::new(|e, _| e.host.tags.clear())),
-        ("{ host_label = \"prod*\" }", Box::new(|_, _| {}), Box::new(|e, _| e.host.label = "dev".into())),
-        ("{ session_name = \"deploy*\" }", Box::new(|_, _| {}), Box::new(|e, _| e.session = None)),
-        ("{ session_name = \"*-api\" }", Box::new(|_, _| {}), Box::new(|e, _| e.session.as_mut().unwrap().name = "api-x".into())),
-        ("{ exit_code_eq = 2 }", Box::new(|_, _| {}), Box::new(|e, _| e.data["exit_code"] = json!(3))),
-        ("{ exit_code_ne = 0 }", Box::new(|_, _| {}), Box::new(|e, _| e.data["exit_code"] = json!(null))),
-        ("{ exit_code_in = [1, 2] }", Box::new(|_, _| {}), Box::new(|e, _| e.data["exit_code"] = json!(0))),
-        ("{ duration_gte = \"1m\" }", Box::new(|_, _| {}), Box::new(|e, _| e.data["duration_ms"] = json!(59_999))),
-        ("{ parked = true }", Box::new(|e, _| e.pane.as_mut().unwrap().parked = true), Box::new(|_, _| {})),
-        ("{ parked = true }", Box::new(|e, _| e.data["parked"] = json!(true)), Box::new(|e, _| e.pane = None)),
-        ("{ parked = false }", Box::new(|_, _| {}), Box::new(|e, _| e.pane.as_mut().unwrap().parked = true)),
-        ("{ origin = \"daemon\" }", Box::new(|_, _| {}), Box::new(|e, _| e.origin = Origin::Client)),
-        ("{ origin = \"plugin:*\" }", Box::new(|e, _| e.origin = Origin::Plugin("io.x.y".into())), Box::new(|_, _| {})),
-        ("{ data = { key = \"command\", equals = \"make release\" } }", Box::new(|_, _| {}), Box::new(|e, _| e.data["command"] = json!("make"))),
-        ("{ data = { key = \"exit_code\", equals = \"2\" } }", Box::new(|e, _| e.data["exit_code"] = json!("2")), Box::new(|_, _| {})),
-        ("{ time_window = { from = \"14:00\", to = \"15:00\" } }", Box::new(|_, _| {}), Box::new(|e, _| e.time_ms += 3_600_000)),
-        ("{ time_window = { from = \"00:00\", to = \"00:00\", days = [\"mon\"] } }", Box::new(|_, _| {}), Box::new(|e, _| e.time_ms += 86_400_000)),
-        ("{ time_window = { from = \"14:00\", to = \"24:00\", tz = \"UTC\" } }", Box::new(|_, _| {}), Box::new(|e, _| e.time_ms -= 3_600_000)),
-        ("{ exit_code_ne = 0, host_tag = \"prod\" }", Box::new(|_, _| {}), Box::new(|e, _| e.host.tags = vec!["dev".into()])),
+        (
+            "{ session_focused = true }",
+            Box::new(|_, f| f.session_focused = true),
+            Box::new(|_, _| {}),
+        ),
+        (
+            "{ pane_visible = false }",
+            Box::new(|_, _| {}),
+            Box::new(|_, f| f.pane_visible = true),
+        ),
+        (
+            "{ client_attached = true }",
+            Box::new(|_, f| f.client_attached = true),
+            Box::new(|_, _| {}),
+        ),
+        (
+            "{ app_running = false }",
+            Box::new(|_, _| {}),
+            Box::new(|_, f| f.app_running = true),
+        ),
+        (
+            "{ idle_minutes_gte = 10 }",
+            Box::new(|_, f| f.idle_minutes = Some(10)),
+            Box::new(|_, f| f.idle_minutes = Some(9)),
+        ),
+        (
+            "{ idle_minutes_gte = 1000 }",
+            Box::new(|_, f| f.idle_minutes = None),
+            Box::new(|_, f| f.idle_minutes = Some(0)),
+        ),
+        (
+            "{ host_tag = \"e?\" }",
+            Box::new(|_, _| {}),
+            Box::new(|e, _| e.host.tags.clear()),
+        ),
+        (
+            "{ host_label = \"prod*\" }",
+            Box::new(|_, _| {}),
+            Box::new(|e, _| e.host.label = "dev".into()),
+        ),
+        (
+            "{ session_name = \"deploy*\" }",
+            Box::new(|_, _| {}),
+            Box::new(|e, _| e.session = None),
+        ),
+        (
+            "{ session_name = \"*-api\" }",
+            Box::new(|_, _| {}),
+            Box::new(|e, _| e.session.as_mut().unwrap().name = "api-x".into()),
+        ),
+        (
+            "{ exit_code_eq = 2 }",
+            Box::new(|_, _| {}),
+            Box::new(|e, _| e.data["exit_code"] = json!(3)),
+        ),
+        (
+            "{ exit_code_ne = 0 }",
+            Box::new(|_, _| {}),
+            Box::new(|e, _| e.data["exit_code"] = json!(null)),
+        ),
+        (
+            "{ exit_code_in = [1, 2] }",
+            Box::new(|_, _| {}),
+            Box::new(|e, _| e.data["exit_code"] = json!(0)),
+        ),
+        (
+            "{ duration_gte = \"1m\" }",
+            Box::new(|_, _| {}),
+            Box::new(|e, _| e.data["duration_ms"] = json!(59_999)),
+        ),
+        (
+            "{ parked = true }",
+            Box::new(|e, _| e.pane.as_mut().unwrap().parked = true),
+            Box::new(|_, _| {}),
+        ),
+        (
+            "{ parked = true }",
+            Box::new(|e, _| e.data["parked"] = json!(true)),
+            Box::new(|e, _| e.pane = None),
+        ),
+        (
+            "{ parked = false }",
+            Box::new(|_, _| {}),
+            Box::new(|e, _| e.pane.as_mut().unwrap().parked = true),
+        ),
+        (
+            "{ origin = \"daemon\" }",
+            Box::new(|_, _| {}),
+            Box::new(|e, _| e.origin = Origin::Client),
+        ),
+        (
+            "{ origin = \"plugin:*\" }",
+            Box::new(|e, _| e.origin = Origin::Plugin("io.x.y".into())),
+            Box::new(|_, _| {}),
+        ),
+        (
+            "{ data = { key = \"command\", equals = \"make release\" } }",
+            Box::new(|_, _| {}),
+            Box::new(|e, _| e.data["command"] = json!("make")),
+        ),
+        (
+            "{ data = { key = \"exit_code\", equals = \"2\" } }",
+            Box::new(|e, _| e.data["exit_code"] = json!("2")),
+            Box::new(|_, _| {}),
+        ),
+        (
+            "{ time_window = { from = \"14:00\", to = \"15:00\" } }",
+            Box::new(|_, _| {}),
+            Box::new(|e, _| e.time_ms += 3_600_000),
+        ),
+        (
+            "{ time_window = { from = \"00:00\", to = \"00:00\", days = [\"mon\"] } }",
+            Box::new(|_, _| {}),
+            Box::new(|e, _| e.time_ms += 86_400_000),
+        ),
+        (
+            "{ time_window = { from = \"14:00\", to = \"24:00\", tz = \"UTC\" } }",
+            Box::new(|_, _| {}),
+            Box::new(|e, _| e.time_ms -= 3_600_000),
+        ),
+        (
+            "{ exit_code_ne = 0, host_tag = \"prod\" }",
+            Box::new(|_, _| {}),
+            Box::new(|e, _| e.host.tags = vec!["dev".into()]),
+        ),
     ];
     for (cond, holds, fails) in cases {
         let src = format!(
@@ -194,7 +319,12 @@ fn every_condition() {
             let n = rs
                 .evaluate(&e, &facts, at(e.time_ms), &mut Cooldowns::default())
                 .len();
-            assert_eq!(n == 1, want, "{cond} should {}hold", if want { "" } else { "not " });
+            assert_eq!(
+                n == 1,
+                want,
+                "{cond} should {}hold",
+                if want { "" } else { "not " }
+            );
         }
     }
 }
@@ -262,8 +392,13 @@ fn event_patterns() {
         ))
     };
     let matches = |rs: &RuleSet, k: EventKind| {
-        !rs.evaluate(&event(k), &Facts::default(), at(T), &mut Cooldowns::default())
-            .is_empty()
+        !rs.evaluate(
+            &event(k),
+            &Facts::default(),
+            at(T),
+            &mut Cooldowns::default(),
+        )
+        .is_empty()
     };
     let plugin = |id: &str| EventKind::Plugin {
         id: id.into(),
@@ -303,8 +438,8 @@ fn event_patterns() {
 #[test]
 fn invalid_entries_are_reported_and_left_out() {
     let bad_rules = [
-        "events = [\"bell\"]\nchannels = [\"log\"]",                    // no name
-        "name = \"\"\nevents = [\"bell\"]\nchannels = [\"log\"]",       // empty name
+        "events = [\"bell\"]\nchannels = [\"log\"]", // no name
+        "name = \"\"\nevents = [\"bell\"]\nchannels = [\"log\"]", // empty name
         "name = \"x\"\nevents = [\"bell\"]\nchannels = [\"log\"]\nchanels = 1", // unknown key
         "name = \"x\"\nevents = [\"bell\"]\nchannels = [\"log\"]\nwhen.all = [{ sesion_focused = false }]",
         "name = \"x\"\nevents = [\"bell\"]\nchannels = [\"log\"]\nwhen.anny = [{ app_running = false }]",
@@ -345,7 +480,10 @@ fn invalid_entries_are_reported_and_left_out() {
     ];
     for c in bad_channels {
         let (rs, d) = load(&format!("{NO_DEFAULTS}[[notify.channel]]\n{c}\n"));
-        assert!(rs.channel("c").is_none() && rs.channel("c d").is_none(), "{c}");
+        assert!(
+            rs.channel("c").is_none() && rs.channel("c d").is_none(),
+            "{c}"
+        );
         assert_eq!((rs.rejected(), d.len()), (1, 1), "{c}: {d:?}");
     }
     // Duplicate names; not tables; a rule naming an unknown channel is
@@ -358,7 +496,12 @@ fn invalid_entries_are_reported_and_left_out() {
     assert_eq!(rs.rejected(), 2);
     assert_eq!(d.len(), 3, "{d:?}");
     assert!(d.iter().any(|m| m.contains("unknown channel `nowhere`")));
-    let ds = rs.evaluate(&event(EventKind::Bell), &Facts::default(), at(T), &mut Cooldowns::default());
+    let ds = rs.evaluate(
+        &event(EventKind::Bell),
+        &Facts::default(),
+        at(T),
+        &mut Cooldowns::default(),
+    );
     assert_eq!(channels(&ds), [("a", "log")]);
     let (_, d) = load("[notify]\nrule = 5\nchannel = \"x\"\ntrigger = {}\ndefault_rules = 1\n");
     assert_eq!(d.len(), 4, "{d:?}");
@@ -414,14 +557,21 @@ fn default_rules_reproduce_phase_3() {
                 "builtin:parked-pane-exited"
             ]
         );
-        assert!(rs.rules().iter().all(|r| r.is_builtin() && r.channels() == ["desktop"]));
+        assert!(
+            rs.rules()
+                .iter()
+                .all(|r| r.is_builtin() && r.channels() == ["desktop"])
+        );
         let ev = |e: &Event| {
             rs.evaluate(e, &Facts::default(), at(T), &mut Cooldowns::default())
                 .into_iter()
                 .map(|d| format!("{}>{}", d.rule, d.channel))
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ev(&finished(0, 10_000)), ["builtin:command-finished>desktop"]);
+        assert_eq!(
+            ev(&finished(0, 10_000)),
+            ["builtin:command-finished>desktop"]
+        );
         assert_eq!(ev(&event(EventKind::Bell)), ["builtin:bell>desktop"]);
         assert_eq!(
             ev(&event(EventKind::OscNotify)),
@@ -441,8 +591,13 @@ fn default_rules_reproduce_phase_3() {
             idle_minutes: Some(0),
         };
         assert_eq!(
-            rs.evaluate(&event(EventKind::Bell), &focused, at(T), &mut Cooldowns::default())
-                .len(),
+            rs.evaluate(
+                &event(EventKind::Bell),
+                &focused,
+                at(T),
+                &mut Cooldowns::default()
+            )
+            .len(),
             1
         );
         for k in [
@@ -461,7 +616,12 @@ fn default_rules_reproduce_phase_3() {
     let (rs, _) = load(
         "[notify]\n[[notify.rule]]\nname = \"quiet\"\nevents = [\"bell\"]\nchannels = [\"log\"]\nstop = true\n",
     );
-    let ds = rs.evaluate(&event(EventKind::Bell), &Facts::default(), at(T), &mut Cooldowns::default());
+    let ds = rs.evaluate(
+        &event(EventKind::Bell),
+        &Facts::default(),
+        at(T),
+        &mut Cooldowns::default(),
+    );
     assert_eq!(channels(&ds), [("quiet", "log")]);
 }
 
@@ -546,8 +706,13 @@ fn utc_ms(y: i64, m: u32, d: u32, h: u64, mi: u64) -> u64 {
 }
 
 fn inside(rs: &RuleSet, t: u64) -> bool {
-    !rs.evaluate(&event(EventKind::Bell), &Facts::default(), at(t), &mut Cooldowns::default())
-        .is_empty()
+    !rs.evaluate(
+        &event(EventKind::Bell),
+        &Facts::default(),
+        at(t),
+        &mut Cooldowns::default(),
+    )
+    .is_empty()
 }
 
 #[test]
@@ -627,14 +792,23 @@ fn hostile_rule_files_stay_within_limits() {
     let (rs, d) = load(&src);
     assert_eq!(rs.rules().len(), 256);
     assert_eq!(rs.rejected(), 144);
-    assert!(d.len() <= 65 && d.last().unwrap().contains("more problems"), "{}", d.len());
+    assert!(
+        d.len() <= 65 && d.last().unwrap().contains("more problems"),
+        "{}",
+        d.len()
+    );
     // 33 conditions, 65 patterns, 65 channels in one rule, a 257-byte
     // glob, and 65 channels: refused.
-    let conds: Vec<String> = (0..33).map(|i| format!("{{ idle_minutes_gte = {i} }}")).collect();
+    let conds: Vec<String> = (0..33)
+        .map(|i| format!("{{ idle_minutes_gte = {i} }}"))
+        .collect();
     let pats = vec!["\"bell\""; 65].join(", ");
     let chans: Vec<String> = (0..65).map(|i| format!("\"c{i}\"")).collect();
     for r in [
-        format!("when.any = [{}]\nevents = [\"*\"]\nchannels = [\"log\"]", conds.join(", ")),
+        format!(
+            "when.any = [{}]\nevents = [\"*\"]\nchannels = [\"log\"]",
+            conds.join(", ")
+        ),
         format!("events = [{pats}]\nchannels = [\"log\"]"),
         format!("events = [\"*\"]\nchannels = [{}]", chans.join(", ")),
         format!(
@@ -642,13 +816,17 @@ fn hostile_rule_files_stay_within_limits() {
             "a".repeat(257)
         ),
     ] {
-        let (rs, d) = load(&format!("{NO_DEFAULTS}[[notify.rule]]\nname = \"x\"\n{r}\n"));
+        let (rs, d) = load(&format!(
+            "{NO_DEFAULTS}[[notify.rule]]\nname = \"x\"\n{r}\n"
+        ));
         assert!(rs.rules().is_empty(), "{r}");
         assert_eq!(d.len(), 1);
     }
     let mut src = String::from(NO_DEFAULTS);
     for i in 0..70 {
-        src.push_str(&format!("[[notify.channel]]\nname = \"c{i}\"\nkind = \"test\"\n"));
+        src.push_str(&format!(
+            "[[notify.channel]]\nname = \"c{i}\"\nkind = \"test\"\n"
+        ));
     }
     let (rs, _) = load(&src);
     assert_eq!(rs.channels().len(), 66); // 64 plus desktop and log
@@ -674,7 +852,11 @@ fn hostile_rule_files_stay_within_limits() {
         let _ = rs.evaluate(&e, &Facts::default(), at(T), &mut Cooldowns::default());
     }
     // Generous: debug build on a loaded machine.
-    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        start.elapsed()
+    );
 }
 
 #[test]
@@ -719,7 +901,12 @@ include_command = true
     );
     let j: serde_json::Value = serde_json::from_str(&get("j").render()).unwrap();
     assert!(j["data"].get("command").is_none());
-    assert!(!j["untrusted"].as_array().unwrap().contains(&json!("data.command")));
+    assert!(
+        !j["untrusted"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("data.command"))
+    );
     // The rule that asked for it carries the command (log channel only,
     // since s, f and j were already taken by the first rule).
     let log = get("log");
@@ -746,5 +933,8 @@ include_command = true
         include_command: false,
         attempt: 0,
     };
-    assert_eq!(d.render(), "host.unreachable · 3f9c0a1e5b7d2c48\ndeadline_s: 180");
+    assert_eq!(
+        d.render(),
+        "host.unreachable · 3f9c0a1e5b7d2c48\ndeadline_s: 180"
+    );
 }

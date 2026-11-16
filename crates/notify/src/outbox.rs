@@ -334,7 +334,11 @@ const fn crc_table() -> [u32; 256] {
         let mut c = i as u32;
         let mut k = 0;
         while k < 8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
             k += 1;
         }
         t[i] = c;
@@ -347,7 +351,9 @@ static CRC: [u32; 256] = crc_table();
 /// CRC-32/ISO-HDLC (the zlib and PNG checksum; a torn-write check, not a
 /// security measure).
 fn crc32(b: &[u8]) -> u32 {
-    !b.iter().fold(!0u32, |c, &x| CRC[((c ^ u32::from(x)) & 0xff) as usize] ^ (c >> 8))
+    !b.iter().fold(!0u32, |c, &x| {
+        CRC[((c ^ u32::from(x)) & 0xff) as usize] ^ (c >> 8)
+    })
 }
 
 fn frame(payload: &[u8]) -> Vec<u8> {
@@ -403,7 +409,11 @@ fn record_json(r: &Record) -> String {
     v.to_string()
 }
 
-fn short_str(o: &serde_json::Map<String, serde_json::Value>, k: &str, max: usize) -> Option<String> {
+fn short_str(
+    o: &serde_json::Map<String, serde_json::Value>,
+    k: &str,
+    max: usize,
+) -> Option<String> {
     o.get(k)
         .and_then(serde_json::Value::as_str)
         .filter(|s| !s.is_empty() && s.len() <= max)
@@ -602,10 +612,10 @@ pub fn replay_segment(b: &[u8]) -> usize {
     s.entries.len()
 }
 
-/// A channel's token bucket, in thousandths of a token.
+/// A channel's token bucket (one token is `per` in milliseconds units).
 #[derive(Clone, Copy, Debug)]
 struct Bucket {
-    milli: u64,
+    units: u128,
     last: u64,
 }
 
@@ -624,9 +634,12 @@ fn seg_name(id: u64) -> String {
 
 fn seg_id(name: &str) -> Option<u64> {
     let hex = name.strip_suffix(".seg")?;
-    (hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-        .then(|| u64::from_str_radix(hex, 16).ok())
-        .flatten()
+    (hex.len() == 16
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    .then(|| u64::from_str_radix(hex, 16).ok())
+    .flatten()
 }
 
 fn create_private(p: &Path) -> std::io::Result<File> {
@@ -721,8 +734,8 @@ impl Outbox {
         };
         for &id in &segs {
             let p = dir.join(seg_name(id));
-            let ok = fs::symlink_metadata(&p)
-                .is_ok_and(|m| m.is_file() && m.len() <= SEGMENT_READ_MAX);
+            let ok =
+                fs::symlink_metadata(&p).is_ok_and(|m| m.is_file() && m.len() <= SEGMENT_READ_MAX);
             if !ok {
                 o.stats.damaged += 1;
                 continue;
@@ -756,20 +769,21 @@ impl Outbox {
 
     fn take_token(&mut self, ch: &str, now: u64) -> bool {
         let r = self.rates.get(ch).copied().unwrap_or_default();
-        let cap = u64::from(r.burst) * 1000;
+        // One token is `per` milliseconds' worth of units; a millisecond
+        // adds `count` units, so refilling is exact.
+        let per = r.per.as_millis().clamp(1, u128::from(u64::MAX)) as u64;
+        let cap = u128::from(r.burst) * u128::from(per);
         let b = self.buckets.entry(ch.to_string()).or_insert(Bucket {
-            milli: cap,
+            units: cap,
             last: now,
         });
         if now > b.last {
-            let per = r.per.as_millis().max(1) as u64;
-            let add = u128::from(now - b.last) * u128::from(r.count) * 1000 / u128::from(per);
-            b.milli = (u128::from(b.milli) + add).min(u128::from(cap)) as u64;
+            b.units = (b.units + u128::from(now - b.last) * u128::from(r.count)).min(cap);
         }
         // A clock that went back restarts refilling from the new time.
         b.last = now;
-        if b.milli >= 1000 {
-            b.milli -= 1000;
+        if b.units >= u128::from(per) {
+            b.units -= u128::from(per);
             true
         } else {
             false

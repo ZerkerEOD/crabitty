@@ -1,0 +1,5 @@
+rule = [1, { name = "x", events = ["nope"], channels = [] }]
+channel = "x"
+[[trigger]]
+name = "t"
+regex = "("

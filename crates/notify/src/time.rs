@@ -194,7 +194,10 @@ struct Posix {
 
 impl Posix {
     fn parse(s: &str) -> Option<Self> {
-        let mut p = PosixParser { b: s.as_bytes(), i: 0 };
+        let mut p = PosixParser {
+            b: s.as_bytes(),
+            i: 0,
+        };
         p.name()?;
         let std = -p.offset(24)?;
         if p.done() {
@@ -209,7 +212,10 @@ impl Posix {
         let (start, end) = if p.done() {
             // POSIX leaves the default rule to the implementation; this
             // is the common one (United States since 2007).
-            ((DayRule::Month(3, 2, 0), 7200), (DayRule::Month(11, 1, 0), 7200))
+            (
+                (DayRule::Month(3, 2, 0), 7200),
+                (DayRule::Month(11, 1, 0), 7200),
+            )
         } else {
             p.expect(b',')?;
             let s = p.rule()?;
@@ -463,9 +469,8 @@ impl Zone {
     pub fn local() -> Self {
         #[cfg(unix)]
         {
-            let read = |p: &std::path::Path| {
-                std::fs::read(p).ok().and_then(|b| Self::from_tzif(&b))
-            };
+            let read =
+                |p: &std::path::Path| std::fs::read(p).ok().and_then(|b| Self::from_tzif(&b));
             if let Ok(tz) = std::env::var("TZ")
                 && !tz.is_empty()
             {
@@ -510,9 +515,9 @@ impl Zone {
                 tail,
             } => match transitions.partition_point(|&(at, _)| at <= t) {
                 0 => *initial,
-                n if n == transitions.len() => {
-                    tail.as_ref().map_or(transitions[n - 1].1, |p| p.offset_at(t))
-                }
+                n if n == transitions.len() => tail
+                    .as_ref()
+                    .map_or(transitions[n - 1].1, |p| p.offset_at(t)),
                 n => transitions[n - 1].1,
             },
         }
@@ -540,10 +545,7 @@ mod tests {
         assert_eq!(format_rfc3339(ms), "2026-11-16T14:03:07.412Z");
         assert_eq!(parse_rfc3339("2026-11-16T15:03:07.4123+01:00"), Some(ms));
         assert_eq!(parse_rfc3339("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(
-            parse_rfc3339("9999-12-31T23:59:59.999Z"),
-            Some(MAX_TIME_MS)
-        );
+        assert_eq!(parse_rfc3339("9999-12-31T23:59:59.999Z"), Some(MAX_TIME_MS));
         for bad in [
             "",
             "1969-12-31T23:59:59Z",
@@ -565,7 +567,9 @@ mod tests {
     #[test]
     fn posix_rules() {
         let z = Zone::from_posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap();
-        let at = |y: i64, m: u32, d: u32, h: i64, mi: i64| days_from_civil(y, m, d) * DAY + h * 3600 + mi * 60;
+        let at = |y: i64, m: u32, d: u32, h: i64, mi: i64| {
+            days_from_civil(y, m, d) * DAY + h * 3600 + mi * 60
+        };
         // 2026: DST from 29 March 01:00 UTC to 25 October 01:00 UTC.
         assert_eq!(z.offset_at(at(2026, 3, 29, 0, 59)), 3600);
         assert_eq!(z.offset_at(at(2026, 3, 29, 1, 0)), 7200);
@@ -583,7 +587,15 @@ mod tests {
         assert_eq!(syd.offset_at(at(2026, 6, 15, 0, 0)), 10 * 3600);
         let q = Zone::from_posix("<+0330>-3:30").unwrap();
         assert_eq!(q.offset_at(0), 3 * 3600 + 1800);
-        for bad in ["", "X1", "CET", "CET-1CEST,M3.5.0", "CET-1CEST,M13.5.0,M10.5.0", "UTC0ju", "UTC0JUNK,M3"] {
+        for bad in [
+            "",
+            "X1",
+            "CET",
+            "CET-1CEST,M3.5.0",
+            "CET-1CEST,M13.5.0,M10.5.0",
+            "UTC0ju",
+            "UTC0JUNK,M3",
+        ] {
             assert_eq!(Zone::from_posix(bad), None, "{bad}");
         }
     }

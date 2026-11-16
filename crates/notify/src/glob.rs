@@ -75,7 +75,11 @@ impl Glob {
             first = 1;
         }
         let last_anchored = !self.trail_star;
-        let middle_end = if last_anchored { n.max(first + 1) - 1 } else { n };
+        let middle_end = if last_anchored {
+            n.max(first + 1) - 1
+        } else {
+            n
+        };
         for s in &self.segs[first.min(middle_end)..middle_end] {
             match find(s, t, pos) {
                 Some(e) => pos = e,

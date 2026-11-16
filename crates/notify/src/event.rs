@@ -266,7 +266,9 @@ pub fn kind_is_valid(k: &EventKind) -> bool {
             is_plugin_id(id)
                 && !name.is_empty()
                 && name.len() <= 64
-                && name.bytes().all(|b| b.is_ascii_graphic() && b != b'/' && b != b'*')
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_graphic() && b != b'/' && b != b'*')
         }
         _ => true,
     }
@@ -350,7 +352,11 @@ fn data_schema(k: &EventKind) -> &'static [(&'static str, Ty)] {
         EventKind::HostUnreachable => &[("deadline_s", Uint)],
         EventKind::SessionCreated => &[("resurrected", Bool)],
         EventKind::SessionExited => &[("reason", Str)],
-        EventKind::PaneExited => &[("exit_code", IntOrNull), ("signal", IntOrNull), ("parked", Bool)],
+        EventKind::PaneExited => &[
+            ("exit_code", IntOrNull),
+            ("signal", IntOrNull),
+            ("parked", Bool),
+        ],
         EventKind::CommandFinished => &[
             ("exit_code", IntOrNull),
             ("duration_ms", Uint),
@@ -579,7 +585,11 @@ impl Event {
         } else {
             let all = e.untrusted.iter().any(|p| p == "data");
             for (k, v) in &mut e.data {
-                let cap = if all || e.untrusted.iter().any(|p| p.strip_prefix("data.") == Some(k)) {
+                let cap = if all
+                    || e.untrusted
+                        .iter()
+                        .any(|p| p.strip_prefix("data.") == Some(k))
+                {
                     l.text_bytes
                 } else {
                     NAME_BYTES * 4
@@ -685,8 +695,8 @@ impl Event {
             .ok_or_else(|| invalid("unknown `type`"))?;
         let time_ms = crate::time::parse_rfc3339(get_str(o, "time", "time")?)
             .ok_or_else(|| invalid("`time` is not an RFC 3339 date-time"))?;
-        let origin =
-            Origin::parse(get_str(o, "origin", "origin")?).ok_or_else(|| invalid("bad `origin`"))?;
+        let origin = Origin::parse(get_str(o, "origin", "origin")?)
+            .ok_or_else(|| invalid("bad `origin`"))?;
 
         let h = obj(o, "host")?;
         let host_id = get_str(h, "id", "host.id")?;

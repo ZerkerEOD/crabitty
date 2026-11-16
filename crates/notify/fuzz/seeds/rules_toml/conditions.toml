@@ -1,0 +1,10 @@
+default_rules = false
+[[rule]]
+name = "all"
+events = ["*", "command.*", "plugin:*"]
+when.all = [{ session_focused = true, pane_visible = false, client_attached = true, app_running = true },
+            { exit_code_eq = 2, exit_code_in = [1, 2], duration_gte = "1m30s", parked = false },
+            { origin = "daemon", host_label = "pro?1", session_name = "*-api",
+              data = { key = "trigger", equals = "deploy" } }]
+channels = ["desktop", "log"]
+stop = true
