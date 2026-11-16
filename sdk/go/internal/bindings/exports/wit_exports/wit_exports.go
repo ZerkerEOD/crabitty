@@ -7,6 +7,7 @@ package wit_exports
 
 import (
 	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/exports/export_hermitty_plugin_guest"
+	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/exports/export_hermitty_plugin_links"
 	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_events"
 	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_guest"
 	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_terminal"
@@ -427,5 +428,38 @@ func wasm_export_hermitty_plugin_guest_save_state() uintptr {
 
 //go:wasmexport cabi_post_hermitty:plugin/guest@1.0.0-draft.1#save-state
 func wasm_export_post_return_hermitty_plugin_guest_save_state(result uintptr) {
+	syncExportPinner.Unpin()
+}
+
+//go:wasmexport hermitty:plugin/links@1.0.0-draft.1#on-uri
+func wasm_export_hermitty_plugin_links_on_uri(arg0 uintptr, arg1 uint32) uintptr {
+
+	pinner := &syncExportPinner
+	value := unsafe.String((*uint8)(unsafe.Pointer(arg0)), arg1)
+	witRuntime.Unpin()
+	result := export_hermitty_plugin_links.OnUri(value)
+
+	switch result.Tag() {
+	case witTypes.ResultOk:
+
+		*(*int8)(unsafe.Add(unsafe.Pointer(exportReturnArea), 0)) = int8(int32(0))
+
+	case witTypes.ResultErr:
+		payload := result.Err()
+		*(*int8)(unsafe.Add(unsafe.Pointer(exportReturnArea), 0)) = int8(int32(1))
+		utf8 := unsafe.Pointer(unsafe.StringData(payload))
+		pinner.Pin(utf8)
+		*(*uint32)(unsafe.Add(unsafe.Pointer(exportReturnArea), (2 * 4))) = uint32(uint32(len(payload)))
+		*(*uint32)(unsafe.Add(unsafe.Pointer(exportReturnArea), 4)) = uint32(uintptr(uintptr(utf8)))
+
+	default:
+		panic("unreachable")
+	}
+	return exportReturnArea
+
+}
+
+//go:wasmexport cabi_post_hermitty:plugin/links@1.0.0-draft.1#on-uri
+func wasm_export_post_return_hermitty_plugin_links_on_uri(result uintptr) {
 	syncExportPinner.Unpin()
 }

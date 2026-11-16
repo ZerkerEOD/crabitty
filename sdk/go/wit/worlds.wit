@@ -55,6 +55,20 @@ interface guest {
     save-state: func() -> option<list<u8>>;
 }
 
+/// Links with a scheme the plugin registered. Optional: a plugin exports it
+/// only when its manifest has `onUri:<scheme>` activation events, and the host
+/// works with components and services that do not (added in 1.0.0-draft.1
+/// after the first skeleton, additively).
+interface links {
+    /// A link the user opened (an OSC 8 hyperlink or a detected URL in a
+    /// pane) whose scheme is one of the plugin's `onUri:<scheme>` events,
+    /// after the core's link confirmation. The text came from a program's
+    /// output: it is untrusted, at most 2048 bytes, without control
+    /// characters. The scheme is lowercase ASCII. An error is shown to the
+    /// user as a banner naming the plugin. Capability: none.
+    on-uri: func(uri: string) -> result<_, string>;
+}
+
 /// A component-tier plugin: a WebAssembly component run in the host process
 /// (spec 4). It may also import WASI 0.2 interfaces; the host supplies them
 /// with nothing granted (no preopened directories, no environment, no
@@ -76,6 +90,7 @@ world plugin {
     import settings;
 
     export guest;
+    export links;
 }
 
 /// A service-tier plugin: a native process in an OS sandbox, speaking these

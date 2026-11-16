@@ -95,7 +95,7 @@ memory_mb = 32
 | `onStartupFinished` | after start, in the plugin's `priority` band |
 | `onCommand:<action>` | that action runs (palette, key binding, menu entry, status-item click); implied for every declared action |
 | `onView:<panel>` | the user opens that declared panel from a menu |
-| `onUri:<scheme>` | a link with that scheme is opened and nothing built in handles it (reserved: not delivered yet) |
+| `onUri:<scheme>` | a link with that scheme is opened and nothing built in handles it; the link reaches the plugin's `on_uri` (Rust `Plugin::on_uri`, Go `Handlers.OnURI`; the default refuses it). `http`, `https`, `mailto`, `file` and `ftp` cannot be registered |
 | `onEvent:commands`, `onEvent:panes`, `onEvent:bell` | the first event of that kind happens |
 
 Prefer `onCommand` (on demand). `onStartupFinished` costs start-up work for every user, every

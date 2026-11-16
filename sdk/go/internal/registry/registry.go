@@ -20,6 +20,7 @@ type Exports struct {
 	OnTimer    func(uint64)
 	OnUi       func(hermitty_plugin_ui.UiEvent)
 	SaveState  func() witTypes.Option[[]uint8]
+	OnUri      func(string) witTypes.Result[witTypes.Unit, string]
 }
 
 // Current is set by plugin.Register.

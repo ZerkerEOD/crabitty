@@ -71,6 +71,7 @@ pub use error::{Error, Result};
 pub use small::{clipboard, files, log, net, palette, secrets, timers};
 
 use bindings::exports::hermitty::plugin::guest as g;
+use bindings::exports::hermitty::plugin::links as l;
 
 /// The generated host interfaces as wit-bindgen produced them (each
 /// function's doc comment names the capability it needs). The modules at
@@ -122,6 +123,21 @@ pub trait Plugin {
     /// Developer mode: state for the next instance after a reload.
     fn save_state() -> Option<Vec<u8>> {
         None
+    }
+    /// A link with one of the plugin's `onUri:<scheme>` schemes was opened
+    /// (an OSC 8 hyperlink or a detected URL; untrusted text from a
+    /// program's output, at most 2048 bytes). An error is shown to the user
+    /// as a banner naming the plugin. The default refuses the link, so a
+    /// plugin that declares `onUri:` must implement this.
+    fn on_uri(uri: String) -> Result<(), String> {
+        let _ = uri;
+        Err("this plugin does not open links".into())
+    }
+}
+
+impl<T: Plugin> l::Guest for T {
+    fn on_uri(uri: String) -> Result<(), String> {
+        T::on_uri(uri)
     }
 }
 

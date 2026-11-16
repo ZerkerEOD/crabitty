@@ -113,6 +113,11 @@ type Handlers struct {
 	// SaveState returns state for the next instance after a developer-mode
 	// reload (at most 1 MiB; nil = nothing to keep).
 	SaveState func() []byte
+	// OnURI receives a link with one of the plugin's `onUri:<scheme>`
+	// schemes that the user opened (untrusted text from a program's output,
+	// at most 2048 bytes). A returned error is shown as a banner. Default:
+	// the link is refused, so a plugin declaring `onUri:` must set it.
+	OnURI func(uri string) error
 }
 
 var unit = witTypes.Unit{}
@@ -172,6 +177,12 @@ func Register(h Handlers) {
 			if ev := ui.FromWIT(e); ev != nil {
 				h.OnUI(ev)
 			}
+		},
+		OnUri: func(uri string) witTypes.Result[witTypes.Unit, string] {
+			if h.OnURI == nil {
+				return witTypes.Err[witTypes.Unit, string]("this plugin does not open links")
+			}
+			return result(h.OnURI(uri))
 		},
 		SaveState: func() witTypes.Option[[]uint8] {
 			if h.SaveState == nil {

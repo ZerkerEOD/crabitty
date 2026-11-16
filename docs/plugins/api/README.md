@@ -15,7 +15,7 @@ with nothing granted (no preopened directories, no environment, no
 sockets; clocks and random only; stdout and stderr go to the plugin log).
 
 - Imports (the host provides): [`types`](types.md), [`log`](log.md), [`terminal`](terminal.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md)
-- Exports (the plugin provides): [`guest`](guest.md)
+- Exports (the plugin provides): [`guest`](guest.md), [`links`](links.md)
 
 ## World `service`
 
@@ -24,7 +24,7 @@ interfaces over the RPC channel of ADR 0114 (spec 8). It sees everything a
 component sees plus brokered files and processes.
 
 - Imports (the host provides): [`types`](types.md), [`fs`](fs.md), [`process`](process.md), [`log`](log.md), [`terminal`](terminal.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md)
-- Exports (the plugin provides): [`guest`](guest.md)
+- Exports (the plugin provides): [`guest`](guest.md), [`links`](links.md)
 
 ## Interfaces
 
@@ -47,3 +47,4 @@ component sees plus brokered files and processes.
 | [`ui`](ui.md) | What a plugin can show without native UI code (spec 6.6): notifications, status items, prompts, panels (text, list, form) and file dialogs. |
 | [`palette`](palette.md) | Dynamic palette entries (for example one per SSH host). |
 | [`guest`](guest.md) | What every plugin exports. |
+| [`links`](links.md) | Links with a scheme the plugin registered. |
