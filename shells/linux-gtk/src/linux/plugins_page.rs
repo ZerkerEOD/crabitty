@@ -6,6 +6,13 @@
 //! given and **Revoke**, the last lines of its log, and "Open plugin
 //! folder". The `[plugins]` keys follow as ordinary settings rows.
 //!
+//! **Install from file…** stages a package with the same installer path
+//! as `+plugin install FILE` (`hermitty_plugin_ui::install`): the
+//! signature beside it, key pinning, the downgrade and key-change
+//! questions, then the install consent dialog; the host sees the new
+//! plugin at once (`PluginBridge::grants_changed` also re-reads the
+//! index). A stopped plugin offers **Restart**.
+//!
 //! The switch writes `plugins.disabled` through the lossless editor (the
 //! config watcher then reaches every window) and tells the bridge at once;
 //! a revoke rewrites the grants through the process's `PluginAdmin` and
@@ -56,6 +63,17 @@ pub(crate) fn section(app: &Rc<App>, refresh: Rc<dyn Fn()>) -> gtk4::Widget {
         };
         page::entries(&contributions.plugins, &disabled, &view)
     };
+    let install = gtk4::Button::with_label("Install from file\u{2026}");
+    install.set_widget_name("plugins-install-file");
+    install.set_halign(gtk4::Align::Start);
+    let (weak, r) = (Rc::downgrade(app), refresh.clone());
+    install.connect_clicked(move |b| {
+        if let Some(app) = weak.upgrade() {
+            let parent = b.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+            choose_package(&app, parent, r.clone());
+        }
+    });
+    col.append(&install);
     if entries.is_empty() {
         col.append(&dim("No plugins are installed."));
     }
@@ -284,6 +302,99 @@ fn revoke(app: &Rc<App>, id: &str, cap: &hermitty_plugin_api::Capability, enable
         }
         Ok(_) => {}
         Err(e) => report(app, &format!("Not revoked: {e}")),
+    }
+}
+
+/// Asks for a package file, then installs it.
+fn choose_package(app: &Rc<App>, parent: Option<gtk4::Window>, refresh: Rc<dyn Fn()>) {
+    let filter = gtk4::FileFilter::new();
+    filter.set_name(Some("Plugin packages"));
+    filter.add_suffix(hermitty_brand::PLUGIN_PACKAGE_EXTENSION);
+    let filters = gio::ListStore::new::<gtk4::FileFilter>();
+    filters.append(&filter);
+    let dialog = gtk4::FileDialog::builder()
+        .title("Install a plugin from a file")
+        .modal(true)
+        .filters(&filters)
+        .build();
+    let weak = Rc::downgrade(app);
+    let p = parent.clone();
+    dialog.open(parent.as_ref(), None::<&gio::Cancellable>, move |res| {
+        let (Some(app), Some(path)) = (weak.upgrade(), res.ok().and_then(|f| f.path())) else {
+            return;
+        };
+        let Some(layout) = hermitty_plugin_package::store::Layout::platform() else {
+            report(
+                &app,
+                "Not installed: there is no plugin store (no home directory)",
+            );
+            return;
+        };
+        let allow = app
+            .config_in_force()
+            .map(|c| c.plugins.allow_untrusted)
+            .unwrap_or(false);
+        match hermitty_plugin_ui::install::FileInstall::stage(layout, &path, allow) {
+            Ok(f) => install_step(&app, p, f, refresh),
+            Err(e) => report(&app, &format!("Not installed: {e}")),
+        }
+    });
+}
+
+/// The next question of an install from a file (spec 7.5: downgrade and
+/// key change; 7.2: the consent), then the install.
+fn install_step(
+    app: &Rc<App>,
+    parent: Option<gtk4::Window>,
+    mut f: hermitty_plugin_ui::install::FileInstall,
+    refresh: Rc<dyn Fn()>,
+) {
+    use hermitty_plugin_ui::install::Step;
+    match f.next() {
+        Step::AlreadyInstalled => report(app, "This version is installed already."),
+        Step::Confirm(c) => {
+            let (heading, detail, accept) = c.text();
+            let d = gtk4::AlertDialog::builder()
+                .message(heading)
+                .detail(detail)
+                .buttons(["Cancel", accept])
+                .cancel_button(0)
+                .default_button(0)
+                .modal(true)
+                .build();
+            let weak = Rc::downgrade(app);
+            let p = parent.clone();
+            d.choose(parent.as_ref(), None::<&gio::Cancellable>, move |r| {
+                let Some(app) = weak.upgrade() else { return };
+                if r.ok() == Some(1) {
+                    f.confirm(c);
+                    install_step(&app, p, f, refresh);
+                } else {
+                    report(&app, "Not installed");
+                }
+            });
+        }
+        Step::Consent(consent) => {
+            let weak = Rc::downgrade(app);
+            let answer: super::plugin_dialogs::InstallAnswer = Box::new(move |grants| {
+                let Some(app) = weak.upgrade() else { return };
+                let Some(grants) = grants else {
+                    report(&app, "Not installed");
+                    return;
+                };
+                let caps: Vec<_> = grants.into_iter().map(|(c, _)| c).collect();
+                match f.commit(&caps) {
+                    Ok(what) => {
+                        let process = app.instance.borrow().process_state().clone();
+                        process.with_plugin_bridge(|b| b.grants_changed());
+                        report(&app, &format!("Installed {what}"));
+                        refresh();
+                    }
+                    Err(e) => report(&app, &format!("Not installed: {e}")),
+                }
+            });
+            let _ = super::plugin_dialogs::install_consent(parent.as_ref(), &consent, answer);
+        }
     }
 }
 

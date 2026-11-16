@@ -26,7 +26,11 @@ use hermitty_plugin_testkit::{CountingCompiler, FakePanes, fixtures_dir};
 fn bin(name: &str) -> PathBuf {
     let exe = std::env::current_exe().unwrap();
     let p = exe.parent().and_then(Path::parent).unwrap().join(name);
-    assert!(p.is_file(), "{} is missing: build the workspace binaries first", p.display());
+    assert!(
+        p.is_file(),
+        "{} is missing: build the workspace binaries first",
+        p.display()
+    );
     p
 }
 
@@ -111,7 +115,10 @@ fn installed_plugins_cost_nothing_until_activated() {
     let wasm = std::fs::read(fixtures_dir().join("probe.wasm")).unwrap();
     let mut entries = Vec::new();
     for i in 0..20 {
-        let text = probe.replace("id = \"dev.test.probe\"", &format!("id = \"dev.test.p{i:02}\""));
+        let text = probe.replace(
+            "id = \"dev.test.probe\"",
+            &format!("id = \"dev.test.p{i:02}\""),
+        );
         entries.push(install(&layout, &text, "probe.wasm", &wasm));
     }
     let service = std::fs::read(bin("plugin-rpc-test-service")).unwrap();
@@ -182,16 +189,32 @@ fn installed_plugins_cost_nothing_until_activated() {
     assert!(
         c.plugins.iter().all(|p| p.state == PluginState::Idle),
         "{:?}",
-        c.plugins.iter().map(|p| (&p.id, &p.state)).collect::<Vec<_>>()
+        c.plugins
+            .iter()
+            .map(|p| (&p.id, &p.state))
+            .collect::<Vec<_>>()
     );
-    assert!(children().is_empty(), "a process was spawned: {:?}", children());
+    assert!(
+        children().is_empty(),
+        "a process was spawned: {:?}",
+        children()
+    );
     assert!(plugin_threads().is_empty(), "{:?}", plugin_threads());
     assert_eq!(compiler.count.load(Ordering::SeqCst), 0, "nothing compiled");
-    assert!(!layout.aot_dir().exists() || std::fs::read_dir(layout.aot_dir()).unwrap().next().is_none());
+    assert!(
+        !layout.aot_dir().exists()
+            || std::fs::read_dir(layout.aot_dir())
+                .unwrap()
+                .next()
+                .is_none()
+    );
 
     // An activation event starts exactly that plugin.
-    host.run_action(&ActionRef::parse("dev.test.s0.pid").unwrap(), Invocation::default())
-        .unwrap();
+    host.run_action(
+        &ActionRef::parse("dev.test.s0.pid").unwrap(),
+        Invocation::default(),
+    )
+    .unwrap();
     let end = Instant::now() + Duration::from_secs(10);
     while host.state("dev.test.s0") != Some(PluginState::Active) {
         assert!(Instant::now() < end, "{:?}", host.plugin_log("dev.test.s0"));

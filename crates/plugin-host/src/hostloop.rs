@@ -1905,6 +1905,9 @@ impl HostLoop {
             HostMsg::ReloadGrants => {
                 self.grants_stamp = FileStamp::of(&grants_file(&self.env)).unwrap_or_default();
                 self.reload_grants();
+                // The store changed in this process (a revoke, an install
+                // from the plugins page): look at the index now too.
+                self.next_stamp_check = Instant::now();
             }
             HostMsg::Resume { plugin } => {
                 if let Some(s) = self.slot(&plugin) {
