@@ -161,6 +161,9 @@ struct MouseState {
     divider: Option<(TabId, SplitPath)>,
     /// A tab being dragged to reorder.
     tab_drag: Option<TabId>,
+    /// The release of a press that only focused a pane is not passed on
+    /// either.
+    swallow: Option<MouseButton>,
     /// The pointer position, physical pixels.
     pos: (f64, f64),
 }
@@ -647,6 +650,12 @@ impl TerminalWindow {
     /// A pane's OSC 0/2 title.
     pub fn pane_title(&self, id: PaneId) -> Option<&str> {
         self.panes.get(&id).map(|s| s.title.as_str())
+    }
+
+    /// A pane's OSC 7 directory as the program reported it (untrusted;
+    /// used only after the checks of spec section 3.6).
+    pub fn pane_working_directory(&self, id: PaneId) -> Option<&WorkingDirectory> {
+        self.panes.get(&id)?.cwd.as_ref()
     }
 
     /// A pane's selection.

@@ -261,12 +261,19 @@ impl Selection {
         self.text_inner(term, trim_trailing_spaces, Some(separators))
     }
 
-    /// Everything: the oldest history row to the end of the active area
-    /// (`select_all`).
+    /// Everything: the oldest history row to the last row of the active
+    /// area that holds text (`select_all`; blank rows below the output
+    /// are left out).
     pub fn all(term: &Terminal) -> Self {
         let grid = term.grid();
         let size = grid.size();
-        let last = grid.active_row_id(size.rows.saturating_sub(1));
+        let last = (0..size.rows)
+            .rev()
+            .find(|r| {
+                grid.active_row(*r)
+                    .is_some_and(|row| !row.text().trim_end().is_empty())
+            })
+            .map_or(grid.active_row_id(0), |r| grid.active_row_id(r));
         Self {
             anchor: GridPoint {
                 row: grid.oldest_row_id(),

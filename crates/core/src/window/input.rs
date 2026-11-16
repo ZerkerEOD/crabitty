@@ -367,6 +367,12 @@ impl TerminalWindow {
             self.pane_mouse(host, p, m);
             return;
         }
+        if let MouseInputKind::Release(b) = m.kind
+            && self.mouse.swallow == Some(b)
+        {
+            self.mouse.swallow = None;
+            return;
+        }
         let layout = self.layout();
         let scale = f64::from(self.renderer.geometry().surface.scale.0);
         if let MouseInputKind::Press(MouseButton::Left) = m.kind
@@ -382,8 +388,9 @@ impl TerminalWindow {
             match m.kind {
                 // A click to focus is not passed to the program (our
                 // choice, spec section 3.2).
-                MouseInputKind::Press(_) => {
+                MouseInputKind::Press(b) => {
                     self.focus_pane(host, target);
+                    self.mouse.swallow = Some(b);
                     return;
                 }
                 MouseInputKind::Motion if self.config.splits.focus_follows_mouse => {
