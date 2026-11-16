@@ -1,0 +1,23 @@
+# Classic: the Phase 2 colours, #e5e5e5 on black with xterm's default
+# system palette for colours 0 to 15. Cursor, cursor text, selection text
+# and the chrome colours are unset, as in Phase 2 (cell colours; chrome
+# derived from foreground and background).
+#
+# Palette 4, #0000ee, is below the 3:1 contrast floor of spec section 9.3
+# on black (2.2:1). It is kept so that this theme reproduces Phase 2
+# exactly; the contrast test names this one exception.
+name = "classic"
+title = "Classic"
+variant = "dark"
+license = "Apache-2.0"
+
+[colors]
+foreground = "#e5e5e5"
+background = "#000000"
+selection_background = "#444466"
+palette = [
+  "#000000", "#cd0000", "#00cd00", "#cdcd00",
+  "#0000ee", "#cd00cd", "#00cdcd", "#e5e5e5",
+  "#7f7f7f", "#ff0000", "#00ff00", "#ffff00",
+  "#5c5cff", "#ff00ff", "#00ffff", "#ffffff",
+]
