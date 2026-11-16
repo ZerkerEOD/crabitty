@@ -369,6 +369,47 @@ fn adding_a_host_reviews_backs_up_writes_and_compares() {
 }
 
 #[test]
+fn an_existing_include_pattern_is_reused_and_agents_are_found() {
+    let (mut h, _) = setup(b"Include config.d/*\nHost a\n");
+    h.grants.read.push("~/.1password/agent.sock".into());
+    h.file("~/.1password/agent.sock", b"");
+    let mut a = app();
+    a.grants.read.push("~/.1password/agent.sock".into());
+    a.activate(&mut h).unwrap();
+    a.run_action(&mut h, "add-host", None, None).unwrap();
+    let agent = form(&h).into_iter().find(|f| f.id == "agent").unwrap();
+    let ui::FieldKind::Choice(choices) = agent.kind else {
+        panic!("a choice")
+    };
+    assert!(
+        choices
+            .iter()
+            .any(|(v, l)| v == "~/.1password/agent.sock" && l.ends_with("(found)"))
+    );
+    assert!(choices.iter().any(|(_, l)| l == "Bitwarden"));
+    a.on_ui(
+        &mut h,
+        submit(
+            panels::EDIT,
+            "save",
+            &[
+                ("alias", "b"),
+                ("agent", "~/.1password/agent.sock"),
+                ("identities_only", "true"),
+            ],
+        ),
+    )
+    .unwrap();
+    let (_, _, review, _) = text(&h);
+    assert!(!review.contains("Include"), "{review}");
+    assert!(
+        review.contains("+    IdentityAgent ~/.1password/agent.sock"),
+        "{review}"
+    );
+    assert!(review.contains("+    IdentitiesOnly yes"), "{review}");
+}
+
+#[test]
 fn a_file_changed_underneath_is_never_overwritten() {
     let (mut h, _) = setup(MAIN);
     let mut a = app();

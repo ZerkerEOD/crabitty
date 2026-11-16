@@ -192,6 +192,9 @@ pub struct App<S: Store> {
     /// The changed host key offered for removal: (alias, host as ssh names
     /// it, known_hosts file).
     pub forget_target: Option<(String, String, String)>,
+    /// Agent sockets found by path (ADR 0104), probed with brokered
+    /// `fs.stat` when the form opens.
+    pub agents_found: Vec<String>,
     prompts: BTreeMap<u64, Intent>,
     editing: Option<(String, usize)>,
 }
@@ -251,6 +254,7 @@ impl<S: Store> App<S> {
             messages: Vec::new(),
             last_report: String::new(),
             forget_target: None,
+            agents_found: Vec::new(),
             prompts: BTreeMap::new(),
             editing: None,
         }
@@ -785,7 +789,12 @@ impl<S: Store> App<S> {
         };
         let mut agent_choices = vec![(String::new(), "ssh's default".to_owned())];
         for (label, path) in keys::known_agents(crate::platform::is_windows()) {
-            agent_choices.push((path.to_owned(), label.to_owned()));
+            let found = if self.agents_found.iter().any(|p| p == path) {
+                " (found)"
+            } else {
+                ""
+            };
+            agent_choices.push((path.to_owned(), format!("{label}{found}")));
         }
         agent_choices.push(("none".into(), "No agent".into()));
         let current_agent = val("agent");
@@ -870,6 +879,17 @@ impl<S: Store> App<S> {
         ]
     }
 
+    /// Probes the known agent sockets by path through the broker
+    /// (`fs.stat`; only paths the plugin may read are asked for).
+    pub fn detect_agents(&mut self, h: &mut dyn HostApi) {
+        self.agents_found = keys::known_agents(crate::platform::is_windows())
+            .into_iter()
+            .map(|(_, p)| p)
+            .filter(|p| self.grants.may_read(p) != Some(false) && h.stat(p).is_ok())
+            .map(str::to_owned)
+            .collect();
+    }
+
     /// Shows the add/edit form: `alias` = the host to edit (`None`: add);
     /// `duplicate_of` prefills from another host.
     pub fn show_form(
@@ -894,6 +914,7 @@ impl<S: Store> App<S> {
                 (None, None, "Add host".to_owned())
             }
         };
+        self.detect_agents(h);
         let mut errors = BTreeMap::new();
         if let Some(e) = entry.as_ref().filter(|_| alias.is_some()) {
             let path = &self.sources[0].graph.files[e.file].path;
