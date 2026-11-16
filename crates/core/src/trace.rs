@@ -13,7 +13,13 @@
 //! `first_content_presented`, `font_discovery_done`, `config_watch_started`;
 //! Phase 3 (`docs/specs/daily-driver.md` 19.1, all after the first frame):
 //! `ipc_listening`, `ipc_request_received`, `window_mapped`,
-//! `profiles_detected`, `themes_listed`.
+//! `profiles_detected`, `themes_listed`; Phase 4 (`docs/specs/plugins.md`
+//! 4.1 and 13.1, all after the first frame): `plugin_index_loaded`,
+//! `plugin_runtime_ready`, `plugin_activated` (field `plugin`).
+//!
+//! [`first_frame_presented`] tells, without tracing enabled, whether a
+//! window of this process has presented its first frame: the plugin host
+//! refuses to start before that (plugins spec 4.1).
 //!
 //! Late marks: a mark recorded after [`finish`] wrote the trace is
 //! appended to the same sink as one more `mark` line at once (at most
@@ -41,6 +47,7 @@
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -145,25 +152,27 @@ fn with_state(f: impl FnOnce(&mut State)) {
 /// [`finish`] before it ran; appended to the sink at once after it.
 fn record(mark: Mark, once: bool) {
     let Some(t) = TRACER.get() else { return };
-    let line = {
-        let mut st = t.state.lock().unwrap_or_else(|p| p.into_inner());
-        if once && st.marks.iter().any(|m| m.name == mark.name) {
-            return;
-        }
-        if !st.finished {
-            st.marks.push(mark);
-            return;
-        }
-        if st.late >= MAX_LATE_MARKS {
-            return;
-        }
-        st.late += 1;
-        let mut line = String::with_capacity(96);
-        render_mark(&mut line, &mark, st.anchor, t.init);
+    let mut st = t.state.lock().unwrap_or_else(|p| p.into_inner());
+    if once && st.marks.iter().any(|m| m.name == mark.name) {
+        return;
+    }
+    if !st.finished {
         st.marks.push(mark);
-        line
-    };
+        return;
+    }
+    if st.late >= MAX_LATE_MARKS {
+        return;
+    }
+    st.late += 1;
+    let mut line = String::with_capacity(96);
+    render_mark(&mut line, &mark, st.anchor, t.init);
+    st.marks.push(mark);
+    // Written under the lock, after `finish` wrote the file under it too:
+    // a late mark recorded while `finish` was writing (the plugin host's
+    // `plugin_index_loaded` racing the first content) used to append to a
+    // file not created yet, or be truncated away by it.
     write_sink(&t.sink, line.as_bytes(), true);
+    drop(st);
 }
 
 /// Writes `text` to the sink: the first write creates (or truncates) a
@@ -184,6 +193,27 @@ fn write_sink(sink: &TraceSink, text: &[u8], append: bool) {
     }
 }
 
+/// Set when the first `first_frame_presented` mark is recorded, whether or
+/// not tracing is enabled.
+static FIRST_FRAME: AtomicBool = AtomicBool::new(false);
+
+/// The mark the shells record when a window presented its first frame.
+pub const FIRST_FRAME_MARK: &str = "first_frame_presented";
+
+fn note(name: &str) {
+    if name == FIRST_FRAME_MARK {
+        FIRST_FRAME.store(true, Ordering::Release);
+    }
+}
+
+/// Whether a window of this process has presented its first frame (a
+/// `first_frame_presented` mark was recorded through [`mark`],
+/// [`mark_instant`] or [`mark_at`]). Work that must never run before the
+/// first frame checks this (the plugin host: `docs/specs/plugins.md` 4.1).
+pub fn first_frame_presented() -> bool {
+    FIRST_FRAME.load(Ordering::Acquire)
+}
+
 /// Records a mark now, from any thread. No-op when tracing is off.
 pub fn mark(name: &'static str) {
     mark_instant(name, Instant::now(), &[]);
@@ -197,6 +227,7 @@ pub fn mark_with(name: &'static str, fields: &[Field]) {
 /// Records a mark taken earlier (for example `main` before the command
 /// line was parsed).
 pub fn mark_instant(name: &'static str, at: Instant, fields: &[Field]) {
+    note(name);
     record(
         Mark {
             name,
@@ -224,6 +255,7 @@ pub fn mark_once(name: &'static str) {
 /// the trace clock, with the source named (`wp_presentation`, `dxgi`,
 /// `swap` when no feedback exists).
 pub fn mark_at(name: &'static str, t_ns: u64, source: &'static str) {
+    note(name);
     record(
         Mark {
             name,
@@ -256,16 +288,16 @@ pub fn set_info(key: &'static str, value: impl Into<String>) {
 /// marks recorded afterwards are appended one line each (module docs).
 pub fn finish() {
     let Some(t) = TRACER.get() else { return };
-    let text = {
-        let mut st = t.state.lock().unwrap_or_else(|p| p.into_inner());
-        if st.finished {
-            return;
-        }
-        st.finished = true;
-        let t0 = t0_from_env().map(|ns| (ns, "env")).or_else(process_start);
-        render(&st, t.init, t0, &os_name(), power_profile().as_deref())
-    };
+    let mut st = t.state.lock().unwrap_or_else(|p| p.into_inner());
+    if st.finished {
+        return;
+    }
+    st.finished = true;
+    let t0 = t0_from_env().map(|ns| (ns, "env")).or_else(process_start);
+    let text = render(&st, t.init, t0, &os_name(), power_profile().as_deref());
+    // Under the lock: no late mark is appended before this file exists.
     write_sink(&t.sink, text.as_bytes(), false);
+    drop(st);
 }
 
 /// Parses the harness's t0 (decimal ns).

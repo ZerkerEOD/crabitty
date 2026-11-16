@@ -1,0 +1,19 @@
+manifest = 1
+id = "dev.example.hello-go"
+name = "Hello (Go)"
+version = "0.1.0"
+api = "1.0.0-draft.1"
+kind = "component"
+description = "Says hello."
+publisher = "Example"
+license = "Apache-2.0"
+activation = ["onCommand:greet"]
+capabilities = ["ui.notify"]
+
+[entry]
+component = "plugin.wasm"
+
+[[actions]]
+name = "greet"
+title = "Say Hello"
+argument = "optional"

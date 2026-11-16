@@ -64,6 +64,48 @@ pub struct GlyphInstance {
     pub format: u16,
 }
 
+/// An image quad (inline images; inline-images spec 8.3). 48 bytes.
+///
+/// Samples its texture bilinearly between texel centres, clamped to the
+/// texels the source rectangle touches (soft.rs "Semantics").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+#[repr(C)]
+pub struct ImageInstance {
+    /// Destination `x, y, width, height` in physical pixels.
+    pub rect: [f32; 4],
+    /// Source `x, y, width, height` in texels of the texture (fractional
+    /// after clipping); must lie inside the texture.
+    pub uv: [f32; 4],
+    /// The image texture ([`ImageTextureDesc::id`]).
+    pub texture: u32,
+    /// Opacity multiplier, 0..=1.
+    pub alpha: f32,
+    /// Zero.
+    pub pad: [u32; 2],
+}
+
+/// An image texture the backend creates: premultiplied sRGB RGBA8, sampled
+/// as stored (like `AtlasFormat::Rgba8Premul`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ImageTextureDesc {
+    /// Texture id, unique among live image textures. Ids of freed textures
+    /// may be reused after the frame that frees them.
+    pub id: u32,
+    /// Width in texels, 1 ..= 4096.
+    pub width: u32,
+    /// Height in texels, 1 ..= 4096.
+    pub height: u32,
+}
+
+/// The texels of a whole image texture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageUpload<'a> {
+    /// Texture id.
+    pub id: u32,
+    /// `width * height * 4` bytes, rows top to bottom.
+    pub data: &'a [u8],
+}
+
 /// Pixel format of an atlas page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AtlasFormat {
@@ -110,20 +152,29 @@ pub struct AtlasUpload<'a> {
     pub data: &'a [u8],
 }
 
-/// One drawing pass: rectangles below the glyphs, the glyphs, then
-/// rectangles above them. Passes are drawn in order.
+/// One drawing pass: images under the backgrounds, rectangles below the
+/// glyphs, images under the text, the glyphs, rectangles above them, then
+/// images over everything. Passes are drawn in order.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pass<'a> {
+    /// Images with a z-index below `i32::MIN / 2` (under non-default cell
+    /// backgrounds; inline-images spec 5).
+    pub images_under: &'a [ImageInstance],
     /// Backgrounds, selection, block cursor.
     pub below: &'a [RectInstance],
+    /// Images with a negative z-index from `i32::MIN / 2` (above
+    /// backgrounds, under text).
+    pub images_mid: &'a [ImageInstance],
     /// Glyphs.
     pub glyphs: &'a [GlyphInstance],
     /// Underlines, strike-through, overline, bar/underline/hollow cursor.
     pub above: &'a [RectInstance],
+    /// Images with a z-index of 0 or more (over text).
+    pub images_over: &'a [ImageInstance],
 }
 
 /// Everything a backend needs for one frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Frame<'a> {
     /// Target size in physical pixels.
     pub size: [u32; 2],
@@ -140,6 +191,12 @@ pub struct Frame<'a> {
     /// Passes: `[grid, overlay]` in Phase 2 (overlay = IME pre-edit and the
     /// config error banner).
     pub passes: &'a [Pass<'a>],
+    /// Image textures to delete, first (inline images).
+    pub image_frees: &'a [u32],
+    /// Image textures to create, after the frees.
+    pub image_textures: &'a [ImageTextureDesc],
+    /// Whole-texture uploads to image textures, after the creates.
+    pub image_uploads: &'a [ImageUpload<'a>],
 }
 
 #[cfg(test)]
@@ -152,5 +209,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<GlyphInstance>(), 32);
         assert_eq!(std::mem::align_of::<RectInstance>(), 4);
         assert_eq!(std::mem::align_of::<GlyphInstance>(), 4);
+        assert_eq!(std::mem::size_of::<ImageInstance>(), 48);
+        assert_eq!(std::mem::align_of::<ImageInstance>(), 4);
     }
 }

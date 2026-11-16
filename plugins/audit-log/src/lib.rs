@@ -1,0 +1,38 @@
+//! The audit log (owner spec 5.7 "Audit and logging"; plugins spec 12.2).
+//! `FORMAT.md` next to this crate's manifest is the record format; this
+//! library is its reference implementation.
+//!
+//! - [`record`]: records as lines (writing, strict parsing).
+//! - [`chain`]: the hash chain and checkpoint signatures.
+//! - [`store`]: file access inside the plugin's data directory.
+//! - [`log`]: the append-only writer (rotation, checkpoints, retention,
+//!   gaps, crash recovery, fsync policy).
+//! - [`verify`]: the offline verifier.
+//! - [`redact`]: redaction before anything is written.
+//! - [`cast`]: asciicast v2 session recordings.
+//! - [`keys`]: the signing key behind a small trait (keychain or memory).
+//! - [`wit`]: the WIT types this plugin exchanges over the service RPC.
+//! - [`recorder`]: events in, records out (no RPC; the flood and torn-write
+//!   tests drive it directly).
+//! - [`service`]: the RPC side and the UI.
+
+#![forbid(unsafe_code)]
+
+pub mod cast;
+pub mod chain;
+pub mod clock;
+#[doc(hidden)]
+pub mod fuzz;
+pub mod keys;
+pub mod log;
+pub mod record;
+pub mod recorder;
+pub mod redact;
+pub mod service;
+pub mod settings;
+pub mod store;
+pub mod verify;
+pub mod wit;
+
+/// This plugin's version, written into `session` records.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

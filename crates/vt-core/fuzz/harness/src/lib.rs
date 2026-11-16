@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 pub mod check;
+pub mod graphics;
 pub mod grid_ops;
 pub mod input;
 pub mod osc;
@@ -37,6 +38,7 @@ pub const TARGETS: &[(&str, Target)] = &[
     ("reflow", reflow::run),
     ("restore", restore::run),
     ("input", input::run),
+    ("graphics", graphics::run),
 ];
 
 /// Runs the named target; `false` if no such target.

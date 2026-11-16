@@ -1,0 +1,125 @@
+package hermitty:plugin@1.0.0-draft.1;
+
+/// Per-plugin storage under the plugin's own data directory (spec 6.7). WASI
+/// filesystem access is not granted: this is the only filesystem a component
+/// sees, besides files the user picked (`files`).
+interface storage {
+    use types.{error};
+
+    /// Value for a key. Keys are 1 to 256 bytes. Capability: none.
+    get: func(key: string) -> result<option<list<u8>>, error>;
+    /// Stores a value (at most 64 KiB). Writes are atomic per key.
+    /// Capability: none. Fails with `quota` when the plugin's store (default
+    /// 16 MiB including files) is full.
+    set: func(key: string, value: list<u8>) -> result<_, error>;
+    /// Removes a key. Capability: none.
+    delete: func(key: string) -> result<_, error>;
+    /// Keys starting with `prefix`, sorted, at most 10000. Capability: none.
+    keys: func(prefix: string) -> result<list<string>, error>;
+
+    /// Reads a file of the plugin's directory. `path` is relative, `/`
+    /// separated, without `.`, `..`, empty or hidden components; at most 8 MiB
+    /// per read. Capability: none.
+    read-file: func(path: string) -> result<list<u8>, error>;
+    /// Writes (replaces atomically) a file of the plugin's directory, creating
+    /// parent directories. Capability: none.
+    write-file: func(path: string, contents: list<u8>) -> result<_, error>;
+    /// Appends to a file (log-style). Capability: none.
+    append-file: func(path: string, contents: list<u8>) -> result<_, error>;
+    /// Deletes a file or an empty directory. Capability: none.
+    remove: func(path: string) -> result<_, error>;
+    /// Names in a directory of the plugin's directory (`""` = its root).
+    list-dir: func(path: string) -> result<list<string>, error>;
+}
+
+/// Files the user chose in a file dialog (`ui.choose-file`). A handle is valid
+/// for this session only and only for this plugin.
+interface files {
+    use types.{error};
+
+    /// Reads the whole file (at most 64 MiB). Capability: `ui.file-dialog`.
+    read: func(handle: u64) -> result<list<u8>, error>;
+    /// Replaces the file atomically. Capability: `ui.file-dialog`.
+    write: func(handle: u64, contents: list<u8>) -> result<_, error>;
+}
+
+/// Secrets in the OS keychain (Secret Service on Linux, Credential Manager on
+/// Windows), scoped to this plugin: names are stored under the plugin's id and
+/// one plugin can never read another's (spec 6.8).
+interface secrets {
+    use types.{error};
+
+    /// Capability: `secrets`. Names are 1 to 128 bytes; values at most 8 KiB.
+    get: func(name: string) -> result<option<string>, error>;
+    /// Capability: `secrets`.
+    set: func(name: string, value: string) -> result<_, error>;
+    /// Capability: `secrets`.
+    delete: func(name: string) -> result<_, error>;
+}
+
+/// Host-mediated HTTPS (spec 6.9). Off unless the manifest declares
+/// `net:<pattern>` and the user granted it. The host resolves, checks the
+/// pattern, refuses private and loopback addresses unless the pattern names
+/// them, and applies TLS with the system roots. No sockets are ever given to a
+/// component.
+interface net {
+    use types.{error, key-value};
+
+    /// A request. `url` must be `https://` (or `http://` for an explicitly
+    /// declared loopback pattern).
+    record request {
+        method: string,
+        url: string,
+        headers: list<key-value>,
+        /// At most 8 MiB.
+        body: list<u8>,
+        /// At most 60000; the host's default is 15000.
+        timeout-ms: option<u32>,
+    }
+
+    /// A response. Bodies over 8 MiB fail with `invalid`.
+    record response {
+        status: u16,
+        headers: list<key-value>,
+        body: list<u8>,
+    }
+
+    /// Performs one request on the plugin's worker thread (the plugin blocks; the
+    /// UI never does). Redirects are followed only to URLs that also match.
+    /// Capability: `net:<pattern>` matching the URL.
+    fetch: func(request: request) -> result<response, error>;
+}
+
+/// The clipboard (spec 6.8).
+interface clipboard {
+    use types.{error};
+
+    /// Puts text on the clipboard (at most 1 MiB). Capability: `clipboard.write`.
+    write-text: func(text: string) -> result<_, error>;
+    /// Reads the clipboard. Capability: `clipboard.read` (asks the user at first
+    /// use in each session).
+    read-text: func() -> result<string, error>;
+}
+
+/// Host-driven timers: plugins never need threads of their own (ADR 0103).
+interface timers {
+    use types.{error};
+
+    /// Starts a timer firing `guest.on-timer(id)` after `delay-ms` (at least
+    /// 100), and then every `delay-ms` if `repeat`. At most 16 per plugin.
+    /// Capability: none.
+    start: func(delay-ms: u32, repeat: bool) -> result<u64, error>;
+    /// Stops a timer. Capability: none.
+    cancel: func(id: u64);
+}
+
+/// This plugin's settings (declared in the manifest's `[settings]`; stored in
+/// the user's config file under `[plugin."<id>"]`; edited on the settings
+/// screen). Values arrive as TOML text of the declared type.
+interface settings {
+    use types.{error, key-value};
+
+    /// Every declared setting with its effective value (default or user's).
+    /// Capability: none.
+    get-all: func() -> result<list<key-value>, error>;
+}

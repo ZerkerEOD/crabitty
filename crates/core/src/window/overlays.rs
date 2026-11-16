@@ -47,6 +47,28 @@ impl TerminalWindow {
     /// Overlay items for the frame: the search bars of the visible panes,
     /// then the palette on top.
     pub(super) fn overlay_items(&self) -> Vec<ChromeItem> {
+        // Jobs indicators under the search bars and the palette
+        // (background-tasks spec 7.3).
+        let mut out = self.job_chip_items();
+        out.extend(self.search_and_palette_items());
+        // The high-risk indicator when there is no strip to carry it:
+        // floating top right, drawn last (plugins spec 7.2).
+        if let Some(label) = self.plugin_ui.indicator.as_deref()
+            && self.strip_height_now() == 0
+        {
+            let g = self.renderer.geometry();
+            let (_, items) = crate::chrome::floating_indicator(
+                label,
+                g.surface.width,
+                g.surface.scale.0,
+                &|s| self.renderer.chrome_text_width(s),
+            );
+            out.extend(items);
+        }
+        out
+    }
+
+    fn search_and_palette_items(&self) -> Vec<ChromeItem> {
         let any_search = self.panes.values().any(|s| s.search.is_some());
         if self.palette.is_none() && !any_search {
             return Vec::new();
@@ -114,7 +136,11 @@ impl TerminalWindow {
     pub(super) fn open_palette(&mut self, host: &mut dyn Host, mode: PaletteMode) {
         self.close_palette(host, false);
         let mut palette = Palette::new(mode);
-        let tabs = self.tab_entries();
+        let tabs = match mode {
+            PaletteMode::Parked => self.parked_entries(),
+            PaletteMode::Jobs => self.job_entries(),
+            _ => self.tab_entries(),
+        };
         let entries = self
             .registry
             .palette_entries(mode, Some(&self.keymap), &tabs);
@@ -148,12 +174,20 @@ impl TerminalWindow {
             if p.previewing && !keep_preview {
                 self.restore_colors();
             }
+            // A plugin prompt closed without an answer.
+            if let Some((plugin, prompt)) = p.palette.plugin_prompt_id() {
+                let plugin = plugin.to_owned();
+                self.plugin_ui_event(&plugin, crate::plugins::UiEvent::Cancelled(prompt));
+            }
             host.request_redraw();
         }
     }
 
     /// A key while the palette is open. Always consumed.
     pub(super) fn palette_key(&mut self, host: &mut dyn Host, key: &KeyEvent) {
+        if self.plugin_prompt_disarmed(Instant::now()) {
+            return;
+        }
         let Some(p) = self.palette.as_mut() else {
             return;
         };
@@ -163,6 +197,9 @@ impl TerminalWindow {
 
     /// Committed text (IME, paste) while the palette is open.
     pub(super) fn palette_text(&mut self, host: &mut dyn Host, text: &str) {
+        if self.plugin_prompt_disarmed(Instant::now()) {
+            return;
+        }
         let Some(p) = self.palette.as_mut() else {
             return;
         };
@@ -182,6 +219,17 @@ impl TerminalWindow {
                 let tab = self.active_tab();
                 let name = (!text.trim().is_empty()).then_some(text);
                 self.rename_tab(host, tab, name);
+            }
+            PaletteOutcome::Text(TextPrompt::Plugin { plugin, prompt, .. }, text) => {
+                // Answered: taken without the cancellation close sends.
+                self.palette = None;
+                host.request_redraw();
+                self.plugin_ui_event(&plugin, crate::plugins::UiEvent::Text(prompt, text));
+            }
+            PaletteOutcome::Picked { plugin, prompt, id } => {
+                self.palette = None;
+                host.request_redraw();
+                self.plugin_ui_event(&plugin, crate::plugins::UiEvent::Picked(prompt, id));
             }
             PaletteOutcome::Run(action) => {
                 let keep = action.id() == "set_theme";

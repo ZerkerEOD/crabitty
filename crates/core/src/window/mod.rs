@@ -23,6 +23,11 @@ mod actions;
 mod events;
 mod input;
 mod overlays;
+mod park;
+mod plugin_glue;
+#[cfg(test)]
+mod plugin_tests;
+mod plugins;
 mod services;
 #[cfg(test)]
 mod strip_tests;
@@ -192,6 +197,10 @@ struct PromptTiming {
     input: Option<Instant>,
     output: Option<Instant>,
     cwd: Option<String>,
+    /// The row of the `B` mark.
+    input_row: Option<RowId>,
+    /// The command line (B..C), once `C` arrived.
+    command: Option<String>,
 }
 
 /// One pane and everything the window keeps about it.
@@ -231,6 +240,9 @@ pub(crate) struct PaneState {
     clock: CommandClock,
     /// The pointer shape the program chose (OSC 22).
     program_pointer: Option<ProgramPointer>,
+    /// The shell's job table and the typing gate
+    /// (`docs/specs/background-tasks.md` 7).
+    jobs: crate::jobs::PaneJobs,
 }
 
 impl PaneState {
@@ -256,6 +268,7 @@ impl PaneState {
             search: None,
             clock: CommandClock::default(),
             program_pointer: None,
+            jobs: crate::jobs::PaneJobs::with_token(launch.jobs_token),
         }
     }
 
@@ -316,6 +329,8 @@ enum CloseTarget {
     /// Every tab but this one (`close_other_tabs`).
     OtherTabs(TabId),
     Window,
+    /// A parked pane (`dismiss_parked`; background-tasks spec 5).
+    Parked(PaneId),
 }
 
 /// What a [`Host::confirm`] question is about.
@@ -324,6 +339,17 @@ enum Pending {
     Close(CloseTarget),
     /// Open this link target once allowed (spec section 14.2).
     Link(String),
+    /// A plugin's yes/no prompt (plugins spec 6.6).
+    PluginConfirm {
+        plugin: String,
+        prompt: u64,
+    },
+    /// A plugin's multi-line paste, once confirmed
+    /// (`clipboard.confirm_multiline_paste`, plugins spec 6.4).
+    PluginPaste {
+        pane: PaneId,
+        text: String,
+    },
 }
 
 /// The palette while it is open.
@@ -419,6 +445,14 @@ pub struct TerminalWindow {
     profiles_seen: u64,
     palette: Option<PaletteState>,
     link: LinkState,
+    /// The plugin host as this window sees it (`plugins`).
+    plugin: plugins::WindowPlugins,
+    plugin_ui: plugin_glue::PluginUiState,
+    /// Parked panes (`docs/specs/background-tasks.md`): part of the
+    /// window's layout model, next to `tabs`.
+    tray: crate::park::Tray,
+    /// Pointer and timer state of the tray band.
+    tray_ui: park::TrayUi,
 }
 
 impl std::fmt::Debug for TerminalWindow {
@@ -497,7 +531,12 @@ impl TerminalWindow {
     /// A profile's title (user profiles: `title`; detected ones: theirs).
     fn profile_title_of(&self, profile: Option<&str>) -> Option<String> {
         let p = profile?;
-        if let Some(u) = self.config.profile.get(p) {
+        if let Some(u) = self
+            .config
+            .profile
+            .get(p)
+            .filter(|_| !p.starts_with(crate::profile::DETECTED_PREFIX))
+        {
             return u.title.clone();
         }
         self.process
@@ -515,7 +554,10 @@ impl TerminalWindow {
     ) -> Self {
         let mut registry = ActionRegistry::new();
         registry.set_dynamic(services::profile_entries(&config, &[]));
-        let (keymap, warnings) = Keymap::build_checked(&config.keybinds, &registry);
+        // No plugin host yet: bindings to plugin actions are inert until
+        // its manifest index is read (plugins spec 4.1 item 4).
+        let (keymap, warnings, _) =
+            Keymap::build_with_plugins(&config.keybinds, &registry, &[], false);
         renderer.set_highlight_colors(apply::highlight_colors(&config));
         let mut w = Self {
             id: WindowId::next(),
@@ -561,6 +603,10 @@ impl TerminalWindow {
             profiles_seen: 0,
             palette: None,
             link: LinkState::default(),
+            plugin: plugins::WindowPlugins::default(),
+            plugin_ui: plugin_glue::PluginUiState::default(),
+            tray: crate::park::Tray::default(),
+            tray_ui: park::TrayUi::default(),
             config,
         };
         if let Some(e) = warnings.first() {
@@ -662,9 +708,11 @@ impl TerminalWindow {
             process.config().know_sources(&s);
         }
         process.config().know_config(&self.config);
+        self.plugins_shutdown();
         self.process = process;
         self.themes_seen = 0;
         self.profiles_seen = 0;
+        self.plugin = plugins::WindowPlugins::default();
     }
 
     /// The state this window shares with the other windows of its
@@ -933,6 +981,8 @@ impl TerminalWindow {
             caption: self.caption,
             maximized: self.maximized,
             focused: self.focused,
+            status: self.status_chrome(),
+            indicator: self.plugin_ui.indicator.clone(),
         }
     }
 
@@ -1050,9 +1100,13 @@ impl TerminalWindow {
         self.strip_height_for(self.tabs.len())
     }
 
-    /// One tab of one pane and no strip: the Phase 2 single view.
+    /// One tab of one pane, no strip and no tray band: the Phase 2 single
+    /// view.
     fn single_view(&self) -> bool {
-        self.tabs.len() == 1 && self.tabs[0].tree.is_single() && self.strip_height_now() == 0
+        self.tabs.len() == 1
+            && self.tabs[0].tree.is_single()
+            && self.strip_height_now() == 0
+            && self.tray_height_now() == 0
     }
 
     /// Tells the shell when the strip appeared, vanished or changed
@@ -1094,11 +1148,17 @@ impl TerminalWindow {
         self.tabs.iter().position(|t| t.tree.contains(id))
     }
 
-    /// The area below the strip, physical pixels.
+    /// The area below the strip and above the tray band, physical pixels.
     fn content_bounds(&self) -> Rect {
         let g = self.renderer.geometry();
         let h = self.strip_height_now();
-        [0, h, g.surface.width, g.surface.height.saturating_sub(h)]
+        let band = self.tray_height_now();
+        [
+            0,
+            h,
+            g.surface.width,
+            g.surface.height.saturating_sub(h + band),
+        ]
     }
 
     fn layout_params(&self) -> LayoutParams {
@@ -1282,10 +1342,17 @@ impl TerminalWindow {
                 )],
             );
         }
+        // Image textures over the per-frame upload budget wait for the next
+        // frame (inline-images spec 8.4): ask for one at once.
+        let wake_at = if self.renderer.stats().image_uploads_deferred > 0 {
+            Some(outcome.wake_at.map_or(now, |w| w.min(now)))
+        } else {
+            outcome.wake_at
+        };
         Ok(RenderReport {
             drew: outcome.changed,
             first_content,
-            wake_at: outcome.wake_at,
+            wake_at,
         })
     }
 
@@ -1452,7 +1519,8 @@ impl TerminalWindow {
             .map(|(id, _)| ViewKey(id.0))
             .collect();
         self.renderer.retain_views(&keep);
-        let chrome = self.chrome_items(&layout);
+        let mut chrome = self.chrome_items(&layout);
+        chrome.extend(self.tray_chrome(now));
         (had_output, total, views, chrome)
     }
 
@@ -1535,8 +1603,11 @@ impl TerminalWindow {
     /// Terminates every pane (window closing) and writes the startup trace
     /// if it is still pending.
     pub fn shutdown(&mut self) {
+        self.plugins_shutdown();
         if !self.background.managed {
             self.process.config().stop();
+            // The only window of its process: the plugin host goes too.
+            self.process.clear_plugin_bridge();
         }
         for st in self.panes.values() {
             st.pane.terminate();

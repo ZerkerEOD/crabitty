@@ -344,6 +344,54 @@ impl<'a> Gl<'a> {
         }
     }
 
+    /// Creates a `width` by `height` RGBA8 texture holding `data` (an
+    /// inline image; nearest filtering, one level, clamped). Fails without
+    /// calling GL if `data` is not exactly `width * height * 4` bytes.
+    pub fn create_image_texture(
+        &self,
+        width: i32,
+        height: i32,
+        data: &[u8],
+    ) -> Result<Texture, String> {
+        let (internal, fmt, bpt) = TexFormat::Rgba8.gl();
+        if width <= 0 || height <= 0 || data.len() != width as usize * height as usize * bpt {
+            return Err(format!(
+                "image texture of {} bytes for {width}x{height} texels",
+                data.len()
+            ));
+        }
+        // SAFETY: context current. `data` holds exactly width * height *
+        // bpt bytes (checked above), which is what glTexImage2D reads with
+        // UNPACK_ALIGNMENT 1 and no row length or skips (set right before).
+        unsafe {
+            let tex = self.ctx.create_texture()?;
+            self.ctx.bind_texture(glow::TEXTURE_2D, Some(tex));
+            for (p, v) in [
+                (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
+                (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
+                (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+                (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+            ] {
+                self.ctx.tex_parameter_i32(glow::TEXTURE_2D, p, v as i32);
+            }
+            self.ctx
+                .tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAX_LEVEL, 0);
+            self.unpack_tight();
+            self.ctx.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                internal,
+                width,
+                height,
+                0,
+                fmt,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(data)),
+            );
+            Ok(tex)
+        }
+    }
+
     /// Writes `data` into the `rect` (`x, y, w, h` in texels) of `tex`.
     /// Fails without calling GL if `data` is not exactly `w * h` texels.
     pub fn upload(

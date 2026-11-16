@@ -175,14 +175,26 @@ impl TerminalWindow {
         trigger: Trigger,
         now: Instant,
     ) -> bool {
-        let Some(i) = self.tab_index_of_pane(id) else {
-            return false;
+        // A parked pane counts as seen while the window is focused (the
+        // tray shows it; background-tasks spec 4.3).
+        let (i, tab, title, tab_selected) = match self.tab_index_of_pane(id) {
+            Some(i) => {
+                let tab = self.tabs[i].id;
+                (
+                    Some(i),
+                    tab,
+                    self.tab_title(tab).unwrap_or_default(),
+                    i == self.active,
+                )
+            }
+            None => match self.tray.get(id) {
+                Some(t) => (None, t.from_tab, format!("parked: {}", t.title), true),
+                None => return false,
+            },
         };
-        let tab = self.tabs[i].id;
-        let title = self.tab_title(tab).unwrap_or_default();
         let visibility = Visibility {
             window_focused: self.focused,
-            tab_selected: i == self.active,
+            tab_selected,
         };
         let policy = NotifyPolicy {
             config: self.config.notifications.clone(),
@@ -201,7 +213,13 @@ impl TerminalWindow {
                 false
             }
             Decision::Drop => {
-                let marks = !matches!(trigger, Trigger::CommandFinished { .. });
+                let Some(i) = i else {
+                    return false;
+                };
+                let marks = !matches!(
+                    trigger,
+                    Trigger::CommandFinished { .. } | Trigger::Background { .. }
+                );
                 if marks && i != self.active && !self.tabs[i].bell {
                     self.tabs[i].bell = true;
                     return self.strip_height_now() > 0;
@@ -319,6 +337,21 @@ impl TerminalWindow {
 
     pub(super) fn act_on_link(&mut self, host: &mut dyn Host, decision: OpenDecision) {
         match decision {
+            // A scheme a plugin registered goes to that plugin, never to
+            // the desktop (plugins spec 4.2, `onUri`).
+            OpenDecision::Open(uri) if links::is_plugin_scheme(&uri) => {
+                let sent = self
+                    .process
+                    .with_plugin_bridge(|b| b.core_event(crate::plugins::CoreEvent::UriOpened(uri)))
+                    .is_some();
+                if !sent {
+                    self.show_banner(
+                        "Link not opened: the plugin for it is not running".to_owned(),
+                        BannerKind::Warning,
+                    );
+                    host.request_redraw();
+                }
+            }
             OpenDecision::Open(uri) => host.open_uri(&uri),
             OpenDecision::Reveal(path) => host.reveal_path(&path),
             OpenDecision::Refuse(why) => {
@@ -439,6 +472,10 @@ impl TerminalWindow {
     /// (or on the instance) is enough.
     pub fn set_prefers_dark(&mut self, prefers_dark: Option<bool>) {
         self.process.config().set_prefers_dark(prefers_dark);
+        // Plugins subscribed to `appearance` (spec 6.5).
+        if let Some(dark) = prefers_dark {
+            self.plugin_core_event(crate::plugins::CoreEvent::Appearance(dark));
+        }
     }
 
     /// `import_theme`'s answer: converts the chosen file (iTerm2, Base16 /

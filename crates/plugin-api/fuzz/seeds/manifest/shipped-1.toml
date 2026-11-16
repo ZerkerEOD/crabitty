@@ -1,0 +1,71 @@
+manifest = 1
+id = "io.zerkersec.audit-log"
+name = "Audit Log"
+version = "0.1.0"
+api = "1.0.0-draft.1"
+kind = "service"
+description = "Hash-chained per-command log from shell integration, optional session recordings, redaction before storage, export for reports."
+publisher = "Hermitty"
+license = "Apache-2.0"
+priority = "post-first-frame"
+activation = ["onStartupFinished", "onEvent:commands", "onCommand:show"]
+capabilities = [
+  "terminal.info",
+  "terminal.commands",
+  "terminal.record",
+  "secrets",
+  "ui.status",
+  "ui.panel",
+  "ui.file-dialog",
+  "ui.notify",
+]
+
+[entry]
+linux = "bin/audit-log"
+windows = "bin/audit-log.exe"
+
+[[actions]]
+name = "show"
+title = "Audit Log: Show"
+
+[[actions]]
+name = "record"
+title = "Audit Log: Record This Pane"
+
+[[actions]]
+name = "export"
+title = "Audit Log: Export Session"
+
+[[actions]]
+name = "verify"
+title = "Audit Log: Verify Chain"
+
+[[status]]
+id = "recording"
+title = "Recording indicator"
+side = "right"
+
+[[panels]]
+id = "log"
+title = "Audit Log"
+
+[[settings]]
+key = "retention_days"
+type = "integer"
+default = "90"
+min = 1
+max = 3650
+title = "Keep logs for (days)"
+
+[[settings]]
+key = "record_commands"
+type = "bool"
+default = "true"
+title = "Log commands"
+
+[[settings]]
+key = "redact_patterns"
+type = "string_list"
+default = "[]"
+title = "Extra redaction patterns"
+description = "Regular expressions; matches are replaced before anything is written."

@@ -1,0 +1,53 @@
+//! Stable replay of the `manifest` fuzz target's committed seeds and
+//! regressions (`fuzz/seeds/manifest`, `fuzz/regressions/manifest`; spec
+//! 5.6, 14.2), run in every CI run by `just fuzz-regressions`. Also writes
+//! the seeds (`--ignored write_fuzz_seeds`).
+
+mod fuzz_body;
+
+use std::path::{Path, PathBuf};
+
+fn fuzz_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz")
+}
+
+#[test]
+fn fuzz_seeds_and_regressions_replay() {
+    let mut n = 0;
+    for sub in ["seeds/manifest", "regressions/manifest"] {
+        let Ok(rd) = std::fs::read_dir(fuzz_dir().join(sub)) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let data = std::fs::read(e.path()).unwrap();
+            fuzz_body::check(&data);
+            n += 1;
+        }
+    }
+    assert!(n >= 10, "only {n} seeds under {}", fuzz_dir().display());
+}
+
+/// Regenerates the hand-written seeds (the shipped manifests are copied
+/// separately; see fuzz/README.md).
+#[test]
+#[ignore = "writes files; run by hand"]
+fn write_fuzz_seeds() {
+    let dir = fuzz_dir().join("seeds/manifest");
+    std::fs::create_dir_all(&dir).unwrap();
+    let seeds: &[(&str, &[u8])] = &[
+        ("empty.toml", b""),
+        ("minimal.toml", b"manifest = 1\nid = \"dev.example.min\"\nname = \"M\"\nversion = \"0.1.0\"\napi = \"1.0\"\nkind = \"component\"\n[entry]\ncomponent = \"m.wasm\"\n"),
+        ("newer.toml", b"manifest = 2\n"),
+        ("deep.toml", b"x = [[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]\n"),
+        ("bidi.toml", "manifest = 1\nid = \"dev.example.bidi\"\nname = \"a\u{202e}b\"\nversion = \"0.1.0\"\napi = \"1.0\"\nkind = \"component\"\n[entry]\ncomponent = \"m.wasm\"\n".as_bytes()),
+        ("paths.toml", b"manifest = 1\nid = \"dev.example.paths\"\nname = \"P\"\nversion = \"0.1.0\"\napi = \"1.0\"\nkind = \"service\"\n[entry]\nlinux = \"../bin/x\"\nwindows = \"C:\\\\x.exe\"\n"),
+        ("caps.toml", b"manifest = 1\nid = \"dev.example.caps\"\nname = \"C\"\nversion = \"0.1.0\"\napi = \"1.0.0-draft.1\"\nkind = \"component\"\ncapabilities = [\"net:https://*.example.com/api/*\", \"pane.open:ssh,mosh\", \"pty.write:any\", \"fs.read:~/x\"]\n[entry]\ncomponent = \"m.wasm\"\n[limits]\nmemory_mb = 8\ncall_timeout_ms = 50\n"),
+        ("settings.toml", b"manifest = 1\nid = \"dev.example.set\"\nname = \"S\"\nversion = \"0.1.0\"\napi = \"1.0\"\nkind = \"component\"\n[entry]\ncomponent = \"m.wasm\"\n[[settings]]\nkey = \"c\"\ntype = \"choice\"\ndefault = \"\\\"a\\\"\"\ntitle = \"C\"\nchoices = [\"a\", \"b\"]\n[[settings]]\nkey = \"n\"\ntype = \"integer\"\ndefault = \"5\"\ntitle = \"N\"\nmin = 1\nmax = 9\n"),
+    ];
+    for (name, bytes) in seeds {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+}

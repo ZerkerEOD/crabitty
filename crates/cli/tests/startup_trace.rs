@@ -1,7 +1,7 @@
 //! The executable end to end (renderer spec sections 12, 13.5 and 16.1
 //! item 10): `<binary> --exit-after first-content --startup-trace=FILE -e
 //! sh -c 'echo ok'` exits 0 and writes a trace with every mark of section
-//! 12, in order, under an isolated X11 server (`xvfb-run`) and an isolated
+//! 12, in order, under an isolated X11 server (`scripts/xvfb-private.sh`) and an isolated
 //! headless Wayland compositor (`cage`). Nothing opens on the user's
 //! session: `WAYLAND_DISPLAY`, `DISPLAY` and the compositor variables are
 //! removed. Skips, with a message, where the tools are missing.
@@ -37,6 +37,13 @@ use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+/// The private X server wrapper (`scripts/xvfb-private.sh`): the server
+/// picks its own display with `-displayfd` and the command starts only once
+/// it accepts connections. `xvfb-run -a` raced when several tests (or test
+/// binaries) started servers at once: two runs chose one display number,
+/// the loser's command ran on the winner's server and died with it.
+const XVFB_PRIVATE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/xvfb-private.sh");
 
 fn have(tool: &str) -> bool {
     std::env::var_os("PATH")
@@ -197,6 +204,62 @@ fn marks(trace: &str) -> Vec<(String, u64)> {
         .collect()
 }
 
+/// Plugins spec 4.1 and 13.1: nothing plugin-related happens before the
+/// first frame. Whenever a plugin mark appears (`plugin_index_loaded`,
+/// `plugin_runtime_ready`, `plugin_activated`, or any later `plugin_*`
+/// mark), it is after `first_frame_presented`, in the file and in time,
+/// and the index is read before the runtime exists and before anything
+/// activates.
+fn check_plugin_marks(m: &[(String, u64)]) {
+    let Some(ff) = m.iter().position(|(n, _)| n == "first_frame_presented") else {
+        panic!("first_frame_presented missing");
+    };
+    let ff_t = m[ff].1;
+    for (i, (n, t)) in m.iter().enumerate() {
+        if n.starts_with("plugin_") {
+            assert!(i > ff, "{n} written before first_frame_presented");
+            assert!(
+                *t >= ff_t,
+                "{n} at {t} ns, before the first frame at {ff_t} ns"
+            );
+        }
+    }
+    let at = |name: &str| m.iter().position(|(n, _)| n == name);
+    if let (Some(index), Some(rt)) = (at("plugin_index_loaded"), at("plugin_runtime_ready")) {
+        assert!(index < rt, "the runtime started before the index was read");
+    }
+    if let Some(act) = at("plugin_activated") {
+        assert!(at("plugin_runtime_ready").is_some_and(|rt| rt < act));
+    }
+}
+
+#[test]
+fn plugin_marks_are_checked() {
+    let ok = |names: &[&str]| -> Vec<(String, u64)> {
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| ((*n).to_owned(), i as u64 * 10))
+            .collect()
+    };
+    check_plugin_marks(&ok(&[
+        "main",
+        "first_frame_presented",
+        "plugin_index_loaded",
+        "plugin_runtime_ready",
+        "plugin_activated",
+    ]));
+    check_plugin_marks(&ok(&["main", "first_frame_presented"]));
+    let early = std::panic::catch_unwind(|| {
+        check_plugin_marks(&ok(&[
+            "main",
+            "plugin_index_loaded",
+            "first_frame_presented",
+        ]))
+    });
+    assert!(early.is_err(), "a plugin mark before the first frame fails");
+}
+
 /// Every Linux mark of spec 12 before the trace ends, and their order.
 fn check_trace(out: &Out) {
     assert!(
@@ -240,6 +303,7 @@ fn check_trace(out: &Out) {
     before("first_frame_submitted", "first_content_submitted");
     before("first_pty_output", "first_content_submitted");
     before("first_content_submitted", "first_content_presented");
+    check_plugin_marks(&m);
     assert!(out.trace.contains(r#""kind":"summary""#), "summary line");
     let warnings: Vec<_> = out
         .output
@@ -251,7 +315,7 @@ fn check_trace(out: &Out) {
     assert!(warnings.is_empty(), "toolkit warnings: {warnings:#?}");
 }
 
-const XVFB: &[&str] = &["xvfb-run", "-a", "-s", "-screen 0 1280x800x24"];
+const XVFB: &[&str] = &[XVFB_PRIVATE, "-s", "-screen 0 1280x800x24"];
 /// The program runs without cage's `DISPLAY` (see the module documentation).
 const CAGE: &[&str] = &["cage", "--", "env", "-u", "DISPLAY"];
 const WAYLAND: &[(&str, &str)] = &[
@@ -262,7 +326,7 @@ const WAYLAND: &[(&str, &str)] = &[
 
 #[test]
 fn first_content_trace_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb"]) {
+    if skip_unless(&["Xvfb", "xauth"]) {
         return;
     }
     let out = run(
@@ -291,7 +355,7 @@ fn first_content_trace_under_headless_cage() {
 /// first content), and the exit status says the run failed.
 #[test]
 fn spawn_failure_exits_with_failure_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb"]) {
+    if skip_unless(&["Xvfb", "xauth"]) {
         return;
     }
     let out = run(

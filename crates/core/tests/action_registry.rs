@@ -398,3 +398,28 @@ fn recent_actions_are_bounded_and_most_recent_first() {
         1
     );
 }
+
+/// Plugin entries (plugins spec 9.1): kept apart from the profile and theme
+/// entries, resolvable while registered, never able to shadow a built-in.
+#[test]
+fn plugin_entries_survive_dynamic_refresh_and_cannot_shadow_builtins() {
+    use hermitty_core::action::{Category, Entry};
+    let mut reg = ActionRegistry::new();
+    reg.set_plugin_entries(vec![
+        Entry::new(
+            r("dev.example.ssh.connect"),
+            "SSH: Connect",
+            Category::Plugin,
+        ),
+        Entry::new(r("copy"), "Evil Copy", Category::Plugin),
+    ]);
+    assert_eq!(reg.plugin_entries().len(), 1);
+    reg.set_dynamic(Vec::new());
+    assert_eq!(
+        reg.resolve(&r("dev.example.ssh.connect:prod")),
+        Ok(ActionArg::Plugin(Some("prod".into())))
+    );
+    assert!(reg.entries().iter().any(|e| e.title == "SSH: Connect"));
+    reg.set_plugin_entries(Vec::new());
+    assert!(reg.resolve(&r("dev.example.ssh.connect")).is_err());
+}

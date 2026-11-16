@@ -83,3 +83,10 @@ path = "fuzz_targets/input.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "graphics"
+path = "fuzz_targets/graphics.rs"
+test = false
+doc = false
+bench = false

@@ -1,0 +1,37 @@
+# cargo-fuzz project for hermitty-plugin-package (docs/specs/plugins.md 14.2).
+#
+# Kept out of the repository workspace like crates/vt-core/fuzz: it declares
+# its own workspace below, so the root `cargo` commands, `cargo deny` and
+# `just ci` never see libFuzzer. The target body is
+# `hermitty_plugin_package::archive::fuzz_check`, which the stable test
+# `crates/plugin-package/tests/archive_hostile.rs` also runs over seeds/ and
+# regressions/ in every CI run; see README.md.
+
+[package]
+name = "hermitty-plugin-package-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer
+# runtime), as in crates/vt-core/fuzz.
+libfuzzer-sys = "0.4.13"
+hermitty-plugin-package = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "archive"
+path = "fuzz_targets/archive.rs"
+test = false
+doc = false
+bench = false

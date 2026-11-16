@@ -244,6 +244,7 @@ impl Startup {
             integration_error: pc.error.map(|e| e.to_string()),
             warning,
             program,
+            jobs_token: pc.jobs_token,
         });
         Ok(pane)
     }

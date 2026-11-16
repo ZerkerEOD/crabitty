@@ -1,0 +1,34 @@
+# False-positive candidates that must stay unchanged, written for this test.
+ls -la
+git commit -m "fix token parsing" --author "Alice <a@example.com>"
+cd $PWD && make
+PWD=/home/u/src make
+mkdir -p build && cmake ..
+TOKENIZERS_PARALLELISM=false python train.py
+PASSWORD_STORE_DIR=~/.pw pass show mail
+docker login --password-stdin -u alice registry.example.com
+aws secretsmanager get-secret-value --secret-id prod/db
+gh secret list
+kubectl create secret generic app --from-file=./key
+ssh -p 2222 user@host
+git push -u origin main
+sort -u words.txt
+ps -u root
+mysql -u root -P 3306 -p app
+psql --no-password -h db app
+cat ~/.ssh/id_ed25519.pub
+grep -r password src/
+echo "enter your password:"
+openssl rand -hex 32
+export EDITOR=vim
+export PATH=$HOME/bin:$PATH
+GOOGLE_APPLICATION_CREDENTIALS=/home/u/key.json gcloud auth list
+vault kv get -field=password secret/db
+curl https://example.com/api?page=2&sort=asc
+curl -u alice https://api.example.com
+git clone https://alice@github.com/o/r.git
+ssh-keygen -t ed25519 -f ~/.ssh/id
+npm install token-utils
+python -c 'print(1)'
+skopeo inspect docker://registry.example.com/app:latest
+find . -name '*.key' -newer stamp

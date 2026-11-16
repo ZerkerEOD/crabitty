@@ -80,6 +80,18 @@ pub struct Config {
     pub links: Links,
     /// Single-instance mode. Phase 3.
     pub instance: Instance,
+    /// Parked panes and their tray (`docs/specs/background-tasks.md`).
+    /// Phase 4.
+    pub parking: Parking,
+    /// The shell jobs list (`docs/specs/background-tasks.md` section 7).
+    /// Phase 4.
+    pub jobs: Jobs,
+    /// Plugins (`docs/specs/plugins.md` section 9.3). Phase 4.
+    pub plugins: Plugins,
+    /// Each plugin's settings, `[plugin."<plugin id>"]`: the keys its
+    /// manifest declares, edited on the plugin's settings page. Tables of
+    /// plugins that are not installed are kept. Phase 4.
+    pub plugin: BTreeMap<String, crate::plugin::PluginTable>,
     /// Key chords to actions, for example `"ctrl+shift+c" = "copy"` or
     /// `"ctrl+alt+1" = "new_tab:Ubuntu"`. Merged over the built-in defaults;
     /// `"none"` removes a default binding.
@@ -110,6 +122,10 @@ impl Default for Config {
             notifications: Notifications::default(),
             links: Links::default(),
             instance: Instance::default(),
+            parking: Parking::default(),
+            jobs: Jobs::default(),
+            plugins: Plugins::default(),
+            plugin: BTreeMap::new(),
             keybinds: BTreeMap::new(),
         }
     }
@@ -825,6 +841,72 @@ impl Default for Splits {
     }
 }
 
+/// `parking.restore_replaces`: what happens to the focused pane when a
+/// parked pane is restored into its place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreReplaces {
+    /// Close it when it is an idle shell at a prompt, else park it.
+    #[default]
+    CloseIdle,
+    /// Always park it (the two panes swap places).
+    Park,
+}
+
+/// `[parking]`: parked panes and the tray.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Parking {
+    /// Show a live preview of each parked pane's last lines in the tray.
+    pub preview: bool,
+    /// Lines of preview per parked pane, 1..=20.
+    #[schemars(range(min = 1, max = 20))]
+    pub preview_rows: u16,
+    /// What restoring into the focused pane's place does with that pane:
+    /// "close_idle" closes it when it is an idle shell, else parks it;
+    /// "park" always parks it.
+    pub restore_replaces: RestoreReplaces,
+    /// Notify when a parked task finishes or its program ends.
+    pub notify: bool,
+    /// Ctrl+Z on a running command parks the pane instead of suspending
+    /// the program (needs shell integration; full-screen programs always
+    /// get the key; a second Ctrl+Z within a second suspends as usual).
+    pub ctrl_z: bool,
+}
+
+impl Default for Parking {
+    fn default() -> Self {
+        Self {
+            preview: true,
+            preview_rows: 3,
+            restore_replaces: RestoreReplaces::CloseIdle,
+            notify: true,
+            ctrl_z: false,
+        }
+    }
+}
+
+/// `[jobs]`: the shell jobs list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Jobs {
+    /// Let the shell integration report the shell's job table (bash, zsh,
+    /// fish) for the jobs indicator and the foreground/background actions.
+    pub enabled: bool,
+    /// Notify when a background job finishes while another command runs,
+    /// the pane is not focused or the window is unfocused.
+    pub notify: bool,
+}
+
+impl Default for Jobs {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            notify: true,
+        }
+    }
+}
+
 /// `search.case`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -1003,4 +1085,48 @@ pub struct Instance {
     pub mode: InstanceMode,
     /// What a second launch opens.
     pub open: InstanceOpen,
+}
+
+/// `[plugins]` (`docs/specs/plugins.md` section 9.3). Every key is live:
+/// enabling, disabling and the trust switch apply at once; the limits apply
+/// the next time a plugin activates.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Plugins {
+    /// Load plugins at all. `false` runs no plugin code, bundled ones
+    /// included; their contributions disappear.
+    pub enabled: bool,
+    /// Allow plugins without an endorsed signature ("untrusted": unsigned
+    /// or signed by a key the project has not endorsed). `false` blocks
+    /// installing them and disables installed ones.
+    pub allow_untrusted: bool,
+    /// Ids of installed plugins that are switched off.
+    pub disabled: Vec<String>,
+    /// Developer mode: load unpacked plugins from directories added with
+    /// `+plugin dev`, and reload them when their files change.
+    pub developer_mode: bool,
+    /// Base URL of the plugin registry (`https://...`). Empty: no registry,
+    /// and no network request is ever made for plugins.
+    pub registry_url: String,
+    /// Memory limit per plugin, in MiB.
+    #[schemars(range(min = 8, max = 1024))]
+    pub memory_limit_mb: u32,
+    /// Longest a plugin may run for one call before it is stopped, in
+    /// milliseconds.
+    #[schemars(range(min = 50, max = 10000))]
+    pub call_timeout_ms: u32,
+}
+
+impl Default for Plugins {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            allow_untrusted: true,
+            disabled: Vec::new(),
+            developer_mode: false,
+            registry_url: String::new(),
+            memory_limit_mb: 64,
+            call_timeout_ms: 1000,
+        }
+    }
 }

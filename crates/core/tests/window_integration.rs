@@ -599,18 +599,23 @@ fn a_tab_moves_to_a_new_window_with_its_panes() {
 }
 
 #[test]
-fn unknown_plugin_bindings_warn() {
+fn plugin_bindings_are_inert_without_a_plugin_host() {
+    // Plugins spec 4.1 item 4: until a host read its manifest index (here:
+    // never, no host), a binding to a plugin action warns about nothing
+    // and its chord does nothing (it does not reach the program). The
+    // warning once the index is read is in tests/plugins_live.rs.
     let mut c = config();
     c.keybinds.insert(
         "ctrl+shift+y".into(),
         ActionRef::parse("dev.plugin.thing").unwrap(),
     );
-    let h = Harness::with_config(40, 6, c);
-    assert!(
-        h.window
-            .banner()
-            .is_some_and(|b| b.contains("ctrl+shift+y")),
-        "{:?}",
-        h.window.banner()
+    let mut h = Harness::with_config(40, 6, c);
+    assert_eq!(h.window.banner(), None);
+    key(
+        &mut h,
+        Key::Char('y'),
+        Modifiers::CTRL | Modifiers::SHIFT,
+        "Y",
     );
+    assert!(h.written().is_empty(), "{:?}", h.written());
 }

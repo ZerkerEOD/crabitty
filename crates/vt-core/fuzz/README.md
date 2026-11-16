@@ -28,6 +28,7 @@ fuzz/
 | `grid_ops` | size, then 40 kinds of grid operation as control sequences | invariants after every operation |
 | `reflow` | size, then content and resize operations | spec 6: clamped size, cursor inside, pending wrap cleared, full damage, epoch +1, logical-line text unchanged, cursor offset unchanged after widen-and-narrow-back |
 | `restore` | a structured `SavedState` | restore never panics; an accepted state satisfies structural invariants, re-saves and restores to the same state, takes bytes and resizes |
+| `graphics` | config byte, then operations: structured and raw graphics commands, plausible (chunked) transmissions, scroll/margin/clear/screen/reset sequences, resizes, decode completions, aborts, save/restore | image limits (count, placements, memory), placements name stored images and lie on rows the grid has, graphics replies well-formed and printable, every save restores and re-saves equal (inline-images spec 11) |
 | `input` | `InputModes`, then key/mouse/focus/paste events | determinism, append-only, paste cannot inject (no ESC/C0/DEL/C1 inside the brackets), focus only with 1004, no releases in legacy mode, mouse only with tracking, default encoding drops coordinates past 223 |
 
 `grid/ops.rs` and the OSC handlers are crate-internal, so `grid_ops` and `osc`

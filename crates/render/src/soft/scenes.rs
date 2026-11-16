@@ -30,6 +30,12 @@ pub struct OwnedFrame {
     pub uploads: Vec<(u16, [u16; 4], Vec<u8>)>,
     /// Passes: below, glyphs, above.
     pub passes: Vec<OwnedPass>,
+    /// Image textures freed.
+    pub image_frees: Vec<u32>,
+    /// Image textures created.
+    pub image_textures: Vec<ImageTextureDesc>,
+    /// Image texture uploads: id, texels.
+    pub image_uploads: Vec<(u32, Vec<u8>)>,
 }
 
 /// One owned pass.
@@ -41,6 +47,12 @@ pub struct OwnedPass {
     pub glyphs: Vec<GlyphInstance>,
     /// Rectangles above the glyphs.
     pub above: Vec<RectInstance>,
+    /// Images under the backgrounds.
+    pub images_under: Vec<ImageInstance>,
+    /// Images under the text.
+    pub images_mid: Vec<ImageInstance>,
+    /// Images over everything.
+    pub images_over: Vec<ImageInstance>,
 }
 
 impl OwnedFrame {
@@ -59,10 +71,18 @@ impl OwnedFrame {
             .passes
             .iter()
             .map(|p| Pass {
+                images_under: &p.images_under,
                 below: &p.below,
+                images_mid: &p.images_mid,
                 glyphs: &p.glyphs,
                 above: &p.above,
+                images_over: &p.images_over,
             })
+            .collect();
+        let image_uploads: Vec<ImageUpload<'_>> = self
+            .image_uploads
+            .iter()
+            .map(|(id, data)| ImageUpload { id: *id, data })
             .collect();
         let frame = Frame {
             size: self.size,
@@ -71,6 +91,9 @@ impl OwnedFrame {
             new_pages: &self.new_pages,
             uploads: &uploads,
             passes: &passes,
+            image_frees: &self.image_frees,
+            image_textures: &self.image_textures,
+            image_uploads: &image_uploads,
         };
         f(&frame)
     }
@@ -338,6 +361,7 @@ pub fn glyphs() -> Scene {
         below,
         glyphs: gl,
         above: vec![],
+        ..Default::default()
     }];
     Scene {
         name: "glyphs",
@@ -362,6 +386,7 @@ pub fn color_glyphs() -> Scene {
         below: vec![rect(80.0, 30.0, 48.0, 34.0, [20, 20, 20, 255])],
         glyphs: gl,
         above: vec![],
+        ..Default::default()
     }];
     Scene {
         name: "color_glyphs",
@@ -401,6 +426,7 @@ pub fn cursor() -> Scene {
             ),
             rect(64.0, 46.75, 8.0, 1.25, cur),
         ],
+        ..Default::default()
     }];
     Scene {
         name: "cursor",
@@ -459,6 +485,7 @@ pub fn underlines() -> Scene {
         below: vec![],
         glyphs: gl,
         above,
+        ..Default::default()
     }];
     Scene {
         name: "underlines",
@@ -515,6 +542,7 @@ pub fn fractional() -> Scene {
         below,
         glyphs: gl,
         above,
+        ..Default::default()
     }];
     Scene {
         name: "fractional",
@@ -546,6 +574,7 @@ pub fn overlay() -> Scene {
             glyph(32.0, 20.0, 16.0, 16.0, EMOJI, [0, 0, 0, 255]),
         ],
         above: vec![rect(24.0, 37.0, 24.0, 1.0, [255, 255, 0, 255])],
+        ..Default::default()
     };
     f.passes = vec![grid, overlay];
     Scene {
@@ -607,6 +636,7 @@ pub fn atlas_updates() -> Scene {
             ],
             ..OwnedPass::default()
         }],
+        ..OwnedFrame::default()
     };
     let f3 = OwnedFrame {
         size: [W, H],
@@ -623,6 +653,7 @@ pub fn atlas_updates() -> Scene {
             glyphs: vec![glyph(40.0, 40.0, 8.0, 16.0, RING, [255, 128, 0, 255])],
             ..OwnedPass::default()
         }],
+        ..OwnedFrame::default()
     };
     Scene {
         name: "atlas_updates",
@@ -630,9 +661,124 @@ pub fn atlas_updates() -> Scene {
     }
 }
 
+/// Premultiplied RGBA texels of a `w` x `h` test image: a colour gradient
+/// with a checker of alpha, so bilinear filtering and blending both show.
+pub fn image_texels(w: u32, h: u32) -> Vec<u8> {
+    let mut v = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let a = if (x / 2 + y / 2) % 3 == 0 { 128 } else { 255 };
+            let r = (x * 255 / w.max(2).saturating_sub(1).max(1)) as u8;
+            let g = (y * 255 / h.max(2).saturating_sub(1).max(1)) as u8;
+            v.extend_from_slice(&pm(r, g, 255 - r / 2, a));
+        }
+    }
+    v
+}
+
+/// An image quad.
+pub fn image(rect: [f32; 4], uv: [f32; 4], texture: u32, alpha: f32) -> ImageInstance {
+    ImageInstance {
+        rect,
+        uv,
+        texture,
+        alpha,
+        pad: [0; 2],
+    }
+}
+
+/// Inline images in the three layers (inline-images spec 8.3): under a
+/// cell background, between backgrounds and text, over text; scaled up,
+/// scaled down, a fractional source rectangle, half opacity.
+fn images() -> Scene {
+    let mut f = base(BG);
+    f.image_textures = vec![
+        ImageTextureDesc {
+            id: 1,
+            width: 8,
+            height: 8,
+        },
+        ImageTextureDesc {
+            id: 7,
+            width: 32,
+            height: 16,
+        },
+    ];
+    f.image_uploads = vec![(1, image_texels(8, 8)), (7, image_texels(32, 16))];
+    f.passes = vec![OwnedPass {
+        images_under: vec![image([4.0, 4.0, 24.0, 24.0], [0.0, 0.0, 8.0, 8.0], 1, 1.0)],
+        below: vec![rect(16.0, 16.0, 24.0, 24.0, [90, 20, 20, 255])],
+        images_mid: vec![
+            image([44.0, 4.0, 40.0, 40.0], [0.0, 0.0, 8.0, 8.0], 1, 1.0),
+            image([88.0, 4.0, 8.0, 4.0], [0.0, 0.0, 32.0, 16.0], 7, 1.0),
+        ],
+        glyphs: vec![
+            glyph(48.0, 8.0, 8.0, 16.0, LETTER, [255, 255, 255, 255]),
+            glyph(100.0, 30.0, 8.0, 16.0, RING, [255, 255, 0, 255]),
+        ],
+        above: vec![rect(44.0, 46.0, 40.0, 2.0, [0, 200, 0, 255])],
+        images_over: vec![
+            image([96.0, 24.0, 27.5, 33.25], [2.5, 1.25, 13.0, 9.5], 7, 1.0),
+            image([4.0, 36.0, 32.0, 24.0], [0.0, 0.0, 8.0, 8.0], 1, 0.5),
+        ],
+    }];
+    Scene {
+        name: "images",
+        frames: vec![f],
+    }
+}
+
+/// Image textures freed, re-created under a reused id and uploaded again
+/// across frames.
+fn image_updates() -> Scene {
+    let mut f1 = base(BG);
+    f1.image_textures = vec![ImageTextureDesc {
+        id: 3,
+        width: 8,
+        height: 8,
+    }];
+    f1.image_uploads = vec![(3, image_texels(8, 8))];
+    f1.passes = vec![OwnedPass {
+        images_over: vec![image([0.0, 0.0, 16.0, 16.0], [0.0, 0.0, 8.0, 8.0], 3, 1.0)],
+        ..OwnedPass::default()
+    }];
+    let f2 = OwnedFrame {
+        size: [W, H],
+        clear: BG,
+        image_frees: vec![3],
+        image_textures: vec![ImageTextureDesc {
+            id: 3,
+            width: 4,
+            height: 2,
+        }],
+        image_uploads: vec![(
+            3,
+            [255, 0, 0, 255]
+                .repeat(4)
+                .into_iter()
+                .chain([0, 0, 255, 255].repeat(4))
+                .collect(),
+        )],
+        passes: vec![OwnedPass {
+            images_over: vec![
+                image([20.0, 0.0, 40.0, 20.0], [0.0, 0.0, 4.0, 2.0], 3, 1.0),
+                image([64.0, 0.0, 40.0, 20.0], [1.0, 0.0, 2.0, 2.0], 3, 1.0),
+            ],
+            ..OwnedPass::default()
+        }],
+        ..OwnedFrame::default()
+    };
+    Scene {
+        name: "image_updates",
+        frames: vec![f1, f2],
+    }
+}
+
 /// Every golden scene.
 pub fn all() -> Vec<Scene> {
     vec![
+        images(),
+        image_updates(),
         rects(),
         glyphs(),
         color_glyphs(),
@@ -652,6 +798,14 @@ pub fn all() -> Vec<Scene> {
             "transparent_strip",
             include_bytes!("recorded/transparent_strip.frame"),
         ),
+        recorded(
+            "status_strip",
+            include_bytes!("recorded/status_strip.frame"),
+        ),
+        recorded(
+            "indicator_floating",
+            include_bytes!("recorded/indicator_floating.frame"),
+        ),
     ]
 }
 
@@ -660,7 +814,7 @@ pub fn all() -> Vec<Scene> {
 /// with the generated test fonts (`crates/render/src/scene/record.rs`,
 /// which checks that the committed files are current) and are stored with
 /// [`encode_frame`], so the GPU harnesses compare them without fonts.
-pub const RECORDED: [&str; 8] = [
+pub const RECORDED: [&str; 10] = [
     "two_panes",
     "split_2x2",
     "tab_strip",
@@ -669,6 +823,8 @@ pub const RECORDED: [&str; 8] = [
     "search_bar",
     "opacity",
     "transparent_strip",
+    "status_strip",
+    "indicator_floating",
 ];
 
 fn recorded(name: &'static str, bytes: &[u8]) -> Scene {
@@ -830,6 +986,7 @@ pub fn decode_frame(bytes: &[u8]) -> Option<OwnedFrame> {
                 below,
                 glyphs,
                 above,
+                ..Default::default()
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -840,6 +997,7 @@ pub fn decode_frame(bytes: &[u8]) -> Option<OwnedFrame> {
         new_pages,
         uploads,
         passes,
+        ..Default::default()
     })
 }
 

@@ -1,7 +1,7 @@
 //! Window smoke tests (renderer spec sections 13.4 and 13.5), each in an
 //! isolated display so nothing opens on the user's session:
 //!
-//! - X11: `xvfb-run` (a private Xvfb server; Mesa llvmpipe);
+//! - X11: `scripts/xvfb-private.sh` (a private Xvfb server; Mesa llvmpipe);
 //! - Wayland: `cage` with `WLR_BACKENDS=headless` (a private wlroots
 //!   compositor without outputs on any real screen).
 //!
@@ -43,6 +43,13 @@ use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+/// The private X server wrapper (`scripts/xvfb-private.sh`): the server
+/// picks its own display with `-displayfd` and the command starts only once
+/// it accepts connections. `xvfb-run -a` raced when several tests (or test
+/// binaries) started servers at once: two runs chose one display number,
+/// the loser's command ran on the winner's server and died with it.
+const XVFB_PRIVATE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/xvfb-private.sh");
 
 /// The child: opens the window and runs the plan from the environment.
 #[test]
@@ -133,8 +140,9 @@ impl Run {
     }
 }
 
-/// One display at a time: `xvfb-run -a` picks its display number racily,
-/// so two concurrent runs can share one server and kill each other's.
+/// One display at a time within this binary: each run starts a whole GTK
+/// process with llvmpipe, and parallel runs only add load (the display
+/// race of `xvfb-run -a` is gone with [`XVFB_PRIVATE`]).
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// A private directory (mode 0700) for one run, under `/tmp` itself rather
@@ -150,7 +158,7 @@ fn scratch(name: &str) -> PathBuf {
     d
 }
 
-const XVFB: &[&str] = &["xvfb-run", "-a", "-s", "-screen 0 1280x800x24"];
+const XVFB: &[&str] = &[XVFB_PRIVATE, "-s", "-screen 0 1280x800x24"];
 /// The child runs without cage's `DISPLAY` (see the module documentation).
 ///
 /// cage itself keeps its Wayland socket in the runtime directory it was
@@ -189,6 +197,18 @@ fn wayland_env() -> Vec<(&'static str, String)> {
 
 /// Runs `wrapper... <this test binary> smoke_child` with `env`.
 fn run_child(name: &str, wrapper: &[&str], env: &[(&str, String)]) -> Run {
+    run_child_prepared(name, wrapper, env, &|_| Vec::new())
+}
+
+/// [`run_child`] with `prepare(dir)` run in the fresh scratch directory
+/// before the child starts; it returns extra environment variables (which
+/// may replace `SMOKE_CONFIG`).
+fn run_child_prepared(
+    name: &str,
+    wrapper: &[&str],
+    env: &[(&str, String)],
+    prepare: &dyn Fn(&Path) -> Vec<(&'static str, String)>,
+) -> Run {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = scratch(name);
     let config = dir.join("config.toml");
@@ -212,6 +232,10 @@ fn run_child(name: &str, wrapper: &[&str], env: &[(&str, String)]) -> Run {
         "HYPRLAND_INSTANCE_SIGNATURE",
         "SWAYSOCK",
         "XAUTHORITY",
+        // Never the user's agent (the bundled SSH manager's programs
+        // would be handed it).
+        "SSH_AUTH_SOCK",
+        "SSH_AGENT_PID",
         "GDK_BACKEND",
         "XDG_SESSION_TYPE",
         "GSK_RENDERER",
@@ -263,6 +287,9 @@ fn run_child(name: &str, wrapper: &[&str], env: &[(&str, String)]) -> Run {
         cmd.env("SMOKE_SHOTS", d);
     }
     for (k, v) in env {
+        cmd.env(k, v);
+    }
+    for (k, v) in prepare(&dir) {
         cmd.env(k, v);
     }
     let mut child = cmd.spawn().expect("spawn the display wrapper");
@@ -322,8 +349,28 @@ fn toolkit_warnings(output: &str, wayland: bool) -> Vec<&str> {
             (l.contains("-WARNING **") || l.contains("-CRITICAL **") || l.contains("-ERROR **"))
                 && !l.starts_with("00:")
                 && !(!wayland && gtk_x11_popover_warning(l))
+                && !(wayland && gtk_wayland_popup_presented_warning(l))
         })
         .collect()
+}
+
+/// GDK's warning when a popup surface (a `GtkPopoverMenu`) and its
+/// toplevel, which share one frame clock, both commit in the same frame and
+/// the compositor presents them on different refresh cycles: GDK records
+/// the frame's presentation time from the first `wp_presentation_feedback`
+/// and warns when the second, for the other surface, reports a time about
+/// one refresh later. Observed under headless cage (wlroots, GTK 4.24.1) in
+/// 2 of 12 runs of the daily scenario, both while a popover was mapped
+/// (the client protocol log shows the two feedbacks, for the window's
+/// `wl_surface` and the popup's, about 17 ms apart). Our code
+/// never reports a presentation (GDK calls `gdk_frame_timings_presented`
+/// itself; the shell only reads frame timings), so this is a toolkit and
+/// compositor artefact. Accepted under Wayland only, and only this line.
+fn gtk_wayland_popup_presented_warning(line: &str) -> bool {
+    line.contains("Gdk-WARNING **")
+        && line.contains(
+            "Duplicate call to gdk_frame_timings_presented() with different values: presentation time is",
+        )
 }
 
 /// GTK's own warning when a popover first appears on X11 without a
@@ -448,7 +495,7 @@ fn check_shell(run: &Run, wayland: bool) {
 
 #[test]
 fn shell_session_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "xprop", "sh"]) {
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "xprop", "sh"]) {
         return;
     }
     let mut env = x11_env();
@@ -513,7 +560,7 @@ fn app(name: &str, wayland: bool) {
     let tools: &[&str] = if wayland {
         &["cage", "wlr-randr"]
     } else {
-        &["xvfb-run", "Xvfb", "xdotool"]
+        &["Xvfb", "xauth", "xdotool"]
     };
     if skip_unless(tools) || skip_unless(&[name]) || (wayland && cage_cannot_change_outputs()) {
         return;
@@ -596,7 +643,7 @@ fn check_spawn_fail(run: &Run) {
 
 #[test]
 fn spawn_failure_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "xdotool"]) {
+    if skip_unless(&["Xvfb", "xauth", "xdotool"]) {
         return;
     }
     let mut env = x11_env();
@@ -608,7 +655,7 @@ fn spawn_failure_under_xvfb() {
 /// core context: GTK falls back to GLX on X11 when EGL is disabled.
 #[test]
 fn spawn_failure_under_xvfb_glx() {
-    if skip_unless(&["xvfb-run", "Xvfb", "xdotool"]) {
+    if skip_unless(&["Xvfb", "xauth", "xdotool"]) {
         return;
     }
     let mut env = x11_env();
@@ -765,7 +812,7 @@ fn check_daily(run: &Run, drawn: bool) {
 
 #[test]
 fn daily_driver_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "sh", "sleep"]) {
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "sh", "sleep"]) {
         return;
     }
     let mut env = x11_env();
@@ -779,7 +826,7 @@ fn daily_driver_under_xvfb() {
 /// pointer events.
 #[test]
 fn daily_driver_drawn_caption_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "sh", "sleep"]) {
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "sh", "sleep"]) {
         return;
     }
     let mut env = x11_env();
@@ -815,6 +862,92 @@ fn daily_driver_under_headless_cage() {
     for request in ["set_minimized(", "set_maximized("] {
         assert!(out.contains(request), "xdg_toplevel.{request}) not sent");
     }
+}
+
+/// Writes the image escape the images scenario `cat`s: a solid
+/// `IMAGE_W` x `IMAGE_H` RGBA image in the colour the scenario looks for,
+/// transmitted and displayed (`a=T`) in 4096-byte chunks, quiet.
+fn write_image_escape(dir: &Path) -> Vec<(&'static str, String)> {
+    const IMAGE_W: u32 = 96;
+    const IMAGE_H: u32 = 64;
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let px: Vec<u8> = [17u8, 233, 211, 255].repeat((IMAGE_W * IMAGE_H) as usize);
+    let mut enc = Vec::new();
+    for c in px.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            enc.push(if i <= c.len() {
+                T[(n >> (18 - 6 * i) & 63) as usize]
+            } else {
+                b'='
+            });
+        }
+    }
+    let chunks: Vec<&[u8]> = enc.chunks(4096).collect();
+    let mut out = Vec::new();
+    for (i, c) in chunks.iter().enumerate() {
+        let more = u8::from(i + 1 < chunks.len());
+        if i == 0 {
+            out.extend_from_slice(
+                format!("\x1b_Ga=T,f=32,s={IMAGE_W},v={IMAGE_H},q=2,m={more};").as_bytes(),
+            );
+        } else {
+            out.extend_from_slice(format!("\x1b_Gm={more};").as_bytes());
+        }
+        out.extend_from_slice(c);
+        out.extend_from_slice(b"\x1b\\");
+    }
+    let path = dir.join("home").join("image.apc");
+    std::fs::write(&path, out).expect("image escape");
+    vec![
+        ("SMOKE_IMAGE", path.display().to_string()),
+        ("SMOKE_IMAGE_SIZE", format!("{IMAGE_W}x{IMAGE_H}")),
+    ]
+}
+
+/// The images scenario's checks (inline-images spec 11).
+fn check_images(run: &Run) {
+    assert!(run.ok, "child failed: {:?}", run.status);
+    assert_eq!(run.want("image_prompt"), "true");
+    assert_eq!(run.want("image_split_panes"), "true");
+    for step in [
+        "split",
+        "zoomed",
+        "unfocused",
+        "scrolled_out",
+        "scrollback",
+        "resized",
+    ] {
+        let l = run.want(&format!("image_{step}"));
+        assert!(l.starts_with("ok=true"), "image_{step}: {l}");
+    }
+    let widths = run.want("image_resize_widths");
+    let w: Vec<u32> = widths.split(' ').filter_map(|s| s.parse().ok()).collect();
+    assert!(w.len() == 2 && w[1] > w[0], "the pane grew: {widths}");
+}
+
+#[test]
+fn images_under_xvfb() {
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "sh", "sleep", "cat", "seq"]) {
+        return;
+    }
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "images".into()));
+    let run = run_child_prepared("images-x11", XVFB, &env, &write_image_escape);
+    check_images(&run);
+}
+
+#[test]
+fn images_under_headless_cage() {
+    if skip_unless(&["cage", "sh", "sleep", "cat", "seq"]) {
+        return;
+    }
+    let mut env = wayland_env();
+    env.push(("SMOKE_SCENARIO", "images".into()));
+    let run = run_child_prepared("images-wayland", CAGE, &env, &write_image_escape);
+    check_images(&run);
 }
 
 /// A private session bus for one test: `dbus-daemon` with no service
@@ -955,7 +1088,7 @@ fn fake_bus_child() {
 /// colour scheme reaches the core.
 #[test]
 fn notifications_with_a_fake_server_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "dbus-daemon", "sh", "sleep"]) {
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "dbus-daemon", "sh", "sleep"]) {
         return;
     }
     let bus = PrivateBus::start("notify", true);
@@ -1025,7 +1158,7 @@ fn notifications_with_a_fake_server_under_xvfb() {
 /// the terminal keeps working.
 #[test]
 fn notifications_fail_quietly_without_a_server_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "dbus-daemon", "sh", "sleep"]) {
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "dbus-daemon", "sh", "sleep"]) {
         return;
     }
     let bus = PrivateBus::start("quiet", false);
@@ -1072,7 +1205,7 @@ fn launcher() -> Option<PathBuf> {
 /// opens a tab, and an unknown profile is refused.
 #[test]
 fn second_launch_opens_a_window_in_the_same_process_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "sh"]) {
+    if skip_unless(&["Xvfb", "xauth", "sh"]) {
         return;
     }
     second_launch(false);
@@ -1130,7 +1263,7 @@ fn second_launch(wayland: bool) {
 /// 10.4), which here runs `true` and exits.
 #[test]
 fn a_stopped_instance_falls_back_to_a_new_process_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "sh", "kill"]) {
+    if skip_unless(&["Xvfb", "xauth", "sh", "kill"]) {
         return;
     }
     let Some(launcher) = launcher() else { return };
@@ -1153,7 +1286,7 @@ end=$(date +%s%N)
 echo "second=$code ms=$(( (end-start)/1000000 ))"
 kill -CONT $first; kill $first; wait $first 2>/dev/null
 "#;
-    let mut cmd = Command::new("xvfb-run");
+    let mut cmd = Command::new(XVFB_PRIVATE);
     for k in [
         "WAYLAND_DISPLAY",
         "DISPLAY",
@@ -1179,10 +1312,10 @@ kill -CONT $first; kill $first; wait $first 2>/dev/null
         .env("GTK_A11Y", "test")
         .env("GDK_BACKEND", "x11")
         .env("BIN", &launcher)
-        .args(["-a", "-s", "-screen 0 1280x800x24", "sh", "-c", script])
+        .args(["-s", "-screen 0 1280x800x24", "sh", "-c", script])
         .stdin(Stdio::null())
         .output()
-        .expect("xvfb-run");
+        .expect("xvfb-private");
     let text =
         String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     eprintln!("{text}");
@@ -1198,4 +1331,468 @@ kill -CONT $first; kill $first; wait $first 2>/dev/null
     assert!(ms < 5000, "fallback took {ms} ms");
     let warnings = toolkit_warnings(&text, false);
     assert!(warnings.is_empty(), "toolkit warnings: {warnings:#?}");
+}
+
+// ------------------------------------------------------- Phase 4 (WP-UI)
+
+/// The plugin UI scenario's checks (`docs/specs/plugins.md` 6.6, 7.2, 9.5)
+/// against the fake bridge of `smoke_plugins.rs`.
+fn check_plugins(run: &Run) {
+    check_common(run);
+    assert_eq!(run.want("prompt"), "true");
+    // Segments are sanitised: the override and the escape are gone.
+    // Ordered by plugin id (equal priorities, both on the right).
+    assert_eq!(run.want("status_shown"), "true rec[31m|hosts: 3");
+    assert_eq!(run.want("status_click"), "true", "the click ran the action");
+    assert_eq!(
+        run.want("indicator_strip"),
+        "shown=true red=true label=Some(Some(\"Audit Log\"))"
+    );
+    assert_eq!(run.want("indicator_light"), "light=true red=true");
+    let floating = run.want("indicator_floating");
+    assert!(
+        floating == "hidden=true red=true" || floating.starts_with("skipped"),
+        "{floating}"
+    );
+    assert_eq!(run.want("indicator_off"), "true");
+    assert_eq!(
+        run.want("panel_text"),
+        "open=true title=\"Changes to ~/.ssh/config \u{2014} Hosts (unsigned plugin)\" \
+         who=\"Hosts (unsigned plugin)\" badge=true"
+    );
+    assert_eq!(run.want("panel_button"), "true");
+    assert_eq!(
+        run.want("panel_list"),
+        "items=#prod,web-1,db-1,#lab,lab-1,#Other,pi filtered=#prod,web-1,db-1 row_events=true"
+    );
+    assert_eq!(
+        run.want("panel_form"),
+        "true",
+        "every field's value submitted"
+    );
+    assert_eq!(
+        run.want("panel_replace_close"),
+        "same_window=true closed_event=true gone=true"
+    );
+    assert_eq!(run.want("panel_plugin_close"), "gone=true quiet=true");
+    let hostile = run.want("hostile_list");
+    assert!(
+        // The title is cut to 128 characters, then " — " and who asks.
+        hostile.starts_with("rows=10000 title_len=154 title_clean=true note=\"Shortened by"),
+        "{hostile}"
+    );
+    assert!(hostile.ends_with("responsive=true"), "{hostile}");
+    let ms: u64 = hostile
+        .split("ms=")
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.parse().ok())
+        .expect("ms");
+    assert!(ms < 15_000, "a hostile list took {ms} ms to build");
+    let text_ms: u64 = run
+        .want("hostile_text")
+        .trim_start_matches("ms=")
+        .parse()
+        .expect("ms");
+    assert!(text_ms < 15_000, "a hostile text took {text_ms} ms");
+    let file = run.want("file_dialog");
+    assert!(
+        file.starts_with("asked=true shown=true title=\"Hosts (unsigned plugin): Import hosts\""),
+        "{file}"
+    );
+    assert!(file.ends_with("cancelled=true"), "{file}");
+    assert_eq!(
+        run.want("consent"),
+        "refused=true activate=true unticked=false,false armed=true \
+         granted=scrollback.read,ui.status,ui.panel"
+    );
+    let enter = run.want("consent_enter");
+    assert!(
+        enter.starts_with("default=cancel:true focus=cancel:true enter="),
+        "{enter}"
+    );
+    if !run.wayland {
+        assert!(
+            enter.ends_with("enter=Some(false)"),
+            "Return cancels: {enter}"
+        );
+    }
+    assert_eq!(run.want("first_use"), "Some(false)");
+    assert_eq!(
+        run.want("plugins_page"),
+        "listed=true badge=true revoke_button=true revoked=true reloaded=true \
+         disabled_written=true bridge_told=true"
+    );
+    assert_eq!(
+        run.want("palette_prompt"),
+        "who=\"Hosts (unsigned plugin)\" answered=true"
+    );
+}
+
+#[test]
+fn plugin_ui_under_xvfb() {
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "sh", "sleep"]) {
+        return;
+    }
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "plugins".into()));
+    // GTK's file chooser saves its state through GSettings: in memory,
+    // not the host's dconf.
+    env.push(("GSETTINGS_BACKEND", "memory".into()));
+    let run = run_child("plugins-x11", XVFB, &env);
+    check_plugins(&run);
+}
+
+#[test]
+fn plugin_ui_under_headless_cage() {
+    if skip_unless(&["cage", "sh", "sleep"]) {
+        return;
+    }
+    let mut env = wayland_env();
+    env.push(("SMOKE_SCENARIO", "plugins".into()));
+    env.push(("GSETTINGS_BACKEND", "memory".into()));
+    let run = run_child("plugins-wayland", CAGE, &env);
+    check_plugins(&run);
+}
+
+/// The background-task scenario's checks (`docs/specs/background-tasks.md`
+/// sections 3 to 6): park by chord, a live preview, work in the new shell,
+/// the exit notice, the picker with two tasks, a zoomed pane, a split
+/// restore, the close confirmation.
+fn check_park(run: &Run) {
+    check_common(run);
+    assert_eq!(run.want("prompt"), "true");
+    assert_eq!(run.want("parked_by_chord"), "true true");
+    let preview = run.want("preview_updates");
+    assert!(preview.starts_with("true "), "{preview}");
+    assert!(preview.contains("tick"), "{preview}");
+    assert_eq!(run.want("new_shell_works"), "true");
+    let notice = run.want("exit_notice");
+    assert!(notice.starts_with("true "), "{notice}");
+    assert_eq!(run.want("two_parked"), "true");
+    let picker = run.want("picker_restore");
+    assert!(
+        picker.starts_with("open=true rows=8 restored=true parked=2"),
+        "{picker}"
+    );
+    assert_eq!(
+        run.want("zoomed_park"),
+        "zoomed_before=true stays_zoomed=true on_replacement=true"
+    );
+    assert_eq!(run.want("restore_split"), "ok panes=true unzoomed=true");
+    let confirm = run.want("close_confirmation");
+    assert!(
+        confirm.starts_with("asked=true named=true cancel=true"),
+        "{confirm}"
+    );
+    for name in [
+        "park_running_dark",
+        "park_ended_dark",
+        "park_two_light",
+        "park_split_dark",
+    ] {
+        run.frame_ok(name);
+    }
+}
+
+#[test]
+fn parked_panes_under_xvfb() {
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "sh", "sleep"]) {
+        return;
+    }
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "park".into()));
+    let run = run_child("park-x11", XVFB, &env);
+    check_park(&run);
+}
+
+#[test]
+fn parked_panes_under_headless_cage() {
+    if skip_unless(&["cage", "sh", "sleep"]) {
+        return;
+    }
+    let mut env = wayland_env();
+    env.push(("SMOKE_SCENARIO", "park".into()));
+    let run = run_child("park-wayland", CAGE, &env);
+    check_park(&run);
+}
+
+/// The plugin tool next to this test binary's target directory.
+fn plugin_tool() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let p = exe
+        .parent()?
+        .parent()?
+        .join(hermitty_brand::PLUGIN_TOOL_BINARY_NAME);
+    if p.is_file() {
+        Some(p)
+    } else {
+        eprintln!("SKIPPED: {} not built (`just test` builds it)", p.display());
+        None
+    }
+}
+
+/// The SDK template plugin, packed and installed by the tool into the
+/// child's store (its HOME and XDG directories under `dir`), and the
+/// child's config file at the platform location (so `+plugin disable`
+/// edits the file the window watches).
+fn install_template(dir: &Path, tool: &Path) -> Vec<(&'static str, String)> {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let src = dir.join("hello-src");
+    std::fs::create_dir_all(&src).expect("src");
+    std::fs::copy(
+        repo.join("sdk/rust/template/plugin.toml"),
+        src.join("plugin.toml"),
+    )
+    .expect("manifest");
+    std::fs::copy(
+        repo.join("crates/plugin-testkit/fixtures/hello.wasm"),
+        src.join("hello_plugin.wasm"),
+    )
+    .expect("component");
+    let config_dir = dir.join("config").join(hermitty_brand::DIR_NAME);
+    std::fs::create_dir_all(&config_dir).expect("config dir");
+    let config = config_dir.join("config.toml");
+    std::fs::write(
+        &config,
+        "[cursor]\nblink = false\n[notifications]\nwhen = \"always\"\n",
+    )
+    .expect("config");
+    let pkg = dir.join("hello.pkg");
+    let tool_env = |c: &mut Command| {
+        c.env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default());
+        for (k, sub) in [
+            ("HOME", "home"),
+            ("XDG_CONFIG_HOME", "config"),
+            ("XDG_CACHE_HOME", "cache"),
+            ("XDG_DATA_HOME", "data"),
+            ("XDG_STATE_HOME", "state"),
+        ] {
+            let d = dir.join(sub);
+            let _ = std::fs::create_dir_all(&d);
+            c.env(k, d);
+        }
+    };
+    for args in [
+        vec![
+            "pack".to_owned(),
+            src.display().to_string(),
+            pkg.display().to_string(),
+        ],
+        vec![
+            "install".to_owned(),
+            pkg.display().to_string(),
+            "--yes".to_owned(),
+        ],
+    ] {
+        let mut c = Command::new(tool);
+        c.args(&args);
+        tool_env(&mut c);
+        let o = c.output().expect("run the plugin tool");
+        assert!(
+            o.status.success(),
+            "{args:?}: {}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+    vec![("SMOKE_CONFIG", config.display().to_string())]
+}
+
+/// `(name, t_ns)` of each mark of a start-up trace, relative to its `t0`.
+fn trace_marks(trace: &str) -> Vec<(String, u64)> {
+    let field = |l: &str, k: &str| -> Option<String> {
+        let at = l.find(&format!("\"{k}\":"))? + k.len() + 3;
+        Some(
+            l[at..]
+                .split([',', '}'])
+                .next()?
+                .trim_matches('"')
+                .to_owned(),
+        )
+    };
+    let t0: u64 = trace
+        .lines()
+        .find(|l| l.contains(r#""kind":"header""#))
+        .and_then(|l| field(l, "t0_ns"))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    trace
+        .lines()
+        .filter(|l| l.contains(r#""kind":"mark""#))
+        .filter_map(|l| {
+            let t: u64 = field(l, "t_ns")?.parse().ok()?;
+            Some((field(l, "name")?, t.saturating_sub(t0)))
+        })
+        .collect()
+}
+
+/// Plugins spec 14.7 and 4.1: the GUI's plugin host over a store the tool
+/// filled; the palette entry appears after the first frame, running it
+/// activates the plugin and its notification passes the core's policy,
+/// `+plugin disable` removes the entry live, and no plugin mark is in the
+/// trace before `first_frame_presented`.
+#[test]
+fn plugin_end_to_end_under_xvfb() {
+    if skip_unless(&["Xvfb", "xauth", "sh"]) {
+        return;
+    }
+    let (Some(tool), Some(launcher)) = (plugin_tool(), launcher()) else {
+        return;
+    };
+    let trace = Path::new("/tmp").join(format!(
+        "shell-gtk-smoke-{}-plugin-e2e-trace.jsonl",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&trace);
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "plugin_e2e".into()));
+    env.push(("SMOKE_PLUGIN_TOOL", tool.display().to_string()));
+    env.push(("SMOKE_LAUNCHER", launcher.display().to_string()));
+    env.push(("SMOKE_TRACE", trace.display().to_string()));
+    let run = run_child_prepared("plugin-e2e", XVFB, &env, &|dir| {
+        install_template(dir, &tool)
+    });
+    check_common(&run);
+    assert_eq!(run.want("plugin_palette_entry"), "true");
+    assert_eq!(run.want("plugin_action_ran"), "Ok(())");
+    assert_eq!(run.want("plugin_notified"), "true");
+    assert_eq!(run.want("plugin_state_after_run"), "Active");
+    assert_eq!(run.want("plugin_disable_command"), "true");
+    assert_eq!(run.want("plugin_entry_removed"), "true");
+    assert_eq!(run.want("plugin_state_after_disable"), "Disabled");
+    let text = std::fs::read_to_string(&trace).unwrap_or_default();
+    let _ = std::fs::remove_file(&trace);
+    let marks = trace_marks(&text);
+    let ff = marks
+        .iter()
+        .position(|(n, _)| n == "first_frame_presented")
+        .unwrap_or_else(|| panic!("no first_frame_presented in\n{text}"));
+    let ff_t = marks[ff].1;
+    let plugin: Vec<&(String, u64)> = marks
+        .iter()
+        .filter(|(n, _)| n.starts_with("plugin_"))
+        .collect();
+    assert!(
+        plugin.iter().any(|(n, _)| n == "plugin_index_loaded")
+            && plugin.iter().any(|(n, _)| n == "plugin_activated"),
+        "the host's marks are in the trace:\n{text}"
+    );
+    for (i, (n, t)) in marks.iter().enumerate() {
+        if n.starts_with("plugin_") {
+            assert!(i > ff && *t >= ff_t, "{n} before the first frame:\n{text}");
+        }
+    }
+    eprintln!(
+        "plugin e2e: first_frame_presented at {:.2} ms after t0",
+        ff_t as f64 / 1e6
+    );
+}
+
+/// The bundled plugins (plugins spec 12.3, 14.7): the SSH manager and the
+/// audit log, laid out by `scripts/stage-bundled-plugins.sh` from the
+/// workspace's binaries into a bundled directory the GUI's host is given,
+/// run through the real launcher. Their palette entries and status
+/// segments appear after the first frame, the SSH host list opens, a
+/// command in an integrated bash pane reaches the audit log, the
+/// indicator lights, and a parked task, the segments and the indicator
+/// are read back together (screenshots with `SMOKE_SHOT_DIR`). No plugin
+/// mark precedes `first_frame_presented`.
+fn bundled_run(theme: &str, theme_name: &str) {
+    if skip_unless(&["Xvfb", "xauth", "xdotool", "bash", "ssh"]) {
+        return;
+    }
+    let Some(tool) = plugin_tool() else { return };
+    let target = tool.parent().expect("target dir").to_path_buf();
+    for exe in ["ssh-manager", "audit-log"] {
+        if !target.join(exe).is_file() {
+            eprintln!("SKIPPED: {exe} not built (`just test` builds it)");
+            return;
+        }
+    }
+    let trace = Path::new("/tmp").join(format!(
+        "shell-gtk-smoke-{}-bundled-{theme}-trace.jsonl",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&trace);
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "bundled".into()));
+    env.push(("SMOKE_THEME", theme.into()));
+    env.push(("SMOKE_PLUGIN_TOOL", tool.display().to_string()));
+    env.push(("SMOKE_TRACE", trace.display().to_string()));
+    let stage =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/stage-bundled-plugins.sh");
+    let theme_name = theme_name.to_owned();
+    let run = run_child_prepared(&format!("bundled-{theme}"), XVFB, &env, &move |dir| {
+        let bundled = dir.join("bundled");
+        let st = Command::new(&stage)
+            .arg(&target)
+            .arg(&bundled)
+            .status()
+            .expect("stage the bundled plugins");
+        assert!(st.success(), "staging failed");
+        let ssh = dir.join("home/.ssh");
+        std::fs::create_dir_all(&ssh).expect("fixture .ssh");
+        std::fs::write(
+            ssh.join("config"),
+            "Host web\n  HostName 10.0.0.5\n  Port 2200\n\nHost db\n  HostName db.internal\n",
+        )
+        .expect("fixture ssh config");
+        let config = dir.join("bundled-config.toml");
+        std::fs::write(
+            &config,
+            format!(
+                "theme = \"{theme_name}\"\n\n[cursor]\nblink = false\n\n[tabs]\nshow = \"always\"\n\n\
+                 [shell]\nprogram = \"/bin/bash\"\n\n\
+                 [plugin.\"io.zerkersec.ssh-manager\"]\nssh_config_file = \"{}\"\n",
+                ssh.join("config").display()
+            ),
+        )
+        .expect("config");
+        vec![
+            ("SMOKE_BUNDLED", bundled.display().to_string()),
+            ("SMOKE_CONFIG", config.display().to_string()),
+        ]
+    });
+    check_common(&run);
+    assert_eq!(run.want("prompt"), "true");
+    assert_eq!(run.want("bundled_palette"), "true");
+    let status = run.want("bundled_status");
+    assert!(status.starts_with("true"), "{status}");
+    assert_eq!(run.want("ssh_hosts_panel"), "ok true");
+    assert_eq!(run.want("audit_logged"), "true");
+    let indicator = run.want("indicator");
+    assert!(indicator.starts_with("true"), "{indicator}");
+    assert_eq!(run.want("parked"), "ok true");
+    run.frame_ok(&format!("bundled_{theme}"));
+    let text = std::fs::read_to_string(&trace).unwrap_or_default();
+    let _ = std::fs::remove_file(&trace);
+    let marks = trace_marks(&text);
+    let ff = marks
+        .iter()
+        .position(|(n, _)| n == "first_frame_presented")
+        .unwrap_or_else(|| panic!("no first_frame_presented in\n{text}"));
+    assert!(
+        marks.iter().any(|(n, _)| n == "plugin_activated"),
+        "the bundled plugins activated:\n{text}"
+    );
+    for (i, (n, t)) in marks.iter().enumerate() {
+        if n.starts_with("plugin_") {
+            assert!(
+                i > ff && *t >= marks[ff].1,
+                "{n} before the first frame:\n{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn bundled_plugins_dark_under_xvfb() {
+    bundled_run("dark", "hermit-crimson");
+}
+
+#[test]
+fn bundled_plugins_light_under_xvfb() {
+    bundled_run("light", "coral-reef");
 }

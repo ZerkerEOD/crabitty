@@ -1,0 +1,318 @@
+manifest = 1
+id = "dev.test.probe"
+name = "Probe"
+version = "0.1.0"
+api = "1.0.0-draft.1"
+kind = "component"
+description = "Test fixture of the plugin host."
+activation = ["onCommand:echo"]
+capabilities = [
+  "ui.notify",
+  "ui.status",
+  "ui.prompt",
+  "ui.panel",
+  "ui.file-dialog",
+  "clipboard.write",
+  "clipboard.read",
+  "terminal.info",
+  "terminal.commands",
+  "scrollback.read",
+  "pty.write",
+  "pane.open:ssh",
+  "profiles",
+  "secrets",
+  "net:https://api.example.com/*",
+]
+
+[entry]
+component = "probe.wasm"
+
+[[actions]]
+name = "echo"
+title = "Echo"
+argument = "optional"
+keys = ["ctrl+alt+e"]
+
+[[status]]
+id = "count"
+title = "Count"
+
+[[panels]]
+id = "main"
+title = "Main"
+
+[[settings]]
+key = "label"
+type = "string"
+default = "\"Failed\""
+title = "Label"
+
+[[actions]]
+name = "fail"
+title = "fail"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "notify"
+title = "notify"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "list-panes"
+title = "list-panes"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "pane"
+title = "pane"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "read-rows"
+title = "read-rows"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "read-many"
+title = "read-many"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "send-text"
+title = "send-text"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "open-argv"
+title = "open-argv"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "open-profile"
+title = "open-profile"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "focus"
+title = "focus"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "set-profiles"
+title = "set-profiles"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "subscribe"
+title = "subscribe"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "status"
+title = "status"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "status-undeclared"
+title = "status-undeclared"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "status-flood"
+title = "status-flood"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "notify-flood"
+title = "notify-flood"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "log-flood"
+title = "log-flood"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "prompt"
+title = "prompt"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "pick"
+title = "pick"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "panel"
+title = "panel"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "panel-undeclared"
+title = "panel-undeclared"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "close-panel"
+title = "close-panel"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "choose-file"
+title = "choose-file"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "files-read"
+title = "files-read"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "palette"
+title = "palette"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "palette-foreign"
+title = "palette-foreign"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "kv"
+title = "kv"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "storage-escape"
+title = "storage-escape"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "quota"
+title = "quota"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "secret-get"
+title = "secret-get"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "secret-set"
+title = "secret-set"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "fetch"
+title = "fetch"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "clip-write"
+title = "clip-write"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "clip-read"
+title = "clip-read"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "timer"
+title = "timer"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "settings"
+title = "settings"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "loop"
+title = "loop"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "bomb"
+title = "bomb"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "trap"
+title = "trap"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "exit"
+title = "exit"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "sleep"
+title = "sleep"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "env"
+title = "env"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "fs"
+title = "fs"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "stdout"
+title = "stdout"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "clocks"
+title = "clocks"
+argument = "optional"
+palette = false

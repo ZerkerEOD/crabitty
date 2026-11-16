@@ -58,7 +58,15 @@
         "set_theme",
         "import_theme",
         "install_terminfo",
-        "show_about"
+        "show_about",
+        "park_pane",
+        "restore_parked",
+        "restore_parked_split",
+        "restore_parked_tab",
+        "dismiss_parked",
+        "toggle_tray",
+        "job_foreground",
+        "job_background"
       ]
     },
     "Backdrop": {
@@ -530,6 +538,22 @@
         }
       ]
     },
+    "Jobs": {
+      "description": "`[jobs]`: the shell jobs list.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Let the shell integration report the shell's job table (bash, zsh,\nfish) for the jobs indicator and the foreground/background actions.",
+          "type": "boolean"
+        },
+        "notify": {
+          "default": true,
+          "description": "Notify when a background job finishes while another command runs,\nthe pane is not focused or the window is unfocused.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "LinkConfirm": {
       "description": "`links.confirm`.",
       "oneOf": [
@@ -754,6 +778,120 @@
         }
       ]
     },
+    "Parking": {
+      "description": "`[parking]`: parked panes and the tray.",
+      "properties": {
+        "ctrl_z": {
+          "default": false,
+          "description": "Ctrl+Z on a running command parks the pane instead of suspending\nthe program (needs shell integration; full-screen programs always\nget the key; a second Ctrl+Z within a second suspends as usual).",
+          "type": "boolean"
+        },
+        "notify": {
+          "default": true,
+          "description": "Notify when a parked task finishes or its program ends.",
+          "type": "boolean"
+        },
+        "preview": {
+          "default": true,
+          "description": "Show a live preview of each parked pane's last lines in the tray.",
+          "type": "boolean"
+        },
+        "preview_rows": {
+          "default": 3,
+          "description": "Lines of preview per parked pane, 1..=20.",
+          "format": "uint16",
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "restore_replaces": {
+          "$ref": "#/$defs/RestoreReplaces",
+          "default": "close_idle",
+          "description": "What restoring into the focused pane's place does with that pane:\n\"close_idle\" closes it when it is an idle shell, else parks it;\n\"park\" always parks it."
+        }
+      },
+      "type": "object"
+    },
+    "PluginSettings": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "integer"
+          },
+          {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          {
+            "items": {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            "maxItems": 256,
+            "type": "array"
+          }
+        ]
+      },
+      "description": "One plugin's settings, as its manifest declares them: booleans, integers, strings and lists of strings. Edited on the plugin's settings page.",
+      "maxProperties": 64,
+      "propertyNames": {
+        "pattern": "^[a-z0-9_]{1,32}$"
+      },
+      "type": "object"
+    },
+    "Plugins": {
+      "description": "`[plugins]` (`docs/specs/plugins.md` section 9.3). Every key is live:\nenabling, disabling and the trust switch apply at once; the limits apply\nthe next time a plugin activates.",
+      "properties": {
+        "allow_untrusted": {
+          "default": true,
+          "description": "Allow plugins without an endorsed signature (\"untrusted\": unsigned\nor signed by a key the project has not endorsed). `false` blocks\ninstalling them and disables installed ones.",
+          "type": "boolean"
+        },
+        "call_timeout_ms": {
+          "default": 1000,
+          "description": "Longest a plugin may run for one call before it is stopped, in\nmilliseconds.",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 50,
+          "type": "integer"
+        },
+        "developer_mode": {
+          "default": false,
+          "description": "Developer mode: load unpacked plugins from directories added with\n`+plugin dev`, and reload them when their files change.",
+          "type": "boolean"
+        },
+        "disabled": {
+          "default": [],
+          "description": "Ids of installed plugins that are switched off.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Load plugins at all. `false` runs no plugin code, bundled ones\nincluded; their contributions disappear.",
+          "type": "boolean"
+        },
+        "memory_limit_mb": {
+          "default": 64,
+          "description": "Memory limit per plugin, in MiB.",
+          "format": "uint32",
+          "maximum": 1024,
+          "minimum": 8,
+          "type": "integer"
+        },
+        "registry_url": {
+          "default": "",
+          "description": "Base URL of the plugin registry (`https://...`). Empty: no registry,\nand no network request is ever made for plugins.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "Profile": {
       "description": "`[profile.NAME]`: overrides applied, as one more config layer, to the\ntabs and windows the profile opens (spec 5.4 \"profile\" layer;\ndaily-driver spec section 8). Every field is optional and flat, so a\nprofile changes exactly the keys it sets and nothing falls back to a\ndefault ([`crate::profile::resolve`]).",
       "properties": {
@@ -921,6 +1059,21 @@
         }
       },
       "type": "object"
+    },
+    "RestoreReplaces": {
+      "description": "`parking.restore_replaces`: what happens to the focused pane when a\nparked pane is restored into its place.",
+      "oneOf": [
+        {
+          "const": "close_idle",
+          "description": "Close it when it is an idle shell at a prompt, else park it.",
+          "type": "string"
+        },
+        {
+          "const": "park",
+          "description": "Always park it (the two panes swap places).",
+          "type": "string"
+        }
+      ]
     },
     "Scrollback": {
       "description": "`[scrollback]`.",
@@ -1314,6 +1467,14 @@
       },
       "description": "Single-instance mode. Phase 3."
     },
+    "jobs": {
+      "$ref": "#/$defs/Jobs",
+      "default": {
+        "enabled": true,
+        "notify": true
+      },
+      "description": "The shell jobs list (`docs/specs/background-tasks.md` section 7).\nPhase 4."
+    },
     "keybinds": {
       "additionalProperties": {
         "$ref": "#/$defs/ActionRef"
@@ -1349,6 +1510,38 @@
         "when": "unfocused"
       },
       "description": "Local desktop notifications. Phase 3."
+    },
+    "parking": {
+      "$ref": "#/$defs/Parking",
+      "default": {
+        "ctrl_z": false,
+        "notify": true,
+        "preview": true,
+        "preview_rows": 3,
+        "restore_replaces": "close_idle"
+      },
+      "description": "Parked panes and their tray (`docs/specs/background-tasks.md`).\nPhase 4."
+    },
+    "plugin": {
+      "additionalProperties": {
+        "$ref": "#/$defs/PluginSettings"
+      },
+      "default": {},
+      "description": "Each plugin's settings, `[plugin.\"<plugin id>\"]`: the keys its\nmanifest declares, edited on the plugin's settings page. Tables of\nplugins that are not installed are kept. Phase 4.",
+      "type": "object"
+    },
+    "plugins": {
+      "$ref": "#/$defs/Plugins",
+      "default": {
+        "allow_untrusted": true,
+        "call_timeout_ms": 1000,
+        "developer_mode": false,
+        "disabled": [],
+        "enabled": true,
+        "memory_limit_mb": 64,
+        "registry_url": ""
+      },
+      "description": "Plugins (`docs/specs/plugins.md` section 9.3). Phase 4."
     },
     "profile": {
       "additionalProperties": {

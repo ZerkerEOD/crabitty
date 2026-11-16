@@ -481,8 +481,7 @@ fn frame_struct_is_usable_directly() {
     let rects = [rect(0.0, 0.0, 1.0, 1.0, [9, 9, 9, 255])];
     let passes = [Pass {
         below: &rects,
-        glyphs: &[],
-        above: &[],
+        ..Pass::default()
     }];
     let uploads: [AtlasUpload<'_>; 0] = [];
     let frame = Frame {
@@ -492,6 +491,7 @@ fn frame_struct_is_usable_directly() {
         new_pages: &[],
         uploads: &uploads,
         passes: &passes,
+        ..Frame::default()
     };
     let mut img = Image::default();
     SoftBackend::new().draw(&frame, &mut img).unwrap();

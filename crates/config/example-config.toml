@@ -248,3 +248,58 @@ confirm = "non_web"
 mode = "single"
 # What a second launch opens: "window" or "tab". (live)
 open = "window"
+
+[parking]
+# Parked panes leave the layout for the window's tray and keep running
+# (park_pane, Ctrl+Shift+B; restore_parked, Ctrl+Shift+J).
+# Show a live preview of each parked pane's last lines in the tray. (live)
+preview = true
+# Lines of preview per parked pane, 1 to 20. (live)
+preview_rows = 3
+# Restoring into the focused pane's place: "close_idle" closes that pane
+# when it is an idle shell at a prompt, else parks it; "park" always parks
+# it. (live)
+restore_replaces = "close_idle"
+# Notify when a parked task finishes or its program ends. (live)
+notify = true
+# Ctrl+Z on a running command parks the pane instead of suspending the
+# program; full-screen programs always get the key, and a second Ctrl+Z
+# within a second suspends as usual. Needs shell integration. (live)
+ctrl_z = false
+
+[jobs]
+# Let bash, zsh and fish report their job table for the jobs indicator and
+# the foreground/background actions. (new-surface)
+enabled = true
+# Notify when a background job finishes while another command runs, the
+# pane is not focused or the window is unfocused. (live)
+notify = true
+
+[plugins]
+# Load plugins at all; false runs no plugin code, bundled ones included.
+# (live)
+enabled = true
+# Allow plugins without an endorsed signature (unsigned, or signed by a key
+# the project has not endorsed). false blocks installing them and disables
+# installed ones. (live)
+allow_untrusted = true
+# Ids of installed plugins that are switched off. (live)
+disabled = []
+# Load unpacked plugins added with `+plugin dev` and reload them when their
+# files change. (live)
+developer_mode = false
+# Base URL of the plugin registry. Empty: no registry, and no network
+# request is ever made for plugins. (live)
+registry_url = ""
+# Memory limit per plugin, in MiB (8 to 1024). (live: next activation)
+memory_limit_mb = 64
+# Longest one plugin call may run before the plugin is stopped, in
+# milliseconds (50 to 10000). (live: next activation)
+call_timeout_ms = 1000
+
+# [plugin] tables, one per plugin, named by the plugin's id (live): the
+# settings its manifest declares (booleans, integers, strings and lists of
+# strings), as its settings page edits them. Tables of plugins that are not
+# installed are kept; a value of the wrong type falls back to the default.
+# [plugin."com.example.failures"]
+# label = "Failed"

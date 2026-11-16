@@ -1,0 +1,4 @@
+# request payload: fs.open("~/.ssh/config", open-mode.read)
+# 23 bytes
+07 66 73 2e 6f 70 65 6e 0d 7e 2f 2e 73 73 68 2f
+63 6f 6e 66 69 67 00

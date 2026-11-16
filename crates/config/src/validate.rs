@@ -375,6 +375,7 @@ fn check(
             ok.then_some(V::Table(out))
         }
         (Kind::Profiles, DeValue::Table(t)) => profiles(text, path, t, sink),
+        (Kind::PluginTables, DeValue::Table(t)) => Some(plugin_tables(text, path, t, sink)),
         _ => {
             mismatch(text, path, kind, v, sink);
             None
@@ -503,6 +504,105 @@ fn profiles(
     ok.then_some(toml::Value::Table(out))
 }
 
+// ---------------------------------------------------------- plugin tables
+
+/// `plugin`: every `[plugin."<id>"]` table (plugins spec 9.3). Problems are
+/// warnings that leave out only the key or table concerned: a plugin's
+/// settings never make the file fail to load.
+fn plugin_tables(text: &str, path: &str, table: &DeTable<'_>, sink: &mut Sink<'_>) -> toml::Value {
+    use crate::plugin::{MAX_KEYS, MAX_PLUGIN_TABLES, PluginValue, is_plugin_id, is_setting_key};
+    let mut out = toml::Table::new();
+    for (id, value) in table {
+        let n: &str = id.get_ref();
+        if !is_plugin_id(n) {
+            sink.warning(
+                text,
+                at(id),
+                format!(
+                    "`{path}.\"{}\"` is ignored: not a plugin id (reverse DNS, like \"com.example.tool\")",
+                    clip(&n.escape_debug().to_string())
+                ),
+            );
+            continue;
+        }
+        if out.len() >= MAX_PLUGIN_TABLES {
+            sink.warning(
+                text,
+                at(id),
+                format!("`{path}`: at most {MAX_PLUGIN_TABLES} plugin tables are read"),
+            );
+            break;
+        }
+        let prefix = format!("{path}.\"{n}\"");
+        let DeValue::Table(keys_in) = value.get_ref() else {
+            sink.warning(
+                text,
+                at(value),
+                format!(
+                    "`{prefix}` is ignored: it must be a table, found {}",
+                    type_name(value.get_ref())
+                ),
+            );
+            continue;
+        };
+        let mut t = toml::Table::new();
+        for (key, v) in keys_in {
+            let k: &str = key.get_ref();
+            if !is_setting_key(k) {
+                sink.warning(
+                    text,
+                    at(key),
+                    format!(
+                        "`{prefix}.{}` is ignored: a setting key is 1 to 32 of a-z, 0-9 and _",
+                        clip(&k.escape_debug().to_string())
+                    ),
+                );
+                continue;
+            }
+            if t.len() >= MAX_KEYS {
+                sink.warning(
+                    text,
+                    at(key),
+                    format!("`{prefix}`: at most {MAX_KEYS} settings are read"),
+                );
+                break;
+            }
+            let checked = plain_value(v.get_ref())
+                .ok_or_else(|| format!("{} is not a setting value", type_name(v.get_ref())))
+                .and_then(|p| PluginValue::from_toml(&p).map(|pv| pv.to_toml()));
+            match checked {
+                Ok(value) => {
+                    t.insert(k.to_owned(), value);
+                }
+                Err(why) => sink.warning(text, at(v), format!("`{prefix}.{k}` is ignored: {why}")),
+            }
+        }
+        out.insert(n.to_owned(), toml::Value::Table(t));
+    }
+    toml::Value::Table(out)
+}
+
+/// A parsed value as a plain TOML value, for the four plugin setting types
+/// (`None` for anything else: floats, date-times, tables, nested arrays).
+fn plain_value(v: &DeValue<'_>) -> Option<toml::Value> {
+    use toml::Value as V;
+    Some(match v {
+        DeValue::String(s) => V::String(s.to_string()),
+        DeValue::Integer(i) => V::Integer(i64::from_str_radix(i.as_str(), i.radix()).ok()?),
+        DeValue::Boolean(b) => V::Boolean(*b),
+        DeValue::Array(items) => V::Array(
+            items
+                .iter()
+                .map(|x| match x.get_ref() {
+                    DeValue::String(s) => Some(V::String(s.to_string())),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        DeValue::Float(_) | DeValue::Datetime(_) | DeValue::Table(_) => return None,
+    })
+}
+
 /// The profile key closest to `key` (at most two edits away).
 fn suggest_profile_key(key: &str) -> Option<&'static str> {
     if key.len() > 64 {
@@ -618,6 +718,7 @@ pub fn validate(config: &Config) -> Result<(), String> {
     int("mouse.scroll_lines", i64::from(c.mouse.scroll_lines))?;
     int("splits.divider_width", i64::from(c.splits.divider_width))?;
     int("search.max_matches", i64::from(c.search.max_matches))?;
+    int("parking.preview_rows", i64::from(c.parking.preview_rows))?;
     int(
         "notifications.command_finished_seconds",
         i64::from(c.notifications.command_finished_seconds),
@@ -676,6 +777,15 @@ pub fn validate(config: &Config) -> Result<(), String> {
     }
     for (name, p) in &c.profile {
         validate_profile(name, p)?;
+    }
+    if c.plugin.len() > crate::plugin::MAX_PLUGIN_TABLES {
+        return Err("too many `plugin` tables".into());
+    }
+    for (id, t) in &c.plugin {
+        if !crate::plugin::is_plugin_id(id) {
+            return Err("`plugin` has an invalid plugin id".into());
+        }
+        t.check()?;
     }
     Ok(())
 }

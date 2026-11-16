@@ -410,6 +410,53 @@ pub trait Host {
         let _ = path;
         false
     }
+
+    // ------------------------------------------------------------ Phase 4
+    //
+    // Plugin UI (`docs/specs/plugins.md` section 6.6). Defaults do nothing:
+    // a shell without panels shows a banner "this plugin's window is not
+    // available on this platform yet" (the core does that when the method
+    // returns `false`).
+
+    /// Opens or replaces a plugin panel: a native window per platform built
+    /// from the model, like the settings screen. The shell reports button
+    /// presses, row activations, submissions and closing through
+    /// `TerminalWindow::plugin_ui_event`. Returns `false` when the shell
+    /// has no panel support.
+    fn show_plugin_panel(&mut self, panel: &crate::plugins::PanelModel) -> bool {
+        let _ = panel;
+        false
+    }
+
+    /// Closes a plugin panel, if open.
+    fn close_plugin_panel(&mut self, plugin: &str, panel: &str) {
+        let _ = (plugin, panel);
+    }
+
+    /// Asks the user for a file on a plugin's behalf (the platform file
+    /// dialog, titled with the plugin's name); answered with
+    /// `TerminalWindow::plugin_ui_event(UiEvent::FileChosen | Cancelled)`.
+    /// Returns `false` when the shell cannot.
+    fn choose_plugin_file(&mut self, plugin: &str, prompt: u64, save: bool, title: &str) -> bool {
+        let _ = (plugin, prompt, save, title);
+        false
+    }
+
+    /// [`Self::choose_plugin_file`] with the file name the plugin
+    /// suggested (a bare file name the host checked: no separators, not
+    /// `.` or `..`; a save dialog starts with it). The default ignores the
+    /// name.
+    fn choose_plugin_file_named(
+        &mut self,
+        plugin: &str,
+        prompt: u64,
+        save: bool,
+        title: &str,
+        suggested: Option<&str>,
+    ) -> bool {
+        let _ = suggested;
+        self.choose_plugin_file(plugin, prompt, save, title)
+    }
 }
 
 /// A yes/no question for [`Host::confirm`].

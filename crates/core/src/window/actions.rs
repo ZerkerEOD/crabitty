@@ -9,6 +9,7 @@ use hermitty_config::model::{ConfirmClose, NewWorkingDirectory};
 use hermitty_config::{ActionRef, Config};
 use hermitty_pty::{ExitStatus, WinSize};
 
+use super::park::RestoreTarget;
 use super::{BannerKind, CloseTarget, PaneState, Pending, Tab, TerminalWindow};
 use crate::action::{ActionArg, ActionError, TabIndex};
 use crate::instance::{PaneRequest, WindowRequest};
@@ -53,8 +54,9 @@ impl TerminalWindow {
     /// spec section 6). The registry checks the id and parses the argument
     /// ([`ActionRegistry::resolve`](crate::action::ActionRegistry::resolve));
     /// every built-in is dispatched here. A namespaced (plugin) id that is
-    /// registered returns [`ActionError::Unavailable`] until Phase 4 runs
-    /// plugins.
+    /// registered goes to the plugin host (`docs/specs/plugins.md` 9.1),
+    /// which activates the plugin if needed; the call's own outcome arrives
+    /// later (a failure is a banner).
     pub fn perform(&mut self, host: &mut dyn Host, action: &ActionRef) -> Result<(), ActionError> {
         let arg = self.registry.resolve(action)?;
         if let Some(a) = action.builtin_phase2() {
@@ -63,9 +65,7 @@ impl TerminalWindow {
         }
         let now = Instant::now();
         match (action.id(), arg) {
-            (_, ActionArg::Plugin(_)) => {
-                return Err(ActionError::Unavailable("plugins arrive in Phase 4"));
-            }
+            (_, ActionArg::Plugin(_)) => return self.run_plugin_action(action),
             ("new_tab", ActionArg::Profile(p)) => self.new_tab(host, p, false)?,
             ("duplicate_tab", _) => {
                 let profile = self.state(self.focused_pane()).profile.clone();
@@ -219,6 +219,23 @@ impl TerminalWindow {
             }
             ("install_terminfo", _) => self.install_terminfo(host),
             ("show_about", _) => host.show_about(),
+            ("park_pane", _) => {
+                self.park_focused(host)?;
+            }
+            ("restore_parked", ActionArg::Parked(sel)) => {
+                self.restore_parked(host, sel, RestoreTarget::Here)?;
+            }
+            ("restore_parked_split", ActionArg::Parked(sel)) => {
+                self.restore_parked(host, sel, RestoreTarget::Split)?;
+            }
+            ("restore_parked_tab", ActionArg::Parked(sel)) => {
+                self.restore_parked(host, sel, RestoreTarget::Tab)?;
+            }
+            ("dismiss_parked", ActionArg::Parked(sel)) => self.dismiss_parked(host, sel)?,
+            ("toggle_tray", _) => self.toggle_tray(host),
+            ("job_foreground" | "job_background", ActionArg::Job(n)) => {
+                self.job_action(host, n, action.id() == "job_background")?;
+            }
             (id, _) => return Err(ActionError::Unknown(id.to_owned())),
         }
         Ok(())
@@ -369,6 +386,12 @@ impl TerminalWindow {
         match self.closes.remove(&id) {
             Some(Pending::Close(target)) if yes => self.close_now(host, target),
             Some(Pending::Link(target)) => self.answer_link(host, &target, yes),
+            Some(Pending::PluginConfirm { plugin, prompt }) => {
+                self.answer_plugin_confirm(&plugin, prompt, yes);
+            }
+            Some(Pending::PluginPaste { pane, text }) if yes => {
+                self.plugin_write(host, pane, &text, true);
+            }
             _ => {}
         }
     }
@@ -376,6 +399,9 @@ impl TerminalWindow {
     /// The user clicked a desktop notification about `pane`: select its
     /// tab and focus it (spec section 11.4). The shell raises the window.
     pub fn notification_activated(&mut self, host: &mut dyn Host, pane: PaneId) {
+        if self.parked_activated(host, pane) {
+            return;
+        }
         let Some(i) = self.tab_index_of_pane(pane) else {
             return;
         };
@@ -478,7 +504,7 @@ impl TerminalWindow {
     /// detected profiles ([`profile::pane_config`](crate::profile::pane_config)),
     /// a user profile's theme resolved into colours (spec 8, 9.2). The
     /// profile's appearance applies to that pane only.
-    fn profile_config(
+    pub(super) fn profile_config(
         &self,
         profile: Option<&str>,
     ) -> Result<(Option<String>, Config), ActionError> {
@@ -494,10 +520,16 @@ impl TerminalWindow {
 
     /// The size a new tab's pane gets (the content area once the strip
     /// shows for one more tab).
-    fn new_tab_size(&self) -> WinSize {
+    pub(super) fn new_tab_size(&self) -> WinSize {
         let g = self.renderer.geometry();
         let h = self.strip_height_for(self.tabs.len() + 1);
-        let rect = [0, h, g.surface.width, g.surface.height.saturating_sub(h)];
+        let band = self.tray_height_now();
+        let rect = [
+            0,
+            h,
+            g.surface.width,
+            g.surface.height.saturating_sub(h + band),
+        ];
         let grid = self.geometry_in(rect);
         WinSize {
             cols: grid.grid.cols,
@@ -555,7 +587,11 @@ impl TerminalWindow {
         self.open_tab(host, req).map(|_| ())
     }
 
-    fn open_tab(&mut self, host: &mut dyn Host, req: PaneRequest) -> Result<TabId, ActionError> {
+    pub(super) fn open_tab(
+        &mut self,
+        host: &mut dyn Host,
+        req: PaneRequest,
+    ) -> Result<TabId, ActionError> {
         let pane = match self.spawn(&req) {
             Ok(p) => p,
             Err(e) => {
@@ -587,7 +623,7 @@ impl TerminalWindow {
         Ok(tab_id)
     }
 
-    fn insert_pane(&mut self, id: PaneId, pane: Pane, req: &PaneRequest) {
+    pub(super) fn insert_pane(&mut self, id: PaneId, pane: Pane, req: &PaneRequest) {
         let launch = pane.launch().clone();
         self.report_launch(&launch);
         let mut st = PaneState::new(pane);
@@ -610,7 +646,7 @@ impl TerminalWindow {
     /// Starts a pane: the spawner when one is set, else a local PTY with
     /// the profile's command and shell integration
     /// ([`instance::spawn_request`](crate::instance::spawn_request)).
-    fn spawn(&mut self, req: &PaneRequest) -> Result<Pane, CoreError> {
+    pub(super) fn spawn(&mut self, req: &PaneRequest) -> Result<Pane, CoreError> {
         if let Some(f) = self.spawner.as_mut() {
             return f(req);
         }
@@ -625,6 +661,22 @@ impl TerminalWindow {
         axis: Axis,
         profile: Option<String>,
     ) -> Result<(), ActionError> {
+        self.split_with(host, axis, profile, Vec::new(), None)
+            .map(|_| ())
+    }
+
+    /// Splits the focused pane, running `command` (an argument vector,
+    /// never a shell line; empty runs the profile's shell) in `cwd` when
+    /// given. Returns the new pane, or `None` when it did not open (the
+    /// banner says why).
+    pub(super) fn split_with(
+        &mut self,
+        host: &mut dyn Host,
+        axis: Axis,
+        profile: Option<String>,
+        command: Vec<std::ffi::OsString>,
+        cwd: Option<PathBuf>,
+    ) -> Result<Option<PaneId>, ActionError> {
         let (profile, config) = self.profile_config(profile.as_deref())?;
         let bounds = self.content_bounds();
         let params = self.layout_params();
@@ -636,7 +688,7 @@ impl TerminalWindow {
             Err(LayoutError::TooSmall) => {
                 self.show_banner(LayoutError::TooSmall.to_string(), BannerKind::Warning);
                 host.request_redraw();
-                return Ok(());
+                return Ok(None);
             }
             Err(_) => return Err(ActionError::Unavailable("the focused pane cannot split")),
         }
@@ -644,10 +696,11 @@ impl TerminalWindow {
         let g = self.geometry_in(rect);
         let wsl = is_wsl(profile.as_deref(), &config);
         let req = PaneRequest {
-            working_directory: self.inherited_cwd(self.config.splits.working_directory, wsl),
+            working_directory: cwd
+                .or_else(|| self.inherited_cwd(self.config.splits.working_directory, wsl)),
             profile,
             config,
-            command: Vec::new(),
+            command,
             size: WinSize {
                 cols: g.grid.cols,
                 rows: g.grid.rows,
@@ -660,13 +713,13 @@ impl TerminalWindow {
             Err(e) => {
                 self.show_banner(format!("Cannot split: {e}"), BannerKind::Warning);
                 host.request_redraw();
-                return Ok(());
+                return Ok(None);
             }
         };
         self.insert_pane(new, pane, &req);
         self.tabs[self.active].tree = probe;
         self.focus_changed(host, at, new);
-        Ok(())
+        Ok(Some(new))
     }
 
     /// Focus moved inside the selected tab: focus reports, redraw.
@@ -694,9 +747,30 @@ impl TerminalWindow {
 
     // --------------------------------------------------------- closing
 
-    fn panes_of(&self, target: CloseTarget) -> Vec<PaneId> {
+    /// Whether closing `target` closes the window (its parked tasks end
+    /// too; background-tasks spec 6).
+    fn closes_window(&self, target: CloseTarget) -> bool {
         match target {
-            CloseTarget::Pane(p) => vec![p],
+            CloseTarget::Window => true,
+            CloseTarget::Tab(_) => self.tabs.len() == 1,
+            CloseTarget::Pane(p) => {
+                self.tabs.len() == 1
+                    && self.tabs[0].tree.contains(p)
+                    && self.tabs[0].tree.is_single()
+                    && self.tray.is_empty()
+            }
+            CloseTarget::OtherTabs(_) | CloseTarget::Parked(_) => false,
+        }
+    }
+
+    fn panes_of(&self, target: CloseTarget) -> Vec<PaneId> {
+        if self.closes_window(target) {
+            let mut all = self.pane_ids();
+            all.extend(self.tray.panes());
+            return all;
+        }
+        match target {
+            CloseTarget::Pane(p) | CloseTarget::Parked(p) => vec![p],
             CloseTarget::Tab(t) => self.tab_panes(t),
             CloseTarget::OtherTabs(keep) => self
                 .tabs
@@ -714,9 +788,11 @@ impl TerminalWindow {
             ConfirmClose::Never => false,
             ConfirmClose::Always => true,
             ConfirmClose::Running => self.panes_of(target).iter().any(|p| {
-                self.panes
-                    .get(p)
-                    .is_some_and(|s| s.exited.is_none() && s.pane.program_running() == Some(true))
+                self.panes.get(p).is_some_and(|s| {
+                    s.exited.is_none()
+                        && (s.pane.program_running() == Some(true)
+                            || self.tray.get(*p).is_some_and(|t| t.state.is_running()))
+                })
             }),
         }
     }
@@ -736,6 +812,7 @@ impl TerminalWindow {
             CloseTarget::Tab(_) => "tab",
             CloseTarget::OtherTabs(_) => "the other tabs",
             CloseTarget::Window => "window",
+            CloseTarget::Parked(_) => "parked task",
         };
         let (question, place) = match target {
             CloseTarget::OtherTabs(_) => (format!("Close {what}?"), what.to_owned()),
@@ -743,9 +820,28 @@ impl TerminalWindow {
         };
         let id = PromptId(self.next_token);
         self.next_token += 1;
+        // Running parked tasks are named when the window goes (spec 6).
+        let parked = self
+            .closes_window(target)
+            .then(|| self.parked_confirm_text())
+            .flatten();
+        let visible_running = self
+            .panes_of(target)
+            .iter()
+            .filter(|p| !self.tray.contains(**p))
+            .any(|p| {
+                self.panes
+                    .get(p)
+                    .is_some_and(|s| s.exited.is_none() && s.pane.program_running() == Some(true))
+            });
+        let detail = match parked {
+            Some(p) if visible_running => format!("A program is still running in {place}. {p}"),
+            Some(p) => p,
+            None => format!("A program is still running in {place}. Closing it ends the program."),
+        };
         let request = ConfirmRequest {
             title: question,
-            detail: format!("A program is still running in {place}. Closing it ends the program."),
+            detail,
             accept: "Close".into(),
             destructive: true,
         };
@@ -776,6 +872,7 @@ impl TerminalWindow {
                 }
                 host.close(None);
             }
+            CloseTarget::Parked(p) => self.dismiss_now(host, p),
         }
     }
 
@@ -797,6 +894,11 @@ impl TerminalWindow {
             return;
         };
         if self.tabs[i].tree.is_single() {
+            // The window's last pane with tasks parked: the most recent
+            // takes its place (background-tasks spec 6).
+            if self.tabs.len() == 1 && self.restore_instead_of_closing(host, id) {
+                return;
+            }
             let t = self.tabs[i].id;
             self.remove_tab(host, t, status);
             return;

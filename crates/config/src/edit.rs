@@ -57,8 +57,9 @@ use crate::{Config, Layer, Sources};
 /// A dotted key path: a [`SETTINGS`](crate::SETTINGS) path, a section
 /// (`font`), `theme.dark` / `theme.light`, `keybinds.CHORD`,
 /// `shell.env.VAR`, `profile.NAME`, `profile.NAME.KEY` or
-/// `profile.NAME.env.VAR`. Segments are unquoted; the editor quotes them
-/// in the file as needed.
+/// `profile.NAME.env.VAR`, `plugin.ID` or `plugin.ID.KEY` (a plugin id has
+/// dots: build those with [`Edit::set_in`]). Segments are unquoted; the
+/// editor quotes them in the file as needed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edit {
     /// The key.
@@ -497,6 +498,11 @@ fn check_path(path: &[String]) -> Result<(), EditError> {
         ["profile", _, field] => PROFILE_FIELDS.contains(field),
         ["profile", _, "env", _] => true,
         ["profile", _, "theme", "dark" | "light"] => true,
+        // `[plugin."<id>"]` and its keys (plugins spec 9.3).
+        ["plugin", id] => crate::plugin::is_plugin_id(id),
+        ["plugin", id, key] => {
+            crate::plugin::is_plugin_id(id) && crate::plugin::is_setting_key(key)
+        }
         _ => false,
     };
     if ok { Ok(()) } else { Err(unknown()) }

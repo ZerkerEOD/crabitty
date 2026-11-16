@@ -91,6 +91,18 @@ pub enum Trigger {
         /// Exit status from `OSC 133 ; D ; n`, if the shell sent one.
         exit_code: Option<i32>,
     },
+    /// A background-task notice worded by the core: a parked task
+    /// finished or its program ended, or a shell job finished
+    /// (`docs/specs/background-tasks.md` 4.3, 7.3). The window decides
+    /// whether it is wanted (`parking.notify`, `jobs.notify`); the policy
+    /// still applies `notifications.enabled`, `when` and the rate limits.
+    Background {
+        /// Summary ("Parked task finished").
+        title: String,
+        /// First body line (the task's title and status); the source line
+        /// is added as for every notification.
+        body: String,
+    },
 }
 
 /// Identifies one shown notification, for activation and replacement.
@@ -117,8 +129,8 @@ pub struct DesktopNotification {
     pub replaces: Option<NotificationId>,
     /// Urgency the program asked for (OSC 99 `u`: 0 low, 1 normal, 2
     /// critical); `None` for the platform default. Shells map it to the
-    /// freedesktop `urgency` hint (0, 1, 2: the same values) and to the
-    /// toast scenario (2: `urgent` where supported); it never bypasses the
+    /// freedesktop `urgency` hint (0, 1, 2: the same values) and to toast
+    /// delivery (0: no pop-up, 2: high priority); it never bypasses the
     /// policy or the rate limits.
     pub urgency: Option<u8>,
 }
@@ -187,6 +199,7 @@ impl NotifyPolicy {
                 c.command_finished_seconds > 0
                     && *duration >= Duration::from_secs(u64::from(c.command_finished_seconds))
             }
+            Trigger::Background { .. } => true,
         };
         if !wanted || (c.when == NotifyWhen::Unfocused && visibility.seen()) {
             return Decision::Drop;
@@ -245,6 +258,7 @@ fn text(trigger: &Trigger, tab_title: &str) -> (String, String) {
             };
             (t, format!("Took {}", format_duration(*duration)))
         }
+        Trigger::Background { title, body } => (sanitize(title, TITLE_MAX_CHARS), body.clone()),
     };
     // The tab line always fits: the program's text gets what is left.
     let room = BODY_MAX_CHARS - tab_line.chars().count() - 1;

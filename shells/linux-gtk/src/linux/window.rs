@@ -748,6 +748,11 @@ impl Shell {
                     if let Some(app) = s.app() {
                         app.first_frame_presented(&s);
                     }
+                    // The plugin host may start now (plugins spec 4.1); the
+                    // core asks the factory the GUI binary installed, and
+                    // only with `plugins.enabled`. A busy terminal leaves
+                    // it to the next wake.
+                    s.with_term(|t, h| t.first_frame_presented(h));
                     if let Some(f) = s.hooks.on_presented.as_ref() {
                         f(&s);
                     }
@@ -1675,6 +1680,71 @@ impl Host for HostRef<'_> {
                 eprintln!("{}: cannot open a window: {e}", hermitty_brand::BINARY_NAME);
             }
         });
+    }
+
+    // ------------------------------------------------------------ Phase 4
+
+    /// A plugin panel: a GTK window of the process built from the model
+    /// (`plugin_panel`), from a fresh main-loop turn.
+    fn show_plugin_panel(&mut self, panel: &hermitty_core::plugins::PanelModel) -> bool {
+        self.shell
+            .record(|| format!("show_plugin_panel {} {}", panel.plugin, panel.panel));
+        let (s, model) = (self.shell.clone(), panel.clone());
+        glib::idle_add_local_once(move || {
+            if let Some(app) = s.app() {
+                app.show_plugin_panel(&model);
+            }
+        });
+        true
+    }
+
+    fn close_plugin_panel(&mut self, plugin: &str, panel: &str) {
+        if let Some(app) = self.shell.app() {
+            super::plugin_panel::close(&app, plugin, panel);
+        }
+    }
+
+    /// `GtkFileDialog` titled with the plugin's attribution
+    /// (`plugin_dialogs::choose_file`).
+    fn choose_plugin_file(&mut self, plugin: &str, prompt: u64, save: bool, title: &str) -> bool {
+        self.choose_plugin_file_named(plugin, prompt, save, title, None)
+    }
+
+    /// The same, the save dialog starting with the plugin's suggested
+    /// file name.
+    fn choose_plugin_file_named(
+        &mut self,
+        plugin: &str,
+        prompt: u64,
+        save: bool,
+        title: &str,
+        suggested: Option<&str>,
+    ) -> bool {
+        let Some(app) = self.shell.app() else {
+            return false;
+        };
+        let suggested = suggested.map(str::to_owned);
+        self.shell
+            .record(|| format!("choose_plugin_file {plugin} save={save}"));
+        let (window, plugin, title) = (
+            self.shell.window.clone(),
+            plugin.to_owned(),
+            title.to_owned(),
+        );
+        glib::idle_add_local_once(move || {
+            let (who, _) = super::plugin_panel::who(&app, &plugin);
+            let sink = app.plugin_sink();
+            super::plugin_dialogs::choose_file(
+                &window,
+                &plugin,
+                &who,
+                prompt,
+                (save, suggested.as_deref()),
+                &title,
+                sink,
+            );
+        });
+        true
     }
 
     fn move_tab_to_new_window(&mut self, tab: DetachedTab) -> Result<(), DetachedTab> {

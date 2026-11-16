@@ -191,12 +191,23 @@ impl SettingRow {
 
     /// The edit that sets this key in the user file.
     pub fn set(&self, value: Value) -> Edit {
-        Edit::set(self.path, value)
+        match plugin_path(self.path) {
+            Some((id, key)) => Edit::set_in(&["plugin", id, key], value),
+            None => Edit::set(self.path, value),
+        }
     }
 
     /// The edit behind "Reset": removes the key from the user file.
     pub fn reset(&self) -> Edit {
-        Edit::unset(self.path)
+        match plugin_path(self.path) {
+            Some((id, key)) => Edit::unset_in(&["plugin", id, key]),
+            None => Edit::unset(self.path),
+        }
+    }
+
+    /// The plugin id of a plugin setting's row (`plugin.<id>.<key>`).
+    pub fn plugin(&self) -> Option<&str> {
+        plugin_path(self.path).map(|(id, _)| id)
     }
 
     /// Whether the value in force is the default.
@@ -314,11 +325,48 @@ fn merge(base: &mut Table, over: Table) {
     }
 }
 
-/// Every row, in [`SETTINGS`] order.
+/// Every row, in [`SETTINGS`] order, then one page per plugin with
+/// settings ([`build_with_plugins`](Self::build_with_plugins)).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SettingsModel {
     /// Rows.
     pub rows: Vec<SettingRow>,
+    /// Plugin pages: (page id, title).
+    plugin_pages: Vec<(&'static str, String)>,
+}
+
+/// `plugin.<id>.<key>` split into the plugin id and the key (the id has
+/// dots; the key has none).
+fn plugin_path(path: &str) -> Option<(&str, &str)> {
+    path.strip_prefix("plugin.")?.rsplit_once('.')
+}
+
+/// Most distinct plugin page ids and setting paths interned for the
+/// model's `&'static str` rows (our choice; 64 settings for each of 256
+/// plugins).
+const MAX_INTERNED: usize = 64 * 256 + 256;
+
+/// A process-lifetime copy of `s`, so plugin rows can use the same
+/// `&'static str` paths and page ids as schema rows. Interned once per
+/// distinct string (rebuilding the model reuses them); `None` past
+/// [`MAX_INTERNED`] distinct strings (that row is left out).
+fn intern(s: &str) -> Option<&'static str> {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static SET: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let mut set = SET
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(found) = set.get(s) {
+        return Some(found);
+    }
+    if set.len() >= MAX_INTERNED {
+        return None;
+    }
+    let leaked: &'static str = Box::leak(s.to_owned().into_boxed_str());
+    set.insert(leaked);
+    Some(leaked)
 }
 
 impl SettingsModel {
@@ -326,6 +374,115 @@ impl SettingsModel {
     /// information (every value shows as a default, or the theme's).
     pub fn build(config: &Config) -> Self {
         Self::build_with_layers(config, &LayerValues::default())
+    }
+
+    /// Builds the model with each value's source, plus one page per plugin
+    /// in `pages` (plugins spec 9.5: "Plugins → <name>", generated from
+    /// the manifest's `[[settings]]`): a row per declared setting with the
+    /// path `plugin.<id>.<key>`, its widget from the declared type, the
+    /// manifest's default, and the value in force (the configured one when
+    /// it fits the declaration, else the default). Writing a row edits
+    /// `[plugin."<id>"]` through the lossless editor ([`SettingRow::set`]).
+    pub fn build_with_plugins(
+        config: &Config,
+        layers: &LayerValues,
+        pages: &[crate::plugins::PluginSettingsPage],
+    ) -> Self {
+        use crate::plugins::PluginSettingKind as K;
+        let mut model = Self::build_with_layers(config, layers);
+        for page in pages {
+            if !hermitty_config::plugin::is_plugin_id(&page.plugin) {
+                continue;
+            }
+            let Some(page_id) = intern(&format!("plugin:{}", page.plugin)) else {
+                continue;
+            };
+            let table = config.plugin.get(&page.plugin);
+            let in_layer = |t: &Option<Table>, key: &str| {
+                t.as_ref()
+                    .and_then(|t| t.get("plugin"))
+                    .and_then(|p| p.get(page.plugin.as_str()))
+                    .and_then(|p| p.get(key))
+                    .is_some()
+            };
+            let mut any = false;
+            for s in &page.settings {
+                if !hermitty_config::plugin::is_setting_key(&s.key) {
+                    continue;
+                }
+                let Some(path) = intern(&format!("plugin.{}.{}", page.plugin, s.key)) else {
+                    continue;
+                };
+                let kind = match &s.kind {
+                    K::Bool => ValueKind::Bool,
+                    K::Integer { min, max } => ValueKind::Integer {
+                        min: *min,
+                        max: *max,
+                        step: 1,
+                    },
+                    K::String => ValueKind::String { optional: false },
+                    K::Choice(c) => ValueKind::Enum(
+                        c.iter()
+                            .map(|v| Choice {
+                                value: v.clone(),
+                                description: String::new(),
+                            })
+                            .collect(),
+                    ),
+                    K::StringList => ValueKind::StringList,
+                };
+                let default = s.default_value();
+                let current = table
+                    .and_then(|t| t.get(&s.key))
+                    .filter(|v| s.accepts(v))
+                    .cloned()
+                    .or_else(|| default.clone());
+                let source = if in_layer(&layers.command_line, &s.key) {
+                    ValueSource::CommandLine
+                } else if in_layer(&layers.user, &s.key) {
+                    ValueSource::User
+                } else if in_layer(&layers.system, &s.key) {
+                    ValueSource::System
+                } else {
+                    ValueSource::Default
+                };
+                let clean_title = clean(&s.title);
+                let description = clean(&s.description);
+                model.rows.push(SettingRow {
+                    path,
+                    page: page_id,
+                    title: if clean_title.is_empty() {
+                        title_for(&s.key)
+                    } else {
+                        clean_title.clone()
+                    },
+                    help: if description.is_empty() {
+                        clean_title
+                    } else {
+                        description.clone()
+                    },
+                    widget: widget_for(&kind),
+                    scope: ApplyScope::Live,
+                    source,
+                    description: if description.is_empty() {
+                        s.key.clone()
+                    } else {
+                        description
+                    },
+                    kind,
+                    default: default.map(|v| v.to_toml()),
+                    current: current.map(|v| v.to_toml()),
+                    editable: true,
+                });
+                any = true;
+            }
+            if any {
+                model
+                    .plugin_pages
+                    .push((page_id, format!("Plugins → {}", clean(&page.name))));
+            }
+        }
+        model
     }
 
     /// Builds the model with each value's source.
@@ -336,6 +493,9 @@ impl SettingsModel {
         let get = |t: &Option<Table>, p: &str| t.as_ref().and_then(|t| edit::lookup(t, p)).cloned();
         let rows = SETTINGS
             .iter()
+            // `[plugin."<id>"]` tables are shown as one page per plugin
+            // (`build_with_plugins`), not as one row.
+            .filter(|s| s.path != "plugin")
             .map(|s| {
                 let info = schema
                     .iter()
@@ -376,7 +536,10 @@ impl SettingsModel {
                 }
             })
             .collect();
-        Self { rows }
+        Self {
+            rows,
+            plugin_pages: Vec::new(),
+        }
     }
 
     /// The row for a dotted key.
@@ -389,10 +552,12 @@ impl SettingsModel {
         let mut out: Vec<Page> = Vec::new();
         for r in &self.rows {
             if !out.iter().any(|p| p.id == r.page) {
-                out.push(Page {
-                    id: r.page,
-                    title: page_title(r.page),
-                });
+                let title = self
+                    .plugin_pages
+                    .iter()
+                    .find(|(id, _)| *id == r.page)
+                    .map_or_else(|| page_title(r.page), |(_, t)| t.clone());
+                out.push(Page { id: r.page, title });
             }
         }
         out
@@ -581,6 +746,13 @@ pub const TITLES: &[(&str, &str)] = &[
     ("links.confirm", "Confirm opening links"),
     ("instance.mode", "Single instance"),
     ("instance.open", "A second launch opens"),
+    ("parking.preview", "Preview parked panes"),
+    ("parking.preview_rows", "Preview lines"),
+    ("parking.restore_replaces", "Restoring replaces"),
+    ("parking.notify", "Notify when parked tasks end"),
+    ("parking.ctrl_z", "Ctrl+Z parks a running command"),
+    ("jobs.enabled", "Report shell jobs"),
+    ("jobs.notify", "Notify when a job finishes"),
     ("keybinds", "Key bindings"),
 ];
 
@@ -852,7 +1024,9 @@ mod tests {
     #[test]
     fn every_key_has_a_row() {
         let m = SettingsModel::build(&Config::default());
-        assert_eq!(m.rows.len(), SETTINGS.len());
+        // All but `plugin`, whose tables become one page per plugin.
+        assert_eq!(m.rows.len(), SETTINGS.len() - 1);
+        assert!(m.row("plugin").is_none());
     }
 
     #[test]

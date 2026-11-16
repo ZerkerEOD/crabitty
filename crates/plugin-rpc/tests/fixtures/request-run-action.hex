@@ -1,0 +1,5 @@
+# request payload: guest.run-action("connect", some("web1"), {window: some(1), pane: none})
+# 34 bytes
+10 67 75 65 73 74 2e 72 75 6e 2d 61 63 74 69 6f
+6e 07 63 6f 6e 6e 65 63 74 01 04 77 65 62 31 01
+01 00

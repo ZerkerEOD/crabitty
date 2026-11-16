@@ -1,0 +1,4 @@
+# Read by componentize-go when it builds a plugin that depends on this
+# module: the WIT world plugins are built for (sdk/go/README.md).
+worlds = ["hermitty:plugin/plugin@1.0.0-draft.1"]
+wit_paths = ["wit"]

@@ -29,6 +29,12 @@
 //! notifications ([`notify`]), links ([`links`]), the settings model
 //! ([`settings`]) and the process-level window registry for single-instance
 //! mode ([`instance`]).
+//!
+//! Phase 4 (`docs/specs/plugins.md`, ADR 0127) adds the plugin seam
+//! ([`plugins`]): the [`plugins::PluginBridge`] trait a plugin host
+//! implements, and what the core offers it. The runtime itself lives in
+//! `crates/plugin-host`, which this crate (and so the launcher) never
+//! links.
 
 #![forbid(unsafe_code)]
 
@@ -39,9 +45,11 @@ pub mod chrome;
 pub mod env;
 mod error;
 mod host;
+mod images;
 pub mod input;
 pub mod instance;
 pub mod integration;
+pub mod jobs;
 pub mod keybind;
 pub mod launch;
 pub mod layout;
@@ -50,12 +58,19 @@ pub mod notify;
 pub mod osc52;
 pub mod palette;
 mod pane;
+pub mod pane_access;
+pub mod park;
+mod plugin_runtime;
+pub mod plugin_ui;
+pub mod plugins;
 pub mod profile;
 pub mod search;
 pub mod selection;
 pub mod settings;
 pub mod startup;
+mod tap;
 pub mod trace;
+pub mod tray;
 mod window;
 
 pub use error::CoreError;

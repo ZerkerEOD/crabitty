@@ -11,9 +11,19 @@
 #   OSC 133 ; C   command output start (PS0, bash 4.4 and later)
 #   OSC 133 ; D ; status   command end (PROMPT_COMMAND, before the next prompt)
 #   OSC 7 ; file://host/path   the working directory (PROMPT_COMMAND)
+#   OSC 6133 ; jobs ; token ; entries   the job table (PROMPT_COMMAND;
+#                      docs/specs/background-tasks.md section 7)
 #
 # Nothing here evaluates data, writes files or uses the network. Every
 # expansion is quoted.
+
+# ---------------------------------------------------------------- job token
+
+# The job-report secret moves into an unexported shell variable and leaves
+# the environment before anything else runs, so no program started from
+# this shell (the user's startup files included) inherits it.
+__@NAME@_jobs_token="${@PREFIX@_JOBS_TOKEN-}"
+builtin unset @PREFIX@_JOBS_TOKEN
 
 # ---------------------------------------------------------------- startup files
 
@@ -73,8 +83,55 @@ if [[ $- == *i* && -z "${__@NAME@_installed-}" ]] &&
         builtin printf '\e]7;file://%s%s\a' "${HOSTNAME-}" "$out"
     }
 
-    # First in PROMPT_COMMAND: reports the previous command's status and the
-    # directory, and hands the status on unchanged.
+    # Job text for the report: printable ASCII stays, except the separators
+    # `%`, `,`, `;` and `:`; every other byte is %XX. Result in REPLY.
+    __@NAME@_pct() {
+        builtin local LC_ALL=C
+        builtin local s="$1" out="" c n i
+        for (( i = 0; i < ${#s}; i++ )); do
+            c="${s:i:1}"
+            case "$c" in
+                [%,\;:] | [![:print:]])
+                    builtin printf -v n '%d' "'$c"
+                    builtin printf -v c '%%%02X' "$(( n & 255 ))"
+                    ;;
+            esac
+            out+="$c"
+        done
+        REPLY="$out"
+    }
+
+    # The job table (docs/specs/background-tasks.md section 7): `jobs -r`
+    # and `jobs -s` give the state without reading the (translated) status
+    # word; the number and the text after the status column are used.
+    __@NAME@_jobs() {
+        [[ -n "${__@NAME@_jobs_token-}" ]] || return 0
+        builtin local out="" state line listing
+        # No job at all: nothing to list (no subshell).
+        if builtin jobs %% >/dev/null 2>&1; then
+            for state in r s; do
+                listing="$(builtin jobs -"$state" 2>/dev/null)"
+                # Line by line without a here-string (older bash writes
+                # those to a temporary file).
+                while [[ -n "$listing" ]]; do
+                    line="${listing%%$'\n'*}"
+                    if [[ "$listing" == *$'\n'* ]]; then
+                        listing="${listing#*$'\n'}"
+                    else
+                        listing=""
+                    fi
+                    if [[ "$line" =~ ^\[([0-9]+)\][-+\ ]?\ *[^\ ]+(\ [^\ ]+)*\ \ +(.*)$ ]]; then
+                        __@NAME@_pct "${BASH_REMATCH[3]}"
+                        out+="${out:+,}${BASH_REMATCH[1]}:$state:$REPLY"
+                    fi
+                done
+            done
+        fi
+        builtin printf '\e]6133;jobs;%s;%s\a' "$__@NAME@_jobs_token" "$out"
+    }
+
+    # First in PROMPT_COMMAND: reports the previous command's status, the
+    # directory and the job table, and hands the status on unchanged.
     __@NAME@_precmd() {
         builtin local status=$?
         if [[ -n "$__@NAME@_prompted" ]]; then
@@ -82,6 +139,7 @@ if [[ $- == *i* && -z "${__@NAME@_installed-}" ]] &&
         fi
         __@NAME@_prompted=1
         __@NAME@_osc7
+        __@NAME@_jobs
         return "$status"
     }
 

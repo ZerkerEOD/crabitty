@@ -294,10 +294,19 @@ fn no_instance_cases() {
     // file): connection refused.
     drop(UnixListener::bind(&rt.endpoint).unwrap());
     assert!(rt.endpoint.exists());
-    assert!(matches!(
-        connect_at(&rt.endpoint, &open_request(), APP),
-        Err(IpcError::NoInstance)
-    ));
+    // Other tests of this process start helper processes: between their
+    // fork and exec a child holds a copy of the listener just dropped, and
+    // for that moment the socket still accepts. Wait for it to pass.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match connect_at(&rt.endpoint, &open_request(), APP) {
+            Err(IpcError::NoInstance) => break,
+            other if std::time::Instant::now() >= deadline => {
+                panic!("a stale socket is no instance, got {other:?}")
+            }
+            _ => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
 }
 
 #[test]
@@ -308,10 +317,20 @@ fn a_stale_socket_is_replaced_and_shutdown_removes_the_socket() {
         .create(rt.endpoint_dir())
         .unwrap();
     drop(UnixListener::bind(&rt.endpoint).unwrap());
-    let server = TestServer::start(
-        Listener::bind_at(&rt.endpoint).expect("stale socket replaced"),
-        Some(Response::Done),
-    );
+    // As in `no_instance_cases`: a helper process of another test may hold
+    // a copy of the dropped listener between its fork and exec, and for
+    // that moment the stale socket accepts (InstanceRunning). Retry.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let listener = loop {
+        match Listener::bind_at(&rt.endpoint) {
+            Ok(l) => break l,
+            Err(e) if std::time::Instant::now() >= deadline => {
+                panic!("stale socket replaced: {e:?}")
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    let server = TestServer::start(listener, Some(Response::Done));
     assert_eq!(
         connect_at(&rt.endpoint, &open_request(), APP).unwrap(),
         Response::Done

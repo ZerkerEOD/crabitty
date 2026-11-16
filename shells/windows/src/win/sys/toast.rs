@@ -8,7 +8,8 @@ use std::sync::Arc;
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::Foundation::TypedEventHandler;
 use windows::UI::Notifications::{
-    ToastActivatedEventArgs, ToastNotification, ToastNotificationManager, ToastNotifier,
+    ToastActivatedEventArgs, ToastNotification, ToastNotificationManager,
+    ToastNotificationPriority, ToastNotifier,
 };
 use windows::core::{HSTRING, IInspectable, Interface};
 
@@ -37,7 +38,7 @@ impl Toasts {
         })
     }
 
-    /// Shows a toast. `on_click` receives the activation arguments (the
+    /// Shows a toast, delivered as `delivery` says. `on_click` receives the activation arguments (the
     /// toast's `launch` value) on a WinRT thread; it must only queue and
     /// post to the UI thread.
     pub(crate) fn show(
@@ -45,6 +46,7 @@ impl Toasts {
         xml: &str,
         tag: &str,
         group: &str,
+        delivery: crate::toast::Delivery,
         on_click: Arc<dyn Fn(String) + Send + Sync>,
     ) -> windows::core::Result<()> {
         let doc = XmlDocument::new()?;
@@ -52,6 +54,14 @@ impl Toasts {
         let toast = ToastNotification::CreateToastNotification(&doc)?;
         toast.SetTag(&HSTRING::from(tag))?;
         toast.SetGroup(&HSTRING::from(group))?;
+        // Best effort: an older system without these interfaces still
+        // shows the toast normally.
+        if delivery.quiet {
+            let _ = toast.SetSuppressPopup(true);
+        }
+        if delivery.high_priority {
+            let _ = toast.SetPriority(ToastNotificationPriority::High);
+        }
         let handler = TypedEventHandler::<ToastNotification, IInspectable>::new(move |_, args| {
             if let Ok(a) = args.ok()
                 && let Ok(e) = a.cast::<ToastActivatedEventArgs>()

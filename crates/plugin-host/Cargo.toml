@@ -1,0 +1,65 @@
+[package]
+name = "hermitty-plugin-host"
+description = "The plugin host (docs/specs/plugins.md sections 4, 6 to 9, ADR 0127): the WebAssembly component runtime without a compiler, the AOT cache, activation, load order, capability checks, event fan-out, the service-plugin supervisor and the PluginBridge the core drives. Linked by the GUI only, started after the first frame; never by the launcher."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-config = { version = "0.0.0", path = "../config" }
+hermitty-core = { version = "0.0.0", path = "../core" }
+hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
+hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
+hermitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
+# The OS keychain behind `secrets` (spec 6.8): Secret Service through GIO
+# on Linux, Credential Manager on Windows; connected at the first call.
+hermitty-keychain = { version = "0.0.0", path = "../keychain" }
+# The WASI shim's `wasi:random` (spec 6.2): the operating system's random
+# source. MIT OR Apache-2.0; this version is already in the lock file.
+getrandom = "0.2.17"
+# Installed versions are directory names (index rebuild, spec 4.1).
+semver = "1.0.28"
+# AOT cache integrity (spec 4.3). MIT OR Apache-2.0.
+sha2 = "0.11.1"
+# Reads `grants.toml` (spec 7.2) with the package crate's types.
+toml.workspace = true
+# The component runtime: LTS line (ADR 0102), runtime only. No compiler
+# (`cranelift`, `winch`), no `async` (no fibers, no C build step for
+# Windows), no `profiling` (keeps ittapi out, ADR 0108), no wasmtime-wasi
+# (the host supplies its own deny-all WASI 0.2 shim, spec 6.2). Apache-2.0
+# WITH LLVM-exception. Pinned exactly; upgraded LTS to LTS.
+wasmtime = { version = "=48.0.8", default-features = false, features = ["runtime", "component-model", "std"] }
+
+# Service plugins (WP-SVC; spec 8). rustix (already in the graph):
+# `openat` without following links, `fstat`, `renameat`, `fsync` for the
+# brokered file access, and killing a spawned program's process group.
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "net", "process", "std"] }
+
+# windows-sys (already in the graph): AppContainer profile, job object,
+# process creation with attributes, anonymous pipes, DACL entries for the
+# container on the plugin's own directories, `GetFinalPathNameByHandleW`.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Security_Isolation",
+  "Win32_Storage_FileSystem",
+  "Win32_System_JobObjects",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+  "Win32_System_WindowsProgramming",
+] }
+
+[dev-dependencies]
+# The Windows service tests run the test service from their own executable
+# (Windows CI builds no workspace binaries before testing).
+hermitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc", features = ["test-service"] }
+
+[lints]
+workspace = true

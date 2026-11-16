@@ -1,0 +1,96 @@
+package hermitty:plugin@1.0.0-draft.1;
+
+/// Brokered filesystem access for service-tier plugins (ADR 0114, spec 8.3).
+/// The host checks the path against the manifest's `fs.read:` / `fs.write:`
+/// globs and opens the file itself; the plugin receives an open descriptor
+/// (passed out of band over the RPC channel). Paths inside the application's
+/// own config, data, cache and state directories are refused for every plugin.
+interface fs {
+    use types.{error};
+
+    /// How to open.
+    enum open-mode {
+        read,
+        /// Create or truncate, then write.
+        write,
+        append,
+    }
+
+    /// Opens a file. The returned number names the descriptor the host passed
+    /// alongside the reply. Symbolic links are not followed in the last
+    /// component. Capability: `fs.read:<glob>` or `fs.write:<glob>` matching the
+    /// canonical path.
+    open: func(path: string, mode: open-mode) -> result<u32, error>;
+
+    /// Metadata the plugin may read without opening (size, modified time in
+    /// milliseconds, is-directory). Capability: `fs.read:<glob>`.
+    stat: func(path: string) -> result<tuple<u64, u64, bool>, error>;
+
+    /// Atomically replaces a file with `contents` (at most 16 MiB; temporary
+    /// file in the same directory, fsync, rename). A missing parent directory
+    /// is created (mode 0700) when it is exactly the directory of a granted
+    /// glob and its own parent exists. Capability: `fs.write:<glob>`.
+    replace: func(path: string, contents: list<u8>) -> result<_, error>;
+
+    /// The names in a directory, sorted (at most 4096; no `.` or `..`).
+    /// Only names matching the last component of an `fs.read` glob whose
+    /// directory is `path` are listed, so a plugin learns only names it may
+    /// read. Symbolic links are not followed in `path`.
+    /// Capability: `fs.read:<dir>/<pattern>`.
+    list-dir: func(path: string) -> result<list<string>, error>;
+
+    /// `replace`, but only when the file's current contents have the SHA-256
+    /// `expected-sha256` (64 lower-case hex digits; empty: the file must not
+    /// exist). Returns false, writing nothing, when they differ. The check and
+    /// the rename happen in the host back to back (not atomic against another
+    /// writer between them, a window of microseconds instead of the plugin's
+    /// read-plan-write). Capability: `fs.write:<glob>` (and `fs.read` is not
+    /// needed: the host reads the file only to hash it).
+    replace-if: func(path: string, contents: list<u8>, expected-sha256: string) -> result<bool, error>;
+}
+
+/// Brokered process spawning for service-tier plugins (ADR 0114: the host
+/// spawns, never the plugin). Only executables on the manifest's
+/// `process.spawn:<names>` list, resolved by the host (never through PATH
+/// lookups the plugin controls), with argv checked against the host's schema
+/// for that executable (for `ssh`: no `-o ProxyCommand`, `LocalCommand`,
+/// `PermitLocalCommand`, `-F`, and `--` before the host alias).
+interface process {
+    use types.{error, key-value};
+
+    /// A spawn request.
+    record command {
+        /// The basename on the allow-list (`ssh`, `ssh-keygen`, `ssh-add`).
+        program: string,
+        args: list<string>,
+        /// Extra environment; `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE` and the
+        /// agent socket are set by the host (ADR 0105).
+        env: list<key-value>,
+        /// Standard input (at most 1 MiB).
+        stdin: list<u8>,
+        /// Wall-clock limit, at most 600000 ms.
+        timeout-ms: u32,
+    }
+
+    /// The result of a finished process.
+    record output {
+        /// Exit code; `none` when killed by a signal or the timeout.
+        code: option<s32>,
+        /// At most 4 MiB each; more is dropped.
+        stdout: list<u8>,
+        stderr: list<u8>,
+        timed-out: bool,
+    }
+
+    /// Runs a program to completion with no terminal attached. Interactive
+    /// programs (ssh sessions) run in panes instead (`terminal.open`).
+    /// Capability: `process.spawn:<program>`.
+    run: func(command: command) -> result<output, error>;
+
+    /// Whether programs this plugin runs can ask the user for a passphrase
+    /// or a confirmation through the host's askpass prompt (ADR 0105): true
+    /// when the host has its askpass helper and can show the prompt. Without
+    /// it ssh-keygen cannot be given a passphrase, so a plugin should not
+    /// offer one. Capability: none.
+    has-askpass: func() -> bool;
+}

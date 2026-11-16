@@ -1,0 +1,6 @@
+@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @
+The fingerprint for the ED25519 key sent by the remote host is
+SHA256:bgag2OkEyxQA+UH9S8SRnh0gebPn94GV0LxFxS5sJ50.
+Offending ED25519 key in /home/u/.ssh/known_hosts:3
+Host key for [127.0.0.1]:2222 has changed and you have requested strict checking.
+Host key verification failed.

@@ -1,0 +1,538 @@
+//! Events in, records out: the plugin's logic without the RPC, so the
+//! flood, crash and recording tests drive it directly.
+//!
+//! Memory is bounded whatever the event rate: each event is written as it
+//! arrives (no queue of our own; the host's per-plugin queue drops and
+//! reports `lost` when this plugin falls behind), the pane table holds at
+//! most [`MAX_PANES`] entries, at most [`MAX_RECORDINGS`] recordings run at
+//! once and each holds at most 4 KiB for line buffering.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+
+use crate::cast::CastWriter;
+use crate::clock::{self, Clock};
+use crate::keys::KeyState;
+use crate::log::AuditLog;
+use crate::record::{Body, body, clip};
+use crate::redact::{Redactor, Rejected};
+use crate::settings::Settings;
+use crate::store::Store;
+use crate::wit::{Event, PaneInfo, kinds};
+
+/// Panes remembered (profile, size, directory).
+pub const MAX_PANES: usize = 4096;
+/// Recordings running at once.
+pub const MAX_RECORDINGS: usize = 16;
+/// Longest command line kept (the host clips at 4 KiB already).
+pub const MAX_COMMAND: usize = 4096;
+
+#[derive(Clone, Debug, Default)]
+struct PaneMeta {
+    tab: u64,
+    window: u64,
+    profile: Option<String>,
+    rows: u16,
+    cols: u16,
+}
+
+/// Counters for the status segment and the tests.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Events handled.
+    pub events: u64,
+    /// Command records written.
+    pub commands: u64,
+    /// Events the host reported lost.
+    pub lost: u64,
+    /// Gap records written.
+    pub gaps: u64,
+    /// Records that could not be written.
+    pub failed: u64,
+    /// Recorded output ignored (pane not switched on).
+    pub ignored_output: u64,
+}
+
+/// What a batch asks of the service.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Outcome {
+    /// The settings changed: read them again.
+    pub settings_changed: bool,
+    /// The status segment should be redrawn.
+    pub status_changed: bool,
+}
+
+/// The recorder.
+pub struct Recorder {
+    /// The log.
+    pub log: AuditLog,
+    recs: Box<dyn Store>,
+    clock: Box<dyn Clock>,
+    redactor: Redactor,
+    rejected: Vec<Rejected>,
+    settings: Settings,
+    panes: BTreeMap<u64, PaneMeta>,
+    recordings: BTreeMap<u64, CastWriter>,
+    on: BTreeSet<u64>,
+    unwritten: u64,
+    signing: Option<String>,
+    /// Counters.
+    pub stats: Stats,
+}
+
+impl std::fmt::Debug for Recorder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Recorder")
+            .field("log", &self.log)
+            .field("stats", &self.stats)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The host part of an OSC 7 `file://host/path` directory.
+pub fn host_of(cwd: &str) -> Option<String> {
+    let rest = cwd.strip_prefix("file://")?;
+    let host = rest.split('/').next().unwrap_or("");
+    (!host.is_empty()).then(|| clip(host, 256))
+}
+
+impl Recorder {
+    /// A recorder writing `log` and recordings into `recs`.
+    pub fn new(log: AuditLog, recs: Box<dyn Store>, clock: Box<dyn Clock>, s: Settings) -> Self {
+        let (redactor, rejected) = Redactor::with_user(&s.redact_patterns);
+        let mut r = Self {
+            log,
+            recs,
+            clock,
+            redactor,
+            rejected,
+            settings: s,
+            panes: BTreeMap::new(),
+            recordings: BTreeMap::new(),
+            on: BTreeSet::new(),
+            unwritten: 0,
+            signing: None,
+            stats: Stats::default(),
+        };
+        let days = r.settings.retention_days;
+        r.log.set_retention_days(days);
+        r
+    }
+
+    /// The effective settings.
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// User patterns that were refused.
+    pub fn rejected(&self) -> &[Rejected] {
+        &self.rejected
+    }
+
+    /// Why the log is unsigned, if it is.
+    pub fn unsigned_reason(&self) -> Option<&str> {
+        self.signing.as_deref()
+    }
+
+    /// Panes being recorded.
+    pub fn recording(&self) -> Vec<u64> {
+        self.recordings.keys().copied().collect()
+    }
+
+    /// Panes switched on for recording (by the action, a profile or the
+    /// host), whether or not output arrived yet.
+    pub fn switched_on(&self) -> Vec<u64> {
+        self.on.iter().copied().collect()
+    }
+
+    /// Panes remembered (bounded).
+    pub fn pane_count(&self) -> usize {
+        self.panes.len()
+    }
+
+    /// Bytes held by recordings for line buffering.
+    pub fn held_bytes(&self) -> usize {
+        self.recordings.values().map(CastWriter::held).sum()
+    }
+
+    /// Writes a record; a failure is counted and reported as a
+    /// `write-failed` gap once writing works again.
+    pub fn put(&mut self, b: &Body) {
+        if self.unwritten > 0 {
+            let n = self.unwritten;
+            if self
+                .log
+                .gap(
+                    "write-failed",
+                    Some(n),
+                    vec![],
+                    "records could not be written",
+                )
+                .is_ok()
+            {
+                self.unwritten = 0;
+                self.stats.gaps += 1;
+            } else {
+                self.unwritten += 1;
+                self.stats.failed += 1;
+                return;
+            }
+        }
+        match self.log.append(b) {
+            Ok(_) => {
+                if b.kind == "gap" {
+                    self.stats.gaps += 1;
+                }
+            }
+            Err(_) => {
+                self.unwritten += 1;
+                self.stats.failed += 1;
+            }
+        }
+    }
+
+    fn settings_body(&self) -> Body {
+        let s = &self.settings;
+        body::settings(
+            s.command_text,
+            s.retention_days,
+            (s.redact_patterns.len() - self.rejected.len().min(s.redact_patterns.len())) as u64,
+            s.recording_profiles.len() as u64,
+            s.recording_max_mb,
+            self.rejected.len() as u64,
+        )
+    }
+
+    /// The session starts: recovery gaps, `session start`, the settings,
+    /// and a gap when there is no signing key.
+    pub fn start(&mut self, api: &str, recovery: &crate::log::Recovery, key: &KeyState) {
+        if self.log.record_recovery(recovery).is_err() {
+            self.unwritten += 1;
+        }
+        let ct = self.settings.command_text;
+        self.put(&body::session("start", api, crate::VERSION, ct));
+        let sb = self.settings_body();
+        self.put(&sb);
+        match key {
+            KeyState::Unavailable(why) => {
+                self.signing = Some(why.clone());
+                self.put(&body::gap("signing-unavailable", None, vec![], why));
+            }
+            KeyState::Created(_, Some(why)) => {
+                self.put(&body::gap("signing-unavailable", None, vec![], why));
+            }
+            _ => {}
+        }
+        let _ = self.log.apply_retention();
+        let _ = self.log.checkpoint("periodic");
+    }
+
+    /// New settings: a `settings` record when anything recorded changed.
+    pub fn apply_settings(&mut self, s: Settings) {
+        if s == self.settings {
+            return;
+        }
+        let (redactor, rejected) = Redactor::with_user(&s.redact_patterns);
+        self.redactor = redactor;
+        self.rejected = rejected;
+        self.settings = s;
+        let days = self.settings.retention_days;
+        self.log.set_retention_days(days);
+        let sb = self.settings_body();
+        self.put(&sb);
+        let _ = self.log.apply_retention();
+    }
+
+    fn remember(&mut self, p: &PaneInfo) {
+        if !self.panes.contains_key(&p.id) && self.panes.len() >= MAX_PANES {
+            // Forget the oldest (lowest id: ids are never reused).
+            let first = self.panes.keys().next().copied();
+            if let Some(k) = first {
+                self.panes.remove(&k);
+            }
+        }
+        self.panes.insert(
+            p.id,
+            PaneMeta {
+                tab: p.tab,
+                window: p.window,
+                profile: p.profile.as_ref().map(|x| clip(x, 256)),
+                rows: p.rows,
+                cols: p.cols,
+            },
+        );
+    }
+
+    fn command(&mut self, c: &crate::wit::Command) {
+        let meta = self.panes.get(&c.pane).cloned().unwrap_or_default();
+        let mut rules = Vec::new();
+        let command = if self.settings.command_text {
+            c.command_line.as_ref().map(|t| {
+                let r = self.redactor.redact(&clip(t, MAX_COMMAND));
+                rules.extend(r.rules);
+                r.text
+            })
+        } else {
+            None
+        };
+        let cwd = c.cwd.as_ref().map(|d| {
+            let r = self.redactor.redact(&clip(d, 4096));
+            for x in r.rules {
+                if !rules.contains(&x) {
+                    rules.push(x);
+                }
+            }
+            r.text
+        });
+        let host = c.cwd.as_deref().and_then(host_of);
+        let rec = body::Command {
+            pane: c.pane,
+            tab: c.tab,
+            window: c.window,
+            command,
+            redacted: rules,
+            cwd,
+            host,
+            profile: meta.profile,
+            exit: c.exit_code.map(i64::from),
+            started: c.started,
+            finished: c.finished,
+            duration_ms: c.duration_ms,
+        };
+        self.put(&body::command(&rec));
+        self.stats.commands += 1;
+    }
+
+    fn recording_name(&self, pane: u64) -> String {
+        let ms = self.clock.now_ms();
+        let s = (ms % clock::DAY_MS) / 1000;
+        let base = format!(
+            "pane-{pane}-{}T{:02}{:02}{:02}Z",
+            clock::yyyymmdd(clock::day_of(ms)),
+            s / 3600,
+            (s / 60) % 60,
+            s % 60
+        );
+        let existing = self.recs.list().unwrap_or_default();
+        let mut name = format!("{base}.cast");
+        let mut n = 1;
+        while existing.contains(&name) {
+            n += 1;
+            name = format!("{base}-{n}.cast");
+        }
+        name
+    }
+
+    fn start_recording(&mut self, pane: u64, rows: u16, cols: u16) {
+        if self.recordings.contains_key(&pane) {
+            return;
+        }
+        if self.recordings.len() >= MAX_RECORDINGS {
+            self.put(&body::gap(
+                "recording-truncated",
+                None,
+                vec!["recording".into()],
+                &format!("pane {pane} not recorded: {MAX_RECORDINGS} recordings already run"),
+            ));
+            return;
+        }
+        let name = self.recording_name(pane);
+        let max = self.settings.recording_max_mb << 20;
+        let ts = self.clock.now_ms() / 1000;
+        match CastWriter::start(self.recs.as_mut(), &name, cols, rows, ts, max) {
+            Ok(w) => {
+                self.put(&body::recording("start", pane, &name, 0));
+                self.recordings.insert(pane, w);
+            }
+            Err(e) => {
+                self.put(&body::gap(
+                    "recording-truncated",
+                    None,
+                    vec!["recording".into()],
+                    &format!("pane {pane}: could not start a recording: {e}"),
+                ));
+            }
+        }
+    }
+
+    fn stop_recording(&mut self, pane: u64) {
+        if let Some(mut w) = self.recordings.remove(&pane) {
+            let _ = w.finish(self.recs.as_mut(), &self.redactor);
+            self.put(&body::recording("stop", pane, &w.name, w.bytes));
+        }
+    }
+
+    fn recorded(&mut self, pane: u64, offset: u64, data: &[u8]) {
+        if !self.on.contains(&pane) {
+            self.stats.ignored_output += data.len() as u64;
+            return;
+        }
+        if !self.recordings.contains_key(&pane) {
+            let m = self.panes.get(&pane).cloned().unwrap_or_default();
+            let (rows, cols) = if m.rows == 0 {
+                (24, 80)
+            } else {
+                (m.rows, m.cols)
+            };
+            self.start_recording(pane, rows, cols);
+        }
+        let Some(w) = self.recordings.get_mut(&pane) else {
+            return;
+        };
+        let was = w.truncated;
+        let r = w.output(self.recs.as_mut(), &self.redactor, offset, data);
+        let now = w.truncated;
+        let name = w.name.clone();
+        let bytes = w.bytes;
+        if r.is_err() {
+            self.stop_recording(pane);
+            self.on.remove(&pane);
+            self.put(&body::gap(
+                "recording-truncated",
+                None,
+                vec!["recording".into()],
+                &format!("{name}: write failed"),
+            ));
+        } else if now && !was {
+            self.put(&body::recording("truncated", pane, &name, bytes));
+            self.put(&body::gap(
+                "recording-truncated",
+                None,
+                vec!["recording".into()],
+                &format!("{name} reached its size limit"),
+            ));
+        }
+    }
+
+    /// The user switched recording of `pane` on or off (the action);
+    /// returns the new state.
+    pub fn toggle_recording(&mut self, pane: u64) -> bool {
+        if self.on.remove(&pane) {
+            self.stop_recording(pane);
+            false
+        } else {
+            self.on.insert(pane);
+            true
+        }
+    }
+
+    /// Handles a batch of events.
+    pub fn on_events(&mut self, batch: &[Event]) -> Outcome {
+        let mut out = Outcome::default();
+        for e in batch {
+            self.stats.events += 1;
+            match e {
+                Event::PaneOpened(p) => {
+                    self.remember(p);
+                    let profile = p.profile.as_deref().map(|x| clip(x, 256));
+                    self.put(&body::pane(
+                        "opened",
+                        p.id,
+                        Some(p.tab),
+                        Some(p.window),
+                        profile.as_deref(),
+                    ));
+                    if profile
+                        .as_ref()
+                        .is_some_and(|x| self.settings.recording_profiles.contains(x))
+                    {
+                        self.on.insert(p.id);
+                        out.status_changed = true;
+                    }
+                }
+                Event::PaneClosed(id) => {
+                    if self.recordings.contains_key(id) {
+                        self.stop_recording(*id);
+                        out.status_changed = true;
+                    }
+                    self.on.remove(id);
+                    let m = self.panes.remove(id);
+                    self.put(&body::pane(
+                        "closed",
+                        *id,
+                        m.as_ref().map(|m| m.tab),
+                        m.as_ref().map(|m| m.window),
+                        m.as_ref().and_then(|m| m.profile.as_deref()),
+                    ));
+                }
+                Event::CommandFinished(c) => self.command(c),
+                Event::Lost(k, n) => {
+                    self.stats.lost += n;
+                    self.put(&body::gap(
+                        "events-lost",
+                        Some(*n),
+                        kinds::names(*k),
+                        "the host dropped events (queue full, this plugin too slow, or recorded while it was disabled)",
+                    ));
+                    out.status_changed = true;
+                }
+                Event::Recorded(p, o, d) => self.recorded(*p, *o, d),
+                Event::RecordingChanged(p, rows, cols, on) => {
+                    if let Some(m) = self.panes.get_mut(p) {
+                        m.rows = *rows;
+                        m.cols = *cols;
+                    }
+                    if *on {
+                        self.on.insert(*p);
+                        if let Some(w) = self.recordings.get_mut(p) {
+                            let ms = 0;
+                            let _ = w.resize(self.recs.as_mut(), &self.redactor, ms, *cols, *rows);
+                        } else {
+                            self.start_recording(*p, *rows, *cols);
+                        }
+                    } else {
+                        self.on.remove(p);
+                        self.stop_recording(*p);
+                    }
+                    out.status_changed = true;
+                }
+                Event::SettingsChanged => out.settings_changed = true,
+                Event::PaneFocused(_)
+                | Event::TitleChanged(..)
+                | Event::CwdChanged(..)
+                | Event::Output(..)
+                | Event::Bell(_)
+                | Event::AppearanceChanged(_) => {}
+            }
+        }
+        if self.log.end_batch().is_err() {
+            self.stats.failed += 1;
+        }
+        out
+    }
+
+    /// A timer tick.
+    pub fn tick(&mut self) -> io::Result<()> {
+        self.log.tick()
+    }
+
+    /// The session ends (deactivate or shutdown): recordings are closed,
+    /// `session end`, the `plugin-disabled` gap and a shutdown checkpoint.
+    pub fn end(&mut self, api: &str) -> io::Result<()> {
+        let panes: Vec<u64> = self.recordings.keys().copied().collect();
+        for p in panes {
+            self.stop_recording(p);
+        }
+        let ct = self.settings.command_text;
+        self.put(&body::session("end", api, crate::VERSION, ct));
+        self.put(&body::gap(
+            "plugin-disabled",
+            None,
+            vec![],
+            "the audit log stopped; commands until it starts again are counted by the terminal and reported then",
+        ));
+        self.log.close()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hosts() {
+        assert_eq!(host_of("file://web1/home/u"), Some("web1".into()));
+        assert_eq!(host_of("file:///home/u"), None);
+        assert_eq!(host_of("/home/u"), None);
+    }
+}

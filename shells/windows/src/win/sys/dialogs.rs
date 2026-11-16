@@ -198,3 +198,69 @@ pub(crate) fn pick_file(hwnd: HWND, title: &str) -> Option<PathBuf> {
         s.map(PathBuf::from)
     }
 }
+
+/// The file picker for a plugin package (the Plugins page's "Install from
+/// file…", plugins spec 9.5). `None` when cancelled or failed.
+pub(crate) fn pick_package(hwnd: HWND) -> Option<PathBuf> {
+    let name = wide("Plugin packages");
+    let spec = wide(&format!("*.{}", hermitty_brand::PLUGIN_PACKAGE_EXTENSION));
+    let filters = [COMDLG_FILTERSPEC {
+        pszName: PCWSTR(name.as_ptr()),
+        pszSpec: PCWSTR(spec.as_ptr()),
+    }];
+    let t = wide("Install a plugin from a file");
+    // SAFETY: as in `pick_file`: COM is initialised on this thread (STA);
+    // the filter and title buffers outlive the dialog; the display name is
+    // freed with CoTaskMemFree as documented. Modal loop.
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        dialog.SetFileTypes(&filters).ok()?;
+        let _ = dialog.SetTitle(PCWSTR(t.as_ptr()));
+        dialog.Show(Some(hwnd)).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.map(PathBuf::from)
+    }
+}
+
+/// The common item dialog on a plugin's behalf (`IFileOpenDialog` or
+/// `IFileSaveDialog`; plugins spec 6.6), titled with the plugin's
+/// attribution, with `suggested` as the file name of a save. `None` when
+/// dismissed or failed.
+pub(crate) fn choose_path(
+    hwnd: HWND,
+    title: &str,
+    save: bool,
+    suggested: Option<&str>,
+) -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::{FileSaveDialog, IFileDialog, IFileSaveDialog};
+    let t = wide(title);
+    let name = suggested.map(wide);
+    // SAFETY: COM is initialised on this thread (STA); the title and file
+    // name buffers outlive the dialog; the display name is freed with
+    // CoTaskMemFree as documented. Modal loop.
+    unsafe {
+        let dialog: IFileDialog = if save {
+            let d: IFileSaveDialog =
+                CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            d.into()
+        } else {
+            let d: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            d.into()
+        };
+        let _ = dialog.SetTitle(PCWSTR(t.as_ptr()));
+        if let Some(n) = &name {
+            let _ = dialog.SetFileName(PCWSTR(n.as_ptr()));
+        }
+        dialog.Show(Some(hwnd)).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.map(PathBuf::from)
+    }
+}

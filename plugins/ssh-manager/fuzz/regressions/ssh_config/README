@@ -1,0 +1,1 @@
+Minimised inputs that once crashed the ssh_config target. Each file is replayed by tests/hostile.rs.

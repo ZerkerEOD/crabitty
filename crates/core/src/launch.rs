@@ -100,6 +100,10 @@ pub enum Invocation {
     ImportTheme(ImportTheme),
     /// `+terminfo`: print the terminfo source, then exit.
     Terminfo,
+    /// `+plugin ARGS...`: hand the arguments to the plugin helper
+    /// executable (`docs/specs/plugins.md` 9.6), which the launcher never
+    /// links.
+    Plugin(Vec<OsString>),
 }
 
 /// A command line that does not parse.
@@ -123,6 +127,7 @@ pub fn usage() -> String {
          \x20      [-e PROGRAM [ARGS...]]\n\
          \x20      {0} +import-theme FILE [--name NAME] [--force]\n\
          \x20      {0} +terminfo\n\
+         \x20      {0} +plugin COMMAND [ARGS...]  ({0} +plugin help)\n\
          \x20      {0} --version | --help\n",
         hermitty_brand::BINARY_NAME
     )
@@ -145,6 +150,10 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation
                 )));
             }
             return Ok(Invocation::Terminfo);
+        }
+        Some("+plugin") => {
+            args.next();
+            return Ok(Invocation::Plugin(args.collect()));
         }
         Some(s) if s.starts_with('+') => {
             return Err(ArgsError(format!("unknown subcommand {s:?}")));
@@ -320,6 +329,17 @@ mod tests {
             };
             assert!(!o.bypasses_instance(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn plus_plugin_passes_everything_on() {
+        assert_eq!(
+            parse(&["+plugin", "install", "--key", "x", "-e"]),
+            Ok(Invocation::Plugin(
+                ["install", "--key", "x", "-e"].map(OsString::from).to_vec()
+            ))
+        );
+        assert_eq!(parse(&["+plugin"]), Ok(Invocation::Plugin(Vec::new())));
     }
 
     #[test]

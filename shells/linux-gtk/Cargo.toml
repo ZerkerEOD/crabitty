@@ -16,6 +16,12 @@ hermitty-core = { version = "0.0.0", path = "../../crates/core" }
 # request validation use. Both are workspace crates.
 hermitty-config = { version = "0.0.0", path = "../../crates/config" }
 hermitty-ipc = { version = "0.0.0", path = "../../crates/ipc" }
+# Plugin dialogs and the plugins page (docs/specs/plugins.md 6.6, 7.2,
+# 9.5): the shared model and the capability and grant types it shows.
+# Workspace crates without a WebAssembly runtime.
+hermitty-plugin-api = { version = "0.0.0", path = "../../crates/plugin-api" }
+hermitty-plugin-package = { version = "0.0.0", path = "../../crates/plugin-package" }
+hermitty-plugin-ui = { version = "0.0.0", path = "../../crates/plugin-ui" }
 
 # GTK is a system library, LGPL-2.1-or-later, linked dynamically and never
 # bundled (AGENTS.md exception; ADR 0108, 0109). gtk4-rs itself is MIT.
@@ -27,6 +33,10 @@ glow.workspace = true
 gtk4.workspace = true
 hermitty-render-gl = { version = "0.0.0", path = "../../crates/render-gl" }
 libloading.workspace = true
+# The plugin end-to-end smoke scenario installs the GUI's host factory
+# (the GUI binary links the host anyway; ADR 0127, `just plugin-guards`
+# allows this crate).
+hermitty-plugin-host = { version = "0.0.0", path = "../../crates/plugin-host" }
 
 [lints]
 workspace = true

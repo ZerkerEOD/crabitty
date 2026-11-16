@@ -985,3 +985,50 @@ fn osc_does_not_move_cursor_or_print() {
     assert_eq!(line(&t, 0), "abcd");
     assert_eq!(cur(&t), (0, 4, false));
 }
+
+// --------------------------------------------------------- OSC 6133 (jobs)
+
+/// `OSC 6133 ; payload` passes the payload on raw (background-tasks spec
+/// 7.1), with both terminators, coalesced to the latest per drain; the
+/// engine prints nothing and does not interpret it.
+#[test]
+fn osc6133_passes_the_job_report_on_raw() {
+    for st in TERMS {
+        let mut t = Terminal::new(cfg());
+        t.advance(format!("a\x1b]6133;jobs;tok;1:r:sleep%20100{st}b").as_bytes());
+        assert_eq!(
+            events(&mut t),
+            [Event::ShellJobs(b"jobs;tok;1:r:sleep%20100".to_vec())]
+        );
+        assert_eq!(line(&t, 0), "ab");
+        // Two reports before a drain: the latest wins, one event.
+        t.advance(format!("\x1b]6133;one{st}\x1b]6133;two{st}").as_bytes());
+        assert_eq!(events(&mut t), [Event::ShellJobs(b"two".to_vec())]);
+        // An empty payload is passed on too (the core refuses it).
+        t.advance(format!("\x1b]6133;{st}").as_bytes());
+        assert_eq!(events(&mut t), [Event::ShellJobs(Vec::new())]);
+    }
+}
+
+/// Too long, on the alternate screen, or without a payload: ignored.
+#[test]
+fn osc6133_refused_when_too_long_or_on_the_alternate_screen() {
+    use hermitty_vt_core::event::JOBS_REPORT_MAX;
+    let mut t = Terminal::new(cfg());
+    let at_cap = "x".repeat(JOBS_REPORT_MAX);
+    t.advance(format!("\x1b]6133;{at_cap}\x07").as_bytes());
+    assert_eq!(events(&mut t).len(), 1, "exactly the cap is accepted");
+    let over = "x".repeat(JOBS_REPORT_MAX + 1);
+    t.advance(format!("\x1b]6133;{over}\x07").as_bytes());
+    assert!(events(&mut t).is_empty());
+    t.advance(b"\x1b]6133\x07");
+    assert!(events(&mut t).is_empty());
+    t.advance(b"\x1b[?1049h");
+    let _ = events(&mut t);
+    t.advance(b"\x1b]6133;jobs;tok;\x07");
+    assert!(events(&mut t).is_empty(), "alternate screen");
+    t.advance(b"\x1b[?1049l");
+    let _ = events(&mut t);
+    t.advance(b"\x1b]6133;jobs;tok;\x07");
+    assert_eq!(events(&mut t), [Event::ShellJobs(b"jobs;tok;".to_vec())]);
+}

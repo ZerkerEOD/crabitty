@@ -1,0 +1,64 @@
+{
+  "artifact_hosts": [
+    "CDN.registry.example"
+  ],
+  "format": 1,
+  "generated": 1790000000,
+  "plugins": [
+    {
+      "description": "Says hello.\nTwo lines.",
+      "id": "dev.example.hello",
+      "name": "Hello",
+      "publisher": "Example Publisher",
+      "releases": [
+        {
+          "api": "1.0.0-draft.1",
+          "capabilities": [
+            "ui.notify"
+          ],
+          "kind": "component",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+          "size": 73825,
+          "url": "artifacts/dev.example.hello/1.0.0.hermitty-plugin",
+          "version": "1.0.0",
+          "yanked": true
+        },
+        {
+          "api": "1.0.0-draft.1",
+          "capabilities": [
+            "ui.notify",
+            "ui.status",
+            "net:https://api.example.com/*"
+          ],
+          "key": "RWRQVUJLRVkwMXmkSjRTfe09A+ZWgJfvQomJV3TJ0vy0s6NXOIuzFNUQ",
+          "kind": "component",
+          "sha256": "abababababababababababababababababababababababababababababababab",
+          "size": 74001,
+          "url": "https://cdn.registry.example/hello/1.1.0.hermitty-plugin",
+          "version": "1.1.0"
+        }
+      ]
+    },
+    {
+      "description": "",
+      "id": "dev.example.ssh-tools",
+      "name": "SSH Tools",
+      "publisher": "",
+      "releases": [
+        {
+          "api": "1.0",
+          "capabilities": [
+            "process.spawn:ssh",
+            "fs.read:~/.ssh/config"
+          ],
+          "kind": "service",
+          "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+          "size": 1048576,
+          "url": "artifacts/dev.example.ssh-tools/0.2.0-beta.1.hermitty-plugin",
+          "version": "0.2.0-beta.1"
+        }
+      ]
+    }
+  ],
+  "serial": 42
+}

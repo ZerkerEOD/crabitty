@@ -34,7 +34,16 @@ use super::notify::Notifier;
 use super::timing::Stages;
 use super::waker::{self, GlibWaker};
 use super::window::{ExitWhen, Hooks, Shell};
-use super::{about, portal, settings_ui};
+use super::{about, plugin_panel, portal, settings_ui};
+
+/// The grants file in the state directory, or (without one) grants held
+/// in memory.
+fn default_admin() -> Box<dyn hermitty_plugin_ui::PluginAdmin> {
+    match hermitty_plugin_ui::GrantsFile::platform() {
+        Some(f) => Box::new(f),
+        None => Box::new(hermitty_plugin_ui::MemoryAdmin::default()),
+    }
+}
 
 /// A smoke hook for a mapped window (GLib monotonic µs).
 pub(crate) type MappedHook = Box<dyn Fn(&Rc<Shell>, i64)>;
@@ -67,6 +76,10 @@ pub(crate) struct App {
     notifier: RefCell<Option<Notifier>>,
     pub(crate) settings: RefCell<Option<settings_ui::Settings>>,
     pub(crate) about: RefCell<Option<gtk4::Window>>,
+    /// Open plugin panels (`docs/specs/plugins.md` 6.6).
+    pub(crate) panels: RefCell<plugin_panel::Panels>,
+    /// Grants and logs for the plugins page (spec 7.2, 9.5).
+    pub(crate) plugin_admin: RefCell<Box<dyn hermitty_plugin_ui::PluginAdmin>>,
     started: Cell<bool>,
     /// Notifications approved before the first frame (sent after it).
     early_notifications: RefCell<Vec<DesktopNotification>>,
@@ -101,6 +114,8 @@ impl App {
             notifier: RefCell::new(None),
             settings: RefCell::new(None),
             about: RefCell::new(None),
+            panels: RefCell::new(plugin_panel::Panels::default()),
+            plugin_admin: RefCell::new(default_admin()),
             started: Cell::new(false),
             early_notifications: RefCell::new(Vec::new()),
             hooks: RefCell::new(AppHooks::default()),
@@ -269,6 +284,7 @@ impl App {
         if let Some(w) = self.about.borrow_mut().take() {
             w.destroy();
         }
+        self.panels.borrow_mut().close_all();
         waker::set_handler(None);
     }
 
@@ -304,7 +320,7 @@ impl App {
 
     /// The configuration in force, for requests from other launches: the
     /// process's (reloads included), else the most recent window's.
-    fn config_in_force(&self) -> Option<Config> {
+    pub(crate) fn config_in_force(&self) -> Option<Config> {
         let current = self.instance.borrow().process_state().config().current();
         current.or_else(|| self.most_recent()?.with_term(|t, _| t.config().clone()))
     }
@@ -487,6 +503,29 @@ impl App {
         let s = settings_ui::Settings::new(self, from);
         s.window.present();
         *self.settings.borrow_mut() = Some(s);
+    }
+
+    // ------------------------------------------------------------ plugins
+
+    /// Where plugin UI events go: the process's bridge.
+    pub(crate) fn plugin_sink(self: &Rc<Self>) -> plugin_panel::EventSink {
+        let weak = Rc::downgrade(self);
+        Rc::new(move |plugin: &str, event| {
+            if let Some(a) = weak.upgrade() {
+                let process = a.instance.borrow().process_state().clone();
+                process.with_plugin_bridge(|b| b.ui_event(plugin, event));
+            }
+        })
+    }
+
+    /// Opens or replaces a plugin panel (`Host::show_plugin_panel`).
+    pub(crate) fn show_plugin_panel(
+        self: &Rc<Self>,
+        model: &hermitty_core::plugins::PanelModel,
+    ) -> Rc<plugin_panel::PanelWindow> {
+        let (who, badge) = plugin_panel::who(self, &model.plugin);
+        let sink = self.plugin_sink();
+        plugin_panel::show(self, model, &who, badge.as_deref(), sink)
     }
 
     /// Opens (or raises) the About window, built on first use.

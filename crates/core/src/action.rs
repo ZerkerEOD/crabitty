@@ -52,6 +52,9 @@ pub enum Category {
     Search,
     /// Palette, settings, about, terminfo, theme import.
     App,
+    /// Contributed by a plugin (Phase 4, `docs/specs/plugins.md` 9.1);
+    /// the palette shows the plugin's name in this column.
+    Plugin,
 }
 
 /// What argument a built-in action takes after the colon.
@@ -69,6 +72,11 @@ pub enum ArgKind {
     PaletteMode,
     /// A direction: `left`, `right`, `up`, `down`.
     Direction,
+    /// A parked task: none (the only one, else the picker), `N`, `last`
+    /// or `id=K` (background-tasks spec 5).
+    Parked,
+    /// A shell job number, optional (background-tasks spec 7.2).
+    Job,
 }
 
 /// Static description of one built-in action.
@@ -362,6 +370,63 @@ pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
         &[],
     ),
     a("show_about", "About", C::App, K::None, &[]),
+    // Background tasks (docs/specs/background-tasks.md section 10).
+    a(
+        "park_pane",
+        "Park Pane in the Tray",
+        C::Pane,
+        K::None,
+        &["ctrl+shift+b"],
+    ),
+    a(
+        "restore_parked",
+        "Restore Parked Task Here",
+        C::Pane,
+        K::Parked,
+        &["ctrl+shift+j"],
+    ),
+    a(
+        "restore_parked_split",
+        "Restore Parked Task in a Split",
+        C::Pane,
+        K::Parked,
+        &[],
+    ),
+    a(
+        "restore_parked_tab",
+        "Restore Parked Task in a New Tab",
+        C::Pane,
+        K::Parked,
+        &[],
+    ),
+    a(
+        "dismiss_parked",
+        "Dismiss Parked Task",
+        C::Pane,
+        K::Parked,
+        &[],
+    ),
+    a(
+        "toggle_tray",
+        "Expand or Collapse the Tray",
+        C::Pane,
+        K::None,
+        &[],
+    ),
+    a(
+        "job_foreground",
+        "Bring Shell Job to Foreground",
+        C::Pane,
+        K::Job,
+        &[],
+    ),
+    a(
+        "job_background",
+        "Continue Shell Job in Background",
+        C::Pane,
+        K::Job,
+        &[],
+    ),
 ];
 
 /// The spec of a built-in id.
@@ -381,6 +446,7 @@ impl Category {
             Self::Window => "Window",
             Self::Search => "Search",
             Self::App => "App",
+            Self::Plugin => "Plugin",
         }
     }
 }
@@ -492,6 +558,10 @@ pub enum ActionArg {
     Mode(PaletteMode),
     /// [`ArgKind::Direction`].
     Direction(Direction),
+    /// [`ArgKind::Parked`].
+    Parked(crate::park::TaskSelector),
+    /// [`ArgKind::Job`]: `None` = the only eligible job, else the picker.
+    Job(Option<u16>),
     /// A registered namespaced (plugin) action, with its raw argument.
     Plugin(Option<String>),
 }
@@ -530,6 +600,10 @@ impl RecentActions {
 #[derive(Clone, Debug, Default)]
 pub struct ActionRegistry {
     dynamic: Vec<Entry>,
+    /// Plugin contributions (Phase 4): declared actions as stubs from the
+    /// manifest index, and plugins' dynamic palette entries. Kept apart
+    /// from `dynamic` so a profile or theme refresh never drops them.
+    plugin: Vec<Entry>,
 }
 
 /// Palette-only entries that open a palette mode.
@@ -541,6 +615,8 @@ const MODE_ENTRIES: &[(&str, &str, Category)] = &[
         Category::Tab,
     ),
     ("open_palette:themes", "Change Theme…", Category::View),
+    ("open_palette:parked", "Parked Tasks…", Category::Pane),
+    ("open_palette:jobs", "Shell Jobs…", Category::Pane),
 ];
 
 impl ActionRegistry {
@@ -558,6 +634,23 @@ impl ActionRegistry {
     /// The dynamic entries.
     pub fn dynamic(&self) -> &[Entry] {
         &self.dynamic
+    }
+
+    /// Replaces the plugin entries (`docs/specs/plugins.md` 9.1): one per
+    /// declared action of every enabled plugin (from the manifest index,
+    /// before the plugin activates) and the plugins' dynamic palette
+    /// entries. Only namespaced ids are kept; anything else is dropped, so
+    /// a plugin can never shadow a built-in.
+    pub fn set_plugin_entries(&mut self, entries: Vec<Entry>) {
+        self.plugin = entries
+            .into_iter()
+            .filter(|e| e.action.is_namespaced())
+            .collect();
+    }
+
+    /// The plugin entries.
+    pub fn plugin_entries(&self) -> &[Entry] {
+        &self.plugin
     }
 
     /// Whether `action` names a built-in or a registered entry and its
@@ -578,7 +671,12 @@ impl ActionRegistry {
         let id = action.id();
         let arg = action.arg();
         if action.is_namespaced() {
-            return if self.dynamic.iter().any(|e| e.action.id() == id) {
+            return if self
+                .dynamic
+                .iter()
+                .chain(&self.plugin)
+                .any(|e| e.action.id() == id)
+            {
                 Ok(ActionArg::Plugin(arg.map(str::to_owned)))
             } else {
                 Err(ActionError::Unknown(id.to_owned()))
@@ -602,7 +700,7 @@ impl ActionRegistry {
                 None => Ok(ActionArg::Mode(PaletteMode::Actions)),
                 Some(m) => PaletteMode::parse(m)
                     .map(ActionArg::Mode)
-                    .ok_or_else(|| bad("expected actions, tabs, profiles or themes")),
+                    .ok_or_else(|| bad("expected actions, tabs, profiles, themes, parked or jobs")),
             },
             ArgKind::Direction => arg
                 .and_then(Direction::parse)
@@ -611,6 +709,15 @@ impl ActionRegistry {
             ArgKind::TabIndex => parse_tab_index(arg)
                 .map(ActionArg::Tab)
                 .ok_or_else(|| bad("expected a tab number from 1, or `last`")),
+            ArgKind::Parked => crate::park::TaskSelector::parse(arg)
+                .map(ActionArg::Parked)
+                .ok_or_else(|| bad("expected a task number from 1, `last` or `id=K`")),
+            ArgKind::Job => match arg {
+                None => Ok(ActionArg::Job(None)),
+                Some(n) => crate::jobs::parse_job_number(n)
+                    .map(|n| ActionArg::Job(Some(n)))
+                    .ok_or_else(|| bad("expected a job number from 1 to 9999")),
+            },
         }
     }
 
@@ -654,6 +761,16 @@ impl ActionRegistry {
                     Cow::Borrowed("Go to Last Tab"),
                 ),
                 ArgKind::Theme => {}
+                ArgKind::Parked => {
+                    push(spec.id, Cow::Borrowed(spec.title));
+                    if spec.id == "restore_parked" {
+                        push(
+                            "restore_parked:last",
+                            Cow::Borrowed("Restore Most Recent Parked Task"),
+                        );
+                    }
+                }
+                ArgKind::Job => push(spec.id, Cow::Borrowed(spec.title)),
             }
         }
         for (action, title, category) in MODE_ENTRIES {
@@ -671,6 +788,7 @@ impl ActionRegistry {
     pub fn entries(&self) -> Vec<Entry> {
         let mut out = Self::builtin_entries();
         out.extend(self.dynamic.iter().cloned());
+        out.extend(self.plugin.iter().cloned());
         out
     }
 
@@ -689,7 +807,7 @@ impl ActionRegistry {
     ) -> Vec<Entry> {
         let mut out: Vec<Entry> = match mode {
             PaletteMode::Actions => self.entries(),
-            PaletteMode::Tabs => tabs.to_vec(),
+            PaletteMode::Tabs | PaletteMode::Parked | PaletteMode::Jobs => tabs.to_vec(),
             PaletteMode::Profiles => self.dynamic_with_id("new_tab"),
             PaletteMode::Themes => self.dynamic_with_id("set_theme"),
         };

@@ -1,0 +1,26 @@
+[package]
+name = "probe-plugin"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# A test fixture of the plugin host: one action per host function and per
+# misbehaviour (loops, memory bombs, sandbox escape attempts). Build with
+# `../build.sh` (needs the wasm32-wasip2 target); the committed
+# `../probe.wasm` is its output.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hermitty-plugin-sdk = { path = "../../../../sdk/rust" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"
+
+# Not part of the repository's workspace: it builds for wasm32-wasip2.
+[workspace]

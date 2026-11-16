@@ -1,0 +1,4 @@
+# request payload: fs.stat("/etc/ssh/ssh_config")
+# 28 bytes
+07 66 73 2e 73 74 61 74 13 2f 65 74 63 2f 73 73
+68 2f 73 73 68 5f 63 6f 6e 66 69 67

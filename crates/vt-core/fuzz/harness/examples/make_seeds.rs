@@ -235,6 +235,33 @@ fn main() {
         write(&seeds.join("input"), &format!("modes-{i}"), &v);
     }
 
+    // graphics: operation sequences (selector bytes 0-9, see
+    // harness/src/graphics.rs), a few structured, then pseudo-random.
+    let structured: [&[u8]; 4] = [
+        // transmit 3x2 RGB and display, scroll, decode, save/restore
+        &[
+            0x35, 2, 2, 1, 0, 9, 0, 1, 0, 2, 3, 4, 5, 6, 1, 4, 0, 7, 2, 9,
+        ],
+        // chunked transmission (chunk 5*4 bytes) interrupted by a delete
+        &[
+            0x12, 2, 9, 9, 1, 0, 0x55, 0, 0, 4, 0, 0, 0, 0, 1, 0, 3, 7, 0x61, 0x3d, 0x64, 9,
+        ],
+        // margins, scroll, resize, alternate screen
+        &[
+            0x47, 2, 4, 4, 0, 2, 1, 0, 1, 2, 3, 1, 1, 4, 5, 4, 2, 6, 10, 5, 4, 10, 7, 3, 9,
+        ],
+        // raw command bodies
+        b"\x80\x00\x20a=T,f=100;iVBORw0KGgo\x03\x15i=1,a=q,e=T,U=1,C=1",
+    ];
+    for (i, s) in structured.iter().enumerate() {
+        write(&seeds.join("graphics"), &format!("structured-{i}"), s);
+    }
+    for i in 0..6 {
+        let mut v = vec![(i * 37) as u8];
+        v.extend(rng.bytes(200 + 150 * i));
+        write(&seeds.join("graphics"), &format!("random-{i}"), &v);
+    }
+
     for (name, _) in hermitty_vt_core_fuzz_harness::TARGETS {
         let d = fuzz.join("regressions").join(name);
         fs::create_dir_all(&d).expect("create regressions directory");

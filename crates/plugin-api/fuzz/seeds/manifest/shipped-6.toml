@@ -1,0 +1,26 @@
+manifest = 1
+id = "dev.example.hello-service"
+name = "Hello Service"
+version = "0.1.0"
+api = "1.0.0-draft.1"
+kind = "service"
+description = "A native Go service plugin: says hello and reports a file's size through the host."
+publisher = "Example"
+license = "Apache-2.0"
+activation = ["onCommand:greet", "onCommand:size"]
+capabilities = ["ui.notify", "fs.read:~/.bashrc"]
+
+# Build: GOOS=linux go build -o bin/hello-service .
+#        GOOS=windows go build -o bin/hello-service.exe .
+[entry]
+linux = "bin/hello-service"
+windows = "bin/hello-service.exe"
+
+[[actions]]
+name = "greet"
+title = "Say Hello (Go service)"
+argument = "optional"
+
+[[actions]]
+name = "size"
+title = "Show the Size of ~/.bashrc"

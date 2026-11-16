@@ -40,6 +40,8 @@ pub(crate) enum Kind {
     Theme,
     /// `profile`: a table of profile tables (daily-driver spec section 8).
     Profiles,
+    /// `plugin`: a table of plugin setting tables (plugins spec 9.3).
+    PluginTables,
 }
 
 impl Kind {
@@ -58,6 +60,7 @@ impl Kind {
             Self::Keybinds => "a table of key chords to actions".into(),
             Self::Theme => "a theme name or { dark = \"...\", light = \"...\" }".into(),
             Self::Profiles => "a table of profile tables".into(),
+            Self::PluginTables => "a table of plugin setting tables".into(),
         }
     }
 }
@@ -258,6 +261,30 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("links.confirm", Kind::Enum(&["non_web", "always", "never"])),
     ("instance.mode", Kind::Enum(&["single", "multiple"])),
     ("instance.open", Kind::Enum(&["window", "tab"])),
+    ("parking.preview", Bool),
+    ("parking.preview_rows", Int { min: 1, max: 20 }),
+    (
+        "parking.restore_replaces",
+        Kind::Enum(&["close_idle", "park"]),
+    ),
+    ("parking.notify", Bool),
+    ("parking.ctrl_z", Bool),
+    ("jobs.enabled", Bool),
+    ("jobs.notify", Bool),
+    ("plugins.enabled", Bool),
+    ("plugins.allow_untrusted", Bool),
+    ("plugins.disabled", StrList),
+    ("plugins.developer_mode", Bool),
+    ("plugins.registry_url", Str),
+    ("plugins.memory_limit_mb", Int { min: 8, max: 1024 }),
+    (
+        "plugins.call_timeout_ms",
+        Int {
+            min: 50,
+            max: 10_000,
+        },
+    ),
+    ("plugin", Kind::PluginTables),
     ("keybinds", Keybinds),
 ];
 

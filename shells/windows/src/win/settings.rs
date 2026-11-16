@@ -4,20 +4,35 @@
 //! Per-Monitor v2 aware (fonts and layout follow `WM_DPICHANGED`); writes
 //! through the lossless editor. The common controls follow the system
 //! light theme only (spec 12.1: dark controls need undocumented APIs).
+//!
+//! The **Plugins** page (plugins spec 9.5) starts with the installed
+//! plugins in the same row layout (`crate::plugin_view::plugin_rows`): a
+//! row per plugin with its trust badge, state, problems and last log lines
+//! and an enable check box (writing `plugins.disabled` and telling the
+//! bridge), then a row per grant with how and when it was given and
+//! **Revoke** (through the process's `PluginAdmin`; the plugin is
+//! reloaded with the smaller set). Type-checked from Linux only (the owner's Phase 4 Windows
+//! checklist).
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use hermitty_config::edit::Edit;
 use hermitty_core::settings::{SettingsModel, ValueKind};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Gdi::HFONT;
 use windows::Win32::UI::WindowsAndMessaging::{
     WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_MOUSEWHEEL, WM_SIZE, WS_OVERLAPPEDWINDOW,
 };
 
 use super::sys::ui::{self, Font, Kind};
 use super::sys::{self, Window, WindowClass, WindowProc};
+use crate::plugin_view::{self, PluginRowKind};
 use crate::settings_ui::{self, Control};
+
+/// The process's grants and logs for the Plugins page.
+pub(crate) type Admin = Rc<RefCell<Box<dyn hermitty_plugin_ui::PluginAdmin>>>;
 use crate::{geometry, mouse, shellexec};
 
 /// What the window is built from (the process's `Instance`).
@@ -34,12 +49,17 @@ pub(crate) struct Input {
     /// The process's shared state: saving `theme` here drops the session's
     /// theme choice (the palette's `set_theme`).
     pub process: hermitty_core::instance::ProcessState,
+    /// Grants and logs (the Plugins page).
+    pub admin: Admin,
+    /// `plugins.disabled` in force.
+    pub disabled: Vec<String>,
 }
 
 const ID_SEARCH: u16 = 10;
 const ID_PAGES: u16 = 11;
 const ID_OPEN: u16 = 12;
 const ID_STATUS: u16 = 13;
+const ID_INSTALL: u16 = 14;
 const ID_ROWS: u16 = 1000;
 
 // Notification codes (Microsoft Learn: EN_CHANGE, EN_KILLFOCUS,
@@ -61,6 +81,8 @@ struct RowCtl {
     reset: Option<HWND>,
     help: Option<HWND>,
     help_lines: Vec<String>,
+    /// A Plugins-page row (plugin or grant), not a settings key.
+    plugin: Option<PluginRowKind>,
 }
 
 /// The window state.
@@ -68,6 +90,8 @@ pub(crate) struct Settings {
     user_config: Option<PathBuf>,
     themes: Vec<String>,
     process: hermitty_core::instance::ProcessState,
+    admin: Admin,
+    disabled: Vec<String>,
     model: SettingsModel,
     pages: Vec<(&'static str, String)>,
     page: usize,
@@ -96,12 +120,20 @@ pub(crate) fn open(class: &WindowClass<Settings>, input: Input) -> Option<Window
         user_config,
         themes,
         process,
+        admin,
+        disabled,
     } = input;
-    let pages = model.pages().into_iter().map(|p| (p.id, p.title)).collect();
+    let mut pages: Vec<(&'static str, String)> =
+        model.pages().into_iter().map(|p| (p.id, p.title)).collect();
+    if !pages.iter().any(|(id, _)| *id == "plugins") {
+        pages.push(("plugins", "Plugins".to_owned()));
+    }
     let state = Settings {
         user_config,
         themes,
         process,
+        admin,
+        disabled,
         model,
         pages,
         page: 0,
@@ -177,6 +209,7 @@ impl Settings {
         self.model = input.model;
         self.user_config = input.user_config;
         self.themes = input.themes;
+        self.disabled = input.disabled;
         self.rebuild(hwnd);
     }
 
@@ -203,7 +236,12 @@ impl Settings {
             self.font.as_ref().map(|f| f.0),
             self.bold.as_ref().map(|f| f.0),
         );
+        if page == "plugins" && self.query.trim().is_empty() {
+            self.plugin_rows(hwnd, font, bold);
+        }
+        let first = self.rows.len();
         for (i, row) in rows.iter().enumerate() {
+            let i = first + i;
             let view = settings_ui::row_view(row, &self.themes);
             let id = ID_ROWS + (i as u16) * 2;
             let title = ui::child(hwnd, Kind::Label, 0, &view.title, [0; 4]);
@@ -267,10 +305,239 @@ impl Settings {
                 reset,
                 help,
                 help_lines: vec![view.help.clone()],
+                plugin: None,
             });
         }
         self.scroll = 0;
         self.layout(hwnd);
+    }
+
+    /// The installed plugins' rows at the top of the Plugins page.
+    fn plugin_rows(&mut self, hwnd: HWND, font: Option<HFONT>, bold: Option<HFONT>) {
+        let Some(c) = self.process.with_plugin_bridge(|b| b.contributions()) else {
+            return;
+        };
+        let entries = {
+            let admin = self.admin.borrow();
+            let process = &self.process;
+            let logs = |id: &str| {
+                process
+                    .with_plugin_bridge(|b| b.log_tail(id))
+                    .unwrap_or_default()
+            };
+            let view = hermitty_plugin_ui::WithLogs {
+                inner: admin.as_ref(),
+                logs: &logs,
+            };
+            hermitty_plugin_ui::page::entries(&c.plugins, &self.disabled, &view)
+        };
+        // Spec 9.5: Install from file… (the same installer path as
+        // `+plugin install FILE`).
+        let install = ui::child(
+            hwnd,
+            Kind::Button,
+            ID_INSTALL,
+            "Install from file\u{2026}",
+            [0; 4],
+        );
+        let label = ui::child(hwnd, Kind::Label, 0, "Install a plugin", [0; 4]);
+        for h in [install].into_iter().flatten() {
+            if let Some(f) = font {
+                ui::set_font(h, f);
+            }
+        }
+        if let (Some(t), Some(b)) = (label, bold) {
+            ui::set_font(t, b);
+        }
+        self.rows.push(RowCtl {
+            path: "",
+            kind: ValueKind::Bool,
+            options: Vec::new(),
+            text: String::new(),
+            title: label,
+            hint: None,
+            control: install,
+            reset: None,
+            help: None,
+            help_lines: Vec::new(),
+            plugin: None,
+        });
+        for row in plugin_view::plugin_rows(&entries) {
+            let id = ID_ROWS + (self.rows.len() as u16) * 2;
+            let title = ui::child(hwnd, Kind::Label, 0, &row.title, [0; 4]);
+            let hint = ui::child(hwnd, Kind::Label, 0, &row.hint, [0; 4]);
+            let (control, reset) = match &row.kind {
+                PluginRowKind::Plugin {
+                    enabled,
+                    restartable,
+                    ..
+                } => {
+                    let h = ui::child(hwnd, Kind::Check, id, "Enabled", [0; 4]);
+                    if let Some(h) = h {
+                        ui::set_checked(h, *enabled);
+                    }
+                    let restart = restartable
+                        .then(|| ui::child(hwnd, Kind::Button, id + 1, "Restart", [0; 4]))
+                        .flatten();
+                    (h, restart)
+                }
+                PluginRowKind::Grant { revocable, .. } => {
+                    let b = ui::child(hwnd, Kind::Button, id + 1, "Revoke", [0; 4]);
+                    if let Some(b) = b {
+                        ui::enable(b, *revocable);
+                    }
+                    (None, b)
+                }
+            };
+            let help = (!row.help.is_empty())
+                .then(|| ui::child(hwnd, Kind::Label, 0, "", [0; 4]))
+                .flatten();
+            for h in [hint, control, reset, help].into_iter().flatten() {
+                if let Some(f) = font {
+                    ui::set_font(h, f);
+                }
+            }
+            if let (Some(t), Some(b)) = (title, bold) {
+                ui::set_font(t, b);
+            }
+            self.rows.push(RowCtl {
+                path: "",
+                kind: ValueKind::Bool,
+                options: Vec::new(),
+                text: String::new(),
+                title,
+                hint,
+                control,
+                reset,
+                help,
+                help_lines: vec![row.help.clone()],
+                plugin: Some(row.kind.clone()),
+            });
+        }
+    }
+
+    /// A Plugins-page row was used.
+    fn plugin_command(&mut self, hwnd: HWND, kind: PluginRowKind, reset: bool, ctl: HWND) {
+        match kind {
+            PluginRowKind::Plugin { id, .. } if !reset => {
+                let on = ui::checked(ctl);
+                let list = hermitty_plugin_ui::page::disabled_after(&self.disabled, &id, on);
+                let value = hermitty_config::edit::Value::Array(
+                    list.iter()
+                        .cloned()
+                        .map(hermitty_config::edit::Value::String)
+                        .collect(),
+                );
+                self.apply(Edit::set("plugins.disabled", value));
+                self.disabled = list;
+                self.process.with_plugin_bridge(|b| b.set_enabled(&id, on));
+            }
+            PluginRowKind::Plugin {
+                id,
+                restartable: true,
+                ..
+            } if reset => {
+                // Spec 4.7: Restart (or "Enable again" after repeated
+                // failures).
+                self.process.with_plugin_bridge(|b| b.resume(&id));
+                self.status("Restarting");
+                self.rebuild(hwnd);
+            }
+            PluginRowKind::Grant {
+                id,
+                capability,
+                revocable: true,
+            } if reset => {
+                let result = self.admin.borrow_mut().revoke(&id, &capability);
+                match result {
+                    Ok(true) if !self.disabled.contains(&id) => {
+                        // The host restarts it with the smaller set (spec 7.2).
+                        self.process.with_plugin_bridge(|b| b.grants_changed());
+                        self.status("Revoked");
+                    }
+                    Ok(_) => self.status("Revoked"),
+                    Err(e) => self.status(&format!("Not revoked: {e}")),
+                }
+                self.rebuild(hwnd);
+            }
+            _ => {}
+        }
+    }
+
+    /// "Install from file…": pick a package, stage it with the installer's
+    /// checks (signature, key pinning), ask the downgrade and key-change
+    /// questions, then the install consent (plugins spec 7.2, 7.5, 9.5).
+    fn install_from_file(&mut self, hwnd: HWND) {
+        let Some(path) = sys::dialogs::pick_package(hwnd) else {
+            return;
+        };
+        let Some(layout) = hermitty_plugin_package::store::Layout::platform() else {
+            self.status("Not installed: there is no plugin store (no home directory)");
+            return;
+        };
+        let allow = self
+            .model
+            .row("plugins.allow_untrusted")
+            .and_then(|r| r.current.clone().or_else(|| r.default.clone()))
+            .is_some_and(|v| matches!(v, hermitty_config::edit::Value::Boolean(true)));
+        let mut f = match hermitty_plugin_ui::install::FileInstall::stage(layout, &path, allow) {
+            Ok(f) => f,
+            Err(e) => {
+                self.status(&format!("Not installed: {e}"));
+                return;
+            }
+        };
+        use hermitty_plugin_ui::install::Step;
+        loop {
+            match f.next() {
+                Step::AlreadyInstalled => {
+                    self.status("This version is installed already.");
+                    return;
+                }
+                Step::Confirm(c) => {
+                    let (heading, detail, accept) = c.text();
+                    if sys::dialogs::confirm(hwnd, "Install a plugin", heading, detail, accept) {
+                        f.confirm(c);
+                    } else {
+                        self.status("Not installed");
+                        return;
+                    }
+                }
+                Step::Consent(consent) => {
+                    let Some(class) = super::plugin_dialogs::consent_class() else {
+                        self.status("Not installed: the consent window could not be created");
+                        return;
+                    };
+                    let process = self.process.clone();
+                    let status = self.status;
+                    let model = consent.clone();
+                    let say = move |text: &str| {
+                        if let Some(s) = status {
+                            ui::set_text(s, text);
+                        }
+                    };
+                    let answer: super::plugin_dialogs::Answer = Box::new(move |ticked| {
+                        let Some(ticked) = ticked else {
+                            say("Not installed");
+                            return;
+                        };
+                        let caps: Vec<_> =
+                            model.granted(&ticked).into_iter().map(|(c, _)| c).collect();
+                        match f.commit(&caps) {
+                            Ok(what) => {
+                                process.with_plugin_bridge(|b| b.grants_changed());
+                                say(&format!("Installed {what}"));
+                            }
+                            Err(e) => say(&format!("Not installed: {e}")),
+                        }
+                    });
+                    if super::plugin_dialogs::open_install(&class, &consent, answer).is_none() {
+                        self.status("Not installed: the consent window could not be created");
+                    }
+                    return;
+                }
+            }
+        }
     }
 
     /// Places every control for the client size and DPI.
@@ -403,10 +670,17 @@ impl Settings {
                 }
             }
             (ID_OPEN, BN_CLICKED) => self.open_config(hwnd),
+            (ID_INSTALL, BN_CLICKED) => self.install_from_file(hwnd),
             (id, code) if id >= ID_ROWS => {
                 let i = usize::from((id - ID_ROWS) / 2);
                 let reset = (id - ID_ROWS) % 2 == 1;
                 let Some(r) = self.rows.get(i) else { return };
+                if let Some(kind) = r.plugin.clone() {
+                    if code == BN_CLICKED {
+                        self.plugin_command(hwnd, kind, reset, ctl);
+                    }
+                    return;
+                }
                 let Some(row) = self.model.row(r.path).cloned() else {
                     return;
                 };

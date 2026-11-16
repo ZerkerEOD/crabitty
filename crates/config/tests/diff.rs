@@ -88,6 +88,21 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("links.confirm", "\"always\""),
     ("instance.mode", "\"multiple\""),
     ("instance.open", "\"tab\""),
+    ("parking.preview", "false"),
+    ("parking.preview_rows", "5"),
+    ("parking.restore_replaces", "\"park\""),
+    ("parking.notify", "false"),
+    ("parking.ctrl_z", "true"),
+    ("jobs.enabled", "false"),
+    ("jobs.notify", "false"),
+    ("plugins.enabled", "false"),
+    ("plugins.allow_untrusted", "false"),
+    ("plugins.disabled", "[\"dev.example.x\"]"),
+    ("plugins.developer_mode", "true"),
+    ("plugins.registry_url", "\"https://plugins.example\""),
+    ("plugins.memory_limit_mb", "128"),
+    ("plugins.call_timeout_ms", "500"),
+    ("plugin", "{ \"com.example.tool\" = { label = \"x\" } }"),
     ("keybinds", "{ \"ctrl+q\" = \"copy\" }"),
 ];
 
@@ -112,6 +127,9 @@ fn section_of(path: &str) -> Section {
         "notifications" => Section::Notifications,
         "links" => Section::Links,
         "instance" => Section::Instance,
+        "plugins" | "plugin" => Section::Plugins,
+        "parking" => Section::Parking,
+        "jobs" => Section::Jobs,
         other => panic!("no section for {other}"),
     }
 }

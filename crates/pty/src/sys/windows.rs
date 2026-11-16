@@ -71,7 +71,7 @@ use crate::{ConptySource, ExitStatus, PtyBackend, PtyError, SpawnOptions, WinSiz
 
 /// From the ConPTY package's `conpty.h` (not on Microsoft Learn): measure
 /// glyph widths by grapheme cluster, as vt-core does. Unverified until the
-/// owner's checklist item W-7.
+/// owner's Windows checklist.
 const PSEUDOCONSOLE_GLYPH_WIDTH_GRAPHEMES: u32 = 0x08;
 
 type CreateFn = unsafe extern "system" fn(COORD, HANDLE, HANDLE, u32, *mut HPCON) -> HRESULT;
