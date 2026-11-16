@@ -47,12 +47,12 @@ use super::{RunConfig, bridge, run_ui, startup, waker};
 mod daily;
 #[path = "fakebus.rs"]
 pub(crate) mod fakebus;
-/// Parked panes and the tray (docs/specs/background-tasks.md).
-#[path = "smoke_park.rs"]
-mod park;
 /// Inline images in a split, zoomed, scrolled and resized.
 #[path = "smoke_images.rs"]
 mod images;
+/// Parked panes and the tray (docs/specs/background-tasks.md).
+#[path = "smoke_park.rs"]
+mod park;
 /// The Phase 4 end-to-end scenario with the real plugin host.
 #[path = "smoke_plugin_e2e.rs"]
 mod plugin_e2e;
