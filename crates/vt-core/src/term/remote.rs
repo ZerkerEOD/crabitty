@@ -63,9 +63,9 @@ impl Terminal {
     #[must_use]
     pub fn save_state_version(&self, options: &SaveOptions, version: u32) -> Option<SavedState> {
         let mut s = match version {
-            SAVED_STATE_VERSION | SAVED_STATE_VERSION_NO_CHARGES | SAVED_STATE_VERSION_NO_IMAGES => {
-                self.save_state(options)
-            }
+            SAVED_STATE_VERSION
+            | SAVED_STATE_VERSION_NO_CHARGES
+            | SAVED_STATE_VERSION_NO_IMAGES => self.save_state(options),
             _ => return None,
         };
         s.version = version;
@@ -80,8 +80,10 @@ impl Terminal {
     /// Up to `max_rows` primary-screen history rows older than row id
     /// `before_row` (the newest such rows), in the current geometry epoch,
     /// with the page's own style and link numbering (remote-sessions 6.6).
-    /// `before_row` beyond the scrollback means "the newest rows"; an empty
-    /// page means nothing older is stored. Ids are those of
+    /// `before_row` beyond the scrollback means "the newest rows". An empty
+    /// page means nothing older is stored; its `first_row` is `before_row`
+    /// (at most the scrollback's end), so it prepends as zero rows. Ids are
+    /// those of
     /// [`Grid::oldest_row_id`](crate::grid::Grid::oldest_row_id).
     #[must_use]
     pub fn save_history_page(&self, before_row: u64, max_rows: usize) -> SavedHistoryPage {

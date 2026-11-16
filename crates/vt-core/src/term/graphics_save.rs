@@ -359,11 +359,13 @@ fn check_charge(s: &SavedImage, limits: &ImageLimits) -> Result<u64, RestoreErro
     };
     let ok = match held {
         Some(n) => decoded.checked_add(n) == Some(s.charge),
-        None => {
-            s.charge >= decoded && s.charge - decoded <= limits.max_payload_bytes as u64
-        }
+        None => s.charge >= decoded && s.charge - decoded <= limits.max_payload_bytes as u64,
     };
-    if ok { Ok(s.charge) } else { Err(RestoreError::Value) }
+    if ok {
+        Ok(s.charge)
+    } else {
+        Err(RestoreError::Value)
+    }
 }
 
 /// The charge of an image from a version 5 state, which has none: the

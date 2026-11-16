@@ -85,7 +85,10 @@ fn page_all(rng: &mut Rng, daemon: &Terminal, mirror: &mut Terminal) -> usize {
             .prepend_history(&page)
             .unwrap_or_else(|e| panic!("page {pages}: {e:?}"));
         assert_eq!(added, page.rows.len());
-        assert_eq!(page.older_remaining, page.first_row - daemon.primary_grid().oldest_row_id().0);
+        assert_eq!(
+            page.older_remaining,
+            page.first_row - daemon.primary_grid().oldest_row_id().0
+        );
         pages += 1;
         if page.rows.is_empty() {
             assert_eq!(page.older_remaining, 0);
@@ -164,7 +167,8 @@ fn pair() -> (Terminal, Terminal) {
     let mut daemon = Terminal::new(config(10, 2, 100));
     daemon.advance(b"\x1b[31m");
     for i in 0..10 {
-        daemon.advance(format!("\x1b]8;;https://a.test/{i}\x1b\\r{i}\x1b]8;;\x1b\\\r\n").as_bytes());
+        daemon
+            .advance(format!("\x1b]8;;https://a.test/{i}\x1b\\r{i}\x1b]8;;\x1b\\\r\n").as_bytes());
     }
     let snap = daemon.save_state(&SaveOptions {
         history_rows: Some(2),
@@ -193,7 +197,12 @@ fn hostile_or_stale_pages_are_refused_and_change_nothing() {
     assert_eq!(refused(&mut mirror, &|p| p.geometry_epoch += 1), geo);
     assert_eq!(refused(&mut mirror, &|p| p.first_row -= 1), geo);
     assert_eq!(refused(&mut mirror, &|p| p.first_row = u64::MAX), geo);
-    assert_eq!(refused(&mut mirror, &|p| { p.rows.pop(); }), geo);
+    assert_eq!(
+        refused(&mut mirror, &|p| {
+            p.rows.pop();
+        }),
+        geo
+    );
     assert_eq!(
         refused(&mut mirror, &|p| p.styles[0] = Style {
             fg: Color::Palette(2),

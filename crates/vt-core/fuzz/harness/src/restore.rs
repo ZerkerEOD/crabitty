@@ -17,8 +17,9 @@ use hermitty_vt_core::grid::{
 use hermitty_vt_core::input::{KittyKeyboardFlags, MouseEncoding, MouseTracking};
 use hermitty_vt_core::parser::ParserMode;
 use hermitty_vt_core::snapshot::{
-    SAVED_STATE_VERSION, SaveOptions, SavedCharsets, SavedCursor, SavedGrid, SavedImage,
-    SavedImageData, SavedImages, SavedLastPrint, SavedPlacement, SavedState, SavedUpload,
+    DeferredPayload, SAVED_STATE_VERSION, SaveOptions, SavedCharsets, SavedCursor, SavedGrid,
+    SavedImage, SavedImageData, SavedImages, SavedLastPrint, SavedPlacement, SavedState,
+    SavedUpload,
 };
 use hermitty_vt_core::term::{Charset, CursorShape, WorkingDirectory};
 use hermitty_vt_core::{CONFORMANCE_REV, Config, Mode, Screen, Size, Terminal};
@@ -401,7 +402,7 @@ fn images(r: &mut Reader<'_>, size: Size) -> SavedImages {
     let images: Vec<SavedImage> = (0..n)
         .map(|_| {
             let (w, h) = (1 + r.below(6), 1 + r.below(6));
-            let data = match r.u8() % 5 {
+            let data = match r.u8() % 7 {
                 0 => SavedImageData::Failed,
                 1 => SavedImageData::Decoded(vec![r.u8(); (w * h * 4) as usize]),
                 2 => SavedImageData::Encoded {
@@ -417,10 +418,53 @@ fn images(r: &mut Reader<'_>, size: Size) -> SavedImages {
                         r.take(n).to_vec()
                     },
                 },
+                // Data that arrives later (version 6): mostly plausible.
+                4 => SavedImageData::Deferred {
+                    tag: u64::from(r.u8() % 4),
+                    payload: DeferredPayload::Rgba,
+                    len: if r.u8() == 0xFF {
+                        u64::from(r.u32())
+                    } else {
+                        u64::from(w * h * 4)
+                    },
+                },
+                5 => SavedImageData::Deferred {
+                    tag: u64::from(r.u8() % 4),
+                    payload: DeferredPayload::Encoded {
+                        format: [24, 32, 100, 7][r.below(4) as usize],
+                        zlib: r.bool(),
+                    },
+                    len: match r.u8() % 4 {
+                        0 => u64::from(w * h * 3),
+                        1 => u64::from(w * h * 4),
+                        2 => u64::from(r.u32()),
+                        _ => u64::from(r.u8()),
+                    },
+                },
                 _ => SavedImageData::Decoded({
                     let n = usize::from(r.u8());
                     r.take(n).to_vec()
                 }),
+            };
+            let last_use = u64::from(r.u8());
+            // The charge (version 6): the pixels plus the payload held, the
+            // honest value; sometimes a little more (a payload since
+            // decoded), 0 or arbitrary.
+            let held = match &data {
+                SavedImageData::Encoded { bytes, .. } => bytes.len() as u64,
+                SavedImageData::Deferred {
+                    payload: DeferredPayload::Encoded { .. },
+                    len,
+                    ..
+                } => *len,
+                _ => 0,
+            };
+            let honest = u64::from(w * h * 4).saturating_add(held);
+            let charge = match r.u8() % 8 {
+                0 => 0,
+                1 => u64::from(r.u32()),
+                2 => honest + u64::from(r.u8()),
+                _ => honest,
             };
             SavedImage {
                 id: r.below(4),
@@ -428,8 +472,8 @@ fn images(r: &mut Reader<'_>, size: Size) -> SavedImages {
                 width: w,
                 height: h,
                 data,
-                last_use: u64::from(r.u8()),
-                charge: 0,
+                last_use,
+                charge,
             }
         })
         .collect();

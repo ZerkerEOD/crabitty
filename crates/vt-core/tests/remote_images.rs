@@ -92,7 +92,10 @@ fn charge_is_fixed_when_stored_and_saved() {
     }
     assert_eq!(t.image_memory_bytes(), charge1 + charge2);
     let s = save(&t);
-    assert!(matches!(s.images.images[0].data, SavedImageData::Decoded(_)));
+    assert!(matches!(
+        s.images.images[0].data,
+        SavedImageData::Decoded(_)
+    ));
     assert!(matches!(s.images.images[1].data, SavedImageData::Failed));
     let charges: Vec<u64> = s.images.images.iter().map(|i| i.charge).collect();
     assert_eq!(charges, [charge1, charge2]);
@@ -371,7 +374,10 @@ fn hostile_deferred_images_are_refused() {
         Some(RestoreError::Value)
     );
     // Raw data of the wrong length (2x1 RGB is 6 bytes).
-    assert_eq!(refused(&set(2, enc(24, false), 7)), Some(RestoreError::Value));
+    assert_eq!(
+        refused(&set(2, enc(24, false), 7)),
+        Some(RestoreError::Value)
+    );
     // Longer than the payload cap.
     assert_eq!(
         refused(&set(1, enc(100, false), u64::MAX)),
@@ -412,7 +418,11 @@ fn display_mode_accepts_another_revision_and_never_parses() {
     let mut d = Terminal::restore_state_mode(&s, config(), RestoreMode::Display)
         .expect("display restore takes any revision");
     assert!(d.is_display_only());
-    assert!(!Terminal::restore_state(&save(&t), config()).unwrap().is_display_only());
+    assert!(
+        !Terminal::restore_state(&save(&t), config())
+            .unwrap()
+            .is_display_only()
+    );
     assert_eq!(d.digest(), t.digest());
     assert_eq!(geometry(&placements(&d)), geometry(&placements(&t)));
 
@@ -470,10 +480,7 @@ fn down_conversion_to_five_and_four() {
     assert_eq!(r5.digest(), t.digest());
     // Pixels and payloads come inline; the decoded image's payload is not
     // known any more, so its derived charge is its pixels only.
-    assert_eq!(
-        r5.image_memory_bytes(),
-        t.image_memory_bytes() - 2 * 2 * 4
-    );
+    assert_eq!(r5.image_memory_bytes(), t.image_memory_bytes() - 2 * 2 * 4);
 
     // A deferred image whose data has not arrived is sent as failed.
     let deferred = Terminal::restore_state(&defer_all(&six), config()).unwrap();

@@ -131,11 +131,20 @@ pub(super) fn save_page(state: &TermState, before_row: u64, max_rows: usize) -> 
         map: BTreeMap::new(),
         out: Vec::new(),
     };
-    let rows = (start..end).filter_map(|i| g.history_row(i)).map(|r| r.row());
+    let rows = (start..end)
+        .filter_map(|i| g.history_row(i))
+        .map(|r| r.row());
     let (styles, rows) = canon_rows(g.styles(), rows, &mut links);
+    // An empty page names the row it was asked about (clamped to the
+    // scrollback's end), so it always ends where the asker's rows start.
+    let first_row = if start == end {
+        before_row.min(first + g.history_len() as u64)
+    } else {
+        first + start as u64
+    };
     SavedHistoryPage {
         geometry_epoch: g.geometry_epoch(),
-        first_row: first + start as u64,
+        first_row,
         older_remaining: start as u64,
         styles,
         hyperlinks: links.out,
