@@ -6,8 +6,8 @@ rows = 3
 provenance = "hand-written for this corpus from the published Kitty graphics protocol documentation; no third-party test data; authored 2026-11-16"
 licence = "Apache-2.0"
 tags = ["graphics", "reports"]
-# The oracle is not compared: image state is outside the Engine trait.
-oracle = false
+# Compared with the oracle: text, cursor and replies (image state is outside the Engine trait).
+oracle = true
 
 # stream.bin, as escaped text (informational; stream.bin is authoritative):
 #   \e_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\e\\\e[c   <- checkpoint detect
