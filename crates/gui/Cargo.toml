@@ -19,6 +19,11 @@ hermitty-brand = { version = "0.0.0", path = "../brand" }
 hermitty = { version = "0.0.0", path = "../cli" }
 hermitty-core = { version = "0.0.0", path = "../core" }
 hermitty-shell-gtk = { version = "0.0.0", path = "../../shells/linux-gtk" }
+# The plugin host, created by the core after the first frame through the
+# factory installed in main (plugins spec 4.1, 9.1; ADR 0127). The
+# launcher never links these (just plugin-guards).
+hermitty-plugin-host = { version = "0.0.0", path = "../plugin-host" }
+hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
 
 [lints]
 workspace = true

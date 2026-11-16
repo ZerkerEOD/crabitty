@@ -95,6 +95,7 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("plugins.registry_url", "\"https://plugins.example\""),
     ("plugins.memory_limit_mb", "128"),
     ("plugins.call_timeout_ms", "500"),
+    ("plugin", "{ \"com.example.tool\" = { label = \"x\" } }"),
     ("keybinds", "{ \"ctrl+q\" = \"copy\" }"),
 ];
 
@@ -119,7 +120,7 @@ fn section_of(path: &str) -> Section {
         "notifications" => Section::Notifications,
         "links" => Section::Links,
         "instance" => Section::Instance,
-        "plugins" => Section::Plugins,
+        "plugins" | "plugin" => Section::Plugins,
         other => panic!("no section for {other}"),
     }
 }

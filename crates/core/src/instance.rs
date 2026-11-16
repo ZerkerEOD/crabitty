@@ -435,7 +435,12 @@ impl Instance {
             .map(|s| crate::settings::LayerValues::read(&s))
             .unwrap_or_default()
             .with_session_theme(svc.theme().as_deref());
-        crate::settings::SettingsModel::build_with_layers(&config, &layers)
+        // One page per enabled plugin with settings (plugins spec 9.5).
+        let pages = self
+            .process
+            .with_plugin_bridge(|b| b.contributions().settings.clone())
+            .unwrap_or_default();
+        crate::settings::SettingsModel::build_with_plugins(&config, &layers, &pages)
     }
 
     /// The user config file the settings screen writes (`None` before the
@@ -511,9 +516,10 @@ impl Instance {
         self.process.with(|u| f(&mut u.limiter))
     }
 
-    /// Stops the watcher (process exit).
+    /// Stops the watcher and the plugin host (process exit).
     pub fn shutdown(&mut self) {
         self.process.config().stop();
+        self.process.clear_plugin_bridge();
     }
 }
 
@@ -558,6 +564,10 @@ struct ProcessInner {
     /// The plugin host, once the shell started it after the first frame
     /// (`docs/specs/plugins.md` 9.1). Used on the UI thread only.
     plugins: Mutex<Option<Box<dyn crate::plugins::PluginBridge>>>,
+    /// What the windows share about plugins besides the host: the pane
+    /// registry plugin threads read, request routing, start-up state
+    /// (`crate::plugin_runtime`).
+    pub(crate) plugin_rt: crate::plugin_runtime::PluginRuntime,
 }
 
 /// The mutable part of [`ProcessState`], used on the UI thread.
@@ -581,6 +591,8 @@ pub(crate) struct ProcessUi {
     pub(crate) detecting: bool,
     /// A shell-integration failure was shown (once per process).
     pub(crate) integration_reported: bool,
+    /// Profiles contributed by enabled plugins (plugins spec 9.4).
+    pub(crate) plugin_profiles: Arc<Vec<Detected>>,
 }
 
 /// One theme of the list, for the palette and menus.
@@ -620,12 +632,40 @@ impl ProcessState {
     }
 
     /// Installs the plugin host (the shell, after the first frame). The
-    /// previous one, if any, is shut down.
+    /// previous one, if any, is shut down. Every window re-reads the
+    /// contributions on its next wake.
     pub fn set_plugin_bridge(&self, bridge: Box<dyn crate::plugins::PluginBridge>) {
         let old = lock(&self.inner.plugins).replace(bridge);
+        self.inner.plugin_rt.bridge_changed();
         if let Some(mut old) = old {
             old.shutdown();
         }
+    }
+
+    /// Removes and shuts down the plugin host (`plugins.enabled = false`,
+    /// process exit). Its contributions vanish from every window on the
+    /// next wake.
+    pub fn clear_plugin_bridge(&self) {
+        let old = lock(&self.inner.plugins).take();
+        self.inner.plugin_rt.bridge_changed();
+        if let Some(mut old) = old {
+            old.shutdown();
+        }
+    }
+
+    /// Whether a plugin host is installed.
+    pub fn has_plugin_bridge(&self) -> bool {
+        lock(&self.inner.plugins).is_some()
+    }
+
+    /// The panes as plugin threads see them (the process's
+    /// [`PaneAccess`](crate::plugins::PaneAccess)).
+    pub fn plugin_panes(&self) -> Arc<crate::pane_access::PaneRegistry> {
+        self.inner.plugin_rt.panes()
+    }
+
+    pub(crate) fn plugin_rt(&self) -> &crate::plugin_runtime::PluginRuntime {
+        &self.inner.plugin_rt
     }
 
     /// Runs `f` with the plugin host, if one is installed. The UI thread
@@ -659,9 +699,30 @@ impl ProcessState {
         self.with(|u| u.themes_generation)
     }
 
-    /// Detected profiles known so far (empty before the cache was read).
+    /// Detected profiles known so far (empty before the cache was read),
+    /// followed by the profiles enabled plugins contribute
+    /// (`<plugin-id>/<name>`, plugins spec 9.4), which resolve the same
+    /// way.
     pub fn detected(&self) -> Arc<Vec<Detected>> {
-        self.with(|u| u.detected.clone()).unwrap_or_default()
+        self.with(|u| {
+            let d = u.detected.clone().unwrap_or_default();
+            if u.plugin_profiles.is_empty() {
+                d
+            } else {
+                Arc::new(d.iter().chain(u.plugin_profiles.iter()).cloned().collect())
+            }
+        })
+    }
+
+    /// Replaces the plugins' profiles (from the contributions); windows
+    /// refresh their profile lists on the next wake.
+    pub(crate) fn set_plugin_profiles(&self, profiles: Vec<Detected>) {
+        self.with(|u| {
+            if *u.plugin_profiles != profiles {
+                u.plugin_profiles = Arc::new(profiles);
+                u.detected_generation += 1;
+            }
+        });
     }
 
     pub(crate) fn detected_generation(&self) -> u64 {
@@ -1125,7 +1186,16 @@ pub struct CommandRecord {
     /// The pane's OSC 7 directory when the command started (or finished,
     /// when no start was seen), as reported.
     pub cwd: Option<String>,
+    /// The command line as the grid shows it between `OSC 133 ; B` and
+    /// `; C` (what the user typed, echoed by the shell; wrapped rows
+    /// joined, at most [`MAX_COMMAND_LINE`] bytes; plugins spec 6.5). Read
+    /// when `C` arrives; `None` without both marks. It may hold secrets:
+    /// only plugins granted `terminal.commands` ever see it.
+    pub command: Option<String>,
 }
+
+/// Longest command line kept in a [`CommandRecord`] (plugins spec 6.5).
+pub const MAX_COMMAND_LINE: usize = 4096;
 
 /// An entry of the [`CommandLog`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1252,6 +1322,7 @@ mod tests {
             finished_at: SystemTime::UNIX_EPOCH,
             exit_code: Some(n),
             cwd: None,
+            command: None,
         }
     }
 

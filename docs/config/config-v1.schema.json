@@ -754,6 +754,36 @@
         }
       ]
     },
+    "PluginSettings": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "integer"
+          },
+          {
+            "maxLength": 4096,
+            "type": "string"
+          },
+          {
+            "items": {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            "maxItems": 256,
+            "type": "array"
+          }
+        ]
+      },
+      "description": "One plugin's settings, as its manifest declares them: booleans, integers, strings and lists of strings. Edited on the plugin's settings page.",
+      "maxProperties": 64,
+      "propertyNames": {
+        "pattern": "^[a-z0-9_]{1,32}$"
+      },
+      "type": "object"
+    },
     "Plugins": {
       "description": "`[plugins]` (`docs/specs/plugins.md` section 9.3). Every key is live:\nenabling, disabling and the trust switch apply at once; the limits apply\nthe next time a plugin activates.",
       "properties": {
@@ -1399,6 +1429,14 @@
         "when": "unfocused"
       },
       "description": "Local desktop notifications. Phase 3."
+    },
+    "plugin": {
+      "additionalProperties": {
+        "$ref": "#/$defs/PluginSettings"
+      },
+      "default": {},
+      "description": "Each plugin's settings, `[plugin.\"<plugin id>\"]`: the keys its\nmanifest declares, edited on the plugin's settings page. Tables of\nplugins that are not installed are kept. Phase 4.",
+      "type": "object"
     },
     "plugins": {
       "$ref": "#/$defs/Plugins",

@@ -9,9 +9,12 @@
 //! from the cache, falling back to `[shell]` ([`resolve_default`]).
 //!
 //! Detected profiles become [`Profile`]s with stable ids (`auto:...`), so
-//! they resolve exactly like user profiles; a user profile whose table
-//! name equals a detected id replaces it, and `profile_detection.hidden`
-//! removes detected ids.
+//! they resolve exactly like user profiles; `profile_detection.hidden`
+//! removes detected ids. The `auto:` prefix belongs to detection: the
+//! config validator refuses user profile names that start with it, and
+//! this module never treats such a name as a user profile (so a user
+//! profile can never replace a detected one; hide the detected id and add
+//! a profile under another name instead).
 //!
 //! | Platform | Source | Id |
 //! |---|---|---|
@@ -528,16 +531,55 @@ fn git_install_path_from_registry() -> Option<PathBuf> {
 
 /// The detected profiles a configuration offers: none when
 /// `profile_detection.enabled` is off; ids in `profile_detection.hidden`
-/// removed; ids a user profile of the same name replaces removed.
+/// removed. Plugin profiles (`<plugin-id>/<name>`, plugins spec 9.4) come
+/// in the same list and are offered whether detection is on or not; hiding
+/// applies to them too.
 pub fn offered<'a>(config: &Config, detected: &'a [Detected]) -> Vec<&'a Detected> {
-    if !config.profile_detection.enabled {
-        return Vec::new();
-    }
     detected
         .iter()
+        .filter(|d| config.profile_detection.enabled || !d.id.starts_with(DETECTED_PREFIX))
         .filter(|d| !config.profile_detection.hidden.contains(&d.id))
-        .filter(|d| !config.profile.contains_key(&d.id))
         .collect()
+}
+
+/// A plugin's profile as a profile entry (plugins spec 9.4): argv replaces
+/// `shell.program`/`args`, env merges, the theme applies. `None` for an id
+/// that is not `<plugin-id>/<name>` (1 to 200 bytes, no control
+/// characters, not the detected prefix) or an empty argv.
+pub fn from_plugin(p: &crate::plugins::ProfileContribution) -> Option<Detected> {
+    let (plugin, name) = p.id.split_once('/')?;
+    let ok = !plugin.is_empty()
+        && !name.is_empty()
+        && p.id.len() <= 200
+        && !p.id.starts_with(DETECTED_PREFIX)
+        && !p.id.chars().any(char::is_control);
+    let program = p.argv.first().filter(|_| ok)?.clone();
+    Some(Detected {
+        id: p.id.clone(),
+        kind: ShellKind::from_program(&program),
+        profile: Profile {
+            title: Some(p.title.clone()),
+            args: Some(p.argv[1..].to_vec()),
+            program: Some(program),
+            working_directory: p.cwd.clone(),
+            env: (!p.env.is_empty()).then(|| p.env.iter().cloned().collect()),
+            theme: p
+                .theme
+                .clone()
+                .map(hermitty_config::model::ThemeSetting::Name),
+            // No shell integration is injected into a plugin's program
+            // (it names the program itself, `ssh -- host`).
+            shell_integration: Some(false),
+            ..Profile::default()
+        },
+    })
+}
+
+/// Whether `name` is a user profile of `config`. A name with the detected
+/// prefix never is (the validator refuses it; a `Config` built in code is
+/// held to the same rule).
+fn is_user_profile(config: &Config, name: &str) -> bool {
+    !name.starts_with(DETECTED_PREFIX) && config.profile.contains_key(name)
 }
 
 /// `config` with the profile `name` applied: a user profile of that name,
@@ -547,7 +589,7 @@ pub fn resolve(
     name: &str,
     detected: &[Detected],
 ) -> Result<Config, UnknownProfile> {
-    if config.profile.contains_key(name) {
+    if is_user_profile(config, name) {
         return hermitty_config::profile::resolve(config, name);
     }
     offered(config, detected)
@@ -582,7 +624,7 @@ pub fn pane_config(
     sources: Option<&hermitty_config::Sources>,
 ) -> Result<(Option<String>, Config), UnknownProfile> {
     let resolve_one = |name: &str| {
-        if config.profile.contains_key(name) {
+        if is_user_profile(config, name) {
             hermitty_config::profile::resolve_in(config, name, sources)
         } else {
             resolve(config, name, detected)
@@ -599,16 +641,16 @@ pub fn pane_config(
 }
 
 /// Whether `name` names a profile `config` offers (a user profile, or a
-/// detected id in `detected` that is not hidden or replaced).
+/// detected id in `detected` that is not hidden).
 pub fn exists(config: &Config, name: &str, detected: &[Detected]) -> bool {
-    config.profile.contains_key(name) || offered(config, detected).iter().any(|d| d.id == name)
+    is_user_profile(config, name) || offered(config, detected).iter().any(|d| d.id == name)
 }
 
 /// Whether resolving `name` may need the detection cache: it is not a user
 /// profile but has the detected prefix. Start-up reads the cache only
 /// then (spec 19.1).
 pub fn needs_detected(config: &Config, name: &str) -> bool {
-    !config.profile.contains_key(name) && name.starts_with(DETECTED_PREFIX)
+    !is_user_profile(config, name) && name.starts_with(DETECTED_PREFIX)
 }
 
 /// Whether a pane of `profile` with `config` runs WSL (a detected
@@ -658,6 +700,7 @@ pub fn entries(config: &Config, detected: &[Detected]) -> Vec<ProfileEntry> {
     let mut out: Vec<ProfileEntry> = config
         .profile
         .iter()
+        .filter(|(name, _)| is_user_profile(config, name))
         .map(|(name, p)| entry(name, p, false))
         .collect();
     out.extend(

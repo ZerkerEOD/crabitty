@@ -82,6 +82,10 @@ pub struct Config {
     pub instance: Instance,
     /// Plugins (`docs/specs/plugins.md` section 9.3). Phase 4.
     pub plugins: Plugins,
+    /// Each plugin's settings, `[plugin."<plugin id>"]`: the keys its
+    /// manifest declares, edited on the plugin's settings page. Tables of
+    /// plugins that are not installed are kept. Phase 4.
+    pub plugin: BTreeMap<String, crate::plugin::PluginTable>,
     /// Key chords to actions, for example `"ctrl+shift+c" = "copy"` or
     /// `"ctrl+alt+1" = "new_tab:Ubuntu"`. Merged over the built-in defaults;
     /// `"none"` removes a default binding.
@@ -113,6 +117,7 @@ impl Default for Config {
             links: Links::default(),
             instance: Instance::default(),
             plugins: Plugins::default(),
+            plugin: BTreeMap::new(),
             keybinds: BTreeMap::new(),
         }
     }

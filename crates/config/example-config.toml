@@ -270,3 +270,10 @@ memory_limit_mb = 64
 # Longest one plugin call may run before the plugin is stopped, in
 # milliseconds (50 to 10000). (live: next activation)
 call_timeout_ms = 1000
+
+# [plugin] tables, one per plugin, named by the plugin's id (live): the
+# settings its manifest declares (booleans, integers, strings and lists of
+# strings), as its settings page edits them. Tables of plugins that are not
+# installed are kept; a value of the wrong type falls back to the default.
+# [plugin."com.example.failures"]
+# label = "Failed"

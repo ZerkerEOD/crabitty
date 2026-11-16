@@ -23,6 +23,7 @@ mod actions;
 mod events;
 mod input;
 mod overlays;
+mod plugins;
 mod services;
 #[cfg(test)]
 mod strip_tests;
@@ -192,6 +193,10 @@ struct PromptTiming {
     input: Option<Instant>,
     output: Option<Instant>,
     cwd: Option<String>,
+    /// The row of the `B` mark.
+    input_row: Option<RowId>,
+    /// The command line (B..C), once `C` arrived.
+    command: Option<String>,
 }
 
 /// One pane and everything the window keeps about it.
@@ -324,6 +329,17 @@ enum Pending {
     Close(CloseTarget),
     /// Open this link target once allowed (spec section 14.2).
     Link(String),
+    /// A plugin's yes/no prompt (plugins spec 6.6).
+    PluginConfirm {
+        plugin: String,
+        prompt: u64,
+    },
+    /// A plugin's multi-line paste, once confirmed
+    /// (`clipboard.confirm_multiline_paste`, plugins spec 6.4).
+    PluginPaste {
+        pane: PaneId,
+        text: String,
+    },
 }
 
 /// The palette while it is open.
@@ -333,6 +349,12 @@ struct PaletteState {
     /// Themes mode previews colours; closing without running restores
     /// the configuration's.
     previewing: bool,
+    /// A plugin's text or pick prompt: (plugin, prompt id). Closing the
+    /// palette without an answer cancels it.
+    plugin: Option<(String, u64)>,
+    /// The item ids of a plugin's pick prompt; row `i` runs
+    /// `<plugin>.pick:<i>` (an index, never the plugin's string).
+    pick: Vec<String>,
 }
 
 /// The hovered link (spec section 14.2).
@@ -419,6 +441,8 @@ pub struct TerminalWindow {
     profiles_seen: u64,
     palette: Option<PaletteState>,
     link: LinkState,
+    /// The plugin host as this window sees it (`plugins`).
+    plugin: plugins::WindowPlugins,
 }
 
 impl std::fmt::Debug for TerminalWindow {
@@ -497,7 +521,12 @@ impl TerminalWindow {
     /// A profile's title (user profiles: `title`; detected ones: theirs).
     fn profile_title_of(&self, profile: Option<&str>) -> Option<String> {
         let p = profile?;
-        if let Some(u) = self.config.profile.get(p) {
+        if let Some(u) = self
+            .config
+            .profile
+            .get(p)
+            .filter(|_| !p.starts_with(crate::profile::DETECTED_PREFIX))
+        {
             return u.title.clone();
         }
         self.process
@@ -515,7 +544,10 @@ impl TerminalWindow {
     ) -> Self {
         let mut registry = ActionRegistry::new();
         registry.set_dynamic(services::profile_entries(&config, &[]));
-        let (keymap, warnings) = Keymap::build_checked(&config.keybinds, &registry);
+        // No plugin host yet: bindings to plugin actions are inert until
+        // its manifest index is read (plugins spec 4.1 item 4).
+        let (keymap, warnings, _) =
+            Keymap::build_with_plugins(&config.keybinds, &registry, &[], false);
         renderer.set_highlight_colors(apply::highlight_colors(&config));
         let mut w = Self {
             id: WindowId::next(),
@@ -561,6 +593,7 @@ impl TerminalWindow {
             profiles_seen: 0,
             palette: None,
             link: LinkState::default(),
+            plugin: plugins::WindowPlugins::default(),
             config,
         };
         if let Some(e) = warnings.first() {
@@ -662,9 +695,11 @@ impl TerminalWindow {
             process.config().know_sources(&s);
         }
         process.config().know_config(&self.config);
+        self.plugins_shutdown();
         self.process = process;
         self.themes_seen = 0;
         self.profiles_seen = 0;
+        self.plugin = plugins::WindowPlugins::default();
     }
 
     /// The state this window shares with the other windows of its
@@ -1535,8 +1570,11 @@ impl TerminalWindow {
     /// Terminates every pane (window closing) and writes the startup trace
     /// if it is still pending.
     pub fn shutdown(&mut self) {
+        self.plugins_shutdown();
         if !self.background.managed {
             self.process.config().stop();
+            // The only window of its process: the plugin host goes too.
+            self.process.clear_plugin_bridge();
         }
         for st in self.panes.values() {
             st.pane.terminate();

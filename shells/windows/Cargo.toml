@@ -45,6 +45,12 @@ hermitty-text = { version = "0.0.0", path = "../../crates/text" }
 # - UI_Notifications, Data_Xml_Dom, Foundation: WinRT toasts (spec 11.4).
 # - Win32_Graphics_Imaging: WIC decoding of the About animation.
 [target.'cfg(windows)'.dependencies]
+# The plugin host, created by the core after the first frame through the
+# factory in src/win/plugins.rs (plugins spec 4.1, 9.1; ADR 0127). Workspace
+# crates; wasmtime comes with the host (spec 13.1: on Windows the one
+# executable links the runtime).
+hermitty-plugin-host = { version = "0.0.0", path = "../../crates/plugin-host" }
+hermitty-plugin-package = { version = "0.0.0", path = "../../crates/plugin-package" }
 hermitty-render-wgpu = { version = "0.0.0", path = "../../crates/render-wgpu" }
 windows = { workspace = true, features = [
   "Data_Xml_Dom",

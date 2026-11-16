@@ -365,7 +365,7 @@ pub(crate) enum SystemKey {
 /// on the keystrokes (Microsoft Learn, "Keyboard Input Overview": character
 /// messages come from `TranslateMessage`), which the shell otherwise skips;
 /// this tracks a sequence so exactly its keystrokes are translated.
-/// Unverified until run on Windows (owner checklist W-15).
+/// Unverified until run on Windows (on the owner's Windows checklist).
 #[derive(Debug, Default)]
 pub(crate) struct AltNumpad {
     active: bool,

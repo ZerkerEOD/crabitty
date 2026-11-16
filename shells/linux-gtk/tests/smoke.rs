@@ -322,8 +322,28 @@ fn toolkit_warnings(output: &str, wayland: bool) -> Vec<&str> {
             (l.contains("-WARNING **") || l.contains("-CRITICAL **") || l.contains("-ERROR **"))
                 && !l.starts_with("00:")
                 && !(!wayland && gtk_x11_popover_warning(l))
+                && !(wayland && gtk_wayland_popup_presented_warning(l))
         })
         .collect()
+}
+
+/// GDK's warning when a popup surface (a `GtkPopoverMenu`) and its
+/// toplevel, which share one frame clock, both commit in the same frame and
+/// the compositor presents them on different refresh cycles: GDK records
+/// the frame's presentation time from the first `wp_presentation_feedback`
+/// and warns when the second, for the other surface, reports a time about
+/// one refresh later. Observed under headless cage (wlroots, GTK 4.24.1) in
+/// 2 of 12 runs of the daily scenario, both while a popover was mapped
+/// (the client protocol log shows the two feedbacks, for the window's
+/// `wl_surface` and the popup's, about 17 ms apart). Our code
+/// never reports a presentation (GDK calls `gdk_frame_timings_presented`
+/// itself; the shell only reads frame timings), so this is a toolkit and
+/// compositor artefact. Accepted under Wayland only, and only this line.
+fn gtk_wayland_popup_presented_warning(line: &str) -> bool {
+    line.contains("Gdk-WARNING **")
+        && line.contains(
+            "Duplicate call to gdk_frame_timings_presented() with different values: presentation time is",
+        )
 }
 
 /// GTK's own warning when a popover first appears on X11 without a

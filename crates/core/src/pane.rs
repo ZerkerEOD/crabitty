@@ -140,6 +140,30 @@ pub(crate) mod proc_info {
         None
     }
 
+    /// The command name (`/proc/<pgid>/comm`, at most 15 bytes) of the
+    /// terminal's foreground process group leader, for plugins'
+    /// `pane-info.foreground` (plugins spec 6.4). Program-controlled:
+    /// untrusted.
+    #[cfg(target_os = "linux")]
+    pub fn foreground_name(pid: u32) -> Option<String> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let rest = &stat[stat.rfind(')')? + 1..];
+        let tpgid: i64 = rest.split_whitespace().nth(5)?.parse().ok()?;
+        let leader = if tpgid > 0 { tpgid } else { i64::from(pid) };
+        let comm = std::fs::read_to_string(format!("/proc/{leader}/comm")).ok()?;
+        let name: String = comm
+            .trim_end()
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect();
+        (!name.is_empty()).then_some(name)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn foreground_name(_pid: u32) -> Option<String> {
+        None
+    }
+
     #[cfg(target_os = "linux")]
     pub fn cwd(pid: u32) -> Option<PathBuf> {
         std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
@@ -191,6 +215,9 @@ struct Shared {
     /// The reader reached end of output.
     eof: Mutex<bool>,
     eof_cv: Condvar,
+    /// Plugin output taps (lines, recording): one atomic load per chunk
+    /// while nobody listens.
+    tap: Arc<crate::tap::Tap>,
 }
 
 /// Feeds bytes from a source into a pane's engine: the IO path shared by
@@ -225,12 +252,22 @@ impl PaneInput {
             crate::trace::mark_once("first_pty_output");
         }
         for chunk in bytes.chunks(READ_CHUNK) {
-            {
+            let tapped = self.shared.tap.active();
+            if tapped {
+                self.shared.tap.record(chunk);
+            }
+            let lines = {
                 let mut t = lock(&self.terminal);
                 t.advance(chunk);
                 t.take_replies(&mut self.reply_buf);
                 self.event_buf.extend(t.drain_events());
-            }
+                if tapped {
+                    self.shared.tap.collect(&t)
+                } else {
+                    (Vec::new(), 0)
+                }
+            };
+            self.shared.tap.deliver(&lines);
             // Set after parsing, so a frame that sees the flag shows output.
             self.shared.had_output.store(true, Ordering::Release);
             if !self.reply_buf.is_empty() {
@@ -736,6 +773,11 @@ impl Pane {
     /// Whether shell integration was injected into this pane's program.
     pub fn integrated(&self) -> bool {
         self.launch.integrated
+    }
+
+    /// The plugin output taps (lines and recording) of this pane.
+    pub(crate) fn tap(&self) -> &Arc<crate::tap::Tap> {
+        &self.shared.tap
     }
 }
 

@@ -51,6 +51,9 @@ pub enum PaletteMode {
     Profiles,
     /// Themes (live preview while moving; Escape restores).
     Themes,
+    /// A plugin's pick prompt (plugins spec 6.6): the window sets the
+    /// candidates; never named by `open_palette`.
+    Pick,
 }
 
 impl PaletteMode {
@@ -71,14 +74,32 @@ impl PaletteMode {
 pub enum TextPrompt {
     /// Rename the current tab.
     RenameTab,
+    /// A plugin's text prompt (plugins spec 6.6).
+    Plugin {
+        /// Plugin id.
+        plugin: String,
+        /// The plugin's prompt id.
+        prompt: u64,
+        /// Label: the plugin's text, prefixed with its name by the window
+        /// (plain text, at most 64 characters).
+        label: String,
+        /// Do not echo the text (drawn as bullets).
+        secret: bool,
+    },
 }
 
 impl TextPrompt {
     /// Label drawn before the text field.
-    pub fn label(&self) -> &'static str {
+    pub fn label(&self) -> &str {
         match self {
             Self::RenameTab => "Rename tab:",
+            Self::Plugin { label, .. } => label,
         }
+    }
+
+    /// Whether the typed text is hidden.
+    pub fn secret(&self) -> bool {
+        matches!(self, Self::Plugin { secret: true, .. })
     }
 }
 
@@ -469,10 +490,17 @@ impl Palette {
             fx += 2.0 * cw;
             fw -= 2.0 * cw;
         }
+        let hidden;
+        let shown = if self.prompt.as_ref().is_some_and(TextPrompt::secret) {
+            hidden = "\u{2022}".repeat(self.query.chars().count());
+            &hidden
+        } else {
+            &self.query
+        };
         field(
             &mut out,
             [fx, y, fw.max(cw), row_h],
-            &self.query,
+            shown,
             preedit,
             style.foreground,
             style,

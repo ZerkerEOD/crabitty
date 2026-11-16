@@ -117,8 +117,8 @@ pub struct DesktopNotification {
     pub replaces: Option<NotificationId>,
     /// Urgency the program asked for (OSC 99 `u`: 0 low, 1 normal, 2
     /// critical); `None` for the platform default. Shells map it to the
-    /// freedesktop `urgency` hint (0, 1, 2: the same values) and to the
-    /// toast scenario (2: `urgent` where supported); it never bypasses the
+    /// freedesktop `urgency` hint (0, 1, 2: the same values) and to toast
+    /// delivery (0: no pop-up, 2: high priority); it never bypasses the
     /// policy or the rate limits.
     pub urgency: Option<u8>,
 }

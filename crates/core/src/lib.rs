@@ -56,12 +56,15 @@ pub mod notify;
 pub mod osc52;
 pub mod palette;
 mod pane;
+pub mod pane_access;
+mod plugin_runtime;
 pub mod plugins;
 pub mod profile;
 pub mod search;
 pub mod selection;
 pub mod settings;
 pub mod startup;
+mod tap;
 pub mod trace;
 mod window;
 
