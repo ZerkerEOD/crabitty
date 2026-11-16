@@ -640,6 +640,9 @@ fn seg_id(name: &str) -> Option<u64> {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
     .then(|| u64::from_str_radix(hex, 16).ok())
     .flatten()
+    // Planted names near the top of the range are ignored, so the next id
+    // can never overflow.
+    .filter(|id| *id < 1 << 60)
 }
 
 fn create_private(p: &Path) -> std::io::Result<File> {

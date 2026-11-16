@@ -312,6 +312,7 @@ fn torn_and_damaged_segments_recover_what_is_intact() {
     std::fs::write(tmp.outbox().join("00000000000000ff.seg.tmp"), b"junk").unwrap();
     std::fs::write(tmp.outbox().join("0000000000000001.seg"), b"not a segment").unwrap();
     std::fs::write(tmp.outbox().join("notes.txt"), b"ignored").unwrap();
+    std::fs::write(tmp.outbox().join("ffffffffffffffff.seg"), b"HOB1").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink("/etc/passwd", tmp.outbox().join("0000000000000002.seg")).unwrap();
     let o = open(&tmp.outbox(), T + 4);
