@@ -1161,10 +1161,12 @@ name = "hermitty-shell-windows"
 version = "0.0.0"
 dependencies = [
  "hermitty-brand",
+ "hermitty-config",
  "hermitty-core",
  "hermitty-pty",
  "hermitty-render-wgpu",
  "hermitty-text",
+ "hermitty-vt-core",
  "windows",
 ]
 

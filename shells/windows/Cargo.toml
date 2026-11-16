@@ -22,6 +22,7 @@ hermitty-text = { version = "0.0.0", path = "../../crates/text" }
 # - Graphics_Gdi: InvalidateRect, ValidateRect, ScreenToClient.
 # - System_DataExchange, System_Memory, System_Ole: CF_UNICODETEXT clipboard.
 # - System_LibraryLoader: GetModuleHandleW for the window class.
+# - System_Performance: QueryPerformanceCounter for the trace clock anchor.
 # - UI_HiDpi: Per-Monitor v2, GetDpiForWindow, AdjustWindowRectExForDpi.
 # - UI_Input_Ime: IMM32 composition strings and window placement.
 # - UI_Input_KeyboardAndMouse: key state, ToUnicodeEx, capture, TrackMouseEvent.
@@ -29,9 +30,12 @@ hermitty-text = { version = "0.0.0", path = "../../crates/text" }
 # - System_Console, Storage_FileSystem, Security: AttachConsole and CONOUT$
 #   for --version/--help in GUI-subsystem release builds.
 [target.'cfg(windows)'.dependencies]
-# `ExitStatus` in `Host::close` (core does not re-export it; see the report).
+# `ExitStatus` in `Host::close` and `WinSize` in the spawn-failure pane
+# (seams in src/win/startup.rs until the core re-exports them).
 hermitty-pty = { version = "0.0.0", path = "../../crates/pty" }
 hermitty-render-wgpu = { version = "0.0.0", path = "../../crates/render-wgpu" }
+# The engine for the spawn-failure pane (seam in src/win/startup.rs).
+hermitty-vt-core = { version = "0.0.0", path = "../../crates/vt-core" }
 windows = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_Graphics_DirectComposition",
@@ -44,11 +48,18 @@ windows = { workspace = true, features = [
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
   "Win32_System_Ole",
+  "Win32_System_Performance",
   "Win32_UI_HiDpi",
   "Win32_UI_Input_Ime",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
 ] }
+
+# The headless end-to-end test (tests/e2e.rs, Windows only): the generated
+# test fonts and the engine/config types it builds windows from.
+[target.'cfg(windows)'.dev-dependencies]
+hermitty-config = { version = "0.0.0", path = "../../crates/config" }
+hermitty-text = { version = "0.0.0", path = "../../crates/text", features = ["test-fonts"] }
 
 [lints]
 workspace = true

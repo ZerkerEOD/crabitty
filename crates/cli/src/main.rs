@@ -17,10 +17,16 @@ fn main() -> ExitCode {
     let invocation = match launch::parse_args(std::env::args_os().skip(1)) {
         Ok(i) => i,
         Err(e) => {
+            #[cfg(windows)]
+            attach_console();
             eprintln!("{}: {e}\n{}", hermitty_brand::BINARY_NAME, launch::usage());
             return ExitCode::from(2);
         }
     };
+    #[cfg(windows)]
+    if matches!(invocation, Invocation::Version | Invocation::Help) {
+        attach_console();
+    }
     let options = match invocation {
         Invocation::Version => {
             println!(
@@ -53,6 +59,17 @@ fn run(options: hermitty_core::LaunchOptions) -> ExitCode {
 #[cfg(windows)]
 fn run(options: hermitty_core::LaunchOptions) -> ExitCode {
     hermitty_shell_windows::run(options)
+}
+
+/// A Windows release build uses the GUI subsystem and starts without a
+/// console (`build.rs`): connect standard output and error to the console
+/// of the shell that started us (handles already redirected to a file or
+/// pipe are kept) before printing `--version` or `--help`. Without a
+/// parent console the text goes nowhere, which is what a GUI program
+/// started from Explorer does.
+#[cfg(windows)]
+fn attach_console() {
+    let _ = hermitty_shell_windows::attach_parent_console();
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]

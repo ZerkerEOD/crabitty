@@ -8,7 +8,19 @@
 //! then calls `TerminalWindow::surface_changed`.
 
 use hermitty_core::render::SurfaceSize;
+// INTEGRATION: `hermitty_core::Scale` replaces this import (and the
+// crate's direct dependency on the text crate).
 use hermitty_text::Scale;
+
+/// Performance-counter ticks to nanoseconds without overflow (the counter
+/// runs at `freq` ticks per second; Microsoft Learn, "Acquiring
+/// high-resolution time stamps").
+pub(crate) fn ticks_to_ns(ticks: u64, freq: u64) -> u64 {
+    if freq == 0 {
+        return 0;
+    }
+    u64::try_from(u128::from(ticks) * 1_000_000_000 / u128::from(freq)).unwrap_or(u64::MAX)
+}
 
 /// `USER_DEFAULT_SCREEN_DPI`.
 pub(crate) const BASE_DPI: u32 = 96;
@@ -81,6 +93,21 @@ pub(crate) fn is_dark(r: u8, g: u8, b: u8) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn performance_counter_to_ns() {
+        // 10 MHz is the usual QPC frequency on Windows 10 and 11.
+        assert_eq!(ticks_to_ns(10_000_000, 10_000_000), 1_000_000_000);
+        assert_eq!(ticks_to_ns(3, 10_000_000), 300);
+        assert_eq!(ticks_to_ns(u64::MAX, 1), u64::MAX);
+        // Two days of uptime at 10 MHz stays exact.
+        let two_days = 2 * 86_400 * 10_000_000;
+        assert_eq!(
+            ticks_to_ns(two_days, 10_000_000),
+            2 * 86_400 * 1_000_000_000
+        );
+        assert_eq!(ticks_to_ns(5, 0), 0);
+    }
 
     #[test]
     fn dpi_to_scale() {

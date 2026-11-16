@@ -8,10 +8,15 @@
 //! Win32 clipboard, the OSC 52 read prompt, the waker (`PostMessageW`), and
 //! device-loss recovery. It owns no terminal logic.
 //!
-//! Not yet (each waits for a core addition named in the work package
-//! report): the renderer-drawn caption with `WM_NCCALCSIZE`/`WM_NCHITTEST`
-//! and snap layouts, horizontal wheel, re-upload after device loss, DXGI
-//! frame statistics. The Mica backdrop is Phase 3.
+//! Phase 2 keeps the standard DWM frame: the renderer-drawn caption with
+//! `WM_NCCALCSIZE`/`WM_NCHITTEST` and the Mica backdrop are Phase 3
+//! (orchestrator decision; owner spec puts transparency and themes in
+//! Phase 3). Waiting for core additions, each behind one `// INTEGRATION:`
+//! seam in `win/startup.rs`: the horizontal wheel (`ScrollInput::columns`),
+//! `TerminalWindow::gpu_reset`, the core's spawn-failure pane and the
+//! `Scale`/`ExitStatus` re-exports. DXGI frame statistics are not
+//! reachable through wgpu 30's public API: presentation marks use the time
+//! `present` returned (trace source `present_return`).
 //!
 //! Logic that does not need Windows (scan-code and virtual-key tables,
 //! message parameter decoding, AltGr detection, dead keys, surrogate

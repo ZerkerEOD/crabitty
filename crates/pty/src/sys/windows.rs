@@ -15,11 +15,30 @@
 //!   block built from the `Command` only, the program looked up on the
 //!   child's `PATH` by us, and a C-runtime-quoted command line
 //!   (`winargs`).
+//! - Standard handles: `STARTF_USESTDHANDLES` with all three handles NULL.
+//!   Without the flag, a console child of a process whose own standard
+//!   handles are redirected (a GUI-subsystem build started with pipes, a
+//!   test runner, CI) can keep those redirected handles and write past the
+//!   pseudoconsole (reported in the wild, for example the Wine bug 58967
+//!   and Vim pull request 19589; not stated on Microsoft Learn). With the
+//!   flag, Microsoft Learn ("GetStdHandle", section "Attach/detach
+//!   behavior", read 2026-11-16) documents the outcome: "If the existing
+//!   value of the standard handle is NULL [...] the handle is replaced with
+//!   a console handle", i.e. the pseudoconsole's. Unverified until the
+//!   Windows CI run (`crates/pty/tests/windows.rs`,
+//!   `child_stdio_attaches_to_the_pseudoconsole`).
 //! - Exit: `Child::wait` waits on the process handle, then releases and
 //!   closes the pseudoconsole while the reader keeps draining, so the output
-//!   pipe reaches EOF. `terminate` (and dropping the control) closes the
-//!   pseudoconsole on a short-lived thread, because `ClosePseudoConsole` can
-//!   block until the output is drained on builds before Windows 11 24H2.
+//!   pipe reaches EOF. `ReleasePseudoConsole` (`HRESULT (HPCON)`, Windows 11
+//!   24H2 build 26100+, Microsoft Learn) is looked up at run time, never
+//!   linked. `ClosePseudoConsole` sends `CTRL_CLOSE_EVENT` to clients still
+//!   attached (grandchildren the program left behind) and, before 24H2,
+//!   waits until they are gone and the output is drained; the reader is on
+//!   another thread, so that wait ends (Microsoft Learn,
+//!   "ClosePseudoConsole", Remarks). On every build the output pipe then
+//!   breaks, which the reader reports as EOF. `terminate` (and dropping the
+//!   control) closes the pseudoconsole on a short-lived thread for the same
+//!   reason.
 
 #![allow(unsafe_code)]
 
@@ -43,7 +62,7 @@ use windows_sys::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
     LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION,
-    STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows_sys::core::HRESULT;
 
@@ -572,6 +591,13 @@ fn create_process(launch: &mut Launch, hpc: HPCON) -> io::Result<(OwnedHandle, u
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = u32::try_from(size_of::<STARTUPINFOEXW>()).unwrap_or(u32::MAX);
     startup.lpAttributeList = attributes.ptr();
+    // NULL standard handles with STARTF_USESTDHANDLES: the child's console
+    // initialisation replaces them with the pseudoconsole's handles, and
+    // our own (possibly redirected) handles never reach it (module docs).
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = std::ptr::null_mut();
+    startup.StartupInfo.hStdOutput = std::ptr::null_mut();
+    startup.StartupInfo.hStdError = std::ptr::null_mut();
     let mut info = PROCESS_INFORMATION::default();
     let cwd = launch.cwd.as_ref().map_or(std::ptr::null(), |d| d.as_ptr());
     // SAFETY: every string is NUL-terminated and outlives the call; the
@@ -579,8 +605,9 @@ fn create_process(launch: &mut Launch, hpc: HPCON) -> io::Result<(OwnedHandle, u
     // environment block is UTF-16 with the double-NUL terminator, matching
     // CREATE_UNICODE_ENVIRONMENT; `startup` is a STARTUPINFOEXW with its
     // size set and an initialised attribute list, matching
-    // EXTENDED_STARTUPINFO_PRESENT; bInheritHandles is FALSE, so no handle
-    // reaches the child except through the pseudoconsole attribute.
+    // EXTENDED_STARTUPINFO_PRESENT; bInheritHandles is FALSE and the
+    // standard handles are NULL, so no handle reaches the child except
+    // through the pseudoconsole attribute.
     let ok = unsafe {
         CreateProcessW(
             launch.application.as_ptr(),

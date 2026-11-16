@@ -336,6 +336,105 @@ pub(crate) fn is_altgr_fake_ctrl(cur: KeyMsg, next: Option<KeyMsg>) -> bool {
         && next.time == cur.time
 }
 
+/// What the window does with a keystroke besides (or instead of) the
+/// terminal translation. The message loop sends only `VK_PROCESSKEY` and
+/// `VK_PACKET` through `TranslateMessage` (so `ToUnicodeEx` consumes
+/// dead-key state exactly once); the system behaviours that depend on
+/// `TranslateMessage` or on `DefWindowProc` seeing system keys are kept
+/// here, one by one, for the keys that need them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SystemKey {
+    /// Normal terminal key.
+    Terminal,
+    /// Alt+F4: default processing closes the window.
+    Default,
+    /// Alt+Space: open the window menu instead of sending the key.
+    WindowMenu,
+    /// Part of Alt+Numpad character entry: `TranslateMessage` it and do
+    /// not send it to the terminal.
+    NumpadEntry,
+    /// The Alt release that ends Alt+Numpad entry: `TranslateMessage` it
+    /// (which produces the character, as `WM_CHAR`) and also send the
+    /// release to the terminal.
+    NumpadCommit,
+}
+
+/// Alt+Numpad character entry (Alt held, decimal digits typed on the
+/// numeric keypad with Num Lock on, the character produced when Alt is
+/// released). Windows produces that character from `TranslateMessage`
+/// on the keystrokes (Microsoft Learn, "Keyboard Input Overview": character
+/// messages come from `TranslateMessage`), which the shell otherwise skips;
+/// this tracks a sequence so exactly its keystrokes are translated.
+/// Unverified until run on Windows (owner checklist W-15).
+#[derive(Debug, Default)]
+pub(crate) struct AltNumpad {
+    active: bool,
+}
+
+impl AltNumpad {
+    /// Classifies one keystroke message. `altgr` is the translator's
+    /// AltGr state (AltGr is not Alt).
+    pub(crate) fn key(
+        &mut self,
+        vkey: u16,
+        flags: KeyFlags,
+        k: KeyStates,
+        altgr: bool,
+    ) -> SystemKey {
+        let alt = k.lalt || (k.ralt && !altgr);
+        let ctrl = k.rctrl || (k.lctrl && !altgr);
+        let only_alt = alt && !ctrl && !k.lwin && !k.rwin;
+        let is_alt_key = matches!(vkey, vk::MENU | vk::LMENU | vk::RMENU);
+        if self.active {
+            if is_alt_key && flags.released {
+                self.active = false;
+                return SystemKey::NumpadCommit;
+            }
+            if (vk::NUMPAD0..=vk::NUMPAD9).contains(&vkey) {
+                return SystemKey::NumpadEntry;
+            }
+            let modifier = matches!(
+                vkey,
+                vk::SHIFT
+                    | vk::CONTROL
+                    | vk::MENU
+                    | vk::LSHIFT
+                    | vk::RSHIFT
+                    | vk::LCONTROL
+                    | vk::RCONTROL
+                    | vk::LMENU
+                    | vk::RMENU
+            );
+            if !modifier && !flags.released {
+                // Any other key ends the sequence, as in Windows itself.
+                self.active = false;
+            }
+            return SystemKey::Terminal;
+        }
+        if only_alt && !flags.released && (vk::NUMPAD0..=vk::NUMPAD9).contains(&vkey) {
+            self.active = true;
+            return SystemKey::NumpadEntry;
+        }
+        if only_alt && !k.lshift && !k.rshift && vkey == vk::SPACE {
+            return if flags.released {
+                // The release after the menu closed: nothing to send.
+                SystemKey::Default
+            } else {
+                SystemKey::WindowMenu
+            };
+        }
+        if alt && vkey == vk::F1 + 3 {
+            return SystemKey::Default;
+        }
+        SystemKey::Terminal
+    }
+
+    /// Focus lost: the Alt release may never arrive.
+    pub(crate) fn reset(&mut self) {
+        self.active = false;
+    }
+}
+
 /// What `ToUnicodeEx` produced.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Translated {
@@ -994,6 +1093,116 @@ mod tests {
 
     fn press(sc: u16) -> KeyFlags {
         decode_key_lparam(lp(sc, false, false, false, 1))
+    }
+
+    #[test]
+    fn alt_numpad_alt_space_alt_f4() {
+        let down = press(0x4F);
+        let up = decode_key_lparam(lp(0x4F, false, true, true, 1));
+        let alt = KeyStates {
+            lalt: true,
+            num_on: true,
+            ..KeyStates::default()
+        };
+        let none = KeyStates {
+            num_on: true,
+            ..KeyStates::default()
+        };
+        let mut a = AltNumpad::default();
+        // Alt+Numpad1, Alt+Numpad6, Alt+Numpad5, release Alt: 'A'.
+        assert_eq!(
+            a.key(vk::MENU, press(0x38), alt, false),
+            SystemKey::Terminal
+        );
+        assert_eq!(
+            a.key(vk::MENU, press(0x38), alt, false),
+            SystemKey::Terminal
+        );
+        for d in [1, 6, 5] {
+            assert_eq!(
+                a.key(vk::NUMPAD0 + d, down, alt, false),
+                SystemKey::NumpadEntry
+            );
+            assert_eq!(
+                a.key(vk::NUMPAD0 + d, up, alt, false),
+                SystemKey::NumpadEntry
+            );
+        }
+        // Held Alt auto-repeats in between without ending the sequence.
+        assert_eq!(
+            a.key(vk::MENU, press(0x38), alt, false),
+            SystemKey::Terminal
+        );
+        let alt_up = decode_key_lparam(lp(0x38, false, true, true, 1));
+        assert_eq!(
+            a.key(vk::MENU, alt_up, none, false),
+            SystemKey::NumpadCommit
+        );
+        assert_eq!(a.key(vk::MENU, alt_up, none, false), SystemKey::Terminal);
+        // Another key ends the sequence; the Alt release is then plain.
+        assert_eq!(
+            a.key(vk::NUMPAD0 + 4, down, alt, false),
+            SystemKey::NumpadEntry
+        );
+        assert_eq!(
+            a.key(u16::from(b'X'), press(0x2D), alt, false),
+            SystemKey::Terminal
+        );
+        assert_eq!(a.key(vk::MENU, alt_up, none, false), SystemKey::Terminal);
+        // Not with Ctrl, Win, AltGr, or without Alt (Num Lock off gives
+        // navigation VKs, which stay terminal keys).
+        for k in [
+            KeyStates { lctrl: true, ..alt },
+            KeyStates { lwin: true, ..alt },
+            none,
+        ] {
+            assert_eq!(a.key(vk::NUMPAD0 + 1, down, k, false), SystemKey::Terminal);
+        }
+        let altgr = KeyStates {
+            ralt: true,
+            lctrl: true,
+            ..none
+        };
+        assert_eq!(
+            a.key(vk::NUMPAD0 + 1, down, altgr, true),
+            SystemKey::Terminal
+        );
+        assert_eq!(a.key(vk::END, down, alt, false), SystemKey::Terminal);
+        // Focus loss drops a sequence.
+        assert_eq!(
+            a.key(vk::NUMPAD0 + 2, down, alt, false),
+            SystemKey::NumpadEntry
+        );
+        a.reset();
+        assert_eq!(a.key(vk::MENU, alt_up, none, false), SystemKey::Terminal);
+        // Alt+Space opens the window menu; Shift+Alt+Space and
+        // Ctrl+Alt+Space stay terminal keys.
+        let space = press(0x39);
+        assert_eq!(a.key(vk::SPACE, space, alt, false), SystemKey::WindowMenu);
+        let space_up = decode_key_lparam(lp(0x39, false, true, true, 1));
+        assert_eq!(a.key(vk::SPACE, space_up, alt, false), SystemKey::Default);
+        let shift_alt = KeyStates {
+            lshift: true,
+            ..alt
+        };
+        assert_eq!(
+            a.key(vk::SPACE, space, shift_alt, false),
+            SystemKey::Terminal
+        );
+        let ctrl_alt = KeyStates { lctrl: true, ..alt };
+        assert_eq!(
+            a.key(vk::SPACE, space, ctrl_alt, false),
+            SystemKey::Terminal
+        );
+        // Alt+F4 goes to default processing (closes), AltGr+F4 does not.
+        assert_eq!(
+            a.key(vk::F1 + 3, press(0x3E), alt, false),
+            SystemKey::Default
+        );
+        assert_eq!(
+            a.key(vk::F1 + 3, press(0x3E), altgr, true),
+            SystemKey::Terminal
+        );
     }
 
     #[test]
