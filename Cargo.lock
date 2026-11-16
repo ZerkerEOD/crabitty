@@ -1528,7 +1528,9 @@ version = "0.0.0"
 dependencies = [
  "hermitty-brand",
  "hermitty-plugin-api",
+ "hermitty-plugin-host",
  "hermitty-plugin-package",
+ "wasmtime 48.0.8",
 ]
 
 [[package]]

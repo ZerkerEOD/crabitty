@@ -1818,6 +1818,8 @@ impl HostLoop {
                 let _ = reply.send(r);
             }
             HostMsg::Sync(reply) => {
+                // What the caller waits for includes published state.
+                self.flush_dirty();
                 let busy: Vec<usize> = self
                     .slots
                     .iter()

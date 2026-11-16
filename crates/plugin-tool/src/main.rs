@@ -13,6 +13,8 @@ use std::process::ExitCode;
 
 use hermitty_plugin_api::{Manifest, PluginKind, TrustLevel};
 
+mod aot;
+
 const COMMANDS: &[(&str, &str)] = &[
     ("list", "installed plugins, state and trust"),
     ("info ID", "manifest, capabilities and grants of a plugin"),
@@ -45,6 +47,10 @@ const COMMANDS: &[(&str, &str)] = &[
     (
         "compile IN.wasm OUT.cwasm",
         "internal: compile a component for the AOT cache",
+    ),
+    (
+        "gc --cache DIR",
+        "internal: remove unused artefacts from the AOT cache",
     ),
     (
         "sandbox-exec ...",
@@ -155,6 +161,8 @@ fn main() -> ExitCode {
             }
         },
         Some("verify") => verify(&args[1..]),
+        Some("compile") => aot::compile(&args[1..]),
+        Some("gc") => aot::gc(&args[1..]),
         Some(cmd)
             if COMMANDS
                 .iter()
