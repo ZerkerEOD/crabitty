@@ -648,7 +648,7 @@ struct Inbox {
     ops: Vec<Op>,
     complete: bool,
     capped: bool,
-    max_hold: Duration,
+    hold: LockStats,
 }
 
 #[derive(Debug, Default)]
@@ -667,6 +667,17 @@ struct Shared {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// How the search thread used the pane lock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LockStats {
+    /// Longest hold of one batch.
+    pub max: Duration,
+    /// Sum of all holds.
+    pub total: Duration,
+    /// Lock acquisitions.
+    pub batches: u64,
 }
 
 /// What one lock saw.
@@ -721,7 +732,7 @@ struct Worker {
     capped: bool,
     finals: u64,
     live: u64,
-    max_hold: Duration,
+    hold: LockStats,
     last_wake: Option<Instant>,
 }
 
@@ -734,7 +745,9 @@ impl Worker {
         let r = f(&guard, &mut self.rows, &mut self.pool);
         let held = t.elapsed();
         drop(guard);
-        self.max_hold = self.max_hold.max(held);
+        self.hold.max = self.hold.max.max(held);
+        self.hold.total += held;
+        self.hold.batches += 1;
         r
     }
 
@@ -751,7 +764,7 @@ impl Worker {
             inbox.ops.extend(ops);
             inbox.complete = self.back_done;
             inbox.capped = self.capped;
-            inbox.max_hold = self.max_hold;
+            inbox.hold = self.hold;
         }
         let now = Instant::now();
         if force_wake
@@ -874,10 +887,7 @@ impl Worker {
                 return Err(r);
             }
             self.last_active = i.active;
-            if i.oldest > self.last_oldest {
-                self.last_oldest = i.oldest;
-                ops.push(Op::Evict(i.oldest));
-            }
+            self.saw_oldest(i.oldest, &mut ops);
             if self.next < i.oldest {
                 // Rows we had not read yet were evicted: the line in
                 // progress lost its start; start a new one at the oldest row.
@@ -930,6 +940,7 @@ impl Worker {
                 self.recycle();
                 return Err(r);
             }
+            self.saw_oldest(i.oldest, &mut ops);
             if end.is_none() {
                 end = Some(i.end);
                 if from < i.oldest {
@@ -953,6 +964,10 @@ impl Worker {
             }
         }
         live.sort_unstable();
+        // Rows copied in an earlier batch may have been evicted since.
+        let oldest = self.last_oldest;
+        newer.retain(|m| m.start.row.0 >= oldest);
+        live.retain(|m| m.start.row.0 >= oldest);
         self.live = live.len() as u64;
         ops.push(Op::Newer(newer));
         ops.push(Op::Live(live));
@@ -981,10 +996,7 @@ impl Worker {
             return Err(r);
         }
         let mut ops = Vec::new();
-        if i.oldest > self.last_oldest {
-            self.last_oldest = i.oldest;
-            ops.push(Op::Evict(i.oldest));
-        }
+        self.saw_oldest(i.oldest, &mut ops);
         let mut older = Vec::new();
         let mut rows = std::mem::take(&mut self.rows);
         let lowest = rows.last().map(|r| r.id);
@@ -1004,6 +1016,9 @@ impl Worker {
                 self.back_done = true;
             }
         }
+        // Lines finished now may hold rows copied in an earlier batch and
+        // evicted since.
+        older.retain(|m| m.start.row.0 >= i.oldest);
         self.finals += older.len() as u64;
         if self.finals + self.live >= self.max as u64 {
             self.back_done = true;
@@ -1012,6 +1027,14 @@ impl Worker {
         older.sort_unstable();
         ops.push(Op::Older(older));
         Ok(ops)
+    }
+
+    /// Records the oldest row a lock saw; an increase becomes an eviction.
+    fn saw_oldest(&mut self, oldest: u64, ops: &mut Vec<Op>) {
+        if oldest > self.last_oldest {
+            self.last_oldest = oldest;
+            ops.push(Op::Evict(oldest));
+        }
     }
 
     fn recycle(&mut self) {
@@ -1119,7 +1142,7 @@ pub struct Searcher {
     max_matches: u32,
     view: Option<(Screen, u64)>,
     shared: Option<Arc<Shared>>,
-    max_hold: Duration,
+    hold: LockStats,
 }
 
 impl Drop for Searcher {
@@ -1165,7 +1188,7 @@ impl Searcher {
             capped: false,
             finals: 0,
             live: 0,
-            max_hold: Duration::ZERO,
+            hold: LockStats::default(),
             last_wake: None,
         };
         std::thread::Builder::new()
@@ -1203,7 +1226,12 @@ impl Searcher {
 
     /// The longest the thread has held the pane lock in one batch.
     pub fn max_lock_hold(&self) -> Duration {
-        self.max_hold
+        self.hold.max
+    }
+
+    /// Lock statistics of the search thread so far.
+    pub fn lock_stats(&self) -> LockStats {
+        self.hold
     }
 
     fn trim_to_cap(&mut self) {
@@ -1285,10 +1313,10 @@ impl Searcher {
                 std::mem::take(&mut inbox.ops),
                 inbox.complete,
                 inbox.capped,
-                inbox.max_hold,
+                inbox.hold,
             )
         };
-        self.max_hold = hold;
+        self.hold = hold;
         let before = (self.status, self.matches.len(), self.current());
         for op in ops {
             self.apply(op);
