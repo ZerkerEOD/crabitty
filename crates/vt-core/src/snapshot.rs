@@ -120,7 +120,7 @@ use crate::term::{Charset, CursorShape, Mode, WorkingDirectory};
 /// daemon refuses to restore a different version.
 pub const SAVED_STATE_VERSION: u32 = 5;
 
-/// The previous layout, without images, which still restores (ADR 0133).
+/// The previous layout, without images, which still restores (ADR 0129).
 pub const SAVED_STATE_VERSION_NO_IMAGES: u32 = 4;
 
 /// What to include in a save.

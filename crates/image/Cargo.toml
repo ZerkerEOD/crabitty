@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-# ADR 0133: decoding lives outside the zero-dependency engine. Both crates are
+# ADR 0129: decoding lives outside the zero-dependency engine. Both crates are
 # already in the workspace graph (png through hermitty-text, miniz_oxide
 # 0.8.9 through png), so cargo deny sees no new crate (ADR 0108).
 # png: MIT OR Apache-2.0. miniz_oxide: MIT OR Zlib OR Apache-2.0.

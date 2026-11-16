@@ -345,7 +345,7 @@ pub(super) fn restore(
     saved: &SavedState,
 ) -> Result<(), RestoreError> {
     // Version 4 (no images, conformance revision 7) still restores: the
-    // only behaviour revision 8 adds is APC G handling (ADR 0133).
+    // only behaviour revision 8 adds is APC G handling (ADR 0129).
     let old = saved.version == crate::snapshot::SAVED_STATE_VERSION_NO_IMAGES;
     if saved.version != SAVED_STATE_VERSION && !old {
         return Err(RestoreError::Version(saved.version));

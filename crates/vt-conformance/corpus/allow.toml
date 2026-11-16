@@ -1006,32 +1006,32 @@ case = "graphics/query-and-display"
 checkpoint = "detect"
 field = "replies"
 reason = "The oracle (libghostty-vt 1.0.1 wasm) does not answer Kitty graphics commands; vt-core implements the protocol (inline-images spec) and answers as the protocol documentation specifies."
-spec = "Kitty graphics protocol, https://sw.kovidgoyal.net/kitty/graphics-protocol/ (retrieved 2026-11-16); docs/specs/inline-images.md; ADR 0133"
+spec = "Kitty graphics protocol, https://sw.kovidgoyal.net/kitty/graphics-protocol/ (retrieved 2026-11-16); docs/specs/inline-images.md; ADR 0129"
 
 [[allow]]
 case = "graphics/query-and-display"
 checkpoint = "feature"
 field = "replies"
 reason = "The oracle (libghostty-vt 1.0.1 wasm) does not answer Kitty graphics commands; vt-core implements the protocol (inline-images spec) and answers as the protocol documentation specifies."
-spec = "Kitty graphics protocol, https://sw.kovidgoyal.net/kitty/graphics-protocol/ (retrieved 2026-11-16); docs/specs/inline-images.md; ADR 0133"
+spec = "Kitty graphics protocol, https://sw.kovidgoyal.net/kitty/graphics-protocol/ (retrieved 2026-11-16); docs/specs/inline-images.md; ADR 0129"
 
 [[allow]]
 case = "graphics/query-and-display"
 checkpoint = "file"
 field = "replies"
 reason = "The oracle (libghostty-vt 1.0.1 wasm) does not answer Kitty graphics commands; vt-core implements the protocol (inline-images spec) and answers as the protocol documentation specifies."
-spec = "Kitty graphics protocol, https://sw.kovidgoyal.net/kitty/graphics-protocol/ (retrieved 2026-11-16); docs/specs/inline-images.md; ADR 0133"
+spec = "Kitty graphics protocol, https://sw.kovidgoyal.net/kitty/graphics-protocol/ (retrieved 2026-11-16); docs/specs/inline-images.md; ADR 0129"
 
 [[allow]]
 case = "graphics/query-and-display"
 checkpoint = "placed"
 field = "replies"
 reason = "The oracle (libghostty-vt 1.0.1 wasm) does not answer Kitty graphics commands; vt-core implements the protocol (inline-images spec) and answers as the protocol documentation specifies."
-spec = "Kitty graphics protocol, https://sw.kovidgoyal.net/kitty/graphics-protocol/ (retrieved 2026-11-16); docs/specs/inline-images.md; ADR 0133"
+spec = "Kitty graphics protocol, https://sw.kovidgoyal.net/kitty/graphics-protocol/ (retrieved 2026-11-16); docs/specs/inline-images.md; ADR 0129"
 
 [[allow]]
 case = "graphics/query-and-display"
 checkpoint = "missing"
 field = "replies"
 reason = "The oracle (libghostty-vt 1.0.1 wasm) does not answer Kitty graphics commands; vt-core implements the protocol (inline-images spec) and answers as the protocol documentation specifies."
-spec = "Kitty graphics protocol, https://sw.kovidgoyal.net/kitty/graphics-protocol/ (retrieved 2026-11-16); docs/specs/inline-images.md; ADR 0133"
+spec = "Kitty graphics protocol, https://sw.kovidgoyal.net/kitty/graphics-protocol/ (retrieved 2026-11-16); docs/specs/inline-images.md; ADR 0129"

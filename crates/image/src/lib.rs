@@ -1,5 +1,5 @@
 //! Decoding for inline images (`docs/specs/inline-images.md` section 2, ADR
-//! 0133).
+//! 0129).
 //!
 //! The engine (vt-core) never decodes: it hands out [`DecodeJob`]s with the
 //! transmitted bytes and the size it already validated. This crate turns

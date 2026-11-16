@@ -22,7 +22,7 @@ hermitty-theme = { version = "0.0.0", path = "../theme" }
 # core, so there is no cycle; it adds no crate outside the workspace graph.
 hermitty-ipc = { version = "0.0.0", path = "../ipc" }
 hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
-# Inline-image decoding off the pane threads (inline-images spec 2; ADR 0133).
+# Inline-image decoding off the pane threads (inline-images spec 2; ADR 0129).
 hermitty-image = { version = "0.0.0", path = "../image" }
 postcard.workspace = true
 # Regular-expression search over untrusted terminal text (daily-driver spec

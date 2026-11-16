@@ -1,5 +1,5 @@
 //! Inline images: the Kitty graphics protocol's engine side
-//! (`docs/specs/inline-images.md`, ADR 0133).
+//! (`docs/specs/inline-images.md`, ADR 0129).
 //!
 //! The engine parses graphics commands, assembles chunked transmissions,
 //! validates sizes and limits, keeps the image table and the placements of
