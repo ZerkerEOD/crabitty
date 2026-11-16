@@ -16,7 +16,7 @@
 //! | `charset.rs` | WP-term-b | SCS, LS*, SS2/SS3 |
 //! | `margins.rs` | WP-term-b | DECSTBM, DECSLRM, TBC, DECALN, line attributes |
 //! | `rect.rs` | WP-term-b | DECCRA, DECFRA, DECERA, DECSERA, DECCARA, DECRARA, DECSACE, DECIC, DECDC |
-//! | `osc.rs` | WP-osc | OSC 0-2, 4, 7, 8, 9, 10-12, 52, 104, 110-112, 133, 777 |
+//! | `osc.rs` | WP-osc | OSC 0-2, 4, 7, 8, 9 (and 9;4), 10-12, 22, 52, 99, 104, 110-112, 133, 777 |
 //! | `dcs.rs` | WP-osc | DECRQSS, XTGETTCAP |
 //! | `window.rs` | WP-osc | XTWINOPS (reports, title stack) |
 //! | `keyboard.rs` | WP-input | Kitty `CSI u` flag ops, XTMODKEYS, XTQMODKEYS |
@@ -121,6 +121,9 @@ pub(crate) struct TermState {
     pub replies: Vec<u8>,
     pub clipboard_requests: Vec<ClipboardRequest>,
     pub next_request: u32,
+    /// OSC 99 notifications in assembly (WP-osc, Phase 3). Not snapshot
+    /// state.
+    pub osc99: osc::Osc99Pending,
     /// Grapheme state after the last printed cluster, and that cluster's
     /// position. A code point joins it only while the cursor still sits right
     /// after it (spec "Grapheme clusters"); RIS and screen switches clear it.
@@ -186,6 +189,7 @@ impl TermState {
             replies: Vec::new(),
             clipboard_requests: Vec::new(),
             next_request: 1,
+            osc99: osc::Osc99Pending::default(),
             last_print: None,
             last_char: None,
             dcs: None,
