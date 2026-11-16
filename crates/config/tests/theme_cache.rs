@@ -120,7 +120,7 @@ fn warm_path_reads_no_theme_file() {
 /// Startup cost with themes: snapshot path (fingerprint + decode) versus
 /// the TOML path (read + parse + validate + theme resolution), with the
 /// default theme (bundled, no theme directory) and with a user theme.
-/// Run with `cargo test --release -p hermitty-config --test theme_cache --
+/// Run with `cargo test --release --test theme_cache (in this crate) --
 /// --ignored --nocapture`.
 #[test]
 #[ignore = "timing report, not a check"]
