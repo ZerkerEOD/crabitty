@@ -752,9 +752,10 @@ fn errors_name_the_key_and_the_reason() {
         Err(EditError::Unparsable(m)) => assert!(m.contains("1:"), "{m}"),
         other => panic!("{other:?}"),
     }
-    // Profiles are rejected by the loader until work package WP-P.
+    // A profile key is checked like the key it overrides.
+    assert!(edit::apply_edits("", &[set("profile.work.font_size", 12.0)]).is_ok());
     assert!(matches!(
-        edit::apply_edits("", &[set("profile.work.font_size", 12.0)]),
+        edit::apply_edits("", &[set("profile.work.font_size", "big")]),
         Err(EditError::Invalid(_))
     ));
     let e = edit::apply_edits(&c, &[set("font.sise", 1)]).unwrap_err();

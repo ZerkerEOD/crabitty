@@ -185,6 +185,7 @@ fn profiles_merge_across_layers_key_by_key() {
         system: Some(system),
         user: Some(user),
         overrides: vec!["profile.w.title=\"T\"".into()],
+        prefers_dark: None,
     })
     .unwrap();
     let p = &loaded.config.profile["w"];
