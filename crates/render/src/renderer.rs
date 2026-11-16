@@ -1130,7 +1130,7 @@ impl<F: GlyphSource> Renderer<F> {
         let avail = (w.max(0.0) / cw).floor().min(f32::from(u16::MAX / 2)) as u16;
         let fitted = fit_text(&t.text, avail);
         let cols: u16 = unicode::graphemes(&fitted)
-            .map(|g| u16::from(unicode::cluster_width(g, false)))
+            .map(|g| u16::from(unicode::cluster_width(g, false).max(1)))
             .sum();
         if cols == 0 {
             return;
@@ -1221,7 +1221,7 @@ fn straight(c: [u8; 4]) -> [u8; 4] {
 pub(crate) fn fit_text(text: &str, cols: u16) -> String {
     let clusters: Vec<(&str, u16)> = unicode::graphemes(text)
         .filter(|g| !g.chars().any(char::is_control))
-        .map(|g| (g, u16::from(unicode::cluster_width(g, false))))
+        .map(|g| (g, u16::from(unicode::cluster_width(g, false).max(1))))
         .collect();
     let total: u32 = clusters.iter().map(|(_, w)| u32::from(*w)).sum();
     if total <= u32::from(cols) {

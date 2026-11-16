@@ -266,7 +266,7 @@ impl<F: GlyphSource> Renderer<F> {
         let cw = u32::from(self.fonts().metrics().cell_width.max(1));
         unicode::graphemes(text)
             .filter(|g| !g.chars().any(char::is_control))
-            .map(|g| u32::from(unicode::cluster_width(g, false)) * cw)
+            .map(|g| u32::from(unicode::cluster_width(g, false).max(1)) * cw)
             .sum()
     }
 }
