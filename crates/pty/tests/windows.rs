@@ -57,11 +57,27 @@ fn plain(bytes: &[u8]) -> String {
     out
 }
 
+/// The Windows version line (`ver`), printed by the tests so the first CI
+/// logs say which ConPTY they ran against. `ReleasePseudoConsole` exists
+/// from build 26100 (Microsoft Learn).
+fn windows_version() -> String {
+    std::process::Command::new("cmd.exe")
+        .args(["/d", "/c", "ver"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .unwrap_or_else(|e| format!("unknown ({e})"))
+}
+
 #[test]
 fn inbox_backend_selected_and_output_read() {
     let mut options = options(cmd("echo hello-conpty"));
     options.conpty = ConptySource::Inbox;
     let pty = spawn(&options).unwrap();
+    eprintln!(
+        "OBSERVED: {}; backend {:?}",
+        windows_version(),
+        pty.control.backend()
+    );
     assert_eq!(pty.control.backend(), PtyBackend::ConptyInbox);
     let out = Collector::start(pty.reader);
     assert!(wait(pty.child).success());
@@ -325,4 +341,68 @@ fn rapid_spawn_and_terminate() {
         wait(pty.child);
         out.wait_eof();
     }
+}
+
+/// Set in the copy of this test binary that
+/// [`child_stdio_attaches_to_the_pseudoconsole`] runs.
+const STDIO_PROBE: &str = "PTY_TEST_STDIO_PROBE";
+
+/// What the probe's program prints; built at run time so the literal never
+/// appears in the parent's own output by accident.
+fn probe_marker() -> String {
+    ["stdio", "probe", "7c1d"].join("-")
+}
+
+/// Spec section 8.3: the child's standard handles must be the
+/// pseudoconsole's even when ours are redirected. The test binary runs a
+/// copy of itself with standard output and error on pipes (as under CI, or
+/// a GUI-subsystem build started by a script) and standard input on NUL;
+/// the copy spawns `cmd /c echo <marker>` through ConPTY. The marker must
+/// arrive on the pseudoconsole (checked in the copy) and never on the
+/// copy's own redirected output (checked here).
+#[test]
+fn child_stdio_attaches_to_the_pseudoconsole() {
+    if std::env::var_os(STDIO_PROBE).is_some() {
+        let pty = spawn(&options(cmd(&format!("echo {}", probe_marker())))).unwrap();
+        let out = Collector::start(pty.reader);
+        assert!(wait(pty.child).success());
+        let text = plain(&out.wait_eof());
+        // Never print the marker itself from here.
+        assert!(
+            text.contains(&probe_marker()),
+            "marker missing from the pseudoconsole output ({} characters)",
+            text.len()
+        );
+        return;
+    }
+    let exe = std::env::current_exe().unwrap();
+    let child = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "child_stdio_attaches_to_the_pseudoconsole",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(STDIO_PROBE, "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = with_timeout("stdio probe", move || child.wait_with_output().unwrap());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let leaked = stdout.contains(&probe_marker()) || stderr.contains(&probe_marker());
+    eprintln!(
+        "OBSERVED: probe copy exited {:?}; marker on its redirected stdio: {leaked}",
+        output.status.code()
+    );
+    assert!(
+        !leaked,
+        "the child wrote to our redirected handles instead of the pseudoconsole"
+    );
+    assert!(
+        output.status.success(),
+        "probe copy failed:\n{stdout}\n{stderr}"
+    );
 }
