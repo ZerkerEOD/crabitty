@@ -47,6 +47,7 @@ fn reply(status: DesktopStatus, message: impl Into<String>) -> DesktopResponse {
 }
 
 /// Control characters become spaces (a newline survives where `keep_nl`).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by the Linux path
 pub(crate) fn plain(s: &str, keep_nl: bool) -> String {
     s.chars()
         .map(|c| {
@@ -61,6 +62,7 @@ pub(crate) fn plain(s: &str, keep_nl: bool) -> String {
 
 /// Escapes text for a server that interprets body markup: `&`, `<`, `>`,
 /// `'` and `"`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // used by the Linux path
 pub(crate) fn escape_markup(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {

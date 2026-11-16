@@ -63,6 +63,7 @@ fn reply(status: SecretStatus, message: impl Into<String>) -> SecretResponse {
     }
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // the Secret Service is Linux-only
 fn from_error(e: &KeychainError) -> SecretResponse {
     match e {
         KeychainError::Unavailable(_) | KeychainError::Cancelled => {
@@ -75,6 +76,7 @@ fn from_error(e: &KeychainError) -> SecretResponse {
 }
 
 /// Serves one decoded request with `kc` (`probe` with `probe`).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // the Secret Service is Linux-only
 pub(crate) fn serve(
     kc: &dyn Keychain,
     probe: impl FnOnce() -> Result<(), KeychainError>,
