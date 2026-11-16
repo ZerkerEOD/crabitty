@@ -83,6 +83,7 @@ fn scene<'a>(
         views,
         chrome,
         overlay,
+        clear_outside_views: false,
     }
 }
 

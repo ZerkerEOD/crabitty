@@ -1238,16 +1238,20 @@ impl TerminalWindow {
                     views: &views,
                     chrome: &[],
                     overlay: &overlay,
+                    clear_outside_views: false,
                 };
                 let prepared = self.renderer.prepare_scene(backend.caps(), &scene);
                 (had_output, outcome, backend.draw(&prepared.frame(), target))
             }
         } else {
             let (had_output, outcome, views, chrome) = self.capture_scene(now);
+            // A transparent strip: only the panes keep the window's
+            // background (spec 4.3, 16).
             let scene = Scene {
                 views: &views,
                 chrome: &chrome,
                 overlay: &overlay,
+                clear_outside_views: self.transparent_strip,
             };
             let prepared = self.renderer.prepare_scene(backend.caps(), &scene);
             (had_output, outcome, backend.draw(&prepared.frame(), target))

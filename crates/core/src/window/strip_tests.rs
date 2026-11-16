@@ -104,6 +104,37 @@ fn transparent_strip_leaves_the_bar_out() {
     w.shutdown();
 }
 
+/// With a transparent strip and opacity below 1 the frame leaves the
+/// strip's free area fully transparent while the pane keeps the window
+/// opacity; without it the strip is opaque (spec 4.3, 16).
+#[test]
+fn transparent_strip_frame_clears_only_the_strip() {
+    let mut w = window();
+    let mut host = Redraws::default();
+    let mut c = w.config().clone();
+    c.window.opacity = 0.8;
+    w.config = c.clone();
+    w.renderer.set_options(crate::apply::render_options(&c));
+    w.set_caption_mode(&mut host, CaptionMode::Drawn);
+    let strip = w.strip_layout();
+    // Right of the profile menu, left of the caption buttons.
+    let free = (strip.profile_menu[0] + strip.profile_menu[2] + 20, strip.strip[3] / 2);
+    let pane = (400u32, 400u32);
+    let alpha = |img: &hermitty_render::Image, (x, y): (u32, u32)| {
+        img.pixels[((y * img.width + x) * 4 + 3) as usize]
+    };
+    let mut backend = hermitty_render::SoftBackend::new();
+    let mut img = hermitty_render::Image::new(1, 1);
+    w.render(&mut backend, &mut img, Instant::now()).unwrap();
+    assert_eq!(alpha(&img, free), 255, "opaque bar by default");
+    assert_eq!(alpha(&img, pane), 204);
+    w.set_transparent_strip(&mut host, true);
+    w.render(&mut backend, &mut img, Instant::now()).unwrap();
+    assert_eq!(alpha(&img, free), 0, "the backdrop shows through");
+    assert_eq!(alpha(&img, pane), 204, "the pane keeps the window opacity");
+    w.shutdown();
+}
+
 /// The first window holds the configured grid below its strip: the
 /// initial surface includes a drawn caption or an always-shown strip
 /// (a drawn caption used to leave the panes one or two rows short).
