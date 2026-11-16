@@ -1272,12 +1272,20 @@ impl HostLoop {
         if enabled {
             self.check_availability();
             let s = self.slot(id).expect("slot");
+            let stopping = s.state == SlotState::Stopping;
             if s.usable()
                 && s.manifest
                     .activation
                     .contains(&ActivationEvent::StartupFinished)
             {
-                self.activate(id, "onStartupFinished".into(), None);
+                if stopping {
+                    // Enabled again before the instance of the disable has
+                    // stopped (a service gets up to its grace period):
+                    // activate once it has, instead of dropping it.
+                    self.slots[i].after_stop = AfterStop::Reactivate("onStartupFinished".into());
+                } else {
+                    self.activate(id, "onStartupFinished".into(), None);
+                }
             }
         } else {
             self.deactivate(id, AfterStop::Nothing);
