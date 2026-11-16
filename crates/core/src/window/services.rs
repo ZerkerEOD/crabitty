@@ -319,6 +319,21 @@ impl TerminalWindow {
 
     pub(super) fn act_on_link(&mut self, host: &mut dyn Host, decision: OpenDecision) {
         match decision {
+            // A scheme a plugin registered goes to that plugin, never to
+            // the desktop (plugins spec 4.2, `onUri`).
+            OpenDecision::Open(uri) if links::is_plugin_scheme(&uri) => {
+                let sent = self
+                    .process
+                    .with_plugin_bridge(|b| b.core_event(crate::plugins::CoreEvent::UriOpened(uri)))
+                    .is_some();
+                if !sent {
+                    self.show_banner(
+                        "Link not opened: the plugin for it is not running".to_owned(),
+                        BannerKind::Warning,
+                    );
+                    host.request_redraw();
+                }
+            }
             OpenDecision::Open(uri) => host.open_uri(&uri),
             OpenDecision::Reveal(path) => host.reveal_path(&path),
             OpenDecision::Refuse(why) => {

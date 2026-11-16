@@ -1722,6 +1722,16 @@ impl HostLoop {
                     priority: decl.priority,
                 });
             }
+            for a in &s.manifest.activation {
+                if let ActivationEvent::Uri(scheme) = a {
+                    let scheme = scheme.to_ascii_lowercase();
+                    if !hermitty_core::links::BUILT_IN_SCHEMES.contains(&scheme.as_str())
+                        && !c.uri_schemes.contains(&scheme)
+                    {
+                        c.uri_schemes.push(scheme);
+                    }
+                }
+            }
             if !s.manifest.settings.is_empty() {
                 c.settings
                     .push(crate::activation::settings_page(&s.manifest));

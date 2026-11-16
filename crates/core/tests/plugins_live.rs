@@ -212,6 +212,7 @@ fn contributions() -> Contributions {
                 default: "\"Failed\"".into(),
             }],
         }],
+        uri_schemes: Vec::new(),
     }
 }
 

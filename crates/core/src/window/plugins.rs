@@ -176,6 +176,7 @@ impl TerminalWindow {
         self.plugin.known = contributions.as_ref().is_some_and(|c| c.generation > 0);
         let c = contributions.unwrap_or_default();
         self.registry.set_plugin_entries(c.palette.clone());
+        crate::links::set_plugin_schemes(c.uri_schemes.clone());
         let profiles = c
             .profiles
             .iter()

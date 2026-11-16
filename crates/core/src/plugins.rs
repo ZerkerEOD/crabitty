@@ -179,6 +179,10 @@ pub struct Contributions {
     /// Settings pages: one per enabled plugin that declares `[[settings]]`
     /// (spec 9.5), from the manifest index, before activation.
     pub settings: Vec<PluginSettingsPage>,
+    /// URI schemes enabled plugins registered with `onUri:<scheme>`
+    /// (lowercase, without the built-in `http`, `https`, `mailto`, `file`,
+    /// `ftp`): links with them go to the plugin after the link policy.
+    pub uri_schemes: Vec<String>,
 }
 
 /// One plugin's settings page (spec 9.5), generated from its manifest's

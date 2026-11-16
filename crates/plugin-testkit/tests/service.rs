@@ -540,3 +540,17 @@ fn walk(p: &Path) -> Vec<PathBuf> {
     }
     out
 }
+
+/// A link with a registered scheme reaches a service's `links.on-uri`.
+#[test]
+fn uri_links_reach_a_service() {
+    let mut kit = start(&[], &["onUri:plugtest"]);
+    assert_eq!(kit.contributions().uri_schemes, ["plugtest"]);
+    assert!(processes_under(kit.root()).is_empty());
+    kit.core_event(CoreEvent::UriOpened("plugtest://web1/x".into()));
+    kit.wait_for("on-uri", |k| {
+        k.log()
+            .iter()
+            .any(|l| l.contains("on-uri plugtest://web1/x"))
+    });
+}
