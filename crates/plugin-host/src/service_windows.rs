@@ -390,6 +390,41 @@ fn quote(arg: &OsStr) -> Vec<u16> {
     v
 }
 
+/// The variables a plugin inherits besides its RPC handles. `SystemRoot`
+/// and `SystemDrive` are needed by the loader and Winsock. `TEMP`, `TMP`
+/// and `LOCALAPPDATA` are needed by CreateProcessW itself when it starts
+/// an AppContainer process: it rewrites them to the container's own
+/// folders and fails with ERROR_ENVVAR_NOT_FOUND (203) when the block
+/// lacks them (observed on Windows Server 2022). Their values never reach
+/// a contained plugin; in the job-only fallback the plugin sees the
+/// user's own directories.
+const INHERITED_ENV: [&str; 5] = ["LOCALAPPDATA", "SystemDrive", "SystemRoot", "TEMP", "TMP"];
+
+/// A double-NUL-terminated UTF-16 environment block, sorted by name
+/// without regard to case as CreateProcessW documents.
+fn environment_block(rpc_env: String) -> Vec<u16> {
+    let mut vars: Vec<String> = std::iter::once(rpc_env)
+        .chain(
+            INHERITED_ENV
+                .iter()
+                .filter_map(|k| Some(format!("{k}={}", std::env::var(k).ok()?))),
+        )
+        .collect();
+    vars.sort_by_key(|kv| {
+        kv.split('=')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase()
+    });
+    let mut env: Vec<u16> = Vec::new();
+    for kv in vars {
+        env.extend(OsStr::new(&kv).encode_wide());
+        env.push(0);
+    }
+    env.push(0);
+    env
+}
+
 pub(crate) fn spawn(plan: &LaunchPlan) -> Result<Spawned, ServiceError> {
     let io = ServiceError::Spawn;
     if !plan.program.is_absolute() {
@@ -433,16 +468,7 @@ pub(crate) fn spawn(plan: &LaunchPlan) -> Result<Spawned, ServiceError> {
         to_plugin_r.as_raw_handle() as usize,
         from_plugin_w.as_raw_handle() as usize
     );
-    let mut env: Vec<u16> = Vec::new();
-    for kv in std::iter::once(rpc_env).chain(
-        ["SystemRoot", "SystemDrive"]
-            .iter()
-            .filter_map(|k| Some(format!("{k}={}", std::env::var(k).ok()?))),
-    ) {
-        env.extend(OsStr::new(&kv).encode_wide());
-        env.push(0);
-    }
-    env.push(0);
+    let env = environment_block(rpc_env);
 
     let handles: [HANDLE; 4] = [
         to_plugin_r.as_raw_handle() as HANDLE,
@@ -623,6 +649,21 @@ pub(crate) fn spawn(plan: &LaunchPlan) -> Result<Spawned, ServiceError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn environment_block_is_sorted_and_double_nul_terminated() {
+        let env = environment_block("ZZ_RPC_HANDLES=1,2".to_owned());
+        assert_eq!(&env[env.len() - 2..], &[0, 0]);
+        let text = String::from_utf16(&env[..env.len() - 2]).unwrap();
+        let names: Vec<String> = text
+            .split('\0')
+            .map(|kv| kv.split('=').next().unwrap().to_ascii_uppercase())
+            .collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted);
+        assert!(names.iter().any(|n| n == "ZZ_RPC_HANDLES"));
+    }
 
     #[test]
     fn profile_names_fit() {

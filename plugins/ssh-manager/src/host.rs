@@ -419,7 +419,11 @@ impl Grants {
         for g in globs {
             if g.starts_with('~') == home_rel {
                 comparable = true;
-                if crate::glob::grant_matches(g, &p) {
+                // Both sides in the same lexical form: a grant written
+                // `//./pipe/<name>` (a Windows agent pipe) normalises as the
+                // path does.
+                let g = crate::glob::normalise(g).unwrap_or_else(|| g.clone());
+                if crate::glob::grant_matches(&g, &p) {
                     return Some(true);
                 }
             }
@@ -488,5 +492,14 @@ mod tests {
         assert!(g.has("agent.sock"));
         assert!(store_name_ok("backups/1-config.bak"));
         assert!(!store_name_ok("../x") && !store_name_ok("a/.b") && !store_name_ok(""));
+    }
+
+    /// A grant of the Windows agent pipe matches the pipe's path (both
+    /// sides are compared normalised).
+    #[test]
+    fn agent_pipe_grant_matches() {
+        let g = Grants::parse(&["fs.read:~/.ssh/config,//./pipe/openssh-ssh-agent".into()]);
+        assert_eq!(g.may_read("//./pipe/openssh-ssh-agent"), Some(true));
+        assert_eq!(g.may_read("//./pipe/other"), Some(false));
     }
 }

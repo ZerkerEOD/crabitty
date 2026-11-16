@@ -2,12 +2,17 @@
 //! the job object, the pipes and the broker's handle passing, run in
 //! Windows CI. Type-checked only on the development machine (Linux).
 //!
-//! Windows CI builds no workspace binaries before `cargo test`, so this
-//! test executable is also the plugin: copied into a fixture plugin
-//! directory and started by the supervisor, it finds the RPC handles in
-//! its environment and [`service_role`] runs the test service
-//! (`hermitty_plugin_rpc::test_service`); every other test returns at once
-//! in that process. Observations are printed on `OBSERVED` lines.
+//! The plugin is the small test service binary (`plugin-rpc-test-service`,
+//! built by `cargo test --workspace --all-features` and by the Windows CI
+//! job before this test). This test executable itself is not used as the
+//! plugin when that binary exists: it links the whole host (DirectWrite,
+//! user32), and on Windows CI it exited inside the AppContainer before
+//! printing anything (a loader failure, presumably user32 initialisation
+//! without access to the runner's window station). Without
+//! the binary this executable is the fallback: started by the supervisor,
+//! it finds the RPC handles in its environment and [`service_role`] runs
+//! the same test service; every other test returns at once in that
+//! process. Observations are printed on `OBSERVED` lines.
 
 #![cfg(windows)]
 
@@ -42,6 +47,25 @@ fn service_role() {
     } else {
         1
     });
+}
+
+/// The test service binary next to the test executables
+/// (`target/<profile>/`), or this executable when it was not built.
+fn plugin_binary() -> PathBuf {
+    let me = std::env::current_exe().unwrap();
+    let service = me
+        .parent()
+        .and_then(Path::parent)
+        .map(|d| d.join("plugin-rpc-test-service.exe"));
+    match service {
+        Some(p) if p.is_file() => p,
+        _ => {
+            println!(
+                "OBSERVED plugin-rpc-test-service.exe not built; the test executable is the plugin"
+            );
+            me
+        }
+    }
 }
 
 struct Fixture {
@@ -81,11 +105,7 @@ impl Fixture {
     }
 
     fn install(&self, name: &str) {
-        std::fs::copy(
-            std::env::current_exe().unwrap(),
-            self.path("plugin").join(name),
-        )
-        .unwrap();
+        std::fs::copy(plugin_binary(), self.path("plugin").join(name)).unwrap();
     }
 
     fn plan(&self, lpac: bool) -> LaunchPlan {
@@ -95,7 +115,18 @@ impl Fixture {
             read_write: vec![self.path("data")],
             memory: SERVICE_MEMORY,
             deny_network: true,
-            plugin_id: format!("dev.example.wintest{}", u8::from(lpac)),
+            // One AppContainer profile per fixture: tests run in parallel
+            // (and the orphan test in a second process), and two creations
+            // of one profile at the same moment can fail.
+            plugin_id: format!(
+                "dev.example.wintest{}.{}",
+                u8::from(lpac),
+                self.root
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace(|c: char| !c.is_ascii_alphanumeric(), "")
+            ),
             launcher: PathBuf::new(),
             require_strong_sandbox: true,
             lpac,
@@ -274,6 +305,9 @@ fn no_orphan_when_the_gui_dies_on_windows() {
             .and_then(|s| s.trim().parse().ok())
         {
             break p;
+        }
+        if let Some(status) = gui.try_wait().unwrap() {
+            panic!("the fake GUI exited before starting the plugin: {status}");
         }
         assert!(
             t.elapsed() < Duration::from_secs(60),

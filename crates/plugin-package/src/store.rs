@@ -199,11 +199,18 @@ impl Layout {
     }
 
     /// Whether `path` lies inside a directory no capability may reach.
+    /// Each directory is compared as written and in its canonical form,
+    /// since callers often pass canonical paths (`\\?\C:\...` on Windows,
+    /// symbolic links resolved elsewhere), and without regard to case on
+    /// Windows.
     pub fn is_protected(&self, path: &Path) -> bool {
         [&self.data, &self.state, &self.cache, &self.config]
             .into_iter()
             .chain(self.bundled.as_ref())
-            .any(|d| path.starts_with(d))
+            .any(|d| {
+                path_starts_with(path, d)
+                    || std::fs::canonicalize(d).is_ok_and(|c| path_starts_with(path, &c))
+            })
     }
 }
 
@@ -367,6 +374,21 @@ impl Installer for NullInstaller {
     }
 }
 
+/// `path.starts_with(dir)` by components, case-insensitive on Windows.
+fn path_starts_with(path: &Path, dir: &Path) -> bool {
+    let mut p = path.components();
+    dir.components().all(|d| {
+        p.next().is_some_and(|c| {
+            if cfg!(windows) {
+                c.as_os_str().to_string_lossy().to_lowercase()
+                    == d.as_os_str().to_string_lossy().to_lowercase()
+            } else {
+                c == d
+            }
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,6 +405,7 @@ mod tests {
         assert!(l.is_protected(Path::new("/c/plugins/aot/x.cwasm")));
         assert!(l.is_protected(Path::new("/cfg/config.toml")));
         assert!(!l.is_protected(Path::new("/home/u/.ssh/config")));
+        assert!(!l.is_protected(Path::new("/data/x")));
         let id = PluginId::parse("dev.example.x").unwrap();
         assert_eq!(l.data_dir(&id), Path::new("/d/plugins/dev.example.x/data"));
     }

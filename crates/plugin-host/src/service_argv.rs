@@ -383,15 +383,26 @@ mod tests {
         let rules = PathRules {
             read: &read,
             write: &write,
-            runtime_dir: Some(Path::new("/run/user/1000/app")),
+            runtime_dir: Some(Path::new(RUNTIME_DIR)),
         };
         let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
         check(program, &args, &rules)
     }
 
+    /// The runtime directory the rules allow control sockets in: an
+    /// absolute path on the platform the test runs on.
+    const RUNTIME_DIR: &str = if cfg!(windows) {
+        r"C:\run\app"
+    } else {
+        "/run/user/1000/app"
+    };
+
     /// The ssh argument matrix (spec 8.3, 12.1).
     #[test]
     fn ssh_matrix() {
+        let sep = std::path::MAIN_SEPARATOR;
+        let socket = format!("{RUNTIME_DIR}{sep}cm-1");
+        let escape = format!("{RUNTIME_DIR}{sep}..{sep}..{sep}x");
         let ok: &[&[&str]] = &[
             &["-G", "--", "web1"],
             &["-V"],
@@ -405,7 +416,7 @@ mod tests {
             &["-o", "StrictHostKeyChecking yes", "--", "web1"],
             &["-o", "ForwardAgent=no", "--", "web1"],
             &["-o", "ControlPath=none", "--", "web1"],
-            &["-S", "/run/user/1000/app/cm-1", "--", "web1"],
+            &["-S", socket.as_str(), "--", "web1"],
             &["-J", "jump@bastion:22", "--", "web1"],
             &["-p", "2222", "-l", "root", "--", "web1"],
             &["--", "ssh://web1:22"],
@@ -444,7 +455,7 @@ mod tests {
             &["-vF/tmp/evil_config", "--", "web1"],
             &["-E", "/etc/passwd", "--", "web1"],
             &["-S", "/tmp/cm", "--", "web1"],
-            &["-S", "/run/user/1000/app/../../x", "--", "web1"],
+            &["-S", escape.as_str(), "--", "web1"],
             &["-L", "8080:localhost:80", "--", "web1"],
             &["-vL8080:localhost:80", "--", "web1"],
             &["-D", "1080", "--", "web1"],
