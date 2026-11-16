@@ -200,6 +200,12 @@ def summary(values):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", required=True)
+    # The fixture side's launcher, when it differs (a copy of the release
+    # binaries with the bundled plugins beside them: 20 + 2 plugins).
+    ap.add_argument("--fixture-bin")
+    # plugin_activated marks to wait for on the fixture side (4 idle-band
+    # fixture plugins, plus 2 with the bundled ones).
+    ap.add_argument("--fixture-activations", type=int, default=4)
     ap.add_argument("--empty", required=True)
     ap.add_argument("--fixture", required=True)
     ap.add_argument("--runs", type=int, default=25)
@@ -207,6 +213,7 @@ def main():
     ap.add_argument("--out", default="startup20.json")
     a = ap.parse_args()
     binary = os.path.abspath(a.bin)
+    binaries = {"0": binary, "20": os.path.abspath(a.fixture_bin or a.bin)}
     stores = {"0": os.path.abspath(a.empty), "20": os.path.abspath(a.fixture)}
     for sub in ["home", "config", "data", "state", "cache"]:
         os.makedirs(os.path.join(stores["0"], sub), exist_ok=True)
@@ -225,8 +232,9 @@ def main():
         for d in results:
             order = ["0", "20"] if i % 2 == 0 else ["20", "0"]
             for side in order:
-                r = one_run(binary, stores[side], d, os.path.join(scratch_root, f"{d}-{side}"),
-                            4 if side == "20" else 0)
+                r = one_run(binaries[side], stores[side], d,
+                            os.path.join(scratch_root, f"{d}-{side}"),
+                            a.fixture_activations if side == "20" else 0)
                 results[d][side].append(r)
         print(f"\rrun {i + 1}/{a.runs}", end="", file=sys.stderr, flush=True)
     print(file=sys.stderr)

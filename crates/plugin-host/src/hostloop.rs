@@ -585,7 +585,8 @@ impl HostLoop {
         }
         // Freshness check after publication (spec 4.1 item 3).
         let mut index = self.current_index();
-        if crate::indexio::refresh(&mut index) {
+        let changed = crate::indexio::refresh(&mut index);
+        if crate::indexio::add_new(&self.env.layout, &mut index) | changed {
             self.reconcile(index);
             self.index_dirty = true;
         }

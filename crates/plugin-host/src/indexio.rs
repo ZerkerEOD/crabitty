@@ -164,6 +164,61 @@ pub fn refresh(index: &mut ManifestIndex) -> bool {
     changed
 }
 
+/// The second half of the freshness check (spec 4.1 item 3): plugin
+/// directories the index does not list yet (a bundled plugin shipped with
+/// an update of the application, or an index written by a process that did
+/// not know the bundled directory) are scanned and added with the rules of
+/// [`rebuild`]. Returns whether anything was added.
+pub fn add_new(layout: &Layout, index: &mut ManifestIndex) -> bool {
+    // Only directories whose name is not a listed id are parsed (a plugin's
+    // directory is named by its id), so the usual check reads two
+    // directory listings and no manifest.
+    let known = |name: &str| index.entries.iter().any(|x| x.manifest.id.as_str() == name);
+    let mut new = Vec::new();
+    if let Some(b) = &layout.bundled
+        && let Ok(rd) = std::fs::read_dir(b)
+    {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !known(&name)
+                && let Ok(entry) = scan_dir(&e.path(), TrustLevel::Bundled)
+            {
+                new.push(entry);
+            }
+        }
+    }
+    if let Ok(rd) = std::fs::read_dir(layout.data.join("plugins")) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if known(&name)
+                || new
+                    .iter()
+                    .any(|x: &IndexEntry| x.manifest.id.as_str() == name)
+            {
+                continue;
+            }
+            if let Some(dir) = highest_version_dir(&e.path())
+                && let Ok(entry) = scan_dir(&dir, TrustLevel::Unsigned)
+            {
+                new.push(entry);
+            }
+        }
+    }
+    let mut added = false;
+    for e in new {
+        if !index.entries.iter().any(|x| x.manifest.id == e.manifest.id) {
+            index.entries.push(e);
+            added = true;
+        }
+    }
+    if added {
+        index
+            .entries
+            .sort_by(|a, b| a.manifest.id.as_str().cmp(b.manifest.id.as_str()));
+    }
+    added
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,6 +275,14 @@ mod tests {
                 .to_string(),
             "0.2.0"
         );
+        // A bundled plugin the index does not list yet is added.
+        assert!(!add_new(&layout, &mut idx));
+        let c = layout.bundled.as_ref().unwrap().join("dev.example.c");
+        std::fs::create_dir_all(&c).unwrap();
+        std::fs::write(c.join("plugin.toml"), manifest("dev.example.c", "1.0.0")).unwrap();
+        assert!(add_new(&layout, &mut idx));
+        assert_eq!(idx.get("dev.example.c").unwrap().trust, TrustLevel::Bundled);
+        assert!(!add_new(&layout, &mut idx));
         let _ = std::fs::remove_dir_all(&root);
     }
 }
