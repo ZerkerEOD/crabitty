@@ -496,7 +496,7 @@ fn divider_drag_resizes_both_programs() {
 
 /// Frame preparation for a window of four panes (2 × 2), on full damage
 /// and on one changed row (spec 19: measured, no budget of its own).
-/// `cargo test --release -p hermitty-core --test window_phase3_e2e
+/// `cargo test --release -p <core crate> --test window_phase3_e2e
 /// -- --ignored --nocapture frame_prepare`.
 #[test]
 #[ignore = "timing; run in release with --ignored --nocapture"]
