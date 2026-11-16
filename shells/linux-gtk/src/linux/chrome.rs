@@ -109,10 +109,7 @@ mod tests {
 
     #[test]
     fn backend_from_type_names() {
-        assert_eq!(
-            Backend::of_type_name("GdkWaylandDisplay"),
-            Backend::Wayland
-        );
+        assert_eq!(Backend::of_type_name("GdkWaylandDisplay"), Backend::Wayland);
         assert_eq!(Backend::of_type_name("GdkX11Display"), Backend::X11);
         assert_eq!(Backend::of_type_name("GdkBroadwayDisplay"), Backend::Other);
     }

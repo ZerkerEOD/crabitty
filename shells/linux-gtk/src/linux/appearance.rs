@@ -53,7 +53,11 @@ impl Applied {
 
     /// From `window.opacity` and `window.blur` for the running GTK.
     pub(crate) fn wanted(opacity: f32, blur: bool) -> Self {
-        Self::wanted_for(opacity, blur, gtk_has_blur(gtk4::minor_version(), gtk4::micro_version()))
+        Self::wanted_for(
+            opacity,
+            blur,
+            gtk_has_blur(gtk4::minor_version(), gtk4::micro_version()),
+        )
     }
 
     pub(crate) fn wanted_for(opacity: f32, blur: bool, gtk_blur: bool) -> Self {

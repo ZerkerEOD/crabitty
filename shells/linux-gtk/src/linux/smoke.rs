@@ -509,7 +509,14 @@ pub(crate) async fn chord(shell: &Rc<Shell>, plan: &Plan, c: char) {
 }
 
 /// Drags a selection over row `row`, columns `from..=to`.
-pub(crate) async fn drag(shell: &Rc<Shell>, plan: &Plan, x11: Option<&str>, row: u16, from: u16, to: u16) {
+pub(crate) async fn drag(
+    shell: &Rc<Shell>,
+    plan: &Plan,
+    x11: Option<&str>,
+    row: u16,
+    from: u16,
+    to: u16,
+) {
     let Some(g) = shell.with_term(|t, _| t.geometry()) else {
         return;
     };

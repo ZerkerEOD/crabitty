@@ -77,7 +77,10 @@ kill $first; wait $first 2>/dev/null; true"#;
         .env("XDG_DATA_HOME", root.join("data"))
         .env("XDG_STATE_HOME", root.join("state"))
         .env("XDG_RUNTIME_DIR", root.join("run"))
-        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/session-bus")
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            "unix:path=/nonexistent/session-bus",
+        )
         .env("GTK_A11Y", "test")
         .env("GDK_BACKEND", "x11")
         .env("BIN", &launcher)
@@ -90,7 +93,10 @@ kill $first; wait $first 2>/dev/null; true"#;
         String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     let _ = std::fs::remove_dir_all(&root);
     eprintln!("{text}");
-    assert!(text.contains("second=0"), "the instance answered Done: {text}");
+    assert!(
+        text.contains("second=0"),
+        "the instance answered Done: {text}"
+    );
     assert!(
         text.contains("windows=2"),
         "the first process owns both windows: {text}"

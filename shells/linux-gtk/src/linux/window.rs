@@ -1494,15 +1494,11 @@ impl Host for HostRef<'_> {
             .default_button(if request.destructive { 0 } else { 1 })
             .build();
         let weak = Rc::downgrade(&shell);
-        dialog.choose(
-            Some(&shell.window),
-            None::<&gio::Cancellable>,
-            move |res| {
-                if let Some(s) = weak.upgrade() {
-                    s.prompt_answered(id, res == Ok(1));
-                }
-            },
-        );
+        dialog.choose(Some(&shell.window), None::<&gio::Cancellable>, move |res| {
+            if let Some(s) = weak.upgrade() {
+                s.prompt_answered(id, res == Ok(1));
+            }
+        });
         true
     }
 
@@ -1513,15 +1509,11 @@ impl Host for HostRef<'_> {
         if shell.hooks.record {
             return;
         }
-        gtk4::UriLauncher::new(uri).launch(
-            Some(&shell.window),
-            None::<&gio::Cancellable>,
-            |res| {
-                if let Err(e) = res {
-                    eprintln!("{}: cannot open the link: {e}", hermitty_brand::BINARY_NAME);
-                }
-            },
-        );
+        gtk4::UriLauncher::new(uri).launch(Some(&shell.window), None::<&gio::Cancellable>, |res| {
+            if let Err(e) = res {
+                eprintln!("{}: cannot open the link: {e}", hermitty_brand::BINARY_NAME);
+            }
+        });
     }
 
     /// Spec 14.2: a local `file:` target is shown in the file manager,
@@ -1573,16 +1565,12 @@ impl Host for HostRef<'_> {
         };
         let dialog = gtk4::FileDialog::builder().title(title).modal(true).build();
         let weak = Rc::downgrade(&shell);
-        dialog.open(
-            Some(&shell.window),
-            None::<&gio::Cancellable>,
-            move |res| {
-                let path = res.ok().and_then(|f| f.path());
-                if let Some(s) = weak.upgrade() {
-                    s.file_chosen(token, path);
-                }
-            },
-        );
+        dialog.open(Some(&shell.window), None::<&gio::Cancellable>, move |res| {
+            let path = res.ok().and_then(|f| f.path());
+            if let Some(s) = weak.upgrade() {
+                s.file_chosen(token, path);
+            }
+        });
     }
 
     fn chrome_changed(&mut self) {
@@ -1602,7 +1590,14 @@ impl Host for HostRef<'_> {
         let shell = self.shell;
         shell.record(|| format!("begin_resize {edge:?}"));
         if let (Some(t), Some((device, button, x, y, time))) = (shell.toplevel(), shell.press()) {
-            t.begin_resize(chrome::surface_edge(edge), Some(&device), button, x, y, time);
+            t.begin_resize(
+                chrome::surface_edge(edge),
+                Some(&device),
+                button,
+                x,
+                y,
+                time,
+            );
         }
     }
 

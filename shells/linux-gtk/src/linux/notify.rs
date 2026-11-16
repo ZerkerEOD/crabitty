@@ -66,7 +66,11 @@ pub(crate) fn escape_markup(text: &str) -> String {
 }
 
 /// The `Notify` arguments: `(susssasa{sv}i)`.
-pub(crate) fn notify_args(n: &DesktopNotification, replaces_id: u32, markup: bool) -> glib::Variant {
+pub(crate) fn notify_args(
+    n: &DesktopNotification,
+    replaces_id: u32,
+    markup: bool,
+) -> glib::Variant {
     let hints = glib::VariantDict::new(None);
     hints.insert_value("desktop-entry", &hermitty_brand::APP_ID.to_variant());
     hints.insert_value("urgency", &1u8.to_variant());
@@ -183,43 +187,47 @@ impl Notifier {
 }
 
 fn connect(weak: Weak<RefCell<Inner>>) {
-    gio::bus_get(gio::BusType::Session, None::<&gio::Cancellable>, move |res| {
-        let Some(inner) = weak.upgrade() else { return };
-        let conn = match res {
-            Ok(c) => c,
-            Err(_) => {
-                inner.borrow_mut().conn = Conn::Failed;
+    gio::bus_get(
+        gio::BusType::Session,
+        None::<&gio::Cancellable>,
+        move |res| {
+            let Some(inner) = weak.upgrade() else { return };
+            let conn = match res {
+                Ok(c) => c,
+                Err(_) => {
+                    inner.borrow_mut().conn = Conn::Failed;
+                    return;
+                }
+            };
+            subscribe(&inner, &conn);
+            let portal = inner.borrow().portal;
+            if portal {
+                ready(&inner, conn, false);
                 return;
             }
-        };
-        subscribe(&inner, &conn);
-        let portal = inner.borrow().portal;
-        if portal {
-            ready(&inner, conn, false);
-            return;
-        }
-        let weak = Rc::downgrade(&inner);
-        let c2 = conn.clone();
-        conn.call(
-            Some(FDO_NAME),
-            FDO_PATH,
-            FDO_IFACE,
-            "GetCapabilities",
-            None,
-            Some(glib::VariantTy::new("(as)").expect("type")),
-            gio::DBusCallFlags::NONE,
-            CALL_TIMEOUT_MS,
-            None::<&gio::Cancellable>,
-            move |res| {
-                let Some(inner) = weak.upgrade() else { return };
-                let markup = res
-                    .ok()
-                    .and_then(|v| v.get::<(Vec<String>,)>())
-                    .is_some_and(|(caps,)| caps.iter().any(|c| c == "body-markup"));
-                ready(&inner, c2, markup);
-            },
-        );
-    });
+            let weak = Rc::downgrade(&inner);
+            let c2 = conn.clone();
+            conn.call(
+                Some(FDO_NAME),
+                FDO_PATH,
+                FDO_IFACE,
+                "GetCapabilities",
+                None,
+                Some(glib::VariantTy::new("(as)").expect("type")),
+                gio::DBusCallFlags::NONE,
+                CALL_TIMEOUT_MS,
+                None::<&gio::Cancellable>,
+                move |res| {
+                    let Some(inner) = weak.upgrade() else { return };
+                    let markup = res
+                        .ok()
+                        .and_then(|v| v.get::<(Vec<String>,)>())
+                        .is_some_and(|(caps,)| caps.iter().any(|c| c == "body-markup"));
+                    ready(&inner, c2, markup);
+                },
+            );
+        },
+    );
 }
 
 fn ready(inner: &Rc<RefCell<Inner>>, conn: gio::DBusConnection, markup: bool) {
@@ -346,7 +354,12 @@ fn subscribe(inner: &Rc<RefCell<Inner>>, conn: &gio::DBusConnection) {
     inner.borrow_mut().subscriptions = subs;
 }
 
-fn send(inner: &Rc<RefCell<Inner>>, conn: &gio::DBusConnection, markup: bool, n: &DesktopNotification) {
+fn send(
+    inner: &Rc<RefCell<Inner>>,
+    conn: &gio::DBusConnection,
+    markup: bool,
+    n: &DesktopNotification,
+) {
     let portal = inner.borrow().portal;
     if portal {
         let id = portal_id(n.replaces.unwrap_or(n.id));
@@ -453,13 +466,19 @@ mod tests {
         let hints = v.child_value(6);
         let d = glib::VariantDict::new(Some(&hints));
         assert_eq!(
-            d.lookup::<String>("desktop-entry").ok().flatten().as_deref(),
+            d.lookup::<String>("desktop-entry")
+                .ok()
+                .flatten()
+                .as_deref(),
             Some(hermitty_brand::APP_ID)
         );
         assert_eq!(d.lookup::<u8>("urgency").ok().flatten(), Some(1));
         // Without body markup the text goes as it is.
         let plain = notify_args(&sample("a <i>"), 0, false);
-        assert_eq!(plain.child_value(4).get::<String>().as_deref(), Some("a <i>"));
+        assert_eq!(
+            plain.child_value(4).get::<String>().as_deref(),
+            Some("a <i>")
+        );
     }
 
     #[test]
@@ -469,7 +488,10 @@ mod tests {
         assert_eq!(v.child_value(0).get::<String>().as_deref(), Some("n7"));
         let d = glib::VariantDict::new(Some(&v.child_value(1)));
         assert_eq!(
-            d.lookup::<String>("default-action").ok().flatten().as_deref(),
+            d.lookup::<String>("default-action")
+                .ok()
+                .flatten()
+                .as_deref(),
             Some(PORTAL_DEFAULT_ACTION)
         );
     }

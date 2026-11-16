@@ -19,7 +19,6 @@ use std::ffi::OsString;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
 use hermitty_config::model::{InstanceMode, InstanceOpen};
@@ -211,18 +210,18 @@ impl App {
         if self.started.replace(true) {
             return;
         }
-        let Some((info, config, faces)) = shell.with_term(|t, _| {
-            (t.take_startup_info(), t.config().clone(), t.cached_faces())
-        }) else {
+        let Some((info, config, faces)) =
+            shell.with_term(|t, _| (t.take_startup_info(), t.config().clone(), t.cached_faces()))
+        else {
             return;
         };
         let multiple = config.instance.mode == InstanceMode::Multiple;
         if let Some(info) = info {
             let waker: Arc<dyn hermitty_core::Waker> = self.waker.clone();
-            if let Err(e) =
-                self.instance
-                    .borrow_mut()
-                    .start_config_service(info, config, faces, waker)
+            if let Err(e) = self
+                .instance
+                .borrow_mut()
+                .start_config_service(info, config, faces, waker)
             {
                 eprintln!("{}: {e}", hermitty_brand::BINARY_NAME);
             }
@@ -380,7 +379,10 @@ impl App {
     // ----------------------------------------------------------- windows
 
     /// Opens a new window in this process (`new_window`, IPC).
-    pub(crate) fn open_window(self: &Rc<Self>, request: &WindowRequest) -> Result<Rc<Shell>, String> {
+    pub(crate) fn open_window(
+        self: &Rc<Self>,
+        request: &WindowRequest,
+    ) -> Result<Rc<Shell>, String> {
         let options = LaunchOptions {
             config: self.base.config.clone(),
             overrides: self.base.overrides.clone(),

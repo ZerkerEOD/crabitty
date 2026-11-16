@@ -25,8 +25,8 @@ use hermitty_core::{InputEvent, MouseInput, MouseInputKind};
 use super::super::app::AppHooks;
 use super::super::window::Shell;
 use super::{
-    Frames, Lines, Plan, check_frame, dominant, grid, grid_contains, key_event, patient,
-    readback, say, settle, sleep, tool, type_line, wait, x11_window,
+    Frames, Lines, Plan, check_frame, dominant, grid, grid_contains, key_event, patient, readback,
+    say, settle, sleep, tool, type_line, wait, x11_window,
 };
 
 /// Process-level hooks: report mapped windows, notifications and the
@@ -36,9 +36,15 @@ pub(crate) fn app_hooks(lines: &Lines) -> AppHooks {
     AppHooks {
         on_window_mapped: Some(Box::new(move |_, us| say(&l1, "window_mapped_us", us))),
         on_notification: Some(Box::new(move |n| {
-            say(&l2, "notification_policy", format!("{:?} {:?}", n.title, n.body));
+            say(
+                &l2,
+                "notification_policy",
+                format!("{:?} {:?}", n.title, n.body),
+            );
         })),
-        on_prefers_dark: Some(Box::new(move |d| say(&l3, "prefers_dark", format!("{d:?}")))),
+        on_prefers_dark: Some(Box::new(move |d| {
+            say(&l3, "prefers_dark", format!("{d:?}"))
+        })),
     }
 }
 
@@ -60,7 +66,14 @@ fn area_origin(shell: &Shell) -> (f64, f64) {
 
 /// A press and release (or a double click) at a surface point (physical
 /// pixels).
-async fn click(shell: &Rc<Shell>, plan: &Plan, x11: Option<&str>, at: (f64, f64), button: u8, clicks: u8) {
+async fn click(
+    shell: &Rc<Shell>,
+    plan: &Plan,
+    x11: Option<&str>,
+    at: (f64, f64),
+    button: u8,
+    clicks: u8,
+) {
     let k = shell
         .with_term(|t, _| f64::from(t.geometry().surface.scale.0))
         .unwrap_or(1.0)
@@ -130,11 +143,25 @@ async fn type_text(shell: &Rc<Shell>, plan: &Plan, text: &str) {
 }
 
 async fn enter(shell: &Rc<Shell>, plan: &Plan) {
-    keys(shell, plan, "Return", Key::Named(NamedKey::Enter), Modifiers::NONE).await;
+    keys(
+        shell,
+        plan,
+        "Return",
+        Key::Named(NamedKey::Enter),
+        Modifiers::NONE,
+    )
+    .await;
 }
 
 async fn escape(shell: &Rc<Shell>, plan: &Plan) {
-    keys(shell, plan, "Escape", Key::Named(NamedKey::Escape), Modifiers::NONE).await;
+    keys(
+        shell,
+        plan,
+        "Escape",
+        Key::Named(NamedKey::Escape),
+        Modifiers::NONE,
+    )
+    .await;
 }
 
 fn center(r: [u32; 4]) -> (f64, f64) {
@@ -269,7 +296,11 @@ async fn answer_dialog(shell: &Rc<Shell>, label: &str) -> bool {
 }
 
 fn menu_visible(shell: &Rc<Shell>) -> bool {
-    shell.popover.borrow().as_ref().is_some_and(|p| p.is_visible())
+    shell
+        .popover
+        .borrow()
+        .as_ref()
+        .is_some_and(|p| p.is_visible())
 }
 
 /// Activates entry `index` of the open popover menu.
@@ -328,10 +359,21 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
     let two = wait(patient(5), || tabs(&shell) == 2).await;
     keys(&shell, &plan, "ctrl+shift+t", Key::Char('t'), ctrl_shift()).await;
     let three = wait(patient(5), || tabs(&shell) == 3).await;
-    say(&lines, "tabs_by_chord", format!("{two} {three} active={}", active(&shell)));
+    say(
+        &lines,
+        "tabs_by_chord",
+        format!("{two} {three} active={}", active(&shell)),
+    );
     keys(&shell, &plan, "ctrl+Tab", Key::Named(NamedKey::Tab), ctrl).await;
     let wrapped = wait(patient(2), || active(&shell) == 0).await;
-    keys(&shell, &plan, "ctrl+Page_Down", Key::Named(NamedKey::PageDown), ctrl).await;
+    keys(
+        &shell,
+        &plan,
+        "ctrl+Page_Down",
+        Key::Named(NamedKey::PageDown),
+        ctrl,
+    )
+    .await;
     let next = wait(patient(2), || active(&shell) == 1).await;
     say(&lines, "tab_switch_chord", format!("{wrapped} {next}"));
 
@@ -415,7 +457,10 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
     say(
         &lines,
         "split",
-        format!("{split} divider={} widths {before:?} -> {after:?}", divider.is_some()),
+        format!(
+            "{split} divider={} widths {before:?} -> {after:?}",
+            divider.is_some()
+        ),
     );
     settle(&shell, Duration::from_millis(300), Duration::from_secs(3)).await;
     check_frame(&shell, &plan, &lines, "split").await;
@@ -483,7 +528,11 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
     focus(x11.clone()).await;
     keys(&shell, &plan, "ctrl+shift+w", Key::Char('w'), ctrl_shift()).await;
     let asked_again = wait(patient(3), || {
-        events(&shell).iter().filter(|e| e.starts_with("confirm")).count() >= 2
+        events(&shell)
+            .iter()
+            .filter(|e| e.starts_with("confirm"))
+            .count()
+            >= 2
     })
     .await;
     let closed = answer_dialog(&shell, "Close").await;
@@ -494,7 +543,9 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
     say(
         &lines,
         "confirm_close",
-        format!("asked={asked} cancel={cancelled} kept={kept} asked_again={asked_again} close={closed} gone={gone}"),
+        format!(
+            "asked={asked} cancel={cancelled} kept={kept} asked_again={asked_again} close={closed} gone={gone}"
+        ),
     );
     focus(x11.clone()).await;
 
@@ -563,7 +614,10 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
     say(
         &lines,
         "theme_switch",
-        format!("listed={themes_listed} switched={switched} {bg_before} -> {} dominant={shown:?}", bg(&shell)),
+        format!(
+            "listed={themes_listed} switched={switched} {bg_before} -> {} dominant={shown:?}",
+            bg(&shell)
+        ),
     );
     if escape_if_palette(&shell, &plan).await {
         say(&lines, "theme_palette_left_open", true);
@@ -606,11 +660,18 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
     say(
         &lines,
         "tab_moved",
-        format!("ran={ran} new_window={moved} tabs {n_tabs} -> {}", tabs(&shell)),
+        format!(
+            "ran={ran} new_window={moved} tabs {n_tabs} -> {}",
+            tabs(&shell)
+        ),
     );
     if let Some(o) = app.shells().into_iter().find(|s| !Rc::ptr_eq(s, &shell)) {
         let ok = wait(patient(5), || panes(&o) >= 1).await;
-        say(&lines, "tab_moved_window", format!("panes={} {ok}", panes(&o)));
+        say(
+            &lines,
+            "tab_moved_window",
+            format!("panes={} {ok}", panes(&o)),
+        );
         close_window(&o);
         wait(patient(5), || app.shells().len() == 1).await;
     }
@@ -630,10 +691,14 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
         }
         // A toggle: cursor.blink.
         let toggled = settings_control(&app, "cursor", "cursor.blink", |c| {
-            c.downcast_ref::<gtk4::Switch>().map(|s| s.set_active(true)).is_some()
+            c.downcast_ref::<gtk4::Switch>()
+                .map(|s| s.set_active(true))
+                .is_some()
         });
         let blink = wait(patient(5), || {
-            shell.with_term(|t, _| t.config().cursor.blink).unwrap_or(false)
+            shell
+                .with_term(|t, _| t.config().cursor.blink)
+                .unwrap_or(false)
         })
         .await;
         // A number: font.size.
@@ -721,7 +786,10 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
         say(
             &lines,
             "about_picture",
-            format!("{pictures} built_with_asset={}", super::super::about::has_avatar()),
+            format!(
+                "{pictures} built_with_asset={}",
+                super::super::about::has_avatar()
+            ),
         );
         w.close();
     }

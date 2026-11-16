@@ -292,7 +292,9 @@ fn run_child(name: &str, wrapper: &[&str], env: &[(&str, String)]) -> Run {
         status,
         stdout: o.join().unwrap_or_default(),
         stderr: e.join().unwrap_or_default(),
-        wayland: env.iter().any(|(k, v)| *k == "SMOKE_KIND" && v == "wayland"),
+        wayland: env
+            .iter()
+            .any(|(k, v)| *k == "SMOKE_KIND" && v == "wayland"),
     };
     eprintln!(
         "--- {name} child stdout ---\n{}\n--- child stderr ---\n{}\n--- status {status:?} after {:.1} s",
@@ -620,7 +622,11 @@ fn check_daily(run: &Run, drawn: bool) {
     assert!(split.starts_with("true divider=true"), "{split}");
     // The divider moved: the widths changed.
     let widths: Vec<&str> = split.split(" -> ").collect();
-    assert_ne!(widths[0].split("widths ").nth(1), Some(widths[1]), "{split}");
+    assert_ne!(
+        widths[0].split("widths ").nth(1),
+        Some(widths[1]),
+        "{split}"
+    );
     run.frame_ok("split");
     let ctx = run.want("context_menu");
     assert!(
@@ -637,20 +643,26 @@ fn check_daily(run: &Run, drawn: bool) {
         "asked=true cancel=true kept=true asked_again=true close=true gone=true"
     );
     assert_eq!(run.want("palette"), "open=true ran=true");
-    assert!(run.want("search").starts_with("true"), "{}", run.want("search"));
+    assert!(
+        run.want("search").starts_with("true"),
+        "{}",
+        run.want("search")
+    );
     // The palette and the search bar cover cells, so their frames are
     // screenshots, not compared with the grid.
     assert!(run.line("frame_palette").is_some() && run.line("frame_search").is_some());
     let theme = run.want("theme_switch");
     assert!(theme.starts_with("listed=true switched=true"), "{theme}");
     assert!(
-        run.want("second_window").starts_with("true prompt=true pid_windows=2"),
+        run.want("second_window")
+            .starts_with("true prompt=true pid_windows=2"),
         "{}",
         run.want("second_window")
     );
     assert_eq!(run.want("second_window_closed"), "true");
     assert!(
-        run.want("tab_moved").starts_with("ran=true new_window=true"),
+        run.want("tab_moved")
+            .starts_with("ran=true new_window=true"),
         "{}",
         run.want("tab_moved")
     );
@@ -663,7 +675,10 @@ fn check_daily(run: &Run, drawn: bool) {
         .and_then(|s| s.split(')').next())
         .and_then(|s| s.parse().ok())
         .expect("alpha");
-    assert!(min_alpha < 255, "the default background is translucent: {t}");
+    assert!(
+        min_alpha < 255,
+        "the default background is translucent: {t}"
+    );
     assert!(t.contains("off=true alpha_after=Some(255)"), "{t}");
     run.frame_ok("translucent");
     assert_eq!(run.want("settings_open"), "true");
@@ -683,7 +698,9 @@ fn check_daily(run: &Run, drawn: bool) {
         run.frame_ok("caption");
         let c = run.want("caption");
         assert!(
-            c.starts_with("maximize=true minimize=true drag_hit=Some(Drag) begin_move=true window_menu=true"),
+            c.starts_with(
+                "maximize=true minimize=true drag_hit=Some(Drag) begin_move=true window_menu=true"
+            ),
             "{c}"
         );
         assert_eq!(run.want("close_hit"), "Some(Caption(Close))");
@@ -758,7 +775,10 @@ impl PrivateBus {
             let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos());
-            format!("unix:abstract=smoke-bus-{}-{name}-{nanos}", std::process::id())
+            format!(
+                "unix:abstract=smoke-bus-{}-{name}-{nanos}",
+                std::process::id()
+            )
         };
         let config = dir.join("bus.conf");
         std::fs::write(
@@ -928,7 +948,10 @@ fn notifications_with_a_fake_server_under_xvfb() {
     );
     // The portal was asked after the first frame, and its answer reached
     // the core.
-    assert!(log.contains("portal ReadOne org.freedesktop.appearance color-scheme"), "{log}");
+    assert!(
+        log.contains("portal ReadOne org.freedesktop.appearance color-scheme"),
+        "{log}"
+    );
     assert_eq!(run.want("prefers_dark"), "Some(true)");
     assert_eq!(run.want("alive_after_notify"), "true");
 }
@@ -952,7 +975,11 @@ fn notifications_fail_quietly_without_a_server_under_xvfb() {
         env.push(("DBUS_SESSION_BUS_ADDRESS", address));
         let run = run_child(name, XVFB, &env);
         check_common(&run);
-        assert_eq!(run.want("notified"), "true", "{name}: the policy approved it");
+        assert_eq!(
+            run.want("notified"),
+            "true",
+            "{name}: the policy approved it"
+        );
         assert_eq!(run.want("alive_after_notify"), "true", "{name}");
         assert!(run.line("prefers_dark").is_none(), "{name}: no portal");
     }
@@ -1020,7 +1047,10 @@ fn second_launch(wayland: bool) {
         .collect();
     assert!(!opens.is_empty());
     for o in &opens {
-        assert!(o.contains("code=Some(0)") && o.contains("mapped=true"), "{o}");
+        assert!(
+            o.contains("code=Some(0)") && o.contains("mapped=true"),
+            "{o}"
+        );
     }
     assert!(
         run.want("ipc_windows_in_pid").ends_with("windows=2"),
@@ -1060,7 +1090,12 @@ echo "second=$code ms=$(( (end-start)/1000000 ))"
 kill -CONT $first; kill $first; wait $first 2>/dev/null
 "#;
     let mut cmd = Command::new("xvfb-run");
-    for k in ["WAYLAND_DISPLAY", "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "GSK_RENDERER"] {
+    for k in [
+        "WAYLAND_DISPLAY",
+        "DISPLAY",
+        "HYPRLAND_INSTANCE_SIGNATURE",
+        "GSK_RENDERER",
+    ] {
         cmd.env_remove(k);
     }
     for (k, sub) in [

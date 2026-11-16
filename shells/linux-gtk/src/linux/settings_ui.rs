@@ -28,7 +28,9 @@ use std::rc::{Rc, Weak};
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
 use hermitty_config::edit::{self, Edit, EditError, Value};
-use hermitty_core::settings::{LayerValues, SettingRow, SettingsModel, ValueKind, ValueSource, Widget};
+use hermitty_core::settings::{
+    LayerValues, SettingRow, SettingsModel, ValueKind, ValueSource, Widget,
+};
 
 use super::app::App;
 use super::window::Shell;
@@ -440,7 +442,11 @@ impl Inner {
                 let list = r.widget == Widget::TextList;
                 e.connect_activate(move |e| {
                     let t = e.text().to_string();
-                    set(if list { parse_list(&t) } else { Value::String(t) });
+                    set(if list {
+                        parse_list(&t)
+                    } else {
+                        Value::String(t)
+                    });
                 });
                 e.upcast()
             }

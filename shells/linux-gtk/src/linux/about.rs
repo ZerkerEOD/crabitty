@@ -70,15 +70,11 @@ fn link(label: &str, uri: String, parent: &gtk4::Window) -> gtk4::Button {
             return;
         }
         let parent = parent.upgrade();
-        gtk4::UriLauncher::new(&uri).launch(
-            parent.as_ref(),
-            None::<&gio::Cancellable>,
-            |res| {
-                if let Err(e) = res {
-                    eprintln!("{}: cannot open the link: {e}", hermitty_brand::BINARY_NAME);
-                }
-            },
-        );
+        gtk4::UriLauncher::new(&uri).launch(parent.as_ref(), None::<&gio::Cancellable>, |res| {
+            if let Err(e) = res {
+                eprintln!("{}: cannot open the link: {e}", hermitty_brand::BINARY_NAME);
+            }
+        });
     });
     b
 }

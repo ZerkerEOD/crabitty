@@ -51,31 +51,35 @@ pub(crate) fn scheme_of(v: &glib::Variant) -> Option<u32> {
 /// thread with every known value (`None` = no preference). Returns at
 /// once; a missing bus or portal reports nothing.
 pub(crate) fn follow(report: Rc<dyn Fn(Option<bool>)>) {
-    gio::bus_get(gio::BusType::Session, None::<&gio::Cancellable>, move |res| {
-        let Ok(conn) = res else { return };
-        let r = report.clone();
-        // Kept for the process lifetime (the subscription holds the
-        // connection).
-        let sub = conn.subscribe_to_signal(
-            Some(NAME),
-            Some(IFACE),
-            Some("SettingChanged"),
-            Some(PATH),
-            Some(NAMESPACE),
-            gio::DBusSignalFlags::NONE,
-            move |sig: gio::DBusSignalRef<'_>| {
-                let params = sig.parameters;
-                let key = params.try_child_value(1).and_then(|k| k.get::<String>());
-                if key.as_deref() == Some(KEY)
-                    && let Some(s) = params.try_child_value(2).as_ref().and_then(scheme_of)
-                {
-                    r(prefers_dark(s));
-                }
-            },
-        );
-        SUBSCRIPTION.with(|s| *s.borrow_mut() = Some(sub));
-        read(&conn, "ReadOne", report);
-    });
+    gio::bus_get(
+        gio::BusType::Session,
+        None::<&gio::Cancellable>,
+        move |res| {
+            let Ok(conn) = res else { return };
+            let r = report.clone();
+            // Kept for the process lifetime (the subscription holds the
+            // connection).
+            let sub = conn.subscribe_to_signal(
+                Some(NAME),
+                Some(IFACE),
+                Some("SettingChanged"),
+                Some(PATH),
+                Some(NAMESPACE),
+                gio::DBusSignalFlags::NONE,
+                move |sig: gio::DBusSignalRef<'_>| {
+                    let params = sig.parameters;
+                    let key = params.try_child_value(1).and_then(|k| k.get::<String>());
+                    if key.as_deref() == Some(KEY)
+                        && let Some(s) = params.try_child_value(2).as_ref().and_then(scheme_of)
+                    {
+                        r(prefers_dark(s));
+                    }
+                },
+            );
+            SUBSCRIPTION.with(|s| *s.borrow_mut() = Some(sub));
+            read(&conn, "ReadOne", report);
+        },
+    );
 }
 
 thread_local! {

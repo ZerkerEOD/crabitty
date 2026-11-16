@@ -115,9 +115,7 @@ pub(crate) fn accel_of(chord: &str) -> Option<String> {
         k if k.len() > 1 && k.starts_with('f') && k[1..].parse::<u8>().is_ok() => {
             format!("F{}", &k[1..])
         }
-        k if k.chars().count() == 1 && k.chars().all(|c| c.is_ascii_alphanumeric()) => {
-            k.to_owned()
-        }
+        k if k.chars().count() == 1 && k.chars().all(|c| c.is_ascii_alphanumeric()) => k.to_owned(),
         _ => return None,
     };
     out.push_str(&key);
@@ -199,7 +197,10 @@ mod tests {
 
     #[test]
     fn chords_become_gtk_accelerators() {
-        assert_eq!(accel_of("Ctrl+Shift+C").as_deref(), Some("<Control><Shift>c"));
+        assert_eq!(
+            accel_of("Ctrl+Shift+C").as_deref(),
+            Some("<Control><Shift>c")
+        );
         assert_eq!(accel_of("Ctrl+,").as_deref(), Some("<Control>comma"));
         assert_eq!(accel_of("Ctrl++").as_deref(), Some("<Control>plus"));
         assert_eq!(accel_of("F11").as_deref(), Some("F11"));
