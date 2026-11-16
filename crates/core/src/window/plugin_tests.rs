@@ -315,7 +315,13 @@ fn plugin_confirm_names_the_plugin_and_answers_through_the_bridge() {
     assert_eq!(asked.detail, "Delete host?\n\nprod-db");
     w.answer_prompt(&mut host, id, true);
     assert_eq!(fake.log(), [format!("ui {PLUGIN} Confirmed(9, true)")]);
+    // A question still open when the window closes is answered Cancelled.
+    w.plugin_confirm(&mut host, PLUGIN, 10, &req);
     w.shutdown();
+    assert_eq!(
+        fake.log().last().cloned(),
+        Some(format!("ui {PLUGIN} Cancelled(10)"))
+    );
 }
 
 #[test]

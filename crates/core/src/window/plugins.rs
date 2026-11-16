@@ -141,6 +141,21 @@ impl TerminalWindow {
 
     /// Leaves the process's plugin routing (the window closes).
     pub(super) fn plugins_shutdown(&mut self) {
+        // A plugin's question still open in this window is answered
+        // `Cancelled`: the window that would show the answer is gone.
+        let open: Vec<(String, u64)> = self
+            .closes
+            .values()
+            .filter_map(|p| match p {
+                Pending::PluginConfirm { plugin, prompt } => Some((plugin.clone(), *prompt)),
+                _ => None,
+            })
+            .collect();
+        self.closes
+            .retain(|_, p| !matches!(p, Pending::PluginConfirm { .. }));
+        for (plugin, prompt) in open {
+            self.plugin_ui_event(&plugin, UiEvent::Cancelled(prompt));
+        }
         if self.plugin.registered {
             self.plugin.registered = false;
             self.process.plugin_window_closed(self.id);
