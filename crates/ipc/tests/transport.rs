@@ -294,10 +294,19 @@ fn no_instance_cases() {
     // file): connection refused.
     drop(UnixListener::bind(&rt.endpoint).unwrap());
     assert!(rt.endpoint.exists());
-    assert!(matches!(
-        connect_at(&rt.endpoint, &open_request(), APP),
-        Err(IpcError::NoInstance)
-    ));
+    // Other tests of this process start helper processes: between their
+    // fork and exec a child holds a copy of the listener just dropped, and
+    // for that moment the socket still accepts. Wait for it to pass.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match connect_at(&rt.endpoint, &open_request(), APP) {
+            Err(IpcError::NoInstance) => break,
+            other if std::time::Instant::now() >= deadline => {
+                panic!("a stale socket is no instance, got {other:?}")
+            }
+            _ => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
 }
 
 #[test]
