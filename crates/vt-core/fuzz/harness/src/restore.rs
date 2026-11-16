@@ -17,8 +17,8 @@ use hermitty_vt_core::grid::{
 use hermitty_vt_core::input::{KittyKeyboardFlags, MouseEncoding, MouseTracking};
 use hermitty_vt_core::parser::ParserMode;
 use hermitty_vt_core::snapshot::{
-    SAVED_STATE_VERSION, SaveOptions, SavedCharsets, SavedCursor, SavedGrid, SavedLastPrint,
-    SavedState,
+    SAVED_STATE_VERSION, SaveOptions, SavedCharsets, SavedCursor, SavedGrid, SavedImage,
+    SavedImageData, SavedImages, SavedLastPrint, SavedPlacement, SavedState, SavedUpload,
 };
 use hermitty_vt_core::term::{Charset, CursorShape, WorkingDirectory};
 use hermitty_vt_core::{CONFORMANCE_REV, Config, Mode, Screen, Size, Terminal};
@@ -390,6 +390,87 @@ pub fn decode(r: &mut Reader<'_>) -> SavedState {
         parser_discarding: r.bool(),
         // Read last so the bytes earlier fields consume are unchanged.
         special_color_overrides: [(); 5].map(|()| r.bool().then(|| rgb(r))),
+        // Images after everything older inputs already decode.
+        images: images(r, size),
+    }
+}
+
+/// Mostly plausible saved images (inline-images spec 7.5).
+fn images(r: &mut Reader<'_>, size: Size) -> SavedImages {
+    let n = usize::from(r.u8() % 4);
+    let images: Vec<SavedImage> = (0..n)
+        .map(|_| {
+            let (w, h) = (1 + r.below(6), 1 + r.below(6));
+            let data = match r.u8() % 5 {
+                0 => SavedImageData::Failed,
+                1 => SavedImageData::Decoded(vec![r.u8(); (w * h * 4) as usize]),
+                2 => SavedImageData::Encoded {
+                    format: 24,
+                    zlib: false,
+                    bytes: vec![r.u8(); (w * h * 3) as usize],
+                },
+                3 => SavedImageData::Encoded {
+                    format: [24, 32, 100, 7][r.below(4) as usize],
+                    zlib: r.bool(),
+                    bytes: {
+                        let n = usize::from(r.u8() % 40);
+                        r.take(n).to_vec()
+                    },
+                },
+                _ => SavedImageData::Decoded({
+                    let n = usize::from(r.u8());
+                    r.take(n).to_vec()
+                }),
+            };
+            SavedImage {
+                id: r.below(4),
+                number: r.below(3),
+                width: w,
+                height: h,
+                data,
+                last_use: u64::from(r.u8()),
+            }
+        })
+        .collect();
+    let placement = |r: &mut Reader<'_>| SavedPlacement {
+        image: r.below(n as u32 + 1),
+        id: r.below(3),
+        row: i64::from(r.u8() as i8) % i64::from(size.rows.max(1) + 4),
+        col: small(r, u32::from(size.cols.max(1)) + 1),
+        cols: 1 + r.below(4) as u16,
+        rows: 1 + r.below(4) as u16,
+        clip_top: r.below(2) as u16,
+        clip_bottom: r.below(2) as u16,
+        dest: [r.below(8), r.below(8), 1 + r.below(30), 1 + r.below(30)],
+        cell: (r.below(12) as u16, 1 + r.below(20) as u16),
+        src: [0, 0, 1 + r.below(3), 1 + r.below(3)],
+        z: i32::from(r.u8() as i8),
+        seq: u64::from(r.u8() % 8),
+    };
+    let n0 = r.u8() % 4;
+    let p0 = (0..n0).map(|_| placement(r)).collect();
+    let n1 = r.u8() % 3;
+    let p1 = (0..n1).map(|_| placement(r)).collect();
+    let upload = r.bool().then(|| SavedUpload {
+        control: [&b"a=T,f=24,s=1,v=1,m=1"[..], b"a=q,m=1", b"a=d", b"i=x"][r.below(4) as usize]
+            .to_vec(),
+        bytes: {
+            let n = usize::from(r.u8() % 8);
+            r.take(n).to_vec()
+        },
+        carry: {
+            let n = usize::from(r.u8() % 5);
+            r.take(n).to_vec()
+        },
+        padded: r.bool(),
+        error: r.bool().then(|| "EINVAL:invalid base64 data".to_owned()),
+    });
+    SavedImages {
+        images,
+        placements: [p0, p1],
+        upload,
+        tick: u64::from(r.u8()),
+        seq: u64::from(r.u8() % 10),
     }
 }
 
