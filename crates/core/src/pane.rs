@@ -40,6 +40,8 @@ use hermitty_pty::{Command, ExitStatus, PtyControl, WinSize};
 use hermitty_vt_core::Terminal;
 use hermitty_vt_core::config::EngineRole;
 
+use hermitty_session_proto::records::Record;
+
 use crate::{CoreError, Waker};
 
 /// Bytes read and parsed per lock (renderer spec section 4.2).
@@ -242,6 +244,14 @@ pub struct PaneInput {
     seen_output: bool,
     /// Inline-image decode jobs (`crate::images`).
     images: crate::images::ImageGlue,
+    /// The record ring of a streamed pane (remote-sessions spec 6.5).
+    stream: Option<Arc<crate::stream::StreamTap>>,
+    /// Parsing panicked: the pane reported [`PaneEvent::Failed`] and
+    /// discards further output.
+    failed: bool,
+    /// Tests: a chunk containing this byte panics under the terminal lock.
+    #[cfg(test)]
+    panic_on: Option<u8>,
 }
 
 impl std::fmt::Debug for PaneInput {
@@ -253,8 +263,19 @@ impl std::fmt::Debug for PaneInput {
 impl PaneInput {
     /// Parses `bytes` (callers pass at most [`READ_CHUNK`] at a time),
     /// forwards replies and events, and wakes the UI thread.
+    ///
+    /// A streamed pane appends each chunk as a `Data` record, then any
+    /// stalled-upload abort as `ImageUploadAborted` and, every
+    /// [`DIGEST_EVERY`](crate::stream::DIGEST_EVERY) bytes, a `Digest`, all
+    /// in the lock hold that advances the engine (spec 6.5, 6.6).
+    ///
+    /// A panic while parsing is caught here: the pane posts
+    /// [`PaneEvent::Failed`] once and discards all later output (the
+    /// source keeps being drained, so its program never blocks on a full
+    /// terminal). Other panes and the process are unaffected; the terminal
+    /// lock, poisoned by the panic, is recovered by every user.
     pub fn feed(&mut self, bytes: &[u8]) {
-        if bytes.is_empty() {
+        if bytes.is_empty() || self.failed {
             return;
         }
         if !self.seen_output {
@@ -262,41 +283,90 @@ impl PaneInput {
             crate::trace::mark_once("first_pty_output");
         }
         for chunk in bytes.chunks(READ_CHUNK) {
-            let tapped = self.shared.tap.active();
-            if tapped {
-                self.shared.tap.record(chunk);
-            }
-            let lines = {
-                let mut t = lock(&self.terminal);
-                t.advance(chunk);
-                t.take_replies(&mut self.reply_buf);
-                self.event_buf.extend(t.drain_events());
-                self.images.after_advance(&mut t);
-                if tapped {
-                    self.shared.tap.collect(&t)
-                } else {
-                    (Vec::new(), 0)
-                }
-            };
-            self.shared.tap.deliver(&lines);
-            self.images.dispatch();
-            // Set after parsing, so a frame that sees the flag shows output.
-            self.shared.had_output.store(true, Ordering::Release);
-            if !self.reply_buf.is_empty() {
-                (self.replies)(std::mem::take(&mut self.reply_buf));
-            }
-            for e in self.event_buf.drain(..) {
-                let _ = self.events.send(PaneEvent::Engine(e));
-            }
-            self.shared.dirty.store(true, Ordering::Release);
-            self.wake();
-            // Let a waiting UI thread take the lock first.
-            let mut spins = 0;
-            while self.shared.ui_waiting.load(Ordering::Acquire) > 0 && spins < 1000 {
-                std::thread::yield_now();
-                spins += 1;
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.feed_chunk(chunk);
+            }));
+            if let Err(payload) = r {
+                self.failed = true;
+                self.reply_buf.clear();
+                self.event_buf.clear();
+                self.post(PaneEvent::Failed(panic_message(payload.as_ref())));
+                return;
             }
         }
+    }
+
+    fn feed_chunk(&mut self, chunk: &[u8]) {
+        let tapped = self.shared.tap.active();
+        if tapped {
+            self.shared.tap.record(chunk);
+        }
+        let lines = {
+            let mut t = lock(&self.terminal);
+            if let Some(s) = &self.stream {
+                s.append(&Record::Data(chunk));
+            }
+            #[cfg(test)]
+            if let Some(b) = self.panic_on
+                && chunk.contains(&b)
+            {
+                panic!("injected parser panic");
+            }
+            t.advance(chunk);
+            t.take_replies(&mut self.reply_buf);
+            self.event_buf.extend(t.drain_events());
+            let aborted = self.images.after_advance(&mut t);
+            if let Some(s) = &self.stream {
+                if aborted {
+                    s.append(&Record::ImageUploadAborted);
+                }
+                if s.digest_due() {
+                    s.append(&Record::Digest(t.digest()));
+                }
+            }
+            if tapped {
+                self.shared.tap.collect(&t)
+            } else {
+                (Vec::new(), 0)
+            }
+        };
+        self.shared.tap.deliver(&lines);
+        self.images.dispatch();
+        // Set after parsing, so a frame that sees the flag shows output.
+        self.shared.had_output.store(true, Ordering::Release);
+        if !self.reply_buf.is_empty() {
+            (self.replies)(std::mem::take(&mut self.reply_buf));
+        }
+        for e in self.event_buf.drain(..) {
+            let _ = self.events.send(PaneEvent::Engine(e));
+        }
+        self.shared.dirty.store(true, Ordering::Release);
+        self.wake();
+        // Let a waiting UI thread take the lock first.
+        let mut spins = 0;
+        while self.shared.ui_waiting.load(Ordering::Acquire) > 0 && spins < 1000 {
+            std::thread::yield_now();
+            spins += 1;
+        }
+    }
+
+    /// Whether parsing panicked and the pane failed (see
+    /// [`feed`](Self::feed)).
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+
+    /// Makes a chunk containing `byte` panic under the terminal lock
+    /// (tests of the panic isolation).
+    #[cfg(test)]
+    pub(crate) fn inject_panic_on(&mut self, byte: u8) {
+        self.panic_on = Some(byte);
+    }
+
+    /// Shortens the stalled-upload timeout (tests).
+    #[cfg(test)]
+    pub(crate) fn set_upload_stall(&mut self, stall: Duration) {
+        self.images.set_stall(stall);
     }
 
     /// Reports that the source ended: no more bytes will come.
@@ -316,6 +386,18 @@ impl PaneInput {
             self.waker.wake();
         }
     }
+}
+
+/// The text of a caught panic, for [`PaneEvent::Failed`]: its message
+/// when it has one (control characters removed, at most 256 characters).
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    let what = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("unknown");
+    let clean: String = what.chars().filter(|c| !c.is_control()).take(256).collect();
+    format!("the pane's parser failed: {clean}")
 }
 
 /// The direct PTY source.
@@ -375,6 +457,8 @@ pub struct Pane {
     waker: Arc<dyn Waker>,
     relay: Arc<RelayWaker>,
     launch: PaneLaunch,
+    /// The record ring of a streamed pane.
+    stream: Option<Arc<crate::stream::StreamTap>>,
 }
 
 /// How a pane was started: its profile and whether shell integration was
@@ -464,6 +548,14 @@ impl Pane {
     /// Called as early as possible during startup, in parallel with
     /// toolkit initialisation (renderer spec section 12).
     pub fn spawn_local(options: PaneOptions, waker: Arc<dyn Waker>) -> Result<Self, CoreError> {
+        Self::spawn_pty(options, waker, None)
+    }
+
+    fn spawn_pty(
+        options: PaneOptions,
+        waker: Arc<dyn Waker>,
+        stream: Option<Arc<crate::stream::StreamTap>>,
+    ) -> Result<Self, CoreError> {
         let mut engine = options.engine;
         engine.size = hermitty_vt_core::Size::new(options.size.cols, options.size.rows);
         engine.role = EngineRole::Owner;
@@ -487,17 +579,24 @@ impl Pane {
             shared: shared.clone(),
             pid: child.id(),
         });
-        let (pane, mut input) = Self::assemble(terminal, source.clone(), shared.clone(), waker, {
-            let shared = shared.clone();
-            let tx = Mutex::new(tx);
-            Box::new(move |bytes: Vec<u8>| {
-                if shared.queued.load(Ordering::Acquire) > MAX_QUEUED_REPLY_BYTES {
-                    return;
-                }
-                shared.queued.fetch_add(bytes.len(), Ordering::AcqRel);
-                let _ = lock(&tx).send(bytes);
-            })
-        });
+        let (pane, mut input) = Self::assemble(
+            terminal,
+            source.clone(),
+            shared.clone(),
+            waker,
+            {
+                let shared = shared.clone();
+                let tx = Mutex::new(tx);
+                Box::new(move |bytes: Vec<u8>| {
+                    if shared.queued.load(Ordering::Acquire) > MAX_QUEUED_REPLY_BYTES {
+                        return;
+                    }
+                    shared.queued.fetch_add(bytes.len(), Ordering::AcqRel);
+                    let _ = lock(&tx).send(bytes);
+                })
+            },
+            stream,
+        );
 
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
             std::thread::Builder::new()
@@ -639,6 +738,31 @@ impl Pane {
             Arc::new(Shared::default()),
             waker,
             replies,
+            None,
+        )
+    }
+
+    /// [`Pane::from_source`] with a record ring: every engine change made
+    /// through the returned [`PaneInput`] and the pane's recorded methods
+    /// is appended to it (spec 6.5). The daemon's own panes use
+    /// [`Pane::spawn_streamed`]; this serves other sources and tests.
+    pub fn from_source_streamed(
+        terminal: Terminal,
+        source: Arc<dyn PaneSource>,
+        waker: Arc<dyn Waker>,
+        ring: crate::stream::RingConfig,
+    ) -> (Self, PaneInput) {
+        let replies = {
+            let s = source.clone();
+            Box::new(move |b: Vec<u8>| s.write(b))
+        };
+        Self::assemble(
+            terminal,
+            source,
+            Arc::new(Shared::default()),
+            waker,
+            replies,
+            Some(Arc::new(crate::stream::StreamTap::new(ring))),
         )
     }
 
@@ -648,6 +772,7 @@ impl Pane {
         shared: Arc<Shared>,
         waker: Arc<dyn Waker>,
         replies: Box<dyn FnMut(Vec<u8>) + Send>,
+        stream: Option<Arc<crate::stream::StreamTap>>,
     ) -> (Self, PaneInput) {
         let relay = Arc::new(RelayWaker(Mutex::new(waker)));
         let waker: Arc<dyn Waker> = relay.clone();
@@ -677,6 +802,10 @@ impl Pane {
             event_buf: Vec::new(),
             seen_output: false,
             images,
+            stream: stream.clone(),
+            failed: false,
+            #[cfg(test)]
+            panic_on: None,
         };
         (
             Self {
@@ -687,6 +816,7 @@ impl Pane {
                 waker,
                 relay,
                 launch: PaneLaunch::default(),
+                stream,
             },
             input,
         )
@@ -721,30 +851,32 @@ impl Pane {
 
     /// A local pane whose engine changes are also appended, as records of
     /// the remote-sessions stream (spec 6.5), to an output ring under the
-    /// same terminal-lock hold: the daemon's panes.
-    ///
-    /// WP-0 skeleton: refused with [`CoreError::Unimplemented`]; WP-PANE
-    /// implements it.
+    /// same terminal-lock hold: the daemon's panes. Threads, flow and the
+    /// engine role are those of [`Pane::spawn_local`]. Resize such a pane
+    /// with [`Pane::resize_recorded`] only: an engine change made through
+    /// [`Pane::lock`] is not recorded and would make mirrors diverge.
     pub fn spawn_streamed(
         options: PaneOptions,
         waker: Arc<dyn Waker>,
         ring: crate::stream::RingConfig,
     ) -> Result<Self, CoreError> {
-        let _ = (options, waker, ring);
-        Err(CoreError::Unimplemented("streamed panes (WP-PANE)"))
+        Self::spawn_pty(
+            options,
+            waker,
+            Some(Arc::new(crate::stream::StreamTap::new(ring))),
+        )
     }
 
     /// The pane's record ring, when it was spawned streamed.
-    ///
-    /// WP-0 skeleton: always `None` (WP-PANE).
     pub fn stream(&self) -> Option<&Arc<crate::stream::StreamTap>> {
-        None
+        self.stream.as_ref()
     }
 
     /// The engine's state, its state-affecting parameters and the stream
-    /// position it reflects, all under one lock hold (spec 6.5).
-    ///
-    /// WP-0 skeleton: the position is always 0 (no ring yet; WP-PANE).
+    /// position it reflects, all under one lock hold (spec 6.5): replaying
+    /// the ring's records from that position onto a restore of the state
+    /// gives the engine's later states exactly. The position is 0 for a
+    /// pane that is not streamed.
     pub fn snapshot(
         &self,
         options: &hermitty_vt_core::snapshot::SaveOptions,
@@ -754,31 +886,53 @@ impl Pane {
         u64,
     ) {
         let t = self.lock();
-        (t.save_state(options), t.engine_params(), 0)
+        let seq = self.stream.as_ref().map_or(0, |s| s.head());
+        (t.save_state(options), t.engine_params(), seq)
     }
 
-    /// Resizes the engine and sets its cell pixels, appends `Resized` and
-    /// `Digest` records under the same lock hold, then resizes the PTY
-    /// (spec 6.5, 6.6).
-    ///
-    /// WP-0 skeleton: resizes engine and PTY without records (WP-PANE).
+    /// Resizes the engine and sets its cell pixels (the pixel size divided
+    /// by the cells; 0 when unknown), appends `Resized` (the size the
+    /// engine adopted, after its clamping) and `Digest` records under the
+    /// same lock hold, then resizes the PTY (spec 6.5, 6.6). On a pane
+    /// that is not streamed: the engine and PTY resize alone.
     pub fn resize_recorded(&self, size: WinSize) {
         {
             let mut t = self.lock();
             t.resize(hermitty_vt_core::Size::new(size.cols, size.rows));
             let cell = |px: u16, n: u16| px.checked_div(n).unwrap_or(0);
-            t.set_cell_pixels(
+            let (cell_w, cell_h) = (
                 cell(size.pixel_width, size.cols),
                 cell(size.pixel_height, size.rows),
             );
+            t.set_cell_pixels(cell_w, cell_h);
+            if let Some(s) = &self.stream {
+                let adopted = t.size();
+                s.append(&Record::Resized {
+                    cols: adopted.cols,
+                    rows: adopted.rows,
+                    cell_w,
+                    cell_h,
+                });
+                s.append(&Record::Digest(t.digest()));
+            }
         }
         self.resize(size);
     }
 
-    /// Appends a `Digest` record of the engine now (spec 6.6).
-    ///
-    /// WP-0 skeleton: does nothing (WP-PANE).
-    pub fn append_digest(&self) {}
+    /// Appends a `Digest` record of the engine now (spec 6.6; a client's
+    /// request). Does nothing on a pane that is not streamed.
+    pub fn append_digest(&self) {
+        if let Some(s) = &self.stream {
+            let t = self.lock();
+            s.append(&Record::Digest(t.digest()));
+        }
+    }
+
+    /// Whether the window decides this pane's grid size
+    /// ([`PaneSource::owns_geometry`]).
+    pub fn owns_geometry(&self) -> bool {
+        self.source.owns_geometry()
+    }
 
     /// The next event, if any. Never blocks.
     pub fn try_event(&self) -> Option<PaneEvent> {
@@ -988,5 +1142,541 @@ mod tests {
             Pane::from_source(term, sink.clone(), Arc::new(CountingWaker::default()));
         input.feed(b"\x1b[c\x1b[6n");
         assert!(lock(&sink.0).is_empty());
+    }
+
+    // ------------------------------------------------ streamed panes (WP-PANE)
+
+    use crate::stream::tests::split;
+    use crate::stream::{MIN_RING_BYTES, Overwritten, RingConfig};
+    use hermitty_session_proto::records::{
+        TAG_DATA, TAG_DIGEST, TAG_IMAGE_UPLOAD_ABORTED, TAG_RESIZED,
+    };
+    use hermitty_vt_core::graphics::{DecodeJob, ImagePixels, ImageState};
+    use hermitty_vt_core::snapshot::{SaveOptions, SavedState};
+
+    const FULL: SaveOptions = SaveOptions { history_rows: None };
+
+    fn daemon_config(cols: u16, rows: u16) -> hermitty_vt_core::Config {
+        let mut c = hermitty_vt_core::Config {
+            size: hermitty_vt_core::Size::new(cols, rows),
+            cell_pixels: (8, 16),
+            ..Default::default()
+        };
+        c.limits.scrollback_rows = 100;
+        c
+    }
+
+    fn streamed(cols: u16, rows: u16, ring: RingConfig) -> (Pane, PaneInput) {
+        Pane::from_source_streamed(
+            Terminal::new(daemon_config(cols, rows)),
+            Arc::new(Sink::default()),
+            Arc::new(CountingWaker::default()),
+            ring,
+        )
+    }
+
+    fn win(cols: u16, rows: u16, cell_w: u16, cell_h: u16) -> WinSize {
+        WinSize {
+            cols,
+            rows,
+            pixel_width: cols * cell_w,
+            pixel_height: rows * cell_h,
+        }
+    }
+
+    /// A client's mirror as spec 6.5 byte mode describes it: a restore of
+    /// the snapshot with the daemon's engine parameters and the mirror
+    /// role, then every record applied in order; images decoded by its own
+    /// (here synchronous) decoder.
+    struct Replay {
+        t: Terminal,
+        seq: u64,
+        digests: usize,
+        aborts: usize,
+        budget: Arc<hermitty_image::Budget>,
+    }
+
+    impl Replay {
+        fn new((state, params, seq): (SavedState, hermitty_vt_core::EngineParams, u64)) -> Self {
+            let (config, adopted) = hermitty_vt_core::Config {
+                role: EngineRole::Mirror,
+                ..Default::default()
+            }
+            .with_engine_params(&params);
+            assert!(adopted, "the daemon's parameters are within the defaults");
+            let mut r = Self {
+                t: Terminal::restore_state(&state, config).expect("restore"),
+                seq,
+                digests: 0,
+                aborts: 0,
+                budget: hermitty_image::Budget::new(1 << 30),
+            };
+            r.decode();
+            r
+        }
+
+        fn decode(&mut self) {
+            let mut jobs: Vec<DecodeJob> = Vec::new();
+            self.t.take_image_decodes(&mut jobs);
+            for j in jobs {
+                let result =
+                    hermitty_image::decode(&j, &self.budget).map(|p| -> Arc<dyn ImagePixels> { p });
+                self.t.finish_image_decode(j.key, result);
+            }
+        }
+
+        fn apply(&mut self, buf: &[u8]) {
+            for (_, tag, p) in split(buf) {
+                match tag {
+                    TAG_DATA => {
+                        self.t.advance(&p);
+                        self.decode();
+                    }
+                    TAG_RESIZED => {
+                        let v = |i: usize| u16::from_le_bytes([p[i], p[i + 1]]);
+                        self.t.resize(hermitty_vt_core::Size::new(v(0), v(2)));
+                        self.t.set_cell_pixels(v(4), v(6));
+                    }
+                    TAG_DIGEST => {
+                        let d = u64::from_le_bytes(p[..8].try_into().unwrap());
+                        assert_eq!(self.t.digest(), d, "digest at record {}", self.digests);
+                        self.digests += 1;
+                    }
+                    TAG_IMAGE_UPLOAD_ABORTED => {
+                        self.t.abort_image_upload();
+                        self.aborts += 1;
+                    }
+                    t => panic!("tag {t}"),
+                }
+            }
+            self.seq += buf.len() as u64;
+        }
+
+        /// Applies the records up to `seq` (a record boundary).
+        fn catch_up(&mut self, pane: &Pane, seq: u64) {
+            let max = usize::try_from(seq - self.seq).unwrap();
+            if max > 0 {
+                let recs = pane.stream().unwrap().read_from(self.seq, max).unwrap();
+                self.apply(&recs);
+            }
+            assert_eq!(self.seq, seq);
+        }
+    }
+
+    /// Waits until the daemon pane's image decodes finished (decode
+    /// completions are not records: each side decodes for itself).
+    fn wait_decoded(pane: &Pane) {
+        for _ in 0..2000 {
+            if pane.lock().images().all(|i| i.state != ImageState::Pending) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("decodes did not finish");
+    }
+
+    /// The daemon's state now equals the mirror's after replaying to the
+    /// snapshot's position: compared whole (with all history, which is
+    /// canonical: vt-core spec 8) and as its printed form, byte for byte.
+    fn check(pane: &Pane, replay: &mut Replay) {
+        wait_decoded(pane);
+        let (state, _, seq) = pane.snapshot(&FULL);
+        replay.catch_up(pane, seq);
+        let mine = replay.t.save_state(&FULL);
+        assert_eq!(format!("{mine:?}"), format!("{state:?}"), "at seq {seq}");
+        assert!(mine == state);
+    }
+
+    fn tags(pane: &Pane, from: u64) -> Vec<u8> {
+        let s = pane.stream().unwrap();
+        split(&s.read_from(from, usize::MAX).unwrap())
+            .into_iter()
+            .map(|r| r.1)
+            .collect()
+    }
+
+    #[test]
+    fn replayed_records_reproduce_the_saved_state_at_every_digest() {
+        let (pane, mut input) = streamed(20, 6, RingConfig::default());
+        assert!(pane.stream().is_some());
+        assert!(pane.owns_geometry());
+        input.feed(b"\x1b]2;title\x07before the snapshot\r\n");
+        let mut replay = Replay::new(pane.snapshot(&FULL));
+        assert_eq!(replay.seq, pane.stream().unwrap().head());
+        assert!(replay.seq > 0);
+
+        // Text, colours, links and history.
+        for i in 0..40 {
+            input.feed(
+                format!(
+                    "\x1b[3{}mline {i}\x1b[m \x1b]8;;https://e.x/{i}\x07link\x1b]8;;\x07\r\n",
+                    i % 8
+                )
+                .as_bytes(),
+            );
+        }
+        check(&pane, &mut replay);
+
+        // Resizes: grid and cell pixels in one record, then a digest.
+        let at = pane.stream().unwrap().head();
+        pane.resize_recorded(win(30, 8, 8, 16));
+        assert_eq!(tags(&pane, at), [TAG_RESIZED, TAG_DIGEST]);
+        check(&pane, &mut replay);
+        input.feed("wide 日本語 text that wraps over the edge\r\n".as_bytes());
+        // Narrower and shorter: reflow, rows into history.
+        pane.resize_recorded(win(12, 4, 10, 20));
+        check(&pane, &mut replay);
+        // Taller again: rows come back from history.
+        pane.resize_recorded(win(12, 9, 10, 20));
+        check(&pane, &mut replay);
+        // Only the cell size changes: still a record (spec 6.5).
+        let at = pane.stream().unwrap().head();
+        pane.resize_recorded(win(12, 9, 9, 18));
+        let recs = split(&pane.stream().unwrap().read_from(at, usize::MAX).unwrap());
+        assert_eq!(recs[0].2, [12, 0, 9, 0, 9, 0, 18, 0]);
+        assert_eq!(pane.lock().engine_params().cell_pixels, (9, 18));
+        check(&pane, &mut replay);
+        // A size beyond the engine's maxima is recorded as adopted.
+        pane.resize_recorded(win(0, 0, 0, 0));
+        let adopted = pane.lock().size();
+        check(&pane, &mut replay);
+        assert_eq!(replay.t.size(), adopted);
+        pane.resize_recorded(win(16, 6, 8, 16));
+
+        // An image transmitted and placed, then a client's digest request.
+        input.feed(b"\x1b_Ga=T,i=1,f=32,s=1,v=1;AQID/w==\x1b\\after image\r\n");
+        let at = pane.stream().unwrap().head();
+        pane.append_digest();
+        assert_eq!(tags(&pane, at), [TAG_DIGEST]);
+        check(&pane, &mut replay);
+        assert_eq!(replay.t.images().count(), 1);
+
+        // A stalled chunked upload: the daemon's timer aborts it and the
+        // abort is a record at the exact point (spec 5.8).
+        input.set_upload_stall(Duration::ZERO);
+        input.feed(b"\x1b_Gi=2,f=32,s=1,v=1,m=1;AQID\x1b\\");
+        assert!(pane.lock().image_upload_in_progress());
+        check(&pane, &mut replay);
+        assert!(replay.t.image_upload_in_progress());
+        std::thread::sleep(Duration::from_millis(5));
+        let at = pane.stream().unwrap().head();
+        input.feed(b"x");
+        assert_eq!(tags(&pane, at), [TAG_DATA, TAG_IMAGE_UPLOAD_ABORTED]);
+        assert!(!pane.lock().image_upload_in_progress());
+        check(&pane, &mut replay);
+        assert_eq!(replay.aborts, 1);
+        assert!(!replay.t.image_upload_in_progress());
+        // The rest of the aborted upload starts an anonymous one.
+        input.feed(b"\x1b_Gm=0;/w==\x1b\\done\r\n");
+        input.set_upload_stall(crate::images::UPLOAD_STALL);
+        check(&pane, &mut replay);
+
+        // The alternate screen, resized while active.
+        input.feed(b"\x1b[?1049h\x1b[2J\x1b[Halt screen");
+        pane.resize_recorded(win(18, 5, 8, 16));
+        input.feed(b" more\x1b[?1049l");
+        check(&pane, &mut replay);
+
+        // A sequence split between chunks: the snapshot carries the parser
+        // tail.
+        input.feed(b"\x1b[3");
+        check(&pane, &mut replay);
+        input.feed(b"1mred\x1b[m\r\n");
+        check(&pane, &mut replay);
+
+        // More than a mebibyte of output: a digest every mebibyte.
+        let before = replay.digests;
+        let line = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd\r\n";
+        let block: Vec<u8> = line.iter().copied().cycle().take(READ_CHUNK).collect();
+        for _ in 0..20 {
+            input.feed(&block);
+        }
+        check(&pane, &mut replay);
+        assert_eq!(
+            replay.digests,
+            before + 1,
+            "20 × 64 KiB: one automatic digest"
+        );
+    }
+
+    #[test]
+    fn a_full_ring_tells_the_reader_to_resynchronise_and_never_waits() {
+        let (pane, mut input) = streamed(20, 6, RingConfig { bytes: 0 });
+        let ring = pane.stream().unwrap().clone();
+        assert_eq!(ring.config().bytes, MIN_RING_BYTES);
+        let mut stale = Replay::new(pane.snapshot(&FULL));
+        assert_eq!(stale.seq, 0);
+        // Nobody reads: the producer is never held up.
+        let block = vec![b'y'; 1000];
+        for i in 0..2000 {
+            input.feed(&block);
+            if i % 100 == 0 {
+                pane.resize_recorded(win(20 + (i / 100) % 3, 6, 8, 16));
+            }
+        }
+        let oldest = ring.oldest();
+        assert!(oldest > 0);
+        assert!(ring.head() - oldest <= MIN_RING_BYTES as u64);
+        assert_eq!(
+            ring.read_from(stale.seq, 1 << 20),
+            Err(Overwritten { oldest })
+        );
+        // The reader resynchronises from a fresh snapshot and follows the
+        // stream from its position on.
+        stale = Replay::new(pane.snapshot(&FULL));
+        assert_eq!(stale.seq, ring.head());
+        input.feed(b"\r\nafter the resync\r\n");
+        pane.resize_recorded(win(25, 7, 8, 16));
+        check(&pane, &mut stale);
+        assert_eq!(stale.digests, 1);
+    }
+
+    #[test]
+    fn snapshots_name_their_exact_position_under_a_concurrent_flood() {
+        let (pane, mut input) = streamed(
+            24,
+            6,
+            RingConfig {
+                bytes: crate::stream::MAX_RING_BYTES,
+            },
+        );
+        let first = pane.snapshot(&FULL);
+        assert_eq!(first.2, 0);
+        // Fragments with sequences that a chunk boundary may split.
+        let parts: [&[u8]; 9] = [
+            b"plain text ",
+            b"\x1b[1;32mgreen\x1b[0m ",
+            b"\r\n",
+            b"\x1b[2;5r\x1b[5;1H\n\n\x1b[r",
+            "日本 ".as_bytes(),
+            b"\x1b]8;;https://x.y/\x07L\x1b]8;;\x07",
+            b"\x1b[?1049hALT\x1b[?1049l",
+            b"\x1b[K\x1b[3D\x1b[2@",
+            b"\x1b]2;t\x07\t",
+        ];
+        let done = Arc::new(AtomicBool::new(false));
+        let flood = {
+            let done = done.clone();
+            std::thread::spawn(move || {
+                let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+                let mut next = move || {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    x
+                };
+                let mut stream = Vec::new();
+                while stream.len() < 1_500_000 {
+                    stream.extend_from_slice(parts[(next() % 9) as usize]);
+                }
+                let mut at = 0;
+                while at < stream.len() {
+                    let n = (1 + next() % 3000) as usize;
+                    let end = (at + n).min(stream.len());
+                    input.feed(&stream[at..end]);
+                    at = end;
+                }
+                done.store(true, Ordering::Release);
+            })
+        };
+        let mut snaps = Vec::new();
+        let mut i = 0u16;
+        while !done.load(Ordering::Acquire) {
+            snaps.push(pane.snapshot(&FULL));
+            i += 1;
+            match i % 7 {
+                0 => pane.resize_recorded(win(20 + i % 9, 4 + i % 5, 8, 16)),
+                3 => pane.append_digest(),
+                _ => {}
+            }
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        flood.join().unwrap();
+        snaps.push(pane.snapshot(&FULL));
+        let mut seqs: Vec<u64> = snaps.iter().map(|s| s.2).collect();
+        seqs.dedup();
+        assert!(seqs.len() > 3, "snapshots during the flood: {seqs:?}");
+
+        let mut replay = Replay::new(first);
+        for (state, _, seq) in snaps {
+            assert!(seq >= replay.seq);
+            replay.catch_up(&pane, seq);
+            let mine = replay.t.save_state(&FULL);
+            assert!(mine == state, "state differs at seq {seq}");
+        }
+        assert!(replay.digests > 0);
+    }
+
+    #[test]
+    fn a_mirror_never_runs_its_own_stall_timer() {
+        let start = b"\x1b_Gi=2,f=32,s=1,v=1,m=1;AQID\x1b\\";
+        for (role, aborted) in [(EngineRole::Owner, true), (EngineRole::Mirror, false)] {
+            let term = Terminal::new(hermitty_vt_core::Config {
+                role,
+                ..Default::default()
+            });
+            let (pane, mut input) = Pane::from_source(
+                term,
+                Arc::new(Sink::default()),
+                Arc::new(CountingWaker::default()),
+            );
+            input.set_upload_stall(Duration::ZERO);
+            input.feed(start);
+            std::thread::sleep(Duration::from_millis(5));
+            input.feed(b"x");
+            std::thread::sleep(Duration::from_millis(5));
+            input.feed(b"y");
+            assert_eq!(!pane.lock().image_upload_in_progress(), aborted, "{role:?}");
+        }
+    }
+
+    #[test]
+    fn a_panic_while_parsing_fails_that_pane_only() {
+        let waker = Arc::new(CountingWaker::default());
+        let (bad, mut bad_in) = streamed(20, 4, RingConfig::default());
+        let (good, mut good_in) = Pane::from_source(
+            Terminal::new(Default::default()),
+            Arc::new(Sink::default()),
+            waker,
+        );
+        bad_in.inject_panic_on(b'!');
+        bad_in.feed(b"ok ");
+        bad_in.feed(b"boom! and the rest");
+        assert!(bad_in.failed());
+        let events: Vec<_> = std::iter::from_fn(|| bad.try_event()).collect();
+        let failed: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                PaneEvent::Failed(m) => Some(m.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(failed.len(), 1, "{events:?}");
+        assert!(failed[0].contains("injected parser panic"), "{failed:?}");
+        // Later output is discarded; the poisoned lock still works.
+        bad_in.feed(b"ignored");
+        assert!(bad.try_event().is_none());
+        assert_eq!(
+            bad.lock().grid().active_row(0).unwrap().text().trim_end(),
+            "ok"
+        );
+        let _ = bad.snapshot(&FULL);
+        bad.append_digest();
+        // The other pane is unaffected.
+        good_in.feed(b"fine");
+        assert!(!good_in.failed());
+        assert_eq!(
+            good.lock().grid().active_row(0).unwrap().text().trim_end(),
+            "fine"
+        );
+        assert!(panic_message(&"a\x1bb" as &(dyn std::any::Any + Send)).ends_with("ab"));
+        assert!(panic_message(&String::from("s") as &(dyn std::any::Any + Send)).ends_with('s'));
+        assert!(panic_message(&5u8 as &(dyn std::any::Any + Send)).ends_with("unknown"));
+    }
+
+    #[test]
+    fn panes_not_streamed_keep_their_behaviour() {
+        let sink = Arc::new(Sink::default());
+        let (pane, mut input) = Pane::from_source(
+            Terminal::new(daemon_config(10, 3)),
+            sink,
+            Arc::new(CountingWaker::default()),
+        );
+        assert!(pane.stream().is_none());
+        input.feed(b"abc");
+        let (state, params, seq) = pane.snapshot(&FULL);
+        assert_eq!(seq, 0);
+        assert_eq!(params, pane.lock().engine_params());
+        assert_eq!(state, pane.lock().save_state(&FULL));
+        pane.resize_recorded(win(12, 5, 7, 14));
+        pane.append_digest();
+        let t = pane.lock();
+        assert_eq!((t.size().cols, t.size().rows), (12, 5));
+        assert_eq!(t.engine_params().cell_pixels, (7, 14));
+    }
+
+    #[test]
+    fn owns_geometry_follows_the_source() {
+        struct Remote;
+        impl PaneSource for Remote {
+            fn write(&self, _: Vec<u8>) {}
+            fn resize(&self, _: WinSize) {}
+            fn terminate(&self) {}
+            fn engine_role(&self) -> EngineRole {
+                EngineRole::Mirror
+            }
+            fn owns_geometry(&self) -> bool {
+                false
+            }
+        }
+        let (pane, _) = Pane::from_source(
+            Terminal::new(Default::default()),
+            Arc::new(Remote),
+            Arc::new(CountingWaker::default()),
+        );
+        assert!(!pane.owns_geometry());
+        let (pane, _) = Pane::from_source(
+            Terminal::new(Default::default()),
+            Arc::new(Sink::default()),
+            Arc::new(CountingWaker::default()),
+        );
+        assert!(pane.owns_geometry());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn spawn_streamed_records_a_real_program() {
+        let options = |args: &[&str]| PaneOptions {
+            command: hermitty_pty::Command {
+                program: "/bin/sh".into(),
+                args: args.iter().map(Into::into).collect(),
+                inherit_env: true,
+                ..Default::default()
+            },
+            size: win(30, 5, 0, 0),
+            engine: Default::default(),
+        };
+        let pane = Pane::spawn_streamed(
+            options(&["-c", "printf streamed-out; sleep 1"]),
+            Arc::new(CountingWaker::default()),
+            RingConfig::default(),
+        )
+        .expect("spawn");
+        let stream = pane.stream().unwrap().clone();
+        let mut seen = false;
+        for _ in 0..1000 {
+            let row = pane.lock().grid().active_row(0).unwrap().text();
+            if row.contains("streamed-out") {
+                seen = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(seen, "the program's output arrived");
+        let (_, _, seq) = pane.snapshot(&FULL);
+        assert!(seq > 0);
+        let data: Vec<u8> = split(&stream.read_from(0, usize::MAX).unwrap())
+            .into_iter()
+            .filter(|r| r.1 == TAG_DATA)
+            .flat_map(|r| r.2)
+            .collect();
+        assert!(
+            data.windows(12).any(|w| w == b"streamed-out"),
+            "{:?}",
+            String::from_utf8_lossy(&data)
+        );
+        let at = stream.head();
+        pane.resize_recorded(win(40, 6, 8, 16));
+        let recs = split(&stream.read_from(at, usize::MAX).unwrap());
+        assert_eq!(recs[0].1, TAG_RESIZED);
+        assert_eq!(recs[0].2, [40, 0, 6, 0, 8, 0, 16, 0]);
+        assert_eq!(recs[1].1, TAG_DIGEST);
+        pane.terminate();
+
+        let local = Pane::spawn_local(options(&["-c", "true"]), Arc::new(CountingWaker::default()))
+            .expect("spawn");
+        assert!(local.stream().is_none());
+        assert_eq!(local.snapshot(&FULL).2, 0);
+        local.terminate();
     }
 }

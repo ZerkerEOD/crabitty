@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use hermitty_vt_core::Terminal;
+use hermitty_vt_core::config::EngineRole;
 use hermitty_vt_core::graphics::DecodeJob;
 
 use crate::pane::PaneSource;
@@ -28,6 +29,9 @@ pub(crate) struct ImageGlue {
     on_done: Arc<dyn Fn() + Send + Sync>,
     jobs: Vec<DecodeJob>,
     upload: Option<(Instant, usize)>,
+    /// How long a transmission may make no progress ([`UPLOAD_STALL`];
+    /// tests shorten it).
+    stall: Duration,
 }
 
 impl ImageGlue {
@@ -42,21 +46,33 @@ impl ImageGlue {
             on_done,
             jobs: Vec::new(),
             upload: None,
+            stall: UPLOAD_STALL,
         }
     }
 
     /// Under the terminal lock, after `advance`: collects decode jobs and
-    /// aborts a stalled transmission.
-    pub(crate) fn after_advance(&mut self, t: &mut Terminal) {
+    /// aborts a stalled transmission. Returns whether it aborted one: a
+    /// streamed pane then appends an `ImageUploadAborted` record under the
+    /// same lock hold (remote-sessions spec 5.8, 6.5).
+    ///
+    /// A mirror engine (`EngineRole::Mirror`) never runs this timer: its
+    /// daemon decides when an upload stalled and the abort arrives as a
+    /// record, so both engines abort at the same point of the stream.
+    pub(crate) fn after_advance(&mut self, t: &mut Terminal) -> bool {
         t.take_image_decodes(&mut self.jobs);
+        if t.config().role == EngineRole::Mirror {
+            self.upload = None;
+            return false;
+        }
         if t.image_upload_in_progress() {
             let bytes = t.image_upload_bytes();
             let now = Instant::now();
             match self.upload {
                 Some((since, b)) if b == bytes => {
-                    if now.duration_since(since) > UPLOAD_STALL {
+                    if now.duration_since(since) > self.stall {
                         t.abort_image_upload();
                         self.upload = None;
+                        return true;
                     }
                 }
                 _ => self.upload = Some((now, bytes)),
@@ -64,6 +80,13 @@ impl ImageGlue {
         } else {
             self.upload = None;
         }
+        false
+    }
+
+    /// Shortens the stall timeout (tests).
+    #[cfg(test)]
+    pub(crate) fn set_stall(&mut self, stall: Duration) {
+        self.stall = stall;
     }
 
     /// After unlocking: hands the jobs to the decoder.
