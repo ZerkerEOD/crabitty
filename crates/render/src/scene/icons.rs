@@ -113,6 +113,14 @@ impl Geo {
                 let end = 1.0 - 1.5 * h;
                 ring || seg(x, y, (0.64, 0.64), (end, end)) <= 1.5 * h
             }
+            ChromeIcon::Eye => {
+                // An almond outline between two parabolic lids, and a
+                // filled pupil.
+                let u = (x - 0.5) / 0.5;
+                let lid = 0.34 * (1.0 - u * u);
+                let outline = u.abs() <= 1.0 && ((y - 0.5).abs() - lid).abs() <= h;
+                outline || dist(x, y, (0.5, 0.5)) <= 0.17
+            }
         }
     }
 }
@@ -121,7 +129,7 @@ impl Geo {
 mod tests {
     use super::*;
 
-    const ALL: [ChromeIcon; 9] = [
+    const ALL: [ChromeIcon; 10] = [
         ChromeIcon::Close,
         ChromeIcon::Maximize,
         ChromeIcon::Restore,
@@ -131,6 +139,7 @@ mod tests {
         ChromeIcon::Bell,
         ChromeIcon::Activity,
         ChromeIcon::Search,
+        ChromeIcon::Eye,
     ];
 
     fn at(m: &[u8], side: u16, x: u16, y: u16) -> u8 {

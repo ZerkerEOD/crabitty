@@ -59,6 +59,7 @@ impl TerminalWindow {
         }
         redraw |= self.search_wake(host, now);
         redraw |= self.track_activity(now);
+        redraw |= self.plugin_status_wake(host, now);
         if !self.background.managed {
             for ev in self.process.config().take() {
                 self.config_reloaded(host, ev);

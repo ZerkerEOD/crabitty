@@ -23,6 +23,9 @@ mod actions;
 mod events;
 mod input;
 mod overlays;
+mod plugin_glue;
+#[cfg(test)]
+mod plugin_tests;
 mod services;
 #[cfg(test)]
 mod strip_tests;
@@ -324,6 +327,11 @@ enum Pending {
     Close(CloseTarget),
     /// Open this link target once allowed (spec section 14.2).
     Link(String),
+    /// A plugin's confirm prompt (`docs/specs/plugins.md` 6.6).
+    Plugin {
+        plugin: String,
+        prompt: u64,
+    },
 }
 
 /// The palette while it is open.
@@ -419,6 +427,7 @@ pub struct TerminalWindow {
     profiles_seen: u64,
     palette: Option<PaletteState>,
     link: LinkState,
+    plugin_ui: plugin_glue::PluginUiState,
 }
 
 impl std::fmt::Debug for TerminalWindow {
@@ -561,6 +570,7 @@ impl TerminalWindow {
             profiles_seen: 0,
             palette: None,
             link: LinkState::default(),
+            plugin_ui: plugin_glue::PluginUiState::default(),
             config,
         };
         if let Some(e) = warnings.first() {
@@ -933,6 +943,8 @@ impl TerminalWindow {
             caption: self.caption,
             maximized: self.maximized,
             focused: self.focused,
+            status: self.status_chrome(),
+            indicator: self.plugin_ui.indicator.clone(),
         }
     }
 

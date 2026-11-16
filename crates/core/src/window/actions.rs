@@ -369,6 +369,9 @@ impl TerminalWindow {
         match self.closes.remove(&id) {
             Some(Pending::Close(target)) if yes => self.close_now(host, target),
             Some(Pending::Link(target)) => self.answer_link(host, &target, yes),
+            Some(Pending::Plugin { plugin, prompt }) => {
+                self.answer_plugin_confirm(&plugin, prompt, yes);
+            }
             _ => {}
         }
     }

@@ -56,6 +56,7 @@ pub mod notify;
 pub mod osc52;
 pub mod palette;
 mod pane;
+pub mod plugin_ui;
 pub mod plugins;
 pub mod profile;
 pub mod search;

@@ -20,14 +20,36 @@
 //! right, the tabs (64..240 logical px each, shrinking equally when
 //! crowded; when even the minimum does not fit, the run of tabs ending at
 //! the selected one is shown), the new-tab button, the profile drop-down,
-//! a drag area, then (drawn caption only) minimise, maximise and close. A
+//! a drag area, the plugins' status segments, the high-risk capability
+//! indicator, then (drawn caption only) minimise, maximise and close. A
 //! drawn caption that is not maximised has a 4 px resize band along its
 //! top edge.
+//!
+//! **Status segments** (`docs/specs/plugins.md` 6.6; daily-driver spec 20:
+//! "`ChromeModel` can gain status segments"): short plain-text items a
+//! plugin sets, right-aligned before the indicator. When space runs out
+//! they give way in priority order (lowest first; equal priorities keep
+//! model order), each is at most [`metrics::STATUS_MAX_WIDTH`] wide (text
+//! cut with `…`), and together they take at most two fifths of the strip
+//! and never the room of the first two tabs at their minimum width (our
+//! choice). A click runs the segment's action.
+//!
+//! **The indicator** (plugins spec 2.5, 7.2): while a plugin uses
+//! `scrollback.read`, `terminal.commands`, `terminal.record` or `pty.write`,
+//! the strip shows an eye and the plugin's name on a filled red label in
+//! fixed colours (no theme, plugin theme included, can change them), at
+//! the right end next to the caption buttons, drawn after everything else
+//! in the strip. It always gets its room first. Plugin segments cannot
+//! draw icons or filled backgrounds, so a segment cannot look like it.
+//! When the strip is hidden the window draws the same label floating in
+//! the top-right corner, last in the overlay layer
+//! ([`floating_indicator`]).
 
 use hermitty_config::model::Colors;
 use hermitty_render::{ChromeIcon, ChromeItem, ChromeText, RectKind, TextAlign};
 
 use crate::layout::{Rect, TabId};
+use crate::plugins::Tone;
 
 /// What the platform gives us around the content.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -98,6 +120,26 @@ pub struct TabChrome {
     pub zoomed: bool,
 }
 
+/// A plugin's status segment as the strip shows it (already sanitised by
+/// [`crate::plugin_ui::StatusBoard`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusChrome {
+    /// One line of plain text.
+    pub text: String,
+    /// Colour of the text.
+    pub tone: Tone,
+    /// A procedural icon before the text. Plugins cannot set one (the WIT
+    /// `status` record has no icon); the core may, for its own segments.
+    /// [`ChromeIcon::Eye`] is never drawn in a segment.
+    pub icon: Option<ChromeIcon>,
+    /// Which end of the status area.
+    pub right: bool,
+    /// Higher stays longer when space runs out.
+    pub priority: i16,
+    /// Has an action (hover feedback).
+    pub clickable: bool,
+}
+
 /// What the strip shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChromeModel {
@@ -114,6 +156,10 @@ pub struct ChromeModel {
     pub maximized: bool,
     /// The window has keyboard focus (inactive captions are dimmed).
     pub focused: bool,
+    /// Plugin status segments, in display order.
+    pub status: Vec<StatusChrome>,
+    /// The high-risk capability indicator's label, while one is in use.
+    pub indicator: Option<String>,
 }
 
 /// What a point on the surface is.
@@ -136,6 +182,10 @@ pub enum ChromeHit {
     Caption(CaptionButton),
     /// A resize border inside a drawn caption.
     Resize(Edge),
+    /// A plugin status segment (index into [`ChromeModel::status`]).
+    Status(usize),
+    /// The high-risk capability indicator.
+    Indicator,
 }
 
 /// Strip geometry for one window, in physical pixels.
@@ -151,6 +201,10 @@ pub struct StripLayout {
     pub profile_menu: Rect,
     /// Caption buttons (drawn caption only).
     pub buttons: Vec<(CaptionButton, Rect)>,
+    /// Shown status segments: index into [`ChromeModel::status`], box.
+    pub status: Vec<(usize, Rect)>,
+    /// The indicator's box, when it shows.
+    pub indicator: Option<Rect>,
     /// Height of the resize band at the top of a drawn caption, physical
     /// pixels; 0 when there is none (system caption, maximised).
     pub resize_band: u32,
@@ -191,6 +245,16 @@ pub mod metrics {
     pub const ACCENT_BAR: u16 = 2;
     /// Thickness of a tab's progress bar.
     pub const PROGRESS_BAR: u16 = 2;
+    /// Horizontal padding inside a status segment and the indicator.
+    pub const STATUS_PADDING: u16 = 8;
+    /// Widest status segment.
+    pub const STATUS_MAX_WIDTH: u16 = 180;
+    /// Widest indicator (it is never narrower than its icon).
+    pub const INDICATOR_MAX_WIDTH: u16 = 200;
+    /// Vertical inset of the indicator's label inside the strip.
+    pub const INDICATOR_INSET: u16 = 4;
+    /// Height of the floating indicator when the strip is hidden.
+    pub const FLOATING_INDICATOR_HEIGHT: u16 = 22;
     /// The box every procedural icon is drawn in (caption buttons, tab
     /// close, new tab, chevron, markers, search bar and palette): about the
     /// cap height of the default 11 pt text, as Windows 11 draws its
@@ -252,6 +316,26 @@ pub fn px(logical: u16, scale: f32) -> u32 {
     (f32::from(logical) * s).round() as u32
 }
 
+/// A status segment's width: padding, its icon, its text, capped.
+fn segment_width(s: &StatusChrome, scale: f32, text_width: &dyn Fn(&str) -> u32) -> u32 {
+    let pad = px(metrics::STATUS_PADDING, scale);
+    let icon = if s.icon.is_some() {
+        px(metrics::ICON, scale) + pad / 2
+    } else {
+        0
+    };
+    (2 * pad + icon + text_width(&s.text)).min(px(metrics::STATUS_MAX_WIDTH, scale))
+}
+
+/// The indicator's width for `label`.
+fn indicator_width(label: &str, scale: f32, text_width: &dyn Fn(&str) -> u32) -> u32 {
+    let pad = px(metrics::STATUS_PADDING, scale);
+    let icon = px(metrics::ICON, scale);
+    (2 * pad + icon + pad / 2 + text_width(label))
+        .min(px(metrics::INDICATOR_MAX_WIDTH, scale))
+        .max(2 * pad + icon)
+}
+
 fn inside(r: Rect, x: f64, y: f64) -> bool {
     let [rx, ry, rw, rh] = r.map(f64::from);
     x >= rx && x < rx + rw && y >= ry && y < ry + rh
@@ -296,8 +380,48 @@ impl StripLayout {
         let drag = if drawn { px(DRAG_MIN_WIDTH, scale) } else { 0 };
         let new_w = px(NEW_TAB_WIDTH, scale);
         let menu_w = px(PROFILE_MENU_WIDTH, scale);
-        let avail = right.saturating_sub(drag + new_w + menu_w);
         let (min_w, max_w) = (px(TAB_MIN_WIDTH, scale), px(TAB_MAX_WIDTH, scale));
+        let top_th = h - top;
+        // The indicator first: it always shows (at least its icon).
+        let indicator = model.indicator.as_deref().map(|label| {
+            let w = indicator_width(label, scale, text_width).min(right / 2);
+            let x = right - w;
+            right = x;
+            let inset = px(INDICATOR_INSET, scale).min(top_th / 4);
+            [x, top + inset, w, top_th - 2 * inset]
+        });
+        // Then the status segments, by priority, within their budget.
+        let tab_reserve = min_w * (model.tabs.len().min(2) as u32);
+        let budget = right
+            .saturating_sub(drag + new_w + menu_w + tab_reserve)
+            .min(width * 2 / 5);
+        let widths: Vec<u32> = model
+            .status
+            .iter()
+            .map(|s| segment_width(s, scale, text_width))
+            .collect();
+        let mut order: Vec<usize> = (0..model.status.len()).collect();
+        order.sort_by(|a, b| model.status[*b].priority.cmp(&model.status[*a].priority));
+        let mut shown = vec![false; model.status.len()];
+        let mut used = 0u32;
+        for i in order {
+            if used + widths[i] <= budget {
+                used += widths[i];
+                shown[i] = true;
+            }
+        }
+        let mut status = Vec::new();
+        let mut sx = right - used;
+        for side in [false, true] {
+            for (i, s) in model.status.iter().enumerate() {
+                if shown[i] && s.right == side {
+                    status.push((i, [sx, top, widths[i], top_th]));
+                    sx += widths[i];
+                }
+            }
+        }
+        right -= used;
+        let avail = right.saturating_sub(drag + new_w + menu_w);
         let pad = px(TAB_PADDING, scale);
         let close = px(TAB_CLOSE, scale);
         let n = model.tabs.len();
@@ -338,6 +462,8 @@ impl StripLayout {
             new_tab: [x, top, new_w, th],
             profile_menu: [x + new_w, top, menu_w, th],
             buttons,
+            status,
+            indicator,
             resize_band,
         }
     }
@@ -365,6 +491,12 @@ impl StripLayout {
         }
         if let Some((b, _)) = self.buttons.iter().find(|(_, r)| inside(*r, x, y)) {
             return ChromeHit::Caption(*b);
+        }
+        if self.indicator.is_some_and(|r| inside(r, x, y)) {
+            return ChromeHit::Indicator;
+        }
+        if let Some((i, _)) = self.status.iter().find(|(_, r)| inside(*r, x, y)) {
+            return ChromeHit::Status(*i);
         }
         for (id, tab, close) in &self.tabs {
             if inside(*close, x, y) {
@@ -418,7 +550,16 @@ pub struct ChromeColors {
     /// Hover background of the close caption button (the conventional
     /// red).
     pub close_hover: [u8; 4],
+    /// Warning text (status segments).
+    pub warning: [u8; 4],
 }
+
+/// The indicator's background: fixed, not from the theme, so neither a
+/// theme nor a plugin's theme can make it unreadable or hide it (white on
+/// the caption close red: contrast 5.3:1).
+pub const INDICATOR_BACKGROUND: [u8; 4] = [0xc4, 0x2b, 0x1c, 255];
+/// The indicator's text and icon.
+pub const INDICATOR_FOREGROUND: [u8; 4] = [0xff, 0xff, 0xff, 255];
 
 fn rgba(c: hermitty_config::ColorValue) -> [u8; 4] {
     [c.r, c.g, c.b, 255]
@@ -446,6 +587,7 @@ impl ChromeColors {
             error: red,
             hover: mix(bg, fg, 0.16),
             close_hover: [0xc4, 0x2b, 0x1c, 255],
+            warning: c.palette.get(3).copied().map_or([0xcd, 0xcd, 0, 255], rgba),
         }
     }
 }
@@ -648,7 +790,113 @@ pub fn strip_items(
         };
         button(ChromeHit::Caption(*b), *r, hover, icon);
     }
+    status_items(&mut out, model, layout, colors, state, scale, alpha);
+    if let (Some(r), Some(label)) = (layout.indicator, model.indicator.as_deref()) {
+        indicator_items(&mut out, r, label, scale);
+    }
     out
+}
+
+/// The status segments: hover background on clickable ones, the icon,
+/// the text in the tone's colour; a short divider before the area.
+fn status_items(
+    out: &mut Vec<ChromeItem>,
+    model: &ChromeModel,
+    layout: &StripLayout,
+    colors: &ChromeColors,
+    state: &ChromeState,
+    scale: f32,
+    alpha: f32,
+) {
+    use metrics::*;
+    let Some((_, first)) = layout.status.first() else {
+        return;
+    };
+    let w = px(1, scale).max(1);
+    let h = first[3] / 2;
+    out.push(solid(
+        [first[0], first[1] + (first[3] - h) / 2, w, h],
+        colors.divider,
+    ));
+    let pad = px(STATUS_PADDING, scale);
+    for (i, r) in &layout.status {
+        let Some(s) = model.status.get(*i) else {
+            continue;
+        };
+        if s.clickable
+            && (state.hover == Some(ChromeHit::Status(*i))
+                || state.pressed == Some(ChromeHit::Status(*i)))
+        {
+            out.push(solid(*r, colors.hover));
+        }
+        let color = dim(
+            match s.tone {
+                Tone::Normal => colors.inactive_fg,
+                Tone::Accent => colors.accent,
+                Tone::Warning => colors.warning,
+                Tone::Error => colors.error,
+            },
+            alpha,
+        );
+        let mut x = r[0] + pad;
+        if let Some(icon) = s.icon.filter(|i| *i != ChromeIcon::Eye) {
+            let side = px(ICON, scale);
+            out.push(ChromeItem::Icon {
+                icon,
+                rect: icon_box(rectf([x, r[1], side, r[3]]), scale),
+                color,
+            });
+            x += side + pad / 2;
+        }
+        out.push(ChromeItem::Text(ChromeText {
+            text: s.text.clone(),
+            rect: rectf([x, r[1], (r[0] + r[2]).saturating_sub(x + pad), r[3]]),
+            color,
+            align: TextAlign::Start,
+            bold: false,
+        }));
+    }
+}
+
+/// The indicator's label in `r`: filled background, eye, name; fixed
+/// colours, never dimmed.
+fn indicator_items(out: &mut Vec<ChromeItem>, r: Rect, label: &str, scale: f32) {
+    use metrics::*;
+    let pad = px(STATUS_PADDING, scale);
+    let side = px(ICON, scale);
+    out.push(solid(r, INDICATOR_BACKGROUND));
+    out.push(ChromeItem::Icon {
+        icon: ChromeIcon::Eye,
+        rect: icon_box(rectf([r[0] + pad, r[1], side, r[3]]), scale),
+        color: INDICATOR_FOREGROUND,
+    });
+    let x = r[0] + pad + side + pad / 2;
+    out.push(ChromeItem::Text(ChromeText {
+        text: label.to_owned(),
+        rect: rectf([x, r[1], (r[0] + r[2]).saturating_sub(x + pad / 2), r[3]]),
+        color: INDICATOR_FOREGROUND,
+        align: TextAlign::Start,
+        bold: true,
+    }));
+}
+
+/// The indicator floating in the top-right corner of a window without a
+/// strip (`surface_width` physical pixels; `text_width` as for the strip),
+/// to be drawn last in the overlay layer. Returns its box and items.
+pub fn floating_indicator(
+    label: &str,
+    surface_width: u32,
+    scale: f32,
+    text_width: &dyn Fn(&str) -> u32,
+) -> (Rect, Vec<ChromeItem>) {
+    use metrics::*;
+    let w = indicator_width(label, scale, text_width).min(surface_width / 2);
+    let margin = px(INDICATOR_INSET, scale);
+    let h = px(FLOATING_INDICATOR_HEIGHT, scale);
+    let r = [surface_width.saturating_sub(w + margin), margin, w, h];
+    let mut out = Vec::new();
+    indicator_items(&mut out, r, label, scale);
+    (r, out)
 }
 
 #[cfg(test)]
@@ -675,7 +923,108 @@ mod tests {
             caption,
             maximized: false,
             focused: true,
+            status: Vec::new(),
+            indicator: None,
         }
+    }
+
+    fn segment(text: &str, priority: i16, right: bool) -> StatusChrome {
+        StatusChrome {
+            text: text.into(),
+            tone: Tone::Normal,
+            icon: None,
+            right,
+            priority,
+            clickable: true,
+        }
+    }
+
+    /// Segments sit right of the drag area, before the indicator and the
+    /// caption buttons; left-side ones first; each hit-tests to its index.
+    #[test]
+    fn status_segments_and_indicator_layout_and_hits() {
+        for scale in [1.0f32, 1.25, 2.0] {
+            let mut m = model(2, CaptionMode::Drawn);
+            m.status = vec![segment("rec", 0, true), segment("hosts: 3", 5, false)];
+            m.indicator = Some("Audit".into());
+            let l = StripLayout::compute(&m, 1200, scale, &measure(scale));
+            let ind = l.indicator.expect("indicator");
+            let min_button = l.buttons[0].1[0];
+            assert_eq!(ind[0] + ind[2], min_button, "next to the caption buttons");
+            assert!(ind[1] > 0 && ind[1] + ind[3] < l.height());
+            // Model order is kept per side, left side first.
+            assert_eq!(l.status.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [1, 0]);
+            let (_, a) = l.status[0];
+            let (_, b) = l.status[1];
+            assert_eq!(a[0] + a[2], b[0]);
+            assert_eq!(b[0] + b[2], ind[0]);
+            let pad = px(metrics::STATUS_PADDING, scale);
+            assert_eq!(b[2], 2 * pad + (30.0 * scale).round() as u32);
+            assert!(l.profile_menu[0] + l.profile_menu[2] <= a[0]);
+            let (x, y) = mid(a);
+            assert_eq!(l.hit(x, y), ChromeHit::Status(1));
+            let (x, y) = mid(ind);
+            assert_eq!(l.hit(x, y), ChromeHit::Indicator);
+            let colors = ChromeColors::from_config(&Colors::default());
+            let items = strip_items(&m, &l, &colors, &ChromeState::default(), scale, false);
+            // The indicator is drawn last, on its fixed colours.
+            let n = items.len();
+            assert_eq!(items[n - 3], solid(ind, INDICATOR_BACKGROUND));
+            assert!(matches!(
+                items[n - 2],
+                ChromeItem::Icon {
+                    icon: ChromeIcon::Eye,
+                    color: INDICATOR_FOREGROUND,
+                    ..
+                }
+            ));
+            assert!(matches!(&items[n - 1], ChromeItem::Text(t) if t.text == "Audit" && t.bold));
+        }
+    }
+
+    /// When space runs out, segments go in priority order; the indicator
+    /// and two minimum-width tabs keep their room.
+    #[test]
+    fn status_segments_give_way_by_priority() {
+        let mut m = model(8, CaptionMode::System);
+        m.status = (0..6).map(|i| segment(&"x".repeat(14), i, true)).collect();
+        m.indicator = Some("a very long plugin name indeed!".into());
+        let l = StripLayout::compute(&m, 600, 1.0, &measure(1.0));
+        let shown: Vec<usize> = l.status.iter().map(|(i, _)| *i).collect();
+        // Each is 156 px; two fifths of 600 is 240: one fits, the highest.
+        assert_eq!(shown, [5]);
+        let ind = l.indicator.unwrap();
+        assert_eq!(ind[2], 200, "capped");
+        assert!(l.tabs.len() >= 2, "{:?}", l.tabs);
+        // A tiny window: the indicator still shows, no segment does.
+        let l = StripLayout::compute(&m, 120, 1.0, &measure(1.0));
+        assert!(l.status.is_empty());
+        assert_eq!(l.indicator.unwrap()[2], 60, "half the strip at most");
+        // A hostile segment cannot borrow the eye.
+        m.status = vec![StatusChrome {
+            icon: Some(ChromeIcon::Eye),
+            ..segment("fake", 9, true)
+        }];
+        m.indicator = None;
+        let l = StripLayout::compute(&m, 1000, 1.0, &measure(1.0));
+        let colors = ChromeColors::from_config(&Colors::default());
+        let items = strip_items(&m, &l, &colors, &ChromeState::default(), 1.0, false);
+        assert!(!items.iter().any(|i| matches!(
+            i,
+            ChromeItem::Icon {
+                icon: ChromeIcon::Eye,
+                ..
+            }
+        )));
+        assert!(!items.contains(&solid(l.status[0].1, INDICATOR_BACKGROUND)));
+    }
+
+    #[test]
+    fn floating_indicator_sits_top_right() {
+        let (r, items) = floating_indicator("Audit", 800, 1.0, &measure(1.0));
+        assert_eq!(r, [800 - 4 - (16 + 10 + 4 + 50), 4, 80, 22]);
+        assert_eq!(items[0], solid(r, INDICATOR_BACKGROUND));
+        assert_eq!(items.len(), 3);
     }
 
     /// Titles are measured at 10 px per character at scale 1.
