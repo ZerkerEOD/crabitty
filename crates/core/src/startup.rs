@@ -158,6 +158,51 @@ impl Startup {
     }
 }
 
+impl Startup {
+    /// The pane a window shows when [`spawn_pane`](Self::spawn_pane)
+    /// failed (renderer spec section 8.5): the error as text in the grid,
+    /// below the banner row, and a banner that says a key press closes the
+    /// window. Never fails and starts no thread.
+    pub fn failed_pane(
+        &self,
+        launch: &LaunchOptions,
+        error: &CoreError,
+        waker: Arc<dyn Waker>,
+    ) -> Pane {
+        let program = self
+            .pane_options(launch, &[])
+            .command
+            .program
+            .to_string_lossy()
+            .into_owned();
+        let text = failure_text(&program, &error.to_string());
+        let engine = apply::engine_config(&self.config, self.initial_size());
+        Pane::message(
+            &text,
+            "The program could not start. Press a key to close.",
+            engine,
+            waker,
+        )
+    }
+}
+
+/// The grid text of a failed spawn: a blank row for the banner, then the
+/// program and the error in red. Control characters from the error or the
+/// program name are dropped (they are not trusted).
+fn failure_text(program: &str, error: &str) -> String {
+    let clean = |s: &str| -> String {
+        s.chars()
+            .map(|c| if c == '\n' { ' ' } else { c })
+            .filter(|c| !c.is_control())
+            .collect()
+    };
+    format!(
+        "\r\n\x1b[1;31mCannot start {}\x1b[m\r\n\x1b[31m{}\x1b[m\r\n",
+        clean(program),
+        clean(error)
+    )
+}
+
 /// The one-line banner for diagnostics: errors first.
 pub(crate) fn banner_text(diags: &[Diagnostic]) -> Option<String> {
     let first = diags
@@ -242,6 +287,15 @@ mod tests {
         let b = s5.banner().unwrap();
         assert!(b.contains("config.toml:2:"), "{b}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failure_text_drops_controls() {
+        let t = failure_text("sh\x1b]0;x\x07", "no such file\nor \x1b[2Jdirectory");
+        assert_eq!(
+            t,
+            "\r\n\x1b[1;31mCannot start sh]0;x\x1b[m\r\n\x1b[31mno such file or [2Jdirectory\x1b[m\r\n"
+        );
     }
 
     #[test]

@@ -166,6 +166,7 @@ fn wheel_scrolls_history_reports_or_sends_arrows() {
     let wheel = |lines: f64| {
         InputEvent::Scroll(ScrollInput {
             lines,
+            columns: 0.0,
             x: 5.0,
             y: 5.0,
             mods: Modifiers::NONE,

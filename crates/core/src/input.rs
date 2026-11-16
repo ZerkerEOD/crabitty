@@ -90,6 +90,9 @@ pub enum PhysicalKey {
     KanaMode,
     Lang1,
     Lang2,
+    Lang3,
+    Lang4,
+    Lang5,
     NonConvert,
     // Control pad and arrows.
     Delete,
@@ -153,6 +156,14 @@ pub enum PhysicalKey {
     PrintScreen,
     ScrollLock,
     Pause,
+    // Media keys.
+    AudioVolumeDown,
+    AudioVolumeMute,
+    AudioVolumeUp,
+    MediaPlayPause,
+    MediaStop,
+    MediaTrackNext,
+    MediaTrackPrevious,
 }
 
 impl PhysicalKey {
@@ -276,6 +287,12 @@ pub struct ScrollInput {
     /// or smooth-scroll pixels divided by the cell height); positive is
     /// towards older output (up).
     pub lines: f64,
+    /// Horizontal amount in columns, in the same convention as `lines`
+    /// (wheel notches times the configured lines, or smooth-scroll pixels
+    /// divided by the cell width); positive is towards the left (X11 wheel
+    /// button 6, as positive `lines` is button 4). Reported to programs
+    /// with mouse tracking as wheel-left/right buttons; otherwise ignored.
+    pub columns: f64,
     /// Pointer x in physical pixels (for mouse-reporting wheel events).
     pub x: f64,
     /// Pointer y in physical pixels.

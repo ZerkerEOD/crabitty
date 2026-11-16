@@ -224,6 +224,20 @@ impl PaneSource for LocalPty {
     }
 }
 
+/// The source of [`Pane::message`]: no program; input and replies are
+/// dropped.
+#[derive(Debug)]
+struct MessageSource;
+
+impl PaneSource for MessageSource {
+    fn write(&self, _: Vec<u8>) {}
+    fn resize(&self, _: WinSize) {}
+    fn terminate(&self) {}
+    fn engine_role(&self) -> EngineRole {
+        EngineRole::Owner
+    }
+}
+
 /// One terminal and its source.
 pub struct Pane {
     terminal: Arc<Mutex<Terminal>>,
@@ -401,6 +415,27 @@ impl Pane {
         )?;
         crate::trace::mark_with("pty_spawned", &[crate::trace::Field::Str("thread", "pty")]);
         Ok(pane)
+    }
+
+    /// A pane that runs no program and only shows `text` (renderer spec
+    /// section 8.5: a spawn failure shows the error in the window instead
+    /// of closing it). `text` is parsed by a fresh engine of `engine`'s
+    /// configuration, so it may carry SGR colours and line ends (`\r\n`).
+    /// Input is discarded. The pane reports [`PaneEvent::Failed`] with
+    /// `status` once, so the window shows `status` in its banner and
+    /// closes on the next key press. No thread is started.
+    pub fn message(
+        text: &str,
+        status: &str,
+        engine: hermitty_vt_core::Config,
+        waker: Arc<dyn Waker>,
+    ) -> Self {
+        let (pane, mut input) =
+            Self::from_source(Terminal::new(engine), Arc::new(MessageSource), waker);
+        input.feed(text.as_bytes());
+        input.post(PaneEvent::Failed(status.to_owned()));
+        input.end_of_output();
+        pane
     }
 
     /// A pane over any [`PaneSource`] (Phase 5 attach client, tests). The
@@ -588,6 +623,35 @@ mod tests {
             pane.lock().grid().active_row(0).unwrap().text().trim_end(),
             "hix"
         );
+    }
+
+    #[test]
+    fn message_pane_shows_text_and_fails_once() {
+        let waker = Arc::new(CountingWaker::default());
+        let pane = Pane::message(
+            "\x1b[31mcannot start\r\nsecond\x1b[6n",
+            "status",
+            Default::default(),
+            waker.clone(),
+        );
+        assert_eq!(waker.0.load(Ordering::SeqCst), 1);
+        assert!(pane.had_output() && pane.is_dirty());
+        {
+            let t = pane.lock();
+            assert_eq!(t.grid().active_row(0).unwrap().text().trim_end(), "cannot start");
+            assert_eq!(t.grid().active_row(1).unwrap().text().trim_end(), "second");
+        }
+        let events: Vec<_> = std::iter::from_fn(|| pane.try_event()).collect();
+        assert_eq!(events, [PaneEvent::Failed("status".into())]);
+        // Input goes nowhere and does not panic.
+        pane.write(b"x".to_vec());
+        pane.resize(WinSize {
+            cols: 10,
+            rows: 2,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
+        pane.terminate();
     }
 
     #[test]

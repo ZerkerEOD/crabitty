@@ -47,6 +47,12 @@ pub struct RenderReport {
 /// How long a warnings banner stays (renderer spec section 11.4).
 const WARNING_BANNER: Duration = Duration::from_secs(10);
 
+/// Selection autoscroll step interval (our choice).
+const AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Most lines one autoscroll step moves.
+const AUTOSCROLL_MAX_LINES: i64 = 20;
+
 /// Poll interval for background font discovery.
 const DISCOVERY_POLL: Duration = Duration::from_millis(50);
 
@@ -114,6 +120,15 @@ struct MouseState {
     selecting: bool,
     /// Fractional wheel lines not yet used.
     scroll_accum: f64,
+    /// Fractional horizontal wheel columns not yet used.
+    hscroll_accum: f64,
+    /// Selection autoscroll while a drag is above (`> 0`, lines per step
+    /// towards older output) or below (`< 0`) the grid.
+    autoscroll: i64,
+    /// When the next autoscroll step is due.
+    autoscroll_at: Option<Instant>,
+    /// The pointer during a selection drag, in physical pixels.
+    drag_pos: (f64, f64),
 }
 
 /// One window: Phase 2 has exactly one pane per window. Phase 3 tabs and
@@ -262,6 +277,13 @@ impl TerminalWindow {
         w
     }
 
+    /// The GPU context was lost and recreated (GL context loss, device
+    /// removal): the next frame resets the atlas and uploads every glyph
+    /// again. The shell calls it before drawing with a new backend.
+    pub fn gpu_reset(&mut self) {
+        self.renderer.invalidate_gpu();
+    }
+
     /// Searches only `files` for styles and fallback fonts instead of the
     /// system's fonts (tests and hermetic environments); call before the
     /// first frame.
@@ -282,6 +304,12 @@ impl TerminalWindow {
     /// The configuration in force for this window.
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// Whether `window.decorations` asks for a title bar and frame (the
+    /// initial state; later changes arrive as [`Host::set_decorations`]).
+    pub fn decorations(&self) -> bool {
+        self.config.window.decorations == hermitty_config::model::Decorations::Auto
     }
 
     /// The pane.
@@ -713,16 +741,14 @@ impl TerminalWindow {
                 host.request_redraw();
             }
             MouseInputKind::Motion if self.mouse.selecting => {
-                if let Some(mut s) = self.selection {
-                    s.head = self.point_at(hit, s.mode);
-                    if self.selection != Some(s) {
-                        self.selection = Some(s);
-                        host.request_redraw();
-                    }
-                }
+                self.mouse.drag_pos = (m.x, m.y);
+                self.extend_selection(host, hit);
+                self.update_autoscroll(host, m.y, Instant::now());
             }
             MouseInputKind::Release(MouseButton::Left) if self.mouse.selecting => {
                 self.mouse.selecting = false;
+                self.mouse.autoscroll = 0;
+                self.mouse.autoscroll_at = None;
                 match self.selection_text() {
                     Some(text) => {
                         if self.config.clipboard.copy_on_select {
@@ -742,6 +768,69 @@ impl TerminalWindow {
             _ => {}
         }
         let _ = encoding;
+    }
+
+    /// Moves the selection head to `hit`.
+    fn extend_selection(&mut self, host: &mut dyn Host, hit: hermitty_render::CellHit) {
+        if let Some(mut s) = self.selection {
+            s.head = self.point_at(hit, s.mode);
+            if self.selection != Some(s) {
+                self.selection = Some(s);
+                host.request_redraw();
+            }
+        }
+    }
+
+    /// Starts, changes or stops selection autoscroll for a drag at
+    /// physical `y`: above the grid scrolls towards older output, below it
+    /// towards the bottom, one line per [`AUTOSCROLL_INTERVAL`] plus one
+    /// per cell height of distance (our choice), at most
+    /// [`AUTOSCROLL_MAX_LINES`].
+    fn update_autoscroll(&mut self, host: &mut dyn Host, y: f64, now: Instant) {
+        let g = self.renderer.geometry();
+        let top = f64::from(g.origin.1);
+        let bottom = top + f64::from(g.grid.rows) * f64::from(g.cell_height);
+        let ch = f64::from(g.cell_height.max(1));
+        let speed = |d: f64| (1 + (d / ch) as i64).min(AUTOSCROLL_MAX_LINES);
+        let dir = if y < top {
+            speed(top - y)
+        } else if y >= bottom {
+            -speed(y - bottom)
+        } else {
+            0
+        };
+        self.mouse.autoscroll = dir;
+        if dir == 0 {
+            self.mouse.autoscroll_at = None;
+        } else if self.mouse.autoscroll_at.is_none() {
+            let at = now + AUTOSCROLL_INTERVAL;
+            self.mouse.autoscroll_at = Some(at);
+            host.schedule_wake(at);
+        }
+    }
+
+    /// One autoscroll step, from `on_wake`; returns whether it scrolled.
+    fn autoscroll_step(&mut self, host: &mut dyn Host, now: Instant) -> bool {
+        let Some(at) = self.mouse.autoscroll_at else {
+            return false;
+        };
+        if !self.mouse.selecting || self.mouse.autoscroll == 0 {
+            self.mouse.autoscroll_at = None;
+            return false;
+        }
+        if now < at {
+            host.schedule_wake(at);
+            return false;
+        }
+        let before = self.scroll_back();
+        self.scroll_by(self.mouse.autoscroll);
+        let (x, y) = self.mouse.drag_pos;
+        let hit = self.renderer.geometry().cell_at(x, y);
+        self.extend_selection(host, hit);
+        let next = now + AUTOSCROLL_INTERVAL;
+        self.mouse.autoscroll_at = Some(next);
+        host.schedule_wake(next);
+        before != self.scroll_back()
     }
 
     fn point_at(&self, hit: hermitty_render::CellHit, mode: SelectionMode) -> GridPoint {
@@ -800,14 +889,31 @@ impl TerminalWindow {
     }
 
     fn scroll(&mut self, host: &mut dyn Host, s: ScrollInput) {
+        let shift = s.mods.contains(hermitty_vt_core::input::Modifiers::SHIFT);
+        let (tracking, _, alt_screen, alt_scroll) = self.tracking();
+        let per_notch = f64::from(self.config.mouse.scroll_lines.max(1));
+        let report = tracking != MouseTracking::Off && !shift;
+        if s.columns.is_finite() && s.columns != 0.0 {
+            self.mouse.hscroll_accum = (self.mouse.hscroll_accum + s.columns).clamp(-1e6, 1e6);
+            if report {
+                // One wheel-left/right report per notch (buttons 6 and 7).
+                let steps = (self.mouse.hscroll_accum / per_notch).trunc();
+                self.mouse.hscroll_accum -= steps * per_notch;
+                let button = if steps > 0.0 {
+                    MouseButton::WheelLeft
+                } else {
+                    MouseButton::WheelRight
+                };
+                self.report_wheel(s, button, steps);
+            } else {
+                // Nothing scrolls horizontally without mouse reporting.
+                self.mouse.hscroll_accum = 0.0;
+            }
+        }
         if !s.lines.is_finite() || s.lines == 0.0 {
             return;
         }
-        let shift = s.mods.contains(hermitty_vt_core::input::Modifiers::SHIFT);
-        let (tracking, _, alt_screen, alt_scroll) = self.tracking();
         self.mouse.scroll_accum = (self.mouse.scroll_accum + s.lines).clamp(-1e6, 1e6);
-        let per_notch = f64::from(self.config.mouse.scroll_lines.max(1));
-        let report = tracking != MouseTracking::Off && !shift;
         let arrows = !report && alt_screen && alt_scroll && !shift;
         if report || arrows {
             // Tracking: one wheel event per notch; alternate scroll: one
@@ -823,23 +929,7 @@ impl TerminalWindow {
             } else {
                 MouseButton::WheelDown
             };
-            let hit = self.renderer.geometry().cell_at(s.x, s.y);
-            let ev = MouseEvent {
-                kind: MouseEventKind::Press,
-                button: Some(button),
-                col: hit.col,
-                row: hit.row,
-                pixel: hit.pixel,
-                mods: s.mods,
-            };
-            let mut out = Vec::new();
-            let n = (steps.abs() as u32).min(1000);
-            self.with_term(|t| {
-                for _ in 0..n {
-                    t.encode_mouse(&ev, &mut out);
-                }
-            });
-            self.pane.write(out);
+            self.report_wheel(s, button, steps);
             return;
         }
         let lines = self.mouse.scroll_accum.trunc();
@@ -848,6 +938,31 @@ impl TerminalWindow {
         }
         self.mouse.scroll_accum -= lines;
         self.scroll_and_redraw(host, lines as i64);
+    }
+
+    /// Encodes `steps` presses of a wheel button at the pointer (as mouse
+    /// reports, or as arrow keys under alternate scroll: vt-core decides).
+    fn report_wheel(&mut self, s: ScrollInput, button: MouseButton, steps: f64) {
+        if steps == 0.0 {
+            return;
+        }
+        let hit = self.renderer.geometry().cell_at(s.x, s.y);
+        let ev = MouseEvent {
+            kind: MouseEventKind::Press,
+            button: Some(button),
+            col: hit.col,
+            row: hit.row,
+            pixel: hit.pixel,
+            mods: s.mods,
+        };
+        let mut out = Vec::new();
+        let n = (steps.abs() as u32).min(1000);
+        self.with_term(|t| {
+            for _ in 0..n {
+                t.encode_mouse(&ev, &mut out);
+            }
+        });
+        self.pane.write(out);
     }
 
     // ------------------------------------------------------------ surface
@@ -937,7 +1052,10 @@ impl TerminalWindow {
                 redraw = true;
             }
         }
-        if self.preedit.is_some() {
+        redraw |= self.autoscroll_step(host, now);
+        if self.focused {
+            // The IME candidate window follows the real cursor cell (spec
+            // 9.3), also before a pre-edit starts.
             self.update_ime_area(host, false);
         }
         if redraw {
