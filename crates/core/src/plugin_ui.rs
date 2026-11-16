@@ -139,7 +139,7 @@ pub fn sanitize_line(s: &str, max: usize) -> String {
     let mut cut = false;
     // A hostile string of nothing but dropped characters is read up to a
     // bound, then given up on.
-    let budget = max.saturating_mul(16).max(1024);
+    let budget = max.saturating_mul(4).max(256);
     for (seen, c) in s.chars().enumerate() {
         if seen >= budget {
             cut = true;

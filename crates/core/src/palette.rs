@@ -559,7 +559,7 @@ impl Palette {
         let height = row_h * (1 + header + list_rows) as f32 + if list_rows > 0 { b } else { 0.0 };
         out.push(rect([x, y, width, height], style.background));
         out.push(frame([x, y, width, height], style.border, b));
-        // Who asks: host text in the accent colour, bold, on its own line
+        // Who asks: host text, bold, on its own line
         // above anything the plugin supplied.
         let y = if let Some(h) = &self.header {
             out.push(rect(
@@ -569,7 +569,7 @@ impl Palette {
             out.push(text(
                 h,
                 [inner_x, y, inner_w, row_h],
-                style.accent,
+                style.foreground,
                 TextAlign::Start,
                 true,
             ));

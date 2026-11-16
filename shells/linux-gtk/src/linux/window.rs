@@ -1677,6 +1677,49 @@ impl Host for HostRef<'_> {
         });
     }
 
+    // ------------------------------------------------------------ Phase 4
+
+    /// A plugin panel: a GTK window of the process built from the model
+    /// (`plugin_panel`), from a fresh main-loop turn.
+    fn show_plugin_panel(&mut self, panel: &hermitty_core::plugins::PanelModel) -> bool {
+        self.shell
+            .record(|| format!("show_plugin_panel {} {}", panel.plugin, panel.panel));
+        let (s, model) = (self.shell.clone(), panel.clone());
+        glib::idle_add_local_once(move || {
+            if let Some(app) = s.app() {
+                app.show_plugin_panel(&model);
+            }
+        });
+        true
+    }
+
+    fn close_plugin_panel(&mut self, plugin: &str, panel: &str) {
+        if let Some(app) = self.shell.app() {
+            super::plugin_panel::close(&app, plugin, panel);
+        }
+    }
+
+    /// `GtkFileDialog` titled with the plugin's attribution
+    /// (`plugin_dialogs::choose_file`).
+    fn choose_plugin_file(&mut self, plugin: &str, prompt: u64, save: bool, title: &str) -> bool {
+        let Some(app) = self.shell.app() else {
+            return false;
+        };
+        self.shell
+            .record(|| format!("choose_plugin_file {plugin} save={save}"));
+        let (window, plugin, title) = (
+            self.shell.window.clone(),
+            plugin.to_owned(),
+            title.to_owned(),
+        );
+        glib::idle_add_local_once(move || {
+            let (who, _) = super::plugin_panel::who(&app, &plugin);
+            let sink = app.plugin_sink();
+            super::plugin_dialogs::choose_file(&window, &plugin, &who, prompt, save, &title, sink);
+        });
+        true
+    }
+
     fn move_tab_to_new_window(&mut self, tab: DetachedTab) -> Result<(), DetachedTab> {
         let Some(app) = self.shell.app() else {
             return Err(tab);

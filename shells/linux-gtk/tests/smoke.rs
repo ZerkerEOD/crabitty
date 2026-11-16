@@ -1199,3 +1199,125 @@ kill -CONT $first; kill $first; wait $first 2>/dev/null
     let warnings = toolkit_warnings(&text, false);
     assert!(warnings.is_empty(), "toolkit warnings: {warnings:#?}");
 }
+
+// ------------------------------------------------------- Phase 4 (WP-UI)
+
+/// The plugin UI scenario's checks (`docs/specs/plugins.md` 6.6, 7.2, 9.5)
+/// against the fake bridge of `smoke_plugins.rs`.
+fn check_plugins(run: &Run) {
+    check_common(run);
+    assert_eq!(run.want("prompt"), "true");
+    // Segments are sanitised: the override and the escape are gone.
+    // Ordered by plugin id (equal priorities, both on the right).
+    assert_eq!(run.want("status_shown"), "true rec[31m|hosts: 3");
+    assert_eq!(run.want("status_click"), "true", "the click ran the action");
+    assert_eq!(
+        run.want("indicator_strip"),
+        "shown=true red=true label=Some(Some(\"Audit Log\"))"
+    );
+    assert_eq!(run.want("indicator_light"), "light=true red=true");
+    let floating = run.want("indicator_floating");
+    assert!(
+        floating == "hidden=true red=true" || floating.starts_with("skipped"),
+        "{floating}"
+    );
+    assert_eq!(run.want("indicator_off"), "true");
+    assert_eq!(
+        run.want("panel_text"),
+        "open=true title=\"Changes to ~/.ssh/config \u{2014} Hosts (unsigned plugin)\" \
+         who=\"Hosts (unsigned plugin)\" badge=true"
+    );
+    assert_eq!(run.want("panel_button"), "true");
+    assert_eq!(
+        run.want("panel_list"),
+        "items=#prod,web-1,db-1,#lab,lab-1,#Other,pi filtered=#prod,web-1,db-1 row_events=true"
+    );
+    assert_eq!(
+        run.want("panel_form"),
+        "true",
+        "every field's value submitted"
+    );
+    assert_eq!(
+        run.want("panel_replace_close"),
+        "same_window=true closed_event=true gone=true"
+    );
+    assert_eq!(run.want("panel_plugin_close"), "gone=true quiet=true");
+    let hostile = run.want("hostile_list");
+    assert!(
+        // The title is cut to 128 characters, then " — " and who asks.
+        hostile.starts_with("rows=10000 title_len=154 title_clean=true note=\"Shortened by"),
+        "{hostile}"
+    );
+    assert!(hostile.ends_with("responsive=true"), "{hostile}");
+    let ms: u64 = hostile
+        .split("ms=")
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.parse().ok())
+        .expect("ms");
+    assert!(ms < 15_000, "a hostile list took {ms} ms to build");
+    let text_ms: u64 = run
+        .want("hostile_text")
+        .trim_start_matches("ms=")
+        .parse()
+        .expect("ms");
+    assert!(text_ms < 15_000, "a hostile text took {text_ms} ms");
+    let file = run.want("file_dialog");
+    assert!(
+        file.starts_with("asked=true shown=true title=\"Hosts (unsigned plugin): Import hosts\""),
+        "{file}"
+    );
+    assert!(file.ends_with("cancelled=true"), "{file}");
+    assert_eq!(
+        run.want("consent"),
+        "refused=true activate=true unticked=false,false armed=true \
+         granted=scrollback.read,ui.status,ui.panel"
+    );
+    let enter = run.want("consent_enter");
+    assert!(
+        enter.starts_with("default=cancel:true focus=cancel:true enter="),
+        "{enter}"
+    );
+    if !run.wayland {
+        assert!(
+            enter.ends_with("enter=Some(false)"),
+            "Return cancels: {enter}"
+        );
+    }
+    assert_eq!(run.want("first_use"), "Some(false)");
+    assert_eq!(
+        run.want("plugins_page"),
+        "listed=true badge=true revoke_button=true revoked=true reloaded=true \
+         disabled_written=true bridge_told=true"
+    );
+    assert_eq!(
+        run.want("palette_prompt"),
+        "who=\"Hosts (unsigned plugin)\" answered=true"
+    );
+}
+
+#[test]
+fn plugin_ui_under_xvfb() {
+    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "sh", "sleep"]) {
+        return;
+    }
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "plugins".into()));
+    // GTK's file chooser saves its state through GSettings: in memory,
+    // not the host's dconf.
+    env.push(("GSETTINGS_BACKEND", "memory".into()));
+    let run = run_child("plugins-x11", XVFB, &env);
+    check_plugins(&run);
+}
+
+#[test]
+fn plugin_ui_under_headless_cage() {
+    if skip_unless(&["cage", "sh", "sleep"]) {
+        return;
+    }
+    let mut env = wayland_env();
+    env.push(("SMOKE_SCENARIO", "plugins".into()));
+    env.push(("GSETTINGS_BACKEND", "memory".into()));
+    let run = run_child("plugins-wayland", CAGE, &env);
+    check_plugins(&run);
+}

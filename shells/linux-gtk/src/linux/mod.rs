@@ -13,6 +13,9 @@
 //! | `portal.rs` | the settings portal's colour scheme (light/dark) |
 //! | `appearance.rs` | `window.opacity` and `window.blur` |
 //! | `settings_ui.rs` | the settings window, generated from the core's settings model |
+//! | `plugin_panel.rs` | plugin panels (text, list, form) from the core's `PanelModel` |
+//! | `plugin_dialogs.rs` | the plugin file chooser and the install and first-use consent dialogs |
+//! | `plugins_page.rs` | installed plugins on the settings window's Plugins page |
 //! | `about.rs` | the About window |
 //! | `input.rs` | GDK key and pointer events to `InputEvent` |
 //! | `keys.rs` | evdev to `PhysicalKey`, keysym to `NamedKey`, modifiers, repeat, scroll accumulation |
@@ -41,6 +44,9 @@ mod input;
 mod keys;
 mod menu;
 mod notify;
+mod plugin_dialogs;
+mod plugin_panel;
+mod plugins_page;
 mod portal;
 mod settings_ui;
 pub(crate) mod smoke;

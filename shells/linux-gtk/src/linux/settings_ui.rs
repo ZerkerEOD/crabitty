@@ -290,7 +290,16 @@ impl Inner {
     }
 
     fn fill_pages(&self) {
-        for p in self.model.borrow().pages() {
+        let mut pages = self.model.borrow().pages();
+        // The Plugins page holds the installed plugins (plugins spec 9.5)
+        // even when the model has no `[plugins]` rows.
+        if !pages.iter().any(|p| p.id == "plugins") {
+            pages.push(hermitty_core::settings::Page {
+                id: "plugins",
+                title: "Plugins".into(),
+            });
+        }
+        for p in pages {
             let label = gtk4::Label::new(Some(&p.title));
             label.set_xalign(0.0);
             label.set_margin_top(4);
@@ -316,6 +325,19 @@ impl Inner {
             model.search(&query).into_iter().take(60).collect()
         };
         self.filling.set(true);
+        if page == "plugins"
+            && query.trim().is_empty()
+            && let Some(app) = self.app.upgrade()
+        {
+            let weak = Rc::downgrade(self);
+            let refresh: Rc<dyn Fn()> = Rc::new(move || {
+                if let Some(inner) = weak.upgrade() {
+                    inner.fill_rows();
+                }
+            });
+            self.rows
+                .append(&super::plugins_page::section(&app, refresh));
+        }
         for r in rows {
             let w = self.row_widget(r);
             self.rows.append(&w);

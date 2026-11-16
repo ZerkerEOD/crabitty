@@ -832,7 +832,9 @@ fn status_items(
         let color = dim(
             match s.tone {
                 Tone::Normal => colors.inactive_fg,
-                Tone::Accent => colors.accent,
+                // The theme's accent is often a dark red that does not
+                // read on the strip: accent text is the bright text, bold.
+                Tone::Accent => colors.active_fg,
                 Tone::Warning => colors.warning,
                 Tone::Error => colors.error,
             },
@@ -853,7 +855,7 @@ fn status_items(
             rect: rectf([x, r[1], (r[0] + r[2]).saturating_sub(x + pad), r[3]]),
             color,
             align: TextAlign::Start,
-            bold: false,
+            bold: s.tone == Tone::Accent,
         }));
     }
 }
