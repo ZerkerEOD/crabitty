@@ -58,6 +58,11 @@ pub struct PluginEntry {
     pub high_risk_active: bool,
     /// Problems: a failed or unavailable state, and what the host reports.
     pub problems: Vec<String>,
+    /// It stopped (crashed, timed out, failed to start, or suspended after
+    /// repeated failures): **Restart** is offered (`PluginBridge::resume`,
+    /// spec 4.7; "Enable again" for a suspended one). **Disable** is the
+    /// enable switch.
+    pub restartable: bool,
     /// Grants.
     pub grants: Vec<GrantRow>,
     /// The last lines of its log, oldest first.
@@ -119,6 +124,7 @@ pub fn entries(
                 state: state_text(&p.state),
                 enabled: !disabled.iter().any(|d| d == &p.id) && p.state != PluginState::Disabled,
                 high_risk_active: p.high_risk_active,
+                restartable: matches!(p.state, PluginState::Failed(_)),
                 problems,
                 grants,
                 log: admin
@@ -209,6 +215,8 @@ mod tests {
         assert_eq!(e[0].log, ["[31mstarted"]);
         assert!(e[0].enabled);
         assert!(!e[1].enabled, "listed in plugins.disabled");
+        assert!(e[0].restartable, "stopped: Restart is offered");
+        assert!(!e[1].restartable);
         assert!(e[1].badge.is_none());
     }
 

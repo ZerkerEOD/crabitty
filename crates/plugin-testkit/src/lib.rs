@@ -108,11 +108,18 @@ impl Compiler for InProcessCompiler {
 pub struct CountingCompiler {
     /// Compilations so far.
     pub count: AtomicU64,
+    /// Extra time each compilation takes, in milliseconds (a slow
+    /// machine; the "Starting" status test).
+    pub delay_ms: AtomicU64,
 }
 
 impl Compiler for CountingCompiler {
     fn compile(&self, input: &Path, output: &Path) -> Result<(), String> {
         self.count.fetch_add(1, Ordering::SeqCst);
+        let d = self.delay_ms.load(Ordering::SeqCst);
+        if d > 0 {
+            std::thread::sleep(Duration::from_millis(d));
+        }
         InProcessCompiler.compile(input, output)
     }
 }

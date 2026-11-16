@@ -114,6 +114,23 @@ fn entry_widget(
     state.set_xalign(1.0);
     state.add_css_class("dim-label");
     head.append(&state);
+    if e.restartable {
+        // Spec 4.7: a stopped plugin offers Restart (and Disable, the
+        // switch); "Enable again" after repeated failures is the same.
+        let b = gtk4::Button::with_label("Restart");
+        b.set_widget_name(&format!("restart:{}", e.id));
+        b.set_valign(gtk4::Align::Center);
+        let (weak, id, r) = (Rc::downgrade(app), e.id.clone(), refresh.clone());
+        b.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                let process = app.instance.borrow().process_state().clone();
+                process.with_plugin_bridge(|b| b.resume(&id));
+                let r = r.clone();
+                glib::idle_add_local_once(move || r());
+            }
+        });
+        head.append(&b);
+    }
     let switch = gtk4::Switch::new();
     switch.set_widget_name(&format!("enable:{}", e.id));
     switch.set_active(e.enabled);

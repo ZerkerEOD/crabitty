@@ -517,3 +517,24 @@ fn uri_links_activate_and_a_missing_export_is_harmless() {
             .any(|r| matches!(r, PluginRequest::Problem { .. }))
     );
 }
+
+/// A compile on a cache miss that takes longer than 300 ms shows
+/// "Starting <plugin>…" in the status area until it is done (spec 4.3).
+#[test]
+fn a_slow_compile_shows_the_starting_status() {
+    let mut kit = probe_with(manifest());
+    kit.fake.compiler.delay_ms.store(900, Ordering::SeqCst);
+    let starting = |k: &Testkit| {
+        k.contributions().status.iter().any(|s| {
+            s.item == "host:starting"
+                && s.text.starts_with("Starting ")
+                && s.text.ends_with('\u{2026}')
+        })
+    };
+    assert!(!starting(&kit));
+    kit.start_action("echo", None, Invocation::default());
+    kit.wait_for("the starting status", |k| starting(k));
+    kit.wait_idle();
+    kit.wait_for("the status to go", |k| !starting(k));
+    assert!(kit.last_result("echo").starts_with("arg=None"));
+}

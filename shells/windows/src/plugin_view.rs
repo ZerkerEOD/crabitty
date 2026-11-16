@@ -287,6 +287,8 @@ pub(crate) enum PluginRowKind {
         id: String,
         /// Enabled now.
         enabled: bool,
+        /// Stopped: the row's second button restarts it (spec 4.7).
+        restartable: bool,
     },
     /// One of its grants: the row's second button revokes it.
     Grant {
@@ -347,6 +349,7 @@ pub(crate) fn plugin_rows(entries: &[PluginEntry]) -> Vec<PluginRow> {
             kind: PluginRowKind::Plugin {
                 id: e.id.clone(),
                 enabled: e.enabled,
+                restartable: e.restartable,
             },
         });
         for g in &e.grants {

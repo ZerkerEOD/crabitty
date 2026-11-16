@@ -205,9 +205,19 @@ fn compile(spec: &Spec, key: &AotKey) -> Result<(), Failure> {
         .map_err(|e| Failure::ActivateFailed(format!("AOT cache: {e}")))?;
     let out = spec.aot.artefact(key);
     spec.shared.log.host("compiling the component");
-    spec.compiler
-        .compile(&spec.component, &out)
-        .map_err(Failure::ActivateFailed)?;
+    // The host thread shows "Starting <plugin>…" if this takes a while
+    // (spec 4.3).
+    let compiling = |on: bool| {
+        let _ = spec.shared.env.tx.send(HostMsg::Compiling {
+            plugin: spec.shared.id.clone(),
+            generation: spec.generation,
+            on,
+        });
+    };
+    compiling(true);
+    let r = spec.compiler.compile(&spec.component, &out);
+    compiling(false);
+    r.map_err(Failure::ActivateFailed)?;
     spec.aot
         .seal(key)
         .map_err(|e| Failure::ActivateFailed(format!("AOT cache: {e:?}")))

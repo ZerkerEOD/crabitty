@@ -54,6 +54,12 @@ pub const IDLE_BAND_DELAY: Duration = Duration::from_secs(5);
 pub const STAMP_CHECK: Duration = Duration::from_secs(5);
 /// How often idle plugins are looked for.
 pub const UNLOAD_CHECK: Duration = Duration::from_secs(60);
+/// A compile that takes longer than this shows "Starting <plugin>…" in
+/// the status area (spec 4.3).
+pub const STARTING_STATUS_AFTER: Duration = Duration::from_millis(300);
+/// The status item of that notice (not a valid manifest item id, so no
+/// plugin can address it).
+pub const STARTING_ITEM: &str = "host:starting";
 /// How often the command log is drained while a plugin listens.
 pub const COMMAND_POLL: Duration = Duration::from_millis(50);
 
@@ -193,6 +199,16 @@ pub enum HostMsg {
         /// The plugin id or why not.
         reply: Sender<Result<String, String>>,
     },
+    /// A worker started (`on`) or finished compiling a component for the
+    /// AOT cache.
+    Compiling {
+        /// Plugin.
+        plugin: String,
+        /// Instance generation.
+        generation: u64,
+        /// Started (else finished).
+        on: bool,
+    },
     /// Answers `true` when nothing is running or queued, else `false`
     /// once the first busy plugin finished its calls (tests repeat until
     /// `true`).
@@ -243,6 +259,10 @@ struct Slot {
     saved_state: Option<Vec<u8>>,
     dev: Option<(PathBuf, FileStamp, FileStamp)>,
     timers_in_flight: Vec<u64>,
+    /// Compiling for the AOT cache since then (the "Starting" status).
+    compiling_since: Option<Instant>,
+    /// The "Starting" notice is published.
+    starting_shown: bool,
 }
 
 impl Slot {
@@ -274,6 +294,8 @@ impl Slot {
             saved_state: None,
             dev: None,
             timers_in_flight: Vec::new(),
+            compiling_since: None,
+            starting_shown: false,
             entry,
         }
     }
@@ -1706,6 +1728,19 @@ impl HostLoop {
                     plugin: id.to_owned(),
                 });
             }
+            if s.starting_shown {
+                c.status.push(StatusSegment {
+                    plugin: id.to_owned(),
+                    item: STARTING_ITEM.to_owned(),
+                    window: None,
+                    text: format!("Starting {}\u{2026}", s.manifest.name),
+                    tooltip: Some("Preparing the plugin for its first run".into()),
+                    action: None,
+                    tone: Tone::Normal,
+                    right: true,
+                    priority: i16::MAX,
+                });
+            }
             for ((item, window), v) in &s.status {
                 let Some(decl) = s.manifest.status.iter().find(|d| d.id == *item) else {
                     continue;
@@ -1786,6 +1821,12 @@ impl HostLoop {
             {
                 t = t.min(h);
             }
+            if let Some(c) = s.compiling_since {
+                let show = c + STARTING_STATUS_AFTER;
+                if show > now {
+                    t = t.min(show);
+                }
+            }
         }
         if self.commands_attached {
             t = t.min(self.next_command_poll);
@@ -1817,6 +1858,15 @@ impl HostLoop {
         for s in &mut self.slots {
             if s.high_risk_until.is_some_and(|t| t <= now) {
                 s.high_risk_until = None;
+                self.dirty = true;
+            }
+            // The "Starting" notice appears once the compile has run long
+            // enough (published when due; the publish checks the time).
+            if !s.starting_shown
+                && s.compiling_since
+                    .is_some_and(|c| now.saturating_duration_since(c) >= STARTING_STATUS_AFTER)
+            {
+                s.starting_shown = true;
                 self.dirty = true;
             }
         }
@@ -1947,6 +1997,20 @@ impl HostLoop {
             HostMsg::PaneOpened { token, pane } => {
                 if let Some(tx) = lock(&self.env.open_replies).remove(&token) {
                     let _ = tx.send(pane);
+                }
+            }
+            HostMsg::Compiling {
+                plugin,
+                generation,
+                on,
+            } => {
+                if let Some(s) = self.slot(&plugin)
+                    && s.generation == generation
+                {
+                    s.compiling_since = on.then(Instant::now);
+                    if std::mem::take(&mut s.starting_shown) {
+                        self.dirty = true;
+                    }
                 }
             }
             HostMsg::Reload { plugin } => self.reload(&plugin),
