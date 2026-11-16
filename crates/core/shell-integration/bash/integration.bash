@@ -1,0 +1,107 @@
+# shellcheck shell=bash
+# @NAME@ shell integration for bash (docs/specs/daily-driver.md section 7).
+#
+# The terminal starts an interactive bash with `--rcfile <this file>`, so
+# bash reads this file instead of ~/.bashrc (bash manual, "Invocation" and
+# "Bash Startup Files"). This file first reads what bash would have read,
+# then adds the prompt marks:
+#
+#   OSC 133 ; A   prompt start        (in PS1)
+#   OSC 133 ; B   command input start (end of PS1)
+#   OSC 133 ; C   command output start (PS0, bash 4.4 and later)
+#   OSC 133 ; D ; status   command end (PROMPT_COMMAND, before the next prompt)
+#   OSC 7 ; file://host/path   the working directory (PROMPT_COMMAND)
+#
+# Nothing here evaluates data, writes files or uses the network. Every
+# expansion is quoted.
+
+# ---------------------------------------------------------------- startup files
+
+if [[ -n "${@PREFIX@_BASH_LOGIN-}" ]]; then
+    builtin unset @PREFIX@_BASH_LOGIN
+    # What an interactive login shell reads (bash manual, "Invoked as an
+    # interactive login shell"): /etc/profile, then the first readable of
+    # ~/.bash_profile, ~/.bash_login and ~/.profile.
+    if [[ -r /etc/profile ]]; then
+        # shellcheck source=/dev/null
+        builtin source /etc/profile
+    fi
+    for __@NAME@_file in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+        if [[ -r "$__@NAME@_file" ]]; then
+            # shellcheck source=/dev/null
+            builtin source "$__@NAME@_file"
+            break
+        fi
+    done
+    builtin unset __@NAME@_file
+else
+    # What an interactive non-login shell reads: ~/.bashrc. The system-wide
+    # bashrc of distributions that build bash with one (/etc/bash.bashrc on
+    # Arch and Debian) is read by bash itself before this file even with
+    # --rcfile (observed with bash 5.3 on Arch), so it is not read again.
+    if [[ -r "$HOME/.bashrc" ]]; then
+        # shellcheck source=/dev/null
+        builtin source "$HOME/.bashrc"
+    fi
+fi
+
+# ---------------------------------------------------------------- marks
+
+# Interactive shells only, once, and only bash 4.4 or later (PS0 and the
+# `@a` attribute expansion).
+if [[ $- == *i* && -z "${__@NAME@_installed-}" ]] &&
+    (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
+    __@NAME@_installed=1
+    __@NAME@_prompted=
+
+    # OSC 7 with the path percent-encoded (RFC 3986 section 2.1; RFC 8089):
+    # unreserved characters and '/' stay, every other byte is %XX.
+    __@NAME@_osc7() {
+        builtin local LC_ALL=C
+        builtin local path="$PWD" out="" c n i
+        for (( i = 0; i < ${#path}; i++ )); do
+            c="${path:i:1}"
+            case "$c" in
+                [a-zA-Z0-9/._~-]) out+="$c" ;;
+                *)
+                    builtin printf -v n '%d' "'$c"
+                    builtin printf -v c '%%%02X' "$(( n & 255 ))"
+                    out+="$c"
+                    ;;
+            esac
+        done
+        builtin printf '\e]7;file://%s%s\a' "${HOSTNAME-}" "$out"
+    }
+
+    # First in PROMPT_COMMAND: reports the previous command's status and the
+    # directory, and hands the status on unchanged.
+    __@NAME@_precmd() {
+        builtin local status=$?
+        if [[ -n "$__@NAME@_prompted" ]]; then
+            builtin printf '\e]133;D;%s\a' "$status"
+        fi
+        __@NAME@_prompted=1
+        __@NAME@_osc7
+        return "$status"
+    }
+
+    # Last in PROMPT_COMMAND: the prompt may have been rebuilt by then
+    # (prompt themes set PS1 from PROMPT_COMMAND), so the marks are added
+    # again whenever they are missing.
+    __@NAME@_prompt() {
+        builtin local status=$?
+        if [[ "$PS1" != *'\e]133;A\a'* ]]; then
+            PS1='\[\e]133;A\a\]'"$PS1"'\[\e]133;B\a\]'
+        fi
+        if [[ "${PS0-}" != *'\e]133;C\a'* ]]; then
+            PS0="${PS0-}"'\e]133;C\a'
+        fi
+        return "$status"
+    }
+
+    if [[ "${PROMPT_COMMAND@a}" == *a* ]]; then
+        PROMPT_COMMAND=(__@NAME@_precmd "${PROMPT_COMMAND[@]}" __@NAME@_prompt)
+    else
+        PROMPT_COMMAND="__@NAME@_precmd${PROMPT_COMMAND:+$'\n'$PROMPT_COMMAND}"$'\n'"__@NAME@_prompt"
+    fi
+fi
