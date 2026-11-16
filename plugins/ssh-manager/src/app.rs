@@ -1690,12 +1690,14 @@ impl<S: Store> App<S> {
             one(field, e.to_string())
         })?;
         let tilde = spec.path();
+        if self.grants.may_write(&tilde) == Some(false) {
+            return Err(one("name", format!("{tilde} is not a file this plugin may create.")));
+        }
+        // Existence: fs.stat needs a read grant, which private keys never
+        // get; when it is denied, ssh-keygen itself refuses to overwrite
+        // (it asks on standard input, which is empty, and exits).
         match h.stat(&tilde) {
             Ok(_) => return Err(one("name", format!("{tilde} already exists."))),
-            Err(e) if e.is_not_found() => {}
-            Err(e) if e.is_denied() => {
-                return Err(one("name", format!("{tilde} is not a file this plugin may create.")));
-            }
             Err(_) => {}
         }
         let Some(home) = self.discover_home(h) else {
@@ -1712,6 +1714,9 @@ impl<S: Store> App<S> {
         }
         let out = h.run(&cmd).map_err(|e| one("name", e.to_string()))?;
         if out.code != Some(0) {
+            if String::from_utf8_lossy(&out.stderr).contains("already exists") {
+                return Err(one("name", format!("{tilde} already exists.")));
+            }
             let d = classify::classify(&out.stderr);
             let first = classify::sanitise(String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or(""));
             return Err(one(
