@@ -7,7 +7,10 @@ fmt:
 lint:
     cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+# The launcher's tests exec the GUI binary, which `cargo test` does not build
+# on its own (it is another package's binary), so build the binaries first.
 test:
+    cargo build --workspace --all-features --bins
     cargo test --workspace --all-features
 
 deny:

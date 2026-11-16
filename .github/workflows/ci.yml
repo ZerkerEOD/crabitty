@@ -42,6 +42,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       # --no-fail-fast: one failing test binary must not hide the others'
       # results (the window smoke tests run after the start-up trace test).
+      # The launcher's tests exec the GUI binary of another package.
+      - run: cargo build --workspace --all-features --bins
       - run: cargo test --workspace --all-features --no-fail-fast
       - name: fuzz seeds and regressions replay (stable toolchain)
         run: cargo test --manifest-path crates/vt-core/fuzz/harness/Cargo.toml
