@@ -1,0 +1,225 @@
+# Keys → bytes. Legacy forms: xterm ctlseqs "PC-Style Function Keys";
+# Kitty forms: https://sw.kovidgoyal.net/kitty/keyboard-protocol/;
+# modifyOtherKeys: xterm ctlseqs "XTMODKEYS", formatOtherKeys 0.
+
+# ------------------------------------------------------------------ legacy
+
+[[case]]
+name = "plain character"
+events = [{ chord = "a", text = "a" }]
+expect = "a"
+
+[[case]]
+name = "shifted character sends its text"
+events = [{ chord = "shift+a", text = "A", shifted = "A" }]
+expect = "A"
+
+[[case]]
+name = "non-ASCII text is UTF-8"
+events = [{ chord = "é", text = "é" }]
+expect = "é"
+
+[[case]]
+name = "enter"
+events = [{ chord = "enter" }]
+expect = "\r"
+
+[[case]]
+name = "enter with LNM"
+setup = "\u001b[20h"
+events = [{ chord = "enter" }]
+expect = "\r\n"
+
+[[case]]
+name = "backspace sends DEL"
+events = [{ chord = "backspace" }]
+expect = "\u007f"
+
+[[case]]
+name = "backspace with DECBKM sends BS"
+setup = "\u001b[?67h"
+events = [{ chord = "backspace" }]
+expect = "\b"
+
+[[case]]
+name = "tab and back-tab"
+events = [{ chord = "tab" }, { chord = "shift+tab" }]
+expect = "\t\u001b[Z"
+
+[[case]]
+name = "escape"
+events = [{ chord = "escape" }]
+expect = "\u001b"
+
+[[case]]
+name = "ctrl+c is ETX"
+events = [{ chord = "ctrl+c" }]
+expect = "\u0003"
+
+[[case]]
+name = "alt prefixes ESC"
+events = [{ chord = "alt+x", text = "x" }]
+expect = "\u001bx"
+
+[[case]]
+name = "cursor keys, normal mode"
+events = [{ chord = "up" }, { chord = "down" }, { chord = "right" }, { chord = "left" }]
+expect = "\u001b[A\u001b[B\u001b[C\u001b[D"
+
+[[case]]
+name = "cursor keys, application mode (DECCKM)"
+setup = "\u001b[?1h"
+events = [{ chord = "up" }, { chord = "home" }]
+expect = "\u001bOA\u001bOH"
+
+[[case]]
+name = "modified cursor keys"
+events = [{ chord = "ctrl+up" }, { chord = "shift+right" }, { chord = "alt+left" }]
+expect = "\u001b[1;5A\u001b[1;2C\u001b[1;3D"
+
+[[case]]
+name = "editing keypad"
+events = [{ chord = "insert" }, { chord = "delete" }, { chord = "page_up" }, { chord = "page_down" }, { chord = "home" }, { chord = "end" }]
+expect = "\u001b[2~\u001b[3~\u001b[5~\u001b[6~\u001b[H\u001b[F"
+
+[[case]]
+name = "function keys"
+events = [{ chord = "f1" }, { chord = "f4" }, { chord = "f5" }, { chord = "f12" }]
+expect = "\u001bOP\u001bOS\u001b[15~\u001b[24~"
+
+[[case]]
+name = "modified function keys"
+events = [{ chord = "ctrl+f5" }, { chord = "shift+f1" }]
+expect = "\u001b[15;5~\u001b[1;2P"
+
+[[case]]
+name = "keypad digit, numeric mode"
+events = [{ chord = "kp_1", text = "1" }]
+expect = "1"
+
+[[case]]
+name = "keypad, application mode (DECKPAM)"
+setup = "\u001b="
+events = [{ chord = "kp_1", text = "1" }, { chord = "kp_enter" }]
+expect = "\u001bOq\u001bOM"
+
+[[case]]
+name = "releases send nothing in legacy mode"
+events = [{ chord = "a", text = "a", kind = "release" }]
+expect = ""
+
+[[case]]
+name = "repeat sends like a press"
+events = [{ chord = "a", text = "a", kind = "repeat" }]
+expect = "a"
+
+# ------------------------------------------------------------ key bindings
+
+[[case]]
+name = "copy binding is consumed"
+events = [{ chord = "ctrl+shift+c" }, { chord = "ctrl+shift+c", kind = "release" }]
+expect = ""
+
+[[case]]
+name = "scroll binding is consumed"
+events = [{ chord = "shift+page_up" }]
+expect = ""
+
+[[case]]
+name = "consumed binding sends no release under Kitty event types"
+setup = "\u001b[>3u"
+events = [{ chord = "ctrl+shift+c" }, { chord = "ctrl+shift+c", kind = "release" }]
+expect = ""
+
+[[case]]
+name = "font size binding via shifted plus"
+events = [{ chord = "ctrl+shift+=", shifted = "+" }]
+expect = ""
+
+# ------------------------------------------------------------------ Kitty
+
+[[case]]
+name = "kitty disambiguate: escape"
+setup = "\u001b[>1u"
+events = [{ chord = "escape" }]
+expect = "\u001b[27u"
+
+[[case]]
+name = "kitty disambiguate: ctrl+c"
+setup = "\u001b[>1u"
+events = [{ chord = "ctrl+c" }]
+expect = "\u001b[99;5u"
+
+[[case]]
+name = "kitty disambiguate: plain text stays text"
+setup = "\u001b[>1u"
+events = [{ chord = "a", text = "a" }]
+expect = "a"
+
+[[case]]
+name = "kitty disambiguate: unmodified enter stays legacy"
+setup = "\u001b[>1u"
+events = [{ chord = "enter" }]
+expect = "\r"
+
+[[case]]
+name = "kitty disambiguate: shift+enter"
+setup = "\u001b[>1u"
+events = [{ chord = "shift+enter" }]
+expect = "\u001b[13;2u"
+
+[[case]]
+name = "kitty disambiguate: arrows keep legacy form"
+setup = "\u001b[>1u"
+events = [{ chord = "up" }]
+expect = "\u001b[A"
+
+[[case]]
+name = "kitty report all keys: text keys as escapes"
+setup = "\u001b[>8u"
+events = [{ chord = "a", text = "a" }]
+expect = "\u001b[97u"
+
+[[case]]
+name = "kitty event types: release of a text key needs report-all-keys"
+setup = "\u001b[>3u"
+events = [{ chord = "a", text = "a", kind = "release" }]
+expect = ""
+
+[[case]]
+name = "kitty event types with report-all-keys: release"
+setup = "\u001b[>11u"
+events = [{ chord = "a", text = "a", kind = "release" }]
+expect = "\u001b[97;1:3u"
+
+[[case]]
+name = "kitty alternate keys: shifted key"
+setup = "\u001b[>12u"
+events = [{ chord = "shift+a", text = "A", shifted = "A" }]
+expect = "\u001b[97:65;2u"
+
+[[case]]
+name = "kitty alternate keys: base layout key from the physical key"
+setup = "\u001b[>12u"
+events = [{ chord = "ф", text = "ф", physical = "KeyA" }]
+expect = "\u001b[1092::97u"
+
+[[case]]
+name = "kitty: base layout key is not repeated when equal"
+setup = "\u001b[>12u"
+events = [{ chord = "a", text = "a", physical = "KeyA" }]
+expect = "\u001b[97u"
+
+[[case]]
+name = "kitty flags pop back to legacy"
+setup = "\u001b[>1u\u001b[<u"
+events = [{ chord = "escape" }]
+expect = "\u001b"
+
+# --------------------------------------------------------- modifyOtherKeys
+
+[[case]]
+name = "modifyOtherKeys 2: ctrl+semicolon"
+setup = "\u001b[>4;2m"
+events = [{ chord = "ctrl+;" }]
+expect = "\u001b[27;5;59~"

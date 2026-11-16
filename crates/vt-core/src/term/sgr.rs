@@ -209,9 +209,12 @@ impl TermState {
 
     /// DECSCUSR (`CSI Ps SP q`, xterm ctlseqs): 0 and 1 blinking block,
     /// 2 steady block, 3/4 blinking/steady underline, 5/6 blinking/steady
-    /// bar. Other values are ignored.
+    /// bar. Other values are ignored. 0 also records that the program
+    /// returned the choice to the host (`CursorView::shape_chosen` false);
+    /// 1 to 6 record an explicit choice.
     pub(super) fn decscusr(&mut self, csi: &Csi<'_>) {
-        let (shape, blink) = match csi.params.get(0).unwrap_or(0) {
+        let ps = csi.params.get(0).unwrap_or(0);
+        let (shape, blink) = match ps {
             0 | 1 => (CursorShape::Block, true),
             2 => (CursorShape::Block, false),
             3 => (CursorShape::Underline, true),
@@ -222,6 +225,7 @@ impl TermState {
         };
         self.cursor_shape = shape;
         self.cursor_blink = blink;
+        self.cursor_shape_chosen = ps != 0;
     }
 }
 

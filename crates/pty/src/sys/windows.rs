@@ -1,0 +1,638 @@
+//! Windows ConPTY (renderer spec section 8.3). Allowed to use `unsafe`.
+//!
+//! - Pseudoconsole: the bundled `conpty.dll` (`ConptyCreatePseudoConsole`
+//!   and friends), loaded with `LoadLibraryExW` by full path from the
+//!   executable's directory (never through the DLL search path) when it and
+//!   `OpenConsole.exe` are present; else the inbox kernel32 API (ADR 0110).
+//!   Flags: none inbox; `PSEUDOCONSOLE_GLYPH_WIDTH_GRAPHEMES` bundled.
+//! - Pipes: two anonymous pipes from `std::io::pipe` (not inheritable).
+//!   ConPTY duplicates the ends it gets, so ours are closed right after
+//!   `CreatePseudoConsole` (Microsoft Learn, "Creating a Pseudoconsole
+//!   session").
+//! - Process: `CreateProcessW` with `STARTUPINFOEXW` carrying
+//!   `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE`, `EXTENDED_STARTUPINFO_PRESENT |
+//!   CREATE_UNICODE_ENVIRONMENT`, `bInheritHandles = FALSE`, an environment
+//!   block built from the `Command` only, the program looked up on the
+//!   child's `PATH` by us, and a C-runtime-quoted command line
+//!   (`winargs`).
+//! - Standard handles: `STARTF_USESTDHANDLES` with all three handles NULL.
+//!   Without the flag, a console child of a process whose own standard
+//!   handles are redirected (a GUI-subsystem build started with pipes, a
+//!   test runner, CI) can keep those redirected handles and write past the
+//!   pseudoconsole (reported in the wild, for example the Wine bug 58967
+//!   and Vim pull request 19589; not stated on Microsoft Learn). With the
+//!   flag, Microsoft Learn ("GetStdHandle", section "Attach/detach
+//!   behavior", read 2026-11-16) documents the outcome: "If the existing
+//!   value of the standard handle is NULL [...] the handle is replaced with
+//!   a console handle", i.e. the pseudoconsole's. Unverified until the
+//!   Windows CI run (`crates/pty/tests/windows.rs`,
+//!   `child_stdio_attaches_to_the_pseudoconsole`).
+//! - Exit: `Child::wait` waits on the process handle, then releases and
+//!   closes the pseudoconsole while the reader keeps draining, so the output
+//!   pipe reaches EOF. `ReleasePseudoConsole` (`HRESULT (HPCON)`, Windows 11
+//!   24H2 build 26100+, Microsoft Learn) is looked up at run time, never
+//!   linked. `ClosePseudoConsole` sends `CTRL_CLOSE_EVENT` to clients still
+//!   attached (grandchildren the program left behind) and, before 24H2,
+//!   waits until they are gone and the output is drained; the reader is on
+//!   another thread, so that wait ends (Microsoft Learn,
+//!   "ClosePseudoConsole", Remarks). On every build the output pipe then
+//!   breaks, which the reader reports as EOF. `terminate` (and dropping the
+//!   control) closes the pseudoconsole on a short-lived thread for the same
+//!   reason.
+
+#![allow(unsafe_code)]
+
+use std::ffi::{OsStr, OsString, c_void};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use windows_sys::Win32::Foundation::{FreeLibrary, HANDLE, HMODULE, WAIT_OBJECT_0};
+use windows_sys::Win32::System::Console::{
+    COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole,
+};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
+    LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
+use windows_sys::Win32::System::Threading::{
+    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
+    LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+};
+use windows_sys::core::HRESULT;
+
+use super::winargs;
+use crate::{ConptySource, ExitStatus, PtyBackend, PtyError, SpawnOptions, WinSize};
+
+/// From the ConPTY package's `conpty.h` (not on Microsoft Learn): measure
+/// glyph widths by grapheme cluster, as vt-core does. Unverified until the
+/// owner's checklist item W-7.
+const PSEUDOCONSOLE_GLYPH_WIDTH_GRAPHEMES: u32 = 0x08;
+
+type CreateFn = unsafe extern "system" fn(COORD, HANDLE, HANDLE, u32, *mut HPCON) -> HRESULT;
+type ResizeFn = unsafe extern "system" fn(HPCON, COORD) -> HRESULT;
+type CloseFn = unsafe extern "system" fn(HPCON);
+type ReleaseFn = unsafe extern "system" fn(HPCON) -> HRESULT;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A loaded `conpty.dll`, freed on drop.
+#[derive(Debug)]
+struct Module(HMODULE);
+
+// SAFETY: an HMODULE is a process-wide value, not tied to the loading
+// thread; `FreeLibrary` may be called from any thread.
+unsafe impl Send for Module {}
+// SAFETY: as above; the handle is never mutated after loading.
+unsafe impl Sync for Module {}
+
+impl Drop for Module {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from a successful `LoadLibraryExW` and is
+        // freed exactly once, after the last pseudoconsole using it closed
+        // (the `Api` holding it outlives every call through its pointers).
+        unsafe {
+            FreeLibrary(self.0);
+        }
+    }
+}
+
+/// The ConPTY entry points in use.
+struct Api {
+    create: CreateFn,
+    resize: ResizeFn,
+    close: CloseFn,
+    release: Option<ReleaseFn>,
+    flags: u32,
+    backend: PtyBackend,
+    // Declared last: dropped after nothing can call through the pointers.
+    _module: Option<Module>,
+}
+
+impl std::fmt::Debug for Api {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Api")
+            .field("backend", &self.backend)
+            .field("release", &self.release.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+fn to_wide_nul(s: &OsStr) -> io::Result<Vec<u16>> {
+    winargs::wide_nul(&s.encode_wide().collect::<Vec<u16>>())
+}
+
+/// Looks up an export of `module`.
+///
+/// # Safety
+/// `F` must be the function pointer type matching the export's real
+/// signature.
+unsafe fn export<F: Copy>(module: HMODULE, name: &'static [u8]) -> Option<F> {
+    debug_assert_eq!(name.last(), Some(&0));
+    // SAFETY: `name` is NUL-terminated; `module` is a loaded module.
+    let proc = unsafe { GetProcAddress(module, name.as_ptr()) }?;
+    debug_assert_eq!(size_of::<F>(), size_of_val(&proc));
+    // SAFETY: both are plain function pointers of the same size; the caller
+    // guarantees the signature.
+    Some(unsafe { std::mem::transmute_copy::<_, F>(&proc) })
+}
+
+impl Api {
+    fn inbox() -> Self {
+        // `ReleasePseudoConsole` exists in kernel32 only from Windows 11
+        // 24H2 (ADR 0110), so it is looked up at run time.
+        let kernel32 = to_wide_nul(OsStr::new("kernel32.dll")).unwrap_or_default();
+        // SAFETY: kernel32 is loaded in every process; the name is
+        // NUL-terminated.
+        let module = unsafe { GetModuleHandleW(kernel32.as_ptr()) };
+        let release = if module.is_null() {
+            None
+        } else {
+            // SAFETY: `HRESULT ReleasePseudoConsole(HPCON)` (Microsoft Learn).
+            unsafe { export::<ReleaseFn>(module, b"ReleasePseudoConsole\0") }
+        };
+        Self {
+            create: CreatePseudoConsole,
+            resize: ResizePseudoConsole,
+            close: ClosePseudoConsole,
+            release,
+            flags: 0,
+            backend: PtyBackend::ConptyInbox,
+            _module: None,
+        }
+    }
+
+    /// Loads `dir\conpty.dll` by full path. `OpenConsole.exe`, which the
+    /// DLL starts, must sit next to it.
+    fn bundled(dir: &Path) -> io::Result<Self> {
+        let dll = dir.join("conpty.dll");
+        if !dll.is_file() || !dir.join("OpenConsole.exe").is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no conpty.dll and OpenConsole.exe in {}", dir.display()),
+            ));
+        }
+        let dll = std::path::absolute(&dll)?;
+        let path = to_wide_nul(dll.as_os_str())?;
+        // SAFETY: `path` is an absolute, NUL-terminated path. The flags
+        // restrict the DLL's own dependencies to its directory and
+        // System32; the DLL search path (current directory, PATH) is never
+        // consulted.
+        let handle = unsafe {
+            LoadLibraryExW(
+                path.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let module = Module(handle);
+        // SAFETY: the package's `Conpty*` exports have the signatures of
+        // the kernel32 functions they mirror (the package's `conpty.h`).
+        let (create, resize, close, release) = unsafe {
+            (
+                export::<CreateFn>(handle, b"ConptyCreatePseudoConsole\0"),
+                export::<ResizeFn>(handle, b"ConptyResizePseudoConsole\0"),
+                export::<CloseFn>(handle, b"ConptyClosePseudoConsole\0"),
+                export::<ReleaseFn>(handle, b"ConptyReleasePseudoConsole\0"),
+            )
+        };
+        let (Some(create), Some(resize), Some(close)) = (create, resize, close) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "conpty.dll lacks the ConptyCreatePseudoConsole family of exports",
+            ));
+        };
+        Ok(Self {
+            create,
+            resize,
+            close,
+            release,
+            flags: PSEUDOCONSOLE_GLYPH_WIDTH_GRAPHEMES,
+            backend: PtyBackend::ConptyBundled,
+            _module: Some(module),
+        })
+    }
+
+    fn select(source: &ConptySource) -> io::Result<Self> {
+        match source {
+            ConptySource::Inbox => Ok(Self::inbox()),
+            ConptySource::Bundled(dir) => Self::bundled(dir),
+            ConptySource::Auto => {
+                let dir = std::env::current_exe()
+                    .ok()
+                    .and_then(|exe| exe.parent().map(Path::to_path_buf));
+                Ok(dir
+                    .and_then(|dir| Self::bundled(&dir).ok())
+                    .unwrap_or_else(Self::inbox))
+            }
+        }
+    }
+}
+
+/// A pseudoconsole shared by the control and the child handle.
+#[derive(Debug)]
+struct Console {
+    hpc: Mutex<Option<HPCON>>,
+    api: Api,
+}
+
+impl Console {
+    fn resize(&self, size: WinSize) -> io::Result<()> {
+        let hpc = lock(&self.hpc);
+        let Some(hpc) = *hpc else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "the pseudoconsole has been closed",
+            ));
+        };
+        // SAFETY: `hpc` is open (it is removed from the mutex before it is
+        // closed, and we hold the mutex).
+        let hr = unsafe { (self.api.resize)(hpc, coord(size)) };
+        if hr < 0 {
+            return Err(winargs::hresult_error(hr));
+        }
+        Ok(())
+    }
+
+    /// Closes the pseudoconsole if still open; with `release`, first lets
+    /// it end on its own once its clients are gone. May block until the
+    /// output pipe is drained on older builds.
+    fn close(&self, release: bool) {
+        let Some(hpc) = lock(&self.hpc).take() else {
+            return;
+        };
+        if release && let Some(release) = self.api.release {
+            // SAFETY: `hpc` is open and owned by us alone now.
+            unsafe {
+                release(hpc);
+            }
+        }
+        // SAFETY: `hpc` is open, taken out of the mutex, so closed once.
+        unsafe { (self.api.close)(hpc) }
+    }
+}
+
+impl Drop for Console {
+    fn drop(&mut self) {
+        self.close(false);
+    }
+}
+
+fn coord(size: WinSize) -> COORD {
+    let clamp = |v: u16| v.clamp(1, i16::MAX.cast_unsigned()).cast_signed();
+    COORD {
+        X: clamp(size.cols),
+        Y: clamp(size.rows),
+    }
+}
+
+/// Output: the read end of the pipe ConPTY writes to.
+#[derive(Debug)]
+pub(crate) struct Reader {
+    file: File,
+}
+
+impl Reader {
+    pub(crate) fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self.file.read(buf) {
+            // The write end closed: the pseudoconsole is gone.
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(0),
+            other => other,
+        }
+    }
+}
+
+/// Input: the write end of the pipe ConPTY reads from.
+#[derive(Debug)]
+pub(crate) struct Writer {
+    file: File,
+}
+
+impl Writer {
+    pub(crate) fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.file.write(buf)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Control {
+    console: Arc<Console>,
+}
+
+impl Control {
+    pub(crate) fn resize(&self, size: WinSize) -> Result<(), PtyError> {
+        self.console.resize(size).map_err(PtyError::Io)
+    }
+
+    pub(crate) fn terminate(&self) {
+        if lock(&self.console.hpc).is_none() {
+            return;
+        }
+        // Closing ends the clients; it may block until the output is
+        // drained, so it never runs on the caller's (UI) thread.
+        let console = Arc::clone(&self.console);
+        let closer = std::thread::Builder::new()
+            .name("conpty-close".into())
+            .spawn(move || console.close(false));
+        if closer.is_err() {
+            self.console.close(false);
+        }
+    }
+
+    pub(crate) fn backend(&self) -> PtyBackend {
+        self.console.api.backend
+    }
+}
+
+impl Drop for Control {
+    fn drop(&mut self) {
+        self.terminate();
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Child {
+    process: OwnedHandle,
+    id: u32,
+    console: Arc<Console>,
+    status: Option<ExitStatus>,
+}
+
+impl Child {
+    pub(crate) fn id(&self) -> u32 {
+        self.id
+    }
+
+    pub(crate) fn wait(&mut self) -> Result<ExitStatus, PtyError> {
+        if let Some(status) = self.status {
+            return Ok(status);
+        }
+        // SAFETY: the process handle is owned by `self` and open.
+        let waited = unsafe { WaitForSingleObject(self.process.as_raw_handle(), INFINITE) };
+        if waited != WAIT_OBJECT_0 {
+            return Err(PtyError::Io(io::Error::last_os_error()));
+        }
+        let mut code = 0u32;
+        // SAFETY: as above; `code` is a valid out pointer.
+        if unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &mut code) } == 0 {
+            return Err(PtyError::Io(io::Error::last_os_error()));
+        }
+        // The program is gone: end the pseudoconsole so the output pipe
+        // reaches EOF once the reader has drained it.
+        self.console.close(true);
+        let status = ExitStatus {
+            code: Some(code.cast_signed()),
+            signal: None,
+        };
+        self.status = Some(status);
+        Ok(status)
+    }
+}
+
+/// A `PROC_THREAD_ATTRIBUTE_LIST` in a buffer we own, deleted on drop.
+struct AttributeList {
+    buf: Vec<u64>,
+}
+
+impl AttributeList {
+    fn with_pseudoconsole(hpc: HPCON) -> io::Result<Self> {
+        let mut size = 0usize;
+        // SAFETY: a null list with a size pointer asks for the required
+        // size (the call fails with ERROR_INSUFFICIENT_BUFFER by design).
+        unsafe {
+            InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut size);
+        }
+        if size == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut list = Self {
+            buf: vec![0u64; size.div_ceil(size_of::<u64>())],
+        };
+        // SAFETY: the buffer is at least `size` bytes and 8-byte aligned.
+        if unsafe { InitializeProcThreadAttributeList(list.ptr(), 1, 0, &mut size) } == 0 {
+            // Not initialised: nothing to delete.
+            list.buf = Vec::new();
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: for PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE the value is the
+        // HPCON itself, with size `sizeof(HPCON)` (Microsoft Learn,
+        // "Creating a Pseudoconsole session"); the list was initialised for
+        // one attribute.
+        let ok = unsafe {
+            UpdateProcThreadAttribute(
+                list.ptr(),
+                0,
+                PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
+                hpc as *const c_void,
+                size_of::<HPCON>(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(list)
+    }
+
+    fn ptr(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        self.buf.as_mut_ptr().cast()
+    }
+}
+
+impl Drop for AttributeList {
+    fn drop(&mut self) {
+        if !self.buf.is_empty() {
+            // SAFETY: the list was initialised and is deleted once.
+            unsafe { DeleteProcThreadAttributeList(self.ptr()) }
+        }
+    }
+}
+
+/// Environment, program path, command line and directory, all as
+/// NUL-terminated UTF-16.
+struct Launch {
+    application: Vec<u16>,
+    command_line: Vec<u16>,
+    environment: Vec<u16>,
+    cwd: Option<Vec<u16>>,
+}
+
+fn prepare(command: &crate::Command) -> io::Result<Launch> {
+    let inherited: Vec<(Vec<u16>, Vec<u16>)> = if command.inherit_env {
+        std::env::vars_os()
+            .map(|(k, v)| (winargs::wide(&k), winargs::wide(&v)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let changes: Vec<(Vec<u16>, Option<Vec<u16>>)> = command
+        .env
+        .iter()
+        .map(|(k, v)| (winargs::wide(k), v.as_deref().map(winargs::wide)))
+        .collect();
+    let vars = winargs::environment(inherited, &changes)?;
+
+    let program = winargs::wide(&command.program);
+    if program.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "empty program name",
+        ));
+    }
+    let our_path = std::env::var_os("PATH").map(|p| winargs::wide(&p));
+    let path = winargs::lookup(&vars, "PATH").or(our_path.as_deref());
+    let is_file = |p: &[u16]| PathBuf::from(OsString::from_wide(p)).is_file();
+    let Some(application) = winargs::resolve_program(&program, path, is_file) else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "program not found on PATH",
+        ));
+    };
+    let args: Vec<Vec<u16>> = command.args.iter().map(|a| winargs::wide(a)).collect();
+    Ok(Launch {
+        command_line: winargs::command_line(&program, &args)?,
+        application: winargs::wide_nul(&application)?,
+        environment: winargs::environment_block(&vars),
+        cwd: command
+            .cwd
+            .as_ref()
+            .map(|d| winargs::wide_nul(&winargs::wide(d.as_os_str())))
+            .transpose()?,
+    })
+}
+
+pub(crate) fn spawn(options: &SpawnOptions) -> Result<crate::Pty, PtyError> {
+    let command = &options.command;
+    let spawn_error = |source| PtyError::Spawn {
+        program: command.program.clone(),
+        source,
+    };
+    // Argument and environment errors are the caller's: report them before
+    // creating anything.
+    let mut launch = prepare(command).map_err(spawn_error)?;
+
+    let api = Api::select(&options.conpty).map_err(PtyError::Open)?;
+    let (input_read, input_write) = io::pipe().map_err(PtyError::Open)?;
+    let (output_read, output_write) = io::pipe().map_err(PtyError::Open)?;
+    let mut hpc: HPCON = 0;
+    // SAFETY: both handles are open pipe ends we own; `hpc` is a valid out
+    // pointer. ConPTY duplicates the handles it keeps.
+    let hr = unsafe {
+        (api.create)(
+            coord(options.size),
+            input_read.as_raw_handle(),
+            output_write.as_raw_handle(),
+            api.flags,
+            &mut hpc,
+        )
+    };
+    drop(input_read);
+    drop(output_write);
+    if hr < 0 {
+        return Err(PtyError::Open(winargs::hresult_error(hr)));
+    }
+    let console = Arc::new(Console {
+        hpc: Mutex::new(Some(hpc)),
+        api,
+    });
+
+    let created = create_process(&mut launch, hpc);
+    let (process, id) = match created {
+        Ok(created) => created,
+        Err(e) => {
+            // Drop our read end first so a pseudoconsole that is writing
+            // its first frame fails instead of blocking the close.
+            drop(output_read);
+            drop(console);
+            return Err(spawn_error(e));
+        }
+    };
+
+    Ok(crate::Pty {
+        reader: crate::PtyReader {
+            inner: Reader {
+                file: File::from(OwnedHandle::from(output_read)),
+            },
+        },
+        writer: crate::PtyWriter {
+            inner: Writer {
+                file: File::from(OwnedHandle::from(input_write)),
+            },
+        },
+        control: crate::PtyControl {
+            inner: Control {
+                console: Arc::clone(&console),
+            },
+        },
+        child: crate::Child {
+            inner: Child {
+                process,
+                id,
+                console,
+                status: None,
+            },
+        },
+    })
+}
+
+fn create_process(launch: &mut Launch, hpc: HPCON) -> io::Result<(OwnedHandle, u32)> {
+    let mut attributes = AttributeList::with_pseudoconsole(hpc)?;
+    let mut startup = STARTUPINFOEXW::default();
+    startup.StartupInfo.cb = u32::try_from(size_of::<STARTUPINFOEXW>()).unwrap_or(u32::MAX);
+    startup.lpAttributeList = attributes.ptr();
+    // NULL standard handles with STARTF_USESTDHANDLES: the child's console
+    // initialisation replaces them with the pseudoconsole's handles, and
+    // our own (possibly redirected) handles never reach it (module docs).
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = std::ptr::null_mut();
+    startup.StartupInfo.hStdOutput = std::ptr::null_mut();
+    startup.StartupInfo.hStdError = std::ptr::null_mut();
+    let mut info = PROCESS_INFORMATION::default();
+    let cwd = launch.cwd.as_ref().map_or(std::ptr::null(), |d| d.as_ptr());
+    // SAFETY: every string is NUL-terminated and outlives the call; the
+    // command line buffer is mutable as CreateProcessW requires; the
+    // environment block is UTF-16 with the double-NUL terminator, matching
+    // CREATE_UNICODE_ENVIRONMENT; `startup` is a STARTUPINFOEXW with its
+    // size set and an initialised attribute list, matching
+    // EXTENDED_STARTUPINFO_PRESENT; bInheritHandles is FALSE and the
+    // standard handles are NULL, so no handle reaches the child except
+    // through the pseudoconsole attribute.
+    let ok = unsafe {
+        CreateProcessW(
+            launch.application.as_ptr(),
+            launch.command_line.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+            launch.environment.as_ptr().cast(),
+            cwd,
+            &startup.StartupInfo,
+            &mut info,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: on success both handles are open and ours to close.
+    let (process, thread) = unsafe {
+        (
+            OwnedHandle::from_raw_handle(info.hProcess),
+            OwnedHandle::from_raw_handle(info.hThread),
+        )
+    };
+    drop(thread);
+    drop(attributes);
+    Ok((process, info.dwProcessId))
+}

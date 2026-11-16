@@ -1,0 +1,65 @@
+[package]
+name = "hermitty-shell-windows"
+description = "The Windows shell: a plain Win32 window, DWM title-bar colours, DirectComposition swapchain through wgpu, IMM32 and the Win32 clipboard (ADR 0110)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../../crates/brand" }
+hermitty-core = { version = "0.0.0", path = "../../crates/core" }
+# `Scale` for `SurfaceSize` (core does not re-export it; see the WP-W report).
+hermitty-text = { version = "0.0.0", path = "../../crates/text" }
+
+# windows 0.62.2 for the shell including COM (ADR 0110). All FFI lives in
+# src/win/sys.rs. Features, each for the calls named:
+# - Foundation: handles, RECT, POINT, GlobalFree.
+# - Graphics_DirectComposition: device, target, visual for the swapchain.
+# - Graphics_Dwm: DwmSetWindowAttribute (dark mode, caption colours).
+# - Graphics_Gdi: InvalidateRect, ValidateRect, ScreenToClient.
+# - System_DataExchange, System_Memory, System_Ole: CF_UNICODETEXT clipboard.
+# - System_LibraryLoader: GetModuleHandleW for the window class.
+# - System_Performance: QueryPerformanceCounter for the trace clock anchor.
+# - UI_HiDpi: Per-Monitor v2, GetDpiForWindow, AdjustWindowRectExForDpi.
+# - UI_Input_Ime: IMM32 composition strings and window placement.
+# - UI_Input_KeyboardAndMouse: key state, ToUnicodeEx, capture, TrackMouseEvent.
+# - UI_WindowsAndMessaging: window class, messages, timers, cursors, MessageBoxW.
+# - System_Console, Storage_FileSystem, Security: AttachConsole and CONOUT$
+#   for --version/--help in GUI-subsystem release builds.
+[target.'cfg(windows)'.dependencies]
+# `ExitStatus` in `Host::close` and `WinSize` in the spawn-failure pane
+# (seams in src/win/startup.rs until the core re-exports them).
+hermitty-pty = { version = "0.0.0", path = "../../crates/pty" }
+hermitty-render-wgpu = { version = "0.0.0", path = "../../crates/render-wgpu" }
+# The engine for the spawn-failure pane (seam in src/win/startup.rs).
+hermitty-vt-core = { version = "0.0.0", path = "../../crates/vt-core" }
+windows = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Graphics_DirectComposition",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Console",
+  "Win32_System_DataExchange",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_System_Performance",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_Ime",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+# The headless end-to-end test (tests/e2e.rs, Windows only): the generated
+# test fonts and the engine/config types it builds windows from.
+[target.'cfg(windows)'.dev-dependencies]
+hermitty-config = { version = "0.0.0", path = "../../crates/config" }
+hermitty-text = { version = "0.0.0", path = "../../crates/text", features = ["test-fonts"] }
+
+[lints]
+workspace = true

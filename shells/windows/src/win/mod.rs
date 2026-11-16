@@ -1,0 +1,158 @@
+//! Win32 implementation.
+//!
+//! | Module | Owns |
+//! |---|---|
+//! | `mod.rs` | `run`: GPU worker thread, start-up order of spec section 12, message loop |
+//! | `window.rs` | `WndProc` dispatch, `Host` impl, rendering, input, IME, clipboard, DWM colours, close |
+//! | `startup.rs` | the core's start-up calls and the small adapters to core input and GPU reset |
+//! | `sys.rs` | the only `unsafe`: every Win32 and COM call goes through it |
+//!
+//! Platform-independent logic (key, mouse, IME, DPI, clipboard and wake
+//! handling) lives in the crate root modules so it is unit-tested on Linux.
+
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::thread;
+use std::time::Instant;
+
+use hermitty_core::{LaunchOptions, Waker, trace};
+use hermitty_render_wgpu::GpuContext;
+use windows::Win32::UI::WindowsAndMessaging::{
+    MSG, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+};
+
+use crate::geometry;
+use crate::keys::vk;
+
+mod startup;
+pub(crate) mod sys;
+pub(crate) mod window;
+
+#[cfg(test)]
+mod tests;
+
+use window::{Gpu, Shell, WinWaker};
+
+/// The window class name, from the brand crate (ADR 0119).
+fn class_name() -> String {
+    format!("{}.Terminal", hermitty_brand::APP_ID)
+}
+
+/// Which messages go through `TranslateMessage`: only keys the IME owns
+/// (`VK_PROCESSKEY`) and `VK_PACKET` characters. Everything else is
+/// translated by the shell with `ToUnicodeEx` (spec 9.1), so dead-key state
+/// is consumed exactly once.
+pub(crate) fn needs_translate(msg: &MSG) -> bool {
+    matches!(
+        msg.message,
+        WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP
+    ) && matches!((msg.wParam.0 & 0xFFFF) as u16, vk::PROCESSKEY | vk::PACKET)
+}
+
+/// Reports a start-up failure. A release build has no console (GUI
+/// subsystem), so an interactive start also gets a message box; with
+/// `--exit-after` (automation, CI) the box is skipped so nothing waits for
+/// a click, and the text goes to standard error only.
+fn fail(options: &LaunchOptions, what: &str, err: impl std::fmt::Display) -> ExitCode {
+    let text = format!("{what}: {err}");
+    eprintln!("{}: {text}", hermitty_brand::BINARY_NAME);
+    if options.exit_after.is_none() {
+        sys::error_box(hermitty_brand::PRODUCT_NAME, &text);
+    }
+    trace::finish();
+    ExitCode::FAILURE
+}
+
+/// Records which adapter the window uses in the trace header (spec 12,
+/// `gpu_renderer`), so CI and the owner's runs show whether WARP was used.
+fn note_adapter(ctx: &GpuContext, warp: bool) {
+    let info = ctx.adapter.get_info();
+    trace::set_info(
+        "gpu_renderer",
+        format!(
+            "{} ({:?}, {:?}{})",
+            info.name,
+            info.backend,
+            info.device_type,
+            if warp { ", software fallback" } else { "" }
+        ),
+    );
+}
+
+pub(crate) fn run(options: LaunchOptions) -> ExitCode {
+    // The trace clock on Windows is QPC; the core cannot read it (no
+    // `unsafe`), so the anchor pair is supplied here, first thing.
+    trace::set_clock_anchor(Instant::now(), sys::qpc_ns());
+    sys::enable_per_monitor_dpi();
+    // GPU device creation in parallel with everything else (ADR 0102).
+    let gpu = thread::Builder::new().name("gpu-init".into()).spawn(|| {
+        let r = Gpu::context();
+        trace::mark("gpu_context_ready");
+        r
+    });
+    let waker = Arc::new(WinWaker::default());
+    // Config, then the pane (spawned before any window exists).
+    let (startup, pane) = startup::load_and_spawn(&options, Arc::clone(&waker) as Arc<dyn Waker>);
+
+    let class = match sys::WindowClass::<Shell>::register(&class_name()) {
+        Ok(c) => c,
+        Err(e) => return fail(&options, "cannot register the window class", e),
+    };
+    trace::mark("toolkit_init");
+    let shell = Shell::new(Arc::clone(&waker), options.exit_after);
+    let win = match class.create(
+        hermitty_brand::PRODUCT_NAME,
+        window::STYLE,
+        window::EX_STYLE,
+        shell,
+    ) {
+        Ok(w) => w,
+        Err(e) => return fail(&options, "cannot create the window", e),
+    };
+    let hwnd = win.hwnd;
+    waker.set_target(hwnd);
+
+    // Size the window for the configured grid at this monitor's scale.
+    let dpi = sys::dpi_for_window(hwnd);
+    let (fonts, (cw, ch)) = match startup::fonts_for(&startup, geometry::scale_for_dpi(dpi)) {
+        Ok(f) => f,
+        Err(e) => {
+            sys::destroy(hwnd);
+            return fail(&options, "cannot load the font", e);
+        }
+    };
+    let (ww, wh) = sys::window_size_for_client(cw, ch, window::STYLE, window::EX_STYLE, dpi);
+    sys::set_window_rect(hwnd, 0, 0, ww, wh, false);
+    trace::mark("window_realized");
+
+    // The real client size (the system may have clamped the window to the
+    // work area); the core resizes the grid to it.
+    let (w, h) = sys::client_size(hwnd);
+    let terminal = startup::create_window(startup, pane, fonts, geometry::surface(w, h, dpi));
+    let ctx = match gpu
+        .map_err(|e| e.to_string())
+        .and_then(|t| t.join().map_err(|_| "GPU thread panicked".to_owned())?)
+    {
+        Ok((c, warp)) => {
+            note_adapter(&c, warp);
+            c
+        }
+        Err(e) => {
+            sys::destroy(hwnd);
+            return fail(&options, "no usable GPU", e);
+        }
+    };
+    let gpu = match Gpu::new(hwnd, ctx, w.max(1), h.max(1)) {
+        Ok(g) => g,
+        Err(e) => {
+            sys::destroy(hwnd);
+            return fail(&options, "cannot create the window surface", e);
+        }
+    };
+    win.with(|s, _| s.attach(hwnd, terminal, gpu));
+    sys::show(hwnd);
+    let code = sys::message_loop(needs_translate);
+    drop(win);
+    drop(class);
+    ExitCode::from(u8::try_from(code).unwrap_or(1))
+}

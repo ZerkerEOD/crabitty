@@ -1,0 +1,124 @@
+# Example configuration, schema v1.
+#
+# Location (first match wins):
+#   --config PATH on the command line
+#   the HERMITTY_CONFIG environment variable
+#   Linux:   $XDG_CONFIG_HOME/hermitty/config.toml (else ~/.config/hermitty/config.toml)
+#   Windows: %APPDATA%\hermitty\config.toml
+# A system-wide file is read first and the user file is layered over it:
+#   Linux:   /etc/xdg/hermitty/config.toml (first entry of XDG_CONFIG_DIRS)
+#   Windows: %PROGRAMDATA%\hermitty\config.toml
+# Command-line options `-o key.path=value` (value in TOML syntax) come last,
+# for example: -o font.size=13 -o 'colors.background="#101010"'
+#
+# Layering: tables merge key by key; arrays and single values replace.
+# Every value below is the built-in default. Keys shown commented out are
+# unset by default. Unknown keys are reported as warnings and ignored; a
+# wrong type or an out-of-range value rejects the whole file and the
+# previous settings stay in force. The file is reloaded when saved.
+#
+# Each key says when a change takes effect:
+#   live         at once, in every open window
+#   new-surface  for windows opened after the change
+#   restart      after restarting
+#
+# Paths and arguments are used verbatim: no `~`, `$VAR` or shell expansion.
+# The JSON Schema is docs/config/config-v1.schema.json in the repository.
+
+# Schema version of this file. Missing means 1. (restart)
+version = 1
+
+# Key chords to actions (live). Merged over the built-in bindings; the
+# action "none" removes a built-in binding. Modifiers: ctrl, shift, alt,
+# super. Actions: none, copy, paste, paste_selection, increase_font_size,
+# decrease_font_size, reset_font_size, scroll_line_up, scroll_line_down,
+# scroll_page_up, scroll_page_down, scroll_to_top, scroll_to_bottom.
+# keybinds = { "ctrl+shift+c" = "copy", "ctrl+shift+v" = "paste" }
+
+[font]
+# Families in preference order; empty means the platform's monospace face.
+# (live)
+family = []
+# Size in points, 4 to 200. (live)
+size = 11.0
+# Extra OpenType features, for example ["ss01", "-calt", "cv05=2"]. (live)
+features = []
+# Programming ligatures (calt, liga). (live)
+ligatures = true
+# Outline hinting: "auto", "none", "light" or "full". (live)
+hinting = "auto"
+# Draw box-drawing and block characters procedurally. (live)
+builtin_box_drawing = true
+
+[colors]
+# Colours are "#rrggbb". (all live)
+foreground = "#e5e5e5"
+background = "#000000"
+# Cursor colour; unset uses the foreground of the cell under it.
+# cursor = "#ffffff"
+# Text under a block cursor; unset uses the cell background.
+# cursor_text = "#000000"
+selection_background = "#444466"
+# Selection text; unset keeps each cell's colour.
+# selection_foreground = "#ffffff"
+# Palette entries 0 upwards, at most 256; missing entries keep the xterm
+# defaults.
+palette = []
+# Draw bold text in the bright variant of palette colours 0-7.
+bold_is_bright = false
+
+[cursor]
+# The shape used until the program chooses one: "block", "bar" or
+# "underline". (live)
+shape = "block"
+# The cursor blinks unless the program chose a steady shape; false never
+# blinks. (live)
+blink = true
+# Half period of the blink in milliseconds, 100 to 5000. (live)
+blink_interval_ms = 600
+
+[window]
+# Initial size in cells: columns 2 to 4096, rows 1 to 4096. (new-surface)
+columns = 80
+rows = 24
+# Padding around the grid in logical pixels, 0 to 200. (live)
+padding = 2
+# "auto" (title bar and frame) or "none". (live)
+decorations = "auto"
+
+[shell]
+# Program; unset uses $SHELL then /bin/sh on Unix, and pwsh.exe,
+# powershell.exe, then %COMSPEC% on Windows. (new-surface)
+# program = "/bin/bash"
+# Arguments. (new-surface)
+args = []
+# Unix: start as a login shell. (new-surface)
+login = false
+# Working directory; unset uses the home directory. (new-surface)
+# working_directory = "/home/me/src"
+# Extra environment variables for the program. (new-surface)
+env = {}
+# TERM for the program; unset uses xterm-256color. (new-surface)
+# term = "xterm-256color"
+# When the program exits: "close", "hold" or "hold_on_error". (live)
+on_exit = "close"
+
+[scrollback]
+# Lines kept per terminal, 0 to 1000000. (new-surface)
+lines = 10000
+
+[clipboard]
+# Programs may set the clipboard (OSC 52): "allow" or "deny". (live)
+osc52_write = "allow"
+# Programs may read the clipboard: "ask", "allow" or "deny". (live)
+osc52_read = "ask"
+# Copy when a selection ends. (live)
+copy_on_select = false
+# Strip trailing spaces from copied lines. (live)
+trim_trailing_spaces = true
+
+[mouse]
+# Hide the pointer while typing. (live)
+hide_while_typing = true
+# Lines per wheel notch, 1 to 100. (live)
+scroll_lines = 3

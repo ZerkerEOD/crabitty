@@ -1,0 +1,62 @@
+//! The façade the platform shells consume (spec 4: "core/ façade consumed
+//! by the shells").
+//!
+//! Renderer spec sections 4, 8.4, 9, 10, 11.4, 11.5 and 12 (work package
+//! K).
+//!
+//! A shell owns its window, GPU context, event loop, clipboard and IME
+//! plumbing. It translates native input into [`InputEvent`]s, implements
+//! [`Host`] and [`Waker`], and drives one [`TerminalWindow`] per window.
+//! Everything else (the engine, panes and their threads, selection, key
+//! bindings, clipboard policy, config apply, the renderer core, the
+//! startup cache and trace) is here, once, for every platform.
+//!
+//! The startup sequence a shell runs (section 12):
+//!
+//! ```text
+//! let startup = Startup::load(&options);                         // cache or TOML
+//! let pane = startup.spawn_pane(&options, &injected, waker)?;   // PTY + threads
+//! // toolkit init, window, surface ...
+//! let mut window = TerminalWindow::create(startup, pane, surface)?;
+//! // draw callback: window.render(&mut backend, target, now)
+//! // waker / timer: window.on_wake(&mut host, now)
+//! ```
+
+#![forbid(unsafe_code)]
+
+pub mod apply;
+pub mod cache;
+pub mod env;
+mod error;
+mod host;
+pub mod input;
+pub mod keybind;
+pub mod launch;
+pub mod osc52;
+mod pane;
+pub mod selection;
+pub mod startup;
+pub mod trace;
+mod window;
+
+pub use error::CoreError;
+pub use host::{ClipboardKind, ClipboardToken, Host, PointerShape, PromptId, Waker};
+pub use input::{
+    ImeEvent, InputEvent, KeyInput, MouseInput, MouseInputKind, PhysicalKey, ScrollInput,
+};
+pub use launch::{ExitAfter, Invocation, LaunchOptions};
+pub use pane::{
+    EXIT_DRAIN, MAX_QUEUED_REPLY_BYTES, Pane, PaneEvent, PaneInput, PaneOptions, PaneSource,
+    READ_CHUNK, TerminalGuard,
+};
+pub use startup::Startup;
+
+/// Re-exported so shells need not depend on the text and pty crates for
+/// the types in core's signatures (`SurfaceSize::scale`, `Host::close`).
+pub use hermitty_pty::ExitStatus;
+pub use hermitty_text::Scale;
+pub use window::{RenderReport, TerminalWindow};
+
+/// Re-exported so shells depend on one crate for the renderer types they
+/// handle (surface size, backend trait).
+pub use hermitty_render as render;

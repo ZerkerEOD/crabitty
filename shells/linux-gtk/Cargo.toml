@@ -1,0 +1,27 @@
+[package]
+name = "hermitty-shell-gtk"
+description = "The Linux shell: a GTK4 window with a GtkGLArea drawn by the shared renderer (ADR 0109), GTK input, IME and clipboard."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../../crates/brand" }
+hermitty-core = { version = "0.0.0", path = "../../crates/core" }
+
+# GTK is a system library, LGPL-2.1-or-later, linked dynamically and never
+# bundled (AGENTS.md exception; ADR 0108, 0109). gtk4-rs itself is MIT.
+# Feature v4_14: builds against GTK 4.14 (Ubuntu 24.04, the CI image);
+# newer APIs are used behind runtime version checks (renderer spec 10.1).
+# No libadwaita (ADR 0109: 33-50 ms on the first-frame path).
+[target.'cfg(target_os = "linux")'.dependencies]
+glow.workspace = true
+gtk4.workspace = true
+hermitty-render-gl = { version = "0.0.0", path = "../../crates/render-gl" }
+libloading.workspace = true
+
+[lints]
+workspace = true

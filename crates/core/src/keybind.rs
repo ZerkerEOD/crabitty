@@ -1,0 +1,349 @@
+//! Key chords and the binding table.
+//!
+//! Chord syntax in config: modifiers then one key, joined by `+`, case
+//! insensitive: `ctrl+shift+c`, `shift+insert`, `ctrl+plus`, `super+f12`.
+//! Modifier names: `ctrl` (`control`), `shift`, `alt`, `super`. Keys: a
+//! single character (matched against the unshifted logical key, so the
+//! binding follows the user's layout), a vt-core named key in snake case
+//! (`page_up`, `insert`, `f1`, `kp_add`), or the aliases `plus`, `minus`
+//! and `space`.
+//!
+//! Matching (our choice where the spec is silent):
+//! - Only Ctrl, Shift, Alt and Super take part; lock states are ignored.
+//! - A character chord also matches when the key's shifted character is
+//!   that character and Shift is the only extra modifier: `ctrl+plus` is
+//!   Ctrl+Shift+`=` on a US layout. `plus` and `minus` also match the
+//!   keypad keys.
+//! - When the logical key is not ASCII (a Cyrillic or Greek layout), the
+//!   Kitty base-layout key is tried as well, so Ctrl+Shift+C still copies.
+
+use hermitty_config::Action;
+use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, KeypadKey, Modifiers, NamedKey};
+
+/// The modifier bits bindings consider.
+const BINDING_MODS: u8 =
+    Modifiers::CTRL.0 | Modifiers::SHIFT.0 | Modifiers::ALT.0 | Modifiers::SUPER.0;
+
+/// A parsed chord.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Chord {
+    /// Only `CTRL`, `SHIFT`, `ALT` and `SUPER` bits.
+    pub mods: Modifiers,
+    /// The key.
+    pub key: hermitty_vt_core::input::Key,
+}
+
+/// A chord string that does not parse.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChordError(pub String);
+
+impl std::fmt::Display for ChordError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "invalid key chord {:?}", self.0)
+    }
+}
+
+impl std::error::Error for ChordError {}
+
+fn named(name: &str) -> Option<Key> {
+    use KeypadKey as K;
+    use NamedKey as N;
+    let n = match name {
+        "plus" => return Some(Key::Char('+')),
+        "minus" => return Some(Key::Char('-')),
+        "space" => return Some(Key::Char(' ')),
+        "escape" | "esc" => N::Escape,
+        "enter" | "return" => N::Enter,
+        "tab" => N::Tab,
+        "backspace" => N::Backspace,
+        "insert" => N::Insert,
+        "delete" => N::Delete,
+        "left" => N::Left,
+        "right" => N::Right,
+        "up" => N::Up,
+        "down" => N::Down,
+        "page_up" => N::PageUp,
+        "page_down" => N::PageDown,
+        "home" => N::Home,
+        "end" => N::End,
+        "caps_lock" => N::CapsLock,
+        "scroll_lock" => N::ScrollLock,
+        "num_lock" => N::NumLock,
+        "print_screen" => N::PrintScreen,
+        "pause" => N::Pause,
+        "menu" => N::Menu,
+        "kp_add" => N::Keypad(K::Add),
+        "kp_subtract" => N::Keypad(K::Subtract),
+        "kp_multiply" => N::Keypad(K::Multiply),
+        "kp_divide" => N::Keypad(K::Divide),
+        "kp_enter" => N::Keypad(K::Enter),
+        "kp_decimal" => N::Keypad(K::Decimal),
+        _ => {
+            if let Some(d) = name.strip_prefix("kp_")
+                && let Ok(d) = d.parse::<u8>()
+                && d <= 9
+            {
+                N::Keypad(K::Digit(d))
+            } else if let Some(f) = name.strip_prefix('f')
+                && let Ok(f) = f.parse::<u8>()
+                && (1..=35).contains(&f)
+            {
+                N::F(f)
+            } else {
+                return None;
+            }
+        }
+    };
+    Some(Key::Named(n))
+}
+
+impl Chord {
+    /// Parses the config syntax above.
+    pub fn parse(s: &str) -> Result<Self, ChordError> {
+        let err = || ChordError(s.to_owned());
+        let lower = s.trim().to_lowercase();
+        if lower.is_empty() || lower.len() > 64 {
+            return Err(err());
+        }
+        // `ctrl++` means Ctrl and the `+` key.
+        let (mods_part, key_part) = if let Some(head) = lower.strip_suffix("++") {
+            (head, "+")
+        } else {
+            match lower.rsplit_once('+') {
+                Some((m, k)) => (m, k),
+                None => ("", lower.as_str()),
+            }
+        };
+        let mut mods = 0u8;
+        if !mods_part.is_empty() {
+            for m in mods_part.split('+') {
+                let bit = match m.trim() {
+                    "ctrl" | "control" => Modifiers::CTRL.0,
+                    "shift" => Modifiers::SHIFT.0,
+                    "alt" => Modifiers::ALT.0,
+                    "super" => Modifiers::SUPER.0,
+                    _ => return Err(err()),
+                };
+                if mods & bit != 0 {
+                    return Err(err());
+                }
+                mods |= bit;
+            }
+        }
+        let key_part = key_part.trim();
+        let mut chars = key_part.chars();
+        let key = match (chars.next(), chars.next()) {
+            (Some(c), None) if !c.is_control() => Key::Char(c),
+            _ => named(key_part).ok_or_else(err)?,
+        };
+        Ok(Self {
+            mods: Modifiers(mods),
+            key,
+        })
+    }
+
+    /// Whether a key event triggers this chord (see the module docs).
+    pub fn matches(&self, event: &KeyEvent) -> bool {
+        let mods = event.mods.0 & BINDING_MODS;
+        let want = self.mods.0;
+        let key_is = |k: Key| -> bool {
+            match (self.key, k) {
+                (a, b) if a == b => true,
+                (Key::Char('+'), Key::Named(NamedKey::Keypad(KeypadKey::Add))) => true,
+                (Key::Char('-'), Key::Named(NamedKey::Keypad(KeypadKey::Subtract))) => true,
+                _ => false,
+            }
+        };
+        if mods == want && key_is(event.key) {
+            return true;
+        }
+        if let Key::Char(c) = self.key {
+            // Shift consumed to produce the character.
+            if event.shifted == Some(c) && mods == want | Modifiers::SHIFT.0 {
+                return true;
+            }
+            if let Key::Char(logical) = event.key
+                && !logical.is_ascii()
+                && event.base_layout == Some(c)
+                && mods == want
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Defaults merged under `[keybinds]` (our choice; both platforms):
+/// Ctrl+Shift+C copy, Ctrl+Shift+V paste, Shift+Insert paste selection
+/// (Linux) or paste (Windows), Ctrl+Insert copy, Ctrl+Plus / Ctrl+Minus /
+/// Ctrl+0 font size, Shift+PageUp / Shift+PageDown scroll a page,
+/// Shift+Home / Shift+End scroll to top / bottom.
+pub const DEFAULT_BINDINGS: &[(&str, Action)] = &[
+    ("ctrl+shift+c", Action::Copy),
+    ("ctrl+shift+v", Action::Paste),
+    ("ctrl+insert", Action::Copy),
+    ("shift+insert", Action::PasteSelection),
+    ("ctrl+plus", Action::IncreaseFontSize),
+    ("ctrl+minus", Action::DecreaseFontSize),
+    ("ctrl+0", Action::ResetFontSize),
+    ("shift+page_up", Action::ScrollPageUp),
+    ("shift+page_down", Action::ScrollPageDown),
+    ("shift+home", Action::ScrollToTop),
+    ("shift+end", Action::ScrollToBottom),
+];
+
+/// The resolved binding table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Keymap {
+    bindings: Vec<(Chord, Action)>,
+}
+
+impl Keymap {
+    /// Defaults overlaid with `[keybinds]`. Unparsable chords are returned
+    /// as errors for the banner; the rest apply. `"none"` removes a
+    /// binding (default or not).
+    pub fn build(config: &std::collections::BTreeMap<String, Action>) -> (Self, Vec<ChordError>) {
+        let mut bindings: Vec<(Chord, Action)> = DEFAULT_BINDINGS
+            .iter()
+            .filter_map(|(k, a)| Chord::parse(k).ok().map(|c| (c, *a)))
+            .collect();
+        let mut errors = Vec::new();
+        for (k, a) in config {
+            match Chord::parse(k) {
+                Ok(c) => {
+                    bindings.retain(|(b, _)| *b != c);
+                    if *a != Action::None {
+                        bindings.push((c, *a));
+                    }
+                }
+                Err(e) => errors.push(e),
+            }
+        }
+        (Self { bindings }, errors)
+    }
+
+    /// The action bound to a key press, if any. Releases never match.
+    pub fn lookup(&self, event: &KeyEvent) -> Option<Action> {
+        if event.kind == KeyEventKind::Release {
+            return None;
+        }
+        // Exact matches first, so `ctrl+shift+=` beats `ctrl+plus`.
+        let exact = self
+            .bindings
+            .iter()
+            .find(|(c, _)| c.mods.0 == event.mods.0 & BINDING_MODS && c.key == event.key);
+        exact
+            .or_else(|| self.bindings.iter().find(|(c, _)| c.matches(event)))
+            .map(|(_, a)| *a)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn key(k: Key, mods: Modifiers) -> KeyEvent {
+        KeyEvent {
+            key: k,
+            mods,
+            kind: KeyEventKind::Press,
+            shifted: None,
+            base_layout: None,
+            text: String::new(),
+        }
+    }
+
+    const CS: Modifiers = Modifiers(Modifiers::CTRL.0 | Modifiers::SHIFT.0);
+
+    #[test]
+    fn parse_forms() {
+        let c = Chord::parse("Ctrl+Shift+C").unwrap();
+        assert_eq!(c.mods, CS);
+        assert_eq!(c.key, Key::Char('c'));
+        assert_eq!(
+            Chord::parse("shift+page_up").unwrap().key,
+            Key::Named(NamedKey::PageUp)
+        );
+        assert_eq!(Chord::parse("ctrl+plus").unwrap().key, Key::Char('+'));
+        assert_eq!(Chord::parse("ctrl++").unwrap().key, Key::Char('+'));
+        assert_eq!(
+            Chord::parse("super+f12").unwrap().key,
+            Key::Named(NamedKey::F(12))
+        );
+        assert_eq!(
+            Chord::parse("kp_7").unwrap().key,
+            Key::Named(NamedKey::Keypad(KeypadKey::Digit(7)))
+        );
+        assert_eq!(Chord::parse("a").unwrap().mods, Modifiers::NONE);
+        for bad in [
+            "",
+            "ctrl+",
+            "ctrl+shift",
+            "hyper+a",
+            "ctrl+ctrl+a",
+            "f0",
+            "f36",
+            "kp_10",
+            "ab",
+            "ctrl+\u{7}",
+        ] {
+            assert!(Chord::parse(bad).is_err(), "{bad:?} parsed");
+        }
+    }
+
+    #[test]
+    fn defaults_and_overrides() {
+        let (map, errs) = Keymap::build(&BTreeMap::new());
+        assert!(errs.is_empty());
+        assert_eq!(map.lookup(&key(Key::Char('c'), CS)), Some(Action::Copy));
+        assert_eq!(map.lookup(&key(Key::Char('v'), CS)), Some(Action::Paste));
+        assert_eq!(map.lookup(&key(Key::Char('c'), Modifiers::CTRL)), None);
+        // Caps Lock and Num Lock do not matter.
+        assert_eq!(
+            map.lookup(&key(
+                Key::Char('c'),
+                CS | Modifiers::CAPS_LOCK | Modifiers::NUM_LOCK
+            )),
+            Some(Action::Copy)
+        );
+        // Releases never match.
+        let mut r = key(Key::Char('c'), CS);
+        r.kind = KeyEventKind::Release;
+        assert_eq!(map.lookup(&r), None);
+        // Ctrl+Plus as Ctrl+Shift+= on a US layout, and on the keypad.
+        let mut plus = key(Key::Char('='), CS);
+        plus.shifted = Some('+');
+        assert_eq!(map.lookup(&plus), Some(Action::IncreaseFontSize));
+        assert_eq!(
+            map.lookup(&key(
+                Key::Named(NamedKey::Keypad(KeypadKey::Add)),
+                Modifiers::CTRL
+            )),
+            Some(Action::IncreaseFontSize)
+        );
+        assert_eq!(
+            map.lookup(&key(Key::Char('-'), Modifiers::CTRL)),
+            Some(Action::DecreaseFontSize)
+        );
+        // A Cyrillic layout: the logical key is `с`, the base layout key `c`.
+        let mut cyr = key(Key::Char('с'), CS);
+        cyr.base_layout = Some('c');
+        assert_eq!(map.lookup(&cyr), Some(Action::Copy));
+
+        let mut cfg = BTreeMap::new();
+        cfg.insert("ctrl+shift+c".to_owned(), Action::None);
+        cfg.insert("Alt+C".to_owned(), Action::Copy);
+        cfg.insert("bogus+x".to_owned(), Action::Paste);
+        let (map, errs) = Keymap::build(&cfg);
+        assert_eq!(errs, [ChordError("bogus+x".into())]);
+        assert_eq!(map.lookup(&key(Key::Char('c'), CS)), None);
+        assert_eq!(
+            map.lookup(&key(Key::Char('c'), Modifiers::ALT)),
+            Some(Action::Copy)
+        );
+        // Untouched defaults remain.
+        assert_eq!(map.lookup(&key(Key::Char('v'), CS)), Some(Action::Paste));
+    }
+}

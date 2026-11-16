@@ -1,0 +1,589 @@
+{
+  "$defs": {
+    "Action": {
+      "description": "Key actions (Phase 2 set; Phase 3 adds tabs, splits, search, palette).",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Remove the binding.",
+          "type": "string"
+        },
+        {
+          "const": "copy",
+          "description": "Copy the selection to the clipboard.",
+          "type": "string"
+        },
+        {
+          "const": "paste",
+          "description": "Paste from the clipboard.",
+          "type": "string"
+        },
+        {
+          "const": "paste_selection",
+          "description": "Paste the primary selection (Linux).",
+          "type": "string"
+        },
+        {
+          "const": "increase_font_size",
+          "description": "Font size +1 pt (this window).",
+          "type": "string"
+        },
+        {
+          "const": "decrease_font_size",
+          "description": "Font size -1 pt.",
+          "type": "string"
+        },
+        {
+          "const": "reset_font_size",
+          "description": "Back to `font.size`.",
+          "type": "string"
+        },
+        {
+          "const": "scroll_line_up",
+          "description": "Scroll up one line.",
+          "type": "string"
+        },
+        {
+          "const": "scroll_line_down",
+          "description": "Scroll down one line.",
+          "type": "string"
+        },
+        {
+          "const": "scroll_page_up",
+          "description": "Scroll up one page.",
+          "type": "string"
+        },
+        {
+          "const": "scroll_page_down",
+          "description": "Scroll down one page.",
+          "type": "string"
+        },
+        {
+          "const": "scroll_to_top",
+          "description": "Scroll to the oldest line.",
+          "type": "string"
+        },
+        {
+          "const": "scroll_to_bottom",
+          "description": "Scroll to the active area.",
+          "type": "string"
+        }
+      ]
+    },
+    "Clipboard": {
+      "description": "`[clipboard]`.",
+      "properties": {
+        "copy_on_select": {
+          "default": false,
+          "description": "Copy to the clipboard when a selection ends. The primary selection\n(Linux) is always set.",
+          "type": "boolean"
+        },
+        "osc52_read": {
+          "$ref": "#/$defs/Osc52Read",
+          "default": "ask",
+          "description": "OSC 52 reads from programs (spec 5.5, 7: prompt by default)."
+        },
+        "osc52_write": {
+          "$ref": "#/$defs/Osc52Write",
+          "default": "allow",
+          "description": "OSC 52 writes from programs (spec 5.5: allowed by default)."
+        },
+        "trim_trailing_spaces": {
+          "default": true,
+          "description": "Strip trailing spaces from copied lines.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "Color": {
+      "description": "An sRGB colour, #rrggbb.",
+      "pattern": "^#[0-9a-fA-F]{6}$",
+      "type": "string"
+    },
+    "Colors": {
+      "description": "`[colors]`. Phase 3's `theme` key resolves to these values.",
+      "properties": {
+        "background": {
+          "$ref": "#/$defs/Color",
+          "default": "#000000",
+          "description": "Default background."
+        },
+        "bold_is_bright": {
+          "default": false,
+          "description": "Draw bold text in the bright variant of palette colours 0-7.",
+          "type": "boolean"
+        },
+        "cursor": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Cursor colour; unset uses the foreground of the cell under it."
+        },
+        "cursor_text": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Text colour under a block cursor; unset uses the cell background."
+        },
+        "foreground": {
+          "$ref": "#/$defs/Color",
+          "default": "#e5e5e5",
+          "description": "Default foreground."
+        },
+        "palette": {
+          "default": [],
+          "description": "Palette entries 0 upwards (at most 256). Missing entries keep the\nxterm defaults.",
+          "items": {
+            "$ref": "#/$defs/Color"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "selection_background": {
+          "$ref": "#/$defs/Color",
+          "default": "#444466",
+          "description": "Selection background."
+        },
+        "selection_foreground": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Selection foreground; unset keeps each cell's colour."
+        }
+      },
+      "type": "object"
+    },
+    "Cursor": {
+      "description": "`[cursor]`.",
+      "properties": {
+        "blink": {
+          "default": true,
+          "description": "The cursor blinks unless the program chose a steady shape; false\nnever blinks, whatever the program asks.",
+          "type": "boolean"
+        },
+        "blink_interval_ms": {
+          "default": 600,
+          "description": "Half period of the blink, in milliseconds. 100..=5000.",
+          "format": "uint32",
+          "maximum": 5000,
+          "minimum": 100,
+          "type": "integer"
+        },
+        "shape": {
+          "$ref": "#/$defs/CursorShape",
+          "default": "block",
+          "description": "The shape used until the program chooses one with DECSCUSR 1-6\n(and again after DECSCUSR 0 or a full reset)."
+        }
+      },
+      "type": "object"
+    },
+    "CursorShape": {
+      "description": "`cursor.shape`.",
+      "oneOf": [
+        {
+          "const": "block",
+          "description": "Block.",
+          "type": "string"
+        },
+        {
+          "const": "bar",
+          "description": "Vertical bar.",
+          "type": "string"
+        },
+        {
+          "const": "underline",
+          "description": "Underline.",
+          "type": "string"
+        }
+      ]
+    },
+    "Decorations": {
+      "description": "`window.decorations`.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Linux: server-side when the compositor offers them, else a GTK\nheader bar (ADR 0106). Windows: our drawn caption (ADR 0110).",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No title bar or frame (tiling users, spec 5.3).",
+          "type": "string"
+        }
+      ]
+    },
+    "Font": {
+      "description": "`[font]`.",
+      "properties": {
+        "builtin_box_drawing": {
+          "default": true,
+          "description": "Draw box-drawing and block characters procedurally.",
+          "type": "boolean"
+        },
+        "family": {
+          "default": [],
+          "description": "Families in preference order. Empty means the platform's default\nmonospace face.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "features": {
+          "default": [],
+          "description": "Extra OpenType features: `\"ss01\"`, `\"-calt\"`, `\"cv05=2\"`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "hinting": {
+          "$ref": "#/$defs/Hinting",
+          "default": "auto",
+          "description": "Outline hinting."
+        },
+        "ligatures": {
+          "default": true,
+          "description": "Programming ligatures (`calt`, `liga`).",
+          "type": "boolean"
+        },
+        "size": {
+          "default": 11.0,
+          "description": "Size in points (1 pt = 96/72 logical pixels). 4..=200.",
+          "format": "float",
+          "maximum": 200.0,
+          "minimum": 4.0,
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "Hinting": {
+      "description": "`font.hinting`.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "None at scale ≥ 2, light below.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Unhinted.",
+          "type": "string"
+        },
+        {
+          "const": "light",
+          "description": "Vertical only.",
+          "type": "string"
+        },
+        {
+          "const": "full",
+          "description": "The font's instructions.",
+          "type": "string"
+        }
+      ]
+    },
+    "Mouse": {
+      "description": "`[mouse]`.",
+      "properties": {
+        "hide_while_typing": {
+          "default": true,
+          "description": "Hide the pointer while typing.",
+          "type": "boolean"
+        },
+        "scroll_lines": {
+          "default": 3,
+          "description": "Lines scrolled per wheel notch. 1..=100.",
+          "format": "uint16",
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "OnExit": {
+      "description": "`shell.on_exit`.",
+      "oneOf": [
+        {
+          "const": "close",
+          "description": "Close the window.",
+          "type": "string"
+        },
+        {
+          "const": "hold",
+          "description": "Keep the window with a status line until a key is pressed.",
+          "type": "string"
+        },
+        {
+          "const": "hold_on_error",
+          "description": "Close on exit code 0, hold otherwise.",
+          "type": "string"
+        }
+      ]
+    },
+    "Osc52Read": {
+      "description": "`clipboard.osc52_read`.",
+      "oneOf": [
+        {
+          "const": "ask",
+          "description": "A native prompt per request.",
+          "type": "string"
+        },
+        {
+          "const": "allow",
+          "description": "Answered without asking.",
+          "type": "string"
+        },
+        {
+          "const": "deny",
+          "description": "Refused silently.",
+          "type": "string"
+        }
+      ]
+    },
+    "Osc52Write": {
+      "description": "`clipboard.osc52_write`.",
+      "oneOf": [
+        {
+          "const": "allow",
+          "description": "Programs may set the clipboard.",
+          "type": "string"
+        },
+        {
+          "const": "deny",
+          "description": "Ignored.",
+          "type": "string"
+        }
+      ]
+    },
+    "Scrollback": {
+      "description": "`[scrollback]`.",
+      "properties": {
+        "lines": {
+          "default": 10000,
+          "description": "Lines kept per terminal. 0..=1000000 (vt-core's hard cap).",
+          "format": "uint32",
+          "maximum": 1000000,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "Shell": {
+      "description": "`[shell]`.",
+      "properties": {
+        "args": {
+          "default": [],
+          "description": "Arguments.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Extra environment variables for the child.",
+          "type": "object"
+        },
+        "login": {
+          "default": false,
+          "description": "Unix: start as a login shell (`argv[0]` prefixed with `-`).",
+          "type": "boolean"
+        },
+        "on_exit": {
+          "$ref": "#/$defs/OnExit",
+          "default": "close",
+          "description": "What happens when the program exits."
+        },
+        "program": {
+          "default": null,
+          "description": "Program; unset uses `$SHELL` then `/bin/sh` on Unix, and `pwsh.exe`,\n`powershell.exe`, then `%COMSPEC%` on Windows.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "term": {
+          "default": null,
+          "description": "`TERM` for the child; unset uses `xterm-256color` (spec 5.5) until\nour terminfo entry ships (Phase 3).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "working_directory": {
+          "default": null,
+          "description": "Working directory; unset uses the home directory.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Window": {
+      "description": "`[window]`.",
+      "properties": {
+        "columns": {
+          "default": 80,
+          "description": "Initial columns. 2..=4096.",
+          "format": "uint16",
+          "maximum": 4096,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "decorations": {
+          "$ref": "#/$defs/Decorations",
+          "default": "auto",
+          "description": "Window decorations."
+        },
+        "padding": {
+          "default": 2,
+          "description": "Padding around the grid in logical pixels. 0..=200.",
+          "format": "uint16",
+          "maximum": 200,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rows": {
+          "default": 24,
+          "description": "Initial rows. 1..=4096.",
+          "format": "uint16",
+          "maximum": 4096,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The whole configuration.",
+  "properties": {
+    "clipboard": {
+      "$ref": "#/$defs/Clipboard",
+      "default": {
+        "copy_on_select": false,
+        "osc52_read": "ask",
+        "osc52_write": "allow",
+        "trim_trailing_spaces": true
+      },
+      "description": "Clipboard and OSC 52."
+    },
+    "colors": {
+      "$ref": "#/$defs/Colors",
+      "default": {
+        "background": "#000000",
+        "bold_is_bright": false,
+        "cursor": null,
+        "cursor_text": null,
+        "foreground": "#e5e5e5",
+        "palette": [],
+        "selection_background": "#444466",
+        "selection_foreground": null
+      },
+      "description": "Colours."
+    },
+    "cursor": {
+      "$ref": "#/$defs/Cursor",
+      "default": {
+        "blink": true,
+        "blink_interval_ms": 600,
+        "shape": "block"
+      },
+      "description": "Cursor."
+    },
+    "font": {
+      "$ref": "#/$defs/Font",
+      "default": {
+        "builtin_box_drawing": true,
+        "family": [],
+        "features": [],
+        "hinting": "auto",
+        "ligatures": true,
+        "size": 11.0
+      },
+      "description": "Fonts."
+    },
+    "keybinds": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Action"
+      },
+      "default": {},
+      "description": "Key chords to actions, for example `\"ctrl+shift+c\" = \"copy\"`. Merged\nover the built-in defaults; `\"none\"` removes a default binding.",
+      "type": "object"
+    },
+    "mouse": {
+      "$ref": "#/$defs/Mouse",
+      "default": {
+        "hide_while_typing": true,
+        "scroll_lines": 3
+      },
+      "description": "Mouse."
+    },
+    "scrollback": {
+      "$ref": "#/$defs/Scrollback",
+      "default": {
+        "lines": 10000
+      },
+      "description": "Scrollback."
+    },
+    "shell": {
+      "$ref": "#/$defs/Shell",
+      "default": {
+        "args": [],
+        "env": {},
+        "login": false,
+        "on_exit": "close",
+        "program": null,
+        "term": null,
+        "working_directory": null
+      },
+      "description": "The program started in a new window."
+    },
+    "version": {
+      "default": 1,
+      "description": "Schema version of the file. Missing means 1. A file with a larger\nversion than this build understands is rejected with a diagnostic.",
+      "format": "uint32",
+      "maximum": 1,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "window": {
+      "$ref": "#/$defs/Window",
+      "default": {
+        "columns": 80,
+        "decorations": "auto",
+        "padding": 2,
+        "rows": 24
+      },
+      "description": "Window."
+    }
+  },
+  "title": "Config",
+  "type": "object"
+}

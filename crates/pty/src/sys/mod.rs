@@ -1,0 +1,28 @@
+//! Platform implementations. `unix.rs` and `windows.rs` are the only files
+//! in this crate allowed to use `unsafe`; each block carries a `// SAFETY:`
+//! argument (AGENTS.md).
+//!
+//! Each platform module provides `Reader`, `Writer`, `Control`, `Child` and
+//! `spawn` with the signatures in `stub.rs`; other platforms get the stub,
+//! whose `spawn` reports `Unsupported`.
+
+#[cfg(not(any(unix, windows)))]
+mod stub;
+#[cfg(not(any(unix, windows)))]
+pub(crate) use stub::*;
+
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+pub(crate) use unix::*;
+
+// Safe, platform-neutral helpers for the Windows backend; also compiled for
+// tests everywhere so the quoting and environment rules are checked on
+// Linux too.
+#[cfg(any(windows, test))]
+mod winargs;
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub(crate) use windows::*;

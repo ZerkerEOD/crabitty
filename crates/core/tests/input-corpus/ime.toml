@@ -1,0 +1,48 @@
+# IME pre-edit and commit (renderer spec section 9.3).
+
+[[case]]
+name = "commit is sent as UTF-8 text"
+events = [{ commit = "日本" }]
+expect = "日本"
+
+[[case]]
+name = "keys are not sent while a pre-edit is active"
+events = [{ preedit = "に" }, { chord = "a", text = "a" }]
+expect = ""
+
+[[case]]
+name = "pre-edit then commit"
+events = [{ preedit = "に" }, { preedit = "にほ" }, { commit = "日本" }]
+expect = "日本"
+
+[[case]]
+name = "an empty pre-edit ends the composition"
+events = [{ preedit = "x" }, { preedit = "" }, { chord = "a", text = "a" }]
+expect = "a"
+
+[[case]]
+name = "a commit ends the composition"
+events = [{ preedit = "x" }, { commit = "y" }, { chord = "a", text = "a" }]
+expect = "ya"
+
+[[case]]
+name = "C0 controls are removed from commits"
+events = [{ commit = "a\u001b[31mb\u0007\r\n" }]
+expect = "a[31mb"
+
+[[case]]
+name = "C1 controls and DEL are removed from commits"
+events = [{ commit = "\u009b31m\u007fz" }]
+expect = "31mz"
+
+[[case]]
+name = "commit stays text under kitty report-all-keys"
+setup = "\u001b[>8u"
+events = [{ commit = "日本" }]
+expect = "日本"
+
+[[case]]
+name = "commit is not bracketed"
+setup = "\u001b[?2004h"
+events = [{ commit = "x" }]
+expect = "x"

@@ -198,6 +198,7 @@ pub(super) fn save(state: &TermState, parser: &Parser, options: &SaveOptions) ->
         tab_stops: (0..cols).filter(|&c| state.tabs.get(c)).collect(),
         cursor_shape: state.cursor_shape,
         cursor_blink: state.cursor_blink,
+        cursor_shape_chosen: state.cursor_shape_chosen,
         title: state.title.clone(),
         icon_title: state.icon_title.clone(),
         title_stack: state.title_stack.clone(),
@@ -400,6 +401,11 @@ pub(super) fn restore(
     if !(61..=65).contains(&saved.conformance_level) || saved.modify_other_keys > 2 {
         return Err(RestoreError::Value);
     }
+    // Only DECSCUSR 1-6 can leave a shape other than the block, and they
+    // set the flag; power-on, RIS and DECSCUSR 0 all give a block.
+    if !saved.cursor_shape_chosen && saved.cursor_shape != super::CursorShape::Block {
+        return Err(RestoreError::Value);
+    }
     let protection = match saved.protection {
         0 => Protection::Off,
         1 => Protection::Iso,
@@ -583,6 +589,7 @@ pub(super) fn restore(
     state.tabs = tabs;
     state.cursor_shape = saved.cursor_shape;
     state.cursor_blink = saved.cursor_blink;
+    state.cursor_shape_chosen = saved.cursor_shape_chosen;
     state.title = clean(&saved.title);
     state.icon_title = clean(&saved.icon_title);
     state.title_stack = title_stack;
@@ -713,6 +720,7 @@ pub(super) fn digest(state: &TermState) -> u64 {
         super::CursorShape::Bar => 2,
     });
     h.bool(state.cursor_blink);
+    h.bool(state.cursor_shape_chosen);
     for (m, _) in KNOWN_MODES {
         h.bool(state.modes.get(*m));
     }

@@ -34,6 +34,11 @@ pub struct CursorView {
     pub shape: CursorShape,
     /// Blinking (DECSCUSR odd values, or mode 12).
     pub blinking: bool,
+    /// The program chose the cursor style with DECSCUSR 1 to 6: false at
+    /// power-on, after DECSCUSR 0 and after RIS. While false, `shape` and
+    /// `blinking` are the engine's defaults and a host may draw its own
+    /// configured style instead (renderer spec section 7.2).
+    pub shape_chosen: bool,
 }
 
 /// OSC 7 working directory, from a `file://host/path` URI (RFC 8089).

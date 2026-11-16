@@ -20,6 +20,11 @@ pub const DIR_NAME: &str = "hermitty";
 /// `TERM` value advertised once our terminfo entry is installed.
 pub const TERM_NAME: &str = "xterm-hermitty";
 
+/// Prefix of every environment variable the application reads or sets for
+/// itself, for example `<ENV_PREFIX>_TRACE_T0_NS` (ADR 0117) and
+/// `<ENV_PREFIX>_CONFIG`.
+pub const ENV_PREFIX: &str = "HERMITTY";
+
 /// Credit line shown in the About dialog and on the mobile first-open splash.
 pub const CREDIT_LINE: &str = "Brought to you by Aaron Sullivan (ZerkerEOD)";
 
@@ -38,5 +43,6 @@ mod tests {
                 .all(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
         );
         assert!(TERM_NAME.starts_with("xterm-"));
+        assert_eq!(ENV_PREFIX, BINARY_NAME.to_ascii_uppercase());
     }
 }
