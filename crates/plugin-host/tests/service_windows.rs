@@ -95,7 +95,18 @@ impl Fixture {
             read_write: vec![self.path("data")],
             memory: SERVICE_MEMORY,
             deny_network: true,
-            plugin_id: format!("dev.example.wintest{}", u8::from(lpac)),
+            // One AppContainer profile per fixture: tests run in parallel
+            // (and the orphan test in a second process), and two creations
+            // of one profile at the same moment can fail.
+            plugin_id: format!(
+                "dev.example.wintest{}.{}",
+                u8::from(lpac),
+                self.root
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace(|c: char| !c.is_ascii_alphanumeric(), "")
+            ),
             launcher: PathBuf::new(),
             require_strong_sandbox: true,
             lpac,
@@ -274,6 +285,9 @@ fn no_orphan_when_the_gui_dies_on_windows() {
             .and_then(|s| s.trim().parse().ok())
         {
             break p;
+        }
+        if let Some(status) = gui.try_wait().unwrap() {
+            panic!("the fake GUI exited before starting the plugin: {status}");
         }
         assert!(
             t.elapsed() < Duration::from_secs(60),
