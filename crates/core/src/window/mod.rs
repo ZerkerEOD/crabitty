@@ -497,7 +497,12 @@ impl TerminalWindow {
     /// A profile's title (user profiles: `title`; detected ones: theirs).
     fn profile_title_of(&self, profile: Option<&str>) -> Option<String> {
         let p = profile?;
-        if let Some(u) = self.config.profile.get(p) {
+        if let Some(u) = self
+            .config
+            .profile
+            .get(p)
+            .filter(|_| !p.starts_with(crate::profile::DETECTED_PREFIX))
+        {
             return u.title.clone();
         }
         self.process

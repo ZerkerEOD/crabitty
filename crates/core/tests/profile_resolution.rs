@@ -1,8 +1,8 @@
 //! Profile resolution (daily-driver spec sections 8.1, 8.3, 8.4 and 6.4):
-//! user profiles, detected profiles, hiding, replacing, the default
+//! user profiles, detected profiles, hiding, the reserved prefix, the default
 //! profile and the palette's `new_tab:<id>` entries.
 
-use hermitty_config::Config;
+use hermitty_config::{Config, Layer};
 use hermitty_config::model::Profile;
 use hermitty_config::profile::UnknownProfile;
 use hermitty_core::profile::{
@@ -88,10 +88,47 @@ fn user_and_detected_profiles_resolve() {
 }
 
 #[test]
-fn hiding_replacing_and_turning_detection_off() {
+fn hiding_and_turning_detection_off() {
     let mut c = config();
     let d = detected();
     c.profile_detection.hidden = vec!["auto:cmd".into()];
+    let ids: Vec<&str> = offered(&c, &d).iter().map(|d| d.id.as_str()).collect();
+    assert_eq!(ids, ["auto:shell:/usr/bin/zsh", "auto:shell:/usr/bin/fish"]);
+    assert!(
+        resolve(&c, "auto:cmd", &d).is_err(),
+        "hidden detected ids are gone"
+    );
+
+    c.profile_detection.enabled = false;
+    assert!(offered(&c, &d).is_empty());
+    assert!(resolve(&c, "auto:shell:/usr/bin/fish", &d).is_err());
+}
+
+/// The `auto:` prefix belongs to detection (spec 8.2, 8.3): the validator
+/// refuses such a user profile name, and a `Config` built in code with one
+/// still resolves the detected profile; the user table is never listed.
+#[test]
+fn a_user_profile_never_replaces_a_detected_id() {
+    let text = "[profile.\"auto:shell:/usr/bin/zsh\"]\nprogram = \"/usr/bin/zsh\"\n";
+    let messages: Vec<String> = match hermitty_config::parse_str(text, Layer::User) {
+        Ok(l) => {
+            assert!(
+                !l.config.profile.contains_key("auto:shell:/usr/bin/zsh"),
+                "the validator drops it"
+            );
+            l.warnings.into_iter().map(|d| d.message).collect()
+        }
+        Err(r) => r.diagnostics.into_iter().map(|d| d.message).collect(),
+    };
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("must not start with `auto:`")),
+        "{messages:?}"
+    );
+
+    let mut c = config();
+    let d = detected();
     c.profile.insert(
         "auto:shell:/usr/bin/zsh".into(),
         Profile {
@@ -102,21 +139,23 @@ fn hiding_replacing_and_turning_detection_off() {
         },
     );
     let ids: Vec<&str> = offered(&c, &d).iter().map(|d| d.id.as_str()).collect();
-    assert_eq!(ids, ["auto:shell:/usr/bin/fish"]);
-    assert!(
-        resolve(&c, "auto:cmd", &d).is_err(),
-        "hidden detected ids are gone"
+    assert_eq!(
+        ids,
+        [
+            "auto:shell:/usr/bin/zsh",
+            "auto:shell:/usr/bin/fish",
+            "auto:cmd"
+        ]
     );
     let r = resolve(&c, "auto:shell:/usr/bin/zsh", &d).unwrap();
+    assert!(r.shell.args.is_empty(), "the detected profile, not the table");
     assert_eq!(
-        r.shell.args,
-        ["-l"],
-        "the user profile replaces the detected one"
+        entries(&c, &d)
+            .iter()
+            .filter(|e| e.id == "auto:shell:/usr/bin/zsh")
+            .count(),
+        1
     );
-
-    c.profile_detection.enabled = false;
-    assert!(offered(&c, &d).is_empty());
-    assert!(resolve(&c, "auto:shell:/usr/bin/fish", &d).is_err());
 }
 
 #[test]
