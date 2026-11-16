@@ -636,3 +636,117 @@ fn create_process(launch: &mut Launch, hpc: HPCON) -> io::Result<(OwnedHandle, u
     drop(attributes);
     Ok((process, info.dwProcessId))
 }
+
+// ------------------------------------------------------- program running
+
+/// Whether the process `pid` (a pane's shell) has a descendant process
+/// running: the "program running" test of the close confirmation on
+/// Windows (daily-driver spec 3.5). `None` when the snapshot fails.
+///
+/// A Toolhelp process snapshot (Microsoft Learn,
+/// "CreateToolhelp32Snapshot", "Process32FirstW", "Process32NextW",
+/// "PROCESSENTRY32W"; tlhelp32.h) lists every process with its parent's id
+/// (`th32ParentProcessID`); the processes whose parent chain reaches `pid`
+/// are its descendants. The pseudoconsole's host (conhost / OpenConsole) is
+/// started by the terminal, not by the shell, so it is not one of them.
+///
+/// Chosen over `GetConsoleProcessList` (the console's attached processes),
+/// which needs the calling process attached to that console: a terminal
+/// hosting many pseudoconsoles would have to `AttachConsole` to each one
+/// in turn. Known limit (our choice, the safe direction): parent ids are
+/// not unique over time, so a process whose original parent exited and
+/// whose id was reused by the shell counts as the shell's child, and the
+/// window asks once too often. Background jobs count as running.
+pub(crate) fn has_descendants(pid: u32) -> Option<bool> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    // SAFETY: no pointers are passed; the returned handle is checked and
+    // closed below.
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+        return None;
+    }
+    let mut pairs: Vec<(u32, u32)> = Vec::new();
+    // SAFETY: an all-zero PROCESSENTRY32W is a valid value of the plain C
+    // struct; `dwSize` is set as the API requires before the first call.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+    // SAFETY: `snap` is a live snapshot handle and `entry` a valid,
+    // writable PROCESSENTRY32W with `dwSize` set.
+    let mut ok = unsafe { Process32FirstW(snap, &mut entry) } != 0;
+    while ok {
+        pairs.push((entry.th32ProcessID, entry.th32ParentProcessID));
+        // SAFETY: as for Process32FirstW.
+        ok = unsafe { Process32NextW(snap, &mut entry) } != 0;
+    }
+    // SAFETY: `snap` is a handle we own and close once.
+    unsafe { CloseHandle(snap) };
+    if pairs.is_empty() {
+        return None;
+    }
+    Some(descends_from(&pairs, pid))
+}
+
+/// Whether any process of `pairs` (`(pid, parent pid)`) other than `root`
+/// has `root` on its parent chain. Chains are followed at most
+/// `pairs.len()` steps, so a cycle (reused ids) cannot loop.
+pub(crate) fn descends_from(pairs: &[(u32, u32)], root: u32) -> bool {
+    let parent = |p: u32| pairs.iter().find(|(id, _)| *id == p).map(|(_, pp)| *pp);
+    pairs.iter().any(|&(id, first)| {
+        if id == root || id == 0 {
+            return false;
+        }
+        let mut p = first;
+        for _ in 0..pairs.len() {
+            if p == root {
+                return true;
+            }
+            if p == 0 {
+                return false;
+            }
+            match parent(p) {
+                Some(next) if next != p => p = next,
+                _ => return false,
+            }
+        }
+        false
+    })
+}
+
+#[cfg(test)]
+mod descendant_tests {
+    use super::*;
+
+    #[test]
+    fn descendants_follow_parent_chains() {
+        // 4 is the shell; 10 its child, 11 a grandchild; 5 a sibling.
+        let pairs = [(1, 0), (4, 1), (5, 1), (10, 4), (11, 10), (20, 5)];
+        assert!(descends_from(&pairs, 4));
+        assert!(!descends_from(&pairs[..3], 4), "no children");
+        // A cycle from reused ids terminates.
+        assert!(!descends_from(&[(7, 8), (8, 7), (4, 1)], 4));
+    }
+
+    /// Prints what the check sees for this test process (Windows CI): a
+    /// spawned `cmd /c ping` is a child while it runs.
+    #[test]
+    fn observation_of_the_toolhelp_check() {
+        let me = std::process::id();
+        println!("has_descendants(self) before = {:?}", has_descendants(me));
+        let child = std::process::Command::new("cmd")
+            .args(["/c", "ping", "-n", "3", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn();
+        if let Ok(mut c) = child {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let seen = has_descendants(me);
+            println!("has_descendants(self) with a child = {seen:?}");
+            assert_eq!(seen, Some(true));
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}

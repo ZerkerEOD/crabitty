@@ -89,8 +89,9 @@ pub trait PaneSource: Send + Sync {
     /// [`process_id`](Self::process_id): on Linux the terminal's
     /// foreground process group (`tpgid` in `/proc/<pid>/stat`, which is
     /// what `tcgetpgrp` on the master returns) differs from the shell's
-    /// process group. Elsewhere: `None` (Windows: see the window package
-    /// report; unverified).
+    /// process group. On Windows the shell has a descendant process (a
+    /// Toolhelp snapshot, `hermitty_pty::has_child_processes`). Elsewhere:
+    /// `None`.
     fn program_running(&self) -> Option<bool> {
         self.process_id().and_then(proc_info::program_running)
     }
@@ -127,7 +128,14 @@ pub(crate) mod proc_info {
         Some(tpgid > 0 && tpgid != pgrp)
     }
 
-    #[cfg(not(target_os = "linux"))]
+    /// Windows: the shell has a descendant process (a Toolhelp snapshot in
+    /// the pty crate; type-checked here, verified on Windows CI).
+    #[cfg(windows)]
+    pub fn program_running(pid: u32) -> Option<bool> {
+        hermitty_pty::has_child_processes(pid)
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
     pub fn program_running(_pid: u32) -> Option<bool> {
         None
     }

@@ -254,3 +254,88 @@ fn lock_hold_while_flooding() {
         first_diff.map(|i| reference[i]),
     );
 }
+
+/// The UI side (spec 5.3: "the UI thread never blocks more than 2 ms per
+/// frame on search work"): a pane whose IO side floods output while a
+/// search runs over 100,000 rows; the UI thread takes the pane lock every
+/// millisecond the way the window does (`Pane::lock`, which the IO side
+/// yields to) and records how long each acquisition waited.
+#[test]
+#[ignore = "benchmark; run in release with --ignored"]
+fn ui_lock_wait_while_searching_a_flood() {
+    use hermitty_core::{Pane, PaneSource};
+    use hermitty_vt_core::config::EngineRole;
+    struct Null;
+    impl PaneSource for Null {
+        fn write(&self, _: Vec<u8>) {}
+        fn resize(&self, _: hermitty_pty::WinSize) {}
+        fn terminate(&self) {}
+        fn engine_role(&self) -> EngineRole {
+            EngineRole::Owner
+        }
+    }
+    let term = Arc::try_unwrap(filled())
+        .ok()
+        .unwrap()
+        .into_inner()
+        .unwrap();
+    let (pane, mut input) = Pane::from_source(term, Arc::new(Null), Arc::new(NoWake));
+    let stop = Arc::new(AtomicBool::new(false));
+    let flood = {
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let chunk =
+                "flooding output line with an error in it, then more text to wrap\r\n".repeat(64);
+            let mut bytes = 0usize;
+            while !stop.load(Ordering::Relaxed) {
+                input.feed(chunk.as_bytes());
+                bytes += chunk.len();
+            }
+            bytes
+        })
+    };
+    std::thread::sleep(Duration::from_millis(50));
+    let mut s = Searcher::start(
+        Arc::clone(pane.terminal()),
+        query("error", false),
+        100_000,
+        Arc::new(NoWake),
+    )
+    .unwrap();
+    let mut waits = Vec::new();
+    let t0 = Instant::now();
+    let mut last_refresh = Instant::now();
+    while t0.elapsed() < Duration::from_secs(3) {
+        let w = Instant::now();
+        let g = pane.lock();
+        waits.push(w.elapsed());
+        drop(g);
+        if last_refresh.elapsed() >= Duration::from_millis(4) {
+            s.refresh();
+            s.poll();
+            last_refresh = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    stop.store(true, Ordering::Relaxed);
+    let bytes = flood.join().unwrap();
+    waits.sort();
+    let worst = *waits.last().unwrap();
+    let p99 = waits[waits.len() * 99 / 100];
+    let over = waits
+        .iter()
+        .filter(|w| **w > Duration::from_millis(2))
+        .count();
+    println!(
+        "UI lock wait with a search during a flood ({:.1} MB in 3 s; BATCH_CELLS = {}): \
+         worst {:.3} ms, p99 {:.3} ms, median {:.3} ms, {over} of {} acquisitions over 2 ms; \
+         search thread's longest hold {:.3} ms",
+        bytes as f64 / 1e6,
+        hermitty_core::search::BATCH_CELLS,
+        worst.as_secs_f64() * 1e3,
+        p99.as_secs_f64() * 1e3,
+        waits[waits.len() / 2].as_secs_f64() * 1e3,
+        waits.len(),
+        s.max_lock_hold().as_secs_f64() * 1e3,
+    );
+}

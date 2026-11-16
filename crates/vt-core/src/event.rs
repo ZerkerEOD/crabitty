@@ -41,22 +41,24 @@ pub struct ClipboardRequestId(pub u32);
 /// Where a desktop notification came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NotificationSource {
-    /// `OSC 9 ; text` (iTerm2 form). `OSC 9 ; 4 ; …` (progress) is not a
-    /// notification and is ignored in Phase 1.
+    /// `OSC 9 ; text` (iTerm2 form). `OSC 9 ; 4 ; …` is the progress
+    /// report ([`Event::Progress`]), never a notification.
     Osc9,
     /// `OSC 777 ; notify ; title ; body` (urxvt form).
     Osc777,
-    /// `OSC 99 ; metadata ; payload` (Kitty desktop notifications). Parsed
-    /// from Phase 3 (`docs/specs/daily-driver.md` section 13.1); until the
-    /// vt-core work package lands, OSC 99 is ignored and this is never
-    /// emitted.
+    /// `OSC 99 ; metadata ; payload` (kitty desktop notifications;
+    /// `docs/specs/daily-driver.md` section 13). Chunks (`d=0`) are
+    /// reassembled per identifier (`i`), at most 8 notifications in
+    /// assembly at once (the oldest is dropped for a new one); `p=title`,
+    /// `p=body` and base64 payloads (`e=1`) are read, and a `p=?` query is
+    /// answered. Other keys (urgency, icons, buttons, close reports) are
+    /// ignored.
     Osc99,
 }
 
 /// State of a progress report (`OSC 9 ; 4 ; state ; percent`, the
-/// ConEmu/Windows Terminal form). Phase 3 addition
-/// (`docs/specs/daily-driver.md` section 13.1); not emitted until the
-/// vt-core work package lands.
+/// ConEmu/Windows Terminal form; `docs/specs/daily-driver.md` section 13),
+/// carried by [`Event::Progress`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProgressState {
     /// `0`: remove the progress indicator.
@@ -149,8 +151,9 @@ pub enum Event {
     ScreenChanged,
     /// RIS: the terminal was reset by the program.
     Reset,
-    /// `OSC 9 ; 4`: the program reports progress (taskbar and tab
-    /// indicator). Phase 3; coalesces to the latest value per drain.
+    /// `OSC 9 ; 4 ; state ; percent`: the program reports progress (tab
+    /// indicator, Windows taskbar). Coalesces to the latest value per
+    /// drain.
     Progress {
         /// State.
         state: ProgressState,
@@ -158,9 +161,9 @@ pub enum Event {
         percent: Option<u8>,
     },
     /// `OSC 22 ; name`: the program asks for a pointer shape by CSS cursor
-    /// name. Phase 3; only names on the allow-list in
-    /// `docs/specs/daily-driver.md` section 13.1 are emitted, an empty name
-    /// restores the default. Read the shape with the event's payload.
+    /// name. Only names on the allow-list in `docs/specs/daily-driver.md`
+    /// section 13 are emitted; an empty name restores the default.
+    /// Coalesces to the latest per drain.
     PointerShape(PointerShapeName),
 }
 

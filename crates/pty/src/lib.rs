@@ -260,6 +260,23 @@ pub struct Pty {
     pub child: Child,
 }
 
+/// Whether process `pid` (a pane's shell) has a running descendant
+/// process: Windows' "program running" test for the close confirmation
+/// (daily-driver spec 3.5; a Toolhelp process snapshot). `None` where it
+/// cannot be told; Unix uses the terminal's foreground process group
+/// instead (the core reads it).
+pub fn has_child_processes(pid: u32) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        sys::has_descendants(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
 /// Starts `options.command` on a new pseudoterminal of `options.size`.
 ///
 /// Guarantees (each covered by an integration test, section 13.3):

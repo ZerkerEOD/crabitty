@@ -297,6 +297,43 @@ mod tests {
     }
 
     #[test]
+    fn the_cache_remembers_the_system_appearance() {
+        let dir = scratch("appearance");
+        let user = dir.join("config.toml");
+        std::fs::write(
+            &user,
+            "theme = { dark = \"hermit-crimson\", light = \"sand-dollar\" }\n",
+        )
+        .unwrap();
+        let cache_path = dir.join("cache").join(cache::FILE_NAME);
+        let light = Sources {
+            user: Some(user.clone()),
+            prefers_dark: Some(false),
+            ..Sources::default()
+        };
+        let s = Startup::load_from(light.clone(), Some(cache_path.clone()));
+        let mut c = cache::StartupCache::new(s.fingerprint, s.config.clone(), Default::default());
+        c.prefers_dark = Some(false);
+        cache::store(&cache_path, &c).unwrap();
+        // A start that does not know the appearance yet uses the cached
+        // one, so the cached light configuration applies at once.
+        let unknown = Sources {
+            prefers_dark: None,
+            ..light
+        };
+        let s2 = Startup::load_from(unknown, Some(cache_path));
+        assert_eq!(s2.sources.prefers_dark, Some(false));
+        assert!(s2.from_cache);
+        assert_eq!(s2.config.colors, s.config.colors);
+        assert_ne!(
+            s2.config.colors,
+            Config::default().colors,
+            "the light theme"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn failure_text_drops_controls() {
         let t = failure_text("sh\x1b]0;x\x07", "no such file\nor \x1b[2Jdirectory");
         assert_eq!(
