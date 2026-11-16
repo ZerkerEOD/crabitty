@@ -6,32 +6,26 @@
 
 use std::sync::Arc;
 
-use hermitty_core::plugins::{BridgeFactory, NullBridge, PluginBridge, PluginDirs, PluginsConfig};
-use hermitty_plugin_host::{HostOptions, PluginHost};
-use hermitty_plugin_package::store::Layout;
+use hermitty_plugin_host::platform::PlatformFactory;
 
-struct Factory;
+/// `clipboard.read` for plugins (after the host's first-use prompt, spec
+/// 6.8): `CF_UNICODETEXT` read on the plugin's worker thread. Without a
+/// window handle `OpenClipboard` associates the open clipboard with the
+/// calling task, which Win32 allows from any thread.
+struct WinClipboard;
 
-impl BridgeFactory for Factory {
-    fn create(&self, config: &PluginsConfig) -> Box<dyn PluginBridge> {
-        match PluginDirs::from_env() {
-            Some(d) => Box::new(PluginHost::new(HostOptions::new(
-                Layout {
-                    data: d.data,
-                    state: d.state,
-                    cache: d.cache,
-                    config: d.config,
-                    bundled: d.bundled,
-                },
-                config.plugins.clone(),
-            ))),
-            // No profile directory: no plugin store, no plugins.
-            None => Box::new(NullBridge::default()),
-        }
+impl hermitty_plugin_host::seams::ClipboardSource for WinClipboard {
+    fn read_text(&self) -> Result<String, String> {
+        let units = super::sys::clipboard_get(windows::Win32::Foundation::HWND::default())
+            .ok_or_else(|| "the clipboard holds no text or is busy".to_owned())?;
+        let end = units.iter().position(|u| *u == 0).unwrap_or(units.len());
+        Ok(String::from_utf16_lossy(&units[..end]))
     }
 }
 
 /// Installs the factory (cheap: no plugin code runs).
 pub(crate) fn install() {
-    hermitty_core::plugins::set_bridge_factory(Arc::new(Factory));
+    hermitty_core::plugins::set_bridge_factory(Arc::new(
+        PlatformFactory::new().with_clipboard(Arc::new(WinClipboard)),
+    ));
 }

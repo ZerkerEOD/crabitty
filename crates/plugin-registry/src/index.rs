@@ -77,7 +77,8 @@ pub struct Release {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     /// Yanked: not offered for new installs; installed copies are flagged.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    // Always written (as the Go service writes it), read as optional.
+    #[serde(default)]
     pub yanked: bool,
 }
 
@@ -165,7 +166,8 @@ pub struct RegistryIndex {
     /// Seconds since the Unix epoch when generated.
     pub generated: u64,
     /// Extra hosts (`host` or `host:port`) artefact URLs may point at.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    // Always written (as the Go service writes it), read as optional.
+    #[serde(default)]
     pub artifact_hosts: Vec<String>,
     /// Plugins.
     pub plugins: Vec<IndexedPlugin>,

@@ -18,6 +18,7 @@ use std::process::ExitCode;
 use hermitty_plugin_api::{Manifest, PluginKind, TrustLevel};
 
 mod aot;
+mod net_fetch;
 mod outdated;
 mod pkg;
 mod registry;
@@ -186,6 +187,7 @@ fn main() -> ExitCode {
         Some("sandbox-exec") => sandbox_exec::main(&args[1..]),
         Some("compile") => aot::compile(&args[1..]),
         Some("gc") => aot::gc(&args[1..]),
+        Some("net-fetch") => net_fetch::main(&args[1..]),
         Some("search") => search::run(&args[1..]),
         Some("outdated") => outdated::run(&args[1..]),
         Some("registry") => registry::run(&args[1..]),

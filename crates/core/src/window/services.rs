@@ -439,6 +439,10 @@ impl TerminalWindow {
     /// (or on the instance) is enough.
     pub fn set_prefers_dark(&mut self, prefers_dark: Option<bool>) {
         self.process.config().set_prefers_dark(prefers_dark);
+        // Plugins subscribed to `appearance` (spec 6.5).
+        if let Some(dark) = prefers_dark {
+            self.plugin_core_event(crate::plugins::CoreEvent::Appearance(dark));
+        }
     }
 
     /// `import_theme`'s answer: converts the chosen file (iTerm2, Base16 /

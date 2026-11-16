@@ -45,8 +45,11 @@ use crate::worker::{self, Call, PreCache, WorkerEvent, WorkerMsg};
 
 /// Calls queued while a plugin activates (spec 4.2).
 pub const MAX_PENDING: usize = 64;
-/// The `idle` band starts this long after start (spec 4.1: our choice).
-pub const IDLE_BAND_DELAY: Duration = Duration::from_millis(500);
+/// The `idle` band starts when the core reports the UI idle
+/// (`PluginBridge::ui_idle`: 500 ms without input, spec 4.1), or this long
+/// after the index was read when no report comes (a shell that never
+/// sends one).
+pub const IDLE_BAND_DELAY: Duration = Duration::from_secs(5);
 /// How often the index, grants and development directories are checked.
 pub const STAMP_CHECK: Duration = Duration::from_secs(5);
 /// How often idle plugins are looked for.
@@ -98,6 +101,13 @@ pub enum HostMsg {
         /// Plugin.
         plugin: String,
     },
+    /// `[plugins]` changed (live limits for the next activation,
+    /// `allow_untrusted`, developer mode).
+    Configure(hermitty_config::model::Plugins),
+    /// The grants file changed in this process: re-read it now.
+    ReloadGrants,
+    /// The UI went idle (start the `idle` band now).
+    UiIdle,
     /// Stop everything and end the thread.
     Shutdown(Sender<()>),
     /// A worker reports.
@@ -154,6 +164,8 @@ pub enum HostMsg {
     HighRisk {
         /// Plugin.
         plugin: String,
+        /// Which (the indicator names it).
+        capability: String,
     },
     /// A prompt ended without answer: deliver `cancelled`.
     Cancelled {
@@ -225,6 +237,8 @@ struct Slot {
     status_limit: HashMap<String, RateLimiter>,
     status_pending: HashMap<(String, Option<u64>), (Option<StatusValue>, Instant)>,
     high_risk_until: Option<Instant>,
+    /// The high-risk capability used last.
+    high_risk_cap: Option<String>,
     after_stop: AfterStop,
     saved_state: Option<Vec<u8>>,
     dev: Option<(PathBuf, FileStamp, FileStamp)>,
@@ -255,6 +269,7 @@ impl Slot {
             status_limit: HashMap::new(),
             status_pending: HashMap::new(),
             high_risk_until: None,
+            high_risk_cap: None,
             after_stop: AfterStop::Nothing,
             saved_state: None,
             dev: None,
@@ -350,6 +365,8 @@ pub struct HostLoop {
     timers: BTreeMap<(Instant, u64), TimerEntry>,
     timer_seq: u64,
     idle_band_at: Option<Instant>,
+    /// The core reported the UI idle.
+    ui_idle: bool,
     next_unload_check: Instant,
     next_stamp_check: Instant,
     index_stamp: FileStamp,
@@ -395,6 +412,7 @@ impl HostLoop {
             timers: BTreeMap::new(),
             timer_seq: 0,
             idle_band_at: None,
+            ui_idle: false,
             next_unload_check: Instant::now() + UNLOAD_CHECK,
             next_stamp_check: Instant::now() + STAMP_CHECK,
             index_stamp: FileStamp::of(&cfg.env.layout.index_file()).unwrap_or_default(),
@@ -533,7 +551,11 @@ impl HostLoop {
             }
         }
         if idle_band {
-            self.idle_band_at = Some(Instant::now() + IDLE_BAND_DELAY);
+            self.idle_band_at = Some(if self.ui_idle {
+                Instant::now()
+            } else {
+                Instant::now() + IDLE_BAND_DELAY
+            });
         }
         // Freshness check after publication (spec 4.1 item 3).
         let mut index = self.current_index();
@@ -1122,7 +1144,7 @@ impl HostLoop {
                                 pane: r.pane.0,
                                 tab: r.tab.0,
                                 window: r.window.0,
-                                command_line: None,
+                                command_line: r.command.clone(),
                                 cwd: r.cwd.clone(),
                                 exit_code: r.exit_code,
                                 started,
@@ -1552,6 +1574,11 @@ impl HostLoop {
                 untrusted: s.entry.trust.is_untrusted(),
                 state: s.summary_state(),
                 high_risk_active: s.high_risk_until.is_some_and(|t| t > now),
+                high_risk_capability: s
+                    .high_risk_until
+                    .is_some_and(|t| t > now)
+                    .then(|| s.high_risk_cap.clone())
+                    .flatten(),
             });
             if !s.usable() {
                 continue;
@@ -1610,6 +1637,10 @@ impl HostLoop {
                     right: matches!(decl.side, StatusSide::Right),
                     priority: decl.priority,
                 });
+            }
+            if !s.manifest.settings.is_empty() {
+                c.settings
+                    .push(crate::activation::settings_page(&s.manifest));
             }
             for p in &s.entry.profiles {
                 c.profiles.push(ProfileContribution {
@@ -1720,6 +1751,17 @@ impl HostLoop {
                 self.core_event(e);
             }
             HostMsg::SetEnabled { plugin, enabled } => self.set_enabled(&plugin, enabled),
+            HostMsg::Configure(config) => self.config = config,
+            HostMsg::UiIdle => {
+                self.ui_idle = true;
+                if self.idle_band_at.is_some() {
+                    self.idle_band_at = Some(Instant::now());
+                }
+            }
+            HostMsg::ReloadGrants => {
+                self.grants_stamp = FileStamp::of(&grants_file(&self.env)).unwrap_or_default();
+                self.reload_grants();
+            }
             HostMsg::Resume { plugin } => {
                 if let Some(s) = self.slot(&plugin) {
                     s.lifecycle.resume();
@@ -1793,13 +1835,16 @@ impl HostLoop {
                 );
             }
             HostMsg::Subscribed { .. } => self.update_subscriptions(),
-            HostMsg::HighRisk { plugin } => {
+            HostMsg::HighRisk { plugin, capability } => {
+                let mut changed = false;
                 if let Some(s) = self.slot(&plugin) {
                     let was = s.high_risk_until.is_some_and(|t| t > Instant::now());
                     s.high_risk_until = Some(Instant::now() + INDICATOR);
-                    if !was {
-                        self.dirty = true;
-                    }
+                    changed = !was || s.high_risk_cap.as_deref() != Some(capability.as_str());
+                    s.high_risk_cap = Some(capability);
+                }
+                if changed {
+                    self.dirty = true;
                 }
             }
             HostMsg::Cancelled { plugin, prompt } => {

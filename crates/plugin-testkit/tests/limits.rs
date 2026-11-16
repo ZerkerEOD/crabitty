@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use hermitty_core::plugins::{PluginRequest, PluginState};
+use hermitty_core::plugins::{PluginBridge, PluginRequest, PluginState};
 use hermitty_plugin_api::TrustLevel;
 use hermitty_plugin_host::limits::{LimitHit, StoreLimiter};
 use hermitty_plugin_testkit::{InProcessCompiler, Testkit, fixtures_dir};
@@ -183,7 +183,7 @@ fn three_failures_in_five_minutes_suspend() {
     assert!(problem(&mut kit).contains("suspended"));
     assert!(!kit.log().iter().any(|l| l.contains("RESULT echo")));
     // "Enable again".
-    kit.host().resume("dev.test.probe");
+    PluginBridge::resume(kit.host(), "dev.test.probe");
     kit.wait_idle();
     kit.run_action("echo", Some("back"));
     assert_eq!(

@@ -177,16 +177,31 @@ fn seeds_parse() {
 
 #[test]
 fn mutations_never_panic() {
+    use sha2::Digest as _;
     let mut rng = Rng(0x5eed_1234_abcd_ef01);
     let mut accepted = 0;
+    // One byte per input, 1 accepted / 0 refused, as the Go service's port
+    // of this run hashes it (`internal/plugin/corpus_test.go`), so the two
+    // parsers' verdicts can be compared input by input.
+    let mut vector = sha2::Sha256::new();
     for i in 0..20_000 {
         let seed = SEEDS[i % SEEDS.len()].as_bytes();
         let input = mutate(&mut rng, seed);
-        if Manifest::parse(&input).is_ok() {
+        let ok = Manifest::parse(&input).is_ok();
+        if ok {
             accepted += 1;
         }
+        vector.update([u8::from(ok)]);
         check(&input);
     }
+    let digest: String = vector
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    println!(
+        "hostile manifests: 20000 mutations, {accepted} accepted, accept-vector sha256 {digest}"
+    );
     // The run must exercise the accepting path as well as rejections.
     assert!(accepted > 100, "only {accepted} mutated manifests parsed");
 }

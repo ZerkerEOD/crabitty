@@ -31,6 +31,8 @@ use crate::keys::vk;
 
 mod about;
 pub(crate) mod app;
+mod plugin_dialogs;
+mod plugin_panel;
 mod plugins;
 mod settings;
 mod startup;

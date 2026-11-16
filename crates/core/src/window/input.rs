@@ -42,6 +42,7 @@ impl TerminalWindow {
     /// scrolling and mouse reporting, then encoding for the PTY (renderer
     /// spec section 9).
     pub fn handle_input(&mut self, host: &mut dyn Host, event: InputEvent) {
+        self.plugin_ui_busy();
         match event {
             InputEvent::Key(k) => self.key(host, k),
             InputEvent::Ime(e) => self.ime(host, e),
@@ -612,6 +613,9 @@ impl TerminalWindow {
                         ChromeHit::Caption(CaptionButton::Close) => {
                             self.request_close(host, CloseTarget::Window)
                         }
+                        ChromeHit::Status(i) => self.status_clicked(host, i),
+                        // The plugin page lists who uses what (spec 7.2).
+                        ChromeHit::Indicator => host.open_settings(),
                         _ => {}
                     }
                 }

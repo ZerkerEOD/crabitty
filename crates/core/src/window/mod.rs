@@ -23,6 +23,9 @@ mod actions;
 mod events;
 mod input;
 mod overlays;
+mod plugin_glue;
+#[cfg(test)]
+mod plugin_tests;
 mod plugins;
 mod services;
 #[cfg(test)]
@@ -349,12 +352,6 @@ struct PaletteState {
     /// Themes mode previews colours; closing without running restores
     /// the configuration's.
     previewing: bool,
-    /// A plugin's text or pick prompt: (plugin, prompt id). Closing the
-    /// palette without an answer cancels it.
-    plugin: Option<(String, u64)>,
-    /// The item ids of a plugin's pick prompt; row `i` runs
-    /// `<plugin>.pick:<i>` (an index, never the plugin's string).
-    pick: Vec<String>,
 }
 
 /// The hovered link (spec section 14.2).
@@ -443,6 +440,7 @@ pub struct TerminalWindow {
     link: LinkState,
     /// The plugin host as this window sees it (`plugins`).
     plugin: plugins::WindowPlugins,
+    plugin_ui: plugin_glue::PluginUiState,
 }
 
 impl std::fmt::Debug for TerminalWindow {
@@ -594,6 +592,7 @@ impl TerminalWindow {
             palette: None,
             link: LinkState::default(),
             plugin: plugins::WindowPlugins::default(),
+            plugin_ui: plugin_glue::PluginUiState::default(),
             config,
         };
         if let Some(e) = warnings.first() {
@@ -968,6 +967,8 @@ impl TerminalWindow {
             caption: self.caption,
             maximized: self.maximized,
             focused: self.focused,
+            status: self.status_chrome(),
+            indicator: self.plugin_ui.indicator.clone(),
         }
     }
 

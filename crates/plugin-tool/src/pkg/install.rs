@@ -7,8 +7,14 @@
 //! answer on the terminal. Capabilities that need their own confirmation
 //! ("individual") are granted only by `--grant CAP` or a yes on the
 //! terminal; first-use capabilities are asked when used; "never" cells are
-//! never granted. Installing by registry id needs the registry client
-//! (work package WP-REG) and is refused here.
+//! never granted.
+//!
+//! `install ID[@VERSION]` takes the package from the configured registry
+//! (plugins spec 10.2): the signed index is refreshed, the release
+//! resolved (the highest compatible, or exactly `VERSION`), the archive
+//! downloaded and checked against the index's size and SHA-256, then
+//! staged with the same signature, key-pinning, downgrade and consent rules
+//! as a file, and its manifest checked against the index entry.
 
 use std::process::ExitCode;
 
@@ -21,7 +27,7 @@ use hermitty_plugin_package::store::{InstallError, Installer as _, Staged, limit
 
 use super::{Args, Ctx, Outcome, confirm, plain, public_key};
 
-const USAGE: &str = "install FILE [--sig SIG] [--key KEY] [--grant CAP] [--yes] \
+const USAGE: &str = "install FILE|ID[@VERSION] [--sig SIG] [--key KEY] [--grant CAP] [--yes] \
                      [--allow-downgrade] [--allow-key-change]";
 
 pub fn run(args: &[String]) -> Outcome {
@@ -34,11 +40,9 @@ pub fn run(args: &[String]) -> Outcome {
         return Err(format!("usage: {USAGE}"));
     };
     let path = std::path::Path::new(file);
-    if !path.exists() && hermitty_plugin_api::PluginId::parse(file).is_ok() {
-        return Err(format!(
-            "{file}: installing by id needs the plugin registry, which this build does not \
-             include yet; download the package and install the file"
-        ));
+    let id_part = file.split_once('@').map_or(file.as_str(), |(i, _)| i);
+    if !path.exists() && hermitty_plugin_api::PluginId::parse(id_part).is_ok() {
+        return run_by_id(file, &a);
     }
     let bytes = read_capped(path, limits::MAX_ARCHIVE)
         .map_err(|e| format!("{file}: {e}"))?
@@ -63,28 +67,34 @@ pub fn run(args: &[String]) -> Outcome {
         .map(public_key)
         .collect::<Result<Vec<_>, _>>()?;
     inst.set_extra_keys(keys);
-    // AOT compile at install (spec 4.3): WP-HOST installs a hook here that
-    // runs this tool's `compile` subcommand for the new component
-    // (`inst.set_aot_hook(...)`). Until then the host compiles on the
-    // first activation's cache miss.
+    // AOT compile at install (spec 4.3): `Ctx::installer` set the hook.
     let source = Source::File(
         std::fs::canonicalize(path)
             .unwrap_or_else(|_| path.to_path_buf())
             .to_string_lossy()
             .into_owned(),
     );
-    let mut staged = inst
+    let staged = inst
         .stage_from(&bytes, sig.as_deref(), source)
         .map_err(explain)?;
+    finish(&mut inst, staged, &a)
+}
+
+/// Shows, confirms and commits a staged package (both sources).
+fn finish(
+    inst: &mut hermitty_plugin_package::installer::FsInstaller,
+    mut staged: Staged,
+    a: &Args,
+) -> Outcome {
     describe(&staged);
     if staged.update == Some(UpdateCheck::Current) {
         println!("already installed; nothing to do");
         return Ok(ExitCode::SUCCESS);
     }
-    if !confirm_update(&mut staged, &a) {
+    if !confirm_update(&mut staged, a) {
         return Ok(ExitCode::from(1));
     }
-    let Some(granted) = consent(&staged, &a)? else {
+    let Some(granted) = consent(&staged, a)? else {
         println!("not installed");
         return Ok(ExitCode::from(1));
     };
@@ -92,6 +102,70 @@ pub fn run(args: &[String]) -> Outcome {
     inst.commit(staged, &granted).map_err(explain)?;
     println!("installed {} {}", m.id, m.version);
     Ok(ExitCode::SUCCESS)
+}
+
+/// `install ID[@VERSION]`.
+fn run_by_id(spec: &str, a: &Args) -> Outcome {
+    let (id, version) = match spec.split_once('@') {
+        Some((i, v)) => (i, Some(v)),
+        None => (spec, None),
+    };
+    let req = version
+        .map(|v| semver::VersionReq::parse(&format!("={v}")))
+        .transpose()
+        .map_err(|e| format!("{spec}: {e}"))?;
+    let mut client = crate::registry_env::open(false)?;
+    let refreshed = client
+        .refresh(crate::registry_env::now())
+        .map_err(|e| crate::registry_env::plain(&e))?;
+    if refreshed.stale {
+        eprintln!("warning: the registry index is older than 30 days; the registry may be frozen");
+    }
+    let index = refreshed.index;
+    let plugin = index
+        .plugin(id)
+        .ok_or_else(|| format!("{id}: not in the registry"))?;
+    let release = plugin
+        .resolve(req.as_ref(), &hermitty_plugin_api::version::host_api())
+        .ok_or_else(|| match version {
+            Some(v) => format!("{id} {v}: no such release for this version of the application"),
+            None => format!("{id}: no release for this version of the application"),
+        })?;
+    install_release(&client, &index, plugin, release, a)
+}
+
+/// Downloads, checks, stages and (with consent) installs one release from
+/// the registry (`install ID`, `update`).
+pub(super) fn install_release<T: hermitty_plugin_registry::Transport>(
+    client: &hermitty_plugin_registry::Client<T>,
+    index: &hermitty_plugin_registry::RegistryIndex,
+    plugin: &hermitty_plugin_registry::index::IndexedPlugin,
+    release: &hermitty_plugin_registry::index::Release,
+    a: &Args,
+) -> Outcome {
+    let ctx = Ctx::new()?;
+    let mut inst = ctx.installer()?;
+    let mut keys = a
+        .values("key")
+        .into_iter()
+        .map(public_key)
+        .collect::<Result<Vec<_>, _>>()?;
+    // The key the signed index names for this release is a candidate, like
+    // `--key`; pinning and key changes are the installer's rules.
+    keys.extend(release.key.clone());
+    inst.set_extra_keys(keys);
+    let d = client
+        .download(index, release)
+        .map_err(|e| crate::registry_env::plain(&e))?;
+    let source = Source::Registry(client.base().map(ToString::to_string).unwrap_or_default());
+    let staged = inst
+        .stage_from(&d.archive, d.signature.as_deref(), source)
+        .map_err(explain)?;
+    // The consent shows what the package declares; it must be what the
+    // signed index said.
+    hermitty_plugin_registry::client::check_manifest(&staged, plugin, release)
+        .map_err(|e| crate::registry_env::plain(&e))?;
+    finish(&mut inst, staged, a)
 }
 
 /// A message with the next step for the common failures.

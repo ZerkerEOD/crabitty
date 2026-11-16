@@ -119,6 +119,7 @@ impl PluginCtx {
             *last = Some(now);
             let _ = self.shared.env.tx.send(HostMsg::HighRisk {
                 plugin: self.shared.id.clone(),
+                capability: cap.to_owned(),
             });
         }
     }
@@ -1129,7 +1130,25 @@ impl timers::Host for PluginCtx {
 
 impl settings::Host for PluginCtx {
     fn get_all(&mut self) -> R<Vec<types::KeyValue>> {
-        let user = self.shared.env.services.settings.values(&self.shared.id);
+        let source = &self.shared.env.services.settings;
+        if let Some(table) = source.table(&self.shared.id) {
+            // The user's table checked against the declaration; a value
+            // that does not fit falls back to the default (spec 9.3).
+            let page = crate::activation::settings_page(&self.shared.manifest);
+            let (values, problems) =
+                hermitty_core::plugins::effective_settings(&page, Some(&table));
+            for p in problems {
+                self.shared.log.host(&format!("setting {p}"));
+            }
+            return Ok(values
+                .into_iter()
+                .map(|(key, v)| types::KeyValue {
+                    key,
+                    value: v.to_toml_text(),
+                })
+                .collect());
+        }
+        let user = source.values(&self.shared.id);
         Ok(self
             .shared
             .manifest

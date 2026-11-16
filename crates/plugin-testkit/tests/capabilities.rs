@@ -3,7 +3,7 @@
 //! "never" cells, first-use prompts, and the capability-use log.
 
 use hermitty_core::layout::PaneId;
-use hermitty_core::plugins::{Invocation, PluginRequest, UiEvent};
+use hermitty_core::plugins::{Invocation, PluginBridge, PluginRequest, UiEvent};
 use hermitty_plugin_api::TrustLevel;
 use hermitty_plugin_testkit::{FakePanes, Testkit, fixtures_dir};
 
@@ -158,7 +158,7 @@ fn pty_write_is_limited_to_own_panes_and_any_is_never_for_untrusted() {
         .lock()
         .unwrap()
         .push(FakePanes::pane(7, "ssh"));
-    k.host().pane_opened(token, Some(PaneId(7)));
+    PluginBridge::pane_opened(k.host(), "dev.test.probe", token, Ok(PaneId(7)));
     k.wait_idle();
     assert_eq!(k.last_result("open-argv"), "ok 7");
     k.run_action("send-text", Some("7"));

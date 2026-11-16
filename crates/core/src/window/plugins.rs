@@ -14,13 +14,13 @@ use std::time::{Duration, Instant};
 use hermitty_config::ActionRef;
 
 use super::{BannerKind, Pending, TerminalWindow};
-use crate::action::{ActionError, Category, Entry};
+use crate::action::ActionError;
 use crate::layout::{Axis, PaneId};
 use crate::notify::{Decision, NotifyPolicy, Trigger, Visibility};
 use crate::pane_access::PaneHandle;
+use crate::plugin_ui::PluginPrompt;
 use crate::plugins::{
-    Contributions, CoreEvent, Invocation, MenuPlace, PaneSnapshot, PluginRequest, StatusSegment,
-    UiEvent,
+    Contributions, CoreEvent, Invocation, MenuPlace, PaneSnapshot, PluginRequest, UiEvent,
 };
 use crate::{ClipboardKind, ConfirmRequest, Host, MenuItem, PromptId};
 
@@ -33,9 +33,6 @@ pub const PLUGIN_WRITE_INDICATOR: Duration = Duration::from_secs(10);
 
 /// Longest prompt label or dialog title a plugin supplies, in characters.
 const MAX_LABEL_CHARS: usize = 64;
-
-/// Most rows of a pick prompt.
-const MAX_PICK_ITEMS: usize = 1000;
 
 /// The plugin state of one window.
 #[derive(Debug, Default)]
@@ -54,6 +51,11 @@ pub(super) struct WindowPlugins {
     pub(super) skipped_chords: Vec<(String, ActionRef)>,
     /// Panes a plugin wrote to, and when (the indicator).
     writes: HashMap<PaneId, Instant>,
+    /// Last input (the `idle` band waits for [`crate::plugins::UI_IDLE`]
+    /// without any).
+    busy_at: Option<Instant>,
+    /// The idle signal went out.
+    idle_sent: bool,
 }
 
 fn clip_chars(s: &str, max: usize) -> String {
@@ -93,11 +95,12 @@ impl TerminalWindow {
         {
             self.show_banner(m, BannerKind::Warning);
         }
-        let mut redraw = self.plugins_refresh();
+        let mut redraw = self.plugins_refresh(host, now);
         self.publish_panes();
         for r in self.process.plugin_requests(self.id) {
             redraw |= self.plugin_request(host, r, now);
         }
+        self.plugin_idle_check(host, now);
         let before = self.plugin.writes.len();
         self.plugin
             .writes
@@ -108,8 +111,51 @@ impl TerminalWindow {
         redraw | (before != self.plugin.writes.len())
     }
 
+    /// Input arrived: the UI is busy (the `idle` band waits).
+    pub(super) fn plugin_ui_busy(&mut self) {
+        if !self.plugin.idle_sent {
+            self.plugin.busy_at = Some(Instant::now());
+        }
+    }
+
+    /// Tells the host once that the UI went [`crate::plugins::UI_IDLE`]
+    /// without input since this window's first frame (spec 4.1).
+    fn plugin_idle_check(&mut self, host: &mut dyn Host, now: Instant) {
+        if self.plugin.idle_sent || self.frames == 0 {
+            return;
+        }
+        let since = *self.plugin.busy_at.get_or_insert(now);
+        let due = since + crate::plugins::UI_IDLE;
+        if now < due {
+            host.schedule_wake(due);
+            return;
+        }
+        let sent = self.process.with_plugin_bridge(|b| b.ui_idle()).is_some();
+        if sent {
+            self.plugin.idle_sent = true;
+        } else {
+            // No host yet: ask again once it exists.
+            host.schedule_wake(now + crate::plugins::UI_IDLE);
+        }
+    }
+
     /// Leaves the process's plugin routing (the window closes).
     pub(super) fn plugins_shutdown(&mut self) {
+        // A plugin's question still open in this window is answered
+        // `Cancelled`: the window that would show the answer is gone.
+        let open: Vec<(String, u64)> = self
+            .closes
+            .values()
+            .filter_map(|p| match p {
+                Pending::PluginConfirm { plugin, prompt } => Some((plugin.clone(), *prompt)),
+                _ => None,
+            })
+            .collect();
+        self.closes
+            .retain(|_, p| !matches!(p, Pending::PluginConfirm { .. }));
+        for (plugin, prompt) in open {
+            self.plugin_ui_event(&plugin, UiEvent::Cancelled(prompt));
+        }
         if self.plugin.registered {
             self.plugin.registered = false;
             self.process.plugin_window_closed(self.id);
@@ -119,7 +165,7 @@ impl TerminalWindow {
     /// Picks up changed contributions: palette entries, key bindings,
     /// menus, status items, profiles (spec 5.4, 4.8). Returns whether
     /// anything changed.
-    pub(super) fn plugins_refresh(&mut self) -> bool {
+    pub(super) fn plugins_refresh(&mut self, host: &mut dyn Host, now: Instant) -> bool {
         let (epoch, contributions) = self.process.plugin_contributions();
         let generation = contributions.as_ref().map_or(0, |c| c.generation);
         let key = (epoch, generation);
@@ -136,8 +182,12 @@ impl TerminalWindow {
             .filter_map(crate::profile::from_plugin)
             .collect();
         self.process.set_plugin_profiles(profiles);
+        // Status segments and the indicator (coalesced per item; a new
+        // window gets them here on its first wake).
+        let (status, plugins) = (c.status.clone(), c.plugins.clone());
         self.plugin.contributions = c;
         self.rebuild_keymap();
+        self.set_plugin_status(host, &status, &plugins, now);
         true
     }
 
@@ -177,15 +227,6 @@ impl TerminalWindow {
         action.is_namespaced() && !self.plugin.known
     }
 
-    /// The user answered a plugin's prompt or used its panel (the shell
-    /// calls it for panel buttons, rows, forms, closing, and file dialog
-    /// answers).
-    pub fn plugin_ui_event(&mut self, host: &mut dyn Host, plugin: &str, event: UiEvent) {
-        let _ = host;
-        self.process
-            .with_plugin_bridge(|b| b.ui_event(plugin, event));
-    }
-
     /// Tells the host about something that happened in the terminal.
     pub(super) fn plugin_core_event(&self, event: CoreEvent) {
         self.process.with_plugin_bridge(|b| b.core_event(event));
@@ -208,34 +249,6 @@ impl TerminalWindow {
     /// user or another plugin binds them (shown on the plugin page).
     pub fn skipped_plugin_chords(&self) -> &[(String, ActionRef)] {
         &self.plugin.skipped_chords
-    }
-
-    /// The status segments this window shows (renderer-drawn, daily-driver
-    /// spec 20): every window's and this window's, left side first, each
-    /// side by priority.
-    pub fn plugin_status(&self) -> Vec<StatusSegment> {
-        let mut out: Vec<StatusSegment> = self
-            .plugin
-            .contributions
-            .status
-            .iter()
-            .filter(|s| s.window.is_none_or(|w| w == self.id))
-            .cloned()
-            .collect();
-        out.sort_by_key(|s| (s.right, std::cmp::Reverse(s.priority)));
-        out
-    }
-
-    /// Names of plugins using a high-risk capability right now (the
-    /// indicator the chrome draws; owner spec 5.6).
-    pub fn high_risk_plugins(&self) -> Vec<String> {
-        self.plugin
-            .contributions
-            .plugins
-            .iter()
-            .filter(|p| p.high_risk_active)
-            .map(|p| p.name.clone())
-            .collect()
     }
 
     /// Whether a plugin wrote to `pane` in the last
@@ -386,7 +399,7 @@ impl TerminalWindow {
         now: Instant,
     ) -> bool {
         match request {
-            PluginRequest::ContributionsChanged => self.plugins_refresh(),
+            PluginRequest::ContributionsChanged => self.plugins_refresh(host, now),
             PluginRequest::Notify {
                 plugin,
                 title,
@@ -399,25 +412,7 @@ impl TerminalWindow {
                 request,
                 ..
             } => {
-                let id = PromptId(self.next_token);
-                self.next_token += 1;
-                let name = self.plugin_name(&plugin);
-                let request = ConfirmRequest {
-                    title: clip_chars(&format!("{name}: {}", request.title), 2 * MAX_LABEL_CHARS),
-                    detail: request
-                        .detail
-                        .chars()
-                        .filter(|c| *c == '\n' || !c.is_control())
-                        .collect(),
-                    accept: clip_chars(&request.accept, 32),
-                    destructive: request.destructive,
-                };
-                if host.confirm(id, &request) {
-                    self.closes
-                        .insert(id, Pending::PluginConfirm { plugin, prompt });
-                } else {
-                    self.plugin_ui_event(host, &plugin, UiEvent::Confirmed(prompt, false));
-                }
+                self.plugin_confirm(host, &plugin, prompt, &request);
                 false
             }
             PluginRequest::TextPrompt {
@@ -428,12 +423,9 @@ impl TerminalWindow {
                 secret,
                 ..
             } => {
-                let label = format!(
-                    "{}: {}",
-                    self.plugin_name(&plugin),
-                    clip_chars(&label, MAX_LABEL_CHARS)
-                );
-                self.open_plugin_text_prompt(host, &plugin, prompt, label, &initial, secret);
+                let who = self.plugin_attribution(&plugin);
+                let p = PluginPrompt::text(&plugin, prompt, who, &label, &initial, secret);
+                self.open_plugin_prompt(host, p);
                 true
             }
             PluginRequest::Pick {
@@ -442,28 +434,9 @@ impl TerminalWindow {
                 items,
                 ..
             } => {
-                let mut entries = Vec::new();
-                let mut ids = Vec::new();
-                for (id, title, detail, keywords) in items.into_iter().take(MAX_PICK_ITEMS) {
-                    let Ok(action) = ActionRef::parse(&format!("{plugin}.pick:{}", ids.len()))
-                    else {
-                        continue;
-                    };
-                    let keywords = match detail {
-                        Some(d) => format!("{d} {keywords}"),
-                        None => keywords,
-                    };
-                    entries.push(Entry {
-                        keywords: keywords.into(),
-                        ..Entry::new(
-                            action,
-                            clip_chars(&title, 2 * MAX_LABEL_CHARS),
-                            Category::Plugin,
-                        )
-                    });
-                    ids.push(id);
-                }
-                self.open_plugin_pick(host, &plugin, prompt, entries, ids);
+                let who = self.plugin_attribution(&plugin);
+                let p = PluginPrompt::pick(&plugin, prompt, who, &items);
+                self.open_plugin_prompt(host, p);
                 true
             }
             PluginRequest::ClosePrompt { plugin, prompt } => {
@@ -503,7 +476,7 @@ impl TerminalWindow {
                     clip_chars(&title, MAX_LABEL_CHARS)
                 );
                 if !host.choose_plugin_file(&plugin, prompt, save, &title) {
-                    self.plugin_ui_event(host, &plugin, UiEvent::Cancelled(prompt));
+                    self.plugin_ui_event(&plugin, UiEvent::Cancelled(prompt));
                 }
                 false
             }

@@ -56,7 +56,9 @@ pub(crate) fn hit_code(hit: ChromeHit) -> u32 {
         | ChromeHit::Tab(_)
         | ChromeHit::TabClose(_)
         | ChromeHit::NewTab
-        | ChromeHit::ProfileMenu => ht::CLIENT,
+        | ChromeHit::ProfileMenu
+        | ChromeHit::Status(_)
+        | ChromeHit::Indicator => ht::CLIENT,
         ChromeHit::Drag => ht::CAPTION,
         ChromeHit::Caption(CaptionButton::Minimize) => ht::MINBUTTON,
         ChromeHit::Caption(CaptionButton::Maximize) => ht::MAXBUTTON,

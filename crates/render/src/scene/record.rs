@@ -454,12 +454,73 @@ fn transparent_strip() -> Vec<u8> {
     record_with(&mut r, &mut [left, right], &[], &[], &chrome, &[], true)
 }
 
+/// The indicator's fixed colours (core `chrome::INDICATOR_*`).
+const INDICATOR_BG: [u8; 4] = [0xc4, 0x2b, 0x1c, 255];
+const INDICATOR_FG: [u8; 4] = [0xff, 0xff, 0xff, 255];
+
+/// Plugin status segments and the high-risk indicator in the strip
+/// (plugins spec 6.6, 7.2): a tab, a divider, a hovered segment with a
+/// warning tone, a plain one, then the indicator's red label with the eye
+/// and a bold name, drawn last.
+fn status_strip() -> Vec<u8> {
+    let mut r = renderer(RenderOptions::default());
+    let mut pane = Pane::new(&r, 1, vp(0, 16, W, 48), b"$ make\r\n$ ");
+    pane.focused = true;
+    let mut chrome = vec![solid([0.0, 0.0, W as f32, 16.0], STRIP)];
+    tab(&mut chrome, 0.0, 26.0, "sh", true, None);
+    chrome.push(solid([30.0, 4.0, 1.0, 8.0], DIVIDER));
+    chrome.push(solid([30.0, 0.0, 30.0, 16.0], [0x40, 0x40, 0x40, 255]));
+    chrome.push(text(
+        "3 fail",
+        [32.0, 0.0, 27.0, 16.0],
+        [0xcd, 0xcd, 0x00, 255],
+        TextAlign::Start,
+    ));
+    chrome.push(text(
+        "rec",
+        [62.0, 0.0, 20.0, 16.0],
+        TEXT_DIM,
+        TextAlign::Start,
+    ));
+    chrome.push(solid([84.0, 2.0, 44.0, 12.0], INDICATOR_BG));
+    chrome.push(icon(ChromeIcon::Eye, [86.0, 4.0, 8.0, 8.0], INDICATOR_FG));
+    chrome.push(ChromeItem::Text(ChromeText {
+        text: "Audit".into(),
+        rect: [96.0, 2.0, 31.0, 12.0],
+        color: INDICATOR_FG,
+        align: TextAlign::Start,
+        bold: true,
+    }));
+    record(&mut r, &mut [pane], &[], &[], &chrome, &[])
+}
+
+/// The indicator floating top right over a window without a strip, last
+/// in the overlay layer (over the palette's corner).
+fn indicator_floating() -> Vec<u8> {
+    let mut r = renderer(RenderOptions::default());
+    let mut pane = Pane::new(&r, 1, vp(0, 0, W, H), b"$ cat secrets.txt\r\nhunter2\r\n$ ");
+    pane.focused = true;
+    let overlay = [
+        solid([60.0, 4.0, 64.0, 30.0], [0x18, 0x18, 0x18, 245]),
+        solid([74.0, 2.0, 52.0, 14.0], INDICATOR_BG),
+        icon(ChromeIcon::Eye, [76.0, 5.0, 8.0, 8.0], INDICATOR_FG),
+        ChromeItem::Text(ChromeText {
+            text: "2 plug".into(),
+            rect: [86.0, 2.0, 39.0, 14.0],
+            color: INDICATOR_FG,
+            align: TextAlign::Start,
+            bold: true,
+        }),
+    ];
+    record(&mut r, &mut [pane], &[], &[], &[], &overlay)
+}
+
 #[test]
 fn recorded_frames_are_current() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/soft/recorded");
     let bless = std::env::var_os("RENDER_BLESS").is_some();
     type Build = fn() -> Vec<u8>;
-    let built: [(&str, Build); 8] = [
+    let built: [(&str, Build); 10] = [
         ("two_panes", two_panes),
         ("split_2x2", split_2x2),
         ("tab_strip", tab_strip),
@@ -468,6 +529,8 @@ fn recorded_frames_are_current() {
         ("search_bar", search_bar),
         ("opacity", opacity),
         ("transparent_strip", transparent_strip),
+        ("status_strip", status_strip),
+        ("indicator_floating", indicator_floating),
     ];
     assert_eq!(built.map(|(n, _)| n), scenes::RECORDED);
     let mut stale = Vec::new();

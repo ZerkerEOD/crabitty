@@ -15,6 +15,12 @@ hermitty-core = { version = "0.0.0", path = "../../crates/core" }
 # values) and the single-instance server it serves (daily-driver spec 10).
 hermitty-config = { version = "0.0.0", path = "../../crates/config" }
 hermitty-ipc = { version = "0.0.0", path = "../../crates/ipc" }
+# Plugin panels, dialogs and the Plugins page (docs/specs/plugins.md 6.6,
+# 7.2, 9.5): the shared model and the capability and grant types it shows.
+# Workspace crates without a WebAssembly runtime.
+hermitty-plugin-api = { version = "0.0.0", path = "../../crates/plugin-api" }
+hermitty-plugin-package = { version = "0.0.0", path = "../../crates/plugin-package" }
+hermitty-plugin-ui = { version = "0.0.0", path = "../../crates/plugin-ui" }
 # `Scale` for `SurfaceSize` (core does not re-export it; see the WP-W report).
 hermitty-text = { version = "0.0.0", path = "../../crates/text" }
 

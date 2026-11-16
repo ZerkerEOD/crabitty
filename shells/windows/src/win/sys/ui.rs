@@ -57,11 +57,22 @@ pub(crate) enum Kind {
     Combo,
     /// List box with notifications.
     List,
+    /// Read-only multi-line edit with scroll bars (plugin text panels).
+    TextView,
+    /// Editable multi-line edit (plugin forms).
+    MultiEdit,
+    /// One-line edit that hides its text (plugin forms, secrets).
+    Password,
+    /// The default push button (Enter presses it in a dialog).
+    DefaultButton,
 }
 
 /// Creates a child control with id `id` at `r` (`x, y, w, h`).
 pub(crate) fn child(parent: HWND, kind: Kind, id: u16, text: &str, r: [i32; 4]) -> Option<HWND> {
-    use windows::Win32::UI::WindowsAndMessaging::{ES_READONLY, WS_HSCROLL};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BS_DEFPUSHBUTTON, ES_AUTOVSCROLL, ES_MULTILINE, ES_PASSWORD, ES_READONLY, ES_WANTRETURN,
+        WS_HSCROLL,
+    };
     let (class, style, ex): (PCWSTR, u32, WINDOW_EX_STYLE) = match kind {
         Kind::Label => (windows::core::w!("STATIC"), 0, WINDOW_EX_STYLE(0)),
         Kind::Edit => (
@@ -94,8 +105,37 @@ pub(crate) fn child(parent: HWND, kind: Kind, id: u16, text: &str, r: [i32; 4]) 
             LBS_NOTIFY as u32 | WS_TABSTOP.0 | WS_VSCROLL.0 | WS_BORDER.0,
             WINDOW_EX_STYLE(0),
         ),
+        Kind::TextView => (
+            windows::core::w!("EDIT"),
+            ES_MULTILINE as u32
+                | ES_READONLY as u32
+                | ES_AUTOVSCROLL as u32
+                | ES_AUTOHSCROLL as u32
+                | WS_VSCROLL.0
+                | WS_HSCROLL.0
+                | WS_TABSTOP.0,
+            WS_EX_CLIENTEDGE,
+        ),
+        Kind::MultiEdit => (
+            windows::core::w!("EDIT"),
+            ES_MULTILINE as u32
+                | ES_WANTRETURN as u32
+                | ES_AUTOVSCROLL as u32
+                | WS_VSCROLL.0
+                | WS_TABSTOP.0,
+            WS_EX_CLIENTEDGE,
+        ),
+        Kind::Password => (
+            windows::core::w!("EDIT"),
+            ES_AUTOHSCROLL as u32 | ES_PASSWORD as u32 | WS_TABSTOP.0,
+            WS_EX_CLIENTEDGE,
+        ),
+        Kind::DefaultButton => (
+            windows::core::w!("BUTTON"),
+            BS_DEFPUSHBUTTON as u32 | WS_TABSTOP.0,
+            WINDOW_EX_STYLE(0),
+        ),
     };
-    let _ = WS_HSCROLL;
     let t = wide(text);
     // A drop-down list's height includes its list.
     let h = if kind == Kind::Combo { r[3] * 10 } else { r[3] };
@@ -137,6 +177,40 @@ pub(crate) fn set_font(hwnd: HWND, font: HFONT) {
 pub(crate) fn destroy(hwnd: HWND) {
     // SAFETY: a child of this thread.
     let _ = unsafe { DestroyWindow(hwnd) };
+}
+
+/// Enables or disables a control (`EnableWindow`).
+pub(crate) fn enable(hwnd: HWND, on: bool) {
+    // SAFETY: a window of this thread; scalar argument.
+    let _ = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(hwnd, on) };
+}
+
+/// Whether a control takes input.
+pub(crate) fn enabled(hwnd: HWND) -> bool {
+    // SAFETY: a window handle; no memory is passed.
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(hwnd) }.as_bool()
+}
+
+/// Gives a control the keyboard focus (`SetFocus`).
+pub(crate) fn focus(hwnd: HWND) {
+    // SAFETY: a window of this thread.
+    let _ = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(hwnd)) };
+}
+
+/// Raises an edit's text limit (`EM_SETLIMITTEXT`; the default is 32 767
+/// characters for a one-line edit).
+pub(crate) fn set_text_limit(hwnd: HWND, chars: usize) {
+    // EM_SETLIMITTEXT (= EM_LIMITTEXT), 0x00C5 (Microsoft Learn,
+    // "EM_SETLIMITTEXT message"); not bound in this `windows` module.
+    const EM_SETLIMITTEXT: u32 = 0x00C5;
+    send(hwnd, EM_SETLIMITTEXT, chars, 0);
+}
+
+/// Turns redrawing of a control off or on (`WM_SETREDRAW`), around a fill
+/// of thousands of list entries.
+pub(crate) fn set_redraw(hwnd: HWND, on: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::WM_SETREDRAW;
+    send(hwnd, WM_SETREDRAW, usize::from(on), 0);
 }
 
 /// Moves a control.
@@ -236,6 +310,32 @@ pub(crate) fn message_font(dpi: u32, factor: f32, bold: bool) -> Option<Font> {
     if bold {
         lf.lfWeight = 700;
     }
+    // SAFETY: a valid LOGFONTW.
+    let f = unsafe { CreateFontIndirectW(&lf) };
+    (!f.is_invalid()).then_some(Font(f))
+}
+
+/// A monospace font (Consolas, present on every supported Windows) of the
+/// message font's height at `dpi` (plugin text panels).
+pub(crate) fn mono_font(dpi: u32) -> Option<Font> {
+    let base = message_font(dpi, 1.0, false)?;
+    let mut lf = windows::Win32::Graphics::Gdi::LOGFONTW::default();
+    // SAFETY: GetObjectW fills a LOGFONTW of the size given for a font
+    // handle we own.
+    let got = unsafe {
+        windows::Win32::Graphics::Gdi::GetObjectW(
+            HGDIOBJ(base.0.0),
+            size_of::<windows::Win32::Graphics::Gdi::LOGFONTW>() as i32,
+            Some(std::ptr::from_mut(&mut lf).cast()),
+        )
+    };
+    if got == 0 {
+        return None;
+    }
+    let face: Vec<u16> = "Consolas".encode_utf16().collect();
+    lf.lfFaceName = [0; 32];
+    lf.lfFaceName[..face.len()].copy_from_slice(&face);
+    lf.lfPitchAndFamily = 1 | (3 << 4); // FIXED_PITCH | FF_MODERN
     // SAFETY: a valid LOGFONTW.
     let f = unsafe { CreateFontIndirectW(&lf) };
     (!f.is_invalid()).then_some(Font(f))

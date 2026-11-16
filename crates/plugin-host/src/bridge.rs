@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use hermitty_config::ActionRef;
@@ -13,13 +13,45 @@ use hermitty_core::action::ActionError;
 use hermitty_core::layout::PaneId;
 use hermitty_core::plugins::{
     BridgeError, BridgeStart, Contributions, CoreEvent, Invocation, PluginBridge, PluginRequest,
-    PluginState, UiEvent,
+    PluginState, PluginTable, PluginsConfig, UiEvent,
 };
 use hermitty_plugin_package::store::Layout;
 
 use crate::env::{HostEnv, HostServices, RequestQueue, lock};
 use crate::hostloop::{HostLoop, HostMsg, LoopConfig};
 use crate::pluginlog::PluginLog;
+use crate::seams::SettingsSource;
+
+/// The `[plugin."<id>"]` tables the core handed over with
+/// [`PluginBridge::configure`]; before the first `configure`, the services'
+/// own source answers.
+struct Configured {
+    tables: RwLock<Option<std::collections::BTreeMap<String, PluginTable>>>,
+    fallback: Arc<dyn SettingsSource>,
+}
+
+impl SettingsSource for Configured {
+    fn values(&self, plugin: &str) -> Vec<(String, String)> {
+        match self.tables.read().map(|t| t.clone()) {
+            Ok(Some(t)) => t
+                .get(plugin)
+                .map(|t| {
+                    t.0.iter()
+                        .map(|(k, v)| (k.clone(), v.to_toml_text()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            _ => self.fallback.values(plugin),
+        }
+    }
+
+    fn table(&self, plugin: &str) -> Option<PluginTable> {
+        match self.tables.read().map(|t| t.clone()) {
+            Ok(Some(t)) => t.get(plugin).cloned(),
+            _ => self.fallback.table(plugin),
+        }
+    }
+}
 
 /// How the shell configures the host.
 #[derive(Clone, Debug)]
@@ -54,6 +86,7 @@ pub struct PluginHost {
     logs: Arc<Mutex<HashMap<String, Arc<PluginLog>>>>,
     tx: Option<Sender<HostMsg>>,
     started: bool,
+    settings: Arc<Configured>,
 }
 
 impl std::fmt::Debug for PluginHost {
@@ -67,7 +100,12 @@ impl std::fmt::Debug for PluginHost {
 impl PluginHost {
     /// A host that has not started.
     pub fn new(options: HostOptions) -> Self {
+        let settings = Arc::new(Configured {
+            tables: RwLock::new(None),
+            fallback: options.services.settings.clone(),
+        });
         Self {
+            settings,
             options,
             contributions: Arc::new(Mutex::new(Arc::new(Contributions::default()))),
             requests: Arc::new(RequestQueue::default()),
@@ -91,24 +129,6 @@ impl PluginHost {
         if let Some(tx) = &self.tx {
             let _ = tx.send(m);
         }
-    }
-
-    /// The UI thread opened a pane for an [`PluginRequest::OpenPane`]
-    /// (`None`: it could not). The plugin's `terminal.open` returns this
-    /// pane.
-    pub fn pane_opened(&mut self, token: u64, pane: Option<PaneId>) {
-        self.send(HostMsg::PaneOpened {
-            token,
-            pane: pane.map(|p| p.0),
-        });
-    }
-
-    /// "Enable again" or "Restart" on the plugin page or banner (spec
-    /// 4.7): clears the failure count and activates a startup plugin.
-    pub fn resume(&mut self, plugin: &str) {
-        self.send(HostMsg::Resume {
-            plugin: plugin.to_owned(),
-        });
     }
 
     /// Developer mode (spec 4.9): reload a development plugin now (also
@@ -174,10 +194,12 @@ impl PluginBridge for PluginHost {
         }
         self.requests.set_waker(start.waker);
         let (tx, rx) = std::sync::mpsc::channel();
+        let mut services = self.options.services.clone();
+        services.settings = self.settings.clone();
         let env = Arc::new(HostEnv::new(
             self.requests.clone(),
             start.panes,
-            self.options.services.clone(),
+            services,
             tx.clone(),
             self.options.layout.clone(),
         ));
@@ -247,6 +269,40 @@ impl PluginBridge for PluginHost {
 
     fn take_requests(&mut self) -> Vec<PluginRequest> {
         self.requests.take()
+    }
+
+    fn configure(&mut self, config: &PluginsConfig) {
+        if let Ok(mut t) = self.settings.tables.write() {
+            *t = Some(config.tables.clone());
+        }
+        self.options.config = config.plugins.clone();
+        self.send(HostMsg::Configure(config.plugins.clone()));
+    }
+
+    fn pane_opened(&mut self, plugin: &str, token: u64, result: Result<PaneId, String>) {
+        let _ = plugin;
+        self.send(HostMsg::PaneOpened {
+            token,
+            pane: result.ok().map(|p| p.0),
+        });
+    }
+
+    fn grants_changed(&mut self) {
+        self.send(HostMsg::ReloadGrants);
+    }
+
+    fn ui_idle(&mut self) {
+        self.send(HostMsg::UiIdle);
+    }
+
+    fn log_tail(&self, plugin: &str) -> Vec<String> {
+        self.plugin_log(plugin)
+    }
+
+    fn resume(&mut self, plugin: &str) {
+        self.send(HostMsg::Resume {
+            plugin: plugin.to_owned(),
+        });
     }
 
     fn shutdown(&mut self) {

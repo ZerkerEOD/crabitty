@@ -260,7 +260,7 @@ pub(crate) fn platform_sources(
 }
 
 /// `Path::is_absolute` for the platform under test, not the host.
-fn is_absolute(p: &Path, windows: bool) -> bool {
+pub(crate) fn is_absolute(p: &Path, windows: bool) -> bool {
     if !windows {
         return p.to_string_lossy().starts_with('/');
     }

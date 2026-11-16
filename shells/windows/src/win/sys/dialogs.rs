@@ -198,3 +198,42 @@ pub(crate) fn pick_file(hwnd: HWND, title: &str) -> Option<PathBuf> {
         s.map(PathBuf::from)
     }
 }
+
+/// The common item dialog on a plugin's behalf (`IFileOpenDialog` or
+/// `IFileSaveDialog`; plugins spec 6.6), titled with the plugin's
+/// attribution, with `suggested` as the file name of a save. `None` when
+/// dismissed or failed.
+pub(crate) fn choose_path(
+    hwnd: HWND,
+    title: &str,
+    save: bool,
+    suggested: Option<&str>,
+) -> Option<PathBuf> {
+    use windows::Win32::UI::Shell::{FileSaveDialog, IFileDialog, IFileSaveDialog};
+    let t = wide(title);
+    let name = suggested.map(wide);
+    // SAFETY: COM is initialised on this thread (STA); the title and file
+    // name buffers outlive the dialog; the display name is freed with
+    // CoTaskMemFree as documented. Modal loop.
+    unsafe {
+        let dialog: IFileDialog = if save {
+            let d: IFileSaveDialog =
+                CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            d.into()
+        } else {
+            let d: IFileOpenDialog =
+                CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            d.into()
+        };
+        let _ = dialog.SetTitle(PCWSTR(t.as_ptr()));
+        if let Some(n) = &name {
+            let _ = dialog.SetFileName(PCWSTR(n.as_ptr()));
+        }
+        dialog.Show(Some(hwnd)).ok()?;
+        let item = dialog.GetResult().ok()?;
+        let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.map(PathBuf::from)
+    }
+}

@@ -21,11 +21,13 @@ mod pack;
 mod remove;
 mod sign;
 mod sync;
+mod update;
 
 /// Runs a package subcommand; `None` when `cmd` is not one.
 pub fn dispatch(cmd: &str, args: &[String]) -> Option<ExitCode> {
     let r = match cmd {
         "install" => install::run(args),
+        "update" => update::run(args),
         "remove" => remove::run(args),
         "enable" => enable::run(args, true),
         "disable" => enable::run(args, false),
@@ -65,17 +67,9 @@ impl Ctx {
             .user
             .clone()
             .ok_or("cannot find the user's config directory (set HOME or XDG_CONFIG_HOME)")?;
-        let config_dir = config_file
-            .parent()
-            .map(Path::to_path_buf)
-            .ok_or("the config file has no directory")?;
-        let layout = Layout::from_env(
-            &|n| std::env::var_os(n),
-            cfg!(windows),
-            config_dir,
-            bundled_dir(),
-        )
-        .ok_or("cannot find the data, state and cache directories (set HOME)")?;
+        // The same resolver as the GUI's plugin host (plugins spec 7.6).
+        let layout = Layout::platform()
+            .ok_or("cannot find the data, state and cache directories (set HOME)")?;
         let config = hermitty_config::load(&sources)
             .map(|l| l.config)
             .map_err(|r| {
@@ -112,35 +106,10 @@ impl Ctx {
             }
         };
         i.set_allow_untrusted(allow);
+        // Compile new components into the AOT cache at install (spec 4.3).
+        i.set_aot_hook(Box::new(crate::aot::InstallAot::new(&self.layout)));
         Ok(i)
     }
-}
-
-/// Bundled plugins: `<prefix>/lib/<dir>/plugins` for a tool in
-/// `<prefix>/bin` or `<prefix>/lib/<dir>`; on Windows `plugins` next to the
-/// executable (spec 12.3).
-fn bundled_dir() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    if cfg!(windows) {
-        return Some(dir.join("plugins"));
-    }
-    let in_lib = dir
-        .file_name()
-        .is_some_and(|n| n == hermitty_brand::DIR_NAME)
-        && dir
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|n| n == "lib");
-    if in_lib {
-        return Some(dir.join("plugins"));
-    }
-    Some(
-        dir.parent()?
-            .join("lib")
-            .join(hermitty_brand::DIR_NAME)
-            .join("plugins"),
-    )
 }
 
 /// Parsed arguments: positionals, boolean flags, and flags with values

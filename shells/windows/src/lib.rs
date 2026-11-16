@@ -47,6 +47,8 @@ mod menu;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mouse;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod plugin_view;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod settings_ui;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod shellexec;

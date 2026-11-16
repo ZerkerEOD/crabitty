@@ -81,6 +81,39 @@ impl Lifecycle {
     }
 }
 
+/// A plugin's settings page for the settings screen (spec 9.5), from its
+/// manifest's `[[settings]]`.
+pub fn settings_page(
+    manifest: &hermitty_plugin_api::Manifest,
+) -> hermitty_core::plugins::PluginSettingsPage {
+    use hermitty_core::plugins::{PluginSetting, PluginSettingKind, PluginSettingsPage};
+    use hermitty_plugin_api::manifest::SettingType;
+    PluginSettingsPage {
+        plugin: manifest.id.to_string(),
+        name: manifest.name.clone(),
+        settings: manifest
+            .settings
+            .iter()
+            .map(|d| PluginSetting {
+                key: d.key.clone(),
+                title: d.title.clone(),
+                description: d.description.clone(),
+                kind: match d.kind {
+                    SettingType::Bool => PluginSettingKind::Bool,
+                    SettingType::Integer => PluginSettingKind::Integer {
+                        min: d.min.unwrap_or(i64::MIN),
+                        max: d.max.unwrap_or(i64::MAX),
+                    },
+                    SettingType::String => PluginSettingKind::String,
+                    SettingType::Choice => PluginSettingKind::Choice(d.choices.clone()),
+                    SettingType::StringList => PluginSettingKind::StringList,
+                },
+                default: d.default.clone(),
+            })
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

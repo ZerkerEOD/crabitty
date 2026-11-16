@@ -402,6 +402,7 @@ fn deliver(inst: &mut Instance) -> Result<bool, Failure> {
                 .record(&shared.id, cap, "events");
             let _ = shared.env.tx.send(HostMsg::HighRisk {
                 plugin: shared.id.clone(),
+                capability: cap.to_owned(),
             });
         }
     }

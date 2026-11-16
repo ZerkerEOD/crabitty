@@ -1,0 +1,368 @@
+//! Tests of the plugin UI rules: hostile text, hostile panel models,
+//! status coalescing, the indicator and attribution.
+
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::plugins::{FieldKind, FormField, PanelContent, PanelModel, PanelRow};
+
+fn row(id: &str, title: &str, group: Option<&str>) -> PanelRow {
+    PanelRow {
+        id: id.into(),
+        title: title.into(),
+        detail: None,
+        group: group.map(Into::into),
+        badges: Vec::new(),
+        tone: Tone::Normal,
+    }
+}
+
+fn list(rows: Vec<PanelRow>) -> PanelModel {
+    PanelModel {
+        plugin: "dev.example.p".into(),
+        panel: "hosts".into(),
+        title: "Hosts".into(),
+        window: None,
+        content: PanelContent::List {
+            rows,
+            row_actions: vec![("connect".into(), "Connect".into(), Tone::Accent)],
+        },
+        buttons: Vec::new(),
+    }
+}
+
+#[test]
+fn lines_lose_controls_bidi_and_hidden_format_characters() {
+    // A right-to-left override that would display "exe.txt" as
+    // "txt.exe", an isolate, zero-width spaces, escapes and line breaks.
+    let s = "ok\u{202E}txt.exe\u{2066}x\u{2069}\u{200B}\x1b[31m\r\nnext\tcol\u{FEFF}";
+    assert_eq!(sanitize_line(s, 100), "oktxt.exex[31m next col");
+    // ZWJ sequences survive.
+    assert_eq!(sanitize_line("a\u{200D}b", 10), "a\u{200D}b");
+    assert!(is_hidden_format('\u{200F}') && !is_hidden_format('\u{200D}'));
+}
+
+#[test]
+fn lines_are_cut_with_an_ellipsis_at_the_limit() {
+    assert_eq!(sanitize_line("abcdef", 6), "abcdef");
+    assert_eq!(sanitize_line("abcdefg", 6), "abcde\u{2026}");
+    assert_eq!(sanitize_line("  a   b  ", 10), "a b");
+    assert_eq!(sanitize_line("abc", 0), "");
+    // A huge hostile string is read only up to a bound.
+    let huge = "\u{202E}".repeat(5_000_000) + "visible";
+    let start = Instant::now();
+    let out = sanitize_line(&huge, 48);
+    assert!(start.elapsed() < Duration::from_millis(500));
+    assert_eq!(out, "\u{2026}");
+    let long = "x".repeat(10_000_000);
+    assert_eq!(sanitize_line(&long, 48).chars().count(), 48);
+}
+
+#[test]
+fn blocks_keep_lines_and_tabs_and_cut_long_lines() {
+    let (s, c) = sanitize_block("a\r\nb\rc\n\td\x07\u{202D}", 100, 10, 100);
+    assert_eq!(s, "a\nb\nc\n\td");
+    assert_eq!(c, BlockCuts::default());
+    let (s, c) = sanitize_block(&"y".repeat(50), 1000, 10, 10);
+    assert_eq!(s, format!("{}\u{2026}", "y".repeat(10)));
+    assert_eq!(c.long_lines, 1);
+    let (s, c) = sanitize_block("1\n2\n3\n4", 1000, 2, 10);
+    assert_eq!(s, "1\n2");
+    assert!(c.truncated);
+    let (s, c) = sanitize_block(&"z".repeat(100), 10, 10, 1000);
+    assert_eq!(s.len(), 10);
+    assert!(c.truncated);
+}
+
+#[test]
+fn ids_keep_their_bytes_but_lose_controls_and_length() {
+    assert_eq!(clamp_id("host-1 \u{202E}", 64), "host-1 \u{202E}");
+    assert_eq!(clamp_id("a\nb", 64), "ab");
+    assert_eq!(clamp_id(&"é".repeat(200), 5), "éé");
+}
+
+#[test]
+fn hostile_list_is_bounded_unique_and_fast() {
+    let mut rows: Vec<PanelRow> = (0..250_000)
+        .map(|i| row(&format!("r{i}"), &"T".repeat(10_000), None))
+        .collect();
+    rows.insert(1, row("r0", "duplicate id", None));
+    let mut model = list(rows);
+    model.title = format!("\u{202E}{}", "t".repeat(100_000));
+    let start = Instant::now();
+    let (m, cuts) = clamp_panel(&model);
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    let PanelContent::List { rows, .. } = &m.content else {
+        panic!("a list");
+    };
+    assert_eq!(rows.len(), limits::ROWS);
+    assert_eq!(rows[1].id, "r1", "the repeated id is dropped");
+    assert!(
+        rows.iter()
+            .all(|r| r.title.chars().count() <= limits::ROW_TITLE)
+    );
+    assert_eq!(m.title.chars().count(), limits::TITLE);
+    assert!(!m.title.contains('\u{202E}'));
+    assert_eq!(cuts.rows_dropped, 250_001 - limits::ROWS);
+    assert!(cuts.note().unwrap().contains("rows not shown"));
+}
+
+#[test]
+fn hostile_text_and_form_are_bounded() {
+    let text = PanelModel {
+        content: PanelContent::Text(format!("{}\n", "w".repeat(10_000)).repeat(500)),
+        buttons: (0..100)
+            .map(|i| {
+                (
+                    format!("b{i}"),
+                    "\u{1b}]8;;x\u{7}Label".into(),
+                    Tone::Normal,
+                )
+            })
+            .collect(),
+        ..list(Vec::new())
+    };
+    let (m, cuts) = clamp_panel(&text);
+    let PanelContent::Text(t) = &m.content else {
+        panic!("text");
+    };
+    assert!(t.len() <= limits::TEXT_BYTES);
+    assert!(
+        t.lines()
+            .all(|l| l.chars().count() <= limits::LINE_CHARS + 1)
+    );
+    // Reading stops after four characters per allowed byte (about 420 of
+    // the 500 lines of 10 000 characters); each of those was cut.
+    assert_eq!(cuts.text.long_lines, 420);
+    assert!(cuts.text.truncated);
+    assert_eq!(m.buttons.len(), limits::BUTTONS);
+    assert_eq!(m.buttons[0].1, "]8;;xLabel");
+    let field = |kind: FieldKind, value: &str| FormField {
+        id: "f".into(),
+        label: "L".into(),
+        help: None,
+        kind,
+        value: value.into(),
+        error: Some("\u{200E}".into()),
+    };
+    let form = PanelModel {
+        content: PanelContent::Form(
+            [
+                field(FieldKind::Integer(10, 1), "99"),
+                field(FieldKind::Integer(1, 10), "nope"),
+                field(FieldKind::Toggle, "yes"),
+                field(FieldKind::Text(false), &"v\u{202E}".repeat(10_000)),
+                field(FieldKind::Choice(vec![("a".into(), "A".into()); 1000]), "a"),
+            ]
+            .into_iter()
+            .cycle()
+            .take(100)
+            .collect(),
+        ),
+        ..list(Vec::new())
+    };
+    let (m, cuts) = clamp_panel(&form);
+    let PanelContent::Form(f) = &m.content else {
+        panic!("form");
+    };
+    assert_eq!(f.len(), limits::FIELDS);
+    assert_eq!(cuts.fields_dropped, 36);
+    assert_eq!(f[0].kind, FieldKind::Integer(1, 10));
+    assert_eq!(f[0].value, "10");
+    assert_eq!(f[1].value, "1");
+    assert_eq!(f[2].value, "false");
+    assert_eq!(f[3].value.chars().count(), limits::VALUE_LINE);
+    assert!(!f[3].value.contains('\u{202E}'));
+    assert!(
+        f[0].error.is_none(),
+        "an error of nothing visible is no error"
+    );
+    let FieldKind::Choice(c) = &f[4].kind else {
+        panic!("choice");
+    };
+    assert_eq!(c.len(), limits::CHOICES);
+    assert_eq!(
+        form_values(&f[..2]),
+        [("f".into(), "10".into()), ("f".into(), "1".into())]
+    );
+}
+
+#[test]
+fn filter_and_groups_keep_list_order() {
+    let rows = vec![
+        row("1", "alpha", Some("prod")),
+        row("2", "beta", None),
+        row("3", "gamma", Some("prod")),
+        row("4", "Alpine", Some("lab")),
+    ];
+    assert_eq!(filter_rows(&rows, " AL "), [0, 3]);
+    assert_eq!(filter_rows(&rows, "prod"), [0, 2]);
+    let all = filter_rows(&rows, "");
+    assert_eq!(
+        group_rows(&rows, &all),
+        [
+            (Some("prod".into()), vec![0, 2]),
+            (None, vec![1]),
+            (Some("lab".into()), vec![3]),
+        ]
+    );
+}
+
+fn seg(item: &str, text: &str, window: Option<WindowId>) -> StatusSegment {
+    StatusSegment {
+        plugin: "dev.example.p".into(),
+        item: item.into(),
+        window,
+        text: text.into(),
+        tooltip: None,
+        action: None,
+        tone: Tone::Normal,
+        right: true,
+        priority: 0,
+    }
+}
+
+#[test]
+fn status_updates_are_coalesced_per_item() {
+    let w = WindowId(7);
+    let t0 = Instant::now();
+    let mut b = StatusBoard::new();
+    assert_eq!(b.update(&[seg("a", "1", None)], t0), None);
+    let shown =
+        |b: &StatusBoard| -> Vec<String> { b.visible(w).into_iter().map(|s| s.text).collect() };
+    assert_eq!(shown(&b), ["1"]);
+    // A flood within the interval: only the last value waits.
+    let mut deadline = None;
+    for i in 2..50 {
+        deadline = b.update(
+            &[seg("a", &i.to_string(), None)],
+            t0 + Duration::from_millis(i),
+        );
+    }
+    assert_eq!(shown(&b), ["1"]);
+    assert_eq!(deadline, Some(t0 + STATUS_INTERVAL));
+    // Another item is not held back by the first.
+    b.update(
+        &[seg("a", "49", None), seg("b", "other", Some(w))],
+        t0 + Duration::from_millis(60),
+    );
+    assert_eq!(shown(&b), ["1", "other"]);
+    let (changed, next) = b.tick(t0 + Duration::from_millis(99));
+    assert!(!changed);
+    assert_eq!(next, Some(t0 + STATUS_INTERVAL));
+    let (changed, next) = b.tick(t0 + STATUS_INTERVAL);
+    assert!(changed);
+    assert_eq!(next, None);
+    assert_eq!(shown(&b), ["49", "other"]);
+    // Ten updates per second get through one by one.
+    let mut seen = 0;
+    for i in 0..10u64 {
+        let t = t0 + STATUS_INTERVAL * (2 + i as u32);
+        b.update(
+            &[seg("a", &format!("n{i}"), None), seg("b", "other", Some(w))],
+            t,
+        );
+        if shown(&b)[0] == format!("n{i}") {
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 10);
+    // Hiding an item is coalesced too; other windows never see it.
+    assert_eq!(b.visible(WindowId(8)).len(), 1);
+}
+
+#[test]
+fn status_text_is_sanitised_and_ordered() {
+    let w = WindowId(1);
+    let mut b = StatusBoard::new();
+    let mut left = seg("l", "left", None);
+    left.right = false;
+    let mut hi = seg("h", "\u{202E}high\nprio", None);
+    hi.priority = 5;
+    let long = seg("x", &"y".repeat(500), None);
+    b.update(
+        &[long, hi, left, seg("e", " \u{200B} ", None)],
+        Instant::now(),
+    );
+    let v = b.visible(w);
+    let texts: Vec<&str> = v.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(texts[0], "left");
+    assert_eq!(texts[1], "high prio");
+    assert_eq!(texts[2].chars().count(), limits::STATUS_TEXT);
+    assert_eq!(v.len(), 3, "an empty text is not shown");
+}
+
+fn summary(name: &str, untrusted: bool, active: bool) -> PluginSummary {
+    PluginSummary {
+        id: format!("dev.example.{}", name.to_lowercase()),
+        name: name.into(),
+        version: "1.0.0".into(),
+        trust: if untrusted { "unsigned" } else { "bundled" },
+        untrusted,
+        state: PluginState::Active,
+        high_risk_active: active,
+        high_risk_capability: None,
+    }
+}
+
+#[test]
+fn indicator_names_the_plugin_or_counts() {
+    assert_eq!(indicator_label(&[summary("A", false, false)]), None);
+    assert_eq!(
+        indicator_label(&[
+            summary("Audit\u{202E}Log", false, true),
+            summary("B", false, false)
+        ]),
+        Some("AuditLog".into())
+    );
+    assert_eq!(
+        indicator_label(&[summary("A", true, true), summary("B", false, true)]),
+        Some("2 plugins".into())
+    );
+    let mut long = summary(&"n".repeat(100), true, true);
+    long.name = "n".repeat(100);
+    assert_eq!(
+        indicator_label(&[long]).unwrap().chars().count(),
+        limits::INDICATOR_NAME
+    );
+}
+
+#[test]
+fn prompts_name_the_plugin_and_its_badge() {
+    let s = summary("Hosts", true, false);
+    assert_eq!(attribution(Some(&s), &s.id), "Hosts (unsigned plugin)");
+    assert_eq!(badge(Some(&s)), Some("unsigned".into()));
+    let b = summary("Audit", false, false);
+    assert_eq!(attribution(Some(&b), &b.id), "Audit (plugin)");
+    assert_eq!(badge(Some(&b)), None);
+    assert_eq!(
+        attribution(None, "dev.x.y\u{202E}"),
+        "dev.x.y (unknown plugin)"
+    );
+    let req = ConfirmRequest {
+        title: "System update\u{202E}".into(),
+        detail: "Your session expired.\x1b[2J".into(),
+        accept: "Cancel".into(),
+        destructive: false,
+    };
+    let c = attributed_confirm("Hosts (unsigned plugin)", &req);
+    assert_eq!(c.title, "Hosts (unsigned plugin) asks");
+    assert_eq!(c.detail, "System update\n\nYour session expired.[2J");
+    assert_eq!(c.accept, "OK", "the accept button cannot read Cancel");
+    let p = PluginPrompt::pick(
+        "dev.x.y",
+        3,
+        "w".into(),
+        &vec![("id".into(), "t\nx".into(), Some("".into()), "k".into()); 20_000],
+    );
+    let PromptKind::Pick(items) = &p.kind else {
+        panic!("pick");
+    };
+    assert_eq!(items.len(), limits::PICK_ITEMS);
+    assert_eq!(items[0].title, "t x");
+    assert_eq!(items[0].detail, None);
+}

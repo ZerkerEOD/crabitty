@@ -247,6 +247,10 @@ pub struct CapabilityUse {
     /// content. Clipped to [`MAX_TARGET`] bytes, control characters
     /// removed.
     pub target: String,
+    /// The attempt was refused (a brokered operation outside the grants).
+    /// Absent in the file for a use.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub denied: bool,
 }
 
 /// What the host calls for grants and the use log (spec 7.2). Implemented
@@ -260,11 +264,15 @@ pub trait CapabilityLedger: Send + Sync {
     fn record_use(&self, plugin: &PluginId, capability: &Capability, target: &str);
 }
 
-/// The bounded, rotating JSON Lines log.
+/// The bounded, rotating JSON Lines log: `<state>/plugins/capability-log.jsonl`,
+/// the one file every writer uses (the host's calls, event deliveries and
+/// the service broker), rotated to `.1`.
 #[derive(Debug)]
 pub struct CapabilityLog {
     path: PathBuf,
     max: u64,
+    /// Serialises appends and rotation within the process.
+    lock: Mutex<()>,
 }
 
 impl CapabilityLog {
@@ -273,6 +281,7 @@ impl CapabilityLog {
         Self {
             path: path.into(),
             max,
+            lock: Mutex::new(()),
         }
     }
 
@@ -289,6 +298,10 @@ impl CapabilityLog {
         u.target = clean_target(&u.target);
         let mut line = serde_json::to_vec(&u).map_err(std::io::Error::other)?;
         line.push(b'\n');
+        let _g = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -398,12 +411,21 @@ impl CapabilityLedger for FileLedger {
     }
 
     fn record_use(&self, plugin: &PluginId, capability: &Capability, target: &str) {
+        self.record_name(plugin, capability.name(), target);
+    }
+}
+
+impl FileLedger {
+    /// [`CapabilityLedger::record_use`] by capability name (`net`,
+    /// `fs.read`, ...), as the host's calls and the broker report it.
+    pub fn record_name(&self, plugin: &PluginId, capability: &str, target: &str) {
         let t = (self.now)();
         let _ = self.log.append(&CapabilityUse {
             t,
             plugin: plugin.to_string(),
-            cap: capability.name().to_owned(),
+            cap: capability.to_owned(),
             target: target.to_owned(),
+            denied: false,
         });
         let Ok(mut g) = self.state.lock() else {
             return;
@@ -412,13 +434,25 @@ impl CapabilityLedger for FileLedger {
             .used
             .entry(plugin.clone())
             .or_default()
-            .insert_if_absent(capability.name(), t);
+            .insert_if_absent(capability, t);
         if first {
             // Merge into the file as it is now, under the installer's
             // lock: the tool may have revoked a grant since this ledger was
             // loaded, and writing the stale snapshot would undo that.
-            let _ = self.persist_first_use(plugin, capability.name(), t);
+            let _ = self.persist_first_use(plugin, capability, t);
         }
+    }
+
+    /// A refused attempt (a brokered operation outside the grants): logged
+    /// with `denied`, never a first use.
+    pub fn record_denied(&self, plugin: &PluginId, capability: &str, target: &str) {
+        let _ = self.log.append(&CapabilityUse {
+            t: (self.now)(),
+            plugin: plugin.to_string(),
+            cap: capability.to_owned(),
+            target: target.to_owned(),
+            denied: true,
+        });
     }
 }
 
@@ -529,6 +563,7 @@ at = 1
                 plugin: "dev.example.x".into(),
                 cap: "net".into(),
                 target: format!("host\u{1b}[31m\u{202e}{i}"),
+                denied: false,
             })
             .unwrap();
         }

@@ -30,7 +30,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends libgtk-4-dev \
             libegl1 libegl-mesa0 libgl1-mesa-dri mesa-vulkan-drivers \
             xvfb xauth xdotool x11-utils cage wlr-randr \
-            vim htop btop fonts-dejavu-core fonts-noto-color-emoji
+            vim htop btop fonts-dejavu-core fonts-noto-color-emoji \
+            libssl-dev pkg-config
+      # libssl-dev and pkg-config: the plugin tool's HTTPS transport links
+      # the system OpenSSL (ADR 0108 amendment "Registry transport"). No job
+      # needs the wasm32-wasip2 target: the test components are committed
+      # (crates/plugin-testkit/fixtures), so none installs it.
       # The versions the window tests ran against, for reading their logs.
       - name: display stack versions
         run: |
@@ -60,7 +65,10 @@ jobs:
         if: ${{ !cancelled() }}
       - name: fuzz seeds and regressions replay (stable toolchain)
         if: ${{ !cancelled() }}
-        run: cargo test --manifest-path crates/vt-core/fuzz/harness/Cargo.toml
+        run: |
+          cargo test --manifest-path crates/vt-core/fuzz/harness/Cargo.toml
+          cargo test -p hermitty-plugin-package --test archive_hostile -- fuzz_corpus_replays
+          cargo test -p hermitty-plugin-rpc --test wire_mutation -- fuzz_seeds_and_regressions_replay
       # ADR 0101 as amended by ADR 0127: the rig never enters a product crate;
       # the oracle's wasmtime (50.x) only in the rig; the plugin runtime
       # (48.x LTS) only in the plugin host and what links it, never in the
@@ -88,6 +96,29 @@ jobs:
             | awk '{print $1}' | grep -E '^(wasmtime|hermitty-plugin-)'; then
             echo 'the Linux launcher links plugin code'; exit 1
           fi
+      # ADR 0108 amendment "Registry transport" and ADR 0127 amendment of
+      # 2026-11-16: no bundled root store or C-built TLS provider in a
+      # product crate; no TLS stack in the GUI process.
+      - name: TLS stays where it belongs
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for p in hermitty hermitty-gui hermitty-plugin-tool hermitty-shell-gtk hermitty-shell-windows \
+            hermitty-plugin-host hermitty-plugin-registry hermitty-plugin-package hermitty-core; do
+            if cargo tree -p "$p" -e normal,build --target all --prefix none --format '{p}' \
+              | awk '{print $1}' | grep -E '^(webpki-roots|webpki-root-certs|ring|aws-lc-rs|aws-lc-sys)$'; then
+              echo "$p reaches a bundled root store or a C-built TLS provider"; exit 1
+            fi
+          done
+          if cargo tree -p hermitty-gui --target all -e normal --prefix none --format '{p}' \
+            | awk '{print $1}' | grep -E '^(openssl|openssl-sys|native-tls|ureq|schannel)$'; then
+            echo 'the GUI links a TLS stack'; exit 1
+          fi
+          if cargo tree -p hermitty-shell-windows --target x86_64-pc-windows-msvc -e normal --prefix none --format '{p}' \
+            | awk '{print $1}' | grep -E '^(openssl|openssl-sys|native-tls|ureq|schannel)$'; then
+            echo 'the Windows executable links a TLS stack'; exit 1
+          fi
   windows:
     runs-on: windows-2022
     timeout-minutes: 90
@@ -99,14 +130,25 @@ jobs:
       # so one run reports every failure; the job still fails if any step did.
       - run: cargo test --workspace --all-features --no-fail-fast --exclude hermitty-pty --exclude hermitty-shell-windows --exclude hermitty-render-wgpu
         if: ${{ !cancelled() }}
+        timeout-minutes: 45
       # The Windows-specific tests print what they observed (Windows build,
       # ConPTY backend, GPU adapter and whether it is WARP) on lines starting
       # with OBSERVED, and SKIPPED where the session has no desktop or no
       # adapter (renderer spec 13.6); --nocapture keeps those lines in the log
       # of passing tests too.
+      # Includes the plugin panel and consent windows test
+      # (`plugin_panel_and_consent_windows`); bounded so a hang fails.
       - name: ConPTY, window and wgpu tests (observations in the log)
         if: ${{ !cancelled() }}
+        timeout-minutes: 20
         run: cargo test --all-features --no-fail-fast -p hermitty-pty -p hermitty-shell-windows -p hermitty-render-wgpu -- --nocapture
+      # Service plugins on Windows (plugins spec 8.2, 14.9): AppContainer,
+      # the job object, the pipes and the broker's handle passing. Also run
+      # by the workspace test above; here with its observations and bounded.
+      - name: Windows service plugin tests (observations in the log)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: cargo test --all-features --no-fail-fast -p hermitty-plugin-host --test service_windows -- --nocapture --test-threads=1
       # Phase 3 (daily-driver spec 21, 22.1 item 8): shell integration
       # through the inbox ConPTY (PowerShell 7 when installed, Windows
       # PowerShell, cmd), profile detection, and the named pipe between
