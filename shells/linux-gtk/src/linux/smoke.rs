@@ -582,6 +582,13 @@ async fn shell_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames, lines: Lin
     })
     .await;
     say(&lines, "prompt", prompt);
+    // Start-up rule 3: the icon is set once the first content is shown.
+    let icon = wait(Duration::from_secs(3), || shell.window.icon_name().is_some()).await;
+    say(
+        &lines,
+        "icon_name",
+        format!("{icon} {:?}", shell.window.icon_name().map(|s| s.to_string())),
+    );
     settle(&shell, Duration::from_millis(200), Duration::from_secs(3)).await;
     check_frame(&shell, &plan, &lines, "prompt").await;
 

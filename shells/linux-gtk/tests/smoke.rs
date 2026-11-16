@@ -245,6 +245,11 @@ fn check_common(run: &Run) {
 fn check_shell(run: &Run, wayland: bool) {
     check_common(run);
     assert_eq!(run.want("prompt"), "true");
+    assert_eq!(
+        run.want("icon_name"),
+        format!("true Some({:?})", hermitty_brand::APP_ID),
+        "the icon is set after the first content"
+    );
     run.frame_ok("prompt");
     assert_eq!(run.want("typed"), "true", "typed keys reached the shell");
     assert_eq!(run.want("title_osc2"), "true");

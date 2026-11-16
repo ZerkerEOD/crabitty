@@ -144,6 +144,8 @@ pub(crate) struct Shell {
     wanted: Cell<Option<(i32, i32)>>,
     /// The program ended before the `--exit-after` milestone.
     close_pending: Cell<bool>,
+    /// The window icon was set (after the first content; start-up rule 3).
+    icon_set: Cell<bool>,
     exit_when: ExitWhen,
     hooks: Hooks,
     pub(crate) outcome: RefCell<Outcome>,
@@ -232,6 +234,7 @@ impl Shell {
             size_request: Cell::new(None),
             wanted: Cell::new(Some(size)),
             close_pending: Cell::new(false),
+            icon_set: Cell::new(false),
             exit_when,
             hooks,
             outcome: RefCell::new(Outcome {
@@ -571,6 +574,13 @@ impl Shell {
                     if s.exit_when == ExitWhen::FirstFrame {
                         s.milestone_reached();
                     }
+                    // Without output for a second, set the icon anyway.
+                    let weak = Rc::downgrade(&s);
+                    glib::timeout_add_local_once(Duration::from_secs(1), move || {
+                        if let Some(s) = weak.upgrade() {
+                            s.set_icon_once();
+                        }
+                    });
                 }
                 Presented::Content => {
                     s.outcome.borrow_mut().stages.first_content_presented = Some((at, source));
@@ -580,10 +590,23 @@ impl Shell {
                     if s.exit_when == ExitWhen::FirstContent {
                         s.milestone_reached();
                     }
+                    let weak = Rc::downgrade(&s);
+                    glib::idle_add_local_once(move || {
+                        if let Some(s) = weak.upgrade() {
+                            s.set_icon_once();
+                        }
+                    });
                 }
             }
             glib::ControlFlow::Break
         });
+    }
+
+    /// Start-up rule 3: the icon after the first content (see `startup`).
+    fn set_icon_once(&self) {
+        if !self.icon_set.replace(true) {
+            super::startup::set_icon(&self.window);
+        }
     }
 
     fn milestone_reached(self: &Rc<Self>) {
