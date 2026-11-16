@@ -31,6 +31,24 @@ pub const TERM_NAME: &str = "xterm-hermitty";
 /// `<ENV_PREFIX>_CONFIG`.
 pub const ENV_PREFIX: &str = "HERMITTY";
 
+/// Plugins (`docs/specs/plugins.md`, ADR 0127): the helper executable the
+/// launcher's `+plugin` subcommands exec and the GUI runs to compile,
+/// install and sandbox plugins. Installed next to the launcher or next to
+/// the GUI host; never linked into the launcher.
+pub const PLUGIN_TOOL_BINARY_NAME: &str = "hermitty-plugin";
+
+/// The namespace of the plugin API's WIT package (`<namespace>:plugin`).
+/// Part of the public plugin contract: changing it breaks every plugin.
+pub const WIT_NAMESPACE: &str = "hermitty";
+
+/// File extension of a plugin package archive (without the dot).
+pub const PLUGIN_PACKAGE_EXTENSION: &str = "hermitty-plugin";
+
+/// First line of the trusted comment of every plugin signature
+/// (`docs/specs/plugins.md` section 7.4), so a signature made for another
+/// purpose with the same key can never pass as a plugin signature.
+pub const PLUGIN_SIGNATURE_CONTEXT: &str = "hermitty-plugin-signature-v1";
+
 /// Credit line shown in the About dialog and on the mobile first-open splash.
 pub const CREDIT_LINE: &str = "Brought to you by Aaron Sullivan (ZerkerEOD)";
 

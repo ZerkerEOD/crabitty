@@ -363,6 +363,73 @@ pub fn print_terminfo() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// The plugin helper executable (`docs/specs/plugins.md` 9.6), looked up
+/// like the GTK host: next to this executable, else in
+/// `<prefix>/lib/<DIR_NAME>/`. Windows adds `.exe`.
+pub fn plugin_tool_near(launcher: &Path) -> Option<PathBuf> {
+    let name = format!(
+        "{}{}",
+        hermitty_brand::PLUGIN_TOOL_BINARY_NAME,
+        std::env::consts::EXE_SUFFIX
+    );
+    let dir = launcher.parent()?;
+    let next = dir.join(&name);
+    if next.is_file() {
+        return Some(next);
+    }
+    let lib = dir
+        .parent()?
+        .join("lib")
+        .join(hermitty_brand::DIR_NAME)
+        .join(&name);
+    lib.is_file().then_some(lib)
+}
+
+/// `+plugin ARGS...`: runs the plugin helper with the arguments (Unix:
+/// `exec`; Windows: run and wait) and exits with its status. The launcher
+/// itself links no plugin code (plugins spec 13.1).
+pub fn run_plugin_tool(args: &[std::ffi::OsString]) -> ExitCode {
+    let tool = std::env::current_exe()
+        .ok()
+        .and_then(|exe| plugin_tool_near(&exe));
+    let Some(tool) = tool else {
+        eprintln!(
+            "{}: {} not found next to the launcher or in <prefix>/lib/{}",
+            hermitty_brand::BINARY_NAME,
+            hermitty_brand::PLUGIN_TOOL_BINARY_NAME,
+            hermitty_brand::DIR_NAME
+        );
+        return ExitCode::FAILURE;
+    };
+    let mut cmd = std::process::Command::new(&tool);
+    cmd.args(args);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        let e = cmd.exec();
+        eprintln!(
+            "{}: cannot start {}: {e}",
+            hermitty_brand::BINARY_NAME,
+            tool.display()
+        );
+        ExitCode::FAILURE
+    }
+    #[cfg(not(unix))]
+    {
+        match cmd.status() {
+            Ok(s) => ExitCode::from(s.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1)),
+            Err(e) => {
+                eprintln!(
+                    "{}: cannot start {}: {e}",
+                    hermitty_brand::BINARY_NAME,
+                    tool.display()
+                );
+                ExitCode::FAILURE
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

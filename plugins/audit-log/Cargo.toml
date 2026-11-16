@@ -1,0 +1,20 @@
+[package]
+name = "hermitty-plugin-audit-log"
+description = "Bundled audit log (owner spec 5.7; docs/specs/plugins.md section 12.2): a service-tier plugin. The record format, hash chain and redaction are a library so they are tested on their own; the executable speaks the service RPC."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "audit-log"
+path = "src/main.rs"
+
+[dependencies]
+hermitty-plugin-rpc = { version = "0.0.0", path = "../../crates/plugin-rpc" }
+sha2 = "0.11.1"
+
+[lints]
+workspace = true

@@ -43,6 +43,8 @@ pub enum Section {
     Links,
     /// `[instance]` (Phase 3).
     Instance,
+    /// `[plugins]` (Phase 4).
+    Plugins,
 }
 
 /// One changed key.
@@ -99,6 +101,7 @@ fn section_of(path: &str) -> Option<Section> {
         "notifications" => Section::Notifications,
         "links" => Section::Links,
         "instance" => Section::Instance,
+        "plugins" => Section::Plugins,
         _ => return None,
     })
 }
@@ -193,6 +196,13 @@ fn differs(path: &str, a: &Config, b: &Config) -> Option<bool> {
         "links.confirm" => field!(links.confirm),
         "instance.mode" => field!(instance.mode),
         "instance.open" => field!(instance.open),
+        "plugins.enabled" => field!(plugins.enabled),
+        "plugins.allow_untrusted" => field!(plugins.allow_untrusted),
+        "plugins.disabled" => field!(plugins.disabled),
+        "plugins.developer_mode" => field!(plugins.developer_mode),
+        "plugins.registry_url" => field!(plugins.registry_url),
+        "plugins.memory_limit_mb" => field!(plugins.memory_limit_mb),
+        "plugins.call_timeout_ms" => field!(plugins.call_timeout_ms),
         _ => return None,
     })
 }

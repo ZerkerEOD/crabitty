@@ -1,0 +1,20 @@
+[package]
+name = "hermitty-plugin-api"
+description = "The plugin contract: the WIT files (wit/) and the Rust types host, tools and SDK share: plugin ids, the manifest and its parser, capabilities, trust levels, API versions and the manifest index (docs/specs/plugins.md, ADR 0127). No WebAssembly runtime: the launcher and the core may link it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+postcard.workspace = true
+# Plugin versions and dependency ranges (spec 5.3). MIT OR Apache-2.0.
+semver = { version = "1.0.28", features = ["serde"] }
+serde.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

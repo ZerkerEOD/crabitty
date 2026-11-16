@@ -1,0 +1,28 @@
+[package]
+name = "hermitty-plugin-host"
+description = "The plugin host (docs/specs/plugins.md sections 4, 6 to 9, ADR 0127): the WebAssembly component runtime without a compiler, the AOT cache, activation, load order, capability checks, event fan-out, the service-plugin supervisor and the PluginBridge the core drives. Linked by the GUI only, started after the first frame; never by the launcher."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-config = { version = "0.0.0", path = "../config" }
+hermitty-core = { version = "0.0.0", path = "../core" }
+hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
+hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
+hermitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
+# AOT cache integrity (spec 4.3). MIT OR Apache-2.0.
+sha2 = "0.11.1"
+# The component runtime: LTS line (ADR 0102), runtime only. No compiler
+# (`cranelift`, `winch`), no `async` (no fibers, no C build step for
+# Windows), no `profiling` (keeps ittapi out, ADR 0108), no wasmtime-wasi
+# (the host supplies its own deny-all WASI 0.2 shim, spec 6.2). Apache-2.0
+# WITH LLVM-exception. Pinned exactly; upgraded LTS to LTS.
+wasmtime = { version = "=48.0.8", default-features = false, features = ["runtime", "component-model", "std"] }
+
+[lints]
+workspace = true

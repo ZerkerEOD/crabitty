@@ -5,3 +5,4 @@
 *.profraw
 .worktrees/
 .claude/
+sdk/rust/template/target

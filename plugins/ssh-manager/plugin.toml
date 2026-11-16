@@ -1,0 +1,69 @@
+manifest = 1
+id = "io.zerkersec.ssh-manager"
+name = "SSH Manager"
+version = "0.1.0"
+api = "1.0.0-draft.1"
+kind = "service"
+description = "Hosts from your ssh_config, one-click connections in tabs and splits, keys and agents through your own OpenSSH."
+publisher = "Hermitty"
+license = "Apache-2.0"
+priority = "idle"
+activation = ["onStartupFinished", "onCommand:connect", "onCommand:hosts", "onView:hosts", "onUri:ssh"]
+capabilities = [
+  "fs.read:~/.ssh/config,~/.ssh/config.d/*,~/.ssh/known_hosts,~/.ssh/*.pub",
+  "fs.write:~/.ssh/config.d/hermitty.conf,~/.ssh/config",
+  "process.spawn:ssh,ssh-keygen,ssh-add",
+  "agent.sock",
+  "pane.open:ssh",
+  "profiles",
+  "ui.panel",
+  "ui.prompt",
+  "ui.notify",
+]
+
+[entry]
+linux = "bin/ssh-manager"
+windows = "bin/ssh-manager.exe"
+
+[[actions]]
+name = "connect"
+title = "SSH: Connect to Host"
+argument = "optional"
+
+[[actions]]
+name = "hosts"
+title = "SSH: Manage Hosts"
+
+[[actions]]
+name = "new-key"
+title = "SSH: Generate Key"
+
+[[menus]]
+location = "new_tab"
+action = "hosts"
+title = "SSH Hosts…"
+
+[[panels]]
+id = "hosts"
+title = "SSH Hosts"
+
+[[panels]]
+id = "edit"
+title = "Edit Host"
+
+[[panels]]
+id = "diff"
+title = "Review Changes"
+
+[[settings]]
+key = "managed_file"
+type = "string"
+default = "\"~/.ssh/config.d/hermitty.conf\""
+title = "Managed file"
+description = "Hosts added here are written to this file, included from the top of ~/.ssh/config."
+
+[[settings]]
+key = "identities_only"
+type = "bool"
+default = "true"
+title = "IdentitiesOnly for managed hosts"

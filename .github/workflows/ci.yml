@@ -61,20 +61,33 @@ jobs:
       - name: fuzz seeds and regressions replay (stable toolchain)
         if: ${{ !cancelled() }}
         run: cargo test --manifest-path crates/vt-core/fuzz/harness/Cargo.toml
-      # ADR 0101: the oracle runtime and the rig never enter a product crate.
-      - name: wasmtime and the conformance rig stay out of product crates
+      # ADR 0101 as amended by ADR 0127: the rig never enters a product crate;
+      # the oracle's wasmtime (50.x) only in the rig; the plugin runtime
+      # (48.x LTS) only in the plugin host and what links it, never in the
+      # Linux launcher or the core.
+      - name: wasmtime and the conformance rig stay where they belong
         if: ${{ !cancelled() }}
         shell: bash
         run: |
           set -euo pipefail
-          users=$(cargo tree --workspace -i wasmtime -e normal,build --prefix none --format '{p}' \
+          users=$(cargo tree --workspace -i wasmtime@50.0.1 -e normal,build --prefix none --format '{p}' \
             | awk '{print $1}' | grep '^hermitty-' | sort -u)
           rig=$(cargo tree --workspace -i hermitty-vt-conformance -e all --prefix none --format '{p}' \
             | awk '{print $1}' | sort -u)
-          echo "crates depending on wasmtime: $users"
+          echo "crates depending on the oracle's wasmtime: $users"
           echo "crates depending on the rig: $rig"
           test "$users" = "hermitty-vt-conformance"
           test "$rig" = "hermitty-vt-conformance"
+          plugin_users=$(cargo tree --workspace -i wasmtime@48.0.8 -e normal,build --prefix none --format '{p}' \
+            | awk '{print $1}' | grep '^hermitty-' | sort -u)
+          echo "crates depending on the plugin runtime: $plugin_users"
+          for u in $plugin_users; do
+            [[ "$u" =~ ^hermitty-(plugin-host|plugin-tool|gui|shell-gtk|shell-windows)$ ]] || { echo "wasmtime reaches $u"; exit 1; }
+          done
+          if cargo tree -p hermitty --target x86_64-unknown-linux-gnu -e normal,build --prefix none --format '{p}' \
+            | awk '{print $1}' | grep -E '^(wasmtime|hermitty-plugin-)'; then
+            echo 'the Linux launcher links plugin code'; exit 1
+          fi
   windows:
     runs-on: windows-2022
     timeout-minutes: 90

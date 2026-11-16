@@ -1,0 +1,26 @@
+[package]
+name = "hermitty-plugin-tool"
+description = "The plugin helper executable (docs/specs/plugins.md section 9.6): the launcher's `+plugin` subcommands exec it; the GUI runs it to compile components into the AOT cache and as the Linux sandbox launcher of service plugins. Keeps the registry client, the compiler and the sandbox setup out of the launcher and out of the GUI process."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hermitty-plugin"
+path = "src/main.rs"
+
+# The compiler (wasmtime with `cranelift`, same version and configuration as
+# the host) and the HTTPS transport are added by their work packages
+# (work packages WP-HOST and WP-REG). Because Cargo unifies features of one build,
+# release packaging builds the GUI with `-p hermitty-gui` so the compiler is
+# never linked into it (spec 13.1, the dependency guard in the justfile).
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
+hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
+
+[lints]
+workspace = true

@@ -1,0 +1,91 @@
+//! The plugin contract shared by the host, the tools and the SDKs
+//! (`docs/specs/plugins.md`, ADR 0127).
+//!
+//! - `wit/` (next to this crate's manifest) holds the WIT package, the
+//!   public API. [`API_VERSION`] is its version.
+//! - [`id`]: plugin and action identifiers.
+//! - [`capability`]: what a plugin may ask for, how risky it is and how each
+//!   is granted.
+//! - [`trust`]: trust levels and what each may request.
+//! - [`manifest`]: `plugin.toml`, parsed with hard bounds (hostile input).
+//! - [`version`]: API compatibility ranges.
+//! - [`index`]: the manifest index the GUI reads after its first frame.
+//!
+//! This crate has no WebAssembly runtime and no I/O beyond reading and
+//! writing the index file, so the launcher and the core may link it.
+
+#![forbid(unsafe_code)]
+
+pub mod capability;
+pub mod id;
+pub mod index;
+pub mod manifest;
+pub mod trust;
+pub mod version;
+
+pub use capability::{Capability, CapabilityError, GrantMode, Risk};
+pub use id::{ActionName, IdError, PluginId};
+pub use manifest::{Manifest, ManifestError, PluginKind};
+pub use trust::TrustLevel;
+pub use version::{API_VERSION, ApiRange};
+
+/// The WIT package name, `<namespace>:plugin` (spec 6.1).
+pub fn wit_package() -> String {
+    format!("{}:plugin", hermitty_brand::WIT_NAMESPACE)
+}
+
+/// The fully qualified name of a WIT interface of this API version, as a
+/// component imports or exports it: `<namespace>:plugin/<name>@<version>`.
+pub fn wit_interface(name: &str) -> String {
+    format!("{}/{name}@{API_VERSION}", wit_package())
+}
+
+/// The WIT source files, embedded for tools that check plugins (the
+/// `+plugin check` subcommand) and for the API-freeze test.
+pub const WIT_FILES: &[(&str, &str)] = &[
+    ("types.wit", include_str!("../wit/types.wit")),
+    ("terminal.wit", include_str!("../wit/terminal.wit")),
+    ("events.wit", include_str!("../wit/events.wit")),
+    ("ui.wit", include_str!("../wit/ui.wit")),
+    ("services.wit", include_str!("../wit/services.wit")),
+    ("service.wit", include_str!("../wit/service.wit")),
+    ("worlds.wit", include_str!("../wit/worlds.wit")),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_wit_file_declares_this_version() {
+        let decl = format!("package {}@{API_VERSION};", wit_package());
+        for (name, text) in WIT_FILES {
+            assert!(text.contains(&decl), "{name} does not declare {decl}");
+        }
+    }
+
+    #[test]
+    fn every_wit_file_is_embedded() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("wit");
+        let mut on_disk: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".wit"))
+            .collect();
+        on_disk.sort();
+        let mut embedded: Vec<String> = WIT_FILES.iter().map(|(n, _)| (*n).to_owned()).collect();
+        embedded.sort();
+        assert_eq!(on_disk, embedded);
+    }
+
+    #[test]
+    fn interface_names() {
+        assert_eq!(
+            wit_interface("guest"),
+            format!(
+                "{}:plugin/guest@{API_VERSION}",
+                hermitty_brand::WIT_NAMESPACE
+            )
+        );
+    }
+}

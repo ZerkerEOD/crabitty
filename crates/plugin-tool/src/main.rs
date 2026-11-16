@@ -1,0 +1,174 @@
+//! The plugin helper executable (`docs/specs/plugins.md` section 9.6).
+//!
+//! Users reach it as `<launcher> +plugin <command>`; the launcher execs
+//! this binary with the same arguments. The GUI runs `compile` (AOT cache)
+//! and `sandbox-exec` (Linux service plugins).
+//!
+//! Skeleton: `check` and `verify` work; the other commands are specified
+//! and print that they are not implemented yet (exit status 2).
+
+#![forbid(unsafe_code)]
+
+use std::process::ExitCode;
+
+use hermitty_plugin_api::{Manifest, PluginKind, TrustLevel};
+
+const COMMANDS: &[(&str, &str)] = &[
+    ("list", "installed plugins, state and trust"),
+    ("info ID", "manifest, capabilities and grants of a plugin"),
+    (
+        "install FILE|ID",
+        "install from a package file or the registry (asks first)",
+    ),
+    (
+        "update [ID]",
+        "update from the registry (asks for new capabilities)",
+    ),
+    ("remove ID [--purge]", "uninstall (and delete its data)"),
+    ("enable ID", "enable (live in running windows)"),
+    ("disable ID", "disable (live in running windows)"),
+    (
+        "grants ID [--revoke CAP]",
+        "show or revoke capability grants",
+    ),
+    (
+        "search TEXT",
+        "search the configured registry (network, on request only)",
+    ),
+    ("sync", "install exactly what plugins.lock pins"),
+    ("dev DIR", "load an unpacked plugin in developer mode"),
+    (
+        "check DIR|plugin.toml",
+        "validate a manifest and show what it would be granted",
+    ),
+    ("verify FILE SIG --key KEY", "verify a package signature"),
+    (
+        "compile IN.wasm OUT.cwasm",
+        "internal: compile a component for the AOT cache",
+    ),
+    (
+        "sandbox-exec ...",
+        "internal: start a service plugin in the OS sandbox",
+    ),
+];
+
+fn usage() -> String {
+    let mut s = format!(
+        "usage: {} +plugin <command>\n\ncommands:\n",
+        hermitty_brand::BINARY_NAME
+    );
+    for (c, d) in COMMANDS {
+        s.push_str(&format!("  {c:<28} {d}\n"));
+    }
+    s
+}
+
+fn check(path: &str) -> ExitCode {
+    let p = std::path::Path::new(path);
+    let file = if p.is_dir() {
+        p.join("plugin.toml")
+    } else {
+        p.to_path_buf()
+    };
+    let bytes = match std::fs::read(&file) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("{}: {e}", file.display());
+            return ExitCode::from(1);
+        }
+    };
+    match Manifest::parse(&bytes) {
+        Ok(m) => {
+            println!("{} {} ({:?}), api {}", m.id, m.version, m.kind, m.api);
+            println!("capability                                  risk    trusted     untrusted");
+            for c in &m.capabilities {
+                println!(
+                    "{:<43} {:<7} {:<11} {:?}",
+                    c.to_string(),
+                    format!("{:?}", c.risk()),
+                    format!("{:?}", c.grant(TrustLevel::Trusted, m.kind)),
+                    c.grant(TrustLevel::Unsigned, m.kind)
+                );
+            }
+            if m.kind == PluginKind::Service {
+                println!("service plugin: runs as a separate sandboxed process");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{}: {e}", file.display());
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn verify(args: &[String]) -> ExitCode {
+    let (Some(file), Some(sig), Some("--key"), Some(key)) = (
+        args.first(),
+        args.get(1),
+        args.get(2).map(String::as_str),
+        args.get(3),
+    ) else {
+        eprintln!("usage: verify FILE SIG --key KEY");
+        return ExitCode::from(2);
+    };
+    let (data, sig) = match (std::fs::read(file), std::fs::read_to_string(sig)) {
+        (Ok(d), Ok(s)) => (d, s),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("{e}");
+            return ExitCode::from(1);
+        }
+    };
+    match hermitty_plugin_package::signature::verify_detached(&data, &sig, &[key.as_str()]) {
+        Ok((_, comment)) => {
+            println!("good signature; trusted comment: {comment}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        None | Some("help" | "--help" | "-h") => {
+            print!("{}", usage());
+            ExitCode::SUCCESS
+        }
+        Some("--version") => {
+            println!(
+                "{} {} (plugin API {})",
+                hermitty_brand::PLUGIN_TOOL_BINARY_NAME,
+                env!("CARGO_PKG_VERSION"),
+                hermitty_plugin_api::API_VERSION
+            );
+            ExitCode::SUCCESS
+        }
+        Some("check") => match args.get(1) {
+            Some(p) => check(p),
+            None => {
+                eprintln!("usage: check DIR|plugin.toml");
+                ExitCode::from(2)
+            }
+        },
+        Some("verify") => verify(&args[1..]),
+        Some(cmd)
+            if COMMANDS
+                .iter()
+                .any(|(c, _)| c.split(' ').next() == Some(cmd)) =>
+        {
+            eprintln!(
+                "{}: `{cmd}` is not implemented yet (Phase 4 skeleton)",
+                hermitty_brand::PLUGIN_TOOL_BINARY_NAME
+            );
+            ExitCode::from(2)
+        }
+        Some(other) => {
+            eprintln!("unknown command {other:?}\n\n{}", usage());
+            ExitCode::from(2)
+        }
+    }
+}

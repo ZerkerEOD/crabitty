@@ -1,0 +1,19 @@
+[package]
+name = "hermitty-plugin-ssh-manager"
+description = "Bundled SSH manager (owner spec 5.7; docs/specs/plugins.md section 12.1): a service-tier plugin. The lossless ssh_config model is a library so it is unit- and round-trip-tested on its own; the executable speaks the service RPC."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ssh-manager"
+path = "src/main.rs"
+
+[dependencies]
+hermitty-plugin-rpc = { version = "0.0.0", path = "../../crates/plugin-rpc" }
+
+[lints]
+workspace = true
