@@ -583,11 +583,17 @@ async fn shell_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames, lines: Lin
     .await;
     say(&lines, "prompt", prompt);
     // Start-up rule 3: the icon is set once the first content is shown.
-    let icon = wait(Duration::from_secs(3), || shell.window.icon_name().is_some()).await;
+    let icon = wait(Duration::from_secs(3), || {
+        shell.window.icon_name().is_some()
+    })
+    .await;
     say(
         &lines,
         "icon_name",
-        format!("{icon} {:?}", shell.window.icon_name().map(|s| s.to_string())),
+        format!(
+            "{icon} {:?}",
+            shell.window.icon_name().map(|s| s.to_string())
+        ),
     );
     settle(&shell, Duration::from_millis(200), Duration::from_secs(3)).await;
     check_frame(&shell, &plan, &lines, "prompt").await;
@@ -665,32 +671,83 @@ async fn shell_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames, lines: Lin
     .await;
     say(&lines, "paste", pasted);
 
+    // DECCOLM (mode 3, allowed by mode 40): the program asks for 132
+    // columns. Where the window can resize (Xvfb has no window manager)
+    // it does; where it cannot (cage keeps it maximised) the shell answers
+    // with the current surface and the engine returns to the window's
+    // grid. Either way engine and frame agree afterwards.
+    let engine_size = |shell: &Rc<Shell>| {
+        shell
+            .with_term(|t, _| {
+                let s = t.pane().lock().size();
+                (s.cols, s.rows)
+            })
+            .unwrap_or_default()
+    };
+    type_line(&shell, &plan, "printf '\\033[?40h\\033[?3h'").await;
+    let wide = wait(Duration::from_secs(3), || {
+        frames.borrow().last().is_some_and(|f| f.grid.0 == 132)
+    })
+    .await;
+    sleep(800).await;
+    say(
+        &lines,
+        "deccolm",
+        format!(
+            "grid132={wide} grid={:?} engine={:?}",
+            frames.borrow().last().map(|f| f.grid),
+            engine_size(&shell)
+        ),
+    );
+    type_line(&shell, &plan, "printf '\\033[?3l'").await;
+    let narrow = wait(Duration::from_secs(3), || {
+        frames.borrow().last().is_some_and(|f| f.grid.0 == 80)
+    })
+    .await;
+    sleep(800).await;
+    say(
+        &lines,
+        "deccolm_reset",
+        format!(
+            "grid80={narrow} grid={:?} engine={:?}",
+            frames.borrow().last().map(|f| f.grid),
+            engine_size(&shell)
+        ),
+    );
+
     // Hot reload: a new background colour reaches the next frame.
     type_line(&shell, &plan, "clear").await;
     settle(&shell, Duration::from_millis(200), Duration::from_secs(2)).await;
     let bg_before = readback(&shell.area).map(|r| dominant(&r)).ok();
+    let colours_now = |shell: &Rc<Shell>| {
+        shell
+            .with_term(|t, _| format!("{:?}", t.config().colors))
+            .unwrap_or_default()
+    };
+    let before_cfg = colours_now(&shell);
+    // Idle shell, no blinking: the next frame is the reload's.
+    let n = frames.borrow().len();
     write_config(&plan, "[colors]\nbackground = \"#203040\"\n");
     let t0 = Instant::now();
-    let mut seen = None;
-    while t0.elapsed() < Duration::from_secs(5) {
-        sleep(20).await;
-        if let Ok(rb) = readback(&shell.area) {
-            let d = dominant(&rb);
-            if d.iter()
-                .zip([0x20u8, 0x30, 0x40])
-                .all(|(a, b)| a.abs_diff(b) <= 2)
-            {
-                seen = Some(t0.elapsed());
-                break;
-            }
-        }
-    }
+    let applied = wait(Duration::from_secs(5), || colours_now(&shell) != before_cfg)
+        .await
+        .then(|| t0.elapsed());
+    let framed = wait(Duration::from_secs(2), || frames.borrow().len() > n)
+        .await
+        .then(|| t0.elapsed());
+    let shown = readback(&shell.area).is_ok_and(|rb| {
+        dominant(&rb)
+            .iter()
+            .zip([0x20u8, 0x30, 0x40])
+            .all(|(a, b)| a.abs_diff(b) <= 2)
+    });
     say(
         &lines,
         "reload_colour",
         format!(
-            "before={bg_before:?} applied_after_ms={:?}",
-            seen.map(|d| d.as_millis())
+            "shown={shown} before={bg_before:?} applied_ms={:?} frame_ms={:?}",
+            applied.map(|d| d.as_millis()),
+            framed.map(|d| d.as_millis())
         ),
     );
     // A font size change gives a different grid in the next frame.

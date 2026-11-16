@@ -259,11 +259,27 @@ fn check_shell(run: &Run, wayland: bool) {
     assert_eq!(run.want("clipboard"), "Some(\"clip-42-board\")");
     assert_eq!(run.want("paste"), "true", "paste round trip");
     let reload = run.want("reload_colour");
-    assert!(!reload.contains("applied_after_ms=None"), "{reload}");
+    assert!(reload.starts_with("shown=true"), "{reload}");
+    assert!(!reload.contains("=None"), "{reload}");
     assert!(run.want("reload_font").starts_with("true"));
     assert!(run.want("resized").contains("grid="));
     assert!(run.want("stty_size").starts_with("true"), "SIGWINCH size");
     run.frame_ok("after_resize");
+    // DECCOLM: afterwards the frame's grid and the engine agree, and on
+    // X11 (no window manager) the window took 132 and then 80 columns.
+    for key in ["deccolm", "deccolm_reset"] {
+        let l = run.want(key);
+        let grid = l
+            .split("grid=Some((")
+            .nth(1)
+            .and_then(|r| r.split(')').next());
+        let engine = l.split("engine=(").nth(1).and_then(|r| r.split(')').next());
+        assert_eq!(grid, engine, "{key}: frame and engine disagree: {l}");
+    }
+    if !wayland {
+        assert!(run.want("deccolm").starts_with("grid132=true"));
+        assert!(run.want("deccolm_reset").starts_with("grid80=true"));
+    }
     assert_eq!(
         run.want("closed_by_exit"),
         "Some(Some(ExitStatus { code: Some(0), signal: None }))",
