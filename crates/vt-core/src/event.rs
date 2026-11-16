@@ -170,7 +170,18 @@ pub enum Event {
     /// section 13 are emitted; an empty name restores the default.
     /// Coalesces to the latest per drain.
     PointerShape(PointerShapeName),
+    /// `OSC 6133 ; payload`: a shell-integration script reports the shell's
+    /// job table (`docs/specs/background-tasks.md` section 7.1). The engine
+    /// does not interpret the payload (the embedder validates it, including
+    /// a per-pane token); it is at most [`JOBS_REPORT_MAX`] bytes and only
+    /// accepted while the primary screen is active. Coalesces to the latest
+    /// per drain.
+    ShellJobs(Vec<u8>),
 }
+
+/// The longest `OSC 6133` payload passed on as [`Event::ShellJobs`]; a
+/// longer one is dropped whole.
+pub const JOBS_REPORT_MAX: usize = 4096;
 
 /// A CSS cursor name from the OSC 22 allow-list (at most 32 ASCII bytes,
 /// lowercase letters and `-`). Empty means "the terminal's default".

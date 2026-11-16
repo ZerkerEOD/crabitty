@@ -47,7 +47,10 @@ impl TerminalWindow {
     /// Overlay items for the frame: the search bars of the visible panes,
     /// then the palette on top.
     pub(super) fn overlay_items(&self) -> Vec<ChromeItem> {
-        let mut out = self.search_and_palette_items();
+        // Jobs indicators under the search bars and the palette
+        // (background-tasks spec 7.3).
+        let mut out = self.job_chip_items();
+        out.extend(self.search_and_palette_items());
         // The high-risk indicator when there is no strip to carry it:
         // floating top right, drawn last (plugins spec 7.2).
         if let Some(label) = self.plugin_ui.indicator.as_deref()
@@ -133,7 +136,11 @@ impl TerminalWindow {
     pub(super) fn open_palette(&mut self, host: &mut dyn Host, mode: PaletteMode) {
         self.close_palette(host, false);
         let mut palette = Palette::new(mode);
-        let tabs = self.tab_entries();
+        let tabs = match mode {
+            PaletteMode::Parked => self.parked_entries(),
+            PaletteMode::Jobs => self.job_entries(),
+            _ => self.tab_entries(),
+        };
         let entries = self
             .registry
             .palette_entries(mode, Some(&self.keymap), &tabs);

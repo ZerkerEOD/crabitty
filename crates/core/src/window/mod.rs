@@ -23,6 +23,7 @@ mod actions;
 mod events;
 mod input;
 mod overlays;
+mod park;
 mod plugin_glue;
 #[cfg(test)]
 mod plugin_tests;
@@ -239,6 +240,9 @@ pub(crate) struct PaneState {
     clock: CommandClock,
     /// The pointer shape the program chose (OSC 22).
     program_pointer: Option<ProgramPointer>,
+    /// The shell's job table and the typing gate
+    /// (`docs/specs/background-tasks.md` 7).
+    jobs: crate::jobs::PaneJobs,
 }
 
 impl PaneState {
@@ -264,6 +268,7 @@ impl PaneState {
             search: None,
             clock: CommandClock::default(),
             program_pointer: None,
+            jobs: crate::jobs::PaneJobs::with_token(launch.jobs_token),
         }
     }
 
@@ -324,6 +329,8 @@ enum CloseTarget {
     /// Every tab but this one (`close_other_tabs`).
     OtherTabs(TabId),
     Window,
+    /// A parked pane (`dismiss_parked`; background-tasks spec 5).
+    Parked(PaneId),
 }
 
 /// What a [`Host::confirm`] question is about.
@@ -441,6 +448,11 @@ pub struct TerminalWindow {
     /// The plugin host as this window sees it (`plugins`).
     plugin: plugins::WindowPlugins,
     plugin_ui: plugin_glue::PluginUiState,
+    /// Parked panes (`docs/specs/background-tasks.md`): part of the
+    /// window's layout model, next to `tabs`.
+    tray: crate::park::Tray,
+    /// Pointer and timer state of the tray band.
+    tray_ui: park::TrayUi,
 }
 
 impl std::fmt::Debug for TerminalWindow {
@@ -593,6 +605,8 @@ impl TerminalWindow {
             link: LinkState::default(),
             plugin: plugins::WindowPlugins::default(),
             plugin_ui: plugin_glue::PluginUiState::default(),
+            tray: crate::park::Tray::default(),
+            tray_ui: park::TrayUi::default(),
             config,
         };
         if let Some(e) = warnings.first() {
@@ -1086,9 +1100,13 @@ impl TerminalWindow {
         self.strip_height_for(self.tabs.len())
     }
 
-    /// One tab of one pane and no strip: the Phase 2 single view.
+    /// One tab of one pane, no strip and no tray band: the Phase 2 single
+    /// view.
     fn single_view(&self) -> bool {
-        self.tabs.len() == 1 && self.tabs[0].tree.is_single() && self.strip_height_now() == 0
+        self.tabs.len() == 1
+            && self.tabs[0].tree.is_single()
+            && self.strip_height_now() == 0
+            && self.tray_height_now() == 0
     }
 
     /// Tells the shell when the strip appeared, vanished or changed
@@ -1130,11 +1148,17 @@ impl TerminalWindow {
         self.tabs.iter().position(|t| t.tree.contains(id))
     }
 
-    /// The area below the strip, physical pixels.
+    /// The area below the strip and above the tray band, physical pixels.
     fn content_bounds(&self) -> Rect {
         let g = self.renderer.geometry();
         let h = self.strip_height_now();
-        [0, h, g.surface.width, g.surface.height.saturating_sub(h)]
+        let band = self.tray_height_now();
+        [
+            0,
+            h,
+            g.surface.width,
+            g.surface.height.saturating_sub(h + band),
+        ]
     }
 
     fn layout_params(&self) -> LayoutParams {
@@ -1488,7 +1512,8 @@ impl TerminalWindow {
             .map(|(id, _)| ViewKey(id.0))
             .collect();
         self.renderer.retain_views(&keep);
-        let chrome = self.chrome_items(&layout);
+        let mut chrome = self.chrome_items(&layout);
+        chrome.extend(self.tray_chrome(now));
         (had_output, total, views, chrome)
     }
 

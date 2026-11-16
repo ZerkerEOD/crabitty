@@ -205,6 +205,7 @@ pub fn spawn_request_with(
         integration_error: pc.error.map(|e| e.to_string()),
         warning: None,
         program,
+        jobs_token: pc.jobs_token,
     });
     Ok(pane)
 }

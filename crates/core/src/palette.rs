@@ -51,6 +51,12 @@ pub enum PaletteMode {
     Profiles,
     /// Themes (live preview while moving; Escape restores).
     Themes,
+    /// Parked tasks of this window: restore here, in a split, in a tab,
+    /// dismiss (background-tasks spec 5).
+    Parked,
+    /// The focused pane's shell jobs: foreground, background
+    /// (background-tasks spec 7.2).
+    Jobs,
 }
 
 impl PaletteMode {
@@ -61,6 +67,8 @@ impl PaletteMode {
             "tabs" => Self::Tabs,
             "profiles" => Self::Profiles,
             "themes" => Self::Themes,
+            "parked" => Self::Parked,
+            "jobs" => Self::Jobs,
             _ => return None,
         })
     }

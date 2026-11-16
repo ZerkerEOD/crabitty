@@ -169,10 +169,17 @@ fn private_var(suffix: &str) -> String {
 /// The private variables the injection may set; every one is removed by
 /// the script before the first prompt.
 pub fn private_variables() -> Vec<String> {
-    ["BASH_LOGIN", "ZSH_ZDOTDIR", "XDG_DATA_DIRS"]
+    ["BASH_LOGIN", "ZSH_ZDOTDIR", "XDG_DATA_DIRS", "JOBS_TOKEN"]
         .iter()
         .map(|s| private_var(s))
         .collect()
+}
+
+/// `<ENV_PREFIX>_JOBS_TOKEN`: the pane's job-report secret
+/// (background-tasks spec 7.2), moved into an unexported shell variable
+/// and removed from the environment by the bash, zsh and fish scripts.
+pub fn jobs_token_variable() -> String {
+    private_var("JOBS_TOKEN")
 }
 
 // ---------------------------------------------------------------- arguments

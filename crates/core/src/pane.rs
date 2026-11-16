@@ -388,6 +388,10 @@ pub struct PaneLaunch {
     /// fallback, spec section 3.7), control characters removed; empty when
     /// the spawner did not say.
     pub program: String,
+    /// The secret the shell's job reports must carry
+    /// (`docs/specs/background-tasks.md` 7.2); `None`: the pane reports no
+    /// jobs. Its `Debug` form hides the value.
+    pub jobs_token: Option<crate::jobs::JobsToken>,
 }
 
 impl PaneLaunch {

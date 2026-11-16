@@ -47,6 +47,9 @@ use super::{RunConfig, bridge, run_ui, startup, waker};
 mod daily;
 #[path = "fakebus.rs"]
 pub(crate) mod fakebus;
+/// Parked panes and the tray (docs/specs/background-tasks.md).
+#[path = "smoke_park.rs"]
+mod park;
 /// The Phase 4 end-to-end scenario with the real plugin host.
 #[path = "smoke_plugin_e2e.rs"]
 mod plugin_e2e;
@@ -1095,6 +1098,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
                 "notify" => ctx.spawn_local(daily::notify_scenario(shell, plan, lines)),
                 "ipc" => ctx.spawn_local(daily::ipc_scenario(shell, plan, lines)),
                 "plugins" => ctx.spawn_local(plugins::plugins_scenario(shell, plan, lines)),
+                "park" => ctx.spawn_local(park::park_scenario(shell, plan, lines)),
                 "plugin_e2e" => ctx.spawn_local(plugin_e2e::scenario(shell, plan, lines)),
                 _ => ctx.spawn_local(shell_scenario(shell, plan, frames, lines)),
             };

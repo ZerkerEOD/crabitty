@@ -1,0 +1,263 @@
+//! Background-task smoke scenario (`docs/specs/background-tasks.md`):
+//! park a pane running a command that prints a line per second, watch the
+//! tray preview follow it, work in the new shell, get the exit notice,
+//! restore by the picker with two parked tasks, park a zoomed pane,
+//! restore into a split, and the window's close confirmation naming a
+//! running parked task. Screenshots of the band in a dark and a light
+//! bundled theme.
+//!
+//! The panes run `/bin/sh` (no shell integration), so a parked task is
+//! "running" until its program ends.
+
+use std::rc::Rc;
+
+use gtk4::prelude::*;
+use hermitty_config::ActionRef;
+use hermitty_core::input::{Key, Modifiers};
+
+use super::super::window::Shell;
+use super::daily::{
+    answer_dialog, clear_events, ctrl_shift, dialogs, enter, has_event, keys, labels, panes,
+    type_text,
+};
+use super::{
+    Lines, Plan, check_frame, grid, patient, say, sleep, tool, type_line, wait, x11_window,
+};
+
+/// The config of the scenario: the default dark theme first.
+const PARK_CONFIG: &str = "[cursor]\nblink = false\n\n[parking]\npreview_rows = 3\n";
+
+fn parked(shell: &Rc<Shell>) -> usize {
+    shell.with_term(|t, _| t.parked_panes().len()).unwrap_or(0)
+}
+
+/// The preview lines of every parked task, joined.
+fn previews(shell: &Rc<Shell>) -> Vec<String> {
+    shell
+        .with_term(|t, _| {
+            t.tray()
+                .tasks()
+                .iter()
+                .map(|task| task.preview.join("|"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn banner(shell: &Rc<Shell>) -> String {
+    shell
+        .with_term(|t, _| t.banner().unwrap_or_default().to_owned())
+        .unwrap_or_default()
+}
+
+fn perform(shell: &Rc<Shell>, action: &str) -> String {
+    let a = ActionRef::parse(action).expect("valid action");
+    shell
+        .with_term(|t, h| match t.perform(h, &a) {
+            Ok(()) => "ok".to_owned(),
+            Err(e) => e.to_string(),
+        })
+        .unwrap_or_else(|| "no window".into())
+}
+
+pub(crate) async fn park_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
+    if let Some(p) = &plan.config {
+        let _ = std::fs::write(p, PARK_CONFIG);
+    }
+    let x11 = if plan.wayland {
+        None
+    } else {
+        x11_window(&shell).await
+    };
+    let focus = |id: Option<String>| async move {
+        if let Some(id) = id {
+            let _ = tool("xdotool", &["windowfocus", "--sync", &id]).await;
+        }
+    };
+    focus(x11.clone()).await;
+    let prompt = wait(patient(10), || {
+        grid(&shell)
+            .iter()
+            .any(|r| r.ends_with('$') || r.ends_with('#'))
+    })
+    .await;
+    say(&lines, "prompt", prompt);
+
+    // ---- a command printing one line per second, parked by chord
+    type_line(
+        &shell,
+        &plan,
+        "i=0; while [ $i -lt 9 ]; do i=$((i+1)); echo tick $i; sleep 1; done; exit 3",
+    )
+    .await;
+    let ticking = wait(patient(5), || grid(&shell).iter().any(|r| r == "tick 1")).await;
+    keys(&shell, &plan, "ctrl+shift+b", Key::Char('b'), ctrl_shift()).await;
+    let one = wait(patient(5), || parked(&shell) == 1).await;
+    say(&lines, "parked_by_chord", format!("{ticking} {one}"));
+
+    // ---- the preview follows the parked pane's output
+    let first = previews(&shell).first().cloned().unwrap_or_default();
+    let moved = wait(patient(6), || {
+        previews(&shell)
+            .first()
+            .is_some_and(|p| !p.is_empty() && *p != first)
+    })
+    .await;
+    let later = previews(&shell).first().cloned().unwrap_or_default();
+    say(
+        &lines,
+        "preview_updates",
+        format!("{moved} first={first:?} later={later:?}"),
+    );
+    check_frame(&shell, &plan, &lines, "park_running_dark").await;
+
+    // ---- work in the new shell meanwhile
+    type_line(&shell, &plan, "echo working-here").await;
+    let worked = wait(patient(5), || {
+        grid(&shell).iter().any(|r| r == "working-here")
+    })
+    .await;
+    say(&lines, "new_shell_works", worked);
+
+    // ---- the exit notice
+    let noticed = wait(patient(15), || banner(&shell).contains("ended (exit 3)")).await;
+    say(
+        &lines,
+        "exit_notice",
+        format!("{noticed} {:?}", banner(&shell)),
+    );
+    sleep(400).await;
+    check_frame(&shell, &plan, &lines, "park_ended_dark").await;
+
+    // ---- a second parked task, then the light theme
+    type_line(
+        &shell,
+        &plan,
+        "j=0; while true; do j=$((j+1)); echo two $j; sleep 1; done",
+    )
+    .await;
+    wait(patient(5), || grid(&shell).iter().any(|r| r == "two 1")).await;
+    keys(&shell, &plan, "ctrl+shift+b", Key::Char('b'), ctrl_shift()).await;
+    let two = wait(patient(5), || parked(&shell) == 2).await;
+    say(&lines, "two_parked", two);
+    if let Some(p) = &plan.config {
+        // A top-level key, before the first table.
+        let _ = std::fs::write(p, format!("theme = \"coral-reef\"\n{PARK_CONFIG}"));
+    }
+    sleep(1500).await;
+    check_frame(&shell, &plan, &lines, "park_two_light").await;
+    if let Some(p) = &plan.config {
+        let _ = std::fs::write(p, PARK_CONFIG);
+    }
+    sleep(800).await;
+
+    // ---- restore by the picker: several tasks open it
+    keys(&shell, &plan, "ctrl+shift+j", Key::Char('j'), ctrl_shift()).await;
+    let picker = wait(patient(3), || {
+        shell
+            .with_term(|t, _| {
+                t.palette()
+                    .is_some_and(|p| p.mode == hermitty_core::palette::PaletteMode::Parked)
+            })
+            .unwrap_or(false)
+    })
+    .await;
+    let rows = shell
+        .with_term(|t, _| t.palette().map(|p| p.rows().len()).unwrap_or(0))
+        .unwrap_or(0);
+    check_frame(&shell, &plan, &lines, "park_picker").await;
+    type_text(&shell, &plan, "here running").await;
+    sleep(200).await;
+    enter(&shell, &plan).await;
+    let restored = wait(patient(3), || {
+        grid(&shell).iter().any(|r| r.starts_with("two "))
+    })
+    .await;
+    say(
+        &lines,
+        "picker_restore",
+        format!(
+            "open={picker} rows={rows} restored={restored} parked={}",
+            parked(&shell)
+        ),
+    );
+
+    // ---- park a zoomed pane, restore into a split
+    focus(x11.clone()).await;
+    keys(&shell, &plan, "ctrl+shift+d", Key::Char('d'), ctrl_shift()).await;
+    wait(patient(5), || panes(&shell) == 2).await;
+    keys(&shell, &plan, "ctrl+shift+z", Key::Char('z'), ctrl_shift()).await;
+    let zoomed_before = shell
+        .with_term(|t, _| t.tab_tree(t.active_tab()).and_then(|tr| tr.zoomed()))
+        .flatten();
+    let before = parked(&shell);
+    keys(&shell, &plan, "ctrl+shift+b", Key::Char('b'), ctrl_shift()).await;
+    wait(patient(5), || parked(&shell) == before + 1).await;
+    let (zoomed_after, focused) = shell
+        .with_term(|t, _| {
+            (
+                t.tab_tree(t.active_tab()).and_then(|tr| tr.zoomed()),
+                Some(t.focused_pane()),
+            )
+        })
+        .unwrap_or_default();
+    let zoomed_after = zoomed_after.filter(|z| Some(*z) == focused);
+    say(
+        &lines,
+        "zoomed_park",
+        format!(
+            "zoomed_before={} stays_zoomed={} on_replacement={}",
+            zoomed_before.is_some(),
+            zoomed_after.is_some(),
+            zoomed_after.is_some() && zoomed_before != zoomed_after
+        ),
+    );
+    let r = perform(&shell, "restore_parked_split:last");
+    // The two panes of the tab plus the restored one, zoom ended.
+    let split = wait(patient(3), || panes(&shell) == 3).await;
+    let unzoomed = shell
+        .with_term(|t, _| {
+            t.tab_tree(t.active_tab())
+                .and_then(|tr| tr.zoomed())
+                .is_none()
+        })
+        .unwrap_or(false);
+    say(
+        &lines,
+        "restore_split",
+        format!("{r} panes={split} unzoomed={unzoomed}"),
+    );
+    // Let the frame of the new layout be drawn before reading it back.
+    sleep(400).await;
+    check_frame(&shell, &plan, &lines, "park_split_dark").await;
+
+    // ---- the window's close confirmation names the running parked task
+    perform(&shell, "focus_pane:left");
+    sleep(200).await;
+    perform(&shell, "park_pane");
+    sleep(300).await;
+    clear_events(&shell);
+    shell.window.close();
+    let asked = wait(patient(3), || has_event(&shell, "confirm")).await;
+    let mut texts = Vec::new();
+    for d in dialogs(&shell) {
+        labels(d.upcast_ref(), &mut texts);
+    }
+    let named = texts
+        .iter()
+        .any(|t| t.contains("parked task") && t.contains("still running"));
+    let cancelled = answer_dialog(&shell, "Cancel").await;
+    say(
+        &lines,
+        "close_confirmation",
+        format!("asked={asked} named={named} cancel={cancelled} texts={texts:?}"),
+    );
+
+    // ---- done: close the window, confirming
+    say(&lines, "exiting", "");
+    focus(x11.clone()).await;
+    shell.window.close();
+    wait(patient(3), || !dialogs(&shell).is_empty()).await;
+    answer_dialog(&shell, "Close").await;
+    let _ = Modifiers::NONE;
+}

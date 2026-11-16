@@ -74,6 +74,15 @@ pub const BUILTIN_ACTION_IDS: &[&str] = &[
     "import_theme",
     "install_terminfo",
     "show_about",
+    // Background tasks (docs/specs/background-tasks.md section 10).
+    "park_pane",
+    "restore_parked",
+    "restore_parked_split",
+    "restore_parked_tab",
+    "dismiss_parked",
+    "toggle_tray",
+    "job_foreground",
+    "job_background",
 ];
 
 /// Why a string is not an action reference.
