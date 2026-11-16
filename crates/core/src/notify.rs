@@ -77,6 +77,9 @@ pub enum Trigger {
         title: String,
         /// Body.
         body: String,
+        /// OSC 99 `u` (0 low, 1 normal, 2 critical); `None` when the
+        /// program named none (always for OSC 9 and OSC 777).
+        urgency: Option<u8>,
     },
     /// BEL (`notifications.bell`).
     Bell,
@@ -112,6 +115,12 @@ pub struct DesktopNotification {
     /// Replace an earlier notification of the same pane instead of adding
     /// one (the command-finished case).
     pub replaces: Option<NotificationId>,
+    /// Urgency the program asked for (OSC 99 `u`: 0 low, 1 normal, 2
+    /// critical); `None` for the platform default. Shells map it to the
+    /// freedesktop `urgency` hint (0, 1, 2: the same values) and to the
+    /// toast scenario (2: `urgent` where supported); it never bypasses the
+    /// policy or the rate limits.
+    pub urgency: Option<u8>,
 }
 
 /// Whether the user can see the pane now.
@@ -192,12 +201,17 @@ impl NotifyPolicy {
             Trigger::CommandFinished { .. } => limiter.last_command.insert(pane, id),
             _ => None,
         };
+        let urgency = match trigger {
+            Trigger::Program { urgency, .. } => urgency.filter(|u| *u <= 2),
+            _ => None,
+        };
         Decision::Show(DesktopNotification {
             id,
             title,
             body,
             source,
             replaces,
+            urgency,
         })
     }
 }
@@ -211,7 +225,7 @@ fn text(trigger: &Trigger, tab_title: &str) -> (String, String) {
         format!("in {tab}")
     };
     let (title, first) = match trigger {
-        Trigger::Program { title, body } => {
+        Trigger::Program { title, body, .. } => {
             let t = sanitize(title, TITLE_MAX_CHARS);
             let t = if t.is_empty() {
                 sanitize(tab_title, TITLE_MAX_CHARS)
@@ -514,6 +528,7 @@ mod tests {
         Trigger::Program {
             title: title.into(),
             body: body.into(),
+            urgency: None,
         }
     }
 
@@ -592,6 +607,31 @@ mod tests {
                 "row {i}: {trigger:?}"
             );
         }
+    }
+
+    #[test]
+    fn urgency_is_carried_for_program_triggers_only() {
+        let t0 = Instant::now();
+        for (u, want) in [
+            (Some(0), Some(0)),
+            (Some(2), Some(2)),
+            (None, None),
+            (Some(9), None),
+        ] {
+            let trigger = Trigger::Program {
+                title: format!("u{u:?}"),
+                body: String::new(),
+                urgency: u,
+            };
+            let mut l = RateLimiter::default();
+            let n = shown(policy().decide(&trigger, SRC, "tab", HIDDEN, &mut l, t0));
+            assert_eq!(n.urgency, want, "{u:?}");
+        }
+        let mut l = RateLimiter::default();
+        let mut p = policy();
+        p.config.bell = true;
+        let n = shown(p.decide(&Trigger::Bell, SRC, "tab", HIDDEN, &mut l, t0));
+        assert_eq!(n.urgency, None);
     }
 
     #[test]
@@ -898,6 +938,7 @@ mod tests {
             body: String::new(),
             source: (WindowId(1), TabId(1), PaneId(pane)),
             replaces: replaces.map(NotificationId),
+            urgency: None,
         };
         a.record(&note(1, 5, None));
         a.record(&note(2, 6, None));

@@ -367,6 +367,7 @@ impl TermState {
             source: NotificationSource::Osc9,
             title: String::new(),
             body,
+            urgency: None,
         });
     }
 
@@ -385,6 +386,7 @@ impl TermState {
             source: NotificationSource::Osc777,
             title,
             body,
+            urgency: None,
         });
     }
 
@@ -470,17 +472,19 @@ impl TermState {
     ///
     /// Metadata is `:`-separated `key=value`; the keys used are `i`
     /// (identifier), `d` (done, default 1), `p` (`title`, default, `body`,
-    /// or `?` query) and `e` (`1`: payload is RFC 4648 base64); every other
-    /// key is ignored, as the protocol requires of unknown keys
-    /// (daily-driver spec 13: `a`, `o`, `u`, buttons, icons and close
-    /// reports are not supported). Ignored whole: a missing second `;`
+    /// or `?` query), `e` (`1`: payload is RFC 4648 base64) and `u`
+    /// (urgency `0`, `1` or `2`, carried on the event; any other value is
+    /// ignored like an absent key); every other key is ignored, as the
+    /// protocol requires of unknown keys (daily-driver spec 13: `a`, `o`,
+    /// buttons, icons and close reports are not supported). Ignored whole: a missing second `;`
     /// (the protocol: "the two semicolons must always be present"), a bad
     /// value for `d` or `e`, an identifier outside `[a-zA-Z0-9_-+.]` or
     /// longer than [`OSC99_ID_MAX`], and the payload types `close`,
     /// `alive`, `icon`, `buttons` and unknown ones.
     ///
     /// Chunks with `d=0` are held per identifier (chunks without one share
-    /// one slot, our choice) and concatenated per part; the chunk without
+    /// one slot, our choice) and concatenated per part (the last chunk that
+    /// names an urgency sets it); the chunk without
     /// `d=0` completes the notification and emits it. Limits (our choice):
     /// title plus body at most `notification_max_bytes` raw bytes, cut at a
     /// character boundary; at most [`OSC99_PENDING_MAX`] notifications in
@@ -510,7 +514,9 @@ impl TermState {
         let mut entry = match (held, meta.done) {
             (Some(i), true) => pending.entries.remove(i),
             (Some(i), false) => {
-                pending.entries[i].add(part, payload, meta.base64, cap);
+                let e = &mut pending.entries[i];
+                e.urgency = meta.urgency.or(e.urgency);
+                e.add(part, payload, meta.base64, cap);
                 return;
             }
             // A single-chunk notification never touches the held ones.
@@ -521,6 +527,7 @@ impl TermState {
                 }
                 let mut entry = Osc99Entry {
                     id: meta.id.to_vec(),
+                    urgency: meta.urgency,
                     ..Osc99Entry::default()
                 };
                 entry.add(part, payload, meta.base64, cap);
@@ -528,6 +535,7 @@ impl TermState {
                 return;
             }
         };
+        entry.urgency = meta.urgency.or(entry.urgency);
         entry.add(part, payload, meta.base64, cap);
         entry.finish(cap);
         let title = clean_text(&entry.title, cap);
@@ -539,13 +547,15 @@ impl TermState {
             source: NotificationSource::Osc99,
             title,
             body,
+            urgency: entry.urgency,
         });
     }
 
     /// The `p=?` reply (kitty: `OSC 99 ; i=<id> : p=? ; key=value : … ST`):
     /// `a=focus` (activation focuses the pane), `o=always` (the `o` key is
     /// not honoured, the protocol's answer for "none supported"),
-    /// `p=title,body`. `c`, `s`, `u` and `w` are omitted (unsupported).
+    /// `p=title,body`, `u=0,1,2` (every urgency is carried to the
+    /// desktop). `c`, `s` and `w` are omitted (unsupported).
     /// The id was validated to the protocol's character set, so echoing it
     /// cannot inject anything.
     fn osc99_query(&mut self, id: &[u8], term: Terminator) {
@@ -555,7 +565,7 @@ impl TermState {
             body.extend_from_slice(id);
             body.push(b':');
         }
-        body.extend_from_slice(b"p=?;a=focus:o=always:p=title,body");
+        body.extend_from_slice(b"p=?;a=focus:o=always:p=title,body:u=0,1,2");
         self.reply_seq(ReplyIntro::Osc(term), &body);
     }
 
@@ -768,6 +778,8 @@ enum Part {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Osc99Entry {
     id: Vec<u8>,
+    /// `u`, from the latest chunk that named one.
+    urgency: Option<u8>,
     title: Vec<u8>,
     body: Vec<u8>,
     title_carry: Vec<u8>,
@@ -860,6 +872,8 @@ struct Osc99Meta<'a> {
     base64: bool,
     /// `p`, default `title`.
     payload: &'a [u8],
+    /// `u=0|1|2`; another value counts as absent.
+    urgency: Option<u8>,
 }
 
 impl<'a> Osc99Meta<'a> {
@@ -872,6 +886,7 @@ impl<'a> Osc99Meta<'a> {
             done: true,
             base64: false,
             payload: b"title",
+            urgency: None,
         };
         for el in meta.split(|&b| b == b':') {
             let Some(eq) = el.iter().position(|&b| b == b'=') else {
@@ -906,6 +921,14 @@ impl<'a> Osc99Meta<'a> {
                     };
                 }
                 b"p" => m.payload = value,
+                b"u" => {
+                    m.urgency = match value {
+                        b"0" => Some(0),
+                        b"1" => Some(1),
+                        b"2" => Some(2),
+                        _ => None,
+                    };
+                }
                 _ => {}
             }
         }

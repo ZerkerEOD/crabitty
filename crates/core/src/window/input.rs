@@ -631,17 +631,15 @@ impl TerminalWindow {
         ]
     }
 
-    /// The new-tab drop-down: the default and every visible user profile
-    /// (detected profiles join through the profile package).
+    /// The new-tab drop-down (spec 8.4): the default, then every visible
+    /// profile ([`profile::entries`](crate::profile::entries): user
+    /// profiles, then the detected ones).
     fn profile_menu(&self) -> Vec<MenuItem> {
         let mut items = vec![menu("New Tab", "new_tab")];
-        for (name, p) in &self.config.profile {
-            if p.hidden {
-                continue;
-            }
-            if let Ok(action) = ActionRef::parse(&format!("new_tab:{name}")) {
+        for e in self.profile_entries() {
+            if let Ok(action) = ActionRef::parse(&format!("new_tab:{}", e.id)) {
                 items.push(MenuItem::Action {
-                    label: p.title.clone().unwrap_or_else(|| name.clone()),
+                    label: e.title,
                     action,
                     chord: None,
                     enabled: true,
@@ -674,6 +672,7 @@ impl TerminalWindow {
             menu("Close Pane", "close_pane"),
             MenuItem::Separator,
             menu("Settings", "open_settings"),
+            menu("About", "show_about"),
         ]
     }
 

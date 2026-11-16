@@ -365,11 +365,16 @@ pub trait Host {
         let _ = progress;
     }
 
-    /// Opens the settings window (lazily built; never before the first
-    /// frame).
+    /// Opens the settings window (`open_settings`; lazily built, never
+    /// before the first frame) from `Instance::settings_model`, writing
+    /// through `Instance::apply_setting`. The default does nothing (a trait
+    /// default cannot know the config file); a shell without a settings
+    /// window opens the user file with
+    /// [`open_file`](Self::open_file)`(Instance::user_config_path)`.
     fn open_settings(&mut self) {}
 
-    /// Opens the About dialog (the animation asset is loaded only now).
+    /// Opens the About dialog (`show_about`: palette, context menu, the
+    /// Windows window menu; the animation asset is loaded only now).
     fn show_about(&mut self) {}
 
     /// Asks the shell for a file (theme import); answered with

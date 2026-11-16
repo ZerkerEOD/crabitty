@@ -47,13 +47,13 @@ spec = "ConEmu OSC 9;4, xterm ctlseqs OSC 22 and kitty OSC 99 (no p=?) define no
 [[expect]]
 at = "query-id"
 what = "reply"
-value = "\\e]99;i=q:p=?;a=focus:o=always:p=title,body\\e\\\\"
+value = "\\e]99;i=q:p=?;a=focus:o=always:p=title,body:u=0,1,2\\e\\\\"
 spec = "kitty 'Desktop notifications', querying for support: OSC 99 ; i=<id> : p=? ; key=value : ... ; daily-driver spec 13"
 
 [[expect]]
 at = "query"
 what = "reply"
-value = "\\e]99;p=?;a=focus:o=always:p=title,body\\x07"
+value = "\\e]99;p=?;a=focus:o=always:p=title,body:u=0,1,2\\x07"
 spec = "kitty 'Desktop notifications' query; the reply uses the request's terminator like every OSC reply (vt-core spec section 4)"
 
 [[expect]]

@@ -14,9 +14,7 @@ use crate::action::{ActionArg, ActionError, TabIndex};
 use crate::instance::{PaneRequest, WindowRequest};
 use crate::layout::{Axis, LayoutError, PaneId, SplitTree, TabId};
 use crate::selection::{GridPoint, Selection, SelectionMode};
-use crate::{
-    ClipboardToken, ConfirmRequest, CoreError, FilePurpose, Host, Pane, PaneOptions, PromptId,
-};
+use crate::{ClipboardToken, ConfirmRequest, CoreError, FilePurpose, Host, Pane, PromptId};
 
 /// Rows a prompt jump scans at most (our choice: bounds the time the pane
 /// lock is held on a huge scrollback).
@@ -41,28 +39,6 @@ pub(super) fn local_host_name() -> Option<String> {
     .clone()
 }
 
-/// Whether an OSC 7 host part names this machine: empty, `localhost` or
-/// our host name, compared case-insensitively.
-pub(crate) fn local_host(host: Option<&str>, ours: Option<&str>) -> bool {
-    match host {
-        None | Some("") => true,
-        Some(h) => {
-            h.eq_ignore_ascii_case("localhost") || ours.is_some_and(|o| h.eq_ignore_ascii_case(o))
-        }
-    }
-}
-
-/// The local path of an OSC 7 directory (`/C:/x` → `C:/x` on Windows).
-fn osc7_path(path: &str) -> PathBuf {
-    if cfg!(windows) {
-        let b = path.as_bytes();
-        if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
-            return PathBuf::from(&path[1..]);
-        }
-    }
-    PathBuf::from(path)
-}
-
 fn home_dir() -> Option<PathBuf> {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(var)
@@ -70,16 +46,7 @@ fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Whether a profile starts WSL (detected `auto:wsl:` ids, or a program
-/// named `wsl`).
-fn is_wsl(profile: Option<&str>, config: &Config) -> bool {
-    profile.is_some_and(|p| p.starts_with("auto:wsl:"))
-        || config.shell.program.as_deref().is_some_and(|p| {
-            Path::new(p)
-                .file_stem()
-                .is_some_and(|s| s.eq_ignore_ascii_case("wsl"))
-        })
-}
+use crate::profile::is_wsl;
 
 impl TerminalWindow {
     /// Runs an action by id (key bindings, the palette, native menus;
@@ -210,12 +177,14 @@ impl TerminalWindow {
             }
             ("scroll_to_previous_prompt" | "scroll_to_next_prompt", _) => {
                 let id = self.focused_pane();
-                self.jump_to_prompt(id, action.id() == "scroll_to_previous_prompt")?;
+                self.jump_to_prompt(id, action.id() == "scroll_to_previous_prompt")
+                    .map_err(|e| self.needs_integration(id, e))?;
                 host.request_redraw();
             }
             ("select_command_output" | "copy_command_output", _) => {
                 let id = self.focused_pane();
-                self.select_command_output(id)?;
+                self.select_command_output(id)
+                    .map_err(|e| self.needs_integration(id, e))?;
                 if action.id() == "copy_command_output"
                     && let Some(text) = self.selection_text_of(id)
                 {
@@ -248,15 +217,22 @@ impl TerminalWindow {
                 self.next_token += 1;
                 host.pick_file(token, FilePurpose::ImportTheme);
             }
-            ("install_terminfo", _) => {
-                return Err(ActionError::Unavailable(
-                    "installing the terminfo entry comes with shell integration",
-                ));
-            }
+            ("install_terminfo", _) => self.install_terminfo(host),
             ("show_about", _) => host.show_about(),
             (id, _) => return Err(ActionError::Unknown(id.to_owned())),
         }
         Ok(())
+    }
+
+    /// A prompt action found no mark: in a pane without our integration
+    /// (an unknown shell, integration off, a failed injection) the reason
+    /// is that it needs shell integration (spec 7.1); a program that sends
+    /// OSC 133 itself still works.
+    fn needs_integration(&self, id: PaneId, e: ActionError) -> ActionError {
+        match self.panes.get(&id) {
+            Some(st) if !st.integrated => ActionError::Unavailable("needs shell integration"),
+            _ => e,
+        }
     }
 
     /// Scrolls the pane so the previous (older) or next OSC 133 prompt
@@ -453,11 +429,7 @@ impl TerminalWindow {
         host: &mut dyn Host,
         request: &WindowRequest,
     ) -> Result<TabId, ActionError> {
-        let profile = request
-            .profile
-            .clone()
-            .or_else(|| self.config.default_profile.clone());
-        let config = self.profile_config(profile.as_deref())?;
+        let (profile, config) = self.profile_config(request.profile.as_deref())?;
         let size = self.new_tab_size();
         let req = PaneRequest {
             profile,
@@ -501,17 +473,23 @@ impl TerminalWindow {
         self.chrome_update(host);
     }
 
-    /// The configuration for a new pane of `profile`, with the profile's
-    /// theme resolved into colours (spec 8, 9.2).
-    fn profile_config(&self, profile: Option<&str>) -> Result<Config, ActionError> {
-        match profile {
-            Some(name) => {
-                let sources = self.process.config().sources();
-                hermitty_config::profile::resolve_in(&self.config, name, sources.as_ref())
-                    .map_err(|e| ActionError::BadArgument(e.to_string()))
-            }
-            None => Ok(self.config.clone()),
-        }
+    /// The profile in force and the configuration for a new pane of
+    /// `profile` (`None`: `default_profile`, else `[shell]`): user and
+    /// detected profiles ([`profile::pane_config`](crate::profile::pane_config)),
+    /// a user profile's theme resolved into colours (spec 8, 9.2). The
+    /// profile's appearance applies to that pane only.
+    fn profile_config(
+        &self,
+        profile: Option<&str>,
+    ) -> Result<(Option<String>, Config), ActionError> {
+        let sources = self.process.config().sources();
+        crate::profile::pane_config(
+            &self.config,
+            profile,
+            &self.process.detected(),
+            sources.as_ref(),
+        )
+        .map_err(|e| ActionError::BadArgument(e.to_string()))
     }
 
     /// The size a new tab's pane gets (the content area once the strip
@@ -530,9 +508,11 @@ impl TerminalWindow {
     }
 
     /// The working directory for a new tab or split (spec section 3.6):
-    /// `inherit` takes the focused pane's OSC 7 directory when it is local
-    /// and exists, else (Linux) its program's own directory, else as
-    /// `profile`; `home` the home directory; `profile` lets the profile's
+    /// `inherit` takes the focused pane's OSC 7 directory when
+    /// [`integration::validated_cwd`](crate::integration::validated_cwd)
+    /// accepts it (local host, absolute, no `..`, an existing directory),
+    /// else (Linux) its program's own directory, else as `profile`; `home`
+    /// the home directory; `profile` lets the profile's
     /// `working_directory` (else home) apply. Never into WSL.
     pub(super) fn inherited_cwd(&self, mode: NewWorkingDirectory, wsl: bool) -> Option<PathBuf> {
         match mode {
@@ -543,12 +523,10 @@ impl TerminalWindow {
                     return None;
                 }
                 let st = self.panes.get(&self.focused_pane())?;
-                let ours = local_host_name();
+                let ours = local_host_name().unwrap_or_default();
                 st.cwd
                     .as_ref()
-                    .filter(|wd| local_host(wd.host.as_deref(), ours.as_deref()))
-                    .map(|wd| osc7_path(&wd.path))
-                    .filter(|p| p.is_absolute() && p.is_dir())
+                    .and_then(|wd| crate::integration::validated_cwd(wd, &ours))
                     .or_else(|| st.pane.process_cwd().filter(|p| p.is_dir()))
             }
         }
@@ -560,8 +538,7 @@ impl TerminalWindow {
         profile: Option<String>,
         duplicate: bool,
     ) -> Result<(), ActionError> {
-        let profile = profile.or_else(|| self.config.default_profile.clone());
-        let config = self.profile_config(profile.as_deref())?;
+        let (profile, config) = self.profile_config(profile.as_deref())?;
         let wsl = is_wsl(profile.as_deref(), &config);
         let mode = if duplicate {
             NewWorkingDirectory::Inherit
@@ -611,13 +588,11 @@ impl TerminalWindow {
     }
 
     fn insert_pane(&mut self, id: PaneId, pane: Pane, req: &PaneRequest) {
+        let launch = pane.launch().clone();
+        self.report_launch(&launch);
         let mut st = PaneState::new(pane);
         st.profile = req.profile.clone();
-        st.profile_title = req
-            .profile
-            .as_ref()
-            .and_then(|p| self.config.profile.get(p))
-            .and_then(|p| p.title.clone());
+        st.profile_title = self.profile_title_of(req.profile.as_deref());
         st.wsl = is_wsl(req.profile.as_deref(), &req.config);
         let program = req
             .command
@@ -632,23 +607,14 @@ impl TerminalWindow {
         self.panes.insert(id, st);
     }
 
-    /// Starts a pane: the spawner when one is set, else a local PTY.
+    /// Starts a pane: the spawner when one is set, else a local PTY with
+    /// the profile's command and shell integration
+    /// ([`instance::spawn_request`](crate::instance::spawn_request)).
     fn spawn(&mut self, req: &PaneRequest) -> Result<Pane, CoreError> {
         if let Some(f) = self.spawner.as_mut() {
             return f(req);
         }
-        let launch = crate::LaunchOptions {
-            working_directory: req.working_directory.clone(),
-            command: req.command.clone(),
-            ..crate::LaunchOptions::default()
-        };
-        let size = hermitty_vt_core::Size::new(req.size.cols, req.size.rows);
-        let options = PaneOptions {
-            command: crate::env::child_command(&req.config.shell, &launch, &self.injected),
-            size: req.size,
-            engine: crate::apply::engine_config(&req.config, size),
-        };
-        Pane::spawn_local(options, self.pane().waker().clone())
+        crate::instance::spawn_request(req, &self.injected, self.pane().waker().clone())
     }
 
     // ---------------------------------------------------------- splits
@@ -659,8 +625,7 @@ impl TerminalWindow {
         axis: Axis,
         profile: Option<String>,
     ) -> Result<(), ActionError> {
-        let profile = profile.or_else(|| self.config.default_profile.clone());
-        let config = self.profile_config(profile.as_deref())?;
+        let (profile, config) = self.profile_config(profile.as_deref())?;
         let bounds = self.content_bounds();
         let params = self.layout_params();
         let at = self.focused_pane();
@@ -898,16 +863,6 @@ impl TerminalWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn osc7_hosts() {
-        assert!(local_host(None, Some("box")));
-        assert!(local_host(Some(""), None));
-        assert!(local_host(Some("LocalHost"), None));
-        assert!(local_host(Some("BOX"), Some("box")));
-        assert!(!local_host(Some("other"), Some("box")));
-        assert!(!local_host(Some("box"), None));
-    }
 
     #[test]
     fn wsl_profiles() {

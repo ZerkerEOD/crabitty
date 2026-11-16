@@ -51,6 +51,7 @@ fn note(title: &str, body: &str) -> Event {
         source: NotificationSource::Osc99,
         title: title.into(),
         body: body.into(),
+        urgency: None,
     }
 }
 
@@ -155,6 +156,7 @@ fn osc9_text_still_notifies() {
                 source: NotificationSource::Osc9,
                 title: String::new(),
                 body: text.into(),
+                urgency: None,
             }],
             "{text}"
         );
@@ -323,9 +325,17 @@ fn osc99_base64_payloads() {
 #[test]
 fn osc99_unknown_keys_and_unsupported_payloads() {
     // Unknown keys must be ignored (kitty); so are the keys the spec does
-    // not scope (a, o, u, w, ...).
+    // not scope (a, o, w, ...). `u` is carried (osc99_urgency).
     let mut t = feed("\x1b]99;a=focus:o=unfocused:u=2:w=1000:Z=zz:f=YQ==;Hi\x07");
-    assert_eq!(events(&mut t), [note("Hi", "")]);
+    assert_eq!(
+        events(&mut t),
+        [Event::Notification {
+            source: NotificationSource::Osc99,
+            title: "Hi".into(),
+            body: String::new(),
+            urgency: Some(2),
+        }]
+    );
     // Elements without `=` and empty elements are skipped.
     let mut t = feed("\x1b]99;::junk:i=k;Hi\x07");
     assert_eq!(events(&mut t), [note("Hi", "")]);
@@ -424,20 +434,75 @@ fn osc99_pending_notifications_bounded() {
 }
 
 #[test]
+fn osc99_urgency() {
+    let with_u = |title: &str, body: &str, u: Option<u8>| Event::Notification {
+        source: NotificationSource::Osc99,
+        title: title.into(),
+        body: body.into(),
+        urgency: u,
+    };
+    for (meta, want) in [
+        ("u=0", Some(0)),
+        ("u=1", Some(1)),
+        ("u=2", Some(2)),
+        ("i=a:u=2", Some(2)),
+        ("u=2:u=0", Some(0)),
+        // Out of range or malformed: ignored like an absent key; the
+        // notification still shows.
+        ("u=3", None),
+        ("u=", None),
+        ("u=01", None),
+        ("u=x", None),
+        ("", None),
+    ] {
+        let mut t = feed(&format!("\x1b]99;{meta};T\x07"));
+        assert_eq!(events(&mut t), [with_u("T", "", want)], "{meta}");
+    }
+    // Chunks: the last chunk naming an urgency sets it.
+    let mut t = feed("\x1b]99;i=1:d=0:u=2;T\x07\x1b]99;i=1:p=body;B\x07");
+    assert_eq!(events(&mut t), [with_u("T", "B", Some(2))]);
+    let mut t = feed("\x1b]99;i=1:d=0:u=2;T\x07\x1b]99;i=1:p=body:u=0;B\x07");
+    assert_eq!(events(&mut t), [with_u("T", "B", Some(0))]);
+    // OSC 9 and OSC 777 carry none.
+    let mut t = feed("\x1b]9;x\x07\x1b]777;notify;a;b\x07");
+    for e in events(&mut t) {
+        let Event::Notification { urgency, .. } = e else {
+            panic!("{e:?}");
+        };
+        assert_eq!(urgency, None);
+    }
+}
+
+#[test]
+fn osc99_urgency_is_not_state() {
+    // Carried on the event only: neither the snapshot nor the digest sees
+    // it, also while a chunked notification with an urgency is pending.
+    let mut a = Terminal::new(cfg());
+    let mut b = Terminal::new(cfg());
+    a.advance(b"\x1b]99;i=1:d=0:u=2;T\x07\x1b]99;u=0;x\x07");
+    b.advance(b"\x1b]99;i=1:d=0;T\x07\x1b]99;x\x07");
+    assert_eq!(a.digest(), b.digest());
+    assert_eq!(
+        a.save_state(&SaveOptions::default()),
+        b.save_state(&SaveOptions::default())
+    );
+}
+
+#[test]
 fn osc99_query_reply() {
     for st in TERMS {
         let mut t = feed(&format!("\x1b]99;i=q1:p=?;{st}"));
         assert_eq!(events(&mut t), []);
         assert_eq!(
             replies(&mut t),
-            format!("\x1b]99;i=q1:p=?;a=focus:o=always:p=title,body{st}")
+            format!("\x1b]99;i=q1:p=?;a=focus:o=always:p=title,body:u=0,1,2{st}")
         );
     }
     // Without an id the reply has none either.
     let mut t = feed("\x1b]99;p=?;\x07");
     assert_eq!(
         replies(&mut t),
-        "\x1b]99;p=?;a=focus:o=always:p=title,body\x07"
+        "\x1b]99;p=?;a=focus:o=always:p=title,body:u=0,1,2\x07"
     );
     // The query does not disturb a notification being assembled.
     let mut t = feed("\x1b]99;i=1:d=0;T\x07\x1b]99;i=1:p=?;\x07\x1b]99;i=1:p=body;B\x07");
@@ -456,7 +521,7 @@ fn osc99_query_reply() {
     t.advance(b"\x1b G\x1b]99;p=?;\x1b\\");
     assert_eq!(
         replies(&mut t),
-        "\u{9d}99;p=?;a=focus:o=always:p=title,body\u{9c}"
+        "\u{9d}99;p=?;a=focus:o=always:p=title,body:u=0,1,2\u{9c}"
     );
 }
 

@@ -67,6 +67,9 @@ impl TerminalWindow {
         if self.themes_wake() && self.palette.is_some() {
             redraw = true;
         }
+        if self.profiles_wake() && self.palette.is_some() {
+            redraw = true;
+        }
         if let Some(d) = self.background.discovery.as_mut() {
             match d.try_take() {
                 Some(result) => {
@@ -266,8 +269,18 @@ impl TerminalWindow {
                     ReadAction::Ask(kind) => self.ask_clipboard(host, id, req, kind),
                 }
             }
-            Event::Notification { title, body, .. } => {
-                return self.notify_trigger(host, id, Trigger::Program { title, body }, now);
+            Event::Notification {
+                title,
+                body,
+                urgency,
+                ..
+            } => {
+                let t = Trigger::Program {
+                    title,
+                    body,
+                    urgency,
+                };
+                return self.notify_trigger(host, id, t, now);
             }
             Event::SizeChanged { cols, rows } => {
                 if self.single_view() {

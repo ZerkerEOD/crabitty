@@ -569,6 +569,60 @@ pub fn resolve_default(config: &Config, detected: &[Detected]) -> Config {
         .unwrap_or_else(|| config.clone())
 }
 
+/// The configuration of a new pane (daily-driver spec 8): `profile` when
+/// named (a user profile, else an offered detected id; an unknown name is
+/// an error the caller reports), else `default_profile` when it resolves,
+/// else `config` itself. A user profile's `theme` is resolved into its
+/// colours against `sources` (`hermitty_config::profile::resolve_in`).
+/// Returns the profile in force with the configuration.
+pub fn pane_config(
+    config: &Config,
+    profile: Option<&str>,
+    detected: &[Detected],
+    sources: Option<&hermitty_config::Sources>,
+) -> Result<(Option<String>, Config), UnknownProfile> {
+    let resolve_one = |name: &str| {
+        if config.profile.contains_key(name) {
+            hermitty_config::profile::resolve_in(config, name, sources)
+        } else {
+            resolve(config, name, detected)
+        }
+    };
+    match profile {
+        Some(name) => resolve_one(name).map(|c| (Some(name.to_owned()), c)),
+        None => Ok(config
+            .default_profile
+            .as_deref()
+            .and_then(|name| resolve_one(name).ok().map(|c| (Some(name.to_owned()), c)))
+            .unwrap_or_else(|| (None, config.clone()))),
+    }
+}
+
+/// Whether `name` names a profile `config` offers (a user profile, or a
+/// detected id in `detected` that is not hidden or replaced).
+pub fn exists(config: &Config, name: &str, detected: &[Detected]) -> bool {
+    config.profile.contains_key(name) || offered(config, detected).iter().any(|d| d.id == name)
+}
+
+/// Whether resolving `name` may need the detection cache: it is not a user
+/// profile but has the detected prefix. Start-up reads the cache only
+/// then (spec 19.1).
+pub fn needs_detected(config: &Config, name: &str) -> bool {
+    !config.profile.contains_key(name) && name.starts_with(DETECTED_PREFIX)
+}
+
+/// Whether a pane of `profile` with `config` runs WSL (a detected
+/// `auto:wsl:` id, or a program named `wsl`): an inherited directory is
+/// never passed into it (spec 3.6).
+pub fn is_wsl(profile: Option<&str>, config: &Config) -> bool {
+    profile.is_some_and(|p| p.starts_with("auto:wsl:"))
+        || config
+            .shell
+            .program
+            .as_deref()
+            .is_some_and(|p| ShellKind::from_program(p) == ShellKind::Wsl)
+}
+
 /// One profile as menus and the palette show it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileEntry {

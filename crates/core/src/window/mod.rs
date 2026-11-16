@@ -148,6 +148,9 @@ struct Background {
     /// Attached to an instance: the process runs the watcher and the
     /// cache verifier.
     managed: bool,
+    /// The profile detection cache, next to the startup cache (`None`:
+    /// detection runs without a cache).
+    detect_cache: Option<PathBuf>,
 }
 
 /// Mouse state between events.
@@ -205,6 +208,8 @@ pub(crate) struct PaneState {
     program: String,
     /// The profile it was started with.
     profile: Option<String>,
+    /// Shell integration was injected (spec 7): prompt marks are expected.
+    integrated: bool,
     /// That profile's title.
     profile_title: Option<String>,
     /// Started in WSL: never inherit a directory into it (spec 3.6).
@@ -228,6 +233,7 @@ pub(crate) struct PaneState {
 
 impl PaneState {
     fn new(pane: Pane) -> Self {
+        let launch = pane.launch().clone();
         Self {
             pane,
             selection: None,
@@ -236,7 +242,8 @@ impl PaneState {
             exit_banner: None,
             title: String::new(),
             program: String::new(),
-            profile: None,
+            profile: launch.profile,
+            integrated: launch.integrated,
             profile_title: None,
             wsl: false,
             cwd: None,
@@ -402,6 +409,8 @@ pub struct TerminalWindow {
     process: ProcessState,
     /// The theme list generation the registry holds.
     themes_seen: u64,
+    /// The detected-profiles generation the registry holds.
+    profiles_seen: u64,
     palette: Option<PaletteState>,
     link: LinkState,
 }
@@ -437,7 +446,59 @@ impl TerminalWindow {
             activity: false,
             hidden_since: None,
         };
-        Self::assemble(config, vec![tab], panes, renderer)
+        let mut w = Self::assemble(config, vec![tab], panes, renderer);
+        w.adopt_first_pane(id);
+        w
+    }
+
+    /// The first pane's start (its [`PaneLaunch`](crate::PaneLaunch)): the
+    /// profile's title and WSL flag, and a warning banner for an unknown
+    /// `--profile` or a failed integration injection.
+    fn adopt_first_pane(&mut self, id: PaneId) {
+        let launch = self.state(id).pane.launch().clone();
+        let config = match launch.profile.as_deref() {
+            Some(p) => {
+                crate::profile::pane_config(&self.config, Some(p), &self.process.detected(), None)
+                    .map(|(_, c)| c)
+                    .unwrap_or_else(|_| self.config.clone())
+            }
+            None => self.config.clone(),
+        };
+        let title = self.profile_title_of(launch.profile.as_deref());
+        if let Some(st) = self.panes.get_mut(&id) {
+            st.profile_title = title;
+            st.wsl = crate::profile::is_wsl(launch.profile.as_deref(), &config);
+        }
+        self.report_launch(&launch);
+    }
+
+    /// Shows a pane start's problems: a warning always, an integration
+    /// failure once per process (the pane runs without integration).
+    fn report_launch(&mut self, launch: &crate::PaneLaunch) {
+        if let Some(w) = &launch.warning {
+            self.show_banner(w.clone(), BannerKind::Warning);
+        }
+        if let Some(e) = &launch.integration_error
+            && self.process.report_integration_once()
+        {
+            self.show_banner(
+                format!("Shell integration is off for this shell: {e}"),
+                BannerKind::Warning,
+            );
+        }
+    }
+
+    /// A profile's title (user profiles: `title`; detected ones: theirs).
+    fn profile_title_of(&self, profile: Option<&str>) -> Option<String> {
+        let p = profile?;
+        if let Some(u) = self.config.profile.get(p) {
+            return u.title.clone();
+        }
+        self.process
+            .detected()
+            .iter()
+            .find(|d| d.id == p)
+            .and_then(|d| d.profile.title.clone())
     }
 
     fn assemble(
@@ -447,7 +508,7 @@ impl TerminalWindow {
         mut renderer: Renderer,
     ) -> Self {
         let mut registry = ActionRegistry::new();
-        registry.set_dynamic(services::profile_entries(&config));
+        registry.set_dynamic(services::profile_entries(&config, &[]));
         let (keymap, warnings) = Keymap::build_checked(&config.keybinds, &registry);
         renderer.set_highlight_colors(apply::highlight_colors(&config));
         let mut w = Self {
@@ -490,6 +551,7 @@ impl TerminalWindow {
             registry,
             process: ProcessState::new(),
             themes_seen: 0,
+            profiles_seen: 0,
             palette: None,
             link: LinkState::default(),
             config,
@@ -535,6 +597,11 @@ impl TerminalWindow {
             );
         }
         w.process.config().know_sources(&startup.sources);
+        w.process.config().know_config(&startup.config);
+        w.background.detect_cache = startup
+            .cache_path
+            .as_ref()
+            .map(|p| p.with_file_name(crate::profile::CACHE_FILE_NAME));
         w.background.startup = Some(StartupInfo::of(&startup));
         w
     }
@@ -587,8 +654,10 @@ impl TerminalWindow {
         if let Some(s) = self.process.config().sources() {
             process.config().know_sources(&s);
         }
+        process.config().know_config(&self.config);
         self.process = process;
         self.themes_seen = 0;
+        self.profiles_seen = 0;
     }
 
     /// The state this window shares with the other windows of its
@@ -625,11 +694,26 @@ impl TerminalWindow {
     }
 
     /// Replaces how panes for new tabs and splits are started (tests,
-    /// shells that wrap the command). The default spawns a local PTY with
-    /// [`env::child_command`](crate::env::child_command) and the shell's
-    /// waker.
+    /// shells that wrap the command). The default is
+    /// [`instance::spawn_request`](crate::instance::spawn_request): a local
+    /// PTY, the command from [`env::pane_command`](crate::env::pane_command)
+    /// (shell integration included) and the shell's waker. A spawner that
+    /// injects integration itself records it with
+    /// [`Pane::set_launch`](crate::Pane::set_launch).
     pub fn set_pane_spawner(&mut self, spawner: PaneSpawner) {
         self.spawner = Some(spawner);
+    }
+
+    /// Whether shell integration was injected into a pane's program (the
+    /// prompt actions need it unless the program sends prompt marks
+    /// itself).
+    pub fn pane_integrated(&self, id: PaneId) -> Option<bool> {
+        self.panes.get(&id).map(|s| s.integrated)
+    }
+
+    /// The profile a pane was started with.
+    pub fn pane_profile(&self, id: PaneId) -> Option<&str> {
+        self.panes.get(&id)?.profile.as_deref()
     }
 
     /// The variables the shell added to its own environment (as passed to
@@ -1375,6 +1459,12 @@ impl TerminalWindow {
         self.background.started = true;
         self.start_discovery();
         self.list_themes();
+        let waker = self.pane().waker().clone();
+        self.process
+            .start_detection(self.background.detect_cache.clone(), waker);
+        if self.profiles_wake() && self.palette.is_some() {
+            self.redraw_pending = true;
+        }
         if self.background.managed {
             return;
         }

@@ -17,6 +17,10 @@ hermitty-text = { version = "0.0.0", path = "../text" }
 # Theme list for the palette and `import_theme` (daily-driver spec 9.4);
 # already a dependency of the config crate.
 hermitty-theme = { version = "0.0.0", path = "../theme" }
+# Single-instance requests (`Instance::open_request` takes the validated
+# `OpenWindow`; daily-driver spec 10). The ipc crate does not depend on the
+# core, so there is no cycle; it adds no crate outside the workspace graph.
+hermitty-ipc = { version = "0.0.0", path = "../ipc" }
 hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
 postcard.workspace = true
 # Regular-expression search over untrusted terminal text (daily-driver spec

@@ -325,6 +325,28 @@ pub struct Pane {
     shared: Arc<Shared>,
     waker: Arc<dyn Waker>,
     relay: Arc<RelayWaker>,
+    launch: PaneLaunch,
+}
+
+/// How a pane was started: its profile and whether shell integration was
+/// injected (daily-driver spec sections 7 and 8). Set by whoever builds the
+/// pane's command ([`Startup::spawn_pane`](crate::Startup::spawn_pane),
+/// [`crate::instance::spawn_request`], or a custom spawner through
+/// [`Pane::set_launch`]); the window keeps it per pane.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PaneLaunch {
+    /// The profile it was started with (user name or `auto:` id).
+    pub profile: Option<String>,
+    /// Our integration script was injected (`env::PaneCommand::integrated`),
+    /// so prompt marks are expected. Without it the prompt actions say
+    /// that they need shell integration.
+    pub integrated: bool,
+    /// Why integration was wanted but could not be prepared (shown once
+    /// per process as a banner; the pane started without it).
+    pub integration_error: Option<String>,
+    /// Another start-up problem the window shows as a warning banner (an
+    /// unknown `--profile`, which falls back to the default).
+    pub warning: Option<String>,
 }
 
 /// Forwards wakes to a waker that can be replaced (a tab moved to another
@@ -581,6 +603,7 @@ impl Pane {
                 shared,
                 waker,
                 relay,
+                launch: PaneLaunch::default(),
             },
             input,
         )
@@ -682,6 +705,22 @@ impl Pane {
     /// The program's working directory ([`PaneSource::process_cwd`]).
     pub fn process_cwd(&self) -> Option<std::path::PathBuf> {
         self.source.process_cwd()
+    }
+
+    /// How the pane was started.
+    pub fn launch(&self) -> &PaneLaunch {
+        &self.launch
+    }
+
+    /// Records how the pane was started (custom spawners; the core's own
+    /// spawn paths set it).
+    pub fn set_launch(&mut self, launch: PaneLaunch) {
+        self.launch = launch;
+    }
+
+    /// Whether shell integration was injected into this pane's program.
+    pub fn integrated(&self) -> bool {
+        self.launch.integrated
     }
 }
 
