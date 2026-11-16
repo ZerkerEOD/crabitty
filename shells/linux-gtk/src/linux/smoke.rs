@@ -12,7 +12,9 @@
 //! closes the window. It prints `smoke <key> <value>` lines.
 //!
 //! Plan from the environment (set by the test, never by users):
-//! `SMOKE_KIND` = `x11` | `wayland`, `SMOKE_SCALE` = output scale to apply
+//! `SMOKE_KIND` = `x11` | `wayland` | `inspect` (first frame and read-back
+//! only, no external tools: for a manual check on a real session),
+//! `SMOKE_SCALE` = output scale to apply
 //! on Wayland, `SMOKE_INPUT` = `1` to inject keys on X11.
 
 use std::cell::RefCell;
@@ -33,6 +35,9 @@ use super::{RunConfig, run_ui, startup};
 
 #[derive(Clone, Debug, Default)]
 struct Plan {
+    /// Only report the first frame and read-back, then close: no external
+    /// tools, safe on a real session (manual fractional-scale check).
+    inspect: bool,
     wayland: bool,
     scale: Option<f64>,
     input: bool,
@@ -41,8 +46,10 @@ struct Plan {
 impl Plan {
     fn from_env() -> Self {
         let get = |k: &str| std::env::var(k).ok();
+        let kind = get("SMOKE_KIND");
         Self {
-            wayland: get("SMOKE_KIND").as_deref() == Some("wayland"),
+            inspect: kind.as_deref() == Some("inspect"),
+            wayland: kind.as_deref() == Some("wayland"),
             scale: get("SMOKE_SCALE").and_then(|s| s.parse().ok()),
             input: get("SMOKE_INPUT").as_deref() == Some("1"),
         }
@@ -184,6 +191,12 @@ async fn script(
             say(&lines, "readback_found", format!("{found:?}"));
         }
         Err(e) => say(&lines, "readback_error", e),
+    }
+
+    if plan.inspect {
+        say(&lines, "closing", "");
+        shell.window.close();
+        return;
     }
 
     let mut x11_id = None;
