@@ -37,8 +37,8 @@ impl Home {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        let out = Command::new(tool())
-            .args(args)
+        let mut c = Command::new(tool());
+        c.args(args)
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", self.0.join("home"))
@@ -47,10 +47,26 @@ impl Home {
             .env("XDG_STATE_HOME", self.0.join("state"))
             .env("XDG_CACHE_HOME", self.0.join("cache"))
             .env("LOCALAPPDATA", self.0.join("local"))
-            .env("APPDATA", self.0.join("config"))
-            .output()
-            .unwrap();
-        out
+            .env("APPDATA", self.0.join("config"));
+        // Windows processes need it to start.
+        if let Some(v) = std::env::var_os("SYSTEMROOT") {
+            c.env("SYSTEMROOT", v);
+        }
+        c.output().unwrap()
+    }
+
+    /// The archive cache directory of this home.
+    fn archive_cache(&self) -> String {
+        let dir = hermitty_brand::DIR_NAME;
+        let p = if cfg!(windows) {
+            self.0.join("local").join(dir).join("cache")
+        } else {
+            self.0.join("cache").join(dir)
+        };
+        p.join("plugins")
+            .join("archives")
+            .to_string_lossy()
+            .into_owned()
     }
 
     fn ok(&self, args: &[&str]) -> String {
@@ -79,9 +95,9 @@ impl Home {
     }
 
     fn config_file(&self) -> PathBuf {
-        let base = if cfg!(windows) { "config" } else { "config" };
+        // XDG_CONFIG_HOME and APPDATA both point at `config`.
         self.0
-            .join(base)
+            .join("config")
             .join(hermitty_brand::DIR_NAME)
             .join("config.toml")
     }
@@ -322,10 +338,7 @@ fn sync_installs_what_the_lock_file_pins() {
     let err = b.fails(&["sync", "--yes"]);
     assert!(err.contains("not found"), "{err}");
     // From a directory holding it (here: machine A's archive cache).
-    let cache = a.path(&format!(
-        "cache/{}/plugins/archives",
-        hermitty_brand::DIR_NAME
-    ));
+    let cache = a.archive_cache();
     b.ok(&["sync", "--from", &cache, "--yes"]);
     let list = b.json(&["list", "--json"]);
     assert_eq!(

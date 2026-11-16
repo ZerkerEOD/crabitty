@@ -831,10 +831,12 @@ impl FsInstaller {
                 source: source.clone(),
             });
         })?;
-        if let Some(prev) = previous
-            && prev != rec.version.to_string()
+        // `previous` comes from the journal: only a version number names a
+        // directory to delete.
+        if let Some(prev) = previous.and_then(|p| semver::Version::parse(p).ok())
+            && prev != rec.version
         {
-            remove_tree(&self.layout.plugin_dir(id).join(prev))?;
+            remove_tree(&self.layout.version_dir(id, &prev))?;
         }
         self.gc_archive_cache(&installed);
         self.clear_pending()?;
