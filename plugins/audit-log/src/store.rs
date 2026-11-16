@@ -171,6 +171,9 @@ pub struct Failpoint {
     /// Appended bytes not yet synced are lost at the crash
     /// ([`MemStore::crash`]).
     pub lose_unsynced: bool,
+    /// Only the crossing append fails (disk full): the store keeps
+    /// working afterwards.
+    pub transient: bool,
 }
 
 #[derive(Debug, Default)]
@@ -289,6 +292,11 @@ impl Store for MemStore {
                 .entry(name.to_owned())
                 .or_default()
                 .extend_from_slice(&data[..take]);
+            if m.dead && m.fail.transient {
+                m.dead = false;
+                m.fail = Failpoint::default();
+                return Err(io::Error::other("failpoint: write failed"));
+            }
             if m.dead {
                 Err(io::Error::other("failpoint: crashed mid-write"))
             } else {
@@ -369,7 +377,7 @@ mod tests {
         let mut s = MemStore::new();
         s.set_failpoint(Failpoint {
             after_bytes: Some(5),
-            lose_unsynced: false,
+            ..Failpoint::default()
         });
         s.append("f", b"abc").unwrap();
         assert!(s.append("f", b"defg").is_err());
