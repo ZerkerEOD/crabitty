@@ -117,6 +117,13 @@ pub const SETTINGS: &[Setting] = &[
     s("links.confirm", Live),
     s("instance.mode", Restart),
     s("instance.open", Live),
+    s("plugins.enabled", Live),
+    s("plugins.allow_untrusted", Live),
+    s("plugins.disabled", Live),
+    s("plugins.developer_mode", Live),
+    s("plugins.registry_url", Live),
+    s("plugins.memory_limit_mb", Live),
+    s("plugins.call_timeout_ms", Live),
     s("keybinds", Live),
 ];
 

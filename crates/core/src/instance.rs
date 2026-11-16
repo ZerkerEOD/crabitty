@@ -555,6 +555,9 @@ pub struct ProcessState {
 struct ProcessInner {
     config: ConfigService,
     ui: Mutex<ProcessUi>,
+    /// The plugin host, once the shell started it after the first frame
+    /// (`docs/specs/plugins.md` 9.1). Used on the UI thread only.
+    plugins: Mutex<Option<Box<dyn crate::plugins::PluginBridge>>>,
 }
 
 /// The mutable part of [`ProcessState`], used on the UI thread.
@@ -614,6 +617,24 @@ impl ProcessState {
 
     pub(crate) fn with<R>(&self, f: impl FnOnce(&mut ProcessUi) -> R) -> R {
         f(&mut lock(&self.inner.ui))
+    }
+
+    /// Installs the plugin host (the shell, after the first frame). The
+    /// previous one, if any, is shut down.
+    pub fn set_plugin_bridge(&self, bridge: Box<dyn crate::plugins::PluginBridge>) {
+        let old = lock(&self.inner.plugins).replace(bridge);
+        if let Some(mut old) = old {
+            old.shutdown();
+        }
+    }
+
+    /// Runs `f` with the plugin host, if one is installed. The UI thread
+    /// only; every bridge method returns at once.
+    pub fn with_plugin_bridge<R>(
+        &self,
+        f: impl FnOnce(&mut dyn crate::plugins::PluginBridge) -> R,
+    ) -> Option<R> {
+        lock(&self.inner.plugins).as_mut().map(|b| f(b.as_mut()))
     }
 
     /// The window, tab and pane of a shown notification.

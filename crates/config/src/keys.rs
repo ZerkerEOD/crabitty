@@ -258,6 +258,19 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("links.confirm", Kind::Enum(&["non_web", "always", "never"])),
     ("instance.mode", Kind::Enum(&["single", "multiple"])),
     ("instance.open", Kind::Enum(&["window", "tab"])),
+    ("plugins.enabled", Bool),
+    ("plugins.allow_untrusted", Bool),
+    ("plugins.disabled", StrList),
+    ("plugins.developer_mode", Bool),
+    ("plugins.registry_url", Str),
+    ("plugins.memory_limit_mb", Int { min: 8, max: 1024 }),
+    (
+        "plugins.call_timeout_ms",
+        Int {
+            min: 50,
+            max: 10_000,
+        },
+    ),
     ("keybinds", Keybinds),
 ];
 

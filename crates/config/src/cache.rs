@@ -31,7 +31,7 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"HMTYCF01";
 
 /// Bumped whenever the snapshot encoding changes (independently of the
 /// schema version).
-pub const SNAPSHOT_VERSION: u32 = 2;
+pub const SNAPSHOT_VERSION: u32 = 3;
 
 /// Snapshots larger than this are not decoded.
 const MAX_SNAPSHOT_BYTES: usize = 4 << 20;

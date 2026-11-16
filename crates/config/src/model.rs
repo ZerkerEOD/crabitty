@@ -80,6 +80,8 @@ pub struct Config {
     pub links: Links,
     /// Single-instance mode. Phase 3.
     pub instance: Instance,
+    /// Plugins (`docs/specs/plugins.md` section 9.3). Phase 4.
+    pub plugins: Plugins,
     /// Key chords to actions, for example `"ctrl+shift+c" = "copy"` or
     /// `"ctrl+alt+1" = "new_tab:Ubuntu"`. Merged over the built-in defaults;
     /// `"none"` removes a default binding.
@@ -110,6 +112,7 @@ impl Default for Config {
             notifications: Notifications::default(),
             links: Links::default(),
             instance: Instance::default(),
+            plugins: Plugins::default(),
             keybinds: BTreeMap::new(),
         }
     }
@@ -1003,4 +1006,48 @@ pub struct Instance {
     pub mode: InstanceMode,
     /// What a second launch opens.
     pub open: InstanceOpen,
+}
+
+/// `[plugins]` (`docs/specs/plugins.md` section 9.3). Every key is live:
+/// enabling, disabling and the trust switch apply at once; the limits apply
+/// the next time a plugin activates.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Plugins {
+    /// Load plugins at all. `false` runs no plugin code, bundled ones
+    /// included; their contributions disappear.
+    pub enabled: bool,
+    /// Allow plugins without an endorsed signature ("untrusted": unsigned
+    /// or signed by a key the project has not endorsed). `false` blocks
+    /// installing them and disables installed ones.
+    pub allow_untrusted: bool,
+    /// Ids of installed plugins that are switched off.
+    pub disabled: Vec<String>,
+    /// Developer mode: load unpacked plugins from directories added with
+    /// `+plugin dev`, and reload them when their files change.
+    pub developer_mode: bool,
+    /// Base URL of the plugin registry (`https://...`). Empty: no registry,
+    /// and no network request is ever made for plugins.
+    pub registry_url: String,
+    /// Memory limit per plugin, in MiB.
+    #[schemars(range(min = 8, max = 1024))]
+    pub memory_limit_mb: u32,
+    /// Longest a plugin may run for one call before it is stopped, in
+    /// milliseconds.
+    #[schemars(range(min = 50, max = 10000))]
+    pub call_timeout_ms: u32,
+}
+
+impl Default for Plugins {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            allow_untrusted: true,
+            disabled: Vec::new(),
+            developer_mode: false,
+            registry_url: String::new(),
+            memory_limit_mb: 64,
+            call_timeout_ms: 1000,
+        }
+    }
 }

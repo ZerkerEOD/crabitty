@@ -248,3 +248,25 @@ confirm = "non_web"
 mode = "single"
 # What a second launch opens: "window" or "tab". (live)
 open = "window"
+
+[plugins]
+# Load plugins at all; false runs no plugin code, bundled ones included.
+# (live)
+enabled = true
+# Allow plugins without an endorsed signature (unsigned, or signed by a key
+# the project has not endorsed). false blocks installing them and disables
+# installed ones. (live)
+allow_untrusted = true
+# Ids of installed plugins that are switched off. (live)
+disabled = []
+# Load unpacked plugins added with `+plugin dev` and reload them when their
+# files change. (live)
+developer_mode = false
+# Base URL of the plugin registry. Empty: no registry, and no network
+# request is ever made for plugins. (live)
+registry_url = ""
+# Memory limit per plugin, in MiB (8 to 1024). (live: next activation)
+memory_limit_mb = 64
+# Longest one plugin call may run before the plugin is stopped, in
+# milliseconds (50 to 10000). (live: next activation)
+call_timeout_ms = 1000

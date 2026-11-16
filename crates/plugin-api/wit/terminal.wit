@@ -1,0 +1,120 @@
+package hermitty:plugin@1.0.0-draft.1;
+
+/// Panes, tabs and windows: what is open, reading and writing a pane, opening
+/// new tabs and splits (spec 6.4). Raw PTY bytes are never exposed.
+interface terminal {
+    use types.{error, pane-id, tab-id, window-id};
+
+    /// What a plugin may know about a pane.
+    record pane-info {
+        id: pane-id,
+        tab: tab-id,
+        window: window-id,
+        /// The tab title as shown (program-supplied text: untrusted).
+        title: string,
+        /// OSC 7 working directory as reported (untrusted), if any.
+        cwd: option<string>,
+        /// Basename of the foreground process executable, if the platform tells.
+        foreground: option<string>,
+        /// The profile the pane was opened with.
+        profile: option<string>,
+        rows: u16,
+        cols: u16,
+        /// The pane has keyboard focus in the focused window.
+        focused: bool,
+        /// Shell integration (OSC 133) is active in this pane.
+        integrated: bool,
+        /// The pane was opened by this plugin (`open`).
+        opened-by-caller: bool,
+    }
+
+    /// Every open pane, in window, tab and split order.
+    /// Capability: `terminal.info`.
+    list-panes: func() -> result<list<pane-info>, error>;
+
+    /// One pane. Capability: `terminal.info`.
+    pane: func(id: pane-id) -> result<pane-info, error>;
+
+    /// The text of `count` rows of a pane, starting `start` rows above the
+    /// bottom of the screen (0 = the last screen row; larger values reach into
+    /// scrollback). Wrapped rows are joined; at most 1000 rows and 1 MiB per
+    /// call. Capability: `scrollback.read` (high risk: shown with an indicator
+    /// while in use).
+    read-rows: func(pane: pane-id, start: u32, count: u32) -> result<list<string>, error>;
+
+    /// How `send-text` delivers text.
+    enum send-mode {
+        /// As a paste: bracketed when the program enabled it; the paste
+        /// confirmation policy applies.
+        paste,
+        /// As typed text, passed literally (no shell, no key translation).
+        typed,
+    }
+
+    /// Writes text to a pane's program. Capability: `pty.write` (high risk:
+    /// indicator; limited to panes this plugin opened unless the user granted
+    /// `pty.write:any`). At most 64 KiB per call.
+    send-text: func(pane: pane-id, text: string, mode: send-mode) -> result<_, error>;
+
+    /// Where `open` puts the new pane.
+    enum placement {
+        new-tab,
+        split-right,
+        split-down,
+        new-window,
+    }
+
+    /// A pane to open.
+    record open-request {
+        /// A profile name: a user profile, a detected `auto:` profile or one
+        /// this plugin contributed (`profiles`).
+        profile: option<string>,
+        /// Explicit program and arguments. Never run through a shell. Only
+        /// executables on the manifest's `pane.open:<names>` list.
+        argv: option<list<string>>,
+        /// Starting directory (absolute); the profile's or the inherited one otherwise.
+        cwd: option<string>,
+        placement: placement,
+        /// Target window; the most recently focused one otherwise.
+        window: option<window-id>,
+    }
+
+    /// Opens a tab, split or window. Capability: `pane.open` (with `argv`:
+    /// `pane.open:<executable>` for that executable's basename).
+    open: func(request: open-request) -> result<pane-id, error>;
+
+    /// Focuses a pane (raises its window, selects its tab).
+    /// Capability: `terminal.info`.
+    focus: func(pane: pane-id) -> result<_, error>;
+}
+
+/// Profiles this plugin contributes (the SSH manager's hosts). They appear in
+/// the new-tab menu and the palette and resolve like user profiles
+/// (daily-driver spec 20, `ProfileProvider`). Names are shown as
+/// `<plugin title>: <name>` and addressed as `<plugin-id>/<name>`.
+interface profiles {
+    use types.{error, key-value};
+
+    /// One contributed profile.
+    record profile {
+        /// 1 to 64 characters, no `/`, no control characters.
+        name: string,
+        /// Program and arguments, never run through a shell. The executable's
+        /// basename must be on the manifest's `pane.open:<names>` list.
+        argv: list<string>,
+        /// Starting directory; inherited otherwise.
+        cwd: option<string>,
+        /// Extra environment (names `[A-Z0-9_]`, at most 32 entries).
+        env: list<key-value>,
+        /// Keywords for the palette (tags, groups).
+        keywords: string,
+        /// A theme name for tabs of this profile.
+        theme: option<string>,
+    }
+
+    /// Replaces every profile this plugin contributes (at most 1000). The host
+    /// keeps the last list in the manifest index cache, so the profiles exist
+    /// before the plugin activates in a later session.
+    /// Capability: `profiles` and `pane.open:<executable>` for each argv.
+    set-profiles: func(profiles: list<profile>) -> result<_, error>;
+}

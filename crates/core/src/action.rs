@@ -52,6 +52,9 @@ pub enum Category {
     Search,
     /// Palette, settings, about, terminfo, theme import.
     App,
+    /// Contributed by a plugin (Phase 4, `docs/specs/plugins.md` 9.1);
+    /// the palette shows the plugin's name in this column.
+    Plugin,
 }
 
 /// What argument a built-in action takes after the colon.
@@ -381,6 +384,7 @@ impl Category {
             Self::Window => "Window",
             Self::Search => "Search",
             Self::App => "App",
+            Self::Plugin => "Plugin",
         }
     }
 }
@@ -530,6 +534,10 @@ impl RecentActions {
 #[derive(Clone, Debug, Default)]
 pub struct ActionRegistry {
     dynamic: Vec<Entry>,
+    /// Plugin contributions (Phase 4): declared actions as stubs from the
+    /// manifest index, and plugins' dynamic palette entries. Kept apart
+    /// from `dynamic` so a profile or theme refresh never drops them.
+    plugin: Vec<Entry>,
 }
 
 /// Palette-only entries that open a palette mode.
@@ -560,6 +568,23 @@ impl ActionRegistry {
         &self.dynamic
     }
 
+    /// Replaces the plugin entries (`docs/specs/plugins.md` 9.1): one per
+    /// declared action of every enabled plugin (from the manifest index,
+    /// before the plugin activates) and the plugins' dynamic palette
+    /// entries. Only namespaced ids are kept; anything else is dropped, so
+    /// a plugin can never shadow a built-in.
+    pub fn set_plugin_entries(&mut self, entries: Vec<Entry>) {
+        self.plugin = entries
+            .into_iter()
+            .filter(|e| e.action.is_namespaced())
+            .collect();
+    }
+
+    /// The plugin entries.
+    pub fn plugin_entries(&self) -> &[Entry] {
+        &self.plugin
+    }
+
     /// Whether `action` names a built-in or a registered entry and its
     /// argument fits ([`resolve`](Self::resolve) without the value).
     pub fn check(&self, action: &ActionRef) -> Result<(), ActionError> {
@@ -578,7 +603,12 @@ impl ActionRegistry {
         let id = action.id();
         let arg = action.arg();
         if action.is_namespaced() {
-            return if self.dynamic.iter().any(|e| e.action.id() == id) {
+            return if self
+                .dynamic
+                .iter()
+                .chain(&self.plugin)
+                .any(|e| e.action.id() == id)
+            {
                 Ok(ActionArg::Plugin(arg.map(str::to_owned)))
             } else {
                 Err(ActionError::Unknown(id.to_owned()))
@@ -671,6 +701,7 @@ impl ActionRegistry {
     pub fn entries(&self) -> Vec<Entry> {
         let mut out = Self::builtin_entries();
         out.extend(self.dynamic.iter().cloned());
+        out.extend(self.plugin.iter().cloned());
         out
     }
 

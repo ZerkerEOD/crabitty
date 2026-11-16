@@ -13,7 +13,13 @@
 //! `first_content_presented`, `font_discovery_done`, `config_watch_started`;
 //! Phase 3 (`docs/specs/daily-driver.md` 19.1, all after the first frame):
 //! `ipc_listening`, `ipc_request_received`, `window_mapped`,
-//! `profiles_detected`, `themes_listed`.
+//! `profiles_detected`, `themes_listed`; Phase 4 (`docs/specs/plugins.md`
+//! 4.1 and 13.1, all after the first frame): `plugin_index_loaded`,
+//! `plugin_runtime_ready`, `plugin_activated` (field `plugin`).
+//!
+//! [`first_frame_presented`] tells, without tracing enabled, whether a
+//! window of this process has presented its first frame: the plugin host
+//! refuses to start before that (plugins spec 4.1).
 //!
 //! Late marks: a mark recorded after [`finish`] wrote the trace is
 //! appended to the same sink as one more `mark` line at once (at most
@@ -41,6 +47,7 @@
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -184,6 +191,27 @@ fn write_sink(sink: &TraceSink, text: &[u8], append: bool) {
     }
 }
 
+/// Set when the first `first_frame_presented` mark is recorded, whether or
+/// not tracing is enabled.
+static FIRST_FRAME: AtomicBool = AtomicBool::new(false);
+
+/// The mark the shells record when a window presented its first frame.
+pub const FIRST_FRAME_MARK: &str = "first_frame_presented";
+
+fn note(name: &str) {
+    if name == FIRST_FRAME_MARK {
+        FIRST_FRAME.store(true, Ordering::Release);
+    }
+}
+
+/// Whether a window of this process has presented its first frame (a
+/// `first_frame_presented` mark was recorded through [`mark`],
+/// [`mark_instant`] or [`mark_at`]). Work that must never run before the
+/// first frame checks this (the plugin host: `docs/specs/plugins.md` 4.1).
+pub fn first_frame_presented() -> bool {
+    FIRST_FRAME.load(Ordering::Acquire)
+}
+
 /// Records a mark now, from any thread. No-op when tracing is off.
 pub fn mark(name: &'static str) {
     mark_instant(name, Instant::now(), &[]);
@@ -197,6 +225,7 @@ pub fn mark_with(name: &'static str, fields: &[Field]) {
 /// Records a mark taken earlier (for example `main` before the command
 /// line was parsed).
 pub fn mark_instant(name: &'static str, at: Instant, fields: &[Field]) {
+    note(name);
     record(
         Mark {
             name,
@@ -224,6 +253,7 @@ pub fn mark_once(name: &'static str) {
 /// the trace clock, with the source named (`wp_presentation`, `dxgi`,
 /// `swap` when no feedback exists).
 pub fn mark_at(name: &'static str, t_ns: u64, source: &'static str) {
+    note(name);
     record(
         Mark {
             name,

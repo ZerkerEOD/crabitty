@@ -88,6 +88,13 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("links.confirm", "\"always\""),
     ("instance.mode", "\"multiple\""),
     ("instance.open", "\"tab\""),
+    ("plugins.enabled", "false"),
+    ("plugins.allow_untrusted", "false"),
+    ("plugins.disabled", "[\"dev.example.x\"]"),
+    ("plugins.developer_mode", "true"),
+    ("plugins.registry_url", "\"https://plugins.example\""),
+    ("plugins.memory_limit_mb", "128"),
+    ("plugins.call_timeout_ms", "500"),
     ("keybinds", "{ \"ctrl+q\" = \"copy\" }"),
 ];
 
@@ -112,6 +119,7 @@ fn section_of(path: &str) -> Section {
         "notifications" => Section::Notifications,
         "links" => Section::Links,
         "instance" => Section::Instance,
+        "plugins" => Section::Plugins,
         other => panic!("no section for {other}"),
     }
 }

@@ -47,6 +47,7 @@ fn main() -> ExitCode {
         }
         Invocation::ImportTheme(t) => return hermitty_launch::import_theme(&t),
         Invocation::Terminfo => return hermitty_launch::print_terminfo(),
+        Invocation::Plugin(args) => return hermitty_launch::run_plugin_tool(&args),
         Invocation::Run(options) => options,
     };
     if let Some(sink) = options.startup_trace.clone() {

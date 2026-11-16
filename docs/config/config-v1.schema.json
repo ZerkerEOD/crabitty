@@ -754,6 +754,56 @@
         }
       ]
     },
+    "Plugins": {
+      "description": "`[plugins]` (`docs/specs/plugins.md` section 9.3). Every key is live:\nenabling, disabling and the trust switch apply at once; the limits apply\nthe next time a plugin activates.",
+      "properties": {
+        "allow_untrusted": {
+          "default": true,
+          "description": "Allow plugins without an endorsed signature (\"untrusted\": unsigned\nor signed by a key the project has not endorsed). `false` blocks\ninstalling them and disables installed ones.",
+          "type": "boolean"
+        },
+        "call_timeout_ms": {
+          "default": 1000,
+          "description": "Longest a plugin may run for one call before it is stopped, in\nmilliseconds.",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 50,
+          "type": "integer"
+        },
+        "developer_mode": {
+          "default": false,
+          "description": "Developer mode: load unpacked plugins from directories added with\n`+plugin dev`, and reload them when their files change.",
+          "type": "boolean"
+        },
+        "disabled": {
+          "default": [],
+          "description": "Ids of installed plugins that are switched off.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Load plugins at all. `false` runs no plugin code, bundled ones\nincluded; their contributions disappear.",
+          "type": "boolean"
+        },
+        "memory_limit_mb": {
+          "default": 64,
+          "description": "Memory limit per plugin, in MiB.",
+          "format": "uint32",
+          "maximum": 1024,
+          "minimum": 8,
+          "type": "integer"
+        },
+        "registry_url": {
+          "default": "",
+          "description": "Base URL of the plugin registry (`https://...`). Empty: no registry,\nand no network request is ever made for plugins.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "Profile": {
       "description": "`[profile.NAME]`: overrides applied, as one more config layer, to the\ntabs and windows the profile opens (spec 5.4 \"profile\" layer;\ndaily-driver spec section 8). Every field is optional and flat, so a\nprofile changes exactly the keys it sets and nothing falls back to a\ndefault ([`crate::profile::resolve`]).",
       "properties": {
@@ -1349,6 +1399,19 @@
         "when": "unfocused"
       },
       "description": "Local desktop notifications. Phase 3."
+    },
+    "plugins": {
+      "$ref": "#/$defs/Plugins",
+      "default": {
+        "allow_untrusted": true,
+        "call_timeout_ms": 1000,
+        "developer_mode": false,
+        "disabled": [],
+        "enabled": true,
+        "memory_limit_mb": 64,
+        "registry_url": ""
+      },
+      "description": "Plugins (`docs/specs/plugins.md` section 9.3). Phase 4."
     },
     "profile": {
       "additionalProperties": {

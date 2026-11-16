@@ -5,11 +5,11 @@ future_key = "kept"
 size = 11.0
 weight = "bold" # unknown key in a known section
 
-[plugins]
+[future_section]
 enabled = ["a", "b"]
 
-[[plugins.list]]
+[[future_section.list]]
 name = "first"
 
-[[plugins.list]]
+[[future_section.list]]
 name = "second"

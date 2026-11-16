@@ -1,0 +1,14 @@
+//! The audit-log service process (plugins spec 12.2), started by the plugin
+//! host through the sandbox launcher; not meant to be run by hand.
+//!
+//! Skeleton: exits with status 2.
+
+#![forbid(unsafe_code)]
+
+fn main() -> std::process::ExitCode {
+    eprintln!(
+        "audit-log: service plugin (RPC protocol {}); started by the plugin host, not implemented yet",
+        hermitty_plugin_rpc::PROTOCOL_VERSION
+    );
+    std::process::ExitCode::from(2)
+}

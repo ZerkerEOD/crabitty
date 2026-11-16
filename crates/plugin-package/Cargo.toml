@@ -1,0 +1,29 @@
+[package]
+name = "hermitty-plugin-package"
+description = "Plugin packages and trust (docs/specs/plugins.md section 7): signature verification (minisign format, Ed25519), the signed statement, publisher keys, rollback protection, the lock file, capability grants and the install store. No network and no WebAssembly runtime."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
+# Minisign signature verification (Ed25519 over BLAKE2b-512, trusted
+# comment covered by the global signature). MIT, no dependencies.
+minisign-verify = "0.3.0"
+semver = { version = "1.0.28", features = ["serde"] }
+serde.workspace = true
+# Writing the lock file and grants needs the serialiser.
+toml = { workspace = true, features = ["display"] }
+
+[dev-dependencies]
+# Test-only signing, to produce signatures and tampered variants without
+# the minisign tool (spec 14.5). BSD-3-Clause; MIT OR Apache-2.0.
+ed25519-dalek = "3.0.0"
+blake2 = "0.11.0"
+
+[lints]
+workspace = true
