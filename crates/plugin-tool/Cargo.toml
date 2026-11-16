@@ -59,6 +59,9 @@ libc = "0.2.191"
 [dev-dependencies]
 # The layout test starts the GUI's plugin host over what the tool installed.
 hermitty-core = { version = "0.0.0", path = "../core" }
+# The registry-install test hashes the archives it publishes (already in
+# the graph through the package crate).
+sha2 = "0.11.1"
 
 [lints]
 workspace = true

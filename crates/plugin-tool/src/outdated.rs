@@ -14,7 +14,8 @@ use crate::registry_env;
 /// Largest lock file read.
 const MAX_LOCK_BYTES: u64 = 1 << 20;
 
-fn installed() -> Result<Vec<(PluginId, semver::Version)>, String> {
+/// The plugins pinned in `plugins.lock`.
+pub(crate) fn installed() -> Result<Vec<(PluginId, semver::Version)>, String> {
     let Some(dir) = registry_env::config_dir() else {
         return Ok(Vec::new());
     };

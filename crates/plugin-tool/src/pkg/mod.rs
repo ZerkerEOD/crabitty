@@ -21,11 +21,13 @@ mod pack;
 mod remove;
 mod sign;
 mod sync;
+mod update;
 
 /// Runs a package subcommand; `None` when `cmd` is not one.
 pub fn dispatch(cmd: &str, args: &[String]) -> Option<ExitCode> {
     let r = match cmd {
         "install" => install::run(args),
+        "update" => update::run(args),
         "remove" => remove::run(args),
         "enable" => enable::run(args, true),
         "disable" => enable::run(args, false),
