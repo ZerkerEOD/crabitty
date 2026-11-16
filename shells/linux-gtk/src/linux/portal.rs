@@ -36,7 +36,13 @@ pub(crate) fn scheme_of(v: &glib::Variant) -> Option<u32> {
         if let Some(u) = v.get::<u32>() {
             return Some(u);
         }
-        v = v.as_variant().or_else(|| v.try_child_value(0))?;
+        v = if v.is_type(glib::VariantTy::VARIANT) {
+            v.as_variant()?
+        } else if v.is_container() {
+            v.try_child_value(0)?
+        } else {
+            return None;
+        };
     }
     None
 }

@@ -858,8 +858,14 @@ pub(crate) async fn notify_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) 
     wait(patient(5), || tabs(&shell) == 2).await;
     let policy = wait(patient(8), || has_event(&shell, "notification")).await;
     say(&lines, "notified", policy);
-    // The fake service clicks it; the pane of tab 1 gets focus.
-    let focused = wait(patient(8), || {
+    // The fake service clicks it; the pane of tab 1 gets focus. Without
+    // a server nothing clicks.
+    let limit = if std::env::var_os("SMOKE_NO_SERVER").is_some() {
+        Duration::from_millis(500)
+    } else {
+        patient(8)
+    };
+    let focused = wait(limit, || {
         let pane = shell.with_term(|t, _| t.focused_pane());
         pane.is_some() && pane == first_pane && active(&shell) == 0
     })

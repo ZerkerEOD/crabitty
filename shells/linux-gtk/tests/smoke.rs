@@ -735,6 +735,16 @@ impl PrivateBus {
     fn start(name: &str, with_fake: bool) -> Self {
         let dir = scratch(&format!("bus-{name}"));
         let socket = dir.join("bus");
+        // A socket address holds at most 107 bytes; a long temporary
+        // directory gets an abstract socket with a unique name instead.
+        let listen = if socket.as_os_str().len() < 100 {
+            format!("unix:path={}", socket.display())
+        } else {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            format!("unix:abstract=smoke-bus-{}-{name}-{nanos}", std::process::id())
+        };
         let config = dir.join("bus.conf");
         std::fs::write(
             &config,
@@ -743,7 +753,7 @@ impl PrivateBus {
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig>
   <type>session</type>
-  <listen>unix:path={}</listen>
+  <listen>{}</listen>
   <auth>EXTERNAL</auth>
   <policy context="default">
     <allow send_destination="*" eavesdrop="true"/>
@@ -752,7 +762,7 @@ impl PrivateBus {
   </policy>
 </busconfig>
 "#,
-                socket.display()
+                listen
             ),
         )
         .expect("bus config");
@@ -923,6 +933,7 @@ fn notifications_fail_quietly_without_a_server_under_xvfb() {
     ] {
         let mut env = x11_env();
         env.push(("SMOKE_SCENARIO", "notify".into()));
+        env.push(("SMOKE_NO_SERVER", "1".into()));
         env.push(("DBUS_SESSION_BUS_ADDRESS", address));
         let run = run_child(name, XVFB, &env);
         check_common(&run);
