@@ -319,33 +319,47 @@ impl Tray {
     }
 }
 
-/// The last `rows` non-blank rows at or above the cursor (spec 4.2):
+/// The last `rows` non-blank lines at or above the cursor (spec 4.2):
 /// active area first, then the newest scrollback, at most
-/// [`PREVIEW_SCAN_ROWS`] rows examined, oldest first in the result; each
-/// line without trailing blanks and control characters, cut at
-/// [`PREVIEW_LINE_MAX_CHARS`]. On the alternate screen the same walk stays
-/// inside the screen. Call under the pane's lock.
+/// [`PREVIEW_SCAN_ROWS`] rows examined, oldest first in the result. Rows a
+/// soft wrap joined are one line (so a wrapped command line does not show
+/// its tail as a line of its own); each line without trailing blanks and
+/// control characters, cut at [`PREVIEW_LINE_MAX_CHARS`]. On the alternate
+/// screen the same walk stays inside the screen. Call under the pane's
+/// lock.
 pub fn preview_lines(t: &Terminal, rows: usize) -> Vec<String> {
     let g = t.grid();
     let cursor = g.active_row_id(t.cursor().row).0;
     let oldest = g.oldest_row_id().0;
     let stop = cursor.saturating_sub(PREVIEW_SCAN_ROWS - 1).max(oldest);
     let mut out = Vec::with_capacity(rows);
+    // The rows of the logical line being assembled, bottom up.
+    let mut tail = String::new();
     let mut r = cursor;
     loop {
         if out.len() >= rows {
             break;
         }
-        if let Some(row) = g.row_by_id(RowId(r)) {
-            let text: String = row
-                .text()
+        let text = g
+            .row_by_id(RowId(r))
+            .map(|row| row.text())
+            .unwrap_or_default();
+        // The row above wraps into this one: keep collecting.
+        let continued = r > stop
+            && g.row_by_id(RowId(r - 1))
+                .is_some_and(|above| above.wrapped());
+        if continued {
+            tail.insert_str(0, &text);
+        } else {
+            let line: String = format!("{text}{tail}")
                 .trim_end()
                 .chars()
                 .filter(|c| !c.is_control())
                 .take(PREVIEW_LINE_MAX_CHARS)
                 .collect();
-            if !text.trim().is_empty() {
-                out.push(text);
+            tail.clear();
+            if !line.trim().is_empty() {
+                out.push(line);
             }
         }
         if r <= stop {
@@ -618,6 +632,12 @@ mod tests {
         assert_eq!(preview_lines(&t, 1), ["line 6"]);
         t.advance(b"\r\n\r\npartial\x1b[31m red");
         assert_eq!(preview_lines(&t, 2), ["line 6", "partial red"]);
+        // A soft-wrapped line is one preview line, not its tail.
+        t.advance(b"\r\n0123456789abcdefghijKLMNO\r\n");
+        assert_eq!(
+            preview_lines(&t, 2),
+            ["partial red", "0123456789abcdefghijKLMNO"]
+        );
         // Long lines are cut.
         let mut wide = Terminal::new(Config {
             size: Size::new(400, 2),

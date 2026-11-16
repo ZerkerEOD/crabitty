@@ -1357,6 +1357,68 @@ fn plugin_ui_under_headless_cage() {
     check_plugins(&run);
 }
 
+/// The background-task scenario's checks (`docs/specs/background-tasks.md`
+/// sections 3 to 6): park by chord, a live preview, work in the new shell,
+/// the exit notice, the picker with two tasks, a zoomed pane, a split
+/// restore, the close confirmation.
+fn check_park(run: &Run) {
+    check_common(run);
+    assert_eq!(run.want("prompt"), "true");
+    assert_eq!(run.want("parked_by_chord"), "true true");
+    let preview = run.want("preview_updates");
+    assert!(preview.starts_with("true "), "{preview}");
+    assert!(preview.contains("tick"), "{preview}");
+    assert_eq!(run.want("new_shell_works"), "true");
+    let notice = run.want("exit_notice");
+    assert!(notice.starts_with("true "), "{notice}");
+    assert_eq!(run.want("two_parked"), "true");
+    let picker = run.want("picker_restore");
+    assert!(
+        picker.starts_with("open=true rows=8 restored=true parked=2"),
+        "{picker}"
+    );
+    assert_eq!(
+        run.want("zoomed_park"),
+        "zoomed_before=true stays_zoomed=true on_replacement=true"
+    );
+    assert_eq!(run.want("restore_split"), "ok panes=true unzoomed=true");
+    let confirm = run.want("close_confirmation");
+    assert!(
+        confirm.starts_with("asked=true named=true cancel=true"),
+        "{confirm}"
+    );
+    for name in [
+        "park_running_dark",
+        "park_ended_dark",
+        "park_two_light",
+        "park_split_dark",
+    ] {
+        run.frame_ok(name);
+    }
+}
+
+#[test]
+fn parked_panes_under_xvfb() {
+    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "sh", "sleep"]) {
+        return;
+    }
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "park".into()));
+    let run = run_child("park-x11", XVFB, &env);
+    check_park(&run);
+}
+
+#[test]
+fn parked_panes_under_headless_cage() {
+    if skip_unless(&["cage", "sh", "sleep"]) {
+        return;
+    }
+    let mut env = wayland_env();
+    env.push(("SMOKE_SCENARIO", "park".into()));
+    let run = run_child("park-wayland", CAGE, &env);
+    check_park(&run);
+}
+
 /// The plugin tool next to this test binary's target directory.
 fn plugin_tool() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;

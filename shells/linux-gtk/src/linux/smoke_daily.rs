@@ -117,7 +117,7 @@ async fn click(
 }
 
 /// A chord: `xdotool key <x>` on X11, the core key on Wayland.
-async fn keys(shell: &Rc<Shell>, plan: &Plan, x: &str, key: Key, mods: Modifiers) {
+pub(super) async fn keys(shell: &Rc<Shell>, plan: &Plan, x: &str, key: Key, mods: Modifiers) {
     if plan.wayland {
         key_event(shell, key, mods, "");
     } else {
@@ -126,12 +126,12 @@ async fn keys(shell: &Rc<Shell>, plan: &Plan, x: &str, key: Key, mods: Modifiers
     sleep(200).await;
 }
 
-fn ctrl_shift() -> Modifiers {
+pub(super) fn ctrl_shift() -> Modifiers {
     Modifiers(Modifiers::CTRL.0 | Modifiers::SHIFT.0)
 }
 
 /// Typed text without Return.
-async fn type_text(shell: &Rc<Shell>, plan: &Plan, text: &str) {
+pub(super) async fn type_text(shell: &Rc<Shell>, plan: &Plan, text: &str) {
     if plan.wayland {
         for ch in text.chars() {
             key_event(shell, Key::Char(ch), Modifiers::NONE, &ch.to_string());
@@ -142,7 +142,7 @@ async fn type_text(shell: &Rc<Shell>, plan: &Plan, text: &str) {
     sleep(150).await;
 }
 
-async fn enter(shell: &Rc<Shell>, plan: &Plan) {
+pub(super) async fn enter(shell: &Rc<Shell>, plan: &Plan) {
     keys(
         shell,
         plan,
@@ -153,7 +153,7 @@ async fn enter(shell: &Rc<Shell>, plan: &Plan) {
     .await;
 }
 
-async fn escape(shell: &Rc<Shell>, plan: &Plan) {
+pub(super) async fn escape(shell: &Rc<Shell>, plan: &Plan) {
     keys(
         shell,
         plan,
@@ -175,7 +175,7 @@ fn tabs(shell: &Rc<Shell>) -> usize {
     shell.with_term(|t, _| t.tabs().len()).unwrap_or(0)
 }
 
-fn panes(shell: &Rc<Shell>) -> usize {
+pub(super) fn panes(shell: &Rc<Shell>) -> usize {
     shell.with_term(|t, _| t.layout().panes.len()).unwrap_or(0)
 }
 
@@ -188,15 +188,15 @@ fn active(shell: &Rc<Shell>) -> usize {
         .unwrap_or(usize::MAX)
 }
 
-fn events(shell: &Rc<Shell>) -> Vec<String> {
+pub(super) fn events(shell: &Rc<Shell>) -> Vec<String> {
     shell.events.borrow().clone()
 }
 
-fn has_event(shell: &Rc<Shell>, prefix: &str) -> bool {
+pub(super) fn has_event(shell: &Rc<Shell>, prefix: &str) -> bool {
     shell.events.borrow().iter().any(|e| e.starts_with(prefix))
 }
 
-fn clear_events(shell: &Rc<Shell>) {
+pub(super) fn clear_events(shell: &Rc<Shell>) {
     shell.events.borrow_mut().clear();
 }
 
@@ -240,7 +240,7 @@ fn area_alpha(shell: &Rc<Shell>) -> Option<u8> {
 }
 
 /// The toplevels that are not terminal windows (dialogs).
-fn dialogs(shell: &Rc<Shell>) -> Vec<gtk4::Window> {
+pub(super) fn dialogs(shell: &Rc<Shell>) -> Vec<gtk4::Window> {
     let ours: Vec<gtk4::Window> = shell
         .app()
         .map(|a| a.shells().iter().map(|s| s.window.clone()).collect())
@@ -268,7 +268,7 @@ fn find_button(w: &gtk4::Widget, label: &str) -> Option<gtk4::Button> {
     None
 }
 
-fn labels(w: &gtk4::Widget, out: &mut Vec<String>) {
+pub(super) fn labels(w: &gtk4::Widget, out: &mut Vec<String>) {
     if let Some(l) = w.downcast_ref::<gtk4::Label>() {
         out.push(l.text().to_string());
     }
@@ -280,7 +280,7 @@ fn labels(w: &gtk4::Widget, out: &mut Vec<String>) {
 }
 
 /// Answers the open confirmation dialog with the button labelled `label`.
-async fn answer_dialog(shell: &Rc<Shell>, label: &str) -> bool {
+pub(super) async fn answer_dialog(shell: &Rc<Shell>, label: &str) -> bool {
     let found = wait(patient(3), || !dialogs(shell).is_empty()).await;
     if !found {
         return false;

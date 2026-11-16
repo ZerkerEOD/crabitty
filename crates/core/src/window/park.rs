@@ -959,7 +959,7 @@ impl TerminalWindow {
                 ("restore_parked", "Restore here"),
                 ("restore_parked_split", "Restore in a split"),
                 ("restore_parked_tab", "Restore in a new tab"),
-                ("dismiss_parked", "Dismiss"),
+                ("dismiss_parked", "Unpark and close"),
             ] {
                 let Ok(action) = ActionRef::parse(&format!("{id}:id={k}")) else {
                     continue;
