@@ -1318,10 +1318,17 @@ impl TerminalWindow {
                 )],
             );
         }
+        // Image textures over the per-frame upload budget wait for the next
+        // frame (inline-images spec 8.4): ask for one at once.
+        let wake_at = if self.renderer.stats().image_uploads_deferred > 0 {
+            Some(outcome.wake_at.map_or(now, |w| w.min(now)))
+        } else {
+            outcome.wake_at
+        };
         Ok(RenderReport {
             drew: outcome.changed,
             first_content,
-            wake_at: outcome.wake_at,
+            wake_at,
         })
     }
 
