@@ -23,16 +23,16 @@ fn start() -> BridgeStart {
 }
 
 fn host() -> PluginHost {
-    PluginHost::new(HostOptions {
-        layout: Layout {
+    PluginHost::new(HostOptions::new(
+        Layout {
             data: "/nonexistent/d".into(),
             state: "/nonexistent/s".into(),
             cache: "/nonexistent/c".into(),
             config: "/nonexistent/cfg".into(),
             bundled: None,
         },
-        config: hermitty_config::model::Plugins::default(),
-    })
+        hermitty_config::model::Plugins::default(),
+    ))
 }
 
 #[test]

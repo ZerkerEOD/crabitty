@@ -1,0 +1,333 @@
+//! State shared between the host thread, the plugin workers and the UI
+//! thread's [`crate::PluginHost`].
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use hermitty_core::plugins::{PaneAccess, PluginRequest};
+use hermitty_plugin_api::{Manifest, TrustLevel};
+use hermitty_plugin_package::store::Layout;
+
+use crate::bindings::plugin::hermitty::plugin::events::Event;
+use crate::caps::GrantSet;
+use crate::events::EventQueue;
+use crate::hostloop::HostMsg;
+use crate::limits::{RateLimiter, UI_CALLS_PER_SECOND};
+use crate::net::InFlight;
+use crate::pluginlog::PluginLog;
+use crate::runtime::Limits;
+use crate::seams::{
+    CapabilityLog, ClipboardSource, Compiler, DefaultSettings, NetTransport, NoCapabilityLog,
+    NoClipboard, NoCompiler, NoSecrets, Resolver, SecretStore, SettingsSource, SystemResolver,
+    ToolCompiler, UnavailableTransport,
+};
+use crate::storage::Storage;
+use crate::worker::WorkerMsg;
+
+/// Locks a mutex, recovering from poisoning (a panicking plugin call must
+/// not take the host down with it).
+pub fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What the host uses from the rest of the application (see
+/// [`crate::seams`]). Every field has a safe default.
+#[derive(Clone)]
+pub struct HostServices {
+    /// Capability-use log.
+    pub capability_log: Arc<dyn CapabilityLog>,
+    /// OS keychain.
+    pub secrets: Arc<dyn SecretStore>,
+    /// Clipboard reads.
+    pub clipboard: Arc<dyn ClipboardSource>,
+    /// The user's plugin settings.
+    pub settings: Arc<dyn SettingsSource>,
+    /// HTTPS for `net.fetch`.
+    pub net: Arc<dyn NetTransport>,
+    /// Name resolution for `net.fetch`.
+    pub resolver: Arc<dyn Resolver>,
+    /// The AOT compiler.
+    pub compiler: Arc<dyn Compiler>,
+}
+
+impl std::fmt::Debug for HostServices {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostServices").finish_non_exhaustive()
+    }
+}
+
+impl Default for HostServices {
+    fn default() -> Self {
+        Self {
+            capability_log: Arc::new(NoCapabilityLog),
+            secrets: Arc::new(NoSecrets),
+            clipboard: Arc::new(NoClipboard),
+            settings: Arc::new(DefaultSettings),
+            net: Arc::new(UnavailableTransport),
+            resolver: Arc::new(SystemResolver),
+            compiler: match ToolCompiler::beside_current_exe() {
+                Some(c) => Arc::new(c),
+                None => Arc::new(NoCompiler),
+            },
+        }
+    }
+}
+
+/// Requests for the UI thread, with the waker that tells it to drain them.
+pub struct RequestQueue {
+    queue: Mutex<Vec<PluginRequest>>,
+    waker: Mutex<Option<Arc<dyn hermitty_core::Waker>>>,
+}
+
+impl std::fmt::Debug for RequestQueue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RequestQueue")
+            .field("queued", &lock(&self.queue).len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Most requests queued for the UI thread; beyond, the oldest
+/// non-essential ones are dropped (a plugin flooding the UI).
+pub const MAX_REQUESTS: usize = 4096;
+
+impl Default for RequestQueue {
+    fn default() -> Self {
+        Self {
+            queue: Mutex::new(Vec::new()),
+            waker: Mutex::new(None),
+        }
+    }
+}
+
+impl RequestQueue {
+    /// Sets the waker (at start).
+    pub fn set_waker(&self, w: Arc<dyn hermitty_core::Waker>) {
+        *lock(&self.waker) = Some(w);
+    }
+
+    /// Queues a request and wakes the UI thread.
+    pub fn push(&self, r: PluginRequest) {
+        {
+            let mut q = lock(&self.queue);
+            if matches!(r, PluginRequest::ContributionsChanged)
+                && q.iter()
+                    .any(|x| matches!(x, PluginRequest::ContributionsChanged))
+            {
+                return;
+            }
+            if q.len() >= MAX_REQUESTS {
+                return;
+            }
+            q.push(r);
+        }
+        if let Some(w) = lock(&self.waker).as_ref() {
+            w.wake();
+        }
+    }
+
+    /// Everything queued, oldest first.
+    pub fn take(&self) -> Vec<PluginRequest> {
+        std::mem::take(&mut *lock(&self.queue))
+    }
+}
+
+/// Process-wide host state reachable from every thread.
+pub struct HostEnv {
+    /// Requests for the UI thread.
+    pub requests: Arc<RequestQueue>,
+    /// Panes.
+    pub panes: Arc<dyn PaneAccess>,
+    /// Services.
+    pub services: HostServices,
+    /// The host thread.
+    pub tx: Sender<HostMsg>,
+    /// Ids: prompts, panes-open tokens, timers, file handles.
+    next_id: AtomicU64,
+    /// Replies to `OpenPane` requests, by token.
+    pub open_replies: Mutex<HashMap<u64, Sender<Option<u64>>>>,
+    /// Directories.
+    pub layout: Layout,
+}
+
+impl std::fmt::Debug for HostEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostEnv").finish_non_exhaustive()
+    }
+}
+
+impl HostEnv {
+    /// A new environment.
+    pub fn new(
+        requests: Arc<RequestQueue>,
+        panes: Arc<dyn PaneAccess>,
+        services: HostServices,
+        tx: Sender<HostMsg>,
+        layout: Layout,
+    ) -> Self {
+        Self {
+            requests,
+            panes,
+            services,
+            tx,
+            next_id: AtomicU64::new(1),
+            open_replies: Mutex::new(HashMap::new()),
+            layout,
+        }
+    }
+
+    /// A fresh id (process-unique).
+    pub fn next_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+/// A plugin's subscription.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Subscription {
+    /// [`crate::events::bit`] kinds.
+    pub kinds: u8,
+    /// Pane filter for pane-scoped kinds (`None` = all).
+    pub panes: Option<Vec<u64>>,
+}
+
+impl Subscription {
+    /// Whether an event of `kind` about `pane` is wanted.
+    pub fn wants(&self, kind: u8, pane: Option<u64>) -> bool {
+        if self.kinds & kind == 0 {
+            return false;
+        }
+        match (&self.panes, pane) {
+            (Some(list), Some(p)) => list.contains(&p),
+            _ => true,
+        }
+    }
+}
+
+/// One active plugin instance's state shared by its worker (host calls),
+/// the host thread and pane IO threads (output lines). Created at each
+/// activation, dropped with the instance.
+pub struct PluginShared {
+    /// Id.
+    pub id: String,
+    /// Name.
+    pub name: String,
+    /// Manifest.
+    pub manifest: Arc<Manifest>,
+    /// Trust.
+    pub trust: TrustLevel,
+    /// Grants (kept by the host thread across instances: first-use
+    /// answers last the session).
+    pub grants: Arc<GrantSet>,
+    /// Its own log (kept across instances).
+    pub log: Arc<PluginLog>,
+    /// Limits for this instance.
+    pub limits: Limits,
+    /// The environment.
+    pub env: Arc<HostEnv>,
+    /// UI and log call limiter.
+    pub ui_limiter: Mutex<RateLimiter>,
+    /// Storage.
+    pub storage: Mutex<Storage>,
+    /// File handles from file dialogs.
+    pub files: Mutex<HashMap<u64, PathBuf>>,
+    /// Panes this plugin opened.
+    pub owned_panes: Mutex<HashSet<u64>>,
+    /// Open prompts: prompt id → window, and whether it is a file dialog.
+    pub prompts: Mutex<HashMap<u64, (Option<u64>, bool)>>,
+    /// Open panels.
+    pub panels: Mutex<HashSet<String>>,
+    /// Running timers.
+    pub timers: Mutex<HashSet<u64>>,
+    /// Event subscription.
+    pub subscription: Mutex<Subscription>,
+    /// Queued events.
+    pub events: Mutex<EventQueue<Event>>,
+    /// The worker's queue (for event nudges).
+    pub worker: Mutex<Option<Sender<WorkerMsg>>>,
+    /// A nudge is on its way to the worker.
+    pub nudged: AtomicBool,
+    /// `net.fetch` in flight.
+    pub net_in_flight: InFlight,
+    /// First-use prompts waiting for the user: prompt id → answer.
+    pub pending_confirms: Mutex<HashMap<u64, Sender<bool>>>,
+    /// Last high-risk use reported to the host thread.
+    pub last_high_risk: Mutex<Option<Instant>>,
+}
+
+impl std::fmt::Debug for PluginShared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PluginShared")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PluginShared {
+    /// A new instance's state.
+    pub fn new(
+        manifest: Arc<Manifest>,
+        trust: TrustLevel,
+        grants: Arc<GrantSet>,
+        log: Arc<PluginLog>,
+        limits: Limits,
+        env: Arc<HostEnv>,
+    ) -> Self {
+        let id = manifest.id.to_string();
+        let storage = Storage::new(env.layout.data_dir(&manifest.id));
+        Self {
+            name: manifest.name.clone(),
+            id,
+            manifest,
+            trust,
+            grants,
+            log,
+            limits,
+            env,
+            ui_limiter: Mutex::new(RateLimiter::new(UI_CALLS_PER_SECOND)),
+            storage: Mutex::new(storage),
+            files: Mutex::new(HashMap::new()),
+            owned_panes: Mutex::new(HashSet::new()),
+            prompts: Mutex::new(HashMap::new()),
+            panels: Mutex::new(HashSet::new()),
+            timers: Mutex::new(HashSet::new()),
+            subscription: Mutex::new(Subscription::default()),
+            events: Mutex::new(EventQueue::default()),
+            worker: Mutex::new(None),
+            nudged: AtomicBool::new(false),
+            net_in_flight: InFlight::default(),
+            pending_confirms: Mutex::new(HashMap::new()),
+            last_high_risk: Mutex::new(None),
+        }
+    }
+
+    /// Queues an event of `kind` and nudges the worker (never blocks on
+    /// the plugin).
+    pub fn push_event(&self, event: Event, kind: u8) {
+        let size = crate::events::size_of(&event);
+        lock(&self.events).push_kind(event, size, kind);
+        self.nudge();
+    }
+
+    /// Tells the worker events are waiting (once until it drains them).
+    pub fn nudge(&self) {
+        if !self.nudged.swap(true, Ordering::AcqRel)
+            && let Some(w) = lock(&self.worker).as_ref()
+        {
+            let _ = w.send(WorkerMsg::Events);
+        }
+    }
+
+    /// Whether anything keeps the plugin loaded (spec 4.2: subscriptions,
+    /// timers, prompts, panels).
+    pub fn pinned(&self) -> bool {
+        lock(&self.subscription).kinds != 0
+            || !lock(&self.timers).is_empty()
+            || !lock(&self.prompts).is_empty()
+            || !lock(&self.panels).is_empty()
+    }
+}

@@ -1,5 +1,7 @@
 //! The component runtime (spec 4.5, 4.6).
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// Epoch tick: the granularity of call deadlines.
@@ -14,6 +16,10 @@ pub const DEFAULT_MEMORY: usize = 64 << 20;
 pub const MAX_TABLE_ELEMENTS: usize = 100_000;
 /// Instances per store (a component instantiates a few core instances).
 pub const MAX_INSTANCES: usize = 32;
+/// Tables per store.
+pub const MAX_TABLES: usize = 32;
+/// Linear memories per store.
+pub const MAX_MEMORIES: usize = 8;
 
 /// Per-plugin limits, from the config capped by the host (spec 4.6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +37,7 @@ impl Default for Limits {
         Self {
             memory: DEFAULT_MEMORY,
             call_timeout: DEFAULT_CALL_TIMEOUT,
-            calls_per_second: 200,
+            calls_per_second: crate::limits::UI_CALLS_PER_SECOND,
         }
     }
 }
@@ -59,13 +65,18 @@ impl Limits {
 
     /// Epoch ticks for one call.
     pub fn deadline_ticks(&self) -> u64 {
-        (self.call_timeout.as_millis() / EPOCH_TICK.as_millis()).max(1) as u64
+        ticks(self.call_timeout)
     }
+}
+
+/// Epoch ticks covering `d` (at least one).
+pub fn ticks(d: Duration) -> u64 {
+    (d.as_millis() / EPOCH_TICK.as_millis()).max(1) as u64
 }
 
 /// The engine configuration. The compiler in the plugin tool
 /// must use exactly this configuration, or precompiled components do not
-/// load (wasmtime checks `precompile_compatibility_hash`).
+/// load (wasmtime checks its own header on load).
 pub fn engine_config() -> wasmtime::Config {
     let mut c = wasmtime::Config::new();
     c.wasm_component_model(true);
@@ -104,10 +115,119 @@ pub fn fingerprint() -> u64 {
     h
 }
 
+/// Increments the engine's epoch every [`EPOCH_TICK`], only while at least
+/// one call is in flight (spec 3.1): with no call running its thread is
+/// parked and costs nothing. Deadlines are measured in ticks from the
+/// call's start, so time the ticker spends parked never counts against a
+/// plugin.
+pub struct EpochTicker {
+    in_flight: AtomicUsize,
+    thread: Mutex<Option<std::thread::Thread>>,
+    stop: AtomicBool,
+    ticks: std::sync::atomic::AtomicU64,
+}
+
+impl std::fmt::Debug for EpochTicker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EpochTicker")
+            .field("in_flight", &self.in_flight())
+            .finish_non_exhaustive()
+    }
+}
+
+impl EpochTicker {
+    fn start(engine: wasmtime::Engine) -> Arc<Self> {
+        let t = Arc::new(Self {
+            in_flight: AtomicUsize::new(0),
+            thread: Mutex::new(None),
+            stop: AtomicBool::new(false),
+            ticks: std::sync::atomic::AtomicU64::new(0),
+        });
+        // The thread holds a weak reference so dropping the runtime stops
+        // it.
+        let weak = Arc::downgrade(&t);
+        let handle = std::thread::Builder::new()
+            .name("plugin-epoch".into())
+            .spawn(move || {
+                loop {
+                    let Some(me) = weak.upgrade() else { return };
+                    if me.stop.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if me.in_flight.load(Ordering::Acquire) == 0 {
+                        drop(me);
+                        std::thread::park();
+                        continue;
+                    }
+                    drop(me);
+                    std::thread::sleep(EPOCH_TICK);
+                    engine.increment_epoch();
+                    if let Some(me) = weak.upgrade() {
+                        me.ticks.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            });
+        if let Ok(h) = handle {
+            *t.thread.lock().unwrap_or_else(|e| e.into_inner()) = Some(h.thread().clone());
+        }
+        t
+    }
+
+    /// A call starts; the returned guard ends it.
+    pub fn enter(self: &Arc<Self>) -> TickGuard {
+        if self.in_flight.fetch_add(1, Ordering::AcqRel) == 0 {
+            self.unpark();
+        }
+        TickGuard(self.clone())
+    }
+
+    fn unpark(&self) {
+        if let Some(t) = self
+            .thread
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            t.unpark();
+        }
+    }
+
+    /// Calls in flight now.
+    pub fn in_flight(&self) -> usize {
+        self.in_flight.load(Ordering::Acquire)
+    }
+
+    /// Ticks so far (for the power-profile measurement: no ticks while
+    /// nothing runs).
+    pub fn ticks(&self) -> u64 {
+        self.ticks.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for EpochTicker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.unpark();
+    }
+}
+
+/// Ends a call for the [`EpochTicker`] when dropped.
+#[derive(Debug)]
+pub struct TickGuard(Arc<EpochTicker>);
+
+impl Drop for TickGuard {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// One engine per process, created on the host thread after the first
-/// frame.
+/// frame (lazily, at the first activation), with its epoch ticker and the
+/// linker of API v1.
 pub struct Runtime {
     engine: wasmtime::Engine,
+    ticker: Arc<EpochTicker>,
+    linker: OnceLock<Arc<wasmtime::component::Linker<crate::ctx::PluginCtx>>>,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -125,6 +245,15 @@ pub enum RuntimeError {
     Engine(String),
 }
 
+impl std::fmt::Display for RuntimeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BeforeFirstFrame => f.write_str("the plugin runtime waits for the first frame"),
+            Self::Engine(m) => write!(f, "plugin runtime: {m}"),
+        }
+    }
+}
+
 impl Runtime {
     /// Creates the engine. Refuses before the first frame (spec 4.1) and
     /// records the `plugin_runtime_ready` trace mark.
@@ -134,13 +263,38 @@ impl Runtime {
         }
         let engine = wasmtime::Engine::new(&engine_config())
             .map_err(|e| RuntimeError::Engine(e.to_string()))?;
+        let ticker = EpochTicker::start(engine.clone());
         hermitty_core::trace::mark_once("plugin_runtime_ready");
-        Ok(Self { engine })
+        Ok(Self {
+            engine,
+            ticker,
+            linker: OnceLock::new(),
+        })
     }
 
     /// The engine.
     pub fn engine(&self) -> &wasmtime::Engine {
         &self.engine
+    }
+
+    /// The epoch ticker.
+    pub fn ticker(&self) -> &Arc<EpochTicker> {
+        &self.ticker
+    }
+
+    /// The linker of API v1 with every host interface of the `plugin`
+    /// world and the WASI shim (built once, spec 4.5).
+    pub fn linker(
+        &self,
+    ) -> Result<Arc<wasmtime::component::Linker<crate::ctx::PluginCtx>>, RuntimeError> {
+        if let Some(l) = self.linker.get() {
+            return Ok(l.clone());
+        }
+        let l = Arc::new(
+            crate::ctx::build_linker(&self.engine)
+                .map_err(|e| RuntimeError::Engine(e.to_string()))?,
+        );
+        Ok(self.linker.get_or_init(|| l).clone())
     }
 
     /// The fingerprint the AOT cache is keyed by (see [`fingerprint`]).

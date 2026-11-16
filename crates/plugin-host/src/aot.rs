@@ -140,6 +140,56 @@ impl AotCache {
     pub fn dir(&self) -> &Path {
         &self.dir
     }
+
+    /// Removes artefacts that cannot be used any more: other
+    /// fingerprints, components not in `live`, and leftovers that do not
+    /// follow the naming scheme of this cache (spec 4.3, the tool's `gc`).
+    /// Files of other kinds are left alone. Returns the removed names.
+    pub fn gc(&self, live: &[[u8; 32]], fingerprint: u64) -> std::io::Result<Vec<String>> {
+        let keep: Vec<String> = live
+            .iter()
+            .map(|c| {
+                AotKey {
+                    component: *c,
+                    fingerprint,
+                }
+                .stem()
+            })
+            .collect();
+        let mut removed = Vec::new();
+        let rd = match std::fs::read_dir(&self.dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(removed),
+            Err(e) => return Err(e),
+        };
+        for e in rd.flatten() {
+            let Some(name) = e.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            let Some(stem) = name
+                .strip_suffix(".cwasm")
+                .or_else(|| name.strip_suffix(".sha256"))
+                .or_else(|| name.strip_suffix(".tmp"))
+            else {
+                continue;
+            };
+            let ours = stem.len() == 64 + 1 + 16
+                && stem.as_bytes()[64] == b'-'
+                && stem
+                    .bytes()
+                    .enumerate()
+                    .all(|(i, b)| i == 64 || b.is_ascii_hexdigit());
+            if !ours && !name.ends_with(".tmp") {
+                continue;
+            }
+            if name.ends_with(".tmp") || !keep.iter().any(|k| k == stem) {
+                std::fs::remove_file(e.path())?;
+                removed.push(name);
+            }
+        }
+        removed.sort();
+        Ok(removed)
+    }
 }
 
 #[cfg(test)]
@@ -162,6 +212,40 @@ mod tests {
         std::fs::write(cache.artefact(&key), b"planted").unwrap();
         assert!(matches!(cache.read_checked(&key), Err(AotError::Corrupt)));
         assert!(!cache.artefact(&key).exists());
+        // A planted artefact without a sidecar is refused too.
+        std::fs::write(cache.artefact(&key), b"planted").unwrap();
+        assert!(matches!(cache.read_checked(&key), Err(AotError::Corrupt)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gc_keeps_live_artefacts_only() {
+        let dir = std::env::temp_dir().join(format!("aot-gc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = AotCache::new(&dir);
+        let live = AotKey {
+            component: [1; 32],
+            fingerprint: 7,
+        };
+        let old_fp = AotKey {
+            component: [1; 32],
+            fingerprint: 8,
+        };
+        let gone = AotKey {
+            component: [2; 32],
+            fingerprint: 7,
+        };
+        for k in [&live, &old_fp, &gone] {
+            std::fs::write(cache.artefact(k), b"x").unwrap();
+            cache.seal(k).unwrap();
+        }
+        std::fs::write(dir.join("unrelated.txt"), b"keep").unwrap();
+        std::fs::write(dir.join("half.tmp"), b"x").unwrap();
+        let removed = cache.gc(&[[1; 32]], 7).unwrap();
+        assert_eq!(removed.len(), 5, "{removed:?}");
+        assert!(cache.read_checked(&live).is_ok());
+        assert!(dir.join("unrelated.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
