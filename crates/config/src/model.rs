@@ -9,16 +9,20 @@
 //! - Every key declares an apply scope in [`crate::SETTINGS`]; a test
 //!   checks that the table and these types list the same keys.
 //!
-//! Phase 3 attaches here: `theme`, `[[profile]]`, tab and split settings,
-//! `[window] opacity` and `blur`, more key actions. Phase 4 adds
-//! `[plugins]`.
+//! Phase 3 (`docs/specs/daily-driver.md` section 15) extends v1
+//! compatibly: `theme`, `default_profile`, `[profile.NAME]`,
+//! `[profile_detection]`, `[tabs]`, `[splits]`, `[search]`,
+//! `[shell_integration]`, `[notifications]`, `[links]`, `[instance]`,
+//! `[selection]`, new `[window]`, `[colors]` and `[clipboard]` keys, and
+//! [`ActionRef`] values in `[keybinds]` (every Phase 2 value keeps its
+//! meaning). Phase 4 adds `[plugins]`.
 
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::ColorValue;
+use crate::{ActionRef, ColorValue};
 
 /// The schema version this build reads and writes.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -31,6 +35,19 @@ pub struct Config {
     /// version than this build understands is rejected with a diagnostic.
     #[schemars(range(min = 1, max = 1))]
     pub version: u32,
+    /// Colour theme: a theme name, or `{ dark = "...", light = "..." }` to
+    /// follow the system's light or dark preference. Explicit `[colors]`
+    /// keys override the theme. Phase 3.
+    pub theme: ThemeSetting,
+    /// The profile new tabs and windows use when none is named; unset uses
+    /// `[shell]`. Phase 3.
+    pub default_profile: Option<String>,
+    /// Named profiles: each overrides `[shell]`, `[font]`, `[colors]`,
+    /// `[cursor]`, `[scrollback]`, `theme` and shell integration for the
+    /// tabs it opens. Phase 3.
+    pub profile: BTreeMap<String, Profile>,
+    /// Detected shells offered as profiles. Phase 3.
+    pub profile_detection: ProfileDetection,
     /// Fonts.
     pub font: Font,
     /// Colours.
@@ -47,15 +64,36 @@ pub struct Config {
     pub clipboard: Clipboard,
     /// Mouse.
     pub mouse: Mouse,
-    /// Key chords to actions, for example `"ctrl+shift+c" = "copy"`. Merged
-    /// over the built-in defaults; `"none"` removes a default binding.
-    pub keybinds: BTreeMap<String, Action>,
+    /// Selection. Phase 3.
+    pub selection: Selection,
+    /// Tabs. Phase 3.
+    pub tabs: Tabs,
+    /// Splits. Phase 3.
+    pub splits: Splits,
+    /// Search in scrollback. Phase 3.
+    pub search: Search,
+    /// Shell integration scripts. Phase 3.
+    pub shell_integration: ShellIntegration,
+    /// Local desktop notifications. Phase 3.
+    pub notifications: Notifications,
+    /// Hyperlinks (OSC 8) and detected URLs. Phase 3.
+    pub links: Links,
+    /// Single-instance mode. Phase 3.
+    pub instance: Instance,
+    /// Key chords to actions, for example `"ctrl+shift+c" = "copy"` or
+    /// `"ctrl+alt+1" = "new_tab:Ubuntu"`. Merged over the built-in defaults;
+    /// `"none"` removes a default binding.
+    pub keybinds: BTreeMap<String, ActionRef>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             version: SCHEMA_VERSION,
+            theme: ThemeSetting::default(),
+            default_profile: None,
+            profile: BTreeMap::new(),
+            profile_detection: ProfileDetection::default(),
             font: Font::default(),
             colors: Colors::default(),
             cursor: Cursor::default(),
@@ -64,6 +102,14 @@ impl Default for Config {
             scrollback: Scrollback::default(),
             clipboard: Clipboard::default(),
             mouse: Mouse::default(),
+            selection: Selection::default(),
+            tabs: Tabs::default(),
+            splits: Splits::default(),
+            search: Search::default(),
+            shell_integration: ShellIntegration::default(),
+            notifications: Notifications::default(),
+            links: Links::default(),
+            instance: Instance::default(),
             keybinds: BTreeMap::new(),
         }
     }
@@ -139,6 +185,27 @@ pub struct Colors {
     pub palette: Vec<ColorValue>,
     /// Draw bold text in the bright variant of palette colours 0-7.
     pub bold_is_bright: bool,
+    /// Accent: active tab marker, focused-pane border, palette selection.
+    /// Unset takes the theme's. Phase 3.
+    pub accent: Option<ColorValue>,
+    /// Split dividers. Unset takes the theme's. Phase 3.
+    pub divider: Option<ColorValue>,
+    /// Tab strip background. Unset takes the theme's. Phase 3.
+    pub tab_bar_background: Option<ColorValue>,
+    /// Active tab background. Unset takes the theme's. Phase 3.
+    pub tab_active_background: Option<ColorValue>,
+    /// Active tab text. Unset takes the theme's. Phase 3.
+    pub tab_active_foreground: Option<ColorValue>,
+    /// Inactive tab text. Unset takes the theme's. Phase 3.
+    pub tab_inactive_foreground: Option<ColorValue>,
+    /// Search match background. Unset takes the theme's. Phase 3.
+    pub search_match_background: Option<ColorValue>,
+    /// Search match text. Unset keeps each cell's colour. Phase 3.
+    pub search_match_foreground: Option<ColorValue>,
+    /// Current search match background. Unset takes the theme's. Phase 3.
+    pub search_current_background: Option<ColorValue>,
+    /// Current search match text. Unset keeps each cell's colour. Phase 3.
+    pub search_current_foreground: Option<ColorValue>,
 }
 
 impl Default for Colors {
@@ -152,6 +219,16 @@ impl Default for Colors {
             selection_foreground: None,
             palette: Vec::new(),
             bold_is_bright: false,
+            accent: None,
+            divider: None,
+            tab_bar_background: None,
+            tab_active_background: None,
+            tab_active_foreground: None,
+            tab_inactive_foreground: None,
+            search_match_background: None,
+            search_match_foreground: None,
+            search_current_background: None,
+            search_current_foreground: None,
         }
     }
 }
@@ -209,6 +286,17 @@ pub struct Window {
     pub padding: u16,
     /// Window decorations.
     pub decorations: Decorations,
+    /// Opacity of the default background, 0.05..=1. Text and coloured
+    /// cells stay opaque. Phase 3.
+    #[schemars(range(min = 0.05, max = 1.0))]
+    pub opacity: f32,
+    /// Ask the compositor to blur what is behind a translucent window
+    /// (Wayland `ext-background-effect` through GTK; Windows Acrylic).
+    /// Phase 3.
+    pub blur: bool,
+    /// Windows 11 system backdrop behind the caption and translucent
+    /// areas. Ignored elsewhere. Phase 3.
+    pub backdrop: Backdrop,
 }
 
 impl Default for Window {
@@ -218,6 +306,9 @@ impl Default for Window {
             rows: 24,
             padding: 2,
             decorations: Decorations::Auto,
+            opacity: 1.0,
+            blur: false,
+            backdrop: Backdrop::Auto,
         }
     }
 }
@@ -226,8 +317,9 @@ impl Default for Window {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Decorations {
-    /// Linux: server-side when the compositor offers them, else a GTK
-    /// header bar (ADR 0106). Windows: our drawn caption (ADR 0110).
+    /// Linux: server-side when the compositor offers them, else our
+    /// renderer-drawn caption (ADR 0126; Phase 2 used GTK's header bar).
+    /// Windows: our drawn caption (ADR 0110).
     #[default]
     Auto,
     /// No title bar or frame (tiling users, spec 5.3).
@@ -249,8 +341,9 @@ pub struct Shell {
     pub working_directory: Option<String>,
     /// Extra environment variables for the child.
     pub env: BTreeMap<String, String>,
-    /// `TERM` for the child; unset uses `xterm-256color` (spec 5.5) until
-    /// our terminfo entry ships (Phase 3).
+    /// `TERM` for the child; unset uses our own terminfo name (`hermitty_brand::TERM_NAME`) when that terminfo
+    /// entry is installed where the child can find it, else
+    /// `xterm-256color` (spec 5.5; daily-driver spec section 14.1).
     pub term: Option<String>,
     /// What happens when the program exits.
     pub on_exit: OnExit,
@@ -297,6 +390,9 @@ pub struct Clipboard {
     pub copy_on_select: bool,
     /// Strip trailing spaces from copied lines.
     pub trim_trailing_spaces: bool,
+    /// Ask before pasting text with a line break while the program has not
+    /// enabled bracketed paste. Phase 3.
+    pub confirm_multiline_paste: bool,
 }
 
 impl Default for Clipboard {
@@ -306,6 +402,7 @@ impl Default for Clipboard {
             osc52_read: Osc52Read::Ask,
             copy_on_select: false,
             trim_trailing_spaces: true,
+            confirm_multiline_paste: true,
         }
     }
 }
@@ -354,7 +451,8 @@ impl Default for Mouse {
     }
 }
 
-/// Key actions (Phase 2 set; Phase 3 adds tabs, splits, search, palette).
+/// The Phase 2 key actions. Phase 3 names actions by [`ActionRef`]; this
+/// enum stays as the typed form of the Phase 2 ids.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
@@ -384,4 +482,503 @@ pub enum Action {
     ScrollToTop,
     /// Scroll to the active area.
     ScrollToBottom,
+}
+
+impl Action {
+    /// Every Phase 2 action, in declaration order.
+    pub const ALL: [Action; 13] = [
+        Action::None,
+        Action::Copy,
+        Action::Paste,
+        Action::PasteSelection,
+        Action::IncreaseFontSize,
+        Action::DecreaseFontSize,
+        Action::ResetFontSize,
+        Action::ScrollLineUp,
+        Action::ScrollLineDown,
+        Action::ScrollPageUp,
+        Action::ScrollPageDown,
+        Action::ScrollToTop,
+        Action::ScrollToBottom,
+    ];
+
+    /// The id written in `[keybinds]`.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Action::None => "none",
+            Action::Copy => "copy",
+            Action::Paste => "paste",
+            Action::PasteSelection => "paste_selection",
+            Action::IncreaseFontSize => "increase_font_size",
+            Action::DecreaseFontSize => "decrease_font_size",
+            Action::ResetFontSize => "reset_font_size",
+            Action::ScrollLineUp => "scroll_line_up",
+            Action::ScrollLineDown => "scroll_line_down",
+            Action::ScrollPageUp => "scroll_page_up",
+            Action::ScrollPageDown => "scroll_page_down",
+            Action::ScrollToTop => "scroll_to_top",
+            Action::ScrollToBottom => "scroll_to_bottom",
+        }
+    }
+
+    /// The action with this id.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.id() == id)
+    }
+}
+
+// ------------------------------------------------------------- Phase 3
+
+/// `theme`: one name, or a pair that follows the system preference.
+///
+/// In TOML (human-readable formats) it is untagged: a string or a table.
+/// The startup snapshot uses postcard, which cannot drive an untagged enum,
+/// so non-human-readable formats get the externally tagged form.
+#[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
+#[schemars(untagged)]
+pub enum ThemeSetting {
+    /// One theme, for example `"hermit-crimson"`.
+    Name(String),
+    /// Follow the system: `{ dark = "hermit-crimson", light = "sand-dollar" }`.
+    FollowSystem {
+        /// Used when the system prefers dark, or says nothing.
+        dark: String,
+        /// Used when the system prefers light.
+        light: String,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum ThemeUntagged {
+    Name(String),
+    FollowSystem { dark: String, light: String },
+}
+
+#[derive(Serialize, Deserialize)]
+enum ThemeTagged {
+    Name(String),
+    FollowSystem { dark: String, light: String },
+}
+
+impl Serialize for ThemeSetting {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let (name, pair) = match self {
+            Self::Name(n) => (Some(n.clone()), None),
+            Self::FollowSystem { dark, light } => (None, Some((dark.clone(), light.clone()))),
+        };
+        match (s.is_human_readable(), name, pair) {
+            (true, Some(n), _) => ThemeUntagged::Name(n).serialize(s),
+            (true, None, Some((dark, light))) => {
+                ThemeUntagged::FollowSystem { dark, light }.serialize(s)
+            }
+            (false, Some(n), _) => ThemeTagged::Name(n).serialize(s),
+            (false, None, Some((dark, light))) => {
+                ThemeTagged::FollowSystem { dark, light }.serialize(s)
+            }
+            (_, None, None) => unreachable!("ThemeSetting has two variants"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ThemeSetting {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(if d.is_human_readable() {
+            match ThemeUntagged::deserialize(d)? {
+                ThemeUntagged::Name(n) => Self::Name(n),
+                ThemeUntagged::FollowSystem { dark, light } => Self::FollowSystem { dark, light },
+            }
+        } else {
+            match ThemeTagged::deserialize(d)? {
+                ThemeTagged::Name(n) => Self::Name(n),
+                ThemeTagged::FollowSystem { dark, light } => Self::FollowSystem { dark, light },
+            }
+        })
+    }
+}
+
+/// The default theme (ADR 0001: crimson on black).
+pub const DEFAULT_THEME: &str = "hermit-crimson";
+
+impl Default for ThemeSetting {
+    fn default() -> Self {
+        Self::Name(DEFAULT_THEME.to_owned())
+    }
+}
+
+/// `[profile.NAME]`: overrides applied, as one more config layer, to the
+/// tabs and windows the profile opens (spec 5.4 "profile" layer;
+/// daily-driver spec section 8). Every field is optional and flat, so a
+/// profile changes exactly the keys it sets and nothing falls back to a
+/// default ([`crate::profile::resolve`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Profile {
+    /// Shown in menus and the palette; unset uses the table name.
+    pub title: Option<String>,
+    /// Not shown in menus or the palette (still usable by name).
+    pub hidden: bool,
+    /// `shell.program`.
+    pub program: Option<String>,
+    /// `shell.args`.
+    pub args: Option<Vec<String>>,
+    /// `shell.login`.
+    pub login: Option<bool>,
+    /// `shell.working_directory`.
+    pub working_directory: Option<String>,
+    /// Added to `shell.env` (a profile cannot remove a variable).
+    pub env: Option<BTreeMap<String, String>>,
+    /// `shell.term`.
+    pub term: Option<String>,
+    /// `theme`.
+    pub theme: Option<ThemeSetting>,
+    /// `font.family`.
+    pub font_family: Option<Vec<String>>,
+    /// `font.size`, 4..=200.
+    #[schemars(range(min = 4.0, max = 200.0))]
+    pub font_size: Option<f32>,
+    /// `window.opacity`, 0.05..=1.
+    #[schemars(range(min = 0.05, max = 1.0))]
+    pub opacity: Option<f32>,
+    /// `cursor.shape`.
+    pub cursor_shape: Option<CursorShape>,
+    /// `scrollback.lines`, 0..=1000000.
+    #[schemars(range(min = 0, max = 1_000_000))]
+    pub scrollback_lines: Option<u32>,
+    /// `shell_integration.enabled`.
+    pub shell_integration: Option<bool>,
+}
+
+/// `[profile_detection]`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ProfileDetection {
+    /// Offer detected shells (Linux: `/etc/shells` and the login shell;
+    /// Windows: PowerShell 7, Windows PowerShell, cmd, Git Bash, WSL
+    /// distributions) as profiles.
+    pub enabled: bool,
+    /// Detected profile ids to leave out, for example `["auto:cmd"]`.
+    pub hidden: Vec<String>,
+}
+
+impl Default for ProfileDetection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hidden: Vec::new(),
+        }
+    }
+}
+
+/// `window.backdrop` (Windows 11 22H2 and later).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Backdrop {
+    /// Mica Alt where available (ADR 0110), Acrylic when `window.blur` is
+    /// set, otherwise opaque.
+    #[default]
+    Auto,
+    /// Mica.
+    Mica,
+    /// Mica Alt.
+    MicaAlt,
+    /// Acrylic.
+    Acrylic,
+    /// No system backdrop.
+    None,
+}
+
+/// `[selection]`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Selection {
+    /// Characters that end a word for double-click selection, besides
+    /// white space.
+    pub word_separators: String,
+}
+
+/// Default `selection.word_separators`.
+pub const DEFAULT_WORD_SEPARATORS: &str = "'\"`()[]{}<>|;,";
+
+impl Default for Selection {
+    fn default() -> Self {
+        Self {
+            word_separators: DEFAULT_WORD_SEPARATORS.to_owned(),
+        }
+    }
+}
+
+/// `tabs.show`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TabBarMode {
+    /// When the window has two or more tabs (always where the strip is the
+    /// title bar: Windows, and Linux with our drawn caption).
+    #[default]
+    Auto,
+    /// Always.
+    Always,
+    /// Never (tabs are switched with keys and the palette).
+    Never,
+}
+
+/// Where a new tab goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NewTabPosition {
+    /// After the last tab.
+    #[default]
+    End,
+    /// After the current tab.
+    AfterCurrent,
+}
+
+/// The working directory of a new tab or split.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NewWorkingDirectory {
+    /// The focused pane's directory (OSC 7 from the local host; on Linux the
+    /// shell's own directory as a fallback), else as `profile`.
+    #[default]
+    Inherit,
+    /// The home directory.
+    Home,
+    /// The profile's `shell.working_directory`, else home.
+    Profile,
+}
+
+/// When closing asks first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfirmClose {
+    /// When a program other than the shell is running (Unix: the PTY's
+    /// foreground process group is not the shell's; Windows: more than the
+    /// shell is attached to the pseudoconsole).
+    #[default]
+    Running,
+    /// Always.
+    Always,
+    /// Never.
+    Never,
+}
+
+/// `[tabs]`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Tabs {
+    /// When the tab strip is shown.
+    pub show: TabBarMode,
+    /// Where new tabs go.
+    pub new_tab_position: NewTabPosition,
+    /// Working directory of a new tab.
+    pub working_directory: NewWorkingDirectory,
+    /// When closing a tab, pane or window asks first.
+    pub confirm_close: ConfirmClose,
+}
+
+/// `[splits]`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Splits {
+    /// Divider width in logical pixels, 1..=20.
+    #[schemars(range(min = 1, max = 20))]
+    pub divider_width: u16,
+    /// Dim inactive panes by this much, 0..=0.8 (0 = off).
+    #[schemars(range(min = 0.0, max = 0.8))]
+    pub inactive_dim: f32,
+    /// Focus the pane under the pointer.
+    pub focus_follows_mouse: bool,
+    /// Working directory of a new split.
+    pub working_directory: NewWorkingDirectory,
+}
+
+impl Default for Splits {
+    fn default() -> Self {
+        Self {
+            divider_width: 1,
+            inactive_dim: 0.0,
+            focus_follows_mouse: false,
+            working_directory: NewWorkingDirectory::Inherit,
+        }
+    }
+}
+
+/// `search.case`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchCase {
+    /// Case-insensitive unless the query has an upper-case letter.
+    #[default]
+    Smart,
+    /// Exact case.
+    Sensitive,
+    /// Ignore case.
+    Insensitive,
+}
+
+/// `[search]`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Search {
+    /// Case rule.
+    pub case: SearchCase,
+    /// Treat the query as a regular expression (per logical line).
+    pub regex: bool,
+    /// Wrap around at the oldest and newest match.
+    pub wrap: bool,
+    /// Stop counting after this many matches, 1..=1000000.
+    #[schemars(range(min = 1, max = 1_000_000))]
+    pub max_matches: u32,
+}
+
+impl Default for Search {
+    fn default() -> Self {
+        Self {
+            case: SearchCase::Smart,
+            regex: false,
+            wrap: true,
+            max_matches: 100_000,
+        }
+    }
+}
+
+/// `[shell_integration]`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ShellIntegration {
+    /// Inject our scripts into bash, zsh, fish, PowerShell and nushell (and
+    /// set prompt marks for cmd) when the program is one of them, without
+    /// editing the user's files.
+    pub enabled: bool,
+}
+
+impl Default for ShellIntegration {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+/// `notifications.when`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifyWhen {
+    /// Only for panes the user is not looking at (window unfocused, or the
+    /// pane's tab not selected).
+    #[default]
+    Unfocused,
+    /// Always.
+    Always,
+}
+
+/// `[notifications]`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Notifications {
+    /// Show local desktop notifications at all.
+    pub enabled: bool,
+    /// When.
+    pub when: NotifyWhen,
+    /// Programs may notify with OSC 9, OSC 99 and OSC 777.
+    pub osc: bool,
+    /// A bell in a pane the user is not looking at notifies.
+    pub bell: bool,
+    /// Notify when a command that ran at least this many seconds finishes
+    /// (needs shell integration), 0..=86400; 0 turns it off.
+    #[schemars(range(min = 0, max = 86_400))]
+    pub command_finished_seconds: u32,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            when: NotifyWhen::Unfocused,
+            osc: true,
+            bell: false,
+            command_finished_seconds: 10,
+        }
+    }
+}
+
+/// `links.modifier`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkModifier {
+    /// Ctrl+click opens.
+    #[default]
+    Ctrl,
+    /// Shift+click opens.
+    Shift,
+    /// Alt+click opens.
+    Alt,
+    /// A plain click opens (not while the program tracks the mouse).
+    None,
+}
+
+/// `links.confirm`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkConfirm {
+    /// `http` and `https` open directly; everything else asks; a link
+    /// whose visible text names a different host always asks.
+    #[default]
+    NonWeb,
+    /// Always ask.
+    Always,
+    /// Never ask (the mismatched-host rule still applies).
+    Never,
+}
+
+/// `[links]`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Links {
+    /// Also treat URLs in plain text as links.
+    pub detect_urls: bool,
+    /// Modifier for opening a link with the mouse.
+    pub modifier: LinkModifier,
+    /// When opening asks first.
+    pub confirm: LinkConfirm,
+}
+
+impl Default for Links {
+    fn default() -> Self {
+        Self {
+            detect_urls: true,
+            modifier: LinkModifier::Ctrl,
+            confirm: LinkConfirm::NonWeb,
+        }
+    }
+}
+
+/// `instance.mode`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InstanceMode {
+    /// A second launch opens its window in the running process.
+    #[default]
+    Single,
+    /// Every launch is its own process.
+    Multiple,
+}
+
+/// `instance.open`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InstanceOpen {
+    /// A new window.
+    #[default]
+    Window,
+    /// A new tab in the most recently focused window.
+    Tab,
+}
+
+/// `[instance]`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Instance {
+    /// Single-instance mode.
+    pub mode: InstanceMode,
+    /// What a second launch opens.
+    pub open: InstanceOpen,
 }

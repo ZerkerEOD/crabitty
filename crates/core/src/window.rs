@@ -498,7 +498,10 @@ impl TerminalWindow {
             }
             return;
         }
-        if pressed && let Some(action) = self.keymap.lookup(&ev) {
+        // Phase 3 actions (daily-driver spec section 6) are dispatched by
+        // work package WP-A; until then only the Phase 2 ones run and any
+        // other bound key goes to the program.
+        if pressed && let Some(action) = self.keymap.lookup(&ev).and_then(|a| a.builtin_phase2()) {
             self.consumed_keys.insert(ev.key);
             self.action(host, action);
             return;
@@ -1171,6 +1174,9 @@ impl TerminalWindow {
             Event::SynchronizedOutput(_) => return true,
             Event::IconTitleChanged | Event::WorkingDirectoryChanged | Event::PromptMark { .. } => {
             }
+            // Phase 3 (daily-driver spec sections 9 and 13.1): the window
+            // model and notification packages handle these.
+            Event::Progress { .. } | Event::PointerShape(_) => {}
         }
         false
     }
@@ -1258,6 +1264,7 @@ impl TerminalWindow {
                 banner,
                 focused: self.focused,
                 cursor_blink_on: self.blink_on,
+                highlights: &[],
             };
             self.renderer.capture(&mut t, &view, now)
         };

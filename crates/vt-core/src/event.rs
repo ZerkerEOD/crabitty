@@ -46,6 +46,29 @@ pub enum NotificationSource {
     Osc9,
     /// `OSC 777 ; notify ; title ; body` (urxvt form).
     Osc777,
+    /// `OSC 99 ; metadata ; payload` (Kitty desktop notifications). Parsed
+    /// from Phase 3 (`docs/specs/daily-driver.md` section 13.1); until the
+    /// vt-core work package lands, OSC 99 is ignored and this is never
+    /// emitted.
+    Osc99,
+}
+
+/// State of a progress report (`OSC 9 ; 4 ; state ; percent`, the
+/// ConEmu/Windows Terminal form). Phase 3 addition
+/// (`docs/specs/daily-driver.md` section 13.1); not emitted until the
+/// vt-core work package lands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProgressState {
+    /// `0`: remove the progress indicator.
+    Hidden,
+    /// `1`: normal progress at `percent`.
+    Normal,
+    /// `2`: error state.
+    Error,
+    /// `3`: indeterminate.
+    Indeterminate,
+    /// `4`: paused / warning.
+    Paused,
 }
 
 /// An event for the embedder.
@@ -126,4 +149,22 @@ pub enum Event {
     ScreenChanged,
     /// RIS: the terminal was reset by the program.
     Reset,
+    /// `OSC 9 ; 4`: the program reports progress (taskbar and tab
+    /// indicator). Phase 3; coalesces to the latest value per drain.
+    Progress {
+        /// State.
+        state: ProgressState,
+        /// 0..=100 for [`ProgressState::Normal`], `Error` and `Paused`.
+        percent: Option<u8>,
+    },
+    /// `OSC 22 ; name`: the program asks for a pointer shape by CSS cursor
+    /// name. Phase 3; only names on the allow-list in
+    /// `docs/specs/daily-driver.md` section 13.1 are emitted, an empty name
+    /// restores the default. Read the shape with the event's payload.
+    PointerShape(PointerShapeName),
 }
+
+/// A CSS cursor name from the OSC 22 allow-list (at most 32 ASCII bytes,
+/// lowercase letters and `-`). Empty means "the terminal's default".
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PointerShapeName(pub String);

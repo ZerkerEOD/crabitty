@@ -354,7 +354,7 @@ fn reload_banner_and_live_changes() {
     // Live key bindings.
     let mut c = config();
     c.keybinds
-        .insert("ctrl+shift+c".into(), hermitty_config::Action::None);
+        .insert("ctrl+shift+c".into(), hermitty_config::Action::None.into());
     h.window.config_reloaded(
         &mut h.host,
         ReloadEvent::Applied {

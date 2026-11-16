@@ -32,6 +32,7 @@ fn view() -> ViewInput<'static> {
         banner: None,
         focused: true,
         cursor_blink_on: true,
+        highlights: &[],
     }
 }
 

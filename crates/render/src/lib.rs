@@ -29,6 +29,7 @@ mod geometry;
 #[cfg(test)]
 mod realfont;
 mod renderer;
+mod scene;
 mod soft;
 mod source;
 mod sync;
@@ -44,7 +45,11 @@ pub use frame::{
 };
 pub use geometry::{CellHit, GridGeometry, SurfaceSize};
 pub use renderer::{CaptureOutcome, PreparedFrame, RenderStats, Renderer};
+pub use scene::{
+    ChromeIcon, ChromeItem, ChromeText, OverlayLayer, Scene, SceneView, TextAlign, ViewKey,
+    Viewport,
+};
 pub use soft::{Image, SoftBackend};
 pub use source::GlyphSource;
 pub use sync::{SYNC_TIMEOUT, SyncDecision, SyncGate};
-pub use view::{Preedit, RenderOptions, Span, ViewInput};
+pub use view::{Highlight, HighlightKind, Preedit, RenderOptions, Span, ViewInput};

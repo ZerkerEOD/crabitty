@@ -83,4 +83,31 @@ pub struct ViewInput<'a> {
     /// Cursor blink phase (`true` = visible). The core flips it on its own
     /// timer only when blinking is enabled and the cursor asks for it.
     pub cursor_blink_on: bool,
+    /// Search matches and hovered links in viewport coordinates, sorted by
+    /// row (Phase 3, `docs/specs/daily-driver.md` sections 5.4 and 14.2).
+    /// Drawn like the selection, with the colours of their kind; the
+    /// selection wins where both cover a cell. Phase 2 callers pass `&[]`,
+    /// and until the render work package lands the renderer ignores them.
+    pub highlights: &'a [Highlight],
+}
+
+/// What a [`Highlight`] marks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HighlightKind {
+    /// A search match (`colors.search_match_*`).
+    SearchMatch,
+    /// The current search match (`colors.search_current_*`).
+    SearchCurrent,
+    /// A hyperlink under the pointer with the link modifier held:
+    /// underlined, colours unchanged.
+    LinkHover,
+}
+
+/// A highlighted range on one viewport row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Highlight {
+    /// The cells.
+    pub span: Span,
+    /// How it is drawn.
+    pub kind: HighlightKind,
 }

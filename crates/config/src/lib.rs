@@ -10,23 +10,28 @@
 //!
 //! Config is declarative (spec 5.4: "No logic in config"). Files are
 //! untrusted input: every value is range-checked and every file read is
-//! capped. The crate never writes the user's file; the lossless editor for
-//! the settings screen (Phase 3, `toml_edit`) attaches next to [`load`].
+//! capped. Loading never writes the user's file; the settings screen writes
+//! through the lossless editor in [`edit`] (Phase 3). Profile layers are
+//! resolved by [`profile`].
 
 #![forbid(unsafe_code)]
 
+mod action_ref;
 mod cache;
 mod color;
 mod diff;
+pub mod edit;
 #[cfg(test)]
 mod fuzz;
 mod keys;
 mod load;
 pub mod model;
+pub mod profile;
 mod scope;
 mod validate;
 mod watch;
 
+pub use action_ref::{ActionRef, ActionRefError, BUILTIN_ACTION_IDS, MAX_ACTION_REF_BYTES};
 pub use cache::{SNAPSHOT_MAGIC, SNAPSHOT_VERSION, decode_snapshot, encode_snapshot};
 
 pub use color::{ColorValue, InvalidColor};

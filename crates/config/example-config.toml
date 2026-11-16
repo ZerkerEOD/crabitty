@@ -28,12 +28,39 @@
 # Schema version of this file. Missing means 1. (restart)
 version = 1
 
+# Colour theme (live): a bundled or user theme name, or
+# { dark = "...", light = "..." } to follow the system's preference.
+# Explicit [colors] keys override the theme. User themes live in the
+# "themes" directory next to this file.
+theme = "hermit-crimson"
+
+# The profile new tabs and windows use; unset uses [shell]. (new-surface)
+# default_profile = "work"
+
 # Key chords to actions (live). Merged over the built-in bindings; the
 # action "none" removes a built-in binding. Modifiers: ctrl, shift, alt,
-# super. Actions: none, copy, paste, paste_selection, increase_font_size,
-# decrease_font_size, reset_font_size, scroll_line_up, scroll_line_down,
-# scroll_page_up, scroll_page_down, scroll_to_top, scroll_to_bottom.
-# keybinds = { "ctrl+shift+c" = "copy", "ctrl+shift+v" = "paste" }
+# super. An action may take an argument after a colon, for example
+# "new_tab:work" or "goto_tab:3". Every action is listed in the command
+# palette (ctrl+shift+p). Phase 2 actions: none, copy, paste,
+# paste_selection, increase_font_size, decrease_font_size, reset_font_size,
+# scroll_line_up, scroll_line_down, scroll_page_up, scroll_page_down,
+# scroll_to_top, scroll_to_bottom.
+# keybinds = { "ctrl+shift+c" = "copy", "ctrl+alt+1" = "new_tab:work" }
+
+# [profile] tables, one per profile (new-surface). Every key is optional
+# and overrides only itself: title, hidden, program, args, login,
+# working_directory, env (added to [shell] env), term, theme, font_family,
+# font_size, opacity, cursor_shape, scrollback_lines, shell_integration.
+# [profile.work]
+# program = "/usr/bin/zsh"
+# working_directory = "/home/me/work"
+# theme = "tidepool"
+
+[profile_detection]
+# Offer the shells found on this system as profiles. (live)
+enabled = true
+# Detected profile ids to leave out, for example ["auto:cmd"]. (live)
+hidden = []
 
 [font]
 # Families in preference order; empty means the platform's monospace face.
@@ -66,6 +93,17 @@ selection_background = "#444466"
 palette = []
 # Draw bold text in the bright variant of palette colours 0-7.
 bold_is_bright = false
+# Chrome and search colours; unset takes the theme's.
+# accent = "#b3001b"
+# divider = "#222222"
+# tab_bar_background = "#0a0a0a"
+# tab_active_background = "#181818"
+# tab_active_foreground = "#ededed"
+# tab_inactive_foreground = "#a3a3a3"
+# search_match_background = "#7a0012"
+# search_match_foreground = "#ededed"
+# search_current_background = "#e5243b"
+# search_current_foreground = "#000000"
 
 [cursor]
 # The shape used until the program chooses one: "block", "bar" or
@@ -85,6 +123,13 @@ rows = 24
 padding = 2
 # "auto" (title bar and frame) or "none". (live)
 decorations = "auto"
+# Opacity of the default background, 0.05 to 1. (live)
+opacity = 1.0
+# Ask the compositor to blur behind a translucent window. (live)
+blur = false
+# Windows 11 backdrop: "auto", "mica", "mica_alt", "acrylic" or "none".
+# (live)
+backdrop = "auto"
 
 [shell]
 # Program; unset uses $SHELL then /bin/sh on Unix, and pwsh.exe,
@@ -98,7 +143,8 @@ login = false
 # working_directory = "/home/me/src"
 # Extra environment variables for the program. (new-surface)
 env = {}
-# TERM for the program; unset uses xterm-256color. (new-surface)
+# TERM for the program; unset uses xterm-hermitty when that terminfo
+# entry is installed, else xterm-256color. (new-surface)
 # term = "xterm-256color"
 # When the program exits: "close", "hold" or "hold_on_error". (live)
 on_exit = "close"
@@ -116,9 +162,85 @@ osc52_read = "ask"
 copy_on_select = false
 # Strip trailing spaces from copied lines. (live)
 trim_trailing_spaces = true
+# Ask before pasting several lines into a program without bracketed
+# paste. (live)
+confirm_multiline_paste = true
 
 [mouse]
 # Hide the pointer while typing. (live)
 hide_while_typing = true
 # Lines per wheel notch, 1 to 100. (live)
 scroll_lines = 3
+
+[selection]
+# Characters that end a word for double-click selection, besides white
+# space. (live)
+word_separators = "'\"`()[]{}<>|;,"
+
+[tabs]
+# Tab strip: "auto" (two or more tabs, or where it is the title bar),
+# "always" or "never". (live)
+show = "auto"
+# Where new tabs go: "end" or "after_current". (live)
+new_tab_position = "end"
+# Directory of a new tab: "inherit", "home" or "profile". (live)
+working_directory = "inherit"
+# Ask before closing: "running" (a program other than the shell runs),
+# "always" or "never". (live)
+confirm_close = "running"
+
+[splits]
+# Divider width in logical pixels, 1 to 20. (live)
+divider_width = 1
+# Dim inactive panes, 0 to 0.8. (live)
+inactive_dim = 0.0
+# Focus the pane under the pointer. (live)
+focus_follows_mouse = false
+# Directory of a new split: "inherit", "home" or "profile". (live)
+working_directory = "inherit"
+
+[search]
+# "smart" (ignore case unless the query has capitals), "sensitive" or
+# "insensitive". (live)
+case = "smart"
+# Regular expressions, matched per line. (live)
+regex = false
+# Wrap around at the first and last match. (live)
+wrap = true
+# Stop counting matches after this many, 1 to 1000000. (live)
+max_matches = 100000
+
+[shell_integration]
+# Load our scripts into bash, zsh, fish, PowerShell and nushell, and set
+# prompt marks in cmd, without editing your files. (new-surface)
+enabled = true
+
+[notifications]
+# Local desktop notifications. (live)
+enabled = true
+# "unfocused" (only for panes you are not looking at) or "always". (live)
+when = "unfocused"
+# Programs may notify with OSC 9, 99 and 777. (live)
+osc = true
+# A bell notifies. (live)
+bell = false
+# Notify when a command that ran this many seconds finishes (needs shell
+# integration), 0 to 86400; 0 turns it off. (live)
+command_finished_seconds = 10
+
+[links]
+# Treat URLs in plain text as links. (live)
+detect_urls = true
+# Modifier to open a link with the mouse: "ctrl", "shift", "alt" or
+# "none". (live)
+modifier = "ctrl"
+# Ask before opening: "non_web" (anything but http and https), "always" or
+# "never". A link whose text names another host always asks. (live)
+confirm = "non_web"
+
+[instance]
+# "single": a second launch opens a window in the running process;
+# "multiple": every launch is its own process. (restart)
+mode = "single"
+# What a second launch opens: "window" or "tab". (live)
+open = "window"

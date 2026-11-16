@@ -263,8 +263,16 @@ on_exit = "hold_on_error"
     assert_eq!(c.shell.program.as_deref(), Some("/usr/bin/fish"));
     assert_eq!(c.shell.env.get("EDITOR").map(String::as_str), Some("vim"));
     assert_eq!(c.shell.on_exit, OnExit::HoldOnError);
-    assert_eq!(c.keybinds.get("ctrl+shift+c"), Some(&Action::Copy));
-    assert_eq!(c.keybinds.get("ctrl+v"), Some(&Action::None));
+    assert_eq!(
+        c.keybinds
+            .get("ctrl+shift+c")
+            .and_then(|a| a.builtin_phase2()),
+        Some(Action::Copy)
+    );
+    assert_eq!(
+        c.keybinds.get("ctrl+v").and_then(|a| a.builtin_phase2()),
+        Some(Action::None)
+    );
     // Untouched keys keep their defaults.
     assert_eq!(c.window, Config::default().window);
 }
@@ -381,8 +389,14 @@ B = "3"
         BTreeMap::from([("A", "1"), ("B", "3")]),
         "tables merge"
     );
-    assert_eq!(c.keybinds.get("ctrl+a"), Some(&Action::Copy));
-    assert_eq!(c.keybinds.get("ctrl+b"), Some(&Action::None));
+    assert_eq!(
+        c.keybinds.get("ctrl+a").and_then(|a| a.builtin_phase2()),
+        Some(Action::Copy)
+    );
+    assert_eq!(
+        c.keybinds.get("ctrl+b").and_then(|a| a.builtin_phase2()),
+        Some(Action::None)
+    );
     assert_eq!(c.version, hermitty_config::SCHEMA_VERSION);
 }
 

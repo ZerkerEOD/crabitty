@@ -52,6 +52,7 @@ fn view() -> ViewInput<'static> {
         banner: None,
         focused: true,
         cursor_blink_on: true,
+        highlights: &[],
     }
 }
 
@@ -681,6 +682,7 @@ fn cursor_hidden_by_dectcem_blink_and_preedit() {
         let pe = Preedit::default();
         let v = ViewInput {
             cursor_blink_on: blink,
+            highlights: &[],
             preedit: pre.then_some(&pe),
             ..view()
         };

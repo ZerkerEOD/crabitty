@@ -1,0 +1,298 @@
+//! Phase 3: several terminal views and the window chrome in one frame
+//! (`docs/specs/daily-driver.md` sections 3.4 and 4; ADR 0126).
+//!
+//! One [`Renderer`] per native window keeps the font system, the glyph
+//! cache and the atlas, shared by every pane of that window, plus one
+//! per-view state (captured rows, row cache, sync gate, cursor) per
+//! [`ViewKey`]. The core captures each visible pane with
+//! [`Renderer::capture_view`] under that pane's lock, then builds one frame
+//! with [`Renderer::prepare_scene`]. The [`Frame`](crate::Frame) contract
+//! does not change: the panes' instances go into the grid pass, offset by
+//! their viewports; chrome (tab strip, caption, dividers, inactive-pane dim)
+//! and overlays (search bar, command palette, banners, IME pre-edit) go
+//! into the overlay pass, in that order.
+//!
+//! The Phase 2 calls stay: [`Renderer::capture`] and
+//! [`Renderer::prepare_frame`] are the one-view case ([`ViewKey::PRIMARY`]
+//! filling the surface) and must keep producing byte-identical frames
+//! (the existing goldens are the test).
+//!
+//! **Skeleton status.** The types are fixed. `capture_view` and
+//! `prepare_scene` handle only [`ViewKey::PRIMARY`] by delegating to the
+//! Phase 2 calls; other views capture nothing and chrome items are not
+//! drawn until the render work package (WP-R) implements them.
+
+use std::time::Instant;
+
+use hermitty_text::CellMetrics;
+use hermitty_vt_core::Terminal;
+use hermitty_vt_core::config::{MAX_COLS, MAX_ROWS};
+use hermitty_vt_core::{Size, unicode};
+
+use crate::{
+    BackendCaps, CaptureOutcome, GlyphSource, GridGeometry, PreparedFrame, RectKind, Renderer,
+    SurfaceSize, ViewInput,
+};
+
+/// Identifies one terminal view (one pane) inside a [`Renderer`]. The core
+/// derives it from its pane id; the renderer only compares keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ViewKey(pub u64);
+
+impl ViewKey {
+    /// The view the Phase 2 single-pane calls use.
+    pub const PRIMARY: Self = Self(0);
+}
+
+/// Where a view sits on the surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Viewport {
+    /// `x, y, width, height` in physical pixels, top-left origin, inside the
+    /// surface. The grid is laid out inside it with `padding`.
+    pub rect: [u32; 4],
+    /// Padding around the grid inside `rect`, logical pixels.
+    pub padding: u16,
+}
+
+/// One view to draw in a [`Scene`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneView {
+    /// The view, captured this frame or earlier.
+    pub key: ViewKey,
+    /// Where it goes.
+    pub viewport: Viewport,
+    /// Inactive-pane dimming: alpha (0..=1) of the default background
+    /// colour drawn over the view (`splits.inactive_dim`); 0 draws nothing.
+    pub dim: f32,
+}
+
+/// Horizontal alignment of [`ChromeText`] inside its box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextAlign {
+    /// Left edge.
+    #[default]
+    Start,
+    /// Centred.
+    Center,
+    /// Right edge.
+    End,
+}
+
+/// A single line of chrome or overlay text (tab titles, palette rows, the
+/// search field). Drawn with the window's primary terminal face (no other
+/// font is loaded for chrome in Phase 3; spec section 4.3), clipped to its
+/// box with a trailing `…` when it does not fit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChromeText {
+    /// The text; control characters are not drawn.
+    pub text: String,
+    /// `x, y, width, height` box in physical pixels; the text is centred
+    /// vertically.
+    pub rect: [f32; 4],
+    /// Straight (not premultiplied) sRGB RGBA.
+    pub color: [u8; 4],
+    /// Alignment.
+    pub align: TextAlign,
+    /// Bold (synthesised until discovery found the bold face).
+    pub bold: bool,
+}
+
+/// Procedural chrome icons, drawn from geometry like the builtin box
+/// drawing (no icon font and no icon theme; spec section 4.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChromeIcon {
+    /// Close (×): caption button and tab close button.
+    Close,
+    /// Maximise (□).
+    Maximize,
+    /// Restore (two overlapping squares).
+    Restore,
+    /// Minimise (–).
+    Minimize,
+    /// New tab (+).
+    Add,
+    /// Drop-down chevron (profile menu).
+    ChevronDown,
+    /// Bell indicator on a tab.
+    Bell,
+    /// Activity dot on a tab.
+    Activity,
+    /// Search field magnifier.
+    Search,
+}
+
+/// One chrome or overlay primitive.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChromeItem {
+    /// A rectangle (`RectKind::Solid` or `Hollow`), straight sRGB RGBA.
+    Rect {
+        /// `x, y, width, height` in physical pixels.
+        rect: [f32; 4],
+        /// Straight sRGB RGBA.
+        color: [u8; 4],
+        /// Kind; `Hollow` uses `border` as its thickness.
+        kind: RectKind,
+        /// Border thickness for `Hollow`, physical pixels.
+        border: f32,
+    },
+    /// Text.
+    Text(ChromeText),
+    /// An icon centred in `rect`.
+    Icon {
+        /// The icon.
+        icon: ChromeIcon,
+        /// `x, y, width, height` in physical pixels.
+        rect: [f32; 4],
+        /// Straight sRGB RGBA.
+        color: [u8; 4],
+    },
+}
+
+/// Which list an item goes into: chrome is drawn after every view, overlay
+/// after the chrome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OverlayLayer {
+    /// Tab strip, caption, split dividers, dims.
+    Chrome,
+    /// Search bar, command palette, banners, IME pre-edit.
+    Overlay,
+}
+
+/// Everything one multi-view frame shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Scene<'a> {
+    /// Views in drawing order.
+    pub views: &'a [SceneView],
+    /// [`OverlayLayer::Chrome`] items.
+    pub chrome: &'a [ChromeItem],
+    /// [`OverlayLayer::Overlay`] items.
+    pub overlay: &'a [ChromeItem],
+}
+
+impl GridGeometry {
+    /// Lays out a grid of `metrics` cells inside `viewport` of `surface`
+    /// (one pane of a split). Like [`GridGeometry::compute`] with the
+    /// viewport as the surface, but `origin` is in surface coordinates, so
+    /// [`GridGeometry::cell_at`] and [`GridGeometry::cell_rect`] work on
+    /// surface positions. A viewport that covers the whole surface gives
+    /// exactly `compute(surface, metrics, viewport.padding)`.
+    pub fn compute_in(surface: SurfaceSize, viewport: Viewport, metrics: &CellMetrics) -> Self {
+        let scale = surface.scale.sanitized().0;
+        let pad = (f32::from(viewport.padding) * scale).round() as u32;
+        let [x, y, w, h] = viewport.rect;
+        let cw = metrics.cell_width.max(1);
+        let ch = metrics.cell_height.max(1);
+        let cols = (w.saturating_sub(2 * pad) / u32::from(cw)).clamp(1, u32::from(MAX_COLS));
+        let rows = (h.saturating_sub(2 * pad) / u32::from(ch)).clamp(1, u32::from(MAX_ROWS));
+        Self {
+            grid: Size::new(cols as u16, rows as u16),
+            cell_width: cw,
+            cell_height: ch,
+            origin: (x + pad, y + pad),
+            surface,
+        }
+    }
+}
+
+impl<F: GlyphSource> Renderer<F> {
+    /// Captures one view under its pane's lock (the multi-pane form of
+    /// [`capture`](Self::capture)). The view's grid geometry is
+    /// [`GridGeometry::compute_in`] of `viewport`; the caller resizes the
+    /// pane when it differs from the terminal's size.
+    ///
+    /// Skeleton: [`ViewKey::PRIMARY`] delegates to `capture` (its viewport
+    /// is the surface); other keys capture nothing.
+    pub fn capture_view(
+        &mut self,
+        key: ViewKey,
+        term: &mut Terminal,
+        view: &ViewInput<'_>,
+        viewport: Viewport,
+        now: Instant,
+    ) -> CaptureOutcome {
+        let _ = viewport;
+        if key == ViewKey::PRIMARY {
+            self.capture(term, view, now)
+        } else {
+            CaptureOutcome::default()
+        }
+    }
+
+    /// Builds one frame from the captured views, the chrome and the
+    /// overlay (the multi-pane form of [`prepare_frame`](Self::prepare_frame)).
+    ///
+    /// Skeleton: draws [`ViewKey::PRIMARY`] only, as `prepare_frame` does;
+    /// `scene` is ignored.
+    pub fn prepare_scene(&mut self, caps: BackendCaps, scene: &Scene<'_>) -> PreparedFrame<'_> {
+        let _ = scene;
+        self.prepare_frame(caps)
+    }
+
+    /// Drops the per-view state of every view not in `keys` (closed panes,
+    /// hidden tabs after a timeout chosen by the core).
+    ///
+    /// Skeleton: keeps everything.
+    pub fn retain_views(&mut self, keys: &[ViewKey]) {
+        let _ = keys;
+    }
+
+    /// Width in physical pixels of `text` drawn as [`ChromeText`]: chrome
+    /// uses the primary monospace face, so this is the sum of the clusters'
+    /// cell widths. Used by the core to lay out tabs and palette rows.
+    pub fn chrome_text_width(&self, text: &str) -> u32 {
+        let cw = u32::from(self.fonts().metrics().cell_width.max(1));
+        unicode::graphemes(text)
+            .filter(|g| !g.chars().any(char::is_control))
+            .map(|g| u32::from(unicode::cluster_width(g, false)) * cw)
+            .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hermitty_text::Scale;
+
+    fn metrics() -> CellMetrics {
+        CellMetrics {
+            cell_width: 10,
+            cell_height: 20,
+            ..CellMetrics::default()
+        }
+    }
+
+    #[test]
+    fn full_viewport_matches_compute() {
+        let surface = SurfaceSize {
+            width: 812,
+            height: 491,
+            scale: Scale(1.25),
+        };
+        let whole = Viewport {
+            rect: [0, 0, 812, 491],
+            padding: 2,
+        };
+        assert_eq!(
+            GridGeometry::compute_in(surface, whole, &metrics()),
+            GridGeometry::compute(surface, &metrics(), 2)
+        );
+    }
+
+    #[test]
+    fn viewport_origin_is_in_surface_coordinates() {
+        let surface = SurfaceSize {
+            width: 800,
+            height: 400,
+            scale: Scale(1.0),
+        };
+        let right = Viewport {
+            rect: [401, 0, 399, 400],
+            padding: 2,
+        };
+        let g = GridGeometry::compute_in(surface, right, &metrics());
+        assert_eq!(g.origin, (403, 2));
+        assert_eq!(g.grid, Size::new(39, 19));
+        let hit = g.cell_at(403.0 + 25.0, 2.0 + 5.0);
+        assert_eq!((hit.col, hit.row), (2, 0));
+    }
+}

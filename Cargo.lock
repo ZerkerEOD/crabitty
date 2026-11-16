@@ -1105,6 +1105,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermitty-ipc"
+version = "0.0.0"
+dependencies = [
+ "hermitty-brand",
+ "postcard",
+ "serde",
+]
+
+[[package]]
 name = "hermitty-pty"
 version = "0.0.0"
 dependencies = [
@@ -1180,6 +1189,14 @@ dependencies = [
  "skrifa",
  "write-fonts",
  "zeno",
+]
+
+[[package]]
+name = "hermitty-theme"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "toml",
 ]
 
 [[package]]

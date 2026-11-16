@@ -1,0 +1,23 @@
+[package]
+name = "hermitty-ipc"
+description = "Single-instance IPC: the versioned message format, framing, and the per-user endpoint (Unix socket in a private directory on Linux, a named pipe restricted to the user on Windows). No network listener."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The launcher links this crate, so it stays small: no toolkit, no GPU, no
+# font code (ADR 0117: the single-instance launcher must not initialise
+# GTK; ADR 0126: on Linux it must not link it). Work package WP-Q adds
+# rustix (`net`, already in the graph) for SO_PEERCRED on Linux and
+# windows-sys (already in the graph) for the named pipe, in `src/sys/`,
+# the only modules allowed `unsafe` (daily-driver spec section 18).
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+postcard.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

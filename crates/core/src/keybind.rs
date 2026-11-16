@@ -17,7 +17,7 @@
 //! - When the logical key is not ASCII (a Cyrillic or Greek layout), the
 //!   Kitty base-layout key is tried as well, so Ctrl+Shift+C still copies.
 
-use hermitty_config::Action;
+use hermitty_config::{Action, ActionRef};
 use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, KeypadKey, Modifiers, NamedKey};
 
 /// The modifier bits bindings consider.
@@ -196,25 +196,31 @@ pub const DEFAULT_BINDINGS: &[(&str, Action)] = &[
 /// The resolved binding table.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Keymap {
-    bindings: Vec<(Chord, Action)>,
+    bindings: Vec<(Chord, ActionRef)>,
 }
 
 impl Keymap {
     /// Defaults overlaid with `[keybinds]`. Unparsable chords are returned
     /// as errors for the banner; the rest apply. `"none"` removes a
     /// binding (default or not).
-    pub fn build(config: &std::collections::BTreeMap<String, Action>) -> (Self, Vec<ChordError>) {
-        let mut bindings: Vec<(Chord, Action)> = DEFAULT_BINDINGS
+    ///
+    /// Phase 3 (daily-driver spec section 6.3): the defaults become the
+    /// `default_chords` of `action::BUILTIN_ACTIONS`, and unknown or
+    /// unavailable actions are reported like chord errors.
+    pub fn build(
+        config: &std::collections::BTreeMap<String, ActionRef>,
+    ) -> (Self, Vec<ChordError>) {
+        let mut bindings: Vec<(Chord, ActionRef)> = DEFAULT_BINDINGS
             .iter()
-            .filter_map(|(k, a)| Chord::parse(k).ok().map(|c| (c, *a)))
+            .filter_map(|(k, a)| Chord::parse(k).ok().map(|c| (c, ActionRef::from(*a))))
             .collect();
         let mut errors = Vec::new();
         for (k, a) in config {
             match Chord::parse(k) {
                 Ok(c) => {
                     bindings.retain(|(b, _)| *b != c);
-                    if *a != Action::None {
-                        bindings.push((c, *a));
+                    if a.id() != Action::None.id() {
+                        bindings.push((c, a.clone()));
                     }
                 }
                 Err(e) => errors.push(e),
@@ -224,7 +230,7 @@ impl Keymap {
     }
 
     /// The action bound to a key press, if any. Releases never match.
-    pub fn lookup(&self, event: &KeyEvent) -> Option<Action> {
+    pub fn lookup(&self, event: &KeyEvent) -> Option<ActionRef> {
         if event.kind == KeyEventKind::Release {
             return None;
         }
@@ -235,7 +241,7 @@ impl Keymap {
             .find(|(c, _)| c.mods.0 == event.mods.0 & BINDING_MODS && c.key == event.key);
         exact
             .or_else(|| self.bindings.iter().find(|(c, _)| c.matches(event)))
-            .map(|(_, a)| *a)
+            .map(|(_, a)| a.clone())
     }
 }
 
@@ -297,8 +303,14 @@ mod tests {
     fn defaults_and_overrides() {
         let (map, errs) = Keymap::build(&BTreeMap::new());
         assert!(errs.is_empty());
-        assert_eq!(map.lookup(&key(Key::Char('c'), CS)), Some(Action::Copy));
-        assert_eq!(map.lookup(&key(Key::Char('v'), CS)), Some(Action::Paste));
+        assert_eq!(
+            map.lookup(&key(Key::Char('c'), CS)),
+            Some(ActionRef::from(Action::Copy))
+        );
+        assert_eq!(
+            map.lookup(&key(Key::Char('v'), CS)),
+            Some(ActionRef::from(Action::Paste))
+        );
         assert_eq!(map.lookup(&key(Key::Char('c'), Modifiers::CTRL)), None);
         // Caps Lock and Num Lock do not matter.
         assert_eq!(
@@ -306,7 +318,7 @@ mod tests {
                 Key::Char('c'),
                 CS | Modifiers::CAPS_LOCK | Modifiers::NUM_LOCK
             )),
-            Some(Action::Copy)
+            Some(ActionRef::from(Action::Copy))
         );
         // Releases never match.
         let mut r = key(Key::Char('c'), CS);
@@ -315,35 +327,41 @@ mod tests {
         // Ctrl+Plus as Ctrl+Shift+= on a US layout, and on the keypad.
         let mut plus = key(Key::Char('='), CS);
         plus.shifted = Some('+');
-        assert_eq!(map.lookup(&plus), Some(Action::IncreaseFontSize));
+        assert_eq!(
+            map.lookup(&plus),
+            Some(ActionRef::from(Action::IncreaseFontSize))
+        );
         assert_eq!(
             map.lookup(&key(
                 Key::Named(NamedKey::Keypad(KeypadKey::Add)),
                 Modifiers::CTRL
             )),
-            Some(Action::IncreaseFontSize)
+            Some(ActionRef::from(Action::IncreaseFontSize))
         );
         assert_eq!(
             map.lookup(&key(Key::Char('-'), Modifiers::CTRL)),
-            Some(Action::DecreaseFontSize)
+            Some(ActionRef::from(Action::DecreaseFontSize))
         );
         // A Cyrillic layout: the logical key is `с`, the base layout key `c`.
         let mut cyr = key(Key::Char('с'), CS);
         cyr.base_layout = Some('c');
-        assert_eq!(map.lookup(&cyr), Some(Action::Copy));
+        assert_eq!(map.lookup(&cyr), Some(ActionRef::from(Action::Copy)));
 
         let mut cfg = BTreeMap::new();
-        cfg.insert("ctrl+shift+c".to_owned(), Action::None);
-        cfg.insert("Alt+C".to_owned(), Action::Copy);
-        cfg.insert("bogus+x".to_owned(), Action::Paste);
+        cfg.insert("ctrl+shift+c".to_owned(), Action::None.into());
+        cfg.insert("Alt+C".to_owned(), Action::Copy.into());
+        cfg.insert("bogus+x".to_owned(), Action::Paste.into());
         let (map, errs) = Keymap::build(&cfg);
         assert_eq!(errs, [ChordError("bogus+x".into())]);
         assert_eq!(map.lookup(&key(Key::Char('c'), CS)), None);
         assert_eq!(
             map.lookup(&key(Key::Char('c'), Modifiers::ALT)),
-            Some(Action::Copy)
+            Some(ActionRef::from(Action::Copy))
         );
         // Untouched defaults remain.
-        assert_eq!(map.lookup(&key(Key::Char('v'), CS)), Some(Action::Paste));
+        assert_eq!(
+            map.lookup(&key(Key::Char('v'), CS)),
+            Some(ActionRef::from(Action::Paste))
+        );
     }
 }

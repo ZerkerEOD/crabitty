@@ -5,7 +5,7 @@
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
-use crate::keys::{self, ACTIONS, Kind, MAX_CHORD_BYTES, MAX_PALETTE};
+use crate::keys::{self, Kind, MAX_CHORD_BYTES, MAX_PALETTE};
 use crate::load::Sink;
 use crate::{ColorValue, Config, SCHEMA_VERSION};
 
@@ -315,7 +315,7 @@ fn check(
                     continue;
                 }
                 match action.get_ref() {
-                    DeValue::String(a) if ACTIONS.contains(&a.as_ref()) => {
+                    DeValue::String(a) if crate::ActionRef::parse(a).is_ok() => {
                         out.insert(c.to_owned(), V::String(a.to_string()));
                     }
                     other => {
@@ -327,9 +327,10 @@ fn check(
                             text,
                             at(action),
                             format!(
-                                "`{path}.{}`: expected an action ({}), found {found}",
+                                "`{path}.{}`: expected an action ({}, or a plugin's \
+                                 namespaced id, optionally followed by `:argument`), found {found}",
                                 clip(c),
-                                keys::quoted_list(ACTIONS)
+                                keys::quoted_list(crate::BUILTIN_ACTION_IDS)
                             ),
                         );
                         ok = false;
@@ -337,6 +338,52 @@ fn check(
                 }
             }
             ok.then_some(V::Table(out))
+        }
+        (Kind::Theme, DeValue::String(_)) => string(text, path, v, sink).map(V::String),
+        (Kind::Theme, DeValue::Table(t)) => {
+            let mut out = toml::Table::new();
+            let mut ok = true;
+            for (name, value) in t {
+                let n: &str = name.get_ref();
+                if n != "dark" && n != "light" {
+                    sink.error(
+                        text,
+                        at(name),
+                        format!(
+                            "`{path}` takes only `dark` and `light`, found `{}`",
+                            clip(n)
+                        ),
+                    );
+                    ok = false;
+                    continue;
+                }
+                match string(text, &format!("{path}.{n}"), value, sink) {
+                    Some(s) => {
+                        out.insert(n.to_owned(), V::String(s));
+                    }
+                    None => ok = false,
+                }
+            }
+            if ok && out.len() != 2 {
+                sink.error(
+                    text,
+                    at(v),
+                    format!("`{path}` needs both `dark` and `light`"),
+                );
+                ok = false;
+            }
+            ok.then_some(V::Table(out))
+        }
+        (Kind::Profiles, DeValue::Table(_)) => {
+            // Skeleton: profile tables are validated by work package WP-P
+            // (daily-driver spec section 8.2), which walks each profile's
+            // sections with the same key table.
+            sink.error(
+                text,
+                at(v),
+                format!("`{path}`: profiles are not supported by this build yet"),
+            );
+            None
         }
         _ => {
             mismatch(text, path, kind, v, sink);
@@ -376,6 +423,22 @@ pub fn validate(config: &Config) -> Result<(), String> {
     int("window.padding", i64::from(c.window.padding))?;
     int("scrollback.lines", i64::from(c.scrollback.lines))?;
     int("mouse.scroll_lines", i64::from(c.mouse.scroll_lines))?;
+    int("splits.divider_width", i64::from(c.splits.divider_width))?;
+    int("search.max_matches", i64::from(c.search.max_matches))?;
+    int(
+        "notifications.command_finished_seconds",
+        i64::from(c.notifications.command_finished_seconds),
+    )?;
+    for (path, value) in [
+        ("window.opacity", c.window.opacity),
+        ("splits.inactive_dim", c.splits.inactive_dim),
+    ] {
+        let (min, max) = keys::float_range(path);
+        let v = f64::from(value);
+        if !(v >= min && v <= max) {
+            return Err(format!("`{path}` must be between {min} and {max}"));
+        }
+    }
     if c.colors.palette.len() > MAX_PALETTE {
         return Err(format!(
             "`colors.palette` has more than {MAX_PALETTE} entries"
@@ -391,7 +454,11 @@ pub fn validate(config: &Config) -> Result<(), String> {
         .chain(c.shell.program.iter())
         .chain(c.shell.working_directory.iter())
         .chain(c.shell.term.iter())
-        .chain(c.shell.env.values());
+        .chain(c.shell.env.values())
+        .chain(std::iter::once(&c.selection.word_separators))
+        .chain(c.default_profile.iter())
+        .chain(&c.profile_detection.hidden)
+        .chain(c.profile.keys());
     for s in strings {
         if nul(s) {
             return Err("a string contains NUL".into());
@@ -406,6 +473,17 @@ pub fn validate(config: &Config) -> Result<(), String> {
         if k.is_empty() || k.len() > MAX_CHORD_BYTES || nul(k) {
             return Err("`keybinds` has an invalid key chord".into());
         }
+    }
+    let theme_ok = |t: &crate::model::ThemeSetting| match t {
+        crate::model::ThemeSetting::Name(n) => !nul(n),
+        crate::model::ThemeSetting::FollowSystem { dark, light } => !nul(dark) && !nul(light),
+    };
+    if !theme_ok(&c.theme) {
+        return Err("`theme` contains NUL".into());
+    }
+    if !c.profile.is_empty() {
+        // Skeleton: see `Kind::Profiles` in `check`.
+        return Err("`profile`: profiles are not supported by this build yet".into());
     }
     Ok(())
 }
@@ -439,7 +517,7 @@ mod tests {
                 c.shell.env.insert("A=B".into(), "x".into());
             }),
             Box::new(|c| {
-                c.keybinds.insert(String::new(), crate::Action::Copy);
+                c.keybinds.insert(String::new(), crate::Action::Copy.into());
             }),
         ];
         for (i, f) in cases.iter().enumerate() {

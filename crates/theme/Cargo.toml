@@ -1,0 +1,21 @@
+[package]
+name = "hermitty-theme"
+description = "Colour themes: the theme file format, the bundled themes and clean-room importers for common terminal colour-scheme formats. Pure parsing; no file system access."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Work package WP-T adds the importers' parsers here (each with a cargo deny
+# pass): serde_json for Windows Terminal, and a plist reader for iTerm2
+# (daily-driver spec section 9.4). Base16/Base24 YAML, Ghostty and Kitty
+# files are parsed by our own small line parsers; Alacritty and our own
+# format are TOML.
+[dependencies]
+serde.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true
