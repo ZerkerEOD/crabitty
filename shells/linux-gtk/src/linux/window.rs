@@ -30,7 +30,7 @@ use hermitty_core::{
 use hermitty_render_gl::GlBackend;
 
 use super::app::App;
-use super::chrome::{self, Backend, WindowState};
+use super::chrome::{self, WindowState};
 use super::input::{self, RawKey};
 use super::keys::{KeyTracker, ScrollAccumulator, ScrollUnit};
 use super::sys::{self, GlPlatform};
@@ -227,14 +227,7 @@ impl Shell {
         // with decorations off, so turning them on later never brings
         // GTK's header bar back.
         let display = WidgetExt::display(&window);
-        let backend_kind = Backend::of(&display);
-        let prefers_ssd = match backend_kind {
-            Backend::Wayland => sys::wayland_prefers_ssd(&display),
-            _ => None,
-        };
-        let gtk_csd = std::env::var("GTK_CSD").ok();
-        let csd = chrome::caption_mode(backend_kind, true, prefers_ssd, gtk_csd.as_deref())
-            == CaptionMode::Drawn;
+        let csd = chrome::display_caption_mode(&display, true) == CaptionMode::Drawn;
         if csd {
             window.set_titlebar(Some(&gtk4::Box::new(gtk4::Orientation::Horizontal, 0)));
         }

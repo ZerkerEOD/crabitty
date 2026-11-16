@@ -205,6 +205,23 @@ impl Startup {
         )
     }
 
+    /// The initial surface size of a window whose caption is `caption`:
+    /// [`surface_size`](Self::surface_size) plus the strip when it shows
+    /// from the start (a drawn caption, or `tabs.show = "always"`), so the
+    /// panes get the configured grid below it (daily-driver spec 4.2).
+    /// Both shells size their first window with it.
+    pub fn surface_size_for(
+        &self,
+        fonts: &FontSystem,
+        scale: Scale,
+        caption: crate::chrome::CaptionMode,
+    ) -> (u32, u32) {
+        let (w, h) = self.surface_size(fonts, scale);
+        let strip =
+            crate::chrome::strip_height(self.config.tabs.show, caption, false, 1, scale.0);
+        (w, h + strip)
+    }
+
     /// Spawns the pane (marks `pty_spawned`). Call it as early as possible,
     /// before toolkit initialisation. The pane runs the profile's program
     /// with shell integration

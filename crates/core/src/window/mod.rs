@@ -1035,18 +1035,15 @@ impl TerminalWindow {
     }
 
     fn strip_height_for(&self, tabs: usize) -> u32 {
-        use crate::chrome::metrics;
-        if !self.strip_visible(tabs) {
-            return 0;
-        }
-        let drawn = self.caption == CaptionMode::Drawn && !self.fullscreen;
-        let h = if drawn {
-            metrics::CAPTION_HEIGHT
-        } else {
-            metrics::STRIP_HEIGHT
-        };
         let g = self.renderer.geometry();
-        crate::chrome::px(h, g.surface.scale.0).min(g.surface.height.saturating_sub(1))
+        crate::chrome::strip_height(
+            self.config.tabs.show,
+            self.caption,
+            self.fullscreen,
+            tabs,
+            g.surface.scale.0,
+        )
+        .min(g.surface.height.saturating_sub(1))
     }
 
     fn strip_height_now(&self) -> u32 {

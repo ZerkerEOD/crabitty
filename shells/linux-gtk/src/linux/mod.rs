@@ -148,7 +148,7 @@ pub(crate) fn run_ui(config: RunConfig) -> Outcome {
             ..Outcome::default()
         };
     };
-    let (term, size) = match bridge::build(prepared, bridge::initial_scale(&display)) {
+    let (term, size) = match bridge::build(prepared, &display) {
         Ok(t) => t,
         Err(e) => {
             let failure = format!("cannot load the font: {e}");

@@ -401,7 +401,7 @@ impl App {
         let prepared = bridge::prepare_from(startup, &options, &self.injected, waker);
         let display = gdk::Display::default().ok_or("no display")?;
         let (term, size) =
-            bridge::build(prepared, bridge::initial_scale(&display)).map_err(|e| e.to_string())?;
+            bridge::build(prepared, &display).map_err(|e| e.to_string())?;
         let shell = self.add_window(
             term,
             size,
@@ -425,7 +425,10 @@ impl App {
         let display = gdk::Display::default().ok_or("no display")?;
         let scale = Scale(bridge::initial_scale(&display) as f32);
         let fonts = startup.load_fonts(scale).map_err(|e| e.to_string())?;
-        let (w, h) = startup.surface_size(&fonts, scale);
+        let decorated =
+            startup.config.window.decorations == hermitty_config::model::Decorations::Auto;
+        let caption = super::chrome::display_caption_mode(&display, decorated);
+        let (w, h) = startup.surface_size_for(&fonts, scale, caption);
         let surface = SurfaceSize {
             width: w,
             height: h,

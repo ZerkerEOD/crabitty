@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! before gtk::init:  Startup::load ─► Startup::spawn_pane (or failed_pane)
-//! after gtk::init:   Startup::load_fonts(scale) ─► Startup::surface_size
+//! after gtk::init:   Startup::load_fonts(scale) ─► Startup::surface_size_for
 //!                    (sizes the window) ─► TerminalWindow::create_with_fonts
 //! ```
 //!
@@ -82,16 +82,20 @@ pub(crate) fn initial_scale(display: &gdk::Display) -> f64 {
     }
 }
 
-/// Loads the primary font at `scale` and builds the terminal window.
-/// Returns it with the window's default size in logical pixels.
+/// Loads the primary font at the display's initial scale and builds the
+/// terminal window. Returns it with the window's default size in logical
+/// pixels: the configured grid plus the strip when it shows from the
+/// start (a drawn caption on this display, `tabs.show = "always"`).
 pub(crate) fn build(
     prepared: Prepared,
-    scale: f64,
+    display: &gdk::Display,
 ) -> Result<(TerminalWindow, (i32, i32)), CoreError> {
     let Prepared { startup, pane, .. } = prepared;
-    let scale = Scale(scale as f32);
+    let scale = Scale(initial_scale(display) as f32);
     let fonts = startup.load_fonts(scale)?;
-    let (w, h) = startup.surface_size(&fonts, scale);
+    let decorated = startup.config.window.decorations == hermitty_config::model::Decorations::Auto;
+    let caption = super::chrome::display_caption_mode(display, decorated);
+    let (w, h) = startup.surface_size_for(&fonts, scale, caption);
     let logical = logical_size((w, h), f64::from(scale.0));
     let surface = SurfaceSize {
         width: w,

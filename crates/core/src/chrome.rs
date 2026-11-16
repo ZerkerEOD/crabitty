@@ -198,6 +198,37 @@ pub mod metrics {
     pub const ICON: u16 = 10;
 }
 
+/// Height of the strip in physical pixels for a window of `tabs` tabs:
+/// a drawn caption shows it always (outside full screen), otherwise
+/// `tabs.show` decides (spec 4.2). 0 when hidden.
+pub fn strip_height(
+    show: hermitty_config::model::TabBarMode,
+    caption: CaptionMode,
+    fullscreen: bool,
+    tabs: usize,
+    scale: f32,
+) -> u32 {
+    use hermitty_config::model::TabBarMode;
+    let drawn = caption == CaptionMode::Drawn && !fullscreen;
+    let visible = drawn
+        || match show {
+            TabBarMode::Auto => tabs > 1,
+            TabBarMode::Always => true,
+            TabBarMode::Never => false,
+        };
+    if !visible {
+        return 0;
+    }
+    px(
+        if drawn {
+            metrics::CAPTION_HEIGHT
+        } else {
+            metrics::STRIP_HEIGHT
+        },
+        scale,
+    )
+}
+
 /// The box an icon is drawn in: [`metrics::ICON`] logical pixels (never
 /// more than `area`), centred in `area` (a button or a marker slot).
 pub fn icon_box(area: [f32; 4], scale: f32) -> [f32; 4] {
