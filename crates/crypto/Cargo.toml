@@ -11,11 +11,16 @@ publish.workspace = true
 # aws-lc-rs 1.19.0 / aws-lc-sys 0.47.0 (ADR 0113; licences ISC, Apache-2.0,
 # MIT, BSD-3-Clause, checked by `cargo deny`). Not type-checkable for
 # Windows from Linux; Windows CI checks this crate (ADR 0130).
-# WP-CRYPTO adds `hermitty-keychain` here with `default-features = false`
-# once `gio` is an optional default feature there, so the daemon's graph
-# stays free of gio (spec 3.2).
+# `hermitty-keychain` without its default `gio` feature, so the daemon's
+# graph stays free of gio (spec 3.2). zeroize 1.9.1 (Apache-2.0 OR MIT) is
+# already in the graph through aws-lc-rs.
 [dependencies]
 aws-lc-rs.workspace = true
+hermitty-keychain = { version = "0.0.0", path = "../keychain", default-features = false }
+zeroize = "1.9.1"
+
+[dev-dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
 
 [lints]
 workspace = true

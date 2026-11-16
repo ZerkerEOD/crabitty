@@ -1647,6 +1647,9 @@ name = "hermitty-crypto"
 version = "0.0.0"
 dependencies = [
  "aws-lc-rs",
+ "hermitty-brand",
+ "hermitty-keychain",
+ "zeroize",
 ]
 
 [[package]]
@@ -1688,7 +1691,9 @@ version = "0.0.0"
 dependencies = [
  "gio",
  "hermitty-brand",
+ "rustix",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

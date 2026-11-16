@@ -1,52 +1,54 @@
 //! The OS keychain (`docs/specs/plugins.md` 6.8; AGENTS.md: secrets live
-//! only in the OS keychain).
+//! only in the OS keychain) and the session daemon's headless chain
+//! (`docs/specs/remote-sessions.md` 18.3; ADR 0113's headless decision).
 //!
 //! Entries are addressed by `(service, name)`. The plugin host builds the
 //! service as `<app id>.plugin.<plugin id>`, so a plugin never names
 //! another plugin's or the application's entries; this crate stores and
-//! finds exactly the pair it is given and never writes anything to a file.
+//! finds exactly the pair it is given.
 //!
-//! - **Linux**: the Secret Service (freedesktop.org Secret Service API
-//!   0.2) through GIO's D-Bus client ([`secret_service`]). The session bus
-//!   is connected at the first call, which in the GUI is a plugin's
-//!   `secrets` call, so never before the first frame. Items carry the
-//!   attributes `xdg:schema` = [`SCHEMA`], `service` and `account`; the
-//!   secret travels in a `plain` session (the bus is the user's own).
-//!   A locked collection or item is unlocked through the service's own
-//!   prompt (the keyring's dialog).
+//! - **Linux** (feature `gio`, default): the Secret Service
+//!   (freedesktop.org Secret Service API 0.2) through GIO's D-Bus client
+//!   (`secret_service`). The session bus is connected at the first call,
+//!   which in the GUI is a plugin's `secrets` call, so never before the
+//!   first frame. Items carry the attributes `xdg:schema` = [`SCHEMA`],
+//!   `service` and `account`; the secret travels in a `plain` session (the
+//!   bus is the user's own). A locked collection or item is unlocked
+//!   through the service's own prompt (the keyring's dialog).
 //! - **Windows**: Credential Manager generic credentials named
-//!   `<service>/<name>` ([`credman`]). A service never contains `/`, so
-//!   the first `/` separates the two and no name can reach another
-//!   service's entries.
-//! - Elsewhere, or with no keychain running: every call fails with
-//!   [`KeychainError::Unavailable`] and a clear message. Nothing falls
-//!   back to a file.
+//!   `<service>/<name>` (`credman`). A service never contains `/`, so the
+//!   first `/` separates the two and no name can reach another service's
+//!   entries.
+//! - Elsewhere, without `gio`, or with no keychain running: [`platform`]
+//!   fails every call with [`KeychainError::Unavailable`] and a clear
+//!   message; it never falls back to a file.
+//! - **The session daemon** builds this crate without `gio` (its graph
+//!   has no GIO, spec 3.2) and uses [`headless_chain`]: the Secret Service
+//!   through the plugin tool's `secret` helper (`tool`), then
+//!   `systemd-creds --user` (`systemd_creds`, Linux), then 0600 files in
+//!   `<state>/secrets/` (`file`, unencrypted and reported as such). On
+//!   Windows the chain is Credential Manager.
 
+mod chain;
 #[cfg(windows)]
 pub mod credman;
 #[cfg(all(target_os = "linux", feature = "fake-service"))]
 pub mod fake;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
+pub mod file;
+#[cfg(unix)]
+mod helper;
+#[cfg(unix)]
+pub mod secret_dir;
+#[cfg(all(target_os = "linux", feature = "gio"))]
 pub mod secret_service;
+#[cfg(target_os = "linux")]
+pub mod systemd_creds;
+#[cfg(unix)]
+pub mod tool;
 pub mod tool_wire;
 
-/// The session daemon's secret store (`docs/specs/remote-sessions.md`
-/// 18.3): the Secret Service through the plugin tool's `secret` helper
-/// (`tool`, when given and a session bus is reachable and unlocked), then
-/// `systemd-creds --user`, then 0600 files in `<state_dir>/secrets/`.
-///
-/// WP-0 skeleton: no backend yet; every call fails with
-/// [`KeychainError::Unavailable`]. WP-CRYPTO implements the chain (and
-/// makes `gio` a default feature this crate builds without).
-pub fn headless_chain(
-    state_dir: &std::path::Path,
-    tool: Option<&std::path::Path>,
-) -> Box<dyn Keychain> {
-    let _ = (state_dir, tool);
-    Box::new(Unavailable(
-        "the headless secret store is not implemented yet".into(),
-    ))
-}
+pub use chain::{Backend, HeadlessChain, headless_chain};
 
 /// The `xdg:schema` attribute of every item this crate creates.
 pub fn schema() -> String {
@@ -129,9 +131,15 @@ impl Keychain for Unavailable {
 
 /// This platform's keychain (connected lazily, at the first call).
 pub fn platform() -> Box<dyn Keychain> {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "gio"))]
     {
         Box::new(secret_service::SecretService::session())
+    }
+    #[cfg(all(target_os = "linux", not(feature = "gio")))]
+    {
+        Box::new(Unavailable(
+            "this build has no Secret Service client (feature `gio`)".into(),
+        ))
     }
     #[cfg(windows)]
     {
