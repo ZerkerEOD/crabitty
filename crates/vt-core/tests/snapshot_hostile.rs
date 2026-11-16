@@ -269,6 +269,29 @@ fn values_and_consistency() {
         })),
         Value
     );
+    // A non-block shape the program did not choose: no engine produces it.
+    assert_eq!(
+        err(|s| {
+            s.cursor_shape = hermitty_vt_core::term::CursorShape::Bar;
+            s.cursor_shape_chosen = false;
+        }),
+        Value
+    );
+    // The block without a choice is power-on (steady) or DECSCUSR 0 or
+    // mode 12 (blinking); a chosen shape may be anything.
+    for blink in [false, true] {
+        let t = ok(|s| {
+            s.cursor_shape_chosen = false;
+            s.cursor_blink = blink;
+        });
+        assert!(!t.cursor().shape_chosen);
+        assert_eq!(t.cursor().blinking, blink);
+    }
+    let t = ok(|s| {
+        s.cursor_shape = hermitty_vt_core::term::CursorShape::Underline;
+        s.cursor_shape_chosen = true;
+    });
+    assert!(t.cursor().shape_chosen);
 }
 
 #[test]

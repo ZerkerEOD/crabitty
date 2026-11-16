@@ -375,6 +375,49 @@ fn cursor_shape_and_blink() {
     let mut t = term(10, 3, "\x1b[?12h\x1b[4 q");
     let r = probe(&mut t, "");
     assert_eq!(r.cursor().shape, CursorShape::Underline);
+    assert!(r.cursor().shape_chosen);
+}
+
+/// Whether the program chose the cursor style (renderer spec 7.2): DECSCUSR
+/// 1 to 6 set it, 0 and RIS clear it, mode 12 and DECSTR leave it, and it
+/// survives save and restore.
+#[test]
+fn cursor_shape_chosen() {
+    let chosen = |bytes: &str| {
+        let mut t = term(10, 3, bytes);
+        let r = probe(&mut t, "");
+        assert_eq!(r.cursor(), t.cursor(), "{bytes:?}");
+        r.cursor().shape_chosen
+    };
+    assert!(!chosen(""));
+    assert!(!chosen("\x1b[?12h"));
+    assert!(!chosen("\x1b[?12h\x1b[?12l"));
+    for ps in 1..=6 {
+        assert!(chosen(&format!("\x1b[{ps} q")), "DECSCUSR {ps}");
+        assert!(!chosen(&format!("\x1b[{ps} q\x1b[0 q")), "{ps} then 0");
+        assert!(!chosen(&format!("\x1b[{ps} q\x1b[ q")), "{ps} then default");
+        assert!(!chosen(&format!("\x1b[{ps} q\x1bc")), "{ps} then RIS");
+        assert!(chosen(&format!("\x1b[{ps} q\x1b[!p")), "{ps} then DECSTR");
+        assert!(
+            chosen(&format!("\x1b[{ps} q\x1b[?12l")),
+            "{ps} then mode 12"
+        );
+        assert!(chosen(&format!("\x1b[{ps} q\x1b[7 q")), "{ps} then 7");
+    }
+    // 0 and 1 store the same shape and blink; only the flag differs.
+    let mut a = term(10, 3, "\x1b[0 q");
+    let mut b = term(10, 3, "\x1b[1 q");
+    let (ca, cb) = (a.cursor(), b.cursor());
+    assert_eq!((ca.shape, ca.blinking), (cb.shape, cb.blinking));
+    assert_ne!(ca.shape_chosen, cb.shape_chosen);
+    // DECRQSS reports the same for both (observable behaviour unchanged).
+    a.advance(b"\x1bP$q q\x1b\\");
+    b.advance(b"\x1bP$q q\x1b\\");
+    let (mut ra, mut rb) = (Vec::new(), Vec::new());
+    a.take_replies(&mut ra);
+    b.take_replies(&mut rb);
+    assert_eq!(ra, rb);
+    assert!(!ra.is_empty());
 }
 
 #[test]
