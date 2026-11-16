@@ -15,14 +15,23 @@
 //!   `goto_tab:3`, `set_theme:hermit-crimson`. [`ArgKind`] says what a
 //!   built-in accepts.
 //!
-//! **Skeleton status.** Types and the built-in table are fixed; the
-//! registry's dynamic entries, [`ActionRegistry::search`] and the fuzzy
-//! scorer [`fuzzy_score`] return empty results until work package WP-A
-//! implements them.
+//! - Arguments are checked by [`ActionRegistry::resolve`], which also
+//!   parses them ([`ActionArg`]) so the window's dispatcher does not parse
+//!   strings again.
+//!
+//! The palette's rows come from [`ActionRegistry::palette_entries`]
+//! (built-ins expanded to runnable invocations, plus the dynamic entries
+//! other modules register with [`ActionRegistry::set_dynamic`]), ranked by
+//! [`rank`] with the fuzzy scorer [`fuzzy_score`] and the per-process
+//! most-recently-used list [`RecentActions`].
 
 use std::borrow::Cow;
 
 use hermitty_config::ActionRef;
+
+use crate::keybind::Keymap;
+use crate::layout::Direction;
+use crate::palette::PaletteMode;
 
 /// Groups for the palette and the settings screen's key-binding page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -352,6 +361,22 @@ pub fn builtin(id: &str) -> Option<&'static ActionSpec> {
     BUILTIN_ACTIONS.iter().find(|s| s.id == id)
 }
 
+impl Category {
+    /// Name shown in the palette's category column.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Clipboard => "Clipboard",
+            Self::Scroll => "Scroll",
+            Self::View => "View",
+            Self::Tab => "Tab",
+            Self::Pane => "Pane",
+            Self::Window => "Window",
+            Self::Search => "Search",
+            Self::App => "App",
+        }
+    }
+}
+
 /// A palette-visible entry: a built-in, or a dynamic entry (one per
 /// profile for `new_tab:<name>`, one per theme for `set_theme:<name>`;
 /// Phase 4 plugin contributions).
@@ -368,6 +393,41 @@ pub struct Entry {
     pub category: Category,
     /// The chord currently bound to exactly this invocation, for display.
     pub chord: Option<String>,
+}
+
+impl Entry {
+    /// An entry for `action` with the given title, no keywords and no chord.
+    pub fn new(action: ActionRef, title: impl Into<Cow<'static, str>>, category: Category) -> Self {
+        Self {
+            action,
+            title: title.into(),
+            keywords: Cow::Borrowed(""),
+            category,
+            chord: None,
+        }
+    }
+
+    /// `new_tab:<profile>`, titled "New Tab: <profile>", for the profile
+    /// list (`keywords`: the program, the detection source). `None` when the
+    /// name is not a valid argument (empty, over 200 bytes, control
+    /// characters).
+    pub fn profile(name: &str, keywords: &str) -> Option<Self> {
+        let action = ActionRef::parse(&format!("new_tab:{name}")).ok()?;
+        Some(Self {
+            keywords: Cow::Owned(keywords.to_owned()),
+            ..Self::new(action, format!("New Tab: {name}"), Category::Tab)
+        })
+    }
+
+    /// `set_theme:<name>`, titled "Theme: <name>" (`keywords`: variant,
+    /// author). `None` when the name is not a valid argument.
+    pub fn theme(name: &str, keywords: &str) -> Option<Self> {
+        let action = ActionRef::parse(&format!("set_theme:{name}")).ok()?;
+        Some(Self {
+            keywords: Cow::Owned(keywords.to_owned()),
+            ..Self::new(action, format!("Theme: {name}"), Category::View)
+        })
+    }
 }
 
 /// Why an invocation failed.
@@ -396,12 +456,84 @@ impl std::fmt::Display for ActionError {
 
 impl std::error::Error for ActionError {}
 
+/// `goto_tab`'s argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TabIndex {
+    /// 1-based position.
+    Nth(u16),
+    /// The last tab.
+    Last,
+}
+
+/// Largest `goto_tab:N` accepted (our choice; far beyond any real window).
+pub const MAX_TAB_INDEX: u16 = 9999;
+
+/// The parsed argument of a valid invocation ([`ActionRegistry::resolve`]).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ActionArg {
+    /// No argument ([`ArgKind::None`]).
+    None,
+    /// [`ArgKind::Profile`]: `None` = the default profile.
+    Profile(Option<String>),
+    /// [`ArgKind::TabIndex`].
+    Tab(TabIndex),
+    /// [`ArgKind::Theme`].
+    Theme(String),
+    /// [`ArgKind::PaletteMode`]: `open_palette` alone is
+    /// [`PaletteMode::Actions`].
+    Mode(PaletteMode),
+    /// [`ArgKind::Direction`].
+    Direction(Direction),
+    /// A registered namespaced (plugin) action, with its raw argument.
+    Plugin(Option<String>),
+}
+
+/// Length of the most-recently-used list (spec section 6.4).
+pub const MAX_RECENT: usize = 32;
+
+/// Most recently run actions, most recent first, at most [`MAX_RECENT`]
+/// (spec section 6.4: in memory, per process, not persisted in Phase 3).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecentActions {
+    list: Vec<ActionRef>,
+}
+
+impl RecentActions {
+    /// Empty.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records that `action` ran (moves it to the front).
+    pub fn record(&mut self, action: &ActionRef) {
+        self.list.retain(|a| a != action);
+        self.list.insert(0, action.clone());
+        self.list.truncate(MAX_RECENT);
+    }
+
+    /// Most recent first.
+    pub fn as_slice(&self) -> &[ActionRef] {
+        &self.list
+    }
+}
+
 /// Built-ins plus the dynamic entries of one window (profiles, themes;
 /// plugins from Phase 4).
 #[derive(Clone, Debug, Default)]
 pub struct ActionRegistry {
     dynamic: Vec<Entry>,
 }
+
+/// Palette-only entries that open a palette mode.
+const MODE_ENTRIES: &[(&str, &str, Category)] = &[
+    ("open_palette:tabs", "Switch to Tab…", Category::Tab),
+    (
+        "open_palette:profiles",
+        "New Tab with Profile…",
+        Category::Tab,
+    ),
+    ("open_palette:themes", "Change Theme…", Category::View),
+];
 
 impl ActionRegistry {
     /// The built-ins only.
@@ -415,29 +547,248 @@ impl ActionRegistry {
         self.dynamic = entries;
     }
 
+    /// The dynamic entries.
+    pub fn dynamic(&self) -> &[Entry] {
+        &self.dynamic
+    }
+
     /// Whether `action` names a built-in or a registered entry and its
-    /// argument fits.
-    ///
-    /// Skeleton: checks built-in ids and [`ArgKind::None`] only.
+    /// argument fits ([`resolve`](Self::resolve) without the value).
     pub fn check(&self, action: &ActionRef) -> Result<(), ActionError> {
-        let Some(spec) = builtin(action.id()) else {
-            return Err(ActionError::Unknown(action.id().to_owned()));
-        };
-        match (spec.arg, action.arg()) {
-            (ArgKind::None, Some(a)) => Err(ActionError::BadArgument(a.to_owned())),
-            _ => Ok(()),
+        self.resolve(action).map(|_| ())
+    }
+
+    /// Checks `action` and parses its argument (spec section 6.2).
+    ///
+    /// - Built-ins: the argument must fit [`ArgKind`]; profile and theme
+    ///   names are not checked against the lists, because hidden profiles
+    ///   and themes not yet listed are still valid by name.
+    /// - Namespaced ids: valid only while a dynamic entry with that id is
+    ///   registered (a plugin may be disabled); otherwise
+    ///   [`ActionError::Unknown`], which callers show as a warning.
+    pub fn resolve(&self, action: &ActionRef) -> Result<ActionArg, ActionError> {
+        let id = action.id();
+        let arg = action.arg();
+        if action.is_namespaced() {
+            return if self.dynamic.iter().any(|e| e.action.id() == id) {
+                Ok(ActionArg::Plugin(arg.map(str::to_owned)))
+            } else {
+                Err(ActionError::Unknown(id.to_owned()))
+            };
         }
+        let Some(spec) = builtin(id) else {
+            return Err(ActionError::Unknown(id.to_owned()));
+        };
+        let bad = |why: &str| ActionError::BadArgument(format!("{id}: {why}"));
+        match spec.arg {
+            ArgKind::None => match arg {
+                None => Ok(ActionArg::None),
+                Some(_) => Err(bad("takes no argument")),
+            },
+            ArgKind::Profile => Ok(ActionArg::Profile(arg.map(str::to_owned))),
+            ArgKind::Theme => match arg {
+                Some(name) => Ok(ActionArg::Theme(name.to_owned())),
+                None => Err(bad("needs a theme name")),
+            },
+            ArgKind::PaletteMode => match arg {
+                None => Ok(ActionArg::Mode(PaletteMode::Actions)),
+                Some(m) => PaletteMode::parse(m)
+                    .map(ActionArg::Mode)
+                    .ok_or_else(|| bad("expected actions, tabs, profiles or themes")),
+            },
+            ArgKind::Direction => arg
+                .and_then(Direction::parse)
+                .map(ActionArg::Direction)
+                .ok_or_else(|| bad("expected left, right, up or down")),
+            ArgKind::TabIndex => parse_tab_index(arg)
+                .map(ActionArg::Tab)
+                .ok_or_else(|| bad("expected a tab number from 1, or `last`")),
+        }
+    }
+
+    /// Every runnable built-in invocation as a palette entry: built-ins
+    /// without a required argument as themselves, the direction actions
+    /// once per direction, `goto_tab:last`, and entries that open the
+    /// tabs, profiles and themes modes. `none` and `set_theme` (whose
+    /// invocations are the dynamic theme entries) are not listed. Keywords
+    /// hold the id, so typing `split_right` finds "Split Right".
+    pub fn builtin_entries() -> Vec<Entry> {
+        let mut out = Vec::with_capacity(BUILTIN_ACTIONS.len() + 12);
+        for spec in BUILTIN_ACTIONS {
+            let mut push = |action: &str, title: Cow<'static, str>| {
+                if let Ok(a) = ActionRef::parse(action) {
+                    out.push(Entry {
+                        keywords: Cow::Borrowed(spec.id),
+                        ..Entry::new(a, title, spec.category)
+                    });
+                }
+            };
+            match spec.arg {
+                _ if spec.id == "none" => {}
+                ArgKind::None | ArgKind::Profile | ArgKind::PaletteMode => {
+                    push(spec.id, Cow::Borrowed(spec.title));
+                }
+                ArgKind::Direction => {
+                    for (d, name) in [
+                        ("left", "Left"),
+                        ("right", "Right"),
+                        ("up", "Up"),
+                        ("down", "Down"),
+                    ] {
+                        push(
+                            &format!("{}:{d}", spec.id),
+                            Cow::Owned(format!("{} {name}", spec.title)),
+                        );
+                    }
+                }
+                ArgKind::TabIndex => push(
+                    &format!("{}:last", spec.id),
+                    Cow::Borrowed("Go to Last Tab"),
+                ),
+                ArgKind::Theme => {}
+            }
+        }
+        for (action, title, category) in MODE_ENTRIES {
+            if let Ok(a) = ActionRef::parse(action) {
+                out.push(Entry {
+                    keywords: Cow::Borrowed("open_palette"),
+                    ..Entry::new(a, *title, *category)
+                });
+            }
+        }
+        out
+    }
+
+    /// Built-in entries plus every dynamic entry, unranked.
+    pub fn entries(&self) -> Vec<Entry> {
+        let mut out = Self::builtin_entries();
+        out.extend(self.dynamic.iter().cloned());
+        out
+    }
+
+    /// The candidates of a palette mode, with each entry's bound chord
+    /// filled from `keymap` where the entry has none:
+    /// - [`PaletteMode::Actions`]: every entry ([`Self::entries`]);
+    /// - [`PaletteMode::Profiles`]: dynamic `new_tab:<profile>` entries;
+    /// - [`PaletteMode::Themes`]: dynamic `set_theme:<name>` entries;
+    /// - [`PaletteMode::Tabs`]: `tabs`, which the window builds (one entry
+    ///   per tab or pane, typically `goto_tab:N`).
+    pub fn palette_entries(
+        &self,
+        mode: PaletteMode,
+        keymap: Option<&Keymap>,
+        tabs: &[Entry],
+    ) -> Vec<Entry> {
+        let mut out: Vec<Entry> = match mode {
+            PaletteMode::Actions => self.entries(),
+            PaletteMode::Tabs => tabs.to_vec(),
+            PaletteMode::Profiles => self.dynamic_with_id("new_tab"),
+            PaletteMode::Themes => self.dynamic_with_id("set_theme"),
+        };
+        if let Some(k) = keymap {
+            for e in &mut out {
+                if e.chord.is_none() {
+                    e.chord = k.chord_for(&e.action).map(|c| c.to_string());
+                }
+            }
+        }
+        out
+    }
+
+    fn dynamic_with_id(&self, id: &str) -> Vec<Entry> {
+        self.dynamic
+            .iter()
+            .filter(|e| e.action.id() == id && e.action.arg().is_some())
+            .cloned()
+            .collect()
     }
 
     /// Palette rows for `query`, best first, at most `limit`, ranked by
     /// [`fuzzy_score`] then by recent use (`recent`, most recent first),
-    /// then alphabetically.
-    ///
-    /// Skeleton: empty.
+    /// then alphabetically ([`rank`] over [`entries`](Self::entries)).
     pub fn search(&self, query: &str, recent: &[ActionRef], limit: usize) -> Vec<Entry> {
-        let _ = (query, recent, limit, &self.dynamic);
-        Vec::new()
+        rank(self.entries(), query, recent, limit)
     }
+}
+
+fn parse_tab_index(arg: Option<&str>) -> Option<TabIndex> {
+    match arg? {
+        "last" => Some(TabIndex::Last),
+        n if !n.is_empty() && n.len() <= 5 && n.bytes().all(|b| b.is_ascii_digit()) => n
+            .parse::<u16>()
+            .ok()
+            .filter(|n| (1..=MAX_TAB_INDEX).contains(n))
+            .map(TabIndex::Nth),
+        _ => None,
+    }
+}
+
+/// Ranks `entries` for `query` (spec section 6.4): entries whose title or
+/// keywords match ([`fuzzy_score`], the better of the two), by score, then
+/// most recently run (`recent`, most recent first; entries not in it after
+/// those in it), then title in byte order, then the action string. At most
+/// `limit` entries.
+pub fn rank(
+    entries: impl IntoIterator<Item = Entry>,
+    query: &str,
+    recent: &[ActionRef],
+    limit: usize,
+) -> Vec<Entry> {
+    let mut scored: Vec<(u32, usize, Entry)> = entries
+        .into_iter()
+        .filter_map(|e| {
+            let t = fuzzy_score(query, &e.title);
+            let k = if e.keywords.is_empty() {
+                None
+            } else {
+                fuzzy_score(query, &e.keywords)
+            };
+            let score = t.max(k)?;
+            let mru = recent
+                .iter()
+                .position(|r| *r == e.action)
+                .unwrap_or(usize::MAX);
+            Some((score, mru, e))
+        })
+        .collect();
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then(a.1.cmp(&b.1))
+            .then_with(|| a.2.title.as_bytes().cmp(b.2.title.as_bytes()))
+            .then_with(|| a.2.action.as_str().cmp(b.2.action.as_str()))
+    });
+    scored.truncate(limit);
+    scored.into_iter().map(|(_, _, e)| e).collect()
+}
+
+/// Longest query the scorer considers, in characters; longer queries never
+/// match.
+pub const FUZZY_MAX_QUERY: usize = 128;
+
+/// Characters of a candidate the scorer considers; the rest is ignored
+/// (bounds work on hostile names from theme files and profiles).
+pub const FUZZY_MAX_CANDIDATE: usize = 512;
+
+/// Unicode simple lower-case mapping of one character, without locale
+/// rules: the single-character full mapping, or for U+0130 (the only
+/// character whose unconditional full mapping is longer) its simple mapping
+/// U+0069.
+pub fn simple_lowercase(c: char) -> char {
+    if c.is_ascii() {
+        return c.to_ascii_lowercase();
+    }
+    if c == '\u{130}' {
+        return 'i';
+    }
+    let mut l = c.to_lowercase();
+    match (l.next(), l.next()) {
+        (Some(x), None) => x,
+        _ => c,
+    }
+}
+
+fn is_separator(c: char) -> bool {
+    matches!(c, ' ' | '_' | '-' | '.' | ':' | '/')
 }
 
 /// The palette's fuzzy match (spec section 6.4): `query` must be a
@@ -446,10 +797,83 @@ impl ActionRegistry {
 /// does not match. The exact rule is fixed by the spec so ranking is
 /// deterministic and testable.
 ///
-/// Skeleton: `None`.
+/// Both strings are lower-cased per character ([`simple_lowercase`]). An
+/// alignment scores, for each matched character, 16, plus 24 if it starts
+/// a word (the candidate's first character, or after a space, `_`, `-`,
+/// `.`, `:` or `/`, or a lower-to-upper case change in the original
+/// candidate), plus 12 if it directly follows the previous match; minus 1
+/// per skipped candidate character between two matches (at most 8 per
+/// gap); plus 32 if the first match is the candidate's first character.
+/// Characters before the first match are not penalised. The spec does not
+/// say which alignment counts when the query fits several ways; this
+/// returns the best-scoring one (our choice), so the result does not depend
+/// on a search order. An empty query matches with 0. Work is bounded by
+/// [`FUZZY_MAX_QUERY`] × [`FUZZY_MAX_CANDIDATE`] × 10 steps.
 pub fn fuzzy_score(query: &str, candidate: &str) -> Option<u32> {
-    let _ = (query, candidate);
-    None
+    const NONE: i64 = i64::MIN;
+    let q: Vec<char> = query.chars().map(simple_lowercase).collect();
+    if q.is_empty() {
+        return Some(0);
+    }
+    if q.len() > FUZZY_MAX_QUERY {
+        return None;
+    }
+    let orig: Vec<char> = candidate.chars().take(FUZZY_MAX_CANDIDATE).collect();
+    let n = orig.len();
+    if q.len() > n {
+        return None;
+    }
+    let low: Vec<char> = orig.iter().copied().map(simple_lowercase).collect();
+    let base: Vec<i64> = (0..n)
+        .map(|j| {
+            let word_start = j == 0
+                || is_separator(orig[j - 1])
+                || (orig[j - 1].is_lowercase() && orig[j].is_uppercase());
+            16 + if word_start { 24 } else { 0 }
+        })
+        .collect();
+    // prev[j]: best score of the query prefix so far with its last
+    // character matched at candidate position j.
+    let mut prev: Vec<i64> = (0..n)
+        .map(|j| {
+            if low[j] == q[0] {
+                base[j] + if j == 0 { 32 } else { 0 }
+            } else {
+                NONE
+            }
+        })
+        .collect();
+    let mut cur = vec![NONE; n];
+    for &qc in &q[1..] {
+        // Best prev[k] over k <= j - 10: a gap of 9 or more, penalty 8.
+        let mut far = NONE;
+        for j in 0..n {
+            if j >= 10 {
+                far = far.max(prev[j - 10]);
+            }
+            cur[j] = NONE;
+            if low[j] != qc {
+                continue;
+            }
+            let mut best = if far == NONE { NONE } else { far - 8 };
+            for gap in 0..9usize {
+                let Some(k) = j.checked_sub(gap + 1) else {
+                    break;
+                };
+                if prev[k] == NONE {
+                    continue;
+                }
+                let s = prev[k] + if gap == 0 { 12 } else { -(gap as i64) };
+                best = best.max(s);
+            }
+            if best != NONE {
+                cur[j] = best + base[j];
+            }
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    let best = prev.into_iter().max().filter(|&s| s != NONE)?;
+    u32::try_from(best).ok()
 }
 
 #[cfg(test)]
