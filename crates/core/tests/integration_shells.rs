@@ -317,7 +317,10 @@ fn check_marks_status_and_cwd(s: &mut Session, scratch: &Scratch) {
 /// No private variable and no trace of our directory reaches programs
 /// started from the shell.
 fn check_private_variables(s: &mut Session) {
-    s.run("env | grep -c -e '^HERMITTY_' -e shell-integration > count.txt; echo done");
+    s.run(&format!(
+        "env | grep -c -e '^{}_' -e shell-integration > count.txt; echo done",
+        hermitty_brand::ENV_PREFIX
+    ));
     let count = std::fs::read_to_string(find_count(s)).unwrap_or_default();
     assert_eq!(count.trim(), "0", "private variables leaked");
 }
@@ -422,7 +425,10 @@ fn bash_without_integration_injects_nothing() {
         },
     );
     s.wait_output("plain> ");
-    s.type_line("echo X${HERMITTY_BASH_LOGIN-none}Y");
+    s.type_line(&format!(
+        "echo X${{{}_BASH_LOGIN-none}}Y",
+        hermitty_brand::ENV_PREFIX
+    ));
     s.wait_output("XnoneY");
     s.settle();
     assert!(s.marks.is_empty(), "no marks: {:?}", s.marks);

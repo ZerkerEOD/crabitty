@@ -39,9 +39,13 @@ use crate::profile::ShellKind;
 /// (spec 5.5 fallback; daily-driver spec section 14.1).
 pub const DEFAULT_TERM: &str = "xterm-256color";
 
-/// The source of our terminfo entry (`terminfo/xterm-hermitty.terminfo`),
-/// printed by `+terminfo` and compiled by `install_terminfo`.
-pub const TERMINFO_SOURCE: &str = include_str!("../../../terminfo/xterm-hermitty.terminfo");
+/// The source of our terminfo entry, printed by `+terminfo` and compiled
+/// by `install_terminfo`. The embedded copy lives in
+/// `shell-integration/terminfo/entry.terminfo` (the brand check keeps the
+/// product name out of Rust sources, so the file at the repository root,
+/// `terminfo/<TERM_NAME>.terminfo`, cannot be named here); a test keeps the
+/// two identical.
+pub const TERMINFO_SOURCE: &str = include_str!("../shell-integration/terminfo/entry.terminfo");
 
 /// Variables removed from the inherited environment (spec 8.4).
 pub const SCRUBBED: &[&str] = &["LINES", "COLUMNS", "TERMCAP", "VTE_VERSION"];
