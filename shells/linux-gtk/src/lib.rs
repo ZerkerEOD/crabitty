@@ -30,24 +30,47 @@ pub fn smoke_from_env() -> Result<Vec<String>, String> {
     linux::smoke::run_from_env()
 }
 
+/// Test support: a fake notification server and settings portal on the
+/// session bus the caller provides, logging to `log` (the notification
+/// smoke test). Not part of the product's behaviour.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub fn fake_bus_services(log: std::path::PathBuf) -> Result<(), String> {
+    linux::smoke::fakebus::run(log)
+}
+
 /// The GTK variables for the smoke tests' child process, for the GTK
 /// version this process links (start-up rule 1 of ADR 0109; `force_glx`
 /// makes GDK use GLX on X11). Not part of the product's behaviour.
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub fn smoke_gtk_env(force_glx: bool) -> Vec<(&'static str, &'static str)> {
-    linux::startup::smoke_env(gtk4::minor_version(), force_glx)
+    linux::startup::smoke_env(gtk4::minor_version(), gtk4::micro_version(), force_glx)
 }
 
-/// Runs the application until its window closes.
+/// Runs the application until its last window closes, without serving
+/// the single instance.
 pub fn run(options: LaunchOptions) -> ExitCode {
+    run_with_instance(options, None)
+}
+
+/// Runs the application until its last window closes. With a
+/// `listener` (bound by the GUI host before anything else started,
+/// daily-driver spec 10.2), the process serves the single instance after
+/// its first frame: other launches open windows or tabs in it. When the
+/// loaded config says `instance.mode = "multiple"`, the listener is
+/// dropped (the endpoint removed) instead.
+pub fn run_with_instance(
+    options: LaunchOptions,
+    listener: Option<hermitty_ipc::Listener>,
+) -> ExitCode {
     #[cfg(target_os = "linux")]
     {
-        linux::run(options)
+        linux::run(options, listener)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = options;
+        let _ = (options, listener);
         eprintln!(
             "{}: the GTK shell runs on Linux only",
             hermitty_brand::BINARY_NAME

@@ -38,14 +38,27 @@ use super::timing::Stages;
 use super::window::{ExitWhen, FrameInfo, Hooks, Shell};
 use super::{RunConfig, bridge, run_ui, startup, waker};
 
+/// The Phase 3 scenarios (tabs, splits, chrome, menus, prompts, palette,
+/// search, windows, settings, About, notifications, single instance).
+#[path = "smoke_daily.rs"]
+mod daily;
+#[path = "fakebus.rs"]
+pub(crate) mod fakebus;
+
 #[derive(Clone, Debug, Default)]
-struct Plan {
-    wayland: bool,
-    scenario: String,
-    app: String,
-    config: Option<PathBuf>,
-    shots: Option<PathBuf>,
-    scale: Option<f64>,
+pub(crate) struct Plan {
+    pub(crate) wayland: bool,
+    pub(crate) scenario: String,
+    pub(crate) app: String,
+    pub(crate) config: Option<PathBuf>,
+    pub(crate) shots: Option<PathBuf>,
+    pub(crate) scale: Option<f64>,
+    /// `SMOKE_IPC=1`: bind the single-instance endpoint and serve it.
+    pub(crate) ipc: bool,
+    /// The launcher binary, for the IPC scenario.
+    pub(crate) launcher: Option<PathBuf>,
+    /// `SMOKE_RUNS`: how many second launches the IPC scenario times.
+    pub(crate) runs: usize,
 }
 
 impl Plan {
@@ -58,6 +71,9 @@ impl Plan {
             config: get("SMOKE_CONFIG").map(PathBuf::from),
             shots: get("SMOKE_SHOTS").map(PathBuf::from),
             scale: get("SMOKE_SCALE").and_then(|s| s.parse().ok()),
+            ipc: get("SMOKE_IPC").as_deref() == Some("1"),
+            launcher: get("SMOKE_LAUNCHER").map(PathBuf::from),
+            runs: get("SMOKE_RUNS").and_then(|s| s.parse().ok()).unwrap_or(3),
         }
     }
 
@@ -73,16 +89,21 @@ impl Plan {
     }
 }
 
-type Lines = Rc<RefCell<Vec<String>>>;
-type Frames = Rc<RefCell<Vec<FrameInfo>>>;
+pub(crate) type Lines = Rc<RefCell<Vec<String>>>;
+pub(crate) type Frames = Rc<RefCell<Vec<FrameInfo>>>;
 
-fn say(lines: &Lines, key: &str, value: impl std::fmt::Display) {
+pub(crate) fn say(lines: &Lines, key: &str, value: impl std::fmt::Display) {
     let line = format!("smoke {key} {value}");
     println!("{line}");
+    // The wall-clock time, to place toolkit log lines (which carry it)
+    // between steps.
+    if let Ok(t) = glib::DateTime::now_local().and_then(|d| d.format("%H:%M:%S.%f")) {
+        eprintln!("smoke-at {key} {t}");
+    }
     lines.borrow_mut().push(line);
 }
 
-fn run_tool(cmd: &str, args: &[&str]) -> Result<String, String> {
+pub(crate) fn run_tool(cmd: &str, args: &[&str]) -> Result<String, String> {
     let out = Command::new(cmd)
         .args(args)
         .output()
@@ -99,7 +120,7 @@ fn run_tool(cmd: &str, args: &[&str]) -> Result<String, String> {
 
 /// [`run_tool`] on a helper thread, so the main loop keeps running while
 /// the tool waits for the window (xdotool's events, the title change).
-async fn tool(cmd: &str, args: &[&str]) -> Result<String, String> {
+pub(crate) async fn tool(cmd: &str, args: &[&str]) -> Result<String, String> {
     let (tx, rx) = std::sync::mpsc::channel();
     let cmd = cmd.to_owned();
     let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
@@ -118,7 +139,7 @@ async fn tool(cmd: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
-async fn sleep(ms: u64) {
+pub(crate) async fn sleep(ms: u64) {
     glib::timeout_future(Duration::from_millis(ms)).await;
 }
 
@@ -128,12 +149,12 @@ async fn sleep(ms: u64) {
 /// waits return as soon as their condition holds, so passing runs are not
 /// slower. Waits that are expected to time out on one display (DECCOLM
 /// under cage) keep their plain limits.
-fn patient(secs: u64) -> Duration {
+pub(crate) fn patient(secs: u64) -> Duration {
     Duration::from_secs(secs * 3)
 }
 
 /// Polls `cond` every 20 ms until it holds or `timeout` passes.
-async fn wait(timeout: Duration, mut cond: impl FnMut() -> bool) -> bool {
+pub(crate) async fn wait(timeout: Duration, mut cond: impl FnMut() -> bool) -> bool {
     let start = Instant::now();
     loop {
         if cond() {
@@ -147,7 +168,7 @@ async fn wait(timeout: Duration, mut cond: impl FnMut() -> bool) -> bool {
 }
 
 /// The visible rows of the terminal, trailing spaces removed.
-fn grid(shell: &Rc<Shell>) -> Vec<String> {
+pub(crate) fn grid(shell: &Rc<Shell>) -> Vec<String> {
     shell
         .with_term(|t, _| {
             let p = t.pane().lock();
@@ -164,16 +185,16 @@ fn grid(shell: &Rc<Shell>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn grid_contains(shell: &Rc<Shell>, needle: &str) -> bool {
+pub(crate) fn grid_contains(shell: &Rc<Shell>, needle: &str) -> bool {
     grid(shell).iter().any(|r| r.contains(needle))
 }
 
-fn count_rows(shell: &Rc<Shell>, needle: &str) -> usize {
+pub(crate) fn count_rows(shell: &Rc<Shell>, needle: &str) -> usize {
     grid(shell).iter().filter(|r| r.contains(needle)).count()
 }
 
 /// Waits until the grid stops changing for `quiet`.
-async fn settle(shell: &Rc<Shell>, quiet: Duration, timeout: Duration) {
+pub(crate) async fn settle(shell: &Rc<Shell>, quiet: Duration, timeout: Duration) {
     let start = Instant::now();
     let mut last = grid(shell);
     let mut since = Instant::now();
@@ -190,14 +211,14 @@ async fn settle(shell: &Rc<Shell>, quiet: Duration, timeout: Duration) {
 }
 
 /// One read-back: RGB pixels, row-major.
-struct Readback {
+pub(crate) struct Readback {
     width: usize,
     height: usize,
     rgb: Vec<[u8; 3]>,
     texture: gdk::Texture,
 }
 
-fn readback(area: &gtk4::GLArea) -> Result<Readback, String> {
+pub(crate) fn readback(area: &gtk4::GLArea) -> Result<Readback, String> {
     let paintable = gtk4::WidgetPaintable::new(Some(area));
     let snapshot = gtk4::Snapshot::new();
     paintable.snapshot(&snapshot, f64::from(area.width()), f64::from(area.height()));
@@ -229,7 +250,7 @@ fn readback(area: &gtk4::GLArea) -> Result<Readback, String> {
 }
 
 /// Distinct colours in a read-back.
-fn colours(rb: &Readback) -> usize {
+pub(crate) fn colours(rb: &Readback) -> usize {
     rb.rgb
         .iter()
         .collect::<std::collections::HashSet<_>>()
@@ -237,7 +258,7 @@ fn colours(rb: &Readback) -> usize {
 }
 
 /// The most common colour.
-fn dominant(rb: &Readback) -> [u8; 3] {
+pub(crate) fn dominant(rb: &Readback) -> [u8; 3] {
     let mut counts = std::collections::HashMap::new();
     for p in &rb.rgb {
         *counts.entry(*p).or_insert(0usize) += 1;
@@ -250,33 +271,67 @@ fn dominant(rb: &Readback) -> [u8; 3] {
 
 /// Compares the read-back with the grid cell by cell. Returns
 /// `(judged cells, mismatches, description of the first few)`.
-fn structural(shell: &Rc<Shell>, rb: &Readback) -> (usize, usize, String) {
-    let Some((g, cells, cursor, banner)) = shell.with_term(|t, _| {
-        let g = t.geometry();
+/// One visible pane's cells for [`structural`].
+struct PaneCells {
+    g: hermitty_core::render::GridGeometry,
+    cells: Vec<Vec<String>>,
+    cursor: (u16, u16),
+}
+
+pub(crate) fn structural(shell: &Rc<Shell>, rb: &Readback) -> (usize, usize, String) {
+    let Some((panes, banner)) = shell.with_term(|t, _| {
         // The banner is drawn over row 0.
         let banner = t.banner().is_some();
-        let p = t.pane().lock();
-        let size = p.size();
-        let mut cells = Vec::new();
-        for r in 0..size.rows {
-            let mut row = Vec::new();
-            if let Some(rr) = p.grid().active_row(r) {
-                for c in rr.cells() {
-                    row.push(c.text());
+        let mut panes = Vec::new();
+        for (id, _) in t.layout().panes {
+            let (Some(g), Some(pane)) = (t.pane_geometry(id), t.pane_by_id(id)) else {
+                continue;
+            };
+            let p = pane.lock();
+            let size = p.size();
+            let mut cells = Vec::new();
+            for r in 0..size.rows.min(g.grid.rows) {
+                let mut row = Vec::new();
+                if let Some(rr) = p.grid().active_row(r) {
+                    for c in rr.cells().take(usize::from(g.grid.cols)) {
+                        row.push(c.text());
+                    }
                 }
+                cells.push(row);
             }
-            cells.push(row);
+            let c = p.cursor();
+            panes.push(PaneCells {
+                g,
+                cells,
+                cursor: (c.col, c.row),
+            });
         }
-        let c = p.cursor();
-        (g, cells, (c.col, c.row), banner)
+        (panes, banner)
     }) else {
         return (0, 0, "state busy".into());
     };
+    let (mut judged, mut bad) = (0, 0);
+    let mut notes = Vec::new();
+    for pane in &panes {
+        let (j, b) = structural_pane(pane, banner, rb, &mut notes);
+        judged += j;
+        bad += b;
+    }
+    (judged, bad, notes.join(" "))
+}
+
+fn structural_pane(
+    pane: &PaneCells,
+    banner: bool,
+    rb: &Readback,
+    notes: &mut Vec<String>,
+) -> (usize, usize) {
+    let PaneCells { g, cells, cursor } = pane;
+    let (g, cursor) = (*g, *cursor);
     // The read-back is in logical pixels; the geometry in physical ones.
     let sx = rb.width as f64 / f64::from(g.surface.width.max(1));
     let sy = rb.height as f64 / f64::from(g.surface.height.max(1));
     let (mut judged, mut bad) = (0, 0);
-    let mut notes = Vec::new();
     for (r, row) in cells.iter().enumerate().skip(usize::from(banner)) {
         let mut prev_plain = true;
         for (c, text) in row.iter().enumerate() {
@@ -330,14 +385,14 @@ fn structural(shell: &Rc<Shell>, rb: &Readback) -> (usize, usize, String) {
             }
         }
     }
-    (judged, bad, notes.join(" "))
+    (judged, bad)
 }
 
 /// Reads back, checks structure, saves a screenshot. A program that keeps
 /// drawing (btop's graphs) can change the grid between the read-back and
 /// the comparison, so up to eight read-backs are tried, 150 ms apart,
 /// until one matches; the line says how many it took.
-async fn check_frame(shell: &Rc<Shell>, plan: &Plan, lines: &Lines, name: &str) {
+pub(crate) async fn check_frame(shell: &Rc<Shell>, plan: &Plan, lines: &Lines, name: &str) {
     let mut last = None;
     for attempt in 1..=8 {
         match readback(&shell.area) {
@@ -379,7 +434,7 @@ async fn check_frame(shell: &Rc<Shell>, plan: &Plan, lines: &Lines, name: &str) 
 }
 
 /// The X11 window id of our window (by a unique title).
-async fn x11_window(shell: &Rc<Shell>) -> Option<String> {
+pub(crate) async fn x11_window(shell: &Rc<Shell>) -> Option<String> {
     let title = format!("smoke-{}", std::process::id());
     shell.window.set_title(Some(&title));
     for _ in 0..150 {
@@ -395,7 +450,7 @@ async fn x11_window(shell: &Rc<Shell>) -> Option<String> {
 
 /// Types `text` and Return: XTEST on X11 (the real GTK input path), the
 /// core's input handling on Wayland (no input injection there).
-async fn type_line(shell: &Rc<Shell>, plan: &Plan, text: &str) {
+pub(crate) async fn type_line(shell: &Rc<Shell>, plan: &Plan, text: &str) {
     if plan.wayland {
         for ch in text.chars() {
             key_event(shell, Key::Char(ch), Modifiers::NONE, &ch.to_string());
@@ -413,7 +468,7 @@ async fn type_line(shell: &Rc<Shell>, plan: &Plan, text: &str) {
     sleep(100).await;
 }
 
-fn key_event(shell: &Rc<Shell>, key: Key, mods: Modifiers, text: &str) {
+pub(crate) fn key_event(shell: &Rc<Shell>, key: Key, mods: Modifiers, text: &str) {
     shell.with_term(|t, host| {
         for kind in [KeyEventKind::Press, KeyEventKind::Release] {
             t.handle_input(
@@ -439,7 +494,7 @@ fn key_event(shell: &Rc<Shell>, key: Key, mods: Modifiers, text: &str) {
 }
 
 /// Ctrl+Shift+`c` (copy and paste bindings).
-async fn chord(shell: &Rc<Shell>, plan: &Plan, c: char) {
+pub(crate) async fn chord(shell: &Rc<Shell>, plan: &Plan, c: char) {
     if plan.wayland {
         key_event(
             shell,
@@ -454,7 +509,7 @@ async fn chord(shell: &Rc<Shell>, plan: &Plan, c: char) {
 }
 
 /// Drags a selection over row `row`, columns `from..=to`.
-async fn drag(shell: &Rc<Shell>, plan: &Plan, x11: Option<&str>, row: u16, from: u16, to: u16) {
+pub(crate) async fn drag(shell: &Rc<Shell>, plan: &Plan, x11: Option<&str>, row: u16, from: u16, to: u16) {
     let Some(g) = shell.with_term(|t, _| t.geometry()) else {
         return;
     };
@@ -506,7 +561,7 @@ async fn drag(shell: &Rc<Shell>, plan: &Plan, x11: Option<&str>, row: u16, from:
 }
 
 /// Reads a clipboard's text through GDK.
-async fn clipboard_text(shell: &Rc<Shell>, primary: bool) -> Option<String> {
+pub(crate) async fn clipboard_text(shell: &Rc<Shell>, primary: bool) -> Option<String> {
     let d = WidgetExt::display(&shell.window);
     let cb = if primary {
         d.primary_clipboard()
@@ -562,7 +617,7 @@ async fn resize(shell: &Rc<Shell>, plan: &Plan, frames: &Frames, x11: Option<&st
 }
 
 /// Rewrites the config file (hot reload).
-fn write_config(plan: &Plan, extra: &str) {
+pub(crate) fn write_config(plan: &Plan, extra: &str) {
     if let Some(p) = &plan.config {
         let _ = std::fs::write(p, format!("{BASE_CONFIG}{extra}"));
     }
@@ -959,7 +1014,18 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
         ..LaunchOptions::default()
     };
     let waker = Arc::new(waker::GlibWaker::new());
-    let prepared = bridge::prepare(&options, &[], waker);
+    let listener = if plan.ipc {
+        match hermitty_ipc::Listener::bind() {
+            Ok(l) => Some(l),
+            Err(e) => {
+                say(&lines, "ipc_bind_error", e);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let prepared = bridge::prepare(&options, &[], waker.clone());
     let (fr, fr2, l2) = (frames.clone(), frames.clone(), lines.clone());
     let started = RefCell::new(false);
     let plan2 = plan.clone();
@@ -987,15 +1053,25 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
             match plan.scenario.as_str() {
                 "app" => ctx.spawn_local(app_scenario(shell, plan, frames, lines)),
                 "spawn_fail" => ctx.spawn_local(spawn_fail_scenario(shell, plan, lines)),
+                "daily" => ctx.spawn_local(daily::daily_scenario(shell, plan, frames, lines)),
+                "notify" => ctx.spawn_local(daily::notify_scenario(shell, plan, lines)),
+                "ipc" => ctx.spawn_local(daily::ipc_scenario(shell, plan, lines)),
                 _ => ctx.spawn_local(shell_scenario(shell, plan, frames, lines)),
             };
         })),
+        record: true,
     };
+    let app_hooks = daily::app_hooks(&lines);
     let outcome = run_ui(RunConfig {
         prepared,
         exit_when: ExitWhen::Closed,
         hooks,
+        app_hooks,
         stages: Stages::start(),
+        options,
+        injected: Vec::new(),
+        waker,
+        listener,
     });
     say(
         &lines,

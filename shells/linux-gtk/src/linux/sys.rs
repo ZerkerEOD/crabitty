@@ -91,6 +91,36 @@ pub(crate) fn glow_context(platform: GlPlatform) -> Result<glow::Context, String
     Ok(gl)
 }
 
+type PrefersSsd = unsafe extern "C" fn(*mut gtk4::gdk::ffi::GdkDisplay) -> i32;
+
+/// `gdk_wayland_display_prefers_ssd` for a Wayland display (GDK API since
+/// 4.4; daily-driver spec 4.6). Looked up at run time in the process's
+/// own symbols (libgtk-4 is loaded), so a GTK built without the Wayland
+/// backend still runs (`None`), and no binding crate is needed.
+pub(crate) fn wayland_prefers_ssd(display: &gtk4::gdk::Display) -> Option<bool> {
+    use gtk4::glib::translate::ToGlibPtr as _;
+    use gtk4::prelude::*;
+    if !display.type_().name().contains("Wayland") {
+        return None;
+    }
+    let this = libloading::os::unix::Library::this();
+    // SAFETY: `gdk_wayland_display_prefers_ssd` has the C signature
+    // `gboolean (GdkDisplay *display)` (GDK Wayland API reference); the
+    // symbol comes from libgtk-4, which stays loaded for the process
+    // lifetime, and is copied out before `this` is dropped (dropping the
+    // handle of the main program unloads nothing).
+    let f: PrefersSsd = unsafe {
+        *this
+            .get::<PrefersSsd>(b"gdk_wayland_display_prefers_ssd\0")
+            .ok()?
+    };
+    // SAFETY: `display` is a live `GdkWaylandDisplay` (checked by its type
+    // name above) borrowed for the duration of the call; the function only
+    // reads the display's decoration-manager state on the UI thread.
+    let r = unsafe { f(display.to_glib_none().0) };
+    Some(r != 0)
+}
+
 /// Sets a variable in our own environment. Call only from `run` before any
 /// thread has been started (start-up rule 1 of ADR 0109).
 pub(crate) fn set_env_before_threads(key: &str, value: &OsStr) {

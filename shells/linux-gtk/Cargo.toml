@@ -11,6 +11,11 @@ publish.workspace = true
 [dependencies]
 hermitty-brand = { version = "0.0.0", path = "../../crates/brand" }
 hermitty-core = { version = "0.0.0", path = "../../crates/core" }
+# The single-instance listener `run_with_instance` takes (daily-driver
+# spec 10), and the config types the settings window and the IPC
+# request validation use. Both are workspace crates.
+hermitty-config = { version = "0.0.0", path = "../../crates/config" }
+hermitty-ipc = { version = "0.0.0", path = "../../crates/ipc" }
 
 # GTK is a system library, LGPL-2.1-or-later, linked dynamically and never
 # bundled (AGENTS.md exception; ADR 0108, 0109). gtk4-rs itself is MIT.

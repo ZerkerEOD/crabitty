@@ -30,11 +30,8 @@ use super::sys;
 /// GTK's GL renderer, and no Vulkan probing (the Vulkan dmabuf probe loads
 /// every installed ICD, 110-140 ms with the NVIDIA driver present).
 ///
-/// The renderer is named `ngl` (daily-driver spec 4.7): GTK's NEWS says
-/// 4.13.6 made `ngl` the default GL renderer while `gl` still named the
-/// old one, 4.17.4 dropped the old renderer (so `gl` is no valid name on
-/// 4.17.4 to 4.19.0), and 4.19.1 made `gl` an alias of the current one.
-/// `ngl` names the current GL renderer on every version we support.
+/// The renderer is GTK's current GL renderer under the name the running
+/// version prefers ([`renderer_name`], daily-driver spec 4.7).
 ///
 /// `GDK_DISABLE` exists from GTK 4.16 (4.15.6 NEWS: "Split the GDK_DEBUG
 /// env var into GDK_DEBUG and GDK_DISABLE"); GTK 4.14, the oldest we
@@ -44,11 +41,29 @@ use super::sys;
 /// `gdk/gdk.c`). Vulkan is used for dmabuf support from 4.13.5 (NEWS), so
 /// 4.14 probes it as well. 4.16 and later report `vulkan-disable` as an
 /// unrecognized `GDK_DEBUG` value, hence the version split.
-pub(crate) fn gtk_env_defaults(minor: u32) -> &'static [(&'static str, &'static str)] {
+pub(crate) fn gtk_env_defaults(minor: u32, micro: u32) -> [(&'static str, &'static str); 2] {
+    let renderer = ("GSK_RENDERER", renderer_name(minor, micro));
     if minor >= 16 {
-        &[("GSK_RENDERER", "ngl"), ("GDK_DISABLE", "vulkan")]
+        [renderer, ("GDK_DISABLE", "vulkan")]
     } else {
-        &[("GSK_RENDERER", "ngl"), ("GDK_DEBUG", "vulkan-disable")]
+        [renderer, ("GDK_DEBUG", "vulkan-disable")]
+    }
+}
+
+/// The name of GTK's current GL renderer for `GSK_RENDERER` (daily-driver
+/// spec 4.7, corrected). GTK's NEWS: 4.13.6 made `ngl` the default GL
+/// renderer while `gl` still named the old one; 4.17.4 dropped the old
+/// renderer; 4.19.1 accepts `gl` for the current one. Measured on 4.24.1:
+/// `GSK_RENDERER=ngl` still selects it but logs `Gsk-WARNING: The new GL
+/// renderer has been renamed to gl`, so the spec's "`ngl` on every
+/// version" would print a toolkit warning at every start there. Hence
+/// `ngl` before 4.19.1 (where `gl` would be the old renderer, or no
+/// renderer at all from 4.17.4) and `gl` from 4.19.1.
+pub(crate) fn renderer_name(minor: u32, micro: u32) -> &'static str {
+    if minor > 19 || (minor == 19 && micro >= 1) {
+        "gl"
+    } else {
+        "ngl"
     }
 }
 
@@ -57,8 +72,12 @@ pub(crate) fn gtk_env_defaults(minor: u32) -> &'static [(&'static str, &'static 
 /// and with `force_glx` the switch that keeps GDK off EGL on X11 so it
 /// uses GLX (`GDK_DISABLE=egl` from 4.16; `GDK_DEBUG=gl-glx`, "Use GLX on
 /// X11", in GTK 4.14's `running.md`).
-pub(crate) fn smoke_env(minor: u32, force_glx: bool) -> Vec<(&'static str, &'static str)> {
-    gtk_env_defaults(minor)
+pub(crate) fn smoke_env(
+    minor: u32,
+    micro: u32,
+    force_glx: bool,
+) -> Vec<(&'static str, &'static str)> {
+    gtk_env_defaults(minor, micro)
         .iter()
         .map(|&(k, v)| match (k, force_glx) {
             ("GDK_DISABLE", true) => (k, "vulkan,egl"),
@@ -73,9 +92,10 @@ pub(crate) fn smoke_env(minor: u32, force_glx: bool) -> Vec<(&'static str, &'sta
 /// for it.
 pub(crate) fn env_to_inject(
     minor: u32,
+    micro: u32,
     get: impl Fn(&str) -> Option<OsString>,
 ) -> Vec<(&'static str, &'static str)> {
-    gtk_env_defaults(minor)
+    gtk_env_defaults(minor, micro)
         .iter()
         .copied()
         .filter(|(k, _)| get(k).is_none())
@@ -88,7 +108,9 @@ pub(crate) fn env_to_inject(
 /// Must run before any thread exists.
 pub(crate) fn apply_env_rules() -> Vec<OsString> {
     // The linked library's version; readable before `gtk::init`.
-    let inject = env_to_inject(gtk4::minor_version(), |k| std::env::var_os(k));
+    let inject = env_to_inject(gtk4::minor_version(), gtk4::micro_version(), |k| {
+        std::env::var_os(k)
+    });
     for (k, v) in &inject {
         sys::set_env_before_threads(k, OsStr::new(v));
     }
@@ -123,37 +145,51 @@ mod tests {
 
     #[test]
     fn injects_only_unset_variables() {
-        let none = env_to_inject(24, |_| None);
-        assert_eq!(none, [("GSK_RENDERER", "ngl"), ("GDK_DISABLE", "vulkan")]);
-        let user_renderer = env_to_inject(24, |k| (k == "GSK_RENDERER").then(|| "vulkan".into()));
+        let none = env_to_inject(24, 1, |_| None);
+        assert_eq!(none, [("GSK_RENDERER", "gl"), ("GDK_DISABLE", "vulkan")]);
+        let user_renderer =
+            env_to_inject(24, 1, |k| (k == "GSK_RENDERER").then(|| "vulkan".into()));
         assert_eq!(user_renderer, [("GDK_DISABLE", "vulkan")]);
         // Set but empty is still the user's choice.
-        let empty = env_to_inject(24, |_| Some(OsString::new()));
+        let empty = env_to_inject(24, 1, |_| Some(OsString::new()));
         assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn the_current_gl_renderer_by_its_name_per_version() {
+        // `gl` is the old renderer before 4.17.4 and no renderer until
+        // 4.19.1; from 4.19.1 `ngl` warns that it was renamed to `gl`.
+        assert_eq!(renderer_name(14, 2), "ngl");
+        assert_eq!(renderer_name(16, 12), "ngl");
+        assert_eq!(renderer_name(18, 6), "ngl");
+        assert_eq!(renderer_name(19, 0), "ngl");
+        assert_eq!(renderer_name(19, 1), "gl");
+        assert_eq!(renderer_name(20, 0), "gl");
+        assert_eq!(renderer_name(24, 1), "gl");
     }
 
     #[test]
     fn gtk_4_14_disables_vulkan_through_gdk_debug() {
         assert_eq!(
-            env_to_inject(14, |_| None),
+            env_to_inject(14, 2, |_| None),
             [("GSK_RENDERER", "ngl"), ("GDK_DEBUG", "vulkan-disable")]
         );
-        assert_eq!(gtk_env_defaults(15), gtk_env_defaults(14));
-        assert_eq!(gtk_env_defaults(16), gtk_env_defaults(24));
+        assert_eq!(gtk_env_defaults(15, 0), gtk_env_defaults(14, 0));
+        assert_eq!(gtk_env_defaults(16, 0)[1], gtk_env_defaults(24, 1)[1]);
         // The user's own GDK_DEBUG (any flags) is left alone.
-        let user_debug = env_to_inject(14, |k| (k == "GDK_DEBUG").then(|| "misc".into()));
+        let user_debug = env_to_inject(14, 2, |k| (k == "GDK_DEBUG").then(|| "misc".into()));
         assert_eq!(user_debug, [("GSK_RENDERER", "ngl")]);
     }
 
     #[test]
     fn smoke_env_forces_glx_per_version() {
-        assert_eq!(smoke_env(24, false), gtk_env_defaults(24));
+        assert_eq!(smoke_env(24, 1, false), gtk_env_defaults(24, 1));
         assert_eq!(
-            smoke_env(24, true),
-            [("GSK_RENDERER", "ngl"), ("GDK_DISABLE", "vulkan,egl")]
+            smoke_env(24, 1, true),
+            [("GSK_RENDERER", "gl"), ("GDK_DISABLE", "vulkan,egl")]
         );
         assert_eq!(
-            smoke_env(14, true),
+            smoke_env(14, 2, true),
             [
                 ("GSK_RENDERER", "ngl"),
                 ("GDK_DEBUG", "vulkan-disable,gl-glx")

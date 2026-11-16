@@ -38,7 +38,17 @@ pub(crate) fn prepare(
     injected: &[OsString],
     waker: Arc<dyn Waker>,
 ) -> Prepared {
-    let startup = Startup::load(options);
+    prepare_from(Startup::load(options), options, injected, waker)
+}
+
+/// [`prepare`] with a loaded configuration (a new window of a running
+/// process, possibly with a profile applied).
+pub(crate) fn prepare_from(
+    startup: Startup,
+    options: &LaunchOptions,
+    injected: &[OsString],
+    waker: Arc<dyn Waker>,
+) -> Prepared {
     match startup.spawn_pane(options, injected, waker.clone()) {
         Ok(pane) => Prepared {
             startup,
@@ -95,7 +105,7 @@ pub(crate) fn build(
 }
 
 /// Physical to logical pixels, rounded up so the grid fits.
-fn logical_size((w, h): (u32, u32), scale: f64) -> (i32, i32) {
+pub(crate) fn logical_size((w, h): (u32, u32), scale: f64) -> (i32, i32) {
     let s = if scale.is_finite() && scale > 0.0 {
         scale
     } else {
