@@ -35,7 +35,11 @@ pub mod api;
 pub mod call;
 pub mod client;
 pub mod conn;
+#[doc(hidden)]
+pub mod fuzz;
 mod sys;
+#[cfg(feature = "test-service")]
+pub mod test_service;
 pub mod value;
 
 /// Protocol major version; must match exactly.

@@ -13,6 +13,8 @@
 *.bin binary
 crates/vt-core/fuzz/seeds/** binary
 crates/ipc/fuzz/seeds/** binary
+crates/plugin-rpc/fuzz/seeds/** binary
+crates/plugin-rpc/fuzz/regressions/** binary
 
 # Pinned Unicode data files are compared byte for byte; never convert line endings.
 crates/vt-core/tests/data/* -text

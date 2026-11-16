@@ -1,0 +1,3 @@
+# response payload: returned err("no such host") (result<_, string>)
+# 15 bytes
+00 01 0c 6e 6f 20 73 75 63 68 20 68 6f 73 74

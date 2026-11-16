@@ -1,0 +1,43 @@
+# cargo-fuzz project for hermitty-plugin-rpc (docs/specs/plugins.md 14.2:
+# RPC frames and control messages, call envelopes, call payloads).
+#
+# Kept out of the repository workspace like crates/vt-core/fuzz: it declares
+# its own workspace, so the root `cargo` commands, `cargo deny` and `just ci`
+# never see libFuzzer. The target body is `hermitty_plugin_rpc::fuzz::wire`,
+# which the stable test `tests/wire_mutation.rs` also runs; that test
+# replays `seeds/` and `regressions/` in normal CI.
+#
+#   cargo +nightly fuzz run wire --fuzz-dir crates/plugin-rpc/fuzz -- \
+#       -max_total_time=600 crates/plugin-rpc/fuzz/corpus/wire \
+#       crates/plugin-rpc/fuzz/seeds/wire
+#
+# A crashing input is minimised (`cargo fuzz tmin`) and committed under
+# `regressions/wire/`.
+
+[package]
+name = "hermitty-plugin-rpc-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
+libfuzzer-sys = "0.4.13"
+hermitty-plugin-rpc = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "wire"
+path = "fuzz_targets/wire.rs"
+test = false
+doc = false
+bench = false

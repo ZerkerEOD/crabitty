@@ -69,7 +69,10 @@ impl Fx {
             config: self.p("app/config"),
             bundled: None,
         };
-        let caps = granted.iter().map(|s| Capability::parse(s).unwrap()).collect();
+        let caps = granted
+            .iter()
+            .map(|s| Capability::parse(s).unwrap())
+            .collect();
         let mut cfg = BrokerConfig::new("dev.example.b", trust, caps, &layout, audit);
         cfg.home = self.p("home");
         cfg.program_dirs = vec![self.p("bin")];
@@ -82,7 +85,11 @@ impl Fx {
     }
 
     fn broker(&self, granted: &[&str]) -> Broker {
-        self.broker_with(TrustLevel::Bundled, granted, Arc::new(MemoryAudit::default()))
+        self.broker_with(
+            TrustLevel::Bundled,
+            granted,
+            Arc::new(MemoryAudit::default()),
+        )
     }
 
     fn program(&self, name: &str, script: &str) {
@@ -131,13 +138,19 @@ fn path_escapes_are_refused() {
 
     // Allowed.
     assert_eq!(read(&b, "~/.ssh/config").unwrap(), "Host good\n");
-    assert_eq!(read(&b, &format!("{h}/.ssh/config")).unwrap(), "Host good\n");
+    assert_eq!(
+        read(&b, &format!("{h}/.ssh/config")).unwrap(),
+        "Host good\n"
+    );
     assert_eq!(read(&b, "~/.ssh/./config").unwrap(), "Host good\n");
     assert!(read(&b, "~/.ssh/id_ed25519.pub").is_ok());
 
     // `..` (lexically outside the grant).
     denied(read(&b, "~/.ssh/../secret"), "dotdot");
-    denied(read(&b, &format!("{h}/.ssh/config.d/../../secret")), "dotdot absolute");
+    denied(
+        read(&b, &format!("{h}/.ssh/config.d/../../secret")),
+        "dotdot absolute",
+    );
     // A link inside the grant pointing outside it.
     denied(read(&b, "~/.ssh/link"), "file symlink out");
     denied(read(&b, "~/.ssh/dirlink/config"), "directory symlink out");
@@ -148,32 +161,49 @@ fn path_escapes_are_refused() {
         b.fs_open("~/.ssh/config.d/x.conf", OpenMode::Write),
         "write through symlink",
     );
-    denied(b.fs_replace("~/.ssh/config.d/x.conf", b"evil"), "replace through symlink");
-    assert_eq!(std::fs::read_to_string(fx.p("home/secret")).unwrap(), "SECRET");
+    denied(
+        b.fs_replace("~/.ssh/config.d/x.conf", b"evil"),
+        "replace through symlink",
+    );
+    assert_eq!(
+        std::fs::read_to_string(fx.p("home/secret")).unwrap(),
+        "SECRET"
+    );
     // Not granted at all.
     denied(read(&b, "~/secret"), "not granted");
     denied(read(&b, "/etc/passwd"), "not granted absolute");
-    denied(b.fs_open("~/.ssh/config", OpenMode::Write), "read grant used for write");
+    denied(
+        b.fs_open("~/.ssh/config", OpenMode::Write),
+        "read grant used for write",
+    );
     // The application's own directories, even when a glob covers them.
     denied(read(&b, "~/.local/state/app/grants.toml"), "protected");
     // Malformed.
     for bad in ["", "relative/path", "/a\0b", "~other/x"] {
-        assert!(matches!(read(&b, bad), Err(WitError::Invalid(_))), "{bad:?}");
+        assert!(
+            matches!(read(&b, bad), Err(WitError::Invalid(_))),
+            "{bad:?}"
+        );
     }
     // Special files: never opened (and a FIFO must not hang the broker).
     rustix::fs::mknodat(
         rustix::fs::CWD,
-        &fx.p("home/.ssh/fifo"),
+        fx.p("home/.ssh/fifo"),
         rustix::fs::FileType::Fifo,
         rustix::fs::Mode::from_raw_mode(0o600),
         0,
     )
     .unwrap();
     assert!(matches!(read(&b, "~/.ssh/fifo"), Err(WitError::Other(_))));
-    assert!(matches!(read(&b, "~/.ssh/config.d"), Err(WitError::Denied(_) | WitError::Other(_))));
+    assert!(matches!(
+        read(&b, "~/.ssh/config.d"),
+        Err(WitError::Denied(_) | WitError::Other(_))
+    ));
 
     // Writes create, replace keeps permissions and is atomic.
-    let mut f = b.fs_open("~/.ssh/config.d/new.conf", OpenMode::Write).unwrap();
+    let mut f = b
+        .fs_open("~/.ssh/config.d/new.conf", OpenMode::Write)
+        .unwrap();
     std::io::Write::write_all(&mut f, b"Host new\n").unwrap();
     drop(f);
     std::fs::set_permissions(
@@ -181,7 +211,8 @@ fn path_escapes_are_refused() {
         std::fs::Permissions::from_mode(0o640),
     )
     .unwrap();
-    b.fs_replace("~/.ssh/config.d/new.conf", b"Host replaced\n").unwrap();
+    b.fs_replace("~/.ssh/config.d/new.conf", b"Host replaced\n")
+        .unwrap();
     let m = std::fs::metadata(fx.p("home/.ssh/config.d/new.conf")).unwrap();
     assert_eq!(m.permissions().mode() & 0o777, 0o640);
     assert_eq!(
@@ -258,7 +289,10 @@ fn renaming_race_never_escapes() {
 #[test]
 fn every_capability_is_checked() {
     let fx = Fx::new("caps");
-    fx.program("ssh", "echo \"ssh $*\"; echo \"sock=${SSH_AUTH_SOCK:-unset}\"");
+    fx.program(
+        "ssh",
+        "echo \"ssh $*\"; echo \"sock=${SSH_AUTH_SOCK:-unset}\"",
+    );
     fx.program("ssh-keygen", "echo keygen");
     fx.program("ssh-add", "echo \"sock=${SSH_AUTH_SOCK:-unset}\"");
     fx.program("sh", "echo pwned");
@@ -266,8 +300,14 @@ fn every_capability_is_checked() {
     let none = fx.broker_with(TrustLevel::Bundled, &[], audit.clone());
     denied(read(&none, "~/.ssh/config"), "fs.read");
     denied(none.fs_stat("~/.ssh/config"), "fs.read stat");
-    denied(none.fs_open("~/.ssh/config.d/a", OpenMode::Write), "fs.write");
-    denied(none.fs_replace("~/.ssh/config.d/a", b"x"), "fs.write replace");
+    denied(
+        none.fs_open("~/.ssh/config.d/a", OpenMode::Write),
+        "fs.write",
+    );
+    denied(
+        none.fs_replace("~/.ssh/config.d/a", b"x"),
+        "fs.write replace",
+    );
     let cmd = |program: &str, args: &[&str]| Command {
         program: program.into(),
         args: args.iter().map(|s| (*s).to_owned()).collect(),
@@ -281,7 +321,10 @@ fn every_capability_is_checked() {
     let entries = audit.entries();
     assert!(entries.iter().all(|e| !e.allowed));
     for cap in ["fs.read", "fs.write", "process.spawn"] {
-        assert!(entries.iter().any(|e| e.capability == cap), "{cap} not audited");
+        assert!(
+            entries.iter().any(|e| e.capability == cap),
+            "{cap} not audited"
+        );
     }
     assert!(entries.iter().all(|e| e.target != "SECRET"));
 
@@ -289,10 +332,17 @@ fn every_capability_is_checked() {
     // and agent.sock still gets neither.
     let unsigned = fx.broker_with(
         TrustLevel::Unsigned,
-        &["process.spawn:ssh,ssh-add", "agent.sock", "fs.read:~/.ssh/*"],
+        &[
+            "process.spawn:ssh,ssh-add",
+            "agent.sock",
+            "fs.read:~/.ssh/*",
+        ],
         Arc::new(MemoryAudit::default()),
     );
-    denied(unsigned.process_run(cmd("ssh", &["-V"])), "never: process.spawn");
+    denied(
+        unsigned.process_run(cmd("ssh", &["-V"])),
+        "never: process.spawn",
+    );
     // fs.read is "individual" for unsigned: granted means granted.
     assert!(read(&unsigned, "~/.ssh/config").is_ok());
 
@@ -302,7 +352,10 @@ fn every_capability_is_checked() {
         .process_run(cmd("ssh", &["-G", "--", "web1"]))
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("ssh -o IdentityAgent=none -G -- web1"), "{text}");
+    assert!(
+        text.contains("ssh -o IdentityAgent=none -G -- web1"),
+        "{text}"
+    );
     assert!(text.contains("sock=unset"), "{text}");
     // A program on the list but without argument rules.
     assert!(matches!(
@@ -322,7 +375,10 @@ fn every_capability_is_checked() {
     let agent = fx.broker(&["process.spawn:ssh,ssh-add", "agent.sock"]);
     let out = agent.process_run(cmd("ssh-add", &["-l"])).unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains(&format!("sock={}", fx.p("agent.sock").display())), "{text}");
+    assert!(
+        text.contains(&format!("sock={}", fx.p("agent.sock").display())),
+        "{text}"
+    );
     let out = agent.process_run(cmd("ssh", &["-V"])).unwrap();
     assert!(!String::from_utf8_lossy(&out.stdout).contains("IdentityAgent"));
 }
@@ -418,7 +474,9 @@ fn spawned_programs_are_bounded() {
 #[test]
 fn the_capability_log_writes_json_lines() {
     let fx = Fx::new("log");
-    let log = Arc::new(CapabilityLogFile::new(fx.p("app/state/plugins/capability-log.jsonl")));
+    let log = Arc::new(CapabilityLogFile::new(
+        fx.p("app/state/plugins/capability-log.jsonl"),
+    ));
     let b = fx.broker_with(TrustLevel::Bundled, &["fs.read:~/.ssh/config"], log);
     read(&b, "~/.ssh/config").unwrap();
     denied(read(&b, "~/secret"), "secret");

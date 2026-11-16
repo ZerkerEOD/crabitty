@@ -47,8 +47,9 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-# The end-to-end tests build the plugin side of the protocol themselves.
-hermitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
+# The Windows service tests run the test service from their own executable
+# (Windows CI builds no workspace binaries before testing).
+hermitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc", features = ["test-service"] }
 
 [lints]
 workspace = true
