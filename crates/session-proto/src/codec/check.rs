@@ -12,9 +12,7 @@ use crate::msg::{
     AttachParams, BulkMsg, ControlMsg, InputMsg, Message, PluginMsg, Presence, SessionTarget,
     StreamMsg, WatchGranted,
 };
-use crate::text::{
-    ARG_MAX, ARGV_MAX, HOST_LABEL_MAX, MESSAGE_MAX, NAME_MAX, PATH_MAX, TITLE_MAX,
-};
+use crate::text::{ARG_MAX, ARGV_MAX, HOST_LABEL_MAX, MESSAGE_MAX, NAME_MAX, PATH_MAX, TITLE_MAX};
 use crate::{Limits, MAX_MAX_FRAME, MIN_MAX_FRAME, ProtoError};
 
 use super::kinds::BLOB_CHUNK_MAX;
@@ -196,9 +194,7 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
             s("host label", host_label, HOST_LABEL_MAX)?;
             max_frame(*mf)
         }
-        C::Refused { message, .. } | C::Error { message, .. } => {
-            s("message", message, MESSAGE_MAX)
-        }
+        C::Refused { message, .. } | C::Error { message, .. } => s("message", message, MESSAGE_MAX),
         C::SessionList { sessions } => {
             for x in sessions {
                 s("session name", &x.name, NAME_MAX)?;
@@ -216,7 +212,10 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
             attach.as_ref().map_or(Ok(()), |p| params(p, l))
         }
         C::Created { name, .. } => s("session name", name, NAME_MAX),
-        C::Attach { target: t, params: p } => {
+        C::Attach {
+            target: t,
+            params: p,
+        } => {
             target(t)?;
             params(p, l)
         }
@@ -243,21 +242,17 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
         C::TrayPreview { lines, .. } => {
             n("preview lines", lines.len(), l.preview_lines)?;
             for line in lines {
-                n(
-                    "preview line",
-                    line.chars().count(),
-                    l.preview_line_chars,
-                )?;
+                n("preview line", line.chars().count(), l.preview_line_chars)?;
             }
             Ok(())
         }
-        C::HistoryRequest { max_rows, .. } => {
-            n("history rows", *max_rows as usize, l.history_rows)
-        }
+        C::HistoryRequest { max_rows, .. } => n("history rows", *max_rows as usize, l.history_rows),
         C::ClipboardWrite { data, .. } => n("clipboard", data.len(), l.clipboard_bytes),
-        C::ClipboardAnswer { data, .. } => {
-            n("clipboard", data.as_ref().map_or(0, Vec::len), l.clipboard_bytes)
-        }
+        C::ClipboardAnswer { data, .. } => n(
+            "clipboard",
+            data.as_ref().map_or(0, Vec::len),
+            l.clipboard_bytes,
+        ),
         C::Notify { delivery: d } => {
             s("event id", &d.event_id, ID_TEXT_MAX)?;
             s("notification title", &d.title, NOTIFY_TITLE_MAX)?;

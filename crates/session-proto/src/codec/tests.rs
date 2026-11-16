@@ -119,7 +119,10 @@ fn an_empty_body_is_one_frame() {
         .encode(&Message::Control(ControlMsg::Done), &mut out)
         .unwrap();
     assert_eq!(out, frame(Lane::Control, 0x08, 0, &[]));
-    assert_eq!(decode_all(&mut dec(), &out), [Message::Control(ControlMsg::Done)]);
+    assert_eq!(
+        decode_all(&mut dec(), &out),
+        [Message::Control(ControlMsg::Done)]
+    );
 }
 
 #[test]
@@ -147,7 +150,10 @@ fn strict_priority_and_contiguous_fragments() {
     assert!(lanes[first_bulk..].iter().all(|l| *l == Lane::Bulk));
     // Interleaved lanes reassemble.
     let got = decode_all(&mut dec(), &out);
-    assert_eq!(got, [ping(1), input(1, 3), output(1, 150_000), blob(100_000)]);
+    assert_eq!(
+        got,
+        [ping(1), input(1, 3), output(1, 150_000), blob(100_000)]
+    );
 }
 
 #[test]
@@ -199,12 +205,21 @@ fn compression_is_used_when_negotiated_and_worth_it() {
         records: b"total 0\r\ndrwxr-xr-x 2 user user 4096 .\r\n".repeat(500),
     });
     let mut plain = Vec::new();
-    Encoder::new(1 << 20, false).encode(&text, &mut plain).unwrap();
+    Encoder::new(1 << 20, false)
+        .encode(&text, &mut plain)
+        .unwrap();
     let mut packed = Vec::new();
-    Encoder::new(1 << 20, true).encode(&text, &mut packed).unwrap();
-    assert!(packed.len() < plain.len() / 10, "{} {}", packed.len(), plain.len());
+    Encoder::new(1 << 20, true)
+        .encode(&text, &mut packed)
+        .unwrap();
+    assert!(
+        packed.len() < plain.len() / 10,
+        "{} {}",
+        packed.len(),
+        plain.len()
+    );
     assert_ne!(headers(&packed)[0].flags & FLAG_ZSTD, 0);
-    assert_eq!(decode_all(&mut dec(), &packed), [text.clone()]);
+    assert_eq!(decode_all(&mut dec(), &packed), std::slice::from_ref(&text));
 
     // Without the feature negotiated, a compressed frame is refused.
     let mut d = Decoder::new(Limits::default());
@@ -215,7 +230,9 @@ fn compression_is_used_when_negotiated_and_worth_it() {
 
     // Small bodies and incompressible ones go plain.
     let mut out = Vec::new();
-    Encoder::new(1 << 20, true).encode(&ping(1), &mut out).unwrap();
+    Encoder::new(1 << 20, true)
+        .encode(&ping(1), &mut out)
+        .unwrap();
     assert_eq!(headers(&out)[0].flags, 0);
     let mut x = 0x9E37_79B9_7F4A_7C15u64;
     let noise: Vec<u8> = (0..5000)
@@ -256,7 +273,8 @@ fn zstd_bomb_in_a_frame_is_refused() {
     // A Ping body claimed to be compressed: 512 KiB from 22 bytes.
     let bomb = zstd::tests_support_rle_bomb(4);
     let mut d = dec();
-    d.push(&frame(Lane::Control, 0x04, FLAG_ZSTD, &bomb)).unwrap();
+    d.push(&frame(Lane::Control, 0x04, FLAG_ZSTD, &bomb))
+        .unwrap();
     assert_eq!(d.next(), Err(ProtoError::Compression));
     // The decoder stays usable after a message error.
     d.push(&frame(Lane::Control, 0x04, 0, &[5])).unwrap();
@@ -296,8 +314,13 @@ fn oversize_hello_closes() {
         resume: false,
     });
     let mut out = Vec::new();
-    Encoder::new(1 << 16, false).encode(&hello, &mut out).unwrap();
-    assert_eq!(decode_all(&mut Decoder::new(Limits::default()), &out), [hello]);
+    Encoder::new(1 << 16, false)
+        .encode(&hello, &mut out)
+        .unwrap();
+    assert_eq!(
+        decode_all(&mut Decoder::new(Limits::default()), &out),
+        [hello]
+    );
     // A body over 4 KiB in a hello frame closes before it is decoded.
     let mut d = Decoder::new(Limits::default());
     let body = vec![0u8; 4097];
@@ -313,7 +336,8 @@ fn oversize_control_messages_close() {
     // 64 KiB for an ordinary kind, across fragments.
     let mut d = dec();
     let body = vec![0u8; 40 << 10];
-    d.push(&frame(Lane::Control, 0x49, FLAG_MORE, &body)).unwrap();
+    d.push(&frame(Lane::Control, 0x49, FLAG_MORE, &body))
+        .unwrap();
     assert!(matches!(
         d.push(&frame(Lane::Control, 0x49, 0, &body)),
         Err(ProtoError::TooLarge { limit, .. }) if limit == l.control_bytes as u64
@@ -322,7 +346,8 @@ fn oversize_control_messages_close() {
     let mut d = dec();
     let chunk = vec![0u8; 256 << 10];
     for _ in 0..4 {
-        d.push(&frame(Lane::Control, 0x11, FLAG_MORE, &chunk)).unwrap();
+        d.push(&frame(Lane::Control, 0x11, FLAG_MORE, &chunk))
+            .unwrap();
     }
     assert!(matches!(
         d.push(&frame(Lane::Control, 0x11, 0, &[0])),
@@ -332,7 +357,11 @@ fn oversize_control_messages_close() {
     let m = Message::Control(ControlMsg::EventNotice {
         json: "x".repeat(65 << 10),
     });
-    assert!(Encoder::new(1 << 20, false).encode(&m, &mut Vec::new()).is_err());
+    assert!(
+        Encoder::new(1 << 20, false)
+            .encode(&m, &mut Vec::new())
+            .is_err()
+    );
 }
 
 #[test]
@@ -352,25 +381,34 @@ fn oversize_snapshot_is_refused_and_the_stream_goes_on() {
         })
     };
     let mut big = Vec::new();
-    Encoder::new(1 << 20, false).encode(&snap(200_000), &mut big).unwrap();
+    Encoder::new(1 << 20, false)
+        .encode(&snap(200_000), &mut big)
+        .unwrap();
     let mut d = Decoder::new(l.clone());
     d.set_features(ALL);
     d.push(&big).unwrap();
     assert!(matches!(d.next(), Err(ProtoError::TooLarge { .. })));
     // Within the cap, the next one is delivered.
     let mut small = Vec::new();
-    Encoder::new(1 << 20, false).encode(&snap(90_000), &mut small).unwrap();
+    Encoder::new(1 << 20, false)
+        .encode(&snap(90_000), &mut small)
+        .unwrap();
     d.push(&small).unwrap();
     assert_eq!(d.next(), Ok(Some(snap(90_000))));
     // The field cap is exact: 64 bytes of slack are for the other fields.
     let mut d = Decoder::new(l);
     d.set_features(ALL);
     let mut out = Vec::new();
-    Encoder::new(1 << 20, false).encode(&snap(100_001), &mut out).unwrap();
+    Encoder::new(1 << 20, false)
+        .encode(&snap(100_001), &mut out)
+        .unwrap();
     d.push(&out).unwrap();
     assert!(matches!(
         d.next(),
-        Err(ProtoError::TooLarge { what: "snapshot", .. })
+        Err(ProtoError::TooLarge {
+            what: "snapshot",
+            ..
+        })
     ));
 }
 
@@ -381,7 +419,9 @@ fn oversize_history_page_is_refused() {
         ..Limits::default()
     };
     let mut out = Vec::new();
-    Encoder::new(1 << 20, false).encode(&blob(60_000), &mut out).unwrap();
+    Encoder::new(1 << 20, false)
+        .encode(&blob(60_000), &mut out)
+        .unwrap();
     let mut d = Decoder::new(l);
     d.push(&out).unwrap();
     assert!(matches!(d.next(), Err(ProtoError::TooLarge { .. })));
@@ -532,7 +572,10 @@ fn unknown_kind_lane_flags_and_fragment_mixups_close() {
         frame(Lane::Input, 0x02, 0, &[]),
         frame(Lane::Plugin, 0x06, 0, &[]),
     ] {
-        assert_eq!(dec().push(&bytes), Err(ProtoError::Malformed("unknown kind")));
+        assert_eq!(
+            dec().push(&bytes),
+            Err(ProtoError::Malformed("unknown kind"))
+        );
     }
     let mut bad_lane = frame(Lane::Control, 0x04, 0, &[1]);
     bad_lane[4] = 5;
@@ -545,14 +588,19 @@ fn unknown_kind_lane_flags_and_fragment_mixups_close() {
     assert!(dec().push(&reserved).is_err());
 
     let mut d = dec();
-    d.push(&frame(Lane::Control, 0x04, FLAG_MORE, &[1])).unwrap();
+    d.push(&frame(Lane::Control, 0x04, FLAG_MORE, &[1]))
+        .unwrap();
     assert_eq!(
         d.push(&frame(Lane::Control, 0x05, 0, &[1])),
         Err(ProtoError::Malformed("fragment of another kind"))
     );
     let mut d = dec();
-    d.push(&frame(Lane::Control, 0x04, FLAG_MORE, &[1])).unwrap();
-    assert!(d.push(&frame(Lane::Control, 0x04, FLAG_ZSTD, &[1])).is_err());
+    d.push(&frame(Lane::Control, 0x04, FLAG_MORE, &[1]))
+        .unwrap();
+    assert!(
+        d.push(&frame(Lane::Control, 0x04, FLAG_ZSTD, &[1]))
+            .is_err()
+    );
 }
 
 #[test]
@@ -560,7 +608,10 @@ fn postcard_must_decode_exactly() {
     let mut d = dec();
     // Ping { nonce: 1 } is one byte; two is a trailing byte.
     d.push(&frame(Lane::Control, 0x04, 0, &[1, 0])).unwrap();
-    assert_eq!(d.next(), Err(ProtoError::Malformed("trailing bytes in body")));
+    assert_eq!(
+        d.next(),
+        Err(ProtoError::Malformed("trailing bytes in body"))
+    );
     d.push(&frame(Lane::Control, 0x04, 0, &[0x80])).unwrap();
     assert_eq!(d.next(), Err(ProtoError::Malformed("body")));
     d.push(&frame(Lane::Control, 0x04, 0, &[1])).unwrap();
@@ -574,7 +625,10 @@ fn unnegotiated_features_are_refused() {
     Encoder::new(1 << 16, false).encode(&m, &mut out).unwrap();
     let mut d = Decoder::new(Limits::default());
     d.push(&out).unwrap();
-    assert_eq!(d.next(), Err(ProtoError::Feature(features::PLUGIN_CHANNELS)));
+    assert_eq!(
+        d.next(),
+        Err(ProtoError::Feature(features::PLUGIN_CHANNELS))
+    );
     d.set_features(features::PLUGIN_CHANNELS);
     d.push(&out).unwrap();
     assert_eq!(d.next(), Ok(Some(m)));
@@ -591,7 +645,11 @@ fn a_deep_layout_tree_is_refused_before_decoding() {
     let mut d = dec();
     let mut f = Vec::new();
     for (i, c) in body.chunks(200 << 10).enumerate() {
-        let more = if (i + 1) * (200 << 10) < body.len() { FLAG_MORE } else { 0 };
+        let more = if (i + 1) * (200 << 10) < body.len() {
+            FLAG_MORE
+        } else {
+            0
+        };
         f.extend(frame(Lane::Control, 0x22, more, c));
     }
     d.push(&f).unwrap();

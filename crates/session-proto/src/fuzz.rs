@@ -1,51 +1,175 @@
 //! Fuzz target bodies (docs/specs/remote-sessions.md 23.4), shared by
 //! the cargo-fuzz binaries in `fuzz/` and the crate's stable replay
 //! test over `fuzz/seeds/` and `fuzz/regressions/`. Each body must never
-//! panic on any input. Owner: WP-PROTO; WP-0 wrote them over the
-//! skeleton's stubs.
+//! panic on any input, and checks the properties it can (a decoded message
+//! re-encodes and decodes to itself; a decoded snapshot or page re-encodes
+//! to a container that decodes to the same value).
 
-/// Frame headers, fragmentation and lanes.
+use crate::{Decoder, Encoder, Lane, Limits, Message, features};
+
+fn decoder(max_frame: u32) -> Decoder {
+    let mut d = Decoder::new(Limits::default());
+    d.set_features(features::ALL_V1);
+    d.set_max_frame(max_frame);
+    d
+}
+
+/// Every message the decoder yields re-encodes (compressed or not) and
+/// decodes to itself.
+fn round_trip(m: &Message) {
+    for zstd in [false, true] {
+        let mut out = Vec::new();
+        Encoder::new(crate::MIN_MAX_FRAME, zstd)
+            .encode(m, &mut out)
+            .expect("a decoded message re-encodes");
+        let mut d = decoder(crate::MIN_MAX_FRAME);
+        d.push(&out).expect("re-encoded frames");
+        assert_eq!(d.next().expect("re-encoded message").as_ref(), Some(m));
+    }
+}
+
+fn drain(d: &mut Decoder) {
+    loop {
+        match d.next() {
+            Ok(Some(m)) => round_trip(&m),
+            Ok(None) => break,
+            Err(_) if d.failed().is_some() => break,
+            Err(_) => {}
+        }
+    }
+}
+
+/// Frame headers, fragmentation and lanes: the input is a byte stream fed
+/// in pieces whose sizes the first byte chooses.
 pub fn frames(data: &[u8]) {
-    let mut d = crate::Decoder::new(crate::Limits::default());
-    if d.push(data).is_ok() {
-        while let Ok(Some(_)) = d.next() {}
-    }
-}
-
-/// History pages.
-pub fn history_page(data: &[u8]) {
-    let _ = crate::snapshot::decode_page(data, &crate::Limits::default());
-}
-
-/// Layout documents.
-pub fn layout_doc(data: &[u8]) {
-    if let Ok(doc) = postcard::from_bytes::<crate::layout::LayoutDoc>(data) {
-        let _ = doc.validate(&crate::Limits::default());
-    }
-}
-
-/// Every message kind, both directions (postcard bodies).
-pub fn messages(data: &[u8]) {
-    let _ = postcard::from_bytes::<crate::Message>(data);
-}
-
-/// The record stream.
-pub fn records(data: &[u8]) {
-    for r in crate::records::RecordReader::new(data) {
-        if r.is_err() {
+    let Some((&step, rest)) = data.split_first() else {
+        return;
+    };
+    let step = usize::from(step).max(1);
+    let mut d = decoder(crate::MIN_MAX_FRAME);
+    for piece in rest.chunks(step) {
+        if d.push(piece).is_err() {
             break;
         }
+        drain(&mut d);
+    }
+    drain(&mut d);
+}
+
+/// Every message kind, both directions: `lane, kind, body…` as one frame
+/// (the body split in two fragments when the second byte's top bit is set).
+pub fn messages(data: &[u8]) {
+    let [lane, kind, body @ ..] = data else {
+        return;
+    };
+    let Some(lane) = Lane::from_u8(*lane % 5) else {
+        return;
+    };
+    let header = |len: usize, flags: u8| {
+        crate::FrameHeader {
+            len: len as u32,
+            lane,
+            kind: *kind & 0x7F,
+            flags,
+        }
+        .to_bytes()
+    };
+    let mut wire = Vec::new();
+    if *kind & 0x80 != 0 && body.len() > 1 {
+        let (a, b) = body.split_at(body.len() / 2);
+        wire.extend_from_slice(&header(a.len(), crate::FLAG_MORE));
+        wire.extend_from_slice(a);
+        wire.extend_from_slice(&header(b.len(), 0));
+        wire.extend_from_slice(b);
+    } else {
+        wire.extend_from_slice(&header(body.len(), 0));
+        wire.extend_from_slice(body);
+    }
+    let mut d = decoder(crate::MAX_MAX_FRAME);
+    if d.push(&wire).is_ok() {
+        drain(&mut d);
     }
 }
 
 /// The snapshot container and sections, into `restore_state`.
 pub fn snapshot(data: &[u8]) {
-    let _ = crate::snapshot::decode(data, &crate::Limits::default());
+    let l = Limits::default();
+    let Ok(d) = crate::snapshot::decode(data, &l) else {
+        return;
+    };
+    let o = crate::snapshot::EncodeOptions {
+        history_rows: None,
+        inline_images: true,
+        seq: d.seq,
+        input_ack: d.input_ack,
+    };
+    let again = crate::snapshot::encode(&d.state, &d.params, &o).expect("re-encodes");
+    let back = crate::snapshot::decode(&again.bytes, &l).expect("re-decodes");
+    assert_eq!(back.state, d.state);
+    assert_eq!(back.params, d.params);
+    let (config, _) = hermitty_vt_core::Config {
+        role: hermitty_vt_core::config::EngineRole::Mirror,
+        ..hermitty_vt_core::Config::default()
+    }
+    .with_engine_params(&d.params);
+    if let Ok(mut t) = hermitty_vt_core::Terminal::restore_state(&d.state, config) {
+        // A restored engine keeps working.
+        t.advance(b"x\r\n\x1b[2J");
+    }
 }
 
-/// Zstd bodies under the per-kind output cap and the 1:256 ratio.
+/// History pages.
+pub fn history_page(data: &[u8]) {
+    let l = Limits::default();
+    if let Ok(p) = crate::snapshot::decode_page(data, &l) {
+        let again = crate::snapshot::encode_page(&p).expect("re-encodes");
+        assert_eq!(crate::snapshot::decode_page(&again, &l).as_ref(), Ok(&p));
+    }
+}
+
+/// Layout documents (postcard), behind the same depth pre-scan the
+/// decoder applies.
+pub fn layout_doc(data: &[u8]) {
+    let l = Limits::default();
+    if crate::codec::scan_layout_doc(data, l.layout_depth).is_err() {
+        return;
+    }
+    if let Ok(doc) = postcard::from_bytes::<crate::layout::LayoutDoc>(data) {
+        let _ = doc.validate(&l);
+    }
+}
+
+/// The record stream.
+pub fn records(data: &[u8]) {
+    let mut out = Vec::new();
+    for r in crate::records::RecordReader::new(data) {
+        match r {
+            Ok((at, rec)) => {
+                assert_eq!(at, out.len());
+                crate::records::append(&mut out, &rec);
+            }
+            Err(_) => return,
+        }
+    }
+    // A clean stream re-encodes to itself.
+    assert_eq!(out, data);
+}
+
+/// Zstd bodies under the per-kind output cap and the 1:256 ratio. The
+/// first two bytes choose the cap (in KiB, at least 1).
 pub fn zstd_bounded(data: &[u8]) {
-    // WP-PROTO: the bounded decompressor once it exists (RUSTSEC-2026-0344:
-    // only with ruzstd 0.9.1 or later).
-    let _ = data;
+    let [a, b, body @ ..] = data else {
+        return;
+    };
+    let cap = (usize::from(u16::from_le_bytes([*a, *b])).max(1)) << 10;
+    let mut out = Vec::new();
+    let r = crate::decompress_bounded(body, cap, 256, &mut out);
+    assert!(out.len() <= cap.min(body.len() * 256));
+    if r.is_ok() {
+        // What came out goes back in and out again.
+        let c = crate::compress_body(&out);
+        let mut back = Vec::new();
+        crate::decompress_bounded(&c, out.len().max(1), u32::MAX, &mut back).expect("own output");
+        assert_eq!(back, out);
+    }
 }

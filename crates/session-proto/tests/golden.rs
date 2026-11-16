@@ -56,7 +56,11 @@ fn check_or_write(path: &Path, bytes: &[u8]) {
         return;
     }
     let want = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    assert!(want == bytes, "{} differs from the encoder's bytes", path.display());
+    assert!(
+        want == bytes,
+        "{} differs from the encoder's bytes",
+        path.display()
+    );
 }
 
 #[test]
@@ -70,8 +74,8 @@ fn every_kind_has_a_golden_fixture() {
         assert!(seen.insert((lane as u8, kind)), "{name} twice");
         let bytes = frame(m);
         assert_eq!(bytes.len() - FRAME_HEADER_LEN, {
-            let h = hermitty_session_proto::FrameHeader::parse(bytes.first_chunk().unwrap())
-                .unwrap();
+            let h =
+                hermitty_session_proto::FrameHeader::parse(bytes.first_chunk().unwrap()).unwrap();
             assert_eq!((h.lane, h.kind, h.flags), (lane, kind, 0));
             h.len as usize
         });
@@ -85,7 +89,10 @@ fn every_kind_has_a_golden_fixture() {
 
         if bless() {
             let seeds = dir("fuzz/seeds");
-            std::fs::write(seeds.join("frames").join(name), &bytes).unwrap();
+            // The frames target reads a piece size first.
+            let mut f = vec![7u8];
+            f.extend_from_slice(&bytes);
+            std::fs::write(seeds.join("frames").join(name), f).unwrap();
             let mut msg = vec![lane as u8, kind];
             msg.extend_from_slice(&bytes[FRAME_HEADER_LEN..]);
             std::fs::write(seeds.join("messages").join(name), msg).unwrap();
@@ -147,4 +154,48 @@ fn a_session_of_messages_round_trips_through_the_scheduler_with_compression() {
     got.sort_by_key(key);
     want.sort_by_key(key);
     assert_eq!(got, want);
+}
+
+/// Seeds of the targets without golden fixtures (written when blessing;
+/// checked to exist otherwise).
+#[test]
+fn other_fuzz_seeds() {
+    let seeds = dir("fuzz/seeds");
+    let doc = postcard::to_stdvec(&samples::layout()).unwrap();
+    let mut records = Vec::new();
+    {
+        use hermitty_session_proto::records::{Record, append};
+        append(&mut records, &Record::Data(b"hello\r\n"));
+        append(
+            &mut records,
+            &Record::Resized {
+                cols: 80,
+                rows: 24,
+                cell_w: 9,
+                cell_h: 18,
+            },
+        );
+        append(&mut records, &Record::Digest(0x0123_4567_89AB_CDEF));
+        append(&mut records, &Record::ImageUploadAborted);
+    }
+    let text = b"drwxr-xr-x 2 user user 4096 Nov 16 src\r\n".repeat(100);
+    let mut zstd_text = vec![64, 0];
+    zstd_text.extend(hermitty_session_proto::compress_body(&text));
+    // An RLE bomb: 16 blocks of 128 KiB of one byte, 4 bytes each.
+    let mut bomb = vec![64, 0, 0x28, 0xB5, 0x2F, 0xFD, 0x00, 7 << 3];
+    for i in 0..16u32 {
+        let h = u32::from(i == 15) | (1 << 1) | ((128u32 << 10) << 3);
+        bomb.extend_from_slice(&h.to_le_bytes()[..3]);
+        bomb.push(b'A');
+    }
+    let files: [(&str, &str, Vec<u8>); 4] = [
+        ("layout_doc", "sample", doc),
+        ("records", "all-kinds", records),
+        ("zstd_bounded", "text", zstd_text),
+        ("zstd_bounded", "rle-bomb", bomb),
+    ];
+    for (target, name, bytes) in files {
+        let path = seeds.join(target).join(name);
+        check_or_write(&path, &bytes);
+    }
 }

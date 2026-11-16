@@ -202,7 +202,11 @@ mod tests {
         // Non-canonical and overlong forms are refused.
         assert!(Rd::new(&[0x80, 0x00]).var().is_err());
         assert!(Rd::new(&[0xFF; 11]).var().is_err());
-        assert!(Rd::new(&[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x02]).var().is_err());
+        assert!(
+            Rd::new(&[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x02])
+                .var()
+                .is_err()
+        );
         assert!(Rd::new(&[5, 0]).count(1).is_err());
     }
 }

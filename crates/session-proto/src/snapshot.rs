@@ -183,7 +183,9 @@ fn find<'a>(secs: &[(u8, &'a [u8])], id: u8) -> Option<&'a [u8]> {
 }
 
 fn need<'a>(secs: &[(u8, &'a [u8])], id: u8) -> R<Rd<'a>> {
-    find(secs, id).map(Rd::new).ok_or(ProtoError::Snapshot("missing section"))
+    find(secs, id)
+        .map(Rd::new)
+        .ok_or(ProtoError::Snapshot("missing section"))
 }
 
 // ------------------------------------------------------------------ small types
@@ -578,8 +580,7 @@ fn r_row(r: &mut Rd<'_>, budget: &mut Budget) -> R<Row> {
             exit_code,
         });
     }
-    Row::from_parts(cells, wrapped, line_attr, graphemes, links, marks)
-        .or_else(|_| bad("row"))
+    Row::from_parts(cells, wrapped, line_attr, graphemes, links, marks).or_else(|_| bad("row"))
 }
 
 /// Styles, active rows (top to bottom), then history rows newest first.
@@ -1327,10 +1328,7 @@ pub fn decode_page(b: &[u8], l: &Limits) -> Result<SavedHistoryPage, ProtoError>
             limit: l.history_bytes as u64,
         });
     }
-    let secs = sections(
-        b,
-        &[section::HYPERLINKS, section::PAGE, section::PAGE_ROWS],
-    )?;
+    let secs = sections(b, &[section::HYPERLINKS, section::PAGE, section::PAGE_ROWS])?;
     let mut p = SavedHistoryPage::default();
     let mut r = need(&secs, section::HYPERLINKS)?;
     p.hyperlinks = r_hyperlinks(&mut r)?;

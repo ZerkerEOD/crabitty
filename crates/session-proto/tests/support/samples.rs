@@ -44,7 +44,10 @@ pub fn layout() -> LayoutDoc {
         name: "work".into(),
         cols: 120,
         rows: 40,
-        policy: SizePolicy::Fixed { cols: 120, rows: 40 },
+        policy: SizePolicy::Fixed {
+            cols: 120,
+            rows: 40,
+        },
         tabs: vec![
             TabDoc {
                 id: TabId(10),
@@ -415,7 +418,9 @@ pub fn all() -> Vec<Message> {
                 key_id: "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e".into(),
                 interval_s: 60,
                 deadline_s: 180,
-                last: HeartbeatResult::Ok { at_ms: 1_763_300_000_000 },
+                last: HeartbeatResult::Ok {
+                    at_ms: 1_763_300_000_000,
+                },
                 watchers: 2,
             }),
             watching: vec![WatchInfo {

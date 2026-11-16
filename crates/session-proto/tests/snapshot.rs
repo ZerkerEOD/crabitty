@@ -31,7 +31,9 @@ fn scenarios() -> Vec<(&'static str, Vec<u8>)> {
                 .as_bytes(),
         );
     }
-    basic.extend_from_slice(b"\x1b]133;A\x07$ \x1b]133;B\x07make\r\n\x1b]133;C\x07ok\r\n\x1b]133;D;0\x07");
+    basic.extend_from_slice(
+        b"\x1b]133;A\x07$ \x1b]133;B\x07make\r\n\x1b]133;C\x07ok\r\n\x1b]133;D;0\x07",
+    );
     basic.extend_from_slice(b"\x1b[3g\x1b[5G\x1bH\x1b[?1h\x1b[4h\x1b[2;8r\x1b[1 q\x1b[?2004h");
 
     let alt = b"primary text\r\nmore\x1b7\x1b[?1049h\x1b[2J\x1b[H\x1b[44malternate\x1b[5;10Hthere\x1b[?1006h\x1b[?1002h"
@@ -44,9 +46,10 @@ fn scenarios() -> Vec<(&'static str, Vec<u8>)> {
 \x1b_Ga=t,f=24,s=2,v=2,i=3,m=1;AAAA\x1b\\"
         .to_vec();
 
-    let wide = "漢字かな交じり文 and emoji 👩‍💻 e\u{301} 🇫🇷 at the end 漢漢漢漢漢\r\n\u{1F600}x\u{FE0F}"
-        .as_bytes()
-        .to_vec();
+    let wide =
+        "漢字かな交じり文 and emoji 👩‍💻 e\u{301} 🇫🇷 at the end 漢漢漢漢漢\r\n\u{1F600}x\u{FE0F}"
+            .as_bytes()
+            .to_vec();
 
     let links = b"\x1b]8;id=a;https://example.com/a\x1b\\first link that wraps across the row boundary\x1b]8;;\x1b\\ \
 \x1b]8;;https://example.com/b\x1b\\second\x1b]8;;\x1b\\\r\n\x1b]8;;mailto:x@example.com\x1b\\mail\x1b]8;;\x1b\\"
@@ -270,6 +273,9 @@ fn zstd_ratio_on_terminal_text() {
         eprintln!("{r}");
     }
     let ratio = total.0 as f64 / total.1 as f64;
-    eprintln!("overall: {} -> {} bytes, ratio {ratio:.2}", total.0, total.1);
+    eprintln!(
+        "overall: {} -> {} bytes, ratio {ratio:.2}",
+        total.0, total.1
+    );
     assert!(ratio > 2.0, "{ratio}");
 }

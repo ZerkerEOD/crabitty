@@ -100,7 +100,10 @@ fn snapshot_cap_and_cell_cap() {
     };
     assert!(matches!(
         decode(&b, &l),
-        Err(ProtoError::TooLarge { what: "snapshot", .. })
+        Err(ProtoError::TooLarge {
+            what: "snapshot",
+            ..
+        })
     ));
     // 200 × 50 blank cells encode in a few hundred bytes; a 1000-byte
     // cap allows 500 cells.
@@ -173,7 +176,10 @@ fn broken_rows_are_refused() {
     w.usize(0);
     w.usize(0);
     let mut b = Budget(100);
-    assert_eq!(r_row(&mut Rd::new(&w.0), &mut b), Err(ProtoError::Snapshot("row")));
+    assert_eq!(
+        r_row(&mut Rd::new(&w.0), &mut b),
+        Err(ProtoError::Snapshot("row"))
+    );
     // A run past the row's width.
     let mut w = W::default();
     w.u8(0);
@@ -209,7 +215,10 @@ fn pages_round_trip_and_obey_their_caps() {
     };
     assert!(matches!(
         decode_page(&b, &l),
-        Err(ProtoError::TooLarge { what: "history rows", .. })
+        Err(ProtoError::TooLarge {
+            what: "history rows",
+            ..
+        })
     ));
     let l = Limits {
         history_bytes: b.len() - 1,
@@ -217,7 +226,10 @@ fn pages_round_trip_and_obey_their_caps() {
     };
     assert!(matches!(
         decode_page(&b, &l),
-        Err(ProtoError::TooLarge { what: "history page", .. })
+        Err(ProtoError::TooLarge {
+            what: "history page",
+            ..
+        })
     ));
     for n in 0..b.len() {
         assert!(decode_page(&b[..n], &Limits::default()).is_err());
