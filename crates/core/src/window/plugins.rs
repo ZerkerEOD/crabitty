@@ -469,14 +469,24 @@ impl TerminalWindow {
                 prompt,
                 save,
                 title,
-                ..
+                suggested,
             } => {
                 let title = format!(
                     "{}: {}",
                     self.plugin_name(&plugin),
                     clip_chars(&title, MAX_LABEL_CHARS)
                 );
-                if !host.choose_plugin_file(&plugin, prompt, save, &title) {
+                let suggested = suggested
+                    .as_deref()
+                    .map(|n| clip_chars(n, 255))
+                    .filter(|n| !n.is_empty() && !n.contains(['/', '\\']) && n != "." && n != "..");
+                if !host.choose_plugin_file_named(
+                    &plugin,
+                    prompt,
+                    save,
+                    &title,
+                    suggested.as_deref(),
+                ) {
                     self.plugin_ui_event(&plugin, UiEvent::Cancelled(prompt));
                 }
                 false

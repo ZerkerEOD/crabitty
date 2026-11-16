@@ -441,6 +441,22 @@ pub trait Host {
         let _ = (plugin, prompt, save, title);
         false
     }
+
+    /// [`Self::choose_plugin_file`] with the file name the plugin
+    /// suggested (a bare file name the host checked: no separators, not
+    /// `.` or `..`; a save dialog starts with it). The default ignores the
+    /// name.
+    fn choose_plugin_file_named(
+        &mut self,
+        plugin: &str,
+        prompt: u64,
+        save: bool,
+        title: &str,
+        suggested: Option<&str>,
+    ) -> bool {
+        let _ = suggested;
+        self.choose_plugin_file(plugin, prompt, save, title)
+    }
 }
 
 /// A yes/no question for [`Host::confirm`].
