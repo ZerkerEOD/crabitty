@@ -1,9 +1,7 @@
 //! Fonts for the terminal grid.
 //!
-//! **Phase 2 status: fixed interfaces, stub bodies.** The public types and
-//! signatures are fixed by `docs/specs/renderer-window.md` section 6 and ADR
-//! 0125. Bodies return [`TextError::Unimplemented`] or empty results; work
-//! package T fills them in without changing signatures.
+//! The public types and signatures are fixed by
+//! `docs/specs/renderer-window.md` section 6 and ADR 0125.
 //!
 //! Responsibilities:
 //!
@@ -24,17 +22,25 @@
 //! The crate has no GPU code, no clock and no network access. It is `unsafe`
 //! free except [`sys`], which memory-maps font files.
 
+mod colr;
 mod config;
 mod discovery;
+mod draw;
 mod error;
 mod face;
+mod loaded;
 mod metrics;
 mod raster;
+mod resolve;
 mod shape;
 mod system;
 
 pub mod builtin;
 pub mod sys;
+#[cfg(feature = "test-fonts")]
+pub mod test_fonts;
+#[cfg(test)]
+mod tests;
 
 pub use config::{FontConfig, FontFeature, Hinting};
 pub use discovery::{Discovery, DiscoveryResult};

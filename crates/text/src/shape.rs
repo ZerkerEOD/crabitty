@@ -24,6 +24,11 @@ pub struct ShapeRow<'a> {
     /// Shaping runs never cross these columns (sorted). The renderer puts the
     /// cursor column here so a ligature never spans the cursor, and every
     /// colour change so a ligature never spans two colours (our choice).
+    ///
+    /// A run boundary falls immediately before each listed column (between
+    /// `col - 1` and `col`). A colour change therefore lists the first column
+    /// of the new colour; to keep a ligature off one cell, such as the
+    /// cursor's, list both that column and the next.
     pub breaks: &'a [u16],
 }
 
@@ -39,6 +44,10 @@ pub struct ShapedGlyph {
     pub key: GlyphKey,
     /// Offset from the anchor cell's pen position, in 1/64 pixel (the
     /// shaper's offsets plus centring for wide clusters; advances are
-    /// ignored because the grid fixes them).
+    /// ignored because the grid fixes them). `(x, y)` with x to the right and
+    /// y **down**, like every other frame coordinate. The pen position is
+    /// the cell's left edge on its baseline; within a cluster or ligature,
+    /// later glyphs (combining marks) include the advances of the glyphs
+    /// before them.
     pub offset_x64: (i32, i32),
 }

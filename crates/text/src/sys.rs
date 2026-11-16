@@ -40,3 +40,9 @@ impl FontData {
         &self.map
     }
 }
+
+impl AsRef<[u8]> for FontData {
+    fn as_ref(&self) -> &[u8] {
+        &self.map
+    }
+}

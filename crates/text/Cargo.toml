@@ -17,6 +17,20 @@ harfrust.workspace = true
 memmap2.workspace = true
 skrifa.workspace = true
 zeno.workspace = true
+# Spec 6.5 / 14: decodes the PNG payloads of CBDT and sbix colour bitmap
+# strikes. Added by work package T (spec section 14 "added later").
+png = { version = "0.18.1", default-features = false }
+
+# Spec 13.2 / 14: the test-font generator (tests/gen_fonts.rs) builds the
+# committed test fonts with fontations' writer; png encodes the CBDT and sbix
+# test bitmaps. Test only.
+[dev-dependencies]
+write-fonts = { version = "0.56.0", default-features = false, features = ["tables"] }
+
+[features]
+# Exposes `hermitty_text::test_fonts`, the committed generated fonts, for the
+# golden tests of other crates (render). Never enabled by the product.
+test-fonts = []
 
 [lints]
 workspace = true
