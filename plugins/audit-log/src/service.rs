@@ -377,7 +377,7 @@ impl Service {
             let _ = host.call("ui.set-status", &wit::set_status("state", None));
             return;
         };
-        let n = rec.recording().len();
+        let n = rec.switched_on().len();
         let s = rec.settings();
         let (text, tone) = if n > 0 {
             (format!("\u{25cf} REC {n}"), Tone::Error)

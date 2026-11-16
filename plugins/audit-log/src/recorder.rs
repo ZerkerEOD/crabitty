@@ -139,6 +139,12 @@ impl Recorder {
         self.recordings.keys().copied().collect()
     }
 
+    /// Panes switched on for recording (by the action, a profile or the
+    /// host), whether or not output arrived yet.
+    pub fn switched_on(&self) -> Vec<u64> {
+        self.on.iter().copied().collect()
+    }
+
     /// Panes remembered (bounded).
     pub fn pane_count(&self) -> usize {
         self.panes.len()
