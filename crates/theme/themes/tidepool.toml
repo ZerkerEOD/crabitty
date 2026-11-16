@@ -1,0 +1,30 @@
+# Tidepool: dark blue-green, like rock pools at dusk. Our own palette
+# (daily-driver spec section 9.3).
+name = "tidepool"
+title = "Tidepool"
+variant = "dark"
+license = "Apache-2.0"
+
+[colors]
+foreground = "#cfe6e2"
+background = "#0b1a1e"
+cursor = "#3cc6c0"
+cursor_text = "#0b1a1e"
+selection_background = "#1f4a50"
+selection_foreground = "#e6f4f1"
+palette = [
+  "#16282d", "#e0626b", "#4fc08d", "#d9b45a",
+  "#4fa3d9", "#b48ad6", "#3cc6c0", "#a9c4c0",
+  "#3d5a60", "#ff8a8f", "#7ee0ae", "#f0d27e",
+  "#7cc4f0", "#d0aef0", "#6fe3dc", "#e6f4f1",
+]
+accent = "#2bb3a6"
+divider = "#1d3338"
+tab_bar_background = "#081317"
+tab_active_background = "#13272c"
+tab_active_foreground = "#e6f4f1"
+tab_inactive_foreground = "#8aa8a4"
+search_match_background = "#5a4a1c"
+search_match_foreground = "#f0d27e"
+search_current_background = "#d9b45a"
+search_current_foreground = "#0b1a1e"

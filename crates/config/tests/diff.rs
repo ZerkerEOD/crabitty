@@ -5,7 +5,13 @@ use hermitty_config::{ApplyScope, Change, Config, Layer, SETTINGS, Section, diff
 
 /// A non-default value for every key except `version`, in TOML syntax.
 const NON_DEFAULT: &[(&str, &str)] = &[
-    ("theme", "\"tidepool\""),
+    // A pair whose dark side (used with no system preference) is the
+    // default theme, so the resolved colours stay the same and only
+    // `theme` changes.
+    (
+        "theme",
+        "{ dark = \"hermit-crimson\", light = \"sand-dollar\" }",
+    ),
     ("default_profile", "\"work\""),
     ("profile_detection.enabled", "false"),
     ("profile_detection.hidden", "[\"auto:cmd\"]"),
@@ -25,7 +31,7 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("colors.bold_is_bright", "true"),
     ("colors.accent", "\"#080808\""),
     ("colors.divider", "\"#090909\""),
-    ("colors.tab_bar_background", "\"#0a0a0a\""),
+    ("colors.tab_bar_background", "\"#0a0a0b\""),
     ("colors.tab_active_background", "\"#0b0b0b\""),
     ("colors.tab_active_foreground", "\"#0c0c0c\""),
     ("colors.tab_inactive_foreground", "\"#0d0d0d\""),

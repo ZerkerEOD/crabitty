@@ -1,0 +1,30 @@
+# Moon Snail: quiet greys with muted colours, like a moon snail's shell.
+# Our own palette (daily-driver spec section 9.3).
+name = "moon-snail"
+title = "Moon Snail"
+variant = "dark"
+license = "Apache-2.0"
+
+[colors]
+foreground = "#d6d6d3"
+background = "#1f1f20"
+cursor = "#c8c8c4"
+cursor_text = "#1f1f20"
+selection_background = "#45454a"
+selection_foreground = "#ececea"
+palette = [
+  "#2c2c2e", "#d77c7c", "#9cbf8a", "#d6bf86",
+  "#8fa8c8", "#bb9cc4", "#8cc0bc", "#b2b2ae",
+  "#5c5c5f", "#eb9a9a", "#b6d6a6", "#e8d4a2",
+  "#adc3df", "#d3b8da", "#a9d6d2", "#ececea",
+]
+accent = "#c4505e"
+divider = "#38383b"
+tab_bar_background = "#18181a"
+tab_active_background = "#2a2a2c"
+tab_active_foreground = "#ececea"
+tab_inactive_foreground = "#9a9a97"
+search_match_background = "#5a5236"
+search_match_foreground = "#ececea"
+search_current_background = "#d6bf86"
+search_current_foreground = "#1f1f20"

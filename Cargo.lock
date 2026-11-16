@@ -1079,6 +1079,7 @@ name = "hermitty-config"
 version = "0.0.0"
 dependencies = [
  "hermitty-brand",
+ "hermitty-theme",
  "notify",
  "postcard",
  "schemars",
@@ -1196,6 +1197,7 @@ name = "hermitty-theme"
 version = "0.0.0"
 dependencies = [
  "serde",
+ "serde_json",
  "toml",
 ]
 

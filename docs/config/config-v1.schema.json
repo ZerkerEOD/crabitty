@@ -137,7 +137,7 @@
               "type": "null"
             }
           ],
-          "default": null,
+          "default": "#b3001b",
           "description": "Accent: active tab marker, focused-pane border, palette selection.\nUnset takes the theme's. Phase 3."
         },
         "background": {
@@ -159,7 +159,7 @@
               "type": "null"
             }
           ],
-          "default": null,
+          "default": "#e5243b",
           "description": "Cursor colour; unset uses the foreground of the cell under it."
         },
         "cursor_text": {
@@ -171,7 +171,7 @@
               "type": "null"
             }
           ],
-          "default": null,
+          "default": "#000000",
           "description": "Text colour under a block cursor; unset uses the cell background."
         },
         "divider": {
@@ -183,16 +183,33 @@
               "type": "null"
             }
           ],
-          "default": null,
+          "default": "#222222",
           "description": "Split dividers. Unset takes the theme's. Phase 3."
         },
         "foreground": {
           "$ref": "#/$defs/Color",
-          "default": "#e5e5e5",
+          "default": "#ededed",
           "description": "Default foreground."
         },
         "palette": {
-          "default": [],
+          "default": [
+            "#1c1c1c",
+            "#d7263d",
+            "#5faf5f",
+            "#d7af5f",
+            "#5f87d7",
+            "#af5f87",
+            "#5fafaf",
+            "#a3a3a3",
+            "#4a4a4a",
+            "#ff4d5e",
+            "#87d787",
+            "#f0d58c",
+            "#87afff",
+            "#d787af",
+            "#87d7d7",
+            "#ededed"
+          ],
           "description": "Palette entries 0 upwards (at most 256). Missing entries keep the\nxterm defaults.",
           "items": {
             "$ref": "#/$defs/Color"
@@ -209,7 +226,7 @@
               "type": "null"
             }
           ],
-          "default": null,
+          "default": "#e5243b",
           "description": "Current search match background. Unset takes the theme's. Phase 3."
         },
         "search_current_foreground": {
@@ -221,7 +238,7 @@
               "type": "null"
             }
           ],
-          "default": null,
+          "default": "#000000",
           "description": "Current search match text. Unset keeps each cell's colour. Phase 3."
         },
         "search_match_background": {
@@ -233,7 +250,7 @@
               "type": "null"
             }
           ],
-          "default": null,
+          "default": "#7a0012",
           "description": "Search match background. Unset takes the theme's. Phase 3."
         },
         "search_match_foreground": {
@@ -245,12 +262,12 @@
               "type": "null"
             }
           ],
-          "default": null,
+          "default": "#ededed",
           "description": "Search match text. Unset keeps each cell's colour. Phase 3."
         },
         "selection_background": {
           "$ref": "#/$defs/Color",
-          "default": "#444466",
+          "default": "#7a0012",
           "description": "Selection background."
         },
         "selection_foreground": {
@@ -262,7 +279,7 @@
               "type": "null"
             }
           ],
-          "default": null,
+          "default": "#ededed",
           "description": "Selection foreground; unset keeps each cell's colour."
         },
         "tab_active_background": {
@@ -274,7 +291,7 @@
               "type": "null"
             }
           ],
-          "default": null,
+          "default": "#181818",
           "description": "Active tab background. Unset takes the theme's. Phase 3."
         },
         "tab_active_foreground": {
@@ -286,7 +303,7 @@
               "type": "null"
             }
           ],
-          "default": null,
+          "default": "#ededed",
           "description": "Active tab text. Unset takes the theme's. Phase 3."
         },
         "tab_bar_background": {
@@ -298,7 +315,7 @@
               "type": "null"
             }
           ],
-          "default": null,
+          "default": "#0a0a0a",
           "description": "Tab strip background. Unset takes the theme's. Phase 3."
         },
         "tab_inactive_foreground": {
@@ -310,7 +327,7 @@
               "type": "null"
             }
           ],
-          "default": null,
+          "default": "#a3a3a3",
           "description": "Inactive tab text. Unset takes the theme's. Phase 3."
         }
       },
@@ -1220,24 +1237,41 @@
     "colors": {
       "$ref": "#/$defs/Colors",
       "default": {
-        "accent": null,
+        "accent": "#b3001b",
         "background": "#000000",
         "bold_is_bright": false,
-        "cursor": null,
-        "cursor_text": null,
-        "divider": null,
-        "foreground": "#e5e5e5",
-        "palette": [],
-        "search_current_background": null,
-        "search_current_foreground": null,
-        "search_match_background": null,
-        "search_match_foreground": null,
-        "selection_background": "#444466",
-        "selection_foreground": null,
-        "tab_active_background": null,
-        "tab_active_foreground": null,
-        "tab_bar_background": null,
-        "tab_inactive_foreground": null
+        "cursor": "#e5243b",
+        "cursor_text": "#000000",
+        "divider": "#222222",
+        "foreground": "#ededed",
+        "palette": [
+          "#1c1c1c",
+          "#d7263d",
+          "#5faf5f",
+          "#d7af5f",
+          "#5f87d7",
+          "#af5f87",
+          "#5fafaf",
+          "#a3a3a3",
+          "#4a4a4a",
+          "#ff4d5e",
+          "#87d787",
+          "#f0d58c",
+          "#87afff",
+          "#d787af",
+          "#87d7d7",
+          "#ededed"
+        ],
+        "search_current_background": "#e5243b",
+        "search_current_foreground": "#000000",
+        "search_match_background": "#7a0012",
+        "search_match_foreground": "#ededed",
+        "selection_background": "#7a0012",
+        "selection_foreground": "#ededed",
+        "tab_active_background": "#181818",
+        "tab_active_foreground": "#ededed",
+        "tab_bar_background": "#0a0a0a",
+        "tab_inactive_foreground": "#a3a3a3"
       },
       "description": "Colours."
     },

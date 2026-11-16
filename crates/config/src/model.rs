@@ -208,27 +208,49 @@ pub struct Colors {
     pub search_current_foreground: Option<ColorValue>,
 }
 
+/// The default colours are the default theme, `hermit-crimson`, as the
+/// loader resolves it (daily-driver spec 9.3; ADR 0001), so that
+/// `Config::default()` equals loading no file. A test in
+/// `tests/theme_resolution.rs` keeps the two in step.
 impl Default for Colors {
     fn default() -> Self {
+        let c = ColorValue::new;
         Self {
-            foreground: ColorValue::new(0xe5, 0xe5, 0xe5),
-            background: ColorValue::new(0x00, 0x00, 0x00),
-            cursor: None,
-            cursor_text: None,
-            selection_background: ColorValue::new(0x44, 0x44, 0x66),
-            selection_foreground: None,
-            palette: Vec::new(),
+            foreground: c(0xed, 0xed, 0xed),
+            background: c(0x00, 0x00, 0x00),
+            cursor: Some(c(0xe5, 0x24, 0x3b)),
+            cursor_text: Some(c(0x00, 0x00, 0x00)),
+            selection_background: c(0x7a, 0x00, 0x12),
+            selection_foreground: Some(c(0xed, 0xed, 0xed)),
+            palette: vec![
+                c(0x1c, 0x1c, 0x1c),
+                c(0xd7, 0x26, 0x3d),
+                c(0x5f, 0xaf, 0x5f),
+                c(0xd7, 0xaf, 0x5f),
+                c(0x5f, 0x87, 0xd7),
+                c(0xaf, 0x5f, 0x87),
+                c(0x5f, 0xaf, 0xaf),
+                c(0xa3, 0xa3, 0xa3),
+                c(0x4a, 0x4a, 0x4a),
+                c(0xff, 0x4d, 0x5e),
+                c(0x87, 0xd7, 0x87),
+                c(0xf0, 0xd5, 0x8c),
+                c(0x87, 0xaf, 0xff),
+                c(0xd7, 0x87, 0xaf),
+                c(0x87, 0xd7, 0xd7),
+                c(0xed, 0xed, 0xed),
+            ],
             bold_is_bright: false,
-            accent: None,
-            divider: None,
-            tab_bar_background: None,
-            tab_active_background: None,
-            tab_active_foreground: None,
-            tab_inactive_foreground: None,
-            search_match_background: None,
-            search_match_foreground: None,
-            search_current_background: None,
-            search_current_foreground: None,
+            accent: Some(c(0xb3, 0x00, 0x1b)),
+            divider: Some(c(0x22, 0x22, 0x22)),
+            tab_bar_background: Some(c(0x0a, 0x0a, 0x0a)),
+            tab_active_background: Some(c(0x18, 0x18, 0x18)),
+            tab_active_foreground: Some(c(0xed, 0xed, 0xed)),
+            tab_inactive_foreground: Some(c(0xa3, 0xa3, 0xa3)),
+            search_match_background: Some(c(0x7a, 0x00, 0x12)),
+            search_match_foreground: Some(c(0xed, 0xed, 0xed)),
+            search_current_background: Some(c(0xe5, 0x24, 0x3b)),
+            search_current_foreground: Some(c(0x00, 0x00, 0x00)),
         }
     }
 }

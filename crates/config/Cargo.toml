@@ -10,6 +10,8 @@ publish.workspace = true
 
 [dependencies]
 hermitty-brand = { version = "0.0.0", path = "../brand" }
+# Theme resolution in the loader (daily-driver spec 9.2).
+hermitty-theme = { version = "0.0.0", path = "../theme" }
 notify.workspace = true
 # The startup snapshot (renderer spec section 11.5, ADR 0125); already a
 # workspace dependency of core, so no new crate enters the graph.

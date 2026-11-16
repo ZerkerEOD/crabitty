@@ -238,6 +238,7 @@ mod tests {
             system: None,
             user: Some(user.clone()),
             overrides: vec!["window.columns=100".into()],
+            prefers_dark: None,
         };
         // Miss: parsed from TOML.
         let s = Startup::load_from(sources.clone(), Some(cache_path.clone()));

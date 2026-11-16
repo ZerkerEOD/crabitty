@@ -1,0 +1,30 @@
+# Coral Reef: light and warm, dark brown text on shell pink. Our own
+# palette (daily-driver spec section 9.3).
+name = "coral-reef"
+title = "Coral Reef"
+variant = "light"
+license = "Apache-2.0"
+
+[colors]
+foreground = "#3a2420"
+background = "#fff4ec"
+cursor = "#b8322a"
+cursor_text = "#fff4ec"
+selection_background = "#f6c9b8"
+selection_foreground = "#3a2420"
+palette = [
+  "#3a2420", "#b8322a", "#2f7a3a", "#8a5a00",
+  "#2a5da8", "#9c3878", "#0f7377", "#d9c7bc",
+  "#7d625a", "#a3241c", "#246b2e", "#7a4f00",
+  "#1f4f96", "#8a2a68", "#086569", "#f7e6db",
+]
+accent = "#d94f3d"
+divider = "#ecd5c8"
+tab_bar_background = "#f8e6da"
+tab_active_background = "#fff4ec"
+tab_active_foreground = "#3a2420"
+tab_inactive_foreground = "#7d625a"
+search_match_background = "#ffe08a"
+search_match_foreground = "#3a2420"
+search_current_background = "#b8322a"
+search_current_foreground = "#fff4ec"
