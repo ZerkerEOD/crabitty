@@ -347,12 +347,6 @@ impl ImageCache {
     pub(crate) fn bytes(&self) -> u64 {
         self.bytes
     }
-
-    /// Live textures (tests).
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.entries.len()
-    }
 }
 
 /// Image layers of one frame.
@@ -487,3 +481,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "images_tests.rs"]
+mod scene_tests;
