@@ -1,3 +1,19 @@
+# Every text file is checked out with LF on every platform. Fixtures,
+# goldens, the config edit corpus, theme files, shell-integration scripts
+# and terminfo are compared byte for byte (or embedded with include_str!)
+# and must not become CRLF on a Windows checkout.
+* text=auto eol=lf
+
+# Binary data: never converted, never diffed as text.
+*.png binary
+*.ppm binary
+*.ttf binary
+*.otf binary
+*.ico binary
+*.bin binary
+crates/vt-core/fuzz/seeds/** binary
+crates/ipc/fuzz/seeds/** binary
+
 # Pinned Unicode data files are compared byte for byte; never convert line endings.
 crates/vt-core/tests/data/* -text
 crates/vt-conformance/corpus/** -text
