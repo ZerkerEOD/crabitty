@@ -155,6 +155,8 @@ pub struct TestPki {
     pub ca_der: Vec<u8>,
     /// The server's certificate chain (PEM: leaf then CA).
     pub chain_pem: String,
+    /// The server's certificate alone (PEM).
+    pub leaf_pem: String,
     /// The server's key (PKCS#8 PEM).
     pub key_pem: String,
 }
@@ -212,6 +214,7 @@ impl TestPki {
         Self {
             ca_der: ca_cert.der().to_vec(),
             chain_pem: format!("{}{}", leaf_cert.pem(), ca_cert.pem()),
+            leaf_pem: leaf_cert.pem(),
             key_pem,
         }
     }
@@ -285,9 +288,23 @@ impl Server {
         let port = listener.local_addr().unwrap().port();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let acceptor = pki.map(|p| {
-            let id = native_tls::Identity::from_pkcs8(p.chain_pem.as_bytes(), p.key_pem.as_bytes())
+            // SChannel (native-tls 0.2.18 `Identity::from_pkcs8`) attaches
+            // the key to the leaf but returns the context of the LAST
+            // certificate it read, so with the chain the identity is the
+            // CA, which has no key, and every handshake fails. The client
+            // trusts the CA directly, so the leaf alone is a complete
+            // chain on every platform.
+            let id = native_tls::Identity::from_pkcs8(p.leaf_pem.as_bytes(), p.key_pem.as_bytes())
                 .unwrap();
-            Arc::new(native_tls::TlsAcceptor::new(id).unwrap())
+            let mut b = native_tls::TlsAcceptor::builder(id);
+            // The key lives in a legacy CryptoAPI RSA container on Windows
+            // (native-tls imports it with PROV_RSA_FULL), which cannot make
+            // the RSA-PSS signatures TLS 1.3 requires; the test server
+            // offers TLS 1.2 there. The client side is unchanged.
+            if cfg!(windows) {
+                b.max_protocol_version(Some(native_tls::Protocol::Tlsv12));
+            }
+            Arc::new(b.build().unwrap())
         });
         let handler: Arc<Handler> = Arc::new(handler);
         let s = Arc::clone(&seen);
@@ -301,9 +318,14 @@ impl Server {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
                     match acceptor {
                         Some(a) => {
-                            if let Ok(mut tls) = a.accept(stream) {
-                                serve_one(&mut tls, &*handler, &seen);
-                                let _ = tls.shutdown();
+                            match a.accept(stream) {
+                                Ok(mut tls) => {
+                                    serve_one(&mut tls, &*handler, &seen);
+                                    let _ = tls.shutdown();
+                                }
+                                // Expected when a test's client refuses the
+                                // certificate; printed for diagnosis.
+                                Err(e) => eprintln!("test server: TLS accept failed: {e}"),
                             }
                         }
                         None => {
