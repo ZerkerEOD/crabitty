@@ -1,0 +1,54 @@
+# True positives, written for this test (not taken from any other corpus).
+# Format: <rule>	<command line>, each secret written between « and ».
+# The test removes the guillemets, redacts, and checks that every secret is
+# gone, that the named rule fired, and that the text before the first
+# secret is unchanged.
+secret-flag	mysql --password=«hunter2» -h db1
+secret-flag	mysql --password «hunter2» -h db1
+secret-flag	vault login --token=«s.Xk2LmQ9pRz»
+secret-flag	./deploy --api-key «abc123def456» --env prod
+secret-flag	terraform apply --client-secret='«p4ss w0rd»'
+secret-flag	tool --auth-token "«tok with spaces»" run
+env-assignment	export GITHUB_TOKEN=«abcdef0123456789»
+env-assignment	AWS_SECRET_ACCESS_KEY=«wJalrXUtnFEMI/K7MDENG» aws s3 ls
+env-assignment	PGPASSWORD='«s3cr3t»' psql -h db -U app
+env-assignment	MYSQL_PWD=«pw» mysql -u root
+env-assignment	env OPENAI_API_KEY=«k-123456» python run.py
+env-assignment	$env:ANTHROPIC_API_KEY = "«secretvalue»"
+env-assignment	set -gx DATABASE_PASSWORD «fishsecret»
+env-assignment	set NPM_TOKEN=«cmdsecret»
+env-assignment	cd /srv && SLACK_BOT_TOKEN=«botsecret» ./notify
+url-password	git clone https://alice:«s3cret»@git.example.com/repo.git
+url-password	psql postgresql://app:«dbpass»@db.internal:5432/app
+url-password	mongosh "mongodb+srv://admin:«m0ng0»@cluster0.example.net/test"
+url-password	redis-cli -u redis://default:«r3dis»@cache:6379
+url-token	git push https://«x-oauth-token-0123456789abcdef»@github.com/o/r.git
+auth-header	curl -H 'Authorization: Bearer «eyJhbGciOiJIUzI1NiJ9»' https://api.example.com
+auth-header	curl -H "Authorization: token «0123456789abcdef»" https://api.github.com/user
+auth-header	wget --header="Proxy-Authorization: Basic «dXNlcjpwYXNz»" http://x
+secret-header	curl -H 'X-API-Key: «k_live_1234»' https://api.example.com
+secret-header	curl -H "PRIVATE-TOKEN: «glabtoken»" https://gitlab.example.com/api/v4/projects
+secret-header	curl -b x -H 'Cookie: «session=abc; csrftoken=def»' https://example.com
+user-password	curl -u alice:«s3cret» https://api.example.com
+user-password	curl --user 'bob:«pa ss»' https://api.example.com
+token	echo «ghp_0123456789abcdefghijklmnopqrstuvwxyzAB»
+token	gh auth login --with-token <<< «github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz»
+token	glab auth login -t «glpat-abcdefghij0123456789»
+token	slack-cli post «xoxb-1234567890-abcdefghij»
+token	aws configure set aws_access_key_id «AKIAIOSFODNN7EXAMPLE»
+token	echo «AIzaSyA-1234567890abcdefghijklmnopqrstu»
+token	openai «sk-proj-abcdefghijklmnopqrstuvwxyz012345»
+token	stripe «sk_live_abcdefghijklmnop1234»
+token	npm config set //registry.npmjs.org/:_authToken «npm_abcdefghijklmnopqrstuvwxyz0123456789»
+token	vault read «hvs.CAESIabcdefghijklmnopqrstuvwxyz»
+token	echo «eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop»
+private-key	echo '«-----BEGIN OPENSSH PRIVATE KEY----- b3BlbnNzaC1rZXktdjEAAAAA -----END OPENSSH PRIVATE KEY-----»' > k
+private-key	printf '%s' "«-----BEGIN RSA PRIVATE KEY-----MIIEow»
+connection-string	sqlcmd -S tcp:db -Q x "Server=db;Database=app;User Id=sa;Password=«Str0ng!»;"
+connection-string	psql "host=db dbname=app user=app password=«libpqsecret»"
+form-field	curl -d 'username=a&password=«formpass»' https://example.com/login
+form-field	curl 'https://example.com/cb?code=1&access_token=«qtoken»&x=1'
+password-option	mysql -u root -p«rootpw» app
+password-option	mysqldump -uroot -p'«dump pw»' db
+password-option	sshpass -p «sshpw» ssh host
+password-option	openssl enc -aes-256-cbc -passin pass:«encpw» -in a

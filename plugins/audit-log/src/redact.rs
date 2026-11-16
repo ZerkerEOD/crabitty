@@ -50,7 +50,8 @@ impl std::fmt::Debug for Redactor {
 pub struct Redacted {
     /// The text with secrets replaced.
     pub text: String,
-    /// Rules that fired, in order of first appearance, without repeats.
+    /// Rules that matched, in order of their first match's position, without
+    /// repeats.
     pub rules: Vec<String>,
 }
 
@@ -254,12 +255,12 @@ fn builtin_rules() -> Vec<(&'static str, &'static str, Pick)> {
         ),
         (
             "secret-flag",
-            r#"(?:^|\s)(?P<n>--?[A-Za-z0-9][A-Za-z0-9_.-]*)(?:=|\s+)(?P<s>'[^']*'|"[^"]*"|[^\s'"-]\S*)"#,
+            r#"(?:^|\s)(?P<n>--?[A-Za-z0-9][A-Za-z0-9_.-]*)(?:=|\s+)(?P<s>'[^']*'|"[^"]*"|[^\s'"<>|&;-]\S*)"#,
             pick_named,
         ),
         (
             "env-assignment",
-            r#"(?:^|[\s;&|(`])(?P<n>[A-Za-z_][A-Za-z0-9_]*)=(?P<s>'[^']*'|"[^"]*"|[^\s;&|)`]*)"#,
+            r#"(?:^|[\s;&|(`])(?P<n>[A-Za-z_][A-Za-z0-9_]*)=(?P<s>'[^']*'|"[^"]*"|[^\s;&|)`'"]*)"#,
             pick_named,
         ),
         (
@@ -437,25 +438,27 @@ impl Redactor {
             };
         }
         spans.sort_by_key(|(r, ri)| (r.start, *ri));
+        // Overlapping spans merge; the marker names the rule of the
+        // earliest span, the record lists every rule that matched.
         let mut merged: Vec<(Range<usize>, usize)> = Vec::new();
+        let mut rules: Vec<String> = Vec::new();
         for (r, ri) in spans {
+            let name = &self.rules[ri].name;
+            if !rules.contains(name) {
+                rules.push(name.clone());
+            }
             match merged.last_mut() {
                 Some((m, _)) if r.start <= m.end => m.end = m.end.max(r.end),
                 _ => merged.push((r, ri)),
             }
         }
         let mut out = String::with_capacity(text.len());
-        let mut rules: Vec<String> = Vec::new();
         let mut at = 0;
         for (r, ri) in merged {
             out.push_str(&text[at..r.start]);
-            let name = &self.rules[ri].name;
             out.push_str(MARK_PREFIX);
-            out.push_str(name);
+            out.push_str(&self.rules[ri].name);
             out.push(']');
-            if !rules.contains(name) {
-                rules.push(name.clone());
-            }
             at = r.end;
         }
         out.push_str(&text[at..]);
