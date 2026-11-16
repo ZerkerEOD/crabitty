@@ -160,10 +160,11 @@ impl Default for Colors {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Cursor {
-    /// Shape when the program has not chosen one (DECSCUSR 0).
+    /// The shape used until the program chooses one with DECSCUSR 1-6
+    /// (and again after DECSCUSR 0 or a full reset).
     pub shape: CursorShape,
-    /// Allow blinking. When false the cursor never blinks, whatever the
-    /// program asks.
+    /// The cursor blinks unless the program chose a steady shape; false
+    /// never blinks, whatever the program asks.
     pub blink: bool,
     /// Half period of the blink, in milliseconds. 100..=5000.
     #[schemars(range(min = 100, max = 5000))]

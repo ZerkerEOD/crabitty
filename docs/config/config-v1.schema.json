@@ -177,7 +177,7 @@
       "properties": {
         "blink": {
           "default": true,
-          "description": "Allow blinking. When false the cursor never blinks, whatever the\nprogram asks.",
+          "description": "The cursor blinks unless the program chose a steady shape; false\nnever blinks, whatever the program asks.",
           "type": "boolean"
         },
         "blink_interval_ms": {
@@ -191,7 +191,7 @@
         "shape": {
           "$ref": "#/$defs/CursorShape",
           "default": "block",
-          "description": "Shape when the program has not chosen one (DECSCUSR 0)."
+          "description": "The shape used until the program chooses one with DECSCUSR 1-6\n(and again after DECSCUSR 0 or a full reset)."
         }
       },
       "type": "object"
