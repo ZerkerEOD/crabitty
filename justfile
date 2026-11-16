@@ -36,6 +36,8 @@ fuzz-regressions:
     cargo test -p hermitty-plugin-package --test archive_hostile -- fuzz_corpus_replays
     cargo test -p hermitty-plugin-rpc --test wire_mutation -- fuzz_seeds_and_regressions_replay
     cargo test -p hermitty-plugin-api --test manifest_fuzz_replay -- fuzz_seeds_and_regressions_replay
+    cargo test -p hermitty-session-proto -p hermitty-tui -p hermitty-tmux-cc -p hermitty-notify \
+        -p hermitty-relay-client -p hermitty-sessiond --test fuzz_replay
 
 # Plugins (docs/specs/plugins.md 13.1; ADR 0127, amending the ADR 0101
 # guard): wasmtime is a normal dependency of the plugin host (and, through
@@ -87,12 +89,37 @@ plugin-template:
     wasm-tools validate sdk/rust/template/target/wasm32-wasip2/release/hello_plugin.wasm
     cargo run -q -p hermitty-plugin-tool -- check sdk/rust/template
 
-ci: fmt lint test fuzz-regressions deny brand-check plugin-guards
+# Remote sessions (docs/specs/remote-sessions.md 3.1, 3.2, 23.6): each
+# executable's own dependency graph (`cargo tree -p`, so features do not
+# unify across packages as they do in a workspace build).
+# - The Linux launcher links no new crate except hermitty-session-proto
+#   without its `codec` feature (so no ruzstd), and no cryptography.
+# - The GUI (hermitty-gui; hermitty-shell-windows on Windows) links of the
+#   new crates only session-client, session-proto, session-transport and
+#   notify; no aws-lc-sys, ring, rustls, openssl, native-tls or ureq.
+# - The session executable (hermitty-session) links no gtk4, gio or wgpu.
+# - Only crypto, relay-client, sessiond and the session executable reach
+#   aws-lc-rs; no new crate reaches a TLS stack.
+session-guards:
+    scripts/session-guards.sh
+
+# Release packaging builds each executable on its own, so the session
+# executable's features never unify with the GUI's (spec 3.1).
+session-build:
+    cargo build --release -p hermitty-session
+
+ci: fmt lint test fuzz-regressions deny brand-check plugin-guards session-guards
 
 # Type-checks and lints the Windows build from Linux. Needs
 # `rustup target add x86_64-pc-windows-msvc`; nothing is linked, so no Windows
 # SDK is needed. The test-only crates are excluded because ring's build script
-# needs an MSVC C toolchain. Not part of `ci`: Windows CI covers it.
+# needs an MSVC C toolchain. The crates that link aws-lc-rs (crypto,
+# relay-client, sessiond and the session executable) are excluded too:
+# aws-lc-sys compiles its C sources for the target, which needs the Windows
+# headers; Windows CI type-checks them (ADR 0130, "aws-lc-sys and Windows").
+# Not part of `ci`: Windows CI covers it.
 check-windows:
     cargo clippy --workspace --exclude hermitty-vt-conformance --exclude hermitty-vt-unicode-gen \
+        --exclude hermitty-crypto --exclude hermitty-relay-client --exclude hermitty-sessiond \
+        --exclude hermitty-session \
         --all-targets --all-features --target x86_64-pc-windows-msvc -- -D warnings

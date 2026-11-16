@@ -70,6 +70,18 @@ jobs:
           cargo test -p hermitty-plugin-package --test archive_hostile -- fuzz_corpus_replays
           cargo test -p hermitty-plugin-rpc --test wire_mutation -- fuzz_seeds_and_regressions_replay
           cargo test -p hermitty-plugin-api --test manifest_fuzz_replay -- fuzz_seeds_and_regressions_replay
+          cargo test -p hermitty-session-proto -p hermitty-tui -p hermitty-tmux-cc -p hermitty-notify \
+            -p hermitty-relay-client -p hermitty-sessiond --test fuzz_replay
+      # Remote sessions (docs/specs/remote-sessions.md 3.1, 3.2, 23.6): each
+      # executable's own graph; the same script as `just session-guards`.
+      - name: session crates stay where they belong
+        if: ${{ !cancelled() }}
+        run: scripts/session-guards.sh
+      # The session executable is built on its own in release packaging so
+      # its features never unify with the GUI's (spec 3.1); prove that build.
+      - name: session executable builds on its own
+        if: ${{ !cancelled() }}
+        run: cargo build -p hermitty-session
       # ADR 0101 as amended by ADR 0127: the rig never enters a product crate;
       # the oracle's wasmtime (50.x) only in the rig; the plugin runtime
       # (48.x LTS) only in the plugin host and what links it, never in the
@@ -126,6 +138,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+      # Also the only Windows type-check of the crates that link aws-lc-rs
+      # (crypto, relay-client, sessiond, the session executable): `just
+      # check-windows` on Linux excludes them because aws-lc-sys compiles C
+      # for the target (ADR 0130). aws-lc-sys builds here with MSVC and the
+      # crate's pre-assembled NASM objects (aws-lc-rs feature `prebuilt-nasm`).
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       # Every later step runs even when an earlier one failed (`!cancelled()`),
       # so one run reports every failure; the job still fails if any step did.
