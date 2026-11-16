@@ -116,7 +116,7 @@ impl TriggerSet {
     pub(crate) fn parse(t: &toml::Table, d: &mut Diags) -> (Self, usize) {
         let mut triggers: Vec<Trigger> = Vec::new();
         let mut rejected = 0;
-        for (i, e) in entries(t, "trigger", d).into_iter().enumerate() {
+        for (i, e) in entries(t, "trigger", d, &mut rejected).into_iter().enumerate() {
             let name = match entry_name(e) {
                 Ok(n) => n,
                 Err(m) => {

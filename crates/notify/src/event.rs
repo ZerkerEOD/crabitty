@@ -266,7 +266,7 @@ pub fn kind_is_valid(k: &EventKind) -> bool {
             is_plugin_id(id)
                 && !name.is_empty()
                 && name.len() <= 64
-                && name.bytes().all(|b| b.is_ascii_graphic() && b != b'/')
+                && name.bytes().all(|b| b.is_ascii_graphic() && b != b'/' && b != b'*')
         }
         _ => true,
     }

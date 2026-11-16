@@ -850,9 +850,14 @@ fn parse_channel(t: &TomlTable, name: String) -> Result<ChannelSpec, String> {
     })
 }
 
-/// The array `k` of `t` as tables, each with its index; a non-array is
-/// reported.
-pub(crate) fn entries<'a>(t: &'a TomlTable, k: &str, d: &mut Diags) -> Vec<&'a TomlTable> {
+/// The array `k` of `t` as tables; a non-array, and each element that
+/// is not a table, is reported and counted in `rejected`.
+pub(crate) fn entries<'a>(
+    t: &'a TomlTable,
+    k: &str,
+    d: &mut Diags,
+    rejected: &mut usize,
+) -> Vec<&'a TomlTable> {
     match t.get(k) {
         None => Vec::new(),
         Some(toml::Value::Array(a)) => a
@@ -862,12 +867,14 @@ pub(crate) fn entries<'a>(t: &'a TomlTable, k: &str, d: &mut Diags) -> Vec<&'a T
                 let t = v.as_table();
                 if t.is_none() {
                     d.push(None, format!("`notify.{k}` entry {} is not a table", i + 1));
+                    *rejected += 1;
                 }
                 t
             })
             .collect(),
         Some(_) => {
             d.push(None, format!("`notify.{k}` must be an array of tables"));
+            *rejected += 1;
             Vec::new()
         }
     }
@@ -920,7 +927,7 @@ impl RuleSet {
         let mut d = Diags::default();
         let mut rejected = 0;
         let mut channels: Vec<ChannelSpec> = Vec::new();
-        for (i, c) in entries(t, "channel", &mut d).into_iter().enumerate() {
+        for (i, c) in entries(t, "channel", &mut d, &mut rejected).into_iter().enumerate() {
             let name = match entry_name(c) {
                 Ok(n) => n,
                 Err(m) => {
@@ -954,7 +961,7 @@ impl RuleSet {
         }
 
         let mut rules: Vec<Rule> = Vec::new();
-        for (i, r) in entries(t, "rule", &mut d).into_iter().enumerate() {
+        for (i, r) in entries(t, "rule", &mut d, &mut rejected).into_iter().enumerate() {
             let name = match entry_name(r) {
                 Ok(n) => n,
                 Err(m) => {
