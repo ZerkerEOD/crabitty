@@ -4,7 +4,7 @@
 //! |---|---|
 //! | `mod.rs` | `run`: GPU worker thread, start-up order of spec section 12, message loop |
 //! | `window.rs` | `WndProc` dispatch, `Host` impl, rendering, input, IME, clipboard, DWM colours, close |
-//! | `startup.rs` | the core's start-up calls, and the seams for core additions (`// INTEGRATION:`) |
+//! | `startup.rs` | the core's start-up calls and the small adapters to core input and GPU reset |
 //! | `sys.rs` | the only `unsafe`: every Win32 and COM call goes through it |
 //!
 //! Platform-independent logic (key, mouse, IME, DPI, clipboard and wake

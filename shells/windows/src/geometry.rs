@@ -7,10 +7,8 @@
 //! 2026-11-16); the shell applies that rectangle with `SetWindowPos` and
 //! then calls `TerminalWindow::surface_changed`.
 
+use hermitty_core::Scale;
 use hermitty_core::render::SurfaceSize;
-// INTEGRATION: `hermitty_core::Scale` replaces this import (and the
-// crate's direct dependency on the text crate).
-use hermitty_text::Scale;
 
 /// Performance-counter ticks to nanoseconds without overflow (the counter
 /// runs at `freq` ticks per second; Microsoft Learn, "Acquiring

@@ -13,28 +13,16 @@
 //!    client size; the window is sized, `window_realized` marked.
 //! 4. [`create_window`]: `TerminalWindow::create_with_fonts` for the real
 //!    client size.
-//!
-//! Every `// INTEGRATION:` comment names the core item that replaces the
-//! seam next to it once the core additions land; each seam is one small
-//! function or alias so the switch is a local edit.
 
 use std::sync::Arc;
 
 use hermitty_core::render::SurfaceSize;
-use hermitty_core::{
-    CoreError, LaunchOptions, Pane, PaneEvent, PaneSource, ScrollInput, Startup, TerminalWindow,
-    Waker,
-};
+use hermitty_core::{CoreError, LaunchOptions, Pane, ScrollInput, Startup, TerminalWindow, Waker};
 use hermitty_text::FontSystem;
 
-// INTEGRATION: `hermitty_core::Scale` (core re-export of
-// `hermitty_text::Scale`) replaces this alias.
-pub(crate) type Scale = hermitty_text::Scale;
+pub(crate) type Scale = hermitty_core::Scale;
 
-// INTEGRATION: `hermitty_core::ExitStatus` (core re-export of
-// `hermitty_pty::ExitStatus`) replaces this alias; the shell's direct
-// dependency on the pty crate then goes.
-pub(crate) type ExitStatus = hermitty_pty::ExitStatus;
+pub(crate) type ExitStatus = hermitty_core::ExitStatus;
 
 /// Loads the configuration and spawns the pane, as early as possible.
 pub(crate) fn load_and_spawn(options: &LaunchOptions, waker: Arc<dyn Waker>) -> (Startup, Pane) {
@@ -69,58 +57,26 @@ pub(crate) fn create_window(
     TerminalWindow::create_with_fonts(startup, pane, fonts, surface)
 }
 
-/// A source with no program behind it.
-#[derive(Debug)]
-struct NoProgram;
-
-impl PaneSource for NoProgram {
-    fn write(&self, _bytes: Vec<u8>) {}
-    fn resize(&self, _size: hermitty_pty::WinSize) {}
-    fn terminate(&self) {}
-    fn engine_role(&self) -> hermitty_vt_core::config::EngineRole {
-        hermitty_vt_core::config::EngineRole::Owner
-    }
-}
-
 /// A pane that shows why the program could not start (spec 8.5: "a spawn
-/// failure shows the error in the window instead of closing it"). The
-/// error is posted as `PaneEvent::Failed`, which the core shows as the
-/// exit banner.
-///
-/// INTEGRATION: the core-provided pane that shows a spawn failure as text
-/// replaces this function body.
+/// failure shows the error in the window instead of closing it").
 pub(crate) fn failed_pane(
     startup: &Startup,
     options: &LaunchOptions,
     error: &CoreError,
     waker: Arc<dyn Waker>,
 ) -> Pane {
-    let engine = startup.pane_options(options, &[]).engine;
-    let terminal = hermitty_vt_core::Terminal::new(engine);
-    let (pane, mut input) = Pane::from_source(terminal, Arc::new(NoProgram), waker);
-    input.post(PaneEvent::Failed(format!(
-        "Cannot start the program: {error}"
-    )));
-    input.end_of_output();
-    pane
+    startup.failed_pane(options, error, waker)
 }
 
-/// The window replaced its backend (device recreated after a loss).
-/// `TerminalWindow::render` already reset the old backend and invalidated
-/// the renderer's GPU state when it returned `Lost`, so today nothing else
-/// is needed; a backend replaced for another reason needs the core call.
-///
-/// INTEGRATION: `terminal.gpu_reset()` (`TerminalWindow::gpu_reset`).
+/// The window replaced its backend (device recreated after a loss): the
+/// renderer's GPU-side state is invalidated so the atlas is uploaded again.
 pub(crate) fn backend_replaced(terminal: &mut TerminalWindow) {
-    let _ = terminal;
+    terminal.gpu_reset();
 }
 
-/// A horizontal wheel step (`WM_MOUSEHWHEEL`) as core input, `columns`
-/// positive to the right. `None` today: the core's `ScrollInput` has no
-/// horizontal amount yet, so the message is left to default processing.
-///
-/// INTEGRATION: `ScrollInput { columns, lines: 0.0, x, y, mods, precise }`
-/// (`ScrollInput::columns`).
+/// A horizontal wheel step (`WM_MOUSEHWHEEL`) as core input. `columns` is
+/// positive to the right, as Windows reports it; the core's
+/// `ScrollInput::columns` is positive to the left.
 pub(crate) fn horizontal_scroll(
     columns: f64,
     x: f64,
@@ -128,6 +84,12 @@ pub(crate) fn horizontal_scroll(
     mods: hermitty_core::input::Modifiers,
     precise: bool,
 ) -> Option<ScrollInput> {
-    let _ = (columns, x, y, mods, precise);
-    None
+    Some(ScrollInput {
+        lines: 0.0,
+        columns: -columns,
+        x,
+        y,
+        mods,
+        precise,
+    })
 }

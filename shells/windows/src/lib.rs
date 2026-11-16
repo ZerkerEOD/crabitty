@@ -11,10 +11,7 @@
 //! Phase 2 keeps the standard DWM frame: the renderer-drawn caption with
 //! `WM_NCCALCSIZE`/`WM_NCHITTEST` and the Mica backdrop are Phase 3
 //! (orchestrator decision; owner spec puts transparency and themes in
-//! Phase 3). Waiting for core additions, each behind one `// INTEGRATION:`
-//! seam in `win/startup.rs`: the horizontal wheel (`ScrollInput::columns`),
-//! `TerminalWindow::gpu_reset`, the core's spawn-failure pane and the
-//! `Scale`/`ExitStatus` re-exports. DXGI frame statistics are not
+//! Phase 3). DXGI frame statistics are not
 //! reachable through wgpu 30's public API: presentation marks use the time
 //! `present` returned (trace source `present_return`).
 //!

@@ -910,6 +910,7 @@ impl Shell {
                     let (x, y) = sys::screen_to_client(hwnd, sx, sy);
                     let event = ScrollInput {
                         lines: steps.lines as f64,
+                        columns: 0.0,
                         x: f64::from(x),
                         y: f64::from(y),
                         mods: self.mods_now(wparam),
