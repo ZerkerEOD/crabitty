@@ -27,21 +27,13 @@ use crate::{ConfirmRequest, Host, PromptId, Waker};
 /// the rest of its clusters (the text crate allows 64 per second).
 const FALLBACK_RETRY: Duration = Duration::from_secs(1);
 
-/// `new_tab:<profile>` entries for the visible user profiles (detected
-/// profiles join through the profile package).
-pub(super) fn profile_entries(config: &Config) -> Vec<Entry> {
-    config
-        .profile
-        .iter()
-        .filter(|(_, p)| !p.hidden)
-        .filter_map(|(name, p)| {
-            let mut e = Entry::profile(name, p.program.as_deref().unwrap_or(""))?;
-            if let Some(t) = p.title.as_ref().filter(|t| !t.is_empty()) {
-                e.title = format!("New Tab: {t}").into();
-            }
-            Some(e)
-        })
-        .collect()
+/// `new_tab:<profile>` entries for the visible profiles: user profiles,
+/// then the offered detected ones (spec 6.4, 8.4).
+pub(super) fn profile_entries(
+    config: &Config,
+    detected: &[crate::profile::Detected],
+) -> Vec<Entry> {
+    crate::profile::palette_entries(&crate::profile::entries(config, detected))
 }
 
 /// A tab taken out of its window by `move_tab_to_new_window`, with its
@@ -86,7 +78,7 @@ impl TerminalWindow {
     /// Profiles and themes into the registry (after the theme list, a
     /// config reload or profile detection).
     pub(super) fn refresh_dynamic(&mut self) {
-        let mut entries = profile_entries(&self.config);
+        let mut entries = profile_entries(&self.config, &self.process.detected());
         if let Some(themes) = self.process.themes() {
             entries.extend(themes.iter().filter_map(|t| {
                 let keywords = format!(
@@ -120,6 +112,44 @@ impl TerminalWindow {
         self.themes_seen = g;
         self.refresh_dynamic();
         true
+    }
+
+    /// Picks up new detected profiles (cache or detection; both sets of
+    /// dynamic entries are rebuilt). Returns whether the registry changed.
+    pub(super) fn profiles_wake(&mut self) -> bool {
+        let g = self.process.detected_generation();
+        if g == self.profiles_seen {
+            return false;
+        }
+        self.profiles_seen = g;
+        self.refresh_dynamic();
+        true
+    }
+
+    /// The new-tab drop-down and the palette's profiles mode: user
+    /// profiles, then the offered detected ones, hidden ones left out.
+    pub fn profile_entries(&self) -> Vec<crate::profile::ProfileEntry> {
+        crate::profile::entries(&self.config, &self.process.detected())
+            .into_iter()
+            .filter(|e| !e.hidden)
+            .collect()
+    }
+
+    /// `install_terminfo` (spec 14.1): compiles our entry into
+    /// `~/.terminfo` with `tic`, on the user's request only; the result is
+    /// a banner.
+    pub(super) fn install_terminfo(&mut self, host: &mut dyn Host) {
+        let text = match crate::env::install_terminfo() {
+            Ok(dir) => format!(
+                "Installed the {} terminfo entry in {}; new panes use TERM={}",
+                hermitty_brand::TERM_NAME,
+                dir.display(),
+                hermitty_brand::TERM_NAME
+            ),
+            Err(e) => format!("Installing the terminfo entry failed: {e}"),
+        };
+        self.show_banner(text, BannerKind::Warning);
+        host.request_redraw();
     }
 
     // ------------------------------------------------------- notifications

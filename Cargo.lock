@@ -1106,6 +1106,7 @@ version = "0.0.0"
 dependencies = [
  "hermitty-brand",
  "hermitty-config",
+ "hermitty-ipc",
  "hermitty-pty",
  "hermitty-render",
  "hermitty-render-wgpu",

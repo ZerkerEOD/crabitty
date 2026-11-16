@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! main ─► Startup::load (cache, else TOML)            mark config_loaded
-//!   ├─► Startup::spawn_pane (PTY + threads)           mark pty_spawned
+//!   ├─► Startup::spawn_pane (profile, PTY + threads)  mark pty_spawned
 //!   └─► shell: toolkit init, window, surface ─► TerminalWindow::create
 //!         (FontSystem from the cached face record)    mark primary_font_ready
 //!       first frame                                   mark first_frame_submitted
@@ -14,6 +14,14 @@
 //! before the first frame: on a warm start the cached face record opens the
 //! primary face directly; only on a cache miss (first run, font or config
 //! change) does `FontSystem::new` do its one family lookup.
+//!
+//! Phase 3 (daily-driver spec 8, 7 and 19.1): the first pane runs the
+//! profile asked for (`--profile`, else `default_profile`, else `[shell]`)
+//! with shell integration. Before the first frame that costs only the
+//! profile's resolution (a user profile's theme file when it names one),
+//! the detection cache when the profile is a detected `auto:` id, and the
+//! pane command (the integration scripts are checked or written in their
+//! private directory). Detection itself runs after the first frame.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -24,7 +32,7 @@ use hermitty_pty::WinSize;
 use hermitty_text::{FontSystem, Scale};
 use hermitty_vt_core::Size;
 
-use crate::{CoreError, LaunchOptions, Pane, PaneOptions, Waker, apply, cache, trace};
+use crate::{CoreError, LaunchOptions, Pane, PaneLaunch, PaneOptions, Waker, apply, cache, trace};
 
 /// The configuration a window starts with, and where it came from.
 #[derive(Clone, Debug)]
@@ -113,19 +121,64 @@ impl Startup {
         Size::new(self.config.window.columns, self.config.window.rows)
     }
 
-    /// How to spawn the pane. `injected` lists the variables the shell
-    /// set in its own environment (removed from the child's).
+    /// The profile and configuration of the first pane (spec 8):
+    /// `launch.profile`, else `default_profile`, else `[shell]`. The
+    /// detection cache next to the startup cache is read only when the
+    /// name is a detected id. An unknown `--profile` falls back to the
+    /// default with a warning for the banner.
+    pub fn launch_config(
+        &self,
+        launch: &LaunchOptions,
+    ) -> (Option<String>, Config, Option<String>) {
+        let wanted = launch
+            .profile
+            .as_deref()
+            .or(self.config.default_profile.as_deref());
+        let detected = match wanted {
+            Some(n) if crate::profile::needs_detected(&self.config, n) => self
+                .cache_path
+                .as_ref()
+                .map(|p| p.with_file_name(crate::profile::CACHE_FILE_NAME))
+                .and_then(|p| crate::profile::load_cache(&p, crate::profile::inputs_fingerprint()))
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let resolve = |p: Option<&str>| {
+            crate::profile::pane_config(&self.config, p, &detected, Some(&self.sources))
+        };
+        match resolve(launch.profile.as_deref()) {
+            Ok((p, c)) => (p, c, None),
+            Err(e) => {
+                let (p, c) = resolve(None).unwrap_or_else(|_| (None, self.config.clone()));
+                (p, c, Some(format!("{e}; the default profile runs instead")))
+            }
+        }
+    }
+
+    /// How to spawn the pane: the profile's configuration
+    /// ([`launch_config`](Self::launch_config)) and its plain command,
+    /// without shell integration (see [`spawn_pane`](Self::spawn_pane)).
+    /// `injected` lists the variables the shell set in its own environment
+    /// (removed from the child's).
     pub fn pane_options(&self, launch: &LaunchOptions, injected: &[OsString]) -> PaneOptions {
+        let (_, config, _) = self.launch_config(launch);
+        self.options_for(
+            &config,
+            crate::env::child_command(&config.shell, launch, injected),
+        )
+    }
+
+    fn options_for(&self, config: &Config, command: hermitty_pty::Command) -> PaneOptions {
         let size = self.initial_size();
         PaneOptions {
-            command: crate::env::child_command(&self.config.shell, launch, injected),
+            command,
             size: WinSize {
                 cols: size.cols,
                 rows: size.rows,
                 pixel_width: 0,
                 pixel_height: 0,
             },
-            engine: apply::engine_config(&self.config, size),
+            engine: apply::engine_config(config, size),
         }
     }
 
@@ -153,14 +206,28 @@ impl Startup {
     }
 
     /// Spawns the pane (marks `pty_spawned`). Call it as early as possible,
-    /// before toolkit initialisation.
+    /// before toolkit initialisation. The pane runs the profile's program
+    /// with shell integration
+    /// ([`env::pane_command`](crate::env::pane_command)); a failed
+    /// injection starts it without integration, and the window shows the
+    /// reason once. The pane's [`PaneLaunch`] tells the window the profile
+    /// and whether integration is on.
     pub fn spawn_pane(
         &self,
         launch: &LaunchOptions,
         injected: &[OsString],
         waker: Arc<dyn Waker>,
     ) -> Result<Pane, CoreError> {
-        Pane::spawn_local(self.pane_options(launch, injected), waker)
+        let (profile, config, warning) = self.launch_config(launch);
+        let pc = crate::env::pane_command(&config, launch, injected);
+        let mut pane = Pane::spawn_local(self.options_for(&config, pc.command), waker)?;
+        pane.set_launch(PaneLaunch {
+            profile,
+            integrated: pc.integrated,
+            integration_error: pc.error.map(|e| e.to_string()),
+            warning,
+        });
+        Ok(pane)
     }
 }
 
@@ -175,14 +242,13 @@ impl Startup {
         error: &CoreError,
         waker: Arc<dyn Waker>,
     ) -> Pane {
-        let program = self
-            .pane_options(launch, &[])
-            .command
+        let (_, config, _) = self.launch_config(launch);
+        let program = crate::env::child_command(&config.shell, launch, &[])
             .program
             .to_string_lossy()
             .into_owned();
         let text = failure_text(&program, &error.to_string());
-        let engine = apply::engine_config(&self.config, self.initial_size());
+        let engine = apply::engine_config(&config, self.initial_size());
         Pane::message(
             &text,
             "The program could not start. Press a key to close.",

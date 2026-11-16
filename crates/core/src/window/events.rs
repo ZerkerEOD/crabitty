@@ -67,6 +67,9 @@ impl TerminalWindow {
         if self.themes_wake() && self.palette.is_some() {
             redraw = true;
         }
+        if self.profiles_wake() && self.palette.is_some() {
+            redraw = true;
+        }
         if let Some(d) = self.background.discovery.as_mut() {
             match d.try_take() {
                 Some(result) => {
