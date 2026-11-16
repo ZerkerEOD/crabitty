@@ -503,7 +503,7 @@ fn instance_open_request_opens_a_conpty_tab() {
         .open_request(&mut live.host, &mut [], &request(Some("nope"), None), &cfg)
         .unwrap_err();
     assert!(e.contains("nope"), "{e}");
-    let missing = std::env::temp_dir().join("hermitty-e2e-no-such-directory");
+    let missing = std::env::temp_dir().join("shell-win-e2e-no-such-directory");
     let e = instance
         .open_request(&mut live.host, &mut [], &request(None, Some(missing)), &cfg)
         .unwrap_err();
