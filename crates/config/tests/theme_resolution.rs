@@ -104,7 +104,9 @@ fn defaults_resolve_to_hermit_crimson_and_equal_config_default() {
 #[test]
 fn precedence_table() {
     // (system, user, overrides) → expected (foreground, background, accent)
-    let cases: &[(&str, &str, &[&str], (&str, &str, Option<&str>))] = &[
+    /// (foreground, background, accent) expected.
+    type Want = (&'static str, &'static str, Option<&'static str>);
+    let cases: &[(&str, &str, &[&str], Want)] = &[
         // Defaults: hermit-crimson.
         ("", "", &[], ("#ededed", "#000000", Some("#b3001b"))),
         // Theme from the user file.
