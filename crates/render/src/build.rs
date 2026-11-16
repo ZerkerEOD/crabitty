@@ -432,11 +432,13 @@ pub(crate) fn build_row<F: GlyphSource>(
         let Some((x, w, u, uw)) = clip(x0, w, lo, hi, sx, slot.x, slot.w) else {
             continue;
         };
-        // Vertical: baseline origin; double height doubles and clips.
+        // Vertical: baseline origin; `offset_x64.1` points down (text crate
+        // contract) and `top` is the bitmap top above the baseline; double
+        // height doubles and clips.
         let base = i64::from(m.baseline);
         let (y, h, v, vh) = match content.line_attr {
             LineAttr::DoubleHeightTop | LineAttr::DoubleHeightBottom => {
-                let y0 = 2 * (base - off_y - i64::from(top))
+                let y0 = 2 * (base + off_y - i64::from(top))
                     - if content.line_attr == LineAttr::DoubleHeightBottom {
                         ch
                     } else {
@@ -448,7 +450,7 @@ pub(crate) fn build_row<F: GlyphSource>(
                 c
             }
             _ => (
-                base - off_y - i64::from(top),
+                base + off_y - i64::from(top),
                 i64::from(slot.h),
                 slot.y,
                 slot.h,
