@@ -31,6 +31,7 @@ use crate::keys::vk;
 
 mod about;
 pub(crate) mod app;
+mod plugins;
 mod settings;
 mod startup;
 pub(crate) mod sys;
@@ -124,6 +125,8 @@ pub(crate) fn run_with_instance(
     // use the brand's app id (spec 11.4). COM for the shell calls.
     sys::shell::init_com();
     sys::shell::set_app_id(crate::toast::aumid());
+    // The plugin host's factory; used only after the first frame.
+    plugins::install();
     let build = sys::shell::windows_build();
     trace::set_info("windows_build", format!("{build:?}"));
     let waker = Arc::new(WinWaker::default());

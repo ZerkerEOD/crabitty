@@ -930,6 +930,16 @@ impl Shell {
                     if let Some(id) = self.id {
                         self.link.send(AppEvent::FirstFrame(id));
                     }
+                    // The plugin host may start now (plugins spec 4.1):
+                    // the core asks the factory `run_with_instance`
+                    // installed, behind `plugins.enabled`.
+                    let mut host = WinHost {
+                        hwnd,
+                        st: &mut self.host,
+                        link: &self.link,
+                        deferred,
+                    };
+                    t.first_frame_presented(&mut host);
                     if self.exit_after == Some(ExitAfter::FirstFrame) {
                         trace::finish();
                         self.close(deferred);

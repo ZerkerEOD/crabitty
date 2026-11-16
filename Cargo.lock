@@ -1304,6 +1304,8 @@ dependencies = [
  "hermitty",
  "hermitty-brand",
  "hermitty-core",
+ "hermitty-plugin-host",
+ "hermitty-plugin-package",
  "hermitty-shell-gtk",
 ]
 
@@ -1463,6 +1465,8 @@ dependencies = [
  "hermitty-config",
  "hermitty-core",
  "hermitty-ipc",
+ "hermitty-plugin-host",
+ "hermitty-plugin-package",
  "hermitty-pty",
  "hermitty-render-wgpu",
  "hermitty-text",

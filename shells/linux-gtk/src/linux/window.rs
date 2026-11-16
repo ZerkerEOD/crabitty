@@ -748,6 +748,11 @@ impl Shell {
                     if let Some(app) = s.app() {
                         app.first_frame_presented(&s);
                     }
+                    // The plugin host may start now (plugins spec 4.1); the
+                    // core asks the factory the GUI binary installed, and
+                    // only with `plugins.enabled`. A busy terminal leaves
+                    // it to the next wake.
+                    s.with_term(|t, h| t.first_frame_presented(h));
                     if let Some(f) = s.hooks.on_presented.as_ref() {
                         f(&s);
                     }
