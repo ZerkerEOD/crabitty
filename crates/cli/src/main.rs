@@ -73,12 +73,11 @@ fn launch_unix(options: &hermitty_core::LaunchOptions, args: &[OsString]) -> Exi
     hermitty_launch::exec_gui(args, separate)
 }
 
-/// Windows: whether the shell takes the bound pipe and serves it (work
-/// package X; as `SHELL_SERVES_INSTANCE` in the Linux GTK host). Until
-/// it does, this process does not bind: an unserved pipe would make every
-/// second launch wait for the hello timeout.
+/// Windows: the shell takes the bound pipe and serves it after its first
+/// frame (`hermitty_shell_windows::run_with_instance`; as
+/// `SHELL_SERVES_INSTANCE` in the Linux GTK host).
 #[cfg(windows)]
-const SHELL_SERVES_INSTANCE: bool = false;
+const SHELL_SERVES_INSTANCE: bool = true;
 
 /// Windows: the instance client before anything else, then (when no
 /// instance answered) the pipe bound before any window exists, then the
@@ -101,11 +100,11 @@ fn run_windows(options: hermitty_core::LaunchOptions, start: Instant) -> ExitCod
             Err(separate) => serve = !separate,
         }
     }
-    let mut _listener = None;
+    let mut listener = None;
     if SHELL_SERVES_INSTANCE && serve {
         match hermitty_launch::bind_instance(&options) {
             hermitty_launch::ServerRole::Joined(code) => return code,
-            hermitty_launch::ServerRole::Listening(l) => _listener = Some(l),
+            hermitty_launch::ServerRole::Listening(l) => listener = Some(l),
             hermitty_launch::ServerRole::Standalone => {}
         }
     }
@@ -113,7 +112,7 @@ fn run_windows(options: hermitty_core::LaunchOptions, start: Instant) -> ExitCod
         trace::init(sink);
         trace::mark_instant("main", start, &[]);
     }
-    let code = hermitty_shell_windows::run(options);
+    let code = hermitty_shell_windows::run_with_instance(options, listener);
     trace::finish();
     code
 }

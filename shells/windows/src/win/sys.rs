@@ -23,6 +23,14 @@
 
 #![allow(unsafe_code)]
 
+// Phase 3 calls, grouped by concern (all still in this module, daily-driver
+// spec 18).
+pub(crate) mod dialogs;
+pub(crate) mod nc;
+pub(crate) mod shell;
+pub(crate) mod toast;
+pub(crate) mod ui;
+
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::marker::PhantomData;
@@ -65,13 +73,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GWLP_USERDATA, GetClientRect,
-    GetMessageTime, GetMessageW, HCURSOR, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDYES, IsZoomed,
-    KillTimer, LoadCursorW, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO, MSG,
-    MessageBoxW, PM_NOREMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SET_WINDOW_POS_FLAGS, SM_CXDOUBLECLK, SM_CYDOUBLECLK, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOZORDER, SetCursor, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage,
-    UnregisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_KEYFIRST, WM_KEYLAST, WM_NCCREATE,
-    WM_NCDESTROY, WNDCLASSEXW,
+    GetMessageTime, GetMessageW, HCURSOR, IDC_ARROW, IDC_HAND, IDC_IBEAM, IsZoomed, KillTimer,
+    LoadCursorW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PM_NOREMOVE, PeekMessageW, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SET_WINDOW_POS_FLAGS, SM_CXDOUBLECLK, SM_CYDOUBLECLK,
+    SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetCursor, SetTimer, SetWindowPos,
+    SetWindowTextW, ShowWindow, TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_KEYFIRST, WM_KEYLAST, WM_NCCREATE, WM_NCDESTROY, WNDCLASSEXW,
 };
 use windows::core::{BOOL, Interface, PCWSTR};
 
@@ -211,6 +218,31 @@ impl<H: WindowProc> WindowClass<H> {
         ex_style: WINDOW_EX_STYLE,
         state: H,
     ) -> windows::core::Result<Window<H>> {
+        self.create_in(title, style, ex_style, state, None)
+    }
+
+    /// A message-only window (`HWND_MESSAGE` parent; Microsoft Learn,
+    /// "Message-Only Windows"): receives posted messages, never shown,
+    /// not enumerated, no broadcasts.
+    pub(crate) fn create_message_only(&self, state: H) -> windows::core::Result<Window<H>> {
+        use windows::Win32::UI::WindowsAndMessaging::HWND_MESSAGE;
+        self.create_in(
+            "",
+            WINDOW_STYLE(0),
+            WINDOW_EX_STYLE(0),
+            state,
+            Some(HWND_MESSAGE),
+        )
+    }
+
+    fn create_in(
+        &self,
+        title: &str,
+        style: WINDOW_STYLE,
+        ex_style: WINDOW_EX_STYLE,
+        state: H,
+        parent: Option<HWND>,
+    ) -> windows::core::Result<Window<H>> {
         let state = Rc::new(RefCell::new(state));
         let param = Rc::into_raw(Rc::clone(&state));
         let title = wide(title);
@@ -228,7 +260,7 @@ impl<H: WindowProc> WindowClass<H> {
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
                 CW_USEDEFAULT,
-                None,
+                parent,
                 None,
                 Some(instance()),
                 Some(param.cast::<c_void>()),
@@ -252,6 +284,15 @@ pub(crate) struct Window<H> {
     /// The handle.
     pub hwnd: HWND,
     state: Rc<RefCell<H>>,
+}
+
+impl<H> Clone for Window<H> {
+    fn clone(&self) -> Self {
+        Self {
+            hwnd: self.hwnd,
+            state: Rc::clone(&self.state),
+        }
+    }
 }
 
 impl<H: WindowProc> Window<H> {
@@ -299,6 +340,57 @@ pub(crate) fn post_message(hwnd: isize, msg: u32) -> bool {
     // SAFETY: PostMessageW validates the handle and fails for an invalid
     // or destroyed window; it only copies the scalar parameters.
     unsafe { PostMessageW(Some(HWND(hwnd as *mut c_void)), msg, WPARAM(0), LPARAM(0)) }.is_ok()
+}
+
+/// The string a message's `lParam` points to (`WM_SETTINGCHANGE`: the
+/// area that changed; may be null). At most 256 units are read.
+pub(crate) fn lparam_str(lparam: LPARAM) -> Option<String> {
+    let p = lparam.0 as *const u16;
+    if p.is_null() {
+        return None;
+    }
+    let mut n = 0usize;
+    // SAFETY: for WM_SETTINGCHANGE a non-null lParam points to a
+    // NUL-terminated UTF-16 string valid during the message (Microsoft
+    // Learn, "WM_SETTINGCHANGE"); reading stops at the terminator or 256.
+    while n < 256 && unsafe { *p.add(n) } != 0 {
+        n += 1;
+    }
+    // SAFETY: `n` units were read above.
+    Some(String::from_utf16_lossy(unsafe {
+        std::slice::from_raw_parts(p, n)
+    }))
+}
+
+/// Starts a system move or resize as if frame part `code` (`HT*`) were
+/// pressed with the left button (the core's `begin_move`/`begin_resize`
+/// from a client press). Sends messages; runs the move loop.
+pub(crate) fn nc_drag(hwnd: HWND, code: u32) {
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_NCLBUTTONDOWN};
+    let (x, y) = dialogs::cursor_pos();
+    let packed = ((y as u32 & 0xFFFF) << 16) | (x as u32 & 0xFFFF);
+    // SAFETY: capture released first so the system loop gets the mouse;
+    // scalar parameters to our own window.
+    unsafe {
+        let _ = ReleaseCapture();
+        SendMessageW(
+            hwnd,
+            WM_NCLBUTTONDOWN,
+            Some(WPARAM(code as usize)),
+            Some(LPARAM(packed as i32 as isize)),
+        );
+    }
+}
+
+/// Whether `hwnd` is still a window.
+pub(crate) fn is_window(hwnd: HWND) -> bool {
+    // SAFETY: IsWindow validates any handle value.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(hwnd)) }.as_bool()
+}
+
+/// The handle for a raw value stored by [`hwnd_raw`].
+pub(crate) fn hwnd_from_raw(raw: isize) -> HWND {
+    HWND(raw as *mut c_void)
 }
 
 /// The raw value of a handle, for `Send` storage (the waker).
@@ -495,6 +587,24 @@ pub(crate) fn window_size_for_client(
     (r.right - r.left, r.bottom - r.top)
 }
 
+/// The window size for a client area with the drawn caption: the resize
+/// frame on the left, right and bottom only (the top frame and caption are
+/// removed in `WM_NCCALCSIZE`).
+pub(crate) fn window_size_for_client_drawn(width: u32, height: u32, dpi: u32) -> (i32, i32) {
+    use windows::Win32::UI::WindowsAndMessaging::WS_THICKFRAME;
+    let c = |v: u32| i32::try_from(v).unwrap_or(i32::MAX / 2);
+    let mut r = RECT {
+        left: 0,
+        top: 0,
+        right: c(width),
+        bottom: c(height),
+    };
+    // SAFETY: valid in/out RECT pointer.
+    let _ =
+        unsafe { AdjustWindowRectExForDpi(&mut r, WS_THICKFRAME, false, WINDOW_EX_STYLE(0), dpi) };
+    (r.right - r.left, r.bottom)
+}
+
 /// `SetWindowPos` without moving or activating (`x`, `y` used only when
 /// `moving`). May send messages to the window.
 pub(crate) fn set_window_rect(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, moving: bool) {
@@ -611,32 +721,51 @@ pub(crate) fn double_click(dpi: u32) -> (u32, (i32, i32)) {
     }
 }
 
-/// Pointer shapes the shell sets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Cursor {
-    Arrow,
-    IBeam,
-    Hand,
-    Hidden,
-}
-
-/// `SetCursor` with a system cursor, or none.
-pub(crate) fn set_cursor(c: Cursor) {
+/// `SetCursor` with the system cursor for a shape (`None` hides the
+/// pointer). Each `IDC_*` is loaded on demand: system cursors are shared
+/// and need no release (Microsoft Learn, "LoadCursorW").
+pub(crate) fn set_cursor(c: Option<hermitty_core::Win32Cursor>) {
+    use hermitty_core::Win32Cursor as C;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IDC_APPSTARTING, IDC_CROSS, IDC_HELP, IDC_NO, IDC_SIZEALL, IDC_SIZENS, IDC_SIZEWE, IDC_WAIT,
+    };
+    let Some(c) = c else {
+        // SAFETY: a null cursor hides the pointer over the window.
+        unsafe { SetCursor(None) };
+        return;
+    };
     let id = match c {
-        Cursor::Arrow => IDC_ARROW,
-        Cursor::IBeam => IDC_IBEAM,
-        Cursor::Hand => IDC_HAND,
-        Cursor::Hidden => {
-            // SAFETY: a null cursor hides the pointer over the window.
-            unsafe { SetCursor(None) };
-            return;
-        }
+        C::Arrow => IDC_ARROW,
+        C::IBeam => IDC_IBEAM,
+        C::Hand => IDC_HAND,
+        C::Cross => IDC_CROSS,
+        C::SizeAll => IDC_SIZEALL,
+        C::No => IDC_NO,
+        C::Wait => IDC_WAIT,
+        C::AppStarting => IDC_APPSTARTING,
+        C::Help => IDC_HELP,
+        C::SizeWe => IDC_SIZEWE,
+        C::SizeNs => IDC_SIZENS,
     };
     // SAFETY: predefined system cursor ids with a null instance; the
     // shared cursor handle needs no release.
     let h: Option<HCURSOR> = unsafe { LoadCursorW(None, id) }.ok();
     // SAFETY: a valid shared cursor handle or none.
     unsafe { SetCursor(h) };
+}
+
+/// Requests `WM_NCMOUSELEAVE` (`TME_NONCLIENT | TME_LEAVE`) for the drawn
+/// caption buttons' hover state.
+pub(crate) fn track_leave_nc(hwnd: HWND) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::TME_NONCLIENT;
+    let mut t = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE | TME_NONCLIENT,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    // SAFETY: valid, initialised TRACKMOUSEEVENT.
+    unsafe { TrackMouseEvent(&mut t) }.is_ok()
 }
 
 /// Flashes the taskbar button until the window is focused (bell while
@@ -863,23 +992,6 @@ pub(crate) fn ime_place(hwnd: HWND, rect: [i32; 4]) {
 pub(crate) fn def_window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // SAFETY: default processing for a live window of this thread.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-}
-
-/// A modal yes/no question; `true` only for an explicit "Yes" (the default
-/// button is "No").
-pub(crate) fn ask_yes_no(hwnd: Option<HWND>, title: &str, text: &str) -> bool {
-    let (t, x) = (wide(title), wide(text));
-    // SAFETY: NUL-terminated buffers alive for the call. Runs a modal loop
-    // that dispatches messages to our window; callers hold no borrow.
-    let r = unsafe {
-        MessageBoxW(
-            hwnd,
-            PCWSTR(x.as_ptr()),
-            PCWSTR(t.as_ptr()),
-            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
-        )
-    };
-    r == IDYES
 }
 
 /// A modal error message (startup failures; there is no console in a

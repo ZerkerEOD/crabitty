@@ -25,6 +25,7 @@
 use hermitty_core::chrome::{CaptionButton, ChromeHit, Edge};
 
 /// `WM_NCHITTEST` results (Microsoft Learn, "WM_NCHITTEST").
+#[allow(dead_code)] // the documented table, partly used
 pub(crate) mod ht {
     pub(crate) const NOWHERE: u32 = 0;
     pub(crate) const CLIENT: u32 = 1;

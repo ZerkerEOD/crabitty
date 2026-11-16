@@ -75,15 +75,28 @@ pub fn attach_parent_console() -> bool {
     }
 }
 
-/// Runs the application until its window closes.
+/// Runs the application until its last window closes, without serving
+/// single-instance requests.
 pub fn run(options: LaunchOptions) -> ExitCode {
+    run_with_instance(options, None)
+}
+
+/// Runs the application until its last window closes. With a bound
+/// `listener` (daily-driver spec 10), the shell serves it after the first
+/// frame (`ipc_listening`) unless the loaded configuration says
+/// `instance.mode = "multiple"`, and opens windows and tabs for later
+/// launches in this process.
+pub fn run_with_instance(
+    options: LaunchOptions,
+    listener: Option<hermitty_ipc::Listener>,
+) -> ExitCode {
     #[cfg(windows)]
     {
-        win::run(options)
+        win::run_with_instance(options, listener)
     }
     #[cfg(not(windows))]
     {
-        let _ = options;
+        let _ = (options, listener);
         eprintln!(
             "{}: the Win32 shell runs on Windows only",
             hermitty_brand::BINARY_NAME

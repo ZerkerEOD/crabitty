@@ -20,8 +20,6 @@ use hermitty_core::render::SurfaceSize;
 use hermitty_core::{CoreError, LaunchOptions, Pane, ScrollInput, Startup, TerminalWindow, Waker};
 use hermitty_text::FontSystem;
 
-pub(crate) type Scale = hermitty_core::Scale;
-
 pub(crate) type ExitStatus = hermitty_core::ExitStatus;
 
 /// Loads the configuration and spawns the pane, as early as possible.
@@ -34,17 +32,6 @@ pub(crate) fn load_and_spawn(options: &LaunchOptions, waker: Arc<dyn Waker>) -> 
         Err(e) => failed_pane(&startup, options, &e, waker),
     };
     (startup, pane)
-}
-
-/// The primary face at `scale` and the client size that holds the
-/// configured grid.
-pub(crate) fn fonts_for(
-    startup: &Startup,
-    scale: Scale,
-) -> Result<(FontSystem, (u32, u32)), CoreError> {
-    let fonts = startup.load_fonts(scale)?;
-    let size = startup.surface_size(&fonts, scale);
-    Ok((fonts, size))
 }
 
 /// The window state for the real client area.
