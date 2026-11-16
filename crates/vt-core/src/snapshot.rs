@@ -42,7 +42,7 @@
 //! | mode bits | `modes` | those that differ from power-on |
 //! | XTSAVE slots | `saved_modes` | |
 //! | margins, tab stops | `margins`, `tab_stops` | |
-//! | DECSCUSR shape and blink | `cursor_shape`, `cursor_blink` | |
+//! | DECSCUSR shape and blink, and whether the program chose them | `cursor_shape`, `cursor_blink`, `cursor_shape_chosen` | |
 //! | titles, title stack | `title`, `icon_title`, `title_stack` | |
 //! | OSC 4/5/10/11/12 overrides | `palette_overrides`, `*_override`, `special_color_overrides` | |
 //! | Kitty keyboard stacks, modifyOtherKeys | `kitty_keyboard`, `modify_other_keys` | |
@@ -96,7 +96,8 @@
 //!   model, modifyOtherKeys, grapheme state); fields that contradict each
 //!   other (alternate active without an alternate grid or without exactly
 //!   one of 47/1047/1049, VT52 grammar disagreeing with DECANM, a mouse
-//!   winner whose mode is not set); a parser tail longer than the largest
+//!   winner whose mode is not set, a cursor shape other than the block
+//!   without `cursor_shape_chosen`); a parser tail longer than the largest
 //!   local string cap plus 1 KiB.
 //! - **Clamp** what legitimately differs between the saving and the
 //!   restoring configuration or build: scrollback beyond the local row or
@@ -117,7 +118,7 @@ use crate::term::{Charset, CursorShape, Mode, WorkingDirectory};
 
 /// Version of the [`SavedState`] layout. Bumped on any field change; the
 /// daemon refuses to restore a different version.
-pub const SAVED_STATE_VERSION: u32 = 3;
+pub const SAVED_STATE_VERSION: u32 = 4;
 
 /// What to include in a save.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -231,6 +232,9 @@ pub struct SavedState {
     pub cursor_shape: CursorShape,
     /// DECSCUSR blink.
     pub cursor_blink: bool,
+    /// The program chose the cursor style (DECSCUSR 1 to 6 since power-on,
+    /// RIS or DECSCUSR 0). `false` requires `cursor_shape` Block.
+    pub cursor_shape_chosen: bool,
     /// Window title.
     pub title: String,
     /// Icon title.
@@ -306,7 +310,8 @@ pub enum RestoreError {
     /// An enum-like integer is out of range, a mode is unknown or repeated,
     /// or two fields contradict each other (alternate-screen mode bits and
     /// the active screen, DECANM and the parser grammar, the mouse winners
-    /// and their mode bits).
+    /// and their mode bits, a non-block cursor shape the program did not
+    /// choose).
     Value,
 }
 

@@ -96,6 +96,8 @@ pub(crate) struct TermState {
     pub tabs: TabStops,
     pub cursor_shape: CursorShape,
     pub cursor_blink: bool,
+    /// DECSCUSR 1-6 since power-on, RIS or DECSCUSR 0 (WP-term-b).
+    pub cursor_shape_chosen: bool,
     pub title: String,
     pub icon_title: String,
     pub title_stack: Vec<(String, String)>,
@@ -168,6 +170,7 @@ impl TermState {
             tabs: TabStops::every_eight(size.cols),
             cursor_shape: CursorShape::Block,
             cursor_blink: false,
+            cursor_shape_chosen: false,
             title: String::new(),
             icon_title: String::new(),
             title_stack: Vec::new(),
@@ -482,6 +485,7 @@ impl Terminal {
             visible: self.state.modes.get(Mode::Dec(25)),
             shape: self.state.cursor_shape,
             blinking: self.state.cursor_blink,
+            shape_chosen: self.state.cursor_shape_chosen,
         }
     }
 
@@ -679,7 +683,8 @@ impl Terminal {
     /// 1. the ASCII bytes `vt-digest-1`;
     /// 2. size: columns `u16`, rows `u16`; active screen `u8` (1 alternate);
     /// 3. cursor: row `u16`, column `u16`, pending wrap, visible (DECTCEM),
-    ///    shape `u8` (0 block, 1 underline, 2 bar), blinking;
+    ///    shape `u8` (0 block, 1 underline, 2 bar), blinking, shape chosen by
+    ///    the program (DECSCUSR 1 to 6 since power-on, RIS or DECSCUSR 0);
     /// 4. one `bool` per entry of [`KNOWN_MODES`], in that order;
     /// 5. the window title;
     /// 6. each active row, top to bottom: line attribute `u8` (0 single,

@@ -101,6 +101,7 @@ impl TermState {
         self.tabs = TabStops::every_eight(size.cols);
         self.cursor_shape = CursorShape::Block;
         self.cursor_blink = false;
+        self.cursor_shape_chosen = false;
         self.title_stack.clear();
         self.colors = super::state::ColorOverrides::default();
         self.kitty = [Vec::new(), Vec::new()];

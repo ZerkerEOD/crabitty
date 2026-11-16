@@ -76,6 +76,12 @@ fn digest_sees_visible_changes() {
         assert_ne!(term(10, 3, other).digest(), base, "{other:?}");
     }
     assert_ne!(term(11, 3, b"abc").digest(), base);
+    // DECSCUSR 0 and 1 store the same shape and blink; only whether the
+    // program chose the style differs, and the renderer draws it.
+    assert_ne!(
+        term(10, 3, b"abc\x1b[0 q").digest(),
+        term(10, 3, b"abc\x1b[1 q").digest()
+    );
 }
 
 /// Hard-coded digests: a change in the encoding, or a platform difference
@@ -84,17 +90,21 @@ fn digest_sees_visible_changes() {
 /// documented byte order. Changing `KNOWN_MODES` changes every value (one
 /// byte per entry); they were regenerated when DECPFF, DECPEX, DECHEBM, the
 /// more(1) fix (41) and DECNRCM joined the list.
+/// They were regenerated again when the cursor part gained the "shape
+/// chosen" byte (`CursorView::shape_chosen`); the empty 20x6 value was
+/// re-checked with an independent script over the documented byte order,
+/// which also reproduces the previous value without that byte.
 #[test]
 fn digest_golden_values() {
     let cases: [(&[u8], u64); 5] = [
-        (b"", 0x564e_eecd_0b7c_1217),
-        (b"hello\r\nworld", 0xa648_f036_bbeb_4571),
+        (b"", 0xbec6_2b1d_7211_5f7d),
+        (b"hello\r\nworld", 0x4a90_2137_b5ec_e3f7),
         (
             b"\x1b[1;31;48;2;1;2;3mX\x1b[m\xe4\xb8\xade\xcc\x81\x1b]8;id=a;https://e.com/\x07L\x1b]2;title\x07",
-            0x5337_adad_8909_e76e,
+            0x0582_33d0_2739_7a3e,
         ),
-        (b"\x1b[?1049h\x1b[5;5Halt\x1b[?25l\x1b[5 q", 0xca9e_8560_07b1_5645),
-        (b"\x1b#6wide\r\n\x1b(0lqqk", 0xb24c_2d35_6b39_9406),
+        (b"\x1b[?1049h\x1b[5;5Halt\x1b[?25l\x1b[5 q", 0x1502_46dc_abe9_52f4),
+        (b"\x1b#6wide\r\n\x1b(0lqqk", 0x13ad_fc75_430f_1c66),
     ];
     let got: Vec<u64> = cases.iter().map(|(b, _)| term(20, 6, b).digest()).collect();
     let want: Vec<u64> = cases.iter().map(|(_, d)| *d).collect();
