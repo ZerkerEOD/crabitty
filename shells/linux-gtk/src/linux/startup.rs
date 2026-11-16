@@ -30,6 +30,12 @@ use super::sys;
 /// GTK's GL renderer, and no Vulkan probing (the Vulkan dmabuf probe loads
 /// every installed ICD, 110-140 ms with the NVIDIA driver present).
 ///
+/// The renderer is named `ngl` (daily-driver spec 4.7): GTK's NEWS says
+/// 4.13.6 made `ngl` the default GL renderer while `gl` still named the
+/// old one, 4.17.4 dropped the old renderer (so `gl` is no valid name on
+/// 4.17.4 to 4.19.0), and 4.19.1 made `gl` an alias of the current one.
+/// `ngl` names the current GL renderer on every version we support.
+///
 /// `GDK_DISABLE` exists from GTK 4.16 (4.15.6 NEWS: "Split the GDK_DEBUG
 /// env var into GDK_DEBUG and GDK_DISABLE"); GTK 4.14, the oldest we
 /// support (Ubuntu 24.04), ignores it and has the same switch as
@@ -40,9 +46,9 @@ use super::sys;
 /// unrecognized `GDK_DEBUG` value, hence the version split.
 pub(crate) fn gtk_env_defaults(minor: u32) -> &'static [(&'static str, &'static str)] {
     if minor >= 16 {
-        &[("GSK_RENDERER", "gl"), ("GDK_DISABLE", "vulkan")]
+        &[("GSK_RENDERER", "ngl"), ("GDK_DISABLE", "vulkan")]
     } else {
-        &[("GSK_RENDERER", "gl"), ("GDK_DEBUG", "vulkan-disable")]
+        &[("GSK_RENDERER", "ngl"), ("GDK_DEBUG", "vulkan-disable")]
     }
 }
 
@@ -118,7 +124,7 @@ mod tests {
     #[test]
     fn injects_only_unset_variables() {
         let none = env_to_inject(24, |_| None);
-        assert_eq!(none, [("GSK_RENDERER", "gl"), ("GDK_DISABLE", "vulkan")]);
+        assert_eq!(none, [("GSK_RENDERER", "ngl"), ("GDK_DISABLE", "vulkan")]);
         let user_renderer = env_to_inject(24, |k| (k == "GSK_RENDERER").then(|| "vulkan".into()));
         assert_eq!(user_renderer, [("GDK_DISABLE", "vulkan")]);
         // Set but empty is still the user's choice.
@@ -130,13 +136,13 @@ mod tests {
     fn gtk_4_14_disables_vulkan_through_gdk_debug() {
         assert_eq!(
             env_to_inject(14, |_| None),
-            [("GSK_RENDERER", "gl"), ("GDK_DEBUG", "vulkan-disable")]
+            [("GSK_RENDERER", "ngl"), ("GDK_DEBUG", "vulkan-disable")]
         );
         assert_eq!(gtk_env_defaults(15), gtk_env_defaults(14));
         assert_eq!(gtk_env_defaults(16), gtk_env_defaults(24));
         // The user's own GDK_DEBUG (any flags) is left alone.
         let user_debug = env_to_inject(14, |k| (k == "GDK_DEBUG").then(|| "misc".into()));
-        assert_eq!(user_debug, [("GSK_RENDERER", "gl")]);
+        assert_eq!(user_debug, [("GSK_RENDERER", "ngl")]);
     }
 
     #[test]
@@ -144,12 +150,12 @@ mod tests {
         assert_eq!(smoke_env(24, false), gtk_env_defaults(24));
         assert_eq!(
             smoke_env(24, true),
-            [("GSK_RENDERER", "gl"), ("GDK_DISABLE", "vulkan,egl")]
+            [("GSK_RENDERER", "ngl"), ("GDK_DISABLE", "vulkan,egl")]
         );
         assert_eq!(
             smoke_env(14, true),
             [
-                ("GSK_RENDERER", "gl"),
+                ("GSK_RENDERER", "ngl"),
                 ("GDK_DEBUG", "vulkan-disable,gl-glx")
             ]
         );
