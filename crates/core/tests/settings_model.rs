@@ -9,10 +9,7 @@ use hermitty_config::edit::{self, Edit, Table, Value};
 use hermitty_config::{ApplyScope, Config, Layer, SETTINGS, Sources, parse_str};
 use hermitty_core::settings::{LayerValues, SettingsModel, ValueKind, ValueSource, Widget};
 
-const CORPUS: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../config/tests/edit-corpus"
-);
+const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../config/tests/edit-corpus");
 
 fn model() -> SettingsModel {
     SettingsModel::build(&Config::default())
@@ -37,7 +34,11 @@ fn one_row_per_key_in_table_order() {
 fn every_row_has_text_and_a_type() {
     for row in &model().rows {
         assert!(!row.title.is_empty(), "{} has no title", row.path);
-        assert!(!row.description.is_empty(), "{} has no description", row.path);
+        assert!(
+            !row.description.is_empty(),
+            "{} has no description",
+            row.path
+        );
         assert!(
             !row.title.ends_with('.') && !row.title.contains('\n'),
             "{}: {:?}",
@@ -101,13 +102,22 @@ fn widgets_and_kinds_come_from_the_schema() {
     }
     assert_eq!(r("font.ligatures").widget, Widget::Toggle);
     assert_eq!(r("font.ligatures").kind, ValueKind::Bool);
-    assert_eq!(r("colors.foreground").widget, Widget::Color { optional: false });
+    assert_eq!(
+        r("colors.foreground").widget,
+        Widget::Color { optional: false }
+    );
     assert_eq!(r("colors.cursor").widget, Widget::Color { optional: true });
-    assert_eq!(r("colors.palette").kind, ValueKind::ColorList { max_len: 256 });
+    assert_eq!(
+        r("colors.palette").kind,
+        ValueKind::ColorList { max_len: 256 }
+    );
     assert_eq!(r("font.family").kind, ValueKind::FontFamilies);
     assert_eq!(r("font.family").widget, Widget::TextList);
     assert_eq!(r("font.features").kind, ValueKind::StringList);
-    assert_eq!(r("shell.program").kind, ValueKind::String { optional: true });
+    assert_eq!(
+        r("shell.program").kind,
+        ValueKind::String { optional: true }
+    );
     assert_eq!(
         r("selection.word_separators").kind,
         ValueKind::String { optional: false }
@@ -123,7 +133,14 @@ fn widgets_and_kinds_come_from_the_schema() {
     assert!(!r("shell.env").editable);
     assert!(!r("version").editable);
     assert_eq!(r("version").widget, Widget::Unsupported);
-    for p in ["font.size", "theme", "keybinds", "profile", "colors.palette", "shell.args"] {
+    for p in [
+        "font.size",
+        "theme",
+        "keybinds",
+        "profile",
+        "colors.palette",
+        "shell.args",
+    ] {
         assert!(r(p).editable, "{p}");
     }
 }
@@ -181,13 +198,20 @@ fn pages_are_the_top_level_sections() {
     assert_eq!(unique.len(), ids.len());
     assert_eq!(m.row("theme").unwrap().page, "general");
     assert_eq!(m.row("font.size").unwrap().page, "font");
-    assert_eq!(m.row("shell_integration.enabled").unwrap().page, "shell_integration");
+    assert_eq!(
+        m.row("shell_integration.enabled").unwrap().page,
+        "shell_integration"
+    );
     for p in &pages {
         assert!(!p.title.is_empty());
         assert!(m.rows.iter().any(|r| r.page == p.id));
     }
     assert_eq!(
-        pages.iter().find(|p| p.id == "shell_integration").unwrap().title,
+        pages
+            .iter()
+            .find(|p| p.id == "shell_integration")
+            .unwrap()
+            .title,
         "Shell integration"
     );
 }
@@ -233,7 +257,9 @@ fn search_is_deterministic_and_bounded() {
 fn value_sources_follow_the_layers() {
     let layers = LayerValues {
         system: edit::parse_table("[font]\nsize = 13.0\n[cursor]\nshape = \"bar\"\n"),
-        user: edit::parse_table("[cursor]\nshape = \"underline\"\n[keybinds]\n\"ctrl+a\" = \"copy\"\n"),
+        user: edit::parse_table(
+            "[cursor]\nshape = \"underline\"\n[keybinds]\n\"ctrl+a\" = \"copy\"\n",
+        ),
         command_line: edit::parse_table("window.padding = 9"),
     };
     let m = SettingsModel::build_with_layers(&Config::default(), &layers);
@@ -274,9 +300,18 @@ fn layers_are_read_from_the_sources() {
     .unwrap();
     let m = SettingsModel::build_with_layers(&loaded.config, &layers);
     assert_eq!(m.row("font.size").unwrap().source, ValueSource::System);
-    assert_eq!(m.row("mouse.scroll_lines").unwrap().source, ValueSource::User);
-    assert_eq!(m.row("cursor.blink").unwrap().source, ValueSource::CommandLine);
-    assert_eq!(m.row("mouse.scroll_lines").unwrap().current, Some(Value::Integer(4)));
+    assert_eq!(
+        m.row("mouse.scroll_lines").unwrap().source,
+        ValueSource::User
+    );
+    assert_eq!(
+        m.row("cursor.blink").unwrap().source,
+        ValueSource::CommandLine
+    );
+    assert_eq!(
+        m.row("mouse.scroll_lines").unwrap().current,
+        Some(Value::Integer(4))
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -288,14 +323,20 @@ fn sample(path: &str, kind: &ValueKind) -> Vec<Value> {
     match kind {
         ValueKind::Bool => vec![Value::from(true), Value::from(false)],
         ValueKind::Integer { min, max, .. } => {
-            vec![Value::Integer(*min), Value::Integer(*max), Value::Integer((min + max) / 2)]
+            vec![
+                Value::Integer(*min),
+                Value::Integer(*max),
+                Value::Integer((min + max) / 2),
+            ]
         }
         ValueKind::Float { min, max, .. } => {
-            // Values f32 represents exactly.
             let mid = ((min + max) / 2.0 * 4.0).round() / 4.0;
-            vec![Value::Float(mid), Value::Float(*max)]
+            vec![Value::Float(mid), Value::Float(*max), Value::Float(*min)]
         }
-        ValueKind::Enum(choices) => choices.iter().map(|c| Value::from(c.value.as_str())).collect(),
+        ValueKind::Enum(choices) => choices
+            .iter()
+            .map(|c| Value::from(c.value.as_str()))
+            .collect(),
         ValueKind::String { .. } => vec![Value::from("x y"), Value::from("'quoted' \"too\"")],
         ValueKind::Color { .. } => vec![Value::from("#123abc")],
         ValueKind::ColorList { .. } => vec![strs(&["#000000", "#ffffff"]), strs(&[])],
@@ -326,6 +367,14 @@ fn sample(path: &str, kind: &ValueKind) -> Vec<Value> {
     }
 }
 
+/// Floats compared at the model's f32 precision.
+fn as_f32(v: Value) -> Value {
+    match v {
+        Value::Float(f) => Value::Float(f64::from(f as f32)),
+        other => other,
+    }
+}
+
 #[test]
 fn set_then_load_gives_the_value_for_every_editable_key() {
     let m = model();
@@ -349,15 +398,20 @@ fn set_then_load_gives_the_value_for_every_editable_key() {
                     .unwrap_or_else(|r| panic!("{out}\n{:?}", r.diagnostics))
                     .config;
                 assert_eq!(
-                    edit::value_at(&cfg, row.path).as_ref(),
-                    Some(&value),
+                    edit::value_at(&cfg, row.path).map(as_f32),
+                    Some(as_f32(value.clone())),
                     "{} on {base:?}:\n{out}",
                     row.path
                 );
                 // Reset brings the default back.
                 let reset = edit::apply_edits(&out, &[row.reset()]).unwrap();
                 let cfg = parse_str(&reset, Layer::User).unwrap().config;
-                assert_eq!(edit::value_at(&cfg, row.path), row.default, "reset {}", row.path);
+                assert_eq!(
+                    edit::value_at(&cfg, row.path),
+                    row.default,
+                    "reset {}",
+                    row.path
+                );
                 checked += 1;
             }
         }

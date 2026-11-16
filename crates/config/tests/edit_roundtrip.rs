@@ -128,16 +128,26 @@ fn set_keeps_literal_quoting_and_unusual_spacing() {
     assert_eq!(
         apply(
             &u,
-            &[Edit::set_in(&["keybinds", "ctrl+shift+v"], "paste_selection")]
+            &[Edit::set_in(
+                &["keybinds", "ctrl+shift+v"],
+                "paste_selection"
+            )]
         ),
-        replaced(&u, "'ctrl+shift+v' = 'paste'", "'ctrl+shift+v' = 'paste_selection'")
+        replaced(
+            &u,
+            "'ctrl+shift+v' = 'paste'",
+            "'ctrl+shift+v' = 'paste_selection'"
+        )
     );
 }
 
 #[test]
 fn integer_style_is_kept_for_whole_floats() {
     let text = "[font]\nsize = 12\n";
-    assert_eq!(apply(text, &[set("font.size", 14.0)]), "[font]\nsize = 14\n");
+    assert_eq!(
+        apply(text, &[set("font.size", 14.0)]),
+        "[font]\nsize = 14\n"
+    );
     assert_eq!(
         apply(text, &[set("font.size", 14.5)]),
         "[font]\nsize = 14.5\n"
@@ -383,18 +393,18 @@ fn unset_removes_the_line_and_keeps_comments_above() {
     );
     assert_eq!(
         apply(&c, &[unset("theme")]),
-        replaced(&c, "theme = \"hermit-crimson\" # the default, for now\n", "")
+        replaced(
+            &c,
+            "theme = \"hermit-crimson\" # the default, for now\n",
+            ""
+        )
     );
 }
 
 #[test]
 fn unset_of_a_missing_key_changes_nothing() {
     for (name, text) in all_corpus() {
-        assert_eq!(
-            apply(&text, &[unset("search.max_matches")]),
-            text,
-            "{name}"
-        );
+        assert_eq!(apply(&text, &[unset("search.max_matches")]), text, "{name}");
     }
 }
 
@@ -453,7 +463,11 @@ fn unset_whole_table() {
     let d = corpus("dotted.toml");
     assert_eq!(
         apply(&d, &[unset("font")]),
-        replaced(&d, "font.size = 14.0 # dotted at the root\nfont.ligatures = true\n", "")
+        replaced(
+            &d,
+            "font.size = 14.0 # dotted at the root\nfont.ligatures = true\n",
+            ""
+        )
     );
 }
 
@@ -468,7 +482,12 @@ fn list_edits_keep_one_element_per_line_and_comments() {
             &a,
             &[set(
                 "font.family",
-                fam(&["JetBrains Mono", "Symbols Nerd Font", "Noto Color Emoji", "Twemoji"])
+                fam(&[
+                    "JetBrains Mono",
+                    "Symbols Nerd Font",
+                    "Noto Color Emoji",
+                    "Twemoji"
+                ])
             )]
         ),
         replaced(
@@ -490,7 +509,10 @@ fn list_edits_keep_one_element_per_line_and_comments() {
     assert_eq!(
         apply(
             &a,
-            &[set("font.family", fam(&["JetBrains Mono", "Noto Color Emoji"]))]
+            &[set(
+                "font.family",
+                fam(&["JetBrains Mono", "Noto Color Emoji"])
+            )]
         ),
         replaced(&a, "  \"Symbols Nerd Font\",\n", "")
     );
@@ -499,7 +521,12 @@ fn list_edits_keep_one_element_per_line_and_comments() {
             &a,
             &[set(
                 "font.family",
-                fam(&["Hack", "JetBrains Mono", "Symbols Nerd Font", "Noto Color Emoji"])
+                fam(&[
+                    "Hack",
+                    "JetBrains Mono",
+                    "Symbols Nerd Font",
+                    "Noto Color Emoji"
+                ])
             )]
         ),
         replaced(&a, "family = [\n", "family = [\n  \"Hack\",\n")
@@ -519,7 +546,10 @@ fn list_edits_on_one_line() {
         replaced(&a, "[\"ss01\", \"-calt\"]", "[\"-calt\"]")
     );
     assert_eq!(
-        apply(&a, &[set("font.features", list(&["ss01", "-calt", "zero"]))]),
+        apply(
+            &a,
+            &[set("font.features", list(&["ss01", "-calt", "zero"]))]
+        ),
         replaced(&a, "\"-calt\"]", "\"-calt\", \"zero\"]")
     );
     assert_eq!(
@@ -571,7 +601,10 @@ fn keybind_edits() {
             "\"ctrl+a\" = \"copy\"\n"
         )
     );
-    let out = apply("", &[Edit::set_in(&["keybinds", "ctrl+shift+t"], "new_tab")]);
+    let out = apply(
+        "",
+        &[Edit::set_in(&["keybinds", "ctrl+shift+t"], "new_tab")],
+    );
     assert_eq!(out, "[keybinds]\n\"ctrl+shift+t\" = \"new_tab\"\n");
     assert_eq!(loads(&out).keybinds.len(), 1);
 }
@@ -583,7 +616,10 @@ fn env_table_edits() {
     env.insert("A".into(), "1".into());
     env.insert("B C".into(), "2".into());
     let out = apply(&c, &[set("shell.env", Value::Table(env))]);
-    assert_eq!(out, format!("{c}\n[shell.env]\nA = \"1\"\n\"B C\" = \"2\"\n"));
+    assert_eq!(
+        out,
+        format!("{c}\n[shell.env]\nA = \"1\"\n\"B C\" = \"2\"\n")
+    );
     let cfg = loads(&out);
     assert_eq!(cfg.shell.env.get("B C").map(String::as_str), Some("2"));
 }
@@ -593,12 +629,19 @@ fn env_table_edits() {
 #[test]
 fn crlf_and_bom_are_kept() {
     let c = crlf(&corpus("comments.toml"));
-    let out = apply(&c, &[set("cursor.blink", false), set("mouse.scroll_lines", 4)]);
+    let out = apply(
+        &c,
+        &[set("cursor.blink", false), set("mouse.scroll_lines", 4)],
+    );
     assert_eq!(
         out,
         format!(
             "{}\r\n[mouse]\r\nscroll_lines = 4\r\n",
-            replaced(&c, "shape = \"bar\"\r\n", "shape = \"bar\"\r\nblink = false\r\n")
+            replaced(
+                &c,
+                "shape = \"bar\"\r\n",
+                "shape = \"bar\"\r\nblink = false\r\n"
+            )
         )
     );
     let b = format!("{BOM}{}", corpus("comments.toml"));
@@ -724,7 +767,10 @@ fn errors_name_the_key_and_the_reason() {
 fn preview_lists_changed_lines() {
     let c = corpus("comments.toml");
     let p = edit::preview(&c, &[set("font.size", 13.5), set("cursor.blink", true)]).unwrap();
-    assert_eq!(p.text, apply(&c, &[set("font.size", 13.5), set("cursor.blink", true)]));
+    assert_eq!(
+        p.text,
+        apply(&c, &[set("font.size", 13.5), set("cursor.blink", true)])
+    );
     assert_eq!(p.hunks.len(), 2, "{p:?}");
     assert_eq!(p.hunks[0].old_line, 10);
     assert_eq!(p.hunks[0].removed, ["size = 12.5 # points"]);

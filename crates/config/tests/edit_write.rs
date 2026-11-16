@@ -73,18 +73,14 @@ fn writes_atomically_and_leaves_no_temporary_files() {
     assert_eq!(load(&sources).unwrap().config.font.size, 13.0);
     // A second write with the returned stamp works.
     edit::write_user_file(&path, Some(stamp), &[Edit::unset("font.size")]).unwrap();
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        "# mine\n[font]\n"
-    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "# mine\n[font]\n");
 }
 
 #[test]
 fn creates_the_file_and_its_directory() {
     let dir = TempDir::new("edit-create");
     let path = dir.join("nested").join("deeper").join("config.toml");
-    let stamp =
-        edit::write_user_file(&path, None, &[Edit::set("cursor.shape", "bar")]).unwrap();
+    let stamp = edit::write_user_file(&path, None, &[Edit::set("cursor.shape", "bar")]).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
     assert_eq!(text, "[cursor]\nshape = \"bar\"\n");
     assert_eq!(stamp, FileStamp::of(text.as_bytes()));

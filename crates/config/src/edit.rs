@@ -409,12 +409,16 @@ pub fn write_user_file(
 /// The value at a dotted `path` of a resolved configuration, as TOML
 /// (`None` for an optional key that is unset or an unknown path).
 pub fn value_at(config: &Config, path: &str) -> Option<Value> {
-    let root = Value::try_from(config).ok()?;
-    let mut v = &root;
-    for seg in path.split('.') {
-        v = v.as_table()?.get(seg)?;
+    lookup(&config_table(config)?, path).cloned()
+}
+
+/// A resolved configuration as a TOML table (unset optional keys are
+/// absent), for looking up many values with [`lookup`].
+pub fn config_table(config: &Config) -> Option<Table> {
+    match Value::try_from(config).ok()? {
+        Value::Table(t) => Some(t),
+        _ => None,
     }
-    Some(v.clone())
 }
 
 /// The value at a dotted `path` of a parsed layer.
@@ -505,9 +509,9 @@ fn check_value(path: &[String], v: &Value) -> Result<(), EditError> {
         }
         match v {
             Value::Array(a) => a.iter().all(|x| walk(x, depth + 1, nodes)),
-            Value::Table(t) => t.iter().all(|(k, x)| {
-                k.len() <= MAX_SEGMENT_BYTES && walk(x, depth + 1, nodes)
-            }),
+            Value::Table(t) => t
+                .iter()
+                .all(|(k, x)| k.len() <= MAX_SEGMENT_BYTES && walk(x, depth + 1, nodes)),
             _ => true,
         }
     }
@@ -644,8 +648,7 @@ fn has_comment(s: &str) -> bool {
 
 fn bare_key(k: &str) -> bool {
     !k.is_empty()
-        && k
-            .bytes()
+        && k.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
@@ -765,9 +768,7 @@ fn same(old: &EValue, new: &Value) -> bool {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same(x, y))
         }
         (EValue::InlineTable(a), Value::Table(b)) => {
-            a.len() == b.len()
-                && b.iter()
-                    .all(|(k, y)| a.get(k).is_some_and(|x| same(x, y)))
+            a.len() == b.len() && b.iter().all(|(k, y)| a.get(k).is_some_and(|x| same(x, y)))
         }
         _ => false,
     }
@@ -1012,7 +1013,10 @@ fn locate(doc: &Document<&str>, text: &str, path: &[String]) -> Found {
                         },
                     }
                 };
-                return Found::Missing { depth: i, container };
+                return Found::Missing {
+                    depth: i,
+                    container,
+                };
             }
             Some(Item::ArrayOfTables(_)) => return Found::ArrayOfTables,
             Some(Item::Table(sub)) => {
@@ -1126,7 +1130,10 @@ fn parse(text: &str) -> Result<Document<&str>, EditError> {
 /// Paths whose table values are written inline.
 fn inline_target(path: &[String]) -> bool {
     matches!(
-        path.iter().map(String::as_str).collect::<Vec<_>>().as_slice(),
+        path.iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice(),
         ["theme"] | ["profile", _, "theme"]
     )
 }
@@ -1488,7 +1495,10 @@ fn remove_table(text: &str, info: &TableInfo) -> String {
         }
         merged.push(r);
     }
-    splice(text, merged.into_iter().map(|r| (r, String::new())).collect())
+    splice(
+        text,
+        merged.into_iter().map(|r| (r, String::new())).collect(),
+    )
 }
 
 /// The splices that replace the value at `span` with `new`.
@@ -1563,7 +1573,10 @@ fn array_edits(
                 edits.push((whole_lines(text, &e.1), String::new()));
             }
         } else if gone.start > 0 {
-            edits.push((elems[gone.start - 1].1.end..elems[gone.end - 1].1.end, String::new()));
+            edits.push((
+                elems[gone.start - 1].1.end..elems[gone.end - 1].1.end,
+                String::new(),
+            ));
         } else if gone.end < n_old {
             edits.push((elems[0].1.start..elems[gone.end].1.start, String::new()));
         } else {
@@ -1619,10 +1632,16 @@ fn one_per_line(text: &str, elems: &[(&EValue, Range<usize>)], span: &Range<usiz
         let before = &text[line_start(text, r.start)..r.start];
         let after_end = line_end(text, r.end);
         let after = text[r.end..after_end].trim_start_matches([' ', '\t']);
-        let after = after.strip_prefix(',').unwrap_or(after).trim_start_matches([' ', '\t']);
+        let after = after
+            .strip_prefix(',')
+            .unwrap_or(after)
+            .trim_start_matches([' ', '\t']);
         before.trim().is_empty()
             && !text[r.clone()].contains('\n')
-            && (after.is_empty() || after.starts_with('#') || after.starts_with('\n') || after.starts_with("\r\n"))
+            && (after.is_empty()
+                || after.starts_with('#')
+                || after.starts_with('\n')
+                || after.starts_with("\r\n"))
     })
 }
 
@@ -1779,10 +1798,7 @@ impl TempFile {
         let mut last = None;
         for _ in 0..16 {
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = dir.join(format!(
-                ".{name}.{}-{n}-{nanos:x}.tmp",
-                std::process::id()
-            ));
+            let path = dir.join(format!(".{name}.{}-{n}-{nanos:x}.tmp", std::process::id()));
             let mut opts = std::fs::OpenOptions::new();
             // create_new: O_CREAT|O_EXCL, which never follows a link
             // planted at the name.
@@ -1814,7 +1830,9 @@ impl TempFile {
     fn file(&self) -> Result<std::fs::File, EditError> {
         match &self.file {
             Some(f) => Ok(f.try_clone()?),
-            None => Err(EditError::Io(std::io::Error::other("temporary file closed"))),
+            None => Err(EditError::Io(std::io::Error::other(
+                "temporary file closed",
+            ))),
         }
     }
 
