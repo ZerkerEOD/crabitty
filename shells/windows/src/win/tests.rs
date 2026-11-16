@@ -306,3 +306,88 @@ fn drawn_caption_frame() {
     assert!(w >= 400 && h >= 300);
     sys::destroy(win.hwnd);
 }
+
+/// Plugin panels and the consent dialog (plugins spec 6.6, 7.2): a list
+/// panel's button reaches the sink with the panel id; a hostile model is
+/// bounded; the consent dialog's accept button starts disabled.
+#[test]
+fn plugin_panel_and_consent_windows() {
+    use std::rc::Rc;
+
+    use hermitty_core::plugins::{PanelContent, PanelModel, PanelRow, Tone, UiEvent};
+
+    use super::{plugin_dialogs, plugin_panel};
+
+    sys::ui::init_controls();
+    let class = match plugin_panel::register() {
+        Ok(c) => c,
+        Err(e) => return skip("plugin panel", e),
+    };
+    let events: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let e2 = events.clone();
+    let sink: plugin_panel::Sink = Rc::new(move |p: &str, e: UiEvent| {
+        e2.borrow_mut().push(format!("{p} {e:?}"));
+    });
+    let rows: Vec<PanelRow> = (0..20_000)
+        .map(|i| PanelRow {
+            id: format!("r{i}"),
+            title: format!("\u{202e}row {i}"),
+            detail: None,
+            group: None,
+            badges: Vec::new(),
+            tone: Tone::Normal,
+        })
+        .collect();
+    let model = PanelModel {
+        plugin: "dev.example.p".into(),
+        panel: "hosts".into(),
+        title: "Hosts".into(),
+        window: None,
+        content: PanelContent::List {
+            rows,
+            row_actions: Vec::new(),
+        },
+        buttons: vec![("refresh".into(), "Refresh".into(), Tone::Normal)],
+    };
+    let Some(win) = plugin_panel::open(&class, &model, "P (plugin)", None, sink) else {
+        return skip("plugin panel", "window creation refused");
+    };
+    let lines = win.with(|p, _| p.list_texts()).unwrap_or_default();
+    assert_eq!(lines.len(), hermitty_core::plugin_ui::limits::ROWS);
+    assert_eq!(lines[0], "row 0");
+    win.with(|p, _| {
+        p.command(
+            plugin_panel::ID_BUTTON,
+            plugin_panel::BN_CLICKED,
+            HWND::default(),
+        )
+    });
+    assert_eq!(
+        events.borrow().as_slice(),
+        ["dev.example.p Button { panel: \"hosts\", button: \"refresh\" }"]
+    );
+    sys::destroy(win.hwnd);
+    let cclass = match plugin_dialogs::register() {
+        Ok(c) => c,
+        Err(e) => return skip("consent", e),
+    };
+    let q = hermitty_plugin_ui::FirstUse::new(
+        "P (plugin)",
+        None,
+        &hermitty_plugin_api::Capability::ClipboardRead,
+    );
+    let answered = Rc::new(RefCell::new(None));
+    let a2 = answered.clone();
+    let Some(c) = plugin_dialogs::open_first_use(
+        &cclass,
+        &q,
+        Box::new(move |r| {
+            *a2.borrow_mut() = Some(r.is_some());
+        }),
+    ) else {
+        return skip("consent", "window creation refused");
+    };
+    let accept = c.with(|s, _| s.accept_hwnd).flatten();
+    assert!(accept.is_some_and(|a| !sys::ui::enabled(a)), "armed later");
+    sys::destroy(c.hwnd);
+}

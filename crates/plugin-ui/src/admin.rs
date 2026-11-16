@@ -21,7 +21,7 @@ use hermitty_plugin_package::grants::{Grant, Grants};
 const MAX_GRANTS_FILE: u64 = 1 << 20;
 
 /// What the plugins page needs besides the bridge's summaries.
-pub trait PluginAdmin {
+pub trait PluginAdmin: std::fmt::Debug {
     /// The grants of `plugin`, in the order given.
     fn grants(&self, plugin: &str) -> Vec<Grant>;
 
