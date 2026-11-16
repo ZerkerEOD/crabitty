@@ -81,7 +81,7 @@ fn flood_with_loss_accounting_and_bounded_state() {
                 1 => batch.push(Event::Output(1, vec!["ignored".into()])),
                 // Raw output for a pane never switched on: ignored.
                 2 => batch.push(Event::Recorded(3, i, vec![b'x'; 1024])),
-                _ => batch.push(cmd(i, i % 4 == 0)),
+                _ => batch.push(cmd(i, i.is_multiple_of(4))),
             }
         }
         r.on_events(&batch);
