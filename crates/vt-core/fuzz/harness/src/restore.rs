@@ -435,7 +435,7 @@ fn images(r: &mut Reader<'_>, size: Size) -> SavedImages {
     let placement = |r: &mut Reader<'_>| SavedPlacement {
         image: r.below(n as u32 + 1),
         id: r.below(3),
-        row: i64::from(r.u8() as i8) % i64::from(size.rows.max(1) + 4),
+        row: i64::from(r.u8() as i8) % (i64::from(size.rows.max(1)) + 4),
         col: small(r, u32::from(size.cols.max(1)) + 1),
         cols: 1 + r.below(4) as u16,
         rows: 1 + r.below(4) as u16,
