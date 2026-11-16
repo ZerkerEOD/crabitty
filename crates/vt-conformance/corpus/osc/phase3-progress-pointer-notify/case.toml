@@ -1,0 +1,64 @@
+schema = 1
+id = "osc/phase3-progress-pointer-notify"
+description = """OSC 9;4 progress, OSC 22 pointer shape and OSC 99 notification chunks print nothing, move nothing and send no reply; an OSC 99 p=? query is answered with the capabilities, using the request's terminator, with and without an identifier. ConEmu 'ANSI escape codes' (OSC 9;4); Microsoft Learn, Windows Terminal 'Set the progress bar'; xterm ctlseqs OSC 22; kitty 'Desktop notifications' (OSC 99); docs/specs/daily-driver.md section 13."""
+cols = 10
+rows = 2
+provenance = "hand-written for this corpus from public specifications (ConEmu ANSI escape codes, Windows Terminal progress-bar documentation, xterm ctlseqs, kitty desktop-notifications protocol); no third-party test data; authored 2026-11-16"
+licence = "Apache-2.0"
+tags = ["osc", "progress", "pointer-shape", "notification", "osc99"]
+oracle = true
+
+# The oracle does not answer the OSC 99 query; recorded in
+# corpus/oracle-deviations.toml and corpus/allow.toml.
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   \e]9;4;1;50\x07\e]22;pointer\e\\\e]99;i=1:d=0;Hi\x07\e]99;i=1:p=body;there\x07   <- checkpoint silent
+#   \e]99;i=q:p=?;\e\\   <- checkpoint query-id
+#   \e]99;p=?;\x07   <- checkpoint query
+#   X
+
+[[event]]
+at = 63
+kind = "checkpoint"
+name = "silent"
+
+[[event]]
+at = 78
+kind = "checkpoint"
+name = "query-id"
+
+[[event]]
+at = 88
+kind = "checkpoint"
+name = "query"
+
+[[expect]]
+at = "silent"
+what = "cursor"
+value = "0,0"
+spec = "OSC strings print nothing (ECMA-48 8.3.89); progress, pointer shape and notifications are events, not replies"
+
+[[expect]]
+at = "silent"
+what = "reply"
+value = ""
+spec = "ConEmu OSC 9;4, xterm ctlseqs OSC 22 and kitty OSC 99 (no p=?) define no reply"
+
+[[expect]]
+at = "query-id"
+what = "reply"
+value = "\\e]99;i=q:p=?;a=focus:o=always:p=title,body\\e\\\\"
+spec = "kitty 'Desktop notifications', querying for support: OSC 99 ; i=<id> : p=? ; key=value : ... ; daily-driver spec 13"
+
+[[expect]]
+at = "query"
+what = "reply"
+value = "\\e]99;p=?;a=focus:o=always:p=title,body\\x07"
+spec = "kitty 'Desktop notifications' query; the reply uses the request's terminator like every OSC reply (vt-core spec section 4)"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "X"
+spec = "OSC strings print nothing"
