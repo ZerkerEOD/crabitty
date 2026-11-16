@@ -101,3 +101,34 @@ world service {
     import fs;
     import process;
 }
+
+/// API 1.1 (remote-sessions spec 16.2): the `plugin` world plus the
+/// interfaces of remote sessions and the terminal additions of plugins spec
+/// 12.2.1. Every new import is gated by a capability or a manifest
+/// declaration; every new export has an SDK default, and each new export
+/// interface defines its own types (or uses those of `types` and `events`),
+/// so a component built for this world still links on a host that serves
+/// only `plugin`: it imports only what it calls. The SDKs build for this
+/// world; `plugin` and `service` stay exactly the 1.0 worlds.
+world plugin-ext {
+    include plugin;
+    import events2;
+    import hooks;
+    import channels;
+    import sessions;
+    import terminal2;
+
+    export events2-guest;
+    export hooks-guest;
+    export channels-guest;
+    export notify-channel;
+    export terminal2-guest;
+}
+
+/// API 1.1 for service-tier plugins: `service` plus everything `plugin-ext`
+/// adds, and brokered TCP (`net-connect`).
+world service-ext {
+    include service;
+    include plugin-ext;
+    import net-connect;
+}

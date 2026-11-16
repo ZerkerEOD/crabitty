@@ -1,0 +1,139 @@
+package hermitty:plugin@1.0.0-draft.1;
+
+/// Terminal additions of API 1.1 (plugins spec 12.2.1, remote-sessions spec
+/// 16.2): switching the recording of a pane on and off, and the event kinds
+/// that could not be added to `events` without changing its types (spec
+/// 6.10: new event kinds come as a new interface and a new export). Events
+/// of these kinds arrive through `terminal2-guest.on-terminal-events`, in
+/// batches like `guest.on-events` and with the same queue limits.
+interface terminal2 {
+    use types.{error, pane-id};
+
+    /// Switches recording of a pane on or off, as the user's "record this
+    /// pane" does: the core records the pane's output from now on (never
+    /// input), the pane shows the recording mark and the high-risk
+    /// indicator lights while any plugin records. Every plugin subscribed
+    /// to `events.kinds.recording` then receives `recording-changed` and
+    /// the pane's `recorded` chunks. Switching on a pane that already
+    /// records (or off one that does not) succeeds and changes nothing.
+    /// Capability: `terminal.record` (high risk: indicator).
+    set-recording: func(pane: pane-id, on: bool) -> result<_, error>;
+
+    /// The 1.1 event kinds.
+    flags kinds {
+        /// A command started (shell integration, OSC 133 C), with its
+        /// command line. Capability: `terminal.commands` (high risk).
+        command-started,
+        /// The size of a recorded pane changed, with the recording's time
+        /// offset (for asciicast `r` events). Capability: `terminal.record`.
+        recording-resized,
+        /// Report every loss, of the 1.0 kinds too, as
+        /// `terminal2-guest.terminal-event.lost` with its reason, instead
+        /// of `events.event.lost`. Capability: none.
+        detailed-loss,
+        /// `capability-summary` events: every plugin's use of high-risk
+        /// capabilities and its refused calls, at most every 10 seconds
+        /// while there were any. Capability: `plugins.capability-log`
+        /// (high risk).
+        capability-use,
+    }
+
+    /// Replaces this plugin's subscription to the 1.1 kinds (the 1.0 kinds
+    /// stay as `events.subscribe` set them). `panes`: only these panes for
+    /// the pane-scoped kinds (`command-started`, `recording-resized`;
+    /// `none` = all panes). A kind without its capability fails the whole
+    /// call with `denied`.
+    subscribe: func(kinds: kinds, panes: option<list<pane-id>>) -> result<_, error>;
+}
+
+/// Delivery of the 1.1 terminal event kinds. Optional: a plugin that does
+/// not export it never subscribes through `terminal2.subscribe` (the SDKs
+/// export it with an empty default). Its types are its own, so a component
+/// exporting it links on hosts that do not implement `terminal2`.
+interface terminal2-guest {
+    use types.{pane-id, tab-id, window-id, timestamp-ms};
+    use events.{kinds};
+
+    /// A command started. Everything here came from the program side and is
+    /// untrusted.
+    record command-start {
+        pane: pane-id,
+        tab: tab-id,
+        window: window-id,
+        /// The command line as the terminal showed it between OSC 133 B and
+        /// C, at most 4 KiB; `none` without a B mark.
+        command-line: option<string>,
+        /// OSC 7 directory when it started.
+        cwd: option<string>,
+        /// Wall clock at C.
+        started: timestamp-ms,
+    }
+
+    /// A recorded pane changed size.
+    record recording-resize {
+        pane: pane-id,
+        /// Monotonic milliseconds since recording of this pane started, on
+        /// the same clock as `events.recorded-output.offset-ms`.
+        offset-ms: u64,
+        rows: u16,
+        cols: u16,
+    }
+
+    /// The 1.1 kinds, for losses (the same cases in the same order as
+    /// `terminal2.kinds`).
+    flags kinds2 {
+        command-started,
+        recording-resized,
+        detailed-loss,
+        capability-use,
+    }
+
+    /// Why events were dropped.
+    enum loss-reason {
+        /// The plugin's queue was full (it did not keep up).
+        queue-full,
+        /// The plugin was disabled, unloaded or restarting while the events
+        /// happened (the core's command log counted them).
+        plugin-inactive,
+        /// The host could not produce them (a pane's recording failed, or
+        /// a producer was over its own limit).
+        host-limit,
+    }
+
+    /// Dropped events, with the reason.
+    record lost-detail {
+        /// 1.0 kinds that lost events.
+        kinds: kinds,
+        /// 1.1 kinds that lost events.
+        kinds2: kinds2,
+        count: u64,
+        reason: loss-reason,
+    }
+
+    /// Uses of one capability by one plugin since the previous summary.
+    record capability-use {
+        /// The plugin's id.
+        plugin: string,
+        /// The capability's name (`scrollback.read`, `fs.read`, ...),
+        /// without scope.
+        capability: string,
+        /// Calls that used it.
+        used: u32,
+        /// Calls refused because it was not granted.
+        denied: u32,
+        /// Wall clock of the first and the last of them.
+        first: timestamp-ms,
+        last: timestamp-ms,
+    }
+
+    /// One 1.1 event.
+    variant terminal-event {
+        command-started(command-start),
+        recording-resized(recording-resize),
+        lost(lost-detail),
+        capability-summary(list<capability-use>),
+    }
+
+    /// Delivers subscribed 1.1 events, oldest first.
+    on-terminal-events: func(batch: list<terminal-event>);
+}
