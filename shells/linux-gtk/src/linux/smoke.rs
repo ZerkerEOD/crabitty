@@ -122,6 +122,16 @@ async fn sleep(ms: u64) {
     glib::timeout_future(Duration::from_millis(ms)).await;
 }
 
+/// A limit for a wait that should succeed: three times what this machine
+/// needs, for a slow shared CI runner without a GPU (debug build, Mesa
+/// llvmpipe; about ten times slower to the first frame than here). The
+/// waits return as soon as their condition holds, so passing runs are not
+/// slower. Waits that are expected to time out on one display (DECCOLM
+/// under cage) keep their plain limits.
+fn patient(secs: u64) -> Duration {
+    Duration::from_secs(secs * 3)
+}
+
 /// Polls `cond` every 20 ms until it holds or `timeout` passes.
 async fn wait(timeout: Duration, mut cond: impl FnMut() -> bool) -> bool {
     let start = Instant::now();
@@ -372,7 +382,7 @@ async fn check_frame(shell: &Rc<Shell>, plan: &Plan, lines: &Lines, name: &str) 
 async fn x11_window(shell: &Rc<Shell>) -> Option<String> {
     let title = format!("smoke-{}", std::process::id());
     shell.window.set_title(Some(&title));
-    for _ in 0..50 {
+    for _ in 0..150 {
         sleep(100).await;
         if let Ok(id) = tool("xdotool", &["search", "--name", &title]).await
             && let Some(id) = id.lines().next()
@@ -528,7 +538,7 @@ async fn resize(shell: &Rc<Shell>, plan: &Plan, frames: &Frames, x11: Option<&st
         say(lines, "resize_error", e);
         return;
     }
-    let ok = wait(Duration::from_secs(5), || {
+    let ok = wait(patient(5), || {
         frames.borrow().last().map(|f| f.grid) != before
     })
     .await;
@@ -547,7 +557,7 @@ async fn resize(shell: &Rc<Shell>, plan: &Plan, frames: &Frames, x11: Option<&st
                 f.grid.0, f.grid.1, engine.0, engine.1, before, f.logical.0, f.logical.1
             ),
         ),
-        _ => say(lines, "resize_error", "no frame with a new grid within 5 s"),
+        _ => say(lines, "resize_error", "no frame with a new grid in time"),
     }
 }
 
@@ -575,7 +585,7 @@ async fn shell_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames, lines: Lin
         let _ = tool("xdotool", &["windowfocus", "--sync", id]).await;
     }
     // Whatever the shell's prompt is, it ends in `$` (or `#` for root).
-    let prompt = wait(Duration::from_secs(10), || {
+    let prompt = wait(patient(10), || {
         grid(&shell)
             .iter()
             .any(|r| r.ends_with('$') || r.ends_with('#'))
@@ -583,10 +593,7 @@ async fn shell_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames, lines: Lin
     .await;
     say(&lines, "prompt", prompt);
     // Start-up rule 3: the icon is set once the first content is shown.
-    let icon = wait(Duration::from_secs(3), || {
-        shell.window.icon_name().is_some()
-    })
-    .await;
+    let icon = wait(patient(3), || shell.window.icon_name().is_some()).await;
     say(
         &lines,
         "icon_name",
@@ -600,13 +607,13 @@ async fn shell_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames, lines: Lin
 
     // Typed keys reach the shell, which evaluates them.
     type_line(&shell, &plan, "echo typed-$((6*7))").await;
-    let typed = wait(Duration::from_secs(5), || grid_contains(&shell, "typed-42")).await;
+    let typed = wait(patient(5), || grid_contains(&shell, "typed-42")).await;
     say(&lines, "typed", typed);
 
     // Title (OSC 2, then OSC 0).
     for (osc, want) in [(2, "title-two"), (0, "title-zero")] {
         type_line(&shell, &plan, &format!("printf '\\033]{osc};{want}\\007'")).await;
-        let ok = wait(Duration::from_secs(5), || {
+        let ok = wait(patient(5), || {
             shell.window.title().is_some_and(|t| t == want)
         })
         .await;
@@ -624,16 +631,13 @@ async fn shell_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames, lines: Lin
         "clear; printf '\\033[1;31mred \\033[32mgreen \\033[34mblue \\033[43;30m on yellow \\033[m \\360\\237\\246\\200 \\342\\234\\223 caf\\303\\251\\n'",
     )
     .await;
-    wait(Duration::from_secs(5), || {
-        grid_contains(&shell, "on yellow")
-    })
-    .await;
+    wait(patient(5), || grid_contains(&shell, "on yellow")).await;
     settle(&shell, Duration::from_millis(300), Duration::from_secs(3)).await;
     check_frame(&shell, &plan, &lines, "colour_emoji").await;
 
     // Selection, copy and paste round trip.
     type_line(&shell, &plan, "clear; echo clip-$((40+2))-board").await;
-    wait(Duration::from_secs(5), || {
+    wait(patient(5), || {
         grid(&shell).iter().any(|r| r == "clip-42-board")
     })
     .await;
@@ -665,7 +669,7 @@ async fn shell_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames, lines: Lin
     }
     chord(&shell, &plan, 'v').await;
     type_line(&shell, &plan, "").await;
-    let pasted = wait(Duration::from_secs(5), || {
+    let pasted = wait(patient(5), || {
         count_rows(&shell, "pasted:clip-42-board") > before
     })
     .await;
@@ -729,10 +733,10 @@ async fn shell_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames, lines: Lin
     let n = frames.borrow().len();
     write_config(&plan, "[colors]\nbackground = \"#203040\"\n");
     let t0 = Instant::now();
-    let applied = wait(Duration::from_secs(5), || colours_now(&shell) != before_cfg)
+    let applied = wait(patient(5), || colours_now(&shell) != before_cfg)
         .await
         .then(|| t0.elapsed());
-    let framed = wait(Duration::from_secs(2), || frames.borrow().len() > n)
+    let framed = wait(patient(2), || frames.borrow().len() > n)
         .await
         .then(|| t0.elapsed());
     let shown = readback(&shell.area).is_ok_and(|rb| {
@@ -756,7 +760,7 @@ async fn shell_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames, lines: Lin
         &plan,
         "[colors]\nbackground = \"#203040\"\n[font]\nsize = 20.0\n",
     );
-    let changed = wait(Duration::from_secs(5), || {
+    let changed = wait(patient(5), || {
         frames.borrow().last().map(|f| f.grid) != grid_before
     })
     .await;
@@ -799,7 +803,7 @@ async fn shell_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames, lines: Lin
         .await
         {
             Ok(_) => {
-                let ok = wait(Duration::from_secs(5), || {
+                let ok = wait(patient(5), || {
                     frames
                         .borrow()
                         .last()
@@ -821,7 +825,7 @@ async fn shell_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames, lines: Lin
                             f.grid.1
                         ),
                     ),
-                    _ => say(&lines, "scale_error", "no frame at a new scale within 5 s"),
+                    _ => say(&lines, "scale_error", "no frame at a new scale in time"),
                 }
                 check_frame(&shell, &plan, &lines, "scaled").await;
             }
@@ -848,7 +852,7 @@ async fn app_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames, lines: Lines
         "htop" => &["Mem", "Tasks"],
         _ => &["cpu", "mem"],
     };
-    let started = wait(Duration::from_secs(15), || {
+    let started = wait(patient(15), || {
         let g = grid(&shell);
         marker.iter().all(|m| {
             g.iter()
@@ -923,10 +927,7 @@ async fn spawn_fail_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
     } else {
         x11_window(&shell).await
     };
-    let shown = wait(Duration::from_secs(5), || {
-        grid_contains(&shell, "Cannot start")
-    })
-    .await;
+    let shown = wait(patient(5), || grid_contains(&shell, "Cannot start")).await;
     say(&lines, "error_text", shown);
     say(&lines, "error_rows", format!("{:?}", grid(&shell)));
     let banner = shell
