@@ -8,6 +8,7 @@
 //!   is granted.
 //! - [`trust`]: trust levels and what each may request.
 //! - [`manifest`]: `plugin.toml`, parsed with hard bounds (hostile input).
+//! - [`bus`]: event-bus type patterns (`events.read`, `events2`).
 //! - [`version`]: API compatibility ranges.
 //! - [`index`]: the manifest index the GUI reads after its first frame.
 //!
@@ -16,6 +17,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bus;
 pub mod capability;
 pub mod id;
 pub mod index;
@@ -49,8 +51,24 @@ pub const WIT_FILES: &[(&str, &str)] = &[
     ("ui.wit", include_str!("../wit/ui.wit")),
     ("services.wit", include_str!("../wit/services.wit")),
     ("service.wit", include_str!("../wit/service.wit")),
+    ("remote.wit", include_str!("../wit/remote.wit")),
+    ("terminal2.wit", include_str!("../wit/terminal2.wit")),
     ("worlds.wit", include_str!("../wit/worlds.wit")),
 ];
+
+/// The worlds of the package. `plugin` and `service` are the 1.0 worlds;
+/// `plugin-ext` and `service-ext` add the API 1.1 interfaces (remote-sessions
+/// spec 16.2) and are what the SDKs build for.
+pub mod worlds {
+    /// Components, API 1.0.
+    pub const PLUGIN: &str = "plugin";
+    /// Services, API 1.0.
+    pub const SERVICE: &str = "service";
+    /// Components, API 1.1.
+    pub const PLUGIN_EXT: &str = "plugin-ext";
+    /// Services, API 1.1.
+    pub const SERVICE_EXT: &str = "service-ext";
+}
 
 #[cfg(test)]
 mod tests {
