@@ -283,6 +283,19 @@ impl<S: Store> App<S> {
                     }
                 }
                 "identities_only" => self.settings.identities_only = value.trim() == "true",
+                "ssh_config_file" => {
+                    if let Some(p) = toml_string(&value).filter(|p| !p.is_empty()) {
+                        let absolute = p.starts_with('/') || p.get(1..2) == Some(":");
+                        if absolute && self.grants.may_read(&p) != Some(false) {
+                            self.paths.main = p.clone();
+                            self.paths.ssh_config = Some(p);
+                        } else {
+                            self.say(format!(
+                                "ssh_config_file {p} must be an absolute path this plugin may read; ignored"
+                            ));
+                        }
+                    }
+                }
                 "wsl_distributions" => {
                     if let Some(s) = toml_string(&value) {
                         self.settings.wsl = crate::platform::parse_wsl_setting(&s);
@@ -435,7 +448,7 @@ impl<S: Store> App<S> {
         let problems = self.problems().len();
         let r = ui::set_status(
             h,
-            "hosts",
+            "summary",
             Some(ui::Status {
                 text: if problems > 0 {
                     format!("SSH {n} · {problems} to check")

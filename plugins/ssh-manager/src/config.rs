@@ -558,12 +558,17 @@ pub fn render_args(args: &[String]) -> Result<String, EditError> {
                 "line breaks and control characters are not allowed".into(),
             ));
         }
-        if a.contains('\\') && !cfg!(windows) && a.ends_with('\\') {
-            return Err(EditError::BadValue("a trailing backslash".into()));
+        let chars: Vec<char> = a.chars().collect();
+        if chars.iter().enumerate().any(|(i, &c)| {
+            c == '\\' && chars.get(i + 1).is_none_or(|n| matches!(n, '\\' | '\'' | ' ' | '\t'))
+        }) {
+            return Err(EditError::BadValue(
+                "a backslash before a quote, a space, another backslash or at the end".into(),
+            ));
         }
         let needs = a.is_empty()
             || a.chars()
-                .any(|c| c.is_whitespace() || matches!(c, '#' | '\'' | '=' | '\\'));
+                .any(|c| c.is_whitespace() || matches!(c, '#' | '\'' | '='));
         if needs {
             out.push(format!("\"{a}\""));
         } else {
@@ -660,8 +665,9 @@ pub enum SplitError {
 }
 
 /// Splits arguments: whitespace separates; `"…"` and `'…'` quote; a
-/// backslash escapes the next character outside single quotes; an
-/// unquoted word starting with `#` begins a comment.
+/// backslash escapes a backslash, a quote or (outside quotes) a space or
+/// tab and is kept as written before anything else (so `C:\Users\me`
+/// stays a path); an unquoted word starting with `#` begins a comment.
 pub fn split_args(s: &str) -> Result<Split, SplitError> {
     let mut args = Vec::new();
     let mut it = s.char_indices().peekable();
@@ -705,9 +711,9 @@ pub fn split_args(s: &str) -> Result<Split, SplitError> {
                             closed = true;
                             break;
                         }
-                        if d == '\\' && q == '"' {
+                        if d == '\\' {
                             if let Some(&(k, e)) = it.peek()
-                                && (e == '"' || e == '\\')
+                                && (e == q || e == '\\')
                             {
                                 it.next();
                                 end = k + e.len_utf8();
@@ -721,12 +727,14 @@ pub fn split_args(s: &str) -> Result<Split, SplitError> {
                         return Err(SplitError::Unterminated);
                     }
                 }
-                '\\' => match it.next() {
-                    Some((j, d)) => {
+                '\\' => match it.peek() {
+                    Some(&(j, d)) if matches!(d, '\\' | '"' | '\'' | ' ' | '\t') => {
+                        it.next();
                         end = j + d.len_utf8();
                         word.push(d);
                     }
-                    None => word.push('\\'),
+                    // Anything else keeps the backslash (Windows paths).
+                    _ => word.push('\\'),
                 },
                 _ => word.push(c),
             }

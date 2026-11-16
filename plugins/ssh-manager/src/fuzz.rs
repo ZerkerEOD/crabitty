@@ -61,19 +61,22 @@ pub fn config(bytes: &[u8]) {
         let mut d = doc.clone();
         if d.set_option(b.header, "HostName", &v("example.test")).is_ok() {
             let out = d.write();
-            // Lines before the block and after it are untouched.
+            // Lines before the block and after it are untouched (a BOM
+            // stays at the start of the file, wherever the first line is).
+            let nobom = |r: &[u8]| r.strip_prefix(crate::config::BOM).unwrap_or(r).to_vec();
             let start = b.header.unwrap_or(0);
             for i in 0..start {
-                assert_eq!(d.lines[i].raw, doc.lines[i].raw, "line {i} before the block");
+                assert_eq!(nobom(&d.lines[i].raw), nobom(&doc.lines[i].raw), "line {i} before the block");
             }
             let tail = doc.lines.len() - b.end;
             for k in 0..tail {
                 assert_eq!(
-                    d.lines[d.lines.len() - 1 - k].raw,
-                    doc.lines[doc.lines.len() - 1 - k].raw,
+                    nobom(&d.lines[d.lines.len() - 1 - k].raw),
+                    nobom(&doc.lines[doc.lines.len() - 1 - k].raw),
                     "line after the block"
                 );
             }
+            assert_eq!(d.has_bom(), doc.has_bom());
             let re = Document::parse(&out).expect("an edited file stays in bounds");
             assert_eq!(re.write(), out);
             let nb = re.blocks().into_iter().find(|x| x.header == b.header);

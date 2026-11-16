@@ -9,16 +9,22 @@ publisher = "Hermitty"
 license = "Apache-2.0"
 priority = "idle"
 activation = ["onStartupFinished", "onCommand:connect", "onCommand:hosts", "onView:hosts", "onUri:ssh"]
+# fs.read: the configuration and its includes, public keys and recorded
+# host keys (never private keys), and the agent sockets probed by path.
+# fs.write: the managed file, the main file (only the Include line, after
+# review), known_hosts (only `ssh-keygen -R` after confirmation), and new
+# keys under names no existing default key has.
 capabilities = [
-  "fs.read:~/.ssh/config,~/.ssh/config.d/*,~/.ssh/known_hosts,~/.ssh/*.pub",
-  "fs.write:~/.ssh/config.d/hermitty.conf,~/.ssh/config",
+  "fs.read:~/.ssh/config,~/.ssh/config.d/*,~/.ssh/known_hosts,~/.ssh/*.pub,~/.1password/agent.sock,~/.bitwarden-ssh-agent.sock",
+  "fs.write:~/.ssh/config.d/hermitty.conf,~/.ssh/config,~/.ssh/known_hosts,~/.ssh/id_ed25519_*,~/.ssh/id_ecdsa_sk_*",
   "process.spawn:ssh,ssh-keygen,ssh-add",
   "agent.sock",
-  "pane.open:ssh",
+  "pane.open:ssh,wsl",
   "profiles",
   "ui.panel",
   "ui.prompt",
   "ui.notify",
+  "ui.status",
 ]
 
 [entry]
@@ -27,7 +33,7 @@ windows = "bin/ssh-manager.exe"
 
 [[actions]]
 name = "connect"
-title = "SSH: Connect to Host"
+title = "SSH: Connect to…"
 argument = "optional"
 
 [[actions]]
@@ -35,13 +41,36 @@ name = "hosts"
 title = "SSH: Manage Hosts"
 
 [[actions]]
+name = "add-host"
+title = "SSH: Add Host"
+
+[[actions]]
 name = "new-key"
 title = "SSH: Generate Key"
+
+[[actions]]
+name = "agent-keys"
+title = "SSH: List Agent Keys"
+
+[[actions]]
+name = "check"
+title = "SSH: Check Connection"
+argument = "required"
+palette = false
+
+[[actions]]
+name = "reload"
+title = "SSH: Reload Configuration"
 
 [[menus]]
 location = "new_tab"
 action = "hosts"
 title = "SSH Hosts…"
+
+[[status]]
+id = "summary"
+title = "SSH hosts"
+side = "right"
 
 [[panels]]
 id = "hosts"
@@ -55,15 +84,37 @@ title = "Edit Host"
 id = "diff"
 title = "Review Changes"
 
+[[panels]]
+id = "key"
+title = "New SSH Key"
+
+[[panels]]
+id = "report"
+title = "SSH Report"
+
 [[settings]]
 key = "managed_file"
 type = "string"
 default = "\"~/.ssh/config.d/hermitty.conf\""
 title = "Managed file"
-description = "Hosts added here are written to this file, included from the top of ~/.ssh/config."
+description = "Hosts added here are written to this file, included from the top of ~/.ssh/config. It must be a file the plugin may write."
+
+[[settings]]
+key = "ssh_config_file"
+type = "string"
+default = "\"\""
+title = "Configuration file"
+description = "An absolute path passed to ssh with -F and read instead of ~/.ssh/config; empty for ssh's default. It must be a file the plugin may read."
 
 [[settings]]
 key = "identities_only"
 type = "bool"
 default = "true"
 title = "IdentitiesOnly for managed hosts"
+
+[[settings]]
+key = "wsl_distributions"
+type = "string"
+default = "\"\""
+title = "WSL distributions (Windows)"
+description = "distro:user pairs, comma-separated; each is a separate SSH environment with its own ~/.ssh."
