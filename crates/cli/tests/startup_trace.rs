@@ -5,6 +5,30 @@
 //! headless Wayland compositor (`cage`). Nothing opens on the user's
 //! session: `WAYLAND_DISPLAY`, `DISPLAY` and the compositor variables are
 //! removed. Skips, with a message, where the tools are missing.
+//!
+//! The environment is the same as the window smoke tests'
+//! (`shells/linux-gtk/tests/smoke.rs`), so a run does not depend on the
+//! host's desktop services:
+//! - no session bus: `DBUS_SESSION_BUS_ADDRESS` names a socket that does
+//!   not exist, so GIO neither reaches the user's bus (portals, the
+//!   accessibility bus) nor autolaunches one with `dbus-launch`;
+//! - `GTK_A11Y=test`: GTK's in-process accessibility backend (GTK's
+//!   documentation recommends it for test suites and CI). The AT-SPI
+//!   backend needs the `org.a11y.Bus` service, which CI images without
+//!   at-spi2-core lack (GTK warns "Unable to acquire the address of the
+//!   accessibility bus");
+//! - under cage the program runs without `DISPLAY`: cage starts Xwayland
+//!   lazily on the first X client, and Mesa's Vulkan device-select layer
+//!   (loaded when EGL tries zink on a machine without a DRM render node,
+//!   like the CI runner) connects to `DISPLAY`, which starts Xwayland and
+//!   waits for it: 0.2-0.4 s here, about 5 s on the CI runner;
+//! - output is read from both standard output and standard error:
+//!   Debian's and Ubuntu's `xvfb-run` run the program as `"$@" 2>&1`, Arch's
+//!   keeps the streams apart.
+//!
+//! `WLR_RENDERER=pixman` in the environment makes cage behave as on the
+//! CI runner (no render node for clients: Mesa logs "failed to get driver
+//! name for fd -1" and falls back to llvmpipe).
 
 #![cfg(target_os = "linux")]
 
@@ -39,8 +63,13 @@ static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 struct Out {
     status: Option<std::process::ExitStatus>,
     trace: String,
-    stderr: String,
+    /// Standard output and standard error, in that order (see the module
+    /// documentation: `xvfb-run` may merge them).
+    output: String,
 }
+
+/// A socket path that never exists: GIO fails to connect at once.
+const NO_SESSION_BUS: &str = "unix:path=/nonexistent/session-bus";
 
 fn run(name: &str, wrapper: &[&str], env: &[(&str, &str)], command: &[&str]) -> Out {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -58,7 +87,7 @@ fn run(name: &str, wrapper: &[&str], env: &[(&str, &str)], command: &[&str]) -> 
         .arg("-e")
         .args(command)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for k in [
         "WAYLAND_DISPLAY",
@@ -70,9 +99,13 @@ fn run(name: &str, wrapper: &[&str], env: &[(&str, &str)], command: &[&str]) -> 
         "GDK_BACKEND",
         "GSK_RENDERER",
         "GDK_DISABLE",
+        "GDK_DEBUG",
+        "XDG_SESSION_TYPE",
     ] {
         cmd.env_remove(k);
     }
+    cmd.env("DBUS_SESSION_BUS_ADDRESS", NO_SESSION_BUS)
+        .env("GTK_A11Y", "test");
     for (k, sub) in [
         ("HOME", "home"),
         ("XDG_CONFIG_HOME", "config"),
@@ -86,12 +119,15 @@ fn run(name: &str, wrapper: &[&str], env: &[(&str, &str)], command: &[&str]) -> 
         cmd.env(k, v);
     }
     let mut child = cmd.spawn().expect("spawn");
-    let mut err = child.stderr.take().expect("stderr");
-    let e = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = std::io::Read::read_to_string(&mut err, &mut s);
-        s
-    });
+    let read = |mut r: Box<dyn std::io::Read + Send>| {
+        std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = r.read_to_string(&mut s);
+            s
+        })
+    };
+    let o = read(Box::new(child.stdout.take().expect("stdout")));
+    let e = read(Box::new(child.stderr.take().expect("stderr")));
     let start = Instant::now();
     let status = loop {
         if let Some(s) = child.try_wait().expect("wait") {
@@ -106,15 +142,17 @@ fn run(name: &str, wrapper: &[&str], env: &[(&str, &str)], command: &[&str]) -> 
         }
         std::thread::sleep(Duration::from_millis(20));
     };
+    let (stdout, stderr) = (o.join().unwrap_or_default(), e.join().unwrap_or_default());
+    eprintln!(
+        "--- {name}: {status:?} after {:.2} s\n--- trace\n{}\n--- stdout\n{stdout}\n--- stderr\n{stderr}",
+        start.elapsed().as_secs_f64(),
+        std::fs::read_to_string(&trace).unwrap_or_default(),
+    );
     let out = Out {
         status,
         trace: std::fs::read_to_string(&trace).unwrap_or_default(),
-        stderr: e.join().unwrap_or_default(),
+        output: stdout + &stderr,
     };
-    eprintln!(
-        "--- {name}: {status:?}\n--- trace\n{}\n--- stderr\n{}",
-        out.trace, out.stderr
-    );
     let _ = std::fs::remove_dir_all(&dir);
     out
 }
@@ -184,7 +222,7 @@ fn check_trace(out: &Out) {
     before("first_content_submitted", "first_content_presented");
     assert!(out.trace.contains(r#""kind":"summary""#), "summary line");
     let warnings: Vec<_> = out
-        .stderr
+        .output
         .lines()
         .filter(|l| {
             (l.contains("-WARNING **") || l.contains("-CRITICAL **")) && !l.starts_with("00:")
@@ -194,7 +232,8 @@ fn check_trace(out: &Out) {
 }
 
 const XVFB: &[&str] = &["xvfb-run", "-a", "-s", "-screen 0 1280x800x24"];
-const CAGE: &[&str] = &["cage", "--"];
+/// The program runs without cage's `DISPLAY` (see the module documentation).
+const CAGE: &[&str] = &["cage", "--", "env", "-u", "DISPLAY"];
 const WAYLAND: &[(&str, &str)] = &[
     ("WLR_BACKENDS", "headless"),
     ("WLR_LIBINPUT_NO_DEVICES", "1"),
@@ -243,9 +282,9 @@ fn spawn_failure_exits_with_failure_under_xvfb() {
     );
     assert_eq!(out.status.and_then(|s| s.code()), Some(1));
     assert!(
-        out.stderr.contains("/nonexistent/program"),
-        "{}",
-        out.stderr
+        out.output.contains("/nonexistent/program"),
+        "the error names the program; output: {:?}",
+        out.output
     );
     assert!(
         marks(&out.trace)
