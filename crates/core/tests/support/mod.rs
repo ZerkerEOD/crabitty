@@ -1,0 +1,347 @@
+//! Shared helpers for the core's integration tests: a recording host, a
+//! waker that can be waited on, a recording pane source, a window over the
+//! generated test fonts, and a small PNG encoder for image goldens.
+
+#![allow(dead_code)]
+
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use hermitty_core::render::{GridGeometry, Image, Renderer, SurfaceSize};
+use hermitty_core::{
+    ClipboardKind, ClipboardToken, Host, Pane, PaneInput, PaneSource, PointerShape, PromptId,
+    TerminalWindow, Waker,
+};
+use hermitty_pty::{ExitStatus, WinSize};
+use hermitty_text::{FontConfig, FontSystem, Hinting, Scale};
+use hermitty_vt_core::config::EngineRole;
+use hermitty_vt_core::{Size, Terminal};
+
+/// Everything the window asked the host for.
+#[derive(Debug, Default)]
+pub struct RecordingHost {
+    pub redraws: u32,
+    pub wakes: Vec<Instant>,
+    pub titles: Vec<String>,
+    pub bells: u32,
+    pub clipboard: Vec<(ClipboardKind, String)>,
+    pub reads: Vec<(ClipboardKind, ClipboardToken)>,
+    pub prompts: Vec<PromptId>,
+    pub pointers: Vec<PointerShape>,
+    pub ime_areas: Vec<[u32; 4]>,
+    pub surface_requests: Vec<(u32, u32)>,
+    pub decorations: Vec<bool>,
+    pub closed: Option<Option<ExitStatus>>,
+    pub notifications: Vec<(String, String)>,
+}
+
+impl Host for RecordingHost {
+    fn request_redraw(&mut self) {
+        self.redraws += 1;
+    }
+    fn schedule_wake(&mut self, at: Instant) {
+        self.wakes.push(at);
+    }
+    fn set_title(&mut self, title: &str) {
+        self.titles.push(title.to_owned());
+    }
+    fn bell(&mut self) {
+        self.bells += 1;
+    }
+    fn set_clipboard(&mut self, kind: ClipboardKind, text: String) {
+        self.clipboard.push((kind, text));
+    }
+    fn read_clipboard(&mut self, kind: ClipboardKind, token: ClipboardToken) {
+        self.reads.push((kind, token));
+    }
+    fn ask_clipboard_read(&mut self, id: PromptId) {
+        self.prompts.push(id);
+    }
+    fn set_pointer(&mut self, shape: PointerShape) {
+        self.pointers.push(shape);
+    }
+    fn set_ime_cursor_area(&mut self, rect: [u32; 4]) {
+        self.ime_areas.push(rect);
+    }
+    fn request_surface_size(&mut self, width: u32, height: u32) {
+        self.surface_requests.push((width, height));
+    }
+    fn set_decorations(&mut self, visible: bool) {
+        self.decorations.push(visible);
+    }
+    fn close(&mut self, status: Option<ExitStatus>) {
+        self.closed = Some(status);
+    }
+    fn notify(&mut self, title: &str, body: &str) {
+        self.notifications.push((title.into(), body.into()));
+    }
+}
+
+/// A waker whose wakes can be awaited.
+#[derive(Debug, Default)]
+pub struct TestWaker {
+    count: Mutex<u64>,
+    cv: Condvar,
+}
+
+impl Waker for TestWaker {
+    fn wake(&self) {
+        *self.count.lock().unwrap() += 1;
+        self.cv.notify_all();
+    }
+}
+
+impl TestWaker {
+    pub fn count(&self) -> u64 {
+        *self.count.lock().unwrap()
+    }
+
+    /// Waits until the wake count exceeds `seen`, or `timeout`.
+    pub fn wait_past(&self, seen: u64, timeout: Duration) -> u64 {
+        let g = self.count.lock().unwrap();
+        let (g, _) = self.cv.wait_timeout_while(g, timeout, |c| *c <= seen).unwrap();
+        *g
+    }
+}
+
+/// A pane source that records what the window writes.
+#[derive(Debug, Default)]
+pub struct Sink {
+    pub written: Mutex<Vec<u8>>,
+    pub sizes: Mutex<Vec<WinSize>>,
+    pub terminated: Mutex<bool>,
+}
+
+impl PaneSource for Sink {
+    fn write(&self, bytes: Vec<u8>) {
+        self.written.lock().unwrap().extend(bytes);
+    }
+    fn resize(&self, size: WinSize) {
+        self.sizes.lock().unwrap().push(size);
+    }
+    fn terminate(&self) {
+        *self.terminated.lock().unwrap() = true;
+    }
+    fn engine_role(&self) -> EngineRole {
+        EngineRole::Owner
+    }
+}
+
+impl Sink {
+    pub fn take(&self) -> Vec<u8> {
+        std::mem::take(&mut *self.written.lock().unwrap())
+    }
+}
+
+/// TestMono 12 pt at scale 1: a 10 × 16 cell.
+pub fn font_config() -> FontConfig {
+    FontConfig {
+        families: vec!["TestMono".into()],
+        size_pt: 12.0,
+        hinting: Hinting::None,
+        ..FontConfig::default()
+    }
+}
+
+/// Config matching [`font_config`].
+pub fn config() -> hermitty_config::Config {
+    let mut c = hermitty_config::Config::default();
+    c.font.family = vec!["TestMono".into()];
+    c.font.size = 12.0;
+    c.font.hinting = hermitty_config::model::Hinting::None;
+    c.cursor.blink = false;
+    c
+}
+
+pub fn fonts() -> FontSystem {
+    FontSystem::new(
+        &font_config(),
+        Scale(1.0),
+        Some(&hermitty_text::test_fonts::mono_record()),
+    )
+    .expect("test font loads")
+}
+
+/// The surface that holds exactly `size` with `config`'s padding.
+pub fn surface_for(size: Size, config: &hermitty_config::Config) -> SurfaceSize {
+    let f = fonts();
+    let (w, h) = GridGeometry::surface_for(size, &f.metrics(), config.window.padding, Scale(1.0));
+    SurfaceSize {
+        width: w,
+        height: h,
+        scale: Scale(1.0),
+    }
+}
+
+/// A window over a recording source, the engine `cols` × `rows`.
+pub struct Harness {
+    pub window: TerminalWindow,
+    pub input: PaneInput,
+    pub sink: Arc<Sink>,
+    pub waker: Arc<TestWaker>,
+    pub host: RecordingHost,
+    pub backend: hermitty_core::render::SoftBackend,
+}
+
+impl Harness {
+    pub fn new(cols: u16, rows: u16) -> Self {
+        Self::with_config(cols, rows, config())
+    }
+
+    pub fn with_config(cols: u16, rows: u16, config: hermitty_config::Config) -> Self {
+        let size = Size::new(cols, rows);
+        let engine = hermitty_core::apply::engine_config(&config, size);
+        let sink = Arc::new(Sink::default());
+        let waker = Arc::new(TestWaker::default());
+        let (pane, input) = Pane::from_source(Terminal::new(engine), sink.clone(), waker.clone());
+        let renderer = Renderer::new(
+            fonts(),
+            hermitty_core::apply::render_options(&config),
+            surface_for(size, &config),
+        );
+        let mut window = TerminalWindow::new(config, pane, renderer);
+        window.disable_discovery();
+        Self {
+            window,
+            input,
+            sink,
+            waker,
+            host: RecordingHost::default(),
+            backend: hermitty_core::render::SoftBackend::new(),
+        }
+    }
+
+    /// Feeds program output and lets the window handle the wake.
+    pub fn output(&mut self, bytes: &[u8]) {
+        self.input.feed(bytes);
+        self.wake();
+    }
+
+    pub fn wake(&mut self) {
+        self.window.on_wake(&mut self.host, Instant::now());
+    }
+
+    pub fn send(&mut self, ev: hermitty_core::InputEvent) {
+        self.window.handle_input(&mut self.host, ev);
+    }
+
+    pub fn written(&self) -> Vec<u8> {
+        self.sink.take()
+    }
+
+    /// Renders through the soft backend.
+    pub fn render(&mut self) -> Image {
+        let mut img = Image::new(1, 1);
+        self.window
+            .render(&mut self.backend, &mut img, Instant::now())
+            .expect("soft backend draws");
+        img
+    }
+
+    pub fn row_text(&self, row: u16) -> String {
+        let t = self.window.pane().lock();
+        t.grid()
+            .active_row(row)
+            .map(|r| r.text().trim_end().to_owned())
+            .unwrap_or_default()
+    }
+
+    /// The pixel position of the centre of a cell.
+    pub fn cell_center(&self, col: u16, row: u16) -> (f64, f64) {
+        let r = self.window.geometry().cell_rect(col, row);
+        (
+            f64::from(r[0]) + f64::from(r[2]) / 2.0 - 1.0,
+            f64::from(r[1]) + f64::from(r[3]) / 2.0,
+        )
+    }
+}
+
+// ------------------------------------------------------------------- PNG
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for &d in data {
+        a = (a + u32::from(d)) % 65521;
+        b = (b + a) % 65521;
+    }
+    (b << 16) | a
+}
+
+/// Encodes an RGBA image as a PNG with stored (uncompressed) deflate
+/// blocks: byte-exact and deterministic, which is all goldens need.
+pub fn encode_png(img: &Image) -> Vec<u8> {
+    let mut raw = Vec::with_capacity((img.width * img.height * 4 + img.height) as usize);
+    for y in 0..img.height {
+        raw.push(0);
+        let s = (y * img.width * 4) as usize;
+        raw.extend_from_slice(&img.pixels[s..s + (img.width * 4) as usize]);
+    }
+    let mut z = vec![0x78, 0x01];
+    let mut chunks = raw.chunks(65535).peekable();
+    if chunks.peek().is_none() {
+        z.extend([1, 0, 0, 0xff, 0xff]);
+    }
+    while let Some(c) = chunks.next() {
+        z.push(u8::from(chunks.peek().is_none()));
+        let len = c.len() as u16;
+        z.extend(len.to_le_bytes());
+        z.extend((!len).to_le_bytes());
+        z.extend_from_slice(c);
+    }
+    z.extend(adler32(&raw).to_be_bytes());
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |kind: &[u8; 4], data: &[u8]| {
+        out.extend((data.len() as u32).to_be_bytes());
+        let mut c = kind.to_vec();
+        c.extend_from_slice(data);
+        out.extend_from_slice(&c);
+        out.extend(crc32(&c).to_be_bytes());
+    };
+    let mut ihdr = Vec::new();
+    ihdr.extend(img.width.to_be_bytes());
+    ihdr.extend(img.height.to_be_bytes());
+    ihdr.extend([8, 6, 0, 0, 0]);
+    chunk(b"IHDR", &ihdr);
+    chunk(b"IDAT", &z);
+    chunk(b"IEND", &[]);
+    out
+}
+
+/// Compares `img` with the golden `name` under `tests/goldens/`
+/// (`CORE_BLESS=1` rewrites it). On a mismatch the actual image is written
+/// next to the target directory for inspection.
+pub fn check_golden(name: &str, img: &Image) {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/goldens");
+    let path = dir.join(format!("{name}.png"));
+    let png = encode_png(img);
+    if std::env::var_os("CORE_BLESS").is_some() {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, &png).unwrap();
+        return;
+    }
+    let expected = std::fs::read(&path)
+        .unwrap_or_else(|e| panic!("{}: {e} (CORE_BLESS=1 creates it)", path.display()));
+    if expected != png {
+        let out = std::env::temp_dir().join(format!("{name}.actual.png"));
+        let _ = std::fs::write(&out, &png);
+        panic!(
+            "image golden {name} differs; actual written to {}",
+            out.display()
+        );
+    }
+}
