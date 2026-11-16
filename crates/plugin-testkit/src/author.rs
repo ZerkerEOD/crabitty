@@ -31,8 +31,8 @@ fn once(
     project: &Path,
     build: impl FnOnce() -> Result<PathBuf, String>,
 ) -> Result<PathBuf, String> {
-    static BUILT: Mutex<Option<HashMap<(String, PathBuf), Result<PathBuf, String>>>> =
-        Mutex::new(None);
+    type Builds = HashMap<(String, PathBuf), Result<PathBuf, String>>;
+    static BUILT: Mutex<Option<Builds>> = Mutex::new(None);
     let mut built = BUILT.lock().unwrap_or_else(|e| e.into_inner());
     let key = (kind.to_owned(), project.to_path_buf());
     if let Some(r) = built.get_or_insert_default().get(&key) {
