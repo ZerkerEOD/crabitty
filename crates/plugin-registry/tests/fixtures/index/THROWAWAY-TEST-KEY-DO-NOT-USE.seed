@@ -1,0 +1,5 @@
+# THROWAWAY TEST KEY for the registry fixtures. Never sign anything real with it.
+# Ed25519 seed (hex) and minisign key id (hex):
+seed=5448524f57415741592d52454749535452592d544553542d4b45592d30303031
+key_id=544553544b455931
+# base64 of the same seed: VEhST1dBV0FZLVJFR0lTVFJZLVRFU1QtS0VZLTAwMDE=
