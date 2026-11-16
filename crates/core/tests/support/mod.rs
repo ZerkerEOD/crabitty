@@ -45,6 +45,16 @@ pub struct RecordingHost {
     pub progress: Vec<Option<TabProgress>>,
     pub window_ops: Vec<&'static str>,
     pub resizes: Vec<Edge>,
+    /// `show_notification` calls (the default would forward to `notify`).
+    pub shown: Vec<hermitty_core::notify::DesktopNotification>,
+    pub opened: Vec<String>,
+    pub revealed: Vec<std::path::PathBuf>,
+    pub opened_files: Vec<std::path::PathBuf>,
+    pub picks: Vec<(ClipboardToken, hermitty_core::FilePurpose)>,
+    /// What `move_tab_to_new_window` does: keep the tab (`true`) or give
+    /// it back.
+    pub take_tabs: bool,
+    pub moved_tabs: Vec<hermitty_core::DetachedTab>,
 }
 
 impl Host for RecordingHost {
@@ -120,6 +130,34 @@ impl Host for RecordingHost {
     }
     fn show_window_menu(&mut self, _x: f64, _y: f64) {
         self.window_ops.push("window_menu");
+    }
+    fn show_notification(&mut self, n: &hermitty_core::notify::DesktopNotification) {
+        self.notifications.push((n.title.clone(), n.body.clone()));
+        self.shown.push(n.clone());
+    }
+    fn open_uri(&mut self, uri: &str) {
+        self.opened.push(uri.to_owned());
+    }
+    fn reveal_path(&mut self, path: &std::path::Path) {
+        self.revealed.push(path.to_owned());
+    }
+    fn open_file(&mut self, path: &std::path::Path) -> bool {
+        self.opened_files.push(path.to_owned());
+        true
+    }
+    fn pick_file(&mut self, token: ClipboardToken, purpose: hermitty_core::FilePurpose) {
+        self.picks.push((token, purpose));
+    }
+    fn move_tab_to_new_window(
+        &mut self,
+        tab: hermitty_core::DetachedTab,
+    ) -> Result<(), hermitty_core::DetachedTab> {
+        if self.take_tabs {
+            self.moved_tabs.push(tab);
+            Ok(())
+        } else {
+            Err(tab)
+        }
     }
 }
 

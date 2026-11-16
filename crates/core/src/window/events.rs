@@ -19,13 +19,14 @@ use crate::chrome::TabProgress;
 use crate::instance::CommandRecord;
 use crate::keybind::Keymap;
 use crate::layout::PaneId;
+use crate::notify::Trigger;
 use crate::osc52::{self, ReadAction};
 use crate::startup::banner_text;
-use crate::{Host, PaneEvent, PointerShape, apply, trace};
+use crate::{Host, PaneEvent, PointerShape, ProgramPointer, apply, trace};
 
 impl TerminalWindow {
     /// Panes drawn in the current frame.
-    fn visible_panes(&self) -> Vec<PaneId> {
+    pub(super) fn visible_panes(&self) -> Vec<PaneId> {
         if self.single_view() {
             vec![self.focused_pane()]
         } else {
@@ -56,11 +57,15 @@ impl TerminalWindow {
                 redraw |= self.pane_event(host, id, ev, now);
             }
         }
+        redraw |= self.search_wake(host, now);
         redraw |= self.track_activity(now);
-        if let Some(service) = self.background.service.clone() {
-            for ev in service.take() {
+        if !self.background.managed {
+            for ev in self.process.config().take() {
                 self.config_reloaded(host, ev);
             }
+        }
+        if self.themes_wake() && self.palette.is_some() {
+            redraw = true;
         }
         if let Some(d) = self.background.discovery.as_mut() {
             match d.try_take() {
@@ -77,6 +82,7 @@ impl TerminalWindow {
                 None => host.schedule_wake(now + DISCOVERY_POLL),
             }
         }
+        redraw |= self.fallback_wake(host, now);
         if let Some(b) = &self.banner
             && let Some(until) = b.until
         {
@@ -221,14 +227,19 @@ impl TerminalWindow {
         match e {
             Event::Bell => {
                 host.bell();
+                let mut changed = false;
                 // The tab's marker, until the tab is selected (spec 3.7).
                 if let Some(i) = self.tab_index_of_pane(id)
                     && i != self.active
                     && !self.tabs[i].bell
                 {
                     self.tabs[i].bell = true;
-                    return strip;
+                    changed = strip;
                 }
+                if self.config.notifications.bell {
+                    changed |= self.notify_trigger(host, id, Trigger::Bell, now);
+                }
+                return changed;
             }
             Event::TitleChanged => {
                 let title = strip_controls(st.pane.lock().title());
@@ -255,7 +266,9 @@ impl TerminalWindow {
                     ReadAction::Ask(kind) => self.ask_clipboard(host, id, req, kind),
                 }
             }
-            Event::Notification { title, body, .. } => host.notify(&title, &body),
+            Event::Notification { title, body, .. } => {
+                return self.notify_trigger(host, id, Trigger::Program { title, body }, now);
+            }
             Event::SizeChanged { cols, rows } => {
                 if self.single_view() {
                     let m = self.renderer.metrics();
@@ -298,7 +311,13 @@ impl TerminalWindow {
             }
             Event::PromptMark {
                 kind, exit_code, ..
-            } => self.prompt_mark(id, kind, exit_code, now),
+            } => {
+                let trigger = st.clock.mark(kind, exit_code, now);
+                self.prompt_mark(id, kind, exit_code, now);
+                if let Some(t) = trigger {
+                    return self.notify_trigger(host, id, t, now);
+                }
+            }
             Event::Progress { state, percent } => {
                 let p = percent.unwrap_or(0).min(100);
                 st.progress = match state {
@@ -317,9 +336,20 @@ impl TerminalWindow {
                 }
                 return strip;
             }
-            // OSC 22 pointer shapes need `PointerShape` names the host
-            // interface does not have yet (package report).
-            Event::IconTitleChanged | Event::PointerShape(_) => {}
+            Event::PointerShape(name) => {
+                st.program_pointer = ProgramPointer::from_css(&name.0);
+                if id == self.focused_pane()
+                    && self.pointer != PointerShape::Hidden
+                    && self.link.pane == Some(id)
+                {
+                    let want = self.pointer_for_modes(id);
+                    if want != self.pointer {
+                        self.pointer = want;
+                        host.set_pointer(want);
+                    }
+                }
+            }
+            Event::IconTitleChanged => {}
         }
         false
     }
@@ -368,6 +398,10 @@ impl TerminalWindow {
         }
     }
 
+    fn palette_previewing(&self) -> bool {
+        self.palette.as_ref().is_some_and(|p| p.previewing)
+    }
+
     /// Applies a config reload: live changes now, `new-surface` changes are
     /// stored for the next pane, rejected loads show the banner (renderer
     /// spec section 11.4). The banner of an earlier rejected load clears on
@@ -400,15 +434,20 @@ impl TerminalWindow {
                 if live.contains(&Section::Font) {
                     self.apply_fonts(host);
                 }
-                if live.contains(&Section::Colors) {
-                    let colors = apply::default_colors(&self.config);
-                    for st in self.panes.values() {
-                        st.with_term(|t| t.set_default_colors(colors.clone()));
+                if live.contains(&Section::Colors) || self.palette_previewing() {
+                    // Each pane its own colours (a profile's theme); a
+                    // theme preview ends.
+                    let c = self.config.clone();
+                    self.apply_colors_of(&c, false);
+                    if let Some(p) = self.palette.as_mut() {
+                        p.previewing = false;
                     }
                 }
                 if live.contains(&Section::Colors) || live.contains(&Section::Window) {
                     self.renderer
                         .set_options(apply::render_options(&self.config));
+                    self.renderer
+                        .set_highlight_colors(apply::highlight_colors(&self.config));
                     self.sync_grid();
                 }
                 if old.window.decorations != self.config.window.decorations {
@@ -416,10 +455,16 @@ impl TerminalWindow {
                         self.config.window.decorations == hermitty_config::model::Decorations::Auto,
                     );
                 }
+                // Profiles may have changed; the theme directory may have.
+                self.refresh_dynamic();
+                if self.background.started {
+                    self.list_themes();
+                }
                 if live.contains(&Section::Keybinds) {
-                    let (keymap, errors) = Keymap::build(&self.config.keybinds);
+                    let (keymap, warnings) =
+                        Keymap::build_checked(&self.config.keybinds, &self.registry);
                     self.keymap = keymap;
-                    if let Some(e) = errors.first() {
+                    if let Some(e) = warnings.first() {
                         self.show_banner(e.to_string(), BannerKind::Warning);
                     }
                 }

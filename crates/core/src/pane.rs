@@ -89,8 +89,9 @@ pub trait PaneSource: Send + Sync {
     /// [`process_id`](Self::process_id): on Linux the terminal's
     /// foreground process group (`tpgid` in `/proc/<pid>/stat`, which is
     /// what `tcgetpgrp` on the master returns) differs from the shell's
-    /// process group. Elsewhere: `None` (Windows: see the window package
-    /// report; unverified).
+    /// process group. On Windows the shell has a descendant process (a
+    /// Toolhelp snapshot, `hermitty_pty::has_child_processes`). Elsewhere:
+    /// `None`.
     fn program_running(&self) -> Option<bool> {
         self.process_id().and_then(proc_info::program_running)
     }
@@ -127,7 +128,14 @@ pub(crate) mod proc_info {
         Some(tpgid > 0 && tpgid != pgrp)
     }
 
-    #[cfg(not(target_os = "linux"))]
+    /// Windows: the shell has a descendant process (a Toolhelp snapshot in
+    /// the pty crate; type-checked here, verified on Windows CI).
+    #[cfg(windows)]
+    pub fn program_running(pid: u32) -> Option<bool> {
+        hermitty_pty::has_child_processes(pid)
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
     pub fn program_running(_pid: u32) -> Option<bool> {
         None
     }
@@ -316,6 +324,18 @@ pub struct Pane {
     events: Receiver<PaneEvent>,
     shared: Arc<Shared>,
     waker: Arc<dyn Waker>,
+    relay: Arc<RelayWaker>,
+}
+
+/// Forwards wakes to a waker that can be replaced (a tab moved to another
+/// window wakes that window from then on).
+struct RelayWaker(Mutex<Arc<dyn Waker>>);
+
+impl Waker for RelayWaker {
+    fn wake(&self) {
+        let w = lock(&self.0).clone();
+        w.wake();
+    }
 }
 
 impl std::fmt::Debug for Pane {
@@ -539,6 +559,8 @@ impl Pane {
         waker: Arc<dyn Waker>,
         replies: Box<dyn FnMut(Vec<u8>) + Send>,
     ) -> (Self, PaneInput) {
+        let relay = Arc::new(RelayWaker(Mutex::new(waker)));
+        let waker: Arc<dyn Waker> = relay.clone();
         let terminal = Arc::new(Mutex::new(terminal));
         let (etx, erx) = mpsc::channel();
         let input = PaneInput {
@@ -558,6 +580,7 @@ impl Pane {
                 events: erx,
                 shared,
                 waker,
+                relay,
             },
             input,
         )
@@ -624,6 +647,15 @@ impl Pane {
     /// The waker the pane wakes the UI thread with.
     pub fn waker(&self) -> &Arc<dyn Waker> {
         &self.waker
+    }
+
+    /// Sends the pane's wakes (output, events, exit, search results) to
+    /// `waker` from now on, and wakes it once (a tab moved to another
+    /// window).
+    pub fn set_waker(&self, waker: Arc<dyn Waker>) {
+        *lock(&self.relay.0) = waker;
+        self.shared.wake_pending.store(false, Ordering::Release);
+        self.waker.wake();
     }
 
     /// The source's role.

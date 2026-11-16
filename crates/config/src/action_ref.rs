@@ -43,6 +43,8 @@ pub const BUILTIN_ACTION_IDS: &[&str] = &[
     "move_tab_right",
     "rename_tab",
     "duplicate_tab",
+    "close_other_tabs",
+    "move_tab_to_new_window",
     "split_right",
     "split_down",
     "close_pane",

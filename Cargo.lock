@@ -1110,6 +1110,7 @@ dependencies = [
  "hermitty-render",
  "hermitty-render-wgpu",
  "hermitty-text",
+ "hermitty-theme",
  "hermitty-vt-core",
  "postcard",
  "regex",

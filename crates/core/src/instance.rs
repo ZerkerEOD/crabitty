@@ -85,9 +85,8 @@ pub type PaneSpawner = Box<dyn FnMut(&PaneRequest) -> Result<crate::Pane, crate:
 #[derive(Clone, Debug, Default)]
 pub struct Instance {
     windows: Vec<WindowId>,
-    config: ConfigService,
+    process: ProcessState,
     commands: Arc<CommandLog>,
-    limiter: crate::notify::RateLimiter,
 }
 
 impl Instance {
@@ -101,6 +100,40 @@ impl Instance {
         let id = WindowId::next();
         self.windows.push(id);
         id
+    }
+
+    /// Registers `window` and connects it to the process: its id, the
+    /// command log and the per-process state (config service, notification
+    /// limiter and activations, recent actions, theme list). Call before
+    /// the window's first frame.
+    pub fn attach(&mut self, window: &mut crate::TerminalWindow) -> WindowId {
+        let id = self.add_window();
+        window.attach_to_instance(id, self.command_log());
+        window.share_process_state(self.process.clone());
+        id
+    }
+
+    /// The state the windows of this process share.
+    pub fn process_state(&self) -> &ProcessState {
+        &self.process
+    }
+
+    /// The system appearance (portal `color-scheme`, Windows
+    /// `AppsUseLightTheme`), after the first frame and on every change
+    /// (daily-driver spec 9.5): reloads the configuration when a `theme =
+    /// { dark, light }` choice depends on it, and records it in the startup
+    /// cache for the next start.
+    pub fn set_prefers_dark(&self, prefers_dark: Option<bool>) {
+        self.process.config().set_prefers_dark(prefers_dark);
+    }
+
+    /// The window, tab and pane a clicked desktop notification is about
+    /// (the shell then calls that window's `notification_clicked`).
+    pub fn resolve_notification(
+        &self,
+        id: crate::notify::NotificationId,
+    ) -> Option<(WindowId, TabId, PaneId)> {
+        self.process.resolve_notification(id)
     }
 
     /// A window got focus.
@@ -137,13 +170,13 @@ impl Instance {
         faces: [Option<cache::CachedFace>; 4],
         waker: Arc<dyn Waker>,
     ) -> Result<(), String> {
-        self.config.start(info, config, faces, waker)
+        self.process.config().start(info, config, faces, waker)
     }
 
     /// Reload events since the last call, in order. The shell hands each
     /// one to every window's `config_reloaded`.
     pub fn take_reloads(&self) -> Vec<ReloadEvent> {
-        self.config.take()
+        self.process.config().take()
     }
 
     /// The command log shared by every window of the process.
@@ -151,14 +184,142 @@ impl Instance {
         self.commands.clone()
     }
 
-    /// The process's notification rate limiter (spec section 11.3).
-    pub fn limiter_mut(&mut self) -> &mut crate::notify::RateLimiter {
-        &mut self.limiter
+    /// Runs `f` with the process's notification rate limiter (spec section
+    /// 11.3).
+    pub fn with_limiter<R>(&self, f: impl FnOnce(&mut crate::notify::RateLimiter) -> R) -> R {
+        self.process.with(|u| f(&mut u.limiter))
     }
 
     /// Stops the watcher (process exit).
     pub fn shutdown(&mut self) {
-        self.config.stop();
+        self.process.config().stop();
+    }
+}
+
+// --------------------------------------------------------- process state
+
+/// What every window of a process shares (spec section 3.1): the config
+/// service, the notification rate limiter and the map of shown
+/// notifications, the most-recently-run actions of the palette and the
+/// theme list. Cheap to clone (one `Arc`). A window that is not attached
+/// to an [`Instance`] has its own.
+#[derive(Clone, Default)]
+pub struct ProcessState {
+    inner: Arc<ProcessInner>,
+}
+
+#[derive(Default)]
+struct ProcessInner {
+    config: ConfigService,
+    ui: Mutex<ProcessUi>,
+}
+
+/// The mutable part of [`ProcessState`], used on the UI thread.
+#[derive(Debug, Default)]
+pub(crate) struct ProcessUi {
+    pub(crate) limiter: crate::notify::RateLimiter,
+    pub(crate) activations: crate::notify::Activations,
+    pub(crate) recent: crate::action::RecentActions,
+    /// The theme list (`Sources::list_themes`), once listed.
+    pub(crate) themes: Option<Arc<Vec<ThemeInfo>>>,
+    /// Bumped whenever `themes` changes.
+    pub(crate) themes_generation: u64,
+    /// A listing is running.
+    pub(crate) listing: bool,
+}
+
+/// One theme of the list, for the palette and menus.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThemeInfo {
+    /// The name for `theme = "..."` and `set_theme:NAME`.
+    pub name: String,
+    /// The title.
+    pub title: String,
+    /// A light theme.
+    pub light: bool,
+    /// A user theme (from the theme directory).
+    pub user: bool,
+}
+
+impl std::fmt::Debug for ProcessState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProcessState")
+            .field("config", &self.inner.config)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProcessState {
+    /// A fresh state (a window on its own).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The process's config service.
+    pub fn config(&self) -> &ConfigService {
+        &self.inner.config
+    }
+
+    pub(crate) fn with<R>(&self, f: impl FnOnce(&mut ProcessUi) -> R) -> R {
+        f(&mut lock(&self.inner.ui))
+    }
+
+    /// The window, tab and pane of a shown notification.
+    pub fn resolve_notification(
+        &self,
+        id: crate::notify::NotificationId,
+    ) -> Option<(WindowId, TabId, PaneId)> {
+        self.with(|u| u.activations.resolve(id))
+    }
+
+    /// Most recently run actions, most recent first.
+    pub fn recent_actions(&self) -> Vec<hermitty_config::ActionRef> {
+        self.with(|u| u.recent.as_slice().to_vec())
+    }
+
+    /// The listed themes, once listed.
+    pub fn themes(&self) -> Option<Arc<Vec<ThemeInfo>>> {
+        self.with(|u| u.themes.clone())
+    }
+
+    pub(crate) fn themes_generation(&self) -> u64 {
+        self.with(|u| u.themes_generation)
+    }
+
+    /// Lists the themes of `sources` on a thread (spec 9: bundled and
+    /// user themes), marks `themes_listed`, stores the list and wakes
+    /// `waker`. Does nothing while a listing runs.
+    pub(crate) fn list_themes(&self, sources: Sources, waker: Arc<dyn Waker>) {
+        if self.with(|u| std::mem::replace(&mut u.listing, true)) {
+            return;
+        }
+        let me = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("theme-list".into())
+            .spawn(move || {
+                let list: Vec<ThemeInfo> = sources
+                    .list_themes()
+                    .into_iter()
+                    .map(|l| ThemeInfo {
+                        light: l.variant == hermitty_theme::Variant::Light,
+                        user: l.origin == hermitty_theme::Origin::User,
+                        name: l.name,
+                        title: l.title,
+                    })
+                    .collect();
+                trace::mark_once("themes_listed");
+                me.with(|u| {
+                    u.listing = false;
+                    if u.themes.as_deref() != Some(&list) {
+                        u.themes = Some(Arc::new(list));
+                        u.themes_generation += 1;
+                    }
+                });
+                waker.wake();
+            });
+        if spawned.is_err() {
+            self.with(|u| u.listing = false);
+        }
     }
 }
 
@@ -204,6 +365,27 @@ struct ServiceInner {
     started: bool,
     watcher: Option<hermitty_config::Watcher>,
     channel: Option<(Sender<ReloadEvent>, Receiver<ReloadEvent>)>,
+    /// The sources in force, with the runtime theme override in
+    /// `overrides`.
+    sources: Option<Sources>,
+    /// The command-line overrides the process started with.
+    base_overrides: Vec<String>,
+    /// `set_theme`'s choice, kept above the files until the process ends.
+    theme: Option<String>,
+    cache_path: Option<PathBuf>,
+    faces: [Option<cache::CachedFace>; 4],
+}
+
+impl ServiceInner {
+    fn overrides(&self) -> Vec<String> {
+        let mut o = self.base_overrides.clone();
+        if let Some(t) = &self.theme {
+            // Valid theme names are lower-case words joined by `-`, so the
+            // value needs no escaping.
+            o.push(format!("theme=\"{t}\""));
+        }
+        o
+    }
 }
 
 impl std::fmt::Debug for ConfigService {
@@ -227,6 +409,91 @@ impl ConfigService {
         i.channel.get_or_insert_with(mpsc::channel).0.clone()
     }
 
+    /// Records where the configuration comes from before the service
+    /// starts (theme previews and `set_theme` before the first frame).
+    /// Later calls do nothing.
+    pub fn know_sources(&self, sources: &Sources) {
+        let mut i = lock(&self.inner);
+        if i.sources.is_none() {
+            i.base_overrides = sources.overrides.clone();
+            let mut s = sources.clone();
+            s.overrides = i.overrides();
+            i.sources = Some(s);
+        }
+    }
+
+    /// The sources in force (with the runtime theme choice), once known.
+    pub fn sources(&self) -> Option<Sources> {
+        lock(&self.inner).sources.clone()
+    }
+
+    /// The runtime theme choice (`set_theme`), if any.
+    pub fn theme(&self) -> Option<String> {
+        lock(&self.inner).theme.clone()
+    }
+
+    /// `set_theme:NAME` for the whole process: the theme is put above the
+    /// files (as a command-line override, so explicit `[colors]` keys in
+    /// the files still win, spec 9.2) and survives later reloads until the
+    /// process ends; `None` returns to the files' choice. Returns `true`
+    /// when the running watcher reloads (the result arrives as a reload
+    /// event); `false` when there is no watcher and the caller applies the
+    /// change itself.
+    pub fn set_theme(&self, name: Option<String>) -> bool {
+        let mut i = lock(&self.inner);
+        i.theme = name;
+        let overrides = i.overrides();
+        if let Some(s) = i.sources.as_mut() {
+            s.overrides = overrides.clone();
+        }
+        match &i.watcher {
+            Some(w) => {
+                w.set_overrides(overrides);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The system appearance changed or became known (spec 9.5): the
+    /// watcher reloads when it differs, and the startup cache records it
+    /// (with the configuration it resolves to) for the next start. Before
+    /// the service starts, the value is kept for the start.
+    pub fn set_prefers_dark(&self, prefers_dark: Option<bool>) {
+        let mut i = lock(&self.inner);
+        let Some(s) = i.sources.as_mut() else {
+            return;
+        };
+        if s.prefers_dark == prefers_dark {
+            return;
+        }
+        s.prefers_dark = prefers_dark;
+        let mut sources = s.clone();
+        if let Some(w) = &i.watcher {
+            w.set_prefers_dark(prefers_dark);
+        }
+        if !i.started {
+            return;
+        }
+        // Record the new value for the next start, without the runtime
+        // theme choice (the files' configuration).
+        let Some(path) = i.cache_path.clone() else {
+            return;
+        };
+        sources.overrides = i.base_overrides.clone();
+        let faces = i.faces.clone();
+        let _ = std::thread::Builder::new()
+            .name("cache-store".into())
+            .spawn(move || {
+                if let Ok(loaded) = hermitty_config::load(&sources) {
+                    let mut c =
+                        cache::StartupCache::new(sources.fingerprint(), loaded.config, faces);
+                    c.prefers_dark = sources.prefers_dark;
+                    let _ = cache::store(&path, &c);
+                }
+            });
+    }
+
     /// Spawns the watcher (marks `config_watch_started`) and the cache
     /// verifier, once. A watcher that cannot start is reported as the
     /// error text (the window shows it as a warning banner); the verifier
@@ -238,14 +505,26 @@ impl ConfigService {
         faces: [Option<cache::CachedFace>; 4],
         waker: Arc<dyn Waker>,
     ) -> Result<(), String> {
-        if std::mem::replace(&mut lock(&self.inner).started, true) {
-            return Ok(());
+        self.know_sources(&info.sources);
+        let mut info = info;
+        {
+            let mut i = lock(&self.inner);
+            if std::mem::replace(&mut i.started, true) {
+                return Ok(());
+            }
+            i.cache_path = info.cache_path.clone();
+            i.faces = faces.clone();
+            // The appearance may have been reported before the start.
+            if let Some(s) = &i.sources {
+                info.sources.prefers_dark = s.prefers_dark;
+            }
         }
+        let watched = self.sources().unwrap_or_else(|| info.sources.clone());
         let tx = self.sender();
         let w = waker.clone();
         let watch_tx = tx.clone();
         let result = match hermitty_config::Watcher::spawn(
-            info.sources.clone(),
+            watched,
             current.clone(),
             Box::new(move |ev| {
                 let _ = watch_tx.send(ev);
@@ -307,10 +586,9 @@ fn verify_and_store(
             if !(same && info.from_cache)
                 && let Some(path) = &info.cache_path
             {
-                let _ = cache::store(
-                    path,
-                    &cache::StartupCache::new(fingerprint, loaded.config, faces),
-                );
+                let mut c = cache::StartupCache::new(fingerprint, loaded.config, faces);
+                c.prefers_dark = info.sources.prefers_dark;
+                let _ = cache::store(path, &c);
             }
         }
         Err(rejected) => {

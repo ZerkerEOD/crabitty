@@ -64,6 +64,8 @@ enum Msg {
     Fs(notify::Result<notify::Event>),
     /// The system appearance changed (daily-driver spec 9.2).
     PrefersDark(Option<bool>),
+    /// The command-line layer changed (a runtime `set_theme`).
+    Overrides(Vec<String>),
     Stop,
 }
 
@@ -134,6 +136,14 @@ impl Watcher {
     pub fn set_prefers_dark(&self, prefers_dark: Option<bool>) {
         let _ = self.stop.send(Msg::PrefersDark(prefers_dark));
     }
+
+    /// Replaces the `key.path=value` override layer ([`Sources::overrides`])
+    /// and reloads at once when it differs (the core's runtime `set_theme`
+    /// adds `theme = "NAME"` there, so the choice survives later reloads of
+    /// the files). Does not block.
+    pub fn set_overrides(&self, overrides: Vec<String>) {
+        let _ = self.stop.send(Msg::Overrides(overrides));
+    }
 }
 
 impl Drop for Watcher {
@@ -169,6 +179,13 @@ impl Worker {
                     }
                     continue;
                 }
+                Ok(Msg::Overrides(v)) => {
+                    if v != self.sources.overrides {
+                        self.sources.overrides = v;
+                        self.reload();
+                    }
+                    continue;
+                }
                 Ok(Msg::Stop) | Err(_) => return,
             }
             // Debounce: reload once the directory has been quiet for
@@ -184,6 +201,7 @@ impl Worker {
                     }
                     // Taken into the reload that follows.
                     Ok(Msg::PrefersDark(v)) => self.sources.prefers_dark = v,
+                    Ok(Msg::Overrides(v)) => self.sources.overrides = v,
                     Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => return,
                     Err(RecvTimeoutError::Timeout) => break,
                 }

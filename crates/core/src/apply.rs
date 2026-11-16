@@ -4,7 +4,7 @@
 
 use hermitty_config::Config;
 use hermitty_config::model::{CursorShape, Hinting};
-use hermitty_render::RenderOptions;
+use hermitty_render::{HighlightColors, RenderOptions};
 use hermitty_text::{FontConfig, FontFeature};
 use hermitty_vt_core::config::{ClipboardAccess, ClipboardPolicy, DefaultColors, Identity};
 use hermitty_vt_core::grid::{Rgb, xterm_palette};
@@ -53,8 +53,22 @@ pub fn render_options(config: &Config) -> RenderOptions {
         selection_bg: rgb(c.selection_background),
         selection_fg: c.selection_foreground.map(rgb),
         cursor_text: c.cursor_text.map(rgb),
-        opacity: 1.0,
+        // Multiplies the default background only (daily-driver spec 16).
+        opacity: config.window.opacity.clamp(0.05, 1.0),
         cursor_shape: cursor_shape(config),
+    }
+}
+
+/// `colors.search_*` as the renderer takes them (daily-driver spec 5.4);
+/// unset backgrounds keep the renderer's defaults.
+pub fn highlight_colors(config: &Config) -> HighlightColors {
+    let c = &config.colors;
+    let d = HighlightColors::default();
+    HighlightColors {
+        search_match_bg: c.search_match_background.map_or(d.search_match_bg, rgb),
+        search_match_fg: c.search_match_foreground.map(rgb),
+        search_current_bg: c.search_current_background.map_or(d.search_current_bg, rgb),
+        search_current_fg: c.search_current_foreground.map(rgb),
     }
 }
 

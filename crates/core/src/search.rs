@@ -83,8 +83,12 @@ use crate::palette::{OverlayMetrics, OverlayStyle};
 /// Rows read per lock acquisition.
 pub const BATCH_ROWS: usize = 1024;
 
-/// Cells read per lock acquisition, at most (see the module docs).
-pub const BATCH_CELLS: usize = 128 * 1024;
+/// Cells read per lock acquisition, at most (see the module docs). 64 Ki
+/// cells (800 rows of 80 columns): with 128 Ki the UI's longest wait for
+/// the pane lock during a flood reached 2.2 ms in the integration
+/// measurement (`ui_lock_wait_while_searching_a_flood`), over the spec's
+/// 2 ms (section 5.3).
+pub const BATCH_CELLS: usize = 64 * 1024;
 
 /// Longest logical line matched across soft wraps, in rows; longer lines
 /// are matched in overlapping windows of this many rows.

@@ -15,11 +15,17 @@
 //!
 //! Modules: `input` (keys, mouse, wheel, IME and the strip), `actions`
 //! (`perform`, tabs, splits, closing), `events` (wakes, pane events,
-//! config reloads).
+//! config reloads), `overlays` (palette and search bars), `services`
+//! (notifications, links, themes, targeted font fallback, moving tabs
+//! between windows).
 
 mod actions;
 mod events;
 mod input;
+mod overlays;
+mod services;
+
+pub use services::DetachedTab;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -30,8 +36,8 @@ use std::time::{Duration, Instant};
 use hermitty_config::Config;
 use hermitty_pty::{ExitStatus, WinSize};
 use hermitty_render::{
-    Backend, BackendError, CaptureOutcome, ChromeItem, GridGeometry, Preedit, Renderer, Scene,
-    SceneView, Span, SurfaceSize, ViewInput, ViewKey, Viewport,
+    Backend, BackendError, CaptureOutcome, ChromeItem, GridGeometry, Highlight, HighlightKind,
+    Preedit, RectKind, Renderer, Scene, SceneView, Span, SurfaceSize, ViewInput, ViewKey, Viewport,
 };
 use hermitty_text::{Discovery, FontSystem};
 use hermitty_vt_core::event::ClipboardRequestId;
@@ -39,18 +45,26 @@ use hermitty_vt_core::grid::RowId;
 use hermitty_vt_core::input::{Key, MouseButton};
 use hermitty_vt_core::term::WorkingDirectory;
 
+use crate::action::ActionRegistry;
 use crate::chrome::{
     CaptionButton, CaptionMode, ChromeColors, ChromeHit, ChromeModel, ChromeState, StripLayout,
     TabChrome, TabProgress,
 };
-use crate::instance::{CommandLog, PaneSpawner, StartupInfo};
+use crate::instance::{CommandLog, PaneSpawner, ProcessState, StartupInfo};
 use crate::keybind::Keymap;
 use crate::layout::{
     Layout, LayoutParams, MIN_CELLS, PaneId, Rect, SplitPath, SplitTree, TabId, WindowId,
 };
+use crate::links::LinkHover;
+use crate::notify::CommandClock;
+use crate::palette::Palette;
+use crate::search::SearchBar;
 use crate::selection::Selection;
 use crate::startup::Startup;
-use crate::{ClipboardKind, CoreError, Host, Pane, PointerShape, PromptId, apply, cache, trace};
+use crate::{
+    ClipboardKind, CoreError, Host, Pane, PointerShape, ProgramPointer, PromptId, apply, cache,
+    trace,
+};
 
 /// What one [`TerminalWindow::render`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -129,9 +143,8 @@ struct Background {
     plan: DiscoveryPlan,
     started: bool,
     discovery: Option<Discovery>,
-    /// The window's own config service; `None` when an
-    /// [`Instance`](crate::instance::Instance) runs the process's one.
-    service: Option<crate::instance::ConfigService>,
+    /// A targeted fallback search (daily-driver spec 14.3).
+    fallback: Option<Discovery>,
     /// Attached to an instance: the process runs the watcher and the
     /// cache verifier.
     managed: bool,
@@ -205,6 +218,12 @@ pub(crate) struct PaneState {
     prompt: PromptTiming,
     /// When this pane was last drawn (view retention).
     last_drawn: Option<Instant>,
+    /// The search bar, while open (spec section 5).
+    search: Option<SearchBar>,
+    /// Times commands for notifications (spec section 11.1).
+    clock: CommandClock,
+    /// The pointer shape the program chose (OSC 22).
+    program_pointer: Option<ProgramPointer>,
 }
 
 impl PaneState {
@@ -225,6 +244,9 @@ impl PaneState {
             cell_pixels: (0, 0),
             prompt: PromptTiming::default(),
             last_drawn: None,
+            search: None,
+            clock: CommandClock::default(),
+            program_pointer: None,
         }
     }
 
@@ -282,7 +304,38 @@ struct Tab {
 enum CloseTarget {
     Pane(PaneId),
     Tab(TabId),
+    /// Every tab but this one (`close_other_tabs`).
+    OtherTabs(TabId),
     Window,
+}
+
+/// What a [`Host::confirm`] question is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Pending {
+    Close(CloseTarget),
+    /// Open this link target once allowed (spec section 14.2).
+    Link(String),
+}
+
+/// The palette while it is open.
+#[derive(Debug)]
+struct PaletteState {
+    palette: Palette,
+    /// Themes mode previews colours; closing without running restores
+    /// the configuration's.
+    previewing: bool,
+}
+
+/// The hovered link (spec section 14.2).
+#[derive(Clone, Debug, Default)]
+struct LinkState {
+    /// The pane the pointer is over.
+    pane: Option<PaneId>,
+    /// The cell, viewport coordinates.
+    cell: Option<(u16, u16)>,
+    hover: LinkHover,
+    /// The link modifier was held at the last pointer event.
+    held: bool,
 }
 
 /// One window: tabs of split panes.
@@ -318,7 +371,7 @@ pub struct TerminalWindow {
     reads: HashMap<u64, (PaneId, ReadPurpose)>,
     prompt: Option<(PromptId, PaneId, ClipboardRequestId, ClipboardKind)>,
     pending_prompt_read: Option<(PaneId, ClipboardRequestId, ClipboardKind)>,
-    closes: HashMap<PromptId, CloseTarget>,
+    closes: HashMap<PromptId, Pending>,
     mouse: MouseState,
     pointer: PointerShape,
     consumed_keys: HashSet<Key>,
@@ -343,6 +396,14 @@ pub struct TerminalWindow {
     spawner: Option<PaneSpawner>,
     injected: Vec<OsString>,
     commands: Arc<CommandLog>,
+    /// Built-in and dynamic actions (profiles, themes).
+    registry: ActionRegistry,
+    /// What the windows of the process share.
+    process: ProcessState,
+    /// The theme list generation the registry holds.
+    themes_seen: u64,
+    palette: Option<PaletteState>,
+    link: LinkState,
 }
 
 impl std::fmt::Debug for TerminalWindow {
@@ -365,20 +426,33 @@ impl TerminalWindow {
     /// once the surface (and so the scale) is known. The window has one
     /// tab holding `pane`.
     pub fn new(config: Config, pane: Pane, renderer: Renderer) -> Self {
-        let (keymap, errors) = Keymap::build(&config.keybinds);
         let id = PaneId::next();
         let mut panes = HashMap::new();
         panes.insert(id, PaneState::new(pane));
+        let tab = Tab {
+            id: TabId::next(),
+            name: None,
+            tree: SplitTree::single(id),
+            bell: false,
+            activity: false,
+            hidden_since: None,
+        };
+        Self::assemble(config, vec![tab], panes, renderer)
+    }
+
+    fn assemble(
+        config: Config,
+        tabs: Vec<Tab>,
+        panes: HashMap<PaneId, PaneState>,
+        mut renderer: Renderer,
+    ) -> Self {
+        let mut registry = ActionRegistry::new();
+        registry.set_dynamic(services::profile_entries(&config));
+        let (keymap, warnings) = Keymap::build_checked(&config.keybinds, &registry);
+        renderer.set_highlight_colors(apply::highlight_colors(&config));
         let mut w = Self {
             id: WindowId::next(),
-            tabs: vec![Tab {
-                id: TabId::next(),
-                name: None,
-                tree: SplitTree::single(id),
-                bell: false,
-                activity: false,
-                hidden_since: None,
-            }],
+            tabs,
             active: 0,
             panes,
             renderer,
@@ -413,9 +487,14 @@ impl TerminalWindow {
             spawner: None,
             injected: Vec::new(),
             commands: Arc::new(CommandLog::new()),
+            registry,
+            process: ProcessState::new(),
+            themes_seen: 0,
+            palette: None,
+            link: LinkState::default(),
             config,
         };
-        if let Some(e) = errors.first() {
+        if let Some(e) = warnings.first() {
             w.show_banner(e.to_string(), BannerKind::Warning);
         }
         w.sync_grid();
@@ -455,6 +534,7 @@ impl TerminalWindow {
                 },
             );
         }
+        w.process.config().know_sources(&startup.sources);
         w.background.startup = Some(StartupInfo::of(&startup));
         w
     }
@@ -496,6 +576,35 @@ impl TerminalWindow {
         self.id = id;
         self.commands = log;
         self.background.managed = true;
+    }
+
+    /// Shares the process's state (config service, notification limiter
+    /// and activations, recent actions, theme list) with this window
+    /// ([`Instance::attach`](crate::instance::Instance::attach) calls it).
+    /// The sources this window was created from are recorded in the
+    /// shared config service if it knows none yet.
+    pub fn share_process_state(&mut self, process: ProcessState) {
+        if let Some(s) = self.process.config().sources() {
+            process.config().know_sources(&s);
+        }
+        self.process = process;
+        self.themes_seen = 0;
+    }
+
+    /// The state this window shares with the other windows of its
+    /// process.
+    pub fn process_state(&self) -> &ProcessState {
+        &self.process
+    }
+
+    /// The action registry (built-ins plus profiles and themes).
+    pub fn registry(&self) -> &ActionRegistry {
+        &self.registry
+    }
+
+    /// The key bindings in force.
+    pub fn keymap(&self) -> &Keymap {
+        &self.keymap
     }
 
     /// The startup facts the process's config service needs, once.
@@ -995,16 +1104,40 @@ impl TerminalWindow {
         now: Instant,
     ) -> Result<RenderReport, BackendError> {
         self.sync_grid();
+        let overlay = self.overlay_items();
         let (had_output, outcome, result) = if self.single_view() {
             let (had_output, outcome) = self.capture_single(now);
-            let prepared = self.renderer.prepare_frame(backend.caps());
-            (had_output, outcome, backend.draw(&prepared.frame(), target))
+            // Views of panes shown before (a split that closed) are stale
+            // once this view consumed their damage.
+            self.renderer.retain_views(&[ViewKey::PRIMARY]);
+            for st in self.panes.values_mut() {
+                st.last_drawn = None;
+            }
+            if overlay.is_empty() {
+                // The Phase 2 frame.
+                let prepared = self.renderer.prepare_frame(backend.caps());
+                (had_output, outcome, backend.draw(&prepared.frame(), target))
+            } else {
+                let g = self.renderer.geometry();
+                let views = [SceneView {
+                    key: ViewKey::PRIMARY,
+                    viewport: self.viewport([0, 0, g.surface.width, g.surface.height]),
+                    dim: 0.0,
+                }];
+                let scene = Scene {
+                    views: &views,
+                    chrome: &[],
+                    overlay: &overlay,
+                };
+                let prepared = self.renderer.prepare_scene(backend.caps(), &scene);
+                (had_output, outcome, backend.draw(&prepared.frame(), target))
+            }
         } else {
             let (had_output, outcome, views, chrome) = self.capture_scene(now);
             let scene = Scene {
                 views: &views,
                 chrome: &chrome,
-                overlay: &[],
+                overlay: &overlay,
             };
             let prepared = self.renderer.prepare_scene(backend.caps(), &scene);
             (had_output, outcome, backend.draw(&prepared.frame(), target))
@@ -1059,6 +1192,50 @@ impl TerminalWindow {
         }
     }
 
+    /// Search matches and the hovered link of a pane, viewport coordinates,
+    /// sorted by row (spec sections 5.4 and 14.2). Read under the pane's
+    /// lock.
+    fn highlights_of(
+        &self,
+        id: PaneId,
+        st: &PaneState,
+        t: &hermitty_vt_core::Terminal,
+        sb: u32,
+    ) -> Vec<Highlight> {
+        let mut out = Vec::new();
+        if let Some(s) = st.search.as_ref().and_then(SearchBar::searcher) {
+            let view = crate::search::ViewRows::of(t, sb as usize);
+            s.highlights(&view, &mut out);
+        }
+        if self.link.held
+            && self.link.pane == Some(id)
+            && let Some(l) = self.link.hover.link()
+        {
+            for r in &l.runs {
+                out.push(Highlight {
+                    span: Span {
+                        row: u16::try_from(r.row).unwrap_or(u16::MAX),
+                        start: r.start,
+                        end: r.end,
+                    },
+                    kind: HighlightKind::LinkHover,
+                });
+            }
+            out.sort_by_key(|h| (h.span.row, h.span.start));
+        }
+        out
+    }
+
+    /// The pre-edit goes to the palette or search field while one has the
+    /// keyboard, else to the focused pane.
+    fn grid_preedit(&self) -> Option<&Preedit> {
+        if self.palette.is_some() || self.search_has_keyboard() {
+            None
+        } else {
+            self.preedit.as_ref()
+        }
+    }
+
     /// The banner a pane shows: the window's on the focused pane, else its
     /// own exit banner.
     fn banner_for<'a>(
@@ -1082,14 +1259,16 @@ impl TerminalWindow {
         let mut t = st.pane.lock();
         let sb = st.scroll_back_in(&t);
         let spans = Self::spans_of(st, &t, sb, &self.config.selection.word_separators);
+        let highlights = self.highlights_of(id, st, &t, sb);
+        let grid_pre = self.grid_preedit().is_some();
         let view = ViewInput {
             scroll_back: sb,
             selection: &spans,
-            preedit: self.preedit.as_ref(),
+            preedit: self.preedit.as_ref().filter(|_| grid_pre),
             banner: Self::banner_for(&self.banner, st, true),
             focused: self.focused,
             cursor_blink_on: self.blink_on,
-            highlights: &[],
+            highlights: &highlights,
         };
         let outcome = self.renderer.capture(&mut t, &view, now);
         (had_output, outcome)
@@ -1119,18 +1298,16 @@ impl TerminalWindow {
                 let mut t = st.pane.lock();
                 let sb = st.scroll_back_in(&t);
                 let spans = Self::spans_of(st, &t, sb, &self.config.selection.word_separators);
+                let highlights = self.highlights_of(*id, st, &t, sb);
+                let grid_pre = self.grid_preedit().is_some();
                 let view = ViewInput {
                     scroll_back: sb,
                     selection: &spans,
-                    preedit: if is_focused {
-                        self.preedit.as_ref()
-                    } else {
-                        None
-                    },
+                    preedit: self.preedit.as_ref().filter(|_| is_focused && grid_pre),
                     banner: Self::banner_for(&self.banner, st, is_focused),
                     focused: self.focused && is_focused,
                     cursor_blink_on: !is_focused || self.blink_on,
-                    highlights: &[],
+                    highlights: &highlights,
                 };
                 self.renderer
                     .capture_view(ViewKey(id.0), &mut t, &view, viewport, now)
@@ -1165,7 +1342,7 @@ impl TerminalWindow {
         (had_output, total, views, chrome)
     }
 
-    /// Strip and divider items for the frame.
+    /// Strip, divider and focus-border items for the frame.
     fn chrome_items(&self, layout: &Layout) -> Vec<ChromeItem> {
         let colors = ChromeColors::from_config(&self.config.colors);
         let scale = self.renderer.geometry().surface.scale.0;
@@ -1176,6 +1353,19 @@ impl TerminalWindow {
         for (_, r) in &layout.dividers {
             items.push(crate::chrome::solid(*r, colors.divider));
         }
+        // The focused pane's border, in the accent colour, when several
+        // panes show (our choice: as wide as a divider, inside the pane).
+        if layout.panes.len() > 1
+            && let Some(r) = layout.rect_of(self.focused_pane())
+        {
+            let b = self.layout_params().divider as f32;
+            items.push(ChromeItem::Rect {
+                rect: r.map(|v| v as f32),
+                color: colors.accent,
+                kind: RectKind::Hollow,
+                border: b,
+            });
+        }
         items
     }
 
@@ -1184,6 +1374,7 @@ impl TerminalWindow {
     fn start_background(&mut self) {
         self.background.started = true;
         self.start_discovery();
+        self.list_themes();
         if self.background.managed {
             return;
         }
@@ -1192,12 +1383,15 @@ impl TerminalWindow {
         };
         // The window's own config watcher and cache verifier (one window
         // per process, as in Phase 2); `on_wake` drains its events.
-        let service = crate::instance::ConfigService::new();
         let waker = self.pane().waker().clone();
-        if let Err(e) = service.start(info, self.config.clone(), self.cached_faces(), waker) {
+        let faces = self.cached_faces();
+        if let Err(e) = self
+            .process
+            .config()
+            .start(info, self.config.clone(), faces, waker)
+        {
             self.show_banner(e, BannerKind::Warning);
         }
-        self.background.service = Some(service);
     }
 
     fn start_discovery(&mut self) {
@@ -1215,8 +1409,8 @@ impl TerminalWindow {
     /// Terminates every pane (window closing) and writes the startup trace
     /// if it is still pending.
     pub fn shutdown(&mut self) {
-        if let Some(s) = self.background.service.take() {
-            s.stop();
+        if !self.background.managed {
+            self.process.config().stop();
         }
         for st in self.panes.values() {
             st.pane.terminate();

@@ -343,6 +343,57 @@ const MAX_OVERRIDE_BYTES: usize = 64 * 1024;
 /// - Files are read with a size cap of 1 MiB (config is attacker-reachable
 ///   through dotfile repositories).
 pub fn load(sources: &Sources) -> Result<Loaded, Rejected> {
+    load_layers(sources, None)
+}
+
+/// [`load`] with `theme` in force above every layer, as the `profile`
+/// layer of a profile that names a theme (daily-driver spec 8 and 9.2):
+/// the theme fills the `[colors]` keys that no file or override sets, so
+/// explicit colours still win. Used through
+/// [`profile::resolve_in`](crate::profile::resolve_in) and for the
+/// palette's theme preview.
+pub fn load_with_theme(
+    sources: &Sources,
+    theme: &crate::model::ThemeSetting,
+) -> Result<Loaded, Rejected> {
+    load_layers(sources, Some(theme))
+}
+
+/// The resolved `[colors]` with `theme` in force: [`load_with_theme`] of
+/// `sources`, or with no sources (no files known) the theme's colours over
+/// the defaults with no system appearance.
+pub fn theme_colors(
+    sources: Option<&Sources>,
+    theme: &crate::model::ThemeSetting,
+) -> Result<crate::model::Colors, Rejected> {
+    match sources {
+        Some(s) => load_with_theme(s, theme).map(|l| l.config.colors),
+        None => {
+            let mut diags = Vec::new();
+            let mut table = toml::Table::new();
+            table.insert("theme".into(), theme_value(theme));
+            let unset = resolve_theme(&mut table, None, None, Layer::Session, &mut diags);
+            finish(table, diags, &unset).map(|l| l.config.colors)
+        }
+    }
+}
+
+fn theme_value(theme: &crate::model::ThemeSetting) -> toml::Value {
+    match theme {
+        crate::model::ThemeSetting::Name(n) => toml::Value::String(n.clone()),
+        crate::model::ThemeSetting::FollowSystem { dark, light } => {
+            let mut t = toml::Table::new();
+            t.insert("dark".into(), toml::Value::String(dark.clone()));
+            t.insert("light".into(), toml::Value::String(light.clone()));
+            toml::Value::Table(t)
+        }
+    }
+}
+
+fn load_layers(
+    sources: &Sources,
+    theme: Option<&crate::model::ThemeSetting>,
+) -> Result<Loaded, Rejected> {
     let mut diags = Vec::new();
     let mut merged = toml::Table::new();
     // The layer that set `theme` last, for the theme's diagnostics.
@@ -383,6 +434,10 @@ pub fn load(sources: &Sources) -> Result<Loaded, Rejected> {
             }
             merge(&mut merged, table);
         }
+    }
+    if let Some(t) = theme {
+        merged.insert("theme".into(), theme_value(t));
+        theme_layer = Layer::Session;
     }
     let unset = resolve_theme(
         &mut merged,

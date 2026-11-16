@@ -60,12 +60,18 @@ impl Startup {
 
     /// [`Startup::load`] with explicit sources and cache file (tests, and
     /// shells that need another layout).
-    pub fn load_from(sources: Sources, cache_path: Option<PathBuf>) -> Self {
+    ///
+    /// When `sources.prefers_dark` is unknown, the cache's last known system
+    /// appearance is used (daily-driver spec 9.5: the shell reads the
+    /// current one after the first frame and reports it with
+    /// `TerminalWindow::set_prefers_dark`).
+    pub fn load_from(mut sources: Sources, cache_path: Option<PathBuf>) -> Self {
+        let cached = cache_path.as_deref().and_then(cache::load);
+        if sources.prefers_dark.is_none() {
+            sources.prefers_dark = cached.as_ref().and_then(|c| c.prefers_dark);
+        }
         let fingerprint = sources.fingerprint();
-        if let Some(c) = cache_path
-            .as_deref()
-            .and_then(|p| cache::load_for(p, fingerprint))
-        {
+        if let Some(c) = cached.filter(|c| c.sources_fingerprint == fingerprint) {
             trace::mark_with("config_loaded", &[trace::Field::Bool("cached", true)]);
             return Self {
                 primary_face: c.regular_face(),
@@ -287,6 +293,43 @@ mod tests {
         assert_eq!(s5.config, Config::default());
         let b = s5.banner().unwrap();
         assert!(b.contains("config.toml:2:"), "{b}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_cache_remembers_the_system_appearance() {
+        let dir = scratch("appearance");
+        let user = dir.join("config.toml");
+        std::fs::write(
+            &user,
+            "theme = { dark = \"hermit-crimson\", light = \"sand-dollar\" }\n",
+        )
+        .unwrap();
+        let cache_path = dir.join("cache").join(cache::FILE_NAME);
+        let light = Sources {
+            user: Some(user.clone()),
+            prefers_dark: Some(false),
+            ..Sources::default()
+        };
+        let s = Startup::load_from(light.clone(), Some(cache_path.clone()));
+        let mut c = cache::StartupCache::new(s.fingerprint, s.config.clone(), Default::default());
+        c.prefers_dark = Some(false);
+        cache::store(&cache_path, &c).unwrap();
+        // A start that does not know the appearance yet uses the cached
+        // one, so the cached light configuration applies at once.
+        let unknown = Sources {
+            prefers_dark: None,
+            ..light
+        };
+        let s2 = Startup::load_from(unknown, Some(cache_path));
+        assert_eq!(s2.sources.prefers_dark, Some(false));
+        assert!(s2.from_cache);
+        assert_eq!(s2.config.colors, s.config.colors);
+        assert_ne!(
+            s2.config.colors,
+            Config::default().colors,
+            "the light theme"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

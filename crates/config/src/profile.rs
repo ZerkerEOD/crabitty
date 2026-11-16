@@ -36,6 +36,27 @@ pub fn resolve(base: &Config, name: &str) -> Result<Config, UnknownProfile> {
     Ok(apply(base, p))
 }
 
+/// [`resolve`], with the profile's `theme` resolved into its colours
+/// (daily-driver spec 8 and 9.2). [`apply`] only records the theme's name:
+/// colours are resolved at the TOML table level by the loader, so the
+/// profile's theme is put above the file layers of `sources` and only the
+/// `[colors]` keys no layer sets come from it. With `sources` `None` the
+/// theme's colours apply over the defaults. A theme that cannot be loaded
+/// (a broken theme file) leaves `base`'s colours.
+pub fn resolve_in(
+    base: &Config,
+    name: &str,
+    sources: Option<&crate::Sources>,
+) -> Result<Config, UnknownProfile> {
+    let mut c = resolve(base, name)?;
+    if let Some(theme) = base.profile.get(name).and_then(|p| p.theme.as_ref())
+        && let Ok(colors) = crate::load::theme_colors(sources, theme)
+    {
+        c.colors = colors;
+    }
+    Ok(c)
+}
+
 /// `base` with `profile` applied (user or detected).
 pub fn apply(base: &Config, profile: &Profile) -> Config {
     let mut c = base.clone();
@@ -113,5 +134,47 @@ mod tests {
         );
         assert_eq!(c.shell.env.len(), 2, "env is added to");
         assert_eq!(resolve(&base, "nope"), Err(UnknownProfile("nope".into())));
+    }
+
+    #[test]
+    fn a_profile_theme_changes_the_colours_but_not_explicit_ones() {
+        use crate::model::ThemeSetting;
+        let dir = std::env::temp_dir().join(format!("cfg-profile-theme-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let user = dir.join("config.toml");
+        std::fs::write(&user, "[colors]\nforeground = \"#123456\"\n").unwrap();
+        let sources = crate::Sources {
+            user: Some(user),
+            ..crate::Sources::default()
+        };
+        let mut base = crate::load(&sources).unwrap().config;
+        base.profile.insert(
+            "old".into(),
+            Profile {
+                theme: Some(ThemeSetting::Name("classic".into())),
+                ..Profile::default()
+            },
+        );
+        let classic = crate::parse_str("theme = \"classic\"", crate::Layer::User)
+            .unwrap()
+            .config
+            .colors;
+        let c = resolve_in(&base, "old", Some(&sources)).unwrap();
+        assert_eq!(c.theme, ThemeSetting::Name("classic".into()));
+        assert_eq!(c.colors.background, classic.background);
+        assert_eq!(c.colors.palette, classic.palette);
+        assert_eq!(
+            c.colors.foreground,
+            crate::ColorValue::new(0x12, 0x34, 0x56)
+        );
+        assert_ne!(
+            base.colors.palette, classic.palette,
+            "the default theme differs"
+        );
+        // Without sources the theme's colours apply over the defaults.
+        let c = resolve_in(&base, "old", None).unwrap();
+        assert_eq!(c.colors, classic);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -225,6 +225,14 @@ pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
     ),
     a("rename_tab", "Rename Tab", C::Tab, K::None, &[]),
     a("duplicate_tab", "Duplicate Tab", C::Tab, K::None, &[]),
+    a("close_other_tabs", "Close Other Tabs", C::Tab, K::None, &[]),
+    a(
+        "move_tab_to_new_window",
+        "Move Tab to New Window",
+        C::Tab,
+        K::None,
+        &[],
+    ),
     // Phase 3: panes.
     a(
         "split_right",

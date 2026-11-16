@@ -14,6 +14,9 @@ hermitty-config = { version = "0.0.0", path = "../config" }
 hermitty-pty = { version = "0.0.0", path = "../pty" }
 hermitty-render = { version = "0.0.0", path = "../render" }
 hermitty-text = { version = "0.0.0", path = "../text" }
+# Theme list for the palette and `import_theme` (daily-driver spec 9.4);
+# already a dependency of the config crate.
+hermitty-theme = { version = "0.0.0", path = "../theme" }
 hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
 postcard.workspace = true
 # Regular-expression search over untrusted terminal text (daily-driver spec
