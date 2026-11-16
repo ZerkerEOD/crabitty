@@ -482,16 +482,48 @@ fn shutdown_deactivates() {
     assert!(kit.log().iter().any(|l| l.contains("DEACTIVATE")));
 }
 
+/// `onUri:<scheme>` (spec 4.2): a link activates the plugin and reaches its
+/// `links.on-uri`; an error it returns is a banner.
+#[test]
+fn uri_links_reach_on_uri_and_an_error_is_a_banner() {
+    let m = manifest().replace(
+        "activation = [\"onCommand:echo\"]",
+        "activation = [\"onCommand:echo\", \"onUri:plugtest\"]",
+    );
+    let mut kit = probe_with(m);
+    kit.core_event(hermitty_core::plugins::CoreEvent::UriOpened(
+        "plugtest://h/x".into(),
+    ));
+    kit.wait_for("the link", |k| {
+        k.log().iter().any(|l| l.contains("URI plugtest://h/x"))
+    });
+    assert_eq!(kit.state(), Some(PluginState::Active));
+    kit.take_requests();
+    kit.core_event(hermitty_core::plugins::CoreEvent::UriOpened(
+        "plugtest://fail".into(),
+    ));
+    kit.wait_request("the banner", |r| match r {
+        PluginRequest::Problem { .. } => Some(()),
+        _ => None,
+    });
+}
+
 /// `onUri:<scheme>` (spec 4.2): the scheme is published for the link
 /// policy; a link activates the plugin; a component without the optional
-/// `links` export is activated and the link is noted in its log.
+/// `links` export (built before the export existed:
+/// `fixtures/probe-without-links.wasm`) is activated and the link is noted
+/// in its log.
 #[test]
 fn uri_links_activate_and_a_missing_export_is_harmless() {
     let m = manifest().replace(
         "activation = [\"onCommand:echo\"]",
         "activation = [\"onCommand:echo\", \"onUri:plugtest\", \"onUri:https\"]",
     );
-    let mut kit = probe_with(m);
+    let mut kit = Testkit::load(fixtures_dir().join("probe-without-links.wasm"))
+        .manifest(m)
+        .trust(TrustLevel::Bundled)
+        .start()
+        .unwrap();
     // Built-in schemes are never taken over.
     assert_eq!(kit.contributions().uri_schemes, ["plugtest"]);
     assert_eq!(kit.state(), Some(PluginState::Idle));

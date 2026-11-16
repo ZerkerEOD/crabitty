@@ -69,6 +69,14 @@ impl Plugin for Probe {
         Some(b"saved-by-probe".to_vec())
     }
 
+    fn on_uri(uri: String) -> Result<(), String> {
+        say(&format!("URI {uri}"));
+        if uri.contains("fail") {
+            return Err("the link failed on purpose".into());
+        }
+        Ok(())
+    }
+
     fn run_action(id: String, arg: Option<String>, ctx: ActionContext) -> Result<(), String> {
         let a = id.as_str();
         match a {
