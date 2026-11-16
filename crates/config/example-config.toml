@@ -78,22 +78,26 @@ hinting = "auto"
 builtin_box_drawing = true
 
 [colors]
-# Colours are "#rrggbb". (all live)
-foreground = "#e5e5e5"
-background = "#000000"
-# Cursor colour; unset uses the foreground of the cell under it.
-# cursor = "#ffffff"
+# Colours are "#rrggbb". (all live) Every colour key left unset takes the
+# theme's value; the values shown are the default theme's
+# (hermit-crimson). A key set here overrides every theme.
+# foreground = "#ededed"
+# background = "#000000"
+# Cursor colour; unset (and not set by the theme) uses the foreground of
+# the cell under it.
+# cursor = "#e5243b"
 # Text under a block cursor; unset uses the cell background.
 # cursor_text = "#000000"
-selection_background = "#444466"
+# selection_background = "#7a0012"
 # Selection text; unset keeps each cell's colour.
-# selection_foreground = "#ffffff"
+# selection_foreground = "#ededed"
 # Palette entries 0 upwards, at most 256; missing entries keep the xterm
-# defaults.
-palette = []
+# defaults. Setting it replaces the theme's whole palette.
+# palette = ["#1c1c1c", "#d7263d", "#5faf5f", "#d7af5f", "#5f87d7", "#af5f87", "#5fafaf", "#a3a3a3",
+#            "#4a4a4a", "#ff4d5e", "#87d787", "#f0d58c", "#87afff", "#d787af", "#87d7d7", "#ededed"]
 # Draw bold text in the bright variant of palette colours 0-7.
 bold_is_bright = false
-# Chrome and search colours; unset takes the theme's.
+# Chrome and search colours.
 # accent = "#b3001b"
 # divider = "#222222"
 # tab_bar_background = "#0a0a0a"

@@ -30,6 +30,7 @@ impl Rig {
             system: None,
             user: Some(dir.join("config.toml")),
             overrides: Vec::new(),
+            prefers_dark: None,
         };
         let current = load(&sources).unwrap().config;
         let (tx, rx) = channel();
@@ -218,6 +219,7 @@ fn config_directory_created_after_start_is_seen() {
         system: None,
         user: Some(user.clone()),
         overrides: Vec::new(),
+        prefers_dark: None,
     };
     let (tx, rx) = channel();
     let _watcher = Watcher::spawn(

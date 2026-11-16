@@ -62,6 +62,8 @@ impl std::error::Error for WatchError {}
 
 enum Msg {
     Fs(notify::Result<notify::Event>),
+    /// The system appearance changed (daily-driver spec 9.2).
+    PrefersDark(Option<bool>),
     Stop,
 }
 
@@ -90,7 +92,9 @@ impl Watcher {
     /// rename and delete-then-recreate are seen. A directory that does not
     /// exist yet is covered by watching its nearest existing ancestor until
     /// it appears. Only events naming a source file (or a directory on the
-    /// way to one) trigger a reload; swap and backup files do not.
+    /// way to one), the user theme directory or a theme file in it
+    /// (daily-driver spec 9.6) trigger a reload; swap and backup files do
+    /// not.
     pub fn spawn(
         sources: Sources,
         current: Config,
@@ -122,6 +126,16 @@ impl Watcher {
     }
 }
 
+impl Watcher {
+    /// The system appearance changed (the portal's `color-scheme` or
+    /// Windows' `AppsUseLightTheme`, daily-driver spec 9.5): reloads like a
+    /// file change when the value differs from the current one. The
+    /// shells call this; it does not block.
+    pub fn set_prefers_dark(&self, prefers_dark: Option<bool>) {
+        let _ = self.stop.send(Msg::PrefersDark(prefers_dark));
+    }
+}
+
 impl Drop for Watcher {
     fn drop(&mut self) {
         let _ = self.stop.send(Msg::Stop);
@@ -147,6 +161,14 @@ impl Worker {
             match rx.recv() {
                 Ok(Msg::Fs(ev)) if self.relevant(&ev) => {}
                 Ok(Msg::Fs(_)) => continue,
+                Ok(Msg::PrefersDark(v)) => {
+                    // Not a burst of file events: reload at once.
+                    if v != self.sources.prefers_dark {
+                        self.sources.prefers_dark = v;
+                        self.reload();
+                    }
+                    continue;
+                }
                 Ok(Msg::Stop) | Err(_) => return,
             }
             // Debounce: reload once the directory has been quiet for
@@ -160,6 +182,8 @@ impl Worker {
                             deadline = Instant::now() + DEBOUNCE;
                         }
                     }
+                    // Taken into the reload that follows.
+                    Ok(Msg::PrefersDark(v)) => self.sources.prefers_dark = v,
                     Ok(Msg::Stop) | Err(RecvTimeoutError::Disconnected) => return,
                     Err(RecvTimeoutError::Timeout) => break,
                 }
@@ -175,11 +199,19 @@ impl Worker {
     /// The directories to watch: each source's parent, or its nearest
     /// existing ancestor while the parent does not exist.
     fn wanted(&self) -> BTreeSet<PathBuf> {
-        self.sources
+        let mut dirs: BTreeSet<PathBuf> = self
+            .sources
             .files()
             .filter_map(|f| f.ancestors().skip(1).find(|d| d.is_dir()))
             .map(Path::to_path_buf)
-            .collect()
+            .collect();
+        // The user theme directory (spec 9.6) once it exists; until then
+        // its parent, the user file's directory, is watched above and its
+        // creation is a relevant event.
+        if let Some(d) = self.sources.theme_dir().filter(|d| d.is_dir()) {
+            dirs.insert(d);
+        }
+        dirs
     }
 
     /// Re-arms every watch. Re-adding existing ones too: a watched
@@ -205,9 +237,9 @@ impl Worker {
         }
     }
 
-    /// Whether an event can affect the config: it names a source file, or
-    /// a directory on the path to one, or it carries no path (overflow,
-    /// rescan, backend error).
+    /// Whether an event can affect the config: it names a source file, a
+    /// directory on the path to one, the theme directory or a theme file,
+    /// or it carries no path (overflow, rescan, backend error).
     fn relevant(&self, ev: &notify::Result<notify::Event>) -> bool {
         let Ok(ev) = ev else { return true };
         // Our own reads (open/close without write) must not loop.
@@ -225,6 +257,7 @@ impl Worker {
         ev.paths.iter().any(|p| {
             p.file_name().is_some_and(|n| names.iter().any(|m| m == n))
                 || self.sources.files().any(|f| f != p && f.starts_with(p))
+                || self.sources.is_theme_path(p)
         })
     }
 

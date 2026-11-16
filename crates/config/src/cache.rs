@@ -88,8 +88,10 @@ pub fn decode_snapshot(bytes: &[u8], sources_fingerprint: u64) -> Option<Config>
 
 impl Sources {
     /// A fingerprint of everything the loaded config depends on: each
-    /// source file's path, existence, size and modification time, and the
-    /// overrides. Reads file metadata only. Stable across runs of the same
+    /// source file's path, existence, size and modification time, the
+    /// overrides, the system appearance, and the state of each theme file
+    /// in the user theme directory. Reads file metadata and that one
+    /// directory listing only. Stable across runs of the same
     /// build (FNV-1a, not the randomised std hasher).
     pub fn fingerprint(&self) -> u64 {
         let mut h = Fnv::new();
@@ -107,6 +109,26 @@ impl Sources {
         for o in &self.overrides {
             h.u64(o.len() as u64);
             h.bytes(o.as_bytes());
+        }
+        // Themes (daily-driver spec 9.2): the appearance, whether the user
+        // theme directory exists, and the state of each theme file in it
+        // (metadata only; no theme is read or parsed). Which theme is
+        // active is decided by the files above, so every candidate counts.
+        h.bytes(&[match self.prefers_dark {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        }]);
+        let dir_exists = self.theme_dir().as_deref().is_some_and(Path::is_dir);
+        h.bytes(&[u8::from(dir_exists)]);
+        let themes = if dir_exists {
+            self.theme_files()
+        } else {
+            Vec::new()
+        };
+        h.u64(themes.len() as u64);
+        for t in &themes {
+            file_state(&mut h, t);
         }
         h.0
     }

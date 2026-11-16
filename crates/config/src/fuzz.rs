@@ -174,6 +174,7 @@ fn random_overrides_never_panic() {
             system: None,
             user: None,
             overrides: vec![s],
+            prefers_dark: None,
         };
         if let Ok(l) = load(&sources) {
             assert_eq!(validate(&l.config), Ok(()));

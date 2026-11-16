@@ -326,6 +326,7 @@ fn sources(system: Option<PathBuf>, user: Option<PathBuf>, overrides: &[&str]) -
         system,
         user,
         overrides: overrides.iter().map(|s| (*s).to_owned()).collect(),
+        prefers_dark: None,
     }
 }
 
