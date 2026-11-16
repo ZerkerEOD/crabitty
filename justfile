@@ -26,9 +26,14 @@ brand-check:
         | grep -v -E '(use|extern crate) hermitty_|hermitty_[a-z_]+::|hermitty_[a-z_]+!|hermitty::plugin::' \
         || (echo 'product name hard-coded outside crates/brand' && exit 1)
 
-# Replays committed fuzz seeds and regressions on stable (no nightly needed).
+# Replays committed fuzz seeds and regressions on stable (no nightly needed):
+# the VT parser's harness, and the plugin package archive reader's and the
+# plugin RPC wire's seeds and regressions (their cargo-fuzz projects keep
+# their own workspaces; the replays are stable tests of the crates).
 fuzz-regressions:
     cargo test --manifest-path crates/vt-core/fuzz/harness/Cargo.toml
+    cargo test -p hermitty-plugin-package --test archive_hostile -- fuzz_corpus_replays
+    cargo test -p hermitty-plugin-rpc --test wire_mutation -- fuzz_seeds_and_regressions_replay
 
 # Plugins (docs/specs/plugins.md 13.1; ADR 0127, amending the ADR 0101
 # guard): wasmtime is a normal dependency of the plugin host (and, through
@@ -51,6 +56,25 @@ plugin-guards:
     fi
     if cargo tree -p hermitty-core -e normal --prefix none --format '{p}' | grep -q '^hermitty-plugin-host '; then
         echo 'the core depends on the plugin host'; exit 1
+    fi
+    # ADR 0108 amendment "Registry transport": no bundled root store and no
+    # C-built TLS provider in any product crate, on any target.
+    for p in hermitty hermitty-gui hermitty-plugin-tool hermitty-shell-gtk hermitty-shell-windows \
+        hermitty-plugin-host hermitty-plugin-registry hermitty-plugin-package hermitty-core; do
+        if cargo tree -p "$p" -e normal,build --target all --prefix none --format '{p}' \
+            | awk '{print $1}' | grep -E '^(webpki-roots|webpki-root-certs|ring|aws-lc-rs|aws-lc-sys)$'; then
+            echo "$p reaches a bundled root store or a C-built TLS provider"; exit 1
+        fi
+    done
+    # ADR 0127 amendment of 2026-11-16: the GUI process links no TLS stack
+    # (plugin network fetches run in the plugin tool).
+    if cargo tree -p hermitty-gui --target all -e normal --prefix none --format '{p}' \
+        | awk '{print $1}' | grep -E '^(openssl|openssl-sys|native-tls|ureq|schannel)$'; then
+        echo 'the GUI links a TLS stack'; exit 1
+    fi
+    if cargo tree -p hermitty-shell-windows --target x86_64-pc-windows-msvc -e normal --prefix none --format '{p}' \
+        | awk '{print $1}' | grep -E '^(openssl|openssl-sys|native-tls|ureq|schannel)$'; then
+        echo 'the Windows executable links a TLS stack'; exit 1
     fi
     echo "plugin guards ok (wasmtime users: ${users:-none})"
 
