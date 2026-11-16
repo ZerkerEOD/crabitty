@@ -15,7 +15,7 @@
 //!   `wsl_distributions` setting) until it does.
 //!
 //! Windows behaviour is type-checked from Linux and owner-verified
-//! (W-P4-40 and following in the report).
+//! (the owner's Phase 4 Windows checklist).
 
 /// An SSH environment: the native one, or a WSL distribution.
 #[derive(Clone, Debug, PartialEq, Eq)]

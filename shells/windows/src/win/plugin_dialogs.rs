@@ -11,7 +11,7 @@
 //!
 //! Nothing in the GUI asks for an install consent yet: the installer
 //! (WP-PKG) calls [`open_install`] when installing from the Plugins page
-//! lands. Type-checked from Linux only (W-P4-3).
+//! lands. Type-checked from Linux only (the owner's Phase 4 Windows checklist).
 
 #![allow(dead_code)]
 

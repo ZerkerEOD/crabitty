@@ -15,7 +15,7 @@
 //! untrusted plugin; the window title carries the attribution too. Closing
 //! the window sends `PanelClosed`; the plugin closing it (`DestroyWindow`
 //! from the process) does not. Type-checked from Linux; not run on Windows
-//! in this package (W-P4-1).
+//! in this package (the owner's Phase 4 Windows checklist).
 
 use std::cell::RefCell;
 use std::rc::Rc;

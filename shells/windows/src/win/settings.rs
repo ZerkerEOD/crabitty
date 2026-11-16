@@ -11,7 +11,8 @@
 //! and an enable check box (writing `plugins.disabled` and telling the
 //! bridge), then a row per grant with how and when it was given and
 //! **Revoke** (through the process's `PluginAdmin`; the plugin is
-//! reloaded with the smaller set). Type-checked from Linux only (W-P4-4).
+//! reloaded with the smaller set). Type-checked from Linux only (the owner's Phase 4 Windows
+//! checklist).
 
 use std::cell::RefCell;
 use std::path::PathBuf;

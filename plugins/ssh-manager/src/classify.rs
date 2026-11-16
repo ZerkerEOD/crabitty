@@ -11,7 +11,8 @@
 //! test reproduces the host-key rows against a local `sshd`); Windows
 //! wordings that differ (the resolver's) are separate needles. Rows carry
 //! the platforms and the first version they were checked with; older
-//! Win32-OpenSSH fixtures are owner-verified (W-P4-4x).
+//! Win32-OpenSSH fixtures are owner-verified (the owner's Phase 4 Windows
+//! checklist).
 
 /// What kind of failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
