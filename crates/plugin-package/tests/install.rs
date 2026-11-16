@@ -408,6 +408,14 @@ fn grants_round_trip_revocation_and_never_cells() {
     );
     let g = i.load_grants().unwrap();
     assert!(g.used[&id(X)].contains_key("scrollback.read"));
+    // A revoke by the tool while the host's ledger is open is not undone
+    // when the ledger records a first use.
+    let mut tool = installer(dir.path());
+    assert!(tool.revoke(&id(X), &cap("scrollback.read")).unwrap());
+    ledger.record_use(&id(X), &cap("ui.notify"), "");
+    let g = i.load_grants().unwrap();
+    assert_eq!(g.of(&id(X)), vec![cap("ui.notify")]);
+    assert!(g.used[&id(X)].contains_key("ui.notify"));
 }
 
 #[derive(Clone, Default)]

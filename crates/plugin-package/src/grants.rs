@@ -366,6 +366,30 @@ impl FileLedger {
     pub fn log(&self) -> &CapabilityLog {
         &self.log
     }
+
+    fn persist_first_use(&self, plugin: &PluginId, cap: &str, t: u64) -> std::io::Result<()> {
+        let dir = self.grants_path.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(".lock"))?;
+        lock.lock()?;
+        let mut on_disk = read_grants(&self.grants_path).map_err(std::io::Error::other)?;
+        let added = on_disk
+            .used
+            .entry(plugin.clone())
+            .or_default()
+            .insert_if_absent(cap, t);
+        let r = if added {
+            crate::fsutil::write_atomic(&self.grants_path, on_disk.to_toml().as_bytes())
+        } else {
+            Ok(())
+        };
+        let _ = lock.unlock();
+        r
+    }
 }
 
 impl CapabilityLedger for FileLedger {
@@ -390,7 +414,10 @@ impl CapabilityLedger for FileLedger {
             .or_default()
             .insert_if_absent(capability.name(), t);
         if first {
-            let _ = crate::fsutil::write_atomic(&self.grants_path, g.to_toml().as_bytes());
+            // Merge into the file as it is now, under the installer's
+            // lock: the tool may have revoked a grant since this ledger was
+            // loaded, and writing the stale snapshot would undo that.
+            let _ = self.persist_first_use(plugin, capability.name(), t);
         }
     }
 }
