@@ -94,6 +94,11 @@ impl PluginBridge for Fake {
         }
     }
     fn core_event(&mut self, _: CoreEvent) {}
+    fn grants_changed(&mut self) {
+        if let Ok(mut l) = self.log.lock() {
+            l.push("grants_changed".into());
+        }
+    }
     fn set_enabled(&mut self, plugin: &str, enabled: bool) {
         if let Ok(mut l) = self.log.lock() {
             l.push(format!("enabled {plugin} {enabled}"));
@@ -114,6 +119,7 @@ fn summary(id: &str, name: &str, untrusted: bool, active: bool) -> PluginSummary
         untrusted,
         state: PluginState::Active,
         high_risk_active: active,
+        high_risk_capability: None,
     }
 }
 
@@ -963,8 +969,8 @@ pub(crate) async fn plugins_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines)
             .grants(HOSTS)
             .iter()
             .all(|g| g.capability != Capability::ScrollbackRead);
-        let reloaded = fake.has(&format!("enabled {HOSTS} false"))
-            && fake.has(&format!("enabled {HOSTS} true"));
+        // The host is told the grants changed (it restarts the plugin).
+        let reloaded = fake.has("grants_changed");
         if let Some(sw) =
             find(&format!("enable:{AUDIT}")).and_then(|s| s.downcast::<gtk4::Switch>().ok())
         {
