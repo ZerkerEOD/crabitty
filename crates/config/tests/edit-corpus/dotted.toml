@@ -1,0 +1,11 @@
+font.size = 14.0 # dotted at the root
+font.ligatures = true
+colors.foreground = "#d0d0d0"
+
+[shell]
+env.EDITOR = "hx"
+env."MY VAR" = "1"
+login = false
+
+[window]
+columns = 100

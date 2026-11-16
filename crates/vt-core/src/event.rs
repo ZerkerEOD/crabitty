@@ -41,11 +41,37 @@ pub struct ClipboardRequestId(pub u32);
 /// Where a desktop notification came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NotificationSource {
-    /// `OSC 9 ; text` (iTerm2 form). `OSC 9 ; 4 ; …` (progress) is not a
-    /// notification and is ignored in Phase 1.
+    /// `OSC 9 ; text` (iTerm2 form). `OSC 9 ; 4 ; …` is the progress
+    /// report ([`Event::Progress`]), never a notification.
     Osc9,
     /// `OSC 777 ; notify ; title ; body` (urxvt form).
     Osc777,
+    /// `OSC 99 ; metadata ; payload` (kitty desktop notifications;
+    /// `docs/specs/daily-driver.md` section 13). Chunks (`d=0`) are
+    /// reassembled per identifier (`i`), at most 8 notifications in
+    /// assembly at once (the oldest is dropped for a new one); `p=title`,
+    /// `p=body` and base64 payloads (`e=1`) are read, and a `p=?` query is
+    /// answered; the urgency `u=0|1|2` is carried as
+    /// [`Event::Notification::urgency`]. Other keys (icons, buttons, close
+    /// reports) are ignored.
+    Osc99,
+}
+
+/// State of a progress report (`OSC 9 ; 4 ; state ; percent`, the
+/// ConEmu/Windows Terminal form; `docs/specs/daily-driver.md` section 13),
+/// carried by [`Event::Progress`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProgressState {
+    /// `0`: remove the progress indicator.
+    Hidden,
+    /// `1`: normal progress at `percent`.
+    Normal,
+    /// `2`: error state.
+    Error,
+    /// `3`: indeterminate.
+    Indeterminate,
+    /// `4`: paused / warning.
+    Paused,
 }
 
 /// An event for the embedder.
@@ -104,6 +130,10 @@ pub enum Event {
         title: String,
         /// Body.
         body: String,
+        /// OSC 99 `u`: 0 low, 1 normal, 2 critical (kitty "Desktop
+        /// notifications"); `None` when absent or not one of those values,
+        /// and always for OSC 9 and OSC 777.
+        urgency: Option<u8>,
     },
     /// The program changed the grid size itself (DECCOLM with mode 40 set).
     /// The engine has already resized; the embedder should resize the window
@@ -126,4 +156,23 @@ pub enum Event {
     ScreenChanged,
     /// RIS: the terminal was reset by the program.
     Reset,
+    /// `OSC 9 ; 4 ; state ; percent`: the program reports progress (tab
+    /// indicator, Windows taskbar). Coalesces to the latest value per
+    /// drain.
+    Progress {
+        /// State.
+        state: ProgressState,
+        /// 0..=100 for [`ProgressState::Normal`], `Error` and `Paused`.
+        percent: Option<u8>,
+    },
+    /// `OSC 22 ; name`: the program asks for a pointer shape by CSS cursor
+    /// name. Only names on the allow-list in `docs/specs/daily-driver.md`
+    /// section 13 are emitted; an empty name restores the default.
+    /// Coalesces to the latest per drain.
+    PointerShape(PointerShapeName),
 }
+
+/// A CSS cursor name from the OSC 22 allow-list (at most 32 ASCII bytes,
+/// lowercase letters and `-`). Empty means "the terminal's default".
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct PointerShapeName(pub String);

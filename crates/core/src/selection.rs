@@ -61,11 +61,18 @@ enum Class {
     Other,
 }
 
-fn class_of(text: &str) -> Class {
-    match text.chars().next() {
-        None | Some(' ') => Class::Space,
-        Some(c) if c.is_alphanumeric() || "_-./~:@".contains(c) => Class::Word,
-        Some(_) => Class::Other,
+/// The cell class: with `separators` (`selection.word_separators`,
+/// daily-driver spec section 14.5) every character that is neither
+/// whitespace nor a separator belongs to a word; without, the Phase 2 rule
+/// (alphanumerics plus `_-./~:@`).
+fn class_of(text: &str, separators: Option<&str>) -> Class {
+    match (text.chars().next(), separators) {
+        (None, _) => Class::Space,
+        (Some(c), _) if c.is_whitespace() => Class::Space,
+        (Some(c), Some(seps)) if seps.contains(c) => Class::Other,
+        (Some(_), Some(_)) => Class::Word,
+        (Some(c), None) if c.is_alphanumeric() || "_-./~:@".contains(c) => Class::Word,
+        (Some(_), None) => Class::Other,
     }
 }
 
@@ -102,6 +109,10 @@ impl Selection {
     /// Resolves the endpoints against the grid (word and line expansion,
     /// wide characters). `None` when nothing is selected.
     pub(crate) fn range(&self, term: &Terminal) -> Option<Range> {
+        self.range_with(term, None)
+    }
+
+    fn range_with(&self, term: &Terminal, separators: Option<&str>) -> Option<Range> {
         let grid = term.grid();
         let (a, b) = if self.anchor <= self.head {
             (self.anchor, self.head)
@@ -129,8 +140,8 @@ impl Selection {
                 )
             }
             SelectionMode::Words => {
-                let s = word_edge(grid, a, false);
-                let mut e = word_edge(grid, b, true);
+                let s = word_edge(grid, a, false, separators);
+                let mut e = word_edge(grid, b, true, separators);
                 e.col = e.col.saturating_add(1).min(cols_of(e.row));
                 (s, e, false)
             }
@@ -189,7 +200,31 @@ impl Selection {
     /// The highlighted spans for the viewport whose top row is `top`
     /// (`rows` rows of `cols` columns), sorted by row.
     pub fn spans(&self, term: &Terminal, top: RowId, rows: u16, cols: u16) -> Vec<Span> {
-        let Some(range) = self.range(term) else {
+        self.spans_inner(term, top, rows, cols, None)
+    }
+
+    /// [`spans`](Self::spans) with word selection split at `separators`
+    /// (`selection.word_separators`).
+    pub fn spans_with(
+        &self,
+        term: &Terminal,
+        top: RowId,
+        rows: u16,
+        cols: u16,
+        separators: &str,
+    ) -> Vec<Span> {
+        self.spans_inner(term, top, rows, cols, Some(separators))
+    }
+
+    fn spans_inner(
+        &self,
+        term: &Terminal,
+        top: RowId,
+        rows: u16,
+        cols: u16,
+        separators: Option<&str>,
+    ) -> Vec<Span> {
+        let Some(range) = self.range_with(term, separators) else {
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -213,7 +248,52 @@ impl Selection {
     /// clipboards), trailing spaces trimmed per `clipboard.trim_trailing_spaces`.
     /// Block selections end every row with `\n` except the last.
     pub fn text(&self, term: &Terminal, trim_trailing_spaces: bool) -> String {
-        let Some(range) = self.range(term) else {
+        self.text_inner(term, trim_trailing_spaces, None)
+    }
+
+    /// [`text`](Self::text) with word selection split at `separators`.
+    pub fn text_with(
+        &self,
+        term: &Terminal,
+        trim_trailing_spaces: bool,
+        separators: &str,
+    ) -> String {
+        self.text_inner(term, trim_trailing_spaces, Some(separators))
+    }
+
+    /// Everything: the oldest history row to the last row of the active
+    /// area that holds text (`select_all`; blank rows below the output
+    /// are left out).
+    pub fn all(term: &Terminal) -> Self {
+        let grid = term.grid();
+        let size = grid.size();
+        let last = (0..size.rows)
+            .rev()
+            .find(|r| {
+                grid.active_row(*r)
+                    .is_some_and(|row| !row.text().trim_end().is_empty())
+            })
+            .map_or(grid.active_row_id(0), |r| grid.active_row_id(r));
+        Self {
+            anchor: GridPoint {
+                row: grid.oldest_row_id(),
+                col: 0,
+            },
+            head: GridPoint {
+                row: last,
+                col: size.cols,
+            },
+            mode: SelectionMode::Cells,
+        }
+    }
+
+    fn text_inner(
+        &self,
+        term: &Terminal,
+        trim_trailing_spaces: bool,
+        separators: Option<&str>,
+    ) -> String {
+        let Some(range) = self.range_with(term, separators) else {
             return String::new();
         };
         let grid = term.grid();
@@ -285,12 +365,12 @@ impl Range {
 
 /// The first (`forward == false`) or last cell of the run of cells of the
 /// same class as the cell at `p`, following soft wraps.
-fn word_edge(grid: &Grid, p: GridPoint, forward: bool) -> GridPoint {
+fn word_edge(grid: &Grid, p: GridPoint, forward: bool, separators: Option<&str>) -> GridPoint {
     let Some(row) = grid.row_by_id(p.row) else {
         return p;
     };
     let col = p.col.min(row.cols().saturating_sub(1));
-    let class = class_of(&cell_text(&row, col));
+    let class = class_of(&cell_text(&row, col), separators);
     if class == Class::Other {
         return GridPoint { row: p.row, col };
     }
@@ -306,7 +386,7 @@ fn word_edge(grid: &Grid, p: GridPoint, forward: bool) -> GridPoint {
         let Some(r) = grid.row_by_id(n.row) else {
             break;
         };
-        if class_of(&cell_text(&r, n.col)) != class {
+        if class_of(&cell_text(&r, n.col), separators) != class {
             break;
         }
         cur = n;
@@ -434,6 +514,27 @@ mod tests {
         assert_eq!(s.text(&t, true), "cd ~/src/a_b.rs; ok");
         let s = sel(&t, (0, 4), (1, 0), SelectionMode::Lines);
         assert_eq!(s.text(&t, true), "cd ~/src/a_b.rs; ok\nnext");
+    }
+
+    #[test]
+    fn word_separators_and_select_all() {
+        let t = term(30, 2, b"x=$HOME/a,b (c#d) e\r\nlast");
+        let seps = hermitty_config::model::DEFAULT_WORD_SEPARATORS;
+        let s = sel(&t, (0, 4), (0, 4), SelectionMode::Words);
+        assert_eq!(s.text_with(&t, true, seps), "x=$HOME/a", "`,` separates");
+        assert_eq!(s.text(&t, true), "HOME/a", "Phase 2 rule");
+        let s = sel(&t, (0, 13), (0, 13), SelectionMode::Words);
+        assert_eq!(s.text_with(&t, true, seps), "c#d", "brackets separate");
+        assert_eq!(
+            s.spans_with(&t, RowId(0), 2, 30, seps),
+            [Span {
+                row: 0,
+                start: 13,
+                end: 16
+            }]
+        );
+        let all = Selection::all(&t);
+        assert_eq!(all.text(&t, true), "x=$HOME/a,b (c#d) e\nlast");
     }
 
     #[test]

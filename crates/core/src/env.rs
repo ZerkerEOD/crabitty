@@ -13,21 +13,39 @@
 //!   and the toolkit variables the shell injected into its own process
 //!   (`GSK_RENDERER`, `GDK_DISABLE` under ADR 0109, passed in `injected`)
 //!   so programs started from the terminal do not inherit our renderer
-//!   choice; set `TERM` (config, else `xterm-256color`),
+//!   choice; set `TERM` (config, else our own entry
+//!   `hermitty_brand::TERM_NAME` when the child's ncurses can find it,
+//!   else `xterm-256color`; Windows always `xterm-256color`: daily-driver
+//!   spec section 14.1),
 //!   `COLORTERM=truecolor`, `TERM_PROGRAM=<BINARY_NAME>`,
 //!   `TERM_PROGRAM_VERSION=<version>`; then `[shell] env`. Nothing secret
 //!   is added.
+//! - Shell integration (daily-driver spec section 7): [`pane_command`]
+//!   adds the injection of [`crate::integration`] for a recognised shell
+//!   when `shell_integration.enabled` is on; its variables come after
+//!   `[shell] env`.
 
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use hermitty_config::Config;
 use hermitty_pty::Command;
 
 use crate::LaunchOptions;
+use crate::integration::IntegrationError;
+use crate::profile::ShellKind;
 
-/// `TERM` until our terminfo entry ships and is detected (Phase 3; spec 5.5
-/// fallback).
+/// `TERM` when our terminfo entry is not installed, and always on Windows
+/// (spec 5.5 fallback; daily-driver spec section 14.1).
 pub const DEFAULT_TERM: &str = "xterm-256color";
+
+/// The source of our terminfo entry, printed by `+terminfo` and compiled
+/// by `install_terminfo`. The embedded copy lives in
+/// `shell-integration/terminfo/entry.terminfo` (the brand check keeps the
+/// product name out of Rust sources, so the file at the repository root,
+/// `terminfo/<TERM_NAME>.terminfo`, cannot be named here); a test keeps the
+/// two identical.
+pub const TERMINFO_SOURCE: &str = include_str!("../shell-integration/terminfo/entry.terminfo");
 
 /// Variables removed from the inherited environment (spec 8.4).
 pub const SCRUBBED: &[&str] = &["LINES", "COLUMNS", "TERMCAP", "VTE_VERSION"];
@@ -42,6 +60,106 @@ pub fn child_command(
     build(shell, launch, injected, cfg!(windows), &|k| {
         std::env::var_os(k)
     })
+}
+
+/// A pane's command with shell integration applied.
+#[derive(Debug)]
+pub struct PaneCommand {
+    /// What to spawn.
+    pub command: Command,
+    /// The kind of program (from its file name).
+    pub kind: ShellKind,
+    /// Whether an integration was injected (prompt marks are expected).
+    pub integrated: bool,
+    /// Why integration was wanted but could not be prepared (log it once;
+    /// the pane starts without it).
+    pub error: Option<IntegrationError>,
+}
+
+/// Where [`pane_command_with`] reads the parent environment and puts the
+/// scripts.
+pub struct SpawnEnv<'a> {
+    /// Windows rules.
+    pub windows: bool,
+    /// The parent environment.
+    pub var: &'a dyn Fn(&str) -> Option<OsString>,
+    /// The `shell-integration` directory; `None` uses
+    /// [`integration::default_base_dir`](crate::integration::default_base_dir).
+    pub scripts_dir: Option<PathBuf>,
+}
+
+/// The command for a new pane of `config` (already resolved for its
+/// profile): [`child_command`] plus shell integration when
+/// `config.shell_integration.enabled` and the program is a shell we know.
+/// This is what a pane spawn calls.
+pub fn pane_command(config: &Config, launch: &LaunchOptions, injected: &[OsString]) -> PaneCommand {
+    let var = |k: &str| std::env::var_os(k);
+    pane_command_with(
+        config,
+        launch,
+        injected,
+        &SpawnEnv {
+            windows: cfg!(windows),
+            var: &var,
+            scripts_dir: None,
+        },
+    )
+}
+
+/// [`pane_command`] with the platform, the parent environment and the
+/// scripts' directory passed in (tests).
+pub fn pane_command_with(
+    config: &Config,
+    launch: &LaunchOptions,
+    injected: &[OsString],
+    env: &SpawnEnv<'_>,
+) -> PaneCommand {
+    let mut command = build(&config.shell, launch, injected, env.windows, env.var);
+    let kind = ShellKind::from_program(&command.program.to_string_lossy());
+    let mut out = PaneCommand {
+        command: Command::default(),
+        kind,
+        integrated: false,
+        error: None,
+    };
+    if config.shell_integration.enabled {
+        // The child's environment as the shell will see it before injection:
+        // ours with the changes made so far (`[shell] env` included).
+        let changes = command.env.clone();
+        let child_var = |k: &str| -> Option<OsString> {
+            match changes.iter().rev().find(|(n, _)| n == k) {
+                Some((_, v)) => v.clone(),
+                None => (env.var)(k),
+            }
+        };
+        let args: Vec<String> = command
+            .args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let ctx = crate::integration::Context {
+            env: &child_var,
+            login: command.login,
+            windows: env.windows,
+            base_dir: env.scripts_dir.clone(),
+        };
+        match crate::integration::prepare_with(kind, &args, &ctx) {
+            Ok(inj) if !inj.is_none() => {
+                command.args = inj.apply_args(&command.args);
+                if let Some(login) = inj.login {
+                    command.login = login;
+                }
+                for (k, v) in inj.set_env {
+                    command.env.push((k, Some(v)));
+                }
+                out.integrated = true;
+            }
+            Ok(_) => {}
+            Err(e) => out.error = Some(e),
+        }
+    }
+    out.command = command;
+    out
 }
 
 /// [`child_command`] with the platform and the parent environment passed
@@ -94,11 +212,16 @@ pub(crate) fn build(
     for k in injected {
         changes.push((k.clone(), None));
     }
-    let term = shell
-        .term
-        .as_deref()
-        .filter(|t| is_sane_term(t))
-        .unwrap_or(DEFAULT_TERM);
+    let term = match shell.term.as_deref().filter(|t| is_sane_term(t)) {
+        Some(t) => t,
+        None => default_term(windows, &|k: &str| {
+            // The child's view: `[shell] env` wins over ours.
+            match shell.env.get(k) {
+                Some(v) => Some(OsString::from(v)),
+                None => env(k),
+            }
+        }),
+    };
     changes.push(("TERM".into(), Some(term.into())));
     changes.push(("COLORTERM".into(), Some("truecolor".into())));
     changes.push((
@@ -123,6 +246,96 @@ pub(crate) fn build(
         inherit_env: true,
         env: changes,
     }
+}
+
+/// `TERM` when `shell.term` is unset (daily-driver spec section 14.1): our
+/// own entry when it is installed where the child's ncurses looks, else
+/// [`DEFAULT_TERM`]; always [`DEFAULT_TERM`] on Windows.
+pub fn default_term(windows: bool, var: &dyn Fn(&str) -> Option<OsString>) -> &'static str {
+    if !windows && terminfo_installed(hermitty_brand::TERM_NAME, var, &|p| p.is_file()) {
+        hermitty_brand::TERM_NAME
+    } else {
+        DEFAULT_TERM
+    }
+}
+
+/// The `install_terminfo` action (spec 14.1; run on the user's request
+/// only): writes the source into the private directory of spec 7.2 and
+/// runs `tic -x -o ~/.terminfo <file>`. Returns the directory the entry
+/// was compiled into.
+pub fn install_terminfo() -> std::io::Result<PathBuf> {
+    let base = crate::integration::default_base_dir()
+        .ok_or_else(|| std::io::Error::other("no private directory (XDG_RUNTIME_DIR, HOME)"))?;
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute())
+        .ok_or_else(|| std::io::Error::other("HOME is not set"))?;
+    install_terminfo_with(&base, &home, Path::new("tic"))
+}
+
+/// [`install_terminfo`] with its directories and the `tic` program passed
+/// in.
+pub fn install_terminfo_with(base: &Path, home: &Path, tic: &Path) -> std::io::Result<PathBuf> {
+    let dir = crate::integration::materialise(base).map_err(std::io::Error::other)?;
+    let file = dir
+        .join("terminfo")
+        .join(format!("{}.terminfo", hermitty_brand::TERM_NAME));
+    let target = home.join(".terminfo");
+    let out = std::process::Command::new(tic)
+        .arg("-x")
+        .arg("-o")
+        .arg(&target)
+        .arg(&file)
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    if !out.status.success() {
+        return Err(std::io::Error::other(format!(
+            "tic failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(target)
+}
+
+/// Whether ncurses would find the compiled entry `name` (terminfo(5),
+/// "Fetching Compiled Descriptions"): `$TERMINFO`, `~/.terminfo`, each
+/// entry of `$TERMINFO_DIRS` (an empty entry means the system directory),
+/// then `/etc/terminfo`, `/lib/terminfo` and `/usr/share/terminfo`; in each
+/// both the letter layout (`x/xterm-...`) and the hex layout
+/// (`78/xterm-...`) used on case-insensitive file systems.
+pub fn terminfo_installed(
+    name: &str,
+    var: &dyn Fn(&str) -> Option<OsString>,
+    is_file: &dyn Fn(&Path) -> bool,
+) -> bool {
+    let Some(first) = name.bytes().next() else {
+        return false;
+    };
+    let abs = |v: OsString| Some(PathBuf::from(v)).filter(|p| p.is_absolute());
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(d) = var("TERMINFO").filter(|v| !v.is_empty()).and_then(abs) {
+        dirs.push(d);
+    }
+    if let Some(h) = var("HOME").filter(|v| !v.is_empty()).and_then(abs) {
+        dirs.push(h.join(".terminfo"));
+    }
+    if let Some(list) = var("TERMINFO_DIRS") {
+        for part in list.to_string_lossy().split(':') {
+            if part.is_empty() {
+                dirs.push(PathBuf::from("/usr/share/terminfo"));
+            } else if let Some(d) = abs(part.into()) {
+                dirs.push(d);
+            }
+        }
+    }
+    for d in ["/etc/terminfo", "/lib/terminfo", "/usr/share/terminfo"] {
+        dirs.push(PathBuf::from(d));
+    }
+    let letter = (first as char).to_string();
+    let hex = format!("{first:02x}");
+    dirs.iter()
+        .any(|d| is_file(&d.join(&letter).join(name)) || is_file(&d.join(&hex).join(name)))
 }
 
 /// A `TERM` value: printable ASCII without spaces or `=`, at most 64 bytes.
@@ -203,7 +416,8 @@ mod tests {
         assert!(!c.login);
         assert_eq!(c.cwd, Some(PathBuf::from("/home/u")));
         assert!(c.inherit_env);
-        assert_eq!(get(&c, "TERM"), Some(&Some("xterm-256color".into())));
+        let e = env_of(&[("SHELL", "/usr/bin/fish"), ("HOME", "/home/u")]);
+        assert_eq!(get(&c, "TERM"), Some(&Some(default_term(false, &e).into())));
         assert_eq!(get(&c, "COLORTERM"), Some(&Some("truecolor".into())));
         assert_eq!(
             get(&c, "TERM_PROGRAM"),
@@ -289,7 +503,11 @@ mod tests {
                 ..Shell::default()
             };
             let c = build(&shell, &LaunchOptions::default(), &[], false, &env_of(&[]));
-            assert_eq!(get(&c, "TERM"), Some(&Some(DEFAULT_TERM.into())), "{bad:?}");
+            assert_eq!(
+                get(&c, "TERM"),
+                Some(&Some(default_term(false, &env_of(&[])).into())),
+                "{bad:?}"
+            );
         }
     }
 
@@ -334,5 +552,128 @@ mod tests {
         assert_eq!(c.program, "cmd.exe");
         assert!(!c.login);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn terminfo_lookup_follows_ncurses_order_and_layouts() {
+        let name = hermitty_brand::TERM_NAME;
+        let found_at = |want: PathBuf| move |p: &Path| p == want;
+        let e = env_of(&[("HOME", "/home/u")]);
+        // Windows never probes.
+        assert_eq!(default_term(true, &e), DEFAULT_TERM);
+        // The lookup is a Unix one: on Windows `/home/u` is not an absolute
+        // path (no drive) and is ignored, so the table below is Unix-only.
+        if cfg!(windows) {
+            return;
+        }
+        assert!(terminfo_installed(
+            name,
+            &e,
+            &found_at(PathBuf::from(format!("/home/u/.terminfo/x/{name}")))
+        ));
+        assert!(terminfo_installed(
+            name,
+            &e,
+            &found_at(PathBuf::from(format!("/home/u/.terminfo/78/{name}")))
+        ));
+        assert!(terminfo_installed(
+            name,
+            &e,
+            &found_at(PathBuf::from(format!("/usr/share/terminfo/x/{name}")))
+        ));
+        assert!(terminfo_installed(
+            name,
+            &env_of(&[("TERMINFO", "/opt/ti")]),
+            &found_at(PathBuf::from(format!("/opt/ti/x/{name}")))
+        ));
+        assert!(terminfo_installed(
+            name,
+            &env_of(&[("TERMINFO_DIRS", "/a::/b")]),
+            &found_at(PathBuf::from(format!("/b/x/{name}")))
+        ));
+        assert!(!terminfo_installed(
+            name,
+            &env_of(&[("TERMINFO", "relative")]),
+            &found_at(PathBuf::from(format!("relative/x/{name}")))
+        ));
+        assert!(!terminfo_installed(name, &e, &|_| false));
+    }
+
+    fn pane_cmd(config: &Config, env: &[(&str, &str)], windows: bool) -> PaneCommand {
+        let e = env_of(env);
+        let dir = std::env::temp_dir().join(format!("core-env-pane-{}", std::process::id()));
+        pane_command_with(
+            config,
+            &LaunchOptions::default(),
+            &[],
+            &SpawnEnv {
+                windows,
+                var: &e,
+                scripts_dir: Some(dir.join("shell-integration")),
+            },
+        )
+    }
+
+    #[test]
+    fn pane_command_injects_and_can_be_turned_off() {
+        let mut config = Config::default();
+        config.shell.program = Some("/usr/bin/zsh".into());
+        config
+            .shell
+            .env
+            .insert("ZDOTDIR".into(), "/home/u/z".into());
+        let p = pane_cmd(&config, &[("HOME", "/home/u")], false);
+        assert!(p.error.is_none(), "{:?}", p.error);
+        assert!(p.integrated);
+        assert_eq!(p.kind, ShellKind::Zsh);
+        let zsh = format!("{}_ZSH_ZDOTDIR", hermitty_brand::ENV_PREFIX);
+        assert_eq!(get(&p.command, &zsh), Some(&Some("/home/u/z".into())));
+        let zdot = get(&p.command, "ZDOTDIR").unwrap().clone().unwrap();
+        assert!(PathBuf::from(zdot).ends_with("zsh"));
+        // Injected variables come after `[shell] env`.
+        let pos = |k: &str| p.command.env.iter().rposition(|(n, _)| n == k).unwrap();
+        assert!(pos("ZDOTDIR") > pos("TERM_PROGRAM"));
+
+        config.shell_integration.enabled = false;
+        let off = pane_cmd(&config, &[("HOME", "/home/u")], false);
+        assert!(!off.integrated);
+        let plain = build(
+            &config.shell,
+            &LaunchOptions::default(),
+            &[],
+            false,
+            &env_of(&[("HOME", "/home/u")]),
+        );
+        assert_eq!(off.command, plain, "disabled integration injects nothing");
+
+        // Bash login shell: started as a non-login shell, the script reads
+        // the login files.
+        let mut config = Config::default();
+        config.shell.program = Some("/bin/bash".into());
+        config.shell.login = true;
+        let p = pane_cmd(&config, &[("HOME", "/home/u")], false);
+        assert!(!p.command.login);
+        assert_eq!(p.command.args[0], "--rcfile");
+
+        // Other programs: nothing.
+        let mut config = Config::default();
+        config.shell.program = Some("/bin/dash".into());
+        let p = pane_cmd(&config, &[], false);
+        assert!(!p.integrated && p.error.is_none());
+
+        // cmd on Windows: PROMPT, unless the user's env sets it.
+        let mut config = Config::default();
+        config.shell.program = Some(r"C:\Windows\System32\cmd.exe".into());
+        let p = pane_cmd(&config, &[], true);
+        assert_eq!(
+            get(&p.command, "PROMPT"),
+            Some(&Some(crate::integration::CMD_PROMPT.into()))
+        );
+        config.shell.env.insert("PROMPT".into(), "$P$G".into());
+        let p = pane_cmd(&config, &[], true);
+        assert_eq!(get(&p.command, "PROMPT"), Some(&Some("$P$G".into())));
+        let _ = std::fs::remove_dir_all(
+            std::env::temp_dir().join(format!("core-env-pane-{}", std::process::id())),
+        );
     }
 }

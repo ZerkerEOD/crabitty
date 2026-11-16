@@ -1,0 +1,30 @@
+# Sand Dollar: light, neutral sand with cool colours. Our own palette
+# (daily-driver spec section 9.3).
+name = "sand-dollar"
+title = "Sand Dollar"
+variant = "light"
+license = "Apache-2.0"
+
+[colors]
+foreground = "#33312c"
+background = "#f6f2e8"
+cursor = "#33609e"
+cursor_text = "#f6f2e8"
+selection_background = "#d9e2ee"
+selection_foreground = "#33312c"
+palette = [
+  "#33312c", "#b03a3a", "#3f7a38", "#86640f",
+  "#33609e", "#8a4c8f", "#2c7672", "#d8d2c4",
+  "#78736a", "#9c2c2c", "#336b2d", "#735508",
+  "#27538c", "#783e7e", "#20665f", "#fbf9f3",
+]
+accent = "#33609e"
+divider = "#ddd6c6"
+tab_bar_background = "#ece6d8"
+tab_active_background = "#f6f2e8"
+tab_active_foreground = "#33312c"
+tab_inactive_foreground = "#6e695f"
+search_match_background = "#f3df9a"
+search_match_foreground = "#33312c"
+search_current_background = "#33609e"
+search_current_foreground = "#f6f2e8"

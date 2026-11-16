@@ -1,0 +1,26 @@
+# Imported from the Base24 colour scheme format.
+# Not mapped:
+#   `base01` has no terminal colour
+#   `base04` has no terminal colour
+#   `base06` has no terminal colour
+#   `base09` has no terminal colour
+#   `base0F` has no terminal colour
+#   `base10` has no terminal colour
+#   `base11` has no terminal colour
+name = "kelp-forest-24"
+title = "Kelp Forest 24"
+variant = "dark"
+author = "Fixture Author"
+
+[colors]
+foreground = "#c0c1c2"
+background = "#101112"
+cursor = "#c0c1c2"
+cursor_text = "#101112"
+selection_background = "#334455"
+palette = [
+  "#101112", "#a0b001", "#a0b002", "#a0b003",
+  "#a0b004", "#a0b005", "#a0b006", "#c0c1c2",
+  "#a0b008", "#a0b009", "#a0b00a", "#a0b00b",
+  "#a0b00c", "#a0b00d", "#a0b00e", "#a0b00f",
+]

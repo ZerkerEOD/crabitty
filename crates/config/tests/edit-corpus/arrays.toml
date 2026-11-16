@@ -1,0 +1,15 @@
+[font]
+family = [
+  "JetBrains Mono", # main face
+  "Symbols Nerd Font",
+  # emoji last
+  "Noto Color Emoji",
+]
+features = ["ss01", "-calt"]
+
+[shell]
+args = [ "-l" ]
+
+[colors]
+palette = ['#000000', '#cd0000',
+           '#00cd00']

@@ -21,33 +21,55 @@
 //! // draw callback: window.render(&mut backend, target, now)
 //! // waker / timer: window.on_wake(&mut host, now)
 //! ```
+//!
+//! Phase 3 (`docs/specs/daily-driver.md`, ADR 0126) adds tabs and splits
+//! inside `TerminalWindow` ([`layout`], [`chrome`]), the action registry
+//! and palette ([`action`], [`palette`]), search ([`search`]), shell
+//! integration ([`integration`]), detected profiles ([`profile`]),
+//! notifications ([`notify`]), links ([`links`]), the settings model
+//! ([`settings`]) and the process-level window registry for single-instance
+//! mode ([`instance`]).
 
 #![forbid(unsafe_code)]
 
+pub mod action;
 pub mod apply;
 pub mod cache;
+pub mod chrome;
 pub mod env;
 mod error;
 mod host;
 pub mod input;
+pub mod instance;
+pub mod integration;
 pub mod keybind;
 pub mod launch;
+pub mod layout;
+pub mod links;
+pub mod notify;
 pub mod osc52;
+pub mod palette;
 mod pane;
+pub mod profile;
+pub mod search;
 pub mod selection;
+pub mod settings;
 pub mod startup;
 pub mod trace;
 mod window;
 
 pub use error::CoreError;
-pub use host::{ClipboardKind, ClipboardToken, Host, PointerShape, PromptId, Waker};
+pub use host::{
+    ClipboardKind, ClipboardToken, ConfirmRequest, FilePurpose, Host, MenuItem, PointerShape,
+    ProgramPointer, PromptId, Waker, Win32Cursor,
+};
 pub use input::{
     ImeEvent, InputEvent, KeyInput, MouseInput, MouseInputKind, PhysicalKey, ScrollInput,
 };
 pub use launch::{ExitAfter, Invocation, LaunchOptions};
 pub use pane::{
-    EXIT_DRAIN, MAX_QUEUED_REPLY_BYTES, Pane, PaneEvent, PaneInput, PaneOptions, PaneSource,
-    READ_CHUNK, TerminalGuard,
+    EXIT_DRAIN, MAX_QUEUED_REPLY_BYTES, Pane, PaneEvent, PaneInput, PaneLaunch, PaneOptions,
+    PaneSource, READ_CHUNK, TerminalGuard,
 };
 pub use startup::Startup;
 
@@ -55,7 +77,13 @@ pub use startup::Startup;
 /// the types in core's signatures (`SurfaceSize::scale`, `Host::close`).
 pub use hermitty_pty::ExitStatus;
 pub use hermitty_text::Scale;
-pub use window::{RenderReport, TerminalWindow};
+pub use window::{DetachedTab, RenderReport, TerminalWindow};
+
+/// The in-process event list of finished commands (daily-driver spec
+/// section 20: the audit seam Phase 4 subscribes to).
+pub mod events {
+    pub use crate::instance::{CommandEvent, CommandLog, CommandRecord, MAX_COMMAND_EVENTS};
+}
 
 /// Re-exported so shells depend on one crate for the renderer types they
 /// handle (surface size, backend trait).

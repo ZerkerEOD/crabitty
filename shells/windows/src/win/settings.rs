@@ -1,0 +1,516 @@
+//! The settings window (daily-driver spec 12): Win32 standard controls
+//! generated from the core's [`SettingsModel`] through
+//! `crate::settings_ui`. Built when first opened, never at start-up;
+//! Per-Monitor v2 aware (fonts and layout follow `WM_DPICHANGED`); writes
+//! through the lossless editor. The common controls follow the system
+//! light theme only (spec 12.1: dark controls need undocumented APIs).
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+
+use hermitty_config::edit::Edit;
+use hermitty_core::settings::{SettingsModel, ValueKind};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{
+    WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_MOUSEWHEEL, WM_SIZE, WS_OVERLAPPEDWINDOW,
+};
+
+use super::sys::ui::{self, Font, Kind};
+use super::sys::{self, Window, WindowClass, WindowProc};
+use crate::settings_ui::{self, Control};
+use crate::{geometry, mouse, shellexec};
+
+/// What the window is built from (the process's `Instance`).
+#[derive(Clone, Debug)]
+pub(crate) struct Input {
+    /// `Instance::settings_model`: the rows for the configuration in
+    /// force, each value's source read from the files.
+    pub model: SettingsModel,
+    /// `Instance::user_config_path`: the file the window writes and the
+    /// "Open config file" button opens.
+    pub user_config: Option<PathBuf>,
+    /// Theme names for the picker.
+    pub themes: Vec<String>,
+    /// The process's shared state: saving `theme` here drops the session's
+    /// theme choice (the palette's `set_theme`).
+    pub process: hermitty_core::instance::ProcessState,
+}
+
+const ID_SEARCH: u16 = 10;
+const ID_PAGES: u16 = 11;
+const ID_OPEN: u16 = 12;
+const ID_STATUS: u16 = 13;
+const ID_ROWS: u16 = 1000;
+
+// Notification codes (Microsoft Learn: EN_CHANGE, EN_KILLFOCUS,
+// LBN_SELCHANGE, CBN_SELCHANGE, BN_CLICKED).
+const EN_CHANGE: u16 = 0x0300;
+const EN_KILLFOCUS: u16 = 0x0200;
+const LBN_SELCHANGE: u16 = 1;
+const CBN_SELCHANGE: u16 = 1;
+const BN_CLICKED: u16 = 0;
+
+struct RowCtl {
+    path: &'static str,
+    kind: ValueKind,
+    options: Vec<String>,
+    text: String,
+    title: Option<HWND>,
+    hint: Option<HWND>,
+    control: Option<HWND>,
+    reset: Option<HWND>,
+    help: Option<HWND>,
+    help_lines: Vec<String>,
+}
+
+/// The window state.
+pub(crate) struct Settings {
+    user_config: Option<PathBuf>,
+    themes: Vec<String>,
+    process: hermitty_core::instance::ProcessState,
+    model: SettingsModel,
+    pages: Vec<(&'static str, String)>,
+    page: usize,
+    query: String,
+    dpi: u32,
+    font: Option<Font>,
+    bold: Option<Font>,
+    search: Option<HWND>,
+    page_list: Option<HWND>,
+    open: Option<HWND>,
+    status: Option<HWND>,
+    rows: Vec<RowCtl>,
+    scroll: i32,
+    content: i32,
+}
+
+/// Registers the window class.
+pub(crate) fn register() -> windows::core::Result<WindowClass<Settings>> {
+    WindowClass::register(&format!("{}.Settings", hermitty_brand::APP_ID))
+}
+
+/// Creates and shows the window.
+pub(crate) fn open(class: &WindowClass<Settings>, input: Input) -> Option<Window<Settings>> {
+    let Input {
+        model,
+        user_config,
+        themes,
+        process,
+    } = input;
+    let pages = model.pages().into_iter().map(|p| (p.id, p.title)).collect();
+    let state = Settings {
+        user_config,
+        themes,
+        process,
+        model,
+        pages,
+        page: 0,
+        query: String::new(),
+        dpi: geometry::BASE_DPI,
+        font: None,
+        bold: None,
+        search: None,
+        page_list: None,
+        open: None,
+        status: None,
+        rows: Vec::new(),
+        scroll: 0,
+        content: 0,
+    };
+    let title = format!("{} Settings", hermitty_brand::PRODUCT_NAME);
+    let win = class
+        .create(
+            &title,
+            WS_OVERLAPPEDWINDOW,
+            windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(0),
+            state,
+        )
+        .ok()?;
+    let hwnd = win.hwnd;
+    let dpi = sys::dpi_for_window(hwnd);
+    let s = geometry::scale_for_dpi(dpi).0;
+    sys::set_window_rect(hwnd, 0, 0, (860.0 * s) as i32, (640.0 * s) as i32, false);
+    win.with(|st, _| st.build(hwnd));
+    sys::show(hwnd);
+    sys::shell::foreground(hwnd);
+    Some(win)
+}
+
+impl Settings {
+    fn scale(&self) -> f32 {
+        geometry::scale_for_dpi(self.dpi).0
+    }
+
+    /// Creates the fixed controls.
+    fn build(&mut self, hwnd: HWND) {
+        self.dpi = sys::dpi_for_window(hwnd);
+        self.fonts();
+        self.search = ui::child(hwnd, Kind::Edit, ID_SEARCH, "", [0; 4]);
+        self.page_list = ui::child(hwnd, Kind::List, ID_PAGES, "", [0; 4]);
+        self.open = ui::child(hwnd, Kind::Button, ID_OPEN, "Open config file", [0; 4]);
+        self.status = ui::child(hwnd, Kind::Label, ID_STATUS, "", [0; 4]);
+        if let Some(l) = self.page_list {
+            let titles: Vec<String> = self.pages.iter().map(|(_, t)| t.clone()).collect();
+            ui::list_fill(l, &titles, Some(self.page));
+        }
+        self.apply_fonts();
+        self.rebuild(hwnd);
+    }
+
+    fn fonts(&mut self) {
+        self.font = ui::message_font(self.dpi, 1.0, false);
+        self.bold = ui::message_font(self.dpi, 1.0, true);
+    }
+
+    fn apply_fonts(&self) {
+        let Some(f) = &self.font else { return };
+        for h in [self.search, self.page_list, self.open, self.status]
+            .into_iter()
+            .flatten()
+        {
+            ui::set_font(h, f.0);
+        }
+    }
+
+    /// The model was rebuilt (a reload): rows again with current values.
+    pub(crate) fn refresh(&mut self, hwnd: HWND, input: Input) {
+        self.model = input.model;
+        self.user_config = input.user_config;
+        self.themes = input.themes;
+        self.rebuild(hwnd);
+    }
+
+    fn clear_rows(&mut self) {
+        for r in self.rows.drain(..) {
+            for h in [r.title, r.hint, r.control, r.reset, r.help]
+                .into_iter()
+                .flatten()
+            {
+                ui::destroy(h);
+            }
+        }
+    }
+
+    /// Creates the controls of the rows shown (page or search).
+    fn rebuild(&mut self, hwnd: HWND) {
+        self.clear_rows();
+        let page = self.pages.get(self.page).map_or("general", |(id, _)| *id);
+        let rows: Vec<_> = settings_ui::visible_rows(&self.model, page, &self.query)
+            .into_iter()
+            .cloned()
+            .collect();
+        let (font, bold) = (
+            self.font.as_ref().map(|f| f.0),
+            self.bold.as_ref().map(|f| f.0),
+        );
+        for (i, row) in rows.iter().enumerate() {
+            let view = settings_ui::row_view(row, &self.themes);
+            let id = ID_ROWS + (i as u16) * 2;
+            let title = ui::child(hwnd, Kind::Label, 0, &view.title, [0; 4]);
+            let hint = ui::child(hwnd, Kind::Label, 0, &view.hint, [0; 4]);
+            let (control, options, text) = match &view.control {
+                Control::Toggle(on) => {
+                    let h = ui::child(hwnd, Kind::Check, id, "", [0; 4]);
+                    if let Some(h) = h {
+                        ui::set_checked(h, *on);
+                    }
+                    (h, Vec::new(), String::new())
+                }
+                Control::Choice { options, selected } => {
+                    let h = ui::child(hwnd, Kind::Combo, id, "", [0; 4]);
+                    if let Some(h) = h {
+                        ui::combo_fill(h, options, *selected);
+                    }
+                    (h, options.clone(), String::new())
+                }
+                Control::Edit(t) => (
+                    ui::child(hwnd, Kind::Edit, id, t, [0; 4]),
+                    Vec::new(),
+                    t.clone(),
+                ),
+                Control::ReadOnly(t) => (
+                    ui::child(hwnd, Kind::ReadOnly, 0, t, [0; 4]),
+                    Vec::new(),
+                    t.clone(),
+                ),
+                // No editor here: the button opens the file (the help
+                // text says why).
+                Control::OpenConfig => (
+                    ui::child(hwnd, Kind::Button, id, "Open config file", [0; 4]),
+                    Vec::new(),
+                    String::new(),
+                ),
+            };
+            let reset = view
+                .can_reset
+                .then(|| ui::child(hwnd, Kind::Button, id + 1, "Reset", [0; 4]))
+                .flatten();
+            let help = (!view.help.is_empty())
+                .then(|| ui::child(hwnd, Kind::Label, 0, "", [0; 4]))
+                .flatten();
+            for h in [hint, control, reset, help].into_iter().flatten() {
+                if let Some(f) = font {
+                    ui::set_font(h, f);
+                }
+            }
+            if let (Some(t), Some(b)) = (title, bold) {
+                ui::set_font(t, b);
+            }
+            self.rows.push(RowCtl {
+                path: row.path,
+                kind: row.kind.clone(),
+                options,
+                text,
+                title,
+                hint,
+                control,
+                reset,
+                help,
+                help_lines: vec![view.help.clone()],
+            });
+        }
+        self.scroll = 0;
+        self.layout(hwnd);
+    }
+
+    /// Places every control for the client size and DPI.
+    fn layout(&mut self, hwnd: HWND) {
+        let (w, h) = sys::client_size(hwnd);
+        let scale = self.scale();
+        let f = settings_ui::frame(w as i32, h as i32, scale);
+        for (c, r) in [
+            (self.search, f.search),
+            (self.page_list, f.pages),
+            (self.open, f.open_file),
+            (self.status, f.status),
+        ] {
+            if let Some(c) = c {
+                ui::place(c, r);
+            }
+        }
+        let (line, avg) = match &self.font {
+            Some(font) => (ui::line_height(hwnd, font), ui::avg_char_width(hwnd, font)),
+            None => (16, 7),
+        };
+        let chars = ((f.panel[2] - 24) / avg.max(1)).max(20) as usize;
+        let mut counts = Vec::with_capacity(self.rows.len());
+        for r in &mut self.rows {
+            let text = r.help_lines.join(" ");
+            let lines = if text.is_empty() {
+                Vec::new()
+            } else {
+                settings_ui::wrap(&text, chars)
+            };
+            if let Some(h) = r.help {
+                ui::set_text(h, &lines.join("\r\n"));
+            }
+            counts.push(lines.len());
+        }
+        let (rects, total) = settings_ui::rows(f.panel[2], line, &counts, scale);
+        self.content = total;
+        self.scroll = self.scroll.clamp(0, (total - f.panel[3]).max(0));
+        let (px, py, pb) = (
+            f.panel[0],
+            f.panel[1] - self.scroll,
+            f.panel[1] + f.panel[3],
+        );
+        for (r, rr) in self.rows.iter().zip(rects) {
+            for (c, mut rect) in [
+                (r.title, rr.title),
+                (r.hint, rr.hint),
+                (r.control, rr.control),
+                (r.reset, rr.reset),
+                (r.help, rr.help),
+            ] {
+                let Some(c) = c else { continue };
+                rect[0] += px;
+                rect[1] += py;
+                let visible = rect[1] >= f.panel[1] && rect[1] + rect[3] <= pb;
+                ui::place(
+                    c,
+                    if visible {
+                        rect
+                    } else {
+                        [-10_000, -10_000, rect[2], rect[3]]
+                    },
+                );
+            }
+        }
+    }
+
+    fn status(&self, text: &str) {
+        if let Some(s) = self.status {
+            ui::set_text(s, text);
+        }
+    }
+
+    /// Writes one edit to the user file and reports the outcome in the
+    /// status line (spec 12.4): the core's `apply_edits_to`, which
+    /// `Instance::apply_setting` runs for `Instance::user_config_path`
+    /// (lossless, atomic, validated, one retry when another writer saved
+    /// in between). The config watcher delivers the reload.
+    fn apply(&mut self, e: Edit) {
+        let Some(path) = self.user_config.clone() else {
+            self.status("The config file location is not known");
+            return;
+        };
+        let theme = e.path == ["theme"];
+        match hermitty_core::instance::apply_edits_to(&path, &[e]) {
+            Ok(()) => {
+                // The saved theme replaces the session's choice (as
+                // `Instance::apply_setting` does).
+                if theme {
+                    self.process.config().set_theme(None);
+                }
+                self.status("Saved");
+            }
+            Err(err) => self.status(&err.to_string()),
+        }
+    }
+
+    /// "Open config file": creates the user file when missing and opens
+    /// it with its default application.
+    fn open_config(&self, hwnd: HWND) {
+        match self.user_config.clone() {
+            Some(p) if shellexec::open_file_allowed(&p) => {
+                if !p.exists() {
+                    let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));
+                    let _ = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&p);
+                }
+                let _ = sys::shell::open_file(hwnd, &p);
+            }
+            _ => self.status("The config file location is not known"),
+        }
+    }
+
+    fn command(&mut self, hwnd: HWND, id: u16, code: u16, ctl: HWND) {
+        match (id, code) {
+            (ID_SEARCH, EN_CHANGE) => {
+                self.query = ui::text(ctl);
+                self.rebuild(hwnd);
+            }
+            (ID_PAGES, LBN_SELCHANGE) => {
+                if let Some(i) = ui::list_selected(ctl) {
+                    self.page = i;
+                    self.query.clear();
+                    if let Some(s) = self.search {
+                        ui::set_text(s, "");
+                    }
+                    self.rebuild(hwnd);
+                }
+            }
+            (ID_OPEN, BN_CLICKED) => self.open_config(hwnd),
+            (id, code) if id >= ID_ROWS => {
+                let i = usize::from((id - ID_ROWS) / 2);
+                let reset = (id - ID_ROWS) % 2 == 1;
+                let Some(r) = self.rows.get(i) else { return };
+                let Some(row) = self.model.row(r.path).cloned() else {
+                    return;
+                };
+                if !reset && code == BN_CLICKED && row.read_only_reason().is_some() {
+                    self.open_config(hwnd);
+                    return;
+                }
+                let edit = if reset && code == BN_CLICKED {
+                    Some(row.reset())
+                } else if reset {
+                    None
+                } else {
+                    match (&r.kind, code) {
+                        (ValueKind::Bool, BN_CLICKED) => {
+                            Some(row.set(hermitty_config::edit::Value::Boolean(ui::checked(ctl))))
+                        }
+                        (_, CBN_SELCHANGE) if !r.options.is_empty() => ui::combo_selected(ctl)
+                            .and_then(|i| r.options.get(i))
+                            .map(|v| row.set(hermitty_config::edit::Value::String(v.clone()))),
+                        (_, EN_KILLFOCUS) => {
+                            let t = ui::text(ctl);
+                            if t == r.text {
+                                None
+                            } else {
+                                match settings_ui::parse_input(&r.kind, &t) {
+                                    Ok(Some(v)) => Some(row.set(v)),
+                                    Ok(None) => Some(row.reset()),
+                                    Err(m) => {
+                                        self.status(&format!("{}: {m}", r.path));
+                                        None
+                                    }
+                                }
+                            }
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some(e) = edit {
+                    if let Some(r) = self.rows.get_mut(i) {
+                        r.text = ui::text(ctl);
+                    }
+                    self.apply(e);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl WindowProc for Settings {
+    type Deferred = ();
+
+    fn message(
+        &mut self,
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _deferred: &mut Vec<()>,
+    ) -> Option<LRESULT> {
+        match msg {
+            WM_SIZE => {
+                self.layout(hwnd);
+                Some(LRESULT(0))
+            }
+            WM_DPICHANGED => {
+                self.dpi = geometry::dpi_from_wparam(wparam.0);
+                self.fonts();
+                self.apply_fonts();
+                let r = sys::dpi_changed_rect(lparam);
+                sys::set_window_rect(
+                    hwnd,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    true,
+                );
+                self.rebuild(hwnd);
+                Some(LRESULT(0))
+            }
+            WM_MOUSEWHEEL => {
+                let delta = mouse::wheel_delta(wparam.0);
+                let step = (48.0 * self.scale()) as i32;
+                self.scroll -= i32::from(delta.signum()) * step;
+                self.layout(hwnd);
+                Some(LRESULT(0))
+            }
+            WM_COMMAND => {
+                let id = (wparam.0 & 0xFFFF) as u16;
+                let code = ((wparam.0 >> 16) & 0xFFFF) as u16;
+                let ctl = sys::hwnd_from_raw(lparam.0);
+                if !ctl.is_invalid() {
+                    self.command(hwnd, id, code, ctl);
+                }
+                Some(LRESULT(0))
+            }
+            WM_DESTROY => {
+                self.clear_rows();
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn run_deferred(_state: &RefCell<Self>, _hwnd: HWND, _op: ()) {}
+}

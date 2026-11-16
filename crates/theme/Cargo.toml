@@ -1,0 +1,22 @@
+[package]
+name = "hermitty-theme"
+description = "Colour themes: the theme file format, the bundled themes and clean-room importers for common terminal colour-scheme formats. Pure parsing; the only file access is reading the one file an import names."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Importer parsers (daily-driver spec section 9.4): serde_json for Windows
+# Terminal (already in the graph as a dev-dependency of config, so no new
+# crate enters the lock file); toml for our format and Alacritty; our own
+# small readers for the iTerm2 property list (no DTD, no entities), the
+# Base16/Base24 YAML subset and the Ghostty and kitty line formats.
+[dependencies]
+serde.workspace = true
+serde_json = "1.0.154"
+toml.workspace = true
+
+[lints]
+workspace = true

@@ -10,7 +10,16 @@
 //! `config_loaded`, `toolkit_init`, `pty_spawned`, `window_realized`,
 //! `gpu_context_ready`, `primary_font_ready`, `first_frame_submitted`,
 //! `first_frame_presented`, `first_pty_output`, `first_content_submitted`,
-//! `first_content_presented`, `font_discovery_done`, `config_watch_started`.
+//! `first_content_presented`, `font_discovery_done`, `config_watch_started`;
+//! Phase 3 (`docs/specs/daily-driver.md` 19.1, all after the first frame):
+//! `ipc_listening`, `ipc_request_received`, `window_mapped`,
+//! `profiles_detected`, `themes_listed`.
+//!
+//! Late marks: a mark recorded after [`finish`] wrote the trace is
+//! appended to the same sink as one more `mark` line at once (at most
+//! [`MAX_LATE_MARKS`] per process, later ones are dropped), so events that
+//! happen long after start-up (a second launch through IPC, detection)
+//! still reach the trace. The summary line stays where it was.
 //!
 //! Output, one JSON object per line:
 //!
@@ -80,7 +89,13 @@ struct State {
     info: Vec<(&'static str, String)>,
     anchor: Option<(Instant, u64)>,
     finished: bool,
+    /// Marks appended after `finish`.
+    late: usize,
 }
+
+/// Most marks appended after [`finish`] (our choice: bounds the file a
+/// long-running instance appends to).
+pub const MAX_LATE_MARKS: usize = 256;
 
 #[derive(Debug)]
 struct Tracer {
@@ -126,6 +141,49 @@ fn with_state(f: impl FnOnce(&mut State)) {
     }
 }
 
+/// Records `mark` (unless `once` and a mark of that name exists): kept for
+/// [`finish`] before it ran; appended to the sink at once after it.
+fn record(mark: Mark, once: bool) {
+    let Some(t) = TRACER.get() else { return };
+    let line = {
+        let mut st = t.state.lock().unwrap_or_else(|p| p.into_inner());
+        if once && st.marks.iter().any(|m| m.name == mark.name) {
+            return;
+        }
+        if !st.finished {
+            st.marks.push(mark);
+            return;
+        }
+        if st.late >= MAX_LATE_MARKS {
+            return;
+        }
+        st.late += 1;
+        let mut line = String::with_capacity(96);
+        render_mark(&mut line, &mark, st.anchor, t.init);
+        st.marks.push(mark);
+        line
+    };
+    write_sink(&t.sink, line.as_bytes(), true);
+}
+
+/// Writes `text` to the sink: the first write creates (or truncates) a
+/// file, later ones (`append`) add to it.
+fn write_sink(sink: &TraceSink, text: &[u8], append: bool) {
+    match sink {
+        TraceSink::Stderr => {
+            let _ = std::io::stderr().write_all(text);
+        }
+        TraceSink::File(path) if append => {
+            if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(path) {
+                let _ = f.write_all(text);
+            }
+        }
+        TraceSink::File(path) => {
+            let _ = std::fs::write(path, text);
+        }
+    }
+}
+
 /// Records a mark now, from any thread. No-op when tracing is off.
 pub fn mark(name: &'static str) {
     mark_instant(name, Instant::now(), &[]);
@@ -139,27 +197,26 @@ pub fn mark_with(name: &'static str, fields: &[Field]) {
 /// Records a mark taken earlier (for example `main` before the command
 /// line was parsed).
 pub fn mark_instant(name: &'static str, at: Instant, fields: &[Field]) {
-    with_state(|st| {
-        st.marks.push(Mark {
+    record(
+        Mark {
             name,
             when: When::At(at),
             fields: fields.to_vec(),
-        });
-    });
+        },
+        false,
+    );
 }
 
 /// Records a mark once: later calls with the same name are ignored.
 pub fn mark_once(name: &'static str) {
-    let now = Instant::now();
-    with_state(|st| {
-        if !st.marks.iter().any(|m| m.name == name) {
-            st.marks.push(Mark {
-                name,
-                when: When::At(now),
-                fields: Vec::new(),
-            });
-        }
-    });
+    record(
+        Mark {
+            name,
+            when: When::At(Instant::now()),
+            fields: Vec::new(),
+        },
+        true,
+    );
 }
 
 /// Records a mark with a timestamp taken elsewhere (presentation feedback:
@@ -167,13 +224,14 @@ pub fn mark_once(name: &'static str) {
 /// the trace clock, with the source named (`wp_presentation`, `dxgi`,
 /// `swap` when no feedback exists).
 pub fn mark_at(name: &'static str, t_ns: u64, source: &'static str) {
-    with_state(|st| {
-        st.marks.push(Mark {
+    record(
+        Mark {
             name,
             when: When::Ns(t_ns),
             fields: vec![Field::Str("source", source)],
-        });
-    });
+        },
+        false,
+    );
 }
 
 /// Supplies the clock anchor: `ns` is the trace clock (QPC in ns on
@@ -194,7 +252,8 @@ pub fn set_info(key: &'static str, value: impl Into<String>) {
 }
 
 /// Writes the header, the marks and the summary. Called after
-/// `first_content_presented`, or at exit. Only the first call writes.
+/// `first_content_presented`, or at exit. Only the first call writes;
+/// marks recorded afterwards are appended one line each (module docs).
 pub fn finish() {
     let Some(t) = TRACER.get() else { return };
     let text = {
@@ -206,14 +265,7 @@ pub fn finish() {
         let t0 = t0_from_env().map(|ns| (ns, "env")).or_else(process_start);
         render(&st, t.init, t0, &os_name(), power_profile().as_deref())
     };
-    match &t.sink {
-        TraceSink::Stderr => {
-            let _ = std::io::stderr().write_all(text.as_bytes());
-        }
-        TraceSink::File(path) => {
-            let _ = std::fs::write(path, text.as_bytes());
-        }
-    }
+    write_sink(&t.sink, text.as_bytes(), false);
 }
 
 /// Parses the harness's t0 (decimal ns).
@@ -314,28 +366,7 @@ fn render(
         if m.name == "first_content_presented" && cold.is_none() {
             cold = Some(ns.saturating_sub(t0_ns));
         }
-        out.push_str(r#"{"v":1,"kind":"mark","name":"#);
-        json_str(&mut out, m.name);
-        let _ = write!(out, r#","t_ns":{ns}"#);
-        for f in &m.fields {
-            out.push(',');
-            match *f {
-                Field::Bool(k, v) => {
-                    json_str(&mut out, k);
-                    let _ = write!(out, ":{v}");
-                }
-                Field::Int(k, v) => {
-                    json_str(&mut out, k);
-                    let _ = write!(out, ":{v}");
-                }
-                Field::Str(k, v) => {
-                    json_str(&mut out, k);
-                    out.push(':');
-                    json_str(&mut out, v);
-                }
-            }
-        }
-        out.push_str("}\n");
+        render_mark(&mut out, m, st.anchor, init);
     }
     out.push_str(r#"{"v":1,"kind":"summary","cold_start_ns":"#);
     match cold {
@@ -347,6 +378,33 @@ fn render(
     out.push_str(r#","metric":"first_content_presented - t0"}"#);
     out.push('\n');
     out
+}
+
+/// One `mark` line.
+fn render_mark(out: &mut String, m: &Mark, anchor: Option<(Instant, u64)>, init: Instant) {
+    let ns = to_ns(m.when, anchor, init);
+    out.push_str(r#"{"v":1,"kind":"mark","name":"#);
+    json_str(out, m.name);
+    let _ = write!(out, r#","t_ns":{ns}"#);
+    for f in &m.fields {
+        out.push(',');
+        match *f {
+            Field::Bool(k, v) => {
+                json_str(out, k);
+                let _ = write!(out, ":{v}");
+            }
+            Field::Int(k, v) => {
+                json_str(out, k);
+                let _ = write!(out, ":{v}");
+            }
+            Field::Str(k, v) => {
+                json_str(out, k);
+                out.push(':');
+                json_str(out, v);
+            }
+        }
+    }
+    out.push_str("}\n");
 }
 
 fn os_name() -> String {
@@ -469,6 +527,7 @@ mod tests {
             info: vec![("session", "wayland \"x\"".into())],
             anchor: Some((init, 1_000_000_000)),
             finished: false,
+            late: 0,
         };
         let text = render(
             &st,

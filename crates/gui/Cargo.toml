@@ -1,0 +1,24 @@
+[package]
+name = "hermitty-gui"
+description = "Linux: the GTK host executable the launcher execs when no instance is running (daily-driver spec 10.1, ADR 0119 amendment). Not on PATH; installed next to the launcher or in <prefix>/lib/<dir>/."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hermitty-gui"
+path = "src/main.rs"
+
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+hermitty = { version = "0.0.0", path = "../cli" }
+hermitty-core = { version = "0.0.0", path = "../core" }
+hermitty-shell-gtk = { version = "0.0.0", path = "../../shells/linux-gtk" }
+
+[lints]
+workspace = true

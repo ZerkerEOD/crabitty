@@ -6,6 +6,10 @@
 //! fontique's fallback family for each script in [`SCRIPTS`] and the
 //! locale, then the emoji and generic families. Every face is mapped and
 //! parsed on the discovery thread; the UI thread only installs the result.
+//!
+//! Targeted fallback (daily-driver spec 14.3): after discovery, clusters
+//! that still draw the replacement box are searched for with
+//! [`Discovery::spawn_fallback`], at most 16 extra faces per font system.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -30,7 +34,39 @@ pub struct DiscoveryResult {
     pub faces: FaceSet,
     /// The loaded faces behind `faces` and the fallback chain.
     pub(crate) loaded: Discovered,
+    /// A targeted fallback result ([`Discovery::spawn_fallback`]): only
+    /// fallback faces, counted against the extra-face budget.
+    pub(crate) targeted: bool,
 }
+
+/// Clusters that drew the replacement box after discovery finished, for a
+/// targeted fallback search (daily-driver spec section 14.3). Made by
+/// [`FontSystem::request_fallback`](crate::FontSystem::request_fallback),
+/// run with [`Discovery::spawn_fallback`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FallbackRequest {
+    /// Distinct cluster texts, oldest first.
+    pub(crate) clusters: Vec<String>,
+    /// Faces already loaded (never loaded again).
+    pub(crate) exclude: Vec<Location>,
+    /// At most this many faces are loaded.
+    pub(crate) max_faces: usize,
+}
+
+impl FallbackRequest {
+    /// The clusters asked for.
+    pub fn clusters(&self) -> &[String] {
+        &self.clusters
+    }
+}
+
+/// Extra fallback faces a font system loads beyond the discovered chain
+/// (spec 14.3: 16 per window beyond the 32 preloaded).
+pub(crate) const MAX_EXTRA_FACES: usize = 16;
+
+/// Candidate faces a targeted search opens at most (bounds the work one
+/// request can cause).
+const MAX_CANDIDATES: usize = 64;
 
 /// Loaded faces, ready to install.
 #[derive(Debug, Default)]
@@ -80,27 +116,36 @@ impl Discovery {
     pub fn spawn_from_files(config: &FontConfig, files: Vec<PathBuf>) -> Self {
         let config = config.clone();
         Self::start(move || {
-            let mut coll = Collection::new(CollectionOptions {
-                shared: false,
-                system_fonts: false,
-            });
-            let mut known = Files::default();
-            for path in &files {
-                let data = FontData::open(path).map_err(|source| TextError::Io {
-                    path: path.clone(),
-                    source,
-                })?;
-                let data: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(data);
-                for (family, fonts) in coll.register_fonts(Blob::new(data), None) {
-                    if !known.order.contains(&family) {
-                        known.order.push(family);
-                    }
-                    for font in fonts {
-                        known.paths.insert(font.source().id(), path.clone());
-                    }
-                }
-            }
+            let (coll, known) = register_files(&files)?;
             discover(&config, coll, &known, None)
+        })
+    }
+
+    /// Starts a targeted fallback search (spec 14.3) on its own thread: for
+    /// each requested cluster, fontique's fallback families for the
+    /// cluster's script and the user's locale, then the emoji and generic
+    /// families; only faces that cover a requested cluster are loaded, at
+    /// most the request's budget. Install the result with
+    /// [`FontSystem::install_discovery`](crate::FontSystem::install_discovery).
+    /// Never blocks.
+    pub fn spawn_fallback(request: FallbackRequest) -> Self {
+        Self::start(move || {
+            let coll = resolve::system_collection();
+            Ok(discover_fallback(
+                &request,
+                coll,
+                &Files::default(),
+                locale().as_ref(),
+            ))
+        })
+    }
+
+    /// Like [`Discovery::spawn_fallback`], but searches only `files` in file
+    /// order (tests, hermetic environments).
+    pub fn spawn_fallback_from_files(request: FallbackRequest, files: Vec<PathBuf>) -> Self {
+        Self::start(move || {
+            let (coll, known) = register_files(&files)?;
+            Ok(discover_fallback(&request, coll, &known, None))
         })
     }
 
@@ -136,6 +181,31 @@ impl Discovery {
             }
         }
     }
+}
+
+/// A collection of `files` only, and what was registered from them.
+fn register_files(files: &[PathBuf]) -> Result<(Collection, Files), TextError> {
+    let mut coll = Collection::new(CollectionOptions {
+        shared: false,
+        system_fonts: false,
+    });
+    let mut known = Files::default();
+    for path in files {
+        let data = FontData::open(path).map_err(|source| TextError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        let data: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(data);
+        for (family, fonts) in coll.register_fonts(Blob::new(data), None) {
+            if !known.order.contains(&family) {
+                known.order.push(family);
+            }
+            for font in fonts {
+                known.paths.insert(font.source().id(), path.clone());
+            }
+        }
+    }
+    Ok((coll, known))
 }
 
 /// The user's locale from the POSIX environment (`en_US.UTF-8` → `en-US`).
@@ -321,4 +391,84 @@ fn push_family(
     {
         out.push((loc, info.name().to_string()));
     }
+}
+
+/// The ISO 15924 script of `text`, as the shaper guesses it.
+fn script_of(text: &str) -> Option<Script> {
+    let mut buffer = harfrust::Buffer::default();
+    for c in text.chars() {
+        buffer.push(u32::from(c), 0);
+    }
+    buffer.guess_segment_properties();
+    buffer
+        .script()
+        .map(|s| Script::from_bytes(s.tag().to_be_bytes()))
+}
+
+/// The targeted search behind [`Discovery::spawn_fallback`].
+fn discover_fallback(
+    request: &FallbackRequest,
+    mut coll: Collection,
+    files: &Files,
+    locale: Option<&Language>,
+) -> DiscoveryResult {
+    let mut result = DiscoveryResult {
+        targeted: true,
+        ..DiscoveryResult::default()
+    };
+    let mut wanted: Vec<&str> = request.clusters.iter().map(String::as_str).collect();
+    let mut candidates: Vec<(Location, String)> = Vec::new();
+    for family in &files.order {
+        push_family(&mut coll, files, *family, &mut candidates);
+    }
+    let mut keys: Vec<FallbackKey> = Vec::new();
+    for text in &wanted {
+        if let Some(script) = script_of(text) {
+            let key = FallbackKey::new(script, locale);
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    keys.push(FallbackKey::new(Script::from_bytes(*b"Zsym"), locale));
+    for key in keys {
+        let ids: Vec<_> = coll.fallback_families(key).take(4).collect();
+        for id in ids {
+            push_family(&mut coll, files, id, &mut candidates);
+        }
+    }
+    for generic in [
+        GenericFamily::Emoji,
+        GenericFamily::SansSerif,
+        GenericFamily::Monospace,
+    ] {
+        let ids: Vec<_> = coll.generic_families(generic).take(2).collect();
+        for id in ids {
+            push_family(&mut coll, files, id, &mut candidates);
+        }
+    }
+    let mut seen = request.exclude.clone();
+    let mut opened = 0;
+    for (loc, family) in candidates {
+        if wanted.is_empty()
+            || result.loaded.fallbacks.len() >= request.max_faces
+            || opened >= MAX_CANDIDATES
+        {
+            break;
+        }
+        if seen.contains(&loc) {
+            continue;
+        }
+        seen.push(loc.clone());
+        opened += 1;
+        let Some((record, face)) = open(&loc, &family) else {
+            continue;
+        };
+        let before = wanted.len();
+        wanted.retain(|t| !face.covers(t));
+        if wanted.len() < before {
+            result.loaded.fallbacks.push((record, face));
+        }
+    }
+    result
 }

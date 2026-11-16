@@ -2,21 +2,26 @@
 //!
 //! | Module | Owns |
 //! |---|---|
-//! | `mod.rs` | `run`: GPU worker thread, start-up order of spec section 12, message loop |
-//! | `window.rs` | `WndProc` dispatch, `Host` impl, rendering, input, IME, clipboard, DWM colours, close |
+//! | `mod.rs` | `run_with_instance`: GPU worker thread, start-up order of renderer spec 12, the first window, message loop |
+//! | `app.rs` | the process: windows, `Instance`, IPC server, toasts, settings and About windows (message-only window) |
+//! | `window.rs` | a terminal window: `WndProc` dispatch, `Host` impl, drawn caption, rendering, input, IME, clipboard, close |
+//! | `settings.rs` | the settings window (daily-driver spec 12) |
+//! | `about.rs` | the About dialog (spec 17) |
 //! | `startup.rs` | the core's start-up calls and the small adapters to core input and GPU reset |
-//! | `sys.rs` | the only `unsafe`: every Win32 and COM call goes through it |
+//! | `sys.rs`, `sys/` | the only `unsafe`: every Win32, COM and WinRT call goes through it |
 //!
-//! Platform-independent logic (key, mouse, IME, DPI, clipboard and wake
-//! handling) lives in the crate root modules so it is unit-tested on Linux.
+//! Platform-independent logic lives in the crate root modules so it is
+//! unit-tested on Linux.
 
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
-use hermitty_core::{LaunchOptions, Waker, trace};
+use hermitty_core::{LaunchOptions, Startup, Waker, trace};
 use hermitty_render_wgpu::GpuContext;
+use hermitty_text::FontSystem;
 use windows::Win32::UI::WindowsAndMessaging::{
     MSG, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
@@ -24,6 +29,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::geometry;
 use crate::keys::vk;
 
+mod about;
+pub(crate) mod app;
+mod settings;
 mod startup;
 pub(crate) mod sys;
 pub(crate) mod window;
@@ -31,6 +39,7 @@ pub(crate) mod window;
 #[cfg(test)]
 mod tests;
 
+use app::{App, AppLink};
 use window::{Gpu, Shell, WinWaker};
 
 /// The window class name, from the brand crate (ADR 0119).
@@ -79,7 +88,27 @@ fn note_adapter(ctx: &GpuContext, warp: bool) {
     );
 }
 
-pub(crate) fn run(options: LaunchOptions) -> ExitCode {
+/// The client size for the configured grid at `scale`, plus the strip:
+/// the drawn caption (spec 4.2: 36 logical px), or with decorations off
+/// the strip when `tabs.show = "always"`.
+pub(crate) fn client_for_grid(
+    startup: &Startup,
+    fonts: &FontSystem,
+    scale: hermitty_core::Scale,
+) -> (u32, u32) {
+    let drawn = startup.config.window.decorations == hermitty_config::model::Decorations::Auto;
+    let caption = if drawn {
+        hermitty_core::chrome::CaptionMode::Drawn
+    } else {
+        hermitty_core::chrome::CaptionMode::System
+    };
+    startup.surface_size_for(fonts, scale, caption)
+}
+
+pub(crate) fn run_with_instance(
+    options: LaunchOptions,
+    listener: Option<hermitty_ipc::Listener>,
+) -> ExitCode {
     // The trace clock on Windows is QPC; the core cannot read it (no
     // `unsafe`), so the anchor pair is supplied here, first thing.
     trace::set_clock_anchor(Instant::now(), sys::qpc_ns());
@@ -90,16 +119,46 @@ pub(crate) fn run(options: LaunchOptions) -> ExitCode {
         trace::mark("gpu_context_ready");
         r
     });
+    // Before any window (Microsoft Learn,
+    // "SetCurrentProcessExplicitAppUserModelID"): toasts and the taskbar
+    // use the brand's app id (spec 11.4). COM for the shell calls.
+    sys::shell::init_com();
+    sys::shell::set_app_id(crate::toast::aumid());
+    let build = sys::shell::windows_build();
+    trace::set_info("windows_build", format!("{build:?}"));
     let waker = Arc::new(WinWaker::default());
     // Config, then the pane (spawned before any window exists).
     let (startup, pane) = startup::load_and_spawn(&options, Arc::clone(&waker) as Arc<dyn Waker>);
 
     let class = match sys::WindowClass::<Shell>::register(&class_name()) {
-        Ok(c) => c,
+        Ok(c) => Rc::new(c),
         Err(e) => return fail(&options, "cannot register the window class", e),
     };
+    let app_class =
+        match sys::WindowClass::<App>::register(&format!("{}.Process", hermitty_brand::APP_ID)) {
+            Ok(c) => c,
+            Err(e) => return fail(&options, "cannot register the window class", e),
+        };
+    let link = Rc::new(AppLink::default());
+    let app = match app_class.create_message_only(App::new(
+        Rc::clone(&link),
+        Rc::clone(&class),
+        // `--exit-after` runs are single-shot automation: no server.
+        listener.filter(|_| options.exit_after.is_none()),
+        build,
+    )) {
+        Ok(a) => a,
+        Err(e) => return fail(&options, "cannot create the process window", e),
+    };
+    let app_hwnd = app.hwnd;
+    app.with(|a, _| a.set_hwnd(app_hwnd));
     trace::mark("toolkit_init");
-    let shell = Shell::new(Arc::clone(&waker), options.exit_after);
+    let shell = Shell::new(
+        Arc::clone(&waker),
+        options.exit_after,
+        Rc::clone(&link),
+        build,
+    );
     let win = match class.create(
         hermitty_brand::PRODUCT_NAME,
         window::STYLE,
@@ -114,21 +173,23 @@ pub(crate) fn run(options: LaunchOptions) -> ExitCode {
 
     // Size the window for the configured grid at this monitor's scale.
     let dpi = sys::dpi_for_window(hwnd);
-    let (fonts, (cw, ch)) = match startup::fonts_for(&startup, geometry::scale_for_dpi(dpi)) {
+    let scale = geometry::scale_for_dpi(dpi);
+    let fonts = match startup.load_fonts(scale) {
         Ok(f) => f,
         Err(e) => {
             sys::destroy(hwnd);
             return fail(&options, "cannot load the font", e);
         }
     };
-    let (ww, wh) = sys::window_size_for_client(cw, ch, window::STYLE, window::EX_STYLE, dpi);
+    let (cw, ch) = client_for_grid(&startup, &fonts, scale);
+    let (ww, wh) = sys::window_size_for_client_drawn(cw, ch, dpi);
     sys::set_window_rect(hwnd, 0, 0, ww, wh, false);
     trace::mark("window_realized");
 
     // The real client size (the system may have clamped the window to the
     // work area); the core resizes the grid to it.
     let (w, h) = sys::client_size(hwnd);
-    let terminal = startup::create_window(startup, pane, fonts, geometry::surface(w, h, dpi));
+    let mut terminal = startup::create_window(startup, pane, fonts, geometry::surface(w, h, dpi));
     let ctx = match gpu
         .map_err(|e| e.to_string())
         .and_then(|t| t.join().map_err(|_| "GPU thread panicked".to_owned())?)
@@ -149,10 +210,18 @@ pub(crate) fn run(options: LaunchOptions) -> ExitCode {
             return fail(&options, "cannot create the window surface", e);
         }
     };
-    win.with(|s, _| s.attach(hwnd, terminal, gpu));
+    let Some(id) = app.with(|a, _| a.attach(&mut terminal)) else {
+        sys::destroy(hwnd);
+        return fail(&options, "cannot register the window", "busy");
+    };
+    win.with(|s, d| s.attach(hwnd, terminal, gpu, d));
+    app.with(|a, _| a.adopt(id, win.clone()));
     sys::show(hwnd);
     let code = sys::message_loop(needs_translate);
     drop(win);
+    sys::destroy(app_hwnd);
+    drop(app);
+    drop(app_class);
     drop(class);
     ExitCode::from(u8::try_from(code).unwrap_or(1))
 }

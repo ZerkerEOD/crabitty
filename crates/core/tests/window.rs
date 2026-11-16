@@ -354,7 +354,7 @@ fn reload_banner_and_live_changes() {
     // Live key bindings.
     let mut c = config();
     c.keybinds
-        .insert("ctrl+shift+c".into(), hermitty_config::Action::None);
+        .insert("ctrl+shift+c".into(), hermitty_config::Action::None.into());
     h.window.config_reloaded(
         &mut h.host,
         ReloadEvent::Applied {
@@ -425,10 +425,19 @@ fn surface_resize_reaches_engine_and_source() {
 #[test]
 fn title_bell_notification_and_size_request() {
     let mut h = Harness::new(20, 3);
+    // Phase 3: notifications pass the policy (daily-driver spec 11), which
+    // by default shows them only while the window is not focused, and name
+    // the source tab.
+    h.output(b"\x1b]777;notify;T;B\x07");
+    assert!(h.host.notifications.is_empty(), "focused: not shown");
+    h.send(InputEvent::Focus(false));
     h.output(b"\x1b]2;hel\tlo\x07\x07\x07\x1b]777;notify;T;B\x07");
     assert_eq!(h.host.titles.last().map(String::as_str), Some("hello"));
     assert_eq!(h.host.bells, 1);
-    assert_eq!(h.host.notifications, [("T".to_owned(), "B".to_owned())]);
+    assert_eq!(
+        h.host.notifications,
+        [("T".to_owned(), "B\nin hello".to_owned())]
+    );
     // DECCOLM with mode 40.
     h.output(b"\x1b[?40h\x1b[?3h");
     assert_eq!(h.host.surface_requests.len(), 1);

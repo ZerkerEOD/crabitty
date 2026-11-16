@@ -287,3 +287,19 @@ label = "cursor"
 observed = "the dropped code points take no column"
 reason = "ZWSP (U+200B) right after CR LF, and a combining mark after CR (the cursor is not just after the previous cluster): vt-core stores a zero-width code point that cannot join any cluster alone in a one-column cell (docs/specs/vt-core.md section 4 'Grapheme clusters'); the oracle drops it. Neither UAX #29 nor terminal-unicode-core says how a cluster that starts with a zero-width code point is displayed (UAX #29 makes it a cluster of its own: GB4/GB5 after CR LF, GB999); this is a documented policy, listed as an open policy choice in section 15."
 spec = "docs/specs/vt-core.md sections 4 and 15; UAX #29 GB4, GB5, GB999"
+
+[[deviation]]
+case = "osc/phase3-progress-pointer-notify"
+at = "query-id"
+label = "reply"
+observed = "no reply to OSC 99 ; [i=q:]p=? ;"
+reason = "libghostty-vt 1.0.1 does not implement the kitty desktop-notification protocol (OSC 99), so the capability query gets no answer; the protocol defines one."
+spec = "kitty 'Desktop notifications' protocol, 'Querying for support'; docs/specs/daily-driver.md section 13"
+
+[[deviation]]
+case = "osc/phase3-progress-pointer-notify"
+at = "query"
+label = "reply"
+observed = "no reply to OSC 99 ; [i=q:]p=? ;"
+reason = "libghostty-vt 1.0.1 does not implement the kitty desktop-notification protocol (OSC 99), so the capability query gets no answer; the protocol defines one."
+spec = "kitty 'Desktop notifications' protocol, 'Querying for support'; docs/specs/daily-driver.md section 13"

@@ -179,6 +179,15 @@ impl GlyphSource for FakeFonts {
                 data: vec![fill; usize::from(w) * usize::from(h) * 4],
             }));
         }
+        if c == 'f' && key.flags.contains(GlyphFlags::SLANT) {
+            // An italic `f` whose hook overhangs 3 px to the left.
+            return mask(
+                cw.saturating_sub(2).max(1),
+                base.max(3) as u16 - 2,
+                -3,
+                base - 2,
+            );
+        }
         if c == ICON_CHAR || hermitty_vt_core::unicode::width(c, false) == 2 {
             return mask(2 * cw, m.baseline, 0, base);
         }

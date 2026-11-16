@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! main ─► Startup::load (cache, else TOML)            mark config_loaded
-//!   ├─► Startup::spawn_pane (PTY + threads)           mark pty_spawned
+//!   ├─► Startup::spawn_pane (profile, PTY + threads)  mark pty_spawned
 //!   └─► shell: toolkit init, window, surface ─► TerminalWindow::create
 //!         (FontSystem from the cached face record)    mark primary_font_ready
 //!       first frame                                   mark first_frame_submitted
@@ -14,6 +14,14 @@
 //! before the first frame: on a warm start the cached face record opens the
 //! primary face directly; only on a cache miss (first run, font or config
 //! change) does `FontSystem::new` do its one family lookup.
+//!
+//! Phase 3 (daily-driver spec 8, 7 and 19.1): the first pane runs the
+//! profile asked for (`--profile`, else `default_profile`, else `[shell]`)
+//! with shell integration. Before the first frame that costs only the
+//! profile's resolution (a user profile's theme file when it names one),
+//! the detection cache when the profile is a detected `auto:` id, and the
+//! pane command (the integration scripts are checked or written in their
+//! private directory). Detection itself runs after the first frame.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -24,7 +32,7 @@ use hermitty_pty::WinSize;
 use hermitty_text::{FontSystem, Scale};
 use hermitty_vt_core::Size;
 
-use crate::{CoreError, LaunchOptions, Pane, PaneOptions, Waker, apply, cache, trace};
+use crate::{CoreError, LaunchOptions, Pane, PaneLaunch, PaneOptions, Waker, apply, cache, trace};
 
 /// The configuration a window starts with, and where it came from.
 #[derive(Clone, Debug)]
@@ -60,12 +68,18 @@ impl Startup {
 
     /// [`Startup::load`] with explicit sources and cache file (tests, and
     /// shells that need another layout).
-    pub fn load_from(sources: Sources, cache_path: Option<PathBuf>) -> Self {
+    ///
+    /// When `sources.prefers_dark` is unknown, the cache's last known system
+    /// appearance is used (daily-driver spec 9.5: the shell reads the
+    /// current one after the first frame and reports it with
+    /// `TerminalWindow::set_prefers_dark`).
+    pub fn load_from(mut sources: Sources, cache_path: Option<PathBuf>) -> Self {
+        let cached = cache_path.as_deref().and_then(cache::load);
+        if sources.prefers_dark.is_none() {
+            sources.prefers_dark = cached.as_ref().and_then(|c| c.prefers_dark);
+        }
         let fingerprint = sources.fingerprint();
-        if let Some(c) = cache_path
-            .as_deref()
-            .and_then(|p| cache::load_for(p, fingerprint))
-        {
+        if let Some(c) = cached.filter(|c| c.sources_fingerprint == fingerprint) {
             trace::mark_with("config_loaded", &[trace::Field::Bool("cached", true)]);
             return Self {
                 primary_face: c.regular_face(),
@@ -107,19 +121,64 @@ impl Startup {
         Size::new(self.config.window.columns, self.config.window.rows)
     }
 
-    /// How to spawn the pane. `injected` lists the variables the shell
-    /// set in its own environment (removed from the child's).
+    /// The profile and configuration of the first pane (spec 8):
+    /// `launch.profile`, else `default_profile`, else `[shell]`. The
+    /// detection cache next to the startup cache is read only when the
+    /// name is a detected id. An unknown `--profile` falls back to the
+    /// default with a warning for the banner.
+    pub fn launch_config(
+        &self,
+        launch: &LaunchOptions,
+    ) -> (Option<String>, Config, Option<String>) {
+        let wanted = launch
+            .profile
+            .as_deref()
+            .or(self.config.default_profile.as_deref());
+        let detected = match wanted {
+            Some(n) if crate::profile::needs_detected(&self.config, n) => self
+                .cache_path
+                .as_ref()
+                .map(|p| p.with_file_name(crate::profile::CACHE_FILE_NAME))
+                .and_then(|p| crate::profile::load_cache(&p, crate::profile::inputs_fingerprint()))
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let resolve = |p: Option<&str>| {
+            crate::profile::pane_config(&self.config, p, &detected, Some(&self.sources))
+        };
+        match resolve(launch.profile.as_deref()) {
+            Ok((p, c)) => (p, c, None),
+            Err(e) => {
+                let (p, c) = resolve(None).unwrap_or_else(|_| (None, self.config.clone()));
+                (p, c, Some(format!("{e}; the default profile runs instead")))
+            }
+        }
+    }
+
+    /// How to spawn the pane: the profile's configuration
+    /// ([`launch_config`](Self::launch_config)) and its plain command,
+    /// without shell integration (see [`spawn_pane`](Self::spawn_pane)).
+    /// `injected` lists the variables the shell set in its own environment
+    /// (removed from the child's).
     pub fn pane_options(&self, launch: &LaunchOptions, injected: &[OsString]) -> PaneOptions {
+        let (_, config, _) = self.launch_config(launch);
+        self.options_for(
+            &config,
+            crate::env::child_command(&config.shell, launch, injected),
+        )
+    }
+
+    fn options_for(&self, config: &Config, command: hermitty_pty::Command) -> PaneOptions {
         let size = self.initial_size();
         PaneOptions {
-            command: crate::env::child_command(&self.config.shell, launch, injected),
+            command,
             size: WinSize {
                 cols: size.cols,
                 rows: size.rows,
                 pixel_width: 0,
                 pixel_height: 0,
             },
-            engine: apply::engine_config(&self.config, size),
+            engine: apply::engine_config(config, size),
         }
     }
 
@@ -146,15 +205,47 @@ impl Startup {
         )
     }
 
+    /// The initial surface size of a window whose caption is `caption`:
+    /// [`surface_size`](Self::surface_size) plus the strip when it shows
+    /// from the start (a drawn caption, or `tabs.show = "always"`), so the
+    /// panes get the configured grid below it (daily-driver spec 4.2).
+    /// Both shells size their first window with it.
+    pub fn surface_size_for(
+        &self,
+        fonts: &FontSystem,
+        scale: Scale,
+        caption: crate::chrome::CaptionMode,
+    ) -> (u32, u32) {
+        let (w, h) = self.surface_size(fonts, scale);
+        let strip = crate::chrome::strip_height(self.config.tabs.show, caption, false, 1, scale.0);
+        (w, h + strip)
+    }
+
     /// Spawns the pane (marks `pty_spawned`). Call it as early as possible,
-    /// before toolkit initialisation.
+    /// before toolkit initialisation. The pane runs the profile's program
+    /// with shell integration
+    /// ([`env::pane_command`](crate::env::pane_command)); a failed
+    /// injection starts it without integration, and the window shows the
+    /// reason once. The pane's [`PaneLaunch`] tells the window the profile
+    /// and whether integration is on.
     pub fn spawn_pane(
         &self,
         launch: &LaunchOptions,
         injected: &[OsString],
         waker: Arc<dyn Waker>,
     ) -> Result<Pane, CoreError> {
-        Pane::spawn_local(self.pane_options(launch, injected), waker)
+        let (profile, config, warning) = self.launch_config(launch);
+        let pc = crate::env::pane_command(&config, launch, injected);
+        let program = PaneLaunch::program_name(&pc.command.program);
+        let mut pane = Pane::spawn_local(self.options_for(&config, pc.command), waker)?;
+        pane.set_launch(PaneLaunch {
+            profile,
+            integrated: pc.integrated,
+            integration_error: pc.error.map(|e| e.to_string()),
+            warning,
+            program,
+        });
+        Ok(pane)
     }
 }
 
@@ -169,14 +260,13 @@ impl Startup {
         error: &CoreError,
         waker: Arc<dyn Waker>,
     ) -> Pane {
-        let program = self
-            .pane_options(launch, &[])
-            .command
+        let (_, config, _) = self.launch_config(launch);
+        let program = crate::env::child_command(&config.shell, launch, &[])
             .program
             .to_string_lossy()
             .into_owned();
         let text = failure_text(&program, &error.to_string());
-        let engine = apply::engine_config(&self.config, self.initial_size());
+        let engine = apply::engine_config(&config, self.initial_size());
         Pane::message(
             &text,
             "The program could not start. Press a key to close.",
@@ -238,6 +328,7 @@ mod tests {
             system: None,
             user: Some(user.clone()),
             overrides: vec!["window.columns=100".into()],
+            prefers_dark: None,
         };
         // Miss: parsed from TOML.
         let s = Startup::load_from(sources.clone(), Some(cache_path.clone()));
@@ -290,12 +381,70 @@ mod tests {
     }
 
     #[test]
+    fn the_cache_remembers_the_system_appearance() {
+        let dir = scratch("appearance");
+        let user = dir.join("config.toml");
+        std::fs::write(
+            &user,
+            "theme = { dark = \"hermit-crimson\", light = \"sand-dollar\" }\n",
+        )
+        .unwrap();
+        let cache_path = dir.join("cache").join(cache::FILE_NAME);
+        let light = Sources {
+            user: Some(user.clone()),
+            prefers_dark: Some(false),
+            ..Sources::default()
+        };
+        let s = Startup::load_from(light.clone(), Some(cache_path.clone()));
+        let mut c = cache::StartupCache::new(s.fingerprint, s.config.clone(), Default::default());
+        c.prefers_dark = Some(false);
+        cache::store(&cache_path, &c).unwrap();
+        // A start that does not know the appearance yet uses the cached
+        // one, so the cached light configuration applies at once.
+        let unknown = Sources {
+            prefers_dark: None,
+            ..light
+        };
+        let s2 = Startup::load_from(unknown, Some(cache_path));
+        assert_eq!(s2.sources.prefers_dark, Some(false));
+        assert!(s2.from_cache);
+        assert_eq!(s2.config.colors, s.config.colors);
+        assert_ne!(
+            s2.config.colors,
+            Config::default().colors,
+            "the light theme"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn failure_text_drops_controls() {
         let t = failure_text("sh\x1b]0;x\x07", "no such file\nor \x1b[2Jdirectory");
         assert_eq!(
             t,
             "\r\n\x1b[1;31mCannot start sh]0;x\x1b[m\r\n\x1b[31mno such file or [2Jdirectory\x1b[m\r\n"
         );
+    }
+
+    /// The first pane tells the window what it runs (the tab title's last
+    /// fallback before `Tab N`).
+    #[cfg(unix)]
+    #[test]
+    fn spawned_pane_names_its_program() {
+        struct NoWake;
+        impl crate::Waker for NoWake {
+            fn wake(&self) {}
+        }
+        let s = Startup::load_from(Sources::default(), None);
+        let launch = LaunchOptions {
+            command: vec!["/bin/sh".into(), "-c".into(), "exit 0".into()],
+            ..LaunchOptions::default()
+        };
+        let pane = s
+            .spawn_pane(&launch, &[], Arc::new(NoWake))
+            .expect("sh starts");
+        assert_eq!(pane.launch().program, "sh");
+        pane.terminate();
     }
 
     #[test]

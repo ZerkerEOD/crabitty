@@ -1,0 +1,630 @@
+//! What the window wires from the Phase 3 service modules
+//! (`docs/specs/daily-driver.md`): desktop notifications (section 11),
+//! links (14.2), the theme list, `set_theme`, theme import and the system
+//! appearance (9), targeted font fallback (14.3), dynamic palette entries
+//! (6.4) and moving a tab to another window (4.2).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use hermitty_config::model::ThemeSetting;
+use hermitty_config::{Config, ReloadEvent};
+use hermitty_render::Renderer;
+use hermitty_text::Discovery;
+use hermitty_vt_core::grid::RowId;
+use hermitty_vt_core::input::Modifiers;
+
+use super::actions::local_host_name;
+use super::{BannerKind, DiscoveryPlan, PaneState, Pending, Tab, TerminalWindow};
+use crate::action::{ActionError, Entry};
+use crate::layout::{PaneId, TabId};
+use crate::links::{self, OpenDecision};
+use crate::notify::{Decision, NotificationId, NotifyPolicy, Trigger, Visibility};
+use crate::{ConfirmRequest, Host, PromptId, Waker};
+
+/// How long a fallback request waits before the rate window may admit
+/// the rest of its clusters (the text crate allows 64 per second).
+const FALLBACK_RETRY: Duration = Duration::from_secs(1);
+
+/// `new_tab:<profile>` entries for the visible profiles: user profiles,
+/// then the offered detected ones (spec 6.4, 8.4).
+pub(super) fn profile_entries(
+    config: &Config,
+    detected: &[crate::profile::Detected],
+) -> Vec<Entry> {
+    crate::profile::palette_entries(&crate::profile::entries(config, detected))
+}
+
+/// A tab taken out of its window by `move_tab_to_new_window`, with its
+/// running panes, for [`TerminalWindow::from_detached_tab`].
+pub struct DetachedTab(Box<Detached>);
+
+struct Detached {
+    tab: Tab,
+    panes: Vec<(PaneId, PaneState)>,
+    title: String,
+    /// The configuration of the window it left.
+    config: Config,
+}
+
+impl std::fmt::Debug for DetachedTab {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DetachedTab")
+            .field("tab", &self.0.tab.id)
+            .field("panes", &self.0.panes.len())
+            .finish()
+    }
+}
+
+impl DetachedTab {
+    /// The tab's id (kept in the new window).
+    pub fn id(&self) -> TabId {
+        self.0.tab.id
+    }
+
+    /// The tab's title when it was taken out (for the new window's title).
+    pub fn title(&self) -> &str {
+        &self.0.title
+    }
+
+    /// The configuration of the window the tab left (command-line
+    /// overrides, reloads and the runtime theme included): the new window
+    /// is created with it, so the tab looks and behaves as before. Each
+    /// pane keeps its own profile (title, theme, WSL rule) in its state.
+    pub fn config(&self) -> &Config {
+        &self.0.config
+    }
+
+    /// The panes' size, for sizing the new window like the old one.
+    pub fn pane_ids(&self) -> Vec<PaneId> {
+        self.0.tab.tree.panes()
+    }
+}
+
+impl TerminalWindow {
+    // ------------------------------------------------------ dynamic entries
+
+    /// Profiles and themes into the registry (after the theme list, a
+    /// config reload or profile detection).
+    pub(super) fn refresh_dynamic(&mut self) {
+        let mut entries = profile_entries(&self.config, &self.process.detected());
+        if let Some(themes) = self.process.themes() {
+            entries.extend(themes.iter().filter_map(|t| {
+                let keywords = format!(
+                    "{} {}{}",
+                    t.title,
+                    if t.light { "light" } else { "dark" },
+                    if t.user { " user" } else { "" }
+                );
+                let mut e = Entry::theme(&t.name, &keywords)?;
+                e.title = format!("Theme: {}", t.title).into();
+                Some(e)
+            }));
+        }
+        self.registry.set_dynamic(entries);
+    }
+
+    /// Lists the themes on a thread (after the first frame, and again
+    /// after a config reload, which may follow a theme file change).
+    pub(super) fn list_themes(&mut self) {
+        let sources = self.process.config().sources().unwrap_or_default();
+        let waker = self.pane().waker().clone();
+        self.process.list_themes(sources, waker);
+    }
+
+    /// Picks up a new theme list. Returns whether the registry changed.
+    pub(super) fn themes_wake(&mut self) -> bool {
+        let g = self.process.themes_generation();
+        if g == self.themes_seen {
+            return false;
+        }
+        self.themes_seen = g;
+        self.refresh_dynamic();
+        true
+    }
+
+    /// Picks up new detected profiles (cache or detection; both sets of
+    /// dynamic entries are rebuilt). Returns whether the registry changed.
+    pub(super) fn profiles_wake(&mut self) -> bool {
+        let g = self.process.detected_generation();
+        if g == self.profiles_seen {
+            return false;
+        }
+        self.profiles_seen = g;
+        self.refresh_dynamic();
+        true
+    }
+
+    /// The new-tab drop-down and the palette's profiles mode: user
+    /// profiles, then the offered detected ones, hidden ones left out.
+    pub fn profile_entries(&self) -> Vec<crate::profile::ProfileEntry> {
+        crate::profile::entries(&self.config, &self.process.detected())
+            .into_iter()
+            .filter(|e| !e.hidden)
+            .collect()
+    }
+
+    /// `install_terminfo` (spec 14.1): compiles our entry into
+    /// `~/.terminfo` with `tic`, on the user's request only; the result is
+    /// a banner.
+    pub(super) fn install_terminfo(&mut self, host: &mut dyn Host) {
+        let text = match crate::env::install_terminfo() {
+            Ok(dir) => format!(
+                "Installed the {} terminfo entry in {}; new panes use TERM={}",
+                hermitty_brand::TERM_NAME,
+                dir.display(),
+                hermitty_brand::TERM_NAME
+            ),
+            Err(e) => format!("Installing the terminfo entry failed: {e}"),
+        };
+        self.show_banner(text, BannerKind::Warning);
+        host.request_redraw();
+    }
+
+    // ------------------------------------------------------- notifications
+
+    /// Decides one trigger of pane `id` (spec 11.2, 11.3): shown through
+    /// the host, or dropped; a dropped program or bell trigger in a tab
+    /// that is not selected still sets its bell marker. Returns whether
+    /// the strip changed.
+    pub(super) fn notify_trigger(
+        &mut self,
+        host: &mut dyn Host,
+        id: PaneId,
+        trigger: Trigger,
+        now: Instant,
+    ) -> bool {
+        let Some(i) = self.tab_index_of_pane(id) else {
+            return false;
+        };
+        let tab = self.tabs[i].id;
+        let title = self.tab_title(tab).unwrap_or_default();
+        let visibility = Visibility {
+            window_focused: self.focused,
+            tab_selected: i == self.active,
+        };
+        let policy = NotifyPolicy {
+            config: self.config.notifications.clone(),
+        };
+        let source = (self.id, tab, id);
+        let decision = self.process.with(|u| {
+            let d = policy.decide(&trigger, source, &title, visibility, &mut u.limiter, now);
+            if let Decision::Show(n) = &d {
+                u.activations.record(n);
+            }
+            d
+        });
+        match decision {
+            Decision::Show(n) => {
+                host.show_notification(&n);
+                false
+            }
+            Decision::Drop => {
+                let marks = !matches!(trigger, Trigger::CommandFinished { .. });
+                if marks && i != self.active && !self.tabs[i].bell {
+                    self.tabs[i].bell = true;
+                    return self.strip_height_now() > 0;
+                }
+                false
+            }
+        }
+    }
+
+    /// The user clicked desktop notification `id`: when it is about a pane
+    /// of this window, its tab is selected and the pane focused (spec
+    /// 11.4; the shell raises the window). Returns whether it was ours.
+    pub fn notification_clicked(&mut self, host: &mut dyn Host, id: NotificationId) -> bool {
+        match self.process.resolve_notification(id) {
+            Some((w, _, pane)) if w == self.id && self.panes.contains_key(&pane) => {
+                self.notification_activated(host, pane);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A pane closed: the limiter and the activation map forget it.
+    pub(super) fn forget_pane(&mut self, id: PaneId) {
+        self.process.with(|u| {
+            u.limiter.forget(id);
+            u.activations.forget_pane(id);
+        });
+        if self.link.pane == Some(id) {
+            self.link = super::LinkState::default();
+        }
+    }
+
+    // --------------------------------------------------------------- links
+
+    /// Pointer at viewport cell (`col`, `row`) of pane `id` with `mods`:
+    /// finds the link there (spec 14.2). Returns whether the underline
+    /// changed (redraw).
+    pub(super) fn hover_link(&mut self, id: PaneId, col: u16, row: u16, mods: Modifiers) -> bool {
+        let Some(st) = self.panes.get(&id) else {
+            return false;
+        };
+        let held_before = self.link.held && self.link.hover.link().is_some();
+        let (reporting, link) = {
+            let t = st.pane.lock();
+            let reporting =
+                t.input_modes().mouse_tracking != hermitty_vt_core::input::MouseTracking::Off;
+            let same = self.link.pane == Some(id) && self.link.cell == Some((col, row));
+            let link = if same {
+                self.link.hover.link().cloned()
+            } else {
+                let top = st.viewport_top(&t).0;
+                let rows: Vec<_> = (0..t.size().rows)
+                    .map_while(|r| t.grid().row_by_id(RowId(top + u64::from(r))))
+                    .collect();
+                links::link_at(
+                    &t,
+                    &rows,
+                    usize::from(row),
+                    col,
+                    self.config.links.detect_urls,
+                )
+            };
+            (reporting, link)
+        };
+        self.link.pane = Some(id);
+        self.link.cell = Some((col, row));
+        self.link.held = links::modifier_held(self.config.links.modifier, mods, reporting);
+        let changed = self.link.hover.set(link);
+        let held_after = self.link.held && self.link.hover.link().is_some();
+        changed && held_after || held_before != held_after
+    }
+
+    /// The pointer left the panes: no link is hovered.
+    pub(super) fn clear_link(&mut self) -> bool {
+        let shown = self.link.held && self.link.hover.link().is_some();
+        self.link = super::LinkState::default();
+        shown
+    }
+
+    /// Whether a press at the hovered cell opens a link.
+    pub(super) fn link_armed(&self, id: PaneId) -> bool {
+        self.link.held && self.link.pane == Some(id) && self.link.hover.link().is_some()
+    }
+
+    /// A click on the hovered link with the modifier held: open, reveal,
+    /// ask or refuse (spec 14.2).
+    pub(super) fn open_hovered_link(&mut self, host: &mut dyn Host) {
+        let Some(l) = self.link.hover.link().cloned() else {
+            return;
+        };
+        let local = local_host_name();
+        match links::decide_on(
+            &l.target,
+            &l.visible_text,
+            self.config.links.confirm,
+            local.as_deref(),
+        ) {
+            OpenDecision::Ask(text) => {
+                let id = PromptId(self.next_token);
+                self.next_token += 1;
+                let request = ConfirmRequest {
+                    title: "Open this link?".into(),
+                    detail: text,
+                    accept: "Open".into(),
+                    destructive: false,
+                };
+                if host.confirm(id, &request) {
+                    self.closes.insert(id, Pending::Link(l.target));
+                }
+            }
+            other => self.act_on_link(host, other),
+        }
+    }
+
+    pub(super) fn act_on_link(&mut self, host: &mut dyn Host, decision: OpenDecision) {
+        match decision {
+            OpenDecision::Open(uri) => host.open_uri(&uri),
+            OpenDecision::Reveal(path) => host.reveal_path(&path),
+            OpenDecision::Refuse(why) => {
+                self.show_banner(format!("Link not opened: {why}"), BannerKind::Warning);
+                host.request_redraw();
+            }
+            // `resolve` never asks.
+            OpenDecision::Ask(_) => {}
+        }
+    }
+
+    /// The answer to a link question.
+    pub(super) fn answer_link(&mut self, host: &mut dyn Host, target: &str, yes: bool) {
+        if yes {
+            let local = local_host_name();
+            let d = links::resolve(target, local.as_deref());
+            self.act_on_link(host, d);
+        }
+    }
+
+    // ---------------------------------------------------- targeted fallback
+
+    /// Font fallback for clusters that drew the replacement box (spec
+    /// 14.3), once the full discovery is installed: starts a request, takes
+    /// its result and re-shapes rows when faces were added. Returns
+    /// whether to redraw.
+    pub(super) fn fallback_wake(&mut self, host: &mut dyn Host, now: Instant) -> bool {
+        let bg = &mut self.background;
+        if !bg.started || bg.discovery.is_some() || bg.plan == DiscoveryPlan::Off {
+            return false;
+        }
+        if let Some(d) = bg.fallback.as_mut() {
+            match d.try_take() {
+                None => {
+                    host.schedule_wake(now + super::DISCOVERY_POLL);
+                    return false;
+                }
+                Some(result) => {
+                    bg.fallback = None;
+                    if let Ok(r) = result
+                        && self.renderer.fonts_mut().install_discovery(r)
+                    {
+                        self.renderer.invalidate_rows();
+                        // The rest of the queue, if the rate window cut it.
+                        host.schedule_wake(now + FALLBACK_RETRY);
+                        return true;
+                    }
+                    return false;
+                }
+            }
+        }
+        let Some(req) = self.renderer.fonts_mut().request_fallback(now) else {
+            return false;
+        };
+        self.background.fallback = Some(match &self.background.plan {
+            DiscoveryPlan::Files(files) => Discovery::spawn_fallback_from_files(req, files.clone()),
+            _ => Discovery::spawn_fallback(req),
+        });
+        host.schedule_wake(now + super::DISCOVERY_POLL);
+        false
+    }
+
+    // -------------------------------------------------------------- themes
+
+    /// `set_theme:NAME` (spec 6.1, 9.2): for the whole process until it
+    /// ends, above the files' `theme` (explicit `[colors]` keys still
+    /// win), surviving reloads of the files. Never written to the config
+    /// file: the spec persists a theme only through the settings screen's
+    /// theme picker (12.3, `Instance::apply_setting`), not from the
+    /// palette (6.4).
+    pub(super) fn set_theme(&mut self, host: &mut dyn Host, name: &str) -> Result<(), ActionError> {
+        if !hermitty_theme::is_valid_name(name) {
+            return Err(ActionError::BadArgument(format!(
+                "set_theme: {name:?} is not a theme name"
+            )));
+        }
+        if self.process.config().set_theme(Some(name.to_owned())) {
+            // The watcher reloads; the reload event applies it.
+            return Ok(());
+        }
+        // No watcher (before the first frame, or it could not start).
+        let event = match self.process.config().sources() {
+            Some(sources) => match hermitty_config::load(&sources) {
+                Ok(l) => ReloadEvent::Applied {
+                    config: Box::new(l.config),
+                    changes: Vec::new(),
+                    warnings: l.warnings,
+                },
+                Err(r) => ReloadEvent::Rejected {
+                    diagnostics: r.diagnostics,
+                },
+            },
+            None => {
+                let theme = ThemeSetting::Name(name.to_owned());
+                let colors = hermitty_config::theme_colors(None, &theme)
+                    .map_err(|_| ActionError::BadArgument(format!("set_theme: {name:?}")))?;
+                let mut c = self.config.clone();
+                c.theme = theme;
+                c.colors = colors;
+                ReloadEvent::Applied {
+                    config: Box::new(c),
+                    changes: Vec::new(),
+                    warnings: Vec::new(),
+                }
+            }
+        };
+        self.config_reloaded(host, event);
+        Ok(())
+    }
+
+    /// The system appearance became known or changed (daily-driver spec
+    /// 9.5): a `theme = { dark, light }` choice follows it on the next
+    /// reload, and the startup cache records it. Shells call this after
+    /// the first frame and on every change (GTK: the settings portal's
+    /// `color-scheme`; Windows: `AppsUseLightTheme` and
+    /// `WM_SETTINGCHANGE`). In a process with an
+    /// [`Instance`](crate::instance::Instance), calling it on one window
+    /// (or on the instance) is enough.
+    pub fn set_prefers_dark(&mut self, prefers_dark: Option<bool>) {
+        self.process.config().set_prefers_dark(prefers_dark);
+    }
+
+    /// `import_theme`'s answer: converts the chosen file (iTerm2, Base16 /
+    /// Base24, Ghostty, Windows Terminal, kitty, Alacritty; spec 9.4) into
+    /// theme files in the user theme directory, never overwriting one.
+    pub(super) fn import_theme_file(&mut self, host: &mut dyn Host, path: &Path) {
+        let text = match self.import_theme_at(path) {
+            Ok(names) => {
+                self.list_themes();
+                format!(
+                    "Imported {}; choose it with Change Theme",
+                    names
+                        .iter()
+                        .map(|n| format!("\"{n}\""))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+            Err(e) => format!("Theme import failed: {e}"),
+        };
+        self.show_banner(text, BannerKind::Warning);
+        host.request_redraw();
+    }
+
+    fn import_theme_at(&self, path: &Path) -> Result<Vec<String>, String> {
+        use hermitty_theme::import;
+        let sources = self
+            .process
+            .config()
+            .sources()
+            .ok_or("the config directory is not known")?;
+        let bytes = import::read_file(path).map_err(|e| e.to_string())?;
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let format = import::detect(&file_name)
+            .or_else(|| import::sniff(&bytes))
+            .ok_or("unknown colour scheme format")?;
+        let stem = path
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let fallback = hermitty_theme::slug(&stem).unwrap_or_else(|| "imported".into());
+        let imported =
+            import::import_report(&bytes, format, &fallback).map_err(|e| e.to_string())?;
+        let mut names = Vec::new();
+        for i in imported {
+            let name = i.theme.name.clone();
+            sources.write_theme(&name, &i.to_toml(), false)?;
+            names.push(name);
+        }
+        if names.is_empty() {
+            return Err("the file holds no colour scheme".into());
+        }
+        Ok(names)
+    }
+
+    /// `open_config_file`: the user file (created with a comment when it
+    /// does not exist yet) in the system's handler.
+    pub(super) fn open_config_file(&mut self, host: &mut dyn Host) -> Result<(), ActionError> {
+        let path: PathBuf = self.process.config().sources().and_then(|s| s.user).ok_or(
+            ActionError::Unavailable("the config file location is not known"),
+        )?;
+        if !path.exists() {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            // `create_new`: never truncates a file that appeared meanwhile.
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                use std::io::Write;
+                let _ = f.write_all(b"# Settings; see the example configuration for every key.\n");
+            }
+        }
+        if !host.open_file(&path) {
+            self.show_banner(
+                format!("Config file: {}", path.display()),
+                BannerKind::Warning,
+            );
+            host.request_redraw();
+        }
+        Ok(())
+    }
+
+    /// `reload_config`: reads the files now.
+    pub(super) fn reload_now(&mut self, host: &mut dyn Host) -> Result<(), ActionError> {
+        let sources = self
+            .process
+            .config()
+            .sources()
+            .ok_or(ActionError::Unavailable("the config files are not known"))?;
+        let event = match hermitty_config::load(&sources) {
+            Ok(l) => {
+                let changes = hermitty_config::diff(&self.config, &l.config);
+                ReloadEvent::Applied {
+                    config: Box::new(l.config),
+                    changes,
+                    warnings: l.warnings,
+                }
+            }
+            Err(r) => ReloadEvent::Rejected {
+                diagnostics: r.diagnostics,
+            },
+        };
+        self.config_reloaded(host, event);
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ windows
+
+    /// `move_tab_to_new_window`: the selected tab leaves this window for a
+    /// new one the shell creates around it.
+    pub(super) fn move_tab_out(&mut self, host: &mut dyn Host) -> Result<(), ActionError> {
+        if self.tabs.len() < 2 {
+            return Err(ActionError::Unavailable("the window has one tab"));
+        }
+        let i = self.active;
+        let title = self.tab_title(self.tabs[i].id).unwrap_or_default();
+        let tab = self.tabs.remove(i);
+        let panes = tab
+            .tree
+            .panes()
+            .into_iter()
+            .filter_map(|p| self.panes.remove(&p).map(|st| (p, st)))
+            .collect();
+        let detached = DetachedTab(Box::new(Detached {
+            tab,
+            panes,
+            title,
+            config: self.config.clone(),
+        }));
+        let at = i.min(self.tabs.len() - 1);
+        self.active = at;
+        self.mouse.selecting = None;
+        self.link = super::LinkState::default();
+        match host.move_tab_to_new_window(detached) {
+            Ok(()) => {
+                let t = &mut self.tabs[at];
+                t.hidden_since = None;
+                t.bell = false;
+                t.activity = false;
+                let p = t.tree.focused();
+                if self.focused {
+                    self.send_focus(p, true);
+                }
+                self.chrome_update(host);
+                Ok(())
+            }
+            Err(back) => {
+                // Put it back where it was.
+                let back = *back.0;
+                for (p, st) in back.panes {
+                    self.panes.insert(p, st);
+                }
+                self.tabs.insert(i, back.tab);
+                self.active = i;
+                self.chrome_update(host);
+                Err(ActionError::Unavailable(
+                    "this shell cannot move a tab to a new window",
+                ))
+            }
+        }
+    }
+
+    /// A window around a tab moved out of another one: its panes keep
+    /// running and wake `waker` from now on.
+    pub fn from_detached_tab(
+        config: Config,
+        tab: DetachedTab,
+        renderer: Renderer,
+        waker: Arc<dyn Waker>,
+    ) -> Self {
+        let Detached { mut tab, panes, .. } = *tab.0;
+        tab.hidden_since = None;
+        tab.bell = false;
+        tab.activity = false;
+        let mut map = std::collections::HashMap::new();
+        for (id, mut st) in panes {
+            st.pane.set_waker(waker.clone());
+            st.last_drawn = None;
+            map.insert(id, st);
+        }
+        Self::assemble(config, vec![tab], map, renderer)
+    }
+}

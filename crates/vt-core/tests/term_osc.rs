@@ -604,16 +604,24 @@ fn osc9_notification() {
                 source: NotificationSource::Osc9,
                 title: String::new(),
                 body: "hello; world".into(),
+                urgency: None,
             }]
         );
     }
 }
 
 #[test]
-fn osc9_progress_ignored() {
-    // Spec: OSC 9;4 (progress) is ignored.
+fn osc9_progress_is_not_a_notification() {
+    // OSC 9;4 is the progress report (Phase 3, daily-driver spec 13; full
+    // table in term_osc_phase3.rs), never a notification.
     let mut t = with(10, 2, "\x1b]9;4;1;50\x07\x1b]9;4\x07");
-    assert_eq!(events(&mut t), []);
+    assert_eq!(
+        events(&mut t),
+        [Event::Progress {
+            state: hermitty_vt_core::event::ProgressState::Normal,
+            percent: Some(50),
+        }]
+    );
 }
 
 #[test]
@@ -625,6 +633,7 @@ fn osc777_notification_and_caps() {
             source: NotificationSource::Osc777,
             title: "Title".into(),
             body: "Body; more".into(),
+            urgency: None,
         }]
     );
     let mut t = with(10, 2, "\x1b]777;other;a;b\x07\x1b]777;notify\x07");
@@ -634,6 +643,7 @@ fn osc777_notification_and_caps() {
             source: NotificationSource::Osc777,
             title: String::new(),
             body: String::new(),
+            urgency: None,
         }]
     );
     let mut c = cfg();
@@ -648,6 +658,7 @@ fn osc777_notification_and_caps() {
             source: NotificationSource::Osc777,
             title: "0123456789".into(),
             body: "abcdef".into(),
+            urgency: None,
         }
     );
     assert_eq!(
@@ -656,6 +667,7 @@ fn osc777_notification_and_caps() {
             source: NotificationSource::Osc9,
             title: String::new(),
             body: "0123456789abcde".into(),
+            urgency: None,
         }
     );
 }

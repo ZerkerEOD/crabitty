@@ -14,6 +14,12 @@ pub const BINARY_NAME: &str = "hermitty";
 /// `WM_CLASS`, the D-Bus name and the desktop-file stem.
 pub const APP_ID: &str = "io.zerkersec.Hermitty";
 
+/// Linux only: the GTK host executable the `BINARY_NAME` launcher starts
+/// when no instance is running (ADR 0126, ADR 0119 amendment). Installed
+/// next to the launcher or in `<prefix>/lib/<DIR_NAME>/`; not meant to be
+/// run by hand. Windows has one executable.
+pub const GUI_BINARY_NAME: &str = "hermitty-gui";
+
 /// Directory name used under the platform config, data, cache and runtime dirs.
 pub const DIR_NAME: &str = "hermitty";
 

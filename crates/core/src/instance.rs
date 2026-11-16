@@ -1,0 +1,1323 @@
+//! Process-level state for several windows and single-instance mode
+//! (`docs/specs/daily-driver.md` sections 3.1, 10 and 20; ADR 0126).
+//!
+//! One process owns every window (single-instance mode) or one window
+//! (`instance.mode = "multiple"`, or a launch that bypasses the instance).
+//! What is per process rather than per window: the config snapshot and its
+//! watcher ([`ConfigService`]), the startup-cache writer (the same
+//! service), detected profiles, the theme list, the notification rate
+//! limiter, the shell-integration command log ([`CommandLog`], the audit
+//! seam of spec section 20) and the IPC listener (the ipc crate). Each
+//! shell keeps one [`Instance`] on its UI thread and one `TerminalWindow`
+//! per native window.
+//!
+//! How a shell with several windows uses it:
+//!
+//! ```text
+//! let mut instance = Instance::new();
+//! let id = instance.add_window();
+//! window.attach_to_instance(id, instance.command_log());     // per window
+//! // after the first frame of the first window:
+//! if let Some(info) = window.take_startup_info() {
+//!     instance.start_config_service(info, window.config().clone(),
+//!                                   window.cached_faces(), waker);
+//! }
+//! // on every wake:
+//! for ev in instance.take_reloads() { for w in windows { w.config_reloaded(host, ev.clone()) } }
+//! ```
+//!
+//! A window that is never attached runs its own service exactly as in
+//! Phase 2 (one window per process).
+//!
+//! Single-instance mode (spec 10), on the UI thread of the serving
+//! process, after the first frame:
+//!
+//! ```text
+//! let server = listener.serve(APP_VERSION, move || waker.wake())?;   // mark ipc_listening
+//! // on every wake:
+//! while let Some(incoming) = server.try_next() {
+//!     trace::mark_instant("ipc_request_received", incoming.received, &[]);
+//!     match &incoming.request {
+//!         InstanceRequest::Open(open) => match instance.check_open(open, &config) {
+//!             Err(message) => incoming.reply(Response::Failed(message)),
+//!             Ok(target) => {
+//!                 incoming.reply(Response::Done);       // never waits for a spawn
+//!                 match target {
+//!                     OpenTarget::Tab(id, req) => { /* window id: t.open_request(host, &req); raise */ }
+//!                     OpenTarget::NewWindow(req) => { /* instance.startup_for(&req)?, then
+//!                         Startup::spawn_pane(&req.launch_options(), ..) */ }
+//!                 }
+//!             }
+//!         },
+//!         InstanceRequest::Activate { activation_token } => { incoming.reply(Response::Done);
+//!             /* present instance.most_recent() with the token */ }
+//!     }
+//! }
+//! // on focus-in of a window: instance.note_focus(id)
+//! ```
+
+use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use hermitty_config::edit::{Edit, EditError};
+use hermitty_config::model::InstanceOpen;
+use hermitty_config::{Config, ReloadEvent, Sources};
+
+use crate::layout::{PaneId, TabId, WindowId};
+use crate::pane::lock;
+use crate::profile::Detected;
+use crate::{CoreError, Host, LaunchOptions, Pane, PaneLaunch, PaneOptions, Waker, cache, trace};
+
+/// A window or tab to open (from a key binding, the palette, a tab dragged
+/// out, or another launch through IPC).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WindowRequest {
+    /// Profile name (user or `auto:` id); `None` uses `default_profile`.
+    pub profile: Option<String>,
+    /// `-e` command line, replacing the profile's program.
+    pub command: Vec<OsString>,
+    /// Working directory.
+    pub working_directory: Option<PathBuf>,
+    /// Open as a tab of the most recently focused window instead.
+    pub as_tab: bool,
+    /// Wayland `xdg_activation_v1` token or X11 startup id from the
+    /// launching process (`XDG_ACTIVATION_TOKEN`, `DESKTOP_STARTUP_ID`),
+    /// passed to the new window so the compositor lets it take focus.
+    pub activation_token: Option<String>,
+}
+
+impl WindowRequest {
+    /// The launch options of the window's first pane, for
+    /// [`Startup::spawn_pane`](crate::Startup::spawn_pane): profile,
+    /// command and working directory.
+    pub fn launch_options(&self) -> LaunchOptions {
+        LaunchOptions {
+            profile: self.profile.clone(),
+            command: self.command.clone(),
+            working_directory: self.working_directory.clone(),
+            ..LaunchOptions::default()
+        }
+    }
+}
+
+/// What [`Instance::open_request`] did with a request from another launch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenOutcome {
+    /// A tab opened in an existing window (the shell raises that window).
+    Tab {
+        /// The window.
+        window: WindowId,
+        /// The new tab.
+        tab: TabId,
+    },
+    /// The shell must create a native window for this request (its first
+    /// pane from [`WindowRequest::launch_options`]) and attach it.
+    NewWindow(WindowRequest),
+}
+
+/// Where [`Instance::check_open`] sends a request from another launch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenTarget {
+    /// A tab of this window (the most recently focused one): the shell
+    /// opens it with that window's `TerminalWindow::open_request` and
+    /// raises the window.
+    Tab(WindowId, WindowRequest),
+    /// A new native window (its first pane from
+    /// [`WindowRequest::launch_options`], its start from
+    /// [`Instance::startup_for`]).
+    NewWindow(WindowRequest),
+}
+
+/// A pane a window wants started for a new tab or split
+/// (`TerminalWindow::set_pane_spawner` replaces the default local PTY).
+#[derive(Clone, Debug)]
+pub struct PaneRequest {
+    /// The profile asked for, if any (`new_tab:NAME`, `default_profile`).
+    pub profile: Option<String>,
+    /// The window's configuration with that profile applied.
+    pub config: Config,
+    /// `-e` command line; empty runs the profile's shell.
+    pub command: Vec<OsString>,
+    /// Working directory (spec section 3.6); `None` lets
+    /// `shell.working_directory`, else the home directory, apply.
+    pub working_directory: Option<PathBuf>,
+    /// Initial size.
+    pub size: hermitty_pty::WinSize,
+}
+
+/// Starts a pane for a [`PaneRequest`] (`TerminalWindow::set_pane_spawner`).
+pub type PaneSpawner = Box<dyn FnMut(&PaneRequest) -> Result<crate::Pane, crate::CoreError>>;
+
+/// Starts a local pane for `req` the way the core does for new tabs,
+/// splits and IPC requests: the command from
+/// [`env::pane_command`](crate::env::pane_command) (shell integration
+/// injected for a known shell when `shell_integration.enabled`), the
+/// engine from the request's configuration, and the pane's
+/// [`PaneLaunch`] (profile, integrated, the injection error if any; a
+/// failed injection never prevents the program from starting).
+pub fn spawn_request(
+    req: &PaneRequest,
+    injected: &[OsString],
+    waker: Arc<dyn Waker>,
+) -> Result<Pane, CoreError> {
+    let var = |k: &str| std::env::var_os(k);
+    spawn_request_with(
+        req,
+        injected,
+        waker,
+        &crate::env::SpawnEnv {
+            windows: cfg!(windows),
+            var: &var,
+            scripts_dir: None,
+        },
+    )
+}
+
+/// [`spawn_request`] with the environment and the scripts' directory
+/// passed in (tests use a private directory).
+pub fn spawn_request_with(
+    req: &PaneRequest,
+    injected: &[OsString],
+    waker: Arc<dyn Waker>,
+    env: &crate::env::SpawnEnv<'_>,
+) -> Result<Pane, CoreError> {
+    let launch = LaunchOptions {
+        working_directory: req.working_directory.clone(),
+        command: req.command.clone(),
+        ..LaunchOptions::default()
+    };
+    let pc = crate::env::pane_command_with(&req.config, &launch, injected, env);
+    let size = hermitty_vt_core::Size::new(req.size.cols, req.size.rows);
+    let program = PaneLaunch::program_name(&pc.command.program);
+    let options = PaneOptions {
+        command: pc.command,
+        size: req.size,
+        engine: crate::apply::engine_config(&req.config, size),
+    };
+    let mut pane = Pane::spawn_local(options, waker)?;
+    pane.set_launch(PaneLaunch {
+        profile: req.profile.clone(),
+        integrated: pc.integrated,
+        integration_error: pc.error.map(|e| e.to_string()),
+        warning: None,
+        program,
+    });
+    Ok(pane)
+}
+
+/// The windows of this process, most recently focused last, plus the
+/// per-process services.
+#[derive(Clone, Debug, Default)]
+pub struct Instance {
+    windows: Vec<WindowId>,
+    process: ProcessState,
+    commands: Arc<CommandLog>,
+}
+
+impl Instance {
+    /// No windows.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Registers a new window (ids are process-unique, never reused).
+    pub fn add_window(&mut self) -> WindowId {
+        let id = WindowId::next();
+        self.windows.push(id);
+        id
+    }
+
+    /// Registers `window` and connects it to the process: its id, the
+    /// command log and the per-process state (config service, notification
+    /// limiter and activations, recent actions, theme list). Call before
+    /// the window's first frame.
+    pub fn attach(&mut self, window: &mut crate::TerminalWindow) -> WindowId {
+        let id = self.add_window();
+        window.attach_to_instance(id, self.command_log());
+        window.share_process_state(self.process.clone());
+        id
+    }
+
+    /// The state the windows of this process share.
+    pub fn process_state(&self) -> &ProcessState {
+        &self.process
+    }
+
+    /// The system appearance (portal `color-scheme`, Windows
+    /// `AppsUseLightTheme`), after the first frame and on every change
+    /// (daily-driver spec 9.5): reloads the configuration when a `theme =
+    /// { dark, light }` choice depends on it, and records it in the startup
+    /// cache for the next start.
+    pub fn set_prefers_dark(&self, prefers_dark: Option<bool>) {
+        self.process.config().set_prefers_dark(prefers_dark);
+    }
+
+    /// The window, tab and pane a clicked desktop notification is about
+    /// (the shell then calls that window's `notification_clicked`).
+    pub fn resolve_notification(
+        &self,
+        id: crate::notify::NotificationId,
+    ) -> Option<(WindowId, TabId, PaneId)> {
+        self.process.resolve_notification(id)
+    }
+
+    /// A window got focus.
+    pub fn focused(&mut self, id: WindowId) {
+        if let Some(i) = self.windows.iter().position(|w| *w == id) {
+            let w = self.windows.remove(i);
+            self.windows.push(w);
+        }
+    }
+
+    /// A window got keyboard focus: it becomes the most recent (the target
+    /// of `--tab` and of tab requests through IPC). Same as
+    /// [`focused`](Self::focused).
+    pub fn note_focus(&mut self, window: WindowId) {
+        self.focused(window);
+    }
+
+    /// Checks a request from another launch (spec 10.3), already validated
+    /// by the ipc crate, and decides where it goes, spawning and opening
+    /// nothing: the profile (user or offered detected one; unknown → `Err`
+    /// with the message for `Response::Failed`) and the working directory
+    /// again (absolute, no control characters, an existing directory;
+    /// never interpreted further); `as_tab: None` resolves against
+    /// `instance.open` of `config` (the configuration in force). A tab
+    /// goes to the most recently focused window; with no window registered
+    /// a tab request becomes a window request. The command stays an
+    /// argument vector; nothing reaches a shell interpreter.
+    ///
+    /// Shells reply to the launching process right after this (the reply
+    /// never waits for a pane spawn), then open the target: a tab through
+    /// that window's
+    /// [`TerminalWindow::open_request`](crate::TerminalWindow::open_request)
+    /// (a new window when that window cannot take part), a window from
+    /// [`startup_for`](Self::startup_for).
+    pub fn check_open(
+        &self,
+        request: &hermitty_ipc::OpenWindow,
+        config: &Config,
+    ) -> Result<OpenTarget, String> {
+        if let Some(p) = &request.profile {
+            let detected = self.process.detected();
+            if !crate::profile::exists(config, p, &detected) {
+                let shown: String = p.chars().filter(|c| !c.is_control()).take(64).collect();
+                return Err(format!("no profile named \"{shown}\""));
+            }
+        }
+        if let Some(d) = &request.working_directory
+            && !working_directory_is_acceptable(d)
+        {
+            return Err("the working directory is not an existing absolute directory".into());
+        }
+        let as_tab = request
+            .as_tab
+            .unwrap_or(config.instance.open == InstanceOpen::Tab);
+        let req = WindowRequest {
+            profile: request.profile.clone(),
+            command: request.command.clone(),
+            working_directory: request.working_directory.clone(),
+            as_tab,
+            activation_token: request.activation_token.clone(),
+        };
+        Ok(match self.most_recent() {
+            Some(target) if as_tab => OpenTarget::Tab(target, req),
+            _ => OpenTarget::NewWindow(WindowRequest {
+                as_tab: false,
+                ..req
+            }),
+        })
+    }
+
+    /// [`check_open`](Self::check_open), then opens the tab in the target
+    /// window when it is among `windows` (`host` is that window's host),
+    /// or returns the [`WindowRequest`] the shell realises as a new native
+    /// window (also when the target window is not in `windows`).
+    pub fn open_request(
+        &mut self,
+        host: &mut dyn Host,
+        windows: &mut [&mut crate::TerminalWindow],
+        request: &hermitty_ipc::OpenWindow,
+        config: &Config,
+    ) -> Result<OpenOutcome, String> {
+        let req = match self.check_open(request, config)? {
+            OpenTarget::Tab(target, req) => {
+                if let Some(w) = windows.iter_mut().find(|w| w.id() == target) {
+                    let tab = w.open_request(host, &req).map_err(|e| e.to_string())?;
+                    return Ok(OpenOutcome::Tab {
+                        window: target,
+                        tab,
+                    });
+                }
+                WindowRequest {
+                    as_tab: false,
+                    ..req
+                }
+            }
+            OpenTarget::NewWindow(req) => req,
+        };
+        Ok(OpenOutcome::NewWindow(req))
+    }
+
+    /// The [`Startup`](crate::Startup) of a new window of this process for
+    /// `request`: the configuration in force (reloads and the runtime
+    /// theme included) with the request's profile applied, the process's
+    /// sources and the cached primary face (no font lookup while it is
+    /// valid). Nothing is read from disk except the detection cache for an
+    /// `auto:` profile when detection has not run yet. `Err` before any
+    /// window recorded its configuration, or for an unknown profile.
+    pub fn startup_for(&self, request: &WindowRequest) -> Result<crate::Startup, String> {
+        let svc = self.process.config();
+        let current = svc
+            .current()
+            .ok_or_else(|| "no configuration is known yet".to_string())?;
+        let sources = svc.sources().unwrap_or_default();
+        let cache_path = svc.cache_path().or_else(cache::default_path);
+        let config = match &request.profile {
+            Some(p) => {
+                let mut detected = self.process.detected();
+                if detected.is_empty() && crate::profile::needs_detected(&current, p) {
+                    let from_cache = cache_path
+                        .as_ref()
+                        .map(|c| c.with_file_name(crate::profile::CACHE_FILE_NAME))
+                        .and_then(|c| {
+                            crate::profile::load_cache(&c, crate::profile::inputs_fingerprint())
+                        })
+                        .unwrap_or_default();
+                    detected = Arc::new(from_cache);
+                }
+                crate::profile::pane_config(&current, Some(p), &detected, Some(&sources))
+                    .map_err(|e| e.to_string())?
+                    .1
+            }
+            None => current,
+        };
+        Ok(crate::Startup {
+            config,
+            fingerprint: sources.fingerprint(),
+            sources,
+            from_cache: true,
+            load_ok: true,
+            diagnostics: Vec::new(),
+            primary_face: svc.primary_face(),
+            cache_path,
+        })
+    }
+
+    /// Profiles detected so far (from the detection cache, then from
+    /// detection after the first frame; spec 8.3).
+    pub fn detected_profiles(&self) -> Arc<Vec<Detected>> {
+        self.process.detected()
+    }
+
+    /// The profiles menus show, in menu order (user profiles, then the
+    /// offered detected ones): what the new-tab drop-down and the palette's
+    /// profiles mode list.
+    pub fn profile_entries(&self, config: &Config) -> Vec<crate::profile::ProfileEntry> {
+        crate::profile::entries(config, &self.process.detected())
+    }
+
+    // ------------------------------------------------------------ settings
+
+    /// The settings screen's model (spec 12) for the configuration in
+    /// force, with each value's source read from the files now. Call when
+    /// the settings window opens (it reads the config files), never before
+    /// the first frame.
+    pub fn settings_model(&self) -> crate::settings::SettingsModel {
+        let svc = self.process.config();
+        let config = svc.current().unwrap_or_default();
+        let layers = svc
+            .base_sources()
+            .map(|s| crate::settings::LayerValues::read(&s))
+            .unwrap_or_default()
+            .with_session_theme(svc.theme().as_deref());
+        crate::settings::SettingsModel::build_with_layers(&config, &layers)
+    }
+
+    /// The user config file the settings screen writes (`None` before the
+    /// sources are known, or when the platform has no config directory).
+    pub fn user_config_path(&self) -> Option<PathBuf> {
+        self.process.config().sources().and_then(|s| s.user)
+    }
+
+    /// Writes `edits` to the user config file (spec 12.4): reads it with
+    /// its stamp, writes through `edit::write_user_file` (lossless, atomic,
+    /// validated), and on `EditError::Changed` (another writer saved
+    /// between the read and the write) reads and applies once more. The
+    /// running config watcher then delivers the reload to every window like
+    /// any other save; nothing is applied here. An edit of `theme` (the
+    /// settings screen's theme picker) also drops the session's theme
+    /// choice (`set_theme` from the palette), so the saved theme shows.
+    pub fn apply_setting(&mut self, edits: &[Edit]) -> Result<(), EditError> {
+        let path = self.user_config_path().ok_or_else(|| {
+            EditError::Io(std::io::Error::other(
+                "no user config file location is known",
+            ))
+        })?;
+        apply_edits_to(&path, edits)?;
+        if edits.iter().any(|e| e.path == ["theme"]) {
+            self.process.config().set_theme(None);
+        }
+        Ok(())
+    }
+
+    /// A window closed; returns whether it was the last (the process ends).
+    pub fn remove_window(&mut self, id: WindowId) -> bool {
+        self.windows.retain(|w| *w != id);
+        self.windows.is_empty()
+    }
+
+    /// The window a tab request goes to.
+    pub fn most_recent(&self) -> Option<WindowId> {
+        self.windows.last().copied()
+    }
+
+    /// Every window, least recently focused first.
+    pub fn windows(&self) -> &[WindowId] {
+        &self.windows
+    }
+
+    /// Starts the process's config watcher and cache verifier, once (later
+    /// calls do nothing). Call after the first frame of the first window
+    /// (renderer spec section 12).
+    pub fn start_config_service(
+        &mut self,
+        info: StartupInfo,
+        config: Config,
+        faces: [Option<cache::CachedFace>; 4],
+        waker: Arc<dyn Waker>,
+    ) -> Result<(), String> {
+        self.process.config().start(info, config, faces, waker)
+    }
+
+    /// Reload events since the last call, in order. The shell hands each
+    /// one to every window's `config_reloaded`.
+    pub fn take_reloads(&self) -> Vec<ReloadEvent> {
+        self.process.config().take()
+    }
+
+    /// The command log shared by every window of the process.
+    pub fn command_log(&self) -> Arc<CommandLog> {
+        self.commands.clone()
+    }
+
+    /// Runs `f` with the process's notification rate limiter (spec section
+    /// 11.3).
+    pub fn with_limiter<R>(&self, f: impl FnOnce(&mut crate::notify::RateLimiter) -> R) -> R {
+        self.process.with(|u| f(&mut u.limiter))
+    }
+
+    /// Stops the watcher (process exit).
+    pub fn shutdown(&mut self) {
+        self.process.config().stop();
+    }
+}
+
+/// [`Instance::apply_setting`] for an explicit file.
+pub fn apply_edits_to(path: &Path, edits: &[Edit]) -> Result<(), EditError> {
+    use hermitty_config::edit;
+    let mut retried = false;
+    loop {
+        let file = edit::read_config_file(path)?;
+        match edit::write_user_file(path, file.stamp, edits) {
+            Ok(_) => return Ok(()),
+            Err(EditError::Changed) if !retried => retried = true,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// A working directory from another launch, checked again on the UI
+/// thread: absolute, no control characters, an existing directory now.
+fn working_directory_is_acceptable(d: &Path) -> bool {
+    d.is_absolute()
+        && !d.to_string_lossy().chars().any(char::is_control)
+        && std::fs::metadata(d).is_ok_and(|m| m.is_dir())
+}
+
+// --------------------------------------------------------- process state
+
+/// What every window of a process shares (spec section 3.1): the config
+/// service, the notification rate limiter and the map of shown
+/// notifications, the most-recently-run actions of the palette and the
+/// theme list. Cheap to clone (one `Arc`). A window that is not attached
+/// to an [`Instance`] has its own.
+#[derive(Clone, Default)]
+pub struct ProcessState {
+    inner: Arc<ProcessInner>,
+}
+
+#[derive(Default)]
+struct ProcessInner {
+    config: ConfigService,
+    ui: Mutex<ProcessUi>,
+}
+
+/// The mutable part of [`ProcessState`], used on the UI thread.
+#[derive(Debug, Default)]
+pub(crate) struct ProcessUi {
+    pub(crate) limiter: crate::notify::RateLimiter,
+    pub(crate) activations: crate::notify::Activations,
+    pub(crate) recent: crate::action::RecentActions,
+    /// The theme list (`Sources::list_themes`), once listed.
+    pub(crate) themes: Option<Arc<Vec<ThemeInfo>>>,
+    /// Bumped whenever `themes` changes.
+    pub(crate) themes_generation: u64,
+    /// A listing is running.
+    pub(crate) listing: bool,
+    /// Detected profiles (cache, then detection), once known.
+    pub(crate) detected: Option<Arc<Vec<Detected>>>,
+    /// Bumped whenever `detected` changes.
+    pub(crate) detected_generation: u64,
+    /// Detection started (or was replaced by `set_detected`): once per
+    /// process.
+    pub(crate) detecting: bool,
+    /// A shell-integration failure was shown (once per process).
+    pub(crate) integration_reported: bool,
+}
+
+/// One theme of the list, for the palette and menus.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThemeInfo {
+    /// The name for `theme = "..."` and `set_theme:NAME`.
+    pub name: String,
+    /// The title.
+    pub title: String,
+    /// A light theme.
+    pub light: bool,
+    /// A user theme (from the theme directory).
+    pub user: bool,
+}
+
+impl std::fmt::Debug for ProcessState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProcessState")
+            .field("config", &self.inner.config)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProcessState {
+    /// A fresh state (a window on its own).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The process's config service.
+    pub fn config(&self) -> &ConfigService {
+        &self.inner.config
+    }
+
+    pub(crate) fn with<R>(&self, f: impl FnOnce(&mut ProcessUi) -> R) -> R {
+        f(&mut lock(&self.inner.ui))
+    }
+
+    /// The window, tab and pane of a shown notification.
+    pub fn resolve_notification(
+        &self,
+        id: crate::notify::NotificationId,
+    ) -> Option<(WindowId, TabId, PaneId)> {
+        self.with(|u| u.activations.resolve(id))
+    }
+
+    /// Most recently run actions, most recent first.
+    pub fn recent_actions(&self) -> Vec<hermitty_config::ActionRef> {
+        self.with(|u| u.recent.as_slice().to_vec())
+    }
+
+    /// The listed themes, once listed.
+    pub fn themes(&self) -> Option<Arc<Vec<ThemeInfo>>> {
+        self.with(|u| u.themes.clone())
+    }
+
+    pub(crate) fn themes_generation(&self) -> u64 {
+        self.with(|u| u.themes_generation)
+    }
+
+    /// Detected profiles known so far (empty before the cache was read).
+    pub fn detected(&self) -> Arc<Vec<Detected>> {
+        self.with(|u| u.detected.clone()).unwrap_or_default()
+    }
+
+    pub(crate) fn detected_generation(&self) -> u64 {
+        self.with(|u| u.detected_generation)
+    }
+
+    /// Replaces the detected profiles and stops detection from running in
+    /// this process (tests, hermetic runs, a shell with its own source).
+    pub fn set_detected(&self, detected: Vec<Detected>) {
+        self.with(|u| {
+            u.detecting = true;
+            u.detected = Some(Arc::new(detected));
+            u.detected_generation += 1;
+        });
+    }
+
+    /// Profile detection, once per process (spec 8.3), after the first
+    /// frame: the cache at `cache` is read at once on this thread (no
+    /// process is spawned) so menus and the palette have the profiles
+    /// immediately; then [`profile::detect`](crate::profile::detect) runs
+    /// on a thread, the cache is rewritten when the result differs, the
+    /// list is stored, `profiles_detected` is marked and `waker` woken.
+    pub(crate) fn start_detection(&self, cache: Option<PathBuf>, waker: Arc<dyn Waker>) {
+        if self.with(|u| std::mem::replace(&mut u.detecting, true)) {
+            return;
+        }
+        let fingerprint = crate::profile::inputs_fingerprint();
+        let cached = cache
+            .as_deref()
+            .and_then(|p| crate::profile::load_cache(p, fingerprint));
+        if let Some(list) = cached.clone() {
+            self.with(|u| {
+                if u.detected.is_none() {
+                    u.detected = Some(Arc::new(list));
+                    u.detected_generation += 1;
+                }
+            });
+        }
+        let me = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("profile-detect".into())
+            .spawn(move || {
+                let list = crate::profile::detect();
+                if cached.as_ref() != Some(&list)
+                    && let Some(p) = &cache
+                {
+                    let _ = crate::profile::store_cache(p, fingerprint, &list);
+                }
+                me.with(|u| {
+                    if u.detected.as_deref() != Some(&list) {
+                        u.detected = Some(Arc::new(list));
+                        u.detected_generation += 1;
+                    }
+                });
+                trace::mark_once("profiles_detected");
+                waker.wake();
+            });
+        if spawned.is_err() {
+            self.with(|u| u.detecting = false);
+        }
+    }
+
+    /// Whether a shell-integration failure still needs showing (true once
+    /// per process).
+    pub(crate) fn report_integration_once(&self) -> bool {
+        !self.with(|u| std::mem::replace(&mut u.integration_reported, true))
+    }
+
+    /// Lists the themes of `sources` on a thread (spec 9: bundled and
+    /// user themes), marks `themes_listed`, stores the list and wakes
+    /// `waker`. Does nothing while a listing runs.
+    pub(crate) fn list_themes(&self, sources: Sources, waker: Arc<dyn Waker>) {
+        if self.with(|u| std::mem::replace(&mut u.listing, true)) {
+            return;
+        }
+        let me = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("theme-list".into())
+            .spawn(move || {
+                let list: Vec<ThemeInfo> = sources
+                    .list_themes()
+                    .into_iter()
+                    .map(|l| ThemeInfo {
+                        light: l.variant == hermitty_theme::Variant::Light,
+                        user: l.origin == hermitty_theme::Origin::User,
+                        name: l.name,
+                        title: l.title,
+                    })
+                    .collect();
+                trace::mark_once("themes_listed");
+                me.with(|u| {
+                    u.listing = false;
+                    if u.themes.as_deref() != Some(&list) {
+                        u.themes = Some(Arc::new(list));
+                        u.themes_generation += 1;
+                    }
+                });
+                waker.wake();
+            });
+        if spawned.is_err() {
+            self.with(|u| u.listing = false);
+        }
+    }
+}
+
+// --------------------------------------------------------- config service
+
+/// How the process's config was loaded, for the watcher and the cache
+/// verifier.
+#[derive(Clone, Debug)]
+pub struct StartupInfo {
+    /// The files and overrides the config came from.
+    pub sources: Sources,
+    /// The start used the startup cache.
+    pub from_cache: bool,
+    /// The TOML files loaded without errors.
+    pub load_ok: bool,
+    /// Where the startup cache lives.
+    pub cache_path: Option<PathBuf>,
+}
+
+impl StartupInfo {
+    /// From a [`Startup`](crate::Startup).
+    pub fn of(startup: &crate::Startup) -> Self {
+        Self {
+            sources: startup.sources.clone(),
+            from_cache: startup.from_cache,
+            load_ok: startup.load_ok,
+            cache_path: startup.cache_path.clone(),
+        }
+    }
+}
+
+/// The config watcher and the startup-cache verifier (renderer spec
+/// sections 11.4 and 11.5), moved out of the window so one process runs
+/// one of each however many windows it has (spec section 3.1). Events
+/// queue here until [`take`](Self::take).
+#[derive(Clone, Default)]
+pub struct ConfigService {
+    inner: Arc<Mutex<ServiceInner>>,
+}
+
+#[derive(Default)]
+struct ServiceInner {
+    started: bool,
+    watcher: Option<hermitty_config::Watcher>,
+    channel: Option<(Sender<ReloadEvent>, Receiver<ReloadEvent>)>,
+    /// The sources in force, with the runtime theme override in
+    /// `overrides`.
+    sources: Option<Sources>,
+    /// The command-line overrides the process started with.
+    base_overrides: Vec<String>,
+    /// The configuration in force (the windows' start, then every reload
+    /// taken), for the settings screen.
+    current: Option<Config>,
+    /// `set_theme`'s choice, kept above the files until the process ends.
+    theme: Option<String>,
+    cache_path: Option<PathBuf>,
+    faces: [Option<cache::CachedFace>; 4],
+}
+
+impl ServiceInner {
+    fn overrides(&self) -> Vec<String> {
+        let mut o = self.base_overrides.clone();
+        if let Some(t) = &self.theme {
+            // Valid theme names are lower-case words joined by `-`, so the
+            // value needs no escaping.
+            o.push(format!("theme=\"{t}\""));
+        }
+        o
+    }
+}
+
+impl std::fmt::Debug for ConfigService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let i = lock(&self.inner);
+        f.debug_struct("ConfigService")
+            .field("started", &i.started)
+            .field("watching", &i.watcher.is_some())
+            .finish()
+    }
+}
+
+impl ConfigService {
+    /// Not started.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn sender(&self) -> Sender<ReloadEvent> {
+        let mut i = lock(&self.inner);
+        i.channel.get_or_insert_with(mpsc::channel).0.clone()
+    }
+
+    /// Records where the configuration comes from before the service
+    /// starts (theme previews and `set_theme` before the first frame).
+    /// Later calls do nothing.
+    pub fn know_sources(&self, sources: &Sources) {
+        let mut i = lock(&self.inner);
+        if i.sources.is_none() {
+            i.base_overrides = sources.overrides.clone();
+            let mut s = sources.clone();
+            s.overrides = i.overrides();
+            i.sources = Some(s);
+        }
+    }
+
+    /// The sources in force (with the runtime theme choice), once known.
+    pub fn sources(&self) -> Option<Sources> {
+        lock(&self.inner).sources.clone()
+    }
+
+    /// The sources without the runtime theme choice (what the files and
+    /// the command line say).
+    pub fn base_sources(&self) -> Option<Sources> {
+        let i = lock(&self.inner);
+        let mut s = i.sources.clone()?;
+        s.overrides = i.base_overrides.clone();
+        Some(s)
+    }
+
+    /// Records the configuration in force (a window's start). Later calls
+    /// do nothing; reloads update it through [`take`](Self::take).
+    pub fn know_config(&self, config: &Config) {
+        let mut i = lock(&self.inner);
+        if i.current.is_none() {
+            i.current = Some(config.clone());
+        }
+    }
+
+    /// The configuration in force, once known.
+    pub fn current(&self) -> Option<Config> {
+        lock(&self.inner).current.clone()
+    }
+
+    /// The cached regular face recorded when the service started (`None`
+    /// before).
+    pub fn primary_face(&self) -> Option<hermitty_text::FaceRecord> {
+        lock(&self.inner).faces[0]
+            .as_ref()
+            .map(cache::CachedFace::to_record)
+    }
+
+    /// The startup cache file, once the service started.
+    pub fn cache_path(&self) -> Option<PathBuf> {
+        lock(&self.inner).cache_path.clone()
+    }
+
+    /// The runtime theme choice (`set_theme`), if any.
+    pub fn theme(&self) -> Option<String> {
+        lock(&self.inner).theme.clone()
+    }
+
+    /// `set_theme:NAME` for the whole process: the theme is put above the
+    /// files (as a command-line override, so explicit `[colors]` keys in
+    /// the files still win, spec 9.2) and survives later reloads until the
+    /// process ends; `None` returns to the files' choice. Returns `true`
+    /// when the running watcher reloads (the result arrives as a reload
+    /// event); `false` when there is no watcher and the caller applies the
+    /// change itself.
+    pub fn set_theme(&self, name: Option<String>) -> bool {
+        let mut i = lock(&self.inner);
+        i.theme = name;
+        let overrides = i.overrides();
+        if let Some(s) = i.sources.as_mut() {
+            s.overrides = overrides.clone();
+        }
+        match &i.watcher {
+            Some(w) => {
+                w.set_overrides(overrides);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The system appearance changed or became known (spec 9.5): the
+    /// watcher reloads when it differs, and the startup cache records it
+    /// (with the configuration it resolves to) for the next start. Before
+    /// the service starts, the value is kept for the start.
+    pub fn set_prefers_dark(&self, prefers_dark: Option<bool>) {
+        let mut i = lock(&self.inner);
+        let Some(s) = i.sources.as_mut() else {
+            return;
+        };
+        if s.prefers_dark == prefers_dark {
+            return;
+        }
+        s.prefers_dark = prefers_dark;
+        let mut sources = s.clone();
+        if let Some(w) = &i.watcher {
+            w.set_prefers_dark(prefers_dark);
+        }
+        if !i.started {
+            return;
+        }
+        // Record the new value for the next start, without the runtime
+        // theme choice (the files' configuration).
+        let Some(path) = i.cache_path.clone() else {
+            return;
+        };
+        sources.overrides = i.base_overrides.clone();
+        let faces = i.faces.clone();
+        let _ = std::thread::Builder::new()
+            .name("cache-store".into())
+            .spawn(move || {
+                if let Ok(loaded) = hermitty_config::load(&sources) {
+                    let mut c =
+                        cache::StartupCache::new(sources.fingerprint(), loaded.config, faces);
+                    c.prefers_dark = sources.prefers_dark;
+                    let _ = cache::store(&path, &c);
+                }
+            });
+    }
+
+    /// Spawns the watcher (marks `config_watch_started`) and the cache
+    /// verifier, once. A watcher that cannot start is reported as the
+    /// error text (the window shows it as a warning banner); the verifier
+    /// still runs.
+    pub fn start(
+        &self,
+        info: StartupInfo,
+        current: Config,
+        faces: [Option<cache::CachedFace>; 4],
+        waker: Arc<dyn Waker>,
+    ) -> Result<(), String> {
+        self.know_sources(&info.sources);
+        let mut info = info;
+        {
+            let mut i = lock(&self.inner);
+            if std::mem::replace(&mut i.started, true) {
+                return Ok(());
+            }
+            i.cache_path = info.cache_path.clone();
+            i.faces = faces.clone();
+            // The appearance may have been reported before the start.
+            if let Some(s) = &i.sources {
+                info.sources.prefers_dark = s.prefers_dark;
+            }
+        }
+        let watched = self.sources().unwrap_or_else(|| info.sources.clone());
+        let tx = self.sender();
+        let w = waker.clone();
+        let watch_tx = tx.clone();
+        let result = match hermitty_config::Watcher::spawn(
+            watched,
+            current.clone(),
+            Box::new(move |ev| {
+                let _ = watch_tx.send(ev);
+                w.wake();
+            }),
+        ) {
+            Ok(watcher) => {
+                lock(&self.inner).watcher = Some(watcher);
+                trace::mark("config_watch_started");
+                Ok(())
+            }
+            Err(e) => Err(e.to_string()),
+        };
+        let _ = std::thread::Builder::new()
+            .name("cache-verify".into())
+            .spawn(move || verify_and_store(info, current, faces, &tx, waker.as_ref()));
+        result
+    }
+
+    /// Queued events, in order.
+    pub fn take(&self) -> Vec<ReloadEvent> {
+        let mut i = lock(&self.inner);
+        let Some((_, rx)) = &i.channel else {
+            return Vec::new();
+        };
+        let events: Vec<ReloadEvent> = rx.try_iter().collect();
+        if let Some(ReloadEvent::Applied { config, .. }) = events
+            .iter()
+            .rev()
+            .find(|e| matches!(e, ReloadEvent::Applied { .. }))
+        {
+            i.current = Some((**config).clone());
+        }
+        events
+    }
+
+    /// Stops the watcher; queued events stay.
+    pub fn stop(&self) {
+        let w = lock(&self.inner).watcher.take();
+        drop(w);
+    }
+}
+
+/// The cache verifier (renderer spec section 11.5): re-reads the TOML
+/// sources, hands any difference to the UI thread like a hot reload, and
+/// writes the cache for the next start.
+fn verify_and_store(
+    info: StartupInfo,
+    current: Config,
+    faces: [Option<cache::CachedFace>; 4],
+    tx: &Sender<ReloadEvent>,
+    waker: &dyn Waker,
+) {
+    let fingerprint = info.sources.fingerprint();
+    match hermitty_config::load(&info.sources) {
+        Ok(loaded) => {
+            let same = loaded.config == current;
+            if !same {
+                let changes = hermitty_config::diff(&current, &loaded.config);
+                let _ = tx.send(ReloadEvent::Applied {
+                    config: Box::new(loaded.config.clone()),
+                    changes,
+                    warnings: Vec::new(),
+                });
+                waker.wake();
+            }
+            if !(same && info.from_cache)
+                && let Some(path) = &info.cache_path
+            {
+                let mut c = cache::StartupCache::new(fingerprint, loaded.config, faces);
+                c.prefers_dark = info.sources.prefers_dark;
+                let _ = cache::store(path, &c);
+            }
+        }
+        Err(rejected) => {
+            // Shown here only when the start used the cache; a start from
+            // the TOML files showed it already.
+            if info.load_ok && info.from_cache {
+                let _ = tx.send(ReloadEvent::Rejected {
+                    diagnostics: rejected.diagnostics,
+                });
+                waker.wake();
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------ commands
+
+/// One command a shell reported through OSC 133 (spec sections 7.1 and
+/// 20: the audit seam). Everything here came from the program side and is
+/// untrusted: the exit code and the directory are only ever displayed or
+/// logged, never acted on. Times are the terminal's own clock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandRecord {
+    /// Where it ran.
+    pub window: WindowId,
+    /// Its tab when it finished.
+    pub tab: TabId,
+    /// Its pane.
+    pub pane: PaneId,
+    /// `OSC 133 ; B` (command line start), if seen.
+    pub input_started: Option<Instant>,
+    /// `OSC 133 ; C` (output start), if seen; a `D` without `C` (an empty
+    /// command line) has none.
+    pub output_started: Option<Instant>,
+    /// `OSC 133 ; D`.
+    pub finished: Instant,
+    /// `finished - output_started`.
+    pub duration: Option<Duration>,
+    /// Wall-clock time of `D`, for logs.
+    pub finished_at: SystemTime,
+    /// `D ; n`.
+    pub exit_code: Option<i32>,
+    /// The pane's OSC 7 directory when the command started (or finished,
+    /// when no start was seen), as reported.
+    pub cwd: Option<String>,
+}
+
+/// An entry of the [`CommandLog`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandEvent {
+    /// A finished command.
+    Finished(CommandRecord),
+    /// Records were lost here: no subscriber was attached, or the log was
+    /// full. Explicit, so an audit log can show the gap (spec section 20).
+    Gap {
+        /// How many records are missing.
+        missed: u64,
+    },
+}
+
+/// Most entries a [`CommandLog`] holds before it counts losses as a gap.
+pub const MAX_COMMAND_EVENTS: usize = 1024;
+
+/// An in-process event list of finished commands that Phase 4 plugins
+/// (audit and logging) subscribe to. While nobody is attached, records are
+/// only counted; attaching or draining after losses yields a
+/// [`CommandEvent::Gap`] first.
+#[derive(Debug, Default)]
+pub struct CommandLog {
+    inner: Mutex<LogInner>,
+}
+
+#[derive(Debug, Default)]
+struct LogInner {
+    attached: bool,
+    queue: VecDeque<CommandEvent>,
+    missed: u64,
+}
+
+impl LogInner {
+    fn flush_gap(&mut self) {
+        if self.missed > 0 && self.queue.len() < MAX_COMMAND_EVENTS {
+            self.queue.push_back(CommandEvent::Gap {
+                missed: std::mem::take(&mut self.missed),
+            });
+        }
+    }
+}
+
+impl CommandLog {
+    /// Empty, nobody attached.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A subscriber attached: records are kept from now on.
+    pub fn attach(&self) {
+        let mut i = lock(&self.inner);
+        i.attached = true;
+        i.flush_gap();
+    }
+
+    /// The subscriber left: records are counted only.
+    pub fn detach(&self) {
+        let mut i = lock(&self.inner);
+        i.attached = false;
+        i.missed += i.queue.len() as u64;
+        i.queue.clear();
+    }
+
+    /// Whether a subscriber is attached.
+    pub fn is_attached(&self) -> bool {
+        lock(&self.inner).attached
+    }
+
+    /// Adds a record (or counts it as missed).
+    pub fn push(&self, record: CommandRecord) {
+        let mut i = lock(&self.inner);
+        if !i.attached {
+            i.missed += 1;
+            return;
+        }
+        i.flush_gap();
+        if i.missed > 0 || i.queue.len() >= MAX_COMMAND_EVENTS {
+            i.missed += 1;
+            return;
+        }
+        i.queue.push_back(CommandEvent::Finished(record));
+    }
+
+    /// Everything queued, oldest first.
+    pub fn drain(&self) -> Vec<CommandEvent> {
+        let mut i = lock(&self.inner);
+        let out: Vec<_> = i.queue.drain(..).collect();
+        if i.attached {
+            i.flush_gap();
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn most_recently_focused_window() {
+        let mut i = Instance::new();
+        let a = i.add_window();
+        let b = i.add_window();
+        assert_eq!(i.most_recent(), Some(b));
+        assert_eq!(i.windows(), [a, b]);
+        i.focused(a);
+        assert_eq!(i.most_recent(), Some(a));
+        assert!(!i.remove_window(a));
+        assert!(i.remove_window(b));
+    }
+
+    fn record(n: i32) -> CommandRecord {
+        static BASE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let now = *BASE.get_or_init(Instant::now);
+        CommandRecord {
+            window: WindowId(1),
+            tab: TabId(2),
+            pane: PaneId(3),
+            input_started: None,
+            output_started: Some(now),
+            finished: now,
+            duration: Some(Duration::ZERO),
+            finished_at: SystemTime::UNIX_EPOCH,
+            exit_code: Some(n),
+            cwd: None,
+        }
+    }
+
+    #[test]
+    fn command_log_marks_gaps() {
+        let log = CommandLog::new();
+        log.push(record(1));
+        log.push(record(2));
+        assert!(log.drain().is_empty(), "nobody attached");
+        log.attach();
+        log.push(record(3));
+        assert_eq!(
+            log.drain(),
+            [
+                CommandEvent::Gap { missed: 2 },
+                CommandEvent::Finished(record(3))
+            ]
+        );
+        for n in 0..MAX_COMMAND_EVENTS as i32 + 5 {
+            log.push(record(n));
+        }
+        let first = log.drain();
+        assert_eq!(first.len(), MAX_COMMAND_EVENTS);
+        log.push(record(-1));
+        assert_eq!(
+            log.drain(),
+            [
+                CommandEvent::Gap { missed: 5 },
+                CommandEvent::Finished(record(-1))
+            ]
+        );
+        log.push(record(-2));
+        assert_eq!(log.drain(), [CommandEvent::Finished(record(-2))]);
+        log.detach();
+        assert!(!log.is_attached());
+    }
+
+    #[test]
+    fn config_service_starts_once_and_queues_reloads() {
+        struct NoWake;
+        impl Waker for NoWake {
+            fn wake(&self) {}
+        }
+        let dir = std::env::temp_dir().join(format!("core-instance-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let user = dir.join("config.toml");
+        std::fs::write(&user, "[font]\nsize = 13.0\n").unwrap();
+        let info = StartupInfo {
+            sources: Sources {
+                system: None,
+                user: Some(user),
+                overrides: Vec::new(),
+                prefers_dark: None,
+            },
+            from_cache: true,
+            load_ok: true,
+            cache_path: None,
+        };
+        let mut i = Instance::new();
+        // The snapshot in force differs from the file: the verifier sends
+        // the file's config as a reload.
+        i.start_config_service(
+            info.clone(),
+            Config::default(),
+            Default::default(),
+            Arc::new(NoWake),
+        )
+        .unwrap();
+        i.start_config_service(
+            info,
+            Config::default(),
+            Default::default(),
+            Arc::new(NoWake),
+        )
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut got = Vec::new();
+        while got.is_empty() && Instant::now() < deadline {
+            got = i.take_reloads();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        match got.first() {
+            Some(ReloadEvent::Applied { config, .. }) => assert_eq!(config.font.size, 13.0),
+            other => panic!("{other:?}"),
+        }
+        i.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

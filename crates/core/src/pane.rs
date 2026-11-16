@@ -75,6 +75,80 @@ pub trait PaneSource: Send + Sync {
     /// PTY, `Mirror` for an attached session whose daemon answers (ADR
     /// 0112: only the engine that owns the PTY answers).
     fn engine_role(&self) -> EngineRole;
+
+    /// The process id of the pane's own program (the shell), when the
+    /// source runs one locally. Phase 3 uses it for the close
+    /// confirmation and the working-directory fallback.
+    fn process_id(&self) -> Option<u32> {
+        None
+    }
+
+    /// Whether a program other than the pane's own one runs in the
+    /// foreground (daily-driver spec section 3.5); `None` when it cannot be
+    /// told. The default asks the operating system about
+    /// [`process_id`](Self::process_id): on Linux the terminal's
+    /// foreground process group (`tpgid` in `/proc/<pid>/stat`, which is
+    /// what `tcgetpgrp` on the master returns) differs from the shell's
+    /// process group. On Windows the shell has a descendant process (a
+    /// Toolhelp snapshot, `hermitty_pty::has_child_processes`). Elsewhere:
+    /// `None`.
+    fn program_running(&self) -> Option<bool> {
+        self.process_id().and_then(proc_info::program_running)
+    }
+
+    /// The working directory of the pane's own program (Linux
+    /// `/proc/<pid>/cwd`; our child only), for new tabs and splits when
+    /// the shell sent no usable OSC 7 (spec section 3.6).
+    fn process_cwd(&self) -> Option<std::path::PathBuf> {
+        self.process_id().and_then(proc_info::cwd)
+    }
+}
+
+/// Facts about our own child process, read without `unsafe` through the
+/// Linux proc file system.
+pub(crate) mod proc_info {
+    use std::path::PathBuf;
+
+    /// `Some(true)` when the terminal's foreground process group is not
+    /// the process's own group.
+    #[cfg(target_os = "linux")]
+    pub fn program_running(pid: u32) -> Option<bool> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        parse_stat(&stat)
+    }
+
+    /// Fields after the command name (which may contain spaces and
+    /// parentheses): state, ppid, pgrp, session, tty_nr, tpgid (proc(5)).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn parse_stat(stat: &str) -> Option<bool> {
+        let rest = &stat[stat.rfind(')')? + 1..];
+        let f: Vec<&str> = rest.split_whitespace().collect();
+        let pgrp: i64 = f.get(2)?.parse().ok()?;
+        let tpgid: i64 = f.get(5)?.parse().ok()?;
+        Some(tpgid > 0 && tpgid != pgrp)
+    }
+
+    /// Windows: the shell has a descendant process (a Toolhelp snapshot in
+    /// the pty crate; type-checked here, verified on Windows CI).
+    #[cfg(windows)]
+    pub fn program_running(pid: u32) -> Option<bool> {
+        hermitty_pty::has_child_processes(pid)
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
+    pub fn program_running(_pid: u32) -> Option<bool> {
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn cwd(pid: u32) -> Option<PathBuf> {
+        std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn cwd(_pid: u32) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// Something that happened to a pane, delivered to the UI thread.
@@ -200,6 +274,7 @@ struct LocalPty {
     control: PtyControl,
     input: Mutex<Sender<Vec<u8>>>,
     shared: Arc<Shared>,
+    pid: u32,
 }
 
 impl PaneSource for LocalPty {
@@ -221,6 +296,10 @@ impl PaneSource for LocalPty {
 
     fn engine_role(&self) -> EngineRole {
         EngineRole::Owner
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        Some(self.pid)
     }
 }
 
@@ -245,6 +324,55 @@ pub struct Pane {
     events: Receiver<PaneEvent>,
     shared: Arc<Shared>,
     waker: Arc<dyn Waker>,
+    relay: Arc<RelayWaker>,
+    launch: PaneLaunch,
+}
+
+/// How a pane was started: its profile and whether shell integration was
+/// injected (daily-driver spec sections 7 and 8). Set by whoever builds the
+/// pane's command ([`Startup::spawn_pane`](crate::Startup::spawn_pane),
+/// [`crate::instance::spawn_request`], or a custom spawner through
+/// [`Pane::set_launch`]); the window keeps it per pane.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PaneLaunch {
+    /// The profile it was started with (user name or `auto:` id).
+    pub profile: Option<String>,
+    /// Our integration script was injected (`env::PaneCommand::integrated`),
+    /// so prompt marks are expected. Without it the prompt actions say
+    /// that they need shell integration.
+    pub integrated: bool,
+    /// Why integration was wanted but could not be prepared (shown once
+    /// per process as a banner; the pane started without it).
+    pub integration_error: Option<String>,
+    /// Another start-up problem the window shows as a warning banner (an
+    /// unknown `--profile`, which falls back to the default).
+    pub warning: Option<String>,
+    /// The file name of the program the pane runs (the tab title's last
+    /// fallback, spec section 3.7), control characters removed; empty when
+    /// the spawner did not say.
+    pub program: String,
+}
+
+impl PaneLaunch {
+    /// The file name of `program` as a tab title fallback: the last path
+    /// component (either separator, so a Windows path from any host
+    /// works), control characters removed.
+    pub fn program_name(program: &std::ffi::OsStr) -> String {
+        let s = program.to_string_lossy();
+        let name = s.rsplit(['/', '\\']).next().unwrap_or_default();
+        name.chars().filter(|c| !c.is_control()).collect()
+    }
+}
+
+/// Forwards wakes to a waker that can be replaced (a tab moved to another
+/// window wakes that window from then on).
+struct RelayWaker(Mutex<Arc<dyn Waker>>);
+
+impl Waker for RelayWaker {
+    fn wake(&self) {
+        let w = lock(&self.0).clone();
+        w.wake();
+    }
 }
 
 impl std::fmt::Debug for Pane {
@@ -304,6 +432,7 @@ impl Pane {
             control,
             input: Mutex::new(tx.clone()),
             shared: shared.clone(),
+            pid: child.id(),
         });
         let (pane, mut input) = Self::assemble(terminal, source.clone(), shared.clone(), waker, {
             let shared = shared.clone();
@@ -467,6 +596,8 @@ impl Pane {
         waker: Arc<dyn Waker>,
         replies: Box<dyn FnMut(Vec<u8>) + Send>,
     ) -> (Self, PaneInput) {
+        let relay = Arc::new(RelayWaker(Mutex::new(waker)));
+        let waker: Arc<dyn Waker> = relay.clone();
         let terminal = Arc::new(Mutex::new(terminal));
         let (etx, erx) = mpsc::channel();
         let input = PaneInput {
@@ -486,6 +617,8 @@ impl Pane {
                 events: erx,
                 shared,
                 waker,
+                relay,
+                launch: PaneLaunch::default(),
             },
             input,
         )
@@ -554,6 +687,15 @@ impl Pane {
         &self.waker
     }
 
+    /// Sends the pane's wakes (output, events, exit, search results) to
+    /// `waker` from now on, and wakes it once (a tab moved to another
+    /// window).
+    pub fn set_waker(&self, waker: Arc<dyn Waker>) {
+        *lock(&self.relay.0) = waker;
+        self.shared.wake_pending.store(false, Ordering::Release);
+        self.waker.wake();
+    }
+
     /// The source's role.
     pub fn engine_role(&self) -> EngineRole {
         self.source.engine_role()
@@ -563,12 +705,56 @@ impl Pane {
     pub fn queued_input_bytes(&self) -> usize {
         self.shared.queued.load(Ordering::Acquire)
     }
+
+    /// The pane's own program's process id ([`PaneSource::process_id`]).
+    pub fn process_id(&self) -> Option<u32> {
+        self.source.process_id()
+    }
+
+    /// Whether another program runs in the foreground
+    /// ([`PaneSource::program_running`]).
+    pub fn program_running(&self) -> Option<bool> {
+        self.source.program_running()
+    }
+
+    /// The program's working directory ([`PaneSource::process_cwd`]).
+    pub fn process_cwd(&self) -> Option<std::path::PathBuf> {
+        self.source.process_cwd()
+    }
+
+    /// How the pane was started.
+    pub fn launch(&self) -> &PaneLaunch {
+        &self.launch
+    }
+
+    /// Records how the pane was started (custom spawners; the core's own
+    /// spawn paths set it).
+    pub fn set_launch(&mut self, launch: PaneLaunch) {
+        self.launch = launch;
+    }
+
+    /// Whether shell integration was injected into this pane's program.
+    pub fn integrated(&self) -> bool {
+        self.launch.integrated
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicU32;
+
+    #[test]
+    fn stat_foreground_group() {
+        // pid (comm) state ppid pgrp session tty_nr tpgid ...
+        let at_prompt = "4242 (ba) sh) S 1 4242 4242 34816 4242 4194304 0";
+        assert_eq!(proc_info::parse_stat(at_prompt), Some(false));
+        let running = "4242 (bash) S 1 4242 4242 34816 4300 4194304 0";
+        assert_eq!(proc_info::parse_stat(running), Some(true));
+        let no_tty = "4242 (bash) S 1 4242 4242 0 -1 4194304 0";
+        assert_eq!(proc_info::parse_stat(no_tty), Some(false));
+        assert_eq!(proc_info::parse_stat("garbage"), None);
+    }
 
     #[derive(Default)]
     struct CountingWaker(AtomicU32);

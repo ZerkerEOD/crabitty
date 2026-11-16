@@ -97,6 +97,7 @@ fn view(focused: bool) -> ViewInput<'static> {
         banner: None,
         focused,
         cursor_blink_on: true,
+        highlights: &[],
     }
 }
 

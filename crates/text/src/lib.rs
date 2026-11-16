@@ -43,7 +43,7 @@ pub mod test_fonts;
 mod tests;
 
 pub use config::{FontConfig, FontFeature, Hinting};
-pub use discovery::{Discovery, DiscoveryResult};
+pub use discovery::{Discovery, DiscoveryResult, FallbackRequest};
 pub use error::TextError;
 pub use face::{FaceId, FaceRecord, FaceSet, FaceStyle};
 pub use metrics::{CellMetrics, Scale};

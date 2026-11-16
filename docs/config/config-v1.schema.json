@@ -1,71 +1,92 @@
 {
   "$defs": {
-    "Action": {
-      "description": "Key actions (Phase 2 set; Phase 3 adds tabs, splits, search, palette).",
+    "ActionRef": {
+      "description": "An action id, optionally followed by `:argument`: a built-in id (see `x-builtin-actions`) or a namespaced plugin id such as `publisher.plugin.verb`.",
+      "maxLength": 256,
+      "pattern": "^(?:[a-z][a-z0-9_]*|[a-z0-9_-]+(?:\\.[a-z0-9_-]+)+)(?::[^\\u0000-\\u001f\\u007f]{1,200})?$",
+      "type": "string",
+      "x-builtin-actions": [
+        "none",
+        "copy",
+        "paste",
+        "paste_selection",
+        "increase_font_size",
+        "decrease_font_size",
+        "reset_font_size",
+        "scroll_line_up",
+        "scroll_line_down",
+        "scroll_page_up",
+        "scroll_page_down",
+        "scroll_to_top",
+        "scroll_to_bottom",
+        "new_tab",
+        "close_tab",
+        "next_tab",
+        "previous_tab",
+        "goto_tab",
+        "move_tab_left",
+        "move_tab_right",
+        "rename_tab",
+        "duplicate_tab",
+        "close_other_tabs",
+        "move_tab_to_new_window",
+        "split_right",
+        "split_down",
+        "close_pane",
+        "focus_pane",
+        "next_pane",
+        "previous_pane",
+        "resize_pane",
+        "toggle_zoom",
+        "equalize_panes",
+        "new_window",
+        "close_window",
+        "toggle_fullscreen",
+        "search",
+        "search_next",
+        "search_previous",
+        "scroll_to_previous_prompt",
+        "scroll_to_next_prompt",
+        "select_command_output",
+        "copy_command_output",
+        "select_all",
+        "clear_scrollback",
+        "open_palette",
+        "open_settings",
+        "open_config_file",
+        "reload_config",
+        "set_theme",
+        "import_theme",
+        "install_terminfo",
+        "show_about"
+      ]
+    },
+    "Backdrop": {
+      "description": "`window.backdrop` (Windows 11 22H2 and later).",
       "oneOf": [
         {
+          "const": "auto",
+          "description": "Mica Alt where available (ADR 0110), Acrylic when `window.blur` is\nset, otherwise opaque.",
+          "type": "string"
+        },
+        {
+          "const": "mica",
+          "description": "Mica.",
+          "type": "string"
+        },
+        {
+          "const": "mica_alt",
+          "description": "Mica Alt.",
+          "type": "string"
+        },
+        {
+          "const": "acrylic",
+          "description": "Acrylic.",
+          "type": "string"
+        },
+        {
           "const": "none",
-          "description": "Remove the binding.",
-          "type": "string"
-        },
-        {
-          "const": "copy",
-          "description": "Copy the selection to the clipboard.",
-          "type": "string"
-        },
-        {
-          "const": "paste",
-          "description": "Paste from the clipboard.",
-          "type": "string"
-        },
-        {
-          "const": "paste_selection",
-          "description": "Paste the primary selection (Linux).",
-          "type": "string"
-        },
-        {
-          "const": "increase_font_size",
-          "description": "Font size +1 pt (this window).",
-          "type": "string"
-        },
-        {
-          "const": "decrease_font_size",
-          "description": "Font size -1 pt.",
-          "type": "string"
-        },
-        {
-          "const": "reset_font_size",
-          "description": "Back to `font.size`.",
-          "type": "string"
-        },
-        {
-          "const": "scroll_line_up",
-          "description": "Scroll up one line.",
-          "type": "string"
-        },
-        {
-          "const": "scroll_line_down",
-          "description": "Scroll down one line.",
-          "type": "string"
-        },
-        {
-          "const": "scroll_page_up",
-          "description": "Scroll up one page.",
-          "type": "string"
-        },
-        {
-          "const": "scroll_page_down",
-          "description": "Scroll down one page.",
-          "type": "string"
-        },
-        {
-          "const": "scroll_to_top",
-          "description": "Scroll to the oldest line.",
-          "type": "string"
-        },
-        {
-          "const": "scroll_to_bottom",
-          "description": "Scroll to the active area.",
+          "description": "No system backdrop.",
           "type": "string"
         }
       ]
@@ -73,6 +94,11 @@
     "Clipboard": {
       "description": "`[clipboard]`.",
       "properties": {
+        "confirm_multiline_paste": {
+          "default": true,
+          "description": "Ask before pasting text with a line break while the program has not\nenabled bracketed paste. Phase 3.",
+          "type": "boolean"
+        },
         "copy_on_select": {
           "default": false,
           "description": "Copy to the clipboard when a selection ends. The primary selection\n(Linux) is always set.",
@@ -104,6 +130,18 @@
     "Colors": {
       "description": "`[colors]`. Phase 3's `theme` key resolves to these values.",
       "properties": {
+        "accent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "#b3001b",
+          "description": "Accent: active tab marker, focused-pane border, palette selection.\nUnset takes the theme's. Phase 3."
+        },
         "background": {
           "$ref": "#/$defs/Color",
           "default": "#000000",
@@ -123,7 +161,7 @@
               "type": "null"
             }
           ],
-          "default": null,
+          "default": "#e5243b",
           "description": "Cursor colour; unset uses the foreground of the cell under it."
         },
         "cursor_text": {
@@ -135,16 +173,45 @@
               "type": "null"
             }
           ],
-          "default": null,
+          "default": "#000000",
           "description": "Text colour under a block cursor; unset uses the cell background."
+        },
+        "divider": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "#222222",
+          "description": "Split dividers. Unset takes the theme's. Phase 3."
         },
         "foreground": {
           "$ref": "#/$defs/Color",
-          "default": "#e5e5e5",
+          "default": "#ededed",
           "description": "Default foreground."
         },
         "palette": {
-          "default": [],
+          "default": [
+            "#1c1c1c",
+            "#d7263d",
+            "#5faf5f",
+            "#d7af5f",
+            "#5f87d7",
+            "#af5f87",
+            "#5fafaf",
+            "#a3a3a3",
+            "#4a4a4a",
+            "#ff4d5e",
+            "#87d787",
+            "#f0d58c",
+            "#87afff",
+            "#d787af",
+            "#87d7d7",
+            "#ededed"
+          ],
           "description": "Palette entries 0 upwards (at most 256). Missing entries keep the\nxterm defaults.",
           "items": {
             "$ref": "#/$defs/Color"
@@ -152,9 +219,57 @@
           "maxItems": 256,
           "type": "array"
         },
+        "search_current_background": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "#e5243b",
+          "description": "Current search match background. Unset takes the theme's. Phase 3."
+        },
+        "search_current_foreground": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "#000000",
+          "description": "Current search match text. Unset keeps each cell's colour. Phase 3."
+        },
+        "search_match_background": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "#7a0012",
+          "description": "Search match background. Unset takes the theme's. Phase 3."
+        },
+        "search_match_foreground": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "#ededed",
+          "description": "Search match text. Unset keeps each cell's colour. Phase 3."
+        },
         "selection_background": {
           "$ref": "#/$defs/Color",
-          "default": "#444466",
+          "default": "#7a0012",
           "description": "Selection background."
         },
         "selection_foreground": {
@@ -166,11 +281,79 @@
               "type": "null"
             }
           ],
-          "default": null,
+          "default": "#ededed",
           "description": "Selection foreground; unset keeps each cell's colour."
+        },
+        "tab_active_background": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "#181818",
+          "description": "Active tab background. Unset takes the theme's. Phase 3."
+        },
+        "tab_active_foreground": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "#ededed",
+          "description": "Active tab text. Unset takes the theme's. Phase 3."
+        },
+        "tab_bar_background": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "#0a0a0a",
+          "description": "Tab strip background. Unset takes the theme's. Phase 3."
+        },
+        "tab_inactive_foreground": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": "#a3a3a3",
+          "description": "Inactive tab text. Unset takes the theme's. Phase 3."
         }
       },
       "type": "object"
+    },
+    "ConfirmClose": {
+      "description": "When closing asks first.",
+      "oneOf": [
+        {
+          "const": "running",
+          "description": "When a program other than the shell is running (Unix: the PTY's\nforeground process group is not the shell's; Windows: more than the\nshell is attached to the pseudoconsole).",
+          "type": "string"
+        },
+        {
+          "const": "always",
+          "description": "Always.",
+          "type": "string"
+        },
+        {
+          "const": "never",
+          "description": "Never.",
+          "type": "string"
+        }
+      ]
     },
     "Cursor": {
       "description": "`[cursor]`.",
@@ -221,7 +404,7 @@
       "oneOf": [
         {
           "const": "auto",
-          "description": "Linux: server-side when the compositor offers them, else a GTK\nheader bar (ADR 0106). Windows: our drawn caption (ADR 0110).",
+          "description": "Linux: server-side when the compositor offers them, else our\nrenderer-drawn caption (ADR 0126; Phase 2 used GTK's header bar).\nWindows: our drawn caption (ADR 0110).",
           "type": "string"
         },
         {
@@ -301,6 +484,118 @@
         }
       ]
     },
+    "Instance": {
+      "description": "`[instance]`.",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/InstanceMode",
+          "default": "single",
+          "description": "Single-instance mode."
+        },
+        "open": {
+          "$ref": "#/$defs/InstanceOpen",
+          "default": "window",
+          "description": "What a second launch opens."
+        }
+      },
+      "type": "object"
+    },
+    "InstanceMode": {
+      "description": "`instance.mode`.",
+      "oneOf": [
+        {
+          "const": "single",
+          "description": "A second launch opens its window in the running process.",
+          "type": "string"
+        },
+        {
+          "const": "multiple",
+          "description": "Every launch is its own process.",
+          "type": "string"
+        }
+      ]
+    },
+    "InstanceOpen": {
+      "description": "`instance.open`.",
+      "oneOf": [
+        {
+          "const": "window",
+          "description": "A new window.",
+          "type": "string"
+        },
+        {
+          "const": "tab",
+          "description": "A new tab in the most recently focused window.",
+          "type": "string"
+        }
+      ]
+    },
+    "LinkConfirm": {
+      "description": "`links.confirm`.",
+      "oneOf": [
+        {
+          "const": "non_web",
+          "description": "`http` and `https` open directly; everything else asks; a link\nwhose visible text names a different host always asks.",
+          "type": "string"
+        },
+        {
+          "const": "always",
+          "description": "Always ask.",
+          "type": "string"
+        },
+        {
+          "const": "never",
+          "description": "Never ask (the mismatched-host rule still applies).",
+          "type": "string"
+        }
+      ]
+    },
+    "LinkModifier": {
+      "description": "`links.modifier`.",
+      "oneOf": [
+        {
+          "const": "ctrl",
+          "description": "Ctrl+click opens.",
+          "type": "string"
+        },
+        {
+          "const": "shift",
+          "description": "Shift+click opens.",
+          "type": "string"
+        },
+        {
+          "const": "alt",
+          "description": "Alt+click opens.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "A plain click opens (not while the program tracks the mouse).",
+          "type": "string"
+        }
+      ]
+    },
+    "Links": {
+      "description": "`[links]`.",
+      "properties": {
+        "confirm": {
+          "$ref": "#/$defs/LinkConfirm",
+          "default": "non_web",
+          "description": "When opening asks first."
+        },
+        "detect_urls": {
+          "default": true,
+          "description": "Also treat URLs in plain text as links.",
+          "type": "boolean"
+        },
+        "modifier": {
+          "$ref": "#/$defs/LinkModifier",
+          "default": "ctrl",
+          "description": "Modifier for opening a link with the mouse."
+        }
+      },
+      "type": "object"
+    },
     "Mouse": {
       "description": "`[mouse]`.",
       "properties": {
@@ -319,6 +614,90 @@
         }
       },
       "type": "object"
+    },
+    "NewTabPosition": {
+      "description": "Where a new tab goes.",
+      "oneOf": [
+        {
+          "const": "end",
+          "description": "After the last tab.",
+          "type": "string"
+        },
+        {
+          "const": "after_current",
+          "description": "After the current tab.",
+          "type": "string"
+        }
+      ]
+    },
+    "NewWorkingDirectory": {
+      "description": "The working directory of a new tab or split.",
+      "oneOf": [
+        {
+          "const": "inherit",
+          "description": "The focused pane's directory (OSC 7 from the local host; on Linux the\nshell's own directory as a fallback), else as `profile`.",
+          "type": "string"
+        },
+        {
+          "const": "home",
+          "description": "The home directory.",
+          "type": "string"
+        },
+        {
+          "const": "profile",
+          "description": "The profile's `shell.working_directory`, else home.",
+          "type": "string"
+        }
+      ]
+    },
+    "Notifications": {
+      "description": "`[notifications]`.",
+      "properties": {
+        "bell": {
+          "default": false,
+          "description": "A bell in a pane the user is not looking at notifies.",
+          "type": "boolean"
+        },
+        "command_finished_seconds": {
+          "default": 10,
+          "description": "Notify when a command that ran at least this many seconds finishes\n(needs shell integration), 0..=86400; 0 turns it off.",
+          "format": "uint32",
+          "maximum": 86400,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Show local desktop notifications at all.",
+          "type": "boolean"
+        },
+        "osc": {
+          "default": true,
+          "description": "Programs may notify with OSC 9, OSC 99 and OSC 777.",
+          "type": "boolean"
+        },
+        "when": {
+          "$ref": "#/$defs/NotifyWhen",
+          "default": "unfocused",
+          "description": "When."
+        }
+      },
+      "type": "object"
+    },
+    "NotifyWhen": {
+      "description": "`notifications.when`.",
+      "oneOf": [
+        {
+          "const": "unfocused",
+          "description": "Only for panes the user is not looking at (window unfocused, or the\npane's tab not selected).",
+          "type": "string"
+        },
+        {
+          "const": "always",
+          "description": "Always.",
+          "type": "string"
+        }
+      ]
     },
     "OnExit": {
       "description": "`shell.on_exit`.",
@@ -375,6 +754,174 @@
         }
       ]
     },
+    "Profile": {
+      "description": "`[profile.NAME]`: overrides applied, as one more config layer, to the\ntabs and windows the profile opens (spec 5.4 \"profile\" layer;\ndaily-driver spec section 8). Every field is optional and flat, so a\nprofile changes exactly the keys it sets and nothing falls back to a\ndefault ([`crate::profile::resolve`]).",
+      "properties": {
+        "args": {
+          "default": null,
+          "description": "`shell.args`.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "cursor_shape": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CursorShape"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`cursor.shape`."
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": null,
+          "description": "Added to `shell.env` (a profile cannot remove a variable).",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "font_family": {
+          "default": null,
+          "description": "`font.family`.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "font_size": {
+          "default": null,
+          "description": "`font.size`, 4..=200.",
+          "format": "float",
+          "maximum": 200.0,
+          "minimum": 4.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "hidden": {
+          "default": false,
+          "description": "Not shown in menus or the palette (still usable by name).",
+          "type": "boolean"
+        },
+        "login": {
+          "default": null,
+          "description": "`shell.login`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "opacity": {
+          "default": null,
+          "description": "`window.opacity`, 0.05..=1.",
+          "format": "float",
+          "maximum": 1.0,
+          "minimum": 0.05,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "program": {
+          "default": null,
+          "description": "`shell.program`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scrollback_lines": {
+          "default": null,
+          "description": "`scrollback.lines`, 0..=1000000.",
+          "format": "uint32",
+          "maximum": 1000000,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "shell_integration": {
+          "default": null,
+          "description": "`shell_integration.enabled`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "term": {
+          "default": null,
+          "description": "`shell.term`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "theme": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThemeSetting"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`theme`."
+        },
+        "title": {
+          "default": null,
+          "description": "Shown in menus and the palette; unset uses the table name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "working_directory": {
+          "default": null,
+          "description": "`shell.working_directory`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ProfileDetection": {
+      "description": "`[profile_detection]`.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Offer detected shells (Linux: `/etc/shells` and the login shell;\nWindows: PowerShell 7, Windows PowerShell, cmd, Git Bash, WSL\ndistributions) as profiles.",
+          "type": "boolean"
+        },
+        "hidden": {
+          "default": [],
+          "description": "Detected profile ids to leave out, for example `[\"auto:cmd\"]`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "Scrollback": {
       "description": "`[scrollback]`.",
       "properties": {
@@ -385,6 +932,66 @@
           "maximum": 1000000,
           "minimum": 0,
           "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "Search": {
+      "description": "`[search]`.",
+      "properties": {
+        "case": {
+          "$ref": "#/$defs/SearchCase",
+          "default": "smart",
+          "description": "Case rule."
+        },
+        "max_matches": {
+          "default": 100000,
+          "description": "Stop counting after this many matches, 1..=1000000.",
+          "format": "uint32",
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "regex": {
+          "default": false,
+          "description": "Treat the query as a regular expression (per logical line).",
+          "type": "boolean"
+        },
+        "wrap": {
+          "default": true,
+          "description": "Wrap around at the oldest and newest match.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "SearchCase": {
+      "description": "`search.case`.",
+      "oneOf": [
+        {
+          "const": "smart",
+          "description": "Case-insensitive unless the query has an upper-case letter.",
+          "type": "string"
+        },
+        {
+          "const": "sensitive",
+          "description": "Exact case.",
+          "type": "string"
+        },
+        {
+          "const": "insensitive",
+          "description": "Ignore case.",
+          "type": "string"
+        }
+      ]
+    },
+    "Selection": {
+      "description": "`[selection]`.",
+      "properties": {
+        "word_separators": {
+          "default": "'\"`()[]{}<>|;,",
+          "description": "Characters that end a word for double-click selection, besides\nwhite space.",
+          "type": "string"
         }
       },
       "type": "object"
@@ -428,7 +1035,7 @@
         },
         "term": {
           "default": null,
-          "description": "`TERM` for the child; unset uses `xterm-256color` (spec 5.5) until\nour terminfo entry ships (Phase 3).",
+          "description": "`TERM` for the child; unset uses our own terminfo name (`hermitty_brand::TERM_NAME`) when that terminfo\nentry is installed where the child can find it, else\n`xterm-256color` (spec 5.5; daily-driver spec section 14.1).",
           "type": [
             "string",
             "null"
@@ -445,9 +1052,135 @@
       },
       "type": "object"
     },
+    "ShellIntegration": {
+      "description": "`[shell_integration]`.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Inject our scripts into bash, zsh, fish, PowerShell and nushell (and\nset prompt marks for cmd) when the program is one of them, without\nediting the user's files.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "Splits": {
+      "description": "`[splits]`.",
+      "properties": {
+        "divider_width": {
+          "default": 1,
+          "description": "Divider width in logical pixels, 1..=20.",
+          "format": "uint16",
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "focus_follows_mouse": {
+          "default": false,
+          "description": "Focus the pane under the pointer.",
+          "type": "boolean"
+        },
+        "inactive_dim": {
+          "default": 0.0,
+          "description": "Dim inactive panes by this much, 0..=0.8 (0 = off).",
+          "format": "float",
+          "maximum": 0.8,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "working_directory": {
+          "$ref": "#/$defs/NewWorkingDirectory",
+          "default": "inherit",
+          "description": "Working directory of a new split."
+        }
+      },
+      "type": "object"
+    },
+    "TabBarMode": {
+      "description": "`tabs.show`.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "When the window has two or more tabs (always where the strip is the\ntitle bar: Windows, and Linux with our drawn caption).",
+          "type": "string"
+        },
+        {
+          "const": "always",
+          "description": "Always.",
+          "type": "string"
+        },
+        {
+          "const": "never",
+          "description": "Never (tabs are switched with keys and the palette).",
+          "type": "string"
+        }
+      ]
+    },
+    "Tabs": {
+      "description": "`[tabs]`.",
+      "properties": {
+        "confirm_close": {
+          "$ref": "#/$defs/ConfirmClose",
+          "default": "running",
+          "description": "When closing a tab, pane or window asks first."
+        },
+        "new_tab_position": {
+          "$ref": "#/$defs/NewTabPosition",
+          "default": "end",
+          "description": "Where new tabs go."
+        },
+        "show": {
+          "$ref": "#/$defs/TabBarMode",
+          "default": "auto",
+          "description": "When the tab strip is shown."
+        },
+        "working_directory": {
+          "$ref": "#/$defs/NewWorkingDirectory",
+          "default": "inherit",
+          "description": "Working directory of a new tab."
+        }
+      },
+      "type": "object"
+    },
+    "ThemeSetting": {
+      "anyOf": [
+        {
+          "description": "One theme, for example `\"hermit-crimson\"`.",
+          "type": "string"
+        },
+        {
+          "description": "Follow the system: `{ dark = \"hermit-crimson\", light = \"sand-dollar\" }`.",
+          "properties": {
+            "dark": {
+              "description": "Used when the system prefers dark, or says nothing.",
+              "type": "string"
+            },
+            "light": {
+              "description": "Used when the system prefers light.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "dark",
+            "light"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "`theme`: one name, or a pair that follows the system preference.\n\nIn TOML (human-readable formats) it is untagged: a string or a table.\nThe startup snapshot uses postcard, which cannot drive an untagged enum,\nso non-human-readable formats get the externally tagged form."
+    },
     "Window": {
       "description": "`[window]`.",
       "properties": {
+        "backdrop": {
+          "$ref": "#/$defs/Backdrop",
+          "default": "auto",
+          "description": "Windows 11 system backdrop behind the caption and translucent\nareas. Ignored elsewhere. Phase 3."
+        },
+        "blur": {
+          "default": false,
+          "description": "Ask the compositor to blur what is behind a translucent window\n(Wayland `ext-background-effect` through GTK; Windows Acrylic).\nPhase 3.",
+          "type": "boolean"
+        },
         "columns": {
           "default": 80,
           "description": "Initial columns. 2..=4096.",
@@ -460,6 +1193,14 @@
           "$ref": "#/$defs/Decorations",
           "default": "auto",
           "description": "Window decorations."
+        },
+        "opacity": {
+          "default": 1.0,
+          "description": "Opacity of the default background, 0.05..=1. Text and coloured\ncells stay opaque. Phase 3.",
+          "format": "float",
+          "maximum": 1.0,
+          "minimum": 0.05,
+          "type": "number"
         },
         "padding": {
           "default": 2,
@@ -487,6 +1228,7 @@
     "clipboard": {
       "$ref": "#/$defs/Clipboard",
       "default": {
+        "confirm_multiline_paste": true,
         "copy_on_select": false,
         "osc52_read": "ask",
         "osc52_write": "allow",
@@ -497,14 +1239,41 @@
     "colors": {
       "$ref": "#/$defs/Colors",
       "default": {
+        "accent": "#b3001b",
         "background": "#000000",
         "bold_is_bright": false,
-        "cursor": null,
-        "cursor_text": null,
-        "foreground": "#e5e5e5",
-        "palette": [],
-        "selection_background": "#444466",
-        "selection_foreground": null
+        "cursor": "#e5243b",
+        "cursor_text": "#000000",
+        "divider": "#222222",
+        "foreground": "#ededed",
+        "palette": [
+          "#1c1c1c",
+          "#d7263d",
+          "#5faf5f",
+          "#d7af5f",
+          "#5f87d7",
+          "#af5f87",
+          "#5fafaf",
+          "#a3a3a3",
+          "#4a4a4a",
+          "#ff4d5e",
+          "#87d787",
+          "#f0d58c",
+          "#87afff",
+          "#d787af",
+          "#87d7d7",
+          "#ededed"
+        ],
+        "search_current_background": "#e5243b",
+        "search_current_foreground": "#000000",
+        "search_match_background": "#7a0012",
+        "search_match_foreground": "#ededed",
+        "selection_background": "#7a0012",
+        "selection_foreground": "#ededed",
+        "tab_active_background": "#181818",
+        "tab_active_foreground": "#ededed",
+        "tab_bar_background": "#0a0a0a",
+        "tab_inactive_foreground": "#a3a3a3"
       },
       "description": "Colours."
     },
@@ -516,6 +1285,14 @@
         "shape": "block"
       },
       "description": "Cursor."
+    },
+    "default_profile": {
+      "default": null,
+      "description": "The profile new tabs and windows use when none is named; unset uses\n`[shell]`. Phase 3.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "font": {
       "$ref": "#/$defs/Font",
@@ -529,13 +1306,30 @@
       },
       "description": "Fonts."
     },
+    "instance": {
+      "$ref": "#/$defs/Instance",
+      "default": {
+        "mode": "single",
+        "open": "window"
+      },
+      "description": "Single-instance mode. Phase 3."
+    },
     "keybinds": {
       "additionalProperties": {
-        "$ref": "#/$defs/Action"
+        "$ref": "#/$defs/ActionRef"
       },
       "default": {},
-      "description": "Key chords to actions, for example `\"ctrl+shift+c\" = \"copy\"`. Merged\nover the built-in defaults; `\"none\"` removes a default binding.",
+      "description": "Key chords to actions, for example `\"ctrl+shift+c\" = \"copy\"` or\n`\"ctrl+alt+1\" = \"new_tab:Ubuntu\"`. Merged over the built-in defaults;\n`\"none\"` removes a default binding.",
       "type": "object"
+    },
+    "links": {
+      "$ref": "#/$defs/Links",
+      "default": {
+        "confirm": "non_web",
+        "detect_urls": true,
+        "modifier": "ctrl"
+      },
+      "description": "Hyperlinks (OSC 8) and detected URLs. Phase 3."
     },
     "mouse": {
       "$ref": "#/$defs/Mouse",
@@ -545,12 +1339,56 @@
       },
       "description": "Mouse."
     },
+    "notifications": {
+      "$ref": "#/$defs/Notifications",
+      "default": {
+        "bell": false,
+        "command_finished_seconds": 10,
+        "enabled": true,
+        "osc": true,
+        "when": "unfocused"
+      },
+      "description": "Local desktop notifications. Phase 3."
+    },
+    "profile": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Profile"
+      },
+      "default": {},
+      "description": "Named profiles: each overrides `[shell]`, `[font]`, `[colors]`,\n`[cursor]`, `[scrollback]`, `theme` and shell integration for the\ntabs it opens. Phase 3.",
+      "type": "object"
+    },
+    "profile_detection": {
+      "$ref": "#/$defs/ProfileDetection",
+      "default": {
+        "enabled": true,
+        "hidden": []
+      },
+      "description": "Detected shells offered as profiles. Phase 3."
+    },
     "scrollback": {
       "$ref": "#/$defs/Scrollback",
       "default": {
         "lines": 10000
       },
       "description": "Scrollback."
+    },
+    "search": {
+      "$ref": "#/$defs/Search",
+      "default": {
+        "case": "smart",
+        "max_matches": 100000,
+        "regex": false,
+        "wrap": true
+      },
+      "description": "Search in scrollback. Phase 3."
+    },
+    "selection": {
+      "$ref": "#/$defs/Selection",
+      "default": {
+        "word_separators": "'\"`()[]{}<>|;,"
+      },
+      "description": "Selection. Phase 3."
     },
     "shell": {
       "$ref": "#/$defs/Shell",
@@ -565,6 +1403,38 @@
       },
       "description": "The program started in a new window."
     },
+    "shell_integration": {
+      "$ref": "#/$defs/ShellIntegration",
+      "default": {
+        "enabled": true
+      },
+      "description": "Shell integration scripts. Phase 3."
+    },
+    "splits": {
+      "$ref": "#/$defs/Splits",
+      "default": {
+        "divider_width": 1,
+        "focus_follows_mouse": false,
+        "inactive_dim": 0.0,
+        "working_directory": "inherit"
+      },
+      "description": "Splits. Phase 3."
+    },
+    "tabs": {
+      "$ref": "#/$defs/Tabs",
+      "default": {
+        "confirm_close": "running",
+        "new_tab_position": "end",
+        "show": "auto",
+        "working_directory": "inherit"
+      },
+      "description": "Tabs. Phase 3."
+    },
+    "theme": {
+      "$ref": "#/$defs/ThemeSetting",
+      "default": "hermit-crimson",
+      "description": "Colour theme: a theme name, or `{ dark = \"...\", light = \"...\" }` to\nfollow the system's light or dark preference. Explicit `[colors]`\nkeys override the theme. Phase 3."
+    },
     "version": {
       "default": 1,
       "description": "Schema version of the file. Missing means 1. A file with a larger\nversion than this build understands is rejected with a diagnostic.",
@@ -576,8 +1446,11 @@
     "window": {
       "$ref": "#/$defs/Window",
       "default": {
+        "backdrop": "auto",
+        "blur": false,
         "columns": 80,
         "decorations": "auto",
+        "opacity": 1.0,
         "padding": 2,
         "rows": 24
       },

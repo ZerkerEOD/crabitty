@@ -5,7 +5,7 @@
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
-use crate::keys::{self, ACTIONS, Kind, MAX_CHORD_BYTES, MAX_PALETTE};
+use crate::keys::{self, Kind, MAX_CHORD_BYTES, MAX_PALETTE};
 use crate::load::Sink;
 use crate::{ColorValue, Config, SCHEMA_VERSION};
 
@@ -315,7 +315,7 @@ fn check(
                     continue;
                 }
                 match action.get_ref() {
-                    DeValue::String(a) if ACTIONS.contains(&a.as_ref()) => {
+                    DeValue::String(a) if crate::ActionRef::parse(a).is_ok() => {
                         out.insert(c.to_owned(), V::String(a.to_string()));
                     }
                     other => {
@@ -327,9 +327,10 @@ fn check(
                             text,
                             at(action),
                             format!(
-                                "`{path}.{}`: expected an action ({}), found {found}",
+                                "`{path}.{}`: expected an action ({}, or a plugin's \
+                                 namespaced id, optionally followed by `:argument`), found {found}",
                                 clip(c),
-                                keys::quoted_list(ACTIONS)
+                                keys::quoted_list(crate::BUILTIN_ACTION_IDS)
                             ),
                         );
                         ok = false;
@@ -338,11 +339,250 @@ fn check(
             }
             ok.then_some(V::Table(out))
         }
+        (Kind::Theme, DeValue::String(_)) => string(text, path, v, sink).map(V::String),
+        (Kind::Theme, DeValue::Table(t)) => {
+            let mut out = toml::Table::new();
+            let mut ok = true;
+            for (name, value) in t {
+                let n: &str = name.get_ref();
+                if n != "dark" && n != "light" {
+                    sink.error(
+                        text,
+                        at(name),
+                        format!(
+                            "`{path}` takes only `dark` and `light`, found `{}`",
+                            clip(n)
+                        ),
+                    );
+                    ok = false;
+                    continue;
+                }
+                match string(text, &format!("{path}.{n}"), value, sink) {
+                    Some(s) => {
+                        out.insert(n.to_owned(), V::String(s));
+                    }
+                    None => ok = false,
+                }
+            }
+            if ok && out.len() != 2 {
+                sink.error(
+                    text,
+                    at(v),
+                    format!("`{path}` needs both `dark` and `light`"),
+                );
+                ok = false;
+            }
+            ok.then_some(V::Table(out))
+        }
+        (Kind::Profiles, DeValue::Table(t)) => profiles(text, path, t, sink),
         _ => {
             mismatch(text, path, kind, v, sink);
             None
         }
     }
+}
+
+// ---------------------------------------------------------------- profiles
+
+/// The keys of a `[profile.NAME]` table and the key each overrides
+/// (daily-driver spec section 8.1); `None` for the profile's own keys.
+pub(crate) const PROFILE_KEYS: &[(&str, Option<&str>)] = &[
+    ("title", None),
+    ("hidden", None),
+    ("program", Some("shell.program")),
+    ("args", Some("shell.args")),
+    ("login", Some("shell.login")),
+    ("working_directory", Some("shell.working_directory")),
+    ("env", Some("shell.env")),
+    ("term", Some("shell.term")),
+    ("theme", Some("theme")),
+    ("font_family", Some("font.family")),
+    ("font_size", Some("font.size")),
+    ("opacity", Some("window.opacity")),
+    ("cursor_shape", Some("cursor.shape")),
+    ("scrollback_lines", Some("scrollback.lines")),
+    ("shell_integration", Some("shell_integration.enabled")),
+];
+
+/// Longest profile name, in bytes (spec 8.2).
+pub(crate) const MAX_PROFILE_NAME_BYTES: usize = 64;
+
+/// Prefix reserved for detected profiles (spec 8.2).
+pub(crate) const DETECTED_PROFILE_PREFIX: &str = "auto:";
+
+/// Why `name` cannot name a user profile, if it cannot: 1 to 64 bytes, no
+/// control characters, not starting with `auto:` (spec 8.2).
+pub(crate) fn profile_name_error(name: &str) -> Option<String> {
+    if name.is_empty() || name.len() > MAX_PROFILE_NAME_BYTES {
+        Some(format!(
+            "a profile name must be 1 to {MAX_PROFILE_NAME_BYTES} bytes"
+        ))
+    } else if name.chars().any(char::is_control) {
+        Some("a profile name must not contain control characters".into())
+    } else if name.starts_with(DETECTED_PROFILE_PREFIX) {
+        Some(format!(
+            "a profile name must not start with `{DETECTED_PROFILE_PREFIX}` (reserved for detected shells)"
+        ))
+    } else {
+        None
+    }
+}
+
+fn profile_kind(key: &str) -> Option<Kind> {
+    let (_, target) = PROFILE_KEYS.iter().find(|(k, _)| *k == key)?;
+    match target {
+        None if key == "hidden" => Some(Kind::Bool),
+        None => Some(Kind::Str),
+        Some(t) => keys::kind_of(t),
+    }
+}
+
+/// `profile`: every `[profile.NAME]` table, each key checked like the key
+/// it overrides.
+fn profiles(
+    text: &str,
+    path: &str,
+    table: &DeTable<'_>,
+    sink: &mut Sink<'_>,
+) -> Option<toml::Value> {
+    let mut out = toml::Table::new();
+    let mut ok = true;
+    for (name, value) in table {
+        let n: &str = name.get_ref();
+        if let Some(why) = profile_name_error(n) {
+            sink.error(
+                text,
+                at(name),
+                format!(
+                    "`{path}`: \"{}\": {why}",
+                    clip(&n.escape_debug().to_string())
+                ),
+            );
+            ok = false;
+            continue;
+        }
+        let prefix = format!("{path}.{}", clip(n));
+        let DeValue::Table(keys_in) = value.get_ref() else {
+            sink.error(
+                text,
+                at(value),
+                format!(
+                    "`{prefix}` must be a table, found {}",
+                    type_name(value.get_ref())
+                ),
+            );
+            ok = false;
+            continue;
+        };
+        let mut p = toml::Table::new();
+        for (key, v) in keys_in {
+            let k: &str = key.get_ref();
+            let key_path = format!("{prefix}.{}", clip(k));
+            match profile_kind(k) {
+                Some(kind) => match check(text, &key_path, kind, v, sink) {
+                    Some(checked) => {
+                        p.insert(k.to_owned(), checked);
+                    }
+                    None => ok = false,
+                },
+                None if sink.is_full() => sink.warning(text, at(key), String::new()),
+                None => {
+                    let hint = suggest_profile_key(k)
+                        .map(|s| format!("; did you mean `{s}`?"))
+                        .unwrap_or_default();
+                    sink.warning(
+                        text,
+                        at(key),
+                        format!("unknown key `{key_path}` is ignored{hint}"),
+                    );
+                }
+            }
+        }
+        out.insert(n.to_owned(), toml::Value::Table(p));
+    }
+    ok.then_some(toml::Value::Table(out))
+}
+
+/// The profile key closest to `key` (at most two edits away).
+fn suggest_profile_key(key: &str) -> Option<&'static str> {
+    if key.len() > 64 {
+        return None;
+    }
+    PROFILE_KEYS
+        .iter()
+        .map(|(k, _)| (distance(key, k), *k))
+        .filter(|(d, _)| *d <= 2)
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, k)| k)
+}
+
+/// Levenshtein distance over chars (both inputs are short).
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0; b.len() + 1];
+    for (i, ca) in a.chars().enumerate() {
+        cur[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let sub = prev[j] + usize::from(ca != *cb);
+            cur[j + 1] = sub.min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+/// The bounds of one profile of a resolved configuration.
+fn validate_profile(name: &str, p: &crate::model::Profile) -> Result<(), String> {
+    if let Some(why) = profile_name_error(name) {
+        return Err(format!("`profile`: {why}"));
+    }
+    let float = |path: &str, v: Option<f32>| -> Result<(), String> {
+        let Some(v) = v else { return Ok(()) };
+        let (min, max) = keys::float_range(path);
+        let v = f64::from(v);
+        if v >= min && v <= max {
+            Ok(())
+        } else {
+            Err(format!(
+                "a profile's `{path}` must be between {min} and {max}"
+            ))
+        }
+    };
+    float("font.size", p.font_size)?;
+    float("window.opacity", p.opacity)?;
+    if let Some(n) = p.scrollback_lines {
+        let (min, max) = keys::int_range("scrollback.lines");
+        if !(min..=max).contains(&i64::from(n)) {
+            return Err(format!(
+                "a profile's `scrollback.lines` must be between {min} and {max}"
+            ));
+        }
+    }
+    let nul = |s: &String| s.contains('\0');
+    let strings = p
+        .title
+        .iter()
+        .chain(p.program.iter())
+        .chain(p.args.iter().flatten())
+        .chain(p.working_directory.iter())
+        .chain(p.term.iter())
+        .chain(p.font_family.iter().flatten())
+        .chain(p.env.iter().flat_map(|e| e.values()));
+    let theme_nul = match &p.theme {
+        Some(crate::model::ThemeSetting::Name(n)) => nul(n),
+        Some(crate::model::ThemeSetting::FollowSystem { dark, light }) => nul(dark) || nul(light),
+        None => false,
+    };
+    if strings.into_iter().any(nul) || theme_nul {
+        return Err("a profile string contains NUL".into());
+    }
+    if let Some(env) = &p.env
+        && env.keys().any(|k| k.is_empty() || k.contains(['=', '\0']))
+    {
+        return Err("a profile's `env` has an invalid variable name".into());
+    }
+    Ok(())
 }
 
 /// Checks a resolved configuration against the bounds the loader enforces.
@@ -376,6 +616,22 @@ pub fn validate(config: &Config) -> Result<(), String> {
     int("window.padding", i64::from(c.window.padding))?;
     int("scrollback.lines", i64::from(c.scrollback.lines))?;
     int("mouse.scroll_lines", i64::from(c.mouse.scroll_lines))?;
+    int("splits.divider_width", i64::from(c.splits.divider_width))?;
+    int("search.max_matches", i64::from(c.search.max_matches))?;
+    int(
+        "notifications.command_finished_seconds",
+        i64::from(c.notifications.command_finished_seconds),
+    )?;
+    for (path, value) in [
+        ("window.opacity", c.window.opacity),
+        ("splits.inactive_dim", c.splits.inactive_dim),
+    ] {
+        let (min, max) = keys::float_range(path);
+        let v = f64::from(value);
+        if !(v >= min && v <= max) {
+            return Err(format!("`{path}` must be between {min} and {max}"));
+        }
+    }
     if c.colors.palette.len() > MAX_PALETTE {
         return Err(format!(
             "`colors.palette` has more than {MAX_PALETTE} entries"
@@ -391,7 +647,11 @@ pub fn validate(config: &Config) -> Result<(), String> {
         .chain(c.shell.program.iter())
         .chain(c.shell.working_directory.iter())
         .chain(c.shell.term.iter())
-        .chain(c.shell.env.values());
+        .chain(c.shell.env.values())
+        .chain(std::iter::once(&c.selection.word_separators))
+        .chain(c.default_profile.iter())
+        .chain(&c.profile_detection.hidden)
+        .chain(c.profile.keys());
     for s in strings {
         if nul(s) {
             return Err("a string contains NUL".into());
@@ -406,6 +666,16 @@ pub fn validate(config: &Config) -> Result<(), String> {
         if k.is_empty() || k.len() > MAX_CHORD_BYTES || nul(k) {
             return Err("`keybinds` has an invalid key chord".into());
         }
+    }
+    let theme_ok = |t: &crate::model::ThemeSetting| match t {
+        crate::model::ThemeSetting::Name(n) => !nul(n),
+        crate::model::ThemeSetting::FollowSystem { dark, light } => !nul(dark) && !nul(light),
+    };
+    if !theme_ok(&c.theme) {
+        return Err("`theme` contains NUL".into());
+    }
+    for (name, p) in &c.profile {
+        validate_profile(name, p)?;
     }
     Ok(())
 }
@@ -439,7 +709,7 @@ mod tests {
                 c.shell.env.insert("A=B".into(), "x".into());
             }),
             Box::new(|c| {
-                c.keybinds.insert(String::new(), crate::Action::Copy);
+                c.keybinds.insert(String::new(), crate::Action::Copy.into());
             }),
         ];
         for (i, f) in cases.iter().enumerate() {

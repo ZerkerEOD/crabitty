@@ -1,0 +1,65 @@
+# @NAME@ shell integration for PowerShell 7 and Windows PowerShell 5.1
+# (docs/specs/daily-driver.md section 7).
+#
+# Passed as the text of `-NoExit -Command`, which runs after the user's
+# profiles. It is passed as text, not as a script file, so it runs under
+# every execution policy (about_Execution_Policies: Restricted permits
+# individual commands but no script files). It wraps the prompt function:
+#
+#   OSC 133 ; D ; status   command end (before the next prompt)
+#   OSC 7 ; file://host/path   the working directory (FileSystem only)
+#   OSC 133 ; A ... B      around the prompt text
+#   OSC 133 ; C            command output start (PSConsoleHostReadLine,
+#                          when PSReadLine is loaded)
+#
+# Nothing here evaluates data, writes files or uses the network. It uses
+# no double quotes, so it survives Windows command-line quoting unchanged.
+if ($null -eq $global:__@NAME@_UserPrompt) {
+    $global:__@NAME@_Esc = [string][char]27
+    $global:__@NAME@_Bel = [string][char]7
+    $global:__@NAME@_LastHistory = -1
+
+    $global:__@NAME@_UserPrompt = $function:prompt
+    if ($null -eq $global:__@NAME@_UserPrompt) {
+        $global:__@NAME@_UserPrompt = { 'PS ' + $PWD.Path + '> ' }
+    }
+
+    function global:prompt {
+        # Read the status first: anything run here changes it.
+        $ok = $?
+        $code = $global:LASTEXITCODE
+        $e = $global:__@NAME@_Esc
+        $b = $global:__@NAME@_Bel
+        $out = ''
+        $last = Get-History -Count 1
+        $id = 0
+        if ($null -ne $last) { $id = $last.Id }
+        if ($global:__@NAME@_LastHistory -ge 0 -and $id -ne $global:__@NAME@_LastHistory) {
+            $status = 0
+            if (-not $ok) {
+                $status = 1
+                if ($code -is [int] -and $code -ne 0) { $status = $code }
+            }
+            $out += $e + ']133;D;' + $status + $b
+        }
+        $global:__@NAME@_LastHistory = $id
+        if ($PWD.Provider.Name -eq 'FileSystem') {
+            $path = $PWD.ProviderPath -replace '\\', '/'
+            if (-not $path.StartsWith('/')) { $path = '/' + $path }
+            $encoded = ($path -split '/' | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/'
+            $out += $e + ']7;file://' + [Environment]::MachineName + $encoded + $b
+        }
+        $text = & $global:__@NAME@_UserPrompt
+        $global:LASTEXITCODE = $code
+        $out + $e + ']133;A' + $b + ($text -join '') + $e + ']133;B' + $b
+    }
+
+    $global:__@NAME@_UserReadLine = $function:PSConsoleHostReadLine
+    if ($null -ne $global:__@NAME@_UserReadLine) {
+        function global:PSConsoleHostReadLine {
+            $line = & $global:__@NAME@_UserReadLine
+            [Console]::Write($global:__@NAME@_Esc + ']133;C' + $global:__@NAME@_Bel)
+            $line
+        }
+    }
+}

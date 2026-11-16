@@ -33,8 +33,13 @@ pub(crate) enum Kind {
     /// Environment variables: names non-empty without `=` or NUL, values
     /// without NUL.
     EnvMap,
-    /// Chord strings to [`ACTIONS`].
+    /// Chord strings to action references
+    /// ([`ActionRef`](crate::ActionRef)).
     Keybinds,
+    /// `theme`: a name, or a table with `dark` and `light` names.
+    Theme,
+    /// `profile`: a table of profile tables (daily-driver spec section 8).
+    Profiles,
 }
 
 impl Kind {
@@ -51,6 +56,8 @@ impl Kind {
             Self::Enum(names) => format!("one of {}", quoted_list(names)),
             Self::EnvMap => "a table of strings".into(),
             Self::Keybinds => "a table of key chords to actions".into(),
+            Self::Theme => "a theme name or { dark = \"...\", light = \"...\" }".into(),
+            Self::Profiles => "a table of profile tables".into(),
         }
     }
 }
@@ -65,7 +72,10 @@ pub(crate) fn quoted_list(names: &[&str]) -> String {
     }
 }
 
-/// [`Action`](crate::Action) names, snake_case.
+/// The Phase 2 [`Action`](crate::Action) names, snake_case. Phase 3
+/// accepts every [`BUILTIN_ACTION_IDS`](crate::BUILTIN_ACTION_IDS) entry
+/// and namespaced ids ([`ActionRef`](crate::ActionRef)).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const ACTIONS: &[&str] = &[
     "none",
     "copy",
@@ -99,6 +109,11 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
             max: SCHEMA_VERSION as i64,
         },
     ),
+    ("theme", Kind::Theme),
+    ("default_profile", Str),
+    ("profile", Kind::Profiles),
+    ("profile_detection.enabled", Bool),
+    ("profile_detection.hidden", StrList),
     ("font.family", StrList),
     (
         "font.size",
@@ -127,6 +142,16 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
         },
     ),
     ("colors.bold_is_bright", Bool),
+    ("colors.accent", Color),
+    ("colors.divider", Color),
+    ("colors.tab_bar_background", Color),
+    ("colors.tab_active_background", Color),
+    ("colors.tab_active_foreground", Color),
+    ("colors.tab_inactive_foreground", Color),
+    ("colors.search_match_background", Color),
+    ("colors.search_match_foreground", Color),
+    ("colors.search_current_background", Color),
+    ("colors.search_current_foreground", Color),
     ("cursor.shape", Kind::Enum(&["block", "bar", "underline"])),
     ("cursor.blink", Bool),
     (
@@ -140,6 +165,18 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("window.rows", Int { min: 1, max: 4096 }),
     ("window.padding", Int { min: 0, max: 200 }),
     ("window.decorations", Kind::Enum(&["auto", "none"])),
+    (
+        "window.opacity",
+        Float {
+            min: 0.05,
+            max: 1.0,
+        },
+    ),
+    ("window.blur", Bool),
+    (
+        "window.backdrop",
+        Kind::Enum(&["auto", "mica", "mica_alt", "acrylic", "none"]),
+    ),
     ("shell.program", Str),
     ("shell.args", StrList),
     ("shell.login", Bool),
@@ -164,8 +201,63 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ),
     ("clipboard.copy_on_select", Bool),
     ("clipboard.trim_trailing_spaces", Bool),
+    ("clipboard.confirm_multiline_paste", Bool),
     ("mouse.hide_while_typing", Bool),
     ("mouse.scroll_lines", Int { min: 1, max: 100 }),
+    ("selection.word_separators", Str),
+    ("tabs.show", Kind::Enum(&["auto", "always", "never"])),
+    (
+        "tabs.new_tab_position",
+        Kind::Enum(&["end", "after_current"]),
+    ),
+    (
+        "tabs.working_directory",
+        Kind::Enum(&["inherit", "home", "profile"]),
+    ),
+    (
+        "tabs.confirm_close",
+        Kind::Enum(&["running", "always", "never"]),
+    ),
+    ("splits.divider_width", Int { min: 1, max: 20 }),
+    ("splits.inactive_dim", Float { min: 0.0, max: 0.8 }),
+    ("splits.focus_follows_mouse", Bool),
+    (
+        "splits.working_directory",
+        Kind::Enum(&["inherit", "home", "profile"]),
+    ),
+    (
+        "search.case",
+        Kind::Enum(&["smart", "sensitive", "insensitive"]),
+    ),
+    ("search.regex", Bool),
+    ("search.wrap", Bool),
+    (
+        "search.max_matches",
+        Int {
+            min: 1,
+            max: 1_000_000,
+        },
+    ),
+    ("shell_integration.enabled", Bool),
+    ("notifications.enabled", Bool),
+    ("notifications.when", Kind::Enum(&["unfocused", "always"])),
+    ("notifications.osc", Bool),
+    ("notifications.bell", Bool),
+    (
+        "notifications.command_finished_seconds",
+        Int {
+            min: 0,
+            max: 86_400,
+        },
+    ),
+    ("links.detect_urls", Bool),
+    (
+        "links.modifier",
+        Kind::Enum(&["ctrl", "shift", "alt", "none"]),
+    ),
+    ("links.confirm", Kind::Enum(&["non_web", "always", "never"])),
+    ("instance.mode", Kind::Enum(&["single", "multiple"])),
+    ("instance.open", Kind::Enum(&["window", "tab"])),
     ("keybinds", Keybinds),
 ];
 
@@ -312,8 +404,15 @@ mod tests {
                     assert_eq!(enum_values(root, n), *names, "{path}");
                 }
                 Keybinds => {
-                    let actions = enum_values(root, &n["additionalProperties"]);
-                    assert_eq!(actions, ACTIONS, "{path}");
+                    let value = resolve(root, &n["additionalProperties"]);
+                    let ids: Vec<&str> = value["x-builtin-actions"]
+                        .as_array()
+                        .expect("x-builtin-actions")
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect();
+                    assert_eq!(ids, crate::BUILTIN_ACTION_IDS, "{path}");
+                    assert!(value["pattern"].is_string(), "{path} pattern");
                 }
                 _ => {}
             }

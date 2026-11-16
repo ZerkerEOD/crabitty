@@ -1,0 +1,600 @@
+//! The settings window (daily-driver spec 12): a native GTK window
+//! generated from the core's [`SettingsModel`], built when it is first
+//! opened (never at start-up) and kept until closed.
+//!
+//! - A page list (the model's pages) and a search field (the model's
+//!   fuzzy search over key, title and help) on the left; the rows of the
+//!   page or of the search on the right.
+//! - Each row: title, help text, where the value comes from (default,
+//!   theme, system file, user file, command line), the scope hint for
+//!   `new-surface` and `restart` keys, the control for its widget kind,
+//!   and "Reset", which removes the key from the user file.
+//! - Controls: switch (bool), spin button (numbers in the schema's
+//!   range), drop-down (enums; the theme list), entry (strings; string
+//!   lists as comma-separated text), colour button (`#rrggbb`). Key
+//!   bindings, profiles, `shell.env`, a `{ dark, light }` theme and the
+//!   file's version have no editor here in this version: the row says why
+//!   (`SettingRow::read_only_reason`) and has a working "Open config file"
+//!   button (spec 12.3 lists them as editable: not done yet).
+//! - Writes go through the lossless editor (`hermitty_config::edit`):
+//!   comments and formatting stay, the file is replaced atomically and
+//!   refused when it changed since it was read (then read again and
+//!   retried once). The config watcher reloads every window as for any
+//!   save; the window then rebuilds its rows from the new model.
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::{Rc, Weak};
+
+use gtk4::prelude::*;
+use gtk4::{gdk, glib};
+use hermitty_config::edit::{Edit, Value};
+use hermitty_core::settings::{SettingRow, SettingsModel, ValueKind, ValueSource, Widget};
+
+use super::app::App;
+use super::window::Shell;
+
+/// How a value's source is shown.
+pub(crate) fn source_label(s: ValueSource) -> &'static str {
+    match s {
+        ValueSource::Default => "Default",
+        ValueSource::System => "System file",
+        ValueSource::User => "Your config file",
+        ValueSource::CommandLine => "Command line (-o)",
+        ValueSource::Session => "This session",
+        ValueSource::Theme => "Theme",
+    }
+}
+
+/// A value as text (entries, labels).
+pub(crate) fn value_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Integer(i) => i.to_string(),
+        Value::Float(f) => f.to_string(),
+        Value::Boolean(b) => b.to_string(),
+        Value::Array(a) => a.iter().map(value_text).collect::<Vec<_>>().join(", "),
+        other => format!("{other:?}"),
+    }
+}
+
+/// A comma-separated list (string lists in an entry).
+pub(crate) fn parse_list(text: &str) -> Value {
+    Value::Array(
+        text.split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| Value::String(s.to_owned()))
+            .collect(),
+    )
+}
+
+/// A spin button's value for the key's type.
+pub(crate) fn number_value(v: f64, integer: bool) -> Value {
+    if integer {
+        Value::Integer(v.round() as i64)
+    } else {
+        // Two decimals are what the spin buttons show.
+        Value::Float((v * 100.0).round() / 100.0)
+    }
+}
+
+/// `#rrggbb` from a GDK colour.
+pub(crate) fn hex(c: &gdk::RGBA) -> String {
+    let b = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", b(c.red()), b(c.green()), b(c.blue()))
+}
+
+/// The settings window.
+pub(crate) struct Settings {
+    pub(crate) window: gtk4::Window,
+    inner: Rc<Inner>,
+}
+
+struct Inner {
+    app: Weak<App>,
+    from: Weak<Shell>,
+    pages: gtk4::ListBox,
+    rows: gtk4::Box,
+    search: gtk4::SearchEntry,
+    status: gtk4::Label,
+    page: RefCell<String>,
+    model: RefCell<SettingsModel>,
+    /// The user file.
+    path: RefCell<Option<PathBuf>>,
+    /// Controls are being filled from the model: no writes.
+    filling: Cell<bool>,
+    refresh_pending: Cell<bool>,
+}
+
+impl Settings {
+    pub(crate) fn new(app: &Rc<App>, from: &Rc<Shell>) -> Self {
+        let window = gtk4::Window::builder()
+            .title(format!("{} Settings", hermitty_brand::PRODUCT_NAME))
+            .default_width(900)
+            .default_height(600)
+            .build();
+        let search = gtk4::SearchEntry::new();
+        search.set_placeholder_text(Some("Search settings"));
+        let pages = gtk4::ListBox::new();
+        pages.set_selection_mode(gtk4::SelectionMode::Single);
+        let side = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        side.set_margin_top(8);
+        side.set_margin_bottom(8);
+        side.set_margin_start(8);
+        side.set_margin_end(8);
+        side.append(&search);
+        let side_scroll = gtk4::ScrolledWindow::builder()
+            .child(&pages)
+            .vexpand(true)
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .build();
+        side.append(&side_scroll);
+        let rows = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        rows.set_margin_top(8);
+        rows.set_margin_bottom(8);
+        rows.set_margin_start(12);
+        rows.set_margin_end(12);
+        // No horizontal scrolling: rows wrap their text to the width, so
+        // every control and its Reset button stay visible.
+        let main = gtk4::ScrolledWindow::builder()
+            .child(&rows)
+            .hexpand(true)
+            .vexpand(true)
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .build();
+        let status = gtk4::Label::new(None);
+        status.set_xalign(0.0);
+        status.set_wrap(true);
+        status.set_margin_start(12);
+        status.set_margin_bottom(6);
+        let right = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        right.append(&main);
+        right.append(&status);
+        let pane = gtk4::Paned::new(gtk4::Orientation::Horizontal);
+        pane.set_start_child(Some(&side));
+        pane.set_end_child(Some(&right));
+        pane.set_position(200);
+        pane.set_shrink_start_child(false);
+        window.set_child(Some(&pane));
+
+        let inner = Rc::new(Inner {
+            app: Rc::downgrade(app),
+            from: Rc::downgrade(from),
+            pages,
+            rows,
+            search,
+            status,
+            page: RefCell::new(String::new()),
+            model: RefCell::new(SettingsModel::default()),
+            path: RefCell::new(None),
+            filling: Cell::new(false),
+            refresh_pending: Cell::new(false),
+        });
+        inner.reload_model();
+        inner.fill_pages();
+        let weak = Rc::downgrade(&inner);
+        inner.pages.connect_row_selected(move |_, row| {
+            let (Some(inner), Some(row)) = (weak.upgrade(), row) else {
+                return;
+            };
+            let id = row.widget_name().to_string();
+            *inner.page.borrow_mut() = id;
+            inner.search.set_text("");
+            inner.fill_rows();
+        });
+        let weak = Rc::downgrade(&inner);
+        inner.search.connect_search_changed(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.fill_rows();
+            }
+        });
+        if let Some(first) = inner.pages.row_at_index(0) {
+            inner.pages.select_row(Some(&first));
+        }
+        let weak_app = Rc::downgrade(app);
+        window.connect_close_request(move |_| {
+            if let Some(a) = weak_app.upgrade() {
+                a.settings.borrow_mut().take();
+            }
+            glib::Propagation::Proceed
+        });
+        Self { window, inner }
+    }
+
+    /// The config was reloaded: rebuild the rows from the new model (from
+    /// a fresh main-loop turn).
+    pub(crate) fn refresh_later(&self) {
+        if self.inner.refresh_pending.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(&self.inner);
+        glib::idle_add_local_once(move || {
+            if let Some(inner) = weak.upgrade() {
+                inner.refresh_pending.set(false);
+                inner.reload_model();
+                inner.fill_rows();
+            }
+        });
+    }
+
+    /// Selects a page by id (tests).
+    pub(crate) fn select_page(&self, id: &str) {
+        let mut i = 0;
+        while let Some(row) = self.inner.pages.row_at_index(i) {
+            if row.widget_name() == id {
+                self.inner.pages.select_row(Some(&row));
+                return;
+            }
+            i += 1;
+        }
+    }
+
+    /// The control of a key on the shown page (tests).
+    pub(crate) fn control(&self, path: &str) -> Option<gtk4::Widget> {
+        let mut child = self.inner.rows.first_child();
+        while let Some(c) = child {
+            if c.widget_name() == path {
+                return find_named(&c, "control");
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+
+    /// The row of a key on the shown page (tests).
+    pub(crate) fn row(&self, path: &str) -> Option<gtk4::Widget> {
+        let mut child = self.inner.rows.first_child();
+        while let Some(c) = child {
+            if c.widget_name() == path {
+                return Some(c);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+
+    /// The status line (last write error, if any).
+    pub(crate) fn status(&self) -> String {
+        self.inner.status.text().to_string()
+    }
+
+    pub(crate) fn destroy(&self) {
+        self.window.destroy();
+    }
+}
+
+pub(crate) fn find_named(w: &gtk4::Widget, name: &str) -> Option<gtk4::Widget> {
+    if w.widget_name() == name {
+        return Some(w.clone());
+    }
+    let mut child = w.first_child();
+    while let Some(c) = child {
+        if let Some(f) = find_named(&c, name) {
+            return Some(f);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
+impl Inner {
+    /// Rebuilds the model from the window's configuration and the layers.
+    fn reload_model(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let instance = app.instance.borrow();
+        *self.model.borrow_mut() = instance.settings_model();
+        *self.path.borrow_mut() = instance.user_config_path();
+    }
+
+    fn fill_pages(&self) {
+        for p in self.model.borrow().pages() {
+            let label = gtk4::Label::new(Some(&p.title));
+            label.set_xalign(0.0);
+            label.set_margin_top(4);
+            label.set_margin_bottom(4);
+            label.set_margin_start(6);
+            let row = gtk4::ListBoxRow::new();
+            row.set_child(Some(&label));
+            row.set_widget_name(p.id);
+            self.pages.append(&row);
+        }
+    }
+
+    fn fill_rows(self: &Rc<Self>) {
+        while let Some(c) = self.rows.first_child() {
+            self.rows.remove(&c);
+        }
+        let query = self.search.text().to_string();
+        let model = self.model.borrow().clone();
+        let page = self.page.borrow().clone();
+        let rows: Vec<&SettingRow> = if query.trim().is_empty() {
+            model.rows.iter().filter(|r| r.page == page).collect()
+        } else {
+            model.search(&query).into_iter().take(60).collect()
+        };
+        self.filling.set(true);
+        for r in rows {
+            let w = self.row_widget(r);
+            self.rows.append(&w);
+        }
+        self.filling.set(false);
+    }
+
+    fn row_widget(self: &Rc<Self>, r: &SettingRow) -> gtk4::Widget {
+        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+        row.set_widget_name(r.path);
+        row.set_margin_top(6);
+        row.set_margin_bottom(6);
+        let text = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        text.set_hexpand(true);
+        let title = gtk4::Label::new(Some(&r.title));
+        title.set_xalign(0.0);
+        title.set_wrap(true);
+        title.set_max_width_chars(48);
+        title.add_css_class("heading");
+        text.append(&title);
+        if !r.help.is_empty() {
+            let help = gtk4::Label::new(Some(&r.help));
+            help.set_xalign(0.0);
+            help.set_wrap(true);
+            help.set_max_width_chars(48);
+            help.add_css_class("dim-label");
+            text.append(&help);
+        }
+        let mut meta = format!("{} \u{b7} {}", r.path, source_label(r.source));
+        if let Some(h) = r.scope_hint() {
+            meta.push_str(" \u{b7} ");
+            meta.push_str(h);
+        }
+        let meta = gtk4::Label::new(Some(&meta));
+        meta.set_xalign(0.0);
+        meta.set_wrap(true);
+        meta.set_max_width_chars(48);
+        meta.add_css_class("dim-label");
+        meta.add_css_class("caption");
+        text.append(&meta);
+        row.append(&text);
+        let control = self.control_for(r);
+        control.set_widget_name("control");
+        control.set_valign(gtk4::Align::Center);
+        row.append(&control);
+        let reset = gtk4::Button::with_label("Reset");
+        reset.set_valign(gtk4::Align::Center);
+        reset.set_sensitive(r.source == ValueSource::User && r.editable);
+        reset.set_tooltip_text(Some("Remove this key from your config file"));
+        let weak = Rc::downgrade(self);
+        let edit = r.reset();
+        reset.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                inner.write(vec![edit.clone()]);
+            }
+        });
+        row.append(&reset);
+        row.upcast()
+    }
+
+    /// The control for a row, wired to write its key.
+    fn control_for(self: &Rc<Self>, r: &SettingRow) -> gtk4::Widget {
+        if let Some(reason) = r.read_only_reason() {
+            return self.open_config_control(reason);
+        }
+        let path = r.path;
+        let editable = r.editable && r.source != ValueSource::CommandLine;
+        let weak = Rc::downgrade(self);
+        let set = move |v: Value| {
+            if let Some(inner) = weak.upgrade()
+                && !inner.filling.get()
+            {
+                inner.write(vec![Edit::set(path, v)]);
+            }
+        };
+        let w: gtk4::Widget = match (&r.widget, &r.kind) {
+            (Widget::Toggle, _) => {
+                let s = gtk4::Switch::new();
+                s.set_active(matches!(r.current, Some(Value::Boolean(true))));
+                s.connect_active_notify(move |s| set(Value::Boolean(s.is_active())));
+                s.upcast()
+            }
+            (Widget::Number { min, max, integer }, kind) => {
+                let step = match kind {
+                    ValueKind::Integer { step, .. } => *step as f64,
+                    ValueKind::Float { step, .. } => *step,
+                    _ => 1.0,
+                }
+                .max(if *integer { 1.0 } else { 0.01 });
+                let b = gtk4::SpinButton::with_range(*min, *max, step);
+                b.set_digits(if *integer { 0 } else { 2 });
+                let v = match &r.current {
+                    Some(Value::Integer(i)) => *i as f64,
+                    Some(Value::Float(f)) => *f,
+                    _ => *min,
+                };
+                b.set_value(v);
+                let integer = *integer;
+                b.connect_value_changed(move |b| set(number_value(b.value(), integer)));
+                b.upcast()
+            }
+            (Widget::Choice(values), _) => {
+                let names: Vec<&str> = values.iter().map(String::as_str).collect();
+                let d = gtk4::DropDown::from_strings(&names);
+                let cur = r.current.as_ref().map(value_text);
+                if let Some(i) = values.iter().position(|v| Some(v) == cur.as_ref()) {
+                    d.set_selected(i as u32);
+                }
+                let values = values.clone();
+                d.connect_selected_notify(move |d| {
+                    if let Some(v) = values.get(d.selected() as usize) {
+                        set(Value::String(v.clone()));
+                    }
+                });
+                d.upcast()
+            }
+            (Widget::Theme, _) => self.theme_control(r, set),
+            (Widget::Text, _) | (Widget::TextList, _) => {
+                let e = gtk4::Entry::new();
+                e.set_width_chars(24);
+                if let Some(v) = &r.current {
+                    e.set_text(&value_text(v));
+                }
+                let list = r.widget == Widget::TextList;
+                e.connect_activate(move |e| {
+                    let t = e.text().to_string();
+                    set(if list {
+                        parse_list(&t)
+                    } else {
+                        Value::String(t)
+                    });
+                });
+                e.upcast()
+            }
+            (Widget::Color { .. }, _) => {
+                let b = gtk4::ColorDialogButton::new(Some(gtk4::ColorDialog::new()));
+                if let Some(Value::String(s)) = &r.current
+                    && let Ok(c) = gdk::RGBA::parse(s.as_str())
+                {
+                    b.set_rgba(&c);
+                }
+                b.connect_rgba_notify(move |b| set(Value::String(hex(&b.rgba()))));
+                b.upcast()
+            }
+            _ => self.open_config_control(""),
+        };
+        if !editable {
+            w.set_sensitive(false);
+        }
+        w
+    }
+
+    /// A row without an editor: why, and "Open config file" (always
+    /// sensitive; it runs `open_config_file` in the window the settings
+    /// came from).
+    fn open_config_control(&self, reason: &str) -> gtk4::Widget {
+        let b = gtk4::Button::with_label("Open config file");
+        b.set_widget_name("open_config");
+        let from = self.from.clone();
+        let app = self.app.clone();
+        b.connect_clicked(move |_| {
+            let shell = from
+                .upgrade()
+                .or_else(|| app.upgrade().and_then(|a| a.shells().into_iter().next()));
+            if let Some(s) = shell
+                && let Ok(a) = hermitty_config::ActionRef::parse("open_config_file")
+            {
+                s.menu_chosen(a);
+            }
+        });
+        if reason.is_empty() {
+            return b.upcast();
+        }
+        let col = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        let why = gtk4::Label::new(Some(reason));
+        why.set_widget_name("read_only_reason");
+        why.set_xalign(0.0);
+        why.set_wrap(true);
+        why.set_max_width_chars(28);
+        why.add_css_class("dim-label");
+        col.append(&why);
+        b.set_halign(gtk4::Align::Start);
+        col.append(&b);
+        col.upcast()
+    }
+
+    /// The theme picker: bundled and user themes once listed (after the
+    /// first frame), else a text entry.
+    fn theme_control(&self, r: &SettingRow, set: impl Fn(Value) + 'static) -> gtk4::Widget {
+        let themes = self
+            .from
+            .upgrade()
+            .and_then(|s| s.with_term(|t, _| t.process_state().themes()))
+            .flatten();
+        let current = match &r.current {
+            Some(Value::String(s)) => Some(s.clone()),
+            _ => None,
+        };
+        match themes {
+            Some(list) if !list.is_empty() && (current.is_some() || r.current.is_none()) => {
+                let names: Vec<String> = list.iter().map(|t| t.name.clone()).collect();
+                let titles: Vec<&str> = list.iter().map(|t| t.title.as_str()).collect();
+                let d = gtk4::DropDown::from_strings(&titles);
+                if let Some(i) = names.iter().position(|n| Some(n) == current.as_ref()) {
+                    d.set_selected(i as u32);
+                }
+                d.connect_selected_notify(move |d| {
+                    if let Some(n) = names.get(d.selected() as usize) {
+                        set(Value::String(n.clone()));
+                    }
+                });
+                d.upcast()
+            }
+            _ => {
+                // `{ dark, light }` or no list yet: shown as text.
+                let l = gtk4::Label::new(r.current.as_ref().map(value_text).as_deref());
+                l.upcast()
+            }
+        }
+    }
+
+    /// Writes edits to the user file.
+    fn write(&self, edits: Vec<Edit>) {
+        if self.path.borrow().is_none() {
+            self.status
+                .set_text("The location of your config file is not known.");
+            return;
+        }
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        // The core reads the file with its stamp, writes it losslessly and
+        // retries once when another writer saved in between; a saved
+        // `theme` replaces the session's (palette) choice.
+        let result = app.instance.borrow_mut().apply_setting(&edits);
+        match result {
+            Ok(()) => self.status.set_text(""),
+            Err(e) => self.status.set_text(&format!("Not saved: {e}")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_as_text() {
+        assert_eq!(value_text(&Value::String("x".into())), "x");
+        assert_eq!(value_text(&Value::Integer(12)), "12");
+        assert_eq!(value_text(&Value::Boolean(true)), "true");
+        assert_eq!(
+            value_text(&Value::Array(vec![
+                Value::String("a".into()),
+                Value::String("b".into())
+            ])),
+            "a, b"
+        );
+    }
+
+    #[test]
+    fn lists_and_numbers() {
+        assert_eq!(
+            parse_list(" Iosevka , ,Noto Sans Mono"),
+            Value::Array(vec![
+                Value::String("Iosevka".into()),
+                Value::String("Noto Sans Mono".into())
+            ])
+        );
+        assert_eq!(number_value(13.6, true), Value::Integer(14));
+        assert_eq!(number_value(0.854, false), Value::Float(0.85));
+    }
+
+    #[test]
+    fn colours_and_sources() {
+        let c = gdk::RGBA::new(1.0, 0.5, 0.0, 1.0);
+        assert_eq!(hex(&c), "#ff8000");
+        assert_eq!(source_label(ValueSource::User), "Your config file");
+        assert_eq!(source_label(ValueSource::CommandLine), "Command line (-o)");
+        assert_eq!(source_label(ValueSource::Session), "This session");
+    }
+}

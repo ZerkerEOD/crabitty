@@ -3,8 +3,9 @@
 //! Phase 1 set: 0, 1, 2 (titles), 4 and 104 (palette), 5 and 105 (special
 //! colours), 7 (cwd), 8
 //! (hyperlinks), 9 and 777 (notifications), 10, 11, 12 and 110, 111, 112
-//! (dynamic colours), 52 (clipboard), 133 (semantic prompts). Every other
-//! command is ignored. All text is capped by `Limits`; nothing here may
+//! (dynamic colours), 52 (clipboard), 133 (semantic prompts). Phase 3
+//! (`docs/specs/daily-driver.md` section 13): 9;4 (progress), 22 (pointer
+//! shape), 99 (kitty desktop notifications). Every other command is ignored. All text is capped by `Limits`; nothing here may
 //! allocate beyond the payload size the parser already bounded.
 //!
 //! Terminal output is attacker-controlled (spec section 7): every field is
@@ -14,7 +15,10 @@ use super::TermState;
 use super::state::{SPECIAL_COLORS, WorkingDirectory};
 use super::window::ReplyIntro;
 use crate::config::{ClipboardAccess, EngineRole};
-use crate::event::{ClipboardRequestId, ClipboardTargets, Event, NotificationSource};
+use crate::event::{
+    ClipboardRequestId, ClipboardTargets, Event, NotificationSource, PointerShapeName,
+    ProgressState,
+};
 use crate::grid::{Hyperlink, HyperlinkId, PromptKind, PromptMark, Rgb, Screen};
 use crate::parser::{Osc, Terminator};
 
@@ -48,6 +52,8 @@ impl TermState {
             (7, Some(uri)) => self.osc_cwd(uri),
             (8, Some(args)) => self.osc_hyperlink(args),
             (9, Some(text)) => self.osc_notify9(text),
+            (22, Some(name)) => self.osc_pointer_shape(name),
+            (99, Some(args)) => self.osc_notify99(args, term),
             (10..=12, Some(args)) => self.osc_dynamic(cmd, args, term),
             (110..=112, _) => self.osc_dynamic_reset(cmd),
             (52, Some(args)) => self.osc_clipboard(args, term),
@@ -346,10 +352,14 @@ impl TermState {
     // ------------------------------------------------------------ notifications
 
     /// OSC 9 (`OSC 9 ; text ST`, iTerm2 form): a notification with no title.
-    /// `OSC 9 ; 4 ; …` is the progress report, deferred to Phase 3 and
-    /// ignored (spec "OSC 9 and 777").
+    /// `OSC 9 ; 4 ; …` is the progress report ([`Self::osc_progress`]),
+    /// never a notification; `OSC 9 ; 4` alone is ignored.
     fn osc_notify9(&mut self, text: &[u8]) {
-        if text == b"4" || text.starts_with(b"4;") {
+        if text == b"4" {
+            return;
+        }
+        if let Some(args) = text.strip_prefix(b"4;") {
+            self.osc_progress(args);
             return;
         }
         let body = clean_text(text, self.config.limits.notification_max_bytes);
@@ -357,6 +367,7 @@ impl TermState {
             source: NotificationSource::Osc9,
             title: String::new(),
             body,
+            urgency: None,
         });
     }
 
@@ -375,7 +386,187 @@ impl TermState {
             source: NotificationSource::Osc777,
             title,
             body,
+            urgency: None,
         });
+    }
+
+    /// Queues an event that keeps only its latest value per drain: an
+    /// earlier queued event of the same variant is overwritten in place
+    /// (its queue position kept), so a flood takes one slot.
+    fn emit_latest(&mut self, event: Event) {
+        let kind = std::mem::discriminant(&event);
+        if let Some(slot) = self
+            .events
+            .iter_mut()
+            .find(|e| std::mem::discriminant(*e) == kind)
+        {
+            *slot = event;
+        } else {
+            self.emit(event);
+        }
+    }
+
+    // ------------------------------------------------------------ OSC 9;4
+
+    /// `OSC 9 ; 4 ; st ; pr ST` (ConEmu "ANSI escape codes": 0 remove, 1 set
+    /// value `pr` 0-100, 2 error with optional `pr`, 3 indeterminate, 4
+    /// paused with optional `pr`; Microsoft Learn, Windows Terminal "Set the
+    /// progress bar": `<progress>` 0..=100 inclusive, state 3 ignores it).
+    ///
+    /// `pr` is decimal digits, clamped to 100 (daily-driver spec 13);
+    /// fields after `pr` are ignored. Ignored whole (our choice where the
+    /// sources are silent): an unknown or non-canonical state, a `pr` that
+    /// is not all digits, and state 1 without `pr` (ConEmu makes it
+    /// required). States 0 and 3 report no percent.
+    fn osc_progress(&mut self, args: &[u8]) {
+        let mut it = args.split(|&b| b == b';');
+        let state = match it.next() {
+            Some(b"0") => ProgressState::Hidden,
+            Some(b"1") => ProgressState::Normal,
+            Some(b"2") => ProgressState::Error,
+            Some(b"3") => ProgressState::Indeterminate,
+            Some(b"4") => ProgressState::Paused,
+            _ => return,
+        };
+        let percent = match it.next() {
+            None | Some(b"") => None,
+            Some(p) => {
+                if !p.iter().all(u8::is_ascii_digit) {
+                    return;
+                }
+                Some(p.iter().fold(0u8, |n, d| {
+                    n.saturating_mul(10).saturating_add(d - b'0').min(100)
+                }))
+            }
+        };
+        let percent = match state {
+            ProgressState::Hidden | ProgressState::Indeterminate => None,
+            ProgressState::Normal if percent.is_none() => return,
+            _ => percent,
+        };
+        self.emit_latest(Event::Progress { state, percent });
+    }
+
+    // ------------------------------------------------------------ OSC 22
+
+    /// `OSC 22 ; Pt ST` (xterm ctlseqs "Change pointer cursor shape to Pt";
+    /// "If Pt is empty … xterm uses the resource's default"). Names are the
+    /// CSS cursor names of [`POINTER_SHAPES`] (daily-driver spec 13); kitty
+    /// "Mouse pointer shapes" adds an optional `=` before a set, accepted
+    /// here. kitty's push (`>`), pop (`<`) and query (`?`) forms, name
+    /// lists and X cursor-font names are not in the spec's scope and are
+    /// ignored (no event, no reply). Coalesces to the latest per drain.
+    fn osc_pointer_shape(&mut self, name: &[u8]) {
+        let name = name.strip_prefix(b"=").unwrap_or(name);
+        if !name.is_empty() && !POINTER_SHAPES.iter().any(|s| s.as_bytes() == name) {
+            return;
+        }
+        // Allow-listed or empty: ASCII.
+        let name = String::from_utf8_lossy(name).into_owned();
+        self.emit_latest(Event::PointerShape(PointerShapeName(name)));
+    }
+
+    // ------------------------------------------------------------ OSC 99
+
+    /// `OSC 99 ; metadata ; payload ST` (kitty "Desktop notifications").
+    ///
+    /// Metadata is `:`-separated `key=value`; the keys used are `i`
+    /// (identifier), `d` (done, default 1), `p` (`title`, default, `body`,
+    /// or `?` query), `e` (`1`: payload is RFC 4648 base64) and `u`
+    /// (urgency `0`, `1` or `2`, carried on the event; any other value is
+    /// ignored like an absent key); every other key is ignored, as the
+    /// protocol requires of unknown keys (daily-driver spec 13: `a`, `o`,
+    /// buttons, icons and close reports are not supported). Ignored whole: a missing second `;`
+    /// (the protocol: "the two semicolons must always be present"), a bad
+    /// value for `d` or `e`, an identifier outside `[a-zA-Z0-9_-+.]` or
+    /// longer than [`OSC99_ID_MAX`], and the payload types `close`,
+    /// `alive`, `icon`, `buttons` and unknown ones.
+    ///
+    /// Chunks with `d=0` are held per identifier (chunks without one share
+    /// one slot, our choice) and concatenated per part (the last chunk that
+    /// names an urgency sets it); the chunk without
+    /// `d=0` completes the notification and emits it. Limits (our choice):
+    /// title plus body at most `notification_max_bytes` raw bytes, cut at a
+    /// character boundary; at most [`OSC99_PENDING_MAX`] notifications in
+    /// assembly, the oldest dropped for a new one. A notification with an
+    /// empty title and body emits nothing. Held chunks are not snapshot
+    /// state (like events, they are lost across save and restore).
+    fn osc_notify99(&mut self, args: &[u8], term: Terminator) {
+        let mut it = args.splitn(2, |&b| b == b';');
+        let (Some(meta), Some(payload)) = (it.next(), it.next()) else {
+            return;
+        };
+        let Some(meta) = Osc99Meta::parse(meta) else {
+            return;
+        };
+        let part = match meta.payload {
+            b"title" => Part::Title,
+            b"body" => Part::Body,
+            b"?" => {
+                self.osc99_query(meta.id, term);
+                return;
+            }
+            _ => return,
+        };
+        let cap = self.config.limits.notification_max_bytes;
+        let pending = &mut self.osc99;
+        let held = pending.entries.iter().position(|e| e.id == meta.id);
+        let mut entry = match (held, meta.done) {
+            (Some(i), true) => pending.entries.remove(i),
+            (Some(i), false) => {
+                let e = &mut pending.entries[i];
+                e.urgency = meta.urgency.or(e.urgency);
+                e.add(part, payload, meta.base64, cap);
+                return;
+            }
+            // A single-chunk notification never touches the held ones.
+            (None, true) => Osc99Entry::default(),
+            (None, false) => {
+                if pending.entries.len() >= OSC99_PENDING_MAX {
+                    pending.entries.remove(0);
+                }
+                let mut entry = Osc99Entry {
+                    id: meta.id.to_vec(),
+                    urgency: meta.urgency,
+                    ..Osc99Entry::default()
+                };
+                entry.add(part, payload, meta.base64, cap);
+                pending.entries.push(entry);
+                return;
+            }
+        };
+        entry.urgency = meta.urgency.or(entry.urgency);
+        entry.add(part, payload, meta.base64, cap);
+        entry.finish(cap);
+        let title = clean_text(&entry.title, cap);
+        let body = clean_text(&entry.body, cap.saturating_sub(title.len()));
+        if title.is_empty() && body.is_empty() {
+            return;
+        }
+        self.emit(Event::Notification {
+            source: NotificationSource::Osc99,
+            title,
+            body,
+            urgency: entry.urgency,
+        });
+    }
+
+    /// The `p=?` reply (kitty: `OSC 99 ; i=<id> : p=? ; key=value : … ST`):
+    /// `a=focus` (activation focuses the pane), `o=always` (the `o` key is
+    /// not honoured, the protocol's answer for "none supported"),
+    /// `p=title,body`, `u=0,1,2` (every urgency is carried to the
+    /// desktop). `c`, `s` and `w` are omitted (unsupported).
+    /// The id was validated to the protocol's character set, so echoing it
+    /// cannot inject anything.
+    fn osc99_query(&mut self, id: &[u8], term: Terminator) {
+        let mut body = b"99;".to_vec();
+        if !id.is_empty() {
+            body.extend_from_slice(b"i=");
+            body.extend_from_slice(id);
+            body.push(b':');
+        }
+        body.extend_from_slice(b"p=?;a=focus:o=always:p=title,body:u=0,1,2");
+        self.reply_seq(ReplyIntro::Osc(term), &body);
     }
 
     // ------------------------------------------------------------ OSC 52
@@ -530,6 +721,219 @@ pub(crate) fn link_acceptable(
             .iter()
             .any(|s| s.as_bytes().eq_ignore_ascii_case(scheme))
     })
+}
+
+/// The OSC 22 allow-list: CSS cursor names (daily-driver spec 13; names
+/// from kitty "Mouse pointer shapes" and CSS Basic User Interface `cursor`).
+pub(crate) const POINTER_SHAPES: [&str; 23] = [
+    "default",
+    "text",
+    "pointer",
+    "crosshair",
+    "move",
+    "not-allowed",
+    "wait",
+    "progress",
+    "help",
+    "col-resize",
+    "row-resize",
+    "ew-resize",
+    "ns-resize",
+    "grab",
+    "grabbing",
+    "cell",
+    "vertical-text",
+    "context-menu",
+    "alias",
+    "copy",
+    "no-drop",
+    "zoom-in",
+    "zoom-out",
+];
+
+/// OSC 99 notifications assembled at once (our choice).
+pub(crate) const OSC99_PENDING_MAX: usize = 8;
+
+/// Longest OSC 99 identifier accepted (our choice; kitty recommends
+/// UUID-like ids, 36 bytes).
+pub(crate) const OSC99_ID_MAX: usize = 64;
+
+/// OSC 99 notifications in assembly (`d=0` chunks), oldest first. At most
+/// [`OSC99_PENDING_MAX`] entries of at most `notification_max_bytes` text
+/// each. Not snapshot state.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Osc99Pending {
+    entries: Vec<Osc99Entry>,
+}
+
+/// Which part a chunk adds to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Title,
+    Body,
+}
+
+/// One notification in assembly. The carries hold up to three base64
+/// symbols of an incomplete group, for payloads chunked after encoding.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Osc99Entry {
+    id: Vec<u8>,
+    /// `u`, from the latest chunk that named one.
+    urgency: Option<u8>,
+    title: Vec<u8>,
+    body: Vec<u8>,
+    title_carry: Vec<u8>,
+    body_carry: Vec<u8>,
+}
+
+impl Osc99Entry {
+    /// Adds one chunk's payload to `part`, decoding base64 when `base64`.
+    /// An invalid base64 group drops the whole chunk (and any carry).
+    fn add(&mut self, part: Part, payload: &[u8], base64: bool, cap: usize) {
+        if !base64 {
+            self.flush(part, cap);
+            self.append(part, payload, cap);
+            return;
+        }
+        let room = self.room(cap);
+        let carry = match part {
+            Part::Title => &mut self.title_carry,
+            Part::Body => &mut self.body_carry,
+        };
+        let mut buf = std::mem::take(carry);
+        if room == 0 {
+            return;
+        }
+        buf.extend_from_slice(payload);
+        let full = buf.len() / 4 * 4;
+        let mut out = Vec::new();
+        for group in buf[..full].chunks(4) {
+            if out.len() >= room {
+                break;
+            }
+            match base64_decode(group) {
+                Some(d) => out.extend_from_slice(&d),
+                None => return,
+            }
+        }
+        if out.len() < room {
+            *carry = buf[full..].to_vec();
+        }
+        self.append(part, &out, cap);
+    }
+
+    /// Decodes a left-over carry of `part` (an unpadded final group).
+    fn flush(&mut self, part: Part, cap: usize) {
+        let carry = match part {
+            Part::Title => std::mem::take(&mut self.title_carry),
+            Part::Body => std::mem::take(&mut self.body_carry),
+        };
+        if let Some(d) = base64_decode(&carry) {
+            self.append(part, &d, cap);
+        }
+    }
+
+    /// Flushes both carries before the entry is emitted.
+    fn finish(&mut self, cap: usize) {
+        self.flush(Part::Title, cap);
+        self.flush(Part::Body, cap);
+    }
+
+    /// Bytes left under `cap` for title plus body.
+    fn room(&self, cap: usize) -> usize {
+        cap.saturating_sub(self.title.len() + self.body.len())
+    }
+
+    /// Appends at most the remaining room, cut before a UTF-8 continuation
+    /// byte so a character is never split.
+    fn append(&mut self, part: Part, data: &[u8], cap: usize) {
+        let mut take = data.len().min(self.room(cap));
+        if take < data.len() {
+            while take > 0 && data[take] & 0xC0 == 0x80 {
+                take -= 1;
+            }
+        }
+        let dst = match part {
+            Part::Title => &mut self.title,
+            Part::Body => &mut self.body,
+        };
+        dst.extend_from_slice(&data[..take]);
+    }
+}
+
+/// The OSC 99 metadata keys this engine uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Osc99Meta<'a> {
+    /// `i`; empty when absent.
+    id: &'a [u8],
+    /// `d`: `false` while more chunks follow.
+    done: bool,
+    /// `e=1`.
+    base64: bool,
+    /// `p`, default `title`.
+    payload: &'a [u8],
+    /// `u=0|1|2`; another value counts as absent.
+    urgency: Option<u8>,
+}
+
+impl<'a> Osc99Meta<'a> {
+    /// Parses `key=value:key=value…`. `None` when a used key has a bad
+    /// value; unknown keys and elements without `=` are skipped. A key
+    /// given twice keeps its last value.
+    fn parse(meta: &'a [u8]) -> Option<Self> {
+        let mut m = Self {
+            id: b"",
+            done: true,
+            base64: false,
+            payload: b"title",
+            urgency: None,
+        };
+        for el in meta.split(|&b| b == b':') {
+            let Some(eq) = el.iter().position(|&b| b == b'=') else {
+                continue;
+            };
+            let (key, value) = (&el[..eq], &el[eq + 1..]);
+            match key {
+                b"i" => {
+                    // kitty: identifiers are `[a-zA-Z0-9_-+.]`; terminals must
+                    // reject or clean other ids before echoing them.
+                    if value.len() > OSC99_ID_MAX
+                        || !value.iter().all(|b| {
+                            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+' | b'.')
+                        })
+                    {
+                        return None;
+                    }
+                    m.id = value;
+                }
+                b"d" => {
+                    // kitty: "0" holds; any other value displays.
+                    if value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
+                        return None;
+                    }
+                    m.done = value != b"0";
+                }
+                b"e" => {
+                    m.base64 = match value {
+                        b"0" => false,
+                        b"1" => true,
+                        _ => return None,
+                    };
+                }
+                b"p" => m.payload = value,
+                b"u" => {
+                    m.urgency = match value {
+                        b"0" => Some(0),
+                        b"1" => Some(1),
+                        b"2" => Some(2),
+                        _ => None,
+                    };
+                }
+                _ => {}
+            }
+        }
+        Some(m)
+    }
 }
 
 /// Text with control characters (C0, DEL, C1) removed, truncated at a

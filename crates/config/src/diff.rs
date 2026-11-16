@@ -23,6 +23,26 @@ pub enum Section {
     Mouse,
     /// `[keybinds]`.
     Keybinds,
+    /// `theme` (Phase 3).
+    Theme,
+    /// `default_profile`, `profile`, `profile_detection` (Phase 3).
+    Profiles,
+    /// `[selection]` (Phase 3).
+    Selection,
+    /// `[tabs]` (Phase 3).
+    Tabs,
+    /// `[splits]` (Phase 3).
+    Splits,
+    /// `[search]` (Phase 3).
+    Search,
+    /// `[shell_integration]` (Phase 3).
+    ShellIntegration,
+    /// `[notifications]` (Phase 3).
+    Notifications,
+    /// `[links]` (Phase 3).
+    Links,
+    /// `[instance]` (Phase 3).
+    Instance,
 }
 
 /// One changed key.
@@ -69,6 +89,16 @@ fn section_of(path: &str) -> Option<Section> {
         "clipboard" => Section::Clipboard,
         "mouse" => Section::Mouse,
         "keybinds" => Section::Keybinds,
+        "theme" => Section::Theme,
+        "default_profile" | "profile" | "profile_detection" => Section::Profiles,
+        "selection" => Section::Selection,
+        "tabs" => Section::Tabs,
+        "splits" => Section::Splits,
+        "search" => Section::Search,
+        "shell_integration" => Section::ShellIntegration,
+        "notifications" => Section::Notifications,
+        "links" => Section::Links,
+        "instance" => Section::Instance,
         _ => return None,
     })
 }
@@ -118,6 +148,51 @@ fn differs(path: &str, a: &Config, b: &Config) -> Option<bool> {
         "mouse.hide_while_typing" => field!(mouse.hide_while_typing),
         "mouse.scroll_lines" => field!(mouse.scroll_lines),
         "keybinds" => field!(keybinds),
+        "theme" => field!(theme),
+        "default_profile" => field!(default_profile),
+        "profile" => field!(profile),
+        "profile_detection.enabled" => field!(profile_detection.enabled),
+        "profile_detection.hidden" => field!(profile_detection.hidden),
+        "colors.accent" => field!(colors.accent),
+        "colors.divider" => field!(colors.divider),
+        "colors.tab_bar_background" => field!(colors.tab_bar_background),
+        "colors.tab_active_background" => field!(colors.tab_active_background),
+        "colors.tab_active_foreground" => field!(colors.tab_active_foreground),
+        "colors.tab_inactive_foreground" => field!(colors.tab_inactive_foreground),
+        "colors.search_match_background" => field!(colors.search_match_background),
+        "colors.search_match_foreground" => field!(colors.search_match_foreground),
+        "colors.search_current_background" => field!(colors.search_current_background),
+        "colors.search_current_foreground" => field!(colors.search_current_foreground),
+        "window.opacity" => a.window.opacity.to_bits() != b.window.opacity.to_bits(),
+        "window.blur" => field!(window.blur),
+        "window.backdrop" => field!(window.backdrop),
+        "clipboard.confirm_multiline_paste" => field!(clipboard.confirm_multiline_paste),
+        "selection.word_separators" => field!(selection.word_separators),
+        "tabs.show" => field!(tabs.show),
+        "tabs.new_tab_position" => field!(tabs.new_tab_position),
+        "tabs.working_directory" => field!(tabs.working_directory),
+        "tabs.confirm_close" => field!(tabs.confirm_close),
+        "splits.divider_width" => field!(splits.divider_width),
+        "splits.inactive_dim" => a.splits.inactive_dim.to_bits() != b.splits.inactive_dim.to_bits(),
+        "splits.focus_follows_mouse" => field!(splits.focus_follows_mouse),
+        "splits.working_directory" => field!(splits.working_directory),
+        "search.case" => field!(search.case),
+        "search.regex" => field!(search.regex),
+        "search.wrap" => field!(search.wrap),
+        "search.max_matches" => field!(search.max_matches),
+        "shell_integration.enabled" => field!(shell_integration.enabled),
+        "notifications.enabled" => field!(notifications.enabled),
+        "notifications.when" => field!(notifications.when),
+        "notifications.osc" => field!(notifications.osc),
+        "notifications.bell" => field!(notifications.bell),
+        "notifications.command_finished_seconds" => {
+            field!(notifications.command_finished_seconds)
+        }
+        "links.detect_urls" => field!(links.detect_urls),
+        "links.modifier" => field!(links.modifier),
+        "links.confirm" => field!(links.confirm),
+        "instance.mode" => field!(instance.mode),
+        "instance.open" => field!(instance.open),
         _ => return None,
     })
 }

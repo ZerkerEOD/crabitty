@@ -1,0 +1,30 @@
+# Abyssal: high contrast for the deep sea, white on black with saturated
+# colours. Our own palette (daily-driver spec section 9.3).
+name = "abyssal"
+title = "Abyssal"
+variant = "dark"
+license = "Apache-2.0"
+
+[colors]
+foreground = "#ffffff"
+background = "#000000"
+cursor = "#3df5ff"
+cursor_text = "#000000"
+selection_background = "#1f3f80"
+selection_foreground = "#ffffff"
+palette = [
+  "#000000", "#ff3b4e", "#3dff7a", "#ffe14d",
+  "#4d9dff", "#ff5cf0", "#3df5ff", "#d0d0d0",
+  "#6e6e6e", "#ff7380", "#8affb0", "#fff08a",
+  "#8cc0ff", "#ff9cf6", "#8afaff", "#ffffff",
+]
+accent = "#3df5ff"
+divider = "#4d4d4d"
+tab_bar_background = "#000000"
+tab_active_background = "#1a1a1a"
+tab_active_foreground = "#ffffff"
+tab_inactive_foreground = "#c0c0c0"
+search_match_background = "#ffe14d"
+search_match_foreground = "#000000"
+search_current_background = "#ff5cf0"
+search_current_foreground = "#000000"

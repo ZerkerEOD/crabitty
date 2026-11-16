@@ -166,6 +166,29 @@ impl<'a> RowRef<'a> {
         }
         s
     }
+
+    /// The row's text as [`text`](Self::text) produces it, appended to `out`,
+    /// with the column of every appended byte appended to `cols` (one entry
+    /// per byte, so `cols[i]` is the column of `out[i]` for the bytes added
+    /// by this call). Search (Phase 3, `docs/specs/daily-driver.md` section
+    /// 5) matches on `out` and maps byte ranges back to cells through
+    /// `cols`; a wide character's bytes map to its first column, spacers add
+    /// nothing, and an empty cell adds one space.
+    pub fn text_mapped(&self, out: &mut String, cols: &mut Vec<u16>) {
+        for c in self.cells() {
+            let f = c.flags();
+            if f.contains(CellFlags::SPACER) {
+                continue;
+            }
+            let before = out.len();
+            if c.cell().is_empty() {
+                out.push(' ');
+            } else {
+                c.write_text(out);
+            }
+            cols.resize(cols.len() + (out.len() - before), c.col);
+        }
+    }
 }
 
 /// A read-only view of one cell with everything needed to draw it.

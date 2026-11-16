@@ -1,4 +1,6 @@
-//! Capture + prepare timings on a 200×60 screen (renderer spec 13.8).
+//! Capture + prepare timings on a 200×60 screen (renderer spec 13.8), and
+//! on a window of four 100×30 panes (daily-driver spec 3.4: the same cell
+//! count through `capture_view` and `prepare_scene`).
 //!
 //! Ignored by default; run with
 //! `cargo test -p <render crate> --release -- --ignored --nocapture bench_`.
@@ -14,7 +16,8 @@ use hermitty_vt_core::{Config, Size, Terminal};
 
 use crate::testfont::FakeFonts;
 use crate::{
-    BackendCaps, GlyphSource, GridGeometry, RenderOptions, Renderer, SurfaceSize, ViewInput,
+    BackendCaps, ChromeItem, GlyphSource, GridGeometry, RectKind, RenderOptions, Renderer, Scene,
+    SceneView, SurfaceSize, ViewInput, ViewKey, Viewport,
 };
 
 const COLS: u16 = 200;
@@ -32,18 +35,24 @@ fn view() -> ViewInput<'static> {
         banner: None,
         focused: true,
         cursor_blink_on: true,
+        highlights: &[],
     }
 }
 
 /// One screen of mixed content: words in changing SGR colours, some bold,
 /// underline and background runs, like a coloured `ls` or a TUI.
 fn screen(seed: usize) -> Vec<u8> {
+    screen_of(seed, COLS, ROWS)
+}
+
+fn screen_of(seed: usize, cols: u16, rows: u16) -> Vec<u8> {
+    let (cols, rows) = (cols as usize, rows as usize);
     let mut out = Vec::new();
     out.extend_from_slice(b"\x1b[H");
-    for r in 0..ROWS as usize {
+    for r in 0..rows {
         let mut col = 0;
         let mut w = 0;
-        while col < COLS as usize {
+        while col < cols {
             let sgr = match (r + w + seed) % 6 {
                 0 => "\x1b[0m",
                 1 => "\x1b[31m",
@@ -54,18 +63,18 @@ fn screen(seed: usize) -> Vec<u8> {
             };
             out.extend_from_slice(sgr.as_bytes());
             let len = 3 + (r * 7 + w * 3 + seed) % 6;
-            for i in 0..len.min(COLS as usize - col) {
+            for i in 0..len.min(cols - col) {
                 out.push(b'a' + ((r + w + i + seed) % 26) as u8);
             }
             col += len;
-            if col < COLS as usize {
+            if col < cols {
                 out.push(b' ');
                 col += 1;
             }
             w += 1;
         }
         out.extend_from_slice(b"\x1b[0m");
-        if r + 1 < ROWS as usize {
+        if r + 1 < rows {
             out.extend_from_slice(b"\r\n");
         }
     }
@@ -207,4 +216,152 @@ fn bench_idle_frame() {
         frame(&mut t, &mut r, &mut timing);
     }
     timing.report("200x60 nothing changed (assembly only)");
+}
+
+// ------------------------------------------------------------------------
+// Four panes of 100×30 in one window (2×2 split), one renderer.
+
+const PANE_COLS: u16 = 100;
+const PANE_ROWS: u16 = 30;
+
+struct Quad {
+    terms: Vec<Terminal>,
+    views: Vec<SceneView>,
+    chrome: Vec<ChromeItem>,
+    r: Renderer<FakeFonts>,
+}
+
+fn setup_quad() -> Quad {
+    let fonts = FakeFonts::new(1.25);
+    let (pw, ph) = GridGeometry::surface_for(
+        Size::new(PANE_COLS, PANE_ROWS),
+        &fonts.metrics(),
+        2,
+        Scale(1.25),
+    );
+    let (w, h) = (2 * pw + 1, 2 * ph + 1);
+    let r = Renderer::new(
+        fonts,
+        RenderOptions::default(),
+        SurfaceSize {
+            width: w,
+            height: h,
+            scale: Scale(1.25),
+        },
+    );
+    let mut terms = Vec::new();
+    let mut views = Vec::new();
+    for i in 0..4u32 {
+        let mut t = Terminal::new(Config {
+            size: Size::new(PANE_COLS, PANE_ROWS),
+            ..Config::default()
+        });
+        t.advance(&screen_of(i as usize * 7, PANE_COLS, PANE_ROWS));
+        terms.push(t);
+        views.push(SceneView {
+            key: ViewKey(u64::from(i) + 1),
+            viewport: Viewport {
+                rect: [(i % 2) * (pw + 1), (i / 2) * (ph + 1), pw, ph],
+                padding: 2,
+            },
+            dim: if i == 0 { 0.0 } else { 0.2 },
+        });
+    }
+    let divider = |rect| ChromeItem::Rect {
+        rect,
+        color: [0x22, 0x22, 0x22, 255],
+        kind: RectKind::Solid,
+        border: 0.0,
+    };
+    let chrome = vec![
+        divider([pw as f32, 0.0, 1.0, h as f32]),
+        divider([0.0, ph as f32, w as f32, 1.0]),
+    ];
+    Quad {
+        terms,
+        views,
+        chrome,
+        r,
+    }
+}
+
+fn quad_frame(q: &mut Quad, timing: &mut Timing) -> usize {
+    let a = Instant::now();
+    for (i, (t, v)) in q.terms.iter_mut().zip(&q.views).enumerate() {
+        let input = ViewInput {
+            focused: i == 0,
+            ..view()
+        };
+        q.r.capture_view(v.key, t, &input, v.viewport, Instant::now());
+    }
+    let b = Instant::now();
+    let p = q.r.prepare_scene(
+        CAPS,
+        &Scene {
+            views: &q.views,
+            chrome: &q.chrome,
+            overlay: &[],
+            clear_outside_views: false,
+        },
+    );
+    let n = p.frame().passes[0].glyphs.len();
+    let c = Instant::now();
+    drop(p);
+    timing.capture.push(b - a);
+    timing.prepare.push(c - b);
+    n
+}
+
+#[test]
+#[ignore = "benchmark"]
+fn bench_four_panes_first_frame() {
+    let mut timing = Timing::new();
+    for _ in 0..N / 4 {
+        let mut q = setup_quad();
+        assert!(quad_frame(&mut q, &mut timing) > 5000);
+    }
+    timing.report("4 x 100x30 first frame (all rows shaped, glyphs rasterised)");
+}
+
+#[test]
+#[ignore = "benchmark"]
+fn bench_four_panes_full_damage() {
+    let mut q = setup_quad();
+    quad_frame(&mut q, &mut Timing::new());
+    let mut timing = Timing::new();
+    for i in 0..N {
+        for (k, t) in q.terms.iter_mut().enumerate() {
+            t.advance(&screen_of(i * 4 + k + 1, PANE_COLS, PANE_ROWS));
+        }
+        quad_frame(&mut q, &mut timing);
+    }
+    timing.report("4 x 100x30 full redraw of every pane, every row new (row cache misses)");
+}
+
+#[test]
+#[ignore = "benchmark"]
+fn bench_four_panes_one_row() {
+    let mut q = setup_quad();
+    quad_frame(&mut q, &mut Timing::new());
+    let mut timing = Timing::new();
+    for i in 0..N {
+        let s = format!("\x1b[15;1H\x1b[2K\x1b[32mrow change {i}\x1b[0m");
+        q.terms[0].advance(s.as_bytes());
+        quad_frame(&mut q, &mut timing);
+        let st = q.r.stats();
+        assert!(st.row_cache_hits + st.row_cache_misses <= 2, "{st:?}");
+    }
+    timing.report("4 x 100x30 one row changed in one pane");
+}
+
+#[test]
+#[ignore = "benchmark"]
+fn bench_four_panes_idle() {
+    let mut q = setup_quad();
+    quad_frame(&mut q, &mut Timing::new());
+    let mut timing = Timing::new();
+    for _ in 0..N {
+        quad_frame(&mut q, &mut timing);
+    }
+    timing.report("4 x 100x30 nothing changed (assembly only)");
 }

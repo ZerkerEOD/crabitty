@@ -641,7 +641,206 @@ pub fn all() -> Vec<Scene> {
         fractional(),
         overlay(),
         atlas_updates(),
+        recorded("two_panes", include_bytes!("recorded/two_panes.frame")),
+        recorded("split_2x2", include_bytes!("recorded/split_2x2.frame")),
+        recorded("tab_strip", include_bytes!("recorded/tab_strip.frame")),
+        recorded("caption", include_bytes!("recorded/caption.frame")),
+        recorded("palette", include_bytes!("recorded/palette.frame")),
+        recorded("search_bar", include_bytes!("recorded/search_bar.frame")),
+        recorded("opacity", include_bytes!("recorded/opacity.frame")),
+        recorded(
+            "transparent_strip",
+            include_bytes!("recorded/transparent_strip.frame"),
+        ),
     ]
+}
+
+/// Names of the recorded Phase 3 scenes (multi-pane, chrome, overlays,
+/// opacity). Their frames were produced by the renderer core from scenes
+/// with the generated test fonts (`crates/render/src/scene/record.rs`,
+/// which checks that the committed files are current) and are stored with
+/// [`encode_frame`], so the GPU harnesses compare them without fonts.
+pub const RECORDED: [&str; 8] = [
+    "two_panes",
+    "split_2x2",
+    "tab_strip",
+    "caption",
+    "palette",
+    "search_bar",
+    "opacity",
+    "transparent_strip",
+];
+
+fn recorded(name: &'static str, bytes: &[u8]) -> Scene {
+    Scene {
+        name,
+        frames: vec![decode_frame(bytes).unwrap_or_else(|| panic!("recorded frame {name}"))],
+    }
+}
+
+const FRAME_MAGIC: &[u8; 8] = b"HTFRAME1";
+
+/// Serialises a frame (little-endian, field by field) for the recorded
+/// scenes.
+pub fn encode_frame(f: &Frame<'_>) -> Vec<u8> {
+    let mut v = Vec::new();
+    let u16s = |v: &mut Vec<u8>, x: u16| v.extend_from_slice(&x.to_le_bytes());
+    let u32s = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_le_bytes());
+    let f32s = |v: &mut Vec<u8>, x: f32| v.extend_from_slice(&x.to_le_bytes());
+    let rects = |v: &mut Vec<u8>, rs: &[RectInstance]| {
+        u32s(v, rs.len() as u32);
+        for r in rs {
+            r.rect.iter().for_each(|x| f32s(v, *x));
+            v.extend_from_slice(&r.color);
+            u32s(v, r.kind);
+            r.param.iter().for_each(|x| f32s(v, *x));
+        }
+    };
+    v.extend_from_slice(FRAME_MAGIC);
+    u32s(&mut v, f.size[0]);
+    u32s(&mut v, f.size[1]);
+    v.extend_from_slice(&f.clear);
+    v.push(u8::from(f.reset_atlas));
+    u32s(&mut v, f.new_pages.len() as u32);
+    for p in f.new_pages {
+        u16s(&mut v, p.page);
+        v.push(match p.format {
+            AtlasFormat::Mask8 => 0,
+            AtlasFormat::Rgba8Premul => 1,
+        });
+        u16s(&mut v, p.width);
+        u16s(&mut v, p.height);
+    }
+    u32s(&mut v, f.uploads.len() as u32);
+    for u in f.uploads {
+        u16s(&mut v, u.page);
+        u.rect.iter().for_each(|x| u16s(&mut v, *x));
+        u32s(&mut v, u.data.len() as u32);
+        v.extend_from_slice(u.data);
+    }
+    u32s(&mut v, f.passes.len() as u32);
+    for p in f.passes {
+        rects(&mut v, p.below);
+        u32s(&mut v, p.glyphs.len() as u32);
+        for g in p.glyphs {
+            g.rect.iter().for_each(|x| f32s(&mut v, *x));
+            g.uv.iter().for_each(|x| u16s(&mut v, *x));
+            v.extend_from_slice(&g.color);
+            u16s(&mut v, g.page);
+            u16s(&mut v, g.format);
+        }
+        rects(&mut v, p.above);
+    }
+    v
+}
+
+/// Reads a frame written by [`encode_frame`].
+pub fn decode_frame(bytes: &[u8]) -> Option<OwnedFrame> {
+    struct R<'a>(&'a [u8]);
+    impl R<'_> {
+        fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+            let (a, rest) = self.0.split_first_chunk::<N>()?;
+            self.0 = rest;
+            Some(*a)
+        }
+        fn u8(&mut self) -> Option<u8> {
+            Some(self.take::<1>()?[0])
+        }
+        fn u16(&mut self) -> Option<u16> {
+            Some(u16::from_le_bytes(self.take()?))
+        }
+        fn u32(&mut self) -> Option<u32> {
+            Some(u32::from_le_bytes(self.take()?))
+        }
+        fn f32(&mut self) -> Option<f32> {
+            Some(f32::from_le_bytes(self.take()?))
+        }
+        fn f32x<const N: usize>(&mut self) -> Option<[f32; N]> {
+            let mut out = [0.0; N];
+            for o in &mut out {
+                *o = self.f32()?;
+            }
+            Some(out)
+        }
+        fn rects(&mut self) -> Option<Vec<RectInstance>> {
+            let n = self.u32()?;
+            (0..n)
+                .map(|_| {
+                    Some(RectInstance {
+                        rect: self.f32x()?,
+                        color: self.take()?,
+                        kind: self.u32()?,
+                        param: self.f32x()?,
+                    })
+                })
+                .collect()
+        }
+    }
+    let mut r = R(bytes);
+    if &r.take::<8>()? != FRAME_MAGIC {
+        return None;
+    }
+    let size = [r.u32()?, r.u32()?];
+    let clear = r.take()?;
+    let reset_atlas = r.u8()? != 0;
+    let n = r.u32()?;
+    let new_pages = (0..n)
+        .map(|_| {
+            Some(AtlasPageDesc {
+                page: r.u16()?,
+                format: if r.u8()? == 0 {
+                    AtlasFormat::Mask8
+                } else {
+                    AtlasFormat::Rgba8Premul
+                },
+                width: r.u16()?,
+                height: r.u16()?,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let n = r.u32()?;
+    let uploads = (0..n)
+        .map(|_| {
+            let page = r.u16()?;
+            let rect = [r.u16()?, r.u16()?, r.u16()?, r.u16()?];
+            let len = r.u32()? as usize;
+            let (data, rest) = r.0.split_at_checked(len)?;
+            r.0 = rest;
+            Some((page, rect, data.to_vec()))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let n = r.u32()?;
+    let passes = (0..n)
+        .map(|_| {
+            let below = r.rects()?;
+            let ng = r.u32()?;
+            let glyphs = (0..ng)
+                .map(|_| {
+                    Some(GlyphInstance {
+                        rect: r.f32x()?,
+                        uv: [r.u16()?, r.u16()?, r.u16()?, r.u16()?],
+                        color: r.take()?,
+                        page: r.u16()?,
+                        format: r.u16()?,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let above = r.rects()?;
+            Some(OwnedPass {
+                below,
+                glyphs,
+                above,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    r.0.is_empty().then_some(OwnedFrame {
+        size,
+        clear,
+        reset_atlas,
+        new_pages,
+        uploads,
+        passes,
+    })
 }
 
 /// A full terminal frame of `cols` by `rows` cells of 11 by 23 px (a 14 px

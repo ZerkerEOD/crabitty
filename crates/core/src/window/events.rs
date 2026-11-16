@@ -1,0 +1,503 @@
+//! Wakes: pane events of every pane, titles, bells, activity, prompt
+//! marks, progress, exits, config reloads and timers
+//! (`docs/specs/daily-driver.md` sections 3.5, 3.7, 7.1 and 20).
+
+use std::collections::HashSet;
+use std::time::{Instant, SystemTime};
+
+use hermitty_config::model::OnExit;
+use hermitty_config::{ApplyScope, ReloadEvent, Section};
+use hermitty_pty::ExitStatus;
+use hermitty_render::GridGeometry;
+use hermitty_vt_core::Event;
+use hermitty_vt_core::event::ProgressState;
+use hermitty_vt_core::grid::PromptKind;
+
+use super::strip_controls;
+use super::{ACTIVITY_GRACE, BannerKind, DISCOVERY_POLL, PromptTiming, TerminalWindow};
+use crate::chrome::TabProgress;
+use crate::instance::CommandRecord;
+use crate::keybind::Keymap;
+use crate::layout::PaneId;
+use crate::notify::Trigger;
+use crate::osc52::{self, ReadAction};
+use crate::startup::banner_text;
+use crate::{Host, PaneEvent, PointerShape, ProgramPointer, apply, trace};
+
+impl TerminalWindow {
+    /// Panes drawn in the current frame.
+    pub(super) fn visible_panes(&self) -> Vec<PaneId> {
+        if self.single_view() {
+            vec![self.focused_pane()]
+        } else {
+            self.layout().panes.into_iter().map(|(p, _)| p).collect()
+        }
+    }
+
+    /// Drains pane events of every pane and applies them (titles, bells,
+    /// clipboard, prompt marks, progress, exits), polls background font
+    /// discovery, marks activity in hidden tabs, and requests a redraw if
+    /// a visible pane is dirty. Schedules the next timed wake (cursor
+    /// blink, sync timeout, banner expiry, discovery polling).
+    pub fn on_wake(&mut self, host: &mut dyn Host, now: Instant) {
+        for st in self.panes.values() {
+            st.pane.wake_handled();
+        }
+        if self.frames > 0 && !self.background.started {
+            self.start_background();
+        }
+        let visible = self.visible_panes();
+        let mut redraw = visible
+            .iter()
+            .any(|p| self.panes.get(p).is_some_and(|s| s.pane.is_dirty()))
+            || std::mem::take(&mut self.redraw_pending);
+        self.take_pending_read(host);
+        for id in self.pane_ids() {
+            while let Some(ev) = self.panes.get(&id).and_then(|s| s.pane.try_event()) {
+                redraw |= self.pane_event(host, id, ev, now);
+            }
+        }
+        redraw |= self.search_wake(host, now);
+        redraw |= self.track_activity(now);
+        if !self.background.managed {
+            for ev in self.process.config().take() {
+                self.config_reloaded(host, ev);
+            }
+        }
+        if self.themes_wake() && self.palette.is_some() {
+            redraw = true;
+        }
+        if self.profiles_wake() && self.palette.is_some() {
+            redraw = true;
+        }
+        if let Some(d) = self.background.discovery.as_mut() {
+            match d.try_take() {
+                Some(result) => {
+                    self.background.discovery = None;
+                    trace::mark_once("font_discovery_done");
+                    if let Ok(r) = result
+                        && self.renderer.fonts_mut().install_discovery(r)
+                    {
+                        self.renderer.invalidate_rows();
+                        redraw = true;
+                    }
+                }
+                None => host.schedule_wake(now + DISCOVERY_POLL),
+            }
+        }
+        redraw |= self.fallback_wake(host, now);
+        if let Some(b) = &self.banner
+            && let Some(until) = b.until
+        {
+            if now >= until {
+                self.banner = None;
+                redraw = true;
+            } else {
+                host.schedule_wake(until);
+            }
+        }
+        // Cursor blink (spec 7.2) of the focused pane: `cursor.blink` while
+        // the program has not chosen a style; a style chosen with DECSCUSR
+        // 1-6 blinks only when it asks and `cursor.blink` allows it.
+        let wants_blink = {
+            let t = self.pane().lock();
+            let c = t.cursor();
+            !c.shape_chosen || c.blinking
+        };
+        let active =
+            self.config.cursor.blink && wants_blink && self.focused && self.preedit.is_none();
+        if active {
+            let interval = self.blink_interval();
+            match self.next_blink {
+                None => self.next_blink = Some(now + interval),
+                Some(at) if now >= at => {
+                    self.blink_on = !self.blink_on;
+                    redraw = true;
+                    self.next_blink = Some(now + interval);
+                }
+                Some(_) => {}
+            }
+            if let Some(at) = self.next_blink {
+                host.schedule_wake(at);
+            }
+        } else {
+            self.next_blink = None;
+            if !self.blink_on {
+                self.blink_on = true;
+                redraw = true;
+            }
+        }
+        redraw |= self.autoscroll_step(host, now);
+        if self.focused {
+            // The IME candidate window follows the real cursor cell (spec
+            // 9.3), also before a pre-edit starts.
+            self.update_ime_area(host, false);
+        }
+        if redraw {
+            host.request_redraw();
+        }
+    }
+
+    /// Output in a hidden tab sets its activity marker after the grace
+    /// period (spec section 3.7); output in panes hidden by a zoom is
+    /// consumed without a redraw. Returns whether the strip changed.
+    fn track_activity(&mut self, now: Instant) -> bool {
+        let mut changed = false;
+        let strip = self.strip_height_now() > 0;
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            if i == self.active {
+                if let Some(z) = tab.tree.zoomed() {
+                    for p in tab.tree.panes() {
+                        if p != z
+                            && let Some(st) = self.panes.get(&p)
+                        {
+                            st.pane.take_dirty();
+                        }
+                    }
+                }
+                continue;
+            }
+            let past_grace = tab
+                .hidden_since
+                .is_none_or(|h| now.saturating_duration_since(h) >= ACTIVITY_GRACE);
+            for p in tab.tree.panes() {
+                let dirty = self.panes.get(&p).is_some_and(|s| s.pane.take_dirty());
+                if dirty && past_grace && !tab.activity {
+                    tab.activity = true;
+                    changed = true;
+                }
+            }
+        }
+        changed && strip
+    }
+
+    /// Applies one pane event; returns whether a redraw is needed.
+    fn pane_event(&mut self, host: &mut dyn Host, id: PaneId, ev: PaneEvent, now: Instant) -> bool {
+        match ev {
+            PaneEvent::Engine(e) => self.engine_event(host, id, e, now),
+            PaneEvent::Exited(status) => {
+                let Some(st) = self.panes.get_mut(&id) else {
+                    return false;
+                };
+                st.exited = Some(status);
+                let close = match self.config.shell.on_exit {
+                    OnExit::Close => true,
+                    OnExit::Hold => false,
+                    OnExit::HoldOnError => status.is_some_and(|s| s.success()),
+                };
+                if close {
+                    self.close_exited(host, id, status);
+                } else {
+                    let what = match status {
+                        Some(ExitStatus { code: Some(c), .. }) => format!("exited with code {c}"),
+                        Some(ExitStatus {
+                            signal: Some(s), ..
+                        }) => format!("killed by signal {s}"),
+                        _ => "exited".into(),
+                    };
+                    st.exit_banner = Some(format!("The program {what}. Press a key to close."));
+                    if id == self.focused_pane() {
+                        // An exit replaces a window banner, as in Phase 2.
+                        self.banner = None;
+                    }
+                }
+                true
+            }
+            PaneEvent::Failed(msg) => {
+                if let Some(st) = self.panes.get_mut(&id) {
+                    st.exit_banner = Some(strip_controls(&msg));
+                    st.exited.get_or_insert(None);
+                }
+                if id == self.focused_pane() {
+                    self.banner = None;
+                }
+                true
+            }
+        }
+    }
+
+    fn is_visible(&self, id: PaneId) -> bool {
+        let tab = &self.tabs[self.active];
+        tab.tree.contains(id) && tab.tree.zoomed().is_none_or(|z| z == id)
+    }
+
+    fn engine_event(&mut self, host: &mut dyn Host, id: PaneId, e: Event, now: Instant) -> bool {
+        let visible = self.is_visible(id);
+        let strip = self.strip_height_now() > 0;
+        let Some(st) = self.panes.get_mut(&id) else {
+            return false;
+        };
+        match e {
+            Event::Bell => {
+                host.bell();
+                let mut changed = false;
+                // The tab's marker, until the tab is selected (spec 3.7).
+                if let Some(i) = self.tab_index_of_pane(id)
+                    && i != self.active
+                    && !self.tabs[i].bell
+                {
+                    self.tabs[i].bell = true;
+                    changed = strip;
+                }
+                if self.config.notifications.bell {
+                    changed |= self.notify_trigger(host, id, Trigger::Bell, now);
+                }
+                return changed;
+            }
+            Event::TitleChanged => {
+                let title = strip_controls(st.pane.lock().title());
+                if title != st.title {
+                    st.title = title;
+                    self.update_title(host);
+                    return strip;
+                }
+            }
+            Event::ClipboardWrite { targets, data } => {
+                let text = osc52::write_text(&data);
+                for kind in osc52::write_targets(self.config.clipboard.osc52_write, targets) {
+                    host.set_clipboard(kind, text.clone());
+                }
+            }
+            Event::ClipboardReadRequest { id: req, targets } => {
+                match osc52::read_action(
+                    self.config.clipboard.osc52_read,
+                    targets,
+                    self.prompt.is_some(),
+                ) {
+                    ReadAction::Refuse => self.answer_read(id, req, None),
+                    ReadAction::Read(kind) => self.read_for(host, id, req, kind),
+                    ReadAction::Ask(kind) => self.ask_clipboard(host, id, req, kind),
+                }
+            }
+            Event::Notification {
+                title,
+                body,
+                urgency,
+                ..
+            } => {
+                let t = Trigger::Program {
+                    title,
+                    body,
+                    urgency,
+                };
+                return self.notify_trigger(host, id, t, now);
+            }
+            Event::SizeChanged { cols, rows } => {
+                if self.single_view() {
+                    let m = self.renderer.metrics();
+                    let g = self.renderer.geometry();
+                    let (w, h) = GridGeometry::surface_for(
+                        hermitty_vt_core::Size::new(cols, rows),
+                        &m,
+                        self.config.window.padding,
+                        g.surface.scale,
+                    );
+                    self.awaiting_surface = true;
+                    host.request_surface_size(w, h);
+                } else {
+                    // One pane among several cannot resize the window: the
+                    // next frame puts its grid back (our choice).
+                    return visible;
+                }
+            }
+            Event::InputModesChanged => {
+                if id == self.focused_pane() && self.pointer != PointerShape::Hidden {
+                    let want = self.pointer_for_modes(id);
+                    if want != self.pointer {
+                        self.pointer = want;
+                        host.set_pointer(want);
+                    }
+                }
+            }
+            Event::ScreenChanged => {
+                st.selection = None;
+                st.scroll_top = None;
+                return visible;
+            }
+            Event::Reset => {
+                st.selection = None;
+                return visible;
+            }
+            Event::SynchronizedOutput(_) => return visible,
+            Event::WorkingDirectoryChanged => {
+                st.cwd = st.pane.lock().working_directory().cloned();
+            }
+            Event::PromptMark {
+                kind, exit_code, ..
+            } => {
+                let trigger = st.clock.mark(kind, exit_code, now);
+                self.prompt_mark(id, kind, exit_code, now);
+                if let Some(t) = trigger {
+                    return self.notify_trigger(host, id, t, now);
+                }
+            }
+            Event::Progress { state, percent } => {
+                let p = percent.unwrap_or(0).min(100);
+                st.progress = match state {
+                    ProgressState::Hidden => None,
+                    ProgressState::Normal => Some(TabProgress::Normal(p)),
+                    ProgressState::Error => Some(TabProgress::Error(p)),
+                    ProgressState::Paused => Some(TabProgress::Paused(p)),
+                    ProgressState::Indeterminate => Some(TabProgress::Indeterminate),
+                };
+                let before = self.progress;
+                let tab = &self.tabs[self.active];
+                let now_p = self.tab_progress(tab);
+                if now_p != before {
+                    self.progress = now_p;
+                    host.set_progress(now_p);
+                }
+                return strip;
+            }
+            Event::PointerShape(name) => {
+                st.program_pointer = ProgramPointer::from_css(&name.0);
+                if id == self.focused_pane()
+                    && self.pointer != PointerShape::Hidden
+                    && self.link.pane == Some(id)
+                {
+                    let want = self.pointer_for_modes(id);
+                    if want != self.pointer {
+                        self.pointer = want;
+                        host.set_pointer(want);
+                    }
+                }
+            }
+            Event::IconTitleChanged => {}
+        }
+        false
+    }
+
+    /// OSC 133 timing per pane and the command record (spec sections 7.1
+    /// and 20). Untrusted: only timed, displayed and logged.
+    fn prompt_mark(&mut self, id: PaneId, kind: PromptKind, exit_code: Option<i32>, now: Instant) {
+        let Some(tab) = self.tab_index_of_pane(id).map(|i| self.tabs[i].id) else {
+            return;
+        };
+        let window = self.id;
+        let Some(st) = self.panes.get_mut(&id) else {
+            return;
+        };
+        let cwd = st.cwd.as_ref().map(|w| w.path.clone());
+        match kind {
+            PromptKind::PromptStart => st.prompt = PromptTiming::default(),
+            PromptKind::CommandStart => {
+                st.prompt = PromptTiming {
+                    input: Some(now),
+                    output: None,
+                    cwd,
+                };
+            }
+            PromptKind::OutputStart => {
+                st.prompt.output = Some(now);
+                if st.prompt.cwd.is_none() {
+                    st.prompt.cwd = cwd;
+                }
+            }
+            PromptKind::CommandEnd => {
+                let p = std::mem::take(&mut st.prompt);
+                self.commands.push(CommandRecord {
+                    window,
+                    tab,
+                    pane: id,
+                    input_started: p.input,
+                    output_started: p.output,
+                    finished: now,
+                    duration: p.output.map(|o| now.saturating_duration_since(o)),
+                    finished_at: SystemTime::now(),
+                    exit_code,
+                    cwd: p.cwd.or(cwd),
+                });
+            }
+        }
+    }
+
+    fn palette_previewing(&self) -> bool {
+        self.palette.as_ref().is_some_and(|p| p.previewing)
+    }
+
+    /// Applies a config reload: live changes now, `new-surface` changes are
+    /// stored for the next pane, rejected loads show the banner (renderer
+    /// spec section 11.4). The banner of an earlier rejected load clears on
+    /// any successful load, even one whose change list is empty. Live
+    /// changes reach every pane of every tab.
+    pub fn config_reloaded(&mut self, host: &mut dyn Host, event: ReloadEvent) {
+        match event {
+            ReloadEvent::Rejected { diagnostics } => {
+                if let Some(text) = banner_text(&diagnostics) {
+                    self.show_banner(text, BannerKind::Error);
+                }
+            }
+            ReloadEvent::Applied {
+                config,
+                changes,
+                warnings,
+            } => {
+                self.banner = None;
+                let old = std::mem::replace(&mut self.config, *config);
+                // The watcher diffs against its own snapshot, which may be
+                // older than ours (the cache verifier applies too), so the
+                // change list is recomputed here as well.
+                let mut changes = changes;
+                changes.extend(hermitty_config::diff(&old, &self.config));
+                let live: HashSet<Section> = changes
+                    .iter()
+                    .filter(|c| c.scope == ApplyScope::Live)
+                    .map(|c| c.section)
+                    .collect();
+                if live.contains(&Section::Font) {
+                    self.apply_fonts(host);
+                }
+                if live.contains(&Section::Colors) || self.palette_previewing() {
+                    // Each pane its own colours (a profile's theme); a
+                    // theme preview ends.
+                    let c = self.config.clone();
+                    self.apply_colors_of(&c, false);
+                    if let Some(p) = self.palette.as_mut() {
+                        p.previewing = false;
+                    }
+                }
+                if live.contains(&Section::Colors) || live.contains(&Section::Window) {
+                    self.renderer
+                        .set_options(apply::render_options(&self.config));
+                    self.renderer
+                        .set_highlight_colors(apply::highlight_colors(&self.config));
+                    self.sync_grid();
+                }
+                if old.window.decorations != self.config.window.decorations {
+                    host.set_decorations(
+                        self.config.window.decorations == hermitty_config::model::Decorations::Auto,
+                    );
+                }
+                // Profiles may have changed; the theme directory may have.
+                self.refresh_dynamic();
+                if self.background.started {
+                    self.list_themes();
+                }
+                if live.contains(&Section::Keybinds) {
+                    let (keymap, warnings) =
+                        Keymap::build_checked(&self.config.keybinds, &self.registry);
+                    self.keymap = keymap;
+                    if let Some(e) = warnings.first() {
+                        self.show_banner(e.to_string(), BannerKind::Warning);
+                    }
+                }
+                if live.contains(&Section::Cursor) {
+                    self.blink_on = true;
+                    self.next_blink = None;
+                }
+                if live.contains(&Section::Tabs) || live.contains(&Section::Splits) {
+                    let h = self.strip_height_now();
+                    if h != self.strip_height {
+                        self.strip_height = h;
+                        host.chrome_changed();
+                    }
+                    self.sync_grid();
+                }
+                if let Some(text) = banner_text(&warnings) {
+                    self.show_banner(text, BannerKind::Warning);
+                }
+            }
+        }
+        host.request_redraw();
+    }
+}

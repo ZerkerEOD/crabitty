@@ -1,0 +1,632 @@
+//! Single-instance IPC (`docs/specs/daily-driver.md` section 10; ADR 0126).
+//!
+//! A second launch connects to the running instance's per-user endpoint,
+//! says hello, asks for a window or tab, and exits. Nothing listens on a
+//! network: Linux uses a Unix stream socket in a private directory, Windows
+//! a local named pipe whose ACL admits only the user.
+//!
+//! **Wire format, version 1** (frozen; changes add a new version and keep
+//! answering version 1):
+//! - Each message is a frame: a 4-byte little-endian length `n`
+//!   (1 ≤ n ≤ [`MAX_FRAME_BYTES`]) followed by exactly `n` bytes of
+//!   postcard (trailing bytes inside a frame are an error).
+//! - The client's first frame is [`ClientHello`]: [`MAGIC`], the protocol
+//!   versions it speaks, its application version. The server answers
+//!   [`ServerHello`] with the chosen version, or
+//!   [`ServerHello::Incompatible`]; then the client starts its own process
+//!   (two builds side by side never talk across versions).
+//! - Then exactly one [`Request`] and one [`Response`]; the connection
+//!   closes.
+//! - Every string and list has a cap ([`MAX_ARGS`], [`MAX_ARG_BYTES`],
+//!   [`MAX_PROFILE_BYTES`], [`MAX_TOKEN_BYTES`], [`MAX_VERSIONS`],
+//!   [`MAX_APP_VERSION_BYTES`]); a frame that breaks a cap or does not
+//!   decode closes the connection.
+//!
+//! **Roles.**
+//! - Client: [`connect`] (the launcher; on Windows also the single
+//!   executable before any window exists).
+//! - Server: [`Listener::bind`] before the toolkit starts, then
+//!   [`Listener::serve`] after the first frame. The accept thread does the
+//!   handshake, validates the request into an [`InstanceRequest`], queues
+//!   it as an [`Incoming`], calls the shell's wake function (the shell
+//!   wraps its `hermitty_core::Waker`), and waits up to
+//!   [`REPLY_TIMEOUT`] for the UI thread's [`Incoming::reply`].
+//!
+//! Requests never carry the client's environment; nothing in them is run
+//! through a shell (the command stays an argument vector); the only file
+//! system access a request causes on the server is the check that its
+//! working directory is an existing directory.
+
+#![deny(unsafe_code)]
+
+use std::ffi::{OsStr, OsString};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+mod request;
+mod server;
+mod sys;
+
+pub use request::{InstanceRequest, OpenWindow};
+pub use server::{Incoming, Server};
+
+/// First field of every hello: `HMTYIPC` and a NUL.
+pub const MAGIC: [u8; 8] = *b"HMTYIPC\0";
+
+/// The protocol version this build speaks.
+pub const PROTOCOL_VERSION: u16 = 1;
+
+/// Largest frame body, in bytes.
+pub const MAX_FRAME_BYTES: u32 = 256 * 1024;
+
+/// Most command-line arguments in a request.
+pub const MAX_ARGS: usize = 4096;
+
+/// Largest single argument or path, in bytes.
+pub const MAX_ARG_BYTES: usize = 32 * 1024;
+
+/// Largest profile name, in bytes.
+pub const MAX_PROFILE_BYTES: usize = 256;
+
+/// Largest activation token, in bytes.
+pub const MAX_TOKEN_BYTES: usize = 4096;
+
+/// Most protocol versions in a [`ClientHello`].
+pub const MAX_VERSIONS: usize = 16;
+
+/// Largest application version string in a hello, in bytes.
+pub const MAX_APP_VERSION_BYTES: usize = 64;
+
+/// How long the client waits for the server's hello before it treats the
+/// instance as unresponsive and starts its own process. The server allows
+/// a client the same time for each of its frames.
+pub const HELLO_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// The server answers every request within this time (spec 10.4) or sends
+/// [`Response::Failed`]; opening the window continues asynchronously.
+pub const REPLY_TIMEOUT: Duration = Duration::from_millis(100);
+
+/// How long the client waits for the [`Response`] after sending its
+/// request (the server's [`REPLY_TIMEOUT`] plus scheduling slack).
+pub const RESPONSE_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// The client's first frame.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientHello {
+    /// [`MAGIC`].
+    pub magic: [u8; 8],
+    /// Versions the client speaks, lowest first.
+    pub versions: Vec<u16>,
+    /// The client's application version (`CARGO_PKG_VERSION`).
+    pub app_version: String,
+}
+
+/// The server's answer to [`ClientHello`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ServerHello {
+    /// Go ahead with this version.
+    Accept {
+        /// Chosen protocol version.
+        version: u16,
+        /// The server's application version.
+        app_version: String,
+        /// The server's process id (Windows: for `AllowSetForegroundWindow`).
+        pid: u32,
+    },
+    /// No common version, or different application builds.
+    Incompatible,
+}
+
+/// Bytes of an OS string: UTF-8 on Unix (lossless `OsStr` bytes), UTF-16
+/// code units encoded as little-endian bytes on Windows (lossless
+/// `encode_wide`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OsBytes(pub Vec<u8>);
+
+/// What the second launch wants.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Request {
+    /// Open a window (or a tab, per `as_tab` or `instance.open`).
+    Open(OpenRequest),
+    /// Only bring the most recent window to the front.
+    Activate {
+        /// Activation token (see [`OpenRequest::activation_token`]).
+        activation_token: Option<String>,
+    },
+}
+
+/// A window or tab to open.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenRequest {
+    /// `-e` command line; empty uses the profile's program.
+    pub command: Vec<OsBytes>,
+    /// `--working-directory`, else the launching process's current
+    /// directory (absolute).
+    pub working_directory: Option<OsBytes>,
+    /// `--profile NAME`.
+    pub profile: Option<String>,
+    /// `--tab` given; `None` follows `instance.open`.
+    pub as_tab: Option<bool>,
+    /// `XDG_ACTIVATION_TOKEN` (Wayland) or `DESKTOP_STARTUP_ID` (X11) from
+    /// the client's environment, so the compositor lets the window take
+    /// focus. Never any other environment variable.
+    pub activation_token: Option<String>,
+}
+
+/// The server's answer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Response {
+    /// Opened (or activated).
+    Done,
+    /// Refused or failed, with a message the client prints.
+    Failed(String),
+}
+
+/// Why IPC failed. Every failure except `Incompatible` from a reachable
+/// server makes the client start its own process.
+#[derive(Debug)]
+pub enum IpcError {
+    /// No instance is listening.
+    NoInstance,
+    /// The endpoint exists but the server did not answer in time.
+    Unresponsive,
+    /// The endpoint's owner is not this user, or its directory is not
+    /// private (never connected to; logged).
+    Untrusted(String),
+    /// A frame broke a cap or did not decode.
+    Protocol(String),
+    /// Different protocol or application versions.
+    Incompatible,
+    /// I/O.
+    Io(std::io::Error),
+    /// No single-instance mode here: unsupported platform, no
+    /// `XDG_RUNTIME_DIR`, or a runtime directory that is not private.
+    Unsupported,
+    /// [`Listener::bind`]: another instance holds the endpoint (it may be
+    /// starting, running or stopped); connect to it instead.
+    InstanceRunning,
+}
+
+impl std::fmt::Display for IpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoInstance => f.write_str("no running instance"),
+            Self::Unresponsive => f.write_str("the running instance did not answer"),
+            Self::Untrusted(m) => write!(f, "refusing an endpoint not owned by this user: {m}"),
+            Self::Protocol(m) => write!(f, "protocol error: {m}"),
+            Self::Incompatible => f.write_str("the running instance is a different version"),
+            Self::Io(e) => write!(f, "{e}"),
+            Self::Unsupported => f.write_str("single-instance IPC is not available"),
+            Self::InstanceRunning => f.write_str("another instance holds the endpoint"),
+        }
+    }
+}
+
+impl std::error::Error for IpcError {}
+
+impl From<std::io::Error> for IpcError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
+
+impl IpcError {
+    /// A read or write timeout, or the peer closing early, while talking
+    /// to a server: the client treats it as unresponsive.
+    fn for_client(self) -> Self {
+        use std::io::ErrorKind as K;
+        match self {
+            Self::Io(e) if matches!(e.kind(), K::WouldBlock | K::TimedOut) => Self::Unresponsive,
+            Self::Io(e) if e.kind() == K::UnexpectedEof => {
+                Self::Protocol("the instance closed the connection".into())
+            }
+            other => other,
+        }
+    }
+}
+
+/// Writes one frame.
+pub fn write_frame<T: Serialize>(w: &mut impl Write, msg: &T) -> Result<(), IpcError> {
+    let body = postcard::to_stdvec(msg).map_err(|e| IpcError::Protocol(e.to_string()))?;
+    let n = u32::try_from(body.len())
+        .ok()
+        .filter(|n| (1..=MAX_FRAME_BYTES).contains(n))
+        .ok_or_else(|| IpcError::Protocol("frame too large".into()))?;
+    // One write, so a frame is never split across two segments by us.
+    let mut frame = Vec::with_capacity(4 + body.len());
+    frame.extend_from_slice(&n.to_le_bytes());
+    frame.extend_from_slice(&body);
+    w.write_all(&frame)?;
+    w.flush()?;
+    Ok(())
+}
+
+/// Reads one frame (the caller bounds the time: a read timeout or a
+/// deadline on the stream). The body must decode exactly: trailing bytes
+/// are a protocol error.
+pub fn read_frame<T: for<'de> Deserialize<'de>>(r: &mut impl Read) -> Result<T, IpcError> {
+    let mut len = [0u8; 4];
+    r.read_exact(&mut len)?;
+    let n = u32::from_le_bytes(len);
+    if !(1..=MAX_FRAME_BYTES).contains(&n) {
+        return Err(IpcError::Protocol(format!("frame length {n}")));
+    }
+    let mut body = vec![0u8; n as usize];
+    r.read_exact(&mut body)?;
+    decode_body(&body)
+}
+
+fn decode_body<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<T, IpcError> {
+    match postcard::take_from_bytes(body) {
+        Ok((value, [])) => Ok(value),
+        Ok((_, rest)) => Err(IpcError::Protocol(format!(
+            "{} trailing bytes in a frame",
+            rest.len()
+        ))),
+        Err(e) => Err(IpcError::Protocol(e.to_string())),
+    }
+}
+
+impl ClientHello {
+    /// This build's hello.
+    pub fn current(app_version: &str) -> Self {
+        Self {
+            magic: MAGIC,
+            versions: vec![PROTOCOL_VERSION],
+            app_version: app_version.to_owned(),
+        }
+    }
+
+    /// Checks the magic and the caps (server side).
+    pub fn check(&self) -> Result<(), IpcError> {
+        if self.magic != MAGIC {
+            return Err(IpcError::Protocol("bad magic".into()));
+        }
+        if self.versions.is_empty()
+            || self.versions.len() > MAX_VERSIONS
+            || self.app_version.len() > MAX_APP_VERSION_BYTES
+        {
+            return Err(IpcError::Protocol("hello over a size cap".into()));
+        }
+        Ok(())
+    }
+}
+
+impl OpenRequest {
+    /// Checks every cap (both sides: the client before sending, the server
+    /// before acting).
+    pub fn check(&self) -> Result<(), IpcError> {
+        let too_long = |b: &OsBytes| b.0.len() > MAX_ARG_BYTES;
+        if self.command.len() > MAX_ARGS
+            || self.command.iter().any(too_long)
+            || self.working_directory.as_ref().is_some_and(too_long)
+            || self
+                .profile
+                .as_ref()
+                .is_some_and(|p| p.len() > MAX_PROFILE_BYTES)
+            || self
+                .activation_token
+                .as_ref()
+                .is_some_and(|t| t.len() > MAX_TOKEN_BYTES)
+        {
+            return Err(IpcError::Protocol("request over a size cap".into()));
+        }
+        Ok(())
+    }
+}
+
+impl OsBytes {
+    /// The wire form of an OS string (lossless on both platforms).
+    pub fn from_os_str(s: &OsStr) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            Self(s.as_bytes().to_vec())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt as _;
+            Self(s.encode_wide().flat_map(u16::to_le_bytes).collect())
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Self(s.to_string_lossy().into_owned().into_bytes())
+        }
+    }
+
+    /// Back to an OS string. `None` for bytes no OS string of this
+    /// platform has: an odd length on Windows. Interior NULs are rejected
+    /// by request validation, not here.
+    pub fn to_os_string(&self) -> Option<OsString> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt as _;
+            Some(OsString::from_vec(self.0.clone()))
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt as _;
+            if !self.0.len().is_multiple_of(2) {
+                return None;
+            }
+            let wide: Vec<u16> = self
+                .0
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
+                .collect();
+            Some(OsString::from_wide(&wide))
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            String::from_utf8(self.0.clone()).ok().map(OsString::from)
+        }
+    }
+}
+
+/// 16 hex digits of the 64-bit FNV-1a hash of a display name (spec 10.2:
+/// two desktop sessions of the same user do not share an instance).
+pub fn display_key(display: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in display {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// Where the endpoint lives for this user and desktop session (spec
+/// section 10.2): Linux `$XDG_RUNTIME_DIR/<DIR_NAME>/instance-<key>.sock`,
+/// where `<key>` is [`display_key`] of `WAYLAND_DISPLAY`, else `DISPLAY`;
+/// Windows `\\.\pipe\<DIR_NAME>-instance-<user SID>-<session id>`.
+///
+/// [`IpcError::Unsupported`] without an absolute `XDG_RUNTIME_DIR` (no
+/// `/tmp` fallback) and on other platforms.
+pub fn endpoint() -> Result<PathBuf, IpcError> {
+    endpoint_from(&|k| std::env::var_os(k))
+}
+
+/// [`endpoint`] with an explicit environment lookup (tests; Linux only
+/// reads `XDG_RUNTIME_DIR`, `WAYLAND_DISPLAY` and `DISPLAY`; Windows reads
+/// nothing from it).
+pub fn endpoint_from(env: &dyn Fn(&str) -> Option<OsString>) -> Result<PathBuf, IpcError> {
+    sys::endpoint_from(env)
+}
+
+/// The activation token for the window the server opens: Wayland's
+/// `XDG_ACTIVATION_TOKEN`, else X11's `DESKTOP_STARTUP_ID`, when present,
+/// at most [`MAX_TOKEN_BYTES`] and free of control characters. No other
+/// variable of the client's environment is ever sent.
+pub fn activation_token_from_env() -> Option<String> {
+    activation_token_from(&|k| std::env::var_os(k))
+}
+
+/// [`activation_token_from_env`] with an explicit lookup (tests).
+pub fn activation_token_from(env: &dyn Fn(&str) -> Option<OsString>) -> Option<String> {
+    ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"]
+        .iter()
+        .filter_map(|k| env(k))
+        .filter_map(|v| v.into_string().ok())
+        .find(|v| request::token_is_valid(v))
+}
+
+/// The server side: bound early (before the toolkit starts, so a second
+/// launch during start-up queues instead of racing), accepted on its own
+/// thread after the first frame ([`Listener::serve`]). Dropping it before
+/// `serve` removes the endpoint.
+#[derive(Debug)]
+pub struct Listener {
+    sys: sys::SysListener,
+    endpoint: PathBuf,
+}
+
+impl Listener {
+    /// Binds [`endpoint`].
+    ///
+    /// Linux: creates `$XDG_RUNTIME_DIR/<DIR_NAME>` with mode 0700 and
+    /// refuses ([`IpcError::Untrusted`]) unless it is a real directory
+    /// owned by this user with no group or other permissions; takes an
+    /// exclusive `flock` on `instance-<key>.lock` next to the socket for
+    /// the server's lifetime (held: [`IpcError::InstanceRunning`]), so two
+    /// launches racing at start-up end with one server; removes a socket
+    /// left by a crashed instance only after a connect to it was refused.
+    ///
+    /// Windows: creates the first instance of the pipe with
+    /// `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS` and a
+    /// DACL granting the user's SID only; an existing pipe of that name is
+    /// [`IpcError::InstanceRunning`].
+    pub fn bind() -> Result<Self, IpcError> {
+        Self::bind_at(&endpoint()?)
+    }
+
+    /// [`Listener::bind`] at an explicit endpoint (tests).
+    pub fn bind_at(endpoint: &Path) -> Result<Self, IpcError> {
+        Ok(Self {
+            sys: sys::SysListener::bind(endpoint)?,
+            endpoint: endpoint.to_path_buf(),
+        })
+    }
+
+    /// The endpoint this listener is bound to.
+    pub fn endpoint(&self) -> &Path {
+        &self.endpoint
+    }
+
+    /// Starts the accept thread. `wake` is called (from that thread) after
+    /// each request is queued; the shell passes a closure around its
+    /// `Waker`, and its UI thread then drains [`Server::try_next`].
+    /// `app_version` is this build's version: clients of another version
+    /// get [`ServerHello::Incompatible`].
+    pub fn serve(
+        self,
+        app_version: &str,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Server, IpcError> {
+        server::Server::start(self.sys, self.endpoint, app_version, Box::new(wake))
+    }
+}
+
+/// The client side: connects to [`endpoint`], says hello, sends `request`,
+/// returns the response.
+///
+/// Errors: [`IpcError::NoInstance`] when nothing listens (become the
+/// instance); [`IpcError::Unsupported`] without single-instance support;
+/// anything else means "start a separate process" (print one warning).
+/// Windows: before sending the request, verifies that the pipe's server
+/// runs as this user at this integrity level and calls
+/// `AllowSetForegroundWindow` for it.
+pub fn connect(request: &Request, app_version: &str) -> Result<Response, IpcError> {
+    connect_at(&endpoint()?, request, app_version)
+}
+
+/// [`connect`] at an explicit endpoint (tests).
+pub fn connect_at(
+    endpoint: &Path,
+    request: &Request,
+    app_version: &str,
+) -> Result<Response, IpcError> {
+    if let Request::Open(o) = request {
+        o.check()?;
+    }
+    let start = Instant::now();
+    let mut conn = sys::connect(endpoint, start + HELLO_TIMEOUT)?;
+    conn.set_deadline(start + HELLO_TIMEOUT);
+    let exchange = (|| {
+        write_frame(&mut conn, &ClientHello::current(app_version))?;
+        match read_frame::<ServerHello>(&mut conn)? {
+            ServerHello::Accept {
+                version,
+                app_version: v,
+                pid,
+            } if version == PROTOCOL_VERSION && v == app_version => {
+                conn.server_accepted(pid)?;
+            }
+            ServerHello::Accept { .. } | ServerHello::Incompatible => {
+                return Err(IpcError::Incompatible);
+            }
+        }
+        conn.set_deadline(Instant::now() + RESPONSE_TIMEOUT);
+        write_frame(&mut conn, request)?;
+        let response: Response = read_frame(&mut conn)?;
+        if let Response::Failed(m) = &response
+            && m.len() > MAX_ARG_BYTES
+        {
+            return Err(IpcError::Protocol("failure message over the cap".into()));
+        }
+        Ok(response)
+    })();
+    exchange.map_err(IpcError::for_client)
+}
+
+/// Fuzz entry (spec 10.5 and 21): decodes `data` as the server reads it,
+/// a [`ClientHello`] frame then a [`Request`] frame, and validates both.
+/// Never panics. Not part of the API.
+#[doc(hidden)]
+pub fn fuzz_server_input(data: &[u8]) {
+    let mut r = data;
+    if let Ok(hello) = read_frame::<ClientHello>(&mut r) {
+        let _ = hello.check();
+    }
+    if let Ok(req) = read_frame::<Request>(&mut r) {
+        let _ = request::validate(req);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_round_trip() {
+        let mut buf = Vec::new();
+        let hello = ClientHello::current("0.0.0");
+        write_frame(&mut buf, &hello).unwrap();
+        let req = Request::Open(OpenRequest {
+            command: vec![OsBytes(b"htop".to_vec())],
+            as_tab: Some(true),
+            ..OpenRequest::default()
+        });
+        write_frame(&mut buf, &req).unwrap();
+        let mut r = buf.as_slice();
+        assert_eq!(read_frame::<ClientHello>(&mut r).unwrap(), hello);
+        assert_eq!(read_frame::<Request>(&mut r).unwrap(), req);
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn hostile_frames_are_refused() {
+        let mut big = (MAX_FRAME_BYTES + 1).to_le_bytes().to_vec();
+        big.extend([0; 8]);
+        assert!(matches!(
+            read_frame::<Request>(&mut big.as_slice()),
+            Err(IpcError::Protocol(_))
+        ));
+        let zero = 0u32.to_le_bytes();
+        assert!(matches!(
+            read_frame::<Request>(&mut zero.as_slice()),
+            Err(IpcError::Protocol(_))
+        ));
+        let mut junk = 3u32.to_le_bytes().to_vec();
+        junk.extend([0xff, 0xff, 0xff]);
+        assert!(read_frame::<Request>(&mut junk.as_slice()).is_err());
+        let req = OpenRequest {
+            command: vec![OsBytes(vec![b'a'; MAX_ARG_BYTES + 1])],
+            ..OpenRequest::default()
+        };
+        assert!(req.check().is_err());
+    }
+
+    #[test]
+    fn display_keys_are_stable_and_distinct() {
+        assert_eq!(display_key(b""), "cbf29ce484222325");
+        assert_eq!(display_key(b"a"), "af63dc4c8601ec8c");
+        assert_eq!(display_key(b"wayland-1").len(), 16);
+        assert_ne!(display_key(b"wayland-1"), display_key(b"wayland-0"));
+        assert_ne!(display_key(b":0"), display_key(b":1"));
+    }
+
+    #[test]
+    fn activation_token_only_from_the_two_variables() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| OsString::from(v))
+            }
+        };
+        assert_eq!(
+            activation_token_from(&env(&[
+                ("XDG_ACTIVATION_TOKEN", "wl-123"),
+                ("DESKTOP_STARTUP_ID", "x11")
+            ])),
+            Some("wl-123".into())
+        );
+        assert_eq!(
+            activation_token_from(&env(&[("DESKTOP_STARTUP_ID", "x11_TIME42")])),
+            Some("x11_TIME42".into())
+        );
+        assert_eq!(activation_token_from(&env(&[("HOME", "/root")])), None);
+        // Control characters or an empty value: not sent.
+        assert_eq!(
+            activation_token_from(&env(&[("XDG_ACTIVATION_TOKEN", "a\nb")])),
+            None
+        );
+        assert_eq!(
+            activation_token_from(&env(&[("XDG_ACTIVATION_TOKEN", "")])),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn os_bytes_round_trip_non_utf8() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let s = OsStr::from_bytes(b"caf\xe9");
+        assert_eq!(OsBytes::from_os_str(s).to_os_string().unwrap(), s);
+    }
+}

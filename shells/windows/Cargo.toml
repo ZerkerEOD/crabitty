@@ -11,6 +11,10 @@ publish.workspace = true
 [dependencies]
 hermitty-brand = { version = "0.0.0", path = "../../crates/brand" }
 hermitty-core = { version = "0.0.0", path = "../../crates/core" }
+# Phase 3: config types the shell reads (backdrop, instance mode, settings
+# values) and the single-instance server it serves (daily-driver spec 10).
+hermitty-config = { version = "0.0.0", path = "../../crates/config" }
+hermitty-ipc = { version = "0.0.0", path = "../../crates/ipc" }
 # `Scale` for `SurfaceSize` (core does not re-export it; see the WP-W report).
 hermitty-text = { version = "0.0.0", path = "../../crates/text" }
 
@@ -29,37 +33,53 @@ hermitty-text = { version = "0.0.0", path = "../../crates/text" }
 # - UI_WindowsAndMessaging: window class, messages, timers, cursors, MessageBoxW.
 # - System_Console, Storage_FileSystem, Security: AttachConsole and CONOUT$
 #   for --version/--help in GUI-subsystem release builds.
+# Phase 3 (daily-driver spec 18 lists these):
+# - Win32_UI_Controls: TASKDIALOGCONFIG (TaskDialogIndirect is resolved at
+#   run time, see sys/dialogs.rs), common-control classes, InitCommonControlsEx.
+# - Win32_UI_Shell, Win32_UI_Shell_Common: ShellExecuteExW,
+#   SHOpenFolderAndSelectItems, ILCreateFromPathW, ITaskbarList3,
+#   IFileOpenDialog, SetCurrentProcessExplicitAppUserModelID.
+# - Win32_System_Com: CoInitializeEx, CoCreateInstance, CoTaskMemFree.
+# - Win32_System_Registry: AppsUseLightTheme, CurrentBuildNumber, the HKCU
+#   AUMID registration.
+# - UI_Notifications, Data_Xml_Dom, Foundation: WinRT toasts (spec 11.4).
+# - Win32_Graphics_Imaging: WIC decoding of the About animation.
 [target.'cfg(windows)'.dependencies]
-# `ExitStatus` in `Host::close` and `WinSize` in the spawn-failure pane
-# (seams in src/win/startup.rs until the core re-exports them).
-hermitty-pty = { version = "0.0.0", path = "../../crates/pty" }
 hermitty-render-wgpu = { version = "0.0.0", path = "../../crates/render-wgpu" }
-# The engine for the spawn-failure pane (seam in src/win/startup.rs).
-hermitty-vt-core = { version = "0.0.0", path = "../../crates/vt-core" }
 windows = { workspace = true, features = [
+  "Data_Xml_Dom",
+  "Foundation",
+  "UI_Notifications",
   "Win32_Foundation",
   "Win32_Graphics_DirectComposition",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
+  "Win32_Graphics_Imaging",
   "Win32_Security",
   "Win32_Storage_FileSystem",
   "Win32_System_Console",
+  "Win32_System_Com",
   "Win32_System_DataExchange",
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
   "Win32_System_Ole",
   "Win32_System_Performance",
+  "Win32_System_Registry",
+  "Win32_UI_Controls",
   "Win32_UI_HiDpi",
   "Win32_UI_Input_Ime",
   "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
   "Win32_UI_WindowsAndMessaging",
 ] }
 
 # The headless end-to-end test (tests/e2e.rs, Windows only): the generated
-# test fonts and the engine/config types it builds windows from.
+# test fonts, the engine types and the PTY types it builds windows from.
 [target.'cfg(windows)'.dev-dependencies]
-hermitty-config = { version = "0.0.0", path = "../../crates/config" }
 hermitty-text = { version = "0.0.0", path = "../../crates/text", features = ["test-fonts"] }
+hermitty-pty = { version = "0.0.0", path = "../../crates/pty" }
+hermitty-vt-core = { version = "0.0.0", path = "../../crates/vt-core" }
 
 [lints]
 workspace = true

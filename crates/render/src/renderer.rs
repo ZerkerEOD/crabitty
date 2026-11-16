@@ -1,10 +1,11 @@
 //! The renderer core.
 
+use std::ops::Range;
 use std::time::Instant;
 
 use hermitty_text::{CellMetrics, FontSystem, ShapedGlyph};
 use hermitty_vt_core::Terminal;
-use hermitty_vt_core::grid::{LineAttr, Underline};
+use hermitty_vt_core::grid::{LineAttr, Rgb, Underline};
 use hermitty_vt_core::term::CursorShape;
 use hermitty_vt_core::{Size, unicode};
 
@@ -12,10 +13,11 @@ use crate::atlas::Atlas;
 use crate::build::{GlyphCache, Layout, RowCache, RowInstances, build_row, shape};
 use crate::capture::{Cluster, RowContent};
 use crate::color::{BG_DEFAULT, Colors, Paint, opaque, premul};
+use crate::view::HighlightColors;
 use crate::{
-    AtlasPageDesc, AtlasUpload, BackendCaps, Frame, GlyphInstance, GlyphSource, GridGeometry, Pass,
-    Preedit, RectInstance, RectKind, RenderOptions, Span, SurfaceSize, SyncDecision, SyncGate,
-    ViewInput,
+    AtlasPageDesc, AtlasUpload, BackendCaps, ChromeItem, Frame, GlyphInstance, GlyphSource,
+    GridGeometry, Highlight, Pass, Preedit, RectInstance, RectKind, RenderOptions, SceneView, Span,
+    SurfaceSize, SyncDecision, SyncGate, ViewInput, ViewKey, Viewport,
 };
 
 /// What [`Renderer::capture`] found.
@@ -63,6 +65,7 @@ struct CursorSnap {
 struct ViewState {
     scroll_back: u32,
     selection: Vec<Span>,
+    highlights: Vec<Highlight>,
     preedit: Option<Preedit>,
     banner: Option<String>,
     focused: bool,
@@ -78,6 +81,43 @@ struct VisRow {
     slot: Option<(usize, u64)>,
 }
 
+/// Everything the renderer keeps per terminal view (one pane): the captured
+/// rows, cursor, colours and view inputs, and the pane's sync gate. The
+/// caches behind the rows are shared by all views of a renderer.
+#[derive(Debug)]
+struct ViewSlot {
+    sync: SyncGate,
+    rows: Vec<VisRow>,
+    size: Size,
+    colors: Colors,
+    cursor: Option<CursorSnap>,
+    view: ViewState,
+    ambiguous_wide: bool,
+    recapture_all: bool,
+}
+
+impl ViewSlot {
+    fn new() -> Self {
+        Self {
+            sync: SyncGate::default(),
+            rows: Vec::new(),
+            size: Size::new(0, 0),
+            colors: Colors::default(),
+            cursor: None,
+            view: ViewState {
+                focused: true,
+                blink_on: true,
+                ..ViewState::default()
+            },
+            ambiguous_wide: false,
+            recapture_all: true,
+        }
+    }
+}
+
+/// Index ranges of one overlay pass in the renderer's overlay buffers.
+type PassRanges = [Range<usize>; 3];
+
 /// A frame built by [`Renderer::prepare_frame`]. It owns the small
 /// per-frame tables (upload list, passes) and borrows the instance arrays
 /// from the renderer; [`PreparedFrame::frame`] gives the backend its view.
@@ -88,7 +128,7 @@ pub struct PreparedFrame<'a> {
     reset_atlas: bool,
     new_pages: &'a [AtlasPageDesc],
     uploads: Vec<AtlasUpload<'a>>,
-    passes: [Pass<'a>; 2],
+    passes: Vec<Pass<'a>>,
 }
 
 impl PreparedFrame<'_> {
@@ -120,22 +160,22 @@ impl PreparedFrame<'_> {
 ///
 /// The shell then hands the frame to its [`Backend`](crate::Backend).
 ///
+/// Several panes of one window share one renderer (daily-driver spec 3.4):
+/// [`Renderer::capture_view`] and [`Renderer::prepare_scene`] keep one view
+/// state per [`ViewKey`] and one font system, glyph cache, row cache and
+/// atlas for all of them. The Phase 2 calls are the [`ViewKey::PRIMARY`]
+/// view filling the surface.
+///
 /// The type parameter is the font source; the product uses
 /// [`FontSystem`], tests use a fake ([`GlyphSource`]).
 #[derive(Debug)]
 pub struct Renderer<F: GlyphSource = FontSystem> {
     fonts: F,
     options: RenderOptions,
+    highlight_colors: HighlightColors,
     geometry: GridGeometry,
-    sync: SyncGate,
-    // Captured state.
-    rows: Vec<VisRow>,
-    size: Size,
-    colors: Colors,
-    cursor: Option<CursorSnap>,
-    view: ViewState,
-    ambiguous_wide: bool,
-    recapture_all: bool,
+    // Captured state, per view, in first-capture order.
+    views: Vec<(ViewKey, ViewSlot)>,
     need: Vec<bool>,
     // Prepare state.
     row_cache: RowCache,
@@ -145,13 +185,14 @@ pub struct Renderer<F: GlyphSource = FontSystem> {
     gpu_lost: bool,
     shaped: Vec<ShapedGlyph>,
     overlay_inst: RowInstances,
-    // Frame buffers.
+    // Frame buffers: the grid pass, then every overlay pass.
     below: Vec<RectInstance>,
     glyphs: Vec<GlyphInstance>,
     above: Vec<RectInstance>,
     o_below: Vec<RectInstance>,
     o_glyphs: Vec<GlyphInstance>,
     o_above: Vec<RectInstance>,
+    o_passes: Vec<PassRanges>,
     stats: RenderStats,
 }
 
@@ -163,19 +204,9 @@ impl<F: GlyphSource> Renderer<F> {
         Self {
             fonts,
             options,
+            highlight_colors: HighlightColors::default(),
             geometry,
-            sync: SyncGate::default(),
-            rows: Vec::new(),
-            size: Size::new(0, 0),
-            colors: Colors::default(),
-            cursor: None,
-            view: ViewState {
-                focused: true,
-                blink_on: true,
-                ..ViewState::default()
-            },
-            ambiguous_wide: false,
-            recapture_all: true,
+            views: Vec::new(),
             need: Vec::new(),
             row_cache: RowCache::default(),
             glyph_cache: GlyphCache::default(),
@@ -190,6 +221,7 @@ impl<F: GlyphSource> Renderer<F> {
             o_below: Vec::new(),
             o_glyphs: Vec::new(),
             o_above: Vec::new(),
+            o_passes: Vec::new(),
             stats: RenderStats::default(),
         }
     }
@@ -218,8 +250,23 @@ impl<F: GlyphSource> Renderer<F> {
     /// is captured again on the next capture.
     pub fn set_options(&mut self, options: RenderOptions) -> GridGeometry {
         self.options = options;
-        self.recapture_all = true;
+        self.recapture_all();
         self.relayout(self.geometry.surface)
+    }
+
+    /// Applies the search highlight colours (live apply scope). Every view
+    /// is captured again on its next capture.
+    pub fn set_highlight_colors(&mut self, colors: HighlightColors) {
+        if colors != self.highlight_colors {
+            self.highlight_colors = colors;
+            self.recapture_all();
+        }
+    }
+
+    fn recapture_all(&mut self) {
+        for (_, v) in &mut self.views {
+            v.recapture_all = true;
+        }
     }
 
     /// The surface changed size or scale. Returns the new layout; the
@@ -246,34 +293,59 @@ impl<F: GlyphSource> Renderer<F> {
         view: &ViewInput<'_>,
         now: Instant,
     ) -> CaptureOutcome {
-        if let SyncDecision::Hold { until } = self.sync.decide(term.synchronized_output(), now) {
+        self.capture_key(ViewKey::PRIMARY, term, view, now)
+    }
+
+    fn slot_index(&self, key: ViewKey) -> Option<usize> {
+        self.views.iter().position(|(k, _)| *k == key)
+    }
+
+    /// Captures the view `key`, creating its state on first use.
+    pub(crate) fn capture_key(
+        &mut self,
+        key: ViewKey,
+        term: &mut Terminal,
+        view: &ViewInput<'_>,
+        now: Instant,
+    ) -> CaptureOutcome {
+        let i = match self.slot_index(key) {
+            Some(i) => i,
+            None => {
+                self.views.push((key, ViewSlot::new()));
+                self.views.len() - 1
+            }
+        };
+        let slot = &mut self.views[i].1;
+        if let SyncDecision::Hold { until } = slot.sync.decide(term.synchronized_output(), now) {
             return CaptureOutcome {
                 changed: false,
                 held_by_sync: true,
                 wake_at: Some(until),
             };
         }
-        self.stats.rows_captured = 0;
+        let options = &self.options;
+        let need = &mut self.need;
+        let stats = &mut self.stats;
+        stats.rows_captured = 0;
         let size = term.size();
         let colors = Colors::from_terminal(term);
-        self.ambiguous_wide = term.config().ambiguous_wide;
+        slot.ambiguous_wide = term.config().ambiguous_wide;
         let grid = term.grid();
         let hist = grid.history_len();
         let sb = (view.scroll_back as usize).min(hist);
         let damage = term.damage();
         let any_damage = damage.is_full() || damage.rows().next().is_some();
         let nrows = usize::from(size.rows);
-        let mut all = self.recapture_all
-            || size != self.size
-            || colors != self.colors
-            || sb as u32 != self.view.scroll_back
+        let mut all = slot.recapture_all
+            || size != slot.size
+            || colors != slot.colors
+            || sb as u32 != slot.view.scroll_back
             || damage.is_full()
             || (sb > 0 && any_damage);
-        if self.rows.len() != nrows {
-            self.rows.resize_with(nrows, VisRow::default);
+        if slot.rows.len() != nrows {
+            slot.rows.resize_with(nrows, VisRow::default);
             all = true;
         }
-        self.row_cache.set_capacity(nrows);
 
         let tc = term.cursor();
         let vrow = usize::from(tc.row) + sb;
@@ -283,44 +355,60 @@ impl<F: GlyphSource> Renderer<F> {
             shape: if tc.shape_chosen {
                 tc.shape
             } else {
-                self.options.cursor_shape
+                options.cursor_shape
             },
             visible: tc.visible,
         };
 
-        self.need.clear();
-        self.need.resize(nrows, all);
+        need.clear();
+        need.resize(nrows, all);
         if !all {
             for r in damage.rows() {
-                if let Some(n) = self.need.get_mut(usize::from(r)) {
+                if let Some(n) = need.get_mut(usize::from(r)) {
                     *n = true;
                 }
             }
-            // Rows whose selection changed.
-            for s in self.view.selection.iter().chain(view.selection) {
-                let r = usize::from(s.row);
-                if r < nrows && !self.need[r] {
-                    let old = self.view.selection.iter().filter(|x| x.row == s.row);
-                    let new = view.selection.iter().filter(|x| x.row == s.row);
-                    if !old.eq(new) {
-                        self.need[r] = true;
+            // Rows whose selection or highlights changed.
+            let rows = slot
+                .view
+                .selection
+                .iter()
+                .chain(view.selection)
+                .map(|s| s.row)
+                .chain(
+                    slot.view
+                        .highlights
+                        .iter()
+                        .chain(view.highlights)
+                        .map(|h| h.span.row),
+                );
+            for row in rows {
+                let r = usize::from(row);
+                if r < nrows && !need[r] {
+                    let old = slot.view.selection.iter().filter(|x| x.row == row);
+                    let new = view.selection.iter().filter(|x| x.row == row);
+                    let old_h = slot.view.highlights.iter().filter(|x| x.span.row == row);
+                    let new_h = view.highlights.iter().filter(|x| x.span.row == row);
+                    if !old.eq(new) || !old_h.eq(new_h) {
+                        need[r] = true;
                     }
                 }
             }
             // The cursor column is part of the row key.
-            let old = self.cursor.and_then(|c| c.vrow.map(|r| (r, c.col)));
+            let old = slot.cursor.and_then(|c| c.vrow.map(|r| (r, c.col)));
             let new = cursor.vrow.map(|r| (r, cursor.col));
             if old != new {
                 for (r, _) in [old, new].into_iter().flatten() {
-                    if let Some(n) = self.need.get_mut(usize::from(r)) {
+                    if let Some(n) = need.get_mut(usize::from(r)) {
                         *n = true;
                     }
                 }
             }
         }
         let mut sel: Vec<Span> = Vec::new();
-        for (r, row) in self.rows.iter_mut().enumerate() {
-            if !self.need[r] {
+        let mut marks: Vec<Highlight> = Vec::new();
+        for (r, row) in slot.rows.iter_mut().enumerate() {
+            if !need[r] {
                 continue;
             }
             let src = if r < sb {
@@ -330,55 +418,58 @@ impl<F: GlyphSource> Renderer<F> {
             };
             sel.clear();
             sel.extend(view.selection.iter().filter(|s| usize::from(s.row) == r));
+            marks.clear();
+            marks.extend(
+                view.highlights
+                    .iter()
+                    .filter(|h| usize::from(h.span.row) == r),
+            );
             let cursor_col = (cursor.vrow == Some(r as u16)).then_some(cursor.col);
             match src {
                 Some(src) => row.content.capture(
                     src,
                     &colors,
-                    &self.options,
+                    options,
                     &sel,
+                    &marks,
+                    &self.highlight_colors,
                     cursor_col,
-                    self.ambiguous_wide,
+                    slot.ambiguous_wide,
                 ),
                 None => row.content = RowContent::default(),
             }
             row.dirty = true;
-            self.stats.rows_captured += 1;
+            stats.rows_captured += 1;
         }
         term.clear_damage();
 
-        let new_view = ViewState {
-            scroll_back: sb as u32,
-            selection: Vec::new(),
-            preedit: None,
-            banner: None,
-            focused: view.focused,
-            blink_on: view.cursor_blink_on,
-        };
-        let view_changed = new_view.focused != self.view.focused
-            || new_view.blink_on != self.view.blink_on
-            || self.view.preedit.as_ref() != view.preedit
-            || self.view.banner.as_deref() != view.banner;
-        if self.view.preedit.as_ref() != view.preedit {
-            self.view.preedit = view.preedit.cloned();
+        let v = &mut slot.view;
+        let view_changed = view.focused != v.focused
+            || view.cursor_blink_on != v.blink_on
+            || v.preedit.as_ref() != view.preedit
+            || v.banner.as_deref() != view.banner;
+        if v.preedit.as_ref() != view.preedit {
+            v.preedit = view.preedit.cloned();
         }
-        if self.view.banner.as_deref() != view.banner {
-            self.view.banner = view.banner.map(str::to_owned);
+        if v.banner.as_deref() != view.banner {
+            v.banner = view.banner.map(str::to_owned);
         }
-        self.view.selection.clear();
-        self.view.selection.extend_from_slice(view.selection);
-        self.view.scroll_back = new_view.scroll_back;
-        self.view.focused = new_view.focused;
-        self.view.blink_on = new_view.blink_on;
+        v.selection.clear();
+        v.selection.extend_from_slice(view.selection);
+        v.highlights.clear();
+        v.highlights.extend_from_slice(view.highlights);
+        v.scroll_back = sb as u32;
+        v.focused = view.focused;
+        v.blink_on = view.cursor_blink_on;
 
-        let changed = self.stats.rows_captured > 0
+        let changed = stats.rows_captured > 0
             || view_changed
-            || self.cursor != Some(cursor)
-            || self.recapture_all;
-        self.cursor = Some(cursor);
-        self.colors = colors;
-        self.size = size;
-        self.recapture_all = false;
+            || slot.cursor != Some(cursor)
+            || slot.recapture_all;
+        slot.cursor = Some(cursor);
+        slot.colors = colors;
+        slot.size = size;
+        slot.recapture_all = false;
         CaptureOutcome {
             changed,
             held_by_sync: false,
@@ -393,9 +484,13 @@ impl<F: GlyphSource> Renderer<F> {
     /// Kept so existing callers compile until they switch.
     pub fn prepare(&mut self, caps: BackendCaps) -> Frame<'_> {
         let _ = caps;
+        let bg = self.slot_index(ViewKey::PRIMARY).map_or_else(
+            || Colors::default().screen_bg(),
+            |i| self.views[i].1.colors.screen_bg(),
+        );
         Frame {
             size: [self.geometry.surface.width, self.geometry.surface.height],
-            clear: self.clear_color(),
+            clear: premul(bg, self.opacity_alpha()),
             reset_atlas: false,
             new_pages: &[],
             uploads: &[],
@@ -403,16 +498,14 @@ impl<F: GlyphSource> Renderer<F> {
         }
     }
 
-    fn clear_color(&self) -> [u8; 4] {
-        let a = (self.options.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
-        premul(self.colors.screen_bg(), a)
+    fn opacity_alpha(&self) -> u8 {
+        (self.options.opacity.clamp(0.0, 1.0) * 255.0).round() as u8
     }
 
-    fn layout(&self) -> Layout {
+    fn layout(&self, cols: u16) -> Layout {
         Layout {
             metrics: self.fonts.metrics(),
-            origin_x: self.geometry.origin.0,
-            cols: self.size.cols,
+            cols,
         }
     }
 
@@ -420,6 +513,37 @@ impl<F: GlyphSource> Renderer<F> {
     /// glyphs and builds the instance arrays. The frame borrows the
     /// renderer's buffers until the backend has drawn it.
     pub fn prepare_frame(&mut self, caps: BackendCaps) -> PreparedFrame<'_> {
+        let s = self.geometry.surface;
+        let view = SceneView {
+            key: ViewKey::PRIMARY,
+            viewport: Viewport {
+                rect: [0, 0, s.width, s.height],
+                padding: self.options.padding,
+            },
+            dim: 0.0,
+        };
+        self.prepare_views(caps, &[view], &[], &[], false)
+    }
+
+    /// Builds one frame from `views` (scene order), the chrome items and
+    /// the overlay items (daily-driver spec 3.4).
+    ///
+    /// Passes: the grid pass (every view's rows and cursor, offset to its
+    /// viewport); then, when there is chrome or a dimmed view, the chrome
+    /// passes (dims, then the items in order); then one pass with every
+    /// view's banner and IME pre-edit; then the overlay passes. Items are
+    /// drawn in list order: a rectangle that follows text or an icon starts
+    /// a new pass, so it covers them. With one view, no chrome and no
+    /// overlay this is exactly the Phase 2 frame. `clear_outside_views`:
+    /// see [`Scene::clear_outside_views`](crate::Scene).
+    pub(crate) fn prepare_views(
+        &mut self,
+        caps: BackendCaps,
+        views: &[SceneView],
+        chrome: &[ChromeItem],
+        overlay: &[ChromeItem],
+        clear_outside_views: bool,
+    ) -> PreparedFrame<'_> {
         self.stats.row_cache_hits = 0;
         self.stats.row_cache_misses = 0;
         self.stats.atlas_resets = 0;
@@ -428,11 +552,7 @@ impl<F: GlyphSource> Renderer<F> {
         let generation = self.fonts.generation();
         if generation != self.font_generation {
             self.font_generation = generation;
-            self.row_cache.clear();
-            for r in &mut self.rows {
-                r.dirty = true;
-                r.slot = None;
-            }
+            self.invalidate_rows();
             self.glyph_cache.clear();
             self.atlas.reset();
             self.stats.atlas_resets += 1;
@@ -443,10 +563,16 @@ impl<F: GlyphSource> Renderer<F> {
             self.atlas.reset();
             self.stats.atlas_resets += 1;
         }
-        self.lookup_rows();
-        let layout = self.layout();
+        // The views to draw: (slot index, scene view).
+        let order: Vec<(usize, SceneView)> = views
+            .iter()
+            .filter_map(|v| self.slot_index(v.key).map(|i| (i, *v)))
+            .collect();
+        let visible_rows = order.iter().map(|(i, _)| self.views[*i].1.rows.len()).sum();
+        self.row_cache.set_capacity(visible_rows);
+        self.lookup_rows(&order);
         for attempt in 0..2 {
-            match self.build_rows(&layout, attempt == 1) {
+            match self.build_rows(&order, attempt == 1) {
                 Ok(()) => break,
                 Err(crate::build::AtlasFull) => {
                     self.glyph_cache.clear();
@@ -455,8 +581,36 @@ impl<F: GlyphSource> Renderer<F> {
                 }
             }
         }
-        self.assemble();
-        self.build_overlay(&layout);
+        let clear = self.assemble(&order, clear_outside_views);
+        self.o_below.clear();
+        self.o_glyphs.clear();
+        self.o_above.clear();
+        self.o_passes.clear();
+        if !chrome.is_empty() || order.iter().any(|(_, v)| v.dim > 0.0) {
+            let mut start = self.pass_start();
+            for (i, v) in &order {
+                if v.dim > 0.0 {
+                    let a = (v.dim.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    let [x, y, w, h] = v.viewport.rect.map(|c| c as f32);
+                    self.o_below.push(solid(
+                        [x, y, w, h],
+                        premul(self.views[*i].1.colors.screen_bg(), a),
+                    ));
+                }
+            }
+            self.draw_items(chrome, &mut start);
+            self.close_pass(&mut start);
+        }
+        let mut start = self.pass_start();
+        for (i, v) in &order {
+            self.build_view_overlay(*i, self.origin_of(v.viewport));
+        }
+        self.close_pass(&mut start);
+        if !overlay.is_empty() {
+            let mut start = self.pass_start();
+            self.draw_items(overlay, &mut start);
+            self.close_pass(&mut start);
+        }
         self.stats.glyphs_rasterized = self.glyph_cache.rasterized;
 
         let reset_atlas = std::mem::take(&mut self.atlas.reset_pending);
@@ -471,65 +625,77 @@ impl<F: GlyphSource> Renderer<F> {
                 data: &staging[u.data.clone()],
             })
             .collect();
+        let mut passes = Vec::with_capacity(1 + self.o_passes.len());
+        passes.push(Pass {
+            below: &self.below,
+            glyphs: &self.glyphs,
+            above: &self.above,
+        });
+        for [b, g, a] in &self.o_passes {
+            passes.push(Pass {
+                below: &self.o_below[b.clone()],
+                glyphs: &self.o_glyphs[g.clone()],
+                above: &self.o_above[a.clone()],
+            });
+        }
         PreparedFrame {
             size: [self.geometry.surface.width, self.geometry.surface.height],
-            clear: self.clear_color(),
+            clear,
             reset_atlas,
             new_pages: &self.atlas.new_pages,
             uploads,
-            passes: [
-                Pass {
-                    below: &self.below,
-                    glyphs: &self.glyphs,
-                    above: &self.above,
-                },
-                Pass {
-                    below: &self.o_below,
-                    glyphs: &self.o_glyphs,
-                    above: &self.o_above,
-                },
-            ],
+            passes,
         }
     }
 
-    /// Finds every captured row in the row cache, shaping misses.
-    fn lookup_rows(&mut self) {
+    /// Where `viewport`'s grid starts on the surface.
+    fn origin_of(&self, viewport: Viewport) -> (u32, u32) {
+        GridGeometry::compute_in(self.geometry.surface, viewport, &self.fonts.metrics()).origin
+    }
+
+    /// Finds every captured row of the drawn views in the row cache,
+    /// shaping misses.
+    fn lookup_rows(&mut self, order: &[(usize, SceneView)]) {
         self.row_cache.tick();
         // Touch rows that keep their entry first, so evictions below never
         // take an entry still on screen.
-        for r in &mut self.rows {
-            if r.dirty {
-                continue;
-            }
-            match r.slot {
-                Some((i, id)) if self.row_cache.entries.get(i).is_some_and(|e| e.id == id) => {
-                    self.row_cache.touch(i);
+        for (i, _) in order {
+            for r in &mut self.views[*i].1.rows {
+                if r.dirty {
+                    continue;
                 }
-                _ => r.dirty = true,
+                match r.slot {
+                    Some((i, id)) if self.row_cache.entries.get(i).is_some_and(|e| e.id == id) => {
+                        self.row_cache.touch(i);
+                    }
+                    _ => r.dirty = true,
+                }
             }
         }
-        for r in &mut self.rows {
-            if !r.dirty {
-                continue;
+        for (i, _) in order {
+            for r in &mut self.views[*i].1.rows {
+                if !r.dirty {
+                    continue;
+                }
+                let hash = r.content.hash64();
+                let i = match self.row_cache.find(hash, &r.content) {
+                    Some(i) => {
+                        self.stats.row_cache_hits += 1;
+                        self.row_cache.touch(i);
+                        i
+                    }
+                    None => {
+                        self.stats.row_cache_misses += 1;
+                        let i = self.row_cache.insert(hash, &r.content);
+                        let e = &mut self.row_cache.entries[i];
+                        shape(&e.content, &mut self.fonts, &mut self.shaped);
+                        std::mem::swap(&mut e.shaped, &mut self.shaped);
+                        i
+                    }
+                };
+                r.slot = Some((i, self.row_cache.entries[i].id));
+                r.dirty = false;
             }
-            let hash = r.content.hash64();
-            let i = match self.row_cache.find(hash, &r.content) {
-                Some(i) => {
-                    self.stats.row_cache_hits += 1;
-                    self.row_cache.touch(i);
-                    i
-                }
-                None => {
-                    self.stats.row_cache_misses += 1;
-                    let i = self.row_cache.insert(hash, &r.content);
-                    let e = &mut self.row_cache.entries[i];
-                    shape(&e.content, &mut self.fonts, &mut self.shaped);
-                    std::mem::swap(&mut e.shaped, &mut self.shaped);
-                    i
-                }
-            };
-            r.slot = Some((i, self.row_cache.entries[i].id));
-            r.dirty = false;
         }
     }
 
@@ -537,43 +703,50 @@ impl<F: GlyphSource> Renderer<F> {
     /// stale (new row, atlas reset, layout change).
     fn build_rows(
         &mut self,
-        layout: &Layout,
+        order: &[(usize, SceneView)],
         allow_skip: bool,
     ) -> Result<(), crate::build::AtlasFull> {
-        let epoch_layout = |e: u64| Some((e, *layout));
-        for r in &self.rows {
-            let Some((i, _)) = r.slot else { continue };
-            let e = &mut self.row_cache.entries[i];
-            if e.inst.valid_for == epoch_layout(self.atlas.epoch) {
-                continue;
-            }
-            build_row(
-                &e.content,
-                &e.shaped,
-                layout,
-                &mut self.fonts,
-                &mut self.glyph_cache,
-                &mut self.atlas,
-                allow_skip,
-                &mut e.inst,
-            )?;
-            // A reset during this row invalidates rows built before it.
-            if e.inst.valid_for != epoch_layout(self.atlas.epoch) {
-                return Err(crate::build::AtlasFull);
+        for (vi, _) in order {
+            let slot = &self.views[*vi].1;
+            let layout = Layout {
+                metrics: self.fonts.metrics(),
+                cols: slot.size.cols,
+            };
+            let valid = Some((self.atlas.epoch, layout));
+            for r in &slot.rows {
+                let Some((i, _)) = r.slot else { continue };
+                let e = &mut self.row_cache.entries[i];
+                if e.inst.valid_for == valid {
+                    continue;
+                }
+                build_row(
+                    &e.content,
+                    &e.shaped,
+                    &layout,
+                    &mut self.fonts,
+                    &mut self.glyph_cache,
+                    &mut self.atlas,
+                    allow_skip,
+                    &mut e.inst,
+                )?;
+                // A reset during this row invalidates rows built before it.
+                if e.inst.valid_for != Some((self.atlas.epoch, layout)) {
+                    return Err(crate::build::AtlasFull);
+                }
             }
         }
         Ok(())
     }
 
     /// The cursor's cell span `(col, width)` and paint, if it is drawn.
-    fn cursor_cell(&self) -> Option<(u16, u16, u16, Paint, LineAttr)> {
-        let c = self.cursor?;
+    fn cursor_cell(slot: &ViewSlot) -> Option<(u16, u16, u16, Paint, LineAttr)> {
+        let c = slot.cursor?;
         let vrow = c.vrow?;
-        if !c.visible || self.view.preedit.is_some() || !self.view.blink_on {
+        if !c.visible || slot.view.preedit.is_some() || !slot.view.blink_on {
             return None;
         }
-        let row = &self.rows.get(usize::from(vrow))?.content;
-        let mut col = c.col.min(self.size.cols.saturating_sub(1));
+        let row = &slot.rows.get(usize::from(vrow))?.content;
+        let mut col = c.col.min(slot.size.cols.saturating_sub(1));
         let mut width = 1;
         if let Some(cl) = row
             .clusters
@@ -591,88 +764,127 @@ impl<F: GlyphSource> Renderer<F> {
         Some((vrow, col, width, paint, row.line_attr))
     }
 
-    /// Copies every row's cached instances into the grid pass, offset to
-    /// its row, and adds the cursor.
-    fn assemble(&mut self) {
+    /// Copies every drawn view's cached rows into the grid pass, offset to
+    /// its viewport, and adds its cursor. Returns the clear colour.
+    ///
+    /// Window opacity (spec 16) applies to the default background only.
+    /// When every view has the same default background it is the clear
+    /// colour (the Phase 2 frame). Otherwise views whose background differs
+    /// from the first view's get an opaque rectangle; with opacity below 1
+    /// the clear is transparent and every view draws its own translucent
+    /// background, so nothing is blended twice. `clear_outside` clears
+    /// transparent and gives every view its own background, so the area
+    /// no view covers (a transparent strip) stays transparent.
+    fn assemble(&mut self, order: &[(usize, SceneView)], clear_outside: bool) -> [u8; 4] {
         self.below.clear();
         self.glyphs.clear();
         self.above.clear();
+        let alpha = self.opacity_alpha();
+        let bg0 = order.first().map_or_else(
+            || self.primary_bg(),
+            |(i, _)| self.views[*i].1.colors.screen_bg(),
+        );
+        let uniform = order
+            .iter()
+            .all(|(i, _)| self.views[*i].1.colors.screen_bg() == bg0);
+        let clear = if clear_outside {
+            [0; 4]
+        } else if uniform || alpha == 255 {
+            premul(bg0, alpha)
+        } else {
+            [0; 4]
+        };
         let m = self.fonts.metrics();
         let ch = f32::from(m.cell_height.max(1));
-        let oy = self.geometry.origin.1 as f32;
-        let cursor = self.cursor_cell();
-        let block =
-            cursor.is_some() && self.view.focused && self.cursor_shape() == CursorShape::Block;
-        let text_color =
-            cursor.map(|(_, _, _, p, _)| opaque(self.options.cursor_text.unwrap_or(p.bg)));
-        for (r, row) in self.rows.iter().enumerate() {
-            let Some((i, _)) = row.slot else { continue };
-            let inst = &self.row_cache.entries[i].inst;
-            let dy = oy + r as f32 * ch;
-            let shift = |mut x: RectInstance| {
-                x.rect[1] += dy;
-                x
-            };
-            self.below.extend(inst.below.iter().copied().map(shift));
-            let on_cursor = cursor.filter(|c| block && usize::from(c.0) == r);
-            for (g, &(gc, cells)) in inst.glyphs.iter().zip(&inst.glyph_cols) {
-                let mut g = *g;
-                g.rect[1] += dy;
-                if let (Some((_, cc, cw, _, _)), Some(tc)) = (on_cursor, text_color)
-                    && g.format == 0
-                    && gc < cc + cw
-                    && cc < gc + cells
-                {
-                    g.color = tc;
-                }
-                self.glyphs.push(g);
+        for (vi, sv) in order {
+            let (ox, oy) = self.origin_of(sv.viewport);
+            let slot = &self.views[*vi].1;
+            let bg = slot.colors.screen_bg();
+            if clear_outside || (!uniform && (alpha < 255 || bg != bg0)) {
+                let [x, y, w, h] = sv.viewport.rect.map(|c| c as f32);
+                self.below.push(solid([x, y, w, h], premul(bg, alpha)));
             }
-            self.above.extend(inst.above.iter().copied().map(shift));
-        }
-        if let Some((vrow, col, width, paint, attr)) = cursor {
-            let sx: u32 = if attr == LineAttr::Single { 1 } else { 2 };
-            let cw = u32::from(m.cell_width.max(1)) * sx;
-            let x = (self.geometry.origin.0 + u32::from(col) * cw) as f32;
-            let y = oy + f32::from(vrow) * ch;
-            let w = (u32::from(width) * cw) as f32;
-            let t = f32::from(m.underline_thickness.max(1));
-            let color = opaque(self.colors.cursor.unwrap_or(paint.fg));
-            let solid = |rect: [f32; 4]| RectInstance {
-                rect,
-                color,
-                kind: RectKind::Solid as u32,
-                param: [0.0; 2],
-            };
-            if !self.view.focused {
-                self.above.push(RectInstance {
-                    rect: [x, y, w, ch],
-                    color,
-                    kind: RectKind::Hollow as u32,
-                    param: [t, 0.0],
-                });
-            } else {
-                match self.cursor_shape() {
-                    CursorShape::Block => self.below.push(solid([x, y, w, ch])),
-                    CursorShape::Bar => self.above.push(solid([x, y, t, ch])),
-                    CursorShape::Underline => self.above.push(solid([x, y + ch - t, w, t])),
+            let (ox, oy) = (ox as f32, oy as f32);
+            let cursor = Self::cursor_cell(slot);
+            let shape = slot.cursor.map_or(CursorShape::Block, |c| c.shape);
+            let focused = slot.view.focused;
+            let block = cursor.is_some() && focused && shape == CursorShape::Block;
+            let text_color =
+                cursor.map(|(_, _, _, p, _)| opaque(self.options.cursor_text.unwrap_or(p.bg)));
+            for (r, row) in slot.rows.iter().enumerate() {
+                let Some((i, _)) = row.slot else { continue };
+                let inst = &self.row_cache.entries[i].inst;
+                let dy = oy + r as f32 * ch;
+                let shift = |mut x: RectInstance| {
+                    x.rect[0] += ox;
+                    x.rect[1] += dy;
+                    x
+                };
+                self.below.extend(inst.below.iter().copied().map(shift));
+                let on_cursor = cursor.filter(|c| block && usize::from(c.0) == r);
+                for (g, &(gc, cells)) in inst.glyphs.iter().zip(&inst.glyph_cols) {
+                    let mut g = *g;
+                    g.rect[0] += ox;
+                    g.rect[1] += dy;
+                    if let (Some((_, cc, cw, _, _)), Some(tc)) = (on_cursor, text_color)
+                        && g.format == 0
+                        && gc < cc + cw
+                        && cc < gc + cells
+                    {
+                        g.color = tc;
+                    }
+                    self.glyphs.push(g);
+                }
+                self.above.extend(inst.above.iter().copied().map(shift));
+            }
+            if let Some((vrow, col, width, paint, attr)) = cursor {
+                let sx: u32 = if attr == LineAttr::Single { 1 } else { 2 };
+                let cw = u32::from(m.cell_width.max(1)) * sx;
+                let x = ox + (u32::from(col) * cw) as f32;
+                let y = oy + f32::from(vrow) * ch;
+                let w = (u32::from(width) * cw) as f32;
+                let t = f32::from(m.underline_thickness.max(1));
+                let color = opaque(slot.colors.cursor.unwrap_or(paint.fg));
+                if !focused {
+                    self.above.push(RectInstance {
+                        rect: [x, y, w, ch],
+                        color,
+                        kind: RectKind::Hollow as u32,
+                        param: [t, 0.0],
+                    });
+                } else {
+                    match shape {
+                        CursorShape::Block => self.below.push(solid([x, y, w, ch], color)),
+                        CursorShape::Bar => self.above.push(solid([x, y, t, ch], color)),
+                        CursorShape::Underline => {
+                            self.above.push(solid([x, y + ch - t, w, t], color));
+                        }
+                    }
                 }
             }
         }
+        clear
     }
 
-    fn cursor_shape(&self) -> CursorShape {
-        self.cursor.map_or(CursorShape::Block, |c| c.shape)
+    /// The primary view's screen background (default colours before the
+    /// first capture).
+    fn primary_bg(&self) -> Rgb {
+        self.slot_index(ViewKey::PRIMARY).map_or_else(
+            || Colors::default().screen_bg(),
+            |i| self.views[i].1.colors.screen_bg(),
+        )
     }
 
-    /// Lays `text` out as one overlay row starting at `start`, at most
-    /// `cols` columns, every cell painted with `paint`.
+    /// Lays `text` out as one overlay row of `cols` columns starting at
+    /// `start`, every text cell painted with `paint`.
     fn overlay_content(
-        &self,
         text: &str,
         start: u16,
+        cols: u16,
+        ambiguous_wide: bool,
         paint: Paint,
+        style: hermitty_text::FaceStyle,
     ) -> (RowContent, Vec<(usize, u16)>) {
-        let cols = self.size.cols;
         let mut content = RowContent {
             paints: vec![
                 Paint {
@@ -688,7 +900,7 @@ impl<F: GlyphSource> Renderer<F> {
         let mut col = start;
         let mut byte = 0;
         for g in unicode::graphemes(text) {
-            let w = u16::from(unicode::cluster_width(g, self.ambiguous_wide).max(1));
+            let w = u16::from(unicode::cluster_width(g, ambiguous_wide).max(1));
             if g.chars().any(char::is_control) || col + w > cols {
                 if col + w > cols {
                     break;
@@ -704,7 +916,7 @@ impl<F: GlyphSource> Renderer<F> {
                 width: w as u8,
                 start: s,
                 len: g.len() as u32,
-                style: hermitty_text::FaceStyle::Regular,
+                style,
                 squeezed: false,
             });
             for c in col..col + w {
@@ -717,39 +929,44 @@ impl<F: GlyphSource> Renderer<F> {
         (content, cols_at)
     }
 
-    /// The overlay pass: config banner over the top row, IME pre-edit at
-    /// the cursor.
-    fn build_overlay(&mut self, layout: &Layout) {
-        self.o_below.clear();
-        self.o_glyphs.clear();
-        self.o_above.clear();
-        let m = layout.metrics;
-        let ch = f32::from(m.cell_height.max(1));
-        let oy = self.geometry.origin.1 as f32;
-        let cols = self.size.cols;
+    /// One view's overlays: the config banner over its top row and the IME
+    /// pre-edit at its cursor.
+    fn build_view_overlay(&mut self, vi: usize, origin: (u32, u32)) {
+        let slot = &self.views[vi].1;
+        let cols = slot.size.cols;
         if cols == 0 {
             return;
         }
-        let fg = self.colors.screen_fg();
-        let bg = self.colors.screen_bg();
-        if let Some(banner) = self.view.banner.clone() {
+        let m = self.fonts.metrics();
+        let ch = f32::from(m.cell_height.max(1));
+        let (ox, oy) = (origin.0 as f32, origin.1 as f32);
+        let amb = slot.ambiguous_wide;
+        let colors = slot.colors.clone();
+        let banner = slot.view.banner.clone();
+        let pre = slot.view.preedit.clone();
+        let cursor = slot.cursor;
+        let layout = self.layout(cols);
+        let fg = colors.screen_fg();
+        let bg = colors.screen_bg();
+        let regular = hermitty_text::FaceStyle::Regular;
+        if let Some(banner) = banner {
             // Our choice: palette 1 (red) background, palette 15 text.
             let paint = Paint {
-                fg: self.colors.palette[15],
-                bg: self.colors.palette[1],
-                deco: self.colors.palette[15],
+                fg: colors.palette[15],
+                bg: colors.palette[1],
+                deco: colors.palette[15],
                 underline: Underline::None,
                 bits: 0,
             };
-            let (mut content, _) = self.overlay_content(&banner, 0, paint);
+            let (mut content, _) = Self::overlay_content(&banner, 0, cols, amb, paint, regular);
             content.paints.fill(paint);
-            self.overlay_row(&content, layout, oy);
+            self.overlay_row(&content, &layout, ox, oy, None);
         }
-        if let (Some(pre), Some(c)) = (self.view.preedit.clone(), self.cursor)
+        if let (Some(pre), Some(c)) = (pre, cursor)
             && let Some(vrow) = c.vrow
         {
             let total: u16 = unicode::graphemes(&pre.text)
-                .map(|g| u16::from(unicode::cluster_width(g, self.ambiguous_wide).max(1)))
+                .map(|g| u16::from(unicode::cluster_width(g, amb).max(1)))
                 .sum();
             let start = c.col.min(cols.saturating_sub(total));
             let paint = Paint {
@@ -759,9 +976,10 @@ impl<F: GlyphSource> Renderer<F> {
                 underline: Underline::Single,
                 bits: 0,
             };
-            let (content, cols_at) = self.overlay_content(&pre.text, start, paint);
+            let (content, cols_at) =
+                Self::overlay_content(&pre.text, start, cols, amb, paint, regular);
             let y = oy + f32::from(vrow) * ch;
-            self.overlay_row(&content, layout, y);
+            self.overlay_row(&content, &layout, ox, y, None);
             let col_of = |b: usize| {
                 cols_at
                     .iter()
@@ -770,7 +988,7 @@ impl<F: GlyphSource> Renderer<F> {
                     .map_or(start, |(_, c)| *c)
             };
             let cw = f32::from(m.cell_width.max(1));
-            let x_of = |c: u16| layout.origin_x as f32 + f32::from(c) * cw;
+            let x_of = |c: u16| ox + f32::from(c) * cw;
             let t = f32::from(m.underline_thickness.max(1));
             let ut = f32::from(m.underline_top).min(ch - t);
             let color = opaque(fg);
@@ -778,26 +996,29 @@ impl<F: GlyphSource> Renderer<F> {
                 let (ca, cb) = (col_of(a), col_of(b));
                 if cb > ca {
                     // A second stroke above the underline: twice as thick.
-                    self.o_above.push(RectInstance {
-                        rect: [x_of(ca), y + (ut - t).max(0.0), x_of(cb) - x_of(ca), t],
+                    self.o_above.push(solid(
+                        [x_of(ca), y + (ut - t).max(0.0), x_of(cb) - x_of(ca), t],
                         color,
-                        kind: RectKind::Solid as u32,
-                        param: [0.0; 2],
-                    });
+                    ));
                 }
             }
             if let Some(caret) = pre.caret {
-                self.o_above.push(RectInstance {
-                    rect: [x_of(col_of(caret)), y, t, ch],
-                    color,
-                    kind: RectKind::Solid as u32,
-                    param: [0.0; 2],
-                });
+                self.o_above
+                    .push(solid([x_of(col_of(caret)), y, t, ch], color));
             }
         }
     }
 
-    fn overlay_row(&mut self, content: &RowContent, layout: &Layout, y: f32) {
+    /// Shapes and builds one overlay row at `(x, y)` into the overlay
+    /// buffers. `alpha` (straight, 0..=255) makes its glyphs translucent.
+    fn overlay_row(
+        &mut self,
+        content: &RowContent,
+        layout: &Layout,
+        x: f32,
+        y: f32,
+        alpha: Option<u8>,
+    ) {
         shape(content, &mut self.fonts, &mut self.shaped);
         let mut inst = std::mem::take(&mut self.overlay_inst);
         // Overlay glyphs never force an atlas reset: rows already built
@@ -812,18 +1033,152 @@ impl<F: GlyphSource> Renderer<F> {
             true,
             &mut inst,
         );
-        let shift = |mut x: RectInstance| {
-            x.rect[1] += y;
-            x
+        let fade = |c: [u8; 4]| match alpha {
+            Some(a) => {
+                let m = |v: u8| ((u16::from(v) * u16::from(a) + 127) / 255) as u8;
+                [m(c[0]), m(c[1]), m(c[2]), m(c[3])]
+            }
+            None => c,
+        };
+        let shift = |mut r: RectInstance| {
+            r.rect[0] += x;
+            r.rect[1] += y;
+            r.color = fade(r.color);
+            r
         };
         self.o_below.extend(inst.below.iter().copied().map(shift));
         self.o_glyphs.extend(inst.glyphs.iter().map(|g| {
             let mut g = *g;
+            g.rect[0] += x;
             g.rect[1] += y;
+            g.color = fade(g.color);
             g
         }));
         self.o_above.extend(inst.above.iter().copied().map(shift));
         self.overlay_inst = inst;
+    }
+
+    fn pass_start(&self) -> [usize; 3] {
+        [self.o_below.len(), self.o_glyphs.len(), self.o_above.len()]
+    }
+
+    /// Ends the overlay pass that began at `start` and begins the next.
+    fn close_pass(&mut self, start: &mut [usize; 3]) {
+        let end = self.pass_start();
+        self.o_passes
+            .push([start[0]..end[0], start[1]..end[1], start[2]..end[2]]);
+        *start = end;
+    }
+
+    /// Draws chrome or overlay items in list order into the overlay
+    /// buffers, starting a new pass where a rectangle follows text.
+    fn draw_items(&mut self, items: &[ChromeItem], start: &mut [usize; 3]) {
+        for item in items {
+            match item {
+                ChromeItem::Rect {
+                    rect,
+                    color,
+                    kind,
+                    border,
+                } => {
+                    if self.o_glyphs.len() > start[1] || self.o_above.len() > start[2] {
+                        self.close_pass(start);
+                    }
+                    let param = match kind {
+                        RectKind::Solid => [0.0; 2],
+                        RectKind::Dashed => [*border, (*border * 3.0).max(2.0)],
+                        _ => [*border, 0.0],
+                    };
+                    self.o_below.push(RectInstance {
+                        rect: *rect,
+                        color: straight(*color),
+                        kind: *kind as u32,
+                        param,
+                    });
+                }
+                ChromeItem::Text(text) => self.chrome_text(text),
+                ChromeItem::Icon { icon, rect, color } => {
+                    let [x, y, w, h] = *rect;
+                    if !rect.iter().all(|v| v.is_finite()) || w < 1.0 || h < 1.0 {
+                        continue;
+                    }
+                    // One stroke weight for every icon, tied to the scale;
+                    // the side has the stroke's parity so centred lines
+                    // fall on whole pixels.
+                    let stroke = self.icon_stroke();
+                    let mut side = w.min(h).floor().min(512.0) as u16;
+                    if side > stroke && (side - stroke) % 2 == 1 {
+                        side -= 1;
+                    }
+                    let Some(crate::build::GlyphEntry::Slot { slot, .. }) =
+                        self.glyph_cache.icon(*icon, side, stroke, &mut self.atlas)
+                    else {
+                        continue;
+                    };
+                    let s = f32::from(side);
+                    let gx = (x + (w - s) / 2.0).round();
+                    let gy = (y + (h - s) / 2.0).round();
+                    self.o_glyphs.push(GlyphInstance {
+                        rect: [gx, gy, s, s],
+                        uv: [slot.x, slot.y, slot.w, slot.h],
+                        color: straight(*color),
+                        page: slot.page,
+                        format: 0,
+                    });
+                }
+            }
+        }
+    }
+
+    /// The stroke of chrome icons: one logical pixel, rounded, at least one
+    /// physical pixel (daily-driver spec 4.3).
+    fn icon_stroke(&self) -> u16 {
+        let s = self.geometry.surface.scale.sanitized().0;
+        (s.round() as u16).max(1)
+    }
+
+    /// One line of chrome text in the primary face, ellipsised to its box.
+    fn chrome_text(&mut self, t: &crate::ChromeText) {
+        let [x, y, w, h] = t.rect;
+        if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) {
+            return;
+        }
+        let m = self.fonts.metrics();
+        let cw = f32::from(m.cell_width.max(1));
+        let ch = f32::from(m.cell_height.max(1));
+        let avail = (w.max(0.0) / cw).floor().min(f32::from(u16::MAX / 2)) as u16;
+        let fitted = fit_text(&t.text, avail);
+        let cols: u16 = unicode::graphemes(&fitted)
+            .map(|g| u16::from(unicode::cluster_width(g, false).max(1)))
+            .sum();
+        if cols == 0 {
+            return;
+        }
+        let text_w = f32::from(cols) * cw;
+        let left = match t.align {
+            crate::TextAlign::Start => x,
+            crate::TextAlign::Center => x + (w - text_w) / 2.0,
+            crate::TextAlign::End => x + w - text_w,
+        };
+        let left = left.round().max(0.0);
+        let top = (y + (h - ch) / 2.0).round();
+        let [r, g, b, a] = t.color;
+        let rgb = Rgb::new(r, g, b);
+        let paint = Paint {
+            fg: rgb,
+            bg: rgb,
+            deco: rgb,
+            underline: Underline::None,
+            bits: BG_DEFAULT,
+        };
+        let style = if t.bold {
+            hermitty_text::FaceStyle::Bold
+        } else {
+            hermitty_text::FaceStyle::Regular
+        };
+        let (content, _) = Self::overlay_content(&fitted, 0, cols, false, paint, style);
+        let layout = self.layout(cols);
+        self.overlay_row(&content, &layout, left, top, (a < 255).then_some(a));
     }
 
     /// The GPU lost its resources: the next frame resets the atlas and
@@ -832,14 +1187,21 @@ impl<F: GlyphSource> Renderer<F> {
         self.gpu_lost = true;
     }
 
-    /// Re-shape every visible row on the next frame (fallback faces were
-    /// installed, or bold/italic faces changed).
+    /// Re-shape every visible row of every view on the next frame (fallback
+    /// faces were installed, or bold/italic faces changed).
     pub fn invalidate_rows(&mut self) {
         self.row_cache.clear();
-        for r in &mut self.rows {
-            r.dirty = true;
-            r.slot = None;
+        for (_, v) in &mut self.views {
+            for r in &mut v.rows {
+                r.dirty = true;
+                r.slot = None;
+            }
         }
+    }
+
+    /// Drops the state of every view whose key is not in `keys`.
+    pub(crate) fn retain_keys(&mut self, keys: &[ViewKey]) {
+        self.views.retain(|(k, _)| keys.contains(k));
     }
 
     #[cfg(test)]
@@ -847,8 +1209,55 @@ impl<F: GlyphSource> Renderer<F> {
         self.row_cache.entries.len()
     }
 
+    #[cfg(test)]
+    pub(crate) fn view_keys(&self) -> Vec<ViewKey> {
+        self.views.iter().map(|(k, _)| *k).collect()
+    }
+
     /// Cell metrics in use.
     pub fn metrics(&self) -> CellMetrics {
         self.fonts.metrics()
     }
+}
+
+/// A solid rectangle.
+fn solid(rect: [f32; 4], color: [u8; 4]) -> RectInstance {
+    RectInstance {
+        rect,
+        color,
+        kind: RectKind::Solid as u32,
+        param: [0.0; 2],
+    }
+}
+
+/// A straight sRGB RGBA colour as an instance colour (premultiplied).
+fn straight(c: [u8; 4]) -> [u8; 4] {
+    premul(Rgb::new(c[0], c[1], c[2]), c[3])
+}
+
+/// `text` without control characters, cut to at most `cols` columns with a
+/// trailing `…` when it does not fit (chrome text, spec 4.3).
+pub(crate) fn fit_text(text: &str, cols: u16) -> String {
+    let clusters: Vec<(&str, u16)> = unicode::graphemes(text)
+        .filter(|g| !g.chars().any(char::is_control))
+        .map(|g| (g, u16::from(unicode::cluster_width(g, false).max(1))))
+        .collect();
+    let total: u32 = clusters.iter().map(|(_, w)| u32::from(*w)).sum();
+    if total <= u32::from(cols) {
+        return clusters.iter().map(|(g, _)| *g).collect();
+    }
+    if cols == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for (g, w) in clusters {
+        if used + w > cols - 1 {
+            break;
+        }
+        out.push_str(g);
+        used += w;
+    }
+    out.push('…');
+    out
 }

@@ -83,6 +83,7 @@ fn fingerprint_follows_the_sources() {
         system: Some(dir.join("system.toml")),
         user: Some(user.clone()),
         overrides: Vec::new(),
+        prefers_dark: None,
     };
     let missing = sources.fingerprint();
     assert_eq!(missing, sources.fingerprint(), "stable");
@@ -125,6 +126,7 @@ fn cached_config_equals_parsed_config() {
         system: None,
         user: Some(user),
         overrides: vec!["window.rows=50".into()],
+        prefers_dark: None,
     };
     let parsed = load(&sources).unwrap().config;
     let fp = sources.fingerprint();
@@ -145,6 +147,7 @@ fn timing_snapshot_versus_toml() {
         system: Some(dir.join("absent.toml")),
         user: Some(user),
         overrides: Vec::new(),
+        prefers_dark: None,
     };
     let config = load(&sources).unwrap().config;
     let bytes = encode_snapshot(sources.fingerprint(), &config);

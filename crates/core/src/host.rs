@@ -34,17 +34,203 @@ pub struct ClipboardToken(pub u64);
 pub struct PromptId(pub u64);
 
 /// Pointer shapes the core asks for.
+///
+/// Shells map them with [`css_name`](Self::css_name) (GTK:
+/// `gdk::Cursor::from_name`, whose names are the CSS cursor names) or
+/// [`win32_cursor`](Self::win32_cursor) (Win32: `LoadCursorW(NULL,
+/// IDC_*)`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PointerShape {
     /// I-beam over the grid.
     #[default]
     Text,
-    /// Arrow (mouse reporting active).
+    /// Arrow (mouse reporting active, the tab strip).
     Default,
-    /// Hand over a hyperlink with Ctrl held (Phase 3 opens links).
+    /// Hand over a hyperlink with the link modifier held.
     Link,
     /// Hidden while typing (`mouse.hide_while_typing`).
     Hidden,
+    /// Over or dragging a divider between panes side by side
+    /// (daily-driver spec 3.3).
+    ColResize,
+    /// Over or dragging a divider between panes above each other.
+    RowResize,
+    /// The shape a program chose with OSC 22 (daily-driver spec 13), shown
+    /// while the pointer is over its pane and mouse reporting is on.
+    Program(ProgramPointer),
+}
+
+/// The OSC 22 allow-list (daily-driver spec 13: CSS cursor names) as a
+/// platform-neutral set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[allow(missing_docs)]
+pub enum ProgramPointer {
+    Default,
+    Text,
+    Pointer,
+    Crosshair,
+    Move,
+    NotAllowed,
+    Wait,
+    Progress,
+    Help,
+    ColResize,
+    RowResize,
+    EwResize,
+    NsResize,
+    Grab,
+    Grabbing,
+    Cell,
+    VerticalText,
+    ContextMenu,
+    Alias,
+    Copy,
+    NoDrop,
+    ZoomIn,
+    ZoomOut,
+}
+
+/// The Win32 system cursors (`IDC_*`, Microsoft Learn "LoadCursorW") the
+/// shapes map to, without a dependency on the `windows` crate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Win32Cursor {
+    /// `IDC_ARROW`.
+    Arrow,
+    /// `IDC_IBEAM`.
+    IBeam,
+    /// `IDC_HAND`.
+    Hand,
+    /// `IDC_CROSS`.
+    Cross,
+    /// `IDC_SIZEALL`.
+    SizeAll,
+    /// `IDC_NO`.
+    No,
+    /// `IDC_WAIT`.
+    Wait,
+    /// `IDC_APPSTARTING`.
+    AppStarting,
+    /// `IDC_HELP`.
+    Help,
+    /// `IDC_SIZEWE`.
+    SizeWe,
+    /// `IDC_SIZENS`.
+    SizeNs,
+}
+
+impl ProgramPointer {
+    /// Every shape, in allow-list order.
+    pub const ALL: [Self; 23] = [
+        Self::Default,
+        Self::Text,
+        Self::Pointer,
+        Self::Crosshair,
+        Self::Move,
+        Self::NotAllowed,
+        Self::Wait,
+        Self::Progress,
+        Self::Help,
+        Self::ColResize,
+        Self::RowResize,
+        Self::EwResize,
+        Self::NsResize,
+        Self::Grab,
+        Self::Grabbing,
+        Self::Cell,
+        Self::VerticalText,
+        Self::ContextMenu,
+        Self::Alias,
+        Self::Copy,
+        Self::NoDrop,
+        Self::ZoomIn,
+        Self::ZoomOut,
+    ];
+
+    /// The CSS cursor name (also GTK's cursor name).
+    pub fn css_name(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Text => "text",
+            Self::Pointer => "pointer",
+            Self::Crosshair => "crosshair",
+            Self::Move => "move",
+            Self::NotAllowed => "not-allowed",
+            Self::Wait => "wait",
+            Self::Progress => "progress",
+            Self::Help => "help",
+            Self::ColResize => "col-resize",
+            Self::RowResize => "row-resize",
+            Self::EwResize => "ew-resize",
+            Self::NsResize => "ns-resize",
+            Self::Grab => "grab",
+            Self::Grabbing => "grabbing",
+            Self::Cell => "cell",
+            Self::VerticalText => "vertical-text",
+            Self::ContextMenu => "context-menu",
+            Self::Alias => "alias",
+            Self::Copy => "copy",
+            Self::NoDrop => "no-drop",
+            Self::ZoomIn => "zoom-in",
+            Self::ZoomOut => "zoom-out",
+        }
+    }
+
+    /// The shape for an OSC 22 name (`None` for the empty name, which
+    /// restores the default, and for names off the allow-list).
+    pub fn from_css(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.css_name() == name)
+    }
+
+    /// The nearest Win32 system cursor (Win32 has no grab, cell, alias,
+    /// copy, context-menu or zoom cursors: our choice of the nearest).
+    pub fn win32_cursor(self) -> Win32Cursor {
+        match self {
+            Self::Text | Self::VerticalText => Win32Cursor::IBeam,
+            Self::Pointer | Self::Grab => Win32Cursor::Hand,
+            Self::Crosshair | Self::Cell => Win32Cursor::Cross,
+            Self::Move | Self::Grabbing => Win32Cursor::SizeAll,
+            Self::NotAllowed | Self::NoDrop => Win32Cursor::No,
+            Self::Wait => Win32Cursor::Wait,
+            Self::Progress => Win32Cursor::AppStarting,
+            Self::Help => Win32Cursor::Help,
+            Self::ColResize | Self::EwResize => Win32Cursor::SizeWe,
+            Self::RowResize | Self::NsResize => Win32Cursor::SizeNs,
+            Self::Default
+            | Self::ContextMenu
+            | Self::Alias
+            | Self::Copy
+            | Self::ZoomIn
+            | Self::ZoomOut => Win32Cursor::Arrow,
+        }
+    }
+}
+
+impl PointerShape {
+    /// The CSS (and GTK) cursor name; `"none"` hides the pointer.
+    pub fn css_name(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Default => "default",
+            Self::Link => "pointer",
+            Self::Hidden => "none",
+            Self::ColResize => "col-resize",
+            Self::RowResize => "row-resize",
+            Self::Program(p) => p.css_name(),
+        }
+    }
+
+    /// The Win32 system cursor; `None` hides the pointer.
+    pub fn win32_cursor(self) -> Option<Win32Cursor> {
+        Some(match self {
+            Self::Text => Win32Cursor::IBeam,
+            Self::Default => Win32Cursor::Arrow,
+            Self::Link => Win32Cursor::Hand,
+            Self::Hidden => return None,
+            Self::ColResize => Win32Cursor::SizeWe,
+            Self::RowResize => Win32Cursor::SizeNs,
+            Self::Program(p) => p.win32_cursor(),
+        })
+    }
 }
 
 /// Callbacks into the shell's window, made on the UI thread from within
@@ -101,4 +287,167 @@ pub trait Host {
     fn notify(&mut self, title: &str, body: &str) {
         let _ = (title, body);
     }
+
+    // ------------------------------------------------------------ Phase 3
+    //
+    // Every method below has a default body so a shell that does not
+    // implement one still builds (daily-driver spec section 4.4 lists which
+    // shell implements what). Calls arrive on the UI thread from within
+    // `TerminalWindow` methods, like the ones above.
+
+    /// Shows a local desktop notification the core's policy approved
+    /// (daily-driver spec section 11). The shell answers a click with
+    /// `TerminalWindow::notification_activated`. The default falls back to
+    /// [`notify`](Self::notify).
+    fn show_notification(&mut self, notification: &crate::notify::DesktopNotification) {
+        self.notify(&notification.title, &notification.body);
+    }
+
+    /// Asks the user a yes/no question non-modally (close confirmation,
+    /// multi-line paste, opening a link). Returns `false` when the shell has
+    /// no prompt, which the core treats as "no"; otherwise the shell answers
+    /// later with `TerminalWindow::answer_prompt(id, yes)`.
+    fn confirm(&mut self, id: PromptId, request: &ConfirmRequest) -> bool {
+        let _ = (id, request);
+        false
+    }
+
+    /// Opens a URI the core's link policy approved (GTK `UriLauncher`;
+    /// Win32 `ShellExecuteExW` with the "open" verb for http, https and
+    /// mailto only).
+    fn open_uri(&mut self, uri: &str) {
+        let _ = uri;
+    }
+
+    /// Shows a local file in the file manager without opening it.
+    fn reveal_path(&mut self, path: &std::path::Path) {
+        let _ = path;
+    }
+
+    /// The chrome model or the strip height changed: Win32 recomputes its
+    /// non-client area; GTK redraws.
+    fn chrome_changed(&mut self) {}
+
+    /// Starts an interactive window move from the current pointer press
+    /// (GTK `gdk_toplevel_begin_move`; Win32 uses `HTCAPTION` instead).
+    fn begin_move(&mut self) {}
+
+    /// Starts an interactive resize from a drawn caption's border.
+    fn begin_resize(&mut self, edge: crate::chrome::Edge) {
+        let _ = edge;
+    }
+
+    /// Minimises the window.
+    fn minimize(&mut self) {}
+
+    /// Maximises or restores the window.
+    fn toggle_maximize(&mut self) {}
+
+    /// Enters or leaves full screen.
+    fn toggle_fullscreen(&mut self) {}
+
+    /// Shows the system window menu at a surface position (physical
+    /// pixels).
+    fn show_window_menu(&mut self, x: f64, y: f64) {
+        let _ = (x, y);
+    }
+
+    /// Shows a native popup menu (context menu, new-tab profile menu) at a
+    /// surface position; the shell answers with
+    /// `TerminalWindow::menu_selected` or nothing when dismissed.
+    fn show_menu(&mut self, items: &[MenuItem], x: f64, y: f64) {
+        let _ = (items, x, y);
+    }
+
+    /// Taskbar or dock progress (Windows `ITaskbarList3`; GTK has no API
+    /// and ignores it).
+    fn set_progress(&mut self, progress: Option<crate::chrome::TabProgress>) {
+        let _ = progress;
+    }
+
+    /// Opens the settings window (`open_settings`; lazily built, never
+    /// before the first frame) from `Instance::settings_model`, writing
+    /// through `Instance::apply_setting`. The default does nothing (a trait
+    /// default cannot know the config file); a shell without a settings
+    /// window opens the user file with
+    /// [`open_file`](Self::open_file)`(Instance::user_config_path)`.
+    fn open_settings(&mut self) {}
+
+    /// Opens the About dialog (`show_about`: palette, context menu, the
+    /// Windows window menu; the animation asset is loaded only now).
+    fn show_about(&mut self) {}
+
+    /// Asks the shell for a file (theme import); answered with
+    /// `TerminalWindow::file_picked`.
+    fn pick_file(&mut self, token: ClipboardToken, purpose: FilePurpose) {
+        let _ = (token, purpose);
+    }
+
+    /// The core wants another window in this process (`new_window`, a
+    /// tab dragged out, a single-instance request).
+    fn request_window(&mut self, request: crate::instance::WindowRequest) {
+        let _ = request;
+    }
+
+    /// `move_tab_to_new_window`: the shell creates a window around `tab`
+    /// with `TerminalWindow::from_detached_tab` (the panes keep running;
+    /// their wakes go to the new window's waker from then on). The default
+    /// returns the tab, which the core puts back where it was and shows a
+    /// banner.
+    fn move_tab_to_new_window(
+        &mut self,
+        tab: crate::DetachedTab,
+    ) -> Result<(), crate::DetachedTab> {
+        Err(tab)
+    }
+
+    /// `open_config_file`: opens the user's config file in the system's
+    /// handler for TOML files or text (GTK `FileLauncher`, Win32
+    /// `ShellExecuteExW` "open"). The core creates the file first when it
+    /// does not exist. Returns `false` when the shell cannot, and the core
+    /// shows the path in a banner instead.
+    fn open_file(&mut self, path: &std::path::Path) -> bool {
+        let _ = path;
+        false
+    }
+}
+
+/// A yes/no question for [`Host::confirm`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfirmRequest {
+    /// Short question (dialog heading).
+    pub title: String,
+    /// Detail (plain text; the shell escapes it).
+    pub detail: String,
+    /// Label of the affirmative button ("Close", "Paste", "Open").
+    pub accept: String,
+    /// The affirmative choice is destructive (styled as such where the
+    /// toolkit can).
+    pub destructive: bool,
+}
+
+/// One entry of a native menu for [`Host::show_menu`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuItem {
+    /// Runs an action.
+    Action {
+        /// Label.
+        label: String,
+        /// What runs.
+        action: hermitty_config::ActionRef,
+        /// Chord shown as the accelerator text.
+        chord: Option<String>,
+        /// Greyed out.
+        enabled: bool,
+    },
+    /// A separator.
+    Separator,
+}
+
+/// Why the core asks for a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FilePurpose {
+    /// A colour scheme to import (iTerm2, Base16/24, Ghostty, Windows
+    /// Terminal, Kitty, Alacritty).
+    ImportTheme,
 }
