@@ -179,7 +179,32 @@ fn helper_process() {
     match role.to_str().unwrap() {
         "instance" => fake_instance(),
         "cache" => write_multiple_mode_cache(),
+        "probe" => probe_server_hello(),
         other => panic!("unknown role {other}"),
+    }
+}
+
+/// Waits (up to 60 s) for the instance at `$LAUNCH_TEST_PROBE` to answer a
+/// hello, then hangs up without sending a request (nothing opens). The
+/// endpoint exists from before the toolkit starts but is served only after
+/// the first frame (spec 10.2); a launch before that waits only
+/// `HELLO_TIMEOUT` and then starts its own process, so the windowed test
+/// waits for this instead of for the socket file.
+fn probe_server_hello() {
+    use std::os::unix::net::UnixStream;
+    let path = std::env::var_os("LAUNCH_TEST_PROBE").expect("LAUNCH_TEST_PROBE");
+    let start = Instant::now();
+    let mut conn = UnixStream::connect(&path).expect("connect");
+    conn.set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    hermitty_ipc::write_frame(
+        &mut conn,
+        &hermitty_ipc::ClientHello::current(hermitty_launch::APP_VERSION),
+    )
+    .expect("hello");
+    match hermitty_ipc::read_frame::<hermitty_ipc::ServerHello>(&mut conn) {
+        Ok(h) => println!("ROLE:accepted after {:?}: {h:?}", start.elapsed()),
+        Err(e) => println!("ROLE:no hello after {:?}: {e}", start.elapsed()),
     }
 }
 
@@ -569,25 +594,28 @@ fn second_launch_opens_a_window_in_the_first_process_under_xvfb() {
     }
     let sb = Sandbox::new("xvfb2");
     let script = r#"set -u
-"$BIN" -e sh -c 'sleep 30' & first=$!
-up() { for s in "$SOCKDIR"/instance-*.sock; do [ -S "$s" ] && return 0; done; return 1; }
-i=0; while ! up && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done
-up && echo "listening" || echo "no socket after 20 s"
-"$BIN" -e sh -c 'sleep 30'; echo "second=$?"
+"$BIN" -e sh -c 'sleep 120' & first=$!
+up() { for s in "$SOCKDIR"/instance-*.sock; do [ -S "$s" ] && sock=$s && return 0; done; return 1; }
+sock=
+i=0; while ! up && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done
+up && echo "socket after $i polls" || echo "no socket after 60 s"
+LAUNCH_TEST_PROBE=$sock LAUNCH_TEST_ROLE=probe "$PROBE" --exact helper_process --nocapture --test-threads=1 2>&1 | grep 'ROLE:'
+"$BIN" -e sh -c 'sleep 120'; echo "second=$?"
 i=0; n=0
-while [ $i -lt 100 ]; do
+while [ $i -lt 300 ]; do
   n=$(xdotool search --onlyvisible --pid $first 2>/dev/null | wc -l)
   [ "$n" -ge 2 ] && break
   sleep 0.1; i=$((i+1))
 done
 echo "windows=$n"
-kill $first"#;
+kill $first || echo "the first process had already exited""#;
     let sockdir = sb.endpoint().parent().unwrap().to_path_buf();
     let out = sb
         .command(Path::new("xvfb-run"))
         .env_remove("WAYLAND_DISPLAY")
         .env("GDK_BACKEND", "x11")
         .env("BIN", launcher())
+        .env("PROBE", std::env::current_exe().unwrap())
         .env("SOCKDIR", sockdir)
         .args(["-a", "-s", "-screen 0 1280x800x24", "sh", "-c", script])
         .output()
