@@ -349,8 +349,32 @@ fn check_common(run: &Run) {
     );
     assert!(run.line("exiting").is_some(), "scenario finished");
     let output = run.all_output();
-    let warnings = toolkit_warnings(&output, run.wayland);
+    let old_gtk = run.line("toolkit").is_some_and(|t| gtk_older_than(&t, 24));
+    let warnings: Vec<&str> = toolkit_warnings(&output, run.wayland)
+        .into_iter()
+        .filter(|l| !(old_gtk && !run.wayland && gtk_old_x11_active_state_warning(l)))
+        .collect();
     assert!(warnings.is_empty(), "toolkit warnings: {warnings:#?}");
+}
+
+/// Whether a `smoke toolkit gtk X.Y.Z` value names GTK 4 older than 4.`minor`.
+fn gtk_older_than(toolkit: &str, minor: u32) -> bool {
+    let mut parts = toolkit.trim_start_matches("gtk ").split('.');
+    let major = parts.next().and_then(|p| p.parse::<u32>().ok());
+    let got = parts.next().and_then(|p| p.parse::<u32>().ok());
+    matches!((major, got), (Some(4), Some(m)) if m < minor)
+}
+
+/// GTK 4.14 (Ubuntu 24.04, seen in CI) logs "Broken accounting of active
+/// state" for the drawing area and the window when the drawn caption's
+/// drag starts GDK's own window-move emulation on Xvfb (no window
+/// manager): the button release goes to the move, not to the widgets.
+/// GTK 4.24 does not log it for the same steps. Accepted on X11 with GTK
+/// older than 4.24 only; under Wayland, or with a current GTK, it fails.
+fn gtk_old_x11_active_state_warning(line: &str) -> bool {
+    line.contains("Gtk-WARNING **")
+        && line.contains("Broken accounting of active state for widget")
+        && (line.contains("(GtkGLArea)") || line.contains("(GtkWindow)"))
 }
 
 fn check_shell(run: &Run, wayland: bool) {
@@ -444,6 +468,15 @@ fn shell_session_under_xvfb() {
 /// that resize through `wlr-randr` need cage 0.2 or later; the start-up
 /// trace and spawn-failure tests cover Wayland on the older version.
 fn cage_cannot_change_outputs() -> bool {
+    let (old, version) = old_cage();
+    if old {
+        println!("SKIPPED: cage {version} aborts on output changes; this scenario needs cage 0.2+");
+    }
+    old
+}
+
+/// Whether `cage -v` reports 0.1.x, and the version it reports.
+fn old_cage() -> (bool, String) {
     let out = Command::new("cage").arg("-v").output();
     let text = out
         .map(|o| {
@@ -457,10 +490,7 @@ fn cage_cannot_change_outputs() -> bool {
         .find(|w| w.starts_with(|c: char| c.is_ascii_digit()))
         .unwrap_or("");
     let old = version.starts_with("0.1.") || version == "0.1";
-    if old {
-        println!("SKIPPED: cage {version} aborts on output changes; this scenario needs cage 0.2+");
-    }
-    old
+    (old, version.to_owned())
 }
 
 #[test]
@@ -770,6 +800,14 @@ fn daily_driver_under_headless_cage() {
     let mut env = wayland_env();
     env.push(("SMOKE_SCENARIO", "daily".into()));
     env.push(("WAYLAND_DEBUG", "client".into()));
+    // cage 0.1.x aborts on output changes: the scenario keeps everything
+    // but its 1.25 scale step there.
+    let (old, version) = old_cage();
+    println!("cage version {version:?}");
+    if old {
+        println!("cage {version}: the scenario's output-scale step is skipped");
+        env.push(("SMOKE_FIXED_OUTPUTS", "1".into()));
+    }
     let run = run_child("daily-wayland", CAGE, &env);
     check_daily(&run, true);
     // The caption buttons reached the compositor.
