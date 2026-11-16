@@ -378,6 +378,138 @@ fn emoji_presentation_prefers_colour_faces() {
     );
 }
 
+// ------------------------------------------------- targeted fallback (14.3)
+
+/// Waits for a discovery or fallback job and returns its result.
+fn finish(mut job: Discovery) -> crate::DiscoveryResult {
+    for _ in 0..500 {
+        if let Some(result) = job.try_take() {
+            return result.unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("job did not finish");
+}
+
+/// A font system whose discovery has finished (only TestMono found), so
+/// missing clusters are queued from now on.
+fn armed() -> FontSystem {
+    let mut fs = system();
+    install(&mut fs, &config(), &["TestMono-Regular.ttf"]);
+    fs
+}
+
+fn missing(fs: &mut FontSystem, text: &str) -> bool {
+    shape(fs, &clusters(text), &[])
+        .iter()
+        .any(|g| g.key.face == FaceId::MISSING)
+}
+
+#[test]
+fn nothing_is_requested_before_discovery_finished() {
+    let mut fs = system();
+    assert!(missing(&mut fs, "α"));
+    assert!(fs.request_fallback(std::time::Instant::now()).is_none());
+}
+
+#[test]
+fn targeted_fallback_finds_a_face_for_a_missing_cluster() {
+    let mut fs = armed();
+    let now = std::time::Instant::now();
+    assert!(missing(&mut fs, "α"));
+    // Covered clusters are never requested.
+    assert!(!missing(&mut fs, "a"));
+    let request = fs.request_fallback(now).expect("α was missing");
+    assert_eq!(request.clusters(), ["α"]);
+    // Asked once: shaping it again queues nothing.
+    assert!(missing(&mut fs, "α"));
+    assert!(fs.request_fallback(now).is_none());
+
+    let files = all_fonts().into_iter().map(font).collect();
+    let result = finish(Discovery::spawn_fallback_from_files(request, files));
+    // Only faces that cover a requested cluster are loaded.
+    assert_eq!(result.loaded.fallbacks.len(), 1, "{:?}", result.loaded);
+    assert!(fs.install_discovery(result), "rows must be re-shaped");
+    assert!(!missing(&mut fs, "α"));
+    let glyph = shape(&mut fs, &clusters("α"), &[])[0];
+    assert_ne!(glyph.key.face, FaceId::PRIMARY);
+    // The style faces found by the earlier discovery are untouched.
+    assert_eq!(fs.faces().bold, None);
+}
+
+#[test]
+fn a_cluster_no_face_covers_stays_missing_and_is_not_asked_again() {
+    let mut fs = armed();
+    let now = std::time::Instant::now();
+    assert!(missing(&mut fs, "\u{0E01}"));
+    let request = fs.request_fallback(now).unwrap();
+    let files = all_fonts().into_iter().map(font).collect();
+    let result = finish(Discovery::spawn_fallback_from_files(request, files));
+    assert!(result.loaded.fallbacks.is_empty());
+    assert!(!fs.install_discovery(result));
+    assert!(missing(&mut fs, "\u{0E01}"));
+    assert!(fs.request_fallback(now).is_none());
+}
+
+#[test]
+fn fallback_requests_are_rate_limited() {
+    let mut fs = armed();
+    let t0 = std::time::Instant::now();
+    // 100 distinct Hangul syllables: no test font covers them.
+    let text: String = (0..100u32)
+        .map(|i| char::from_u32(0xAC00 + i).unwrap())
+        .collect();
+    assert!(missing(&mut fs, &text));
+    let first = fs.request_fallback(t0).unwrap();
+    assert_eq!(first.clusters().len(), 64);
+    assert!(
+        fs.request_fallback(t0 + Duration::from_millis(999))
+            .is_none()
+    );
+    let second = fs.request_fallback(t0 + Duration::from_secs(1)).unwrap();
+    assert_eq!(second.clusters().len(), 36);
+    let mut all: Vec<_> = first.clusters().to_vec();
+    all.extend_from_slice(second.clusters());
+    all.sort();
+    all.dedup();
+    assert_eq!(all.len(), 100, "every cluster requested once");
+}
+
+#[test]
+fn targeted_fallback_respects_the_face_budget() {
+    let mut fs = armed();
+    let now = std::time::Instant::now();
+    // α needs TestFallback, ♥ needs TestColor: two faces.
+    assert!(missing(&mut fs, "α♥"));
+    let mut request = fs.request_fallback(now).unwrap();
+    assert_eq!(request.max_faces, crate::discovery::MAX_EXTRA_FACES);
+    request.max_faces = 1;
+    let files = all_fonts().into_iter().map(font).collect();
+    let result = finish(Discovery::spawn_fallback_from_files(request, files));
+    assert_eq!(result.loaded.fallbacks.len(), 1);
+    assert!(fs.install_discovery(result));
+
+    // Spend the rest of the window's budget: nothing more is requested.
+    fs.spend_fallback_budget_for_test();
+    assert!(missing(&mut fs, "β\u{2600}x\u{1F600}"));
+    assert!(fs.request_fallback(now + Duration::from_secs(5)).is_none());
+}
+
+#[test]
+fn a_fallback_result_never_adds_beyond_the_budget() {
+    let mut fs = armed();
+    let now = std::time::Instant::now();
+    assert!(missing(&mut fs, "α♥"));
+    let request = fs.request_fallback(now).unwrap();
+    let files = all_fonts().into_iter().map(font).collect();
+    let result = finish(Discovery::spawn_fallback_from_files(request, files));
+    assert_eq!(result.loaded.fallbacks.len(), 2);
+    fs.spend_fallback_budget_for_test();
+    // The budget was spent while the job ran: the result adds nothing.
+    assert!(!fs.install_discovery(result));
+    assert!(missing(&mut fs, "α"));
+}
+
 // ---------------------------------------------------------------- raster
 
 fn raster(fs: &mut FontSystem, key: GlyphKey) -> RasterizedGlyph {
