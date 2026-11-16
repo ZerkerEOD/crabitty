@@ -1029,3 +1029,70 @@ fn panes_keep_axis_after_restore_split() {
         n => panic!("{n:?}"),
     }
 }
+
+/// The tray band, the plugin status segments and the high-risk indicator
+/// coexist (background-tasks spec 4.1; plugins spec 6.6.1): parking a pane
+/// adds the band at the bottom, the panes give it their height, and the
+/// strip, its segments and the indicator stay exactly where they were.
+#[test]
+fn the_tray_band_leaves_status_segments_and_the_indicator_in_place() {
+    use hermitty_core::plugins::{PluginState, PluginSummary, StatusSegment, Tone};
+    let mut c = config();
+    c.tabs.show = hermitty_config::model::TabBarMode::Always;
+    let mut h = Harness::with_config(100, 30, c);
+    let _s = shells(&mut h);
+    let segment = |plugin: &str, item: &str, text: &str| StatusSegment {
+        plugin: plugin.into(),
+        item: item.into(),
+        window: None,
+        text: text.into(),
+        tooltip: None,
+        action: None,
+        tone: Tone::Normal,
+        right: true,
+        priority: 0,
+    };
+    let summary = PluginSummary {
+        id: "io.example.audit".into(),
+        name: "Audit".into(),
+        version: "1.0.0".into(),
+        trust: "bundled",
+        untrusted: false,
+        state: PluginState::Active,
+        high_risk_active: true,
+        high_risk_capability: Some("terminal.commands".into()),
+    };
+    let now = Instant::now();
+    h.window.set_plugin_status(
+        &mut h.host,
+        &[
+            segment("io.example.ssh", "summary", "SSH 2"),
+            segment("io.example.audit", "state", "Audit"),
+        ],
+        &[summary],
+        now,
+    );
+    h.render();
+    let before = h.window.strip_layout();
+    assert_eq!(before.status.len(), 2, "both segments shown: {before:?}");
+    let indicator = before.indicator.expect("the indicator shows");
+    assert!(h.window.plugin_indicator().is_some());
+    let rows_before = size_of(&h, h.window.focused_pane()).1;
+    act(&mut h, "park_pane").unwrap();
+    h.render();
+    let after = h.window.strip_layout();
+    assert_eq!(after.strip, before.strip);
+    assert_eq!(after.status, before.status);
+    assert_eq!(after.indicator, Some(indicator));
+    let band = h.window.tray_layout().expect("the band shows").band;
+    let strip = after.strip;
+    assert!(
+        band[1] >= strip[1] + strip[3],
+        "the band is below the strip"
+    );
+    let rows_after = size_of(&h, h.window.focused_pane()).1;
+    assert!(
+        rows_after < rows_before,
+        "the panes give the band their height: {rows_before} -> {rows_after}"
+    );
+}
