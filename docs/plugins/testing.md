@@ -21,7 +21,13 @@ hermitty-plugin-testkit = { path = "/path/to/checkout/crates/plugin-testkit" }
 ```
 
 (The test kit is a native crate with the WebAssembly runtime and a compiler inside; the first
-`cargo test` builds it, which takes a few minutes and some disk space.)
+`cargo test` builds it: measured on a 16-thread machine, about 80 s and 1.8 GB in the plugin's
+`target/` for a debug build; the first test run then takes 10 to 20 s while the component is
+compiled for the runtime, later runs about 2 s. Building offline (`CARGO_NET_OFFLINE=true`) works
+when Cargo's cache already holds the test kit's dependencies, for example after one online
+`cargo fetch`; copy the template's `Cargo.lock` to start from the versions it was tested with.
+The dev-dependency also widens dependency resolution for the WebAssembly build, which is
+harmless.)
 
 `tests/plugin.rs`:
 
@@ -76,7 +82,7 @@ matter.
 | `.manifest_file(path)` / `.manifest(text)` | the manifest (default: `plugin.toml` next to the component) |
 | `.grant(cap)` / `.grant_all()` | the user's consent to one or every declared capability; nothing is granted otherwise (the trust table still applies: "never" stays never) |
 | `.trust(TrustLevel::Bundled)` | trust level (default `Unsigned`) |
-| `.pane(snapshot, &[rows])` | a fake pane: `FakePanes::pane(id, title)` gives a snapshot (window 1, tab 1, cwd `/home/user`, foreground `bash`, 24x80, focused when `id == 1`); change its public fields first if needed; `rows` are its text, last row at the bottom |
+| `.pane(snapshot, &[rows])` | a fake pane: `FakePanes::pane(id, title)` gives a `PaneSnapshot` (window 1, tab 1, cwd `/home/user`, foreground `bash`, 24x80, focused when `id == 1`); its public fields are `pane: PaneId`, `tab: TabId`, `window: WindowId`, `title: String`, `cwd: Option<String>`, `foreground: Option<String>`, `profile: Option<String>`, `rows: u16`, `cols: u16`, `focused: bool`, `integrated: bool`; change them before passing it if needed; `rows` are its text, last row at the bottom. Without any `.pane(...)` there are no panes |
 | `.clipboard(text)` | what the clipboard holds |
 | `.setting(key, toml)` | the user's value of a setting, as TOML text (`"5"`, `"\"x\""`) |
 | `.respond(url, status, body, &[headers])` | a scripted HTTPS response; `url` as the host writes it: `https://host:443/path` |
@@ -94,16 +100,16 @@ others when an action runs.
 | `run_action(name, arg)` | runs an action (by its name) and waits until no call is running |
 | `run_action_in(name, arg, Invocation { window, pane })` | with a context |
 | `start_action(name, arg, Invocation::default())` | without waiting (for actions that wait for an answer, such as `terminal.open`) |
-| `requests()` / `take_requests()` | what the plugin asked the terminal to do: `PluginRequest::Notify`, `ShowPanel(PanelModel)`, `ClosePanel`, `Confirm`, `TextPrompt`, `Pick`, `ChooseFile`, `OpenPane`, `Focus`, `SendText`, `SetClipboard`, `Problem` (an error banner), `ContributionsChanged` |
+| `requests()` / `take_requests()` | what the plugin asked the terminal to do, as `PluginRequest` values: `Notify { plugin, title, body, urgency }`, `ShowPanel(PanelModel)`, `ClosePanel { plugin, panel }`, `Confirm { plugin, prompt, window, request }`, `TextPrompt { plugin, prompt, window, label, initial, secret }`, `Pick { plugin, prompt, window, items }`, `ClosePrompt { plugin, prompt }`, `ChooseFile { plugin, prompt, save, title, suggested }`, `OpenPane { plugin, token, profile, argv, cwd, window, placement }`, `Focus(PaneId)`, `SendText { pane, text, paste }`, `SetClipboard(String)`, `Problem { plugin, message }` (an error banner), `ContributionsChanged` |
 | `wait_request(what, \|r\| ...)` | waits for a request the closure picks (and returns what it returns) |
-| `contributions()` | what the terminal shows: `palette` entries, `status` segments (`StatusSegment { plugin, item, text, tooltip, action, tone, .. }`), `profiles`, `settings`, `plugins` |
+| `contributions()` | what the terminal shows, as a shared snapshot (`Arc<Contributions>`: bind it, then iterate by reference): `palette` entries, `status` segments (`StatusSegment { plugin, item, window, text, tooltip, action, tone, right, priority }`; `text` and `item` are `String`s, `action` is an `Option<ActionRef>` holding the full action id `<plugin id>.<name>`, compare with `a.to_string()`), `profiles`, `settings`, `plugins` |
 | `ui_event(UiEvent::...)` | the user answers: `Confirmed(id, yes)`, `Text(id, s)`, `Picked(id, item)`, `Cancelled(id)`, `Button { panel, button }`, `Row { panel, row, action }`, `Submitted { panel, button, values }`, `PanelClosed(panel)`, `FileChosen(id, path)` |
-| `core_event(CoreEvent::...)` | something happens in the terminal: `PaneOpened { window, tab, pane }`, `PaneClosed(id)`, `PaneFocused(id)`, `TitleChanged(id, s)`, `CwdChanged(id, s)`, `Bell(id)`, `ConfigReloaded` (settings changed), `Appearance(dark)` |
+| `core_event(CoreEvent::...)` | something happens in the terminal: `PaneOpened { window, tab, pane }`, `PaneClosed(id)`, `PaneFocused(id)`, `TitleChanged(id, s)`, `CwdChanged(id, s)`, `Bell(id)`, `ConfigReloaded` (settings changed), `Appearance(dark)`. This only delivers the event: the panes the plugin reads with `terminal.*` change only when the test edits `fake.panes.panes` too (do both, the edit first) |
 | `fake.panes.output(pane, &[lines])` | completed output lines of a pane (delivered when the plugin subscribed to `output`) |
 | `fake.commands.push(CommandRecord { .. })` | a finished command (delivered when subscribed to `commands`) |
 | `fake.panes.panes.lock().unwrap()` | the pane list the plugin sees through `terminal.*` (edit it to change titles, directories, focus) |
 | `fake.secrets`, `fake.net.requests` | the keychain contents, the network requests made |
-| `wait_for(what, \|kit\| condition)` | waits (20 s at most) for something asynchronous: a timer, an event delivery |
+| `wait_for(what, \|kit\| condition)` | waits (20 s at most) for something asynchronous: a timer, an event delivery (`run_action`, `wait_for` and the other waiting methods take `&mut self`: `let mut kit`) |
 | `log()` | the plugin's log lines (`"[info] ..."`, `"[host] ..."`) |
 | `state()` | `PluginState::{Idle, Active, ...}` |
 | `capability_uses()` | `(capability, target)` pairs the host logged |

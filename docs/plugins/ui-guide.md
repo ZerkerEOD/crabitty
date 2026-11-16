@@ -34,9 +34,14 @@ ui.Notify("Build", "finished: 2 failures", ui.NormalUrgency)
 ## Status items
 
 A segment in the window's status strip, declared in the manifest and empty until the plugin sets
-it. Text up to 48 characters (shown up to about 180 pixels), an optional tooltip (256), an optional
-action run on click (one of the plugin's own action names, optionally `name:argument`) and a tone
-(`normal`, `accent`, `warning`, `error`). Set it for every window (`window` none) or one window.
+it. Text up to 48 characters (longer text is cut at the end; the strip shows up to about 180
+pixels and cuts again with "…", so shorten a path from the front yourself when its end matters),
+an optional tooltip (256), an optional action run on click (one of the plugin's own action names,
+optionally `name:argument`; the host and the test kit show it as the full id
+`<plugin id>.<name>`) and a tone (`normal`, `accent`, `warning`, `error`). A click runs the action
+with the window that was clicked and that window's focused pane as its context. Set it for every
+window (`window` none) or one window; there is no "focused pane of window W" query, only the one
+focused pane of the focused window (`terminal.info`).
 Updates are coalesced to 10 per second per item (the latest wins), so updating on every event is
 fine. Hide it with no status (Rust `ui::hide_status`, Go `ui.HideStatus`). Segments give way, lowest
 priority first, when the strip is full. There are no icons.

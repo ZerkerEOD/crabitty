@@ -12,7 +12,10 @@
 - The plugin tool, for checking and packaging: inside the checkout,
   `cargo build --release -p hermitty-plugin-tool` gives `target/release/hermitty-plugin`
   (installed builds have it next to the terminal; there `hermitty +plugin <command>` runs it).
-  Below, `hermitty-plugin` means either.
+  Below, `hermitty-plugin` means either. Building it outside the checkout is not supported yet; if
+  you cannot build it, the test kit (section on testing) parses your manifest with the same
+  parser, but `check` also prints what each capability will ask the user, so run it before you
+  package.
 
 ## 2. Start from the template
 
@@ -111,6 +114,7 @@ Implement only what you need; every function has a default:
 | `on_timer(id: u64)` | a timer fired | nothing |
 | `on_ui(event: UiEvent)` | a prompt was answered or a panel used | nothing |
 | `save_state() -> Option<Vec<u8>>` | developer mode, before a reload | `None` |
+| `on_uri(uri: String) -> Result<(), String>` | a link with one of the manifest's `onUri:<scheme>` schemes was opened (untrusted text) | an error ("this plugin does not open links") |
 
 An `Err(String)` from `activate` or `run_action` is shown to the user as a banner naming the plugin.
 
