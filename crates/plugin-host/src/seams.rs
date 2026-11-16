@@ -55,7 +55,7 @@ pub fn secret_service(plugin: &str) -> String {
     format!("{}.plugin.{plugin}", hermitty_brand::APP_ID)
 }
 
-/// The OS keychain ([`hermitty_keychain`]) as the host's secret store.
+/// The OS keychain (the keychain crate) as the host's secret store.
 /// The keychain is reached at the first `secrets` call, never before.
 pub struct KeychainSecrets(pub Box<dyn hermitty_keychain::Keychain>);
 
