@@ -37,6 +37,7 @@ schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 skrifa = "0.50.0"
 toml = { version = "1.2.1", default-features = false, features = ["parse", "serde", "std"] }
+toml_edit = { version = "0.25.19", default-features = false, features = ["parse"] }
 wgpu = { version = "=30.0.2", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "vulkan"] }
 windows = "0.62.2"
 windows-sys = "0.61.2"

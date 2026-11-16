@@ -383,6 +383,7 @@ pub fn write_user_file(
             system: None,
             user: Some(tmp.path.clone()),
             overrides: Vec::new(),
+            prefers_dark: None,
         };
         if let Err(r) = crate::load(&sources) {
             return Err(EditError::Invalid(first_error(&r)));

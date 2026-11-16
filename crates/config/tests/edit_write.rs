@@ -69,6 +69,7 @@ fn writes_atomically_and_leaves_no_temporary_files() {
         system: None,
         user: Some(path.clone()),
         overrides: Vec::new(),
+        prefers_dark: None,
     };
     assert_eq!(load(&sources).unwrap().config.font.size, 13.0);
     // A second write with the returned stamp works.

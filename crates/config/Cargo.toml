@@ -22,7 +22,7 @@ toml.workspace = true
 # The lossless editor behind the settings screen (daily-driver spec 12.4;
 # MIT OR Apache-2.0; already in the graph through proc-macro-crate).
 # Crate-local until the integration owner moves it to the workspace table.
-toml_edit = { version = "0.25.19", default-features = false, features = ["parse"] }
+toml_edit.workspace = true
 
 [dev-dependencies]
 # Reads the generated JSON Schema in tests; already in the graph through

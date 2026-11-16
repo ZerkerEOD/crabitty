@@ -165,7 +165,11 @@ fn defaults_and_current_values() {
     assert_eq!(r("font.size").current, Some(Value::Float(15.0)));
     assert!(!r("font.size").is_default());
     assert!(r("font.ligatures").is_default());
-    assert_eq!(r("colors.cursor").default, None, "unset by default");
+    assert_eq!(
+        r("colors.cursor").default,
+        Some(Value::from("#e5243b")),
+        "the default theme's cursor colour"
+    );
     assert_eq!(r("colors.cursor").current, Some(Value::from("#010203")));
     assert_eq!(r("theme").default, Some(Value::from("hermit-crimson")));
     assert_eq!(r("keybinds").default, Some(Value::Table(Table::new())));
@@ -291,6 +295,7 @@ fn layers_are_read_from_the_sources() {
         system: Some(system),
         user: Some(user),
         overrides: vec!["cursor.blink=false".into(), "not toml".into()],
+        prefers_dark: None,
     };
     let layers = LayerValues::read(&sources);
     let loaded = hermitty_config::load(&Sources {
