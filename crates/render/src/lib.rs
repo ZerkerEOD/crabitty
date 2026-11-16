@@ -33,6 +33,8 @@ mod sync;
 #[cfg(test)]
 mod testfont;
 #[cfg(test)]
+mod realfont;
+#[cfg(test)]
 mod tests;
 mod view;
 
