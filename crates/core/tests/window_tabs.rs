@@ -635,11 +635,8 @@ fn titles_bells_activity_and_progress_feed_the_tabs() {
     // Progress shows on the tab and the taskbar.
     h.output(b"\x1b]9;4;1;40\x07");
     let p = h.window.chrome_model().tabs[0].progress;
-    // vt-core parses OSC 9;4 from its own work package on.
-    if p.is_some() {
-        assert_eq!(p, Some(TabProgress::Normal(40)));
-        assert_eq!(h.host.progress.last(), Some(&Some(TabProgress::Normal(40))));
-    }
+    assert_eq!(p, Some(TabProgress::Normal(40)));
+    assert_eq!(h.host.progress.last(), Some(&Some(TabProgress::Normal(40))));
 }
 
 #[test]
@@ -777,11 +774,8 @@ fn tree_shape_after_mixed_splits() {
 }
 
 /// Frames of two panes side by side, compared with the engine grids of
-/// each pane. Needs the render package's multi-view `prepare_scene` (the
-/// skeleton draws only the Phase 2 view); the integration pass removes the
-/// `ignore`.
+/// each pane.
 #[test]
-#[ignore = "needs the render package's multi-view prepare_scene (integration pass enables it)"]
 fn two_panes_side_by_side_match_their_grids() {
     let (mut h, spawned) = spawning(80, 24, config());
     h.output(b"left");
