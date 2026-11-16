@@ -21,11 +21,16 @@ jobs:
       # Ubuntu 24.04, matching the gtk4-rs `v4_14` feature). Mesa's EGL, DRI
       # and Vulkan drivers let the GL (llvmpipe, surfaceless EGL) and wgpu
       # (lavapipe) image tests run instead of skipping (renderer spec 13.2).
-      - name: GTK 4 development files and Mesa drivers
+      # Xvfb, cage and the helper tools let the window smoke tests and the
+      # start-up trace test run in private displays (renderer spec 13.5);
+      # without them those tests print SKIPPED.
+      - name: GTK 4 development files, Mesa drivers and headless displays
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-dev \
-            libegl1 libegl-mesa0 libgl1-mesa-dri mesa-vulkan-drivers
+            libegl1 libegl-mesa0 libgl1-mesa-dri mesa-vulkan-drivers \
+            xvfb xauth xdotool x11-utils cage wlr-randr \
+            vim htop btop fonts-dejavu-core fonts-noto-color-emoji
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --all-features

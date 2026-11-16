@@ -2,7 +2,7 @@
 //!
 //! Threads per local pane (renderer spec section 4.1, with the IO thread
 //! split in two so reading and parsing overlap):
-//! - **Reader thread**: blocking `read` of up to 64 KiB into one of
+//! - **Reader thread**: blocking `read` of up to 256 KiB into one of
 //!   [`READ_BUFFERS`] recycled buffers, handed to the parser thread through
 //!   a bounded channel (when the parser falls behind the reader blocks, the
 //!   kernel buffer fills and the child waits: memory stays bounded).
