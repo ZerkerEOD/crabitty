@@ -15,15 +15,13 @@
 #[cfg(target_os = "linux")]
 use std::process::ExitCode;
 
-/// Whether the GTK shell takes the bound listener and serves it. Until it
-/// does (work package G: open windows and tabs on request, after
-/// `TerminalWindow` and `core::instance` support several windows), this
-/// host does not bind at all: a bound endpoint that nobody serves would
-/// make every second launch wait for the hello timeout. Second launches
-/// then start their own process, as in Phase 2, after a failed connect
-/// (`ENOENT`, microseconds).
+/// Whether the GTK shell takes the bound listener and serves it (work
+/// package G: `hermitty_shell_gtk::run_with_instance` opens windows and
+/// tabs on request after its first frame). With `false` this host would
+/// not bind at all: a bound endpoint that nobody serves makes every
+/// second launch wait for the hello timeout.
 #[cfg(target_os = "linux")]
-const SHELL_SERVES_INSTANCE: bool = false;
+const SHELL_SERVES_INSTANCE: bool = true;
 
 #[cfg(target_os = "linux")]
 fn main() -> ExitCode {
@@ -55,15 +53,15 @@ fn main() -> ExitCode {
         trace::init(sink);
         trace::mark_instant("main", start, &[]);
     }
-    let mut _listener = None;
+    let mut listener = None;
     if SHELL_SERVES_INSTANCE && hermitty_launch::uses_instance(&options) {
         match hermitty_launch::bind_instance(&options) {
             ServerRole::Joined(code) => return code,
-            ServerRole::Listening(l) => _listener = Some(l),
+            ServerRole::Listening(l) => listener = Some(l),
             ServerRole::Standalone => {}
         }
     }
-    let code = hermitty_shell_gtk::run(options);
+    let code = hermitty_shell_gtk::run_with_instance(options, listener);
     trace::finish();
     code
 }

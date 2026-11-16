@@ -17,18 +17,25 @@ use std::time::{Duration, Instant};
 
 use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
+use hermitty_config::ReloadEvent;
+use hermitty_core::chrome::{CaptionMode, Edge};
+use hermitty_core::instance::WindowRequest;
+use hermitty_core::layout::WindowId;
 use hermitty_core::render::{BackendError, SurfaceSize};
 use hermitty_core::{
-    ClipboardKind, ClipboardToken, ExitStatus, Host, ImeEvent, InputEvent, MouseInput,
-    MouseInputKind, PointerShape, PromptId, Scale, ScrollInput, TerminalWindow,
+    ClipboardKind, ClipboardToken, ConfirmRequest, DetachedTab, ExitStatus, FilePurpose, Host,
+    ImeEvent, InputEvent, MenuItem, MouseInput, MouseInputKind, PointerShape, PromptId, Scale,
+    ScrollInput, TerminalWindow,
 };
 use hermitty_render_gl::GlBackend;
 
+use super::app::App;
+use super::chrome::{self, Backend, WindowState};
 use super::input::{self, RawKey};
 use super::keys::{KeyTracker, ScrollAccumulator, ScrollUnit};
 use super::sys::{self, GlPlatform};
 use super::timing::{PresentSource, Stages};
-use super::{ime, waker};
+use super::{appearance, ime, menu};
 
 /// How long the window waits for the compositor to apply a size the
 /// program asked for (DECCOLM) before it tells the core the size stayed.
@@ -69,6 +76,9 @@ pub(crate) struct Hooks {
     pub on_frame: Option<FrameHook>,
     /// Once, when the first frame's presentation time is known.
     pub on_presented: Option<PresentedHook>,
+    /// Record host requests in [`Shell::events`] and do not hand URIs and
+    /// files to other programs (the test only checks the request).
+    pub record: bool,
 }
 
 /// How the run ended.
@@ -130,8 +140,27 @@ pub(crate) struct Shell {
     pub(crate) area: gtk4::GLArea,
     im: gtk4::IMMulticontext,
     key_ctl: gtk4::EventControllerKey,
-    main_loop: glib::MainLoop,
+    app: Weak<App>,
     state: RefCell<State>,
+    /// The core's id for this window (after `Instance::attach`).
+    id: Cell<Option<WindowId>>,
+    /// GTK would decorate client-side here: we gave it an empty titlebar
+    /// and draw the caption when decorations are on (spec 4.6).
+    csd: bool,
+    caption: Cell<CaptionMode>,
+    /// The pointer press being dispatched (for `begin_move`,
+    /// `begin_resize` and the window menu).
+    last_press: RefCell<Option<gdk::Event>>,
+    /// The close was decided by the core (`Host::close`): no question.
+    closing: Cell<bool>,
+    /// The open native menu.
+    pub(crate) popover: RefCell<Option<gtk4::PopoverMenu>>,
+    /// Translucency and blur as applied (`window.opacity`, `window.blur`).
+    applied: Cell<Option<appearance::Applied>>,
+    /// Host requests, for the smoke tests ([`Hooks::record`]).
+    pub(crate) events: RefCell<Vec<String>>,
+    /// Input that arrived while the core was busy (see [`Shell::input`]).
+    deferred: RefCell<Vec<InputEvent>>,
     /// Effective scale: framebuffer width / logical width.
     scale: Cell<f64>,
     wake_timer: RefCell<Option<(Instant, glib::SourceId)>>,
@@ -147,8 +176,16 @@ pub(crate) struct Shell {
     /// The window icon was set (after the first content; start-up rule 3).
     icon_set: Cell<bool>,
     exit_when: ExitWhen,
-    hooks: Hooks,
+    pub(crate) hooks: Hooks,
     pub(crate) outcome: RefCell<Outcome>,
+}
+
+impl std::fmt::Debug for Shell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shell")
+            .field("id", &self.id.get())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Whether the compositor lets the window choose its size.
@@ -171,8 +208,8 @@ impl Shell {
     /// Builds the window (not yet shown) around `term`, with a default
     /// size of `size` logical pixels.
     pub(crate) fn new(
+        app: &Rc<App>,
         term: TerminalWindow,
-        main_loop: glib::MainLoop,
         size: (i32, i32),
         exit_when: ExitWhen,
         hooks: Hooks,
@@ -184,6 +221,23 @@ impl Shell {
             .default_height(size.1)
             .decorated(term.decorations())
             .build();
+        // Spec 4.6: where GTK would draw a client-side header bar, an
+        // empty titlebar of ours replaces it (no header bar, no icon-theme
+        // lookup for its buttons); the core draws the caption. Set even
+        // with decorations off, so turning them on later never brings
+        // GTK's header bar back.
+        let display = WidgetExt::display(&window);
+        let backend_kind = Backend::of(&display);
+        let prefers_ssd = match backend_kind {
+            Backend::Wayland => sys::wayland_prefers_ssd(&display),
+            _ => None,
+        };
+        let gtk_csd = std::env::var("GTK_CSD").ok();
+        let csd = chrome::caption_mode(backend_kind, true, prefers_ssd, gtk_csd.as_deref())
+            == CaptionMode::Drawn;
+        if csd {
+            window.set_titlebar(Some(&gtk4::Box::new(gtk4::Orientation::Horizontal, 0)));
+        }
         let area = gtk4::GLArea::new();
         // GLES first, desktop GL accepted (spec 5.4); GTK picks.
         area.set_allowed_apis(gdk::GLAPI::GLES | gdk::GLAPI::GL);
@@ -205,12 +259,22 @@ impl Shell {
         im.set_client_widget(Some(&area));
         window.add_controller(key_ctl.clone());
 
+        let id = term.id();
         let shell = Rc::new(Self {
             window,
             area,
             im,
             key_ctl,
-            main_loop,
+            app: Rc::downgrade(app),
+            id: Cell::new(Some(id)),
+            csd,
+            caption: Cell::new(CaptionMode::System),
+            last_press: RefCell::new(None),
+            closing: Cell::new(false),
+            popover: RefCell::new(None),
+            applied: Cell::new(None),
+            events: RefCell::new(Vec::new()),
+            deferred: RefCell::new(Vec::new()),
             state: RefCell::new(State {
                 term,
                 backend: None,
@@ -247,13 +311,104 @@ impl Shell {
         shell.connect_ime();
         shell.connect_pointer();
         shell.connect_window();
-        let weak = Rc::downgrade(&shell);
-        waker::set_handler(Some(Box::new(move || {
-            if let Some(s) = weak.upgrade() {
-                s.wake_now();
-            }
-        })));
+        shell.update_caption();
+        shell.apply_appearance();
         shell
+    }
+
+    /// The process this window belongs to.
+    pub(crate) fn app(&self) -> Option<Rc<App>> {
+        self.app.upgrade()
+    }
+
+    /// The core's id for this window.
+    pub(crate) fn window_id(&self) -> Option<WindowId> {
+        self.id.get()
+    }
+
+    /// Records a host request for the smoke tests.
+    pub(crate) fn record(&self, what: impl FnOnce() -> String) {
+        if self.hooks.record {
+            self.events.borrow_mut().push(what());
+        }
+    }
+
+    /// Whether this window draws its caption now.
+    pub(crate) fn caption_mode(&self) -> CaptionMode {
+        self.caption.get()
+    }
+
+    /// Tells the core whether it draws the caption: where GTK would use
+    /// client-side decorations and decorations are on (spec 4.6).
+    fn update_caption(self: &Rc<Self>) {
+        let mode = if self.csd && self.window.is_decorated() {
+            CaptionMode::Drawn
+        } else {
+            CaptionMode::System
+        };
+        self.caption.set(mode);
+        if self
+            .with_state(|st, host| st.term.set_caption_mode(host, mode))
+            .is_none()
+        {
+            let s = self.clone();
+            glib::idle_add_local_once(move || s.update_caption());
+        }
+    }
+
+    /// `window.opacity` and `window.blur` as the window shows them
+    /// (spec 16): a translucent surface only when opacity < 1, so the
+    /// opaque default adds nothing to start-up.
+    pub(crate) fn apply_appearance(self: &Rc<Self>) {
+        let Ok(st) = self.state.try_borrow() else {
+            return;
+        };
+        let w = &st.term.config().window;
+        let want = appearance::Applied::wanted(w.opacity, w.blur);
+        drop(st);
+        let before = self.applied.replace(Some(want));
+        if before == Some(want) || (before.is_none() && want == appearance::Applied::OPAQUE) {
+            return;
+        }
+        appearance::apply(&self.window, &self.area, want);
+    }
+
+    /// A config reload for this window.
+    pub(crate) fn config_reloaded(self: &Rc<Self>, ev: ReloadEvent) {
+        let ev2 = ev.clone();
+        match self.with_state(move |st, host| st.term.config_reloaded(host, ev2)) {
+            Some(()) => self.apply_appearance(),
+            None => {
+                let s = self.clone();
+                glib::idle_add_local_once(move || s.config_reloaded(ev));
+            }
+        }
+    }
+
+    /// Shows the window, with the launching program's activation token
+    /// when there is one (Wayland `xdg_activation_v1`, X11 startup id),
+    /// so the compositor lets it take focus.
+    pub(crate) fn present_with(&self, token: Option<&str>) {
+        if let Some(t) = token {
+            self.window.set_startup_id(t);
+        }
+        self.window.present();
+    }
+
+    /// Marks `window_mapped` (and tells the smoke hook) when this window
+    /// is mapped.
+    pub(crate) fn mark_mapped_on_map(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.window.connect_map(move |_| {
+            hermitty_core::trace::mark("window_mapped");
+            let now = glib::monotonic_time();
+            if let Some(s) = weak.upgrade()
+                && let Some(app) = s.app()
+                && let Some(f) = app.hooks.borrow().on_window_mapped.as_ref()
+            {
+                f(&s, now);
+            }
+        });
     }
 
     /// Runs `f` with the state borrowed and a host. `None` if the state is
@@ -277,18 +432,50 @@ impl Shell {
         self.with_state(|st, host| f(&mut st.term, host))
     }
 
-    fn input(self: &Rc<Self>, event: InputEvent) {
-        if self
-            .with_state(|st, host| st.term.handle_input(host, event))
-            .is_none()
-        {
-            debug_assert!(false, "re-entrant GTK input callback");
+    /// Hands an input event to the core. GTK may emit an event while the
+    /// core is in a host call (a popover or dialog appearing makes the
+    /// pointer leave the area, or the window lose focus, synchronously);
+    /// such an event is delivered from a fresh main-loop turn, in order.
+    pub(crate) fn input(self: &Rc<Self>, event: InputEvent) {
+        let queued = !self.deferred.borrow().is_empty();
+        match self.state.try_borrow_mut() {
+            Ok(mut st) if !queued => {
+                let mut host = HostRef { shell: self };
+                st.term.handle_input(&mut host, event);
+            }
+            _ => {
+                self.deferred.borrow_mut().push(event);
+                if !queued {
+                    let s = self.clone();
+                    glib::idle_add_local_once(move || s.flush_deferred());
+                }
+            }
+        }
+    }
+
+    fn flush_deferred(self: &Rc<Self>) {
+        let events = std::mem::take(&mut *self.deferred.borrow_mut());
+        let mut rest = events.into_iter();
+        while let Some(e) = rest.next() {
+            let Ok(mut st) = self.state.try_borrow_mut() else {
+                // Still busy: keep the order and try again later.
+                let mut d = self.deferred.borrow_mut();
+                let tail = std::mem::take(&mut *d);
+                d.push(e);
+                d.extend(rest);
+                d.extend(tail);
+                let s = self.clone();
+                glib::idle_add_local_once(move || s.flush_deferred());
+                return;
+            };
+            let mut host = HostRef { shell: self };
+            st.term.handle_input(&mut host, e);
         }
     }
 
     /// `on_wake`, always: if the state is borrowed (a wake raced a GTK
     /// callback), again from a fresh main-loop turn.
-    fn wake_now(self: &Rc<Self>) {
+    pub(crate) fn wake_now(self: &Rc<Self>) {
         if self
             .with_state(|st, host| st.term.on_wake(host, Instant::now()))
             .is_none()
@@ -565,6 +752,9 @@ impl Shell {
                 Presented::Frame => {
                     s.outcome.borrow_mut().stages.first_frame_presented = Some((at, source));
                     hermitty_core::trace::mark_at("first_frame_presented", at_ns, source_name);
+                    if let Some(app) = s.app() {
+                        app.first_frame_presented(&s);
+                    }
                     if let Some(f) = s.hooks.on_presented.as_ref() {
                         f(&s);
                     }
@@ -721,6 +911,7 @@ impl Shell {
         click.connect_pressed(move |g, n, x, y| {
             let Some(s) = weak.upgrade() else { return };
             s.area.grab_focus();
+            *s.last_press.borrow_mut() = g.current_event();
             s.mouse(g, n, x, y, true);
         });
         let weak = Rc::downgrade(self);
@@ -842,6 +1033,9 @@ impl Shell {
             let active = w.is_active();
             if active {
                 s.im.focus_in();
+                if let Some(app) = s.app() {
+                    app.focused(&s);
+                }
             } else {
                 s.im.focus_out();
                 if let Ok(mut st) = s.state.try_borrow_mut() {
@@ -852,17 +1046,43 @@ impl Shell {
         });
         let weak = Rc::downgrade(self);
         self.window.connect_close_request(move |_| {
-            if let Some(s) = weak.upgrade() {
-                s.with_state(|st, _| st.term.shutdown());
-                for timer in [&s.wake_timer, &s.redraw_timer] {
-                    if let Some((_, id)) = timer.borrow_mut().take() {
-                        id.remove();
-                    }
+            let Some(s) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            // The user closed the window (title bar, Alt+F4, window
+            // menu): the core may ask first (spec 3.5). A close the core
+            // decided itself (`Host::close`) is not asked about again.
+            if !s.closing.get() {
+                let may = s.with_state(|st, host| st.term.close_requested(host));
+                if may == Some(false) {
+                    return glib::Propagation::Stop;
                 }
-                waker::set_handler(None);
-                s.main_loop.quit();
+            }
+            s.with_state(|st, _| st.term.shutdown());
+            for timer in [&s.wake_timer, &s.redraw_timer] {
+                if let Some((_, id)) = timer.borrow_mut().take() {
+                    id.remove();
+                }
+            }
+            if let Some(p) = s.popover.borrow_mut().take() {
+                p.unparent();
+            }
+            if let Some(app) = s.app() {
+                app.window_closed(&s);
             }
             glib::Propagation::Proceed
+        });
+        let weak = Rc::downgrade(self);
+        self.window.connect_maximized_notify(move |_| {
+            if let Some(s) = weak.upgrade() {
+                s.window_state_changed();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.window.connect_fullscreened_notify(move |_| {
+            if let Some(s) = weak.upgrade() {
+                s.window_state_changed();
+            }
         });
         let weak = Rc::downgrade(self);
         self.window.connect_map(move |_| {
@@ -870,6 +1090,132 @@ impl Shell {
                 s.area.grab_focus();
             }
         });
+    }
+
+    /// Maximised or full screen changed: the core redraws the caption.
+    fn window_state_changed(self: &Rc<Self>) {
+        let state = self
+            .toplevel()
+            .map(|t| WindowState::of(t.state()))
+            .unwrap_or(WindowState {
+                maximized: self.window.is_maximized(),
+                fullscreen: self.window.is_fullscreen(),
+            });
+        let done = self.with_state(|st, host| {
+            st.term.set_maximized(host, state.maximized);
+            st.term.set_fullscreen(host, state.fullscreen);
+        });
+        if done.is_none() {
+            let s = self.clone();
+            glib::idle_add_local_once(move || s.window_state_changed());
+        }
+    }
+
+    /// The toplevel surface, once realized.
+    fn toplevel(&self) -> Option<gdk::Toplevel> {
+        self.window.surface().and_downcast::<gdk::Toplevel>()
+    }
+
+    /// The press being dispatched: device, button, surface position and
+    /// time, for compositor-driven moves and resizes.
+    fn press(&self) -> Option<(gdk::Device, i32, f64, f64, u32)> {
+        let ev = self.last_press.borrow().clone()?;
+        let device = ev.device()?;
+        let button = ev
+            .downcast_ref::<gdk::ButtonEvent>()
+            .map_or(1, |b| b.button() as i32);
+        let (x, y) = ev.position()?;
+        Some((device, button, x, y, ev.time()))
+    }
+
+    /// A menu entry was chosen.
+    pub(crate) fn menu_chosen(self: &Rc<Self>, action: hermitty_config::ActionRef) {
+        self.record(|| format!("menu_selected {}", action.id()));
+        let a2 = action.clone();
+        if self
+            .with_state(move |st, host| st.term.menu_selected(host, &a2))
+            .is_none()
+        {
+            let s = self.clone();
+            glib::idle_add_local_once(move || s.menu_chosen(action));
+        }
+    }
+
+    /// A confirmation was answered.
+    fn prompt_answered(self: &Rc<Self>, id: PromptId, yes: bool) {
+        self.record(|| format!("answer_prompt {yes}"));
+        if self
+            .with_state(|st, host| st.term.answer_prompt(host, id, yes))
+            .is_none()
+        {
+            let s = self.clone();
+            glib::idle_add_local_once(move || s.prompt_answered(id, yes));
+        }
+    }
+
+    /// A file was chosen (or the dialog was dismissed).
+    fn file_chosen(self: &Rc<Self>, token: ClipboardToken, path: Option<std::path::PathBuf>) {
+        let p2 = path.clone();
+        if self
+            .with_state(move |st, host| st.term.file_picked(host, token, p2))
+            .is_none()
+        {
+            let s = self.clone();
+            glib::idle_add_local_once(move || s.file_chosen(token, path));
+        }
+    }
+
+    /// Surface pixels (the core's coordinates) to the area's logical
+    /// pixels.
+    fn logical(&self, x: f64, y: f64) -> (i32, i32) {
+        let k = self.scale.get().max(f64::MIN_POSITIVE);
+        ((x / k).round() as i32, (y / k).round() as i32)
+    }
+
+    /// The window's popover menu: made on the first menu (never before
+    /// the first frame) and kept for the window's lifetime; each menu
+    /// replaces its model and actions.
+    ///
+    /// Note: on X11 without a window manager (Xvfb), GTK 4.24 logs
+    /// `gdk_frame_timings_submitted() called on submitted frame` the first
+    /// time any popover is shown; a ten-line GTK program with a
+    /// `GtkPopoverMenu` and no code of ours does the same, so the smoke
+    /// tests accept exactly that line on X11.
+    fn ensure_popover(self: &Rc<Self>) -> gtk4::PopoverMenu {
+        if let Some(p) = self.popover.borrow().clone() {
+            return p;
+        }
+        let p = gtk4::PopoverMenu::from_model(None::<&gio::MenuModel>);
+        p.set_parent(&self.area);
+        p.set_has_arrow(false);
+        p.set_position(gtk4::PositionType::Bottom);
+        p.set_halign(gtk4::Align::Start);
+        let weak = Rc::downgrade(self);
+        p.connect_closed(move |_| {
+            if let Some(s) = weak.upgrade() {
+                s.area.grab_focus();
+            }
+        });
+        *self.popover.borrow_mut() = Some(p.clone());
+        p
+    }
+
+    /// Shows a popover menu at a surface point (spec 4.4: `GtkPopoverMenu`).
+    fn popup_menu(self: &Rc<Self>, items: &[MenuItem], x: f64, y: f64) {
+        let weak = Rc::downgrade(self);
+        let (model, group) = menu::build(items, move |action| {
+            if let Some(s) = weak.upgrade() {
+                // From a fresh turn: the popover is closing.
+                glib::idle_add_local_once(move || s.menu_chosen(action));
+            }
+        });
+        let pop = self.ensure_popover();
+        pop.popdown();
+        pop.set_menu_model(Some(&model));
+        pop.insert_action_group(menu::GROUP, Some(&group));
+        let (lx, ly) = self.logical(x, y);
+        pop.set_pointing_to(Some(&gdk::Rectangle::new(lx, ly, 1, 1)));
+        pop.popup();
     }
 
     /// Closes the window from a fresh main-loop turn.
@@ -1096,6 +1442,9 @@ impl Host for HostRef<'_> {
 
     fn set_decorations(&mut self, visible: bool) {
         self.shell.window.set_decorated(visible);
+        // The caption mode follows (the core is busy now).
+        let s = self.shell.clone();
+        glib::idle_add_local_once(move || s.update_caption());
     }
 
     /// The program ended and `shell.on_exit` says close. With
@@ -1104,6 +1453,8 @@ impl Host for HostRef<'_> {
     /// at once still gives a complete startup trace.
     fn close(&mut self, status: Option<ExitStatus>) {
         let shell = self.shell;
+        shell.closing.set(true);
+        shell.record(|| "close".into());
         shell.outcome.borrow_mut().closed_by_exit = Some(status);
         if shell.exit_when != ExitWhen::Closed && !shell.outcome.borrow().reached {
             if !shell.close_pending.replace(true) {
@@ -1117,5 +1468,232 @@ impl Host for HostRef<'_> {
             return;
         }
         shell.close_later();
+    }
+
+    // ------------------------------------------------------------ Phase 3
+
+    fn show_notification(&mut self, n: &hermitty_core::notify::DesktopNotification) {
+        self.shell.record(|| format!("notification {:?}", n.title));
+        if let Some(app) = self.shell.app() {
+            app.show_notification(n);
+        }
+    }
+
+    /// `AlertDialog` (spec 4.4), non-blocking: the answer arrives later
+    /// through `answer_prompt`. Message and detail are plain text in GTK.
+    fn confirm(&mut self, id: PromptId, request: &ConfirmRequest) -> bool {
+        let shell = self.shell.clone();
+        shell.record(|| format!("confirm {:?}", request.title));
+        let dialog = gtk4::AlertDialog::builder()
+            .modal(true)
+            .message(request.title.as_str())
+            .detail(request.detail.as_str())
+            .buttons(["Cancel", request.accept.as_str()])
+            .cancel_button(0)
+            // A destructive answer is never the default (Enter cancels).
+            .default_button(if request.destructive { 0 } else { 1 })
+            .build();
+        let weak = Rc::downgrade(&shell);
+        dialog.choose(Some(&shell.window), None::<&gio::Cancellable>, move |res| {
+            if let Some(s) = weak.upgrade() {
+                s.prompt_answered(id, res == Ok(1));
+            }
+        });
+        true
+    }
+
+    /// Spec 14.2: `UriLauncher` (portal-aware; never through a shell).
+    fn open_uri(&mut self, uri: &str) {
+        let shell = self.shell;
+        shell.record(|| format!("open_uri {uri}"));
+        if shell.hooks.record {
+            return;
+        }
+        gtk4::UriLauncher::new(uri).launch(Some(&shell.window), None::<&gio::Cancellable>, |res| {
+            if let Err(e) = res {
+                eprintln!("{}: cannot open the link: {e}", hermitty_brand::BINARY_NAME);
+            }
+        });
+    }
+
+    /// Spec 14.2: a local `file:` target is shown in the file manager,
+    /// never opened or run (`FileLauncher::open_containing_folder`, which
+    /// uses the portal or the file manager's D-Bus interface).
+    fn reveal_path(&mut self, path: &std::path::Path) {
+        let shell = self.shell;
+        shell.record(|| format!("reveal_path {}", path.display()));
+        if shell.hooks.record {
+            return;
+        }
+        let file = gio::File::for_path(path);
+        gtk4::FileLauncher::new(Some(&file)).open_containing_folder(
+            Some(&shell.window),
+            None::<&gio::Cancellable>,
+            |res| {
+                if let Err(e) = res {
+                    eprintln!("{}: cannot show the file: {e}", hermitty_brand::BINARY_NAME);
+                }
+            },
+        );
+    }
+
+    /// `open_config_file`: the system's handler for the file.
+    fn open_file(&mut self, path: &std::path::Path) -> bool {
+        let shell = self.shell;
+        shell.record(|| format!("open_file {}", path.display()));
+        if shell.hooks.record {
+            return true;
+        }
+        let file = gio::File::for_path(path);
+        gtk4::FileLauncher::new(Some(&file)).launch(
+            Some(&shell.window),
+            None::<&gio::Cancellable>,
+            |res| {
+                if let Err(e) = res {
+                    eprintln!("{}: cannot open the file: {e}", hermitty_brand::BINARY_NAME);
+                }
+            },
+        );
+        true
+    }
+
+    fn pick_file(&mut self, token: ClipboardToken, purpose: FilePurpose) {
+        let shell = self.shell.clone();
+        shell.record(|| format!("pick_file {purpose:?}"));
+        let title = match purpose {
+            FilePurpose::ImportTheme => "Import Colour Scheme",
+        };
+        let dialog = gtk4::FileDialog::builder().title(title).modal(true).build();
+        let weak = Rc::downgrade(&shell);
+        dialog.open(Some(&shell.window), None::<&gio::Cancellable>, move |res| {
+            let path = res.ok().and_then(|f| f.path());
+            if let Some(s) = weak.upgrade() {
+                s.file_chosen(token, path);
+            }
+        });
+    }
+
+    fn chrome_changed(&mut self) {
+        self.shell.area.queue_render();
+    }
+
+    /// Spec 4.4: `gdk_toplevel_begin_move` from the press on the strip.
+    fn begin_move(&mut self) {
+        let shell = self.shell;
+        shell.record(|| "begin_move".into());
+        if let (Some(t), Some((device, button, x, y, time))) = (shell.toplevel(), shell.press()) {
+            t.begin_move(&device, button, x, y, time);
+        }
+    }
+
+    fn begin_resize(&mut self, edge: Edge) {
+        let shell = self.shell;
+        shell.record(|| format!("begin_resize {edge:?}"));
+        if let (Some(t), Some((device, button, x, y, time))) = (shell.toplevel(), shell.press()) {
+            t.begin_resize(
+                chrome::surface_edge(edge),
+                Some(&device),
+                button,
+                x,
+                y,
+                time,
+            );
+        }
+    }
+
+    fn minimize(&mut self) {
+        self.shell.record(|| "minimize".into());
+        self.shell.window.minimize();
+    }
+
+    fn toggle_maximize(&mut self) {
+        let w = &self.shell.window;
+        self.shell
+            .record(|| format!("toggle_maximize from={}", w.is_maximized()));
+        if w.is_maximized() {
+            w.unmaximize();
+        } else {
+            w.maximize();
+        }
+    }
+
+    fn toggle_fullscreen(&mut self) {
+        let w = &self.shell.window;
+        self.shell
+            .record(|| format!("toggle_fullscreen from={}", w.is_fullscreen()));
+        if w.is_fullscreen() {
+            w.unfullscreen();
+        } else {
+            w.fullscreen();
+        }
+    }
+
+    fn show_window_menu(&mut self, x: f64, y: f64) {
+        let shell = self.shell;
+        shell.record(|| format!("show_window_menu {x:.0},{y:.0}"));
+        let ev = shell.last_press.borrow().clone();
+        if let (Some(t), Some(ev)) = (shell.toplevel(), ev) {
+            t.show_window_menu(ev);
+        }
+    }
+
+    fn show_menu(&mut self, items: &[MenuItem], x: f64, y: f64) {
+        self.shell.record(|| {
+            let labels: Vec<&str> = items
+                .iter()
+                .filter_map(|i| match i {
+                    MenuItem::Action { label, .. } => Some(label.as_str()),
+                    MenuItem::Separator => None,
+                })
+                .collect();
+            format!("show_menu {}", labels.join("|"))
+        });
+        let (s, items) = (self.shell.clone(), items.to_vec());
+        glib::idle_add_local_once(move || s.popup_menu(&items, x, y));
+    }
+
+    fn open_settings(&mut self) {
+        self.shell.record(|| "open_settings".into());
+        let s = self.shell.clone();
+        glib::idle_add_local_once(move || {
+            if let Some(app) = s.app() {
+                app.open_settings(&s);
+            }
+        });
+    }
+
+    fn show_about(&mut self) {
+        self.shell.record(|| "show_about".into());
+        let s = self.shell.clone();
+        glib::idle_add_local_once(move || {
+            if let Some(app) = s.app() {
+                app.show_about(&s);
+            }
+        });
+    }
+
+    fn request_window(&mut self, request: WindowRequest) {
+        self.shell.record(|| "request_window".into());
+        let s = self.shell.clone();
+        glib::idle_add_local_once(move || {
+            if let Some(app) = s.app()
+                && let Err(e) = app.open_window(&request)
+            {
+                eprintln!("{}: cannot open a window: {e}", hermitty_brand::BINARY_NAME);
+            }
+        });
+    }
+
+    fn move_tab_to_new_window(&mut self, tab: DetachedTab) -> Result<(), DetachedTab> {
+        let Some(app) = self.shell.app() else {
+            return Err(tab);
+        };
+        self.shell.record(|| "move_tab_to_new_window".into());
+        glib::idle_add_local_once(move || {
+            if let Err(e) = app.window_from_tab(tab) {
+                eprintln!("{}: cannot open a window: {e}", hermitty_brand::BINARY_NAME);
+            }
+        });
+        Ok(())
     }
 }

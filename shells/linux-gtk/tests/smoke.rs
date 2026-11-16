@@ -38,6 +38,7 @@
 #![cfg(target_os = "linux")]
 
 use std::io::Read;
+use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -74,6 +75,8 @@ struct Run {
     status: Option<std::process::ExitStatus>,
     stdout: String,
     stderr: String,
+    /// The child ran under Wayland.
+    wayland: bool,
 }
 
 impl Run {
@@ -143,7 +146,20 @@ fn scratch(name: &str) -> PathBuf {
 
 const XVFB: &[&str] = &["xvfb-run", "-a", "-s", "-screen 0 1280x800x24"];
 /// The child runs without cage's `DISPLAY` (see the module documentation).
-const CAGE: &[&str] = &["cage", "--", "env", "-u", "DISPLAY"];
+///
+/// cage itself keeps its Wayland socket in the runtime directory it was
+/// started with (as before Phase 3: a long private path would not fit a
+/// socket address); the child connects to it by absolute path and gets
+/// the test's private runtime directory (`SMOKE_RUNTIME`) for everything
+/// of its own.
+const CAGE: &[&str] = &[
+    "cage",
+    "--",
+    "sh",
+    "-c",
+    "export WAYLAND_DISPLAY=\"$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY\" XDG_RUNTIME_DIR=\"$SMOKE_RUNTIME\"; unset DISPLAY; exec \"$@\"",
+    "sh",
+];
 
 /// A socket path that never exists: GIO fails to connect at once.
 const NO_SESSION_BUS: &str = "unix:path=/nonexistent/session-bus";
@@ -211,6 +227,18 @@ fn run_child(name: &str, wrapper: &[&str], env: &[(&str, String)]) -> Run {
         let _ = std::fs::create_dir_all(&d);
         cmd.env(k, d);
     }
+    // A private runtime directory (mode 0700, as the single-instance
+    // endpoint requires): nothing reaches the session's.
+    let run = dir.join("run");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&run)
+        .expect("runtime dir");
+    cmd.env("SMOKE_RUNTIME", &run);
+    if wrapper[0] != "cage" {
+        cmd.env("XDG_RUNTIME_DIR", &run);
+    }
     // Start-up rule 1 of ADR 0109 (the child is a test thread, so the
     // shell's own pre-thread `set_var` is not used here).
     for (k, v) in hermitty_shell_gtk::smoke_gtk_env(false) {
@@ -219,7 +247,10 @@ fn run_child(name: &str, wrapper: &[&str], env: &[(&str, String)]) -> Run {
     cmd.env("SMOKE_CHILD", "1")
         .env("SMOKE_CONFIG", &config)
         .env("LANG", "C.UTF-8")
-        .env("LC_ALL", "C.UTF-8");
+        .env("LC_ALL", "C.UTF-8")
+        // New tabs and windows run `$SHELL`: a plain shell, not the
+        // host user's (whose first-run wizards eat typed keys).
+        .env("SHELL", "/bin/sh");
     if let Some(shots) = std::env::var_os("SMOKE_SHOT_DIR") {
         let d = PathBuf::from(shots).join(name);
         let _ = std::fs::create_dir_all(&d);
@@ -261,6 +292,9 @@ fn run_child(name: &str, wrapper: &[&str], env: &[(&str, String)]) -> Run {
         status,
         stdout: o.join().unwrap_or_default(),
         stderr: e.join().unwrap_or_default(),
+        wayland: env
+            .iter()
+            .any(|(k, v)| *k == "SMOKE_KIND" && v == "wayland"),
     };
     eprintln!(
         "--- {name} child stdout ---\n{}\n--- child stderr ---\n{}\n--- status {status:?} after {:.1} s",
@@ -275,14 +309,24 @@ fn run_child(name: &str, wrapper: &[&str], env: &[(&str, String)]) -> Run {
 /// GLib/GTK log lines at warning level or above, from our process, on
 /// either stream. The compositor's own log (cage, wlroots, Xwayland) is
 /// excluded.
-fn toolkit_warnings(output: &str) -> Vec<&str> {
+fn toolkit_warnings(output: &str, wayland: bool) -> Vec<&str> {
     output
         .lines()
         .filter(|l| {
             (l.contains("-WARNING **") || l.contains("-CRITICAL **") || l.contains("-ERROR **"))
                 && !l.starts_with("00:")
+                && !(!wayland && gtk_x11_popover_warning(l))
         })
         .collect()
+}
+
+/// GTK's own warning when a popover first appears on X11 without a
+/// window manager (Xvfb): a ten-line GTK program with a `GtkPopoverMenu`
+/// and none of our code logs it too (GTK 4.24.1, Xvfb). Accepted on X11
+/// only; any other line, and this one under Wayland, still fails a test.
+fn gtk_x11_popover_warning(line: &str) -> bool {
+    line.contains("Gdk-WARNING **")
+        && line.contains("gdk_frame_timings_submitted() called on submitted frame")
 }
 
 fn check_common(run: &Run) {
@@ -299,7 +343,7 @@ fn check_common(run: &Run) {
     );
     assert!(run.line("exiting").is_some(), "scenario finished");
     let output = run.all_output();
-    let warnings = toolkit_warnings(&output);
+    let warnings = toolkit_warnings(&output, run.wayland);
     assert!(warnings.is_empty(), "toolkit warnings: {warnings:#?}");
 }
 
@@ -556,4 +600,552 @@ fn spawn_failure_under_headless_cage_and_app_id() {
     check_spawn_fail(&run);
     let app_id = format!("set_app_id(\"{}\")", hermitty_brand::APP_ID);
     assert!(run.all_output().contains(&app_id), "{app_id} not sent");
+}
+
+// ------------------------------------------------------- Phase 3 (WP-G)
+
+/// The daily-driver scenario's checks (daily-driver spec 21, WP-G).
+fn check_daily(run: &Run, drawn: bool) {
+    check_common(run);
+    assert_eq!(run.want("prompt"), "true");
+    let caption = run.want("caption_mode");
+    assert_eq!(caption, if drawn { "Drawn" } else { "System" });
+    assert!(
+        run.want("tabs_by_chord").starts_with("true true"),
+        "{}",
+        run.want("tabs_by_chord")
+    );
+    assert_eq!(run.want("tab_switch_chord"), "true true");
+    assert_eq!(run.want("tab_click"), "true", "clicking the drawn strip");
+    run.frame_ok("tab_strip");
+    let split = run.want("split");
+    assert!(split.starts_with("true divider=true"), "{split}");
+    // The divider moved: the widths changed.
+    let widths: Vec<&str> = split.split(" -> ").collect();
+    assert_ne!(
+        widths[0].split("widths ").nth(1),
+        Some(widths[1]),
+        "{split}"
+    );
+    run.frame_ok("split");
+    let ctx = run.want("context_menu");
+    assert!(
+        ctx.starts_with("open=true ran=true selected=true show_menu Copy|Paste|Select All"),
+        "{ctx}"
+    );
+    let tab_menu = run.want("tab_menu");
+    assert!(
+        tab_menu.starts_with("open=true ran=true duplicated=true"),
+        "{tab_menu}"
+    );
+    assert_eq!(
+        run.want("confirm_close"),
+        "asked=true cancel=true kept=true asked_again=true close=true gone=true"
+    );
+    assert_eq!(run.want("palette"), "open=true ran=true");
+    assert!(
+        run.want("search").starts_with("true"),
+        "{}",
+        run.want("search")
+    );
+    // The palette and the search bar cover cells, so their frames are
+    // screenshots, not compared with the grid.
+    assert!(run.line("frame_palette").is_some() && run.line("frame_search").is_some());
+    let theme = run.want("theme_switch");
+    assert!(theme.starts_with("listed=true switched=true"), "{theme}");
+    assert!(
+        run.want("second_window")
+            .starts_with("true prompt=true pid_windows=2"),
+        "{}",
+        run.want("second_window")
+    );
+    assert_eq!(run.want("second_window_closed"), "true");
+    assert!(
+        run.want("tab_moved")
+            .starts_with("ran=true new_window=true"),
+        "{}",
+        run.want("tab_moved")
+    );
+    // window.opacity = 0.5 by hot reload: a translucent surface, and back.
+    let t = run.want("translucency");
+    assert!(t.starts_with("on=true min_alpha=Some("), "{t}");
+    let min_alpha: u8 = t
+        .split("min_alpha=Some(")
+        .nth(1)
+        .and_then(|s| s.split(')').next())
+        .and_then(|s| s.parse().ok())
+        .expect("alpha");
+    assert!(
+        min_alpha < 255,
+        "the default background is translucent: {t}"
+    );
+    assert!(t.contains("off=true alpha_after=Some(255)"), "{t}");
+    run.frame_ok("translucent");
+    assert_eq!(run.want("settings_open"), "true");
+    let settings = run.want("settings_write");
+    assert!(
+        settings.starts_with(
+            "toggle=true reloaded_blink=true number=true reloaded_size=true comment_kept=true inline_kept=true"
+        ),
+        "{settings}"
+    );
+    let about = run.want("about");
+    assert!(about.starts_with("true"), "{about}");
+    assert!(about.contains(hermitty_brand::CREDIT_LINE), "{about}");
+    assert!(about.contains(env!("CARGO_PKG_VERSION")), "{about}");
+    assert_eq!(run.want("about_picture"), "false built_with_asset=false");
+    if drawn {
+        run.frame_ok("caption");
+        let c = run.want("caption");
+        assert!(
+            c.starts_with(
+                "maximize=true minimize=true drag_hit=Some(Drag) begin_move=true window_menu=true"
+            ),
+            "{c}"
+        );
+        assert_eq!(run.want("close_hit"), "Some(Caption(Close))");
+    }
+}
+
+#[test]
+fn daily_driver_under_xvfb() {
+    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "sh", "sleep"]) {
+        return;
+    }
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "daily".into()));
+    let run = run_child("daily-x11", XVFB, &env);
+    check_daily(&run, false);
+}
+
+/// GTK's client-side decorations on X11 (`GTK_CSD=1`): the shell replaces
+/// GTK's header bar with the drawn caption (spec 4.6), driven with real
+/// pointer events.
+#[test]
+fn daily_driver_drawn_caption_under_xvfb() {
+    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "sh", "sleep"]) {
+        return;
+    }
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "daily".into()));
+    env.push(("GTK_CSD", "1".into()));
+    let run = run_child("daily-x11-csd", XVFB, &env);
+    check_daily(&run, true);
+}
+
+/// Headless cage does not prefer server-side decorations, so GTK would
+/// draw a header bar: the drawn caption replaces it. Input goes through
+/// the core (no input devices).
+#[test]
+fn daily_driver_under_headless_cage() {
+    if skip_unless(&["cage", "sh", "sleep"]) {
+        return;
+    }
+    let mut env = wayland_env();
+    env.push(("SMOKE_SCENARIO", "daily".into()));
+    env.push(("WAYLAND_DEBUG", "client".into()));
+    let run = run_child("daily-wayland", CAGE, &env);
+    check_daily(&run, true);
+    // The caption buttons reached the compositor.
+    let out = run.all_output();
+    for request in ["set_minimized(", "set_maximized("] {
+        assert!(out.contains(request), "xdg_toplevel.{request}) not sent");
+    }
+}
+
+/// A private session bus for one test: `dbus-daemon` with no service
+/// directories (nothing is activated), stopped on drop.
+struct PrivateBus {
+    daemon: std::process::Child,
+    address: String,
+    dir: PathBuf,
+    fake: Option<std::process::Child>,
+    log: PathBuf,
+}
+
+impl PrivateBus {
+    fn start(name: &str, with_fake: bool) -> Self {
+        let dir = scratch(&format!("bus-{name}"));
+        let socket = dir.join("bus");
+        // A socket address holds at most 107 bytes; a long temporary
+        // directory gets an abstract socket with a unique name instead.
+        let listen = if socket.as_os_str().len() < 100 {
+            format!("unix:path={}", socket.display())
+        } else {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            format!(
+                "unix:abstract=smoke-bus-{}-{name}-{nanos}",
+                std::process::id()
+            )
+        };
+        let config = dir.join("bus.conf");
+        std::fs::write(
+            &config,
+            format!(
+                r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>{}</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"#,
+                listen
+            ),
+        )
+        .expect("bus config");
+        let mut daemon = Command::new("dbus-daemon")
+            .arg(format!("--config-file={}", config.display()))
+            .args(["--nofork", "--print-address=1"])
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("dbus-daemon");
+        let mut out = daemon.stdout.take().expect("stdout");
+        let mut buf = [0u8; 512];
+        let mut address = String::new();
+        let start = Instant::now();
+        while !address.contains('\n') && start.elapsed() < Duration::from_secs(5) {
+            let n = out.read(&mut buf).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            address.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        let address = address.trim().to_owned();
+        assert!(address.starts_with("unix:"), "bus address {address:?}");
+        let log = dir.join("fake.log");
+        let fake = with_fake.then(|| {
+            let exe = std::env::current_exe().expect("test binary");
+            let child = Command::new(exe)
+                .args(["--exact", "fake_bus_child", "--nocapture"])
+                .env("FAKE_BUS_LOG", &log)
+                .env("DBUS_SESSION_BUS_ADDRESS", &address)
+                .env_remove("DISPLAY")
+                .env_remove("WAYLAND_DISPLAY")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("fake services");
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(10) {
+                if std::fs::read_to_string(&log).is_ok_and(|t| t.contains("ready")) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            child
+        });
+        Self {
+            daemon,
+            address,
+            dir,
+            fake,
+            log,
+        }
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+}
+
+impl Drop for PrivateBus {
+    fn drop(&mut self) {
+        if let Some(f) = self.fake.as_mut() {
+            let _ = f.kill();
+            let _ = f.wait();
+        }
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The fake notification server and settings portal (run by
+/// `PrivateBus` in its own process).
+#[test]
+fn fake_bus_child() {
+    let Some(log) = std::env::var_os("FAKE_BUS_LOG") else {
+        return;
+    };
+    if let Err(e) = hermitty_shell_gtk::fake_bus_services(PathBuf::from(log)) {
+        panic!("fake services: {e}");
+    }
+}
+
+/// Desktop notifications over a private session bus with a fake
+/// notification server (spec 11.4): app name, icon, hints, the body
+/// escaped for a server with body markup, the replace id, and a click
+/// that focuses the pane and selects its tab; the settings portal's
+/// colour scheme reaches the core.
+#[test]
+fn notifications_with_a_fake_server_under_xvfb() {
+    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "dbus-daemon", "sh", "sleep"]) {
+        return;
+    }
+    let bus = PrivateBus::start("notify", true);
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "notify".into()));
+    env.push(("DBUS_SESSION_BUS_ADDRESS", bus.address.clone()));
+    let run = run_child("notify-x11", XVFB, &env);
+    let log = bus.log();
+    eprintln!("--- fake service log ---\n{log}");
+    check_common(&run);
+    assert_eq!(run.want("notify_config"), "true");
+    assert_eq!(run.want("notified"), "true");
+    let first = log
+        .lines()
+        .find(|l| l.starts_with("notify id=1 "))
+        .unwrap_or_else(|| panic!("no notification reached the server: {log}"));
+    assert!(
+        first.contains(&format!("app={:?}", hermitty_brand::PRODUCT_NAME)),
+        "{first}"
+    );
+    assert!(
+        first.contains(&format!("icon={:?}", hermitty_brand::APP_ID)),
+        "{first}"
+    );
+    assert!(
+        first.contains(&format!("desktop_entry={:?}", hermitty_brand::APP_ID)),
+        "{first}"
+    );
+    assert!(first.contains("urgency=Some(1)"), "{first}");
+    assert!(first.contains("summary=\"Build <done>\""), "{first}");
+    // The body is escaped for a body-markup server and names the tab.
+    assert!(
+        first.contains("body=\"a&amp;b &lt;i&gt;x&lt;/i&gt;\\nin "),
+        "{first}"
+    );
+    assert!(first.contains("actions=[\"default\", \"Show\"]"), "{first}");
+    assert!(log.contains("clicked id=1 ok=true"), "{log}");
+    assert_eq!(run.want("notification_click_focused"), "true");
+    // The replacement carries the first one's server id.
+    let replaced = log
+        .lines()
+        .filter(|l| l.contains("summary=\"Command failed (exit 1)\""))
+        .collect::<Vec<_>>();
+    let original = log
+        .lines()
+        .find(|l| l.contains("summary=\"Command finished\""))
+        .and_then(|l| l.split_whitespace().nth(1).map(str::to_owned))
+        .unwrap_or_default();
+    let original_id = original.trim_start_matches("id=");
+    assert_eq!(replaced.len(), 1, "{log}");
+    assert!(
+        replaced[0].contains(&format!("replaces={original_id} ")),
+        "{log}"
+    );
+    // The portal was asked after the first frame, and its answer reached
+    // the core.
+    assert!(
+        log.contains("portal ReadOne org.freedesktop.appearance color-scheme"),
+        "{log}"
+    );
+    assert_eq!(run.want("prefers_dark"), "Some(true)");
+    assert_eq!(run.want("alive_after_notify"), "true");
+}
+
+/// No notification service on the bus (and, in the default smoke
+/// environment, no bus at all): nothing is shown, nothing is printed,
+/// the terminal keeps working.
+#[test]
+fn notifications_fail_quietly_without_a_server_under_xvfb() {
+    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "dbus-daemon", "sh", "sleep"]) {
+        return;
+    }
+    let bus = PrivateBus::start("quiet", false);
+    for (name, address) in [
+        ("quiet-bus", bus.address.clone()),
+        ("quiet-nobus", NO_SESSION_BUS.to_owned()),
+    ] {
+        let mut env = x11_env();
+        env.push(("SMOKE_SCENARIO", "notify".into()));
+        env.push(("SMOKE_NO_SERVER", "1".into()));
+        env.push(("DBUS_SESSION_BUS_ADDRESS", address));
+        let run = run_child(name, XVFB, &env);
+        check_common(&run);
+        assert_eq!(
+            run.want("notified"),
+            "true",
+            "{name}: the policy approved it"
+        );
+        assert_eq!(run.want("alive_after_notify"), "true", "{name}");
+        assert!(run.line("prefers_dark").is_none(), "{name}: no portal");
+    }
+}
+
+/// Whether the single-instance socket would not fit a socket address
+/// (107 bytes) under this temporary directory: the tests then skip.
+fn socket_path_too_long() -> bool {
+    // `<tmp>/shell-gtk-smoke-<pid>-ipc-wayland/run/<dir>/instance-<16>.sock`
+    let long = std::env::temp_dir().as_os_str().len() + 70 > 107;
+    if long {
+        eprintln!("SKIPPED: the temporary directory's path is too long for a socket address");
+    }
+    long
+}
+
+/// The launcher binary next to this test binary's target directory.
+fn launcher() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let target = exe.parent()?.parent()?;
+    let p = target.join(hermitty_brand::BINARY_NAME);
+    let gui = target.join(hermitty_brand::GUI_BINARY_NAME);
+    if p.is_file() && gui.is_file() {
+        Some(p)
+    } else {
+        eprintln!(
+            "SKIPPED: {} or {} not built (`just test` builds them)",
+            p.display(),
+            gui.display()
+        );
+        None
+    }
+}
+
+/// Single instance (spec 10, 21): second launches through the real
+/// launcher open windows in this process (one pid owns them all), `--tab`
+/// opens a tab, and an unknown profile is refused.
+#[test]
+fn second_launch_opens_a_window_in_the_same_process_under_xvfb() {
+    if skip_unless(&["xvfb-run", "Xvfb", "sh"]) {
+        return;
+    }
+    second_launch(false);
+}
+
+#[test]
+fn second_launch_opens_a_window_in_the_same_process_under_headless_cage() {
+    if skip_unless(&["cage", "sh"]) {
+        return;
+    }
+    second_launch(true);
+}
+
+fn second_launch(wayland: bool) {
+    if socket_path_too_long() {
+        return;
+    }
+    let Some(launcher) = launcher() else { return };
+    let mut env = if wayland { wayland_env() } else { x11_env() };
+    env.push(("SMOKE_SCENARIO", "ipc".into()));
+    env.push(("SMOKE_IPC", "1".into()));
+    env.push(("SMOKE_LAUNCHER", launcher.display().to_string()));
+    env.push((
+        "SMOKE_RUNS",
+        std::env::var("SMOKE_RUNS").unwrap_or_else(|_| "3".into()),
+    ));
+    let (name, wrapper) = if wayland {
+        ("ipc-wayland", CAGE)
+    } else {
+        ("ipc-x11", XVFB)
+    };
+    let run = run_child(name, wrapper, &env);
+    check_common(&run);
+    assert!(run.line("ipc_bind_error").is_none());
+    let opens: Vec<&str> = run
+        .stdout
+        .lines()
+        .filter(|l| l.contains("smoke ipc_open "))
+        .collect();
+    assert!(!opens.is_empty());
+    for o in &opens {
+        assert!(
+            o.contains("code=Some(0)") && o.contains("mapped=true"),
+            "{o}"
+        );
+    }
+    assert!(
+        run.want("ipc_windows_in_pid").ends_with("windows=2"),
+        "{}",
+        run.want("ipc_windows_in_pid")
+    );
+    assert_eq!(run.want("ipc_tab"), "code=Some(0) tab=true");
+    assert_eq!(run.want("ipc_unknown_profile"), "code=Some(1)");
+}
+
+/// A stopped instance (`SIGSTOP`) never blocks a launch: the launcher
+/// gives up after the hello timeout and starts its own process (spec
+/// 10.4), which here runs `true` and exits.
+#[test]
+fn a_stopped_instance_falls_back_to_a_new_process_under_xvfb() {
+    if skip_unless(&["xvfb-run", "Xvfb", "sh", "kill"]) || socket_path_too_long() {
+        return;
+    }
+    let Some(launcher) = launcher() else { return };
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = scratch("stopped");
+    let run_dir = dir.join("run");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .recursive(true)
+        .create(&run_dir)
+        .expect("runtime dir");
+    let script = r#"set -u
+"$BIN" -e sh -c 'sleep 60' & first=$!
+i=0; while [ -z "$(ls "$XDG_RUNTIME_DIR"/*/instance-*.sock 2>/dev/null)" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done
+sleep 1
+kill -STOP $first
+start=$(date +%s%N)
+"$BIN" -e true; code=$?
+end=$(date +%s%N)
+echo "second=$code ms=$(( (end-start)/1000000 ))"
+kill -CONT $first; kill $first; wait $first 2>/dev/null
+"#;
+    let mut cmd = Command::new("xvfb-run");
+    for k in [
+        "WAYLAND_DISPLAY",
+        "DISPLAY",
+        "HYPRLAND_INSTANCE_SIGNATURE",
+        "GSK_RENDERER",
+    ] {
+        cmd.env_remove(k);
+    }
+    for (k, sub) in [
+        ("HOME", "home"),
+        ("XDG_CONFIG_HOME", "config"),
+        ("XDG_CACHE_HOME", "cache"),
+        ("XDG_DATA_HOME", "data"),
+        ("XDG_STATE_HOME", "state"),
+    ] {
+        let d = dir.join(sub);
+        let _ = std::fs::create_dir_all(&d);
+        cmd.env(k, d);
+    }
+    let out = cmd
+        .env("XDG_RUNTIME_DIR", &run_dir)
+        .env("DBUS_SESSION_BUS_ADDRESS", NO_SESSION_BUS)
+        .env("GTK_A11Y", "test")
+        .env("GDK_BACKEND", "x11")
+        .env("BIN", &launcher)
+        .args(["-a", "-s", "-screen 0 1280x800x24", "sh", "-c", script])
+        .stdin(Stdio::null())
+        .output()
+        .expect("xvfb-run");
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    eprintln!("{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(text.contains("second=0"), "{text}");
+    let ms: u64 = text
+        .split("ms=")
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .and_then(|s| s.parse().ok())
+        .expect("duration");
+    // The hello timeout (500 ms) plus a separate start that exits at once.
+    assert!(ms < 5000, "fallback took {ms} ms");
+    let warnings = toolkit_warnings(&text, false);
+    assert!(warnings.is_empty(), "toolkit warnings: {warnings:#?}");
 }

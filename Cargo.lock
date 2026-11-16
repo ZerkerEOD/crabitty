@@ -1187,7 +1187,9 @@ dependencies = [
  "glow",
  "gtk4",
  "hermitty-brand",
+ "hermitty-config",
  "hermitty-core",
+ "hermitty-ipc",
  "hermitty-render-gl",
  "libloading",
 ]
