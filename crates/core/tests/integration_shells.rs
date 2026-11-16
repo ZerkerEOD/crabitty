@@ -165,8 +165,10 @@ impl Session {
                 }
             }
         });
-        let mut cfg = hermitty_vt_core::config::Config::default();
-        cfg.size = hermitty_vt_core::Size::new(120, 30);
+        let cfg = hermitty_vt_core::config::Config {
+            size: hermitty_vt_core::Size::new(120, 30),
+            ..Default::default()
+        };
         Self {
             writer: pty.writer,
             _control: pty.control,
@@ -665,7 +667,8 @@ fn scripts_pass_their_shells_syntax_checks() {
     );
     // PowerShell: the parser, without running the script.
     let ps = hermitty_core::integration::powershell_script();
-    for shell in ["pwsh"] {
+    {
+        let shell = "pwsh";
         if let Some(p) = which(shell) {
             let scratch = Scratch::new("pwsh");
             let file = scratch.0.join("script.ps1");
