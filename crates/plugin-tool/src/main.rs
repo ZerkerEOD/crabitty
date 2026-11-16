@@ -20,11 +20,13 @@ use hermitty_plugin_api::{Manifest, PluginKind, TrustLevel};
 mod aot;
 mod askpass;
 mod net_fetch;
+mod notify_desktop;
 mod outdated;
 mod pkg;
 mod registry;
 mod registry_env;
 mod search;
+mod secret;
 
 const COMMANDS: &[(&str, &str)] = &[
     ("list", "installed plugins, state and trust"),
@@ -194,6 +196,8 @@ fn main() -> ExitCode {
         Some("compile") => aot::compile(&args[1..]),
         Some("gc") => aot::gc(&args[1..]),
         Some("net-fetch") => net_fetch::main(&args[1..]),
+        Some("secret") => secret::main(&args[1..]),
+        Some("notify-desktop") => notify_desktop::main(&args[1..]),
         Some("search") => search::run(&args[1..]),
         Some("outdated") => outdated::run(&args[1..]),
         Some("registry") => registry::run(&args[1..]),

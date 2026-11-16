@@ -1845,10 +1845,12 @@ dependencies = [
 name = "hermitty-plugin-tool"
 version = "0.0.0"
 dependencies = [
+ "gio",
  "hermitty-brand",
  "hermitty-config",
  "hermitty-core",
  "hermitty-keychain",
+ "hermitty-notify",
  "hermitty-plugin-api",
  "hermitty-plugin-host",
  "hermitty-plugin-package",
