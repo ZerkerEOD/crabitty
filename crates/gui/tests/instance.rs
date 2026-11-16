@@ -31,6 +31,38 @@ fn have(tool: &str) -> bool {
         .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(tool).is_file()))
 }
 
+/// Child role: waits (up to 60 s) for the instance at `$GUI_TEST_PROBE`
+/// to answer a hello, then hangs up without a request (nothing opens).
+/// The endpoint exists from before the toolkit starts but is served only
+/// after the first frame (daily-driver spec 10.2), and a launch before
+/// that waits only `HELLO_TIMEOUT` (500 ms) and then starts its own
+/// process (10.4, as specified). So the test waits for this, not for the
+/// socket file: under load the first frame came more than 500 ms after
+/// the socket appeared and the second launch correctly went its own way.
+#[test]
+fn probe_helper() {
+    use std::io::Write as _;
+    let Some(path) = std::env::var_os("GUI_TEST_PROBE") else {
+        return;
+    };
+    let start = std::time::Instant::now();
+    let mut conn = std::os::unix::net::UnixStream::connect(&path).expect("connect");
+    conn.set_read_timeout(Some(std::time::Duration::from_secs(60)))
+        .unwrap();
+    hermitty_ipc::write_frame(
+        &mut conn,
+        &hermitty_ipc::ClientHello::current(hermitty_launch::APP_VERSION),
+    )
+    .expect("hello");
+    let r = hermitty_ipc::read_frame::<hermitty_ipc::ServerHello>(&mut conn);
+    let mut out = std::io::stdout();
+    match r {
+        Ok(_) => writeln!(out, "PROBE:accepted after {:?}", start.elapsed()),
+        Err(e) => writeln!(out, "PROBE:no hello after {:?}: {e}", start.elapsed()),
+    }
+    .unwrap();
+}
+
 #[test]
 fn second_launch_opens_a_window_in_the_first_process_under_xvfb() {
     for tool in ["Xvfb", "xauth", "xdotool", "sh", "sleep"] {
@@ -61,7 +93,9 @@ fn second_launch_opens_a_window_in_the_first_process_under_xvfb() {
     // when the windows are counted.
     let script = r#"set -u
 "$BIN" -e sh -c 'sleep 60' & first=$!
-i=0; while [ -z "$(ls "$XDG_RUNTIME_DIR"/*/instance-*.sock 2>/dev/null)" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done
+sock=
+i=0; while [ -z "$sock" ] && [ $i -lt 600 ]; do sock=$(ls "$XDG_RUNTIME_DIR"/*/instance-*.sock 2>/dev/null | head -n 1); [ -n "$sock" ] || sleep 0.05; i=$((i+1)); done
+GUI_TEST_PROBE=$sock "$PROBE" --exact probe_helper --nocapture --test-threads=1 2>&1 | grep 'PROBE:'
 "$BIN" -e sh -c 'sleep 60'; echo "second=$?"
 i=0; while [ "$(xdotool search --onlyvisible --pid $first 2>/dev/null | wc -l)" -lt 2 ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
 echo "windows=$(xdotool search --onlyvisible --pid $first 2>/dev/null | wc -l)"
@@ -94,6 +128,7 @@ kill $first; wait $first 2>/dev/null; true"#;
         .env("GDK_BACKEND", "x11")
         .env("BIN", &launcher)
         .env("GUI", &gui)
+        .env("PROBE", std::env::current_exe().expect("this test binary"))
         .args(["-s", "-screen 0 1280x800x24", "sh", "-c", script])
         .stdin(Stdio::null())
         .output()

@@ -25,5 +25,10 @@ hermitty-shell-gtk = { version = "0.0.0", path = "../../shells/linux-gtk" }
 hermitty-plugin-host = { version = "0.0.0", path = "../plugin-host" }
 hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The instance test's hello probe (already in the graph through the
+# launcher).
+hermitty-ipc = { version = "0.0.0", path = "../ipc" }
+
 [lints]
 workspace = true
