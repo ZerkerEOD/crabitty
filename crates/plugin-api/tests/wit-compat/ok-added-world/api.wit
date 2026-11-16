@@ -1,0 +1,29 @@
+package demo:api@1.0.0;
+
+interface types {
+    record point { x: u32, y: u32 }
+    enum color { red, green }
+    flags perms { read, write }
+    variant shape { dot, circle(u32) }
+    type id = u64;
+}
+
+interface api {
+    use types.{point, color, id};
+    get: func(id: id) -> result<point, string>;
+    paint: func(c: color, strength: option<u8>);
+}
+
+interface guest {
+    run: func(arg: option<string>) -> result<_, string>;
+}
+
+world other {
+    import types;
+}
+
+world app {
+    import types;
+    import api;
+    export guest;
+}
