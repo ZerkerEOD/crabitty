@@ -119,7 +119,7 @@ is reported with its segment, line number (from 1), and `seq` when known.
    string; a known kind has exactly its fields with their types, and is in **canonical
    form**: writing its values in the order of section 3 with no white space, integers in
    decimal, strings escaped as `serde_json` escapes them (`\"`, `\\`, `\n`, `\r`, `\t`,
-   `\b`, `\f`, other control characters as `\u00XX` lower-case, everything else as
+   `\b`, `\f`, other characters below U+0020 as `\u00XX` lower-case, everything else as
    UTF-8) gives the line's bytes exactly. A kind not in section 3 must have the canonical
    header `{"v":1,"seq":..,"t":..,"prev":"..","kind":".."` followed by `,`
    (`malformed` otherwise).
@@ -170,6 +170,9 @@ Not detected from the files alone:
   log: chains can be recomputed. Signatures prove origin only against a public key obtained
   out of band (the exported key; `--pubkey`).
 - **Changes to the last record when it is not signed** (no later `prev` covers it).
+  This includes a last signed record whose `kind` was changed to a kind the verifier does
+  not know: its signature is then not checked, and the log is reported as not sealed with
+  an unsigned tail (the anchor catches it).
 - Anything written before the plugin saw it: the terminal side supplies command text,
   directories and exit codes, and a program can forge OSC 133 and OSC 7.
 
