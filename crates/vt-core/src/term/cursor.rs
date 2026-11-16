@@ -180,8 +180,7 @@ impl TermState {
         self.cursor.pending_wrap = false;
         if self.cursor.row == r.bottom {
             if self.in_hmargins(&r) {
-                let st = self.erase_style_id();
-                self.grid_mut().scroll_up(r, 1, st);
+                self.scroll_up_with_images(r, 1);
             }
         } else if self.cursor.row < self.rows() - 1 {
             let row = self.cursor.row + 1;
@@ -197,8 +196,7 @@ impl TermState {
         self.cursor.pending_wrap = false;
         if self.cursor.row == r.top {
             if self.in_hmargins(&r) {
-                let st = self.erase_style_id();
-                self.grid_mut().scroll_down(r, 1, st);
+                self.scroll_down_with_images(r, 1);
             }
         } else if self.cursor.row > 0 {
             let row = self.cursor.row - 1;

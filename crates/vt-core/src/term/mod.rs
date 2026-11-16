@@ -36,6 +36,8 @@ mod cursor;
 mod dcs;
 mod dispatch;
 mod erase;
+mod graphics;
+mod graphics_save;
 mod keyboard;
 mod margins;
 mod modes;
@@ -49,6 +51,7 @@ mod sgr;
 mod state;
 mod window;
 
+pub use graphics::Z_BELOW_BACKGROUNDS;
 pub use modes::{KNOWN_MODES, Mode, ModeState, PERMANENT_MODES};
 pub use state::{Charset, CursorShape, CursorView, Stats, WorkingDirectory};
 
@@ -144,6 +147,9 @@ pub(crate) struct TermState {
     /// DECSCL conformance level, 61..=65 (power-on 65) (WP-term-b; read by
     /// DECRQSS `" p`).
     pub conformance_level: u16,
+    /// Inline images: image table, placements, transmission in progress
+    /// (`term/graphics.rs`; inline-images spec).
+    pub graphics: crate::graphics::Graphics,
     pub stats: Stats,
 }
 
@@ -198,6 +204,7 @@ impl TermState {
             protection: Protection::Off,
             attr_change_rect: false,
             conformance_level: 65,
+            graphics: crate::graphics::Graphics::default(),
             stats: Stats::default(),
             config,
         }
@@ -326,14 +333,21 @@ impl TermState {
             p_anchors.extend(s0);
             a_anchors.extend(s1);
         }
-        self.primary.resize(size, &mut p_anchors);
+        let mut p_marks = self.image_marks(0);
+        let mut a_marks = self.image_marks(1);
+        self.primary
+            .resize_with_marks(size, &mut p_anchors, &mut p_marks);
         self.primary.set_history_limits(
             self.config.limits.scrollback_rows,
             self.config.limits.scrollback_max_bytes,
         );
         if let Some(alt) = &mut self.alternate {
-            alt.resize(size, &mut a_anchors);
+            alt.resize_with_marks(size, &mut a_anchors, &mut a_marks);
+        } else {
+            a_marks.clear();
         }
+        self.apply_image_marks(0, &p_marks);
+        self.apply_image_marks(1, &a_marks);
         let (mut p, mut a) = (p_anchors.into_iter(), a_anchors.into_iter());
         let (live, sp, sa) = if alt_active {
             (a.next(), p.next(), a.next())
@@ -674,6 +688,143 @@ impl Terminal {
         let mut t = Self::new(config);
         save::restore(&mut t.state, &mut t.parser, state)?;
         Ok(t)
+    }
+
+    // ---------------------------------------------------------- images
+
+    /// Moves the images waiting to be decoded to `out` (each image once;
+    /// a restored terminal hands out its undecoded images again). The
+    /// embedder decodes them off the parser thread and calls
+    /// [`Terminal::finish_image_decode`] (inline-images spec 2).
+    pub fn take_image_decodes(&mut self, out: &mut Vec<crate::graphics::DecodeJob>) {
+        use crate::graphics::{DecodeJob, ImageData, ImageKey};
+        for (key, img) in &mut self.state.graphics.images {
+            if let ImageData::Pending {
+                format,
+                zlib,
+                bytes,
+                queued,
+            } = &mut img.data
+                && !*queued
+            {
+                *queued = true;
+                out.push(DecodeJob {
+                    key: ImageKey(*key),
+                    format: *format,
+                    zlib: *zlib,
+                    width: img.width,
+                    height: img.height,
+                    data: bytes.clone(),
+                });
+            }
+        }
+    }
+
+    /// Delivers a decode result. Pixels of the wrong size count as a
+    /// failure. Unknown or already finished keys are ignored (the image was
+    /// replaced or deleted meanwhile). Queues the deferred response, if
+    /// any; the embedder then takes replies as after `advance`.
+    pub fn finish_image_decode(
+        &mut self,
+        key: crate::graphics::ImageKey,
+        result: Result<
+            std::sync::Arc<dyn crate::graphics::ImagePixels>,
+            crate::graphics::DecodeError,
+        >,
+    ) {
+        self.state.finish_decode(key.0, result);
+    }
+
+    /// Whether a chunked transmission is in assembly.
+    pub fn image_upload_in_progress(&self) -> bool {
+        self.state.graphics.upload.is_some()
+    }
+
+    /// Bytes assembled so far by the transmission in progress (0 if none).
+    pub fn image_upload_bytes(&self) -> usize {
+        self.state
+            .graphics
+            .upload
+            .as_ref()
+            .map_or(0, |u| u.bytes.len())
+    }
+
+    /// Aborts a chunked transmission in assembly, without a response (the
+    /// core does this when one stalls; inline-images spec 4.2). Returns
+    /// whether one was in progress.
+    pub fn abort_image_upload(&mut self) -> bool {
+        self.state.graphics.upload.take().is_some()
+    }
+
+    /// Changes whenever images or placements change in a way a renderer
+    /// must see; full-screen scrolls are reported by grid damage instead.
+    pub fn graphics_generation(&self) -> u64 {
+        self.state.graphics.generation
+    }
+
+    /// Whether any placement exists on the active screen.
+    pub fn has_image_placements(&self) -> bool {
+        self.state
+            .graphics
+            .has_placements(usize::from(self.state.active == Screen::Alternate))
+    }
+
+    /// The placements of the active screen, in creation order.
+    pub fn image_placements(&self) -> impl Iterator<Item = crate::graphics::PlacementView> + '_ {
+        let g = &self.state.graphics;
+        let slot = usize::from(self.state.active == Screen::Alternate);
+        let top = g.top_abs[slot];
+        g.placements[slot]
+            .iter()
+            .map(move |p| crate::graphics::PlacementView {
+                image: crate::graphics::ImageKey(p.image),
+                image_id: g.images.get(&p.image).map_or(0, |i| i.id),
+                id: p.id,
+                row: p.abs_row - top,
+                col: p.col,
+                cols: p.cols,
+                rows: p.rows,
+                clip_top: p.clip_top,
+                clip_bottom: p.clip_bottom,
+                dest: p.dest,
+                cell: p.cell,
+                src: p.src,
+                z: p.z,
+                seq: p.seq,
+            })
+    }
+
+    /// Every stored image.
+    pub fn images(&self) -> impl Iterator<Item = crate::graphics::ImageInfo> + '_ {
+        self.state
+            .graphics
+            .images
+            .iter()
+            .map(|(k, i)| crate::graphics::ImageInfo {
+                key: crate::graphics::ImageKey(*k),
+                id: i.id,
+                number: i.number,
+                width: i.width,
+                height: i.height,
+                state: i.state(),
+            })
+    }
+
+    /// The decoded pixels of an image, once decoding finished.
+    pub fn image_pixels(
+        &self,
+        key: crate::graphics::ImageKey,
+    ) -> Option<&std::sync::Arc<dyn crate::graphics::ImagePixels>> {
+        match &self.state.graphics.images.get(&key.0)?.data {
+            crate::graphics::ImageData::Ready(px) => Some(px),
+            _ => None,
+        }
+    }
+
+    /// Bytes counted against `ImageLimits::max_memory_bytes`, plus the
+    /// transmission in assembly.
+    pub fn image_memory_bytes(&self) -> u64 {
+        self.state.graphics.memory()
     }
 
     /// A deterministic 64-bit digest of the visible state (active grid

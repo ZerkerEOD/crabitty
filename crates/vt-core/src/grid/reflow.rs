@@ -25,7 +25,7 @@
 use std::collections::VecDeque;
 
 use super::cell::{Cell, CellFlags};
-use super::ops::Anchor;
+use super::ops::{Anchor, ReflowMark};
 use super::{Grid, HyperlinkId, LinkSpan, PromptMark, Row, Size};
 
 /// One logical line with wrap spacers removed. Side-table data is kept
@@ -47,6 +47,9 @@ struct Line {
 
 /// Query id of the old first active row (anchors use their index).
 const TOP_QUERY: usize = usize::MAX;
+
+/// Query ids from here up are reflow marks (`MARK_QUERY + index`).
+const MARK_QUERY: usize = usize::MAX / 2;
 
 impl Line {
     /// Appends one old row (its cells and side-table data).
@@ -262,8 +265,14 @@ impl Grid {
     ///   if the cursor row would fall outside, rows are removed from the top
     ///   instead, as many as needed; nothing goes to scrollback;
     /// - anchors move with their rows and are clamped by the caller.
-    pub(super) fn resize_truncate(&mut self, size: Size, anchors: &mut [Anchor]) {
+    pub(super) fn resize_truncate(
+        &mut self,
+        size: Size,
+        anchors: &mut [Anchor],
+        marks: &mut [ReflowMark],
+    ) {
         self.linearize();
+        let mut removed_top = 0usize;
         if size.cols != self.size.cols {
             for r in &mut self.active {
                 r.truncate_or_pad(size.cols);
@@ -284,14 +293,26 @@ impl Grid {
             for a in anchors.iter_mut() {
                 a.row = a.row.saturating_sub(from_top as u16);
             }
+            removed_top = from_top;
         } else {
             self.active.resize_with(new_rows, || Row::new(size.cols));
         }
         self.active.shrink_to_fit();
+        let new_rows = new_rows as i64;
+        for m in marks.iter_mut() {
+            m.row -= removed_top as i64;
+            m.alive = m.alive && (0..new_rows).contains(&m.row);
+            m.col = m.col.min(size.cols - 1);
+        }
     }
 
     /// Primary screen: rules 1 to 7 of spec section 6.
-    pub(super) fn resize_reflow(&mut self, size: Size, anchors: &mut [Anchor]) {
+    pub(super) fn resize_reflow(
+        &mut self,
+        size: Size,
+        anchors: &mut [Anchor],
+        marks: &mut [ReflowMark],
+    ) {
         self.linearize();
         let old_cols = self.size.cols;
         let new_cols = usize::from(size.cols);
@@ -308,6 +329,22 @@ impl Grid {
                 )
             })
             .collect();
+        // Marks as absolute rows in the old row space, sorted, so the
+        // per-row loop below walks them once.
+        let total_old = hist_len + old_active;
+        let mark_abs: Vec<Option<(usize, u16)>> = marks
+            .iter()
+            .map(|m| {
+                let r = hist_len as i64 + m.row;
+                (m.alive && r >= 0 && (r as usize) < total_old)
+                    .then(|| (r as usize, m.col.min(old_cols - 1)))
+            })
+            .collect();
+        let mut mark_order: Vec<usize> = (0..marks.len())
+            .filter(|&i| mark_abs[i].is_some())
+            .collect();
+        mark_order.sort_by_key(|&i| mark_abs[i].map_or(0, |(r, _)| r));
+        let mut mark_new: Vec<Option<(usize, usize)>> = vec![None; marks.len()];
         let old_rows: Vec<Row> = std::mem::take(&mut self.history)
             .into_iter()
             .chain(std::mem::take(&mut self.active))
@@ -324,7 +361,11 @@ impl Grid {
             for (i, &(r, c)) in abs.iter().enumerate() {
                 new_abs[i] = (r, usize::from(c));
             }
+            for &i in &mark_order {
+                mark_new[i] = mark_abs[i].map(|(r, c)| (r, usize::from(c)));
+            }
         } else {
+            let mut next_mark = 0usize;
             rows = Vec::with_capacity(old_rows.len());
             top = 0;
             let mut line = Line::default();
@@ -338,6 +379,16 @@ impl Grid {
                 }
                 if i == hist_len {
                     q.push((TOP_QUERY, 0));
+                }
+                while let Some(&m) = mark_order.get(next_mark) {
+                    match mark_abs[m] {
+                        Some((r, c)) if r == i => {
+                            q.push((MARK_QUERY + m, c));
+                            next_mark += 1;
+                        }
+                        Some((r, _)) if r < i => next_mark += 1,
+                        _ => break,
+                    }
                 }
                 if let Some(&(_, c)) = q.iter().find(|(a, _)| *a == 0) {
                     // Rule 2: never trim left of (or at) the cursor.
@@ -356,6 +407,10 @@ impl Grid {
                     for (qid, r, c) in layout(done, new_cols, &mut rows) {
                         if qid == TOP_QUERY {
                             top = r;
+                        } else if qid >= MARK_QUERY {
+                            if let Some(slot) = mark_new.get_mut(qid - MARK_QUERY) {
+                                *slot = Some((r, c));
+                            }
                         } else if let Some(slot) = new_abs.get_mut(qid) {
                             *slot = (r, c);
                         }
@@ -406,6 +461,7 @@ impl Grid {
             a.row = u16::try_from(r.saturating_sub(top)).unwrap_or(u16::MAX);
             a.col = u16::try_from(c).unwrap_or(u16::MAX);
         }
+        let kept = top + new_rows;
         self.active = rows.split_off(top);
         self.active.shrink_to_fit();
         self.history = VecDeque::from(rows);
@@ -413,5 +469,16 @@ impl Grid {
         // Rule 6: caps after reflow.
         let _ = self.enforce_history_caps();
         self.first_id = 0;
+        let hist_after = self.history.len() as i64;
+        for (m, new) in marks.iter_mut().zip(mark_new) {
+            match new {
+                Some((r, c)) if r < kept => {
+                    m.row = r as i64 - top as i64;
+                    m.col = u16::try_from(c).unwrap_or(u16::MAX).min(size.cols - 1);
+                    m.alive = m.row >= -hist_after;
+                }
+                _ => m.alive = false,
+            }
+        }
     }
 }
