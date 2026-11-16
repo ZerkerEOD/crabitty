@@ -1,0 +1,355 @@
+//! The per-user endpoint code of this crate, exposed for the session
+//! daemon's transport (`docs/specs/remote-sessions.md` 4.1, 7.1 and 20;
+//! WP-TRANSPORT).
+//!
+//! The session daemon's endpoint follows the same rules as the
+//! single-instance endpoint (daily-driver spec 10.2), so it reuses this
+//! crate's platform code instead of a second copy:
+//!
+//! - **Linux:** the runtime and endpoint directory checks, the listener
+//!   (directory created 0700 and checked with `lstat`, an exclusive `flock`
+//!   on the lock file beside the socket, a stale socket removed only by the
+//!   lock holder after a refused connect, `SO_PEERCRED` on every accepted
+//!   connection) and the client connect (directory check, non-blocking
+//!   connect, the server's `SO_PEERCRED`). The session transport gets plain
+//!   [`std::os::unix::net::UnixStream`]s without deadlines: its connections
+//!   are long-lived and the attach protocol has its own keepalive.
+//! - **Windows:** the named pipe (first instance with
+//!   `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, a
+//!   protected DACL for the user's SID) and the peer identity and
+//!   integrity checks on both sides. The single-instance connection is
+//!   request and response with a deadline on every operation, so this
+//!   module adds a long-lived connection ([`PipeConn`]) with a reader and a
+//!   separate writer, each with its own event and `OVERLAPPED` (two
+//!   handles of one pipe instance). Type-checked only on this project's
+//!   machines; run by Windows CI and the owner's checklist.
+//!
+//! Nothing here listens on a network.
+
+#[cfg(target_os = "linux")]
+pub use linux::*;
+#[cfg(windows)]
+pub use windows::*;
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::io;
+    use std::os::unix::net::UnixStream;
+    use std::path::Path;
+    use std::time::Instant;
+
+    use crate::{IpcError, sys};
+
+    /// This process's real user id.
+    #[must_use]
+    pub fn current_uid() -> u32 {
+        sys::uid()
+    }
+
+    /// The directory that holds the endpoint directory (for example
+    /// `$XDG_RUNTIME_DIR`): it must exist, be ours and have no group or
+    /// other write permission. Anything else is [`IpcError::Unsupported`]
+    /// (a shared directory such as `/tmp` is refused).
+    pub fn check_runtime_dir(dir: &Path) -> Result<(), IpcError> {
+        sys::check_runtime_dir(dir, sys::uid())
+    }
+
+    /// The endpoint directory, checked with `lstat`: a real directory (not
+    /// a symbolic link) owned by us with no group or other permission bits.
+    /// Missing: [`IpcError::NoInstance`]; anything else wrong:
+    /// [`IpcError::Untrusted`] naming the problem.
+    pub fn check_endpoint_dir(dir: &Path) -> Result<(), IpcError> {
+        sys::check_endpoint_dir(dir, sys::uid())
+    }
+
+    /// Whether a peer of `peer_uid` may talk to a process of `our_uid`.
+    #[must_use]
+    pub fn peer_allowed(peer_uid: u32, our_uid: u32) -> bool {
+        sys::peer_allowed(peer_uid, our_uid)
+    }
+
+    /// A bound per-user Unix socket. Dropping it removes the socket (only
+    /// if the file is still the one it bound) and then releases the lock.
+    #[derive(Debug)]
+    pub struct SocketListener {
+        sys: sys::SysListener,
+    }
+
+    /// Stops a [`SocketListener::accept`] from another thread.
+    #[derive(Debug)]
+    pub struct SocketStopper(sys::SysStopper);
+
+    impl SocketStopper {
+        /// Makes the listener's `accept` return `Ok(None)`.
+        pub fn stop(&self) {
+            self.0.stop();
+        }
+    }
+
+    impl SocketListener {
+        /// Binds `path`: checks the runtime directory (the endpoint
+        /// directory's parent, [`check_runtime_dir`]), creates the endpoint
+        /// directory 0700 if missing and checks it
+        /// ([`check_endpoint_dir`]), takes an exclusive non-blocking `flock`
+        /// on `path` with the extension `lock` (opened without following a
+        /// symbolic link, checked to be our regular file; held:
+        /// [`IpcError::InstanceRunning`]), removes a socket left at `path`
+        /// only after a connect to it was refused, and binds.
+        pub fn bind(path: &Path) -> Result<Self, IpcError> {
+            Ok(Self {
+                sys: sys::SysListener::bind(path)?,
+            })
+        }
+
+        /// The next connection whose `SO_PEERCRED` uid is ours, with the
+        /// peer's process id. Peers of another uid are closed before a
+        /// byte is read and skipped. `Ok(None)` once stopped.
+        pub fn accept(&mut self) -> io::Result<Option<(UnixStream, Option<u32>)>> {
+            Ok(self.sys.accept()?.map(|(c, pid)| (c.stream, pid)))
+        }
+
+        /// A handle that stops `accept`.
+        #[must_use]
+        pub fn stopper(&self) -> SocketStopper {
+            SocketStopper(self.sys.stopper())
+        }
+    }
+
+    /// Connects to the socket at `path`: checks its directory
+    /// ([`check_endpoint_dir`]), connects without blocking (a full backlog
+    /// is [`IpcError::Unresponsive`]; no socket or a refused connect is
+    /// [`IpcError::NoInstance`]), then requires the server's `SO_PEERCRED`
+    /// uid to be ours ([`IpcError::Untrusted`] otherwise). The stream is
+    /// blocking and has no timeouts.
+    pub fn connect(path: &Path) -> Result<UnixStream, IpcError> {
+        sys::connect(path, Instant::now()).map(|c| c.stream)
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::io::{self, Read, Write};
+    use std::os::windows::io::OwnedHandle;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use crate::{IpcError, sys};
+
+    /// A read waits at most this long before it checks whether the
+    /// connection was shut down (a timed-out overlapped read is cancelled
+    /// and waited for, and a cancelled pipe read transfers nothing).
+    const READ_POLL: Duration = Duration::from_millis(250);
+
+    /// This process's token user SID in string form (`S-1-5-21-…`).
+    pub fn user_sid() -> io::Result<String> {
+        Ok(sys::our_identity()?.sid)
+    }
+
+    /// A bound named pipe: the first instance is created with
+    /// `FILE_FLAG_FIRST_PIPE_INSTANCE` (an existing pipe of that name is
+    /// [`IpcError::InstanceRunning`]), every instance with
+    /// `PIPE_REJECT_REMOTE_CLIENTS` and a protected DACL granting the
+    /// user's SID only.
+    #[derive(Debug)]
+    pub struct PipeListener {
+        sys: sys::SysListener,
+    }
+
+    /// Stops a [`PipeListener::accept`] from another thread.
+    #[derive(Debug)]
+    pub struct PipeStopper(sys::SysStopper);
+
+    impl PipeStopper {
+        /// Makes the listener's `accept` return `Ok(None)`.
+        pub fn stop(&self) {
+            self.0.stop();
+        }
+    }
+
+    impl PipeListener {
+        /// Binds the pipe `name` (`\\.\pipe\…`).
+        pub fn bind(name: &Path) -> Result<Self, IpcError> {
+            Ok(Self {
+                sys: sys::SysListener::bind(name)?,
+            })
+        }
+
+        /// The next client whose token user SID and integrity level equal
+        /// ours, with its process id; others are disconnected before a byte
+        /// is read. `Ok(None)` once stopped.
+        pub fn accept(&mut self) -> io::Result<Option<(PipeConn, Option<u32>)>> {
+            let Some((mut conn, pid)) = self.sys.accept()? else {
+                return Ok(None);
+            };
+            // The long-lived connection disconnects when its last half
+            // goes, not when this request/response value drops.
+            conn.server_side = false;
+            Ok(Some((PipeConn::from_sys(conn, true)?, pid)))
+        }
+
+        /// A handle that stops `accept`.
+        #[must_use]
+        pub fn stopper(&self) -> PipeStopper {
+            PipeStopper(self.sys.stopper())
+        }
+    }
+
+    #[derive(Debug)]
+    struct Shared {
+        /// A handle of the pipe instance kept for `DisconnectNamedPipe`.
+        handle: OwnedHandle,
+        shut: AtomicBool,
+        server_side: bool,
+    }
+
+    impl Shared {
+        fn shutdown(&self) {
+            if !self.shut.swap(true, Ordering::SeqCst) && self.server_side {
+                sys::disconnect(&self.handle);
+            }
+        }
+    }
+
+    impl Drop for Shared {
+        fn drop(&mut self) {
+            if self.server_side {
+                sys::disconnect(&self.handle);
+            }
+        }
+    }
+
+    /// A long-lived connection on a named pipe: reads here, writes here or
+    /// through a [`PipeWriter`] on another thread.
+    #[derive(Debug)]
+    pub struct PipeConn {
+        reader: sys::SysConn,
+        writer: PipeWriter,
+        shared: Arc<Shared>,
+        server_pid: Option<u32>,
+    }
+
+    /// The writing half of a [`PipeConn`].
+    #[derive(Clone, Debug)]
+    pub struct PipeWriter {
+        conn: Arc<Mutex<sys::SysConn>>,
+        shared: Arc<Shared>,
+    }
+
+    impl PipeConn {
+        fn from_sys(conn: sys::SysConn, server_side: bool) -> io::Result<Self> {
+            let writer = sys::SysConn {
+                pipe: conn.pipe.try_clone()?,
+                event: sys::event()?,
+                deadline: None,
+                server_pid: conn.server_pid,
+                server_side: false,
+            };
+            let shared = Arc::new(Shared {
+                handle: conn.pipe.try_clone()?,
+                shut: AtomicBool::new(false),
+                server_side,
+            });
+            Ok(Self {
+                server_pid: conn.server_pid,
+                reader: conn,
+                writer: PipeWriter {
+                    conn: Arc::new(Mutex::new(writer)),
+                    shared: Arc::clone(&shared),
+                },
+                shared,
+            })
+        }
+
+        /// Client side: connects to the pipe `name`, waiting while every
+        /// instance is busy until `deadline`, and verifies that the pipe's
+        /// server process runs as this user at this integrity level. No
+        /// pipe: [`IpcError::NoInstance`]; another user or level:
+        /// [`IpcError::Untrusted`].
+        pub fn connect(name: &Path, deadline: Instant) -> Result<Self, IpcError> {
+            let conn = sys::connect(name, deadline)?;
+            Ok(Self::from_sys(conn, false)?)
+        }
+
+        /// The verified server process id (client side).
+        #[must_use]
+        pub fn server_pid(&self) -> Option<u32> {
+            self.server_pid
+        }
+
+        /// A writer for another thread.
+        #[must_use]
+        pub fn writer(&self) -> PipeWriter {
+            self.writer.clone()
+        }
+
+        /// Ends the connection: reads return end of file within a quarter
+        /// of a second, writes fail; the server side disconnects the
+        /// instance at once. Idempotent.
+        pub fn shutdown(&self) {
+            self.shared.shutdown();
+        }
+
+        /// A handle that ends the connection from another thread (as
+        /// [`PipeConn::shutdown`]).
+        #[must_use]
+        pub fn shutdown_handle(&self) -> PipeShutdown {
+            PipeShutdown(Arc::clone(&self.shared))
+        }
+    }
+
+    /// Ends a [`PipeConn`] from another thread.
+    #[derive(Clone, Debug)]
+    pub struct PipeShutdown(Arc<Shared>);
+
+    impl PipeShutdown {
+        /// As [`PipeConn::shutdown`].
+        pub fn shutdown(&self) {
+            self.0.shutdown();
+        }
+    }
+
+    impl Read for PipeConn {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            loop {
+                if self.shared.shut.load(Ordering::SeqCst) {
+                    return Ok(0);
+                }
+                self.reader.set_deadline(Instant::now() + READ_POLL);
+                match self.reader.read(buf) {
+                    Err(e) if e.kind() == io::ErrorKind::TimedOut => {}
+                    Err(_) if self.shared.shut.load(Ordering::SeqCst) => return Ok(0),
+                    other => return other,
+                }
+            }
+        }
+    }
+
+    impl Write for PipeConn {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.writer.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Write for PipeWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.shared.shut.load(Ordering::SeqCst) {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            let mut conn = self
+                .conn
+                .lock()
+                .map_err(|_| io::Error::other("pipe writer poisoned"))?;
+            conn.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+}

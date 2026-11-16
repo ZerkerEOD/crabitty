@@ -46,6 +46,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+pub mod endpoint;
 mod request;
 mod server;
 mod sys;
