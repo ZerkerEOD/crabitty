@@ -518,6 +518,9 @@ fn a_tab_moves_to_a_new_window_with_its_panes() {
     assert_eq!(h.window.tabs().len(), 1);
     let tab = h.host.moved_tabs.pop().unwrap();
     assert_eq!(tab.id(), moving);
+    // The new window gets the configuration of the window it left.
+    assert_eq!(tab.config(), h.window.config());
+    assert_eq!(tab.config(), &config());
     let waker = Arc::new(support::TestWaker::default());
     let renderer = hermitty_core::render::Renderer::new(
         support::fonts(),

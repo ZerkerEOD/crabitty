@@ -44,6 +44,8 @@ struct Detached {
     tab: Tab,
     panes: Vec<(PaneId, PaneState)>,
     title: String,
+    /// The configuration of the window it left.
+    config: Config,
 }
 
 impl std::fmt::Debug for DetachedTab {
@@ -64,6 +66,14 @@ impl DetachedTab {
     /// The tab's title when it was taken out (for the new window's title).
     pub fn title(&self) -> &str {
         &self.0.title
+    }
+
+    /// The configuration of the window the tab left (command-line
+    /// overrides, reloads and the runtime theme included): the new window
+    /// is created with it, so the tab looks and behaves as before. Each
+    /// pane keeps its own profile (title, theme, WSL rule) in its state.
+    pub fn config(&self) -> &Config {
+        &self.0.config
     }
 
     /// The panes' size, for sizing the new window like the old one.
@@ -558,7 +568,12 @@ impl TerminalWindow {
             .into_iter()
             .filter_map(|p| self.panes.remove(&p).map(|st| (p, st)))
             .collect();
-        let detached = DetachedTab(Box::new(Detached { tab, panes, title }));
+        let detached = DetachedTab(Box::new(Detached {
+            tab,
+            panes,
+            title,
+            config: self.config.clone(),
+        }));
         let at = i.min(self.tabs.len() - 1);
         self.active = at;
         self.mouse.selecting = None;
