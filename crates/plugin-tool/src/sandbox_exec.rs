@@ -663,6 +663,10 @@ mod tests {
         v.iter().map(|x| (*x).to_owned()).collect()
     }
 
+    // The launcher runs only on Linux (it refuses elsewhere; Windows
+    // service plugins use AppContainer, covered by plugin-host's
+    // tests/service_windows.rs), and its paths are Unix paths.
+    #[cfg(unix)]
     #[test]
     fn arguments() {
         let a = parse(&s(&[

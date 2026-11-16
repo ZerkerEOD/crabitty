@@ -228,8 +228,15 @@ fn install_by_id_and_update_through_the_registry() {
     let last = bad.len() - 1;
     bad[last] ^= 1;
     std::fs::write(env.root.join(format!("registry/archives/{sha}.{ext}")), bad).unwrap();
-    // The archive cache would serve the good copy: clear it.
+    // The archive cache would serve the good copy: clear it (under
+    // XDG_CACHE_HOME on Unix, %LOCALAPPDATA%\<dir>\cache on Windows).
     let _ = std::fs::remove_dir_all(env.root.join("cache"));
+    let _ = std::fs::remove_dir_all(
+        env.root
+            .join("local")
+            .join(hermitty_brand::DIR_NAME)
+            .join("cache"),
+    );
     let err = env.fails(&[
         "install",
         "dev.example.hello@0.1.0",

@@ -153,7 +153,10 @@ fn status_updates_are_coalesced() {
 
 #[test]
 fn storage_quota() {
-    let mut kit = probe(|_| {});
+    // 274 durable writes (each flushed to disk) in one call: on Windows
+    // runners FlushFileBuffers alone exceeds the default 1 s call deadline.
+    // The deadline is not what this test measures.
+    let mut kit = probe(|c| c.call_timeout_ms = 60_000);
     kit.run_action("quota", None);
     let r = kit.last_result("quota");
     // 16 MiB / 60 KiB = 273 values.

@@ -950,7 +950,10 @@ mod tests {
         std::fs::write(root.join("home/.ssh/config"), "c").unwrap();
         assert_eq!(b.fs_list("~/.ssh"), Ok(vec!["config".into()]));
         assert!(matches!(b.fs_list("~"), Err(WitError::Denied(_))));
-        assert!(matches!(b.fs_list("/etc"), Err(WitError::Denied(_))));
+        // An absolute directory outside every grant ("/etc" is not
+        // absolute on Windows, so it would be refused as invalid instead).
+        let outside = if cfg!(windows) { r"C:\Windows" } else { "/etc" };
+        assert!(matches!(b.fs_list(outside), Err(WitError::Denied(_))));
         assert!(matches!(
             b.fs_list("~/.ssh/config.d/../.."),
             Err(WitError::Denied(_))
@@ -1019,12 +1022,12 @@ mod tests {
         let home = Path::new("/home/u");
         let checked = ["~/.ssh/k".to_owned(), "/abs/x".to_owned()];
         let e = |a: &str| expand_checked_home(a, &checked, home);
-        assert_eq!(e("~/.ssh/k"), "/home/u/.ssh/k");
-        assert_eq!(
-            e("-f~/.ssh/k"),
-            "/home/u/.ssh/k".replace("/home", "-f/home")
-        );
-        assert_eq!(e("IdentityFile=~/.ssh/k"), "IdentityFile=/home/u/.ssh/k");
+        // The home directory joined with the rest as the platform joins it
+        // ("/home/u\.ssh/k" on Windows, which accepts both separators).
+        let k = home.join(".ssh/k").display().to_string();
+        assert_eq!(e("~/.ssh/k"), k);
+        assert_eq!(e("-f~/.ssh/k"), format!("-f{k}"));
+        assert_eq!(e("IdentityFile=~/.ssh/k"), format!("IdentityFile={k}"));
         // Not a checked path, or not in a path position: as written.
         assert_eq!(e("~/.ssh/other"), "~/.ssh/other");
         assert_eq!(e("web~/.ssh/k"), "web~/.ssh/k");
