@@ -21,9 +21,16 @@ hermitty-core = { version = "0.0.0", path = "../core" }
 [target.'cfg(target_os = "linux")'.dependencies]
 hermitty-shell-gtk = { version = "0.0.0", path = "../../shells/linux-gtk" }
 
-# Work package W adds build.rs with embed-resource (application manifest:
-# PerMonitorV2, UTF-8 code page, longPathAware, SegmentHeap, comctl32 v6;
-# ADR 0110) and the GUI subsystem attribute.
+# build.rs embeds the Windows application manifest (PerMonitorV2, UTF-8 code
+# page, longPathAware, SegmentHeap, comctl32 v6, supportedOS; ADR 0110) with
+# embed-resource 3.0.12 (MIT; spec section 14) and selects the GUI subsystem
+# for release builds. The build script returns at once for other targets;
+# the build dependencies are unconditional because a target table on
+# build-dependencies would be matched against the host.
+[build-dependencies]
+embed-resource = "3.0.12"
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+
 [target.'cfg(windows)'.dependencies]
 hermitty-shell-windows = { version = "0.0.0", path = "../../shells/windows" }
 

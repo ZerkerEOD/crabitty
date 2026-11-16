@@ -1,15 +1,23 @@
 //! The Windows shell (Win32).
 //!
-//! **Phase 2 status: skeleton** (renderer spec section 10.2; work package
-//! W). The shell owns: the top-level window and its non-client handling
-//! (`WM_NCCALCSIZE`, `WM_NCHITTEST` including `HTMAXBUTTON` for snap
-//! layouts), DWM attributes and the system backdrop on build 22621+, the
-//! DirectComposition device, target and visual handed to the wgpu backend,
-//! Per-Monitor v2 DPI (`WM_DPICHANGED`), translation of keyboard, mouse,
-//! wheel and focus messages into [`hermitty_core::InputEvent`], IMM32
-//! composition, the Win32 clipboard, the OSC 52 read prompt
-//! (`TaskDialogIndirect`), the waker (`PostMessageW`), and DXGI frame
-//! statistics for the startup trace. It owns no terminal logic.
+//! Renderer spec section 10.2, ADR 0110; work package W. The shell owns:
+//! the top-level window, DWM title-bar attributes, the DirectComposition
+//! device, target and visual handed to the wgpu backend, Per-Monitor v2
+//! DPI (`WM_DPICHANGED`), translation of keyboard, mouse, wheel and focus
+//! messages into [`hermitty_core::InputEvent`], IMM32 composition, the
+//! Win32 clipboard, the OSC 52 read prompt, the waker (`PostMessageW`), and
+//! device-loss recovery. It owns no terminal logic.
+//!
+//! Not yet (each waits for a core addition named in the work package
+//! report): the renderer-drawn caption with `WM_NCCALCSIZE`/`WM_NCHITTEST`
+//! and snap layouts, horizontal wheel, re-upload after device loss, DXGI
+//! frame statistics. The Mica backdrop is Phase 3.
+//!
+//! Logic that does not need Windows (scan-code and virtual-key tables,
+//! message parameter decoding, AltGr detection, dead keys, surrogate
+//! assembly, wheel accumulation, click counting, DPI maths, IME strings,
+//! clipboard text, wake coalescing) is in the modules below and unit-tested
+//! on every platform; `win` holds the thin Win32 layer.
 //!
 //! On other platforms [`run`] reports that this shell is Windows-only.
 
@@ -17,8 +25,37 @@ use std::process::ExitCode;
 
 use hermitty_core::LaunchOptions;
 
+// Used only by the Win32 layer; compiled everywhere for the tests.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod clipboard;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod geometry;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod ime;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod keys;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod mouse;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod waker;
+
 #[cfg(windows)]
 mod win;
+
+/// Windows release builds use the GUI subsystem and have no console:
+/// `main` calls this before printing `--version` or `--help` so the text
+/// reaches the console the program was started from (spec section 10.2).
+/// Returns false where there is no such console. A no-op elsewhere.
+pub fn attach_parent_console() -> bool {
+    #[cfg(windows)]
+    {
+        win::sys::attach_parent_console()
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
 
 /// Runs the application until its window closes.
 pub fn run(options: LaunchOptions) -> ExitCode {
