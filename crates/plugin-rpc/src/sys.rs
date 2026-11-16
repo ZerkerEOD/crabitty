@@ -78,3 +78,19 @@ pub fn adopt_pipes(read: u64, write: u64) -> io::Result<(std::fs::File, std::fs:
     };
     Ok((std::fs::File::from(r), std::fs::File::from(w)))
 }
+
+/// Takes ownership of a file handle the host duplicated into this process
+/// for an `fs.open` reply (WIRE.md 4.4: on Windows the value travels in
+/// `ok(u32)`, not as an attached handle). `None` for 0.
+#[cfg(windows)]
+pub fn adopt_reply_handle(value: u32) -> Option<std::fs::File> {
+    use std::os::windows::io::{FromRawHandle, RawHandle};
+    if value == 0 {
+        return None;
+    }
+    // SAFETY: the host duplicated a freshly opened file's handle into this
+    // process for this one reply and sent its value; each reply carries a
+    // new duplicate, and the caller adopts each reply's value once, so the
+    // `File` is its only owner and closes it once.
+    Some(unsafe { std::fs::File::from_raw_handle(value as usize as RawHandle) })
+}

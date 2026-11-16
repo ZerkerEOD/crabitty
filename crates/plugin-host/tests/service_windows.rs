@@ -4,12 +4,9 @@
 //!
 //! The plugin is the small test service binary (`plugin-rpc-test-service`,
 //! built by `cargo test --workspace --all-features` and by the Windows CI
-//! job before this test). This test executable itself is not used as the
-//! plugin when that binary exists: it links the whole host (DirectWrite,
-//! user32), and on Windows CI it exited inside the AppContainer before
-//! printing anything (a loader failure, presumably user32 initialisation
-//! without access to the runner's window station). Without
-//! the binary this executable is the fallback: started by the supervisor,
+//! job before this test), as in the Linux tests: a plugin-sized program
+//! rather than this executable, which links the whole host. Without the
+//! binary this executable is the fallback: started by the supervisor,
 //! it finds the RPC handles in its environment and [`service_role`] runs
 //! the same test service; every other test returns at once in that
 //! process. Observations are printed on `OBSERVED` lines.
@@ -208,9 +205,19 @@ fn contained(lpac: bool) {
     let mem = probe("memory", Path::new(""));
     println!("OBSERVED lpac={lpac} 512 MiB allocation: {mem}");
     assert!(mem.starts_with("err:"), "{mem}");
-    let tcp = probe("tcp", Path::new(""));
-    println!("OBSERVED lpac={lpac} tcp connect to loopback: {tcp}");
-    assert_ne!(tcp, "ok");
+    if lpac {
+        // Under LPAC Winsock cannot initialise at all: WSAStartup fails
+        // with WSASYSCALLFAILURE (10107, Windows Server 2022 CI) and the
+        // Rust runtime panics, ending the plugin, so the network is denied
+        // by construction. This is why LPAC stays off by default (spec
+        // 8.2: "LPAC when the runtime tolerates it"); the probe would end
+        // the plugin, so it is not run here.
+        println!("OBSERVED lpac=true tcp probe skipped (Winsock does not start under LPAC)");
+    } else {
+        let tcp = probe("tcp", Path::new(""));
+        println!("OBSERVED lpac={lpac} tcp connect to loopback: {tcp}");
+        assert_ne!(tcp, "ok");
+    }
     // A brokered open: the handle is duplicated into the container.
     let via = act(&h, "fs-open", "read:~/.ssh/config");
     println!("OBSERVED lpac={lpac} brokered read: {via}");

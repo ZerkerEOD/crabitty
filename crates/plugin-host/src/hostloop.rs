@@ -2132,8 +2132,14 @@ fn service_unavailable(
         return Some("no executable for this platform".into());
     }
     if s.entry.trust.is_untrusted() {
-        let support = sandbox.get_or_insert_with(crate::service::SandboxSupport::probe);
-        if !support.allows_untrusted() {
+        // `Unknown`: the files cannot decide (securityfs unreadable, as in
+        // containers and Flatpak); the start itself asks the kernel, and
+        // the launcher refuses without Landlock and seccomp (spec 8.4).
+        let support = sandbox.get_or_insert_with(|| {
+            crate::service::SandboxSupport::probe_files()
+                .unwrap_or(crate::service::SandboxSupport::Unknown)
+        });
+        if *support != crate::service::SandboxSupport::Unknown && !support.allows_untrusted() {
             return Some("needs Landlock, which this system does not provide".into());
         }
     }

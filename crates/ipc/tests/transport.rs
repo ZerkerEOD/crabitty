@@ -317,10 +317,20 @@ fn a_stale_socket_is_replaced_and_shutdown_removes_the_socket() {
         .create(rt.endpoint_dir())
         .unwrap();
     drop(UnixListener::bind(&rt.endpoint).unwrap());
-    let server = TestServer::start(
-        Listener::bind_at(&rt.endpoint).expect("stale socket replaced"),
-        Some(Response::Done),
-    );
+    // As in `no_instance_cases`: a helper process of another test may hold
+    // a copy of the dropped listener between its fork and exec, and for
+    // that moment the stale socket accepts (InstanceRunning). Retry.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let listener = loop {
+        match Listener::bind_at(&rt.endpoint) {
+            Ok(l) => break l,
+            Err(e) if std::time::Instant::now() >= deadline => {
+                panic!("stale socket replaced: {e:?}")
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    let server = TestServer::start(listener, Some(Response::Done));
     assert_eq!(
         connect_at(&rt.endpoint, &open_request(), APP).unwrap(),
         Response::Done

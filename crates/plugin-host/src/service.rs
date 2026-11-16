@@ -104,17 +104,16 @@ impl SandboxSupport {
     /// 1, a lower bound; [`Self::probe_launcher`] reads the exact ABI) and
     /// seccomp in the process status; on Windows, AppContainer is part of
     /// every supported version (LPAC stays off until tested, spec 8.2).
+    /// When the module list cannot be read (securityfs is not mounted or
+    /// not readable in containers, Flatpak and similar sandboxes) Landlock
+    /// counts as absent here; [`Self::probe_files`] tells that case apart.
     pub fn probe() -> Self {
         #[cfg(target_os = "linux")]
         {
-            let landlock = std::fs::read_to_string("/sys/kernel/security/lsm")
-                .is_ok_and(|s| s.trim().split(',').any(|m| m == "landlock"));
-            let seccomp = std::fs::read_to_string("/proc/self/status")
-                .is_ok_and(|s| s.lines().any(|l| l.starts_with("Seccomp:")));
-            Self::Linux {
-                landlock_abi: u32::from(landlock),
-                seccomp,
-            }
+            Self::probe_files().unwrap_or_else(|| Self::Linux {
+                landlock_abi: 0,
+                seccomp: read_status().is_some_and(|s| seccomp_in_status(&s)),
+            })
         }
         #[cfg(windows)]
         {
@@ -124,6 +123,30 @@ impl SandboxSupport {
         {
             Self::Unknown
         }
+    }
+
+    /// As [`Self::probe`], but `None` when the files cannot decide: on
+    /// Linux, when `/sys/kernel/security/lsm` cannot be read. Only the
+    /// kernel can answer then ([`Self::probe_launcher`] asks it through
+    /// the launcher's `landlock_create_ruleset` version query).
+    pub fn probe_files() -> Option<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            let lsm = std::fs::read_to_string("/sys/kernel/security/lsm").ok();
+            linux_from_files(lsm.as_deref(), read_status().as_deref())
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Some(Self::probe())
+        }
+    }
+
+    /// Whether an untrusted service plugin may start, as decided before
+    /// it starts (spec 8.4): from the files when they decide, otherwise
+    /// from the launcher's kernel query. The launcher's
+    /// `--require-landlock` exit stays the final check either way.
+    pub fn probe_for_launch(launcher: &std::path::Path) -> Self {
+        Self::probe_files().unwrap_or_else(|| Self::probe_launcher(launcher))
     }
 
     /// Linux: asks the launcher (`<tool> sandbox-exec --probe`) for the
@@ -559,6 +582,31 @@ pub fn launch(
     )?))
 }
 
+/// `/proc/self/status`, if readable.
+#[cfg(target_os = "linux")]
+fn read_status() -> Option<String> {
+    std::fs::read_to_string("/proc/self/status").ok()
+}
+
+/// Whether the process status names seccomp support (`Seccomp:` exists
+/// when the kernel has `CONFIG_SECCOMP`).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn seccomp_in_status(status: &str) -> bool {
+    status.lines().any(|l| l.starts_with("Seccomp:"))
+}
+
+/// The Linux decision from the security module list and the process
+/// status; `None` when the list could not be read (only the kernel can
+/// tell then).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn linux_from_files(lsm: Option<&str>, status: Option<&str>) -> Option<SandboxSupport> {
+    let landlock = lsm?.trim().split(',').any(|m| m == "landlock");
+    Some(SandboxSupport::Linux {
+        landlock_abi: u32::from(landlock),
+        seccomp: status.is_some_and(seccomp_in_status),
+    })
+}
+
 /// Starts a service plugin: spawns it in the sandbox on a dedicated
 /// supervisor thread, performs the handshake (protocol, API version,
 /// granted capabilities, nonce) and starts pinging.
@@ -569,7 +617,7 @@ pub fn launch_with(
 ) -> Result<ServiceHandle, ServiceError> {
     if plan.require_strong_sandbox
         && cfg!(target_os = "linux")
-        && !SandboxSupport::probe().allows_untrusted()
+        && !SandboxSupport::probe_for_launch(&plan.launcher).allows_untrusted()
     {
         return Err(ServiceError::SandboxUnavailable);
     }
@@ -1320,6 +1368,29 @@ impl ServiceSlot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The module list decides when it can be read; when it cannot
+    /// (securityfs absent or unreadable, as in containers and Flatpak) the
+    /// files decide nothing and the kernel is asked instead.
+    #[test]
+    fn unreadable_module_list_defers_to_the_kernel() {
+        let status = "Name:\tx\nSeccomp:\t0\nSeccomp_filters:\t0\n";
+        assert_eq!(linux_from_files(None, Some(status)), None);
+        assert_eq!(
+            linux_from_files(Some("lockdown,capability,landlock,yama\n"), Some(status)),
+            Some(SandboxSupport::Linux {
+                landlock_abi: 1,
+                seccomp: true
+            })
+        );
+        assert_eq!(
+            linux_from_files(Some("capability,apparmor"), None),
+            Some(SandboxSupport::Linux {
+                landlock_abi: 0,
+                seccomp: false
+            })
+        );
+    }
 
     #[test]
     fn untrusted_needs_landlock_and_seccomp() {
