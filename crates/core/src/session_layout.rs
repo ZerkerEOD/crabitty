@@ -1600,8 +1600,9 @@ impl SessionLayout {
     }
 
     /// A parked task's state changed (OSC 133 marks, exit; background-tasks
-    /// 4.3): a task that stops running becomes unseen. `started_ms` is the
-    /// command's start for a running state. Returns whether it changed.
+    /// 4.3): as the local window, a running task that finishes and a task
+    /// whose program ends become unseen. `started_ms` is the command's
+    /// start for a running state. Returns whether it changed.
     pub fn set_task_state(
         &mut self,
         pane: PaneId,
@@ -1612,12 +1613,11 @@ impl SessionLayout {
             return false;
         };
         let before = (c.state, c.started_ms, c.unseen);
-        if c.state == TaskStateDoc::Running
-            && matches!(
-                state,
-                TaskStateDoc::Done { .. } | TaskStateDoc::Ended { .. }
-            )
-        {
+        let finished =
+            c.state == TaskStateDoc::Running && matches!(state, TaskStateDoc::Done { .. });
+        let ended = matches!(state, TaskStateDoc::Ended { .. })
+            && !matches!(c.state, TaskStateDoc::Ended { .. });
+        if finished || ended {
             c.unseen = true;
         }
         c.state = state;
@@ -3747,6 +3747,16 @@ mod tests {
         l.apply(&Intent::ToggleTraySeen, &ctx(81, 24)).unwrap();
         let card = l.tray_card(p2).unwrap();
         assert!(!card.unseen() && !card.bell() && !card.activity());
+        // An ended program is unseen whatever the state before.
+        assert!(l.set_task_state(
+            p2,
+            TaskStateDoc::Ended {
+                code: Some(1),
+                signal: None
+            },
+            None
+        ));
+        assert!(l.tray_card(p2).unwrap().unseen());
         assert_eq!(
             l.apply(
                 &Intent::Park {
