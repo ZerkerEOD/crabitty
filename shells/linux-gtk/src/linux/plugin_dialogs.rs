@@ -1,6 +1,6 @@
 //! Plugin dialogs (`docs/specs/plugins.md` 6.6, 7.1, 7.2): the file
 //! chooser a plugin asks for, and the install and first-use consent
-//! dialogs from the `hermitty-plugin-ui` models.
+//! dialogs from the shared plugin UI models (`crates/plugin-ui`).
 //!
 //! - **File chooser**: `GtkFileDialog` (it uses the file-chooser portal
 //!   when one runs, GTK's own dialog otherwise), titled with the plugin's

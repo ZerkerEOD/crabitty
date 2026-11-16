@@ -1,7 +1,7 @@
 //! Consent dialogs on Windows (`docs/specs/plugins.md` 7.1, 7.2): the
-//! install consent and the first-use question from the
-//! `hermitty-plugin-ui` models, as a small window of standard controls
-//! laid out from `crate::plugin_view::consent_lines`.
+//! install consent and the first-use question from the shared plugin UI
+//! models (`crates/plugin-ui`), as a small window of standard controls laid
+//! out from `crate::plugin_view::consent_lines`.
 //!
 //! Cancel is the default push button (Enter cancels); the accept button
 //! is disabled until [`ARM_DELAY`] after the window appears (a `WM_TIMER`)
