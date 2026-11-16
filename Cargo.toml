@@ -31,7 +31,7 @@ all = { level = "warn", priority = -1 }
 # (`just session-guards`); `prebuilt-nasm` lets a Windows build without NASM
 # use the crate's pre-assembled objects (ADR 0130, "aws-lc-sys and Windows").
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys", "alloc", "prebuilt-nasm"] }
-ruzstd = { version = "0.9.0", default-features = false, features = ["std"] }
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 serde_json = "1.0.154"
 sha2 = "0.10.9"
 bytemuck = { version = "1.25.2", features = ["derive"] }
