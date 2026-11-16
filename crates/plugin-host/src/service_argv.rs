@@ -211,6 +211,11 @@ fn ssh_option(v: &str, paths: &PathRules<'_>) -> Result<(), WitError> {
         Some(i) => (&v[..i], v[i + 1..].trim_start_matches(['=', ' ', '\t'])),
         None => (v, ""),
     };
+    // ssh keywords are letters and digits; anything else is not an option
+    // ssh knows, so it is refused here rather than passed on.
+    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(invalid("bad ssh option name"));
+    }
     let k = key.to_ascii_lowercase();
     let value_l = value.to_ascii_lowercase();
     let refuse = || Err(invalid(format!("ssh option {key} is not allowed")));
