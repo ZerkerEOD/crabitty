@@ -15,16 +15,28 @@
 //!    handshake), ping and pong, cancel, shutdown. Encoded with the small
 //!    tagged format below so the Go SDK implements it without a codec
 //!    library.
-//! 4. **Calls**: the WIT functions of the `service` world, payloads in the
-//!    component-model value encoding (wRPC codec, pinned; spike gate of ADR
-//!    0114). Not in this crate yet.
+//! 4. **Calls** ([`call`], [`api`]): the WIT functions of the `service`
+//!    world, payloads in the component-model value encoding as wRPC defines
+//!    it ([`value`]; the ADR 0114 spike outcome: the encoding, not the wRPC
+//!    crates).
+//!
+//! [`conn`] carries frames over the inherited channel, [`client`] is the
+//! plugin side. `WIRE.md` next to this crate's manifest is the normative
+//! byte-level description (for the Go SDK); `tests/fixtures/` pins it.
 //!
 //! Everything a plugin sends is hostile: lengths are checked before any
 //! allocation and decoding never panics.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use std::fmt;
+
+pub mod api;
+pub mod call;
+pub mod client;
+pub mod conn;
+mod sys;
+pub mod value;
 
 /// Protocol major version; must match exactly.
 pub const PROTOCOL_VERSION: u16 = 1;
@@ -38,6 +50,9 @@ pub const MAX_CONTROL: usize = 64 * 1024;
 pub const MAX_GRANTS: usize = 256;
 /// Environment variable naming the inherited descriptor on Unix.
 pub const RPC_FD_ENV_SUFFIX: &str = "_RPC_FD";
+/// Environment variable suffix naming the two inherited pipe handles on
+/// Windows (`<read>,<write>`, decimal handle values).
+pub const RPC_HANDLES_ENV_SUFFIX: &str = "_RPC_HANDLES";
 /// The descriptor number on Unix.
 pub const RPC_FD: i32 = 3;
 
@@ -126,6 +141,11 @@ impl FrameDecoder {
     /// Empty.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// No buffered bytes (the stream may end here cleanly).
+    pub fn is_empty(&self) -> bool {
+        self.buf.is_empty()
     }
 
     /// Adds received bytes.

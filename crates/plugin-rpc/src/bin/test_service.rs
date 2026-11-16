@@ -1,0 +1,320 @@
+//! A small native service plugin for the host's tests (end to end through
+//! the real supervisor, launcher and sandbox). Never shipped: built only
+//! with the `test-service` feature.
+//!
+//! - Run with `probe <what> [arg]` it performs one probe directly and
+//!   prints the outcome: the unsandboxed control of the sandbox tests.
+//! - Started by the host it speaks the protocol. `guest.run-action` runs a
+//!   probe or a brokered call; the outcome comes back as the action's error
+//!   string (`ok:<data>`, `err:<io error kind>`, `wit:<error>`), because
+//!   `run-action` has no other way to return data.
+//! - Its file name selects a misbehaviour for the handshake tests: a name
+//!   containing `silent` never answers the hello, `bad-nonce` answers with
+//!   another nonce, `old-protocol` with protocol 9, `garbage` sends bytes
+//!   that are no frame.
+
+#![allow(unsafe_code)]
+
+use std::io::{Read, Write};
+use std::process::ExitCode;
+
+use hermitty_plugin_rpc::api::{
+    self, ActivateArgs, Command, FsOpenResult, FsReplaceResult, FsStatResult, GuestResult,
+    OpenMode, ProcessRunResult, RunActionArgs, names,
+};
+use hermitty_plugin_rpc::call::Response;
+use hermitty_plugin_rpc::client::{Incoming, PluginConn, control_frame};
+use hermitty_plugin_rpc::conn::ConnError;
+use hermitty_plugin_rpc::value::{Bytes, Value};
+use hermitty_plugin_rpc::{Control, PROTOCOL_VERSION};
+
+fn kind(e: &std::io::Error) -> String {
+    format!("err:{:?}", e.kind())
+}
+
+/// One probe of the sandbox: what an escaping plugin would try.
+fn probe(what: &str, arg: &str) -> String {
+    match what {
+        "read" => match std::fs::read(arg) {
+            Ok(b) => format!("ok:{}", String::from_utf8_lossy(&b)),
+            Err(e) => kind(&e),
+        },
+        "write" => match std::fs::write(arg, b"planted") {
+            Ok(()) => "ok".into(),
+            Err(e) => kind(&e),
+        },
+        "list" => match std::fs::read_dir(arg) {
+            Ok(_) => "ok".into(),
+            Err(e) => kind(&e),
+        },
+        "tcp" => match std::net::TcpStream::connect(("127.0.0.1", 1)) {
+            Ok(_) => "ok".into(),
+            Err(e) => kind(&e),
+        },
+        #[cfg(unix)]
+        "unix" => match std::os::unix::net::UnixStream::connect(arg) {
+            Ok(_) => "ok".into(),
+            Err(e) => kind(&e),
+        },
+        #[cfg(target_os = "linux")]
+        "ptrace" => {
+            // SAFETY: PTRACE_TRACEME takes no pointers; it only marks this
+            // process as traced by its parent, which never attaches.
+            let r = unsafe { libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0) };
+            if r == 0 {
+                "ok".into()
+            } else {
+                kind(&std::io::Error::last_os_error())
+            }
+        }
+        "spawn" => match std::process::Command::new(arg).status() {
+            Ok(_) => "ok".into(),
+            Err(e) => kind(&e),
+        },
+        #[cfg(unix)]
+        "exec" => {
+            use std::os::unix::process::CommandExt;
+            // Returns only on failure; on success this process becomes
+            // `arg` and the host sees the channel close.
+            let e = std::process::Command::new(arg).exec();
+            kind(&e)
+        }
+        "memory" => {
+            // 512 MiB, touched page by page: over the 256 MiB limit.
+            let mut v: Vec<u8> = Vec::new();
+            match v.try_reserve_exact(512 << 20) {
+                Ok(()) => {
+                    v.resize(512 << 20, 1);
+                    format!("ok:{}", v.len())
+                }
+                Err(_) => "err:OutOfMemory".into(),
+            }
+        }
+        _ => format!("unknown probe {what}"),
+    }
+}
+
+fn wit<T>(r: Result<T, api::WitError>, ok: impl FnOnce(T) -> String) -> String {
+    match r {
+        Ok(v) => ok(v),
+        Err(e) => format!("wit:{e}"),
+    }
+}
+
+fn brokered(conn: &mut PluginConn, id: &str, arg: &str) -> Result<String, ConnError> {
+    Ok(match id {
+        "fs-open" => {
+            let (mode, path) = arg.split_once(':').unwrap_or(("read", arg));
+            let mode = match mode {
+                "write" => OpenMode::Write,
+                "append" => OpenMode::Append,
+                _ => OpenMode::Read,
+            };
+            let (resp, handle) = conn.call(names::FS_OPEN, &(path.to_owned(), mode).to_bytes())?;
+            match resp.into_value::<FsOpenResult>() {
+                Err(why) => format!("failed:{why}"),
+                Ok(Err(e)) => format!("wit:{e}"),
+                Ok(Ok(_)) => match handle {
+                    None => "err:no descriptor".into(),
+                    Some(h) => {
+                        let mut f = std::fs::File::from(h);
+                        if mode == OpenMode::Read {
+                            let mut s = String::new();
+                            match f.read_to_string(&mut s) {
+                                Ok(_) => format!("ok:{s}"),
+                                Err(e) => kind(&e),
+                            }
+                        } else {
+                            match f.write_all(b"via broker") {
+                                Ok(()) => "ok".into(),
+                                Err(e) => kind(&e),
+                            }
+                        }
+                    }
+                },
+            }
+        }
+        "fs-stat" => {
+            let (resp, _) = conn.call(names::FS_STAT, &(arg.to_owned(),).to_bytes())?;
+            match resp.into_value::<FsStatResult>() {
+                Err(why) => format!("failed:{why}"),
+                Ok(r) => wit(r, |(size, _, dir)| format!("ok:{size}:{dir}")),
+            }
+        }
+        "fs-replace" => {
+            let (path, content) = arg.split_once('|').unwrap_or((arg, ""));
+            let (resp, _) = conn.call(
+                names::FS_REPLACE,
+                &(path.to_owned(), Bytes(content.as_bytes().to_vec())).to_bytes(),
+            )?;
+            match resp.into_value::<FsReplaceResult>() {
+                Err(why) => format!("failed:{why}"),
+                Ok(r) => wit(r, |()| "ok".into()),
+            }
+        }
+        "process" => {
+            // Program and arguments separated by U+001F.
+            let mut parts = arg.split('\u{1f}').map(str::to_owned);
+            let program = parts.next().unwrap_or_default();
+            let cmd = Command {
+                program,
+                args: parts.collect(),
+                env: Vec::new(),
+                stdin: Vec::new(),
+                timeout_ms: 10_000,
+            };
+            let (resp, _) = conn.call(names::PROCESS_RUN, &(cmd,).to_bytes())?;
+            match resp.into_value::<ProcessRunResult>() {
+                Err(why) => format!("failed:{why}"),
+                Ok(r) => wit(r, |o| {
+                    format!(
+                        "ok:{:?}:{}",
+                        o.code,
+                        String::from_utf8_lossy(&o.stdout).trim_end()
+                    )
+                }),
+            }
+        }
+        "unknown-call" => {
+            let (resp, _) = conn.call("nothing.here", &[])?;
+            match resp {
+                Response::Failed(why) => format!("failed:{why}"),
+                Response::Returned(_) => "ok".into(),
+            }
+        }
+        _ => return Ok(String::new()),
+    })
+}
+
+fn misbehave(name: &str) -> Option<ExitCode> {
+    if name.contains("silent") {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        return Some(ExitCode::SUCCESS);
+    }
+    if !(name.contains("bad-nonce") || name.contains("old-protocol") || name.contains("garbage")) {
+        return None;
+    }
+    let Ok((mut reader, mut writer)) =
+        hermitty_plugin_rpc::client::adopt_from_env(hermitty_brand::ENV_PREFIX)
+    else {
+        return Some(ExitCode::from(2));
+    };
+    let Ok(rx) = reader.recv() else {
+        return Some(ExitCode::from(3));
+    };
+    let Ok(Control::Hello { api, nonce, .. }) = Control::decode(&rx.frame.payload) else {
+        return Some(ExitCode::from(3));
+    };
+    if name.contains("garbage") {
+        let _ = writer.send_raw(&[0xff; 32]);
+    } else {
+        let (protocol, nonce) = if name.contains("bad-nonce") {
+            (PROTOCOL_VERSION, nonce.wrapping_add(1))
+        } else {
+            (9, nonce)
+        };
+        let ready = Control::Ready {
+            protocol,
+            api,
+            sdk: "rust-test/0".into(),
+            nonce,
+        };
+        let _ = writer.send(&control_frame(&ready));
+    }
+    // Stay alive: the host must kill us.
+    std::thread::sleep(std::time::Duration::from_secs(60));
+    Some(ExitCode::SUCCESS)
+}
+
+fn main() -> ExitCode {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("probe") {
+        let what = args.next().unwrap_or_default();
+        let arg = args.next().unwrap_or_default();
+        println!("{}", probe(&what, &arg));
+        return ExitCode::SUCCESS;
+    }
+    let me = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .or_else(|| std::env::args().next())
+        .unwrap_or_default();
+    if let Some(code) = misbehave(&me) {
+        return code;
+    }
+    let mut conn = match PluginConn::from_env(hermitty_brand::ENV_PREFIX, "", "rust-test/0") {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("test service: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    eprintln!("test service ready, granted {:?}", conn.hello.granted);
+    let mut ignore_shutdown = false;
+    loop {
+        let incoming = match conn.next_incoming() {
+            Ok(i) => i,
+            Err(ConnError::Closed) => return ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("test service: {e}");
+                return ExitCode::from(1);
+            }
+        };
+        let (channel, name, args) = match incoming {
+            Incoming::Shutdown if ignore_shutdown => continue,
+            Incoming::Shutdown => {
+                eprintln!("test service: shutting down");
+                return ExitCode::SUCCESS;
+            }
+            Incoming::Call {
+                channel,
+                name,
+                args,
+            } => (channel, name, args),
+        };
+        let response = match name.as_str() {
+            names::GUEST_ACTIVATE => match ActivateArgs::from_bytes(&args) {
+                Ok(_) => Response::Returned(GuestResult::Ok(()).to_bytes()),
+                Err(e) => Response::Failed(e.to_string()),
+            },
+            names::GUEST_DEACTIVATE => Response::Returned(Vec::new()),
+            names::GUEST_RUN_ACTION => {
+                let Ok((id, arg, _)) = RunActionArgs::from_bytes(&args) else {
+                    let _ = conn.reply(channel, &Response::Failed("bad arguments".into()));
+                    continue;
+                };
+                let arg = arg.unwrap_or_default();
+                let outcome = match id.as_str() {
+                    "probe" => {
+                        let (what, a) = arg.split_once(':').unwrap_or((&arg, ""));
+                        probe(what, a)
+                    }
+                    "ignore-shutdown" => {
+                        ignore_shutdown = true;
+                        "ok".into()
+                    }
+                    "stop-answering" => {
+                        // Not pumping the channel: pings go unanswered.
+                        std::thread::sleep(std::time::Duration::from_secs(60));
+                        "ok".into()
+                    }
+                    "exit" => std::process::exit(3),
+                    "pid" => format!("ok:{}", std::process::id()),
+                    other => match brokered(&mut conn, other, &arg) {
+                        Ok(s) if !s.is_empty() => s,
+                        Ok(_) => format!("unknown action {other}"),
+                        Err(e) => {
+                            eprintln!("test service: {e}");
+                            return ExitCode::from(1);
+                        }
+                    },
+                };
+                Response::Returned(GuestResult::Err(outcome).to_bytes())
+            }
+            other => Response::Failed(format!("no export {other}")),
+        };
+        if conn.reply(channel, &response).is_err() {
+            return ExitCode::from(1);
+        }
+    }
+}
