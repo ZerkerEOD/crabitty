@@ -3,7 +3,7 @@
 //! after its first frame; a second launch through the launcher opens a
 //! window in that first process, so one process id owns two windows.
 //!
-//! Isolation: a private Xvfb display (`xvfb-run`), private `HOME`, XDG
+//! Isolation: a private Xvfb display (`scripts/xvfb-private.sh`), private `HOME`, XDG
 //! directories and runtime directory, no session bus. Nothing reaches the
 //! user's session. Skips (with a message) where Xvfb or xdotool is
 //! missing or the binaries were not built (`just test` builds them).
@@ -13,6 +13,13 @@
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+
+/// The private X server wrapper (`scripts/xvfb-private.sh`): the server
+/// picks its own display with `-displayfd` and the command starts only once
+/// it accepts connections. `xvfb-run -a` raced when several tests (or test
+/// binaries) started servers at once: two runs chose one display number,
+/// the loser's command ran on the winner's server and died with it.
+const XVFB_PRIVATE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/xvfb-private.sh");
 
 fn target_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -26,7 +33,7 @@ fn have(tool: &str) -> bool {
 
 #[test]
 fn second_launch_opens_a_window_in_the_first_process_under_xvfb() {
-    for tool in ["xvfb-run", "Xvfb", "xdotool", "sh", "sleep"] {
+    for tool in ["Xvfb", "xauth", "xdotool", "sh", "sleep"] {
         if !have(tool) {
             eprintln!("SKIPPED: {tool} not installed");
             return;
@@ -59,7 +66,7 @@ i=0; while [ -z "$(ls "$XDG_RUNTIME_DIR"/*/instance-*.sock 2>/dev/null)" ] && [ 
 i=0; while [ "$(xdotool search --onlyvisible --pid $first 2>/dev/null | wc -l)" -lt 2 ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
 echo "windows=$(xdotool search --onlyvisible --pid $first 2>/dev/null | wc -l)"
 kill $first; wait $first 2>/dev/null; true"#;
-    let mut cmd = Command::new("xvfb-run");
+    let mut cmd = Command::new(XVFB_PRIVATE);
     for k in [
         "WAYLAND_DISPLAY",
         "DISPLAY",
@@ -87,10 +94,10 @@ kill $first; wait $first 2>/dev/null; true"#;
         .env("GDK_BACKEND", "x11")
         .env("BIN", &launcher)
         .env("GUI", &gui)
-        .args(["-a", "-s", "-screen 0 1280x800x24", "sh", "-c", script])
+        .args(["-s", "-screen 0 1280x800x24", "sh", "-c", script])
         .stdin(Stdio::null())
         .output()
-        .expect("xvfb-run");
+        .expect("xvfb-private");
     let text =
         String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     let _ = std::fs::remove_dir_all(&root);

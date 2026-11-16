@@ -21,6 +21,13 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// The private X server wrapper (`scripts/xvfb-private.sh`): the server
+/// picks its own display with `-displayfd` and the command starts only once
+/// it accepts connections. `xvfb-run -a` raced when several tests (or test
+/// binaries) started servers at once: two runs chose one display number,
+/// the loser's command ran on the winner's server and died with it.
+const XVFB_PRIVATE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/xvfb-private.sh");
+
 use hermitty_ipc::{InstanceRequest, Listener, Response};
 
 const ROLE: &str = "LAUNCH_TEST_ROLE";
@@ -578,13 +585,13 @@ fn terminfo_and_import_theme_from_the_command_line() {
 /// `xdotool` then counts two windows of the first process. Both run a
 /// `sleep`, so neither window has closed when they are counted.
 ///
-/// Under Xvfb the endpoint is keyed by `DISPLAY` (which `xvfb-run` picks),
+/// Under Xvfb the endpoint is keyed by `DISPLAY` (which the private server picks),
 /// not by the sandbox's made-up `WAYLAND_DISPLAY`, so the script waits for
 /// any instance socket in the sandbox's endpoint directory.
 #[test]
 fn second_launch_opens_a_window_in_the_first_process_under_xvfb() {
     require_gui();
-    for tool in ["xvfb-run", "Xvfb", "xdotool"] {
+    for tool in ["Xvfb", "xauth", "xdotool"] {
         let found = std::env::var_os("PATH")
             .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(tool).is_file()));
         if !found {
@@ -611,13 +618,13 @@ echo "windows=$n"
 kill $first || echo "the first process had already exited""#;
     let sockdir = sb.endpoint().parent().unwrap().to_path_buf();
     let out = sb
-        .command(Path::new("xvfb-run"))
+        .command(Path::new(XVFB_PRIVATE))
         .env_remove("WAYLAND_DISPLAY")
         .env("GDK_BACKEND", "x11")
         .env("BIN", launcher())
         .env("PROBE", std::env::current_exe().unwrap())
         .env("SOCKDIR", sockdir)
-        .args(["-a", "-s", "-screen 0 1280x800x24", "sh", "-c", script])
+        .args(["-s", "-screen 0 1280x800x24", "sh", "-c", script])
         .output()
         .unwrap();
     let text =
