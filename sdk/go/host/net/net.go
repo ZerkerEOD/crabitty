@@ -11,6 +11,9 @@ import (
 	"github.com/ZerkerEOD/hermitty/sdk/go/internal/conv"
 )
 
+// KeyValue is a header (name and value).
+type KeyValue = types.KeyValue
+
 // Request is one request. URL must be https:// (or http:// for a declared
 // loopback pattern).
 type Request struct {

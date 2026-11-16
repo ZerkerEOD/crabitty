@@ -1,0 +1,64 @@
+# The WIT conformance plugins' manifest (plugins spec 14.3): one manifest
+# for both components, sdk/rust/conformance (conformance-rust.wasm) and
+# sdk/go/examples/conformance (conformance-go.wasm). Every capability a
+# component can declare, so each class is exercised granted and denied.
+manifest = 1
+id = "dev.test.conformance"
+name = "Conformance"
+version = "0.1.0"
+api = "1.0.0-draft.1"
+kind = "component"
+description = "Calls every host function and reports each result in a fixed text form."
+activation = ["onCommand:step"]
+capabilities = [
+  "ui.notify",
+  "ui.status",
+  "ui.prompt",
+  "ui.panel",
+  "ui.file-dialog",
+  "clipboard.write",
+  "clipboard.read",
+  "terminal.info",
+  "terminal.commands",
+  "scrollback.read",
+  "terminal.record",
+  "pty.write",
+  "pane.open:ssh",
+  "profiles",
+  "secrets",
+  "net:https://api.example.com/*",
+]
+
+[entry]
+component = "conformance.wasm"
+
+[[actions]]
+name = "step"
+title = "Conformance step"
+argument = "optional"
+palette = false
+
+[[actions]]
+name = "other"
+title = "Other"
+palette = false
+
+[[status]]
+id = "count"
+title = "Count"
+
+[[panels]]
+id = "main"
+title = "Main"
+
+[[settings]]
+key = "label"
+type = "string"
+default = "\"Failed\""
+title = "Label"
+
+[[settings]]
+key = "limit"
+type = "integer"
+default = "3"
+title = "Limit"
