@@ -583,9 +583,10 @@ impl HostLoop {
                         || s.entry.entry_sha256 != e.entry_sha256
                         || s.entry.trust != e.trust
                     {
-                        let was_active =
-                            matches!(s.state, SlotState::Active | SlotState::Activating);
                         self.deactivate(&id, AfterStop::Nothing);
+                        // Close its UI now: the old instance's report will
+                        // carry the old generation and be ignored.
+                        self.teardown(&id);
                         let log = self.slots[i].log.clone();
                         let disabled = self.slots[i].disabled;
                         let stored = stored_grants(&self.env, &e.manifest.id);
@@ -595,7 +596,6 @@ impl HostLoop {
                         // The old instance's report arrives for the old
                         // generation and is ignored.
                         fresh.generation = self.slots[i].generation + 1;
-                        let _ = was_active;
                         self.slots[i] = fresh;
                     }
                 }
