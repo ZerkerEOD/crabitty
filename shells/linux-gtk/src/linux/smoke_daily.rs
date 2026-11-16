@@ -993,6 +993,7 @@ pub(crate) async fn notify_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) 
             body: "in smoke".into(),
             source: (w, tab, pane),
             replaces: None,
+            urgency: None,
         };
         app.show_notification(&first);
         sleep(500).await;

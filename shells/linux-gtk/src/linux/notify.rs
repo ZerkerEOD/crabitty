@@ -73,7 +73,10 @@ pub(crate) fn notify_args(
 ) -> glib::Variant {
     let hints = glib::VariantDict::new(None);
     hints.insert_value("desktop-entry", &hermitty_brand::APP_ID.to_variant());
-    hints.insert_value("urgency", &1u8.to_variant());
+    // The freedesktop urgency levels 0 (low), 1 (normal) and 2 (critical)
+    // are the ones a program can ask for with OSC 99 `u=`.
+    let urgency = n.urgency.filter(|u| *u <= 2).unwrap_or(1);
+    hints.insert_value("urgency", &urgency.to_variant());
     let body = if markup {
         escape_markup(&n.body)
     } else {
@@ -426,6 +429,7 @@ mod tests {
             body: body.into(),
             source: (WindowId(1), TabId(2), PaneId(3)),
             replaces: None,
+            urgency: None,
         }
     }
 
