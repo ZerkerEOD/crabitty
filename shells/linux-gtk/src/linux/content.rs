@@ -194,6 +194,7 @@ impl Content for Placeholder {
         Ok(RenderReport {
             drew: true,
             first_content: false,
+            wake_at: None,
         })
     }
     fn geometry(&self) -> Option<GridGeometry> {
