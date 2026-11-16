@@ -110,6 +110,21 @@ fn wit<T>(r: Result<T, api::WitError>, ok: impl FnOnce(T) -> String) -> String {
     }
 }
 
+/// The file of an `fs.open` reply: the attached descriptor on Unix, the
+/// handle value the host duplicated into this process on Windows.
+fn reply_file(handle: Option<crate::conn::OsHandle>, value: u32) -> Option<std::fs::File> {
+    #[cfg(windows)]
+    {
+        let _ = handle;
+        crate::sys::adopt_reply_handle(value)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = value;
+        handle.map(std::fs::File::from)
+    }
+}
+
 fn brokered(conn: &mut PluginConn, id: &str, arg: &str) -> Result<String, ConnError> {
     Ok(match id {
         "fs-open" => {
@@ -123,10 +138,9 @@ fn brokered(conn: &mut PluginConn, id: &str, arg: &str) -> Result<String, ConnEr
             match resp.into_value::<FsOpenResult>() {
                 Err(why) => format!("failed:{why}"),
                 Ok(Err(e)) => format!("wit:{e}"),
-                Ok(Ok(_)) => match handle {
+                Ok(Ok(value)) => match reply_file(handle, value) {
                     None => "err:no descriptor".into(),
-                    Some(h) => {
-                        let mut f = std::fs::File::from(h);
+                    Some(mut f) => {
                         if mode == OpenMode::Read {
                             let mut s = String::new();
                             match f.read_to_string(&mut s) {
