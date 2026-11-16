@@ -234,11 +234,13 @@ fn powershell_marks(program: &Path, tag: &str) {
     s.line(&format!(
         "Write-Output (\"leaked=\" + @(Get-ChildItem env: | Where-Object {{ $_.Name -like '{prefix}_*' }}).Count)"
     ));
-    assert!(s.wait_for("the leak count", |s| s.output().contains("leaked=")));
+    assert!(s.wait_for("the leak count", |s| !leak_counts(&s.output()).is_empty()));
     s.settle(300);
-    println!(
-        "OBSERVED: {tag} leaked line present: {}",
-        s.output().contains("leaked=0")
+    let counts = leak_counts(&s.output());
+    println!("OBSERVED: {tag} leak counts {counts:?}");
+    assert!(
+        counts.iter().all(|&n| n == 0),
+        "{tag}: our variables leaked into the shell: {counts:?}"
     );
     s.line("exit");
     let _ = std::fs::remove_dir_all(&dir);
@@ -382,4 +384,17 @@ fn profile_detection_observation() {
         found.iter().any(|d| d.id == "auto:powershell"),
         "Windows PowerShell is inbox"
     );
+}
+
+/// Every `leaked=<n>` the shell printed (the echoed command line has
+/// `leaked="`, which is not a number and is skipped).
+fn leak_counts(output: &str) -> Vec<u64> {
+    output
+        .match_indices("leaked=")
+        .filter_map(|(i, m)| {
+            let rest = &output[i + m.len()..];
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse().ok()
+        })
+        .collect()
 }
