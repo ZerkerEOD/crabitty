@@ -152,19 +152,26 @@ impl RequestQueue {
     }
 
     /// Queues a request and wakes the UI thread.
+    ///
+    /// A `ContributionsChanged` already waiting is not queued twice, but
+    /// the UI thread is still woken: a window compares the contributions'
+    /// generation before it drains the queue, so the waiting request may
+    /// belong to contributions it has already read, and the window drops
+    /// it. Without the wake, an idle window would keep showing the older
+    /// contributions until something else woke it (found by the bundled
+    /// smoke scenario: a status segment missing for 60 s).
     pub fn push(&self, r: PluginRequest) {
         {
             let mut q = lock(&self.queue);
-            if matches!(r, PluginRequest::ContributionsChanged)
+            let coalesced = matches!(r, PluginRequest::ContributionsChanged)
                 && q.iter()
-                    .any(|x| matches!(x, PluginRequest::ContributionsChanged))
-            {
-                return;
+                    .any(|x| matches!(x, PluginRequest::ContributionsChanged));
+            if !coalesced {
+                if q.len() >= MAX_REQUESTS {
+                    return;
+                }
+                q.push(r);
             }
-            if q.len() >= MAX_REQUESTS {
-                return;
-            }
-            q.push(r);
         }
         if let Some(w) = lock(&self.waker).as_ref() {
             w.wake();
@@ -375,5 +382,29 @@ impl PluginShared {
             || !lock(&self.timers).is_empty()
             || !lock(&self.prompts).is_empty()
             || !lock(&self.panels).is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Count(AtomicU64);
+
+    impl hermitty_core::Waker for Count {
+        fn wake(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn a_coalesced_contributions_change_still_wakes_the_ui() {
+        let q = RequestQueue::default();
+        let w = Arc::new(Count(AtomicU64::new(0)));
+        q.set_waker(w.clone());
+        q.push(PluginRequest::ContributionsChanged);
+        q.push(PluginRequest::ContributionsChanged);
+        assert_eq!(q.take().len(), 1, "queued once");
+        assert_eq!(w.0.load(Ordering::SeqCst), 2, "woken for each change");
     }
 }
