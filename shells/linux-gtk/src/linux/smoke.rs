@@ -21,6 +21,8 @@
 //! - `SMOKE_CONFIG`: the config file (the test writes it; hot reload
 //!   rewrites it).
 //! - `SMOKE_SHOTS`: a directory for PNG screenshots of the read-back.
+//! - `SMOKE_FIXED_OUTPUTS=1`: the compositor cannot change its outputs
+//!   (cage 0.1.x aborts), so scenarios skip their output-changing steps.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -59,6 +61,8 @@ pub(crate) struct Plan {
     pub(crate) launcher: Option<PathBuf>,
     /// `SMOKE_RUNS`: how many second launches the IPC scenario times.
     pub(crate) runs: usize,
+    /// `SMOKE_FIXED_OUTPUTS=1`: never change the compositor's outputs.
+    pub(crate) fixed_outputs: bool,
 }
 
 impl Plan {
@@ -74,6 +78,7 @@ impl Plan {
             ipc: get("SMOKE_IPC").as_deref() == Some("1"),
             launcher: get("SMOKE_LAUNCHER").map(PathBuf::from),
             runs: get("SMOKE_RUNS").and_then(|s| s.parse().ok()).unwrap_or(3),
+            fixed_outputs: get("SMOKE_FIXED_OUTPUTS").as_deref() == Some("1"),
         }
     }
 
@@ -1050,6 +1055,17 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
             }
             let (shell, plan, frames, lines) =
                 (shell.clone(), plan2.clone(), fr2.clone(), l2.clone());
+            // The toolkit the scenario ran against (CI images differ).
+            say(
+                &lines,
+                "toolkit",
+                format!(
+                    "gtk {}.{}.{}",
+                    gtk4::major_version(),
+                    gtk4::minor_version(),
+                    gtk4::micro_version()
+                ),
+            );
             if let Some(gl) = shell.outcome.borrow().gl.clone() {
                 say(&lines, "gl", gl);
             }

@@ -559,6 +559,13 @@ mod tests {
         let name = hermitty_brand::TERM_NAME;
         let found_at = |want: PathBuf| move |p: &Path| p == want;
         let e = env_of(&[("HOME", "/home/u")]);
+        // Windows never probes.
+        assert_eq!(default_term(true, &e), DEFAULT_TERM);
+        // The lookup is a Unix one: on Windows `/home/u` is not an absolute
+        // path (no drive) and is ignored, so the table below is Unix-only.
+        if cfg!(windows) {
+            return;
+        }
         assert!(terminfo_installed(
             name,
             &e,
@@ -590,8 +597,6 @@ mod tests {
             &found_at(PathBuf::from(format!("relative/x/{name}")))
         ));
         assert!(!terminfo_installed(name, &e, &|_| false));
-        // Windows never probes.
-        assert_eq!(default_term(true, &e), DEFAULT_TERM);
     }
 
     fn pane_cmd(config: &Config, env: &[(&str, &str)], windows: bool) -> PaneCommand {

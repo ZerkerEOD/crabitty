@@ -544,10 +544,20 @@ fn an_exited_pane_closes_or_holds_alone() {
 #[test]
 fn new_tabs_and_splits_inherit_the_working_directory() {
     let dir = std::env::temp_dir();
+    // Unix: resolved, so the comparison is exact. Windows: as is, since
+    // `canonicalize` gives a verbatim `\\?\C:\...` path that no OSC 7 URL
+    // spells.
+    #[cfg(unix)]
     let dir = dir.canonicalize().unwrap();
     let (mut h, spawned) = spawning(80, 24, config());
-    // OSC 7 from the local host names an existing directory.
-    let url = format!("\x1b]7;file://localhost{}\x07", dir.display());
+    // OSC 7 from the local host names an existing directory; on Windows the
+    // URL path is `/C:/...` (RFC 8089 appendix E.2).
+    let url_path = if cfg!(windows) {
+        format!("/{}", dir.display().to_string().replace('\\', "/"))
+    } else {
+        dir.display().to_string()
+    };
+    let url = format!("\x1b]7;file://localhost{url_path}\x07");
     h.output(url.as_bytes());
     act(&mut h, "split_right").unwrap();
     assert_eq!(

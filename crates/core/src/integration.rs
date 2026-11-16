@@ -1066,6 +1066,21 @@ mod tests {
         };
         let n = hermitty_brand::DIR_NAME;
         assert_eq!(
+            base_dir_from(true, &env(&[("LOCALAPPDATA", r"C:\Users\u\AppData\Local")])),
+            Some(
+                PathBuf::from(r"C:\Users\u\AppData\Local")
+                    .join(n)
+                    .join("shell-integration")
+            )
+        );
+        assert_eq!(base_dir_from(true, &env(&[])), None);
+        // The Unix branch only runs on Unix (`default_base_dir` passes
+        // `cfg!(windows)`); on Windows `/run/user/1` has no drive and is not
+        // an absolute path, so these rows are Unix-only.
+        if cfg!(windows) {
+            return;
+        }
+        assert_eq!(
             base_dir_from(
                 false,
                 &env(&[("XDG_RUNTIME_DIR", "/run/user/1"), ("HOME", "/h")])
@@ -1081,15 +1096,6 @@ mod tests {
             Some(PathBuf::from(format!("/c/{n}/shell-integration")))
         );
         assert_eq!(base_dir_from(false, &env(&[])), None);
-        assert_eq!(
-            base_dir_from(true, &env(&[("LOCALAPPDATA", r"C:\Users\u\AppData\Local")])),
-            Some(
-                PathBuf::from(r"C:\Users\u\AppData\Local")
-                    .join(n)
-                    .join("shell-integration")
-            )
-        );
-        assert_eq!(base_dir_from(true, &env(&[])), None);
     }
 
     #[test]

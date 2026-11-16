@@ -325,8 +325,14 @@ fn norm(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
-/// A Windows path as `Path::join` builds it on this platform.
+/// A Windows path as `Path::join` builds it on this platform. On Windows
+/// that is the path itself (pushing onto a bare `C:` would make the
+/// drive-relative `C:Windows`); elsewhere `\\` is not a separator, so the
+/// parts are pushed one by one, as the detection's joins do.
 fn win_path(s: &str) -> PathBuf {
+    if cfg!(windows) {
+        return PathBuf::from(s);
+    }
     let mut parts = s.split('\\');
     let mut p = PathBuf::from(parts.next().unwrap());
     for part in parts {

@@ -102,6 +102,8 @@ if [[ $- == *i* && -z "${__@NAME@_installed-}" ]] &&
     if [[ "${PROMPT_COMMAND@a}" == *a* ]]; then
         PROMPT_COMMAND=(__@NAME@_precmd "${PROMPT_COMMAND[@]}" __@NAME@_prompt)
     else
+        # A string here: the branch above handles the array form (bash 5.1+).
+        # shellcheck disable=SC2128,SC2178
         PROMPT_COMMAND="__@NAME@_precmd${PROMPT_COMMAND:+$'\n'$PROMPT_COMMAND}"$'\n'"__@NAME@_prompt"
     fi
 fi

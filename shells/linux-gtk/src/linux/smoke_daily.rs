@@ -941,7 +941,13 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
     if shell.caption_mode() == CaptionMode::Drawn {
         settle(&shell, Duration::from_millis(300), Duration::from_secs(2)).await;
         check_frame(&shell, &plan, &lines, "caption").await;
-        if plan.wayland {
+        if plan.wayland && plan.fixed_outputs {
+            say(
+                &lines,
+                "caption_125",
+                "skipped: the compositor cannot change its outputs",
+            );
+        } else if plan.wayland {
             let scale_of = |shell: &Rc<Shell>| {
                 shell
                     .with_term(|t, _| t.geometry().surface.scale.0)
