@@ -26,6 +26,7 @@ mod fuzz;
 mod keys;
 mod load;
 pub mod model;
+pub mod plugin;
 pub mod profile;
 mod scope;
 mod validate;

@@ -124,6 +124,7 @@ pub const SETTINGS: &[Setting] = &[
     s("plugins.registry_url", Live),
     s("plugins.memory_limit_mb", Live),
     s("plugins.call_timeout_ms", Live),
+    s("plugin", Live),
     s("keybinds", Live),
 ];
 

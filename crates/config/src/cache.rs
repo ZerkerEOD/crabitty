@@ -30,8 +30,8 @@ use crate::{Config, SCHEMA_VERSION, Sources};
 pub const SNAPSHOT_MAGIC: [u8; 8] = *b"HMTYCF01";
 
 /// Bumped whenever the snapshot encoding changes (independently of the
-/// schema version).
-pub const SNAPSHOT_VERSION: u32 = 3;
+/// schema version). 4: `[plugin."<id>"]` tables (plugins spec 9.3).
+pub const SNAPSHOT_VERSION: u32 = 4;
 
 /// Snapshots larger than this are not decoded.
 const MAX_SNAPSHOT_BYTES: usize = 4 << 20;

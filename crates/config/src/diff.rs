@@ -101,7 +101,7 @@ fn section_of(path: &str) -> Option<Section> {
         "notifications" => Section::Notifications,
         "links" => Section::Links,
         "instance" => Section::Instance,
-        "plugins" => Section::Plugins,
+        "plugins" | "plugin" => Section::Plugins,
         _ => return None,
     })
 }
@@ -203,6 +203,7 @@ fn differs(path: &str, a: &Config, b: &Config) -> Option<bool> {
         "plugins.registry_url" => field!(plugins.registry_url),
         "plugins.memory_limit_mb" => field!(plugins.memory_limit_mb),
         "plugins.call_timeout_ms" => field!(plugins.call_timeout_ms),
+        "plugin" => field!(plugin),
         _ => return None,
     })
 }

@@ -40,6 +40,8 @@ pub(crate) enum Kind {
     Theme,
     /// `profile`: a table of profile tables (daily-driver spec section 8).
     Profiles,
+    /// `plugin`: a table of plugin setting tables (plugins spec 9.3).
+    PluginTables,
 }
 
 impl Kind {
@@ -58,6 +60,7 @@ impl Kind {
             Self::Keybinds => "a table of key chords to actions".into(),
             Self::Theme => "a theme name or { dark = \"...\", light = \"...\" }".into(),
             Self::Profiles => "a table of profile tables".into(),
+            Self::PluginTables => "a table of plugin setting tables".into(),
         }
     }
 }
@@ -271,6 +274,7 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
             max: 10_000,
         },
     ),
+    ("plugin", Kind::PluginTables),
     ("keybinds", Keybinds),
 ];
 
