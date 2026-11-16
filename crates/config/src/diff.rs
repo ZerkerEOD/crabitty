@@ -45,6 +45,10 @@ pub enum Section {
     Instance,
     /// `[plugins]` (Phase 4).
     Plugins,
+    /// `[parking]` (Phase 4, background tasks).
+    Parking,
+    /// `[jobs]` (Phase 4, background tasks).
+    Jobs,
 }
 
 /// One changed key.
@@ -102,6 +106,8 @@ fn section_of(path: &str) -> Option<Section> {
         "links" => Section::Links,
         "instance" => Section::Instance,
         "plugins" | "plugin" => Section::Plugins,
+        "parking" => Section::Parking,
+        "jobs" => Section::Jobs,
         _ => return None,
     })
 }
@@ -196,6 +202,13 @@ fn differs(path: &str, a: &Config, b: &Config) -> Option<bool> {
         "links.confirm" => field!(links.confirm),
         "instance.mode" => field!(instance.mode),
         "instance.open" => field!(instance.open),
+        "parking.preview" => field!(parking.preview),
+        "parking.preview_rows" => field!(parking.preview_rows),
+        "parking.restore_replaces" => field!(parking.restore_replaces),
+        "parking.notify" => field!(parking.notify),
+        "parking.ctrl_z" => field!(parking.ctrl_z),
+        "jobs.enabled" => field!(jobs.enabled),
+        "jobs.notify" => field!(jobs.notify),
         "plugins.enabled" => field!(plugins.enabled),
         "plugins.allow_untrusted" => field!(plugins.allow_untrusted),
         "plugins.disabled" => field!(plugins.disabled),

@@ -58,7 +58,15 @@
         "set_theme",
         "import_theme",
         "install_terminfo",
-        "show_about"
+        "show_about",
+        "park_pane",
+        "restore_parked",
+        "restore_parked_split",
+        "restore_parked_tab",
+        "dismiss_parked",
+        "toggle_tray",
+        "job_foreground",
+        "job_background"
       ]
     },
     "Backdrop": {
@@ -530,6 +538,22 @@
         }
       ]
     },
+    "Jobs": {
+      "description": "`[jobs]`: the shell jobs list.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Let the shell integration report the shell's job table (bash, zsh,\nfish) for the jobs indicator and the foreground/background actions.",
+          "type": "boolean"
+        },
+        "notify": {
+          "default": true,
+          "description": "Notify when a background job finishes while another command runs,\nthe pane is not focused or the window is unfocused.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "LinkConfirm": {
       "description": "`links.confirm`.",
       "oneOf": [
@@ -753,6 +777,40 @@
           "type": "string"
         }
       ]
+    },
+    "Parking": {
+      "description": "`[parking]`: parked panes and the tray.",
+      "properties": {
+        "ctrl_z": {
+          "default": false,
+          "description": "Ctrl+Z on a running command parks the pane instead of suspending\nthe program (needs shell integration; full-screen programs always\nget the key; a second Ctrl+Z within a second suspends as usual).",
+          "type": "boolean"
+        },
+        "notify": {
+          "default": true,
+          "description": "Notify when a parked task finishes or its program ends.",
+          "type": "boolean"
+        },
+        "preview": {
+          "default": true,
+          "description": "Show a live preview of each parked pane's last lines in the tray.",
+          "type": "boolean"
+        },
+        "preview_rows": {
+          "default": 3,
+          "description": "Lines of preview per parked pane, 1..=20.",
+          "format": "uint16",
+          "maximum": 20,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "restore_replaces": {
+          "$ref": "#/$defs/RestoreReplaces",
+          "default": "close_idle",
+          "description": "What restoring into the focused pane's place does with that pane:\n\"close_idle\" closes it when it is an idle shell, else parks it;\n\"park\" always parks it."
+        }
+      },
+      "type": "object"
     },
     "PluginSettings": {
       "additionalProperties": {
@@ -1001,6 +1059,21 @@
         }
       },
       "type": "object"
+    },
+    "RestoreReplaces": {
+      "description": "`parking.restore_replaces`: what happens to the focused pane when a\nparked pane is restored into its place.",
+      "oneOf": [
+        {
+          "const": "close_idle",
+          "description": "Close it when it is an idle shell at a prompt, else park it.",
+          "type": "string"
+        },
+        {
+          "const": "park",
+          "description": "Always park it (the two panes swap places).",
+          "type": "string"
+        }
+      ]
     },
     "Scrollback": {
       "description": "`[scrollback]`.",
@@ -1394,6 +1467,14 @@
       },
       "description": "Single-instance mode. Phase 3."
     },
+    "jobs": {
+      "$ref": "#/$defs/Jobs",
+      "default": {
+        "enabled": true,
+        "notify": true
+      },
+      "description": "The shell jobs list (`docs/specs/background-tasks.md` section 7).\nPhase 4."
+    },
     "keybinds": {
       "additionalProperties": {
         "$ref": "#/$defs/ActionRef"
@@ -1429,6 +1510,17 @@
         "when": "unfocused"
       },
       "description": "Local desktop notifications. Phase 3."
+    },
+    "parking": {
+      "$ref": "#/$defs/Parking",
+      "default": {
+        "ctrl_z": false,
+        "notify": true,
+        "preview": true,
+        "preview_rows": 3,
+        "restore_replaces": "close_idle"
+      },
+      "description": "Parked panes and their tray (`docs/specs/background-tasks.md`).\nPhase 4."
     },
     "plugin": {
       "additionalProperties": {

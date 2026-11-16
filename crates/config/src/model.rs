@@ -80,6 +80,12 @@ pub struct Config {
     pub links: Links,
     /// Single-instance mode. Phase 3.
     pub instance: Instance,
+    /// Parked panes and their tray (`docs/specs/background-tasks.md`).
+    /// Phase 4.
+    pub parking: Parking,
+    /// The shell jobs list (`docs/specs/background-tasks.md` section 7).
+    /// Phase 4.
+    pub jobs: Jobs,
     /// Plugins (`docs/specs/plugins.md` section 9.3). Phase 4.
     pub plugins: Plugins,
     /// Each plugin's settings, `[plugin."<plugin id>"]`: the keys its
@@ -116,6 +122,8 @@ impl Default for Config {
             notifications: Notifications::default(),
             links: Links::default(),
             instance: Instance::default(),
+            parking: Parking::default(),
+            jobs: Jobs::default(),
             plugins: Plugins::default(),
             plugin: BTreeMap::new(),
             keybinds: BTreeMap::new(),
@@ -829,6 +837,72 @@ impl Default for Splits {
             inactive_dim: 0.0,
             focus_follows_mouse: false,
             working_directory: NewWorkingDirectory::Inherit,
+        }
+    }
+}
+
+/// `parking.restore_replaces`: what happens to the focused pane when a
+/// parked pane is restored into its place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreReplaces {
+    /// Close it when it is an idle shell at a prompt, else park it.
+    #[default]
+    CloseIdle,
+    /// Always park it (the two panes swap places).
+    Park,
+}
+
+/// `[parking]`: parked panes and the tray.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Parking {
+    /// Show a live preview of each parked pane's last lines in the tray.
+    pub preview: bool,
+    /// Lines of preview per parked pane, 1..=20.
+    #[schemars(range(min = 1, max = 20))]
+    pub preview_rows: u16,
+    /// What restoring into the focused pane's place does with that pane:
+    /// "close_idle" closes it when it is an idle shell, else parks it;
+    /// "park" always parks it.
+    pub restore_replaces: RestoreReplaces,
+    /// Notify when a parked task finishes or its program ends.
+    pub notify: bool,
+    /// Ctrl+Z on a running command parks the pane instead of suspending
+    /// the program (needs shell integration; full-screen programs always
+    /// get the key; a second Ctrl+Z within a second suspends as usual).
+    pub ctrl_z: bool,
+}
+
+impl Default for Parking {
+    fn default() -> Self {
+        Self {
+            preview: true,
+            preview_rows: 3,
+            restore_replaces: RestoreReplaces::CloseIdle,
+            notify: true,
+            ctrl_z: false,
+        }
+    }
+}
+
+/// `[jobs]`: the shell jobs list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Jobs {
+    /// Let the shell integration report the shell's job table (bash, zsh,
+    /// fish) for the jobs indicator and the foreground/background actions.
+    pub enabled: bool,
+    /// Notify when a background job finishes while another command runs,
+    /// the pane is not focused or the window is unfocused.
+    pub notify: bool,
+}
+
+impl Default for Jobs {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            notify: true,
         }
     }
 }

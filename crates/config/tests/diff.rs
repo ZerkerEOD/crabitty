@@ -88,6 +88,13 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("links.confirm", "\"always\""),
     ("instance.mode", "\"multiple\""),
     ("instance.open", "\"tab\""),
+    ("parking.preview", "false"),
+    ("parking.preview_rows", "5"),
+    ("parking.restore_replaces", "\"park\""),
+    ("parking.notify", "false"),
+    ("parking.ctrl_z", "true"),
+    ("jobs.enabled", "false"),
+    ("jobs.notify", "false"),
     ("plugins.enabled", "false"),
     ("plugins.allow_untrusted", "false"),
     ("plugins.disabled", "[\"dev.example.x\"]"),
@@ -121,6 +128,8 @@ fn section_of(path: &str) -> Section {
         "links" => Section::Links,
         "instance" => Section::Instance,
         "plugins" | "plugin" => Section::Plugins,
+        "parking" => Section::Parking,
+        "jobs" => Section::Jobs,
         other => panic!("no section for {other}"),
     }
 }

@@ -1,0 +1,32 @@
+schema = 1
+id = "osc/shell-jobs"
+description = """OSC 6133 (a private number for the shell job table, background-tasks spec 7.1) prints nothing and leaves the cursor alone, with either terminator. ECMA-48 8.3.89 (an OSC string is consumed whole)."""
+cols = 20
+rows = 3
+provenance = "hand-written for this corpus from public specifications (ECMA-48 5th ed., xterm ctlseqs, DEC VT510 manual, Unicode UAX #11/#29, UTS #51); no third-party test data; authored 2026-11-16"
+licence = "Apache-2.0"
+tags = ["osc", "osc6133"]
+oracle = true
+
+# stream.bin, as escaped text (informational; stream.bin is authoritative):
+#   $ \e]6133;jobs;0123456789abcdef0123456789abcdef;1:r:sleep%20100\e\\x\r\n\e]6133;jobs;t;\x07y
+
+[[expect]]
+at = "end"
+what = "text"
+row = 0
+value = "$ x"
+spec = "ECMA-48 8.3.89: the OSC string prints nothing"
+
+[[expect]]
+at = "end"
+what = "text"
+row = 1
+value = "y"
+spec = "ECMA-48 8.3.89"
+
+[[expect]]
+at = "end"
+what = "cursor"
+value = "1,1"
+spec = "ECMA-48 8.3.89"

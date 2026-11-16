@@ -59,6 +59,7 @@ impl TermState {
             (52, Some(args)) => self.osc_clipboard(args, term),
             (133, Some(args)) => self.osc_prompt(args),
             (777, Some(args)) => self.osc_notify777(args),
+            (6133, Some(args)) => self.osc_shell_jobs(args),
             _ => {}
         }
     }
@@ -651,6 +652,20 @@ impl TermState {
     }
 
     // ------------------------------------------------------------ OSC 133
+
+    /// `OSC 6133 ; payload` (a private number; background-tasks spec 7.1):
+    /// the shell's job table from our integration scripts. Passed on raw
+    /// as [`Event::ShellJobs`] when the primary screen is active and the
+    /// payload is at most [`JOBS_REPORT_MAX`](crate::event::JOBS_REPORT_MAX)
+    /// bytes; otherwise ignored. A shell at its prompt is never on the
+    /// alternate screen, so a report from there comes from a full-screen
+    /// program.
+    fn osc_shell_jobs(&mut self, payload: &[u8]) {
+        if self.active != Screen::Primary || payload.len() > crate::event::JOBS_REPORT_MAX {
+            return;
+        }
+        self.emit_latest(Event::ShellJobs(payload.to_vec()));
+    }
 
     /// OSC 133 (freedesktop semantic-prompts proposal): `A` prompt start,
     /// `B` command start, `C` output start, `D [; exit]` command end. Further

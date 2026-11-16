@@ -367,6 +367,7 @@ impl TerminalWindow {
                 }
             }
             Event::IconTitleChanged => {}
+            Event::ShellJobs(_) => {}
         }
         false
     }

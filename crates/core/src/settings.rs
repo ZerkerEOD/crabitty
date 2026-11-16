@@ -746,6 +746,13 @@ pub const TITLES: &[(&str, &str)] = &[
     ("links.confirm", "Confirm opening links"),
     ("instance.mode", "Single instance"),
     ("instance.open", "A second launch opens"),
+    ("parking.preview", "Preview parked panes"),
+    ("parking.preview_rows", "Preview lines"),
+    ("parking.restore_replaces", "Restoring replaces"),
+    ("parking.notify", "Notify when a parked task ends"),
+    ("parking.ctrl_z", "Ctrl+Z parks a running command"),
+    ("jobs.enabled", "Report shell jobs"),
+    ("jobs.notify", "Notify when a job finishes"),
     ("keybinds", "Key bindings"),
 ];
 
