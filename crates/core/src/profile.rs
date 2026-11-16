@@ -531,15 +531,48 @@ fn git_install_path_from_registry() -> Option<PathBuf> {
 
 /// The detected profiles a configuration offers: none when
 /// `profile_detection.enabled` is off; ids in `profile_detection.hidden`
-/// removed.
+/// removed. Plugin profiles (`<plugin-id>/<name>`, plugins spec 9.4) come
+/// in the same list and are offered whether detection is on or not; hiding
+/// applies to them too.
 pub fn offered<'a>(config: &Config, detected: &'a [Detected]) -> Vec<&'a Detected> {
-    if !config.profile_detection.enabled {
-        return Vec::new();
-    }
     detected
         .iter()
+        .filter(|d| config.profile_detection.enabled || !d.id.starts_with(DETECTED_PREFIX))
         .filter(|d| !config.profile_detection.hidden.contains(&d.id))
         .collect()
+}
+
+/// A plugin's profile as a profile entry (plugins spec 9.4): argv replaces
+/// `shell.program`/`args`, env merges, the theme applies. `None` for an id
+/// that is not `<plugin-id>/<name>` (1 to 200 bytes, no control
+/// characters, not the detected prefix) or an empty argv.
+pub fn from_plugin(p: &crate::plugins::ProfileContribution) -> Option<Detected> {
+    let (plugin, name) = p.id.split_once('/')?;
+    let ok = !plugin.is_empty()
+        && !name.is_empty()
+        && p.id.len() <= 200
+        && !p.id.starts_with(DETECTED_PREFIX)
+        && !p.id.chars().any(char::is_control);
+    let program = p.argv.first().filter(|_| ok)?.clone();
+    Some(Detected {
+        id: p.id.clone(),
+        kind: ShellKind::from_program(&program),
+        profile: Profile {
+            title: Some(p.title.clone()),
+            args: Some(p.argv[1..].to_vec()),
+            program: Some(program),
+            working_directory: p.cwd.clone(),
+            env: (!p.env.is_empty()).then(|| p.env.iter().cloned().collect()),
+            theme: p
+                .theme
+                .clone()
+                .map(hermitty_config::model::ThemeSetting::Name),
+            // No shell integration is injected into a plugin's program
+            // (it names the program itself, `ssh -- host`).
+            shell_integration: Some(false),
+            ..Profile::default()
+        },
+    })
 }
 
 /// Whether `name` is a user profile of `config`. A name with the detected

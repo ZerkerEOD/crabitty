@@ -99,6 +99,22 @@ pub trait PluginBridge: Send {
     /// Deactivates every plugin (bounded by the call deadline) and stops
     /// the host's threads. Called before the process exits.
     fn shutdown(&mut self);
+
+    /// The `[plugins]` settings and the `[plugin."<id>"]` tables, right
+    /// after [`start`](Self::start) and after every reload that changed
+    /// them (live limits, `settings.get-all`, the `settings` event). The
+    /// core itself turns changes of `plugins.disabled` into
+    /// [`set_enabled`](Self::set_enabled) calls and `plugins.enabled =
+    /// false` into [`shutdown`](Self::shutdown). Default: ignored.
+    fn configure(&mut self, config: &PluginsConfig) {
+        let _ = config;
+    }
+
+    /// The answer to [`PluginRequest::OpenPane`]: the pane that opened, or
+    /// why none did. Default: ignored.
+    fn pane_opened(&mut self, plugin: &str, token: u64, result: Result<PaneId, String>) {
+        let _ = (plugin, token, result);
+    }
 }
 
 /// Where an action or event came from.
@@ -130,6 +146,258 @@ pub struct Contributions {
     pub profiles: Vec<ProfileContribution>,
     /// One summary per installed plugin (the plugin page and the palette).
     pub plugins: Vec<PluginSummary>,
+    /// Settings pages: one per enabled plugin that declares `[[settings]]`
+    /// (spec 9.5), from the manifest index, before activation.
+    pub settings: Vec<PluginSettingsPage>,
+}
+
+/// One plugin's settings page (spec 9.5), generated from its manifest's
+/// `[[settings]]`; the values live in `[plugin."<id>"]` of the user's
+/// config file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginSettingsPage {
+    /// Plugin id.
+    pub plugin: String,
+    /// Plugin name (the page title).
+    pub name: String,
+    /// The declared settings, in manifest order.
+    pub settings: Vec<PluginSetting>,
+}
+
+/// One declared setting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginSetting {
+    /// Key (`[a-z0-9_]`, at most 32 bytes).
+    pub key: String,
+    /// Row title.
+    pub title: String,
+    /// Help text.
+    pub description: String,
+    /// Type.
+    pub kind: PluginSettingKind,
+    /// Default, as TOML text of the type (`true`, `5`, `"x"`).
+    pub default: String,
+}
+
+/// The type of a declared setting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PluginSettingKind {
+    /// `true` / `false`.
+    Bool,
+    /// An integer in `min..=max`.
+    Integer {
+        /// Minimum.
+        min: i64,
+        /// Maximum.
+        max: i64,
+    },
+    /// A string.
+    String,
+    /// One of these strings.
+    Choice(Vec<String>),
+    /// A list of strings.
+    StringList,
+}
+
+impl PluginSetting {
+    /// Whether `value` fits this setting's type, range and choices.
+    pub fn accepts(&self, value: &PluginValue) -> bool {
+        match (&self.kind, value) {
+            (PluginSettingKind::Bool, PluginValue::Bool(_)) => true,
+            (PluginSettingKind::Integer { min, max }, PluginValue::Integer(i)) => {
+                (*min..=*max).contains(i)
+            }
+            (PluginSettingKind::String, PluginValue::String(_)) => true,
+            (PluginSettingKind::Choice(c), PluginValue::String(s)) => c.contains(s),
+            (PluginSettingKind::StringList, PluginValue::StringList(_)) => true,
+            _ => false,
+        }
+    }
+
+    /// The declared default as a value (`None` when the manifest's text
+    /// does not parse as the type; the host's manifest check prevents it).
+    pub fn default_value(&self) -> Option<PluginValue> {
+        PluginValue::parse_toml_text(&self.default).filter(|v| self.accepts(v))
+    }
+}
+
+pub use hermitty_config::plugin::{PluginTable, PluginValue};
+
+/// A plugin's settings in force: every declared key with the value from
+/// `[plugin."<id>"]` when it fits the declaration, else the default; and
+/// one problem line per value that did not fit (shown on the plugin's page;
+/// keys the manifest does not declare are kept in the file and ignored).
+/// This is what `settings.get-all` returns to the plugin.
+pub fn effective_settings(
+    page: &PluginSettingsPage,
+    table: Option<&PluginTable>,
+) -> (Vec<(String, PluginValue)>, Vec<String>) {
+    let mut values = Vec::with_capacity(page.settings.len());
+    let mut problems = Vec::new();
+    for s in &page.settings {
+        let configured = table.and_then(|t| t.get(&s.key));
+        let value = match configured {
+            Some(v) if s.accepts(v) => Some(v.clone()),
+            Some(v) => {
+                problems.push(format!(
+                    "{}: {} does not fit; using the default",
+                    s.key,
+                    v.to_toml_text()
+                ));
+                s.default_value()
+            }
+            None => s.default_value(),
+        };
+        if let Some(v) = value {
+            values.push((s.key.clone(), v));
+        }
+    }
+    (values, problems)
+}
+
+/// The `[plugins]` settings and every `[plugin."<id>"]` table, as the core
+/// hands them to the host at start and after every reload
+/// ([`PluginBridge::configure`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PluginsConfig {
+    /// `[plugins]`.
+    pub plugins: hermitty_config::model::Plugins,
+    /// `[plugin."<id>"]` tables.
+    pub tables: std::collections::BTreeMap<String, PluginTable>,
+}
+
+impl PluginsConfig {
+    /// From a configuration.
+    pub fn of(config: &hermitty_config::Config) -> Self {
+        Self {
+            plugins: config.plugins.clone(),
+            tables: config.plugin.clone(),
+        }
+    }
+}
+
+/// Creates the plugin host. The GUI executable installs one with
+/// [`set_bridge_factory`] before its first window; the core calls it after
+/// the first frame was presented, only when `plugins.enabled` is true, so
+/// no plugin crate is touched before then (plugins spec 4.1). A process
+/// without a factory (tests, the launcher) never runs plugins.
+pub trait BridgeFactory: Send + Sync {
+    /// A host for this process, not started.
+    fn create(&self, config: &PluginsConfig) -> Box<dyn PluginBridge>;
+}
+
+static FACTORY: std::sync::Mutex<Option<Arc<dyn BridgeFactory>>> = std::sync::Mutex::new(None);
+
+/// Installs the process's [`BridgeFactory`] (replacing any earlier one).
+pub fn set_bridge_factory(factory: Arc<dyn BridgeFactory>) {
+    *FACTORY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(factory);
+}
+
+/// The installed [`BridgeFactory`], if any.
+pub fn bridge_factory() -> Option<Arc<dyn BridgeFactory>> {
+    FACTORY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// The per-user directories the plugin store uses (spec 7.6), from the
+/// environment: Linux `$XDG_DATA_HOME`, `$XDG_STATE_HOME`,
+/// `$XDG_CACHE_HOME` and `$XDG_CONFIG_HOME` (else `~/.local/share`,
+/// `~/.local/state`, `~/.cache`, `~/.config`), each with the brand's
+/// directory name; Windows `%APPDATA%` (data, config) and
+/// `%LOCALAPPDATA%` (state, cache). Relative values are ignored (XDG Base
+/// Directory specification). Bundled plugins: `<exe dir>/plugins` on
+/// Windows, `<prefix>/lib/<dir>/plugins` on Linux (the GUI binary lives in
+/// `<prefix>/lib/<dir>/` or next to the launcher in `<prefix>/bin`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginDirs {
+    /// Data.
+    pub data: std::path::PathBuf,
+    /// State.
+    pub state: std::path::PathBuf,
+    /// Cache.
+    pub cache: std::path::PathBuf,
+    /// Config.
+    pub config: std::path::PathBuf,
+    /// Bundled plugins, if a candidate directory exists.
+    pub bundled: Option<std::path::PathBuf>,
+}
+
+impl PluginDirs {
+    /// For this user and executable; `None` without a home directory.
+    pub fn from_env() -> Option<Self> {
+        let exe = std::env::current_exe().ok();
+        Self::resolve(cfg!(windows), &|k| std::env::var_os(k), exe.as_deref())
+    }
+
+    /// [`from_env`](Self::from_env) with the environment and executable
+    /// given (tests).
+    pub fn resolve(
+        windows: bool,
+        env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+        exe: Option<&std::path::Path>,
+    ) -> Option<Self> {
+        use std::path::PathBuf;
+        let abs = |k: &str| {
+            env(k)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .filter(|p| {
+                    if windows {
+                        let s = p.to_string_lossy();
+                        let b = s.as_bytes();
+                        (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':')
+                            || s.starts_with("\\\\")
+                    } else {
+                        p.is_absolute()
+                    }
+                })
+        };
+        let dir = hermitty_brand::DIR_NAME;
+        let (data, state, cache, config) = if windows {
+            let roaming = abs("APPDATA")?;
+            let local = abs("LOCALAPPDATA").unwrap_or_else(|| roaming.clone());
+            (
+                roaming.join(dir),
+                local.join(dir).join("state"),
+                local.join(dir),
+                roaming.join(dir),
+            )
+        } else {
+            let home = abs("HOME");
+            let base =
+                |var: &str, rel: &str| abs(var).or_else(|| home.as_ref().map(|h| h.join(rel)));
+            (
+                base("XDG_DATA_HOME", ".local/share")?.join(dir),
+                base("XDG_STATE_HOME", ".local/state")?.join(dir),
+                base("XDG_CACHE_HOME", ".cache")?.join(dir),
+                base("XDG_CONFIG_HOME", ".config")?.join(dir),
+            )
+        };
+        let bundled = exe.and_then(std::path::Path::parent).and_then(|bin| {
+            let candidates = if windows {
+                vec![bin.join("plugins")]
+            } else {
+                vec![
+                    bin.join("plugins"),
+                    bin.parent()
+                        .map(|p| p.join("lib").join(dir).join("plugins"))
+                        .unwrap_or_default(),
+                ]
+            };
+            candidates.into_iter().find(|c| c.is_dir())
+        });
+        Some(Self {
+            data,
+            state,
+            cache,
+            config,
+            bundled,
+        })
+    }
 }
 
 /// Menu location of a contribution.
@@ -604,6 +872,121 @@ pub trait PaneAccess: Send + Sync {
         let _ = (pane, sink);
         false
     }
+
+    /// Starts (or with `None` stops) raw output recording for a pane the
+    /// user switched recording on (the audit seam, spec 6.5 `recording`
+    /// and 9.5): the pane's IO thread hands every chunk of program output,
+    /// before parsing, to `sink` with its running byte offset. Never
+    /// input. `false` when not supported or the pane is gone.
+    fn record_output(&self, pane: PaneId, sink: Option<Arc<dyn RecordSink>>) -> bool {
+        let _ = (pane, sink);
+        false
+    }
+}
+
+/// Raw output of a recorded pane (the audit seam). Every method has a
+/// no-op default, so a host implements only what it uses.
+pub trait RecordSink: Send + Sync {
+    /// Program output bytes starting at `offset` (bytes recorded so far in
+    /// this recording). Must not block; drop and count when full.
+    fn bytes(&self, pane: PaneId, offset: u64, data: &[u8]) {
+        let _ = (pane, offset, data);
+    }
+
+    /// The recording ended (unsubscribed, or the pane closed) after
+    /// `total` bytes.
+    fn ended(&self, pane: PaneId, total: u64) {
+        let _ = (pane, total);
+    }
+}
+
+/// Most lines a [`BoundedOutput`] holds (plugins spec 4.6: 1024 events).
+pub const OUTPUT_QUEUE_LINES: usize = 1024;
+/// Most bytes a [`BoundedOutput`] holds (spec 4.6: 1 MiB).
+pub const OUTPUT_QUEUE_BYTES: usize = 1 << 20;
+/// Longest line delivered (spec 6.5: 4 KiB; longer lines are clipped at a
+/// character boundary).
+pub const OUTPUT_LINE_BYTES: usize = 4096;
+
+/// A bounded [`OutputSink`]: pane IO threads push completed lines and never
+/// block; when the queue holds [`OUTPUT_QUEUE_LINES`] lines or
+/// [`OUTPUT_QUEUE_BYTES`] bytes, new lines are dropped and counted; the
+/// consumer drains a batch and the count of lines lost since the last
+/// drain (the WIT `lost` event).
+#[derive(Debug, Default)]
+pub struct BoundedOutput {
+    inner: std::sync::Mutex<OutputQueue>,
+}
+
+#[derive(Debug, Default)]
+struct OutputQueue {
+    lines: std::collections::VecDeque<(PaneId, String)>,
+    bytes: usize,
+    lost: u64,
+}
+
+impl BoundedOutput {
+    /// Empty.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// At most `max` lines, oldest first, and the number of lines dropped
+    /// since the previous drain.
+    pub fn drain(&self, max: usize) -> (Vec<(PaneId, String)>, u64) {
+        let mut q = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let n = max.min(q.lines.len());
+        let out: Vec<_> = q.lines.drain(..n).collect();
+        q.bytes -= out.iter().map(|(_, l)| l.len()).sum::<usize>();
+        (out, std::mem::take(&mut q.lost))
+    }
+
+    /// Lines queued now.
+    pub fn len(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lines
+            .len()
+    }
+
+    /// Whether nothing is queued.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl OutputSink for BoundedOutput {
+    fn lines(&self, pane: PaneId, lines: &[String]) {
+        let mut q = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for l in lines {
+            let len = l.len().min(OUTPUT_LINE_BYTES);
+            if q.lines.len() >= OUTPUT_QUEUE_LINES || q.bytes + len > OUTPUT_QUEUE_BYTES {
+                q.lost += 1;
+                continue;
+            }
+            q.bytes += len;
+            q.lines.push_back((pane, clip_to(l, OUTPUT_LINE_BYTES)));
+        }
+    }
+}
+
+/// `s` clipped to at most `max` bytes at a character boundary.
+pub fn clip_to(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_owned();
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
 }
 
 /// The skeleton's [`PaneAccess`]: no panes.

@@ -509,12 +509,7 @@ fn profiles(
 /// `plugin`: every `[plugin."<id>"]` table (plugins spec 9.3). Problems are
 /// warnings that leave out only the key or table concerned: a plugin's
 /// settings never make the file fail to load.
-fn plugin_tables(
-    text: &str,
-    path: &str,
-    table: &DeTable<'_>,
-    sink: &mut Sink<'_>,
-) -> toml::Value {
+fn plugin_tables(text: &str, path: &str, table: &DeTable<'_>, sink: &mut Sink<'_>) -> toml::Value {
     use crate::plugin::{MAX_KEYS, MAX_PLUGIN_TABLES, PluginValue, is_plugin_id, is_setting_key};
     let mut out = toml::Table::new();
     for (id, value) in table {

@@ -51,6 +51,9 @@ impl TerminalWindow {
                 self.focused = f;
                 let id = self.focused_pane();
                 self.send_focus(id, f);
+                if f {
+                    self.process.plugin_window_focused(self.id);
+                }
                 self.reset_blink(host);
                 host.request_redraw();
             }
@@ -128,6 +131,13 @@ impl TerminalWindow {
                     self.show_banner(format!("{}: {m}", action.as_str()), BannerKind::Warning);
                     self.consumed_keys.insert(ev.key);
                     host.request_redraw();
+                    return;
+                }
+                // A binding to a plugin action before the plugin host read
+                // its index: inert, the chord does nothing (plugins spec
+                // 4.1 item 4).
+                Err(_) if self.plugin_binding_inert(&action) => {
+                    self.consumed_keys.insert(ev.key);
                     return;
                 }
                 // Not available here (a plugin that is not loaded, no
@@ -274,7 +284,7 @@ impl TerminalWindow {
         host.read_clipboard(kind, ClipboardToken(token));
     }
 
-    fn paste(&mut self, host: &mut dyn Host, id: PaneId, text: &str) {
+    pub(super) fn paste(&mut self, host: &mut dyn Host, id: PaneId, text: &str) {
         // Clipboards on Windows (and some Linux apps) use CRLF; send one
         // line end, not two. vt-core removes every control character that
         // could end the bracket or act as a command, and turns LF into CR
@@ -621,14 +631,20 @@ impl TerminalWindow {
                 *enabled = self.tabs.len() > 1;
             }
         }
-        vec![
+        let mut items = vec![
             menu("Rename Tab", "rename_tab"),
             menu("Duplicate Tab", "duplicate_tab"),
             out,
             MenuItem::Separator,
             menu("Close Tab", "close_tab"),
             others,
-        ]
+        ];
+        let plugins = self.plugin_menu_items(crate::plugins::MenuPlace::Tab);
+        if !plugins.is_empty() {
+            items.push(MenuItem::Separator);
+            items.extend(plugins);
+        }
+        items
     }
 
     /// The new-tab drop-down (spec 8.4): the default, then every visible
@@ -646,6 +662,11 @@ impl TerminalWindow {
                 });
             }
         }
+        let plugins = self.plugin_menu_items(crate::plugins::MenuPlace::NewTab);
+        if !plugins.is_empty() {
+            items.push(MenuItem::Separator);
+            items.extend(plugins);
+        }
         items
     }
 
@@ -661,7 +682,7 @@ impl TerminalWindow {
         if let MenuItem::Action { enabled, .. } = &mut search {
             *enabled = has_selection;
         }
-        vec![
+        let mut items = vec![
             copy,
             menu("Paste", "paste"),
             menu("Select All", "select_all"),
@@ -670,10 +691,18 @@ impl TerminalWindow {
             menu("Split Right", "split_right"),
             menu("Split Down", "split_down"),
             menu("Close Pane", "close_pane"),
+        ];
+        let plugins = self.plugin_menu_items(crate::plugins::MenuPlace::Context);
+        if !plugins.is_empty() {
+            items.push(MenuItem::Separator);
+            items.extend(plugins);
+        }
+        items.extend([
             MenuItem::Separator,
             menu("Settings", "open_settings"),
             menu("About", "show_about"),
-        ]
+        ]);
+        items
     }
 
     /// Mouse input inside one pane (the Phase 2 rules).

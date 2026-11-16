@@ -341,6 +341,63 @@ impl Keymap {
         Self::build_with(config, Some(registry))
     }
 
+    /// The window's keymap with plugins (`docs/specs/plugins.md` 4.1 item 4
+    /// and 5.4):
+    ///
+    /// - built-in defaults, overlaid with `[keybinds]` as in
+    ///   [`build_checked`](Self::build_checked);
+    /// - while `plugins_known` is false (no plugin host, or its manifest
+    ///   index not read yet), a binding to a namespaced id stays in the
+    ///   table without a warning: it is inert until the index is read
+    ///   (the window swallows the chord), and runs after;
+    /// - plugins' default chords (`plugin_defaults`, from the index) are
+    ///   merged under everything: a chord a built-in default, the user or
+    ///   an earlier plugin binds (a user's `"none"` included) is skipped
+    ///   and returned, never taken.
+    ///
+    /// Returns the keymap, the warnings for the banner, and the skipped
+    /// plugin defaults (for the plugin page).
+    pub fn build_with_plugins(
+        config: &std::collections::BTreeMap<String, ActionRef>,
+        registry: &ActionRegistry,
+        plugin_defaults: &[(String, ActionRef)],
+        plugins_known: bool,
+    ) -> (Self, Vec<KeymapWarning>, Vec<(String, ActionRef)>) {
+        let mut user = std::collections::BTreeMap::new();
+        let mut inert = Vec::new();
+        for (k, a) in config {
+            if !plugins_known && a.is_namespaced() && registry.check(a).is_err() {
+                inert.push((k.clone(), a.clone()));
+            } else {
+                user.insert(k.clone(), a.clone());
+            }
+        }
+        let (mut map, warnings) = Self::build_with(&user, Some(registry));
+        for (k, a) in inert {
+            if let Ok(c) = Chord::parse(&k) {
+                map.bindings.retain(|(b, _)| *b != c);
+                map.bindings.push((c, a));
+            }
+        }
+        // Every chord the user wrote, valid or not, "none" included: a
+        // plugin never takes it.
+        let user_chords: Vec<Chord> = config.keys().filter_map(|k| Chord::parse(k).ok()).collect();
+        let mut skipped = Vec::new();
+        for (k, a) in plugin_defaults {
+            let Ok(c) = Chord::parse(k) else {
+                skipped.push((k.clone(), a.clone()));
+                continue;
+            };
+            let taken = user_chords.contains(&c) || map.bindings.iter().any(|(b, _)| *b == c);
+            if taken || !a.is_namespaced() || registry.check(a).is_err() {
+                skipped.push((k.clone(), a.clone()));
+            } else {
+                map.bindings.push((c, a.clone()));
+            }
+        }
+        (map, warnings, skipped)
+    }
+
     fn build_with(
         config: &std::collections::BTreeMap<String, ActionRef>,
         registry: Option<&ActionRegistry>,

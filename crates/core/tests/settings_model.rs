@@ -19,11 +19,14 @@ fn model() -> SettingsModel {
 fn one_row_per_key_in_table_order() {
     let m = model();
     let rows: Vec<_> = m.rows.iter().map(|r| r.path).collect();
-    let table: Vec<_> = SETTINGS.iter().map(|s| s.path).collect();
+    // `[plugin."<id>"]` tables have no row of their own: each plugin with
+    // settings gets a page (tests/plugin_settings.rs).
+    let settings: Vec<_> = SETTINGS.iter().filter(|s| s.path != "plugin").collect();
+    let table: Vec<_> = settings.iter().map(|s| s.path).collect();
     assert_eq!(rows, table);
     let unique: BTreeSet<_> = rows.iter().collect();
     assert_eq!(unique.len(), rows.len());
-    for (row, s) in m.rows.iter().zip(SETTINGS) {
+    for (row, s) in m.rows.iter().zip(settings) {
         assert_eq!(row.scope, s.scope, "{}", row.path);
         assert_eq!(m.row(row.path), Some(row));
     }

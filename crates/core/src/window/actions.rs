@@ -53,8 +53,9 @@ impl TerminalWindow {
     /// spec section 6). The registry checks the id and parses the argument
     /// ([`ActionRegistry::resolve`](crate::action::ActionRegistry::resolve));
     /// every built-in is dispatched here. A namespaced (plugin) id that is
-    /// registered returns [`ActionError::Unavailable`] until Phase 4 runs
-    /// plugins.
+    /// registered goes to the plugin host (`docs/specs/plugins.md` 9.1),
+    /// which activates the plugin if needed; the call's own outcome arrives
+    /// later (a failure is a banner).
     pub fn perform(&mut self, host: &mut dyn Host, action: &ActionRef) -> Result<(), ActionError> {
         let arg = self.registry.resolve(action)?;
         if let Some(a) = action.builtin_phase2() {
@@ -63,9 +64,7 @@ impl TerminalWindow {
         }
         let now = Instant::now();
         match (action.id(), arg) {
-            (_, ActionArg::Plugin(_)) => {
-                return Err(ActionError::Unavailable("plugins arrive in Phase 4"));
-            }
+            (_, ActionArg::Plugin(_)) => return self.run_plugin_action(action),
             ("new_tab", ActionArg::Profile(p)) => self.new_tab(host, p, false)?,
             ("duplicate_tab", _) => {
                 let profile = self.state(self.focused_pane()).profile.clone();
@@ -369,6 +368,16 @@ impl TerminalWindow {
         match self.closes.remove(&id) {
             Some(Pending::Close(target)) if yes => self.close_now(host, target),
             Some(Pending::Link(target)) => self.answer_link(host, &target, yes),
+            Some(Pending::PluginConfirm { plugin, prompt }) => {
+                self.plugin_ui_event(
+                    host,
+                    &plugin,
+                    crate::plugins::UiEvent::Confirmed(prompt, yes),
+                );
+            }
+            Some(Pending::PluginPaste { pane, text }) if yes => {
+                self.plugin_write(host, pane, &text, true);
+            }
             _ => {}
         }
     }
@@ -478,7 +487,7 @@ impl TerminalWindow {
     /// detected profiles ([`profile::pane_config`](crate::profile::pane_config)),
     /// a user profile's theme resolved into colours (spec 8, 9.2). The
     /// profile's appearance applies to that pane only.
-    fn profile_config(
+    pub(super) fn profile_config(
         &self,
         profile: Option<&str>,
     ) -> Result<(Option<String>, Config), ActionError> {
@@ -494,7 +503,7 @@ impl TerminalWindow {
 
     /// The size a new tab's pane gets (the content area once the strip
     /// shows for one more tab).
-    fn new_tab_size(&self) -> WinSize {
+    pub(super) fn new_tab_size(&self) -> WinSize {
         let g = self.renderer.geometry();
         let h = self.strip_height_for(self.tabs.len() + 1);
         let rect = [0, h, g.surface.width, g.surface.height.saturating_sub(h)];
@@ -555,7 +564,11 @@ impl TerminalWindow {
         self.open_tab(host, req).map(|_| ())
     }
 
-    fn open_tab(&mut self, host: &mut dyn Host, req: PaneRequest) -> Result<TabId, ActionError> {
+    pub(super) fn open_tab(
+        &mut self,
+        host: &mut dyn Host,
+        req: PaneRequest,
+    ) -> Result<TabId, ActionError> {
         let pane = match self.spawn(&req) {
             Ok(p) => p,
             Err(e) => {
@@ -625,6 +638,22 @@ impl TerminalWindow {
         axis: Axis,
         profile: Option<String>,
     ) -> Result<(), ActionError> {
+        self.split_with(host, axis, profile, Vec::new(), None)
+            .map(|_| ())
+    }
+
+    /// Splits the focused pane, running `command` (an argument vector,
+    /// never a shell line; empty runs the profile's shell) in `cwd` when
+    /// given. Returns the new pane, or `None` when it did not open (the
+    /// banner says why).
+    pub(super) fn split_with(
+        &mut self,
+        host: &mut dyn Host,
+        axis: Axis,
+        profile: Option<String>,
+        command: Vec<std::ffi::OsString>,
+        cwd: Option<PathBuf>,
+    ) -> Result<Option<PaneId>, ActionError> {
         let (profile, config) = self.profile_config(profile.as_deref())?;
         let bounds = self.content_bounds();
         let params = self.layout_params();
@@ -636,7 +665,7 @@ impl TerminalWindow {
             Err(LayoutError::TooSmall) => {
                 self.show_banner(LayoutError::TooSmall.to_string(), BannerKind::Warning);
                 host.request_redraw();
-                return Ok(());
+                return Ok(None);
             }
             Err(_) => return Err(ActionError::Unavailable("the focused pane cannot split")),
         }
@@ -644,10 +673,11 @@ impl TerminalWindow {
         let g = self.geometry_in(rect);
         let wsl = is_wsl(profile.as_deref(), &config);
         let req = PaneRequest {
-            working_directory: self.inherited_cwd(self.config.splits.working_directory, wsl),
+            working_directory: cwd
+                .or_else(|| self.inherited_cwd(self.config.splits.working_directory, wsl)),
             profile,
             config,
-            command: Vec::new(),
+            command,
             size: WinSize {
                 cols: g.grid.cols,
                 rows: g.grid.rows,
@@ -660,13 +690,13 @@ impl TerminalWindow {
             Err(e) => {
                 self.show_banner(format!("Cannot split: {e}"), BannerKind::Warning);
                 host.request_redraw();
-                return Ok(());
+                return Ok(None);
             }
         };
         self.insert_pane(new, pane, &req);
         self.tabs[self.active].tree = probe;
         self.focus_changed(host, at, new);
-        Ok(())
+        Ok(Some(new))
     }
 
     /// Focus moved inside the selected tab: focus reports, redraw.

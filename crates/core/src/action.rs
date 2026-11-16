@@ -723,6 +723,8 @@ impl ActionRegistry {
             PaletteMode::Tabs => tabs.to_vec(),
             PaletteMode::Profiles => self.dynamic_with_id("new_tab"),
             PaletteMode::Themes => self.dynamic_with_id("set_theme"),
+            // A plugin's pick list comes from the plugin, not the registry.
+            PaletteMode::Pick => Vec::new(),
         };
         if let Some(k) = keymap {
             for e in &mut out {

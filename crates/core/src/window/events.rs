@@ -17,7 +17,6 @@ use super::strip_controls;
 use super::{ACTIVITY_GRACE, BannerKind, DISCOVERY_POLL, PromptTiming, TerminalWindow};
 use crate::chrome::TabProgress;
 use crate::instance::CommandRecord;
-use crate::keybind::Keymap;
 use crate::layout::PaneId;
 use crate::notify::Trigger;
 use crate::osc52::{self, ReadAction};
@@ -64,6 +63,7 @@ impl TerminalWindow {
                 self.config_reloaded(host, ev);
             }
         }
+        redraw |= self.plugins_wake(host, now);
         if self.themes_wake() && self.palette.is_some() {
             redraw = true;
         }
@@ -230,6 +230,7 @@ impl TerminalWindow {
         match e {
             Event::Bell => {
                 host.bell();
+                self.plugin_core_event(crate::plugins::CoreEvent::Bell(id));
                 let mut changed = false;
                 // The tab's marker, until the tab is selected (spec 3.7).
                 if let Some(i) = self.tab_index_of_pane(id)
@@ -323,10 +324,12 @@ impl TerminalWindow {
                 st.cwd = st.pane.lock().working_directory().cloned();
             }
             Event::PromptMark {
-                kind, exit_code, ..
+                kind,
+                exit_code,
+                row,
             } => {
                 let trigger = st.clock.mark(kind, exit_code, now);
-                self.prompt_mark(id, kind, exit_code, now);
+                self.prompt_mark(id, kind, row, exit_code, now);
                 if let Some(t) = trigger {
                     return self.notify_trigger(host, id, t, now);
                 }
@@ -369,7 +372,14 @@ impl TerminalWindow {
 
     /// OSC 133 timing per pane and the command record (spec sections 7.1
     /// and 20). Untrusted: only timed, displayed and logged.
-    fn prompt_mark(&mut self, id: PaneId, kind: PromptKind, exit_code: Option<i32>, now: Instant) {
+    fn prompt_mark(
+        &mut self,
+        id: PaneId,
+        kind: PromptKind,
+        row: hermitty_vt_core::grid::RowId,
+        exit_code: Option<i32>,
+        now: Instant,
+    ) {
         let Some(tab) = self.tab_index_of_pane(id).map(|i| self.tabs[i].id) else {
             return;
         };
@@ -385,12 +395,20 @@ impl TerminalWindow {
                     input: Some(now),
                     output: None,
                     cwd,
+                    input_row: Some(row),
+                    command: None,
                 };
             }
             PromptKind::OutputStart => {
                 st.prompt.output = Some(now);
                 if st.prompt.cwd.is_none() {
                     st.prompt.cwd = cwd;
+                }
+                // The command line between B and C (plugins spec 6.5),
+                // read from the grid now; clipped to 4 KiB.
+                if let Some(b) = st.prompt.input_row {
+                    let t = st.pane.lock();
+                    st.prompt.command = crate::pane_access::command_line(&t, b, row);
                 }
             }
             PromptKind::CommandEnd => {
@@ -406,6 +424,7 @@ impl TerminalWindow {
                     finished_at: SystemTime::now(),
                     exit_code,
                     cwd: p.cwd.or(cwd),
+                    command: p.command,
                 });
             }
         }
@@ -474,12 +493,18 @@ impl TerminalWindow {
                     self.list_themes();
                 }
                 if live.contains(&Section::Keybinds) {
-                    let (keymap, warnings) =
-                        Keymap::build_checked(&self.config.keybinds, &self.registry);
-                    self.keymap = keymap;
-                    if let Some(e) = warnings.first() {
-                        self.show_banner(e.to_string(), BannerKind::Warning);
-                    }
+                    self.rebuild_keymap();
+                }
+                // `[plugins]` and `[plugin."<id>"]` reach the host live
+                // (plugins spec 4.8, 9.3): enable, disable, settings.
+                if live.contains(&Section::Plugins)
+                    && let Some(m) = self.process.plugins_reconfigure(&self.config)
+                {
+                    self.show_banner(m, BannerKind::Warning);
+                }
+                self.plugin_core_event(crate::plugins::CoreEvent::ConfigReloaded);
+                if self.plugins_refresh() && self.palette.is_some() {
+                    host.request_redraw();
                 }
                 if live.contains(&Section::Cursor) {
                     self.blink_on = true;
