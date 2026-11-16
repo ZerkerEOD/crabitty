@@ -9,13 +9,13 @@
 //! capabilities are unticked check boxes. A plugin cannot reach the
 //! window: its text goes to a terminal's input, never to a window.
 //!
-//! Nothing in the GUI asks for an install consent yet: the installer
-//! (WP-PKG) calls [`open_install`] when installing from the Plugins page
-//! lands. Type-checked from Linux only (the owner's Phase 4 Windows checklist).
-
-#![allow(dead_code)]
+//! The Plugins page's "Install from file…" opens the install consent
+//! ([`open_install`] with the class from [`consent_class`]); the
+//! first-use question has no caller yet (no `PluginRequest` asks for it).
+//! Type-checked from Linux only (the owner's Phase 4 Windows checklist).
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use hermitty_plugin_ui::consent::ARM_DELAY;
 use hermitty_plugin_ui::{FirstUse, InstallConsent};
@@ -68,6 +68,23 @@ pub(crate) struct ConsentWin {
 /// Registers the window class.
 pub(crate) fn register() -> windows::core::Result<WindowClass<ConsentWin>> {
     WindowClass::register(&format!("{}.PluginConsent", hermitty_brand::APP_ID))
+}
+
+thread_local! {
+    /// The class, registered on first use by the UI thread and kept for
+    /// the life of the process.
+    static CLASS: RefCell<Option<Rc<WindowClass<ConsentWin>>>> = const { RefCell::new(None) };
+}
+
+/// The consent window class of this (UI) thread, registered on first use.
+pub(crate) fn consent_class() -> Option<Rc<WindowClass<ConsentWin>>> {
+    CLASS.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.is_none() {
+            *c = register().ok().map(Rc::new);
+        }
+        c.clone()
+    })
 }
 
 fn open(
@@ -125,7 +142,9 @@ pub(crate) fn open_install(
     )
 }
 
-/// The first-use question.
+/// The first-use question. No `PluginRequest` asks for it yet (only the
+/// window tests open it).
+#[allow(dead_code)]
 pub(crate) fn open_first_use(
     class: &WindowClass<ConsentWin>,
     question: &FirstUse,

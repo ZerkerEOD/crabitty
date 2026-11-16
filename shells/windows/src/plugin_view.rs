@@ -266,7 +266,8 @@ pub(crate) fn consent_lines(c: &InstallConsent) -> Vec<ConsentLine> {
     out
 }
 
-/// The first-use question as lines.
+/// The first-use question as lines (only the first-use window uses it).
+#[allow(dead_code)]
 pub(crate) fn first_use_lines(q: &FirstUse) -> Vec<ConsentLine> {
     let mut heading = q.heading.clone();
     if let Some(b) = &q.badge {

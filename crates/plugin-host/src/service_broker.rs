@@ -644,6 +644,11 @@ impl Broker {
         if let Some(a) = &self.cfg.askpass {
             env.insert("SSH_ASKPASS".to_owned(), a.display().to_string());
             env.insert("SSH_ASKPASS_REQUIRE".to_owned(), "force".to_owned());
+        } else {
+            // No helper (Windows, ADR 0105 not built there yet): never try
+            // to prompt, so the program fails at once instead of waiting
+            // on a console it does not have.
+            env.insert("SSH_ASKPASS_REQUIRE".to_owned(), "never".to_owned());
         }
         match (&self.cfg.agent_socket, self.has_agent()) {
             (Some(sock), true) => {
@@ -707,8 +712,36 @@ impl Broker {
             self.cfg.flatpak,
         );
         self.running.fetch_sub(1, Ordering::SeqCst);
-        r.map_err(|e| WitError::Other(format!("could not run {}: {:?}", cmd.program, e.kind())))
+        let mut out = r.map_err(|e| {
+            WitError::Other(format!("could not run {}: {:?}", cmd.program, e.kind()))
+        })?;
+        if !self.has_askpass() && out.code != Some(0) && needed_a_prompt(&out.stderr) {
+            out.stderr.extend_from_slice(NO_PROMPT_NOTE.as_bytes());
+        }
+        Ok(out)
     }
+}
+
+/// Appended to the standard error of a program that failed because it
+/// needed to ask the user something while the host has no askpass
+/// endpoint (Windows in Phase 4).
+pub const NO_PROMPT_NOTE: &str = "\n[host] this program needed to ask for a passphrase or a \
+confirmation, which the terminal cannot show for plugins on this platform yet; run it in a \
+terminal pane instead\n";
+
+/// Whether standard error says the program wanted a prompt.
+fn needed_a_prompt(stderr: &[u8]) -> bool {
+    let s = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    [
+        "passphrase",
+        "password:",
+        "askpass",
+        "read_passphrase",
+        "host key verification failed",
+        "can't open /dev/tty",
+    ]
+    .iter()
+    .any(|n| s.contains(n))
 }
 
 /// Expands a leading `~/` in one argument when it is, or ends with, a path
@@ -968,6 +1001,7 @@ mod tests {
         // The managed file's directory is created (0700), once.
         assert_eq!(b.fs_replace("~/.ssh/config.d/managed.conf", b"m"), Ok(()));
         let made = root.join("home/.ssh/config.d");
+        assert!(made.is_dir());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;

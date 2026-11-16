@@ -59,6 +59,7 @@ const ID_SEARCH: u16 = 10;
 const ID_PAGES: u16 = 11;
 const ID_OPEN: u16 = 12;
 const ID_STATUS: u16 = 13;
+const ID_INSTALL: u16 = 14;
 const ID_ROWS: u16 = 1000;
 
 // Notification codes (Microsoft Learn: EN_CHANGE, EN_KILLFOCUS,
@@ -330,6 +331,37 @@ impl Settings {
             };
             hermitty_plugin_ui::page::entries(&c.plugins, &self.disabled, &view)
         };
+        // Spec 9.5: Install from file… (the same installer path as
+        // `+plugin install FILE`).
+        let install = ui::child(
+            hwnd,
+            Kind::Button,
+            ID_INSTALL,
+            "Install from file\u{2026}",
+            [0; 4],
+        );
+        let label = ui::child(hwnd, Kind::Label, 0, "Install a plugin", [0; 4]);
+        for h in [install].into_iter().flatten() {
+            if let Some(f) = font {
+                ui::set_font(h, f);
+            }
+        }
+        if let (Some(t), Some(b)) = (label, bold) {
+            ui::set_font(t, b);
+        }
+        self.rows.push(RowCtl {
+            path: "",
+            kind: ValueKind::Bool,
+            options: Vec::new(),
+            text: String::new(),
+            title: label,
+            hint: None,
+            control: install,
+            reset: None,
+            help: None,
+            help_lines: Vec::new(),
+            plugin: None,
+        });
         for row in plugin_view::plugin_rows(&entries) {
             let id = ID_ROWS + (self.rows.len() as u16) * 2;
             let title = ui::child(hwnd, Kind::Label, 0, &row.title, [0; 4]);
@@ -429,6 +461,82 @@ impl Settings {
                 self.rebuild(hwnd);
             }
             _ => {}
+        }
+    }
+
+    /// "Install from file…": pick a package, stage it with the installer's
+    /// checks (signature, key pinning), ask the downgrade and key-change
+    /// questions, then the install consent (plugins spec 7.2, 7.5, 9.5).
+    fn install_from_file(&mut self, hwnd: HWND) {
+        let Some(path) = sys::dialogs::pick_package(hwnd) else {
+            return;
+        };
+        let Some(layout) = hermitty_plugin_package::store::Layout::platform() else {
+            self.status("Not installed: there is no plugin store (no home directory)");
+            return;
+        };
+        let allow = self
+            .model
+            .row("plugins.allow_untrusted")
+            .and_then(|r| r.current.clone().or_else(|| r.default.clone()))
+            .is_some_and(|v| matches!(v, hermitty_config::edit::Value::Boolean(true)));
+        let mut f = match hermitty_plugin_ui::install::FileInstall::stage(layout, &path, allow) {
+            Ok(f) => f,
+            Err(e) => {
+                self.status(&format!("Not installed: {e}"));
+                return;
+            }
+        };
+        use hermitty_plugin_ui::install::Step;
+        loop {
+            match f.next() {
+                Step::AlreadyInstalled => {
+                    self.status("This version is installed already.");
+                    return;
+                }
+                Step::Confirm(c) => {
+                    let (heading, detail, accept) = c.text();
+                    if sys::dialogs::confirm(hwnd, "Install a plugin", heading, detail, accept) {
+                        f.confirm(c);
+                    } else {
+                        self.status("Not installed");
+                        return;
+                    }
+                }
+                Step::Consent(consent) => {
+                    let Some(class) = super::plugin_dialogs::consent_class() else {
+                        self.status("Not installed: the consent window could not be created");
+                        return;
+                    };
+                    let process = self.process.clone();
+                    let status = self.status;
+                    let model = consent.clone();
+                    let say = move |text: &str| {
+                        if let Some(s) = status {
+                            ui::set_text(s, text);
+                        }
+                    };
+                    let answer: super::plugin_dialogs::Answer = Box::new(move |ticked| {
+                        let Some(ticked) = ticked else {
+                            say("Not installed");
+                            return;
+                        };
+                        let caps: Vec<_> =
+                            model.granted(&ticked).into_iter().map(|(c, _)| c).collect();
+                        match f.commit(&caps) {
+                            Ok(what) => {
+                                process.with_plugin_bridge(|b| b.grants_changed());
+                                say(&format!("Installed {what}"));
+                            }
+                            Err(e) => say(&format!("Not installed: {e}")),
+                        }
+                    });
+                    if super::plugin_dialogs::open_install(&class, &consent, answer).is_none() {
+                        self.status("Not installed: the consent window could not be created");
+                    }
+                    return;
+                }
+            }
         }
     }
 
@@ -562,6 +670,7 @@ impl Settings {
                 }
             }
             (ID_OPEN, BN_CLICKED) => self.open_config(hwnd),
+            (ID_INSTALL, BN_CLICKED) => self.install_from_file(hwnd),
             (id, code) if id >= ID_ROWS => {
                 let i = usize::from((id - ID_ROWS) / 2);
                 let reset = (id - ID_ROWS) % 2 == 1;
