@@ -11,8 +11,8 @@
 //! XDG_RUNTIME_DIR=/some/private/dir cargo run --release -p <ipc crate> --example stand_in_instance -- 50
 //! ```
 
+use std::sync::Mutex;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
 
 fn main() {
     let n: usize = std::env::args()
@@ -26,13 +26,11 @@ fn main() {
     eprintln!("bind {} us", t.elapsed().as_micros());
     let (tx, rx) = mpsc::channel::<()>();
     let tx = Mutex::new(tx);
-    let server = Arc::new(
-        listener
-            .serve(version, move || {
-                let _ = tx.lock().map(|t| t.send(()));
-            })
-            .expect("serve"),
-    );
+    let server = listener
+        .serve(version, move || {
+            let _ = tx.lock().map(|t| t.send(()));
+        })
+        .expect("serve");
     println!("ready");
     let mut served = 0;
     while served < n && rx.recv().is_ok() {
