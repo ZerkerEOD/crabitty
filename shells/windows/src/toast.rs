@@ -153,6 +153,7 @@ mod tests {
             body: body.into(),
             source: (WindowId(1), TabId(2), PaneId(3)),
             replaces: replaces.map(NotificationId),
+            urgency: None,
         }
     }
 
