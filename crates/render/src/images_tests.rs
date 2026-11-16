@@ -78,8 +78,8 @@ fn decode(t: &mut Terminal) {
         let mut data = j.data.to_vec();
         for p in data.as_chunks_mut::<4>().0 {
             let a = u32::from(p[3]);
-            for c in 0..3 {
-                p[c] = ((u32::from(p[c]) * a + 127) / 255) as u8;
+            for c in &mut p[..3] {
+                *c = ((u32::from(*c) * a + 127) / 255) as u8;
             }
         }
         t.finish_image_decode(

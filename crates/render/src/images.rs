@@ -240,11 +240,10 @@ impl ImageCache {
             .entries
             .iter_mut()
             .find(|e| e.view == view && e.key == key && e.level == level)
+            && e.pixels == pid
         {
-            if e.pixels == pid {
-                e.last_frame = self.frame;
-                return Some((e.id, e.size));
-            }
+            e.last_frame = self.frame;
+            return Some((e.id, e.size));
         }
         // Stale entry for another pixel buffer (the image was replaced).
         if let Some(i) = self
