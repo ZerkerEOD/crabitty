@@ -13,6 +13,8 @@ use std::process::ExitCode;
 
 use hermitty_plugin_api::{Manifest, PluginKind, TrustLevel};
 
+mod pkg;
+
 const COMMANDS: &[(&str, &str)] = &[
     ("list", "installed plugins, state and trust"),
     ("info ID", "manifest, capabilities and grants of a plugin"),
@@ -42,6 +44,11 @@ const COMMANDS: &[(&str, &str)] = &[
         "validate a manifest and show what it would be granted",
     ),
     ("verify FILE SIG --key KEY", "verify a package signature"),
+    ("pack DIR OUT", "write a plugin directory as a package"),
+    (
+        "sign FILE --key SECRET_KEY",
+        "sign a package (minisign format, statement in the trusted comment)",
+    ),
     (
         "compile IN.wasm OUT.cwasm",
         "internal: compile a component for the AOT cache",
@@ -155,6 +162,7 @@ fn main() -> ExitCode {
             }
         },
         Some("verify") => verify(&args[1..]),
+        Some(cmd) if let Some(code) = pkg::dispatch(cmd, &args[1..]) => code,
         Some(cmd)
             if COMMANDS
                 .iter()

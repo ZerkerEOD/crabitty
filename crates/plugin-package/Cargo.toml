@@ -16,14 +16,24 @@ hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
 minisign-verify = "0.3.0"
 semver = { version = "1.0.28", features = ["serde"] }
 serde.workspace = true
+# The capability-use log is JSON Lines (spec 7.2). MIT OR Apache-2.0;
+# already in the graph through schemars.
+serde_json = "1.0.154"
 # Writing the lock file and grants needs the serialiser.
 toml = { workspace = true, features = ["display"] }
-
-[dev-dependencies]
-# Test-only signing, to produce signatures and tampered variants without
-# the minisign tool (spec 14.5). BSD-3-Clause; MIT OR Apache-2.0.
+# `+plugin sign` (spec 7.4): minisign's pre-hashed signatures are Ed25519
+# over BLAKE2b-512, and minisign secret keys carry a BLAKE2b-256 checksum.
+# Promoted from test-only (ADR 0127) so publishers can sign without the
+# minisign tool; verification stays with `minisign-verify`.
+# BSD-3-Clause; MIT OR Apache-2.0. Both were already in the graph.
 ed25519-dalek = "3.0.0"
 blake2 = "0.11.0"
+# Package archives are gzip-compressed ustar (`archive` module). Pure-Rust
+# backend (miniz_oxide); MIT OR Apache-2.0; already in the graph through png.
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+# Archive and component hashes (lock file, AOT key). MIT OR Apache-2.0;
+# already in the graph through the plugin host.
+sha2 = "0.11.1"
 
 [lints]
 workspace = true
