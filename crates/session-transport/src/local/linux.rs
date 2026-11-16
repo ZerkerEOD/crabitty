@@ -506,10 +506,10 @@ mod tests {
 
     #[test]
     fn endpoint_paths() {
-        let d = dirs(Some("/run/user/1000/hermitty"));
+        let d = dirs(Some("/run/user/1000/app"));
         assert_eq!(
             for_user(&d).unwrap().path,
-            Path::new("/run/user/1000/hermitty/sessiond.sock")
+            Path::new("/run/user/1000/app/sessiond.sock")
         );
         // No runtime directory: per host under the state directory.
         let d = dirs(None);
@@ -532,7 +532,7 @@ mod tests {
     fn override_must_be_absolute() {
         let env =
             |v: &'static str| move |k: &str| (k == Endpoint::env_var()).then(|| OsString::from(v));
-        let d = dirs(Some("/run/user/1000/hermitty"));
+        let d = dirs(Some("/run/user/1000/app"));
         assert!(matches!(
             Endpoint::from_lookup(&d, &env("relative.sock")),
             Err(TransportError::Io(_))
@@ -546,7 +546,7 @@ mod tests {
         // Empty means unset.
         assert_eq!(
             Endpoint::from_lookup(&d, &env("")).unwrap().path,
-            Path::new("/run/user/1000/hermitty/sessiond.sock")
+            Path::new("/run/user/1000/app/sessiond.sock")
         );
         // `/tmp` itself as the endpoint directory: its parent is `/`, ours
         // only for root, and `/tmp` is not a private directory.

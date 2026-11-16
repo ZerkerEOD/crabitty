@@ -562,10 +562,10 @@ mod tests {
             alias: alias.into(),
             remote_command: None,
             askpass: Some(Arc::new(FakeAskpass(vec![(
-                "HERMITTY_ASKPASS_SOCKET",
-                "/run/user/1000/hermitty/askpass-1/sock",
+                "APP_ASKPASS_SOCKET",
+                "/run/user/1000/app/askpass-1/sock",
             )]))),
-            tool: PathBuf::from("/usr/lib/hermitty/hermitty-plugin"),
+            tool: PathBuf::from("/usr/lib/app/app-plugin"),
             extra: Vec::new(),
         }
     }
@@ -616,7 +616,7 @@ mod tests {
     fn argv_golden_windows_batch_mode() {
         let mut t = target("win-host");
         t.askpass = None;
-        t.remote_command = Some("~/.local/bin/hermitty".into());
+        t.remote_command = Some("~/.local/bin/app".into());
         let a = strings(ssh_args(&t, &SshOptions::default(), true).unwrap());
         assert_eq!(
             a,
@@ -638,7 +638,7 @@ mod tests {
                 "PermitLocalCommand=no",
                 "--",
                 "win-host",
-                "~/.local/bin/hermitty",
+                "~/.local/bin/app",
                 "sessiond",
                 "--stdio",
             ]
@@ -681,8 +681,8 @@ mod tests {
     fn askpass_environment_from_askpass_env() {
         let mut t = target("h");
         t.askpass = Some(Arc::new(FakeAskpass(vec![
-            ("HERMITTY_ASKPASS_SOCKET", "/run/x/sock"),
-            ("HERMITTY_ASKPASS_TOKEN", "abc"),
+            ("APP_ASKPASS_SOCKET", "/run/x/sock"),
+            ("APP_ASKPASS_TOKEN", "abc"),
             // Ours win; malformed names are dropped.
             ("SSH_ASKPASS", "/tmp/evil"),
             ("SSH_ASKPASS_REQUIRE", "never"),
@@ -697,14 +697,14 @@ mod tests {
         assert_eq!(
             env,
             [
-                ("SSH_ASKPASS", "/usr/lib/hermitty/hermitty-plugin"),
+                ("SSH_ASKPASS", "/usr/lib/app/app-plugin"),
                 ("SSH_ASKPASS_REQUIRE", "force"),
-                ("HERMITTY_ASKPASS_SOCKET", "/run/x/sock"),
-                ("HERMITTY_ASKPASS_TOKEN", "abc"),
+                ("APP_ASKPASS_SOCKET", "/run/x/sock"),
+                ("APP_ASKPASS_TOKEN", "abc"),
             ]
             .map(|(a, b)| (a.to_owned(), b.to_owned()))
         );
-        t.tool = PathBuf::from("hermitty-plugin");
+        t.tool = PathBuf::from("app-plugin");
         assert!(ssh_env(&t, false).is_err(), "a relative tool is refused");
         t.askpass = None;
         assert!(ssh_env(&t, false).unwrap().is_empty());
@@ -794,12 +794,7 @@ mod tests {
                 "{cmd:?}"
             );
         }
-        for cmd in [
-            "hermitty",
-            "/opt/h/bin/hermitty",
-            "~/.local/bin/hermitty",
-            "h+1.0",
-        ] {
+        for cmd in ["app", "/opt/h/bin/app", "~/.local/bin/app", "h+1.0"] {
             assert_eq!(validate_remote_command(cmd), Ok(()), "{cmd}");
         }
         let mut t = target("h");
@@ -874,12 +869,12 @@ Host key verification failed.\n";
                 SshFailure::NameNotResolved,
             ),
             (
-                "bash: line 1: hermitty: command not found\n",
+                "bash: line 1: app: command not found\n",
                 Some(127),
                 SshFailure::CommandNotFound,
             ),
             (
-                "sh: 1: hermitty: not found\n",
+                "sh: 1: app: not found\n",
                 Some(127),
                 SshFailure::CommandNotFound,
             ),

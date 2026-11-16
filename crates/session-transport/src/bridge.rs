@@ -1,4 +1,4 @@
-//! The SSH bridge (spec 4.2 item 3): `hermitty sessiond --stdio` on the
+//! The SSH bridge (spec 4.2 item 3): `<BINARY_NAME> sessiond --stdio` on the
 //! remote host execs the session executable's `stdio` subcommand, which
 //! connects to this user's daemon (autostarting it), writes the 64-byte
 //! preamble, then splices standard input to the socket and the socket to

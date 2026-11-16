@@ -774,11 +774,8 @@ mod linux {
         );
         assert_eq!(
             failure(
-                connect_ssh_with(
-                    &target("e2e", Path::new("/nonexistent/hermitty-missing")),
-                    &opts
-                )
-                .unwrap()
+                connect_ssh_with(&target("e2e", Path::new("/nonexistent/app-missing")), &opts)
+                    .unwrap()
             ),
             SshFailure::CommandNotFound
         );
