@@ -72,6 +72,23 @@ fn segment(shell: &Rc<Shell>, plugin: &str) -> Option<String> {
         .flatten()
 }
 
+/// Where a missing segment was lost: the plugin's state, the host's
+/// published status items (the bridge's contributions) and the window's.
+fn status_diagnosis(shell: &Rc<Shell>) -> String {
+    shell
+        .with_term(|t, _| {
+            let state = t.plugin_summary(SSH).map(|s| format!("{:?}", s.state));
+            let published: Vec<String> = t
+                .plugin_contributions()
+                .status
+                .iter()
+                .map(|s| format!("{}/{}={:?}", s.plugin, s.item, s.text))
+                .collect();
+            format!(" diag: ssh state {state:?}; published {published:?}")
+        })
+        .unwrap_or_default()
+}
+
 fn audit_log_text() -> String {
     let Some(data) = std::env::var_os("XDG_DATA_HOME") else {
         return String::new();
@@ -139,9 +156,14 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
         &lines,
         "bundled_status",
         format!(
-            "{segments} ssh={:?} audit={:?}",
+            "{segments} ssh={:?} audit={:?}{}",
             segment(&shell, SSH),
-            segment(&shell, AUDIT)
+            segment(&shell, AUDIT),
+            if segments {
+                String::new()
+            } else {
+                status_diagnosis(&shell)
+            }
         ),
     );
 
