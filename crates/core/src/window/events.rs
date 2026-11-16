@@ -58,6 +58,7 @@ impl TerminalWindow {
         }
         redraw |= self.search_wake(host, now);
         redraw |= self.track_activity(now);
+        redraw |= self.plugin_status_wake(host, now);
         if !self.background.managed {
             for ev in self.process.config().take() {
                 self.config_reloaded(host, ev);
@@ -503,7 +504,7 @@ impl TerminalWindow {
                     self.show_banner(m, BannerKind::Warning);
                 }
                 self.plugin_core_event(crate::plugins::CoreEvent::ConfigReloaded);
-                if self.plugins_refresh() && self.palette.is_some() {
+                if self.plugins_refresh(host, std::time::Instant::now()) && self.palette.is_some() {
                     host.request_redraw();
                 }
                 if live.contains(&Section::Cursor) {

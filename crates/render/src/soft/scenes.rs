@@ -652,6 +652,14 @@ pub fn all() -> Vec<Scene> {
             "transparent_strip",
             include_bytes!("recorded/transparent_strip.frame"),
         ),
+        recorded(
+            "status_strip",
+            include_bytes!("recorded/status_strip.frame"),
+        ),
+        recorded(
+            "indicator_floating",
+            include_bytes!("recorded/indicator_floating.frame"),
+        ),
     ]
 }
 
@@ -660,7 +668,7 @@ pub fn all() -> Vec<Scene> {
 /// with the generated test fonts (`crates/render/src/scene/record.rs`,
 /// which checks that the committed files are current) and are stored with
 /// [`encode_frame`], so the GPU harnesses compare them without fonts.
-pub const RECORDED: [&str; 8] = [
+pub const RECORDED: [&str; 10] = [
     "two_panes",
     "split_2x2",
     "tab_strip",
@@ -669,6 +677,8 @@ pub const RECORDED: [&str; 8] = [
     "search_bar",
     "opacity",
     "transparent_strip",
+    "status_strip",
+    "indicator_floating",
 ];
 
 fn recorded(name: &'static str, bytes: &[u8]) -> Scene {

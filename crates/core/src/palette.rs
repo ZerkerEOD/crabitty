@@ -51,9 +51,6 @@ pub enum PaletteMode {
     Profiles,
     /// Themes (live preview while moving; Escape restores).
     Themes,
-    /// A plugin's pick prompt (plugins spec 6.6): the window sets the
-    /// candidates; never named by `open_palette`.
-    Pick,
 }
 
 impl PaletteMode {
@@ -74,16 +71,16 @@ impl PaletteMode {
 pub enum TextPrompt {
     /// Rename the current tab.
     RenameTab,
-    /// A plugin's text prompt (plugins spec 6.6).
+    /// A plugin's text prompt (`docs/specs/plugins.md` 6.6); the palette
+    /// draws [`Palette::header`] (who asks) above it.
     Plugin {
         /// Plugin id.
         plugin: String,
-        /// The plugin's prompt id.
+        /// Prompt id.
         prompt: u64,
-        /// Label: the plugin's text, prefixed with its name by the window
-        /// (plain text, at most 64 characters).
+        /// The plugin's label (sanitised).
         label: String,
-        /// Do not echo the text (drawn as bullets).
+        /// Not echoed: the field shows one bullet per character.
         secret: bool,
     },
 }
@@ -96,11 +93,17 @@ impl TextPrompt {
             Self::Plugin { label, .. } => label,
         }
     }
+}
 
-    /// Whether the typed text is hidden.
-    pub fn secret(&self) -> bool {
-        matches!(self, Self::Plugin { secret: true, .. })
-    }
+/// A plugin's pick prompt shown as the palette's list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginPick {
+    /// Plugin id.
+    pub plugin: String,
+    /// Prompt id.
+    pub prompt: u64,
+    /// Item ids, by candidate index.
+    ids: Vec<String>,
 }
 
 /// What a key did.
@@ -114,6 +117,15 @@ pub enum PaletteOutcome {
     Run(ActionRef),
     /// The text prompt was confirmed with this text.
     Text(TextPrompt, String),
+    /// A plugin's pick prompt was answered with this item id.
+    Picked {
+        /// Plugin id.
+        plugin: String,
+        /// Prompt id.
+        prompt: u64,
+        /// Item id.
+        id: String,
+    },
 }
 
 /// Palette state of one window.
@@ -127,6 +139,11 @@ pub struct Palette {
     pub selected: usize,
     /// A text prompt instead of a list.
     pub prompt: Option<TextPrompt>,
+    /// Host-drawn line above the query naming who asks (plugin prompts:
+    /// the plugin's name and trust badge; plugins spec 6.6).
+    pub header: Option<String>,
+    /// The list is a plugin's pick prompt.
+    pub pick: Option<PluginPick>,
     candidates: Vec<Entry>,
     recent: Vec<ActionRef>,
     rows: Vec<Entry>,
@@ -312,6 +329,66 @@ impl Palette {
         p
     }
 
+    /// A plugin's prompt (text or pick), with the attribution line.
+    pub fn plugin_prompt(p: &crate::plugin_ui::PluginPrompt) -> Self {
+        use crate::plugin_ui::PromptKind;
+        match &p.kind {
+            PromptKind::Text {
+                label,
+                initial,
+                secret,
+            } => {
+                let mut out = Self::text_prompt(
+                    TextPrompt::Plugin {
+                        plugin: p.plugin.clone(),
+                        prompt: p.prompt,
+                        label: label.clone(),
+                        secret: *secret,
+                    },
+                    initial,
+                );
+                out.header = Some(p.who.clone());
+                out
+            }
+            PromptKind::Pick(items) => {
+                let mut out = Self {
+                    header: Some(p.who.clone()),
+                    ..Self::default()
+                };
+                let mut entries = Vec::with_capacity(items.len());
+                let mut ids = Vec::with_capacity(items.len());
+                for (i, item) in items.iter().enumerate() {
+                    let Ok(action) = ActionRef::parse(&format!("palette.pick:{i}")) else {
+                        continue;
+                    };
+                    let title = match &item.detail {
+                        Some(d) => format!("{}  \u{b7}  {d}", item.title),
+                        None => item.title.clone(),
+                    };
+                    let mut e = Entry::new(action, title, crate::action::Category::Plugin);
+                    e.keywords = item.keywords.clone().into();
+                    entries.push(e);
+                    ids.push(item.id.clone());
+                }
+                out.pick = Some(PluginPick {
+                    plugin: p.plugin.clone(),
+                    prompt: p.prompt,
+                    ids,
+                });
+                out.set_candidates(entries, &[]);
+                out
+            }
+        }
+    }
+
+    /// The plugin and prompt id when this is a plugin's prompt.
+    pub fn plugin_prompt_id(&self) -> Option<(&str, u64)> {
+        if let Some(TextPrompt::Plugin { plugin, prompt, .. }) = &self.prompt {
+            return Some((plugin, *prompt));
+        }
+        self.pick.as_ref().map(|p| (p.plugin.as_str(), p.prompt))
+    }
+
     /// Sets what the palette lists (see the module docs) and the recent
     /// list (most recent first), and filters them with the current query.
     pub fn set_candidates(&mut self, candidates: Vec<Entry>, recent: &[ActionRef]) {
@@ -393,6 +470,21 @@ impl Palette {
                 if let Some(p) = &self.prompt {
                     return PaletteOutcome::Text(p.clone(), self.query.clone());
                 }
+                if let Some(pick) = &self.pick {
+                    let id = self
+                        .selected_entry()
+                        .and_then(|e| e.action.arg())
+                        .and_then(|a| a.parse::<usize>().ok())
+                        .and_then(|i| pick.ids.get(i));
+                    return match id {
+                        Some(id) => PaletteOutcome::Picked {
+                            plugin: pick.plugin.clone(),
+                            prompt: pick.prompt,
+                            id: id.clone(),
+                        },
+                        None => PaletteOutcome::Open,
+                    };
+                }
                 return match self.selected_entry() {
                     Some(e) => PaletteOutcome::Run(e.action.clone()),
                     None => PaletteOutcome::Open,
@@ -463,9 +555,28 @@ impl Palette {
         } else {
             visible.len().max(1)
         };
-        let height = row_h * (1 + list_rows) as f32 + if list_rows > 0 { b } else { 0.0 };
+        let header = usize::from(self.header.is_some());
+        let height = row_h * (1 + header + list_rows) as f32 + if list_rows > 0 { b } else { 0.0 };
         out.push(rect([x, y, width, height], style.background));
         out.push(frame([x, y, width, height], style.border, b));
+        // Who asks: host text, bold, on its own line
+        // above anything the plugin supplied.
+        let y = if let Some(h) = &self.header {
+            out.push(rect(
+                [x + b, y + row_h - b, width - 2.0 * b, b],
+                style.border,
+            ));
+            out.push(text(
+                h,
+                [inner_x, y, inner_w, row_h],
+                style.foreground,
+                TextAlign::Start,
+                true,
+            ));
+            y + row_h
+        } else {
+            y
+        };
         // Query line.
         let mut fx = inner_x;
         let mut fw = inner_w;
@@ -490,17 +601,18 @@ impl Palette {
             fx += 2.0 * cw;
             fw -= 2.0 * cw;
         }
-        let hidden;
-        let shown = if self.prompt.as_ref().is_some_and(TextPrompt::secret) {
-            hidden = "\u{2022}".repeat(self.query.chars().count());
-            &hidden
-        } else {
-            &self.query
+        let masked;
+        let (value, preedit) = match &self.prompt {
+            Some(TextPrompt::Plugin { secret: true, .. }) => {
+                masked = "\u{2022}".repeat(self.query.chars().count());
+                (masked.as_str(), None)
+            }
+            _ => (self.query.as_str(), preedit),
         };
         field(
             &mut out,
             [fx, y, fw.max(cw), row_h],
-            shown,
+            value,
             preedit,
             style.foreground,
             style,

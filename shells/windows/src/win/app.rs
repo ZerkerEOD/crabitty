@@ -41,7 +41,7 @@ use windows::Win32::UI::WindowsAndMessaging::{WM_APP, WM_TIMER};
 
 use super::sys::{self, Window, WindowClass, WindowProc};
 use super::window::{self, Gpu, Shell, WM_APP_WAKE, WinWaker};
-use super::{about, settings};
+use super::{about, plugin_panel, settings};
 use crate::{appearance, geometry, toast};
 
 /// A queued [`AppEvent`].
@@ -73,6 +73,10 @@ pub(crate) enum AppEvent {
     ShowAbout,
     /// `WM_SETTINGCHANGE` with `ImmersiveColorSet`.
     SettingChange,
+    /// `Host::show_plugin_panel` (plugins spec 6.6).
+    ShowPanel(hermitty_core::plugins::PanelModel),
+    /// `Host::close_plugin_panel`: (plugin, panel).
+    ClosePanel(String, String),
 }
 
 /// The windows' handle on the process.
@@ -114,6 +118,12 @@ pub(crate) struct App {
     settings: Option<Window<settings::Settings>>,
     about_class: Option<WindowClass<about::About>>,
     about: Option<Window<about::About>>,
+    panel_class: Option<WindowClass<plugin_panel::PanelWin>>,
+    /// Open plugin panels by (plugin, panel).
+    panels: Vec<((String, String), Window<plugin_panel::PanelWin>)>,
+    /// Grants and logs for the Plugins page (spec 7.2, 9.5), shared with
+    /// the settings window.
+    plugin_admin: settings::Admin,
     /// Events that found their window busy, retried on a timer.
     retry: Vec<AppEvent>,
     /// Windows opened for another launch, until their first frame
@@ -146,6 +156,15 @@ impl App {
             settings: None,
             about_class: None,
             about: None,
+            panel_class: None,
+            panels: Vec::new(),
+            plugin_admin: Rc::new(RefCell::new(
+                match hermitty_plugin_ui::GrantsFile::default_path() {
+                    Some(p) => Box::new(hermitty_plugin_ui::GrantsFile::new(p))
+                        as Box<dyn hermitty_plugin_ui::PluginAdmin>,
+                    None => Box::new(hermitty_plugin_ui::MemoryAdmin::default()),
+                },
+            )),
             retry: Vec::new(),
             mapping: Vec::new(),
         }
@@ -227,6 +246,67 @@ impl App {
             AppEvent::OpenSettings => self.open_settings(),
             AppEvent::ShowAbout => self.show_about(),
             AppEvent::SettingChange => self.appearance(),
+            AppEvent::ShowPanel(model) => self.show_panel(&model),
+            AppEvent::ClosePanel(plugin, panel) => self.close_panel(&plugin, &panel),
+        }
+    }
+
+    // ------------------------------------------------------------ plugins
+
+    /// Where plugin UI events go: the process's bridge.
+    fn plugin_sink(&self) -> plugin_panel::Sink {
+        let process = self.instance.process_state().clone();
+        Rc::new(move |plugin: &str, event| {
+            process.with_plugin_bridge(|b| b.ui_event(plugin, event));
+        })
+    }
+
+    /// The plugin's attribution and badge.
+    fn who(&self, plugin: &str) -> (String, Option<String>) {
+        let summary = self
+            .instance
+            .process_state()
+            .with_plugin_bridge(|b| b.contributions())
+            .and_then(|c| c.plugins.iter().find(|s| s.id == plugin).cloned());
+        (
+            hermitty_core::plugin_ui::attribution(summary.as_ref(), plugin),
+            hermitty_core::plugin_ui::badge(summary.as_ref()),
+        )
+    }
+
+    /// Opens or replaces a plugin panel.
+    fn show_panel(&mut self, model: &hermitty_core::plugins::PanelModel) {
+        self.panels.retain(|(_, w)| sys::is_window(w.hwnd));
+        let (who, badge) = self.who(&model.plugin);
+        let key = (model.plugin.clone(), model.panel.clone());
+        if let Some((_, w)) = self.panels.iter().find(|(k, _)| *k == key) {
+            let hwnd = w.hwnd;
+            w.with(|p, _| p.replace(hwnd, model, &who, badge));
+            sys::shell::foreground(hwnd);
+            return;
+        }
+        if self.panel_class.is_none() {
+            sys::ui::init_controls();
+            self.panel_class = plugin_panel::register().ok();
+        }
+        let sink = self.plugin_sink();
+        let Some(class) = &self.panel_class else {
+            return;
+        };
+        if let Some(w) = plugin_panel::open(class, model, &who, badge, sink) {
+            self.panels.push((key, w));
+        }
+    }
+
+    /// Closes a panel the plugin closed (no `PanelClosed` goes back:
+    /// `DestroyWindow` sends no `WM_CLOSE`).
+    fn close_panel(&mut self, plugin: &str, panel: &str) {
+        let key = (plugin.to_owned(), panel.to_owned());
+        if let Some(i) = self.panels.iter().position(|(k, _)| *k == key) {
+            let (_, w) = self.panels.swap_remove(i);
+            if sys::is_window(w.hwnd) {
+                sys::destroy(w.hwnd);
+            }
         }
     }
 
@@ -593,6 +673,11 @@ impl App {
                 .map(|l| l.iter().map(|t| t.name.clone()).collect())
                 .unwrap_or_default(),
             process: self.instance.process_state().clone(),
+            admin: self.plugin_admin.clone(),
+            disabled: self
+                .config_in_force()
+                .map(|c| c.plugins.disabled)
+                .unwrap_or_default(),
         }
     }
 

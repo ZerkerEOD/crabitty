@@ -132,6 +132,9 @@ pub enum ChromeIcon {
     Activity,
     /// Search field magnifier.
     Search,
+    /// The high-risk capability indicator (plugins spec 7.2): an eye. Only
+    /// the core draws it; plugin status segments have no icon.
+    Eye,
 }
 
 /// One chrome or overlay primitive.

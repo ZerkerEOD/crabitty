@@ -501,7 +501,9 @@ fn requests_are_applied_and_answered() {
     });
     h.wake();
     let (id, req) = h.host.confirms.last().unwrap().clone();
-    assert_eq!(req.title, "Demo: Delete host?");
+    // Host-drawn attribution heading; the plugin's title in the body.
+    assert_eq!(req.title, "Demo (unsigned plugin) asks");
+    assert!(req.detail.starts_with("Delete host?"), "{}", req.detail);
     h.window.answer_prompt(&mut h.host, id, true);
     assert_eq!(
         f.lock().unwrap().ui.last(),
@@ -519,6 +521,7 @@ fn requests_are_applied_and_answered() {
     });
     h.wake();
     assert!(h.window.palette_open());
+    h.window.arm_plugin_prompt();
     key(&mut h, Key::Char('b'), Modifiers::NONE, "b");
     key(&mut h, Key::Named(NamedKey::Enter), Modifiers::NONE, "");
     assert_eq!(
@@ -542,6 +545,7 @@ fn requests_are_applied_and_answered() {
         "",
         "no initial text for secrets"
     );
+    h.window.arm_plugin_prompt();
     key(&mut h, Key::Named(NamedKey::Escape), Modifiers::NONE, "");
     assert_eq!(
         f.lock().unwrap().ui.last(),
@@ -564,6 +568,7 @@ fn requests_are_applied_and_answered() {
         ],
     });
     h.wake();
+    h.window.arm_plugin_prompt();
     for c in "beta".chars() {
         key(&mut h, Key::Char(c), Modifiers::NONE, &c.to_string());
     }

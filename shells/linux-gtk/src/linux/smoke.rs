@@ -16,7 +16,8 @@
 //!   window (X11: `xdotool` types keys and drags with XTEST, resizes, and
 //!   `xprop` reads `WM_CLASS`; Wayland: `wlr-randr` resizes the headless
 //!   output, and input goes through `TerminalWindow::handle_input`).
-//! - `SMOKE_SCENARIO` = `shell` | `app` | `spawn_fail`.
+//! - `SMOKE_SCENARIO` = `shell` | `app` | `spawn_fail` | `daily` | `notify`
+//!   | `ipc` | `plugins`.
 //! - `SMOKE_APP` = `vim` | `htop` | `btop` (scenario `app`).
 //! - `SMOKE_CONFIG`: the config file (the test writes it; hot reload
 //!   rewrites it).
@@ -46,6 +47,10 @@ use super::{RunConfig, bridge, run_ui, startup, waker};
 mod daily;
 #[path = "fakebus.rs"]
 pub(crate) mod fakebus;
+/// The Phase 4 plugin UI scenario (panels, status, indicator, prompts,
+/// consent, the Plugins page) against a fake bridge.
+#[path = "smoke_plugins.rs"]
+mod plugins;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Plan {
@@ -1079,6 +1084,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
                 "daily" => ctx.spawn_local(daily::daily_scenario(shell, plan, frames, lines)),
                 "notify" => ctx.spawn_local(daily::notify_scenario(shell, plan, lines)),
                 "ipc" => ctx.spawn_local(daily::ipc_scenario(shell, plan, lines)),
+                "plugins" => ctx.spawn_local(plugins::plugins_scenario(shell, plan, lines)),
                 _ => ctx.spawn_local(shell_scenario(shell, plan, frames, lines)),
             };
         })),

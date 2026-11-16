@@ -153,6 +153,9 @@ pub(crate) enum Deferred {
     OpenFile(std::path::PathBuf),
     /// Ask for a file (theme import).
     PickFile(ClipboardToken),
+    /// Ask for a file for a plugin (plugins spec 6.6): plugin, prompt
+    /// id, save, title.
+    PluginFile(String, u64, bool, String),
     /// Apply the taskbar progress.
     Progress,
 }
@@ -350,6 +353,30 @@ impl Host for WinHost<'_> {
 
     fn request_window(&mut self, request: WindowRequest) {
         self.link.send(AppEvent::NewWindow(request));
+    }
+
+    // ------------------------------------------------------------ Phase 4
+
+    /// Panels are windows of the process (`win::plugin_panel`).
+    fn show_plugin_panel(&mut self, panel: &hermitty_core::plugins::PanelModel) -> bool {
+        self.link.send(AppEvent::ShowPanel(panel.clone()));
+        true
+    }
+
+    fn close_plugin_panel(&mut self, plugin: &str, panel: &str) {
+        self.link
+            .send(AppEvent::ClosePanel(plugin.to_owned(), panel.to_owned()));
+    }
+
+    /// The common item dialog, titled with the plugin's attribution.
+    fn choose_plugin_file(&mut self, plugin: &str, prompt: u64, save: bool, title: &str) -> bool {
+        self.deferred.push(Deferred::PluginFile(
+            plugin.to_owned(),
+            prompt,
+            save,
+            title.to_owned(),
+        ));
+        true
     }
 
     fn move_tab_to_new_window(&mut self, tab: DetachedTab) -> Result<(), DetachedTab> {
@@ -1639,6 +1666,27 @@ impl Shell {
             Deferred::PickFile(token) => {
                 let path = sys::dialogs::pick_file(hwnd, "Import colour scheme");
                 Self::with_state(state, hwnd, &mut more, |t, h| t.file_picked(h, token, path));
+            }
+            Deferred::PluginFile(plugin, prompt, save, title) => {
+                let who = state
+                    .try_borrow()
+                    .ok()
+                    .and_then(|s| s.terminal.as_ref().map(|t| t.plugin_attribution(&plugin)))
+                    .unwrap_or_else(|| plugin.clone());
+                let title = hermitty_core::plugin_ui::sanitize_line(&title, 80);
+                let full = if title.is_empty() {
+                    who
+                } else {
+                    format!("{who}: {title}")
+                };
+                let path = sys::dialogs::choose_path(hwnd, &full, save, None);
+                let event = match path {
+                    Some(p) => hermitty_core::plugins::UiEvent::FileChosen(prompt, p),
+                    None => hermitty_core::plugins::UiEvent::Cancelled(prompt),
+                };
+                Self::with_state(state, hwnd, &mut more, |t, _| {
+                    t.plugin_ui_event(&plugin, event)
+                });
             }
             Deferred::Progress => {
                 let ready = state

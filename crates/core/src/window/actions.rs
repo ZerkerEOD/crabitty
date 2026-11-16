@@ -369,11 +369,7 @@ impl TerminalWindow {
             Some(Pending::Close(target)) if yes => self.close_now(host, target),
             Some(Pending::Link(target)) => self.answer_link(host, &target, yes),
             Some(Pending::PluginConfirm { plugin, prompt }) => {
-                self.plugin_ui_event(
-                    host,
-                    &plugin,
-                    crate::plugins::UiEvent::Confirmed(prompt, yes),
-                );
+                self.answer_plugin_confirm(&plugin, prompt, yes);
             }
             Some(Pending::PluginPaste { pane, text }) if yes => {
                 self.plugin_write(host, pane, &text, true);

@@ -58,6 +58,7 @@ pub mod palette;
 mod pane;
 pub mod pane_access;
 mod plugin_runtime;
+pub mod plugin_ui;
 pub mod plugins;
 pub mod profile;
 pub mod search;
