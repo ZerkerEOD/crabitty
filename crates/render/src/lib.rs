@@ -52,4 +52,6 @@ pub use scene::{
 pub use soft::{Image, SoftBackend};
 pub use source::GlyphSource;
 pub use sync::{SYNC_TIMEOUT, SyncDecision, SyncGate};
-pub use view::{Highlight, HighlightKind, Preedit, RenderOptions, Span, ViewInput};
+pub use view::{
+    Highlight, HighlightColors, HighlightKind, Preedit, RenderOptions, Span, ViewInput,
+};
