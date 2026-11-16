@@ -15,5 +15,9 @@ hermitty-core = { version = "0.0.0", path = "../core" }
 # The mirrors' engines the compositor reads; the outer engine of tests.
 hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
 
+[dev-dependencies]
+# `ActionRef` checks of the default prefix bindings (spec 9.4).
+hermitty-config = { version = "0.0.0", path = "../config" }
+
 [lints]
 workspace = true

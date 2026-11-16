@@ -40,3 +40,10 @@ path = "fuzz_targets/outer_input.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "compose"
+path = "fuzz_targets/compose.rs"
+test = false
+doc = false
+bench = false
