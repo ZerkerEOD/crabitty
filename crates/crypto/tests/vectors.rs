@@ -12,7 +12,7 @@ use hermitty_crypto::{
 };
 
 fn unhex(s: &str) -> Vec<u8> {
-    assert!(s.len() % 2 == 0, "odd hex");
+    assert!(s.len().is_multiple_of(2), "odd hex");
     (0..s.len())
         .step_by(2)
         .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
@@ -178,10 +178,9 @@ fn pkcs8_refusals() {
     .unwrap();
     assert!(Identity::from_pkcs8(p384.as_ref()).is_err());
     // Another algorithm too.
-    let ed = aws_lc_rs::signature::Ed25519KeyPair::generate_pkcs8(
-        &aws_lc_rs::rand::SystemRandom::new(),
-    )
-    .unwrap();
+    let ed =
+        aws_lc_rs::signature::Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new())
+            .unwrap();
     assert!(Identity::from_pkcs8(ed.as_ref()).is_err());
 }
 
@@ -192,7 +191,10 @@ fn points_off_the_curve_are_refused() {
     assert!(PublicKey::from_sec1(&good).is_ok());
     let mut off = good;
     off[64] ^= 1;
-    assert!(PublicKey::from_sec1(&off).is_err(), "y changed: off the curve");
+    assert!(
+        PublicKey::from_sec1(&off).is_err(),
+        "y changed: off the curve"
+    );
     let mut x_off = good;
     x_off[1] ^= 1;
     assert!(PublicKey::from_sec1(&x_off).is_err(), "x changed");
@@ -261,7 +263,10 @@ fn seal_known_answers() {
         let nonce: [u8; NONCE_LEN] = c["nonce"].as_slice().try_into().unwrap();
         let sealed = seal_with_nonce(&k, &nonce, &aad, &c["plaintext"]);
         assert_eq!(sealed, c["sealed"], "{case}");
-        assert_eq!(open(&k, &aad, &sealed).as_deref(), Some(&c["plaintext"][..]));
+        assert_eq!(
+            open(&k, &aad, &sealed).as_deref(),
+            Some(&c["plaintext"][..])
+        );
     }
 }
 
@@ -341,7 +346,8 @@ fn hash_chain_links_and_breaks() {
         assert_eq!(chain.head(), h);
         log.push((prev, r.clone()));
     }
-    let view = |l: &[([u8; 32], Vec<u8>)]| l.iter().map(|(p, r)| (*p, r.clone())).collect::<Vec<_>>();
+    let view =
+        |l: &[([u8; 32], Vec<u8>)]| l.iter().map(|(p, r)| (*p, r.clone())).collect::<Vec<_>>();
     let check = |l: &[([u8; 32], Vec<u8>)]| {
         HashChain::verify([0; 32], l.iter().map(|(p, r)| (*p, r.as_slice())))
     };

@@ -224,7 +224,9 @@ impl SecretDir {
 
     /// Replaces `file` with `data`, 0600, atomically.
     pub(crate) fn write(&self, file: &str, data: &[u8]) -> Result<(), KeychainError> {
-        let dir = self.open(true)?.ok_or_else(|| failed(&self.dir, "missing"))?;
+        let dir = self
+            .open(true)?
+            .ok_or_else(|| failed(&self.dir, "missing"))?;
         let path = self.dir.join(file);
         let temp = format!(
             ".tmp-{}-{}",
@@ -241,14 +243,10 @@ impl SecretDir {
         let written = (|| {
             rustix::fs::fchmod(&fd, Mode::from_raw_mode(0o600))?;
             let mut f = std::fs::File::from(fd);
-            f.write_all(data).map_err(|e| {
-                e.raw_os_error()
-                    .map_or(Errno::IO, Errno::from_raw_os_error)
-            })?;
-            f.sync_all().map_err(|e| {
-                e.raw_os_error()
-                    .map_or(Errno::IO, Errno::from_raw_os_error)
-            })?;
+            f.write_all(data)
+                .map_err(|e| e.raw_os_error().map_or(Errno::IO, Errno::from_raw_os_error))?;
+            f.sync_all()
+                .map_err(|e| e.raw_os_error().map_or(Errno::IO, Errno::from_raw_os_error))?;
             rustix::fs::renameat(&dir, temp.as_str(), &dir, file)?;
             rustix::fs::fsync(&dir)
         })();

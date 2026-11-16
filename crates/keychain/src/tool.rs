@@ -99,11 +99,13 @@ impl ToolStore {
                     resp.value_or_message
                 },
             )),
-            SecretStatus::Failed => Err(KeychainError::Failed(if resp.value_or_message.is_empty() {
-                "the secret helper failed".into()
-            } else {
-                resp.value_or_message
-            })),
+            SecretStatus::Failed => {
+                Err(KeychainError::Failed(if resp.value_or_message.is_empty() {
+                    "the secret helper failed".into()
+                } else {
+                    resp.value_or_message
+                }))
+            }
             _ => Ok(resp),
         }
     }
