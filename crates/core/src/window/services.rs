@@ -375,7 +375,10 @@ impl TerminalWindow {
 
     /// `set_theme:NAME` (spec 6.1, 9.2): for the whole process until it
     /// ends, above the files' `theme` (explicit `[colors]` keys still
-    /// win), surviving reloads of the files.
+    /// win), surviving reloads of the files. Never written to the config
+    /// file: the spec persists a theme only through the settings screen's
+    /// theme picker (12.3, `Instance::apply_setting`), not from the
+    /// palette (6.4).
     pub(super) fn set_theme(&mut self, host: &mut dyn Host, name: &str) -> Result<(), ActionError> {
         if !hermitty_theme::is_valid_name(name) {
             return Err(ActionError::BadArgument(format!(
