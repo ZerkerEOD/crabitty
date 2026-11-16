@@ -423,7 +423,8 @@ fn opacity() -> Vec<u8> {
 fn recorded_frames_are_current() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/soft/recorded");
     let bless = std::env::var_os("RENDER_BLESS").is_some();
-    let built: [(&str, fn() -> Vec<u8>); 7] = [
+    type Build = fn() -> Vec<u8>;
+    let built: [(&str, Build); 7] = [
         ("two_panes", two_panes),
         ("split_2x2", split_2x2),
         ("tab_strip", tab_strip),
