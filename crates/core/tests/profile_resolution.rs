@@ -2,9 +2,9 @@
 //! user profiles, detected profiles, hiding, the reserved prefix, the default
 //! profile and the palette's `new_tab:<id>` entries.
 
-use hermitty_config::{Config, Layer};
 use hermitty_config::model::Profile;
 use hermitty_config::profile::UnknownProfile;
+use hermitty_config::{Config, Layer};
 use hermitty_core::profile::{
     Detected, ShellKind, entries, offered, palette_entries, resolve, resolve_default,
 };
@@ -148,7 +148,10 @@ fn a_user_profile_never_replaces_a_detected_id() {
         ]
     );
     let r = resolve(&c, "auto:shell:/usr/bin/zsh", &d).unwrap();
-    assert!(r.shell.args.is_empty(), "the detected profile, not the table");
+    assert!(
+        r.shell.args.is_empty(),
+        "the detected profile, not the table"
+    );
     assert_eq!(
         entries(&c, &d)
             .iter()
