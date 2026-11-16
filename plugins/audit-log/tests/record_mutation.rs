@@ -165,7 +165,7 @@ fn fuzz_seeds_and_regressions_replay() {
 }
 
 /// Writes the seed corpus (run by hand after a format change:
-/// `cargo test -p hermitty-plugin-audit-log --test record_mutation -- --ignored`).
+/// `cargo test` of this test file with `-- --ignored`).
 #[test]
 #[ignore = "regenerates committed files"]
 fn write_seeds() {
