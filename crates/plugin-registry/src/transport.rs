@@ -147,6 +147,20 @@ impl<T: Transport + ?Sized> Transport for &T {
     }
 }
 
+impl<T: Transport + ?Sized> Transport for Box<T> {
+    fn get(&self, url: &str, limit: usize) -> Result<Vec<u8>, String> {
+        (**self).get(url, limit)
+    }
+    fn fetch(
+        &self,
+        url: &str,
+        limit: usize,
+        validators: &Validators,
+    ) -> Result<Fetched, TransportError> {
+        (**self).fetch(url, limit, validators)
+    }
+}
+
 /// A transport that fails every request. The client holds this when no
 /// registry is configured, and tests use it to prove that nothing is
 /// requested.

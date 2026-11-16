@@ -65,6 +65,27 @@ pub use transport::{ErrorKind, Fetched, NoTransport, Transport, TransportError, 
 /// Largest index accepted.
 pub const MAX_INDEX_BYTES: usize = index::limits::MAX_INDEX_BYTES;
 
+/// The transport for a configured registry URL: the local-directory
+/// transport for `file://`, otherwise HTTPS with the platform's TLS and
+/// trust store, the system proxy setting (the standard proxy environment
+/// variables), a 60 s deadline per request and bodies up to the archive
+/// limit (each request lowers it: the index, signatures and archives have
+/// their own caps). Creating it makes no request.
+pub fn registry_transport(registry_url: &str) -> Box<dyn Transport + Send + Sync> {
+    if registry_url
+        .trim_start()
+        .to_ascii_lowercase()
+        .starts_with("file://")
+    {
+        return Box::new(FileTransport);
+    }
+    Box::new(HttpsTransport::new(HttpOptions {
+        proxy: http::ProxyMode::FromEnvironment,
+        max_body: index::limits::MAX_ARCHIVE.max(MAX_INDEX_BYTES as u64),
+        ..HttpOptions::default()
+    }))
+}
+
 /// Why a registry operation failed.
 #[derive(Debug)]
 pub enum RegistryError {

@@ -1572,8 +1572,11 @@ name = "hermitty-plugin-tool"
 version = "0.0.0"
 dependencies = [
  "hermitty-brand",
+ "hermitty-config",
  "hermitty-plugin-api",
  "hermitty-plugin-package",
+ "hermitty-plugin-registry",
+ "semver",
 ]
 
 [[package]]
