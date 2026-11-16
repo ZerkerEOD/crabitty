@@ -160,6 +160,12 @@ impl TerminalWindow {
         if self.preedit.is_some() {
             return;
         }
+        // The opt-in Ctrl+Z (background-tasks spec 8).
+        if pressed && self.ctrl_z(host, &ev) {
+            self.consumed_keys.insert(ev.key);
+            return;
+        }
+        let id = self.focused_pane();
         let st = self.state(id);
         let mut out = Vec::new();
         let wrote = st.with_term(|t| t.encode_key(&ev, &mut out));
@@ -421,6 +427,21 @@ impl TerminalWindow {
         if (self.strip_height_now() > 0 || self.mouse.tab_drag.is_some())
             && self.strip_mouse(host, &m)
         {
+            return;
+        }
+        if self.mouse.selecting.is_none()
+            && self.mouse.divider.is_none()
+            && (self.tray_ui.pressed.is_some() || self.tray_height_now() > 0)
+            && self.tray_mouse(host, &m)
+        {
+            return;
+        }
+        if let MouseInputKind::Press(MouseButton::Left) = m.kind
+            && self.mouse.selecting.is_none()
+            && self.mouse.divider.is_none()
+            && self.job_chip_press(host, m.x, m.y)
+        {
+            self.mouse.swallow = Some(MouseButton::Left);
             return;
         }
         if let Some((tab, path)) = self.mouse.divider.clone() {

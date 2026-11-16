@@ -51,13 +51,16 @@ impl TerminalWindow {
             .any(|p| self.panes.get(p).is_some_and(|s| s.pane.is_dirty()))
             || std::mem::take(&mut self.redraw_pending);
         self.take_pending_read(host);
-        for id in self.pane_ids() {
+        let mut ids = self.pane_ids();
+        ids.extend(self.tray.panes());
+        for id in ids {
             while let Some(ev) = self.panes.get(&id).and_then(|s| s.pane.try_event()) {
                 redraw |= self.pane_event(host, id, ev, now);
             }
         }
         redraw |= self.search_wake(host, now);
         redraw |= self.track_activity(now);
+        redraw |= self.tray_wake(host, now);
         redraw |= self.plugin_status_wake(host, now);
         if !self.background.managed {
             for ev in self.process.config().take() {
@@ -176,6 +179,18 @@ impl TerminalWindow {
     fn pane_event(&mut self, host: &mut dyn Host, id: PaneId, ev: PaneEvent, now: Instant) -> bool {
         match ev {
             PaneEvent::Engine(e) => self.engine_event(host, id, e, now),
+            PaneEvent::Exited(status) if self.tray.contains(id) => {
+                // Held while parked (background-tasks spec 4.3).
+                self.parked_exited(host, id, status, now);
+                true
+            }
+            PaneEvent::Failed(msg) if self.tray.contains(id) => {
+                if let Some(st) = self.panes.get_mut(&id) {
+                    st.exit_banner = Some(strip_controls(&msg));
+                }
+                self.parked_exited(host, id, None, now);
+                true
+            }
             PaneEvent::Exited(status) => {
                 let Some(st) = self.panes.get_mut(&id) else {
                     return false;
@@ -189,14 +204,7 @@ impl TerminalWindow {
                 if close {
                     self.close_exited(host, id, status);
                 } else {
-                    let what = match status {
-                        Some(ExitStatus { code: Some(c), .. }) => format!("exited with code {c}"),
-                        Some(ExitStatus {
-                            signal: Some(s), ..
-                        }) => format!("killed by signal {s}"),
-                        _ => "exited".into(),
-                    };
-                    st.exit_banner = Some(format!("The program {what}. Press a key to close."));
+                    st.exit_banner = Some(exit_text(status));
                     if id == self.focused_pane() {
                         // An exit replaces a window banner, as in Phase 2.
                         self.banner = None;
@@ -217,7 +225,7 @@ impl TerminalWindow {
         }
     }
 
-    fn is_visible(&self, id: PaneId) -> bool {
+    pub(super) fn is_visible(&self, id: PaneId) -> bool {
         let tab = &self.tabs[self.active];
         tab.tree.contains(id) && tab.tree.zoomed().is_none_or(|z| z == id)
     }
@@ -233,6 +241,12 @@ impl TerminalWindow {
                 host.bell();
                 self.plugin_core_event(crate::plugins::CoreEvent::Bell(id));
                 let mut changed = false;
+                if let Some(t) = self.tray.get_mut(id)
+                    && !t.bell
+                {
+                    t.bell = true;
+                    changed = true;
+                }
                 // The tab's marker, until the tab is selected (spec 3.7).
                 if let Some(i) = self.tab_index_of_pane(id)
                     && i != self.active
@@ -250,6 +264,9 @@ impl TerminalWindow {
                 let title = strip_controls(st.pane.lock().title());
                 if title != st.title {
                     st.title = title;
+                    if self.tray.contains(id) {
+                        return self.parked_title_changed(id);
+                    }
                     self.update_title(host);
                     return strip;
                 }
@@ -331,6 +348,11 @@ impl TerminalWindow {
             } => {
                 let trigger = st.clock.mark(kind, exit_code, now);
                 self.prompt_mark(id, kind, row, exit_code, now);
+                if self.tray.contains(id) {
+                    // The parked task's own notice covers a long command
+                    // (background-tasks spec 4.3).
+                    return self.parked_prompt_mark(host, id, kind, exit_code, now);
+                }
                 if let Some(t) = trigger {
                     return self.notify_trigger(host, id, t, now);
                 }
@@ -367,7 +389,7 @@ impl TerminalWindow {
                 }
             }
             Event::IconTitleChanged => {}
-            Event::ShellJobs(_) => {}
+            Event::ShellJobs(payload) => return self.job_report(host, id, &payload, now),
         }
         false
     }
@@ -382,7 +404,11 @@ impl TerminalWindow {
         exit_code: Option<i32>,
         now: Instant,
     ) {
-        let Some(tab) = self.tab_index_of_pane(id).map(|i| self.tabs[i].id) else {
+        let tab = self
+            .tab_index_of_pane(id)
+            .map(|i| self.tabs[i].id)
+            .or_else(|| self.tray.get(id).map(|t| t.from_tab));
+        let Some(tab) = tab else {
             return;
         };
         let window = self.id;
@@ -390,6 +416,23 @@ impl TerminalWindow {
             return;
         };
         let cwd = st.cwd.as_ref().map(|w| w.path.clone());
+        // The jobs gate follows the marks (background-tasks spec 7.2); a
+        // B mark's position is where the empty command line starts.
+        let input_at = (kind == PromptKind::CommandStart)
+            .then(|| {
+                let t = st.pane.lock();
+                let col = t.grid().row_by_id(row).and_then(|r| {
+                    r.row()
+                        .prompt_marks()
+                        .iter()
+                        .rev()
+                        .find(|m| m.kind == PromptKind::CommandStart)
+                        .map(|m| m.col)
+                })?;
+                Some((row.0, col))
+            })
+            .flatten();
+        st.jobs.mark(kind, input_at);
         match kind {
             PromptKind::PromptStart => st.prompt = PromptTiming::default(),
             PromptKind::CommandStart => {
@@ -412,6 +455,7 @@ impl TerminalWindow {
                     let t = st.pane.lock();
                     st.prompt.command = crate::pane_access::command_line(&t, b, row);
                 }
+                st.jobs.set_command(st.prompt.command.clone());
             }
             PromptKind::CommandEnd => {
                 let p = std::mem::take(&mut st.prompt);
@@ -527,4 +571,16 @@ impl TerminalWindow {
         }
         host.request_redraw();
     }
+}
+
+/// The hold banner of an exited pane.
+pub(super) fn exit_text(status: Option<ExitStatus>) -> String {
+    let what = match status {
+        Some(ExitStatus { code: Some(c), .. }) => format!("exited with code {c}"),
+        Some(ExitStatus {
+            signal: Some(s), ..
+        }) => format!("killed by signal {s}"),
+        _ => "exited".into(),
+    };
+    format!("The program {what}. Press a key to close.")
 }

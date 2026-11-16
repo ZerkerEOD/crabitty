@@ -91,6 +91,35 @@ pub fn new_token() -> Option<String> {
     Some(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
+/// A pane's job-report secret. Its `Debug` form does not show the value,
+/// so logs and test output never carry it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct JobsToken(String);
+
+impl JobsToken {
+    /// A fresh token ([`new_token`]).
+    pub fn generate() -> Option<Self> {
+        new_token().map(Self)
+    }
+
+    /// A token from text (tests; a spawner that made its own); `None`
+    /// unless it has the shape of one ([`is_token`]).
+    pub fn from_text(s: &str) -> Option<Self> {
+        is_token(s).then(|| Self(s.to_owned()))
+    }
+
+    /// The value, for the environment of the pane's shell only.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for JobsToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JobsToken(..)")
+    }
+}
+
 /// Whether `s` has the shape of a token.
 pub fn is_token(s: &str) -> bool {
     s.len() == TOKEN_HEX_LEN && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -130,6 +159,11 @@ fn decode(text: &[u8]) -> Result<String, ReportError> {
     }
     let s = String::from_utf8(out).map_err(|_| ReportError::Encoding)?;
     Ok(crate::notify::sanitize(&s, JOB_TEXT_MAX_CHARS))
+}
+
+/// A job number as an action argument (`job_foreground:3`).
+pub fn parse_job_number(s: &str) -> Option<u16> {
+    number(s.as_bytes())
 }
 
 fn number(s: &[u8]) -> Option<u16> {
@@ -211,7 +245,7 @@ pub struct TypingFacts {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PaneJobs {
     /// The pane's secret (`None`: the pane reports no jobs).
-    pub token: Option<String>,
+    pub token: Option<JobsToken>,
     /// The last accepted table, by job number.
     pub table: Vec<Job>,
     /// A report arrived after the last OSC 133 C and was not used yet.
@@ -243,7 +277,7 @@ pub struct ReportOutcome {
 
 impl PaneJobs {
     /// A pane that reports with `token`.
-    pub fn with_token(token: Option<String>) -> Self {
+    pub fn with_token(token: Option<JobsToken>) -> Self {
         Self {
             token,
             ..Self::default()
@@ -276,7 +310,7 @@ impl PaneJobs {
 
     /// Applies a report; a refused one changes nothing but the counter.
     pub fn report(&mut self, payload: &[u8]) -> Result<ReportOutcome, ReportError> {
-        let table = match parse_report(payload, self.token.as_deref()) {
+        let table = match parse_report(payload, self.token.as_ref().map(JobsToken::as_str)) {
             Ok(t) => t,
             Err(e) => {
                 self.refused = self.refused.saturating_add(1);
@@ -408,6 +442,9 @@ mod tests {
         assert_ne!(a, b);
         assert!(!is_token("0123"));
         assert!(!is_token(&T.to_uppercase()));
+        let t = JobsToken::from_text(T).unwrap();
+        assert_eq!(format!("{t:?}"), "JobsToken(..)");
+        assert!(!format!("{:?}", PaneJobs::with_token(Some(t))).contains(T));
     }
 
     #[test]
@@ -512,7 +549,7 @@ mod tests {
 
     #[test]
     fn typing_needs_a_fresh_report_at_an_empty_prompt() {
-        let mut j = PaneJobs::with_token(Some(T.into()));
+        let mut j = PaneJobs::with_token(JobsToken::from_text(T));
         prompt(&mut j, &rep("1:r:sleep 100,2:s:vim"), (10, 2));
         assert_eq!(j.check_typing(Some(1), false, facts((10, 2))), Ok(1));
         assert_eq!(j.check_typing(Some(2), true, facts((10, 2))), Ok(2));
@@ -550,7 +587,7 @@ mod tests {
     /// the report it cannot forge is stale, so nothing is typed.
     #[test]
     fn forged_prompt_marks_after_a_command_started_do_not_allow_typing() {
-        let mut j = PaneJobs::with_token(Some(T.into()));
+        let mut j = PaneJobs::with_token(JobsToken::from_text(T));
         prompt(&mut j, &rep("1:r:sleep 100"), (10, 2));
         // The user runs `ssh host`; the remote side prints D, A, B.
         j.mark(PromptKind::OutputStart, None);
@@ -575,7 +612,7 @@ mod tests {
 
     #[test]
     fn finished_jobs_are_the_ones_that_vanish() {
-        let mut j = PaneJobs::with_token(Some(T.into()));
+        let mut j = PaneJobs::with_token(JobsToken::from_text(T));
         prompt(&mut j, &rep("1:r:sleep 1,2:s:vim"), (1, 2));
         j.mark(PromptKind::OutputStart, None);
         j.set_command(Some("make".into()));
@@ -591,7 +628,7 @@ mod tests {
         assert_eq!(out.finished[0].number, 2);
         assert!(out.user_foregrounded);
         // A done entry counts as finished once.
-        let mut j = PaneJobs::with_token(Some(T.into()));
+        let mut j = PaneJobs::with_token(JobsToken::from_text(T));
         j.report(&rep("1:r:x")).unwrap();
         assert_eq!(j.report(&rep("1:d:x")).unwrap().finished.len(), 1);
         assert!(j.report(&rep("")).unwrap().finished.is_empty());
@@ -599,7 +636,7 @@ mod tests {
 
     #[test]
     fn summary_counts_live_jobs() {
-        let mut j = PaneJobs::with_token(Some(T.into()));
+        let mut j = PaneJobs::with_token(JobsToken::from_text(T));
         assert_eq!(j.summary(), None);
         j.report(&rep("1:r:a")).unwrap();
         assert_eq!(j.summary().unwrap(), "1 job running");

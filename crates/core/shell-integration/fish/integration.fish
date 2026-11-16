@@ -14,8 +14,18 @@
 #      OSC 133 ; D ; status   command end (fish_postexec)
 #      OSC 7 ; file://host/path   the working directory (fish_prompt)
 #    (fish 4 also reports the directory with OSC 7 itself)
+# 3. in interactive shells, reports the job table at every prompt, also
+#    on fish 4 (docs/specs/background-tasks.md section 7):
+#      OSC 6133 ; jobs ; token ; entries
 #
 # Nothing here evaluates data, writes files or uses the network.
+
+# The job-report secret moves into an unexported global variable and
+# leaves the environment.
+if set -q @PREFIX@_JOBS_TOKEN
+    set -g __@NAME@_jobs_token $@PREFIX@_JOBS_TOKEN
+    set -e @PREFIX@_JOBS_TOKEN
+end
 
 if set -q @PREFIX@_XDG_DATA_DIRS
     set -gx XDG_DATA_DIRS $@PREFIX@_XDG_DATA_DIRS
@@ -26,6 +36,32 @@ end
 
 if status is-interactive; and not set -q __@NAME@_installed
     set -g __@NAME@_installed 1
+
+    # The job table: `jobs` prints tab-separated rows (job, group, CPU,
+    # state, command) after a header; command substitution runs in this
+    # process. Text is percent-encoded (`string escape --style=url`), so
+    # `%`, `,`, `;`, `:` and every non-ASCII byte are %XX.
+    function __@NAME@_jobs --on-event fish_prompt
+        set -q __@NAME@_jobs_token; or return
+        set -l out
+        for line in (jobs 2>/dev/null)
+            set -l f (string split \t -- $line)
+            test (count $f) -ge 5; or continue
+            string match -qr '^[0-9]+$' -- $f[1]; or continue
+            set -l st
+            switch $f[4]
+                case running
+                    set st r
+                case stopped
+                    set st s
+                case '*'
+                    continue
+            end
+            set -l text (string join \t -- $f[5..-1] | string escape --style=url)
+            set -a out "$f[1]:$st:$text"
+        end
+        printf '\e]6133;jobs;%s;%s\a' $__@NAME@_jobs_token (string join , -- $out)
+    end
 
     # `status test-feature` returns 0 for a flag that is on, 1 for one that
     # is off and 2 for a flag this fish does not know.

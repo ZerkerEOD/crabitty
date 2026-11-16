@@ -83,6 +83,11 @@ struct Session {
     term: Terminal,
     marks: Vec<(PromptKind, Option<i32>)>,
     raw: Vec<u8>,
+    /// The job reports as the window would track them
+    /// (background-tasks spec 7), with this pane's token.
+    jobs: hermitty_core::jobs::PaneJobs,
+    /// Reports seen (accepted or not).
+    reports: usize,
 }
 
 struct Spec<'a> {
@@ -136,6 +141,7 @@ impl Session {
         );
         assert!(pane.error.is_none(), "{:?}", pane.error);
         assert_eq!(pane.integrated, spec.integration);
+        let jobs = hermitty_core::jobs::PaneJobs::with_token(pane.jobs_token.clone());
         let mut command = pane.command;
         command.inherit_env = false;
         let mut env: Vec<(OsString, Option<OsString>)> = base
@@ -176,6 +182,8 @@ impl Session {
             term: Terminal::new(cfg),
             marks: Vec::new(),
             raw: Vec::new(),
+            jobs,
+            reports: 0,
         }
     }
 
@@ -190,11 +198,34 @@ impl Session {
             }
             let events: Vec<Event> = self.term.drain_events().collect();
             for e in events {
-                if let Event::PromptMark {
-                    kind, exit_code, ..
-                } = e
-                {
-                    self.marks.push((kind, exit_code));
+                match e {
+                    Event::PromptMark {
+                        kind,
+                        exit_code,
+                        row,
+                    } => {
+                        self.marks.push((kind, exit_code));
+                        // As the window does: a B mark's position.
+                        let at = (kind == PromptKind::CommandStart)
+                            .then(|| {
+                                let col = self.term.grid().row_by_id(row).and_then(|r| {
+                                    r.row()
+                                        .prompt_marks()
+                                        .iter()
+                                        .rev()
+                                        .find(|m| m.kind == kind)
+                                        .map(|m| m.col)
+                                })?;
+                                Some((row.0, col))
+                            })
+                            .flatten();
+                        self.jobs.mark(kind, at);
+                    }
+                    Event::ShellJobs(payload) => {
+                        self.reports += 1;
+                        let _ = self.jobs.report(&payload);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -266,6 +297,110 @@ impl Session {
     fn cwd(&self) -> Option<String> {
         self.term.working_directory().map(|w| w.path.clone())
     }
+
+    /// What the window checks before typing `fg`/`bg` (spec 7.2).
+    fn typing(&self, number: Option<u16>, background: bool) -> Result<u16, &'static str> {
+        let c = self.term.cursor();
+        self.jobs.check_typing(
+            number,
+            background,
+            hermitty_core::jobs::TypingFacts {
+                cursor: (self.term.grid().active_row_id(c.row).0, c.col),
+                alternate_screen: self.term.active_screen() != hermitty_vt_core::Screen::Primary,
+                exited: false,
+            },
+        )
+    }
+
+    fn table(&self) -> Vec<(u16, hermitty_core::jobs::JobState, String)> {
+        self.jobs
+            .table
+            .iter()
+            .map(|j| (j.number, j.state, j.command.clone()))
+            .collect()
+    }
+
+    /// Waits until the last accepted report satisfies `cond`.
+    fn wait_jobs(&mut self, what: &str, cond: impl Fn(&Self) -> bool) {
+        self.until(what, |s| s.jobs.fresh && cond(s));
+    }
+}
+
+/// The job table end to end with a real shell (background-tasks spec 7):
+/// a background job, a job stopped with Ctrl+Z, a finished job, a forged
+/// report, and `fg` typed only at an empty prompt. `text` maps the command
+/// to what the shell reports for it.
+fn check_jobs(s: &mut Session, running_text: &str, stopped_text: &str) {
+    use hermitty_core::jobs::JobState::{Running, Stopped};
+    s.wait_prompt();
+    assert!(s.jobs.token.is_some(), "a token was handed out");
+    assert!(s.reports > 0, "the first prompt reports");
+    assert!(s.jobs.table.is_empty());
+    assert_eq!(s.jobs.refused, 0);
+    // A background job.
+    s.run("sleep 100 &");
+    s.wait_jobs("a running job", |s| s.table().len() == 1);
+    assert_eq!(s.table(), [(1, Running, running_text.to_owned())]);
+    // A foreground job stopped with Ctrl+Z.
+    s.writer.write_all(b"sleep 101\r").unwrap();
+    s.until("sleep 101 runs", |s| {
+        matches!(s.marks.last(), Some((PromptKind::OutputStart, _)))
+    });
+    // While it runs, nothing may be typed.
+    assert_eq!(s.typing(Some(1), false), Err("the shell is not at a prompt"));
+    s.settle();
+    s.writer.write_all(b"\x1a").unwrap();
+    s.wait_jobs("a stopped job", |s| s.table().len() == 2);
+    s.wait_prompt();
+    assert_eq!(
+        s.table(),
+        [
+            (1, Running, running_text.to_owned()),
+            (2, Stopped, stopped_text.to_owned())
+        ]
+    );
+    // A forged report (wrong token) printed by a program is refused whole.
+    // (The pause keeps it out of the read that carries the shell's own
+    // report: vt-core keeps only the latest report per drain, which would
+    // drop the forged one before it is even refused.)
+    let refused = s.jobs.refused;
+    s.run("printf '\\033]6133;jobs;ffffffffffffffffffffffffffffffff;7:s:evil\\007'; sleep 0.3");
+    assert!(s.jobs.refused > refused, "the forged report was refused");
+    assert!(s.table().iter().all(|j| j.0 != 7));
+    // At an empty prompt `fg`/`bg` may be typed; with typed text not.
+    assert_eq!(s.typing(Some(2), true), Ok(2));
+    assert_eq!(s.typing(Some(1), true), Err("that job is already running"));
+    assert_eq!(s.typing(Some(3), false), Err("no such job"));
+    s.writer.write_all(b"x").unwrap();
+    s.settle();
+    assert_eq!(s.typing(Some(2), false), Err("the command line is not empty"));
+    s.writer.write_all(b"\x7f").unwrap();
+    s.settle();
+    assert_eq!(s.typing(Some(2), false), Ok(2));
+    // Typing `fg %2` resumes the stopped job in the foreground.
+    let n = s.typing(Some(2), false).unwrap();
+    s.writer
+        .write_all(&hermitty_core::jobs::command_bytes(n, false))
+        .unwrap();
+    s.jobs.used();
+    assert_eq!(
+        s.typing(Some(1), false),
+        Err("the job list is out of date: wait for the next prompt")
+    );
+    s.until("fg ran", |s| {
+        matches!(s.marks.last(), Some((PromptKind::OutputStart, _)))
+    });
+    s.settle();
+    s.writer.write_all(b"\x03").unwrap();
+    s.wait_jobs("job 2 gone", |s| s.table().len() == 1);
+    s.wait_prompt();
+    // A finished background job disappears from a later report: bash
+    // reaps a job killed by the last command only after that prompt's
+    // PROMPT_COMMAND, so it is gone from the prompt after.
+    s.run("kill %1");
+    s.run("true");
+    s.wait_jobs("no jobs", |s| s.table().is_empty());
+    assert_eq!(s.jobs.refused, refused + 1, "only the forged report was refused");
 }
 
 /// The marks with prompt redraws (an A..B repeated without a command in
@@ -353,6 +488,88 @@ fn bash_marks_status_cwd_and_rc_files() {
     s.marks.clear();
     check_marks_status_and_cwd(&mut s, &scratch);
     check_private_variables(&mut s);
+}
+
+#[test]
+fn bash_reports_its_jobs() {
+    let bash = require!("bash");
+    let scratch = Scratch::new("bash-jobs");
+    let mut s = Session::start(
+        &scratch,
+        Spec {
+            program: &bash,
+            args: &[],
+            login: false,
+            integration: true,
+            env: &[],
+        },
+    );
+    check_jobs(&mut s, "sleep 100 &", "sleep 101");
+}
+
+#[test]
+fn zsh_reports_its_jobs() {
+    let zsh = require!("zsh");
+    let scratch = Scratch::new("zsh-jobs");
+    scratch.write(".zshrc", "PS1='z> '\n");
+    let mut s = zsh_session(&scratch, &zsh, &[]);
+    check_jobs(&mut s, "sleep 100", "sleep 101");
+}
+
+#[test]
+fn fish_reports_its_jobs() {
+    let fish = require!("fish");
+    let scratch = Scratch::new("fish-jobs");
+    let mut s = Session::start(
+        &scratch,
+        Spec {
+            program: &fish,
+            args: &[],
+            login: false,
+            integration: true,
+            env: &[],
+        },
+    );
+    check_jobs(&mut s, "sleep 100 &", "sleep 101");
+}
+
+/// Without `jobs.enabled` no token is handed out and no report is sent.
+#[test]
+fn jobs_disabled_hands_out_no_token() {
+    let bash = require!("bash");
+    let mut config = Config::default();
+    config.shell.program = Some(bash.display().to_string());
+    config.jobs.enabled = false;
+    let var = |k: &str| std::env::var_os(k);
+    let scratch = Scratch::new("bash-nojobs");
+    let pane = pane_command_with(
+        &config,
+        &LaunchOptions::default(),
+        &[],
+        &SpawnEnv {
+            windows: false,
+            var: &var,
+            scripts_dir: Some(scratch.0.join("shell-integration")),
+        },
+    );
+    assert!(pane.integrated);
+    assert!(pane.jobs_token.is_none());
+    let name = hermitty_core::integration::jobs_token_variable();
+    assert!(!pane.command.env.iter().any(|(k, _)| *k == *name));
+    config.jobs.enabled = true;
+    let pane = pane_command_with(
+        &config,
+        &LaunchOptions::default(),
+        &[],
+        &SpawnEnv {
+            windows: false,
+            var: &var,
+            scripts_dir: Some(scratch.0.join("shell-integration")),
+        },
+    );
+    let token = pane.jobs_token.expect("a token");
+    assert!(pane.command.env.iter().any(|(k, v)| *k == *name
+        && v.as_deref() == Some(std::ffi::OsStr::new(token.as_str()))));
 }
 
 #[test]

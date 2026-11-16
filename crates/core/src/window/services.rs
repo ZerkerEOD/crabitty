@@ -175,14 +175,26 @@ impl TerminalWindow {
         trigger: Trigger,
         now: Instant,
     ) -> bool {
-        let Some(i) = self.tab_index_of_pane(id) else {
-            return false;
+        // A parked pane counts as seen while the window is focused (the
+        // tray shows it; background-tasks spec 4.3).
+        let (i, tab, title, tab_selected) = match self.tab_index_of_pane(id) {
+            Some(i) => {
+                let tab = self.tabs[i].id;
+                (
+                    Some(i),
+                    tab,
+                    self.tab_title(tab).unwrap_or_default(),
+                    i == self.active,
+                )
+            }
+            None => match self.tray.get(id) {
+                Some(t) => (None, t.from_tab, format!("parked: {}", t.title), true),
+                None => return false,
+            },
         };
-        let tab = self.tabs[i].id;
-        let title = self.tab_title(tab).unwrap_or_default();
         let visibility = Visibility {
             window_focused: self.focused,
-            tab_selected: i == self.active,
+            tab_selected,
         };
         let policy = NotifyPolicy {
             config: self.config.notifications.clone(),
@@ -201,7 +213,13 @@ impl TerminalWindow {
                 false
             }
             Decision::Drop => {
-                let marks = !matches!(trigger, Trigger::CommandFinished { .. });
+                let Some(i) = i else {
+                    return false;
+                };
+                let marks = !matches!(
+                    trigger,
+                    Trigger::CommandFinished { .. } | Trigger::Background { .. }
+                );
                 if marks && i != self.active && !self.tabs[i].bell {
                     self.tabs[i].bell = true;
                     return self.strip_height_now() > 0;

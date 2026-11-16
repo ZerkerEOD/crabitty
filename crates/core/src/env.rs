@@ -74,6 +74,10 @@ pub struct PaneCommand {
     /// Why integration was wanted but could not be prepared (log it once;
     /// the pane starts without it).
     pub error: Option<IntegrationError>,
+    /// The job-report secret given to the shell in
+    /// `<ENV_PREFIX>_JOBS_TOKEN` (bash, zsh and fish with integration and
+    /// `jobs.enabled`; background-tasks spec 7.2).
+    pub jobs_token: Option<crate::jobs::JobsToken>,
 }
 
 /// Where [`pane_command_with`] reads the parent environment and puts the
@@ -121,6 +125,7 @@ pub fn pane_command_with(
         kind,
         integrated: false,
         error: None,
+        jobs_token: None,
     };
     if config.shell_integration.enabled {
         // The child's environment as the shell will see it before injection:
@@ -153,6 +158,16 @@ pub fn pane_command_with(
                     command.env.push((k, Some(v)));
                 }
                 out.integrated = true;
+                if config.jobs.enabled
+                    && matches!(kind, ShellKind::Bash | ShellKind::Zsh | ShellKind::Fish)
+                    && let Some(token) = crate::jobs::JobsToken::generate()
+                {
+                    command.env.push((
+                        crate::integration::jobs_token_variable().into(),
+                        Some(token.as_str().into()),
+                    ));
+                    out.jobs_token = Some(token);
+                }
             }
             Ok(_) => {}
             Err(e) => out.error = Some(e),
