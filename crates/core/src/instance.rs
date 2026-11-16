@@ -536,6 +536,7 @@ mod tests {
                 system: None,
                 user: Some(user),
                 overrides: Vec::new(),
+                prefers_dark: None,
             },
             from_cache: true,
             load_ok: true,
