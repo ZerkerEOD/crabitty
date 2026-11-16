@@ -89,7 +89,8 @@ fn differences(g: &std::path::Path) -> Vec<String> {
     for p in &idx.plugins {
         let id = PluginId::parse(&p.id).expect("plugin id");
         for r in &p.releases {
-            let path = g.join("v1").join(&r.url);
+            // Relative URLs resolve against the registry base, as the client does.
+            let path = g.join(&r.url);
             let Ok(archive) = std::fs::read(&path) else {
                 out.push(format!(
                     "{} {}: the tree has no archive at its relative URL {}",
@@ -168,9 +169,8 @@ fn the_go_services_golden_tree_verifies() {
 
 /// The strict form: no difference at all. Ignored until the Go service
 /// writes gzip-compressed ustar archives and the same index encoding (run
-/// with `-- --ignored`).
+/// Skipped when the services checkout is absent.
 #[test]
-#[ignore = "fails until the Go service's golden tree uses the client's archive format"]
 fn the_go_services_golden_tree_is_accepted_strictly() {
     let Some(g) = golden() else { return };
     let d = differences(&g);
