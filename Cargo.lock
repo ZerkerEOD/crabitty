@@ -1403,6 +1403,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermitty-plugin-ui"
+version = "0.0.0"
+dependencies = [
+ "hermitty-brand",
+ "hermitty-core",
+ "hermitty-plugin-api",
+ "hermitty-plugin-package",
+ "toml",
+]
+
+[[package]]
 name = "hermitty-pty"
 version = "0.0.0"
 dependencies = [

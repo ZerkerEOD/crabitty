@@ -1,0 +1,22 @@
+[package]
+name = "hermitty-plugin-ui"
+description = "The platform-neutral model of the plugin dialogs and the plugins page (docs/specs/plugins.md 6.6, 7.1, 7.2, 9.5): consent wording and choices, grant display and revocation, built once and drawn by the GTK and Win32 shells. No toolkit and no WebAssembly runtime."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Only workspace crates and serde/toml, which are already in the graph.
+# The launcher never links this crate (only the shells do; `just
+# plugin-guards`).
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-core = { version = "0.0.0", path = "../core" }
+hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
+hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
+toml = { workspace = true, features = ["display"] }
+
+[lints]
+workspace = true
