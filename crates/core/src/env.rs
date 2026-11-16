@@ -224,6 +224,10 @@ pub(crate) fn build(
         changes.push(((*k).into(), None));
     }
     changes.push((crate::trace::t0_env_var().into(), None));
+    // A pane is in a session only when the daemon says so
+    // ([`add_session_env`]); an inherited value names another pane.
+    changes.push((session_variable().into(), None));
+    changes.push((pane_variable().into(), None));
     for k in injected {
         changes.push((k.clone(), None));
     }
@@ -261,6 +265,90 @@ pub(crate) fn build(
         inherit_env: true,
         env: changes,
     }
+}
+
+/// `<ENV_PREFIX>_SESSION`: the session a daemon pane runs in
+/// (remote-sessions spec 5.11; nesting checks and `detach` inside a pane).
+pub fn session_variable() -> String {
+    format!("{}_SESSION", hermitty_brand::ENV_PREFIX)
+}
+
+/// `<ENV_PREFIX>_PANE`: a daemon pane's id (remote-sessions spec 5.11,
+/// hook mapping 16.3).
+pub fn pane_variable() -> String {
+    format!("{}_PANE", hermitty_brand::ENV_PREFIX)
+}
+
+/// The value of [`session_variable`]: `<socket path>,<session id>,<epoch>`
+/// (remote-sessions spec 5.11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionEnv {
+    /// The daemon's socket (or pipe) path. It may contain commas.
+    pub socket: PathBuf,
+    /// The session's id (decimal).
+    pub session: u64,
+    /// The daemon's epoch (decimal).
+    pub epoch: u64,
+}
+
+impl SessionEnv {
+    /// The variable's value.
+    #[must_use]
+    pub fn value(&self) -> OsString {
+        let mut v = self.socket.as_os_str().to_owned();
+        v.push(format!(",{},{}", self.session, self.epoch));
+        v
+    }
+
+    /// Parses a value from the right (the path may contain commas). `None`
+    /// for a value that does not parse (an empty path, a missing or
+    /// non-decimal number), which the caller ignores. On platforms other
+    /// than Unix the value must be valid Unicode.
+    #[must_use]
+    pub fn parse(v: &OsStr) -> Option<Self> {
+        #[cfg(unix)]
+        let bytes = std::os::unix::ffi::OsStrExt::as_bytes(v);
+        #[cfg(not(unix))]
+        let bytes = v.to_str()?.as_bytes();
+        let num = |b: &[u8]| -> Option<u64> {
+            if b.is_empty() || b.len() > 20 || !b.iter().all(u8::is_ascii_digit) {
+                return None;
+            }
+            std::str::from_utf8(b).ok()?.parse().ok()
+        };
+        let c2 = bytes.iter().rposition(|&b| b == b',')?;
+        let epoch = num(&bytes[c2 + 1..])?;
+        let c1 = bytes[..c2].iter().rposition(|&b| b == b',')?;
+        let session = num(&bytes[c1 + 1..c2])?;
+        let path = &bytes[..c1];
+        if path.is_empty() {
+            return None;
+        }
+        #[cfg(unix)]
+        let socket = {
+            use std::os::unix::ffi::OsStrExt;
+            PathBuf::from(OsStr::from_bytes(path))
+        };
+        #[cfg(not(unix))]
+        let socket = PathBuf::from(std::str::from_utf8(path).ok()?);
+        Some(Self {
+            socket,
+            session,
+            epoch,
+        })
+    }
+}
+
+/// Adds the session variables of remote-sessions spec 5.11 to a daemon
+/// pane's command, last, so neither `[shell] env` nor an inherited value
+/// replaces them. `TERM` stays the daemon host's choice ([`build`]).
+pub fn add_session_env(command: &mut Command, session: &SessionEnv, pane: u64) {
+    command
+        .env
+        .push((session_variable().into(), Some(session.value())));
+    command
+        .env
+        .push((pane_variable().into(), Some(pane.to_string().into())));
 }
 
 /// `TERM` when `shell.term` is unset (daily-driver spec section 14.1): our
@@ -418,6 +506,69 @@ mod tests {
     }
 
     #[test]
+    fn session_variables_of_daemon_panes() {
+        assert_eq!(
+            session_variable(),
+            format!("{}_SESSION", hermitty_brand::ENV_PREFIX)
+        );
+        assert_eq!(
+            pane_variable(),
+            format!("{}_PANE", hermitty_brand::ENV_PREFIX)
+        );
+        let s = SessionEnv {
+            socket: PathBuf::from("/run/user/1000/a,b/sessiond"),
+            session: 7,
+            epoch: 1_700_000_000_123,
+        };
+        let v = s.value();
+        assert_eq!(v, "/run/user/1000/a,b/sessiond,7,1700000000123");
+        // Parsed from the right: the path keeps its comma.
+        assert_eq!(SessionEnv::parse(&v), Some(s.clone()));
+        assert_eq!(SessionEnv::parse(OsStr::new(",1,2")), None, "empty path");
+        for bad in [
+            "",
+            "/p",
+            "/p,1",
+            "/p,1,",
+            "/p,,2",
+            "/p,x,2",
+            "/p,1,2x",
+            "/p,1,-2",
+            "/p,1,+2",
+            "/p,1,99999999999999999999",
+            "/p,1,2 ",
+        ] {
+            assert_eq!(SessionEnv::parse(OsStr::new(bad)), None, "{bad:?}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let raw = OsStr::from_bytes(b"/tmp/\xff,3,4");
+            let p = SessionEnv::parse(raw).unwrap();
+            assert_eq!(p.socket.as_os_str().as_bytes(), b"/tmp/\xff");
+            assert_eq!((p.session, p.epoch), (3, 4));
+        }
+
+        // Added last, so `[shell] env` and inherited values never win; TERM
+        // stays the host's choice.
+        let mut shell = Shell::default();
+        shell.env.insert(session_variable(), "/evil,1,1".into());
+        let mut c = build(
+            &shell,
+            &LaunchOptions::default(),
+            &[],
+            false,
+            &env_of(&[("HOME", "/home/u"), ("TERM", "screen")]),
+        );
+        let term = get(&c, "TERM").cloned();
+        add_session_env(&mut c, &s, 42);
+        assert_eq!(get(&c, &session_variable()), Some(&Some(s.value())));
+        assert_eq!(get(&c, &pane_variable()), Some(&Some("42".into())));
+        assert_eq!(get(&c, "TERM").cloned(), term);
+        assert_ne!(term, Some(Some("screen".into())));
+    }
+
+    #[test]
     fn unix_defaults() {
         let c = build(
             &Shell::default(),
@@ -446,6 +597,10 @@ mod tests {
             assert_eq!(get(&c, k), Some(&None), "{k} not removed");
         }
         assert_eq!(get(&c, &crate::trace::t0_env_var()), Some(&None));
+        // Inherited session variables name another pane (remote-sessions
+        // spec 5.11): removed.
+        assert_eq!(get(&c, &session_variable()), Some(&None));
+        assert_eq!(get(&c, &pane_variable()), Some(&None));
         // No shell at all.
         let c = build(
             &Shell::default(),
