@@ -1,20 +1,30 @@
-//! The executable. Kept tiny: the start instant is taken first, then the
-//! command line is parsed, the startup trace started (with `main` at that
-//! first instant), and the platform shell takes over (renderer spec
-//! section 12). The trace is written at exit if the shell did not write it
-//! earlier. Phase 3's single-instance launcher and later subcommands
-//! (`sessiond`, Phase 5) attach here.
+//! The executable (daily-driver spec section 10.1).
+//!
+//! **Linux:** a small launcher that links no toolkit, GPU or font code. It
+//! answers `--version`, `--help` and the `+` subcommands itself, hands a
+//! window request to the running instance when there is one, and
+//! otherwise `exec`s the GTK host (`hermitty_brand::GUI_BINARY_NAME`)
+//! with the same arguments. `exec` keeps the process id, so the startup
+//! trace's process-start `t0` is unchanged; the host takes the `main`
+//! mark itself.
+//!
+//! **Windows:** the one executable: the instance client runs first, before
+//! any thread or window, then the shell.
 
 #![forbid(unsafe_code)]
 
+use std::ffi::OsString;
 use std::process::ExitCode;
+#[cfg(windows)]
 use std::time::Instant;
 
-use hermitty_core::{Invocation, launch, trace};
+use hermitty_core::{Invocation, launch};
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
     let start = Instant::now();
-    let invocation = match launch::parse_args(std::env::args_os().skip(1)) {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let invocation = match launch::parse_args(args.iter().cloned()) {
         Ok(i) => i,
         Err(e) => {
             #[cfg(windows)]
@@ -24,60 +34,96 @@ fn main() -> ExitCode {
         }
     };
     #[cfg(windows)]
-    if matches!(invocation, Invocation::Version | Invocation::Help) {
+    if !matches!(invocation, Invocation::Run(_)) {
         attach_console();
     }
     let options = match invocation {
         Invocation::Version => {
-            println!(
-                "{} {}",
-                hermitty_brand::PRODUCT_NAME,
-                env!("CARGO_PKG_VERSION")
-            );
+            println!("{}", hermitty_launch::version_line());
             return ExitCode::SUCCESS;
         }
         Invocation::Help => {
             print!("{}", launch::usage());
             return ExitCode::SUCCESS;
         }
+        Invocation::ImportTheme(t) => return hermitty_launch::import_theme(&t),
+        Invocation::Terminfo => return hermitty_launch::print_terminfo(),
         Invocation::Run(options) => options,
     };
+    #[cfg(windows)]
+    {
+        run_windows(options, start)
+    }
+    #[cfg(not(windows))]
+    {
+        launch_unix(&options, &args)
+    }
+}
+
+/// Linux (and other Unix): the instance client, else `exec` the GUI.
+#[cfg(not(windows))]
+fn launch_unix(options: &hermitty_core::LaunchOptions, args: &[OsString]) -> ExitCode {
+    let mut separate = false;
+    if hermitty_launch::uses_instance(options) {
+        match hermitty_launch::report(hermitty_launch::forward(options)) {
+            Ok(code) => return code,
+            Err(s) => separate = s,
+        }
+    }
+    hermitty_launch::exec_gui(args, separate)
+}
+
+/// Windows: whether the shell takes the bound pipe and serves it (work
+/// package X; as `SHELL_SERVES_INSTANCE` in the Linux GTK host). Until
+/// it does, this process does not bind: an unserved pipe would make every
+/// second launch wait for the hello timeout.
+#[cfg(windows)]
+const SHELL_SERVES_INSTANCE: bool = false;
+
+/// Windows: the instance client before anything else, then (when no
+/// instance answered) the pipe bound before any window exists, then the
+/// shell in this process.
+#[cfg(windows)]
+fn run_windows(options: hermitty_core::LaunchOptions, start: Instant) -> ExitCode {
+    use hermitty_core::trace;
+    let mut serve = false;
+    if hermitty_launch::uses_instance(&options) {
+        let outcome = hermitty_launch::forward(&options);
+        if !matches!(
+            outcome,
+            hermitty_launch::Forwarded::Done | hermitty_launch::Forwarded::NoInstance
+        ) {
+            // `report` prints a message.
+            attach_console();
+        }
+        match hermitty_launch::report(outcome) {
+            Ok(code) => return code,
+            Err(separate) => serve = !separate,
+        }
+    }
+    let mut _listener = None;
+    if SHELL_SERVES_INSTANCE && serve {
+        match hermitty_launch::bind_instance(&options) {
+            hermitty_launch::ServerRole::Joined(code) => return code,
+            hermitty_launch::ServerRole::Listening(l) => _listener = Some(l),
+            hermitty_launch::ServerRole::Standalone => {}
+        }
+    }
     if let Some(sink) = options.startup_trace.clone() {
         trace::init(sink);
         trace::mark_instant("main", start, &[]);
     }
-    let code = run(options);
+    let code = hermitty_shell_windows::run(options);
     trace::finish();
     code
-}
-
-#[cfg(target_os = "linux")]
-fn run(options: hermitty_core::LaunchOptions) -> ExitCode {
-    hermitty_shell_gtk::run(options)
-}
-
-#[cfg(windows)]
-fn run(options: hermitty_core::LaunchOptions) -> ExitCode {
-    hermitty_shell_windows::run(options)
 }
 
 /// A Windows release build uses the GUI subsystem and starts without a
 /// console (`build.rs`): connect standard output and error to the console
 /// of the shell that started us (handles already redirected to a file or
-/// pipe are kept) before printing `--version` or `--help`. Without a
-/// parent console the text goes nowhere, which is what a GUI program
-/// started from Explorer does.
+/// pipe are kept) before printing. Without a parent console the text goes
+/// nowhere, which is what a GUI program started from Explorer does.
 #[cfg(windows)]
 fn attach_console() {
     let _ = hermitty_shell_windows::attach_parent_console();
-}
-
-#[cfg(not(any(target_os = "linux", windows)))]
-fn run(options: hermitty_core::LaunchOptions) -> ExitCode {
-    let _ = options;
-    eprintln!(
-        "{}: no shell for this platform yet",
-        hermitty_brand::BINARY_NAME
-    );
-    ExitCode::FAILURE
 }

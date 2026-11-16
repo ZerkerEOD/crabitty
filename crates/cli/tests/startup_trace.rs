@@ -32,6 +32,7 @@
 
 #![cfg(target_os = "linux")]
 
+use std::os::unix::fs::DirBuilderExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -51,10 +52,18 @@ fn skip_unless(tools: &[&str]) -> bool {
     true
 }
 
-/// The binary Cargo built next to this test's `deps` directory.
+/// The binary Cargo built next to this test's `deps` directory. On Linux
+/// it is the launcher, which `exec`s the GTK host built next to it (spec
+/// 10.1): `cargo test --workspace` builds both.
 fn binary() -> PathBuf {
     let exe = std::env::current_exe().expect("test binary");
     let dir = exe.parent().and_then(Path::parent).expect("target dir");
+    let gui = dir.join(hermitty_brand::GUI_BINARY_NAME);
+    assert!(
+        gui.is_file(),
+        "{} missing: build the GTK host package (cargo test --workspace builds it)",
+        gui.display()
+    );
     dir.join(hermitty_brand::BINARY_NAME)
 }
 
@@ -115,6 +124,12 @@ fn run(name: &str, wrapper: &[&str], env: &[(&str, &str)], command: &[&str]) -> 
         let _ = std::fs::create_dir_all(&d);
         cmd.env(k, d);
     }
+    // A private runtime directory: nothing reaches the session's (cage
+    // puts its Wayland socket here; the launcher does not look for an
+    // instance with `--startup-trace`, spec 10.1).
+    let runtime = dir.join("run");
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(&runtime);
+    cmd.env("XDG_RUNTIME_DIR", &runtime);
     for (k, v) in env {
         cmd.env(k, v);
     }
