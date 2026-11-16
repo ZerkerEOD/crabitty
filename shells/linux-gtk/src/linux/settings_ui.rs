@@ -28,10 +28,8 @@ use std::rc::{Rc, Weak};
 
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
-use hermitty_config::edit::{self, Edit, EditError, Value};
-use hermitty_core::settings::{
-    LayerValues, SettingRow, SettingsModel, ValueKind, ValueSource, Widget,
-};
+use hermitty_config::edit::{Edit, Value};
+use hermitty_core::settings::{SettingRow, SettingsModel, ValueKind, ValueSource, Widget};
 
 use super::app::App;
 use super::window::Shell;
@@ -271,27 +269,12 @@ fn find_named(w: &gtk4::Widget, name: &str) -> Option<gtk4::Widget> {
 impl Inner {
     /// Rebuilds the model from the window's configuration and the layers.
     fn reload_model(&self) {
-        let Some(shell) = self.from.upgrade().or_else(|| {
-            self.app
-                .upgrade()
-                .and_then(|a| a.most_recent().or_else(|| a.shells().into_iter().next()))
-        }) else {
+        let Some(app) = self.app.upgrade() else {
             return;
         };
-        // INTEGRATION: Instance::settings_model and
-        // Instance::user_config_path (the same steps in the core).
-        let built = shell.with_term(|t, _| {
-            let sources = t.process_state().config().sources();
-            let layers = sources.as_ref().map(LayerValues::read).unwrap_or_default();
-            (
-                SettingsModel::build_with_layers(t.config(), &layers),
-                sources.and_then(|s| s.user),
-            )
-        });
-        if let Some((model, path)) = built {
-            *self.model.borrow_mut() = model;
-            *self.path.borrow_mut() = path;
-        }
+        let instance = app.instance.borrow();
+        *self.model.borrow_mut() = instance.settings_model();
+        *self.path.borrow_mut() = instance.user_config_path();
     }
 
     fn fill_pages(&self) {
@@ -544,21 +527,17 @@ impl Inner {
 
     /// Writes edits to the user file.
     fn write(&self, edits: Vec<Edit>) {
-        // INTEGRATION: Instance::apply_setting (the core then owns the
-        // read, the stamp check and the retry).
-        let Some(path) = self.path.borrow().clone() else {
+        if self.path.borrow().is_none() {
             self.status
                 .set_text("The location of your config file is not known.");
             return;
+        }
+        let Some(app) = self.app.upgrade() else {
+            return;
         };
-        let attempt = || -> Result<(), EditError> {
-            let file = edit::read_config_file(&path)?;
-            edit::write_user_file(&path, file.stamp, &edits).map(|_| ())
-        };
-        let result = match attempt() {
-            Err(EditError::Changed) => attempt(),
-            r => r,
-        };
+        // The core reads the file with its stamp, writes it losslessly and
+        // retries once when another writer saved in between.
+        let result = app.instance.borrow_mut().apply_setting(&edits);
         match result {
             Ok(()) => {
                 self.status.set_text("");

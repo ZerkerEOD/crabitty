@@ -83,7 +83,8 @@ fn role_line(child: std::process::Child) -> String {
 #[test]
 fn open_requests_from_a_second_process() {
     use std::os::unix::fs::DirBuilderExt as _;
-    let root = std::env::temp_dir().join(format!("core-ipc-{}", std::process::id()));
+    // Under /tmp itself: a socket address holds at most 107 bytes.
+    let root = Path::new("/tmp").join(format!("core-ipc-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::DirBuilder::new()
         .mode(0o700)
@@ -277,4 +278,164 @@ fn note_focus_picks_the_window_for_tabs() {
     assert!(matches!(r, OpenOutcome::Tab { window, .. } if window == ia));
     assert_eq!(a.window.tabs().len(), 2);
     assert_eq!(b.window.tabs().len(), 1);
+}
+
+/// `Instance::check_open` decides without opening or spawning anything:
+/// an unknown profile and unusable directories fail with the message for
+/// `Response::Failed`; a tab goes to the most recently focused window,
+/// and without a window a tab request becomes a window request.
+#[test]
+fn check_open_validates_and_targets_without_spawning() {
+    use hermitty_core::instance::{OpenTarget, WindowRequest};
+    let mut config = support::config();
+    config.profile.insert(
+        "work".into(),
+        hermitty_config::model::Profile {
+            title: Some("Work".into()),
+            ..Default::default()
+        },
+    );
+    let mut a = Harness::with_config(20, 5, config.clone());
+    let mut b = Harness::with_config(20, 5, config.clone());
+    let mut instance = Instance::new();
+
+    // No window yet: a tab request becomes a window request.
+    let tab = hermitty_ipc::OpenWindow {
+        as_tab: Some(true),
+        profile: Some("work".into()),
+        activation_token: Some("tok".into()),
+        ..Default::default()
+    };
+    match instance.check_open(&tab, &config).unwrap() {
+        OpenTarget::NewWindow(w) => {
+            assert!(!w.as_tab);
+            assert_eq!(w.profile.as_deref(), Some("work"));
+            assert_eq!(w.activation_token.as_deref(), Some("tok"));
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let ia = instance.attach(&mut a.window);
+    let ib = instance.attach(&mut b.window);
+    let sa = record_spawns(&mut a.window, a.waker.clone());
+    let sb = record_spawns(&mut b.window, b.waker.clone());
+
+    // A tab: the most recent window (the last attached, then the focused).
+    assert_eq!(
+        instance.check_open(&tab, &config).unwrap(),
+        OpenTarget::Tab(
+            ib,
+            WindowRequest {
+                profile: Some("work".into()),
+                as_tab: true,
+                activation_token: Some("tok".into()),
+                ..Default::default()
+            }
+        )
+    );
+    instance.note_focus(ia);
+    assert!(matches!(
+        instance.check_open(&tab, &config).unwrap(),
+        OpenTarget::Tab(w, _) if w == ia
+    ));
+
+    // `as_tab: None` follows `instance.open`.
+    let plain = hermitty_ipc::OpenWindow::default();
+    assert!(matches!(
+        instance.check_open(&plain, &config).unwrap(),
+        OpenTarget::NewWindow(_)
+    ));
+    let mut tab_config = config.clone();
+    tab_config.instance.open = hermitty_config::model::InstanceOpen::Tab;
+    assert!(matches!(
+        instance.check_open(&plain, &tab_config).unwrap(),
+        OpenTarget::Tab(w, _) if w == ia
+    ));
+
+    // An unknown profile (control characters left out of the message) and
+    // unusable directories.
+    let unknown = hermitty_ipc::OpenWindow {
+        profile: Some("nope\u{1b}[2J".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        instance.check_open(&unknown, &config).unwrap_err(),
+        "no profile named \"nope[2J\""
+    );
+    for bad in [
+        PathBuf::from("relative"),
+        PathBuf::from("/nonexistent/dir"),
+        PathBuf::from("/etc/passwd"),
+        PathBuf::from("/tmp/\u{1b}[2J"),
+    ] {
+        let open = hermitty_ipc::OpenWindow {
+            working_directory: Some(bad.clone()),
+            as_tab: Some(true),
+            ..Default::default()
+        };
+        assert!(instance.check_open(&open, &config).is_err(), "{bad:?}");
+    }
+
+    // Nothing was spawned or opened by any of it.
+    assert!(sa.lock().unwrap().is_empty());
+    assert!(sb.lock().unwrap().is_empty());
+    assert_eq!(a.window.tabs().len(), 1);
+    assert_eq!(b.window.tabs().len(), 1);
+
+    // The shell then opens the target through that window's own
+    // `TerminalWindow::open_request`.
+    let OpenTarget::Tab(_, req) = instance.check_open(&tab, &config).unwrap() else {
+        panic!("a tab");
+    };
+    a.window.open_request(&mut a.host, &req).unwrap();
+    assert_eq!(a.window.tabs().len(), 2);
+    let spawned = sa.lock().unwrap();
+    assert_eq!(spawned.len(), 1);
+    assert_eq!(spawned[0].request.profile.as_deref(), Some("work"));
+}
+
+/// `Instance::startup_for`: the configuration in force with the profile
+/// applied; an unknown profile fails, and so does a process where no
+/// window recorded its configuration yet.
+#[test]
+fn startup_for_applies_the_profile_to_the_configuration_in_force() {
+    use hermitty_core::instance::WindowRequest;
+    assert!(
+        Instance::new()
+            .startup_for(&WindowRequest::default())
+            .is_err()
+    );
+
+    let mut config = support::config();
+    config.font.size = 11.0;
+    config.profile.insert(
+        "big".into(),
+        hermitty_config::model::Profile {
+            title: Some("Big".into()),
+            font_size: Some(19.0),
+            ..Default::default()
+        },
+    );
+    let mut h = Harness::with_config(20, 5, config.clone());
+    let mut instance = Instance::new();
+    instance.attach(&mut h.window);
+
+    let plain = instance.startup_for(&WindowRequest::default()).unwrap();
+    assert_eq!(plain.config, config);
+    assert!(plain.load_ok);
+    assert!(plain.diagnostics.is_empty());
+
+    let big = instance
+        .startup_for(&WindowRequest {
+            profile: Some("big".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!((big.config.font.size - 19.0).abs() < f32::EPSILON);
+
+    let unknown = WindowRequest {
+        profile: Some("nope".into()),
+        ..Default::default()
+    };
+    assert!(instance.startup_for(&unknown).is_err());
 }

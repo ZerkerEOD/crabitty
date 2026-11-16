@@ -137,10 +137,16 @@ impl Run {
 /// so two concurrent runs can share one server and kill each other's.
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// A private directory (mode 0700) for one run, under `/tmp` itself rather
+/// than `TMPDIR`: the single-instance socket and the private bus socket
+/// below it must fit a socket address (107 bytes). Removed by the caller.
 fn scratch(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("shell-gtk-smoke-{}-{name}", std::process::id()));
+    let d = Path::new("/tmp").join(format!("shell-gtk-smoke-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).expect("scratch dir");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&d)
+        .expect("scratch dir");
     d
 }
 
@@ -985,17 +991,6 @@ fn notifications_fail_quietly_without_a_server_under_xvfb() {
     }
 }
 
-/// Whether the single-instance socket would not fit a socket address
-/// (107 bytes) under this temporary directory: the tests then skip.
-fn socket_path_too_long() -> bool {
-    // `<tmp>/shell-gtk-smoke-<pid>-ipc-wayland/run/<dir>/instance-<16>.sock`
-    let long = std::env::temp_dir().as_os_str().len() + 70 > 107;
-    if long {
-        eprintln!("SKIPPED: the temporary directory's path is too long for a socket address");
-    }
-    long
-}
-
 /// The launcher binary next to this test binary's target directory.
 fn launcher() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -1034,9 +1029,6 @@ fn second_launch_opens_a_window_in_the_same_process_under_headless_cage() {
 }
 
 fn second_launch(wayland: bool) {
-    if socket_path_too_long() {
-        return;
-    }
     let Some(launcher) = launcher() else { return };
     let mut env = if wayland { wayland_env() } else { x11_env() };
     env.push(("SMOKE_SCENARIO", "ipc".into()));
@@ -1080,7 +1072,7 @@ fn second_launch(wayland: bool) {
 /// 10.4), which here runs `true` and exits.
 #[test]
 fn a_stopped_instance_falls_back_to_a_new_process_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "sh", "kill"]) || socket_path_too_long() {
+    if skip_unless(&["xvfb-run", "Xvfb", "sh", "kill"]) {
         return;
     }
     let Some(launcher) = launcher() else { return };

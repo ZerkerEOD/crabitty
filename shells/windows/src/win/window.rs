@@ -15,8 +15,8 @@ use std::time::Instant;
 
 use hermitty_core::chrome::{CaptionMode, Edge, TabProgress};
 use hermitty_core::input::{Modifiers, MouseButton};
-use hermitty_core::instance::{Instance, OpenOutcome, WindowRequest};
-use hermitty_core::layout::WindowId;
+use hermitty_core::instance::WindowRequest;
+use hermitty_core::layout::{TabId, WindowId};
 use hermitty_core::notify::DesktopNotification;
 use hermitty_core::render::BackendError;
 use hermitty_core::{
@@ -706,19 +706,17 @@ impl Shell {
         );
     }
 
-    /// A single-instance request with this window as the most recent one
-    /// (`Instance::open_request`: a tab opens here, or the request comes
-    /// back for a new window). `None` before the terminal is attached.
+    /// A checked single-instance request (`Instance::check_open` chose
+    /// this window): the tab opens here. `None` before the terminal is
+    /// attached.
     pub(crate) fn open_request(
         &mut self,
         hwnd: HWND,
         deferred: &mut Vec<Deferred>,
-        instance: &mut Instance,
-        open: &hermitty_ipc::OpenWindow,
-        config: &hermitty_config::Config,
-    ) -> Option<Result<OpenOutcome, String>> {
+        request: &WindowRequest,
+    ) -> Option<Result<TabId, String>> {
         self.with_terminal(hwnd, deferred, |t, h| {
-            instance.open_request(h, &mut [t], open, config)
+            t.open_request(h, request).map_err(|e| e.to_string())
         })
     }
 

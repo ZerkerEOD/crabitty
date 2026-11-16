@@ -39,13 +39,9 @@ fn second_launch_opens_a_window_in_the_first_process_under_xvfb() {
         eprintln!("SKIPPED: the binaries are not built (`just test` builds them)");
         return;
     }
-    // `<tmp>/gui-instance-<pid>/run/<dir>/instance-<16 hex>.sock` must fit
-    // a socket address (107 bytes).
-    if std::env::temp_dir().as_os_str().len() + 60 > 107 {
-        eprintln!("SKIPPED: the temporary directory's path is too long for a socket address");
-        return;
-    }
-    let root = std::env::temp_dir().join(format!("gui-instance-{}", std::process::id()));
+    // `/tmp/gui-instance-<pid>/run/<dir>/instance-<16 hex>.sock` fits a
+    // socket address (107 bytes) whatever `TMPDIR` is.
+    let root = std::path::Path::new("/tmp").join(format!("gui-instance-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     for d in ["run", "home", "config", "cache", "data", "state"] {
         std::fs::DirBuilder::new()
