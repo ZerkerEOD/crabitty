@@ -1,0 +1,2186 @@
+//! The plugin's behaviour (plugins spec 12.1), independent of the
+//! transport: what each action, panel event and prompt answer does. The
+//! service loop ([`crate::service`]) feeds it host calls; tests feed it a
+//! [`crate::fake::FakeHost`].
+//!
+//! Rules kept everywhere here:
+//! - connections are panes running the user's own `ssh -- <alias>`; the
+//!   plugin never proxies a session or sees its bytes;
+//! - every change to an `ssh_config` file is shown as a diff and written
+//!   only after the user applies it, only if the file is unchanged since
+//!   it was read, after a one-time backup into the plugin's storage, and
+//!   followed by `ssh -G` before/after;
+//! - host keys are never accepted or weakened: no `StrictHostKeyChecking`
+//!   other than ssh's default is ever passed, and a changed key is removed
+//!   only with `ssh-keygen -R` after an explicit, destructive confirmation;
+//! - private keys are never read; passphrases never pass through the
+//!   plugin.
+
+use std::collections::BTreeMap;
+
+use hermitty_plugin_rpc::api::{Command, KeyValue};
+
+use crate::classify::{self, Diagnosis};
+use crate::config::{Document, Kind};
+use crate::effective::{self, Effective};
+use crate::host::{Grants, HostApi, HostError, Store};
+use crate::hosts::{self, HostEntry};
+use crate::include::{self, Graph, Problem};
+use crate::keys::{self, AskpassSeam, KeySpec, KeyType, Version};
+use crate::meta::{self, HostMeta, Meta};
+use crate::platform::Environment;
+use crate::ui::{
+    self, Button, Field, FieldKind, FormEvent, ListRow, OpenRequest, PickItem, Placement, Prompt,
+    Tone, UiEvent, limits,
+};
+
+/// Panel ids (declared in `plugin.toml`).
+pub mod panels {
+    /// The host list.
+    pub const HOSTS: &str = "hosts";
+    /// Add and edit form.
+    pub const EDIT: &str = "edit";
+    /// Review of a change.
+    pub const DIFF: &str = "diff";
+    /// Key generation form.
+    pub const KEY: &str = "key";
+    /// Reports (check results, agent keys, effective settings).
+    pub const REPORT: &str = "report";
+}
+
+/// The plugin's settings (manifest `[[settings]]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// Where added hosts go.
+    pub managed_file: String,
+    /// Write `IdentitiesOnly yes` for managed hosts with an identity.
+    pub identities_only: bool,
+    /// WSL environments (`distro:user` list).
+    pub wsl: Vec<Environment>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            managed_file: default_managed_file(),
+            identities_only: true,
+            wsl: Vec::new(),
+        }
+    }
+}
+
+/// `~/.ssh/config.d/<dir>.conf` (plugins spec 12.1).
+pub fn default_managed_file() -> String {
+    format!("~/.ssh/config.d/{}.conf", hermitty_brand::DIR_NAME)
+}
+
+/// Fixed facts of this run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paths {
+    /// Main configuration (`~/.ssh/config`).
+    pub main: String,
+    /// Relative include base (`~/.ssh`).
+    pub base: String,
+    /// `known_hosts` used for fingerprints when ssh names none.
+    pub known_hosts: String,
+    /// `-F <file>` passed to every ssh the plugin runs (absolute; tests,
+    /// and set-ups whose configuration is elsewhere). `None`: ssh reads
+    /// its default files.
+    pub ssh_config: Option<String>,
+}
+
+impl Default for Paths {
+    fn default() -> Self {
+        Self {
+            main: "~/.ssh/config".into(),
+            base: "~/.ssh".into(),
+            known_hosts: "~/.ssh/known_hosts".into(),
+            ssh_config: None,
+        }
+    }
+}
+
+/// A question the plugin asked and is waiting for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Intent {
+    ConnectPick(Placement, Option<u64>),
+    Delete(String),
+    Forget { host: String, file: String },
+    Filter,
+    Effective(String),
+}
+
+/// A validated form: alias, options to write (empty values remove), and
+/// metadata.
+pub type Planned = (String, Vec<(String, Vec<String>)>, HostMeta);
+/// Validation messages per form field.
+pub type FieldErrors = BTreeMap<&'static str, String>;
+
+/// One file of a pending change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileChange {
+    /// Path (as the plugin asks the broker for it).
+    pub path: String,
+    /// The bytes it was planned against.
+    pub old: Vec<u8>,
+    /// Whether it existed.
+    pub existed: bool,
+    /// The bytes to write.
+    pub new: Vec<u8>,
+    /// Not the managed file: the user's own.
+    pub hand_edited: bool,
+}
+
+/// A change waiting for the user's review.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    /// Files in write order.
+    pub files: Vec<FileChange>,
+    /// Aliases whose effective settings to compare.
+    pub aliases: Vec<String>,
+    /// Metadata to store with it: (alias, its metadata, old alias).
+    pub meta: Option<(String, HostMeta, Option<String>)>,
+    /// One line describing it.
+    pub summary: String,
+}
+
+/// One configuration source: an environment and what was read from it.
+#[derive(Clone, Debug, Default)]
+pub struct Source {
+    /// Which environment.
+    pub env: Option<Environment>,
+    /// Its graph.
+    pub graph: Graph,
+    /// Its hosts.
+    pub hosts: Vec<HostEntry>,
+}
+
+/// The plugin.
+pub struct App<S: Store> {
+    /// Granted capabilities.
+    pub grants: Grants,
+    /// Settings.
+    pub settings: Settings,
+    /// Paths.
+    pub paths: Paths,
+    /// Askpass availability (seam).
+    pub askpass: AskpassSeam,
+    /// Storage.
+    pub store: S,
+    /// Metadata.
+    pub meta: Meta,
+    /// The native source first, then WSL ones.
+    pub sources: Vec<Source>,
+    /// The list filter.
+    pub filter: String,
+    /// The change under review.
+    pub pending: Option<Change>,
+    /// The last applied change (for undo).
+    pub applied: Option<Change>,
+    /// Last diagnosis per alias.
+    pub diagnoses: BTreeMap<String, Diagnosis>,
+    /// The home directory as ssh sees it, once known (needed because ssh
+    /// and ssh-keygen do not expand `~` in path arguments, and the broker
+    /// passes them as written).
+    pub home: Option<String>,
+    /// `ssh -V`, once known.
+    pub version: Option<Version>,
+    /// What the plugin told the user, newest last (also the plugin log).
+    pub messages: Vec<String>,
+    /// The text of the last report panel (tests read it; the host shows it).
+    pub last_report: String,
+    /// The changed host key offered for removal: (alias, host as ssh names
+    /// it, known_hosts file).
+    pub forget_target: Option<(String, String, String)>,
+    /// Agent sockets found by path (ADR 0104), probed with brokered
+    /// `fs.stat` when the form opens.
+    pub agents_found: Vec<String>,
+    prompts: BTreeMap<u64, Intent>,
+    editing: Option<(String, usize)>,
+}
+
+impl<S: Store> std::fmt::Debug for App<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("App")
+            .field("settings", &self.settings)
+            .field("paths", &self.paths)
+            .finish_non_exhaustive()
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn ok_or_log(messages: &mut Vec<String>, what: &str, r: Result<(), HostError>) {
+    if let Err(e) = r {
+        let m = format!("{what}: {e}");
+        eprintln!("ssh-manager: {m}");
+        messages.push(m);
+    }
+}
+
+/// A settings value as the host sends it (TOML text of the declared
+/// type): strings are unquoted.
+fn toml_string(v: &str) -> Option<String> {
+    let v = v.trim();
+    let inner = v.strip_prefix('"')?.strip_suffix('"')?;
+    (!inner.contains(['"', '\\']) && !inner.chars().any(char::is_control)).then(|| inner.to_owned())
+}
+
+impl<S: Store> App<S> {
+    /// A plugin with these grants and storage.
+    pub fn new(granted: &[String], store: S) -> Self {
+        let meta = store
+            .load(meta::FILE)
+            .map(|b| Meta::parse(&b))
+            .unwrap_or_default();
+        Self {
+            grants: Grants::parse(granted),
+            settings: Settings::default(),
+            paths: Paths::default(),
+            askpass: AskpassSeam::Unavailable,
+            store,
+            meta,
+            sources: Vec::new(),
+            filter: String::new(),
+            pending: None,
+            applied: None,
+            diagnoses: BTreeMap::new(),
+            home: None,
+            version: None,
+            messages: Vec::new(),
+            last_report: String::new(),
+            forget_target: None,
+            agents_found: Vec::new(),
+            prompts: BTreeMap::new(),
+            editing: None,
+        }
+    }
+
+    fn say(&mut self, m: impl Into<String>) {
+        let m = m.into();
+        eprintln!("ssh-manager: {m}");
+        self.messages.push(m);
+        if self.messages.len() > 200 {
+            self.messages.remove(0);
+        }
+    }
+
+    /// Reads the settings from the host (`settings.get-all`); keeps the
+    /// defaults when the host does not serve them yet.
+    pub fn load_settings(&mut self, h: &mut dyn HostApi) {
+        let Ok(kvs) = ui::settings(h) else {
+            return;
+        };
+        for KeyValue { key, value } in kvs {
+            match key.as_str() {
+                "managed_file" => {
+                    if let Some(p) = toml_string(&value) {
+                        if p.starts_with("~/.ssh/") && self.grants.may_write(&p) == Some(true) {
+                            self.settings.managed_file = p;
+                        } else {
+                            self.say(format!(
+                                "managed_file {p} is not a file this plugin may write; using {}",
+                                self.settings.managed_file
+                            ));
+                        }
+                    }
+                }
+                "identities_only" => self.settings.identities_only = value.trim() == "true",
+                "ssh_config_file" => {
+                    if let Some(p) = toml_string(&value).filter(|p| !p.is_empty()) {
+                        let absolute = p.starts_with('/') || p.get(1..2) == Some(":");
+                        if absolute && self.grants.may_read(&p) != Some(false) {
+                            self.paths.main = p.clone();
+                            self.paths.ssh_config = Some(p);
+                        } else {
+                            self.say(format!(
+                                "ssh_config_file {p} must be an absolute path this plugin may read; ignored"
+                            ));
+                        }
+                    }
+                }
+                "wsl_distributions" => {
+                    if let Some(s) = toml_string(&value) {
+                        self.settings.wsl = crate::platform::parse_wsl_setting(&s);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// `guest.activate`.
+    pub fn activate(&mut self, h: &mut dyn HostApi) -> Result<(), String> {
+        self.load_settings(h);
+        self.refresh(h);
+        Ok(())
+    }
+
+    // ---- reading -------------------------------------------------------
+
+    /// Re-reads every source and publishes profiles, palette entries and
+    /// the status segment.
+    pub fn refresh(&mut self, h: &mut dyn HostApi) {
+        let mut envs = vec![Environment::Native];
+        if crate::platform::is_windows() {
+            envs.extend(self.settings.wsl.iter().cloned());
+        }
+        let mut sources = Vec::new();
+        for env in envs {
+            let (main, base, known) = match &env {
+                Environment::Native => (
+                    self.paths.main.clone(),
+                    self.paths.base.clone(),
+                    vec![self.settings.managed_file.clone()],
+                ),
+                other => (other.main_config(), other.base(), Vec::new()),
+            };
+            let graph = include::resolve(h, &self.grants, &include::Options { main, base, known });
+            let hosts = hosts::inventory(&graph);
+            sources.push(Source {
+                env: Some(env),
+                graph,
+                hosts,
+            });
+        }
+        self.sources = sources;
+        self.publish(h);
+    }
+
+    /// The native source.
+    pub fn native(&self) -> Option<&Source> {
+        self.sources.first()
+    }
+
+    /// The first entry of `alias` (native source).
+    pub fn entry(&self, alias: &str) -> Option<&HostEntry> {
+        self.native()?.hosts.iter().find(|e| e.alias == alias)
+    }
+
+    /// Concrete aliases with their source index, first definition only.
+    pub fn aliases(&self) -> Vec<(usize, &HostEntry)> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
+        for (si, s) in self.sources.iter().enumerate() {
+            for e in &s.hosts {
+                if seen.insert((si, e.alias.clone())) {
+                    out.push((si, e));
+                }
+            }
+        }
+        out
+    }
+
+    fn row_id(&self, si: usize, alias: &str) -> String {
+        match self.sources.get(si).and_then(|s| s.env.as_ref()) {
+            Some(Environment::Wsl { distro, .. }) => format!("wsl:{distro}:{alias}"),
+            _ => alias.to_owned(),
+        }
+    }
+
+    fn parse_row_id<'a>(&self, id: &'a str) -> Option<(usize, &'a str)> {
+        if let Some(rest) = id.strip_prefix("wsl:") {
+            let (d, alias) = rest.split_once(':')?;
+            let si = self.sources.iter().position(
+                |s| matches!(&s.env, Some(Environment::Wsl { distro, .. }) if distro == d),
+            )?;
+            return Some((si, alias));
+        }
+        Some((0, id))
+    }
+
+    fn publish(&mut self, h: &mut dyn HostApi) {
+        let mut profiles = Vec::new();
+        let mut entries = Vec::new();
+        let list: Vec<(usize, HostEntry)> = self
+            .aliases()
+            .into_iter()
+            .map(|(si, e)| (si, e.clone()))
+            .collect();
+        for (si, e) in &list {
+            let env = self.sources[*si].env.clone().unwrap_or(Environment::Native);
+            let Ok(argv) = env.connect_argv(&e.alias) else {
+                continue;
+            };
+            let m = self.meta.hosts.get(&e.alias);
+            let mut keywords = vec![e.target()];
+            if let Some(m) = m {
+                keywords.push(m.group.clone());
+                keywords.push(m.env.clone());
+                keywords.extend(m.tags.iter().cloned());
+            }
+            let keywords = ui::clip(&keywords.join(" "), 256);
+            let label = env.label();
+            let name = if label.is_empty() {
+                e.alias.clone()
+            } else {
+                format!("{label}: {}", e.alias)
+            };
+            if name.chars().count() <= limits::PROFILE_NAME
+                && !name.contains('/')
+                && profiles.len() < limits::PROFILES
+            {
+                profiles.push(ui::Profile {
+                    name,
+                    argv,
+                    cwd: None,
+                    env: Vec::new(),
+                    keywords: keywords.clone(),
+                    theme: None,
+                });
+            }
+            let arg = self.row_id(*si, &e.alias);
+            if arg.len() <= limits::ARGUMENT && entries.len() < limits::ENTRIES {
+                entries.push(ui::Entry {
+                    action: "connect".into(),
+                    argument: Some(arg),
+                    title: ui::clip(&format!("SSH: Connect to {}", e.alias), 128),
+                    keywords,
+                });
+            }
+        }
+        let r = ui::set_profiles(h, profiles);
+        ok_or_log(&mut self.messages, "profiles", r);
+        let r = ui::set_entries(h, entries);
+        ok_or_log(&mut self.messages, "palette", r);
+        let n = list.len();
+        let problems = self.problems().len();
+        let r = ui::set_status(
+            h,
+            "summary",
+            Some(ui::Status {
+                text: if problems > 0 {
+                    format!("SSH {n} · {problems} to check")
+                } else {
+                    format!("SSH {n}")
+                },
+                tooltip: Some(format!("{n} SSH hosts")),
+                action: Some("hosts".into()),
+                tone: if problems > 0 {
+                    Tone::Warning
+                } else {
+                    Tone::Normal
+                },
+            }),
+        );
+        ok_or_log(&mut self.messages, "status", r);
+    }
+
+    /// Problems of every source, plus warnings about directives that run
+    /// commands (owner spec 5.7).
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for s in &self.sources {
+            for p in &s.graph.problems {
+                out.push(p.describe());
+            }
+            for (f, l, what) in s.graph.command_directives() {
+                out.push(format!(
+                    "{}:{} runs a command ({what}); check it is yours",
+                    s.graph.files[f].path,
+                    l + 1
+                ));
+            }
+        }
+        out
+    }
+
+    // ---- actions -------------------------------------------------------
+
+    /// `guest.run-action`.
+    pub fn run_action(
+        &mut self,
+        h: &mut dyn HostApi,
+        id: &str,
+        argument: Option<&str>,
+        window: Option<u64>,
+    ) -> Result<(), String> {
+        if self.sources.is_empty() {
+            self.refresh(h);
+        }
+        match (id, argument) {
+            ("connect", Some(arg)) => self.connect(h, arg, Placement::NewTab, window),
+            ("connect", None) => self.pick_and_connect(h, Placement::NewTab, window),
+            ("hosts", _) => self.show_hosts(h),
+            ("add-host", _) => self.show_form(h, None, None),
+            ("new-key", _) => self.show_key_form(h, None),
+            ("agent-keys", _) => self.show_agent(h),
+            ("check", Some(alias)) => self.check(h, alias),
+            ("reload", _) => {
+                self.refresh(h);
+                Ok(())
+            }
+            (other, _) => Err(format!("unknown action {other}")),
+        }
+    }
+
+    /// Opens a pane running `ssh -- <alias>` (or, for a WSL source, `wsl.exe
+    /// -d <distro> -- ssh -- <alias>`).
+    pub fn connect(
+        &mut self,
+        h: &mut dyn HostApi,
+        row: &str,
+        placement: Placement,
+        window: Option<u64>,
+    ) -> Result<(), String> {
+        let (si, alias) = self.parse_row_id(row).ok_or("unknown host")?;
+        let env = self
+            .sources
+            .get(si)
+            .and_then(|s| s.env.clone())
+            .unwrap_or(Environment::Native);
+        let argv = env.connect_argv(alias).map_err(|e| e.0.to_owned())?;
+        let alias = alias.to_owned();
+        match ui::open_pane(
+            h,
+            OpenRequest {
+                profile: None,
+                argv: Some(argv),
+                cwd: None,
+                placement,
+                window,
+            },
+        ) {
+            Ok(_) => {
+                self.meta
+                    .hosts
+                    .entry(alias.clone())
+                    .or_default()
+                    .last_connected = Some(now_secs());
+                self.save_meta();
+                Ok(())
+            }
+            Err(e) => {
+                let m = format!("could not open a pane for {alias}: {e}");
+                self.say(m.clone());
+                Err(m)
+            }
+        }
+    }
+
+    fn pick_and_connect(
+        &mut self,
+        h: &mut dyn HostApi,
+        placement: Placement,
+        window: Option<u64>,
+    ) -> Result<(), String> {
+        let items: Vec<PickItem> = self
+            .aliases()
+            .into_iter()
+            .take(limits::PICK)
+            .map(|(si, e)| PickItem {
+                id: self.row_id(si, &e.alias),
+                title: ui::clip(&e.alias, 128),
+                detail: Some(ui::clip(&e.target(), 128)),
+                keywords: self
+                    .meta
+                    .hosts
+                    .get(&e.alias)
+                    .map(|m| format!("{} {} {}", m.group, m.env, m.tags.join(" ")))
+                    .unwrap_or_default(),
+            })
+            .collect();
+        if items.is_empty() {
+            return self.show_hosts(h);
+        }
+        let id = ui::open_prompt(h, window, Prompt::Pick(items)).map_err(|e| e.to_string())?;
+        self.prompts
+            .insert(id, Intent::ConnectPick(placement, window));
+        Ok(())
+    }
+
+    // ---- the host list -------------------------------------------------
+
+    fn group_of(&self, si: usize, e: &HostEntry) -> String {
+        let src = &self.sources[si];
+        let env = src.env.as_ref().map(Environment::label).unwrap_or_default();
+        let base = match self
+            .meta
+            .hosts
+            .get(&e.alias)
+            .filter(|m| !m.group.is_empty())
+        {
+            Some(m) => m.group.clone(),
+            None => src
+                .graph
+                .files
+                .get(e.file)
+                .map(|f| f.path.clone())
+                .unwrap_or_default(),
+        };
+        ui::clip(
+            &if env.is_empty() {
+                base
+            } else {
+                format!("{env}: {base}")
+            },
+            limits::GROUP,
+        )
+    }
+
+    /// The rows of the host list (bounded by the panel limits).
+    pub fn host_rows(&self) -> Vec<ListRow> {
+        let mut rows = Vec::new();
+        let all = self.aliases();
+        let shown: Vec<_> = all
+            .iter()
+            .filter(|(_, e)| hosts::matches_query(e, self.meta.hosts.get(&e.alias), &self.filter))
+            .collect();
+        let problems = self.problems();
+        let room = limits::ROWS - problems.len().min(100) - 1;
+        for (si, e) in shown.iter().take(room) {
+            let m = self.meta.hosts.get(&e.alias);
+            let mut badges = Vec::new();
+            if let Some(m) = m {
+                if !m.env.is_empty() {
+                    badges.push(m.env.clone());
+                }
+                badges.extend(m.tags.iter().cloned());
+            }
+            if e.conditional {
+                badges.insert(0, "conditional".into());
+            }
+            let badges: Vec<String> = badges
+                .into_iter()
+                .take(limits::BADGES)
+                .map(|b| ui::clip(&b, limits::BADGE))
+                .collect();
+            let src = &self.sources[*si];
+            let file = src
+                .graph
+                .files
+                .get(e.file)
+                .map(|f| f.path.as_str())
+                .unwrap_or("");
+            let mut detail = format!("{} · {}:{}", e.target(), file, e.header + 1);
+            let jumps = e.jump_hosts();
+            if !jumps.is_empty() {
+                detail.push_str(&format!(" · via {}", jumps.join(" → ")));
+            }
+            if let Some(t) = m.and_then(|m| m.last_connected) {
+                detail.push_str(&format!(
+                    " · last {}",
+                    format_age(now_secs().saturating_sub(t))
+                ));
+            }
+            let diag = self.diagnoses.get(&e.alias);
+            let tone = match diag.map(Diagnosis::id) {
+                Some("hostkey.changed" | "hostkey.revoked") => Tone::Error,
+                Some(_) => Tone::Warning,
+                None => Tone::Normal,
+            };
+            if let Some(d) = diag {
+                detail.push_str(&format!(
+                    " · {}",
+                    d.rule.map_or("last check failed", |r| r.title)
+                ));
+            }
+            rows.push(ListRow {
+                id: self.row_id(*si, &e.alias),
+                title: ui::clip(&e.alias, limits::ROW_TITLE),
+                detail: Some(ui::clip(&detail, limits::ROW_DETAIL)),
+                group: Some(self.group_of(*si, e)),
+                badges,
+                tone,
+            });
+        }
+        if shown.len() > room {
+            rows.push(ListRow {
+                id: "!more".into(),
+                title: format!("{} more hosts: refine the filter", shown.len() - room),
+                detail: None,
+                group: Some("…".into()),
+                badges: Vec::new(),
+                tone: Tone::Normal,
+            });
+        }
+        for (i, p) in problems.iter().take(100).enumerate() {
+            rows.push(ListRow {
+                id: format!("!problem:{i}"),
+                title: ui::clip(p, limits::ROW_TITLE),
+                detail: Some(ui::clip(p, limits::ROW_DETAIL)),
+                group: Some("To check".into()),
+                badges: Vec::new(),
+                tone: Tone::Warning,
+            });
+        }
+        rows
+    }
+
+    /// Shows (or refreshes) the host list.
+    pub fn show_hosts(&mut self, h: &mut dyn HostApi) -> Result<(), String> {
+        let rows = self.host_rows();
+        let title = if self.filter.is_empty() {
+            "SSH Hosts".to_owned()
+        } else {
+            format!("SSH Hosts (filter: {})", self.filter)
+        };
+        let actions = vec![
+            Button::new("connect", "Connect", Tone::Accent),
+            Button::new("split", "Connect in split", Tone::Normal),
+            Button::new("edit", "Edit", Tone::Normal),
+            Button::new("duplicate", "Duplicate", Tone::Normal),
+            Button::new("delete", "Delete", Tone::Error),
+            Button::new("check", "Check", Tone::Normal),
+            Button::new("effective", "Effective settings", Tone::Normal),
+        ];
+        let buttons = vec![
+            Button::new("add", "Add host", Tone::Accent),
+            Button::new("filter", "Filter…", Tone::Normal),
+            Button::new("reload", "Reload", Tone::Normal),
+            Button::new("agent", "Agent keys", Tone::Normal),
+            Button::new("key", "New key", Tone::Normal),
+        ];
+        ui::show_list(h, panels::HOSTS, &title, rows, actions, buttons).map_err(|e| e.to_string())
+    }
+
+    // ---- the form ------------------------------------------------------
+
+    fn writable(&self, path: &str) -> bool {
+        self.grants.may_write(path) != Some(false)
+    }
+
+    fn form_fields(
+        &self,
+        e: Option<&HostEntry>,
+        new_alias: Option<String>,
+        values: Option<&FormEvent>,
+        errors: &BTreeMap<&str, String>,
+    ) -> Vec<Field> {
+        let m = e
+            .and_then(|e| self.meta.hosts.get(&e.alias))
+            .cloned()
+            .unwrap_or_default();
+        let from_entry = |k: &str| e.and_then(|e| e.get(k)).unwrap_or("").to_owned();
+        let initial: BTreeMap<&str, String> = [
+            (
+                "alias",
+                new_alias.unwrap_or_else(|| e.map(|e| e.alias.clone()).unwrap_or_default()),
+            ),
+            ("hostname", from_entry("hostname")),
+            ("user", from_entry("user")),
+            ("port", from_entry("port")),
+            ("identity", from_entry("identityfile")),
+            ("jump", from_entry("proxyjump")),
+            (
+                "identities_only",
+                e.map_or(self.settings.identities_only, |e| {
+                    e.get("identitiesonly")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("yes"))
+                })
+                .to_string(),
+            ),
+            ("agent", from_entry("identityagent")),
+            ("group", m.group.clone()),
+            ("tags", m.tags.join(", ")),
+            ("env", m.env.clone()),
+            ("notes", m.notes.clone()),
+        ]
+        .into_iter()
+        .collect();
+        let val = |k: &str| -> String {
+            values
+                .map(|v| v.get(k).to_owned())
+                .unwrap_or_else(|| initial.get(k).cloned().unwrap_or_default())
+        };
+        let mut agent_choices = vec![(String::new(), "ssh's default".to_owned())];
+        for (label, path) in keys::known_agents(crate::platform::is_windows()) {
+            let found = if self.agents_found.iter().any(|p| p == path) {
+                " (found)"
+            } else {
+                ""
+            };
+            agent_choices.push((path.to_owned(), format!("{label}{found}")));
+        }
+        agent_choices.push(("none".into(), "No agent".into()));
+        let current_agent = val("agent");
+        if !current_agent.is_empty() && !agent_choices.iter().any(|(v, _)| *v == current_agent) {
+            agent_choices.push((current_agent.clone(), current_agent.clone()));
+        }
+        let mut env_choices = vec![(String::new(), "None".to_owned())];
+        env_choices.extend(
+            meta::ENVIRONMENTS
+                .iter()
+                .map(|e| ((*e).to_owned(), (*e).to_owned())),
+        );
+        let f = |id: &str, label: &str, help: Option<&str>, kind: FieldKind| Field {
+            id: id.into(),
+            label: label.into(),
+            help: help.map(str::to_owned),
+            value: match kind {
+                FieldKind::Multiline => ui::clip_block(&val(id), limits::MULTILINE),
+                _ => ui::clip(&val(id), limits::VALUE),
+            },
+            kind,
+            error: errors.get(id).cloned(),
+        };
+        vec![
+            f(
+                "alias",
+                "Alias",
+                Some("The name you connect with (Host)."),
+                FieldKind::Text(false),
+            ),
+            f(
+                "hostname",
+                "Host name",
+                Some("Name or address (HostName)."),
+                FieldKind::Text(false),
+            ),
+            f("user", "User", None, FieldKind::Text(false)),
+            f(
+                "port",
+                "Port",
+                Some("Empty for ssh's default (22)."),
+                FieldKind::Text(false),
+            ),
+            f(
+                "identity",
+                "Identity file",
+                Some("Path of the private key (it is never read by this plugin)."),
+                FieldKind::Text(false),
+            ),
+            f(
+                "jump",
+                "Jump hosts",
+                Some("ProxyJump: [user@]host[:port], comma-separated."),
+                FieldKind::Text(false),
+            ),
+            f(
+                "identities_only",
+                "Only offer this key (IdentitiesOnly)",
+                None,
+                FieldKind::Toggle,
+            ),
+            f(
+                "agent",
+                "Agent (IdentityAgent)",
+                None,
+                FieldKind::Choice(agent_choices),
+            ),
+            f(
+                "group",
+                "Group",
+                Some("Kept by this plugin, not in ssh_config."),
+                FieldKind::Text(false),
+            ),
+            f(
+                "tags",
+                "Tags",
+                Some("Comma-separated."),
+                FieldKind::Text(false),
+            ),
+            f("env", "Environment", None, FieldKind::Choice(env_choices)),
+            f("notes", "Notes", None, FieldKind::Multiline),
+        ]
+    }
+
+    /// Probes the known agent sockets by path through the broker
+    /// (`fs.stat`; only paths the plugin may read are asked for).
+    pub fn detect_agents(&mut self, h: &mut dyn HostApi) {
+        self.agents_found = keys::known_agents(crate::platform::is_windows())
+            .into_iter()
+            .map(|(_, p)| p)
+            .filter(|p| self.grants.may_read(p) != Some(false) && h.stat(p).is_ok())
+            .map(str::to_owned)
+            .collect();
+    }
+
+    /// Shows the add/edit form: `alias` = the host to edit (`None`: add);
+    /// `duplicate_of` prefills from another host.
+    pub fn show_form(
+        &mut self,
+        h: &mut dyn HostApi,
+        alias: Option<&str>,
+        duplicate_of: Option<&str>,
+    ) -> Result<(), String> {
+        let (entry, new_alias, title) = match (alias, duplicate_of) {
+            (Some(a), _) => {
+                let e = self.entry(a).cloned().ok_or("unknown host")?;
+                self.editing = Some((e.alias.clone(), e.header));
+                (Some(e), None, format!("Edit {a}"))
+            }
+            (None, Some(d)) => {
+                let e = self.entry(d).cloned().ok_or("unknown host")?;
+                self.editing = None;
+                (Some(e), Some(format!("{d}-copy")), format!("Duplicate {d}"))
+            }
+            (None, None) => {
+                self.editing = None;
+                (None, None, "Add host".to_owned())
+            }
+        };
+        self.detect_agents(h);
+        let mut errors = BTreeMap::new();
+        if let Some(e) = entry.as_ref().filter(|_| alias.is_some()) {
+            let path = &self.sources[0].graph.files[e.file].path;
+            if !self.writable(path) {
+                errors.insert(
+                    "alias",
+                    format!(
+                        "Defined in {path}, which this plugin may not change: only group, tags, environment and notes are saved. Use Duplicate to manage a copy."
+                    ),
+                );
+            }
+        }
+        let fields = self.form_fields(entry.as_ref(), new_alias, None, &errors);
+        ui::show_form(
+            h,
+            panels::EDIT,
+            &title,
+            fields,
+            vec![
+                Button::new("save", "Review and save", Tone::Accent),
+                Button::new("cancel", "Cancel", Tone::Normal),
+            ],
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    /// Validates a submitted form; returns the options to write and the
+    /// errors per field.
+    pub fn validate_form(
+        &self,
+        v: &FormEvent,
+        editing: Option<&str>,
+    ) -> Result<Planned, FieldErrors> {
+        let mut err: BTreeMap<&'static str, String> = BTreeMap::new();
+        let alias = v.get("alias").trim().to_owned();
+        if let Err(e) = crate::alias::validate(&alias) {
+            err.insert("alias", format!("Alias: {}", e.0));
+        } else if editing != Some(alias.as_str())
+            && let Some(other) = self.entry(&alias)
+        {
+            let f = &self.sources[0].graph.files[other.file].path;
+            err.insert(
+                "alias",
+                format!("{alias} is already defined in {f}:{}", other.header + 1),
+            );
+        }
+        let simple = |s: &str| {
+            s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".-_:[]%".contains(c))
+        };
+        let hostname = v.get("hostname").trim().to_owned();
+        if !hostname.is_empty()
+            && (hostname.starts_with('-') || !simple(&hostname) || hostname.len() > 255)
+        {
+            err.insert(
+                "hostname",
+                "Letters, digits, '.', '-', '_', ':' and brackets only.".into(),
+            );
+        }
+        let user = v.get("user").trim().to_owned();
+        if !user.is_empty()
+            && (user.starts_with('-')
+                || user.len() > 64
+                || !user
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-@\\$".contains(c)))
+        {
+            err.insert("user", "Letters, digits, '.', '_', '-', '@' only.".into());
+        }
+        let port = v.get("port").trim().to_owned();
+        if !port.is_empty() && !matches!(port.parse::<u32>(), Ok(1..=65535)) {
+            err.insert("port", "A number from 1 to 65535.".into());
+        }
+        let identity = v.get("identity").trim().to_owned();
+        if !identity.is_empty()
+            && (identity.len() > 1024
+                || identity.contains('"')
+                || identity.chars().any(char::is_control)
+                || identity.starts_with('-'))
+        {
+            err.insert(
+                "identity",
+                "A file path without quotes or control characters.".into(),
+            );
+        }
+        let jump = v.get("jump").trim().to_owned();
+        if !jump.is_empty()
+            && (jump.starts_with('-')
+                || !jump
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "@.:_,[]-".contains(c))
+                || jump
+                    .split(',')
+                    .any(|j| j.trim().starts_with('-') || j.trim().is_empty()))
+        {
+            err.insert("jump", "[user@]host[:port], comma-separated.".into());
+        }
+        let agent = v.get("agent").trim().to_owned();
+        if !agent.is_empty()
+            && (agent.contains('"') || agent.chars().any(char::is_control) || agent.len() > 1024)
+        {
+            err.insert("agent", "A socket or pipe path.".into());
+        }
+        let env = v.get("env").trim().to_owned();
+        if !env.is_empty() && !meta::ENVIRONMENTS.contains(&env.as_str()) {
+            err.insert("env", "prod, stage or lab.".into());
+        }
+        let notes = v.get("notes");
+        if notes.len() > meta::MAX_NOTES {
+            err.insert("notes", format!("At most {} characters.", meta::MAX_NOTES));
+        }
+        if !err.is_empty() {
+            return Err(err);
+        }
+        let ids_only = v.get("identities_only") == "true";
+        let mut opts: Vec<(String, Vec<String>)> = Vec::new();
+        let mut put = |k: &str, val: &str| {
+            opts.push((
+                k.to_owned(),
+                if val.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![val.to_owned()]
+                },
+            ));
+        };
+        put("HostName", &hostname);
+        put("User", &user);
+        put("Port", &port);
+        put("IdentityFile", &identity);
+        put("IdentitiesOnly", if ids_only { "yes" } else { "" });
+        put("IdentityAgent", &agent);
+        put("ProxyJump", &jump);
+        let m = HostMeta {
+            group: v.get("group").trim().chars().take(64).collect(),
+            tags: v
+                .get("tags")
+                .split(',')
+                .filter_map(meta::clean_tag)
+                .take(meta::MAX_TAGS)
+                .collect(),
+            env,
+            notes: notes
+                .chars()
+                .filter(|c| *c == '\n' || !c.is_control())
+                .collect(),
+            last_connected: editing
+                .and_then(|a| self.meta.hosts.get(a))
+                .and_then(|m| m.last_connected),
+        };
+        Ok((alias, opts, m))
+    }
+
+    /// Whether some `Include` of the native graph names `path` (literally
+    /// or by a pattern).
+    fn included(&self, path: &str) -> bool {
+        let Some(src) = self.native() else {
+            return false;
+        };
+        if src.graph.includes(path) {
+            return true;
+        }
+        let target: Vec<&str> = path.split('/').collect();
+        src.graph.files.iter().any(|f| {
+            f.doc.lines.iter().any(|l| match &l.kind {
+                Kind::Include(args) => args.iter().any(|a| {
+                    let p = include::expand(a, &self.paths.base);
+                    let p = crate::glob::normalise(&p).unwrap_or(p);
+                    let parts: Vec<&str> = p.split('/').collect();
+                    parts.len() == target.len()
+                        && parts
+                            .iter()
+                            .zip(&target)
+                            .all(|(g, t)| crate::glob::name_matches(g, t))
+                }),
+                _ => false,
+            })
+        })
+    }
+
+    /// Plans the change for a submitted form.
+    pub fn plan_form(
+        &mut self,
+        v: &FormEvent,
+    ) -> Result<Option<Change>, BTreeMap<&'static str, String>> {
+        let editing = self.editing.clone();
+        let (alias, opts, m) = self.validate_form(v, editing.as_ref().map(|(a, _)| a.as_str()))?;
+        let Some(src) = self.native() else {
+            return Err([("alias", "nothing was read yet".to_owned())].into());
+        };
+        let mut files = Vec::new();
+        let old_alias = editing.as_ref().map(|(a, _)| a.clone());
+        let summary = match &editing {
+            Some((orig, _)) => {
+                let e = self.entry(orig).cloned().ok_or_else(|| {
+                    BTreeMap::from([("alias", "the host is gone; reload".to_owned())])
+                })?;
+                let file = &src.graph.files[e.file];
+                if !self.writable(&file.path) {
+                    // Metadata only.
+                    return Ok(Some(Change {
+                        files: Vec::new(),
+                        aliases: Vec::new(),
+                        meta: Some((orig.clone(), m, None)),
+                        summary: format!("Saved notes for {orig}."),
+                    }));
+                }
+                let mut doc = file.doc.clone();
+                let header = Some(e.header);
+                for (k, vals) in &opts {
+                    let vals: Vec<Vec<String>> = vals.iter().map(|v| vec![v.clone()]).collect();
+                    // Leave untouched what the form did not change.
+                    let current: Vec<Vec<String>> = e
+                        .all(&k.to_ascii_lowercase())
+                        .into_iter()
+                        .map(<[String]>::to_vec)
+                        .collect();
+                    let unchanged = if k == "IdentityFile" {
+                        current.first().map(|c| c.join(" ")) == vals.first().map(|c| c.join(" "))
+                    } else {
+                        current
+                            .iter()
+                            .take(1)
+                            .map(|c| c.join(" "))
+                            .collect::<Vec<_>>()
+                            == vals.iter().map(|c| c.join(" ")).collect::<Vec<_>>()
+                    };
+                    if unchanged {
+                        continue;
+                    }
+                    let mut vals = vals;
+                    if k == "IdentityFile" && current.len() > 1 && !vals.is_empty() {
+                        // Keep the further identity files as they are.
+                        vals.extend(current[1..].iter().cloned());
+                    }
+                    doc.set_option(header, k, &vals)
+                        .map_err(|er| BTreeMap::from([("alias", format!("{k}: {er}"))]))?;
+                }
+                if alias != *orig {
+                    let pats: Vec<String> = e
+                        .patterns
+                        .iter()
+                        .map(|p| if p == orig { alias.clone() } else { p.clone() })
+                        .collect();
+                    doc.set_host_patterns(e.header, &pats)
+                        .map_err(|er| BTreeMap::from([("alias", er.to_string())]))?;
+                }
+                let new = doc.write();
+                if new != file.bytes {
+                    files.push(FileChange {
+                        path: file.path.clone(),
+                        old: file.bytes.clone(),
+                        existed: !file.missing,
+                        new,
+                        hand_edited: file.path != self.settings.managed_file,
+                    });
+                }
+                format!("Edit {orig}")
+            }
+            None => {
+                let managed = self.settings.managed_file.clone();
+                if self.grants.may_write(&managed) != Some(true) {
+                    return Err(BTreeMap::from([(
+                        "alias",
+                        format!("{managed} is not a file this plugin may write"),
+                    )]));
+                }
+                let (old, existed) = match src.graph.index_of(&managed) {
+                    Some(i) => (
+                        src.graph.files[i].bytes.clone(),
+                        !src.graph.files[i].missing,
+                    ),
+                    None => (Vec::new(), false),
+                };
+                let mut doc = Document::parse(&old)
+                    .map_err(|e| BTreeMap::from([("alias", format!("{managed}: {e}"))]))?;
+                if doc.lines.is_empty() {
+                    doc.insert_line(
+                        0,
+                        &format!(
+                            "# Hosts added with the SSH manager of {}. Edit freely; it keeps your changes.",
+                            hermitty_brand::PRODUCT_NAME
+                        ),
+                    );
+                }
+                let opts: Vec<(String, Vec<String>)> =
+                    opts.into_iter().filter(|(_, v)| !v.is_empty()).collect();
+                doc.append_host(std::slice::from_ref(&alias), &opts)
+                    .map_err(|er| BTreeMap::from([("alias", er.to_string())]))?;
+                files.push(FileChange {
+                    path: managed.clone(),
+                    old,
+                    existed,
+                    new: doc.write(),
+                    hand_edited: false,
+                });
+                if !self.included(&managed) {
+                    let main = &src.graph.files[0];
+                    if self.grants.may_write(&main.path) == Some(false) {
+                        return Err(BTreeMap::from([(
+                            "alias",
+                            format!(
+                                "{managed} is not included from {} and this plugin may not add the Include line",
+                                main.path
+                            ),
+                        )]));
+                    }
+                    let mut mdoc = main.doc.clone();
+                    let at = mdoc.top_insert_point();
+                    mdoc.insert_line(at, &format!("Include {managed}"));
+                    files.push(FileChange {
+                        path: main.path.clone(),
+                        old: main.bytes.clone(),
+                        existed: !main.missing,
+                        new: mdoc.write(),
+                        hand_edited: true,
+                    });
+                }
+                format!("Add {alias}")
+            }
+        };
+        Ok(Some(Change {
+            files,
+            aliases: vec![alias.clone()],
+            meta: Some((alias, m, old_alias)),
+            summary,
+        }))
+    }
+
+    /// The review text of a change.
+    pub fn review_text(&self, c: &Change) -> String {
+        let mut s = format!("{}\n\n", c.summary);
+        for f in &c.files {
+            if f.hand_edited {
+                s.push_str(&format!(
+                    "{} is your own file: only the lines below change.\n",
+                    f.path
+                ));
+            }
+            if !f.existed {
+                s.push_str(&format!("{} will be created.\n", f.path));
+            }
+        }
+        s.push('\n');
+        for f in &c.files {
+            s.push_str(&crate::diff::unified(&f.path, &f.old, &f.new));
+            s.push('\n');
+        }
+        s.push_str(
+            "Apply writes these files (each is backed up into the plugin's storage before its first change) and then compares ssh -G before and after.\n",
+        );
+        s
+    }
+
+    fn show_review(&mut self, h: &mut dyn HostApi, c: Change) -> Result<(), String> {
+        let text = self.review_text(&c);
+        self.pending = Some(c);
+        ui::show_text(
+            h,
+            panels::DIFF,
+            "Review changes",
+            &text,
+            vec![
+                Button::new("apply", "Apply", Tone::Accent),
+                Button::new("cancel", "Cancel", Tone::Normal),
+            ],
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    fn save_meta(&mut self) {
+        let b = self.meta.to_bytes();
+        if let Err(e) = self.store.save(meta::FILE, &b) {
+            self.say(format!("could not save the host notes: {e}"));
+        }
+    }
+
+    // ---- applying ------------------------------------------------------
+
+    fn ssh_g(&mut self, h: &mut dyn HostApi, alias: &str) -> Result<Effective, String> {
+        if !self.grants.may_spawn("ssh") {
+            return Err("running ssh is not granted".into());
+        }
+        let cmd = effective::command(alias, self.paths.ssh_config.as_deref())
+            .map_err(|e| e.0.to_owned())?;
+        let out = h.run(&cmd).map_err(|e| e.to_string())?;
+        if out.code == Some(0) {
+            Ok(effective::parse(&out.stdout))
+        } else {
+            let d = classify::classify(&out.stderr);
+            Err(d.report(alias))
+        }
+    }
+
+    fn evaluation_runs_commands(&self) -> bool {
+        self.sources
+            .iter()
+            .any(|s| s.graph.evaluation_runs_commands())
+    }
+
+    /// Applies the pending change. Returns the report shown.
+    pub fn apply(&mut self, h: &mut dyn HostApi) -> Result<String, String> {
+        let c = self.pending.take().ok_or("nothing to apply")?;
+        // 1. Every file must be as it was planned against.
+        for f in &c.files {
+            let current = match h.read(&f.path, crate::config::MAX_BYTES) {
+                Ok(b) => Some(b),
+                Err(e) if e.is_not_found() => None,
+                Err(e) => return Err(format!("{} could not be re-read: {e}", f.path)),
+            };
+            let same = match &current {
+                Some(b) => f.existed && include::digest(b) == include::digest(&f.old),
+                None => !f.existed,
+            };
+            if !same {
+                self.refresh(h);
+                return Err(format!(
+                    "{} changed since it was read. Nothing was written; review the change again.",
+                    f.path
+                ));
+            }
+        }
+        // 2. Effective settings before.
+        let gate = self.evaluation_runs_commands();
+        let mut before = BTreeMap::new();
+        if !gate {
+            for a in &c.aliases {
+                if let Ok(e) = self.ssh_g(h, a) {
+                    before.insert(a.clone(), e);
+                }
+            }
+        }
+        // 3. Backups before the first write of each user file.
+        for f in &c.files {
+            if f.existed && !self.meta.backups.contains_key(&f.path) {
+                let name = format!(
+                    "backups/{}-{}.bak",
+                    now_secs(),
+                    f.path
+                        .chars()
+                        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                        .collect::<String>()
+                        .trim_matches('_')
+                );
+                if let Err(e) = self.store.save(&name, &f.old) {
+                    return Err(format!(
+                        "could not back up {} ({e}); nothing was written",
+                        f.path
+                    ));
+                }
+                self.meta.backups.insert(f.path.clone(), name);
+                self.save_meta();
+            }
+        }
+        // 4. Write, the managed file first so an Include never points at
+        //    a missing file.
+        let mut written = Vec::new();
+        for f in &c.files {
+            if let Err(e) = h.replace(&f.path, &f.new) {
+                let mut m = format!("writing {} failed: {e}.", f.path);
+                if !written.is_empty() {
+                    m.push_str(&format!(" Already written: {}.", written.join(", ")));
+                }
+                if e.is_not_found() {
+                    m.push_str(" Its directory may not exist yet; create it and try again.");
+                }
+                self.refresh(h);
+                return Err(m);
+            }
+            written.push(f.path.clone());
+        }
+        // 5. Metadata.
+        if let Some((alias, m, old)) = &c.meta {
+            if let Some(old) = old {
+                self.meta.rename(old, alias);
+            }
+            let last = self.meta.hosts.get(alias).and_then(|x| x.last_connected);
+            let mut m = m.clone();
+            m.last_connected = m.last_connected.or(last);
+            if m.is_empty() {
+                self.meta.hosts.remove(alias);
+            } else {
+                self.meta.hosts.insert(alias.clone(), m);
+            }
+            self.save_meta();
+        }
+        self.refresh(h);
+        // 6. Effective settings after.
+        let mut report = format!("{} saved.\n\n", c.summary);
+        if c.files.is_empty() {
+            report = format!("{}\n", c.summary);
+        } else if gate {
+            report.push_str(
+                "Effective settings were not compared: your configuration has Match exec, which ssh -G would run. Use Effective settings on the host to run it.\n",
+            );
+        } else {
+            for a in &c.aliases {
+                match self.ssh_g(h, a) {
+                    Ok(after) => {
+                        let b = before.get(a).cloned().unwrap_or_default();
+                        report.push_str(&effective::describe(a, &effective::diff(&b, &after)));
+                    }
+                    Err(why) => {
+                        report.push_str(&format!(
+                            "ssh -G {a} failed after the change; use Undo if this is wrong.\n{why}\n"
+                        ));
+                    }
+                }
+            }
+        }
+        if !c.files.is_empty() {
+            self.applied = Some(c);
+        }
+        Ok(report)
+    }
+
+    /// Reverts the last applied change if the files still hold what it
+    /// wrote.
+    pub fn undo(&mut self, h: &mut dyn HostApi) -> Result<String, String> {
+        let c = self.applied.take().ok_or("nothing to undo")?;
+        let mut rev = Change {
+            files: Vec::new(),
+            aliases: c.aliases.clone(),
+            meta: None,
+            summary: format!("Undo: {}", c.summary),
+        };
+        for f in c.files.iter().rev() {
+            rev.files.push(FileChange {
+                path: f.path.clone(),
+                old: f.new.clone(),
+                existed: true,
+                new: f.old.clone(),
+                hand_edited: f.hand_edited,
+            });
+        }
+        self.pending = Some(rev);
+        self.apply(h)
+    }
+
+    // ---- checks and host keys -----------------------------------------
+
+    /// Tries a batch-mode connection (`ssh -o BatchMode=yes -o
+    /// ConnectTimeout=10 -- <alias> true`; no prompts, nothing accepted)
+    /// and classifies a failure.
+    pub fn check(&mut self, h: &mut dyn HostApi, alias: &str) -> Result<(), String> {
+        crate::alias::validate(alias).map_err(|e| e.0.to_owned())?;
+        if !self.grants.may_spawn("ssh") {
+            return Err("running ssh is not granted".into());
+        }
+        let mut args = Vec::new();
+        if let Some(c) = &self.paths.ssh_config {
+            args.extend(["-F".to_owned(), c.clone()]);
+        }
+        args.extend(
+            [
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=10",
+                "--",
+                alias,
+                "true",
+            ]
+            .map(str::to_owned),
+        );
+        let out = h
+            .run(&Command {
+                program: "ssh".into(),
+                args,
+                timeout_ms: 30_000,
+                ..Command::default()
+            })
+            .map_err(|e| e.to_string())?;
+        if out.code == Some(0) {
+            self.diagnoses.remove(alias);
+            let r = ui::show_text(
+                h,
+                panels::REPORT,
+                &format!("{alias}: reachable"),
+                &format!("{alias}: connected and logged in without prompts.\n"),
+                Vec::new(),
+            );
+            ok_or_log(&mut self.messages, "report", r);
+            self.say(format!("{alias}: reachable"));
+            return Ok(());
+        }
+        let d = if out.timed_out {
+            classify::classify(b"Connection timed out")
+        } else {
+            classify::classify(&out.stderr)
+        };
+        let mut text = d.report(alias);
+        let mut buttons = Vec::new();
+        if d.id() == "hostkey.changed"
+            && let (Some(host), Some((file, line))) = (&d.captures.host, &d.captures.offending)
+        {
+            match h.read(file, 16 << 20) {
+                Ok(b) => match crate::known_hosts::entry_at(&b, *line) {
+                    Some(e) => text.push_str(&format!(
+                        "Fingerprint recorded at line {line}: {}\n",
+                        e.fingerprint()
+                    )),
+                    None => text.push_str("The recorded line could not be read as a key.\n"),
+                },
+                Err(e) => text.push_str(&format!(
+                    "The recorded key could not be read ({e}); compare with ssh-keygen -l -F {host}.\n"
+                )),
+            }
+            text.push_str(&format!(
+                "\nIf the administrator confirms the new key, remove the old one with ssh-keygen -R {host} -f {file} (the button below asks again first). The next connection will then ask you to accept the new key.\n"
+            ));
+            self.prompts
+                .retain(|_, i| !matches!(i, Intent::Forget { .. }));
+            buttons.push(Button::new("forget", "Remove the old key…", Tone::Error));
+            self.forget_target = Some((alias.to_owned(), host.clone(), file.clone()));
+        }
+        let (title, body) = d.notice(alias);
+        let r = ui::notify(h, &title, &body, ui::Urgency::Normal);
+        ok_or_log(&mut self.messages, "notify", r);
+        let r = ui::show_text(h, panels::REPORT, &title, &text, buttons);
+        ok_or_log(&mut self.messages, "report", r);
+        self.say(format!("{alias}: {}", d.id()));
+        self.last_report = text;
+        self.diagnoses.insert(alias.to_owned(), d);
+        Ok(())
+    }
+
+    fn ask_forget(&mut self, h: &mut dyn HostApi) -> Result<(), String> {
+        let (alias, host, file) = self.forget_target.clone().ok_or("nothing to remove")?;
+        let fp = self
+            .diagnoses
+            .get(&alias)
+            .and_then(|d| d.captures.new_fingerprint.clone())
+            .unwrap_or_default();
+        let id = ui::open_prompt(
+            h,
+            None,
+            Prompt::Confirm(ui::ConfirmPrompt {
+                title: format!("Remove the recorded key of {host}?"),
+                detail: format!(
+                    "Only after the server's administrator confirmed the new key {fp}. Runs ssh-keygen -R {host} -f {file}; ssh keeps the old file as {file}.old."
+                ),
+                accept_label: "Remove key".into(),
+                destructive: true,
+            }),
+        )
+        .map_err(|e| e.to_string())?;
+        self.prompts.insert(id, Intent::Forget { host, file });
+        Ok(())
+    }
+
+    /// Removes a host's recorded keys with `ssh-keygen -R` (after the
+    /// user confirmed).
+    pub fn forget(
+        &mut self,
+        h: &mut dyn HostApi,
+        host: &str,
+        file: &str,
+    ) -> Result<String, String> {
+        let cmd = keys::remove_known_host_command(host, file).ok_or("bad host")?;
+        let out = h.run(&cmd).map_err(|e| e.to_string())?;
+        if out.code == Some(0) {
+            self.diagnoses
+                .retain(|_, d| d.captures.host.as_deref() != Some(host));
+            self.forget_target = None;
+            Ok(format!(
+                "The recorded key of {host} was removed from {file}. The next connection asks you to accept the server's key: compare its fingerprint first.\n"
+            ))
+        } else {
+            Err(format!(
+                "ssh-keygen -R failed: {}",
+                classify::sanitise(
+                    String::from_utf8_lossy(&out.stderr)
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                )
+            ))
+        }
+    }
+
+    // ---- effective settings, agent, keys ------------------------------
+
+    fn show_effective(&mut self, h: &mut dyn HostApi, alias: &str) -> Result<(), String> {
+        let text = match self.ssh_g(h, alias) {
+            Ok(e) => {
+                let mut s = format!("ssh -G {alias}\n\n");
+                for (k, vs) in &e {
+                    for v in vs {
+                        s.push_str(&format!("{k} {v}\n"));
+                    }
+                }
+                s
+            }
+            Err(why) => why,
+        };
+        ui::show_text(
+            h,
+            panels::REPORT,
+            &format!("Effective settings: {alias}"),
+            &text,
+            Vec::new(),
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    fn effective_or_ask(&mut self, h: &mut dyn HostApi, alias: &str) -> Result<(), String> {
+        if self.evaluation_runs_commands() {
+            let id = ui::open_prompt(
+                h,
+                None,
+                Prompt::Confirm(ui::ConfirmPrompt {
+                    title: "Run ssh -G?".into(),
+                    detail: "Your configuration has Match exec lines: ssh runs those commands while it computes the effective settings.".into(),
+                    accept_label: "Run ssh -G".into(),
+                    destructive: false,
+                }),
+            )
+            .map_err(|e| e.to_string())?;
+            self.prompts.insert(id, Intent::Effective(alias.to_owned()));
+            Ok(())
+        } else {
+            self.show_effective(h, alias)
+        }
+    }
+
+    /// Lists the agent's keys (`ssh-add -l`; the host gives the program the
+    /// agent only with `agent.sock`).
+    pub fn show_agent(&mut self, h: &mut dyn HostApi) -> Result<(), String> {
+        if !self.grants.may_spawn("ssh-add") {
+            return Err("running ssh-add is not granted".into());
+        }
+        let out = h
+            .run(&keys::list_agent_command())
+            .map_err(|e| e.to_string())?;
+        let text = match keys::agent_state(out.code, &out.stdout, &out.stderr) {
+            keys::AgentState::Keys(ids) => {
+                let mut s = format!("{} keys in the agent:\n\n", ids.len());
+                for i in ids {
+                    s.push_str(&format!(
+                        "{} {} {} ({})\n",
+                        i.bits, i.fingerprint, i.comment, i.key_type
+                    ));
+                }
+                s
+            }
+            keys::AgentState::Empty => "The agent holds no keys.\n".into(),
+            keys::AgentState::NoAgent => {
+                if self.grants.has("agent.sock") {
+                    "No agent is running (or it does not answer).\n".into()
+                } else {
+                    "The agent is not available to this plugin (agent.sock is not granted).\n"
+                        .into()
+                }
+            }
+            keys::AgentState::Error(e) => format!("ssh-add failed: {e}\n"),
+        };
+        self.last_report = text.clone();
+        ui::show_text(h, panels::REPORT, "Agent keys", &text, Vec::new()).map_err(|e| e.to_string())
+    }
+
+    /// Learns the home directory as ssh sees it: from an absolute `-F`
+    /// configuration under `<home>/.ssh/config`, else from `ssh -v -G`
+    /// ("Reading configuration data <home>/.ssh/config") or its
+    /// `userknownhostsfile` default.
+    pub fn discover_home(&mut self, h: &mut dyn HostApi) -> Option<String> {
+        if self.home.is_some() {
+            return self.home.clone();
+        }
+        let strip = |p: &str| -> Option<String> {
+            let p = p.trim();
+            for suffix in [
+                "/.ssh/config",
+                "\\.ssh\\config",
+                "/.ssh/known_hosts",
+                "\\.ssh\\known_hosts",
+            ] {
+                if let Some(home) = p.strip_suffix(suffix)
+                    && (home.starts_with('/') || home.get(1..2) == Some(":"))
+                {
+                    return Some(home.to_owned());
+                }
+            }
+            None
+        };
+        if let Some(c) = &self.paths.ssh_config
+            && let Some(home) = strip(c)
+        {
+            self.home = Some(home);
+            return self.home.clone();
+        }
+        if !self.grants.may_spawn("ssh") || self.evaluation_runs_commands() {
+            return None;
+        }
+        let mut cmd = effective::command("localhost", self.paths.ssh_config.as_deref()).ok()?;
+        cmd.args.insert(0, "-v".into());
+        let out = h.run(&cmd).ok()?;
+        let err = String::from_utf8_lossy(&out.stderr);
+        let found = err
+            .lines()
+            .filter_map(|l| l.split_once("Reading configuration data ").map(|(_, p)| p))
+            .find_map(strip)
+            .or_else(|| {
+                effective::parse(&out.stdout)
+                    .get("userknownhostsfile")
+                    .and_then(|v| v.first())
+                    .and_then(|v| v.split_whitespace().next().and_then(strip))
+            });
+        self.home = found;
+        self.home.clone()
+    }
+
+    fn show_key_form(
+        &mut self,
+        h: &mut dyn HostApi,
+        errors: Option<(&FormEvent, BTreeMap<&str, String>)>,
+    ) -> Result<(), String> {
+        let (vals, errs) = match errors {
+            Some((v, e)) => (Some(v), e),
+            None => (None, BTreeMap::new()),
+        };
+        let val = |k: &str, d: &str| vals.map_or_else(|| d.to_owned(), |v| v.get(k).to_owned());
+        let can_ask = self.askpass == AskpassSeam::Available;
+        let f =
+            |id: &str, label: &str, help: Option<String>, kind: FieldKind, value: String| Field {
+                id: id.into(),
+                label: label.into(),
+                help,
+                kind,
+                value: ui::clip(&value, limits::VALUE),
+                error: errs.get(id).cloned(),
+            };
+        let fields = vec![
+            f(
+                "type",
+                "Type",
+                Some("FIDO types need a security key and a recent OpenSSH.".into()),
+                FieldKind::Choice(vec![
+                    ("ed25519".into(), "Ed25519 (recommended)".into()),
+                    (
+                        "ed25519-sk".into(),
+                        "Ed25519 on a security key (FIDO2)".into(),
+                    ),
+                    ("ecdsa-sk".into(), "ECDSA on a security key (FIDO2)".into()),
+                ]),
+                val("type", "ed25519"),
+            ),
+            f(
+                "name",
+                "Name",
+                Some("The key is saved as ~/.ssh/id_<type>_<name>.".into()),
+                FieldKind::Text(false),
+                val("name", ""),
+            ),
+            f(
+                "comment",
+                "Comment",
+                None,
+                FieldKind::Text(false),
+                val("comment", ""),
+            ),
+            f(
+                "passphrase",
+                "Protect with a passphrase",
+                Some(if can_ask {
+                    "Asked by a dialog; it goes straight to ssh-keygen and is never stored.".into()
+                } else {
+                    "Not available yet: this needs the host's passphrase dialog. Use ssh-keygen in a terminal for a protected key.".into()
+                }),
+                FieldKind::Toggle,
+                val("passphrase", if can_ask { "true" } else { "false" }),
+            ),
+            f(
+                "resident",
+                "FIDO: store on the security key",
+                None,
+                FieldKind::Toggle,
+                val("resident", "false"),
+            ),
+            f(
+                "verify",
+                "FIDO: require the PIN",
+                None,
+                FieldKind::Toggle,
+                val("verify", "false"),
+            ),
+        ];
+        ui::show_form(
+            h,
+            panels::KEY,
+            "New SSH key",
+            fields,
+            vec![
+                Button::new("generate", "Generate", Tone::Accent),
+                Button::new("cancel", "Cancel", Tone::Normal),
+            ],
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    /// Generates a key from the key form. Returns the report.
+    pub fn generate_key(
+        &mut self,
+        h: &mut dyn HostApi,
+        v: &FormEvent,
+    ) -> Result<String, BTreeMap<&'static str, String>> {
+        let one = |k: &'static str, m: String| BTreeMap::from([(k, m)]);
+        let kind =
+            KeyType::parse(v.get("type")).ok_or_else(|| one("type", "Choose a type.".into()))?;
+        let spec = KeySpec {
+            kind,
+            name: v.get("name").trim().to_owned(),
+            comment: v.get("comment").trim().to_owned(),
+            passphrase: v.get("passphrase") == "true",
+            resident: v.get("resident") == "true",
+            verify_required: v.get("verify") == "true",
+        };
+        if !self.grants.may_spawn("ssh-keygen") {
+            return Err(one("name", "Running ssh-keygen is not granted.".into()));
+        }
+        if spec.kind.is_sk() && self.version.is_none() {
+            let out = h.run(&keys::version_command()).ok();
+            self.version = out.and_then(|o| Version::parse(&String::from_utf8_lossy(&o.stderr)));
+        }
+        let mut cmd = keys::generate_command(&spec, self.askpass, self.version).map_err(|e| {
+            let field = match e {
+                keys::KeyError::NoAskpass => "passphrase",
+                keys::KeyError::TooOld(_) => "type",
+                keys::KeyError::Invalid(_) => "name",
+            };
+            one(field, e.to_string())
+        })?;
+        let tilde = spec.path();
+        if self.grants.may_write(&tilde) == Some(false) {
+            return Err(one(
+                "name",
+                format!("{tilde} is not a file this plugin may create."),
+            ));
+        }
+        // Existence: fs.stat needs a read grant, which private keys never
+        // get; when it is denied, ssh-keygen itself refuses to overwrite
+        // (it asks on standard input, which is empty, and exits).
+        if h.stat(&tilde).is_ok() {
+            return Err(one("name", format!("{tilde} already exists.")));
+        }
+        let Some(home) = self.discover_home(h) else {
+            return Err(one(
+                "name",
+                "The home directory is not known yet (ssh and ssh-keygen need absolute paths)."
+                    .into(),
+            ));
+        };
+        let abs = format!("{home}/{}", tilde.trim_start_matches("~/"));
+        for a in &mut cmd.args {
+            if *a == tilde {
+                *a = abs.clone();
+            }
+        }
+        let out = h.run(&cmd).map_err(|e| one("name", e.to_string()))?;
+        if out.code != Some(0) {
+            if String::from_utf8_lossy(&out.stderr).contains("already exists") {
+                return Err(one("name", format!("{tilde} already exists.")));
+            }
+            let d = classify::classify(&out.stderr);
+            let first = classify::sanitise(
+                String::from_utf8_lossy(&out.stderr)
+                    .lines()
+                    .next()
+                    .unwrap_or(""),
+            );
+            return Err(one(
+                "name",
+                format!(
+                    "ssh-keygen failed: {}",
+                    d.rule.map_or(first, |r| r.title.to_owned())
+                ),
+            ));
+        }
+        let fp = h
+            .run(&keys::fingerprint_command(&format!("{abs}.pub")))
+            .ok()
+            .map(|o| keys::parse_identities(&o.stdout))
+            .and_then(|v| v.into_iter().next());
+        let mut s = format!("Created {tilde} and {tilde}.pub.\n");
+        if let Some(i) = fp {
+            s.push_str(&format!(
+                "Fingerprint: {} ({})\n",
+                i.fingerprint, i.key_type
+            ));
+        }
+        s.push_str("Use it for a host by setting its identity file to this path.\n");
+        Ok(s)
+    }
+
+    // ---- UI events -----------------------------------------------------
+
+    /// `guest.on-ui`.
+    pub fn on_ui(&mut self, h: &mut dyn HostApi, ev: UiEvent) -> Result<(), String> {
+        match ev {
+            UiEvent::Row(r) if r.panel == panels::HOSTS => {
+                if r.row.starts_with('!') {
+                    if let Some(i) = r
+                        .row
+                        .strip_prefix("!problem:")
+                        .and_then(|i| i.parse::<usize>().ok())
+                        && let Some(p) = self.problems().get(i).cloned()
+                    {
+                        return ui::show_text(h, panels::REPORT, "To check", &p, Vec::new())
+                            .map_err(|e| e.to_string());
+                    }
+                    return Ok(());
+                }
+                let (si, alias) = self.parse_row_id(&r.row).ok_or("unknown host")?;
+                let alias = alias.to_owned();
+                let native = si == 0;
+                match r.action.as_str() {
+                    "" | "connect" => self.connect(h, &r.row, Placement::NewTab, None),
+                    "split" => self.connect(h, &r.row, Placement::SplitRight, None),
+                    "edit" if native => self.show_form(h, Some(&alias), None),
+                    "duplicate" if native => self.show_form(h, None, Some(&alias)),
+                    "delete" if native => self.ask_delete(h, &alias),
+                    "check" if native => self.check(h, &alias),
+                    "effective" if native => self.effective_or_ask(h, &alias),
+                    _ => Err("not available for this host".into()),
+                }
+            }
+            UiEvent::Button(p, b) if p == panels::HOSTS => match b.as_str() {
+                "add" => self.show_form(h, None, None),
+                "reload" => {
+                    self.refresh(h);
+                    self.show_hosts(h)
+                }
+                "filter" => {
+                    let id = ui::open_prompt(
+                        h,
+                        None,
+                        Prompt::Text(ui::TextPrompt {
+                            label: "Filter hosts (name, address, group, tag)".into(),
+                            initial: self.filter.clone(),
+                            secret: false,
+                        }),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    self.prompts.insert(id, Intent::Filter);
+                    Ok(())
+                }
+                "agent" => self.show_agent(h),
+                "key" => self.show_key_form(h, None),
+                _ => Ok(()),
+            },
+            UiEvent::Submitted(f) if f.panel == panels::EDIT => {
+                if f.button != "save" {
+                    return ui::close_panel(h, panels::EDIT).map_err(|e| e.to_string());
+                }
+                match self.plan_form(&f) {
+                    Ok(Some(c)) if c.files.is_empty() => {
+                        if let Some((alias, m, _)) = c.meta.clone() {
+                            if m.is_empty() {
+                                self.meta.hosts.remove(&alias);
+                            } else {
+                                self.meta.hosts.insert(alias, m);
+                            }
+                            self.save_meta();
+                        }
+                        let r = ui::close_panel(h, panels::EDIT);
+                        ok_or_log(&mut self.messages, "close", r);
+                        self.publish(h);
+                        self.show_hosts(h)
+                    }
+                    Ok(Some(c)) => {
+                        let r = ui::close_panel(h, panels::EDIT);
+                        ok_or_log(&mut self.messages, "close", r);
+                        self.show_review(h, c)
+                    }
+                    Ok(None) => Ok(()),
+                    Err(errors) => {
+                        let entry = self
+                            .editing
+                            .as_ref()
+                            .and_then(|(a, _)| self.entry(a))
+                            .cloned();
+                        let fields = self.form_fields(entry.as_ref(), None, Some(&f), &errors);
+                        ui::show_form(
+                            h,
+                            panels::EDIT,
+                            "Fix the marked fields",
+                            fields,
+                            vec![
+                                Button::new("save", "Review and save", Tone::Accent),
+                                Button::new("cancel", "Cancel", Tone::Normal),
+                            ],
+                        )
+                        .map_err(|e| e.to_string())
+                    }
+                }
+            }
+            UiEvent::Button(p, b) if p == panels::EDIT || p == panels::KEY => {
+                let _ = b;
+                ui::close_panel(h, &p).map_err(|e| e.to_string())
+            }
+            UiEvent::Button(p, b) if p == panels::DIFF => match b.as_str() {
+                "apply" => {
+                    let (title, text, buttons) = match self.apply(h) {
+                        Ok(r) => ("Saved", r, vec![Button::new("undo", "Undo", Tone::Normal)]),
+                        Err(e) => ("Not saved", e, Vec::new()),
+                    };
+                    self.last_report = text.clone();
+                    let r = ui::show_text(h, panels::DIFF, title, &text, buttons);
+                    ok_or_log(&mut self.messages, "report", r);
+                    if self.applied.is_some() {
+                        let r = self.show_hosts(h);
+                        if let Err(e) = r {
+                            self.say(e);
+                        }
+                    }
+                    Ok(())
+                }
+                "undo" => {
+                    let (title, text) = match self.undo(h) {
+                        Ok(r) => ("Undone", r),
+                        Err(e) => ("Not undone", e),
+                    };
+                    self.last_report = text.clone();
+                    ui::show_text(h, panels::DIFF, title, &text, Vec::new())
+                        .map_err(|e| e.to_string())
+                }
+                _ => {
+                    self.pending = None;
+                    ui::close_panel(h, panels::DIFF).map_err(|e| e.to_string())
+                }
+            },
+            UiEvent::Submitted(f) if f.panel == panels::KEY => {
+                if f.button != "generate" {
+                    return ui::close_panel(h, panels::KEY).map_err(|e| e.to_string());
+                }
+                match self.generate_key(h, &f) {
+                    Ok(report) => {
+                        self.last_report = report.clone();
+                        let r = ui::close_panel(h, panels::KEY);
+                        ok_or_log(&mut self.messages, "close", r);
+                        ui::show_text(h, panels::REPORT, "New SSH key", &report, Vec::new())
+                            .map_err(|e| e.to_string())
+                    }
+                    Err(errs) => self.show_key_form(h, Some((&f, errs))),
+                }
+            }
+            UiEvent::Button(p, b) if p == panels::REPORT && b == "forget" => self.ask_forget(h),
+            UiEvent::Confirmed(id, yes) => {
+                let Some(intent) = self.prompts.remove(&id) else {
+                    return Ok(());
+                };
+                if !yes {
+                    return Ok(());
+                }
+                match intent {
+                    Intent::Delete(alias) => {
+                        let c = self.plan_delete(&alias)?;
+                        self.show_review(h, c)
+                    }
+                    Intent::Forget { host, file } => {
+                        let (title, text) = match self.forget(h, &host, &file) {
+                            Ok(t) => ("Key removed", t),
+                            Err(e) => ("Key not removed", e),
+                        };
+                        self.last_report = text.clone();
+                        ui::show_text(h, panels::REPORT, title, &text, Vec::new())
+                            .map_err(|e| e.to_string())
+                    }
+                    Intent::Effective(alias) => self.show_effective(h, &alias),
+                    _ => Ok(()),
+                }
+            }
+            UiEvent::Picked(id, row) => match self.prompts.remove(&id) {
+                Some(Intent::ConnectPick(p, w)) => self.connect(h, &row, p, w),
+                _ => Ok(()),
+            },
+            UiEvent::Text(id, text) => match self.prompts.remove(&id) {
+                Some(Intent::Filter) => {
+                    self.filter = ui::clip(&text, 128);
+                    self.show_hosts(h)
+                }
+                _ => Ok(()),
+            },
+            UiEvent::Cancelled(id) => {
+                self.prompts.remove(&id);
+                Ok(())
+            }
+            UiEvent::PanelClosed(p) => {
+                if p == panels::DIFF {
+                    self.pending = None;
+                }
+                if p == panels::EDIT {
+                    self.editing = None;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn ask_delete(&mut self, h: &mut dyn HostApi, alias: &str) -> Result<(), String> {
+        let e = self.entry(alias).cloned().ok_or("unknown host")?;
+        let path = self.sources[0].graph.files[e.file].path.clone();
+        if !self.writable(&path) {
+            return Err(format!(
+                "{alias} is defined in {path}, which this plugin may not change"
+            ));
+        }
+        let id = ui::open_prompt(
+            h,
+            None,
+            Prompt::Confirm(ui::ConfirmPrompt {
+                title: format!("Delete {alias}?"),
+                detail: format!("Its lines in {path} are removed after you review the change."),
+                accept_label: "Review deletion".into(),
+                destructive: true,
+            }),
+        )
+        .map_err(|e| e.to_string())?;
+        self.prompts.insert(id, Intent::Delete(alias.to_owned()));
+        Ok(())
+    }
+
+    /// Plans removing `alias` (its whole block, or just its pattern when the
+    /// `Host` line names others too).
+    pub fn plan_delete(&self, alias: &str) -> Result<Change, String> {
+        let e = self.entry(alias).cloned().ok_or("unknown host")?;
+        let file = &self.sources[0].graph.files[e.file];
+        let mut doc = file.doc.clone();
+        if e.patterns.len() > 1 {
+            let rest: Vec<String> = e
+                .patterns
+                .iter()
+                .filter(|p| **p != alias)
+                .cloned()
+                .collect();
+            doc.set_host_patterns(e.header, &rest)
+                .map_err(|x| x.to_string())?;
+        } else {
+            doc.remove_block(e.header).map_err(|x| x.to_string())?;
+        }
+        Ok(Change {
+            files: vec![FileChange {
+                path: file.path.clone(),
+                old: file.bytes.clone(),
+                existed: !file.missing,
+                new: doc.write(),
+                hand_edited: file.path != self.settings.managed_file,
+            }],
+            aliases: Vec::new(),
+            meta: None,
+            summary: format!("Delete {alias}"),
+        })
+    }
+}
+
+fn format_age(secs: u64) -> String {
+    match secs {
+        0..=89 => "just now".into(),
+        90..=5399 => format!("{} min ago", secs / 60),
+        5400..=129_599 => format!("{} h ago", secs / 3600),
+        _ => format!("{} days ago", secs / 86_400),
+    }
+}
+
+/// What the problems of a graph say, for tests and logs.
+pub fn describe_problems(p: &[Problem]) -> Vec<String> {
+    p.iter().map(Problem::describe).collect()
+}

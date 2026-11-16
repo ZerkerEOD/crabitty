@@ -1,6 +1,6 @@
 [package]
 name = "hermitty-plugin-ssh-manager"
-description = "Bundled SSH manager (owner spec 5.7; docs/specs/plugins.md section 12.1): a service-tier plugin. The lossless ssh_config model is a library so it is unit- and round-trip-tested on its own; the executable speaks the service RPC."
+description = "Bundled SSH manager (owner spec 5.7; docs/specs/plugins.md section 12.1): a service-tier plugin. The lossless ssh_config model, the include graph, the classifier and the behaviour are a library so they are tested on their own and against the real broker; the executable speaks the service RPC."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,7 +13,20 @@ name = "ssh-manager"
 path = "src/main.rs"
 
 [dependencies]
+hermitty-brand = { version = "0.0.0", path = "../../crates/brand" }
+hermitty-plugin-api = { version = "0.0.0", path = "../../crates/plugin-api" }
 hermitty-plugin-rpc = { version = "0.0.0", path = "../../crates/plugin-rpc" }
+# File digests for the "changed underneath" check and known_hosts
+# fingerprints (SHA256:...). Already in the graph (plugin host, package,
+# registry); MIT OR Apache-2.0.
+sha2 = "0.11.1"
+
+[dev-dependencies]
+# The end-to-end tests launch this plugin through the real supervisor,
+# sandbox launcher and broker (as crates/plugin-host/tests/service_e2e.rs
+# does). Test-only: the plugin binary links none of them.
+hermitty-plugin-host = { version = "0.0.0", path = "../../crates/plugin-host" }
+hermitty-plugin-package = { version = "0.0.0", path = "../../crates/plugin-package" }
 
 [lints]
 workspace = true

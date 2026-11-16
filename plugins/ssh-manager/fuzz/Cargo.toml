@@ -1,0 +1,47 @@
+# cargo-fuzz project for the SSH manager (docs/specs/plugins.md 14.2: the
+# ssh_config parser and editor, the include resolver, the stderr
+# classifier, known_hosts and tool output parsers).
+#
+# Kept out of the repository workspace like crates/plugin-rpc/fuzz: it
+# declares its own workspace, so the root `cargo` commands, `cargo deny`
+# and `just ci` never see libFuzzer. The target body is
+# `hermitty_plugin_ssh_manager::fuzz::input`, which the stable test
+# `tests/hostile.rs` also runs; that test replays `seeds/` and
+# `regressions/` in normal CI.
+#
+#   cargo +nightly fuzz run ssh_config --fuzz-dir plugins/ssh-manager/fuzz -- \
+#       -max_total_time=600 plugins/ssh-manager/fuzz/corpus/ssh_config \
+#       plugins/ssh-manager/fuzz/seeds/ssh_config
+#
+# The first byte of an input selects what the rest feeds (modulo 6:
+# config, classifier, known_hosts, tool output, include graph, diff). A
+# crashing input is minimised (`cargo fuzz tmin`) and committed under
+# `regressions/ssh_config/`.
+
+[package]
+name = "hermitty-plugin-ssh-manager-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
+libfuzzer-sys = "0.4.13"
+hermitty-plugin-ssh-manager = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "ssh_config"
+path = "fuzz_targets/ssh_config.rs"
+test = false
+doc = false
+bench = false
