@@ -186,3 +186,62 @@ fn fs_glyph(v: GlyphVary) -> @location(0) vec4<f32> {
     // Coverage mask tinted with the (premultiplied) text colour.
     return v.color * texel.r;
 }
+
+// --------------------------------------------------------------- images
+
+// Inline images (inline-images spec 8.3). The texture is bound like an
+// atlas page (premultiplied RGBA8, read with textureLoad); sampling is
+// bilinear between texel centres, computed here rather than by the
+// hardware filter so every backend follows soft.rs exactly. The renderer
+// keeps the source rectangle inside the texture, so the clamped loads
+// never leave it.
+
+struct ImageIn {
+    @location(0) rect: vec4<f32>,
+    @location(1) uv: vec4<f32>,
+    @location(2) alpha: f32,
+}
+
+struct ImageVary {
+    @builtin(position) position: vec4<f32>,
+    @location(0) @interpolate(flat, either) rect: vec4<f32>,
+    @location(1) @interpolate(flat, either) uv: vec4<f32>,
+    @location(2) @interpolate(flat, either) alpha: f32,
+}
+
+@vertex
+fn vs_image(@builtin(vertex_index) vi: u32, inst: ImageIn) -> ImageVary {
+    var out: ImageVary;
+    out.position = corner_position(vi, inst.rect);
+    out.rect = inst.rect;
+    out.uv = inst.uv;
+    out.alpha = inst.alpha;
+    return out;
+}
+
+fn image_texel(x: f32, y: f32) -> vec4<f32> {
+    return textureLoad(atlas, vec2<i32>(i32(x), i32(y)), 0);
+}
+
+@fragment
+fn fs_image(v: ImageVary) -> @location(0) vec4<f32> {
+    let p = target_pixel(v.position) - v.rect.xy;
+    if !inside(p, v.rect.zw) || v.uv.z <= 0.0 || v.uv.w <= 0.0 {
+        discard;
+    }
+    // The texels the source rectangle touches.
+    let lo = floor(v.uv.xy);
+    let hi = -floor(-(v.uv.xy + v.uv.zw)) - vec2<f32>(1.0, 1.0);
+    let s = (v.uv.xy + p * v.uv.zw / v.rect.zw) - vec2<f32>(0.5, 0.5);
+    let i0 = floor(s);
+    let f = s - i0;
+    let a = min(max(i0, lo), hi);
+    let b = min(max(i0 + vec2<f32>(1.0, 1.0), lo), hi);
+    let c00 = image_texel(a.x, a.y);
+    let c10 = image_texel(b.x, a.y);
+    let c01 = image_texel(a.x, b.y);
+    let c11 = image_texel(b.x, b.y);
+    let top = c00 + (c10 - c00) * f.x;
+    let bottom = c01 + (c11 - c01) * f.x;
+    return (top + (bottom - top) * f.y) * v.alpha;
+}

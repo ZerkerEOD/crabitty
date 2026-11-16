@@ -31,7 +31,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FUZZ="$ROOT/crates/vt-core/fuzz"
-ALL_TARGETS="parser split terminal osc grid_ops reflow restore input"
+ALL_TARGETS="parser split terminal osc grid_ops reflow restore input graphics"
 STREAM_TARGETS=" parser split terminal osc "
 
 cpu_seconds=14400

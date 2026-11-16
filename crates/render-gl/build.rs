@@ -13,9 +13,10 @@ use std::path::PathBuf;
 use naga::back::glsl;
 use naga::valid::{Capabilities, ValidationFlags, Validator};
 
-const PROGRAMS: [(&str, &str, &str); 2] = [
+const PROGRAMS: [(&str, &str, &str); 3] = [
     ("RECT", "vs_rect", "fs_rect"),
     ("GLYPH", "vs_glyph", "fs_glyph"),
+    ("IMAGE", "vs_image", "fs_image"),
 ];
 
 fn main() {

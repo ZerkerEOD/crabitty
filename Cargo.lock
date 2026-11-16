@@ -1580,6 +1580,7 @@ dependencies = [
  "getrandom 0.2.17",
  "hermitty-brand",
  "hermitty-config",
+ "hermitty-image",
  "hermitty-ipc",
  "hermitty-pty",
  "hermitty-render",
@@ -1604,6 +1605,15 @@ dependencies = [
  "hermitty-plugin-host",
  "hermitty-plugin-package",
  "hermitty-shell-gtk",
+]
+
+[[package]]
+name = "hermitty-image"
+version = "0.0.0"
+dependencies = [
+ "hermitty-vt-core",
+ "miniz_oxide 0.8.9",
+ "png",
 ]
 
 [[package]]

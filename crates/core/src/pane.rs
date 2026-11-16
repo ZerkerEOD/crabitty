@@ -232,6 +232,8 @@ pub struct PaneInput {
     reply_buf: Vec<u8>,
     event_buf: Vec<hermitty_vt_core::Event>,
     seen_output: bool,
+    /// Inline-image decode jobs (`crate::images`).
+    images: crate::images::ImageGlue,
 }
 
 impl std::fmt::Debug for PaneInput {
@@ -261,6 +263,7 @@ impl PaneInput {
                 t.advance(chunk);
                 t.take_replies(&mut self.reply_buf);
                 self.event_buf.extend(t.drain_events());
+                self.images.after_advance(&mut t);
                 if tapped {
                     self.shared.tap.collect(&t)
                 } else {
@@ -268,6 +271,7 @@ impl PaneInput {
                 }
             };
             self.shared.tap.deliver(&lines);
+            self.images.dispatch();
             // Set after parsing, so a frame that sees the flag shows output.
             self.shared.had_output.store(true, Ordering::Release);
             if !self.reply_buf.is_empty() {
@@ -641,6 +645,20 @@ impl Pane {
         let waker: Arc<dyn Waker> = relay.clone();
         let terminal = Arc::new(Mutex::new(terminal));
         let (etx, erx) = mpsc::channel();
+        let images = {
+            let shared = shared.clone();
+            let waker = waker.clone();
+            crate::images::ImageGlue::new(
+                &terminal,
+                &source,
+                Arc::new(move || {
+                    shared.dirty.store(true, Ordering::Release);
+                    if !shared.wake_pending.swap(true, Ordering::AcqRel) {
+                        waker.wake();
+                    }
+                }),
+            )
+        };
         let input = PaneInput {
             terminal: terminal.clone(),
             shared: shared.clone(),
@@ -650,6 +668,7 @@ impl Pane {
             reply_buf: Vec::new(),
             event_buf: Vec::new(),
             seen_output: false,
+            images,
         };
         (
             Self {

@@ -130,9 +130,13 @@ impl Perform for TermState {
     }
 
     fn string_dispatch(&mut self, kind: StringKind, payload: &[u8]) {
-        // SOS, PM and APC are consumed and ignored in Phase 1 (Kitty graphics,
-        // which uses APC, is deferred).
-        let _ = (kind, payload);
+        // APC `G` is the Kitty graphics protocol (inline-images spec);
+        // SOS, PM and every other APC are consumed and ignored.
+        if kind == StringKind::Apc
+            && let Some(body) = payload.strip_prefix(b"G")
+        {
+            self.graphics_apc(body);
+        }
     }
 
     fn vt52_cursor_position(&mut self, line: u8, column: u8) {

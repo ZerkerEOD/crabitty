@@ -61,6 +61,18 @@ pub(crate) struct Anchor {
     pub col: u16,
 }
 
+/// A cell position that may lie in scrollback, carried across a resize
+/// like an [`Anchor`] (image placements, inline-images spec 7.3). `row` is
+/// relative to the top of the active area (negative: scrollback, `-1` the
+/// newest history row). On return `alive` is false when the row no longer
+/// exists (dropped by reflow, truncation or the scrollback caps).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ReflowMark {
+    pub row: i64,
+    pub col: u16,
+    pub alive: bool,
+}
+
 impl Grid {
     /// Interns `style`, returning its id. Deterministic; may trigger a style
     /// collection, which frees ids no cell uses. Ids of live styles never
@@ -575,10 +587,21 @@ impl Grid {
     /// remapped in place (`anchors[0]` is the cursor). Starts a new geometry
     /// epoch and sets full damage.
     pub(crate) fn resize(&mut self, size: Size, anchors: &mut [Anchor]) {
+        self.resize_with_marks(size, anchors, &mut []);
+    }
+
+    /// [`Grid::resize`] that also carries `marks` (positions that may lie in
+    /// scrollback) through the reflow or truncation.
+    pub(crate) fn resize_with_marks(
+        &mut self,
+        size: Size,
+        anchors: &mut [Anchor],
+        marks: &mut [ReflowMark],
+    ) {
         let size = crate::config::clamp_size(size);
         match self.kind {
-            Screen::Primary => self.resize_reflow(size, anchors),
-            Screen::Alternate => self.resize_truncate(size, anchors),
+            Screen::Primary => self.resize_reflow(size, anchors, marks),
+            Screen::Alternate => self.resize_truncate(size, anchors, marks),
         }
         self.size = size;
         self.top = 0;

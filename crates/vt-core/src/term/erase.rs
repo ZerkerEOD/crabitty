@@ -33,10 +33,14 @@ impl TermState {
             2 => {
                 let st = self.erase_style_id();
                 self.grid_mut().erase_rows(0..rows, st, selective);
+                // "The clear screen escape code … should also clear all
+                // images" (inline-images spec 7.2).
+                self.images_clear_visible();
             }
             3 if !selective => {
                 // xterm ctlseqs "Erase Saved Lines": scrollback only.
                 self.grid_mut().clear_history();
+                self.images_clear_history();
                 return;
             }
             _ => return,
@@ -171,8 +175,7 @@ impl TermState {
     pub(super) fn su(&mut self, csi: &Csi<'_>) {
         let n = csi.params.nonzero_or(0, 1);
         let r = self.region();
-        let st = self.erase_style_id();
-        self.grid_mut().scroll_up(r, n, st);
+        self.scroll_up_with_images(r, n);
     }
 
     /// SD (`CSI Pn T` with one parameter, ECMA-48 8.3.113); xterm's
@@ -183,8 +186,7 @@ impl TermState {
         }
         let n = csi.params.nonzero_or(0, 1);
         let r = self.region();
-        let st = self.erase_style_id();
-        self.grid_mut().scroll_down(r, n, st);
+        self.scroll_down_with_images(r, n);
     }
 
     /// SL (`CSI Pn SP @`, ECMA-48 8.3.121): the region's columns move left

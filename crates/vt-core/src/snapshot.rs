@@ -118,7 +118,10 @@ use crate::term::{Charset, CursorShape, Mode, WorkingDirectory};
 
 /// Version of the [`SavedState`] layout. Bumped on any field change; the
 /// daemon refuses to restore a different version.
-pub const SAVED_STATE_VERSION: u32 = 4;
+pub const SAVED_STATE_VERSION: u32 = 5;
+
+/// The previous layout, without images, which still restores (ADR 0133).
+pub const SAVED_STATE_VERSION_NO_IMAGES: u32 = 4;
 
 /// What to include in a save.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -285,6 +288,108 @@ pub struct SavedState {
     pub parser_tail: Vec<u8>,
     /// Parser tail overflow flag.
     pub parser_discarding: bool,
+    /// Inline images (version 5; ADR 0115 sections 0x20 to 0x22).
+    pub images: SavedImages,
+}
+
+/// Inline images: the image table, both screens' placements and a
+/// transmission in assembly (inline-images spec 7.5). Images are listed in
+/// creation order; placements refer to them by index.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SavedImages {
+    /// Section 0x20: stored images.
+    pub images: Vec<SavedImage>,
+    /// Section 0x21: placements of the primary and the alternate screen.
+    pub placements: [Vec<SavedPlacement>; 2],
+    /// Section 0x22: a chunked transmission in assembly.
+    pub upload: Option<SavedUpload>,
+    /// The "last used" clock and the placement sequence counter.
+    pub tick: u64,
+    /// See `tick`.
+    pub seq: u64,
+}
+
+/// What a saved image holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SavedImageData {
+    /// The transmitted bytes (after base64), not decoded yet.
+    Encoded {
+        /// 24, 32 or 100.
+        format: u32,
+        /// zlib-compressed (RGB and RGBA only).
+        zlib: bool,
+        /// The bytes.
+        bytes: Vec<u8>,
+    },
+    /// Decoded premultiplied RGBA, `width * height * 4` bytes.
+    Decoded(Vec<u8>),
+    /// Decoding failed.
+    Failed,
+}
+
+/// One image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedImage {
+    /// Protocol id (0: anonymous).
+    pub id: u32,
+    /// Protocol number (0: none).
+    pub number: u32,
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Pixels or payload.
+    pub data: SavedImageData,
+    /// "Last used" tick.
+    pub last_use: u64,
+}
+
+/// One placement (fields as in [`crate::graphics::PlacementView`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SavedPlacement {
+    /// Index into [`SavedImages::images`].
+    pub image: u32,
+    /// Placement id.
+    pub id: u32,
+    /// Anchor row relative to the top of the active area (negative:
+    /// scrollback).
+    pub row: i64,
+    /// Anchor column.
+    pub col: u16,
+    /// Footprint columns.
+    pub cols: u16,
+    /// Footprint rows.
+    pub rows: u16,
+    /// Rows clipped at the top.
+    pub clip_top: u16,
+    /// Rows clipped at the bottom.
+    pub clip_bottom: u16,
+    /// Drawing rectangle relative to the anchor cell, at `cell`.
+    pub dest: [u32; 4],
+    /// Cell size when placed.
+    pub cell: (u16, u16),
+    /// Source rectangle.
+    pub src: [u32; 4],
+    /// Z-index.
+    pub z: i32,
+    /// Creation sequence number.
+    pub seq: u64,
+}
+
+/// A transmission in assembly: its first chunk's control data and the
+/// bytes so far.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SavedUpload {
+    /// The control data of the first chunk, re-encoded canonically.
+    pub control: Vec<u8>,
+    /// Bytes decoded so far.
+    pub bytes: Vec<u8>,
+    /// Base64 characters carried to the next chunk (at most 3).
+    pub carry: Vec<u8>,
+    /// Padding seen.
+    pub padded: bool,
+    /// The transmission already failed with this response.
+    pub error: Option<String>,
 }
 
 /// Why a saved state was refused. Restore never panics and never trusts a

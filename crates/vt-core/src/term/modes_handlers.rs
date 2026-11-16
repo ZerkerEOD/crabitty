@@ -264,6 +264,7 @@ impl TermState {
             let st = self.erase_style_id();
             let rows = self.rows();
             self.grid_mut().erase_rows(0..rows, st, false);
+            self.images_clear_visible();
         }
         self.set_pos(0, 0);
         self.emit(Event::SizeChanged {
@@ -289,6 +290,7 @@ impl TermState {
             let st = self.erase_style_id();
             let rows = self.rows();
             self.grid_mut().erase_rows(0..rows, st, false);
+            self.images_clear_alternate();
         }
     }
 
@@ -305,6 +307,7 @@ impl TermState {
             let st = self.erase_style_id();
             let rows = self.rows();
             self.grid_mut().erase_rows(0..rows, st, false);
+            self.images_clear_alternate();
         }
         self.switch_screen(Screen::Primary);
         true

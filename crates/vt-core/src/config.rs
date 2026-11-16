@@ -98,6 +98,59 @@ pub struct Limits {
     /// Desktop-notification title plus body cap in bytes (OSC 9, OSC 777).
     /// Default 4096; longer text is truncated at a character boundary.
     pub notification_max_bytes: usize,
+    /// Inline images (Kitty graphics protocol; inline-images spec 9).
+    pub images: ImageLimits,
+}
+
+/// Limits for inline images, per terminal (inline-images spec section 9).
+/// Every overflow is answered with the documented error and never panics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ImageLimits {
+    /// Bytes of one image's payload after base64, chunks assembled.
+    /// Default 64 MiB, range 1 KiB to 256 MiB. Past it the rest of the
+    /// transmission is skipped and answered `EFBIG`.
+    pub max_payload_bytes: usize,
+    /// Width or height in pixels. Default 16 384, range 1 to 32 768.
+    pub max_dimension: u32,
+    /// Width times height. Default 33 554 432 (an 8K frame), range 1 to
+    /// 268 435 456.
+    pub max_pixels: u64,
+    /// Payloads held plus decoded pixels (4 bytes per pixel) for all
+    /// images of this terminal. Default 256 MiB, range 1 MiB to 4 GiB.
+    /// Older images are evicted to make room; an image that cannot fit is
+    /// refused with `ENOSPC`.
+    pub max_memory_bytes: u64,
+    /// Stored images. Default 1024, range 1 to 65 536.
+    pub max_images: u32,
+    /// Placements on both screens. Default 4096, range 1 to 65 536; the
+    /// oldest placement goes when a new one would exceed it.
+    pub max_placements: u32,
+}
+
+impl Default for ImageLimits {
+    fn default() -> Self {
+        Self {
+            max_payload_bytes: 64 << 20,
+            max_dimension: 16_384,
+            max_pixels: 1 << 25,
+            max_memory_bytes: 256 << 20,
+            max_images: 1024,
+            max_placements: 4096,
+        }
+    }
+}
+
+impl ImageLimits {
+    /// Clamps every field into its hard range.
+    pub fn sanitized(mut self) -> Self {
+        self.max_payload_bytes = self.max_payload_bytes.clamp(1 << 10, 256 << 20);
+        self.max_dimension = self.max_dimension.clamp(1, 32_768);
+        self.max_pixels = self.max_pixels.clamp(1, 1 << 28);
+        self.max_memory_bytes = self.max_memory_bytes.clamp(1 << 20, 4 << 30);
+        self.max_images = self.max_images.clamp(1, 65_536);
+        self.max_placements = self.max_placements.clamp(1, 65_536);
+        self
+    }
 }
 
 impl Default for Limits {
@@ -120,6 +173,7 @@ impl Default for Limits {
             clipboard_requests_max: 4,
             cwd_max_bytes: 4096,
             notification_max_bytes: 4096,
+            images: ImageLimits::default(),
         }
     }
 }
@@ -144,6 +198,7 @@ impl Limits {
         self.clipboard_requests_max = self.clipboard_requests_max.min(64);
         self.cwd_max_bytes = self.cwd_max_bytes.clamp(16, 64 << 10);
         self.notification_max_bytes = self.notification_max_bytes.clamp(16, 64 << 10);
+        self.images = self.images.sanitized();
         self
     }
 }

@@ -112,6 +112,10 @@ impl TermState {
         self.last_char = None;
         self.dcs = None;
         self.reply_c1 = false;
+        // "When resetting the terminal, all images that are visible on the
+        // screen must be cleared"; the stored data goes too (inline-images
+        // spec 7.2).
+        self.graphics.reset();
         self.reset_modes_state();
     }
 

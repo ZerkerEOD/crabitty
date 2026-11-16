@@ -231,6 +231,7 @@ pub(super) fn save(state: &TermState, parser: &Parser, options: &SaveOptions) ->
         parser_mode: parser.mode(),
         parser_tail: tail.bytes.to_vec(),
         parser_discarding: tail.discarding,
+        images: super::graphics_save::save_images(&state.graphics),
     }
 }
 
@@ -343,11 +344,19 @@ pub(super) fn restore(
     parser: &mut Parser,
     saved: &SavedState,
 ) -> Result<(), RestoreError> {
-    if saved.version != SAVED_STATE_VERSION {
+    // Version 4 (no images, conformance revision 7) still restores: the
+    // only behaviour revision 8 adds is APC G handling (ADR 0133).
+    let old = saved.version == crate::snapshot::SAVED_STATE_VERSION_NO_IMAGES;
+    if saved.version != SAVED_STATE_VERSION && !old {
         return Err(RestoreError::Version(saved.version));
     }
-    if saved.conformance_rev != crate::CONFORMANCE_REV {
+    let rev_ok = saved.conformance_rev == crate::CONFORMANCE_REV
+        || (old && saved.conformance_rev == crate::CONFORMANCE_REV - 1);
+    if !rev_ok {
         return Err(RestoreError::ConformanceRev(saved.conformance_rev));
+    }
+    if old && saved.images != crate::snapshot::SavedImages::default() {
+        return Err(RestoreError::Value);
     }
     let size = saved.size;
     if !(1..=MAX_COLS).contains(&size.cols) || !(1..=MAX_ROWS).contains(&size.rows) {
@@ -569,8 +578,21 @@ pub(super) fn restore(
             .collect()
     });
 
+    let graphics = super::graphics_save::restore_images(
+        &saved.images,
+        &limits.images,
+        [
+            primary.history_len(),
+            alternate.as_ref().map_or(0, Grid::history_len),
+        ],
+        size.rows,
+        size.cols,
+        alternate.is_some(),
+    )?;
+
     // Every check passed: commit.
     state.config.size = size;
+    state.graphics = graphics;
     state.config.ambiguous_wide = saved.ambiguous_wide;
     state.primary = primary;
     state.alternate = alternate;
@@ -726,6 +748,9 @@ pub(super) fn digest(state: &TermState) -> u64 {
     }
     h.str(&state.title);
     let g = state.grid();
+    let digest_images = state
+        .graphics
+        .has_placements(usize::from(state.active == Screen::Alternate));
     let mut text = String::new();
     for r in 0..size.rows {
         let Some(row) = g.active_row(r) else {
@@ -754,6 +779,11 @@ pub(super) fn digest(state: &TermState) -> u64 {
                 }
             }
         }
+    }
+    // Placements only when some exist, so image-free digests are unchanged
+    // (inline-images spec 7.5).
+    if digest_images {
+        state.digest_images(|b| h.bytes(b));
     }
     h.0
 }

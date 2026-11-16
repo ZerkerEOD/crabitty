@@ -37,6 +37,7 @@
 pub mod config;
 mod engine;
 pub mod event;
+pub mod graphics;
 pub mod grid;
 pub mod input;
 mod null;
@@ -58,4 +59,4 @@ pub use term::{Mode, Terminal};
 /// state: parser or executor behaviour, reflow rules, and the Unicode tables.
 /// The session daemon replays bytes into a client engine only when both sides
 /// report the same value (ADR 0115, resume condition 3).
-pub const CONFORMANCE_REV: u32 = 7;
+pub const CONFORMANCE_REV: u32 = 8;
