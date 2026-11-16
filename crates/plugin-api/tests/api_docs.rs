@@ -2,7 +2,7 @@
 //! files' doc comments (plugins spec 11.3: one page per interface; the WIT
 //! is the source). This test fails when the pages are out of date;
 //! regenerate them with
-//! `UPDATE_API_DOCS=1 cargo test -p hermitty-plugin-api --test api_docs`.
+//! `UPDATE_API_DOCS=1 cargo test -p <this crate> --test api_docs`.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -107,7 +107,7 @@ fn sdk_names(iface: &str) -> (&'static str, &'static str) {
     }
 }
 
-fn page(r: &Resolve, name: &str, id: wit_parser::InterfaceId, version: &str) -> String {
+fn page(r: &Resolve, ns: &str, name: &str, id: wit_parser::InterfaceId, version: &str) -> String {
     let i = &r.interfaces[id];
     let mut out = String::new();
     let (rust, go) = sdk_names(name);
@@ -116,7 +116,7 @@ fn page(r: &Resolve, name: &str, id: wit_parser::InterfaceId, version: &str) -> 
         out,
         "<!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->\n"
     );
-    let _ = writeln!(out, "WIT interface `hermitty:plugin/{name}@{version}`.\n");
+    let _ = writeln!(out, "WIT interface `{ns}:plugin/{name}@{version}`.\n");
     let _ = writeln!(out, "{}\n", doc(&i.docs));
     let _ = writeln!(out, "| SDK | Where |\n|---|---|\n| Rust | {rust} |\n| Go | {go} |\n");
     if !i.types.is_empty() {
@@ -212,13 +212,14 @@ fn generate() -> Vec<(String, String)> {
         .as_ref()
         .map(ToString::to_string)
         .unwrap_or_default();
+    let ns = r.packages[pkg].name.namespace.clone();
     let mut pages = Vec::new();
     let mut index = String::from(
         "# API reference\n\n<!-- Generated from crates/plugin-api/wit by crates/plugin-api/tests/api_docs.rs; do not edit. -->\n\n",
     );
     let _ = writeln!(
         index,
-        "The plugin API is the WIT package `hermitty:plugin@{version}`. One page per interface; every\n\
+        "The plugin API is the WIT package `{ns}:plugin@{version}`. One page per interface; every\n\
          function names the capability it needs in a `Capability:` line (\"none\": every plugin may call\n\
          it). A call without its capability returns `error::denied`. Version `{version}` is a\n\
          pre-release: nothing is promised until 1.0.0 is frozen.\n"
@@ -254,7 +255,7 @@ fn generate() -> Vec<(String, String)> {
             .trim_end_matches('.')
             .to_owned();
         let _ = writeln!(index, "| [`{name}`]({name}.md) | {first}. |");
-        pages.push((format!("{name}.md"), page(&r, name, *id, &version)));
+        pages.push((format!("{name}.md"), page(&r, &ns, name, *id, &version)));
     }
     pages.push(("README.md".into(), index));
     pages
@@ -282,6 +283,6 @@ fn api_reference_is_current() {
     assert!(
         stale.is_empty(),
         "docs/plugins/api is out of date ({stale:?}): run \
-         UPDATE_API_DOCS=1 cargo test -p hermitty-plugin-api --test api_docs"
+         UPDATE_API_DOCS=1 cargo test --test api_docs (in crates/plugin-api)"
     );
 }

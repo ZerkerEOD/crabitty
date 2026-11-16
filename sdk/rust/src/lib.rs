@@ -30,9 +30,9 @@
 //! without it returns [`Error::Denied`]. The raw generated bindings stay
 //! available under [`host`] and [`bindings`].
 //!
-//! Tests: build the component, then drive it from `cargo test` with
-//! `hermitty-plugin-testkit` (the real host with fake panes and UI;
-//! `docs/plugins/testing.md`).
+//! Tests: build the component, then drive it from `cargo test` with the
+//! test kit in `crates/plugin-testkit` (the real host with fake panes and
+//! UI; `docs/plugins/testing.md`).
 //!
 //! The crate also compiles for the build machine's own target, so `cargo
 //! check`, `clippy` and unit tests of pure logic work there; calling a

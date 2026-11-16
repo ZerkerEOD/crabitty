@@ -376,7 +376,7 @@ fn a_changed_frozen_file_is_detected() {
 }
 
 /// Prints the `FROZEN` lines for a directory of `wit-frozen/` (README,
-/// step 3): `cargo test -p hermitty-plugin-api --test wit_stability --
+/// step 3): `cargo test -p <this crate> --test wit_stability --
 /// --nocapture print_digests`.
 #[test]
 fn print_digests() {
