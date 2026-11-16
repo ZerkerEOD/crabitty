@@ -114,6 +114,15 @@ impl ActionRef {
 
     /// Parses and checks the syntax above.
     pub fn parse(s: &str) -> Result<Self, ActionRefError> {
+        check_action(s, &[]).map(|()| Self(s.to_owned()))
+    }
+}
+
+/// Checks the [`ActionRef`] syntax, accepting `extra` built-in ids besides
+/// [`BUILTIN_ACTION_IDS`] (the in-terminal client's own actions,
+/// [`crate::remote::CLIENT_ACTION_IDS`]).
+pub(crate) fn check_action(s: &str, extra: &[&str]) -> Result<(), ActionRefError> {
+    {
         let bad = |why: &str| Err(ActionRefError(format!("invalid action {s:?}: {why}")));
         if s.is_empty() || s.len() > MAX_ACTION_REF_BYTES {
             return bad("must be 1 to 256 bytes");
@@ -136,12 +145,14 @@ impl ActionRef {
             if !id.split('.').all(word) {
                 return bad("a namespaced id is dot-separated words of a-z, 0-9, `_` and `-`");
             }
-        } else if !BUILTIN_ACTION_IDS.contains(&id) {
+        } else if !BUILTIN_ACTION_IDS.contains(&id) && !extra.contains(&id) {
             return bad("not a built-in action");
         }
-        Ok(Self(s.to_owned()))
+        Ok(())
     }
+}
 
+impl ActionRef {
     /// The whole value.
     pub fn as_str(&self) -> &str {
         &self.0

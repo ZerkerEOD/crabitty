@@ -67,6 +67,110 @@ fn corrupt_snapshots_are_ignored_without_panicking() {
     }
 }
 
+/// A configuration that sets every Phase 5 table (remote-sessions spec 21).
+fn phase5_sample() -> Config {
+    parse_str(
+        r##"
+[colors]
+letterbox = "#101010"
+[profile.work]
+persistent = true
+monitor = { activity = true, silence = 300 }
+[session]
+lost_after = "20s"
+[session.host."prod1"]
+remote_command = "~/.local/bin/x"
+read_only = true
+[sessiond]
+output_ring = "8MiB"
+host_tags = ["prod", "eu"]
+[sessiond.limits]
+image_budget = "2GiB"
+[client]
+prefix = "ctrl+a"
+prefix_keys = { "y" = "detach", "d" = "none" }
+caps = { truecolor = false, osc52 = "auto" }
+[notify]
+long_command = "1500ms"
+[[notify.rule]]
+name = "away"
+events = ["command.*"]
+when.any = [{ session_focused = false }, { idle_minutes_gte = 10 }]
+when.none = [{ time_window = { from = "22:00", to = "07:00", days = ["mon"] } }]
+cooldown = "2m"
+at = 1979-05-27T07:32:00Z
+ratio = 0.25
+[[notify.channel]]
+name = "ops"
+kind = "log"
+options = { channel = "#ops" }
+[relay]
+url = "https://relay.example"
+interval = "30s"
+deadline = "90s"
+[tmux]
+adopt = ["*"]
+"##,
+        Layer::User,
+    )
+    .unwrap_or_else(|r| panic!("{:#?}", r.diagnostics))
+    .config
+}
+
+#[test]
+fn phase5_tables_round_trip_through_the_snapshot() {
+    let c = phase5_sample();
+    assert_eq!(c.notify.rule.entries().len(), 1);
+    let bytes = encode_snapshot(9, &c);
+    assert_eq!(decode_snapshot(&bytes, 9), Some(c));
+}
+
+/// The bytes a version 5 build wrote: magic, the header (snapshot version
+/// 5, this schema and build, the fingerprint) and the version 5 body from
+/// `tests/fixtures/snapshot-v5.bin`, which a build at `SNAPSHOT_VERSION`
+/// 5 encoded from `tests/fixtures/snapshot-v5.toml`.
+fn version5_snapshot(fingerprint: u64) -> Vec<u8> {
+    let mut out = hermitty_config::SNAPSHOT_MAGIC.to_vec();
+    let header = (
+        5u32,
+        hermitty_config::SCHEMA_VERSION,
+        env!("CARGO_PKG_VERSION").to_owned(),
+        fingerprint,
+    );
+    out.extend(postcard::to_allocvec(&header).unwrap());
+    out.extend_from_slice(include_bytes!("fixtures/snapshot-v5.bin"));
+    out
+}
+
+#[test]
+fn a_version_5_snapshot_loads_with_the_new_keys_at_their_defaults() {
+    assert_eq!(hermitty_config::SNAPSHOT_VERSION, 6);
+    let want = parse_str(include_str!("fixtures/snapshot-v5.toml"), Layer::User)
+        .unwrap()
+        .config;
+    // The fixture is not trivial: it has profiles, a plugin table, colours.
+    assert_eq!(want.profile.len(), 2);
+    assert_eq!(want.plugin.len(), 1);
+    let migrated = decode_snapshot(&version5_snapshot(11), 11).expect("migrated");
+    assert_eq!(migrated, want);
+    assert_eq!(migrated.session, Default::default());
+    assert_eq!(migrated.colors.letterbox, None);
+    assert!(!migrated.profile["work"].persistent);
+    // Another fingerprint, or a damaged body, is still "no snapshot".
+    assert_eq!(decode_snapshot(&version5_snapshot(11), 12), None);
+    let good = version5_snapshot(3);
+    for cut in 0..good.len() {
+        assert_eq!(decode_snapshot(&good[..cut], 3), None, "cut at {cut}");
+    }
+    for i in 0..good.len() {
+        let mut b = good.clone();
+        b[i] ^= 0x80;
+        if let Some(c) = decode_snapshot(&b, 3) {
+            assert!(validate(&c).is_ok(), "byte {i}");
+        }
+    }
+}
+
 #[test]
 fn snapshot_of_an_invalid_config_is_ignored() {
     let mut c = Config::default();

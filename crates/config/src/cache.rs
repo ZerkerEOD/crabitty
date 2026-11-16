@@ -31,8 +31,11 @@ pub const SNAPSHOT_MAGIC: [u8; 8] = *b"HMTYCF01";
 
 /// Bumped whenever the snapshot encoding changes (independently of the
 /// schema version). 4: `[plugin."<id>"]` tables (plugins spec 9.3). 5:
-/// `[parking]` and `[jobs]` (background-tasks spec 10).
-pub const SNAPSHOT_VERSION: u32 = 5;
+/// `[parking]` and `[jobs]` (background-tasks spec 10). 6: the Phase 5
+/// tables, `colors.letterbox` and the profile keys `persistent` and
+/// `monitor` (remote-sessions spec 21); a version 5 snapshot is migrated
+/// (the `v5` module: the new keys take their defaults).
+pub const SNAPSHOT_VERSION: u32 = 6;
 
 /// Snapshots larger than this are not decoded.
 const MAX_SNAPSHOT_BYTES: usize = 4 << 20;
@@ -77,10 +80,19 @@ pub fn decode_snapshot(bytes: &[u8], sources_fingerprint: u64) -> Option<Config>
     }
     let rest = bytes.strip_prefix(&SNAPSHOT_MAGIC)?;
     let (header, rest) = postcard::take_from_bytes::<Header>(rest).ok()?;
-    if header != Header::current(sources_fingerprint) {
-        return None;
-    }
-    let (config, rest) = postcard::take_from_bytes::<Config>(rest).ok()?;
+    let mut wanted = Header::current(sources_fingerprint);
+    let (config, rest) = if header == wanted {
+        postcard::take_from_bytes::<Config>(rest).ok()?
+    } else {
+        // Any other difference than the snapshot version 5 means "no
+        // snapshot".
+        wanted.snapshot_version = v5::SNAPSHOT_VERSION;
+        if header != wanted {
+            return None;
+        }
+        let (old, rest) = postcard::take_from_bytes::<v5::Config>(rest).ok()?;
+        (old.into(), rest)
+    };
     if !rest.is_empty() || crate::validate(&config).is_err() {
         return None;
     }
@@ -132,6 +144,181 @@ impl Sources {
             file_state(&mut h, t);
         }
         h.0
+    }
+}
+
+/// The snapshot form of version 5 (before Phase 5), decoded and migrated:
+/// the new keys take their defaults. Only `Config`, `Colors` and `Profile`
+/// changed shape; every other section is the same type. Postcard is not
+/// self-describing, so these mirror the version 5 field order exactly.
+mod v5 {
+    use std::collections::BTreeMap;
+
+    use serde::Deserialize;
+
+    use crate::model as m;
+    use crate::{ActionRef, ColorValue};
+
+    pub(super) const SNAPSHOT_VERSION: u32 = 5;
+
+    #[derive(Deserialize)]
+    pub(super) struct Config {
+        version: u32,
+        theme: m::ThemeSetting,
+        default_profile: Option<String>,
+        profile: BTreeMap<String, Profile>,
+        profile_detection: m::ProfileDetection,
+        font: m::Font,
+        colors: Colors,
+        cursor: m::Cursor,
+        window: m::Window,
+        shell: m::Shell,
+        scrollback: m::Scrollback,
+        clipboard: m::Clipboard,
+        mouse: m::Mouse,
+        selection: m::Selection,
+        tabs: m::Tabs,
+        splits: m::Splits,
+        search: m::Search,
+        shell_integration: m::ShellIntegration,
+        notifications: m::Notifications,
+        links: m::Links,
+        instance: m::Instance,
+        parking: m::Parking,
+        jobs: m::Jobs,
+        plugins: m::Plugins,
+        plugin: BTreeMap<String, crate::plugin::PluginTable>,
+        keybinds: BTreeMap<String, ActionRef>,
+    }
+
+    #[derive(Deserialize)]
+    struct Colors {
+        foreground: ColorValue,
+        background: ColorValue,
+        cursor: Option<ColorValue>,
+        cursor_text: Option<ColorValue>,
+        selection_background: ColorValue,
+        selection_foreground: Option<ColorValue>,
+        palette: Vec<ColorValue>,
+        bold_is_bright: bool,
+        accent: Option<ColorValue>,
+        divider: Option<ColorValue>,
+        tab_bar_background: Option<ColorValue>,
+        tab_active_background: Option<ColorValue>,
+        tab_active_foreground: Option<ColorValue>,
+        tab_inactive_foreground: Option<ColorValue>,
+        search_match_background: Option<ColorValue>,
+        search_match_foreground: Option<ColorValue>,
+        search_current_background: Option<ColorValue>,
+        search_current_foreground: Option<ColorValue>,
+    }
+
+    #[derive(Deserialize)]
+    struct Profile {
+        title: Option<String>,
+        hidden: bool,
+        program: Option<String>,
+        args: Option<Vec<String>>,
+        login: Option<bool>,
+        working_directory: Option<String>,
+        env: Option<BTreeMap<String, String>>,
+        term: Option<String>,
+        theme: Option<m::ThemeSetting>,
+        font_family: Option<Vec<String>>,
+        font_size: Option<f32>,
+        opacity: Option<f32>,
+        cursor_shape: Option<m::CursorShape>,
+        scrollback_lines: Option<u32>,
+        shell_integration: Option<bool>,
+    }
+
+    impl From<Colors> for m::Colors {
+        fn from(c: Colors) -> Self {
+            Self {
+                foreground: c.foreground,
+                background: c.background,
+                cursor: c.cursor,
+                cursor_text: c.cursor_text,
+                selection_background: c.selection_background,
+                selection_foreground: c.selection_foreground,
+                palette: c.palette,
+                bold_is_bright: c.bold_is_bright,
+                accent: c.accent,
+                divider: c.divider,
+                tab_bar_background: c.tab_bar_background,
+                tab_active_background: c.tab_active_background,
+                tab_active_foreground: c.tab_active_foreground,
+                tab_inactive_foreground: c.tab_inactive_foreground,
+                search_match_background: c.search_match_background,
+                search_match_foreground: c.search_match_foreground,
+                search_current_background: c.search_current_background,
+                search_current_foreground: c.search_current_foreground,
+                letterbox: None,
+            }
+        }
+    }
+
+    impl From<Profile> for m::Profile {
+        fn from(p: Profile) -> Self {
+            Self {
+                title: p.title,
+                hidden: p.hidden,
+                program: p.program,
+                args: p.args,
+                login: p.login,
+                working_directory: p.working_directory,
+                env: p.env,
+                term: p.term,
+                theme: p.theme,
+                font_family: p.font_family,
+                font_size: p.font_size,
+                opacity: p.opacity,
+                cursor_shape: p.cursor_shape,
+                scrollback_lines: p.scrollback_lines,
+                shell_integration: p.shell_integration,
+                persistent: false,
+                monitor: m::ProfileMonitor::default(),
+            }
+        }
+    }
+
+    impl From<Config> for m::Config {
+        fn from(c: Config) -> Self {
+            Self {
+                version: c.version,
+                theme: c.theme,
+                default_profile: c.default_profile,
+                profile: c.profile.into_iter().map(|(k, p)| (k, p.into())).collect(),
+                profile_detection: c.profile_detection,
+                font: c.font,
+                colors: c.colors.into(),
+                cursor: c.cursor,
+                window: c.window,
+                shell: c.shell,
+                scrollback: c.scrollback,
+                clipboard: c.clipboard,
+                mouse: c.mouse,
+                selection: c.selection,
+                tabs: c.tabs,
+                splits: c.splits,
+                search: c.search,
+                shell_integration: c.shell_integration,
+                notifications: c.notifications,
+                links: c.links,
+                instance: c.instance,
+                parking: c.parking,
+                jobs: c.jobs,
+                plugins: c.plugins,
+                plugin: c.plugin,
+                keybinds: c.keybinds,
+                session: m::Session::default(),
+                sessiond: m::Sessiond::default(),
+                client: m::Client::default(),
+                notify: m::Notify::default(),
+                relay: m::Relay::default(),
+                tmux: m::Tmux::default(),
+            }
+        }
     }
 }
 
@@ -211,6 +398,18 @@ mod tests {
         assert_eq!(decode_snapshot(&with_header(&h, &c), 5), None);
         let mut h = Header::current(5);
         h.snapshot_version = SNAPSHOT_VERSION + 1;
+        assert_eq!(decode_snapshot(&with_header(&h, &c), 5), None);
+        let mut h = Header::current(5);
+        h.snapshot_version = 4;
+        assert_eq!(decode_snapshot(&with_header(&h, &c), 5), None);
+        // A version 6 body behind a version 5 header is not read as
+        // version 5 (it does not decode exactly).
+        let mut h = Header::current(5);
+        h.snapshot_version = 5;
+        assert_eq!(decode_snapshot(&with_header(&h, &c), 5), None);
+        // Version 5 with another fingerprint or schema is not migrated.
+        let mut h = Header::current(6);
+        h.snapshot_version = 5;
         assert_eq!(decode_snapshot(&with_header(&h, &c), 5), None);
         let mut h = Header::current(5);
         h.app_version = "0.0.0-other".into();

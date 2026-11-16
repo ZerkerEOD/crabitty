@@ -12,7 +12,9 @@
 //! untrusted input: every value is range-checked and every file read is
 //! capped. Loading never writes the user's file; the settings screen writes
 //! through the lossless editor in [`edit`] (Phase 3). Profile layers are
-//! resolved by [`profile`].
+//! resolved by [`profile`]. The Phase 5 tables (sessions, the daemon, the
+//! in-terminal client, notification rules, the relay, tmux) are in
+//! [`remote`], their value types in [`units`].
 
 #![forbid(unsafe_code)]
 
@@ -29,7 +31,9 @@ mod load;
 pub mod model;
 pub mod plugin;
 pub mod profile;
+pub mod remote;
 mod scope;
+pub mod units;
 mod validate;
 mod watch;
 

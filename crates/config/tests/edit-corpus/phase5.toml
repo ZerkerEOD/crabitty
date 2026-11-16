@@ -1,0 +1,85 @@
+# Phase 5 tables (remote-sessions spec 21), written the way people do:
+# comments, dotted keys, inline tables, arrays of tables.
+theme = "hermit-crimson"
+
+[colors]
+letterbox = "#141414"   # a little lighter than the background
+
+[profile.work]
+program = "/bin/bash"
+persistent = true
+monitor = { activity = true, silence = 300 }
+
+[session]
+lost_after = "15s"
+subscribe = "visible" # only what I look at
+
+[session.host."prod1"]
+remote_command = "~/.local/bin/myterm"
+read_only = false
+
+[session.host."db.example.com"]
+read_only = true
+
+[sessiond]
+size_policy = "active"
+exit_when_idle = "0s"
+host_tags = ["prod", "eu-west"]
+
+[sessiond.limits]
+sessions = 16
+image_budget = "512MiB"
+
+[client]
+prefix = "ctrl+a"
+status = "top"
+caps.truecolor = true
+caps.osc52 = "auto"
+
+[client.prefix_keys]
+"d" = "none"          # I detach with y
+"y" = "detach"
+"ctrl+left" = "resize_pane:left"
+
+[notify]
+long_command = "30s"
+
+[[notify.rule]]
+name = "Slack when away"
+events = ["command.finished", "session.exited", "plugin:io.example.agents/*"]
+when.any = [{ session_focused = false }, { app_running = false }, { idle_minutes_gte = 10 }]
+when.all = [{ exit_code_ne = 0 }, { host_tag = "prod" }]
+when.none = [{ time_window = { from = "22:00", to = "07:00" } }]
+channels = ["slack-ops"]
+cooldown = "2m"
+include_command = false
+
+[[notify.rule]]
+name = "bell"
+events = ["bell"]
+channels = ["desktop"]
+
+[[notify.channel]]
+name = "slack-ops"
+kind = "slack"
+secret = "slack-ops-webhook"
+rate_limit = "30/h"
+template = "short"
+[notify.channel.options]
+channel = "#ops"
+
+[[notify.trigger]]
+name = "deploy-done"
+regex = 'Deployment (succeeded|failed)'
+panes = { session_name = "deploy*" }
+cooldown = "30s"
+
+[relay]
+url = "https://relay.example"
+interval = "60s"
+deadline = "180s"
+
+[tmux]
+path = "/usr/bin/tmux"
+adopt = ["main", "work"]
+pause_after = "5s"

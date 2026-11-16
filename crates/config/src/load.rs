@@ -668,6 +668,22 @@ fn finish(
     }
     match Config::deserialize(toml::Value::Table(merged)) {
         Ok(mut config) => {
+            // Rules across keys, checked on the merged result because the
+            // keys may come from different layers.
+            if let Some(message) = crate::remote::relay_deadline_error(&config.relay) {
+                diags.insert(
+                    0,
+                    Diagnostic {
+                        severity: Severity::Error,
+                        layer: Layer::Defaults,
+                        file: None,
+                        line: 0,
+                        column: 0,
+                        message,
+                    },
+                );
+                return Err(Rejected { diagnostics: diags });
+            }
             config.version = SCHEMA_VERSION;
             for key in unset {
                 if let Some(slot) = optional_color(&mut config.colors, key) {
