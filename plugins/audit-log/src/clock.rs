@@ -155,7 +155,10 @@ mod tests {
         }
         assert_eq!(parse_yyyymmdd("20260230"), None);
         assert_eq!(parse_yyyymmdd("2026111x"), None);
-        assert_eq!(format_ms(20_773 * DAY_MS + 3_723_000), "2026-11-16 01:02:03Z");
+        assert_eq!(
+            format_ms(20_773 * DAY_MS + 3_723_000),
+            "2026-11-16 01:02:03Z"
+        );
     }
 
     #[test]

@@ -162,7 +162,12 @@ impl Recorder {
             let n = self.unwritten;
             if self
                 .log
-                .gap("write-failed", Some(n), vec![], "records could not be written")
+                .gap(
+                    "write-failed",
+                    Some(n),
+                    vec![],
+                    "records could not be written",
+                )
                 .is_ok()
             {
                 self.unwritten = 0;
@@ -364,7 +369,11 @@ impl Recorder {
         }
         if !self.recordings.contains_key(&pane) {
             let m = self.panes.get(&pane).cloned().unwrap_or_default();
-            let (rows, cols) = if m.rows == 0 { (24, 80) } else { (m.rows, m.cols) };
+            let (rows, cols) = if m.rows == 0 {
+                (24, 80)
+            } else {
+                (m.rows, m.cols)
+            };
             self.start_recording(pane, rows, cols);
         }
         let Some(w) = self.recordings.get_mut(&pane) else {

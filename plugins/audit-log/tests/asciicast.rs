@@ -13,8 +13,8 @@ use hermitty_plugin_audit_log::cast::CastWriter;
 use hermitty_plugin_audit_log::clock::ManualClock;
 use hermitty_plugin_audit_log::keys::KeyState;
 use hermitty_plugin_audit_log::log::{AuditLog, LogConfig};
-use hermitty_plugin_audit_log::redact::Redactor;
 use hermitty_plugin_audit_log::recorder::Recorder;
+use hermitty_plugin_audit_log::redact::Redactor;
 use hermitty_plugin_audit_log::settings::Settings;
 use hermitty_plugin_audit_log::store::{MemStore, Store};
 use hermitty_plugin_audit_log::verify::Options;
@@ -64,9 +64,12 @@ fn writer_output_is_valid_and_line_buffered_redaction_sees_split_secrets() {
     let red = Redactor::builtin();
     let mut w = CastWriter::start(&mut store, "a.cast", 80, 24, 1_700_000_000, 1 << 20).unwrap();
     // A secret printed in three chunks of one line.
-    w.output(&mut store, &red, 0, b"$ export GITHUB_TO").unwrap();
-    w.output(&mut store, &red, 40, b"KEN=ghp_0123456789").unwrap();
-    w.output(&mut store, &red, 80, b"abcdefghijklmnopqrstuvwxyz\r\n").unwrap();
+    w.output(&mut store, &red, 0, b"$ export GITHUB_TO")
+        .unwrap();
+    w.output(&mut store, &red, 40, b"KEN=ghp_0123456789")
+        .unwrap();
+    w.output(&mut store, &red, 80, b"abcdefghijklmnopqrstuvwxyz\r\n")
+        .unwrap();
     // UTF-8 split across chunks.
     let snow = "\u{2603}".as_bytes();
     w.output(&mut store, &red, 100, &[b'a', snow[0]]).unwrap();
@@ -76,7 +79,8 @@ fn writer_output_is_valid_and_line_buffered_redaction_sees_split_secrets() {
     w.output(&mut store, &red, 200, b"$ ").unwrap();
     w.output(&mut store, &red, 2000, b"ls\r\n").unwrap();
     w.resize(&mut store, &red, 2100, 120, 40).unwrap();
-    w.output(&mut store, &red, 2200, &[0xff, 0xfe, b'\n']).unwrap();
+    w.output(&mut store, &red, 2200, &[0xff, 0xfe, b'\n'])
+        .unwrap();
     w.finish(&mut store, &red).unwrap();
     let (out, codes) = validate(&store.read("a.cast").unwrap());
     assert!(!out.contains("ghp_0123"), "{out}");
@@ -93,8 +97,13 @@ fn size_is_bounded_with_a_marker() {
     let max = 64 * 1024;
     let mut w = CastWriter::start(&mut store, "b.cast", 80, 24, 0, max).unwrap();
     for i in 0..2000u64 {
-        w.output(&mut store, &red, i * 10, format!("line {i} {}\n", "x".repeat(60)).as_bytes())
-            .unwrap();
+        w.output(
+            &mut store,
+            &red,
+            i * 10,
+            format!("line {i} {}\n", "x".repeat(60)).as_bytes(),
+        )
+        .unwrap();
     }
     w.finish(&mut store, &red).unwrap();
     let data = store.read("b.cast").unwrap();
@@ -121,7 +130,12 @@ fn recordings_are_per_pane_opt_in_and_logged() {
         recording_max_mb: 1,
         ..Settings::default()
     };
-    let mut r = Recorder::new(log, Box::new(recs.clone()), Box::new(clock.clone()), settings);
+    let mut r = Recorder::new(
+        log,
+        Box::new(recs.clone()),
+        Box::new(clock.clone()),
+        settings,
+    );
     r.start("x", &recovery, &KeyState::Loaded(signer()));
     let pane = |id: u64, profile: &str| {
         Event::PaneOpened(PaneInfo {
@@ -169,6 +183,16 @@ fn recordings_are_per_pane_opt_in_and_logged() {
         .iter()
         .map(|(_, d)| String::from_utf8_lossy(d).into_owned())
         .collect();
-    assert_eq!(log_text.matches("\"kind\":\"recording\",\"event\":\"start\"").count(), 3);
-    assert_eq!(log_text.matches("\"kind\":\"recording\",\"event\":\"stop\"").count(), 3);
+    assert_eq!(
+        log_text
+            .matches("\"kind\":\"recording\",\"event\":\"start\"")
+            .count(),
+        3
+    );
+    assert_eq!(
+        log_text
+            .matches("\"kind\":\"recording\",\"event\":\"stop\"")
+            .count(),
+        3
+    );
 }

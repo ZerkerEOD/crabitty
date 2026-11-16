@@ -75,7 +75,11 @@ fn markers_name_the_rule_never_the_secret() {
     let r = Redactor::builtin();
     let out = r.redact("A_TOKEN=one B_TOKEN=two curl -u u:three https://four:five@x");
     for s in ["one", "two", "three", "five"] {
-        assert!(!out.text.contains(&format!("={s}")) && !out.text.contains(&format!(":{s}")), "{}", out.text);
+        assert!(
+            !out.text.contains(&format!("={s}")) && !out.text.contains(&format!(":{s}")),
+            "{}",
+            out.text
+        );
     }
     assert!(out.text.contains("[REDACTED:env-assignment]"));
     assert_eq!(

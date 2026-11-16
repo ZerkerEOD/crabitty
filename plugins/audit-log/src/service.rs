@@ -128,9 +128,7 @@ impl Filter {
         }
         match self.exit.as_str() {
             "ok" if r.kind != "command" || r.i64("exit") != Some(0) => return false,
-            "failed"
-                if r.kind != "command" || r.i64("exit").is_none_or(|e| e == 0) =>
-            {
+            "failed" if r.kind != "command" || r.i64("exit").is_none_or(|e| e == 0) => {
                 return false;
             }
             _ => {}
@@ -207,7 +205,9 @@ pub fn row(r: &Record) -> ListRow {
             format!(
                 "Gap: {}{}",
                 r.str("reason").unwrap_or("?"),
-                r.u64("count").map(|c| format!(" ({c})")).unwrap_or_default()
+                r.u64("count")
+                    .map(|c| format!(" ({c})"))
+                    .unwrap_or_default()
             )
         }
         "session" => format!("Audit log {}", r.str("event").unwrap_or("?")),
@@ -215,7 +215,9 @@ pub fn row(r: &Record) -> ListRow {
             "Pane {} {}{}",
             r.u64("pane").unwrap_or(0),
             r.str("event").unwrap_or("?"),
-            r.str("profile").map(|p| format!(" ({p})")).unwrap_or_default()
+            r.str("profile")
+                .map(|p| format!(" ({p})"))
+                .unwrap_or_default()
         ),
         "recording" => {
             tone = Tone::Accent;
@@ -344,16 +346,18 @@ impl Service {
             Ok(b) => {
                 let mut r = Reader::new(&b);
                 let ok = r.result_tag().unwrap_or(false);
-                if ok
-                    && let Ok(kv) = wit::decode_key_values(&mut r)
-                {
+                if ok && let Ok(kv) = wit::decode_key_values(&mut r) {
                     return Settings::from_pairs(&kv);
                 }
                 Self::log_line(host, 3, "settings unavailable; using the defaults");
                 Settings::default()
             }
             Err(e) => {
-                Self::log_line(host, 3, &format!("settings unavailable ({e}); using the defaults"));
+                Self::log_line(
+                    host,
+                    3,
+                    &format!("settings unavailable ({e}); using the defaults"),
+                );
                 Settings::default()
             }
         }
@@ -431,7 +435,8 @@ impl Service {
             cfg.segment_max = settings.segment_max_mb << 20;
         }
         cfg.retention_days = settings.retention_days;
-        let store = DirStore::new(self.data.join("log")).map_err(|e| format!("log directory: {e}"))?;
+        let store =
+            DirStore::new(self.data.join("log")).map_err(|e| format!("log directory: {e}"))?;
         let recs = DirStore::new(self.data.join("recordings"))
             .map_err(|e| format!("recordings directory: {e}"))?;
         let (log, recovery) = AuditLog::open(
@@ -441,7 +446,12 @@ impl Service {
             signer,
         )
         .map_err(|e| format!("could not open the log: {e}"))?;
-        let mut rec = Recorder::new(log, Box::new(recs), Box::new(SystemClock::default()), settings);
+        let mut rec = Recorder::new(
+            log,
+            Box::new(recs),
+            Box::new(SystemClock::default()),
+            settings,
+        );
         rec.start(&self.api, &recovery, &key);
         for r in rec.rejected() {
             Self::log_line(
@@ -451,10 +461,8 @@ impl Service {
             );
         }
         self.rec = Some(rec);
-        let bits = wit::kinds::PANES
-            | wit::kinds::COMMANDS
-            | wit::kinds::RECORDING
-            | wit::kinds::SETTINGS;
+        let bits =
+            wit::kinds::PANES | wit::kinds::COMMANDS | wit::kinds::RECORDING | wit::kinds::SETTINGS;
         if let Err(e) = call_result::<(), H>(host, "events.subscribe", &wit::subscribe(bits)) {
             Self::log_line(host, 4, &format!("could not subscribe to events: {e}"));
         }
@@ -744,7 +752,10 @@ impl Service {
     fn ask_file<H: Host>(&mut self, host: &mut H, what: Pending) {
         let (title, name) = match what {
             Pending::Export => ("Export the audit log", "audit-log.jsonl"),
-            Pending::PublicKey => ("Save the audit log's public key", "audit-log-public-key.txt"),
+            Pending::PublicKey => (
+                "Save the audit log's public key",
+                "audit-log-public-key.txt",
+            ),
         };
         match call_result::<u64, H>(host, "ui.choose-file", &wit::choose_file_save(title, name)) {
             Ok(id) => {
@@ -793,11 +804,15 @@ impl Service {
             },
         };
         if !data.is_empty() {
-            if let Err(e) = call_result::<(), H>(host, "files.write", &wit::files_write(handle, &data))
+            if let Err(e) =
+                call_result::<(), H>(host, "files.write", &wit::files_write(handle, &data))
             {
                 let _ = host.call(
                     "ui.notify",
-                    &wit::notify("Audit log", &record::clip(&format!("Could not write: {e}"), 200)),
+                    &wit::notify(
+                        "Audit log",
+                        &record::clip(&format!("Could not write: {e}"), 200),
+                    ),
                 );
                 return;
             }
@@ -930,7 +945,10 @@ mod tests {
         assert_eq!(parse_time("2026-11-16", true), Some(d + clock::DAY_MS));
         assert_eq!(parse_time("2026-11-16 01:02", false), Some(d + 3_720_000));
         assert_eq!(parse_time("2026-11-16 24:00", false), None);
-        assert_eq!(parse_time("2026-11-16 01:02:03Z", false), Some(d + 3_720_000));
+        assert_eq!(
+            parse_time("2026-11-16 01:02:03Z", false),
+            Some(d + 3_720_000)
+        );
         assert_eq!(parse_time("yesterday", false), None);
     }
 }

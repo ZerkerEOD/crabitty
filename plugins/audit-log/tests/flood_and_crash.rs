@@ -92,7 +92,10 @@ fn flood_with_loss_accounting_and_bounded_state() {
     r.end("1.0.0-draft.1").unwrap();
     assert_eq!(r.stats.lost, lost_sent);
     assert_eq!(r.stats.failed, 0);
-    assert!(recs.list().unwrap().is_empty(), "nothing recorded without opt-in");
+    assert!(
+        recs.list().unwrap().is_empty(),
+        "nothing recorded without opt-in"
+    );
     let s = segs(&store);
     let rep = check(&s, &Options::default());
     assert!(rep.ok() && rep.sealed, "{rep}");
@@ -187,7 +190,10 @@ fn torn_writes_at_random_points_recover_and_verify() {
         let rep = check(&segs(&store), &Options::default());
         assert!(rep.ok() && rep.sealed, "round {round}: {rep}");
         if recovery.unclean && !recovery.fresh {
-            assert!(rep.gaps.get("unclean-shutdown").copied().unwrap_or(0) >= 1, "{rep}");
+            assert!(
+                rep.gaps.get("unclean-shutdown").copied().unwrap_or(0) >= 1,
+                "{rep}"
+            );
         }
         if recovery.torn_bytes > 0 {
             assert!(rep.gaps.contains_key("torn-record"), "{rep}");

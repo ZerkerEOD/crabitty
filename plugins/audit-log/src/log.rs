@@ -166,11 +166,9 @@ fn scan_tail(data: &[u8]) -> Tail {
             _ => None,
         }
     });
-    let last = lines.last().and_then(|(_, l)| {
-        record::parse_line(l)
-            .ok()
-            .map(|r| (r, chain::hash(l)))
-    });
+    let last = lines
+        .last()
+        .and_then(|(_, l)| record::parse_line(l).ok().map(|r| (r, chain::hash(l))));
     Tail {
         valid_len,
         last,
@@ -221,10 +219,13 @@ impl AuditLog {
         let Some(last) = segs.last().cloned() else {
             log.store = store;
             rec.fresh = true;
-            log.start_segment(SegmentName {
-                index: 0,
-                day: clock::day_of(now),
-            }, "start")?;
+            log.start_segment(
+                SegmentName {
+                    index: 0,
+                    day: clock::day_of(now),
+                },
+                "start",
+            )?;
             return Ok((log, rec));
         };
         let data = store.read(&last.file())?;
@@ -452,7 +453,10 @@ impl AuditLog {
             self.sync_now()?;
         }
         let day = clock::day_of(now);
-        let size = Record::new(self.next_seq, now, self.head, b).to_line().len() as u64 + 131;
+        let size = Record::new(self.next_seq, now, self.head, b)
+            .to_line()
+            .len() as u64
+            + 131;
         if day != self.seg.day {
             self.rotate("day", day)?;
         } else if self.seg_len > 0 && self.seg_len + size + 400 > self.cfg.segment_max {
@@ -473,7 +477,12 @@ impl AuditLog {
         kinds: Vec<String>,
         detail: &str,
     ) -> io::Result<u64> {
-        self.append(&body::gap(reason, count, kinds, &record::clip(detail, 1024)))
+        self.append(&body::gap(
+            reason,
+            count,
+            kinds,
+            &record::clip(detail, 1024),
+        ))
     }
 
     /// Writes a checkpoint now (and syncs it).
@@ -492,8 +501,7 @@ impl AuditLog {
             && mono.saturating_sub(self.last_checkpoint) >= self.cfg.checkpoint_interval;
         if due_records || due_time {
             self.checkpoint("periodic")?;
-        } else if self.unsynced && mono.saturating_sub(self.last_sync) >= self.cfg.sync_interval
-        {
+        } else if self.unsynced && mono.saturating_sub(self.last_sync) >= self.cfg.sync_interval {
             self.sync_now()?;
         }
         Ok(())
@@ -580,7 +588,10 @@ mod tests {
 
     #[test]
     fn segment_names() {
-        let n = SegmentName { index: 7, day: 20_773 };
+        let n = SegmentName {
+            index: 7,
+            day: 20_773,
+        };
         assert_eq!(n.file(), "seg-0000000007-20261116.jsonl");
         assert_eq!(SegmentName::parse(&n.file()), Some(n));
         assert_eq!(SegmentName::parse("seg-7-20261116.jsonl"), None);
@@ -604,13 +615,8 @@ mod tests {
         log.close().unwrap();
         let n = log.next_seq();
         drop(log);
-        let (log, r) = AuditLog::open(
-            Box::new(store),
-            Box::new(clock),
-            LogConfig::default(),
-            None,
-        )
-        .unwrap();
+        let (log, r) =
+            AuditLog::open(Box::new(store), Box::new(clock), LogConfig::default(), None).unwrap();
         assert!(!r.unclean && !r.fresh && r.torn_bytes == 0);
         assert_eq!(log.next_seq(), n);
     }

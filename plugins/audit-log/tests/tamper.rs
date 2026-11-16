@@ -55,10 +55,14 @@ fn every_single_byte_change_of_a_sealed_log_is_detected() {
         ..Options::default()
     };
     let mut renamed = data.clone();
-    let at = renamed.len() - last.len() + String::from_utf8_lossy(&last).find("checkpoint").unwrap();
+    let at =
+        renamed.len() - last.len() + String::from_utf8_lossy(&last).find("checkpoint").unwrap();
     renamed[at] = b'C';
     let r = check(&[(s[0].0.clone(), renamed.clone())], &Options::default());
-    assert!(r.ok() && !r.sealed && r.unknown_kinds == 1 && r.unsigned_tail > 0, "{r}");
+    assert!(
+        r.ok() && !r.sealed && r.unknown_kinds == 1 && r.unsigned_tail > 0,
+        "{r}"
+    );
     assert!(!check(&[(s[0].0.clone(), renamed)], &opts).ok());
     let mut rng = Rng(0xfeed_beef);
     let mut kinds = std::collections::BTreeMap::new();
@@ -94,7 +98,11 @@ fn modified_record_is_reported_at_the_next_record() {
     ls[5] = edited.into_bytes();
     let r = check(&[(s[0].0.clone(), join(&ls))], &Options::default());
     let b = r.broken.unwrap();
-    assert_eq!((b.kind, b.line, b.seq), (BreakKind::Tampered, 7, Some(6)), "{b:?}");
+    assert_eq!(
+        (b.kind, b.line, b.seq),
+        (BreakKind::Tampered, 7, Some(6)),
+        "{b:?}"
+    );
 }
 
 #[test]
@@ -107,11 +115,8 @@ fn a_record_re_hashed_into_the_chain_still_breaks_the_next_signature() {
     for (i, l) in ls.iter_mut().enumerate() {
         let mut r: Record = record::parse_line(l).unwrap();
         if i == 5 {
-            r.fields
-                .iter_mut()
-                .find(|(n, _)| n == "command")
-                .unwrap()
-                .1 = record::Val::S("innocent".into());
+            r.fields.iter_mut().find(|(n, _)| n == "command").unwrap().1 =
+                record::Val::S("innocent".into());
         }
         if i > 0 {
             r.prev = prev;
@@ -183,10 +188,7 @@ fn truncation_at_the_tail() {
     let s = segs(&store);
     let base = lines(&s[0].1);
     let last = base.last().unwrap();
-    let anchor = (
-        record::parse_line(last).unwrap().seq,
-        chain::hash(last),
-    );
+    let anchor = (record::parse_line(last).unwrap().seq, chain::hash(last));
     let with_anchor = Options {
         anchor: Some(anchor),
         ..Options::default()
@@ -219,7 +221,10 @@ fn truncation_at_the_tail() {
     let b = check(&[(s[0].0.clone(), join(&changed))], &with_anchor)
         .broken
         .unwrap();
-    assert!(matches!(b.kind, BreakKind::Reordered | BreakKind::Tampered), "{b:?}");
+    assert!(
+        matches!(b.kind, BreakKind::Reordered | BreakKind::Tampered),
+        "{b:?}"
+    );
 }
 
 #[test]
@@ -243,7 +248,11 @@ fn removed_segments() {
     let ls = lines(&cut[1].1);
     cut[1].1 = join(&ls[..ls.len() - 3]);
     let b = check(&cut, &Options::default()).broken.unwrap();
-    assert_eq!((b.kind, b.segment.as_str()), (BreakKind::Removed, s[2].0.as_str()), "{b:?}");
+    assert_eq!(
+        (b.kind, b.segment.as_str()),
+        (BreakKind::Removed, s[2].0.as_str()),
+        "{b:?}"
+    );
     // The last segment removed: a valid shorter log, caught by the anchor.
     let last = lines(&s.last().unwrap().1);
     let l = last.last().unwrap();
@@ -263,13 +272,25 @@ fn removed_segments() {
     // An export of the same segments verifies; one missing in the middle
     // does not.
     let export: Vec<u8> = s.iter().flat_map(|(_, d)| d.clone()).collect();
-    let r = verify_segments(&[("export".into(), export)], Mode::Export, &Options::default());
+    let r = verify_segments(
+        &[("export".into(), export)],
+        Mode::Export,
+        &Options::default(),
+    );
     assert!(r.ok(), "{r}");
     let partial: Vec<u8> = s[1..].iter().flat_map(|(_, d)| d.clone()).collect();
-    let r = verify_segments(&[("export".into(), partial)], Mode::Export, &Options::default());
+    let r = verify_segments(
+        &[("export".into(), partial)],
+        Mode::Export,
+        &Options::default(),
+    );
     assert!(r.ok() && r.starts_after.is_some(), "{r}");
     let holed: Vec<u8> = m.iter().flat_map(|(_, d)| d.clone()).collect();
-    let r = verify_segments(&[("export".into(), holed)], Mode::Export, &Options::default());
+    let r = verify_segments(
+        &[("export".into(), holed)],
+        Mode::Export,
+        &Options::default(),
+    );
     assert_eq!(kind(&r), Some(BreakKind::RemovedSegment), "{r}");
 }
 

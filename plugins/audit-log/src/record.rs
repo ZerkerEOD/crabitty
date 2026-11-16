@@ -523,10 +523,7 @@ pub mod body {
 
     /// `gap`.
     pub fn gap(reason: &str, count: Option<u64>, kinds: Vec<String>, detail: &str) -> Body {
-        Body::new(
-            "gap",
-            vec![s(reason), ou(count), Val::L(kinds), s(detail)],
-        )
+        Body::new("gap", vec![s(reason), ou(count), Val::L(kinds), s(detail)])
     }
 
     /// `key`.
@@ -700,7 +697,10 @@ mod tests {
         // Spaces, reordered fields, duplicated keys, extra fields.
         for bad_line in [
             line.replace(",\"t\"", ", \"t\""),
-            line.replace("\"reason\":\"x\",\"count\":null", "\"count\":null,\"reason\":\"x\""),
+            line.replace(
+                "\"reason\":\"x\",\"count\":null",
+                "\"count\":null,\"reason\":\"x\"",
+            ),
             line.replace("}", ",\"seq\":0}"),
             line.replace("}", ",\"extra\":1}"),
             line.replace("\"count\":null", "\"count\":-1"),

@@ -98,7 +98,10 @@ fn seeds() -> Vec<Vec<u8>> {
         sel(2, &dir),
         sel(3, &batch),
         sel(4, &ui),
-        sel(5, b"curl -u a:b https://x:y@h -H 'Authorization: Bearer t' GITHUB_TOKEN=x"),
+        sel(
+            5,
+            b"curl -u a:b https://x:y@h -H 'Authorization: Bearer t' GITHUB_TOKEN=x",
+        ),
     ]
 }
 

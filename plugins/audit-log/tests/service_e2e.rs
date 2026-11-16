@@ -210,7 +210,11 @@ impl Drop for Fixture {
 
 fn send(h: &ServiceHandle, batch: &[Event]) {
     let r = h
-        .call("guest.on-events", &wit::encode_batch(batch), Duration::from_secs(30))
+        .call(
+            "guest.on-events",
+            &wit::encode_batch(batch),
+            Duration::from_secs(30),
+        )
         .unwrap_or_else(|e| panic!("on-events: {e}; log: {}", h.log().tail(20)));
     assert_eq!(r, Response::Returned(Vec::new()));
 }
@@ -317,13 +321,19 @@ fn service_logs_commands_over_rpc_and_the_log_verifies() {
     assert!(contains(&st, "REC 1"), "{}", String::from_utf8_lossy(&st));
 
     // Verify through the UI.
-    assert_eq!(h.run_action("verify", None, ActionContext::default()), Ok(Ok(())));
+    assert_eq!(
+        h.run_action("verify", None, ActionContext::default()),
+        Ok(Ok(()))
+    );
     let report = text_panel(&host);
     assert!(report.starts_with("OK: the chain verifies"), "{report}");
     assert!(report.contains(&chain::hex(&public)), "{report}");
 
     // The list panel.
-    assert_eq!(h.run_action("show", None, ActionContext::default()), Ok(Ok(())));
+    assert_eq!(
+        h.run_action("show", None, ActionContext::default()),
+        Ok(Ok(()))
+    );
     let list = host.last("ui.show-list-panel").unwrap();
     assert!(contains(&list, "[REDACTED:"));
     assert!(!contains(&list, SECRET));
@@ -341,7 +351,10 @@ fn service_logs_commands_over_rpc_and_the_log_verifies() {
     assert!(!contains(&list, "ls -la"));
 
     // Export through the file dialog.
-    assert_eq!(h.run_action("export", None, ActionContext::default()), Ok(Ok(())));
+    assert_eq!(
+        h.run_action("export", None, ActionContext::default()),
+        Ok(Ok(()))
+    );
     ui(&h, UiEvent::FileChosen(7, 99));
     let export = host.written.lock().unwrap().clone();
     assert!(!export.is_empty());
@@ -371,7 +384,10 @@ fn service_logs_commands_over_rpc_and_the_log_verifies() {
     // The secret is nowhere in the data directory: log or recording.
     let everything = all_bytes(&f.data());
     assert!(!contains(&everything, SECRET));
-    assert!(!contains(&everything, &key_hex), "the signing key reached a file");
+    assert!(
+        !contains(&everything, &key_hex),
+        "the signing key reached a file"
+    );
     let recs: Vec<_> = std::fs::read_dir(f.data().join("recordings"))
         .unwrap()
         .flatten()
@@ -401,7 +417,11 @@ fn service_logs_commands_over_rpc_and_the_log_verifies() {
         .args(["--pubkey", &chain::hex(&public), "--anchor", &anchor])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
 }
 
 fn vm_hwm_kib(pid: u32) -> Option<u64> {

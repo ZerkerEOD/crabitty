@@ -19,14 +19,21 @@ fn rotates_by_size_and_every_segment_starts_with_its_header() {
     for (i, (name, data)) in s.iter().enumerate() {
         let sn = SegmentName::parse(name).unwrap();
         assert_eq!(sn.index, i as u64);
-        assert!(data.len() as u64 <= small().segment_max, "{name}: {}", data.len());
+        assert!(
+            data.len() as u64 <= small().segment_max,
+            "{name}: {}",
+            data.len()
+        );
         let ls = lines(data);
         let first = record::parse_line(&ls[0]).unwrap();
         assert_eq!(first.kind, "segment");
         assert_eq!(first.u64("index"), Some(i as u64));
         if i + 1 < s.len() {
             let last = record::parse_line(ls.last().unwrap()).unwrap();
-            assert_eq!((last.kind.as_str(), last.str("reason")), ("checkpoint", Some("seal")));
+            assert_eq!(
+                (last.kind.as_str(), last.str("reason")),
+                ("checkpoint", Some("seal"))
+            );
         }
     }
     let r = check(&s, &Options::default());
@@ -75,7 +82,10 @@ fn rotates_at_the_day_change_and_retention_keeps_the_log_verifiable() {
     let s = segs(&store);
     let r = check(&s, &Options::default());
     assert!(r.ok(), "{r}");
-    assert_eq!(r.starts_after, Some(record::parse_line(&lines(&s[0].1)[0]).unwrap().seq));
+    assert_eq!(
+        r.starts_after,
+        Some(record::parse_line(&lines(&s[0].1)[0]).unwrap().seq)
+    );
     // Retention records name what they removed.
     let all: Vec<u8> = s.iter().flat_map(|(_, d)| d.clone()).collect();
     assert!(String::from_utf8_lossy(&all).contains("\"kind\":\"retention\""));

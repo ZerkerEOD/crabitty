@@ -153,7 +153,10 @@ impl fmt::Display for Report {
             writeln!(f, "sequence: {a} to {b}")?;
         }
         if let Some(s) = self.starts_after {
-            writeln!(f, "starts at seq {s}: earlier records were removed or not exported")?;
+            writeln!(
+                f,
+                "starts at seq {s}: earlier records were removed or not exported"
+            )?;
         }
         writeln!(
             f,
@@ -239,19 +242,19 @@ impl State<'_> {
 
     /// Checks one record; false stops.
     #[allow(clippy::too_many_lines)]
-    fn record(
-        &mut self,
-        seg: &str,
-        seg_index: Option<u64>,
-        ls: &[&[u8]],
-        i: usize,
-    ) -> bool {
+    fn record(&mut self, seg: &str, seg_index: Option<u64>, ls: &[&[u8]], i: usize) -> bool {
         let line = ls[i];
         let n = i + 1;
         let r = match record::parse_line(line) {
             Ok(r) => r,
             Err(ParseError::Version(v)) => {
-                self.brk(BreakKind::Version, seg, n, None, format!("format version {v}"));
+                self.brk(
+                    BreakKind::Version,
+                    seg,
+                    n,
+                    None,
+                    format!("format version {v}"),
+                );
                 return false;
             }
             Err(e) => {
@@ -322,9 +325,7 @@ impl State<'_> {
                     self.report.starts_after = Some(r.seq);
                     if self.mode == Mode::Directory {
                         let ok = match self.retained_through {
-                            Some((s, hh)) => {
-                                s + 1 > r.seq || (s + 1 == r.seq && hh == r.prev)
-                            }
+                            Some((s, hh)) => s + 1 > r.seq || (s + 1 == r.seq && hh == r.prev),
                             None => false,
                         };
                         if !ok {

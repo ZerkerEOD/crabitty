@@ -720,6 +720,9 @@ mod tests {
         for u in ui {
             assert_eq!(UiEvent::from_bytes(&u.to_bytes()), Ok(u));
         }
-        assert_eq!(kinds::names(kinds::COMMANDS | kinds::RECORDING), vec!["commands", "recording"]);
+        assert_eq!(
+            kinds::names(kinds::COMMANDS | kinds::RECORDING),
+            vec!["commands", "recording"]
+        );
     }
 }

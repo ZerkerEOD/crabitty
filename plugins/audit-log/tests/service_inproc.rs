@@ -68,7 +68,11 @@ fn service_handles_every_export() {
         let mut svc = Service::new(&dir);
         let act = (Activation::default(),).to_bytes();
         assert_eq!(
-            Result::<(), String>::from_bytes(&returned(svc.handle(&mut host, "guest.activate", &act))),
+            Result::<(), String>::from_bytes(&returned(svc.handle(
+                &mut host,
+                "guest.activate",
+                &act
+            ))),
             Ok(Ok(()))
         );
         let batch = wit::encode_batch(&[Event::CommandFinished(wit::Command {
@@ -88,13 +92,26 @@ fn service_handles_every_export() {
             assert_eq!(r, Ok(Ok(())), "{action}");
         }
         // `record` needs a pane.
-        let args = ("record".to_owned(), None::<String>, ActionContext::default()).to_bytes();
-        let r = Result::<(), String>::from_bytes(&returned(svc.handle(&mut host, "guest.run-action", &args)));
+        let args = (
+            "record".to_owned(),
+            None::<String>,
+            ActionContext::default(),
+        )
+            .to_bytes();
+        let r = Result::<(), String>::from_bytes(&returned(svc.handle(
+            &mut host,
+            "guest.run-action",
+            &args,
+        )));
         assert!(matches!(r, Ok(Err(_))));
         for e in [
             UiEvent::Button("log".into(), "refresh".into()),
             UiEvent::Row("log".into(), "seq:1".into(), "details".into()),
-            UiEvent::Submitted("filter".into(), "apply".into(), vec![("from".into(), "bad".into())]),
+            UiEvent::Submitted(
+                "filter".into(),
+                "apply".into(),
+                vec![("from".into(), "bad".into())],
+            ),
             UiEvent::Submitted("filter".into(), "reset".into(), vec![]),
             UiEvent::FileChosen(5, 1),
             UiEvent::Cancelled(5),
@@ -108,8 +125,14 @@ fn service_handles_every_export() {
             Option::<Bytes>::from_bytes(&returned(svc.handle(&mut host, "guest.save-state", &[]))),
             Ok(None)
         );
-        assert!(matches!(svc.handle(&mut host, "guest.nope", &[]), Response::Failed(_)));
-        assert!(matches!(svc.handle(&mut host, "guest.on-events", &[0xff]), Response::Failed(_)));
+        assert!(matches!(
+            svc.handle(&mut host, "guest.nope", &[]),
+            Response::Failed(_)
+        ));
+        assert!(matches!(
+            svc.handle(&mut host, "guest.on-events", &[0xff]),
+            Response::Failed(_)
+        ));
         returned(svc.handle(&mut host, "guest.deactivate", &[]));
         let rep = verify::verify_path(&dir, &Options::default()).unwrap();
         assert!(rep.ok() && rep.sealed, "{rep}");
