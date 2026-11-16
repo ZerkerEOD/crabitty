@@ -79,7 +79,6 @@ fn completed_lines_only_and_losses_are_counted() {
     let pane = h.window.focused_pane();
     let sink = Arc::new(BoundedOutput::new());
     assert!(reg.subscribe_output(pane, Some(sink.clone())));
-    h.output(b"before\r\n"); // the first chunk only sets the start
     h.output(b"one\r\ntwo\r\npart");
     let (lines, lost) = sink.drain(100);
     let texts: Vec<&str> = lines.iter().map(|(_, l)| l.as_str()).collect();

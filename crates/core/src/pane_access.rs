@@ -160,7 +160,11 @@ impl PaneAccess for PaneRegistry {
     fn subscribe_output(&self, pane: PaneId, sink: Option<Arc<dyn OutputSink>>) -> bool {
         match self.handle(pane) {
             Some(h) => {
-                h.tap.set_lines(pane, sink);
+                let t = h
+                    .terminal
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                h.tap.set_lines(pane, sink, &t);
                 true
             }
             None => false,

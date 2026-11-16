@@ -72,12 +72,15 @@ impl Tap {
         self.lines_on.load(Ordering::Acquire) || self.record_on.load(Ordering::Acquire)
     }
 
-    /// Starts or stops line delivery. Lines start at the cursor's row now:
-    /// earlier output is never replayed.
-    pub(crate) fn set_lines(&self, pane: PaneId, sink: Option<Arc<dyn OutputSink>>) {
+    /// Starts or stops line delivery. Lines start at the cursor's row as
+    /// `t` shows it now (earlier output is never replayed); the caller
+    /// holds the terminal lock, so no chunk is parsed in between.
+    pub(crate) fn set_lines(&self, pane: PaneId, sink: Option<Arc<dyn OutputSink>>, t: &Terminal) {
         let mut i = lock(&self.inner);
         i.pane = Some(pane);
-        i.next = None;
+        let g = t.grid();
+        i.next = std::ptr::eq(g, t.primary_grid())
+            .then(|| (g.geometry_epoch(), g.active_row_id(t.cursor().row)));
         self.lines_on.store(sink.is_some(), Ordering::Release);
         i.lines = sink;
     }
