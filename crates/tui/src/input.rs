@@ -444,7 +444,11 @@ impl InputDecoder {
                 continue;
             }
             if self.skipping {
-                pos += self.skip_string(&buf[pos..]);
+                match self.skip_string(&buf[pos..]) {
+                    // A lone `ESC` at the end may begin `ST`: wait for more.
+                    0 if self.skipping => break,
+                    n => pos += n,
+                }
                 continue;
             }
             let Some(lx) = next_token(&buf[pos..], at_end) else {

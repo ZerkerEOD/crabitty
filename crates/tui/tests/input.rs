@@ -526,3 +526,18 @@ fn default_prefix_keys_map_to_existing_action_ids() {
         assert!(bound.contains(&k), "{k} unbound");
     }
 }
+
+#[test]
+fn skipped_string_ending_in_a_lone_esc_waits() {
+    // Fuzzer find (2026-11-16): this hung the decoder.
+    let t = Instant::now();
+    let mut d = InputDecoder::default();
+    let mut bytes = b"\x1bP".to_vec();
+    bytes.extend(std::iter::repeat_n(b'z', 5000));
+    bytes.push(0x1b);
+    d.feed(&bytes, t);
+    d.timeout(t + Duration::from_secs(1));
+    let v = d.feed(b"\\q", t + Duration::from_secs(2));
+    assert!(matches!(v.last(), Some(OuterInput::Key(k)) if k.key == Key::Char('q')));
+    hermitty_tui::fuzz::outer_input(&bytes);
+}
