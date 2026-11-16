@@ -162,6 +162,30 @@ fn pages_are_newest_rows_before_the_given_row() {
     assert_eq!(t.save_history_page(u64::MAX, 100).rows.len(), 9);
 }
 
+#[test]
+fn a_link_across_the_page_boundary_stays_one_link() {
+    let mut daemon = Terminal::new(config(10, 2, 100));
+    // An anonymous link wrapped over three rows, then rows that push it
+    // into the scrollback.
+    daemon.advance(b"\x1b]8;;https://a.test/long\x1b\\abcdefghijklmnopqrstuvwxy\x1b]8;;\x1b\\\r\n");
+    daemon.advance(b"1\r\n2\r\n3\r\n");
+    assert_eq!(save(&daemon).hyperlinks.len(), 1);
+    // The snapshot cuts the link: its last row is held, the rest paged.
+    let h = daemon.primary_grid().history_len();
+    let snap = daemon.save_state(&SaveOptions {
+        history_rows: Some(h - 2),
+    });
+    let mut mirror = Terminal::restore_state(&snap, config(10, 2, 100)).unwrap();
+    let page = next_page(&daemon, &mirror);
+    assert_eq!(mirror.prepend_history(&page), Ok(2));
+    assert_eq!(save(&mirror), save(&daemon));
+    // Still equal after a reflow that joins the rows again.
+    for t in [&mut daemon, &mut mirror] {
+        t.resize(Size::new(30, 3));
+    }
+    assert_eq!(save(&mirror), save(&daemon));
+}
+
 /// A daemon with history and a mirror holding only its newest 2 rows.
 fn pair() -> (Terminal, Terminal) {
     let mut daemon = Terminal::new(config(10, 2, 100));

@@ -14,7 +14,9 @@
 //! that only ever received honest pages, bytes and resizes ends, once
 //! paged completely, saving exactly what the daemon saves.
 
-use hermitty_vt_core::grid::{Cell, CellFlags, HyperlinkId, LineAttr, LinkSpan, Row, StyleId};
+use hermitty_vt_core::grid::{
+    Cell, CellFlags, Hyperlink, HyperlinkId, LineAttr, LinkSpan, Row, StyleId,
+};
 use hermitty_vt_core::snapshot::{SaveOptions, SavedHistoryPage, SavedState};
 use hermitty_vt_core::{Color, Size, Style, Terminal};
 
@@ -240,6 +242,60 @@ pub fn run(data: &[u8]) {
                 "a mirror with the same caps took less"
             );
         }
-        assert_eq!(save(&mirror), save(&daemon), "fully paged mirror differs");
+        // Link identity is compared by value: a page cannot carry the
+        // identity of an anonymous link across its boundary
+        // (`prepend_history` documents the merge rule it applies).
+        assert_eq!(
+            by_value(&save(&mirror)),
+            by_value(&save(&daemon)),
+            "fully paged mirror differs"
+        );
     }
+}
+
+/// `s` with every link reference replaced by the index of its value in a
+/// sorted list of distinct link values, adjacent spans of one value
+/// merged: two states that differ only in which equal-valued links are the
+/// same link compare equal.
+fn by_value(s: &SavedState) -> SavedState {
+    let mut s = s.clone();
+    let mut values: Vec<Hyperlink> = s.hyperlinks.clone();
+    values.sort_by(|a, b| (a.id(), a.uri()).cmp(&(b.id(), b.uri())));
+    values.dedup();
+    let old = std::mem::replace(&mut s.hyperlinks, values.clone());
+    let map = |id: u32| -> Option<u32> {
+        let link = old.get(usize::try_from(id).ok()?.checked_sub(1)?)?;
+        let i = values.iter().position(|v| v == link)?;
+        u32::try_from(i + 1).ok()
+    };
+    let fix = |r: &Row| -> Row {
+        let mut spans: Vec<LinkSpan> = Vec::new();
+        for sp in r.hyperlink_spans() {
+            let link = map(sp.link.get())
+                .and_then(HyperlinkId::new)
+                .unwrap_or(sp.link);
+            match spans.last_mut() {
+                Some(l) if l.link == link && l.end == sp.start => l.end = sp.end,
+                _ => spans.push(LinkSpan { link, ..*sp }),
+            }
+        }
+        Row::from_parts(
+            r.cells().to_vec(),
+            r.wrapped(),
+            r.line_attr(),
+            r.graphemes().map(|(c, t)| (c, t.to_owned())).collect(),
+            spans,
+            r.prompt_marks().to_vec(),
+        )
+        .unwrap_or_else(|_| r.clone())
+    };
+    for g in std::iter::once(&mut s.primary).chain(s.alternate.as_mut()) {
+        for r in g.history.iter_mut().chain(g.active.iter_mut()) {
+            *r = fix(r);
+        }
+    }
+    for c in std::iter::once(&mut s.cursor).chain(s.saved_cursors.iter_mut().flatten()) {
+        c.hyperlink = c.hyperlink.and_then(map);
+    }
+    s
 }

@@ -95,7 +95,11 @@ impl Terminal {
     /// page must be of this terminal's geometry epoch and end right before
     /// its oldest stored row, and is validated like a restore (the rules
     /// are on `term/save.rs`'s `prepend_page`). Rows beyond the local
-    /// scrollback caps are left out, oldest first. Returns the rows added.
+    /// scrollback caps are left out, oldest first. A link without `id=`
+    /// used by the page's newest row that equals a link of the oldest row
+    /// held here is taken to be that link (a link continuing across the
+    /// page boundary), since a page's own link table cannot say so.
+    /// Returns the rows added.
     /// Nothing changes when it is refused.
     pub fn prepend_history(&mut self, page: &SavedHistoryPage) -> Result<usize, RestoreError> {
         super::save::prepend_page(&mut self.state, page)

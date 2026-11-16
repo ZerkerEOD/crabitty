@@ -76,9 +76,10 @@ pub fn run(data: &[u8]) {
         check::terminal(&back, Origin::Restored);
     }
 
-    // Deferred data arriving, right or wrong: the charge never moves.
-    let memory = t.image_memory_bytes();
+    // Deferred data arriving, right or wrong: the charge never moves (a
+    // resize may delete images, so it is read before each delivery).
     while !r.is_empty() {
+        let memory = t.image_memory_bytes();
         let tag = u64::from(r.u8() % 5);
         let n = match r.u8() % 4 {
             0 => 4 * usize::from(r.u8() % 37),

@@ -214,6 +214,38 @@ pub(super) fn prepend_page(
     let mut link_ids: Vec<Option<Option<HyperlinkId>>> = vec![None; page.hyperlinks.len()];
     let mut style_ids: Vec<Option<StyleId>> = vec![None; page.styles.len()];
     let mut held: Vec<HyperlinkId> = Vec::new();
+    // A link that continues across the page boundary (a long URL wrapped
+    // onto the next row, or one left open across lines) is one link on the
+    // saving side, but a page carries its own table and anonymous links
+    // (no `id=`) are never merged by interning. So a page link without an
+    // id that the newest page row uses, and that is equal in value to a
+    // link of the oldest row held here, is taken to be that link. (Two
+    // distinct anonymous links with the same URI on exactly those two rows
+    // become one: they look alike and differ only in hover grouping.)
+    {
+        let g = &state.primary;
+        let oldest = g.history_row(0).or_else(|| g.active_row(0));
+        let held_links: Vec<HyperlinkId> = oldest
+            .map(|r| r.row().hyperlink_spans().iter().map(|s| s.link).collect())
+            .unwrap_or_default();
+        if let Some(newest) = rows.last() {
+            for span in newest.hyperlink_spans() {
+                let i = span.link.get() as usize - 1;
+                let link = &page.hyperlinks[i];
+                if link.id().is_some() || link_ids[i].is_some() {
+                    continue;
+                }
+                if let Some(id) = held_links
+                    .iter()
+                    .copied()
+                    .find(|id| state.hyperlinks.get(*id) == Some(link))
+                {
+                    link_ids[i] = Some(Some(id));
+                    held.push(id);
+                }
+            }
+        }
+    }
     for row in &mut rows {
         for span in row.hyperlink_spans() {
             let i = span.link.get() as usize - 1;
