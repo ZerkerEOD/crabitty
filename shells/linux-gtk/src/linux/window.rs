@@ -497,11 +497,8 @@ impl Shell {
         if (dx <= 0 && dy <= 0) || !can_resize(&self.window) {
             return;
         }
-        let w = self.window.clone();
         let (cw, ch) = (self.window.width(), self.window.height());
-        glib::idle_add_local_once(move || {
-            w.set_default_size(cw + dx.max(0), ch + dy.max(0));
-        });
+        resize_after_paint(&self.window, cw + dx.max(0), ch + dy.max(0));
     }
 
     /// Draws again at `at` (synchronized-update timeout).
@@ -917,6 +914,28 @@ impl Shell {
     }
 }
 
+/// Resizes a mapped window after the frame clock's paint phase, never
+/// while a frame is being prepared: GTK's X11 backend warns
+/// (`gdk_frame_timings_throttling_hint: runtime check failed`) when the
+/// size changes in the middle of a frame (seen under Xvfb).
+fn resize_after_paint(window: &gtk4::Window, width: i32, height: i32) {
+    let Some(clock) = window.frame_clock() else {
+        window.set_default_size(width, height);
+        return;
+    };
+    let win = window.clone();
+    let id = Rc::new(Cell::new(None));
+    let id2 = id.clone();
+    let handler = clock.connect_after_paint(move |clock| {
+        win.set_default_size(width, height);
+        if let Some(h) = id2.take() {
+            clock.disconnect(h);
+        }
+    });
+    id.set(Some(handler));
+    clock.request_phase(gdk::FrameClockPhase::AFTER_PAINT);
+}
+
 /// The key event the controller is dispatching, if it is one.
 fn current_key(ctl: &gtk4::EventControllerKey) -> Option<RawKey> {
     let ev = ctl.current_event()?;
@@ -1072,7 +1091,7 @@ impl Host for HostRef<'_> {
             (w.width() - a.width()).max(0),
             (w.height() - a.height()).max(0),
         );
-        w.set_default_size(lw + chrome.0, lh + chrome.1);
+        resize_after_paint(w, lw + chrome.0, lh + chrome.1);
         glib::timeout_add_local_once(SIZE_REQUEST_TIMEOUT, move || {
             if let Some(s) = weak.upgrade() {
                 s.answer_size_request();
