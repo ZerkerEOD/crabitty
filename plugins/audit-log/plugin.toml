@@ -4,7 +4,7 @@ name = "Audit Log"
 version = "0.1.0"
 api = "1.0.0-draft.1"
 kind = "service"
-description = "Hash-chained per-command log from shell integration, optional session recordings, redaction before storage, export for reports."
+description = "Hash-chained, signed per-command log from shell integration, optional session recordings, redaction before storage, offline verification and export for reports."
 publisher = "Hermitty"
 license = "Apache-2.0"
 priority = "post-first-frame"
@@ -30,24 +30,51 @@ title = "Audit Log: Show"
 
 [[actions]]
 name = "record"
-title = "Audit Log: Record This Pane"
+title = "Audit Log: Record This Pane (on/off)"
 
 [[actions]]
 name = "export"
-title = "Audit Log: Export Session"
+title = "Audit Log: Export"
 
 [[actions]]
 name = "verify"
 title = "Audit Log: Verify Chain"
 
+[[actions]]
+name = "pubkey"
+title = "Audit Log: Save Public Key"
+
+[[actions]]
+name = "filter"
+title = "Audit Log: Filter"
+
 [[status]]
-id = "recording"
-title = "Recording indicator"
+id = "state"
+title = "Audit logging and recording state"
 side = "right"
 
 [[panels]]
 id = "log"
 title = "Audit Log"
+
+[[panels]]
+id = "filter"
+title = "Audit Log Filter"
+
+[[panels]]
+id = "verify"
+title = "Audit Log Verification"
+
+[[panels]]
+id = "detail"
+title = "Audit Log Record"
+
+[[settings]]
+key = "log_command_text"
+type = "bool"
+default = "true"
+title = "Log command text"
+description = "Off: only metadata (time, exit status, duration, directory, pane) is logged, never the command line."
 
 [[settings]]
 key = "retention_days"
@@ -58,14 +85,31 @@ max = 3650
 title = "Keep logs for (days)"
 
 [[settings]]
-key = "record_commands"
-type = "bool"
-default = "true"
-title = "Log commands"
-
-[[settings]]
 key = "redact_patterns"
 type = "string_list"
 default = "[]"
 title = "Extra redaction patterns"
-description = "Regular expressions; matches are replaced before anything is written."
+description = "Regular expressions (at most 32, 512 bytes each); a named group `s` marks the secret part, else the whole match is replaced before anything is written."
+
+[[settings]]
+key = "recording_profiles"
+type = "string_list"
+default = "[]"
+title = "Record panes of these profiles"
+description = "Session recording (output only, never input) is off unless a pane is switched on or its profile is listed here."
+
+[[settings]]
+key = "recording_max_mb"
+type = "integer"
+default = "64"
+min = 1
+max = 1024
+title = "Largest recording (MiB)"
+
+[[settings]]
+key = "segment_max_mb"
+type = "integer"
+default = "8"
+min = 1
+max = 64
+title = "Log segment size (MiB)"
