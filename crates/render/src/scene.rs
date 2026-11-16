@@ -17,10 +17,23 @@
 //! filling the surface) and must keep producing byte-identical frames
 //! (the existing goldens are the test).
 //!
-//! **Skeleton status.** The types are fixed. `capture_view` and
-//! `prepare_scene` handle only [`ViewKey::PRIMARY`] by delegating to the
-//! Phase 2 calls; other views capture nothing and chrome items are not
-//! drawn until the render work package (WP-R) implements them.
+//! Per frame, the core calls, in this order:
+//!
+//! 1. for each visible pane, with that pane's terminal locked:
+//!    [`Renderer::capture_view`] (the key is the pane id, the viewport the
+//!    pane's rectangle from the split layout);
+//! 2. without any lock: [`Renderer::prepare_scene`] with the visible panes
+//!    in drawing order, the chrome items (tab strip, caption, dividers,
+//!    focus border) and the overlay items (search bar, palette);
+//! 3. the backend draws [`PreparedFrame::frame`](crate::PreparedFrame::frame).
+//!
+//! When panes close or hidden tabs time out, [`Renderer::retain_views`]
+//! drops their state. After `FontSystem::install_discovery` returns `true`
+//! (discovery or a targeted fallback), [`Renderer::invalidate_rows`]
+//! re-shapes every view's rows.
+//!
+//! Chrome icons are drawn procedurally (`icons.rs`): no icon font, no icon
+//! theme, nothing loaded.
 
 use std::time::Instant;
 
@@ -137,7 +150,9 @@ pub enum ChromeItem {
     },
     /// Text.
     Text(ChromeText),
-    /// An icon centred in `rect`.
+    /// An icon centred in `rect`: drawn in the largest whole-pixel square
+    /// that fits, filling it (the core passes the icon's box, not the
+    /// button's).
     Icon {
         /// The icon.
         icon: ChromeIcon,
@@ -196,12 +211,13 @@ impl GridGeometry {
 
 impl<F: GlyphSource> Renderer<F> {
     /// Captures one view under its pane's lock (the multi-pane form of
-    /// [`capture`](Self::capture)). The view's grid geometry is
+    /// [`capture`](Self::capture)); the first capture of a key creates its
+    /// state and captures every row. The view's grid geometry is
     /// [`GridGeometry::compute_in`] of `viewport`; the caller resizes the
-    /// pane when it differs from the terminal's size.
-    ///
-    /// Skeleton: [`ViewKey::PRIMARY`] delegates to `capture` (its viewport
-    /// is the surface); other keys capture nothing.
+    /// pane when it differs from the terminal's size. Drawing uses the
+    /// viewport given to [`prepare_scene`](Self::prepare_scene), so a view
+    /// captured once can be drawn at a new place (divider drag) before its
+    /// pane is resized.
     pub fn capture_view(
         &mut self,
         key: ViewKey,
@@ -211,29 +227,36 @@ impl<F: GlyphSource> Renderer<F> {
         now: Instant,
     ) -> CaptureOutcome {
         let _ = viewport;
-        if key == ViewKey::PRIMARY {
-            self.capture(term, view, now)
-        } else {
-            CaptureOutcome::default()
-        }
+        self.capture_key(key, term, view, now)
     }
 
     /// Builds one frame from the captured views, the chrome and the
     /// overlay (the multi-pane form of [`prepare_frame`](Self::prepare_frame)).
     ///
-    /// Skeleton: draws [`ViewKey::PRIMARY`] only, as `prepare_frame` does;
-    /// `scene` is ignored.
+    /// The views share the row cache, glyph cache and atlas: a row shown by
+    /// two panes is shaped once, a glyph rasterised and uploaded once. Views
+    /// in `scene.views` that were never captured are skipped. Each view's
+    /// grid is clipped to its viewport horizontally (no glyph reaches into a
+    /// neighbouring pane). A view with `dim > 0` gets a rectangle of its
+    /// default background at that alpha over its viewport, drawn first in
+    /// the chrome layer.
+    ///
+    /// Passes: grid; chrome (when there are chrome items or dims); every
+    /// view's banner and IME pre-edit; overlay (when there are overlay
+    /// items). Items of a layer are drawn in list order: a rectangle that
+    /// follows text or an icon begins a new pass, so a palette box covers
+    /// what was drawn before it. With one view covering the surface and no
+    /// chrome or overlay the frame equals [`prepare_frame`](Self::prepare_frame)'s.
     pub fn prepare_scene(&mut self, caps: BackendCaps, scene: &Scene<'_>) -> PreparedFrame<'_> {
-        let _ = scene;
-        self.prepare_frame(caps)
+        self.prepare_views(caps, scene.views, scene.chrome, scene.overlay)
     }
 
     /// Drops the per-view state of every view not in `keys` (closed panes,
-    /// hidden tabs after a timeout chosen by the core).
-    ///
-    /// Skeleton: keeps everything.
+    /// hidden tabs after a timeout chosen by the core). Row-cache entries
+    /// only those views used are evicted by the next prepare (the cache is
+    /// bounded by twice the rows of the views drawn).
     pub fn retain_views(&mut self, keys: &[ViewKey]) {
-        let _ = keys;
+        self.retain_keys(keys);
     }
 
     /// Width in physical pixels of `text` drawn as [`ChromeText`]: chrome
@@ -248,8 +271,14 @@ impl<F: GlyphSource> Renderer<F> {
     }
 }
 
+mod icons;
 #[cfg(test)]
-mod tests {
+mod tests;
+
+pub(crate) use icons::icon_mask;
+
+#[cfg(test)]
+mod geometry_tests {
     use super::*;
     use hermitty_text::Scale;
 

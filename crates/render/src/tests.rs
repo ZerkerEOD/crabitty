@@ -72,7 +72,7 @@ fn kind(k: u32) -> &'static str {
 }
 
 /// The text form of a frame used by the goldens.
-fn dump(f: &Frame<'_>) -> String {
+pub(crate) fn dump(f: &Frame<'_>) -> String {
     let mut s = String::new();
     let _ = writeln!(
         s,
@@ -132,7 +132,7 @@ fn frame_text(r: &mut Renderer<FakeFonts>, t: &mut Terminal, v: &ViewInput<'_>) 
     dump(&r.prepare_frame(CAPS).frame())
 }
 
-fn check(got: &str, want: &str) {
+pub(crate) fn check(got: &str, want: &str) {
     let want: String = want
         .lines()
         .map(str::trim)

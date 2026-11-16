@@ -15,7 +15,7 @@ use hermitty_vt_core::grid::{LineAttr, Underline};
 use crate::atlas::{Atlas, InsertError, Slot};
 use crate::capture::RowContent;
 use crate::color::{BG_DEFAULT, HIDDEN, OVERLINE, Paint, STRIKE, opaque};
-use crate::{AtlasFormat, GlyphInstance, GlyphSource, RectInstance, RectKind};
+use crate::{AtlasFormat, ChromeIcon, GlyphInstance, GlyphSource, RectInstance, RectKind};
 
 /// What the glyph cache knows about a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +39,9 @@ pub(crate) struct AtlasFull;
 #[derive(Debug, Default)]
 pub(crate) struct GlyphCache {
     map: HashMap<GlyphKey, GlyphEntry>,
+    /// Procedural chrome icons by icon and pixel size (same atlas, same
+    /// lifetime as the glyphs).
+    icons: HashMap<(ChromeIcon, u16), GlyphEntry>,
     /// Rasterisations this frame (statistics).
     pub rasterized: u32,
 }
@@ -46,6 +49,30 @@ pub(crate) struct GlyphCache {
 impl GlyphCache {
     pub fn clear(&mut self) {
         self.map.clear();
+        self.icons.clear();
+    }
+
+    /// Looks up or draws `icon` in a `side` × `side` pixel square. A full
+    /// atlas yields `None` (not drawn this frame; chrome never forces a
+    /// reset).
+    pub fn icon(&mut self, icon: ChromeIcon, side: u16, atlas: &mut Atlas) -> Option<GlyphEntry> {
+        if let Some(e) = self.icons.get(&(icon, side)) {
+            return Some(*e);
+        }
+        self.rasterized += 1;
+        let data = crate::scene::icon_mask(icon, side);
+        let entry = match atlas.insert(AtlasFormat::Mask8, side, side, &data) {
+            Ok(slot) => GlyphEntry::Slot {
+                slot,
+                left: 0,
+                top: 0,
+                color: false,
+            },
+            Err(InsertError::TooLarge) => GlyphEntry::Failed,
+            Err(InsertError::Full) => return None,
+        };
+        self.icons.insert((icon, side), entry);
+        Some(entry)
     }
 
     /// Looks up or rasterises `key`. With `allow_skip`, a full atlas
@@ -95,11 +122,12 @@ impl GlyphCache {
     }
 }
 
-/// Everything about the layout that row instances depend on.
+/// Everything about the layout that row instances depend on. Rows are
+/// built with the grid's left edge at `x = 0`; assembly moves them to their
+/// view, so one cached row serves every pane that shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Layout {
     pub metrics: CellMetrics,
-    pub origin_x: u32,
     /// Columns of the terminal (clipping bound).
     pub cols: u16,
 }
@@ -114,7 +142,8 @@ impl Layout {
     }
 }
 
-/// A row's instances, `y` relative to the row top.
+/// A row's instances, `x` relative to the grid's left edge, `y` relative to
+/// the row top.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RowInstances {
     pub below: Vec<RectInstance>,
@@ -336,9 +365,8 @@ pub(crate) fn build_row<F: GlyphSource>(
     let cols = i64::from(layout.cols).min(content.paints.len() as i64);
     // Columns that land on screen.
     let vis_cols = (cols + sx - 1) / sx;
-    let ox = i64::from(layout.origin_x);
-    let cell_x = |col: i64| ox + col * cw * sx;
-    let grid_right = ox + cols * cw;
+    let cell_x = |col: i64| col * cw * sx;
+    let grid_right = cols * cw;
 
     // Backgrounds: runs of one non-default colour.
     let mut col = 0;
@@ -421,14 +449,21 @@ pub(crate) fn build_row<F: GlyphSource>(
         let cell_r = cell_x(gc + cells).min(grid_right);
         // Spec 6.4: a glyph is clipped to its cells, except that it may
         // overflow into the next cell when that cell is blank (never past
-        // the grid). A squeezed wide cluster never overflows.
+        // the grid). A squeezed wide cluster never overflows. Daily-driver
+        // spec 14.4 mirrors this on the left: an italic overhang (negative
+        // left bearing) may reach into a blank cell on the left, never past
+        // the grid's left edge.
         let next = gc + cells;
         let hi = if !squeezed && next < vis_cols && content.is_blank(next as u16) {
             cell_x(next + 1).min(grid_right)
         } else {
             cell_r
         };
-        let lo = cell_l;
+        let lo = if !squeezed && gc > 0 && content.is_blank((gc - 1) as u16) {
+            cell_x(gc - 1)
+        } else {
+            cell_l
+        };
         let Some((x, w, u, uw)) = clip(x0, w, lo, hi, sx, slot.x, slot.w) else {
             continue;
         };
