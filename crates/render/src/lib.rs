@@ -26,6 +26,7 @@ mod capture;
 mod color;
 mod frame;
 mod geometry;
+mod images;
 #[cfg(test)]
 mod realfont;
 mod renderer;
@@ -41,7 +42,8 @@ mod view;
 
 pub use backend::{Backend, BackendCaps, BackendError, FrameStats};
 pub use frame::{
-    AtlasFormat, AtlasPageDesc, AtlasUpload, Frame, GlyphInstance, Pass, RectInstance, RectKind,
+    AtlasFormat, AtlasPageDesc, AtlasUpload, Frame, GlyphInstance, ImageInstance, ImageTextureDesc,
+    ImageUpload, Pass, RectInstance, RectKind,
 };
 pub use geometry::{CellHit, GridGeometry, SurfaceSize};
 pub use renderer::{CaptureOutcome, PreparedFrame, RenderStats, Renderer};
@@ -49,7 +51,7 @@ pub use scene::{
     ChromeIcon, ChromeItem, ChromeText, OverlayLayer, Scene, SceneView, TextAlign, ViewKey,
     Viewport,
 };
-pub use soft::{Image, SoftBackend};
+pub use soft::{Image, SoftBackend, image_runs, validate_images};
 pub use source::GlyphSource;
 pub use sync::{SYNC_TIMEOUT, SyncDecision, SyncGate};
 pub use view::{

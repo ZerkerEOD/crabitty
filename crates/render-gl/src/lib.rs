@@ -19,8 +19,11 @@
 //! Pixel results follow `hermitty_render::SoftBackend`'s documented
 //! semantics up to the GPU's arithmetic (spec 13.2 tolerance).
 
+use std::collections::BTreeMap;
+
 use hermitty_render::{
-    AtlasFormat, Backend, BackendCaps, BackendError, Frame, FrameStats, GlyphInstance, RectInstance,
+    AtlasFormat, Backend, BackendCaps, BackendError, Frame, FrameStats, GlyphInstance,
+    ImageInstance, RectInstance,
 };
 
 pub mod gl;
@@ -34,8 +37,11 @@ use gl::{Attribute, Gl, Program, TexFormat};
 /// Largest atlas page edge the renderer asks for (spec 5.2).
 const ATLAS_LIMIT: u32 = 4096;
 
-/// Bytes per instance (both kinds; asserted by the render crate).
+/// Bytes per instance (rectangles and glyphs; asserted by the render crate).
 const STRIDE: i32 = 32;
+
+/// Bytes per image instance (asserted by the render crate).
+const IMAGE_STRIDE: i32 = 48;
 
 /// `GL_CONTEXT_LOST` (GLES 3.2, `KHR_robustness`).
 const CONTEXT_LOST: u32 = 0x0507;
@@ -102,6 +108,30 @@ const GLYPH_ATTRIBUTES: [Attribute; 4] = [
     },
 ];
 
+const IMAGE_ATTRIBUTES: [Attribute; 3] = [
+    Attribute {
+        location: 0,
+        size: 4,
+        ty: glow::FLOAT,
+        float: Some(false),
+        offset: 0,
+    },
+    Attribute {
+        location: 1,
+        size: 4,
+        ty: glow::FLOAT,
+        float: Some(false),
+        offset: 16,
+    },
+    Attribute {
+        location: 2,
+        size: 1,
+        ty: glow::FLOAT,
+        float: Some(false),
+        offset: 36,
+    },
+];
+
 /// Where to draw this frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GlTarget {
@@ -132,13 +162,29 @@ struct Resources {
     instances: gl::Buffer,
     globals: gl::Buffer,
     pages: Vec<Page>,
+    image: Program,
+    image_vao: gl::VertexArray,
+    /// Inline-image textures by id, with their size.
+    images: BTreeMap<u32, (gl::Texture, u32, u32)>,
 }
 
 /// One draw of the frame.
 #[derive(Clone, Copy, Debug)]
 enum Draw {
-    Rects { base: usize, count: i32 },
-    Glyphs { base: usize, count: i32, page: u16 },
+    Rects {
+        base: usize,
+        count: i32,
+    },
+    Glyphs {
+        base: usize,
+        count: i32,
+        page: u16,
+    },
+    Images {
+        base: usize,
+        count: i32,
+        texture: u32,
+    },
 }
 
 /// The GL backend.
@@ -237,16 +283,32 @@ impl GlBackend {
             return Ok(());
         }
         let g = Gl::new(&self.gl);
-        let (rs, gs) = if self.desktop {
-            (&shaders::RECT_GL330, &shaders::GLYPH_GL330)
+        let (rs, gs, is) = if self.desktop {
+            (
+                &shaders::RECT_GL330,
+                &shaders::GLYPH_GL330,
+                &shaders::IMAGE_GL330,
+            )
         } else {
-            (&shaders::RECT_ES300, &shaders::GLYPH_ES300)
+            (
+                &shaders::RECT_ES300,
+                &shaders::GLYPH_ES300,
+                &shaders::IMAGE_ES300,
+            )
         };
         let rect = g.create_program(rs).map_err(BackendError::Device)?;
         let glyph = match g.create_program(gs) {
             Ok(p) => p,
             Err(e) => {
                 g.delete_program(rect);
+                return Err(BackendError::Device(e));
+            }
+        };
+        let image = match g.create_program(is) {
+            Ok(p) => p,
+            Err(e) => {
+                g.delete_program(rect);
+                g.delete_program(glyph);
                 return Err(BackendError::Device(e));
             }
         };
@@ -258,6 +320,9 @@ impl GlBackend {
             instances: g.create_buffer().map_err(BackendError::Device)?,
             globals: g.create_buffer().map_err(BackendError::Device)?,
             pages: Vec::new(),
+            image,
+            image_vao: g.create_vertex_array().map_err(BackendError::Device)?,
+            images: BTreeMap::new(),
         };
         g.buffer_data(glow::UNIFORM_BUFFER, res.globals, &[0; 32]);
         res.pages.clear();
@@ -325,7 +390,66 @@ impl GlBackend {
                 ));
             }
         }
+        let mut sizes: BTreeMap<u32, (u32, u32)> = self
+            .res
+            .as_ref()
+            .map(|r| {
+                r.images
+                    .iter()
+                    .map(|(id, (_, w, h))| (*id, (*w, *h)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        hermitty_render::validate_images(frame, &mut sizes, limit)?;
         Ok(())
+    }
+
+    /// Frees, creates and uploads image textures (validated before).
+    fn apply_images(&mut self, frame: &Frame<'_>) -> Result<u64, BackendError> {
+        let g = Gl::new(&self.gl);
+        let Some(res) = self.res.as_mut() else {
+            return Err(BackendError::Device("no GL resources".into()));
+        };
+        for id in frame.image_frees {
+            if let Some((t, _, _)) = res.images.remove(id) {
+                g.delete_texture(t);
+            }
+        }
+        let mut bytes = 0;
+        for d in frame.image_textures {
+            // The renderer uploads every texture it creates in the same
+            // frame: create it with its texels in one call.
+            let data = frame
+                .image_uploads
+                .iter()
+                .rev()
+                .find(|u| u.id == d.id)
+                .map(|u| u.data);
+            let zeros;
+            let data = match data {
+                Some(d) => d,
+                None => {
+                    zeros = vec![0u8; d.width as usize * d.height as usize * 4];
+                    &zeros
+                }
+            };
+            let tex = g
+                .create_image_texture(d.width as i32, d.height as i32, data)
+                .map_err(BackendError::Device)?;
+            res.images.insert(d.id, (tex, d.width, d.height));
+            bytes += data.len() as u64;
+        }
+        for u in frame.image_uploads {
+            if frame.image_textures.iter().any(|d| d.id == u.id) {
+                continue;
+            }
+            if let Some(&(tex, w, h)) = res.images.get(&u.id) {
+                g.upload(tex, TexFormat::Rgba8, [0, 0, w as u16, h as u16], u.data)
+                    .map_err(BackendError::Device)?;
+                bytes += u.data.len() as u64;
+            }
+        }
+        Ok(bytes)
     }
 
     fn apply_atlas(&mut self, frame: &Frame<'_>) -> Result<u64, BackendError> {
@@ -382,8 +506,28 @@ impl GlBackend {
             });
             scratch.extend_from_slice(bytemuck::cast_slice(rects));
         }
+        fn push_images(scratch: &mut Vec<u8>, draws: &mut Vec<Draw>, images: &[ImageInstance]) {
+            let mut start = 0;
+            while start < images.len() {
+                let texture = images[start].texture;
+                let end = start
+                    + images[start..]
+                        .iter()
+                        .take_while(|i| i.texture == texture)
+                        .count();
+                draws.push(Draw::Images {
+                    base: scratch.len(),
+                    count: (end - start) as i32,
+                    texture,
+                });
+                scratch.extend_from_slice(bytemuck::cast_slice(&images[start..end]));
+                start = end;
+            }
+        }
         for pass in frame.passes {
+            push_images(&mut self.scratch, &mut self.draws, pass.images_under);
             push_rects(&mut self.scratch, &mut self.draws, pass.below);
+            push_images(&mut self.scratch, &mut self.draws, pass.images_mid);
             if !pass.glyphs.is_empty() {
                 self.sorted.clear();
                 self.sorted.extend_from_slice(pass.glyphs);
@@ -408,6 +552,7 @@ impl GlBackend {
                 }
             }
             push_rects(&mut self.scratch, &mut self.draws, pass.above);
+            push_images(&mut self.scratch, &mut self.draws, pass.images_over);
         }
     }
 }
@@ -428,7 +573,7 @@ impl Backend for GlBackend {
         let g = Gl::new(&self.gl);
         // Errors left by the context owner are not ours.
         let _ = g.take_errors();
-        let upload_bytes = self.apply_atlas(frame)?;
+        let upload_bytes = self.apply_atlas(frame)? + self.apply_images(frame)?;
         self.build(frame);
 
         let Some(res) = self.res.as_ref() else {
@@ -477,6 +622,24 @@ impl Backend for GlBackend {
                     );
                     g.draw_quads(res.glyph, count);
                 }
+                Draw::Images {
+                    base,
+                    count,
+                    texture,
+                } => {
+                    let Some(&(tex, _, _)) = res.images.get(&texture) else {
+                        continue;
+                    };
+                    g.bind_atlas(tex);
+                    g.bind_instances(
+                        res.image_vao,
+                        res.instances,
+                        base,
+                        IMAGE_STRIDE,
+                        &IMAGE_ATTRIBUTES,
+                    );
+                    g.draw_quads(res.image, count);
+                }
             }
         }
         g.end_frame();
@@ -503,6 +666,11 @@ impl Backend for GlBackend {
         for p in res.pages {
             g.delete_texture(p.tex);
         }
+        for (t, _, _) in res.images.into_values() {
+            g.delete_texture(t);
+        }
+        g.delete_program(res.image);
+        g.delete_vertex_array(res.image_vao);
         g.delete_program(res.rect);
         g.delete_program(res.glyph);
         g.delete_vertex_array(res.rect_vao);

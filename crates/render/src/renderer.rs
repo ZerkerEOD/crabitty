@@ -47,6 +47,14 @@ pub struct RenderStats {
     /// Atlas resets in the last prepare (eviction, font generation change
     /// or GPU loss).
     pub atlas_resets: u32,
+    /// Image textures the last prepare could not upload within the
+    /// per-frame budget (inline-images spec 8.4): the caller should draw
+    /// another frame soon, which uploads them.
+    pub image_uploads_deferred: u32,
+    /// Image texture bytes held on the GPU after the last prepare.
+    pub image_texture_bytes: u64,
+    /// Image quads in the last prepared frame.
+    pub image_quads: u32,
 }
 
 /// The cursor as captured.
@@ -94,6 +102,8 @@ struct ViewSlot {
     view: ViewState,
     ambiguous_wide: bool,
     recapture_all: bool,
+    /// Inline-image placements of the view (`crate::images`).
+    images: crate::images::ViewImages,
 }
 
 impl ViewSlot {
@@ -111,6 +121,7 @@ impl ViewSlot {
             },
             ambiguous_wide: false,
             recapture_all: true,
+            images: crate::images::ViewImages::default(),
         }
     }
 }
@@ -129,6 +140,9 @@ pub struct PreparedFrame<'a> {
     new_pages: &'a [AtlasPageDesc],
     uploads: Vec<AtlasUpload<'a>>,
     passes: Vec<Pass<'a>>,
+    image_frees: &'a [u32],
+    image_textures: &'a [crate::ImageTextureDesc],
+    image_uploads: Vec<crate::ImageUpload<'a>>,
 }
 
 impl PreparedFrame<'_> {
@@ -141,6 +155,9 @@ impl PreparedFrame<'_> {
             new_pages: self.new_pages,
             uploads: &self.uploads,
             passes: &self.passes,
+            image_frees: self.image_frees,
+            image_textures: self.image_textures,
+            image_uploads: &self.image_uploads,
         }
     }
 }
@@ -193,6 +210,13 @@ pub struct Renderer<F: GlyphSource = FontSystem> {
     o_glyphs: Vec<GlyphInstance>,
     o_above: Vec<RectInstance>,
     o_passes: Vec<PassRanges>,
+    // Inline images: the texture cache, this frame's quads, and the view
+    // background rectangles that go to a pass of their own when images are
+    // drawn under the backgrounds.
+    image_cache: crate::images::ImageCache,
+    image_layers: crate::images::Layers,
+    view_bgs: Vec<usize>,
+    pre_below: Vec<RectInstance>,
     stats: RenderStats,
 }
 
@@ -222,6 +246,10 @@ impl<F: GlyphSource> Renderer<F> {
             o_glyphs: Vec::new(),
             o_above: Vec::new(),
             o_passes: Vec::new(),
+            image_cache: crate::images::ImageCache::default(),
+            image_layers: crate::images::Layers::default(),
+            view_bgs: Vec::new(),
+            pre_below: Vec::new(),
             stats: RenderStats::default(),
         }
     }
@@ -441,6 +469,9 @@ impl<F: GlyphSource> Renderer<F> {
             row.dirty = true;
             stats.rows_captured += 1;
         }
+        let images_changed = slot
+            .images
+            .capture(term, sb, all || stats.rows_captured > 0);
         term.clear_damage();
 
         let v = &mut slot.view;
@@ -463,6 +494,7 @@ impl<F: GlyphSource> Renderer<F> {
         v.blink_on = view.cursor_blink_on;
 
         let changed = stats.rows_captured > 0
+            || images_changed
             || view_changed
             || slot.cursor != Some(cursor)
             || slot.recapture_all;
@@ -495,6 +527,7 @@ impl<F: GlyphSource> Renderer<F> {
             new_pages: &[],
             uploads: &[],
             passes: &[],
+            ..Frame::default()
         }
     }
 
@@ -562,7 +595,9 @@ impl<F: GlyphSource> Renderer<F> {
             self.glyph_cache.clear();
             self.atlas.reset();
             self.stats.atlas_resets += 1;
+            self.image_cache.invalidate();
         }
+        self.image_cache.begin_frame();
         // The views to draw: (slot index, scene view).
         let order: Vec<(usize, SceneView)> = views
             .iter()
@@ -582,6 +617,7 @@ impl<F: GlyphSource> Renderer<F> {
             }
         }
         let clear = self.assemble(&order, clear_outside_views);
+        self.layout_images(&order, caps);
         self.o_below.clear();
         self.o_glyphs.clear();
         self.o_above.clear();
@@ -625,19 +661,39 @@ impl<F: GlyphSource> Renderer<F> {
                 data: &staging[u.data.clone()],
             })
             .collect();
-        let mut passes = Vec::with_capacity(1 + self.o_passes.len());
+        let mut passes = Vec::with_capacity(2 + self.o_passes.len());
+        if !self.pre_below.is_empty() {
+            passes.push(Pass {
+                below: &self.pre_below,
+                ..Pass::default()
+            });
+        }
         passes.push(Pass {
+            images_under: &self.image_layers.under,
             below: &self.below,
+            images_mid: &self.image_layers.mid,
             glyphs: &self.glyphs,
             above: &self.above,
+            images_over: &self.image_layers.over,
         });
         for [b, g, a] in &self.o_passes {
             passes.push(Pass {
                 below: &self.o_below[b.clone()],
                 glyphs: &self.o_glyphs[g.clone()],
                 above: &self.o_above[a.clone()],
+                ..Default::default()
             });
         }
+        let image_staging = &self.image_cache.staging;
+        let image_uploads = self
+            .image_cache
+            .uploads
+            .iter()
+            .map(|(id, r)| crate::ImageUpload {
+                id: *id,
+                data: &image_staging[r.clone()],
+            })
+            .collect();
         PreparedFrame {
             size: [self.geometry.surface.width, self.geometry.surface.height],
             clear,
@@ -645,7 +701,59 @@ impl<F: GlyphSource> Renderer<F> {
             new_pages: &self.atlas.new_pages,
             uploads,
             passes,
+            image_frees: &self.image_cache.frees,
+            image_textures: &self.image_cache.creates,
+            image_uploads,
         }
+    }
+
+    /// Lays out every drawn view's image placements (inline-images spec
+    /// 8.2), runs the texture cache's eviction, and moves the views' own
+    /// background rectangles to a pass before the grid when images are
+    /// drawn under the backgrounds (they would cover them otherwise).
+    fn layout_images(&mut self, order: &[(usize, SceneView)], caps: BackendCaps) {
+        self.image_layers.clear();
+        self.pre_below.clear();
+        let m = self.fonts.metrics();
+        let cell = (
+            f32::from(m.cell_width.max(1)),
+            f32::from(m.cell_height.max(1)),
+        );
+        for (vi, sv) in order {
+            let (key, slot) = &self.views[*vi];
+            if slot.images.list.is_empty() {
+                continue;
+            }
+            let (ox, oy) = self.origin_of(sv.viewport);
+            let grid = crate::images::GridBox {
+                origin: (ox as f32, oy as f32),
+                cell,
+                cols: slot.size.cols,
+                rows: slot.size.rows,
+            };
+            crate::images::layout_view(
+                *key,
+                &slot.images,
+                grid,
+                &mut self.image_cache,
+                caps.max_texture_size,
+                &mut self.image_layers,
+            );
+        }
+        self.image_cache.end_frame();
+        if !self.image_layers.under.is_empty() && !self.view_bgs.is_empty() {
+            for &i in &self.view_bgs {
+                self.pre_below.push(self.below[i]);
+            }
+            for &i in self.view_bgs.iter().rev() {
+                self.below.remove(i);
+            }
+        }
+        self.stats.image_uploads_deferred = self.image_cache.deferred;
+        self.stats.image_texture_bytes = self.image_cache.bytes();
+        self.stats.image_quads = (self.image_layers.under.len()
+            + self.image_layers.mid.len()
+            + self.image_layers.over.len()) as u32;
     }
 
     /// Where `viewport`'s grid starts on the surface.
@@ -779,6 +887,7 @@ impl<F: GlyphSource> Renderer<F> {
         self.below.clear();
         self.glyphs.clear();
         self.above.clear();
+        self.view_bgs.clear();
         let alpha = self.opacity_alpha();
         let bg0 = order.first().map_or_else(
             || self.primary_bg(),
@@ -802,6 +911,7 @@ impl<F: GlyphSource> Renderer<F> {
             let bg = slot.colors.screen_bg();
             if clear_outside || (!uniform && (alpha < 255 || bg != bg0)) {
                 let [x, y, w, h] = sv.viewport.rect.map(|c| c as f32);
+                self.view_bgs.push(self.below.len());
                 self.below.push(solid([x, y, w, h], premul(bg, alpha)));
             }
             let (ox, oy) = (ox as f32, oy as f32);
