@@ -29,6 +29,12 @@ use hermitty_core::LaunchOptions;
 
 // Used only by the Win32 layer; compiled everywhere for the tests.
 #[cfg_attr(not(windows), allow(dead_code))]
+mod about;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod appearance;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod caption;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod clipboard;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod geometry;
@@ -37,7 +43,17 @@ mod ime;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod keys;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod menu;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod mouse;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod settings_ui;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod shellexec;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod single;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod toast;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod waker;
 
