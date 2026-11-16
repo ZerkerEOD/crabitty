@@ -220,12 +220,14 @@ impl Startup {
     ) -> Result<Pane, CoreError> {
         let (profile, config, warning) = self.launch_config(launch);
         let pc = crate::env::pane_command(&config, launch, injected);
+        let program = PaneLaunch::program_name(&pc.command.program);
         let mut pane = Pane::spawn_local(self.options_for(&config, pc.command), waker)?;
         pane.set_launch(PaneLaunch {
             profile,
             integrated: pc.integrated,
             integration_error: pc.error.map(|e| e.to_string()),
             warning,
+            program,
         });
         Ok(pane)
     }
@@ -406,6 +408,27 @@ mod tests {
             t,
             "\r\n\x1b[1;31mCannot start sh]0;x\x1b[m\r\n\x1b[31mno such file or [2Jdirectory\x1b[m\r\n"
         );
+    }
+
+    /// The first pane tells the window what it runs (the tab title's last
+    /// fallback before `Tab N`).
+    #[cfg(unix)]
+    #[test]
+    fn spawned_pane_names_its_program() {
+        struct NoWake;
+        impl crate::Waker for NoWake {
+            fn wake(&self) {}
+        }
+        let s = Startup::load_from(Sources::default(), None);
+        let launch = LaunchOptions {
+            command: vec!["/bin/sh".into(), "-c".into(), "exit 0".into()],
+            ..LaunchOptions::default()
+        };
+        let pane = s
+            .spawn_pane(&launch, &[], Arc::new(NoWake))
+            .expect("sh starts");
+        assert_eq!(pane.launch().program, "sh");
+        pane.terminate();
     }
 
     #[test]

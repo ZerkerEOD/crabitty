@@ -596,6 +596,48 @@ fn new_tabs_and_splits_inherit_the_working_directory() {
     assert_eq!(h.host.window_requests[0].profile.as_deref(), Some("work"));
 }
 
+/// Every tab shows a label, active or not, set by the program or not
+/// (spec section 3.7): the spawner's program name, else `Tab N`.
+#[test]
+fn every_tab_has_a_label_without_program_titles() {
+    let (mut h, spawned) = spawning(80, 24, config());
+    act(&mut h, "new_tab").unwrap();
+    act(&mut h, "new_tab").unwrap();
+    // The recording spawner names no program: numbered fallbacks.
+    let model = h.window.chrome_model();
+    let titles: Vec<&str> = model.tabs.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(titles, ["Tab 1", "Tab 2", "Tab 3"]);
+    // A spawner that says what it ran: the program's file name.
+    let waker = h.waker.clone();
+    h.window.set_pane_spawner(Box::new(move |req| {
+        let size = hermitty_vt_core::Size::new(req.size.cols, req.size.rows);
+        let engine = hermitty_core::apply::engine_config(&req.config, size);
+        let (mut pane, _input) = hermitty_core::Pane::from_source(
+            hermitty_vt_core::Terminal::new(engine),
+            Arc::new(support::Sink::default()),
+            waker.clone(),
+        );
+        pane.set_launch(hermitty_core::PaneLaunch {
+            program: hermitty_core::PaneLaunch::program_name("/usr/bin/fish\x07".as_ref()),
+            ..Default::default()
+        });
+        Ok(pane)
+    }));
+    act(&mut h, "new_tab").unwrap();
+    // Only one inactive tab sets an OSC title; the others keep theirs.
+    feed(&spawned, 0, b"\x1b]2;osc\x07");
+    h.wake();
+    let model = h.window.chrome_model();
+    let titles: Vec<&str> = model.tabs.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(titles, ["Tab 1", "osc", "Tab 3", "fish"]);
+    assert_eq!(model.active, 3);
+    assert_eq!(h.host.titles.last().map(String::as_str), Some("fish"));
+    assert_eq!(
+        hermitty_core::PaneLaunch::program_name(r"C:\Windows\System32\cmd.exe".as_ref()),
+        "cmd.exe"
+    );
+}
+
 #[test]
 fn titles_bells_activity_and_progress_feed_the_tabs() {
     let (mut h, spawned) = spawning(80, 24, config());

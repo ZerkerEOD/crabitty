@@ -175,6 +175,7 @@ pub fn spawn_request_with(
     };
     let pc = crate::env::pane_command_with(&req.config, &launch, injected, env);
     let size = hermitty_vt_core::Size::new(req.size.cols, req.size.rows);
+    let program = PaneLaunch::program_name(&pc.command.program);
     let options = PaneOptions {
         command: pc.command,
         size: req.size,
@@ -186,6 +187,7 @@ pub fn spawn_request_with(
         integrated: pc.integrated,
         integration_error: pc.error.map(|e| e.to_string()),
         warning: None,
+        program,
     });
     Ok(pane)
 }

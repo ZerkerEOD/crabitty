@@ -387,6 +387,7 @@ fn integrated_spawner(
             .collect();
         env.append(&mut command.env);
         command.env = env;
+        let program = PaneLaunch::program_name(&command.program);
         let size = Size::new(req.size.cols, req.size.rows);
         let mut pane = Pane::spawn_local(
             PaneOptions {
@@ -401,6 +402,7 @@ fn integrated_spawner(
             integrated: pc.integrated,
             integration_error: pc.error.map(|e| e.to_string()),
             warning: None,
+            program,
         });
         Ok(pane)
     })
