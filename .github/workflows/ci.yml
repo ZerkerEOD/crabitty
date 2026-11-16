@@ -139,6 +139,10 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       # Every later step runs even when an earlier one failed (`!cancelled()`),
       # so one run reports every failure; the job still fails if any step did.
+      # The Windows service plugin tests start the small test service
+      # binary as the plugin (crates/plugin-host/tests/service_windows.rs).
+      - run: cargo build --all-features -p hermitty-plugin-rpc --bin plugin-rpc-test-service
+        if: ${{ !cancelled() }}
       - run: cargo test --workspace --all-features --no-fail-fast --exclude hermitty-pty --exclude hermitty-shell-windows --exclude hermitty-render-wgpu
         if: ${{ !cancelled() }}
         timeout-minutes: 45

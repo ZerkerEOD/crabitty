@@ -707,7 +707,12 @@ pub fn launch_with(
                 return Err(ServiceError::SandboxUnavailable);
             }
             Err(match e {
-                ServiceError::Exited(_) => ServiceError::Exited(shared.ctx.log.tail(5)),
+                // The last lines of its output and how it ended (a loader
+                // failure prints nothing, so the status is all there is).
+                ServiceError::Exited(_) => ServiceError::Exited(match exit {
+                    Some(x) => format!("{} ({})", shared.ctx.log.tail(5), x.text),
+                    None => shared.ctx.log.tail(5),
+                }),
                 other => other,
             })
         }
