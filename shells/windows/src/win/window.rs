@@ -1015,6 +1015,13 @@ impl Shell {
                     let (ww, wh) = sys::window_size_for_client(w, h, STYLE, EX_STYLE, dpi);
                     sys::set_window_rect(hwnd, 0, 0, ww, wh, false);
                 }
+                // The core waits for an answer to its size request: when
+                // the window could not change (maximised, same size, or
+                // clamped to the screen) no WM_SIZE may come, so the
+                // current surface is reported either way.
+                if let Ok(mut s) = state.try_borrow_mut() {
+                    s.refresh_surface(hwnd, &mut more);
+                }
             }
             Deferred::ApplyRect(r) => {
                 sys::set_window_rect(
