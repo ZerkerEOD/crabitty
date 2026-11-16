@@ -30,14 +30,22 @@ fn cap(s: &str) -> Capability {
     Capability::parse(s).unwrap()
 }
 
-fn install(i: &mut FsInstaller, a: &[u8], sig: Option<&str>, grants: &[&str]) -> Result<(), InstallError> {
+fn install(
+    i: &mut FsInstaller,
+    a: &[u8],
+    sig: Option<&str>,
+    grants: &[&str],
+) -> Result<(), InstallError> {
     let s = i.stage(a, sig)?;
     let g: Vec<Capability> = grants.iter().map(|c| cap(c)).collect();
     i.commit(s, &g)
 }
 
 fn version_of(i: &FsInstaller, s: &str) -> Option<String> {
-    i.installed().unwrap().get(&id(s)).map(|r| r.version.to_string())
+    i.installed()
+        .unwrap()
+        .get(&id(s))
+        .map(|r| r.version.to_string())
 }
 
 /// Root key and a publisher list endorsing `keys` for `dev.example.`.
@@ -63,7 +71,10 @@ fn signature_matrix() {
 
     // No key offered: an unknown signer is refused, nothing written.
     let e = i.stage(&a, Some(&sig)).unwrap_err();
-    assert!(matches!(e, InstallError::Signature(VerifyError::BadSignature)), "{e}");
+    assert!(
+        matches!(e, InstallError::Signature(VerifyError::BadSignature)),
+        "{e}"
+    );
     // Wrong key.
     i.set_extra_keys(vec![other.public_key()]);
     assert!(matches!(
@@ -73,7 +84,10 @@ fn signature_matrix() {
     i.set_extra_keys(vec![a_key.public_key()]);
     // Truncated signature.
     let cut = &sig[..sig.len() / 2];
-    assert!(matches!(i.stage(&a, Some(cut)), Err(InstallError::Signature(_))));
+    assert!(matches!(
+        i.stage(&a, Some(cut)),
+        Err(InstallError::Signature(_))
+    ));
     // Tampered archive.
     let mut t = a.clone();
     let n = t.len();
@@ -108,7 +122,11 @@ fn signature_matrix() {
         i.stage(&a, Some(&s)),
         Err(InstallError::Signature(VerifyError::NoStatement))
     ));
-    assert!(tree(dir.path()).iter().all(|p| !p.starts_with("data/plugins/dev")));
+    assert!(
+        tree(dir.path())
+            .iter()
+            .all(|p| !p.starts_with("data/plugins/dev"))
+    );
 
     // Valid: Signed (key not endorsed), key pinned.
     let s = i.stage(&a, Some(&sig)).unwrap();
@@ -131,7 +149,10 @@ fn signature_matrix() {
     let s = i.stage(&a3, Some(&sig3)).unwrap();
     assert_eq!(s.update, Some(UpdateCheck::KeyChanged));
     let e = i.commit(s.clone(), &[]).unwrap_err();
-    assert!(matches!(e, InstallError::NeedsConfirmation(UpdateCheck::KeyChanged)));
+    assert!(matches!(
+        e,
+        InstallError::NeedsConfirmation(UpdateCheck::KeyChanged)
+    ));
     assert_eq!(version_of(&i, X).as_deref(), Some("1.1.0"));
     let mut s = s;
     s.confirmed.key_change = true;
@@ -150,7 +171,9 @@ fn signature_matrix() {
 
     // Untrusted blocked by configuration.
     i.set_allow_untrusted(false);
-    let e = i.stage(&package("dev.example.z", "1.0.0", &[]), None).unwrap_err();
+    let e = i
+        .stage(&package("dev.example.z", "1.0.0", &[]), None)
+        .unwrap_err();
     assert!(matches!(e, InstallError::UntrustedBlocked));
 }
 
@@ -170,11 +193,19 @@ fn endorsement_rotation_rollback_and_revocation() {
 
     let (text, sig) = publishers(&root, 1, &[(&pub_a, false)]);
     i.update_publishers(&text, &sig).unwrap();
-    let (a, s) = signed(X, "1.0.0", &["ui.notify", "pty.write:any", "secrets"], &pub_a);
+    let (a, s) = signed(
+        X,
+        "1.0.0",
+        &["ui.notify", "pty.write:any", "secrets"],
+        &pub_a,
+    );
     let st = i.stage(&a, Some(&s)).unwrap();
     assert_eq!(st.trust, TrustLevel::Trusted);
-    i.commit(st, &[cap("ui.notify"), cap("pty.write:any"), cap("secrets")])
-        .unwrap();
+    i.commit(
+        st,
+        &[cap("ui.notify"), cap("pty.write:any"), cap("secrets")],
+    )
+    .unwrap();
     assert_eq!(i.load_grants().unwrap().of(&id(X)).len(), 3);
 
     // Rollback of the publisher list.
@@ -182,7 +213,13 @@ fn endorsement_rotation_rollback_and_revocation() {
     i.update_publishers(&t2, &s2).unwrap();
     let e = i.update_publishers(&text, &sig).unwrap_err();
     assert!(
-        matches!(e, InstallError::Signature(VerifyError::StaleList { seen: 2, offered: 1 })),
+        matches!(
+            e,
+            InstallError::Signature(VerifyError::StaleList {
+                seen: 2,
+                offered: 1
+            })
+        ),
         "{e}"
     );
     // The same serial with other contents.
@@ -199,9 +236,17 @@ fn endorsement_rotation_rollback_and_revocation() {
     assert_eq!((rec.trust, rec.revoked), (TrustLevel::Signed, true));
     let g = i.load_grants().unwrap().of(&id(X));
     assert!(!g.contains(&cap("pty.write:any")) && g.contains(&cap("secrets")));
-    let (a2, s2) = signed(X, "1.1.0", &["ui.notify", "pty.write:any", "secrets"], &pub_b);
+    let (a2, s2) = signed(
+        X,
+        "1.1.0",
+        &["ui.notify", "pty.write:any", "secrets"],
+        &pub_b,
+    );
     let st = i.stage(&a2, Some(&s2)).unwrap();
-    assert_eq!((st.trust, st.update.clone()), (TrustLevel::Trusted, Some(UpdateCheck::Allowed)));
+    assert_eq!(
+        (st.trust, st.update.clone()),
+        (TrustLevel::Trusted, Some(UpdateCheck::Allowed))
+    );
     i.commit(st, &[cap("pty.write:any")]).unwrap();
     let rec = i.installed().unwrap().get(&id(X)).cloned().unwrap();
     assert_eq!((rec.trust, rec.revoked), (TrustLevel::Trusted, false));
@@ -211,7 +256,12 @@ fn endorsement_rotation_rollback_and_revocation() {
     i.update_publishers(&t4, &s4).unwrap();
     let rec = i.installed().unwrap().get(&id(X)).cloned().unwrap();
     assert_eq!((rec.trust, rec.revoked), (TrustLevel::Signed, true));
-    assert!(!i.load_grants().unwrap().of(&id(X)).contains(&cap("pty.write:any")));
+    assert!(
+        !i.load_grants()
+            .unwrap()
+            .of(&id(X))
+            .contains(&cap("pty.write:any"))
+    );
     // The stored list survives reopening with the same serial.
     let i2 = {
         let mut i2 = installer(dir.path());
@@ -225,7 +275,13 @@ fn endorsement_rotation_rollback_and_revocation() {
 fn updates_downgrades_and_new_capabilities() {
     let dir = TempDir::new("updates");
     let mut i = installer(dir.path());
-    install(&mut i, &package(X, "1.0.0", &["ui.notify"]), None, &["ui.notify"]).unwrap();
+    install(
+        &mut i,
+        &package(X, "1.0.0", &["ui.notify"]),
+        None,
+        &["ui.notify"],
+    )
+    .unwrap();
     let v1 = layout(dir.path()).version_dir(&id(X), &"1.0.0".parse().unwrap());
     assert!(v1.join("plugin.toml").is_file());
 
@@ -244,7 +300,10 @@ fn updates_downgrades_and_new_capabilities() {
     assert_eq!(s.update, Some(UpdateCheck::Current));
     i.commit(s, &[]).unwrap();
     let other = common::package(X, "1.1.0", &["ui.notify"]);
-    assert!(matches!(i.stage(&other, None), Err(InstallError::Refused(_))));
+    assert!(matches!(
+        i.stage(&other, None),
+        Err(InstallError::Refused(_))
+    ));
 
     // Downgrade: explicit only; `highest` remembers 1.1.0.
     let s = i.stage(&package(X, "1.0.0", &["ui.notify"]), None).unwrap();
@@ -257,7 +316,10 @@ fn updates_downgrades_and_new_capabilities() {
     s.confirmed.downgrade = true;
     i.commit(s, &[]).unwrap();
     let rec = i.installed().unwrap().get(&id(X)).cloned().unwrap();
-    assert_eq!((rec.version.to_string(), rec.highest.to_string()), ("1.0.0".into(), "1.1.0".into()));
+    assert_eq!(
+        (rec.version.to_string(), rec.highest.to_string()),
+        ("1.0.0".into(), "1.1.0".into())
+    );
     // A later "update" still below the highest is a downgrade.
     let s = i.stage(&package(X, "1.0.5", &[]), None).unwrap();
     assert_eq!(s.update, Some(UpdateCheck::Downgrade));
@@ -273,7 +335,16 @@ fn updates_downgrades_and_new_capabilities() {
 fn grants_round_trip_revocation_and_never_cells() {
     let dir = TempDir::new("grants");
     let mut i = installer(dir.path());
-    let a = package(X, "1.0.0", &["ui.notify", "scrollback.read", "pty.write:any", "clipboard.read"]);
+    let a = package(
+        X,
+        "1.0.0",
+        &[
+            "ui.notify",
+            "scrollback.read",
+            "pty.write:any",
+            "clipboard.read",
+        ],
+    );
     // A never cell is refused at grant time, and nothing is installed.
     let e = install(&mut i, &a, None, &["pty.write:any"]).unwrap_err();
     assert!(matches!(e, InstallError::Grant(_)), "{e}");
@@ -284,12 +355,21 @@ fn grants_round_trip_revocation_and_never_cells() {
         Err(InstallError::Grant(_))
     ));
     // First-use capabilities are accepted but never stored.
-    install(&mut i, &a, None, &["ui.notify", "scrollback.read", "clipboard.read"]).unwrap();
+    install(
+        &mut i,
+        &a,
+        None,
+        &["ui.notify", "scrollback.read", "clipboard.read"],
+    )
+    .unwrap();
     let g = i.load_grants().unwrap();
     assert_eq!(g.of(&id(X)), vec![cap("ui.notify"), cap("scrollback.read")]);
     // Round trip through the file.
     let text = std::fs::read_to_string(layout(dir.path()).grants_file()).unwrap();
-    assert_eq!(hermitty_plugin_package::grants::Grants::parse(&text).unwrap(), g);
+    assert_eq!(
+        hermitty_plugin_package::grants::Grants::parse(&text).unwrap(),
+        g
+    );
 
     // Revoke one; granting a never cell later is refused too.
     assert!(i.revoke(&id(X), &cap("scrollback.read")).unwrap());
@@ -314,12 +394,18 @@ fn grants_round_trip_revocation_and_never_cells() {
 
     // The ledger the host uses: granted set, log lines, first use.
     let ledger = i.ledger().unwrap();
-    assert_eq!(ledger.granted(&id(X)), vec![cap("ui.notify"), cap("scrollback.read")]);
+    assert_eq!(
+        ledger.granted(&id(X)),
+        vec![cap("ui.notify"), cap("scrollback.read")]
+    );
     ledger.record_use(&id(X), &cap("scrollback.read"), "pane 3");
     ledger.record_use(&id(X), &cap("scrollback.read"), "pane 4");
     let lines = ledger.log().read_all();
     assert_eq!(lines.len(), 2);
-    assert_eq!((lines[1].cap.as_str(), lines[1].target.as_str()), ("scrollback.read", "pane 4"));
+    assert_eq!(
+        (lines[1].cap.as_str(), lines[1].target.as_str()),
+        ("scrollback.read", "pane 4")
+    );
     let g = i.load_grants().unwrap();
     assert!(g.used[&id(X)].contains_key("scrollback.read"));
 }
@@ -329,7 +415,9 @@ struct Calls(Rc<RefCell<Vec<(PathBuf, String)>>>);
 
 impl AotHook for Calls {
     fn compile(&self, component: &Path, sha: &str) -> Result<(), String> {
-        self.0.borrow_mut().push((component.to_path_buf(), sha.to_owned()));
+        self.0
+            .borrow_mut()
+            .push((component.to_path_buf(), sha.to_owned()));
         Ok(())
     }
 }
@@ -341,7 +429,13 @@ fn removal_cleans_grants_storage_aot_and_lock() {
     let mut i = installer(dir.path());
     let calls = Calls::default();
     i.set_aot_hook(Box::new(calls.clone()));
-    install(&mut i, &package(X, "1.0.0", &["ui.notify"]), None, &["ui.notify"]).unwrap();
+    install(
+        &mut i,
+        &package(X, "1.0.0", &["ui.notify"]),
+        None,
+        &["ui.notify"],
+    )
+    .unwrap();
     let rec = i.installed().unwrap().get(&id(X)).cloned().unwrap();
     let sha = rec.entry_sha256.clone().unwrap();
     // The AOT hook was called with the installed component.
@@ -350,8 +444,17 @@ fn removal_cleans_grants_storage_aot_and_lock() {
     assert!(calls.0.borrow()[0].0.ends_with("1.0.0/plugin.wasm"));
     // Fake AOT artefacts (the host writes these) and plugin storage.
     std::fs::create_dir_all(l.aot_dir()).unwrap();
-    std::fs::write(l.aot_dir().join(format!("{sha}-00000000000000aa.cwasm")), b"x").unwrap();
-    std::fs::write(l.aot_dir().join(format!("{sha}-00000000000000aa.cwasm.sha256")), b"x").unwrap();
+    std::fs::write(
+        l.aot_dir().join(format!("{sha}-00000000000000aa.cwasm")),
+        b"x",
+    )
+    .unwrap();
+    std::fs::write(
+        l.aot_dir()
+            .join(format!("{sha}-00000000000000aa.cwasm.sha256")),
+        b"x",
+    )
+    .unwrap();
     std::fs::write(l.aot_dir().join("ffff-00.cwasm"), b"other").unwrap();
     std::fs::create_dir_all(l.data_dir(&id(X))).unwrap();
     std::fs::write(l.data_dir(&id(X)).join("kv"), b"state").unwrap();
@@ -370,13 +473,23 @@ fn removal_cleans_grants_storage_aot_and_lock() {
     install(&mut i, &package(X, "1.0.0", &[]), None, &[]).unwrap();
     i.remove(&id(X), true).unwrap();
     assert!(!l.plugin_dir(&id(X)).exists());
-    assert!(matches!(i.remove(&id(X), false), Err(InstallError::NotInstalled(_))));
+    assert!(matches!(
+        i.remove(&id(X), false),
+        Err(InstallError::NotInstalled(_))
+    ));
 
     // Bundled plugins cannot be removed or replaced.
     let b = dir.path().join("bundled").join("dev.example.bundled");
     std::fs::create_dir_all(&b).unwrap();
-    std::fs::write(b.join("plugin.toml"), common::manifest("dev.example.bundled", "1.0.0", &[])).unwrap();
-    assert!(matches!(i.remove(&id("dev.example.bundled"), false), Err(InstallError::Refused(_))));
+    std::fs::write(
+        b.join("plugin.toml"),
+        common::manifest("dev.example.bundled", "1.0.0", &[]),
+    )
+    .unwrap();
+    assert!(matches!(
+        i.remove(&id("dev.example.bundled"), false),
+        Err(InstallError::Refused(_))
+    ));
     assert!(matches!(
         i.stage(&package("dev.example.bundled", "2.0.0", &[]), None),
         Err(InstallError::Refused(_))
@@ -394,14 +507,26 @@ fn snapshot(root: &Path) -> Vec<String> {
 
 #[test]
 fn interrupted_install_leaves_no_partial_state() {
-    for fp in [Failpoint::AfterExtract, Failpoint::AfterRename, Failpoint::AfterGrants] {
+    for fp in [
+        Failpoint::AfterExtract,
+        Failpoint::AfterRename,
+        Failpoint::AfterGrants,
+    ] {
         // Fresh install.
         let dir = TempDir::new("crash");
         let before = snapshot(dir.path());
         {
             let mut i = installer(dir.path());
             i.set_failpoint(Some(fp));
-            assert!(install(&mut i, &package(X, "1.0.0", &["ui.notify"]), None, &["ui.notify"]).is_err());
+            assert!(
+                install(
+                    &mut i,
+                    &package(X, "1.0.0", &["ui.notify"]),
+                    None,
+                    &["ui.notify"]
+                )
+                .is_err()
+            );
         }
         let i = installer(dir.path());
         assert!(i.installed().unwrap().plugin.is_empty(), "{fp:?}");
@@ -409,14 +534,24 @@ fn interrupted_install_leaves_no_partial_state() {
         let after: Vec<String> = snapshot(dir.path())
             .into_iter()
             .filter(|p| !before.contains(p))
-            .filter(|p| p.starts_with("data/plugins/dev") || p.contains(".staging/") || p.contains("pending"))
+            .filter(|p| {
+                p.starts_with("data/plugins/dev")
+                    || p.contains(".staging/")
+                    || p.contains("pending")
+            })
             .collect();
         assert!(after.is_empty(), "{fp:?}: left {after:?}");
 
         // Update: the old version stays installed and intact.
         let dir = TempDir::new("crash-up");
         let mut i = installer(dir.path());
-        install(&mut i, &package(X, "1.0.0", &["ui.notify"]), None, &["ui.notify"]).unwrap();
+        install(
+            &mut i,
+            &package(X, "1.0.0", &["ui.notify"]),
+            None,
+            &["ui.notify"],
+        )
+        .unwrap();
         let before = snapshot(dir.path());
         i.set_failpoint(Some(fp));
         assert!(install(&mut i, &package(X, "2.0.0", &["ui.notify"]), None, &[]).is_err());
@@ -457,7 +592,13 @@ fn interrupted_install_leaves_no_partial_state() {
     let dir = TempDir::new("crash-rm");
     {
         let mut i = installer(dir.path());
-        install(&mut i, &package(X, "1.0.0", &["ui.notify"]), None, &["ui.notify"]).unwrap();
+        install(
+            &mut i,
+            &package(X, "1.0.0", &["ui.notify"]),
+            None,
+            &["ui.notify"],
+        )
+        .unwrap();
         i.set_failpoint(Some(Failpoint::RemoveAfterRecord));
         assert!(i.remove(&id(X), false).is_err());
     }
@@ -484,9 +625,17 @@ fn lock_file_sync_offline() {
     let mut ia = installer(a.path());
     ia.set_extra_keys(vec![k.public_key()]);
     let (p1, s1) = signed("dev.example.one", "1.0.0", &["ui.notify"], &k);
-    let s = ia.stage_from(&p1, Some(&s1), Source::File("one.pkg".into())).unwrap();
+    let s = ia
+        .stage_from(&p1, Some(&s1), Source::File("one.pkg".into()))
+        .unwrap();
     ia.commit(s, &[cap("ui.notify")]).unwrap();
-    install(&mut ia, &package("dev.example.two", "2.0.0", &[]), None, &[]).unwrap();
+    install(
+        &mut ia,
+        &package("dev.example.two", "2.0.0", &[]),
+        None,
+        &[],
+    )
+    .unwrap();
     let lock = ia.read_lock().unwrap();
     assert_eq!(lock.plugins.len(), 2);
     assert_eq!(lock.plugins[0].source, Source::File("one.pkg".into()));
@@ -498,24 +647,51 @@ fn lock_file_sync_offline() {
     std::fs::copy(layout(a.path()).lock_file(), lb.lock_file()).unwrap();
     let mut ib = installer(b.path());
     ib.set_extra_keys(vec![k.public_key()]);
-    install(&mut ib, &package("dev.example.extra", "1.0.0", &[]), None, &[]).unwrap();
+    install(
+        &mut ib,
+        &package("dev.example.extra", "1.0.0", &[]),
+        None,
+        &[],
+    )
+    .unwrap();
     // Installing "extra" re-pinned the lock; restore the copied file.
     std::fs::copy(layout(a.path()).lock_file(), lb.lock_file()).unwrap();
     let plan = ib.sync_plan(&ib.read_lock().unwrap()).unwrap();
-    assert_eq!(plan.iter().filter(|p| matches!(p, SyncAction::Install(_))).count(), 2);
+    assert_eq!(
+        plan.iter()
+            .filter(|p| matches!(p, SyncAction::Install(_)))
+            .count(),
+        2
+    );
     assert!(plan.contains(&SyncAction::Extra(id("dev.example.extra"))));
     let from = vec![layout(a.path()).archive_cache_dir()];
     for p in &plan {
         if let SyncAction::Install(e) = p {
             let (bytes, sig) = ib.find_archive(&e.sha256, &from).unwrap().expect("found");
-            let s = ib.stage_from(&bytes, sig.as_deref(), e.source.clone()).unwrap();
+            let s = ib
+                .stage_from(&bytes, sig.as_deref(), e.source.clone())
+                .unwrap();
             ib.commit(s, &[]).unwrap();
         }
     }
     let plan = ib.sync_plan(&ib.read_lock().unwrap()).unwrap();
-    assert_eq!(plan.iter().filter(|p| matches!(p, SyncAction::Current(_))).count(), 2);
-    let rec = ib.installed().unwrap().get(&id("dev.example.one")).cloned().unwrap();
-    assert_eq!(rec.trust, TrustLevel::Signed, "the signature travelled with the archive");
+    assert_eq!(
+        plan.iter()
+            .filter(|p| matches!(p, SyncAction::Current(_)))
+            .count(),
+        2
+    );
+    let rec = ib
+        .installed()
+        .unwrap()
+        .get(&id("dev.example.one"))
+        .cloned()
+        .unwrap();
+    assert_eq!(
+        rec.trust,
+        TrustLevel::Signed,
+        "the signature travelled with the archive"
+    );
     // A hash that matches nothing is not found.
     assert!(ib.find_archive(&"00".repeat(32), &from).unwrap().is_none());
 }
@@ -535,7 +711,10 @@ fn development_directories() {
     assert_eq!(i.dev_entries().unwrap().dev.len(), 1);
     // Unsigned rules for its grants.
     i.grant(&id("dev.example.wip"), cap("ui.notify")).unwrap();
-    assert!(i.grant(&id("dev.example.wip"), cap("pty.write:any")).is_err());
+    assert!(
+        i.grant(&id("dev.example.wip"), cap("pty.write:any"))
+            .is_err()
+    );
     // The same id cannot be installed while registered.
     assert!(matches!(
         i.stage(&package("dev.example.wip", "1.0.0", &[]), None),

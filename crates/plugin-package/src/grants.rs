@@ -181,10 +181,7 @@ impl Grants {
     /// refuses: undeclared capabilities, "never" and first-use cells, and
     /// plugins that are gone. Returns how many were dropped. Run on every
     /// load, so a hand-edited file cannot grant what the table forbids.
-    pub fn sanitize<'a>(
-        &mut self,
-        ctx: impl Fn(&PluginId) -> Option<GrantContext<'a>>,
-    ) -> usize {
+    pub fn sanitize<'a>(&mut self, ctx: impl Fn(&PluginId) -> Option<GrantContext<'a>>) -> usize {
         let mut dropped = 0;
         self.plugin.retain(|id, list| {
             let Some(c) = ctx(id) else {
@@ -330,7 +327,9 @@ impl CapabilityLog {
 fn clean_target(s: &str) -> String {
     let mut out = String::new();
     for c in s.chars() {
-        if c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+        if c.is_control()
+            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        {
             continue;
         }
         if out.len() + c.len_utf8() > MAX_TARGET {
@@ -371,10 +370,7 @@ impl FileLedger {
 
 impl CapabilityLedger for FileLedger {
     fn granted(&self, id: &PluginId) -> Vec<Capability> {
-        self.state
-            .lock()
-            .map(|g| g.of(id))
-            .unwrap_or_default()
+        self.state.lock().map(|g| g.of(id)).unwrap_or_default()
     }
 
     fn record_use(&self, plugin: &PluginId, capability: &Capability, target: &str) {
@@ -433,7 +429,10 @@ mod tests {
     #[test]
     fn grant_revoke_round_trip() {
         let id = PluginId::parse("dev.example.x").unwrap();
-        let declared = [Capability::ScrollbackRead, Capability::PtyWrite { any: true }];
+        let declared = [
+            Capability::ScrollbackRead,
+            Capability::PtyWrite { any: true },
+        ];
         let ctx = GrantContext {
             trust: TrustLevel::Signed,
             kind: PluginKind::Component,
@@ -506,12 +505,17 @@ at = 1
             })
             .unwrap();
         }
-        let cur = std::fs::metadata(dir.join("capability-log.jsonl")).unwrap().len();
+        let cur = std::fs::metadata(dir.join("capability-log.jsonl"))
+            .unwrap()
+            .len();
         assert!(cur <= 300);
         assert!(log.rotated().exists());
         let all = log.read_all();
         assert!(!all.is_empty() && all.len() < 20);
-        assert!(all.iter().all(|u| !u.target.contains('\u{1b}') && !u.target.contains('\u{202e}')));
+        assert!(
+            all.iter()
+                .all(|u| !u.target.contains('\u{1b}') && !u.target.contains('\u{202e}'))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

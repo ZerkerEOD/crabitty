@@ -113,7 +113,11 @@ pub fn tree(root: &Path) -> Vec<String> {
         };
         for e in rd.flatten() {
             let p = e.path();
-            let rel = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+            let rel = p
+                .strip_prefix(base)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
             if e.file_type().unwrap().is_dir() {
                 out.push(format!("{rel}/"));
                 walk(base, &p, out);

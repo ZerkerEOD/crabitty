@@ -253,9 +253,10 @@ pub fn extract(
             Ok(())
         }
         fn begin(&mut self, path: &str, size: u64, exec: bool) -> Result<(), ArchiveError> {
-            let want = self.expected.files.get(self.next).ok_or_else(|| {
-                ArchiveError::Corrupt("the archive changed between reads".into())
-            })?;
+            let want =
+                self.expected.files.get(self.next).ok_or_else(|| {
+                    ArchiveError::Corrupt("the archive changed between reads".into())
+                })?;
             if want.path != path || want.size != size || want.executable != exec {
                 return Err(ArchiveError::Corrupt(
                     "the archive changed between reads".into(),
@@ -404,16 +405,12 @@ fn walk(archive: &[u8], limits: &Limits, sink: &mut dyn Sink) -> Result<u64, Arc
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
         if !r.fill(&mut block)? {
-            return Err(ArchiveError::Corrupt(
-                "no end-of-archive marker".into(),
-            ));
+            return Err(ArchiveError::Corrupt("no end-of-archive marker".into()));
         }
         if block.iter().all(|&b| b == 0) {
             // End of archive: a second zero block, then only zero padding.
             if !r.fill(&mut block)? || block.iter().any(|&b| b != 0) {
-                return Err(ArchiveError::Corrupt(
-                    "bad end-of-archive marker".into(),
-                ));
+                return Err(ArchiveError::Corrupt("bad end-of-archive marker".into()));
             }
             while r.fill(&mut block)? {
                 if block.iter().any(|&b| b != 0) {
@@ -670,7 +667,10 @@ fn normalise(raw: &str, is_dir: bool, limits: &Limits) -> Result<Option<String>,
         return Err(refuse("an empty name"));
     }
     if p.len() > limits.max_path {
-        return Err(refuse(&format!("a name longer than {} bytes", limits.max_path)));
+        return Err(refuse(&format!(
+            "a name longer than {} bytes",
+            limits.max_path
+        )));
     }
     let mut depth = 0;
     for c in p.split('/') {
@@ -794,7 +794,9 @@ fn ustar_header(path: &str, size: u64, exec: bool) -> Result<[u8; BLOCK], Archiv
     put_octal(&mut h[108..116], 0);
     put_octal(&mut h[116..124], 0);
     if size >= 8u64.pow(11) {
-        return Err(ArchiveError::Limit("a file too large for a ustar header".into()));
+        return Err(ArchiveError::Limit(
+            "a file too large for a ustar header".into(),
+        ));
     }
     put_octal(&mut h[124..136], size);
     put_octal(&mut h[136..148], 0);
@@ -825,7 +827,13 @@ pub mod raw {
 
     /// A header with any name, type and size; checksum computed unless
     /// `bad_checksum`.
-    pub fn header(name: &[u8], typeflag: u8, size: u64, mode: u32, bad_checksum: bool) -> [u8; BLOCK] {
+    pub fn header(
+        name: &[u8],
+        typeflag: u8,
+        size: u64,
+        mode: u32,
+        bad_checksum: bool,
+    ) -> [u8; BLOCK] {
         let mut h = [0u8; BLOCK];
         let n = name.len().min(100);
         h[..n].copy_from_slice(&name[..n]);
@@ -851,7 +859,10 @@ pub mod raw {
         for (name, t, data) in entries {
             out.extend_from_slice(&header(name, *t, data.len() as u64, 0o644, false));
             out.extend_from_slice(data);
-            out.extend(std::iter::repeat_n(0u8, (BLOCK - data.len() % BLOCK) % BLOCK));
+            out.extend(std::iter::repeat_n(
+                0u8,
+                (BLOCK - data.len() % BLOCK) % BLOCK,
+            ));
         }
         out.extend(std::iter::repeat_n(0u8, 2 * BLOCK));
         out
@@ -917,7 +928,12 @@ mod tests {
         // Deterministic.
         assert_eq!(
             a,
-            pack(&[pk(MANIFEST_NAME, b"m"), pk("x/y.wasm", b"wasm"), pk(&long, b"long")]).unwrap()
+            pack(&[
+                pk(MANIFEST_NAME, b"m"),
+                pk("x/y.wasm", b"wasm"),
+                pk(&long, b"long")
+            ])
+            .unwrap()
         );
     }
 
@@ -929,7 +945,14 @@ mod tests {
         ] {
             assert!(check_component(bad).is_err(), "{bad:?}");
         }
-        for good in ["a", "plugin.toml", "lib-x_1.2+3@~,=", "console", "com10", "COMx"] {
+        for good in [
+            "a",
+            "plugin.toml",
+            "lib-x_1.2+3@~,=",
+            "console",
+            "com10",
+            "COMx",
+        ] {
             assert!(check_component(good).is_ok(), "{good:?}");
         }
     }

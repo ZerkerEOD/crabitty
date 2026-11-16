@@ -74,23 +74,59 @@ fn links_devices_and_extension_headers() {
 #[test]
 fn duplicates_and_collisions() {
     for entries in [
-        vec![(&b"plugin.toml"[..], b'0', M), (b"a", b'0', b"1"), (b"a", b'0', b"2")],
-        vec![(&b"plugin.toml"[..], b'0', M), (b"a", b'0', b"1"), (b"A", b'0', b"2")],
+        vec![
+            (&b"plugin.toml"[..], b'0', M),
+            (b"a", b'0', b"1"),
+            (b"a", b'0', b"2"),
+        ],
+        vec![
+            (&b"plugin.toml"[..], b'0', M),
+            (b"a", b'0', b"1"),
+            (b"A", b'0', b"2"),
+        ],
         vec![(&b"plugin.toml"[..], b'0', M), (b"Plugin.toml", b'0', b"2")],
         vec![(&b"plugin.toml"[..], b'0', M), (b"plugin.toml", b'0', M)],
-        vec![(&b"plugin.toml"[..], b'0', M), (b"a", b'0', b"1"), (b"a/b", b'0', b"2")],
-        vec![(&b"plugin.toml"[..], b'0', M), (b"a/b", b'0', b"1"), (b"a", b'0', b"2")],
-        vec![(&b"plugin.toml"[..], b'0', M), (b"d/", b'5', b""), (b"D/x", b'0', b"2")],
-        vec![(&b"plugin.toml"[..], b'0', M), (b"d/", b'5', b""), (b"d/", b'5', b"")],
-        vec![(&b"plugin.toml"[..], b'0', M), (b"d/x", b'0', b""), (b"d/X", b'0', b"")],
-        vec![(&b"plugin.toml"[..], b'0', M), (b"./a", b'0', b""), (b"a", b'0', b"")],
+        vec![
+            (&b"plugin.toml"[..], b'0', M),
+            (b"a", b'0', b"1"),
+            (b"a/b", b'0', b"2"),
+        ],
+        vec![
+            (&b"plugin.toml"[..], b'0', M),
+            (b"a/b", b'0', b"1"),
+            (b"a", b'0', b"2"),
+        ],
+        vec![
+            (&b"plugin.toml"[..], b'0', M),
+            (b"d/", b'5', b""),
+            (b"D/x", b'0', b"2"),
+        ],
+        vec![
+            (&b"plugin.toml"[..], b'0', M),
+            (b"d/", b'5', b""),
+            (b"d/", b'5', b""),
+        ],
+        vec![
+            (&b"plugin.toml"[..], b'0', M),
+            (b"d/x", b'0', b""),
+            (b"d/X", b'0', b""),
+        ],
+        vec![
+            (&b"plugin.toml"[..], b'0', M),
+            (b"./a", b'0', b""),
+            (b"a", b'0', b""),
+        ],
     ] {
         let a = gz_tar(&entries);
         let e = refused(&a);
         assert!(matches!(e, ArchiveError::Entry { .. }), "{e}");
     }
     // An implicit directory later listed explicitly is fine.
-    let a = gz_tar(&[(b"plugin.toml", b'0', M), (b"d/x", b'0', b""), (b"d/", b'5', b"")]);
+    let a = gz_tar(&[
+        (b"plugin.toml", b'0', M),
+        (b"d/x", b'0', b""),
+        (b"d/", b'5', b""),
+    ]);
     assert!(scan(&a, &Limits::default()).is_ok());
 }
 
@@ -192,22 +228,42 @@ fn corrupt_and_trailing_data() {
     // Bytes after the gzip member, and a second member.
     let mut t = good.clone();
     t.extend_from_slice(b"junk");
-    assert!(refused(&t).to_string().contains("after the compressed stream"));
+    assert!(
+        refused(&t)
+            .to_string()
+            .contains("after the compressed stream")
+    );
     let mut t = good.clone();
     t.extend_from_slice(&gzip(b"more").unwrap());
-    assert!(refused(&t).to_string().contains("after the compressed stream"));
+    assert!(
+        refused(&t)
+            .to_string()
+            .contains("after the compressed stream")
+    );
     // Data after the end-of-archive marker inside the tar stream.
     let mut tar = raw::tar(&[(b"plugin.toml", b'0', M)]);
     tar.extend_from_slice(&raw::header(b"hidden", b'0', 1, 0o644, false));
-    assert!(refused(&gzip(&tar).unwrap()).to_string().contains("after the end"));
+    assert!(
+        refused(&gzip(&tar).unwrap())
+            .to_string()
+            .contains("after the end")
+    );
     // No end marker.
     let mut tar = raw::tar(&[(b"plugin.toml", b'0', M)]);
     tar.truncate(tar.len() - 1024);
-    assert!(refused(&gzip(&tar).unwrap()).to_string().contains("end-of-archive"));
+    assert!(
+        refused(&gzip(&tar).unwrap())
+            .to_string()
+            .contains("end-of-archive")
+    );
     // Bad checksum.
     let mut tar = raw::header(b"plugin.toml", b'0', 0, 0o644, true).to_vec();
     tar.extend(std::iter::repeat_n(0u8, 1024));
-    assert!(refused(&gzip(&tar).unwrap()).to_string().contains("checksum"));
+    assert!(
+        refused(&gzip(&tar).unwrap())
+            .to_string()
+            .contains("checksum")
+    );
     // Missing manifest.
     let a = gz_tar(&[(b"x", b'0', b"")]);
     assert!(matches!(refused(&a), ArchiveError::Missing(_)));
@@ -378,18 +434,25 @@ fn mutation_run_never_panics() {
             Ok(s) => {
                 accepted += 1;
                 for f in &s.files {
-                    assert!(f.path.split('/').all(|c| check_component(c).is_ok()), "{}", f.path);
+                    assert!(
+                        f.path.split('/').all(|c| check_component(c).is_ok()),
+                        "{}",
+                        f.path
+                    );
                 }
                 assert!(s.file(MANIFEST_NAME).is_some());
             }
             Err(_) => rejected += 1,
         }
     }
-    assert!(accepted > 100 && rejected > 1000, "{accepted} accepted, {rejected} rejected");
+    assert!(
+        accepted > 100 && rejected > 1000,
+        "{accepted} accepted, {rejected} rejected"
+    );
 }
 
-/// Regenerates the fuzz seeds: `cargo test -p hermitty-plugin-package
-/// --test archive_hostile -- --ignored write_fuzz_seeds`.
+/// Regenerates the fuzz seeds: `cargo test -p <this crate> --test
+/// archive_hostile -- --ignored write_fuzz_seeds`.
 #[test]
 #[ignore = "writes the committed fuzz seeds"]
 fn write_fuzz_seeds() {
@@ -401,7 +464,11 @@ fn write_fuzz_seeds() {
     }
     std::fs::write(
         dir.join("packed"),
-        common::package("dev.example.seed", "1.2.3", &["ui.notify", "net:https://example.com/*"]),
+        common::package(
+            "dev.example.seed",
+            "1.2.3",
+            &["ui.notify", "net:https://example.com/*"],
+        ),
     )
     .unwrap();
 }

@@ -180,7 +180,10 @@ impl FsInstaller {
     pub fn open(layout: Layout) -> Result<Self, InstallError> {
         let mut me = Self {
             layout,
-            root_keys: signature::ROOT_KEYS.iter().map(|s| (*s).to_owned()).collect(),
+            root_keys: signature::ROOT_KEYS
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
             extra_keys: Vec::new(),
             allow_untrusted: true,
             limits: Limits::default(),
@@ -259,9 +262,10 @@ impl FsInstaller {
                 plugin: Vec::new(),
             }),
             Some(b) => {
-                let text = String::from_utf8(b).map_err(|_| io_other("installed.toml is not UTF-8"))?;
-                let f: InstalledFile = toml::from_str(&text)
-                    .map_err(|e| io_other(format!("installed.toml: {e}")))?;
+                let text =
+                    String::from_utf8(b).map_err(|_| io_other("installed.toml is not UTF-8"))?;
+                let f: InstalledFile =
+                    toml::from_str(&text).map_err(|e| io_other(format!("installed.toml: {e}")))?;
                 if f.format > INSTALLED_FORMAT {
                     return Err(io_other("installed.toml is from a newer version"));
                 }
@@ -367,7 +371,8 @@ impl FsInstaller {
         let Ok(Some(text)) = read_capped(&p, signature::MAX_PUBLISHER_LIST_BYTES as u64) else {
             return PublisherList::default();
         };
-        let Ok(Some(sig)) = read_capped(&sig_path(&p), signature::MAX_SIGNATURE_BYTES as u64) else {
+        let Ok(Some(sig)) = read_capped(&sig_path(&p), signature::MAX_SIGNATURE_BYTES as u64)
+        else {
             return PublisherList::default();
         };
         let keys: Vec<&str> = self.root_keys.iter().map(String::as_str).collect();
@@ -390,8 +395,12 @@ impl FsInstaller {
 
     fn sanitize(&self, g: &mut Grants) -> Result<usize, InstallError> {
         let installed = self.installed()?;
-        let mut ctx: Vec<(PluginId, TrustLevel, hermitty_plugin_api::PluginKind, Vec<Capability>)> =
-            Vec::new();
+        let mut ctx: Vec<(
+            PluginId,
+            TrustLevel,
+            hermitty_plugin_api::PluginKind,
+            Vec<Capability>,
+        )> = Vec::new();
         for r in &installed.plugin {
             if let Ok(m) = self.manifest_of(r) {
                 ctx.push((r.id.clone(), r.trust, m.kind, m.capabilities));
@@ -499,7 +508,8 @@ impl FsInstaller {
         let current = self.publishers();
         let seen = current.serial;
         let keys: Vec<&str> = self.root_keys.iter().map(String::as_str).collect();
-        let list = PublisherList::verify(text, sig, &keys, seen).map_err(InstallError::Signature)?;
+        let list =
+            PublisherList::verify(text, sig, &keys, seen).map_err(InstallError::Signature)?;
         if list.serial == seen && seen > 0 {
             let stored = read_capped(&p, signature::MAX_PUBLISHER_LIST_BYTES as u64)?;
             if stored.as_deref() != Some(text) {
@@ -606,9 +616,7 @@ impl FsInstaller {
             )));
         }
         // 3. Trust.
-        let trust = verified
-            .as_ref()
-            .map_or(TrustLevel::Unsigned, |v| v.trust);
+        let trust = verified.as_ref().map_or(TrustLevel::Unsigned, |v| v.trust);
         if trust.is_untrusted() && !self.allow_untrusted {
             return Err(InstallError::UntrustedBlocked);
         }
@@ -772,9 +780,9 @@ impl FsInstaller {
         self.fail(Failpoint::AfterGrants)?;
 
         // The commit point.
-        let highest = previous
-            .as_ref()
-            .map_or(m.version.clone(), |r| r.highest.clone().max(m.version.clone()));
+        let highest = previous.as_ref().map_or(m.version.clone(), |r| {
+            r.highest.clone().max(m.version.clone())
+        });
         let entry_sha256 = m
             .entry
             .component
@@ -999,8 +1007,7 @@ impl FsInstaller {
         let m = read_dev_manifest(&dir)?;
         if self.layout.is_protected(&dir) {
             return Err(InstallError::Refused(
-                "a development directory cannot be inside the application's own directories"
-                    .into(),
+                "a development directory cannot be inside the application's own directories".into(),
             ));
         }
         let _l = self.lock()?;
@@ -1063,7 +1070,9 @@ impl FsInstaller {
             let current = PluginId::parse(&e.id)
                 .ok()
                 .and_then(|id| installed.get(&id).cloned())
-                .is_some_and(|r| r.version.to_string() == e.version && r.archive_sha256 == e.sha256);
+                .is_some_and(|r| {
+                    r.version.to_string() == e.version && r.archive_sha256 == e.sha256
+                });
             out.push(if current {
                 SyncAction::Current(e.clone())
             } else {
@@ -1153,7 +1162,9 @@ fn check_entry_files(m: &Manifest, scan: &archive::Scan) -> Result<(), InstallEr
     need.extend(m.themes.iter().map(|t| t.file.as_str()));
     for p in need {
         if scan.file(p).is_none() {
-            return Err(InstallError::Archive(format!("{p} (named in the manifest) is missing")));
+            return Err(InstallError::Archive(format!(
+                "{p} (named in the manifest) is missing"
+            )));
         }
     }
     if let Some(l) = m.entry.linux.as_deref() {

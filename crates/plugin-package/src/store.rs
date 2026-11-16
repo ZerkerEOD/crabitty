@@ -440,7 +440,11 @@ mod tests {
         assert_eq!(l.state, Path::new("/h/.local/state").join(dir));
         assert_eq!(l.cache, Path::new("/h/.cache").join(dir));
         let l = Layout::from_env(
-            &env(&[("HOME", "/h"), ("XDG_DATA_HOME", "/x"), ("XDG_CACHE_HOME", "rel")]),
+            &env(&[
+                ("HOME", "/h"),
+                ("XDG_DATA_HOME", "/x"),
+                ("XDG_CACHE_HOME", "rel"),
+            ]),
             false,
             "/cfg".into(),
             None,
@@ -456,6 +460,10 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(w.data.to_string_lossy().starts_with(r"C:\Users\u\AppData\Local"));
+        assert!(
+            w.data
+                .to_string_lossy()
+                .starts_with(r"C:\Users\u\AppData\Local")
+        );
     }
 }

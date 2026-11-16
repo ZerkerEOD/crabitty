@@ -91,7 +91,9 @@ impl SecretKey {
             .ok_or_else(|| SignError::BadKey("no key line".into()))?;
         let b = b64_decode(line).ok_or_else(|| SignError::BadKey("not base64".into()))?;
         if b.len() != SK_LEN || &b[0..2] != b"Ed" || &b[4..6] != b"B2" {
-            return Err(SignError::BadKey("not a minisign Ed25519 secret key".into()));
+            return Err(SignError::BadKey(
+                "not a minisign Ed25519 secret key".into(),
+            ));
         }
         match &b[2..4] {
             [0, 0] => {}
@@ -284,8 +286,7 @@ mod tests {
         let back = SecretKey::parse(&k.to_file()).unwrap();
         assert_eq!(back.public_key(), k.public_key());
         let sig = k.sign(b"data", "trusted", "untrusted").unwrap();
-        let (i, c) =
-            crate::signature::verify_detached(b"data", &sig, &[&k.public_key()]).unwrap();
+        let (i, c) = crate::signature::verify_detached(b"data", &sig, &[&k.public_key()]).unwrap();
         assert_eq!((i, c.as_str()), (0, "trusted"));
         assert!(k.sign(b"d", "a\nb", "u").is_err());
         // A flipped checksum byte.
