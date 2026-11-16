@@ -1,0 +1,391 @@
+//! Kind numbers (normative in `WIRE.md`) and message bodies.
+//!
+//! A frame's `kind` names the message on its lane; the body is the
+//! postcard encoding of the variant's fields in declaration order (exactly
+//! what postcard writes after the variant index, so a body is
+//! `postcard(msg)[1..]`). The variant order of the lane enums in `msg.rs`
+//! is not a contract: kinds map to variants by **name** here, and the
+//! variant index postcard uses internally is looked up from serde's own
+//! variant list at run time. Field order within a variant is frozen.
+
+use std::sync::OnceLock;
+
+use serde::de::{self, Deserialize, Deserializer, Visitor};
+
+use crate::Lane;
+use crate::msg::{BulkMsg, ControlMsg, InputMsg, Message, PluginMsg, StreamMsg};
+
+/// Which size cap of spec 6.13 a kind's reassembled body has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cap {
+    /// `ClientHello` and `ServerHello`: `Limits::hello_bytes`.
+    Hello,
+    /// The 1 MiB control kinds.
+    LargeControl,
+    /// Every other control kind (and `PaneGone`): 64 KiB.
+    Control,
+    /// `Input`.
+    Input,
+    /// `Snapshot`.
+    Snapshot,
+    /// `Output`.
+    Output,
+    /// `HistoryPage`.
+    History,
+    /// `BlobChunk`.
+    Blob,
+    /// Lane 4.
+    Plugin,
+}
+
+/// Body bytes beyond a payload cap allowed for a message's other fields
+/// (as `Message::size_cap`).
+pub(crate) const OVERHEAD: usize = 64;
+
+/// Largest `BlobChunk` payload (as `Message::size_cap`).
+pub const BLOB_CHUNK_MAX: usize = 64 << 10;
+
+impl Cap {
+    /// The cap in bytes of a reassembled, decompressed body under `l`.
+    pub(crate) fn bytes(self, l: &crate::Limits) -> usize {
+        match self {
+            Self::Hello => l.hello_bytes,
+            Self::LargeControl => l.large_control_bytes,
+            Self::Control => l.control_bytes,
+            Self::Input => l.input_bytes + OVERHEAD,
+            Self::Snapshot => l.snapshot_bytes + OVERHEAD,
+            Self::Output => l.output_bytes + OVERHEAD,
+            Self::History => l.history_bytes + OVERHEAD,
+            Self::Blob => BLOB_CHUNK_MAX + OVERHEAD,
+            Self::Plugin => l.channel_message_bytes + 1024,
+        }
+    }
+
+    /// Over this cap the message is refused but the connection survives
+    /// (spec 6.13: refuse snapshot, refuse page); everything else closes.
+    pub(crate) fn refusable(self) -> bool {
+        matches!(self, Self::Snapshot | Self::History)
+    }
+}
+
+/// `(kind, variant name, cap)` per lane. Kind 0 is never used. A kind is
+/// never reused for another message (spec 26.2).
+pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
+    (0x01, "ClientHello", Cap::Hello),
+    (0x02, "ServerHello", Cap::Hello),
+    (0x03, "Refused", Cap::Control),
+    (0x04, "Ping", Cap::Control),
+    (0x05, "Pong", Cap::Control),
+    (0x06, "Bye", Cap::Control),
+    (0x07, "Error", Cap::Control),
+    (0x08, "Done", Cap::Control),
+    (0x10, "ListSessions", Cap::Control),
+    (0x11, "SessionList", Cap::LargeControl),
+    (0x12, "NewSession", Cap::Control),
+    (0x13, "Created", Cap::Control),
+    (0x14, "Attach", Cap::Control),
+    (0x15, "Attached", Cap::LargeControl),
+    (0x16, "Detach", Cap::Control),
+    (0x17, "DetachClients", Cap::Control),
+    (0x18, "KillSession", Cap::Control),
+    (0x19, "RenameSession", Cap::Control),
+    (0x1A, "KillServer", Cap::Control),
+    (0x1B, "Resurrect", Cap::Control),
+    (0x20, "Intent", Cap::Control),
+    (0x21, "IntentResult", Cap::Control),
+    (0x22, "LayoutUpdate", Cap::LargeControl),
+    (0x23, "SessionSize", Cap::Control),
+    (0x24, "ClientArea", Cap::Control),
+    (0x25, "Presence", Cap::Control),
+    (0x26, "ViewMode", Cap::Control),
+    (0x27, "IndependentFocus", Cap::Control),
+    (0x30, "Subscribe", Cap::Control),
+    (0x31, "Unsubscribe", Cap::Control),
+    (0x32, "PaneMeta", Cap::Control),
+    (0x33, "TrayPreview", Cap::Control),
+    (0x34, "Ack", Cap::Control),
+    (0x35, "HistoryRequest", Cap::Control),
+    (0x36, "ResyncRequest", Cap::Control),
+    (0x37, "BlobRequest", Cap::Control),
+    (0x40, "ClipboardWrite", Cap::LargeControl),
+    (0x41, "ClipboardRead", Cap::Control),
+    (0x42, "ClipboardAnswer", Cap::LargeControl),
+    (0x43, "Notify", Cap::Control),
+    (0x44, "ConfirmRequest", Cap::Control),
+    (0x45, "ConfirmAnswer", Cap::Control),
+    (0x46, "ListProfiles", Cap::Control),
+    (0x47, "Profiles", Cap::Control),
+    (0x48, "EventsSubscribe", Cap::Control),
+    (0x49, "EventNotice", Cap::Control),
+    (0x4A, "WatchRequest", Cap::Control),
+    (0x4B, "WatchGranted", Cap::Control),
+    (0x50, "HookCall", Cap::LargeControl),
+    (0x51, "HookReply", Cap::LargeControl),
+    (0x52, "IdentityRequest", Cap::Control),
+    (0x53, "IdentityKey", Cap::Control),
+    (0x54, "WatchInstall", Cap::Control),
+    (0x55, "Unwatch", Cap::Control),
+    (0x56, "UnwatchHost", Cap::Control),
+    (0x57, "RelayEnroll", Cap::Control),
+    (0x58, "RelayStatus", Cap::Control),
+    (0x59, "RelayStatusReply", Cap::Control),
+    (0x5A, "NotifyTest", Cap::Control),
+    (0x5B, "SecretSet", Cap::Control),
+    (0x5C, "SecretDelete", Cap::Control),
+    (0x5D, "TmuxAdopt", Cap::Control),
+    (0x5E, "VerifyLog", Cap::Control),
+    (0x5F, "LogVerdict", Cap::Control),
+    (0x60, "SetSizePolicy", Cap::Control),
+];
+
+/// Lane 1.
+pub(crate) const INPUT: &[(u8, &str, Cap)] = &[(0x01, "Input", Cap::Input)];
+
+/// Lane 2.
+pub(crate) const STREAM: &[(u8, &str, Cap)] = &[
+    (0x01, "Snapshot", Cap::Snapshot),
+    (0x02, "Output", Cap::Output),
+    (0x03, "PaneGone", Cap::Control),
+];
+
+/// Lane 3.
+pub(crate) const BULK: &[(u8, &str, Cap)] = &[
+    (0x01, "HistoryPage", Cap::History),
+    (0x02, "BlobChunk", Cap::Blob),
+];
+
+/// Lane 4.
+pub(crate) const PLUGIN: &[(u8, &str, Cap)] = &[
+    (0x01, "ChannelOpen", Cap::Plugin),
+    (0x02, "ChannelOpened", Cap::Plugin),
+    (0x03, "ChannelRefused", Cap::Plugin),
+    (0x04, "ChannelData", Cap::Plugin),
+    (0x05, "ChannelClose", Cap::Plugin),
+];
+
+/// The kind table of a lane.
+pub(crate) fn table(lane: Lane) -> &'static [(u8, &'static str, Cap)] {
+    match lane {
+        Lane::Control => CONTROL,
+        Lane::Input => INPUT,
+        Lane::Stream => STREAM,
+        Lane::Bulk => BULK,
+        Lane::Plugin => PLUGIN,
+    }
+}
+
+// ------------------------------------------------------------------ variant names
+
+/// A deserializer that only answers `deserialize_enum`, to read the
+/// variant list serde's derive passes there.
+struct VariantNames;
+
+#[derive(Debug)]
+struct Captured(&'static [&'static str]);
+
+impl std::fmt::Display for Captured {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("variant names")
+    }
+}
+
+impl std::error::Error for Captured {}
+
+impl de::Error for Captured {
+    fn custom<T: std::fmt::Display>(_: T) -> Self {
+        Self(&[])
+    }
+}
+
+impl<'de> Deserializer<'de> for VariantNames {
+    type Error = Captured;
+
+    fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Captured> {
+        Err(Captured(&[]))
+    }
+
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        variants: &'static [&'static str],
+        _: V,
+    ) -> Result<V::Value, Captured> {
+        Err(Captured(variants))
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes
+        byte_buf option unit unit_struct newtype_struct seq tuple tuple_struct map
+        struct identifier ignored_any
+    }
+}
+
+/// The variant names of a serde-derived enum, in declaration order.
+fn variants<T: for<'de> Deserialize<'de>>() -> &'static [&'static str] {
+    match T::deserialize(VariantNames) {
+        Err(Captured(v)) => v,
+        Ok(_) => &[],
+    }
+}
+
+/// Per lane: kind → postcard variant index, and variant index → table
+/// entry.
+struct LaneMap {
+    by_kind: [Option<u8>; 256],
+    by_index: Vec<Option<usize>>,
+}
+
+fn build(names: &'static [&'static str], t: &'static [(u8, &'static str, Cap)]) -> LaneMap {
+    let mut m = LaneMap {
+        by_kind: [None; 256],
+        by_index: vec![None; names.len()],
+    };
+    for (i, (kind, name, _)) in t.iter().enumerate() {
+        if let Some(idx) = names.iter().position(|n| n == name)
+            && let Ok(idx8) = u8::try_from(idx)
+            && idx8 < 0x80
+        {
+            m.by_kind[usize::from(*kind)] = Some(idx8);
+            m.by_index[idx] = Some(i);
+        }
+    }
+    m
+}
+
+fn maps() -> &'static [LaneMap; 5] {
+    static MAPS: OnceLock<[LaneMap; 5]> = OnceLock::new();
+    MAPS.get_or_init(|| {
+        [
+            build(variants::<ControlMsg>(), CONTROL),
+            build(variants::<InputMsg>(), INPUT),
+            build(variants::<StreamMsg>(), STREAM),
+            build(variants::<BulkMsg>(), BULK),
+            build(variants::<PluginMsg>(), PLUGIN),
+        ]
+    })
+}
+
+/// The postcard variant index of `kind` on `lane`, and its cap; `None`
+/// for a kind unknown on that lane.
+pub(crate) fn lookup(lane: Lane, kind: u8) -> Option<(u8, Cap)> {
+    let idx = maps()[lane as usize].by_kind[usize::from(kind)]?;
+    let entry = maps()[lane as usize].by_index[usize::from(idx)]?;
+    Some((idx, table(lane)[entry].2))
+}
+
+/// The table entry of postcard variant index `idx` on `lane`.
+fn entry_of(lane: Lane, idx: u8) -> Option<(u8, &'static str, Cap)> {
+    let e = (*maps()[lane as usize].by_index.get(usize::from(idx))?)?;
+    Some(table(lane)[e])
+}
+
+/// A message's kind number and variant name (`WIRE.md`).
+///
+/// Serialises the message to find its variant, so it is meant for tests
+/// and diagnostics, not the hot path.
+#[must_use]
+pub fn kind_of(m: &Message) -> (Lane, u8, &'static str) {
+    let mut v = Vec::new();
+    let lane = m.lane();
+    match encode_body(m, &mut v) {
+        Ok((_, _, _)) => entry_of(lane, v[0]).map_or((lane, 0, "?"), |(k, n, _)| (lane, k, n)),
+        Err(_) => (lane, 0, "?"),
+    }
+}
+
+/// Serialises `m` as `[variant index] ‖ body` into `out` (cleared first)
+/// and returns the kind and cap. `out[1..]` is the frame body.
+pub(crate) fn encode_body(
+    m: &Message,
+    out: &mut Vec<u8>,
+) -> Result<(Lane, u8, Cap), crate::ProtoError> {
+    out.clear();
+    let lane = m.lane();
+    let taken = std::mem::take(out);
+    let r = match m {
+        Message::Control(c) => postcard::to_extend(c, taken),
+        Message::Input(c) => postcard::to_extend(c, taken),
+        Message::Stream(c) => postcard::to_extend(c, taken),
+        Message::Bulk(c) => postcard::to_extend(c, taken),
+        Message::Plugin(c) => postcard::to_extend(c, taken),
+    };
+    *out = r.map_err(|_| crate::ProtoError::Malformed("message does not serialise"))?;
+    let idx = *out
+        .first()
+        .ok_or(crate::ProtoError::Malformed("empty body"))?;
+    let (kind, _, cap) =
+        entry_of(lane, idx).ok_or(crate::ProtoError::Malformed("message without a kind"))?;
+    Ok((lane, kind, cap))
+}
+
+/// Decodes `buf` = `[variant index] ‖ body` of `lane` exactly (no trailing
+/// bytes, spec 6.13).
+pub(crate) fn decode_body(lane: Lane, buf: &[u8]) -> Result<Message, crate::ProtoError> {
+    fn exact<'a, T: Deserialize<'a>>(b: &'a [u8]) -> Result<T, crate::ProtoError> {
+        match postcard::take_from_bytes::<T>(b) {
+            Ok((v, [])) => Ok(v),
+            Ok(_) => Err(crate::ProtoError::Malformed("trailing bytes in body")),
+            Err(_) => Err(crate::ProtoError::Malformed("body")),
+        }
+    }
+    Ok(match lane {
+        Lane::Control => Message::Control(exact(buf)?),
+        Lane::Input => Message::Input(exact(buf)?),
+        Lane::Stream => Message::Stream(exact(buf)?),
+        Lane::Bulk => Message::Bulk(exact(buf)?),
+        Lane::Plugin => Message::Plugin(exact(buf)?),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_variant_has_exactly_one_kind_and_every_kind_a_variant() {
+        let lanes: [(Lane, &[&str]); 5] = [
+            (Lane::Control, variants::<ControlMsg>()),
+            (Lane::Input, variants::<InputMsg>()),
+            (Lane::Stream, variants::<StreamMsg>()),
+            (Lane::Bulk, variants::<BulkMsg>()),
+            (Lane::Plugin, variants::<PluginMsg>()),
+        ];
+        for (lane, names) in lanes {
+            assert!(!names.is_empty() && names.len() < 0x80, "{lane:?}");
+            let t = table(lane);
+            assert_eq!(t.len(), names.len(), "{lane:?}: kinds vs variants");
+            for n in names {
+                assert_eq!(
+                    t.iter().filter(|(_, name, _)| name == n).count(),
+                    1,
+                    "{lane:?} {n}"
+                );
+            }
+            let mut kinds: Vec<u8> = t.iter().map(|e| e.0).collect();
+            kinds.sort_unstable();
+            kinds.dedup();
+            assert_eq!(kinds.len(), t.len(), "{lane:?}: a kind used twice");
+            assert!(!kinds.contains(&0), "{lane:?}: kind 0 is reserved");
+            for (kind, _, cap) in t {
+                assert_eq!(lookup(lane, *kind).map(|x| x.1), Some(*cap));
+            }
+        }
+    }
+
+    #[test]
+    fn large_control_caps_match_is_large() {
+        for (_, name, cap) in CONTROL {
+            let large = [
+                "LayoutUpdate",
+                "Attached",
+                "SessionList",
+                "ClipboardWrite",
+                "ClipboardAnswer",
+                "HookCall",
+                "HookReply",
+            ]
+            .contains(name);
+            assert_eq!(*cap == Cap::LargeControl, large, "{name}");
+        }
+    }
+}
