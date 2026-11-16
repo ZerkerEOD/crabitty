@@ -42,10 +42,24 @@ pub struct Sources {
     pub user: Option<PathBuf>,
     /// `key.path=value` overrides, value in TOML syntax.
     pub overrides: Vec<String>,
+    /// The system appearance, for `theme = { dark, light }` (daily-driver
+    /// spec 9.2 and 9.5): `Some(true)` dark, `Some(false)` light, `None`
+    /// unknown (the dark theme applies). The shells supply it: the startup
+    /// cache's last known value for the first frame, then the portal or
+    /// registry value; a change goes to [`Watcher::set_prefers_dark`]
+    /// (crate::Watcher::set_prefers_dark). Part of the snapshot
+    /// fingerprint.
+    pub prefers_dark: Option<bool>,
 }
 
 /// The config file's name inside the config directory.
 const FILE_NAME: &str = "config.toml";
+
+/// The user theme directory's name, next to the user file.
+const THEME_DIR: &str = "themes";
+
+/// Most entries of the theme directory looked at (fingerprint, listing).
+const MAX_THEME_FILES: usize = 256;
 
 impl Sources {
     /// The platform's default locations for the directory named by
@@ -84,6 +98,121 @@ impl Sources {
             .chain(self.user.iter())
             .map(PathBuf::as_path)
     }
+
+    /// The user theme directory, `<directory of the user file>/themes`
+    /// (spec 9.2); `None` without a user file. No file system access.
+    pub fn theme_dir(&self) -> Option<PathBuf> {
+        self.user
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|d| d.join(THEME_DIR))
+    }
+
+    /// The theme files in the theme directory that the loader could use
+    /// (`<valid name>.toml`), sorted, at most 256 directory entries looked
+    /// at. Reads the directory listing only.
+    pub(crate) fn theme_files(&self) -> Vec<PathBuf> {
+        let Some(dir) = self.theme_dir() else {
+            return Vec::new();
+        };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut out: Vec<PathBuf> = entries
+            .take(MAX_THEME_FILES)
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| theme_stem(p).is_some())
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Whether a watcher event at `path` can change the themes in force:
+    /// the theme directory itself, or a theme file in it.
+    pub(crate) fn is_theme_path(&self, path: &Path) -> bool {
+        let Some(dir) = self.theme_dir() else {
+            return false;
+        };
+        path == dir || (path.parent() == Some(dir.as_path()) && theme_stem(path).is_some())
+    }
+
+    /// Every available theme for the palette and the settings screen:
+    /// bundled ones, replaced by name by valid user themes, then the other
+    /// user themes (spec 9; `hermitty_theme::catalog`). Invalid user theme
+    /// files are left out (selecting one by name shows its errors). Reads
+    /// the theme directory: call it after the first frame.
+    pub fn list_themes(&self) -> Vec<hermitty_theme::Listed> {
+        let user = self.theme_files().into_iter().filter_map(|p| {
+            let bytes = read_capped_to(&p, hermitty_theme::MAX_THEME_BYTES as u64)
+                .ok()
+                .flatten()?;
+            let theme = hermitty_theme::parse(std::str::from_utf8(&bytes).ok()?).ok()?;
+            // The file name is what `theme = "..."` finds.
+            (Some(theme.name.as_str()) == theme_stem(&p)).then_some(theme)
+        });
+        hermitty_theme::catalog(user)
+    }
+
+    /// Writes a theme file `<theme dir>/<name>.toml` (the `import_theme`
+    /// action and `+import-theme`): `text` must be a valid theme whose
+    /// `name` is `name`. Never replaces an existing file unless `overwrite`
+    /// (then atomically, by rename). Creates the theme directory. Returns
+    /// the path written.
+    pub fn write_theme(&self, name: &str, text: &str, overwrite: bool) -> Result<PathBuf, String> {
+        use std::io::Write;
+        if !hermitty_theme::is_valid_name(name) {
+            return Err(format!(
+                "\"{}\" is not a valid theme name (lower-case words joined by `-`)",
+                clip(name, 80)
+            ));
+        }
+        let theme = hermitty_theme::parse(text).map_err(|e| format!("not a valid theme: {e}"))?;
+        if theme.name != name {
+            return Err(format!(
+                "the theme is named \"{}\", not \"{name}\"",
+                theme.name
+            ));
+        }
+        let dir = self
+            .theme_dir()
+            .ok_or("no user configuration directory is known")?;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let path = dir.join(format!("{name}.toml"));
+        let fail = |e: std::io::Error| format!("{}: {e}", path.display());
+        if overwrite {
+            let tmp = dir.join(format!(".{name}.toml.tmp"));
+            let mut f = std::fs::File::create(&tmp).map_err(fail)?;
+            f.write_all(text.as_bytes()).map_err(fail)?;
+            f.sync_all().map_err(fail)?;
+            drop(f);
+            std::fs::rename(&tmp, &path).map_err(|e| {
+                let _ = std::fs::remove_file(&tmp);
+                fail(e)
+            })?;
+        } else {
+            let mut f = std::fs::File::options()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::AlreadyExists {
+                        format!("{} exists; not replaced", path.display())
+                    } else {
+                        fail(e)
+                    }
+                })?;
+            f.write_all(text.as_bytes()).map_err(fail)?;
+        }
+        Ok(path)
+    }
+}
+
+/// The theme name a theme file stands for: `<valid name>.toml`.
+fn theme_stem(path: &Path) -> Option<&str> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name.strip_suffix(".toml")?;
+    hermitty_theme::is_valid_name(stem).then_some(stem)
 }
 
 /// [`Sources::platform_default`] with the environment and platform passed
@@ -126,6 +255,7 @@ pub(crate) fn platform_sources(
         system,
         user: explicit_user.or(env_override).or(platform_user),
         overrides: Vec::new(),
+        prefers_dark: None,
     }
 }
 
@@ -215,6 +345,8 @@ const MAX_OVERRIDE_BYTES: usize = 64 * 1024;
 pub fn load(sources: &Sources) -> Result<Loaded, Rejected> {
     let mut diags = Vec::new();
     let mut merged = toml::Table::new();
+    // The layer that set `theme` last, for the theme's diagnostics.
+    let mut theme_layer = Layer::Defaults;
     let files = [
         (Layer::System, sources.system.as_deref()),
         (Layer::User, sources.user.as_deref()),
@@ -224,8 +356,11 @@ pub fn load(sources: &Sources) -> Result<Loaded, Rejected> {
         match read_capped(path) {
             Ok(None) => {}
             Ok(Some(bytes)) => {
-                let mut sink = Sink::new(layer, Some(path), &mut diags);
+                let mut sink = Sink::new(layer.clone(), Some(path), &mut diags);
                 if let Some(table) = parse_bytes(&bytes, &mut sink) {
+                    if table.contains_key("theme") {
+                        theme_layer = layer;
+                    }
                     merge(&mut merged, table);
                 }
             }
@@ -243,23 +378,234 @@ pub fn load(sources: &Sources) -> Result<Loaded, Rejected> {
         let mut sink = Sink::new(Layer::CommandLine, None, &mut diags);
         sink.prefix = format!("in `-o {}`: ", clip(text, 80));
         if let Some(table) = parse_override(text, &mut sink) {
+            if table.contains_key("theme") {
+                theme_layer = Layer::CommandLine;
+            }
             merge(&mut merged, table);
         }
     }
-    finish(merged, diags)
+    let unset = resolve_theme(
+        &mut merged,
+        sources.theme_dir().as_deref(),
+        sources.prefers_dark,
+        theme_layer,
+        &mut diags,
+    );
+    finish(merged, diags, &unset)
 }
 
 /// Parses one TOML document as a full layer, for tests and for the
-/// settings screen (Phase 3).
+/// settings screen (Phase 3). Themes resolve against the bundled ones only
+/// (no theme directory is known), with no system appearance.
 pub fn parse_str(text: &str, layer: Layer) -> Result<Loaded, Rejected> {
     let mut diags = Vec::new();
-    let mut sink = Sink::new(layer, None, &mut diags);
-    let table = parse_text(text, &mut sink).unwrap_or_default();
-    finish(table, diags)
+    let mut sink = Sink::new(layer.clone(), None, &mut diags);
+    let mut table = parse_text(text, &mut sink).unwrap_or_default();
+    let unset = resolve_theme(&mut table, None, None, layer, &mut diags);
+    finish(table, diags, &unset)
 }
 
-/// Resolves the merged layers over the defaults.
-fn finish(merged: toml::Table, mut diags: Vec<Diagnostic>) -> Result<Loaded, Rejected> {
+/// The `[colors]` keys whose model type is optional: when neither a config
+/// layer nor the theme sets one, it is unset (`None`) rather than the
+/// built-in default, so a theme without, say, a cursor colour does not
+/// inherit the default theme's.
+const OPTIONAL_COLOR_KEYS: [&str; 13] = [
+    "cursor",
+    "cursor_text",
+    "selection_foreground",
+    "accent",
+    "divider",
+    "tab_bar_background",
+    "tab_active_background",
+    "tab_active_foreground",
+    "tab_inactive_foreground",
+    "search_match_background",
+    "search_match_foreground",
+    "search_current_background",
+    "search_current_foreground",
+];
+
+/// Theme resolution at the TOML table level (daily-driver spec 9.2):
+/// picks the theme named by the merged `theme` key (by `prefers_dark` for
+/// `{ dark, light }`), finds it in `theme_dir` and then among the bundled
+/// themes, and fills every `[colors]` key the merged table lacks. Returns
+/// the optional colour keys that remain unset.
+///
+/// A name that is not a valid theme name (it could not be a file name in
+/// the theme directory: `..`, `/`, upper case) and an unknown name are
+/// warnings, and the default theme applies. A user theme file that cannot
+/// be read or parsed is an error with the theme file's line and column,
+/// so the load is rejected and the previous colours stay (spec 9.6).
+fn resolve_theme(
+    merged: &mut toml::Table,
+    theme_dir: Option<&Path>,
+    prefers_dark: Option<bool>,
+    layer: Layer,
+    diags: &mut Vec<Diagnostic>,
+) -> Vec<&'static str> {
+    let default = crate::model::DEFAULT_THEME;
+    let wanted = match merged.get("theme") {
+        Some(toml::Value::String(s)) => s.clone(),
+        Some(toml::Value::Table(t)) => {
+            let key = if prefers_dark == Some(false) {
+                "light"
+            } else {
+                "dark"
+            };
+            t.get(key)
+                .and_then(toml::Value::as_str)
+                .unwrap_or(default)
+                .to_owned()
+        }
+        _ => default.to_owned(),
+    };
+    let mut warn = |file: Option<PathBuf>, line: u32, column: u32, message: String| {
+        diags.push(Diagnostic {
+            severity: Severity::Warning,
+            layer: layer.clone(),
+            file,
+            line,
+            column,
+            message,
+        });
+    };
+    let name = if hermitty_theme::is_valid_name(&wanted) {
+        wanted
+    } else {
+        warn(
+            None,
+            0,
+            0,
+            format!(
+                "`theme`: \"{}\" is not a valid theme name (lower-case letters and digits in \
+                 words joined by `-`); using \"{default}\"",
+                clip(&wanted, 80)
+            ),
+        );
+        default.to_owned()
+    };
+    let mut theme = None;
+    if let Some(dir) = theme_dir {
+        let path = dir.join(format!("{name}.toml"));
+        match load_theme_file(&path, &layer, diags) {
+            Ok(Some(t)) => theme = Some(t),
+            Ok(None) => {}
+            // Errors are in `diags`; the load is rejected, so the colours
+            // below do not matter.
+            Err(()) => return Vec::new(),
+        }
+    }
+    let theme = theme
+        .or_else(|| hermitty_theme::find_bundled(&name).and_then(|b| b.theme()))
+        .or_else(|| {
+            diags.push(Diagnostic {
+                severity: Severity::Warning,
+                layer: layer.clone(),
+                file: None,
+                line: 0,
+                column: 0,
+                message: format!("`theme`: no theme named \"{name}\"; using \"{default}\""),
+            });
+            hermitty_theme::find_bundled(default).and_then(|b| b.theme())
+        })
+        .unwrap_or_default();
+
+    let colors = match merged
+        .entry("colors")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+    {
+        toml::Value::Table(t) => t,
+        // The validator only lets a table through.
+        _ => return Vec::new(),
+    };
+    for (key, rgb) in theme.colors.entries() {
+        colors
+            .entry(key)
+            .or_insert_with(|| toml::Value::String(rgb.to_hex()));
+    }
+    if !theme.colors.palette.is_empty() {
+        colors.entry("palette").or_insert_with(|| {
+            toml::Value::Array(
+                theme
+                    .colors
+                    .palette
+                    .iter()
+                    .map(|c| toml::Value::String(c.to_hex()))
+                    .collect(),
+            )
+        });
+    }
+    OPTIONAL_COLOR_KEYS
+        .into_iter()
+        .filter(|k| !colors.contains_key(*k))
+        .collect()
+}
+
+/// Reads and parses a user theme file. `Ok(None)` when it does not exist;
+/// `Err(())` after reporting errors.
+fn load_theme_file(
+    path: &Path,
+    layer: &Layer,
+    diags: &mut Vec<Diagnostic>,
+) -> Result<Option<hermitty_theme::Theme>, ()> {
+    let diag = |severity, line, column, message| Diagnostic {
+        severity,
+        layer: layer.clone(),
+        file: Some(path.to_path_buf()),
+        line,
+        column,
+        message,
+    };
+    let bytes = match read_capped_to(path, hermitty_theme::MAX_THEME_BYTES as u64) {
+        Ok(None) => return Ok(None),
+        Ok(Some(b)) => b,
+        Err(message) => {
+            diags.push(diag(Severity::Error, 0, 0, message));
+            return Err(());
+        }
+    };
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    let text = match std::str::from_utf8(bytes) {
+        Ok(t) => t,
+        Err(e) => {
+            let prefix = std::str::from_utf8(&bytes[..e.valid_up_to()]).unwrap_or("");
+            let (line, column) = line_col(prefix, prefix.len());
+            diags.push(diag(
+                Severity::Error,
+                line,
+                column,
+                "the theme file is not valid UTF-8".into(),
+            ));
+            return Err(());
+        }
+    };
+    let severity = |s| match s {
+        hermitty_theme::ProblemSeverity::Error => Severity::Error,
+        hermitty_theme::ProblemSeverity::Warning => Severity::Warning,
+    };
+    match hermitty_theme::parse_checked(text) {
+        Ok((theme, warnings)) => {
+            for w in warnings {
+                diags.push(diag(severity(w.severity), w.line, w.column, w.message));
+            }
+            Ok(Some(theme))
+        }
+        Err(problems) => {
+            for p in problems {
+                diags.push(diag(severity(p.severity), p.line, p.column, p.message));
+            }
+            Err(())
+        }
+    }
+}
+
+/// Resolves the merged layers over the defaults. `unset` lists the
+/// optional `[colors]` keys that neither a layer nor the theme set.
+fn finish(
+    merged: toml::Table,
+    mut diags: Vec<Diagnostic>,
+    unset: &[&str],
+) -> Result<Loaded, Rejected> {
     // Errors first; otherwise layer order, then position (stable sort).
     diags.sort_by_key(|d| d.severity != Severity::Error);
     if diags.iter().any(|d| d.severity == Severity::Error) {
@@ -268,6 +614,11 @@ fn finish(merged: toml::Table, mut diags: Vec<Diagnostic>) -> Result<Loaded, Rej
     match Config::deserialize(toml::Value::Table(merged)) {
         Ok(mut config) => {
             config.version = SCHEMA_VERSION;
+            for key in unset {
+                if let Some(slot) = optional_color(&mut config.colors, key) {
+                    *slot = None;
+                }
+            }
             Ok(Loaded {
                 config,
                 warnings: diags,
@@ -290,6 +641,29 @@ fn finish(merged: toml::Table, mut diags: Vec<Diagnostic>) -> Result<Loaded, Rej
             Err(Rejected { diagnostics: diags })
         }
     }
+}
+
+/// The optional colour field named by a `[colors]` key.
+fn optional_color<'a>(
+    c: &'a mut crate::model::Colors,
+    key: &str,
+) -> Option<&'a mut Option<crate::ColorValue>> {
+    Some(match key {
+        "cursor" => &mut c.cursor,
+        "cursor_text" => &mut c.cursor_text,
+        "selection_foreground" => &mut c.selection_foreground,
+        "accent" => &mut c.accent,
+        "divider" => &mut c.divider,
+        "tab_bar_background" => &mut c.tab_bar_background,
+        "tab_active_background" => &mut c.tab_active_background,
+        "tab_active_foreground" => &mut c.tab_active_foreground,
+        "tab_inactive_foreground" => &mut c.tab_inactive_foreground,
+        "search_match_background" => &mut c.search_match_background,
+        "search_match_foreground" => &mut c.search_match_foreground,
+        "search_current_background" => &mut c.search_current_background,
+        "search_current_foreground" => &mut c.search_current_foreground,
+        _ => return None,
+    })
 }
 
 /// Most diagnostics kept per layer; a hostile file could otherwise produce
@@ -471,14 +845,23 @@ fn too_large() -> String {
 
 /// Reads a file with the size cap. `Ok(None)` when it does not exist.
 pub(crate) fn read_capped(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    read_capped_to(path, MAX_FILE_BYTES)
+}
+
+/// [`read_capped`] with another cap.
+fn read_capped_to(path: &Path, max: u64) -> Result<Option<Vec<u8>>, String> {
     let file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("cannot open the file: {e}")),
     };
     let mut bytes = Vec::new();
-    match file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes) {
-        Ok(_) if bytes.len() as u64 > MAX_FILE_BYTES => Err(too_large()),
+    match file.take(max + 1).read_to_end(&mut bytes) {
+        Ok(_) if bytes.len() as u64 > max => Err(if max == MAX_FILE_BYTES {
+            too_large()
+        } else {
+            format!("the file is larger than {} KiB", max / 1024)
+        }),
         Ok(_) => Ok(Some(bytes)),
         Err(e) => Err(format!("cannot read the file: {e}")),
     }
@@ -624,6 +1007,7 @@ mod tests {
             system: Some(here.join("a.toml")),
             user: Some(here.join("does-not-exist").join("b.toml")),
             overrides: Vec::new(),
+            prefers_dark: None,
         };
         assert_eq!(s.watch_dirs(), [here]);
     }
