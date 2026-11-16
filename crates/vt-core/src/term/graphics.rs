@@ -750,9 +750,8 @@ impl TermState {
             i += 1;
             p.abs_row = top + m.row;
             p.col = m.col;
-            // Clipping was relative to the old region; a resize resets
-            // the margins, so the whole footprint is shown again unless
-            // rows were cut.
+            // Rows clipped by an earlier region scroll stay clipped: the
+            // text they covered scrolled away.
             m.alive
         });
         self.graphics.generation += 1;
