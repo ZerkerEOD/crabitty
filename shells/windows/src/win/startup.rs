@@ -33,7 +33,7 @@ pub(crate) type Scale = hermitty_text::Scale;
 
 // INTEGRATION: `hermitty_core::ExitStatus` (core re-export of
 // `hermitty_pty::ExitStatus`) replaces this alias; the shell's direct
-// `hermitty-pty` dependency then goes.
+// dependency on the pty crate then goes.
 pub(crate) type ExitStatus = hermitty_pty::ExitStatus;
 
 /// Loads the configuration and spawns the pane, as early as possible.

@@ -9,7 +9,7 @@
 
 use hermitty_core::render::SurfaceSize;
 // INTEGRATION: `hermitty_core::Scale` replaces this import (and the
-// crate's direct `hermitty-text` dependency).
+// crate's direct dependency on the text crate).
 use hermitty_text::Scale;
 
 /// Performance-counter ticks to nanoseconds without overflow (the counter
