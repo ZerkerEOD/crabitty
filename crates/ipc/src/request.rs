@@ -160,7 +160,7 @@ mod tests {
                 ..OpenRequest::default()
             },
             OpenRequest {
-                working_directory: Some(bytes("/nonexistent/hermitty-test-dir")),
+                working_directory: Some(bytes("/nonexistent/ipc-test-dir")),
                 ..OpenRequest::default()
             },
             OpenRequest {

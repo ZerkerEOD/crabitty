@@ -61,7 +61,7 @@ fn binary() -> PathBuf {
     let gui = dir.join(hermitty_brand::GUI_BINARY_NAME);
     assert!(
         gui.is_file(),
-        "{} missing: run `cargo build -p hermitty-gui` (cargo test --workspace builds it)",
+        "{} missing: build the GTK host package (cargo test --workspace builds it)",
         gui.display()
     );
     dir.join(hermitty_brand::BINARY_NAME)

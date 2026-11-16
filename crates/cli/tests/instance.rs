@@ -1,8 +1,8 @@
 //! The launcher's single-instance client end to end (daily-driver spec
-//! 10.1, 10.4, 21): the real `hermitty` binary against an instance played
+//! 10.1, 10.4, 21): the real launcher binary against an instance played
 //! by a helper process (this test binary re-executed with
 //! `LAUNCH_TEST_ROLE`) that serves the real endpoint through
-//! `hermitty_ipc`, until the GTK shell serves it itself (work package G).
+//! the ipc crate, until the GTK shell serves it itself (work package G).
 //!
 //! Isolation: every process runs with a cleared environment, a private
 //! `XDG_RUNTIME_DIR`, `HOME`, config and cache directory, a made-up
@@ -39,13 +39,13 @@ fn launcher() -> PathBuf {
     target_dir().join(hermitty_brand::BINARY_NAME)
 }
 
-/// `cargo test --workspace` builds every binary; `cargo test -p hermitty`
+/// `cargo test --workspace` builds every binary; testing this package
 /// alone does not build the GTK host.
 fn require_gui() {
     let gui = target_dir().join(hermitty_brand::GUI_BINARY_NAME);
     assert!(
         gui.is_file(),
-        "{} missing: run `cargo build -p hermitty-gui` (cargo test --workspace builds it)",
+        "{} missing: build the GTK host package (cargo test --workspace builds it)",
         gui.display()
     );
 }

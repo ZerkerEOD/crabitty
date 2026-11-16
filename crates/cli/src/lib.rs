@@ -349,7 +349,7 @@ pub fn import_theme_into(args: &ImportTheme, dir: Option<PathBuf>) -> Result<Vec
 
 /// `+terminfo` (spec 14.1): prints the terminfo source.
 ///
-/// The source file (`terminfo/xterm-hermitty.terminfo`) is work package
+/// The source file (`terminfo/<TERM_NAME>.terminfo`) is work package
 /// WP-I's; until it exists this reports that the entry is not in this
 /// build.
 pub fn print_terminfo() -> ExitCode {
