@@ -68,10 +68,11 @@ palette = []
 bold_is_bright = false
 
 [cursor]
-# Shape when the program has not chosen one: "block", "bar" or
+# The shape used until the program chooses one: "block", "bar" or
 # "underline". (live)
 shape = "block"
-# Allow blinking. (live)
+# The cursor blinks unless the program chose a steady shape; false never
+# blinks. (live)
 blink = true
 # Half period of the blink in milliseconds, 100 to 5000. (live)
 blink_interval_ms = 600

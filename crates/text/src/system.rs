@@ -115,9 +115,10 @@ impl FontSystem {
     ///
     /// `primary` is the face recorded in the startup cache. When it is
     /// `None`, or its file no longer matches the record (size or mtime), the
-    /// first family in `config` is resolved through a direct fontconfig or
-    /// DirectWrite match for that one family (not an enumeration), and then
-    /// the platform's default monospace face.
+    /// first family in `config` is looked up in fontique's system
+    /// collection, which enumerates the installed fonts when it is built
+    /// (renderer spec 6.2 step 2: a cost accepted on a startup-cache miss),
+    /// and then the platform's default monospace face is tried.
     ///
     /// A record is also ignored when its `family` is not the first
     /// configured family (the configuration changed since it was written).
