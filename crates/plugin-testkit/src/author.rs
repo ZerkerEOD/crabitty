@@ -4,10 +4,9 @@
 //!
 //! ```no_run
 //! // tests/plugin.rs of a Rust plugin, run with `cargo test`.
-//! use hermitty_plugin_testkit::{Testkit, author};
-//! use hermitty_core::plugins::PluginRequest;
+//! use hermitty_plugin_testkit::author::prelude::*;
 //!
-//! let wasm = author::build_rust_component(env!("CARGO_MANIFEST_DIR")).unwrap();
+//! let wasm = build_rust_component(env!("CARGO_MANIFEST_DIR")).unwrap();
 //! let mut kit = Testkit::load(wasm)
 //!     .manifest_file(concat!(env!("CARGO_MANIFEST_DIR"), "/plugin.toml"))
 //!     .grant_all()
@@ -19,6 +18,20 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// The types a plugin's tests use with [`crate::Testkit`], so a plugin
+/// project needs no other dependency: `use hermitty_plugin_testkit::author::prelude::*;`.
+pub mod prelude {
+    pub use crate::author::{build_go_component, build_rust_component};
+    pub use crate::{FakePanes, Testkit, WAIT};
+    pub use hermitty_core::events::CommandRecord;
+    pub use hermitty_core::layout::{PaneId, TabId, WindowId};
+    pub use hermitty_core::plugins::{
+        CoreEvent, Invocation, PanelContent, PanelModel, PaneSnapshot, PluginRequest, PluginState,
+        StatusSegment, UiEvent,
+    };
+    pub use hermitty_plugin_api::TrustLevel;
+}
 
 /// Builds the Rust plugin in `project` (a directory with `Cargo.toml`) with
 /// `cargo build --release --target wasm32-wasip2` and returns the
