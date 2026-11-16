@@ -37,6 +37,10 @@ impl Home {
     }
 
     fn run(&self, args: &[&str]) -> Output {
+        self.run_env(args, &[])
+    }
+
+    fn run_env(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
         let mut c = Command::new(tool());
         c.args(args)
             .env_clear()
@@ -52,6 +56,7 @@ impl Home {
         if let Some(v) = std::env::var_os("SYSTEMROOT") {
             c.env("SYSTEMROOT", v);
         }
+        c.envs(env.iter().copied());
         c.output().unwrap()
     }
 
@@ -364,4 +369,55 @@ fn pack_refuses_what_install_would_refuse() {
         h.fails(&["pack", &src.to_string_lossy(), &h.path("x.pkg")])
             .contains("p.wasm")
     );
+}
+
+/// `remove --purge` deletes the plugin's keychain entries and nothing
+/// else (spec 6.8), against a fake Secret Service on a private bus.
+#[cfg(target_os = "linux")]
+#[test]
+fn purge_removes_the_plugins_keychain_entries() {
+    use hermitty_keychain::fake::{Fake, FakeItem, PrivateBus};
+    let h = Home::new("purge");
+    let src = plugin_dir(&h.0, ID, "1.0.0", &["secrets"]);
+    let pkg = h.path("p.pkg");
+    h.ok(&["pack", &src.to_string_lossy(), &pkg]);
+    h.ok(&["install", &pkg, "--yes"]);
+    let bus = PrivateBus::start(&h.0.join("bus")).unwrap();
+    let item = |service: String, account: &str| FakeItem {
+        path: String::new(),
+        attributes: [
+            ("xdg:schema".to_owned(), hermitty_keychain::schema()),
+            ("service".to_owned(), service),
+            ("account".to_owned(), account.to_owned()),
+        ]
+        .into_iter()
+        .collect(),
+        value: b"v".to_vec(),
+        locked: false,
+    };
+    let mine = hermitty_plugin_host::seams::secret_service(ID);
+    let other = hermitty_plugin_host::seams::secret_service("dev.example.other");
+    let fake = Fake::start(
+        &bus.address,
+        vec![
+            item(mine.clone(), "a"),
+            item(mine, "b"),
+            item(other.clone(), "a"),
+        ],
+    )
+    .unwrap();
+    let o = h.run_env(
+        &["remove", ID, "--purge", "--yes"],
+        &[("DBUS_SESSION_BUS_ADDRESS", bus.address.as_str())],
+    );
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        o.status.success(),
+        "{out}{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(out.contains("removed 2 keychain entries"), "{out}");
+    let left = fake.items();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].attributes.get("service"), Some(&other));
 }

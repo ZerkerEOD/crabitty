@@ -26,5 +26,10 @@ wasmtime = { version = "=48.0.8", default-features = false, features = ["runtime
 # The service tests encode host-call arguments with the RPC value encoding.
 hermitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
 
+# The keychain tests: the Secret Service client against a fake service on
+# a private bus.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+hermitty-keychain = { version = "0.0.0", path = "../keychain", features = ["fake-service"] }
+
 [lints]
 workspace = true

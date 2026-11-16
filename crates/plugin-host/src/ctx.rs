@@ -985,7 +985,7 @@ impl secrets::Host for PluginCtx {
             .services
             .secrets
             .get(&crate::seams::secret_service(&self.shared.id), &name)
-            .map_err(Error::Unsupported)
+            .map_err(secret_err)
     }
     fn set(&mut self, name: String, value: String) -> R<()> {
         self.secret_name(&name)?;
@@ -1001,7 +1001,7 @@ impl secrets::Host for PluginCtx {
                 &name,
                 &value,
             )
-            .map_err(Error::Unsupported)
+            .map_err(secret_err)
     }
     fn delete(&mut self, name: String) -> R<()> {
         self.secret_name(&name)?;
@@ -1010,7 +1010,20 @@ impl secrets::Host for PluginCtx {
             .services
             .secrets
             .delete(&crate::seams::secret_service(&self.shared.id), &name)
-            .map_err(Error::Unsupported)
+            .map_err(secret_err)
+    }
+}
+
+/// A keychain failure for the plugin: a dismissed unlock prompt is
+/// `cancelled`; no keychain is `unsupported` with the reason; anything
+/// else is `other`.
+fn secret_err(m: String) -> Error {
+    if m.starts_with("the keychain stayed locked") {
+        Error::Cancelled
+    } else if m.starts_with("no keychain is available") || m.contains("not available") {
+        Error::Unsupported(m)
+    } else {
+        Error::Other(m)
     }
 }
 

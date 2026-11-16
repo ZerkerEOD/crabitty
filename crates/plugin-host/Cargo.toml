@@ -15,6 +15,9 @@ hermitty-core = { version = "0.0.0", path = "../core" }
 hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
 hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
 hermitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
+# The OS keychain behind `secrets` (spec 6.8): Secret Service through GIO
+# on Linux, Credential Manager on Windows; connected at the first call.
+hermitty-keychain = { version = "0.0.0", path = "../keychain" }
 # The WASI shim's `wasi:random` (spec 6.2): the operating system's random
 # source. MIT OR Apache-2.0; this version is already in the lock file.
 getrandom = "0.2.17"

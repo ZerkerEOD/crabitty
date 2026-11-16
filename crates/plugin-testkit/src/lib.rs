@@ -346,6 +346,17 @@ pub struct Builder {
     root: Option<PathBuf>,
     extra_files: Vec<(String, Vec<u8>)>,
     service: hermitty_plugin_host::ServiceOptions,
+    secrets: Option<Secrets>,
+}
+
+/// A secret store handed to [`Builder::secrets`].
+#[derive(Clone)]
+struct Secrets(Arc<dyn SecretStore>);
+
+impl std::fmt::Debug for Secrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secrets")
+    }
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -464,6 +475,13 @@ impl Builder {
             .program_dirs
             .get_or_insert_with(Vec::new)
             .push(path.into());
+        self
+    }
+
+    /// A real secret store instead of the in-memory fake (a keychain on
+    /// a private bus in the keychain tests).
+    pub fn secrets(mut self, s: Arc<dyn SecretStore>) -> Self {
+        self.secrets = Some(Secrets(s));
         self
     }
 
@@ -603,7 +621,10 @@ impl Builder {
         };
         let services = HostServices {
             capability_log: fake.capability_log.clone(),
-            secrets: fake.secrets.clone(),
+            secrets: match &self.secrets {
+                Some(s) => s.0.clone(),
+                None => fake.secrets.clone(),
+            },
             clipboard: Arc::new(FakeClipboard(self.clipboard.clone())),
             settings: Arc::new(FakeSettings(self.settings.clone())),
             net: fake.net.clone(),
@@ -720,6 +741,7 @@ impl Testkit {
                 tool: None,
                 ..Default::default()
             },
+            secrets: None,
         }
     }
 

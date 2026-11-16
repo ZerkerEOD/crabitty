@@ -1617,6 +1617,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermitty-keychain"
+version = "0.0.0"
+dependencies = [
+ "gio",
+ "hermitty-brand",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "hermitty-plugin-api"
 version = "0.0.0"
 dependencies = [
@@ -1644,6 +1653,7 @@ dependencies = [
  "hermitty-brand",
  "hermitty-config",
  "hermitty-core",
+ "hermitty-keychain",
  "hermitty-plugin-api",
  "hermitty-plugin-package",
  "hermitty-plugin-rpc",
@@ -1725,6 +1735,7 @@ dependencies = [
  "hermitty-brand",
  "hermitty-config",
  "hermitty-core",
+ "hermitty-keychain",
  "hermitty-plugin-api",
  "hermitty-plugin-host",
  "hermitty-plugin-package",
@@ -1740,6 +1751,7 @@ dependencies = [
  "hermitty-brand",
  "hermitty-config",
  "hermitty-core",
+ "hermitty-keychain",
  "hermitty-plugin-api",
  "hermitty-plugin-host",
  "hermitty-plugin-package",

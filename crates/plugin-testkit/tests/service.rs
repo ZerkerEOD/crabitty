@@ -37,11 +37,15 @@ fn bin(name: &str) -> PathBuf {
 }
 
 fn manifest(capabilities: &[&str], activation: &[&str]) -> String {
+    manifest_of(ID, capabilities, activation)
+}
+
+fn manifest_of(id: &str, capabilities: &[&str], activation: &[&str]) -> String {
     let caps: Vec<String> = capabilities.iter().map(|c| format!("{c:?}")).collect();
     let act: Vec<String> = activation.iter().map(|c| format!("{c:?}")).collect();
     let mut m = format!(
         r#"manifest = 1
-id = "{ID}"
+id = "{id}"
 name = "Service Probe"
 version = "1.0.0"
 api = "1.0.0-draft.1"
@@ -88,11 +92,12 @@ fn act(kit: &mut Testkit, name: &str, arg: Option<&str>) -> String {
     kit.take_requests();
     kit.run_action(name, arg);
     let prefix = format!("{name}: ");
+    let id = kit.id().to_owned();
     kit.take_requests()
         .into_iter()
         .rev()
         .find_map(|r| match r {
-            PluginRequest::Problem { plugin, message } if plugin == ID => {
+            PluginRequest::Problem { plugin, message } if plugin == id => {
                 message.strip_prefix(&prefix).map(str::to_owned)
             }
             _ => None,
@@ -415,4 +420,123 @@ echo "len=${#pw} force=$SSH_ASKPASS_REQUIRE""#,
         })
         .unwrap();
     assert_eq!(report, "process: ok:Some(1):cancelled");
+}
+
+/// `secrets` in a real keychain (the Secret Service client against a fake
+/// service on a private bus): each plugin's entries live under its own
+/// service, so one plugin never reads another's.
+#[test]
+fn secrets_are_namespaced_per_plugin_in_the_keychain() {
+    use hermitty_keychain::fake::{Fake, PrivateBus};
+    use hermitty_keychain::secret_service::SecretService;
+    use hermitty_plugin_host::seams::KeychainSecrets;
+    use std::sync::Arc;
+    type R<T> = Result<T, hermitty_plugin_rpc::api::WitError>;
+
+    let dir = std::env::temp_dir().join(format!("svc-kc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let bus = PrivateBus::start(&dir).unwrap();
+    let fake = Fake::start(&bus.address, Vec::new()).unwrap();
+    let store = || -> Arc<dyn hermitty_plugin_host::seams::SecretStore> {
+        Arc::new(KeychainSecrets(Box::new(SecretService::at(&bus.address))))
+    };
+    let kit = |id: &str| {
+        Testkit::load_service(bin("plugin-rpc-test-service"))
+            .manifest(manifest_of(id, &["secrets"], &[]))
+            .trust(TrustLevel::Bundled)
+            .grant_all()
+            .secrets(store())
+            .start()
+            .unwrap()
+    };
+    let mut a = kit("dev.example.svc");
+    let mut b = kit("dev.example.other");
+    let set = |k: &mut Testkit, v: &str| {
+        let r = host_call(
+            k,
+            "secrets.set",
+            &("token".to_owned(), v.to_owned()).to_bytes(),
+        );
+        assert_eq!(R::<()>::from_bytes(&r), Ok(Ok(())));
+    };
+    let get = |k: &mut Testkit| {
+        let r = host_call(k, "secrets.get", &("token".to_owned(),).to_bytes());
+        R::<Option<String>>::from_bytes(&r).unwrap()
+    };
+    set(&mut a, "a-secret");
+    assert_eq!(get(&mut b), Ok(None));
+    set(&mut b, "b-secret");
+    assert_eq!(get(&mut a), Ok(Some("a-secret".into())));
+    assert_eq!(get(&mut b), Ok(Some("b-secret".into())));
+    let services: Vec<String> = fake
+        .items()
+        .iter()
+        .filter_map(|i| i.attributes.get("service").cloned())
+        .collect();
+    assert_eq!(services.len(), 2);
+    assert!(
+        services
+            .iter()
+            .any(|s| s.ends_with(".plugin.dev.example.svc"))
+    );
+    assert!(
+        services
+            .iter()
+            .any(|s| s.ends_with(".plugin.dev.example.other"))
+    );
+    drop(a);
+    drop(b);
+    drop(fake);
+    drop(bus);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With no keychain running, `secrets` is a clear refusal and nothing is
+/// written anywhere else.
+#[test]
+fn secrets_without_a_keychain_are_refused() {
+    use hermitty_keychain::secret_service::SecretService;
+    use hermitty_plugin_host::seams::KeychainSecrets;
+    use std::sync::Arc;
+    let mut kit = Testkit::load_service(bin("plugin-rpc-test-service"))
+        .manifest(manifest(&["secrets"], &[]))
+        .trust(TrustLevel::Bundled)
+        .grant_all()
+        .secrets(Arc::new(KeychainSecrets(Box::new(SecretService::at(
+            "unix:path=/nonexistent/bus",
+        )))))
+        .start()
+        .unwrap();
+    let r = host_call(
+        &mut kit,
+        "secrets.set",
+        &("token".to_owned(), "v".to_owned()).to_bytes(),
+    );
+    match Result::<(), hermitty_plugin_rpc::api::WitError>::from_bytes(&r).unwrap() {
+        Err(hermitty_plugin_rpc::api::WitError::Unsupported(m)) => {
+            assert!(m.contains("no keychain is available"), "{m}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // Nothing landed in the plugin's storage or anywhere under the root.
+    let root = kit.root().to_path_buf();
+    let found = walk(&root)
+        .into_iter()
+        .any(|p| std::fs::read(&p).is_ok_and(|b| b == b"v"));
+    assert!(!found);
+}
+
+fn walk(p: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(p) {
+        for e in rd.flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                out.extend(walk(&path));
+            } else {
+                out.push(path);
+            }
+        }
+    }
+    out
 }

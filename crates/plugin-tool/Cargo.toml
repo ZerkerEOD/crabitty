@@ -35,6 +35,8 @@ wasmtime = { version = "=48.0.8", default-features = false, features = ["runtime
 hermitty-config = { version = "0.0.0", path = "../config" }
 hermitty-plugin-registry = { version = "0.0.0", path = "../plugin-registry" }
 semver = "1.0.28"
+# `remove --purge` deletes the plugin's keychain entries (spec 6.8).
+hermitty-keychain = { version = "0.0.0", path = "../keychain" }
 # `enable`/`disable` edit `plugins.disabled` through the config crate's
 # lossless editor; the other package commands read `[plugins]` (WP-PKG).
 # `list`/`info`/`grants --json`. MIT OR Apache-2.0; already in the graph.
@@ -62,6 +64,10 @@ hermitty-core = { version = "0.0.0", path = "../core" }
 # The registry-install test hashes the archives it publishes (already in
 # the graph through the package crate).
 sha2 = "0.11.1"
+
+# `remove --purge` against a fake Secret Service on a private bus.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+hermitty-keychain = { version = "0.0.0", path = "../keychain", features = ["fake-service"] }
 
 [lints]
 workspace = true

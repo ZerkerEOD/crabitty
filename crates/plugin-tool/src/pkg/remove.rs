@@ -1,6 +1,7 @@
 //! `remove ID [--purge] [--yes]` (spec 7.6, 9.6): uninstalls a plugin, its
 //! grants, its lock entry, its cached archive and AOT artefacts; with
-//! `--purge` also its storage (asks first unless `--yes`). Bundled plugins
+//! `--purge` also its storage and its keychain entries (asks first
+//! unless `--yes`). Bundled plugins
 //! can only be disabled.
 
 use std::process::ExitCode;
@@ -21,5 +22,20 @@ pub fn run(args: &[String]) -> Outcome {
     let mut inst = ctx.installer()?;
     inst.remove(&id, purge).map_err(|e| e.to_string())?;
     println!("removed {id}{}", if purge { " and its data" } else { "" });
+    if purge {
+        // Its keychain entries (spec 6.8): only its own service.
+        let service = hermitty_plugin_host::seams::secret_service(id.as_str());
+        match hermitty_keychain::platform().purge(&service) {
+            Ok(0) => {}
+            Ok(n) => println!(
+                "removed {n} keychain entr{}",
+                if n == 1 { "y" } else { "ies" }
+            ),
+            Err(hermitty_keychain::KeychainError::Unavailable(why)) => {
+                println!("keychain not checked ({why})");
+            }
+            Err(e) => eprintln!("warning: its keychain entries were not removed: {e}"),
+        }
+    }
     Ok(ExitCode::SUCCESS)
 }

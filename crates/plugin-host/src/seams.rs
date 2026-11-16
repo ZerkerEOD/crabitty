@@ -55,6 +55,35 @@ pub fn secret_service(plugin: &str) -> String {
     format!("{}.plugin.{plugin}", hermitty_brand::APP_ID)
 }
 
+/// The OS keychain ([`hermitty_keychain`]) as the host's secret store.
+/// The keychain is reached at the first `secrets` call, never before.
+pub struct KeychainSecrets(pub Box<dyn hermitty_keychain::Keychain>);
+
+impl std::fmt::Debug for KeychainSecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeychainSecrets").finish_non_exhaustive()
+    }
+}
+
+impl KeychainSecrets {
+    /// This platform's keychain.
+    pub fn platform() -> Self {
+        Self(hermitty_keychain::platform())
+    }
+}
+
+impl SecretStore for KeychainSecrets {
+    fn get(&self, service: &str, name: &str) -> Result<Option<String>, String> {
+        self.0.get(service, name).map_err(|e| e.to_string())
+    }
+    fn set(&self, service: &str, name: &str, value: &str) -> Result<(), String> {
+        self.0.set(service, name, value).map_err(|e| e.to_string())
+    }
+    fn delete(&self, service: &str, name: &str) -> Result<(), String> {
+        self.0.delete(service, name).map_err(|e| e.to_string())
+    }
+}
+
 /// No keychain: every call is unsupported (until the shell supplies one).
 #[derive(Debug, Default)]
 pub struct NoSecrets;

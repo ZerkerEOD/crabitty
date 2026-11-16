@@ -35,7 +35,6 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 /// Environment variable naming the endpoint (with the brand's prefix).
 pub const ENV_SOCKET: &str = "_ASKPASS_SOCKET";
@@ -68,7 +67,8 @@ pub enum AskKind {
 }
 
 impl AskKind {
-    fn from_byte(b: u8) -> Option<Self> {
+    /// From the byte on the wire.
+    pub fn from_byte(b: u8) -> Option<Self> {
         Some(match b {
             0 => Self::Text,
             1 => Self::Confirm,
@@ -181,6 +181,7 @@ pub fn unhex(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
+#[cfg(unix)]
 fn same(a: &[u8], b: &[u8]) -> bool {
     // Constant time over the token's length.
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
@@ -281,9 +282,9 @@ fn serve(
                 let _ = serve_one(stream, token, program, ui);
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(20));
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
         }
     }
 }
@@ -296,7 +297,7 @@ fn serve_one(
     ui: &dyn AskpassUi,
 ) -> std::io::Result<()> {
     s.set_nonblocking(false)?;
-    s.set_read_timeout(Some(Duration::from_secs(5)))?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
     let cred = rustix::net::sockopt::socket_peercred(&s)?;
     if cred.uid != rustix::process::getuid() {
         return Ok(());
