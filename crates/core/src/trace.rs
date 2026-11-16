@@ -94,6 +94,12 @@ static TRACER: OnceLock<Tracer> = OnceLock::new();
 /// Starts tracing. Call first thing in `main`; a second call is ignored.
 /// Tracing costs under 0.1 ms in total (ADR 0117): a mark is one mutex
 /// push of a few bytes.
+///
+/// Guarantee: neither `init` nor any other function of this module starts
+/// a thread (the GTK shell sets environment variables after `init`, which
+/// is sound only while the process has one thread; ADR 0109 start-up rule
+/// 1). `init` reads two clocks and stores the tracer; `finish` writes on
+/// the calling thread. Checked by `tests/trace_init.rs`.
 pub fn init(sink: TraceSink) {
     let init = Instant::now();
     let anchor = platform_anchor();

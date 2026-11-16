@@ -1150,9 +1150,7 @@ dependencies = [
  "gtk4",
  "hermitty-brand",
  "hermitty-core",
- "hermitty-pty",
  "hermitty-render-gl",
- "hermitty-text",
  "libloading",
 ]
 

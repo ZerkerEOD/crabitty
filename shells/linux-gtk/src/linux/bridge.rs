@@ -1,68 +1,120 @@
-//! The seam to the core's startup API (work package K).
+//! The seam to the core's startup API (renderer spec section 12), in the
+//! order the core documents:
 //!
-//! Spec 12 orders startup as: load config, spawn the pane in parallel with
-//! toolkit init, and build the renderer (primary font, `Renderer::new`)
-//! once the window's surface and scale are known. The core's public API
-//! does not have those entry points yet (`Pane::spawn_local` takes engine
-//! and PTY types the shell should not assemble itself, and nothing builds
-//! a `TerminalWindow` from a config and a surface), so this module is the
-//! single place that will call them. Until then [`spawn`] reports the core
-//! as unimplemented and the window shows the placeholder with the error
-//! (spec 8.5).
-//!
-//! Signatures requested from work package K (all in the core crate):
-//!
-//! ```ignore
-//! /// Startup state: config loaded (startup cache or TOML; mark
-//! /// `config_loaded`), diagnostics kept for the banner.
-//! pub struct Startup { /* config, diagnostics, ... */ }
-//! impl Startup {
-//!     pub fn load(options: &LaunchOptions) -> Startup;
-//!     /// Logical size of `window.columns` x `window.rows` plus padding,
-//!     /// from the primary font's metrics at scale 1 (cached path).
-//!     pub fn initial_logical_size(&self) -> (u32, u32);
-//!     /// `env::child_command` + `Pane::spawn_local` with the engine
-//!     /// config from the loaded config; mark `pty_spawned`.
-//!     pub fn spawn_pane(&self, options: &LaunchOptions, injected: &[OsString],
-//!                       waker: Arc<dyn Waker>) -> Result<Pane, CoreError>;
-//!     /// Fonts and renderer for `surface` (mark `primary_font_ready`); a
-//!     /// failed pane gives a window that shows the error as text.
-//!     pub fn into_window(self, pane: Result<Pane, CoreError>,
-//!                        surface: SurfaceSize) -> Result<TerminalWindow, CoreError>;
-//! }
+//! ```text
+//! before gtk::init:  Startup::load ─► Startup::spawn_pane (or failed_pane)
+//! after gtk::init:   Startup::load_fonts(scale) ─► Startup::surface_size
+//!                    (sizes the window) ─► TerminalWindow::create_with_fonts
 //! ```
+//!
+//! The window is built before it is presented, so its default size holds
+//! exactly `window.columns` × `window.rows` cells and the first frame is
+//! drawn at that grid. The scale used for the fonts is GDK's scale of the
+//! first monitor; the GLArea's real framebuffer size and scale arrive with
+//! the first `render` and go to `surface_changed` (a different monitor
+//! scale only re-rasterises; the logical size stays).
 
 use std::ffi::OsString;
 use std::sync::Arc;
 
-use hermitty_core::{CoreError, LaunchOptions, Waker};
+use gtk4::gdk;
+use gtk4::prelude::*;
+use hermitty_core::render::SurfaceSize;
+use hermitty_core::{CoreError, LaunchOptions, Pane, Scale, Startup, TerminalWindow, Waker};
 
-use super::content::Content;
-
-/// A started pane and the loaded config, waiting for a surface. Empty
-/// until the core provides [`spawn`]'s building blocks.
+/// The config is loaded and the pane started; the toolkit is not up yet.
 #[derive(Debug)]
-pub(crate) enum Pending {}
+pub(crate) struct Prepared {
+    pub(crate) startup: Startup,
+    pub(crate) pane: Pane,
+    /// Why the program could not start (the pane then shows the error).
+    pub(crate) spawn_error: Option<CoreError>,
+}
 
-/// Loads the config and spawns the pane (before `gtk::init`).
-pub(crate) fn spawn(
+/// Loads the config and spawns the pane (before `gtk::init`). A spawn
+/// failure gives a pane that shows the error (spec 8.5).
+pub(crate) fn prepare(
     options: &LaunchOptions,
     injected: &[OsString],
     waker: Arc<dyn Waker>,
-) -> Result<Pending, CoreError> {
-    let _ = (options, injected, waker);
-    Err(CoreError::Unimplemented(
-        "core startup (config load, pane spawn, renderer construction)",
+) -> Prepared {
+    let startup = Startup::load(options);
+    match startup.spawn_pane(options, injected, waker.clone()) {
+        Ok(pane) => Prepared {
+            startup,
+            pane,
+            spawn_error: None,
+        },
+        Err(e) => {
+            eprintln!("{}: {e}", hermitty_brand::BINARY_NAME);
+            let pane = startup.failed_pane(options, &e, waker);
+            Prepared {
+                startup,
+                pane,
+                spawn_error: Some(e),
+            }
+        }
+    }
+}
+
+/// GDK's scale of the first monitor (fractional where the backend knows
+/// it), the best guess before the window has a surface.
+pub(crate) fn initial_scale(display: &gdk::Display) -> f64 {
+    let monitors = display.monitors();
+    let scale = monitors
+        .item(0)
+        .and_downcast::<gdk::Monitor>()
+        .map_or(1.0, |m| m.scale());
+    if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    }
+}
+
+/// Loads the primary font at `scale` and builds the terminal window.
+/// Returns it with the window's default size in logical pixels.
+pub(crate) fn build(
+    prepared: Prepared,
+    scale: f64,
+) -> Result<(TerminalWindow, (i32, i32)), CoreError> {
+    let Prepared { startup, pane, .. } = prepared;
+    let scale = Scale(scale as f32);
+    let fonts = startup.load_fonts(scale)?;
+    let (w, h) = startup.surface_size(&fonts, scale);
+    let logical = logical_size((w, h), f64::from(scale.0));
+    let surface = SurfaceSize {
+        width: w,
+        height: h,
+        scale,
+    };
+    Ok((
+        TerminalWindow::create_with_fonts(startup, pane, fonts, surface),
+        logical,
     ))
 }
 
-/// The content for a started pane: builds the `TerminalWindow` on the
-/// first `surface_changed` (when the framebuffer size and scale are known).
-pub(crate) fn content(pending: Pending) -> Box<dyn Content> {
-    match pending {}
+/// Physical to logical pixels, rounded up so the grid fits.
+fn logical_size((w, h): (u32, u32), scale: f64) -> (i32, i32) {
+    let s = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let f = |v: u32| ((f64::from(v) / s).ceil() as i32).max(1);
+    (f(w), f(h))
 }
 
-/// The initial logical window size for a started pane.
-pub(crate) fn initial_size(pending: &Pending) -> (i32, i32) {
-    match *pending {}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logical_size_rounds_up() {
+        assert_eq!(logical_size((724, 436), 1.0), (724, 436));
+        assert_eq!(logical_size((905, 545), 1.25), (724, 436));
+        assert_eq!(logical_size((906, 545), 1.25), (725, 436));
+        assert_eq!(logical_size((10, 10), f64::NAN), (10, 10));
+        assert_eq!(logical_size((0, 0), 2.0), (1, 1));
+    }
 }

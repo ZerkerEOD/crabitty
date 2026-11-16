@@ -21,11 +21,6 @@ hermitty-core = { version = "0.0.0", path = "../../crates/core" }
 glow.workspace = true
 gtk4.workspace = true
 hermitty-render-gl = { version = "0.0.0", path = "../../crates/render-gl" }
-# Workspace crates named in core's public signatures but not re-exported by
-# it: `hermitty_text::Scale` (in `SurfaceSize`) and
-# `hermitty_pty::ExitStatus` (in `Host::close`). No new third-party code.
-hermitty-pty = { version = "0.0.0", path = "../../crates/pty" }
-hermitty-text = { version = "0.0.0", path = "../../crates/text" }
 libloading.workspace = true
 
 [lints]

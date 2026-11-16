@@ -166,6 +166,7 @@ fn wheel_scrolls_history_reports_or_sends_arrows() {
     let wheel = |lines: f64| {
         InputEvent::Scroll(ScrollInput {
             lines,
+            columns: 0.0,
             x: 5.0,
             y: 5.0,
             mods: Modifiers::NONE,
@@ -536,19 +537,51 @@ fn ime_preedit_is_drawn_and_hides_the_cursor() {
 
 #[test]
 fn cursor_blinks_only_when_enabled_and_asked() {
+    // Spec 7.2: `cursor.blink` applies while the program has not chosen a
+    // style; a style chosen with DECSCUSR 1-6 blinks only when it asks.
+    let blink_timer = |c: hermitty_config::Config, setup: &[u8]| {
+        let mut h = Harness::with_config(10, 2, c);
+        h.output(setup);
+        let t0 = Instant::now();
+        h.window.on_wake(&mut h.host, t0);
+        h.host.wakes.last().copied().map(|at| {
+            let before = h.render();
+            h.window.on_wake(&mut h.host, at);
+            assert_ne!(before, h.render(), "blink phase flipped");
+        })
+    };
     let mut c = config();
     c.cursor.blink = true;
     c.cursor.blink_interval_ms = 100;
-    let mut h = Harness::with_config(10, 2, c);
-    let t0 = Instant::now();
-    h.window.on_wake(&mut h.host, t0);
-    assert!(h.host.wakes.is_empty(), "steady cursor: no timer");
-    // DECSCUSR 1: blinking block.
-    h.output(b"\x1b[1 q");
-    h.window.on_wake(&mut h.host, t0);
-    let at = *h.host.wakes.last().expect("blink timer");
-    let off_before = h.render();
-    h.window.on_wake(&mut h.host, at);
-    let off = h.render();
-    assert_ne!(off_before, off, "blink phase flipped");
+    assert!(
+        blink_timer(c.clone(), b"").is_some(),
+        "not chosen: configured blink"
+    );
+    assert!(
+        blink_timer(c.clone(), b"\x1b[2 q").is_none(),
+        "steady block chosen"
+    );
+    assert!(
+        blink_timer(c.clone(), b"\x1b[6 q").is_none(),
+        "steady bar chosen"
+    );
+    assert!(
+        blink_timer(c.clone(), b"\x1b[1 q").is_some(),
+        "blinking block chosen"
+    );
+    assert!(
+        blink_timer(c.clone(), b"\x1b[2 q\x1b[0 q").is_some(),
+        "DECSCUSR 0"
+    );
+    // Mode 12 reset (xterm's cnorm) does not override the configuration.
+    assert!(
+        blink_timer(c.clone(), b"\x1b[?12l").is_some(),
+        "mode 12 alone"
+    );
+    c.cursor.blink = false;
+    assert!(blink_timer(c.clone(), b"").is_none(), "blinking disabled");
+    assert!(
+        blink_timer(c, b"\x1b[1 q").is_none(),
+        "disabled whatever the program asks"
+    );
 }

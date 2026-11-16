@@ -1,11 +1,15 @@
 //! The `GtkWindow` with its `GtkGLArea`, the controllers that feed the
-//! content, and the [`Host`] implementation (renderer spec sections 9, 10.1).
+//! [`TerminalWindow`], and the [`Host`] implementation (renderer spec
+//! sections 9, 10.1).
 //!
 //! Re-entrancy: every GTK callback borrows [`State`] once through
 //! [`Shell::with_state`]. [`Host`] methods are called while that borrow is
 //! held, so they only touch GTK objects and small cells outside `State`;
-//! anything that would call back into the content synchronously (closing
-//! the window, answering a prompt) is deferred to an idle callback.
+//! anything that would call back into the terminal synchronously (closing
+//! the window, answering a prompt or a size request) is deferred to an
+//! idle callback. A wake that finds the state borrowed is retried from a
+//! fresh main-loop turn, never dropped: the pane does not wake the UI
+//! thread again until `on_wake` has run.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -13,20 +17,26 @@ use std::time::{Duration, Instant};
 
 use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
-use hermitty_core::render::{Backend, BackendError, SurfaceSize};
+use hermitty_core::render::{BackendError, SurfaceSize};
 use hermitty_core::{
-    ClipboardKind, ClipboardToken, Host, ImeEvent, InputEvent, MouseInput, MouseInputKind,
-    PointerShape, PromptId, ScrollInput,
+    ClipboardKind, ClipboardToken, ExitStatus, Host, ImeEvent, InputEvent, MouseInput,
+    MouseInputKind, PointerShape, PromptId, Scale, ScrollInput, TerminalWindow,
 };
 use hermitty_render_gl::GlBackend;
-use hermitty_text::Scale;
 
-use super::content::Content;
 use super::input::{self, RawKey};
 use super::keys::{KeyTracker, ScrollAccumulator, ScrollUnit};
 use super::sys::{self, GlPlatform};
 use super::timing::{PresentSource, Stages};
 use super::{ime, waker};
+
+/// How long the window waits for the compositor to apply a size the
+/// program asked for (DECCOLM) before it tells the core the size stayed.
+const SIZE_REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// With `--exit-after`, how long a child exit may wait for the milestone
+/// before the window closes anyway.
+const EXIT_AFTER_GRACE: Duration = Duration::from_secs(5);
 
 /// What one `render` saw; for diagnostics and the smoke tests.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +53,8 @@ pub(crate) struct FrameInfo {
     pub surface_scale: f64,
     /// The last `resize` signal's size.
     pub resize: Option<(i32, i32)>,
+    /// The terminal's grid in this frame.
+    pub grid: (u16, u16),
 }
 
 /// Called after every frame.
@@ -68,16 +80,23 @@ pub(crate) struct Outcome {
     pub failure: Option<String>,
     /// `GL_RENDERER (GL_VERSION)` and GTK's context type.
     pub gl: Option<String>,
+    /// The `--exit-after` milestone was reached.
+    pub reached: bool,
+    /// The window closed because the program ended (`Host::close`).
+    pub closed_by_exit: Option<Option<ExitStatus>>,
 }
 
 /// Mutable state, borrowed once per callback.
 pub(crate) struct State {
-    content: Box<dyn Content>,
+    pub(crate) term: TerminalWindow,
     backend: Option<GlBackend>,
+    /// A GL context existed before (a later `realize` is a new context).
+    realized_once: bool,
     surface: Option<SurfaceSize>,
     resize: Option<(i32, i32)>,
     keys: KeyTracker,
     scroll: ScrollAccumulator,
+    hscroll: ScrollAccumulator,
     pointer: (f64, f64),
     preedit: bool,
     frames: u64,
@@ -116,26 +135,54 @@ pub(crate) struct Shell {
     /// Effective scale: framebuffer width / logical width.
     scale: Cell<f64>,
     wake_timer: RefCell<Option<(Instant, glib::SourceId)>>,
+    redraw_timer: RefCell<Option<(Instant, glib::SourceId)>>,
     prompt_open: Cell<bool>,
+    /// A DECCOLM size request is waiting for the new surface.
+    size_request: Cell<Option<Instant>>,
+    /// The area size the window was built for (corrected once if window
+    /// chrome took part of it).
+    wanted: Cell<Option<(i32, i32)>>,
+    /// The program ended before the `--exit-after` milestone.
+    close_pending: Cell<bool>,
+    /// The window icon was set (after the first content; start-up rule 3).
+    icon_set: Cell<bool>,
     exit_when: ExitWhen,
     hooks: Hooks,
     pub(crate) outcome: RefCell<Outcome>,
 }
 
+/// Whether the compositor lets the window choose its size.
+fn can_resize(window: &gtk4::Window) -> bool {
+    if window.is_maximized() || window.is_fullscreen() {
+        return false;
+    }
+    let tiled = gdk::ToplevelState::TILED
+        | gdk::ToplevelState::TOP_TILED
+        | gdk::ToplevelState::BOTTOM_TILED
+        | gdk::ToplevelState::LEFT_TILED
+        | gdk::ToplevelState::RIGHT_TILED;
+    !window
+        .surface()
+        .and_downcast::<gdk::Toplevel>()
+        .is_some_and(|t| t.state().intersects(tiled))
+}
+
 impl Shell {
-    /// Builds the window (not yet shown) around `content`.
+    /// Builds the window (not yet shown) around `term`, with a default
+    /// size of `size` logical pixels.
     pub(crate) fn new(
-        content: Box<dyn Content>,
+        term: TerminalWindow,
         main_loop: glib::MainLoop,
-        initial_size: (i32, i32),
+        size: (i32, i32),
         exit_when: ExitWhen,
         hooks: Hooks,
         stages: Stages,
     ) -> Rc<Self> {
         let window = gtk4::Window::builder()
             .title(hermitty_brand::PRODUCT_NAME)
-            .default_width(initial_size.0)
-            .default_height(initial_size.1)
+            .default_width(size.0)
+            .default_height(size.1)
+            .decorated(term.decorations())
             .build();
         let area = gtk4::GLArea::new();
         // GLES first, desktop GL accepted (spec 5.4); GTK picks.
@@ -165,12 +212,14 @@ impl Shell {
             key_ctl,
             main_loop,
             state: RefCell::new(State {
-                content,
+                term,
                 backend: None,
+                realized_once: false,
                 surface: None,
                 resize: None,
                 keys: KeyTracker::default(),
                 scroll: ScrollAccumulator::default(),
+                hscroll: ScrollAccumulator::default(),
                 pointer: (0.0, 0.0),
                 preedit: false,
                 frames: 0,
@@ -180,7 +229,12 @@ impl Shell {
             }),
             scale: Cell::new(1.0),
             wake_timer: RefCell::new(None),
+            redraw_timer: RefCell::new(None),
             prompt_open: Cell::new(false),
+            size_request: Cell::new(None),
+            wanted: Cell::new(Some(size)),
+            close_pending: Cell::new(false),
+            icon_set: Cell::new(false),
             exit_when,
             hooks,
             outcome: RefCell::new(Outcome {
@@ -203,26 +257,49 @@ impl Shell {
     }
 
     /// Runs `f` with the state borrowed and a host. `None` if the state is
-    /// already borrowed (a GTK signal emitted from inside another handler;
-    /// the event is dropped rather than risking a double borrow).
+    /// already borrowed (a GTK signal emitted from inside another handler).
     fn with_state<R>(
         self: &Rc<Self>,
         f: impl FnOnce(&mut State, &mut HostRef<'_>) -> R,
     ) -> Option<R> {
         let Ok(mut st) = self.state.try_borrow_mut() else {
-            debug_assert!(false, "re-entrant GTK callback");
             return None;
         };
         let mut host = HostRef { shell: self };
         Some(f(&mut st, &mut host))
     }
 
-    fn input(self: &Rc<Self>, event: InputEvent) {
-        self.with_state(|st, host| st.content.handle_input(host, event));
+    /// Runs `f` with the terminal and this window's host (smoke tests).
+    pub(crate) fn with_term<R>(
+        self: &Rc<Self>,
+        f: impl FnOnce(&mut TerminalWindow, &mut dyn Host) -> R,
+    ) -> Option<R> {
+        self.with_state(|st, host| f(&mut st.term, host))
     }
 
+    fn input(self: &Rc<Self>, event: InputEvent) {
+        if self
+            .with_state(|st, host| st.term.handle_input(host, event))
+            .is_none()
+        {
+            debug_assert!(false, "re-entrant GTK input callback");
+        }
+    }
+
+    /// `on_wake`, always: if the state is borrowed (a wake raced a GTK
+    /// callback), again from a fresh main-loop turn.
     fn wake_now(self: &Rc<Self>) {
-        self.with_state(|st, host| st.content.on_wake(host, Instant::now()));
+        if self
+            .with_state(|st, host| st.term.on_wake(host, Instant::now()))
+            .is_none()
+        {
+            let weak = Rc::downgrade(self);
+            glib::idle_add_local_once(move || {
+                if let Some(s) = weak.upgrade() {
+                    s.wake_now();
+                }
+            });
+        }
     }
 
     fn fail(&self, msg: String) {
@@ -260,20 +337,26 @@ impl Shell {
                 .and_then(GlBackend::new);
             match backend {
                 Ok(b) => {
-                    s.outcome.borrow_mut().gl = Some(format!(
-                        "{} [{ty}, {}]",
-                        b.renderer(),
-                        if ctx.api() == gdk::GLAPI::GLES {
-                            "GLES"
-                        } else {
-                            "GL"
-                        }
-                    ));
+                    let api = if ctx.api() == gdk::GLAPI::GLES {
+                        "GLES"
+                    } else {
+                        "GL"
+                    };
+                    let renderer = b.renderer();
+                    hermitty_core::trace::set_info("gpu_renderer", format!("{renderer} [{api}]"));
+                    s.outcome.borrow_mut().gl = Some(format!("{renderer} [{ty}, {api}]"));
                     if let Ok(mut st) = s.state.try_borrow_mut() {
+                        // One backend per GL context. A second realize is
+                        // a new context (the old one was lost or the
+                        // widget moved): every glyph is uploaded again.
+                        if st.realized_once {
+                            st.term.gpu_reset();
+                        }
+                        st.realized_once = true;
                         st.backend = Some(b);
                     }
                     s.outcome.borrow_mut().stages.window_realized = Some(Instant::now());
-                    hermitty_core::trace::mark("window_realized");
+                    hermitty_core::trace::mark_once("window_realized");
                     area.queue_render();
                 }
                 Err(e) => {
@@ -294,6 +377,7 @@ impl Shell {
             if let Ok(mut st) = s.state.try_borrow_mut()
                 && let Some(mut b) = st.backend.take()
             {
+                use hermitty_core::render::Backend as _;
                 b.reset();
             }
         });
@@ -344,21 +428,26 @@ impl Shell {
             if st.surface != Some(surface) {
                 st.surface = Some(surface);
                 st.scroll.reset();
-                st.content.surface_changed(host, surface);
+                st.hscroll.reset();
+                host.shell.size_request.set(None);
+                st.term.surface_changed(host, surface);
             }
+            host.shell.fit_once(logical);
             let now = Instant::now();
             let counter = area.frame_clock().map_or(0, |c| c.frame_counter());
-            match st.content.render(backend, target, now) {
+            match st.term.render(backend, target, now) {
                 Ok(report) => {
+                    if let Some(at) = report.wake_at {
+                        host.shell.schedule_redraw(at);
+                    }
                     if report.first_content && !st.first_content {
                         st.first_content = true;
                         host.shell.watch_presentation(counter, Presented::Content);
                     }
                 }
                 Err(BackendError::Lost) => {
-                    // GTK recreates the context on unrealize/realize; drop
-                    // our objects and draw again.
-                    backend.reset();
+                    // The core reset the backend and invalidated the
+                    // renderer's GPU state; draw again.
                     area.queue_render();
                 }
                 Err(e) => {
@@ -372,9 +461,9 @@ impl Shell {
             if st.first_frame_counter.is_none() {
                 st.first_frame_counter = Some(counter);
                 host.shell.outcome.borrow_mut().stages.first_frame_submitted = Some(now);
-                hermitty_core::trace::mark("first_frame_submitted");
                 host.shell.watch_presentation(counter, Presented::Frame);
             }
+            let g = st.term.geometry();
             Some(FrameInfo {
                 viewport: target.viewport,
                 own_framebuffer: target.framebuffer.is_some(),
@@ -382,11 +471,56 @@ impl Shell {
                 scale_factor: area.scale_factor(),
                 surface_scale,
                 resize: st.resize,
+                grid: (g.grid.cols, g.grid.rows),
             })
         });
-        if let (Some(Some(info)), Some(f)) = (info, self.hooks.on_frame.as_ref()) {
-            f(self, &info);
+        match info {
+            Some(Some(info)) => {
+                if let Some(f) = self.hooks.on_frame.as_ref() {
+                    f(self, &info);
+                }
+            }
+            Some(None) => {}
+            // Re-entrant render (should not happen): draw again.
+            None => self.area.queue_render(),
         }
+    }
+
+    /// Once, after the first frame: if window chrome (a client-side title
+    /// bar) took part of the size the window was built for, grow the window
+    /// by that much so the grid is `window.columns` × `window.rows`.
+    fn fit_once(self: &Rc<Self>, logical: (i32, i32)) {
+        let Some(want) = self.wanted.take() else {
+            return;
+        };
+        let (dx, dy) = (want.0 - logical.0, want.1 - logical.1);
+        if (dx <= 0 && dy <= 0) || !can_resize(&self.window) {
+            return;
+        }
+        let (cw, ch) = (self.window.width(), self.window.height());
+        resize_after_paint(&self.window, cw + dx.max(0), ch + dy.max(0));
+    }
+
+    /// Draws again at `at` (synchronized-update timeout).
+    fn schedule_redraw(self: &Rc<Self>, at: Instant) {
+        let mut timer = self.redraw_timer.borrow_mut();
+        if let Some((due, _)) = timer.as_ref()
+            && *due <= at
+        {
+            return;
+        }
+        if let Some((_, id)) = timer.take() {
+            id.remove();
+        }
+        let weak = Rc::downgrade(self);
+        let delay = at.saturating_duration_since(Instant::now());
+        let id = glib::timeout_add_local_once(delay, move || {
+            if let Some(s) = weak.upgrade() {
+                s.redraw_timer.borrow_mut().take();
+                s.area.queue_render();
+            }
+        });
+        *timer = Some((at, id));
     }
 
     /// Polls `GdkFrameTimings` of the first frame each tick until GDK marks
@@ -435,18 +569,46 @@ impl Shell {
                         f(&s);
                     }
                     if s.exit_when == ExitWhen::FirstFrame {
-                        s.close_later();
+                        s.milestone_reached();
                     }
+                    // Without output for a second, set the icon anyway.
+                    let weak = Rc::downgrade(&s);
+                    glib::timeout_add_local_once(Duration::from_secs(1), move || {
+                        if let Some(s) = weak.upgrade() {
+                            s.set_icon_once();
+                        }
+                    });
                 }
                 Presented::Content => {
+                    s.outcome.borrow_mut().stages.first_content_presented = Some((at, source));
                     hermitty_core::trace::mark_at("first_content_presented", at_ns, source_name);
+                    // The startup trace ends here (spec 12, ADR 0117).
+                    hermitty_core::trace::finish();
                     if s.exit_when == ExitWhen::FirstContent {
-                        s.close_later();
+                        s.milestone_reached();
                     }
+                    let weak = Rc::downgrade(&s);
+                    glib::idle_add_local_once(move || {
+                        if let Some(s) = weak.upgrade() {
+                            s.set_icon_once();
+                        }
+                    });
                 }
             }
             glib::ControlFlow::Break
         });
+    }
+
+    /// Start-up rule 3: the icon after the first content (see `startup`).
+    fn set_icon_once(&self) {
+        if !self.icon_set.replace(true) {
+            super::startup::set_icon(&self.window);
+        }
+    }
+
+    fn milestone_reached(self: &Rc<Self>) {
+        self.outcome.borrow_mut().reached = true;
+        self.close_later();
     }
 
     // ---- keys and IME --------------------------------------------------
@@ -487,7 +649,7 @@ impl Shell {
             };
             // Hiding the pointer while typing is the core's decision
             // (`Host::set_pointer(Hidden)` per `mouse.hide_while_typing`).
-            st.content.handle_input(host, InputEvent::Key(k));
+            st.term.handle_input(host, InputEvent::Key(k));
             true
         });
         if handled == Some(true) {
@@ -603,9 +765,9 @@ impl Shell {
         });
         self.area.add_controller(motion);
 
-        let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
+        let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::BOTH_AXES);
         let weak = Rc::downgrade(self);
-        scroll.connect_scroll(move |c, _dx, dy| {
+        scroll.connect_scroll(move |c, dx, dy| {
             let Some(s) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
@@ -616,16 +778,20 @@ impl Shell {
             let mods = input::pointer_mods(c.current_event_state());
             let k = s.scale.get();
             s.with_state(|st, host| {
-                let cell_h = st.content.geometry().map_or(17, |g| g.cell_height);
-                let lines = st
-                    .scroll
-                    .feed(unit, dy, st.content.scroll_lines(), k, cell_h);
-                if let Some(lines) = lines {
+                let g = st.term.geometry();
+                // `mouse.scroll_lines` per notch, on both axes.
+                let per_notch = st.term.config().mouse.scroll_lines;
+                let lines = st.scroll.feed(unit, dy, per_notch, k, g.cell_height);
+                // GTK's dx is positive to the right; `columns` is positive
+                // to the left, as `lines` is positive up.
+                let columns = st.hscroll.feed(unit, dx, per_notch, k, g.cell_width);
+                if lines.is_some() || columns.is_some() {
                     let (x, y) = st.pointer;
-                    st.content.handle_input(
+                    st.term.handle_input(
                         host,
                         InputEvent::Scroll(ScrollInput {
-                            lines,
+                            lines: lines.unwrap_or(0.0),
+                            columns: columns.unwrap_or(0.0),
                             x,
                             y,
                             mods,
@@ -642,6 +808,7 @@ impl Shell {
                 && let Ok(mut st) = s.state.try_borrow_mut()
             {
                 st.scroll.reset();
+                st.hscroll.reset();
             }
         });
         self.area.add_controller(scroll);
@@ -661,6 +828,7 @@ impl Shell {
             x: x * k,
             y: y * k,
             mods: input::pointer_mods(g.current_event_state()),
+            // Single, double, triple; GTK counts further presses on.
             clicks: n.clamp(1, 3) as u8,
         }));
     }
@@ -685,9 +853,11 @@ impl Shell {
         let weak = Rc::downgrade(self);
         self.window.connect_close_request(move |_| {
             if let Some(s) = weak.upgrade() {
-                s.with_state(|st, _| st.content.shutdown());
-                if let Some((_, id)) = s.wake_timer.borrow_mut().take() {
-                    id.remove();
+                s.with_state(|st, _| st.term.shutdown());
+                for timer in [&s.wake_timer, &s.redraw_timer] {
+                    if let Some((_, id)) = timer.borrow_mut().take() {
+                        id.remove();
+                    }
                 }
                 waker::set_handler(None);
                 s.main_loop.quit();
@@ -702,12 +872,6 @@ impl Shell {
         });
     }
 
-    /// Runs `f` with this window's [`Host`] (smoke tests drive the host
-    /// side the core would use).
-    pub(crate) fn with_host<R>(self: &Rc<Self>, f: impl FnOnce(&mut dyn Host) -> R) -> R {
-        f(&mut HostRef { shell: self })
-    }
-
     /// Closes the window from a fresh main-loop turn.
     pub(crate) fn close_later(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
@@ -718,6 +882,29 @@ impl Shell {
         });
     }
 
+    /// Tells the core the surface did not change after a size request
+    /// (DECCOLM) the compositor did not or could not honour, so the
+    /// window's grid wins again.
+    fn answer_size_request(self: &Rc<Self>) {
+        if self.size_request.take().is_none() {
+            return;
+        }
+        let ok = self.with_state(|st, host| {
+            if let Some(s) = st.surface {
+                st.term.surface_changed(host, s);
+            }
+        });
+        if ok.is_none() {
+            let weak = Rc::downgrade(self);
+            self.size_request.set(Some(Instant::now()));
+            glib::idle_add_local_once(move || {
+                if let Some(s) = weak.upgrade() {
+                    s.answer_size_request();
+                }
+            });
+        }
+    }
+
     fn clipboard(&self, kind: ClipboardKind) -> gdk::Clipboard {
         let display = WidgetExt::display(&self.window);
         match kind {
@@ -725,6 +912,28 @@ impl Shell {
             ClipboardKind::Primary => display.primary_clipboard(),
         }
     }
+}
+
+/// Resizes a mapped window after the frame clock's paint phase, never
+/// while a frame is being prepared: GTK's X11 backend warns
+/// (`gdk_frame_timings_throttling_hint: runtime check failed`) when the
+/// size changes in the middle of a frame (seen under Xvfb).
+fn resize_after_paint(window: &gtk4::Window, width: i32, height: i32) {
+    let Some(clock) = window.frame_clock() else {
+        window.set_default_size(width, height);
+        return;
+    };
+    let win = window.clone();
+    let id = Rc::new(Cell::new(None));
+    let id2 = id.clone();
+    let handler = clock.connect_after_paint(move |clock| {
+        win.set_default_size(width, height);
+        if let Some(h) = id2.take() {
+            clock.disconnect(h);
+        }
+    });
+    id.set(Some(handler));
+    clock.request_phase(gdk::FrameClockPhase::AFTER_PAINT);
 }
 
 /// The key event the controller is dispatching, if it is one.
@@ -791,7 +1000,7 @@ impl Host for HostRef<'_> {
             .read_text_async(None::<&gio::Cancellable>, move |res| {
                 let text = res.ok().flatten().map(|t| t.to_string());
                 if let Some(s) = weak.upgrade() {
-                    s.with_state(|st, _| st.content.clipboard_text(token, text));
+                    s.with_state(|st, _| st.term.clipboard_text(token, text));
                 }
             });
     }
@@ -800,7 +1009,7 @@ impl Host for HostRef<'_> {
         let weak = Rc::downgrade(self.shell);
         let answer = move |allow: bool| {
             if let Some(s) = weak.upgrade() {
-                s.with_state(|st, _| st.content.answer_clipboard_prompt(id, allow));
+                s.with_state(|st, _| st.term.answer_clipboard_prompt(id, allow));
             }
         };
         if self.shell.prompt_open.replace(true) {
@@ -846,6 +1055,8 @@ impl Host for HostRef<'_> {
     }
 
     fn set_ime_cursor_area(&mut self, rect: [u32; 4]) {
+        // Physical pixels from the core; GTK wants logical pixels relative
+        // to the IM context's client widget (the area).
         let k = self.shell.scale.get().max(f64::MIN_POSITIVE);
         let [x, y, w, h] = rect.map(|v| (f64::from(v) / k).round() as i32);
         self.shell
@@ -853,29 +1064,63 @@ impl Host for HostRef<'_> {
             .set_cursor_location(&gdk::Rectangle::new(x, y, w.max(1), h.max(1)));
     }
 
+    /// DECCOLM (renderer spec 8.5): resize the window so the area holds
+    /// `width` × `height` physical pixels. When that cannot happen
+    /// (maximised, fullscreen, tiled, or the size is already right), or the
+    /// compositor ignores it for [`SIZE_REQUEST_TIMEOUT`], the core is told
+    /// the surface stayed (`surface_changed` with the current surface).
     fn request_surface_size(&mut self, width: u32, height: u32) {
-        let w = &self.shell.window;
-        if w.is_maximized() || w.is_fullscreen() {
+        let shell = self.shell;
+        let w = &shell.window;
+        let k = shell.scale.get().max(f64::MIN_POSITIVE);
+        let a = &shell.area;
+        let lw = (f64::from(width) / k).ceil() as i32;
+        let lh = (f64::from(height) / k).ceil() as i32;
+        shell.size_request.set(Some(Instant::now()));
+        let weak = Rc::downgrade(shell);
+        if !can_resize(w) || (lw, lh) == (a.width(), a.height()) {
+            glib::idle_add_local_once(move || {
+                if let Some(s) = weak.upgrade() {
+                    s.answer_size_request();
+                }
+            });
             return;
         }
-        let k = self.shell.scale.get().max(f64::MIN_POSITIVE);
-        let a = &self.shell.area;
         // Window chrome (CSD header bar) around the area, in logical px.
         let chrome = (
             (w.width() - a.width()).max(0),
             (w.height() - a.height()).max(0),
         );
-        let lw = (f64::from(width) / k).round() as i32 + chrome.0;
-        let lh = (f64::from(height) / k).round() as i32 + chrome.1;
-        w.set_default_size(lw, lh);
+        resize_after_paint(w, lw + chrome.0, lh + chrome.1);
+        glib::timeout_add_local_once(SIZE_REQUEST_TIMEOUT, move || {
+            if let Some(s) = weak.upgrade() {
+                s.answer_size_request();
+            }
+        });
     }
 
     fn set_decorations(&mut self, visible: bool) {
         self.shell.window.set_decorated(visible);
     }
 
-    fn close(&mut self, status: Option<hermitty_pty::ExitStatus>) {
-        let _ = status;
-        self.shell.close_later();
+    /// The program ended and `shell.on_exit` says close. With
+    /// `--exit-after`, the window stays until the milestone was presented
+    /// (at most [`EXIT_AFTER_GRACE`]), so a program that prints and exits
+    /// at once still gives a complete startup trace.
+    fn close(&mut self, status: Option<ExitStatus>) {
+        let shell = self.shell;
+        shell.outcome.borrow_mut().closed_by_exit = Some(status);
+        if shell.exit_when != ExitWhen::Closed && !shell.outcome.borrow().reached {
+            if !shell.close_pending.replace(true) {
+                let weak = Rc::downgrade(shell);
+                glib::timeout_add_local_once(EXIT_AFTER_GRACE, move || {
+                    if let Some(s) = weak.upgrade() {
+                        s.close_later();
+                    }
+                });
+            }
+            return;
+        }
+        shell.close_later();
     }
 }

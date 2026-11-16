@@ -280,6 +280,8 @@ pub fn decode(r: &mut Reader<'_>) -> SavedState {
     let alternate = (flags & 2 != 0).then(|| grid(r, size, nlinks, false));
     let tab_n = usize::from(r.u8() % 8);
     let kitty_n = [usize::from(r.u8() % 20), usize::from(r.u8() % 20)];
+    // Read inside the literal below, in field order.
+    let shape_byte;
     SavedState {
         version: if flags & 0x80 != 0 {
             r.u32()
@@ -309,8 +311,14 @@ pub fn decode(r: &mut Reader<'_>) -> SavedState {
         saved_modes: (0..r.u8() % 4).map(|_| mode(r)).collect(),
         margins: [r.u16() % 32, r.u16() % 32, r.u16() % 32, r.u16() % 32],
         tab_stops: (0..tab_n).map(|_| small(r, 128)).collect(),
-        cursor_shape: [CursorShape::Block, CursorShape::Underline, CursorShape::Bar]
-            [usize::from(r.u8() % 3)],
+        // One byte for shape and flag (keeps the committed inputs' layout):
+        // low bits the shape, bit 7 clear = chosen (mostly valid).
+        cursor_shape: {
+            shape_byte = r.u8();
+            [CursorShape::Block, CursorShape::Underline, CursorShape::Bar]
+                [usize::from(shape_byte % 3)]
+        },
+        cursor_shape_chosen: shape_byte & 0x80 == 0,
         cursor_blink: r.bool(),
         title: string(r, 32),
         icon_title: string(r, 8),

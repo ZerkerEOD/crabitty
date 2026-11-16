@@ -10,9 +10,15 @@
 //!    as the Wayland `xdg_toplevel` app id when no `GApplication` sets one,
 //!    and for the X11 `WM_CLASS` (verified by work package L: see
 //!    `tests/smoke.rs`, which checks both).
-//! 3. Set the default icon name before any window exists, and use plain
-//!    `gtk::init` plus `GtkWindow` (no `GtkApplication` in Phase 2: its
-//!    start-up indexes the icon theme, about 230 ms).
+//! 3. Use plain `gtk::init` plus `GtkWindow` (no `GtkApplication` in
+//!    Phase 2: its start-up indexes the icon theme, about 230 ms). The
+//!    window icon (`APP_ID`) is set after the first content is presented,
+//!    not before the window exists: resolving it is the first icon-theme
+//!    lookup, and with a large theme from the settings portal (Papirus
+//!    here) a miss makes GTK scan its resource icons for every directory
+//!    of the theme, 190-250 ms measured inside `present()` (work package
+//!    L integration report). Rule 4 already keeps icon lookups out of the
+//!    first frame.
 //! 4. No libadwaita; no portal access, icon theme lookup or font
 //!    enumeration before the first frame.
 
@@ -58,11 +64,18 @@ pub(crate) fn set_identity() {
 }
 
 /// Rules 3 and 4: initialises GTK on the calling thread, which becomes the
-/// UI thread, and sets the default icon name.
+/// UI thread.
 pub(crate) fn init_gtk() -> Result<(), String> {
-    gtk4::init().map_err(|e| e.to_string())?;
+    gtk4::init().map_err(|e| e.to_string())
+}
+
+/// Rule 3: the window icon, once the first content is on screen (X11
+/// `_NET_WM_ICON`; Wayland `xdg_toplevel_icon_v1` where GTK and the
+/// compositor support it, otherwise the compositor uses the app id's
+/// desktop file).
+pub(crate) fn set_icon(window: &gtk4::Window) {
     gtk4::Window::set_default_icon_name(hermitty_brand::APP_ID);
-    Ok(())
+    gtk4::prelude::GtkWindowExt::set_icon_name(window, Some(hermitty_brand::APP_ID));
 }
 
 #[cfg(test)]

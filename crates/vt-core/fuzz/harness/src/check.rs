@@ -53,6 +53,12 @@ pub fn terminal(t: &Terminal, origin: Origin) {
         c.col < size.cols && c.row < size.rows,
         "cursor {c:?} outside {size:?}"
     );
+    // Only DECSCUSR 1-6 leave a non-block shape, and they mark it chosen.
+    assert!(
+        c.shape_chosen || c.shape == hermitty_vt_core::term::CursorShape::Block,
+        "cursor shape {:?} not chosen by the program",
+        c.shape
+    );
     for r in t.damage().rows() {
         assert!(r < size.rows, "damage row {r} outside {size:?}");
     }
