@@ -10,9 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
-use wit_parser::{
-    Function, InterfaceId, PackageId, Resolve, Type, TypeDefKind, WorldItem,
-};
+use wit_parser::{Function, InterfaceId, PackageId, Resolve, Type, TypeDefKind, WorldItem};
 
 /// The SHA-256 of every file of every frozen version: (version, file,
 /// digest). Empty until the owner freezes 1.0.0; the README says how to
@@ -208,7 +206,9 @@ fn world_item_name(r: &Resolve, key: &wit_parser::WorldKey, item: &WorldItem) ->
             None => format!("inline {}", r.name_world_key(key)),
         },
         WorldItem::Function(f) => format!("func {}", f.name),
-        WorldItem::Type { id, .. } => format!("type {}", r.types[*id].name.clone().unwrap_or_default()),
+        WorldItem::Type { id, .. } => {
+            format!("type {}", r.types[*id].name.clone().unwrap_or_default())
+        }
     }
 }
 
@@ -315,7 +315,10 @@ fn frozen_versions_are_unchanged_and_the_live_package_is_a_superset() {
     }
     // Every recorded version has its directory.
     for (v, _, _) in FROZEN {
-        assert!(versions.iter().any(|x| x == v), "FROZEN names {v}, which is missing");
+        assert!(
+            versions.iter().any(|x| x == v),
+            "FROZEN names {v}, which is missing"
+        );
     }
     println!("frozen versions: {versions:?}; live {live_version}");
 }
