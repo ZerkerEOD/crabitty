@@ -159,9 +159,8 @@ impl App {
             panel_class: None,
             panels: Vec::new(),
             plugin_admin: Rc::new(RefCell::new(
-                match hermitty_plugin_ui::GrantsFile::default_path() {
-                    Some(p) => Box::new(hermitty_plugin_ui::GrantsFile::new(p))
-                        as Box<dyn hermitty_plugin_ui::PluginAdmin>,
+                match hermitty_plugin_ui::GrantsFile::platform() {
+                    Some(f) => Box::new(f) as Box<dyn hermitty_plugin_ui::PluginAdmin>,
                     None => Box::new(hermitty_plugin_ui::MemoryAdmin::default()),
                 },
             )),

@@ -26,7 +26,7 @@ pub mod consent;
 pub mod page;
 pub mod wording;
 
-pub use admin::{GrantsFile, MemoryAdmin, PluginAdmin};
+pub use admin::{GrantsFile, MemoryAdmin, PluginAdmin, WithLogs};
 pub use consent::{ConsentGroup, ConsentRow, FirstUse, InstallConsent};
 pub use page::{GrantRow, PluginEntry};
 

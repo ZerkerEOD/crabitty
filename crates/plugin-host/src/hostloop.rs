@@ -98,6 +98,11 @@ pub enum HostMsg {
         /// Plugin.
         plugin: String,
     },
+    /// `[plugins]` changed (live limits for the next activation,
+    /// `allow_untrusted`, developer mode).
+    Configure(hermitty_config::model::Plugins),
+    /// The grants file changed in this process: re-read it now.
+    ReloadGrants,
     /// Stop everything and end the thread.
     Shutdown(Sender<()>),
     /// A worker reports.
@@ -1611,6 +1616,10 @@ impl HostLoop {
                     priority: decl.priority,
                 });
             }
+            if !s.manifest.settings.is_empty() {
+                c.settings
+                    .push(crate::activation::settings_page(&s.manifest));
+            }
             for p in &s.entry.profiles {
                 c.profiles.push(ProfileContribution {
                     id: format!("{id}/{}", p.name),
@@ -1720,6 +1729,11 @@ impl HostLoop {
                 self.core_event(e);
             }
             HostMsg::SetEnabled { plugin, enabled } => self.set_enabled(&plugin, enabled),
+            HostMsg::Configure(config) => self.config = config,
+            HostMsg::ReloadGrants => {
+                self.grants_stamp = FileStamp::of(&grants_file(&self.env)).unwrap_or_default();
+                self.reload_grants();
+            }
             HostMsg::Resume { plugin } => {
                 if let Some(s) = self.slot(&plugin) {
                     s.lifecycle.resume();

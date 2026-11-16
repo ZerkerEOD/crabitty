@@ -13,7 +13,7 @@ use hermitty_plugin_package::store::Layout;
 
 use crate::bridge::{HostOptions, PluginHost};
 use crate::env::HostServices;
-use crate::seams::{ClipboardSource, Compiler};
+use crate::seams::{ClipboardSource, Compiler, LedgerLog};
 
 type LayoutFn = dyn Fn() -> Option<Layout> + Send + Sync;
 
@@ -70,10 +70,20 @@ impl PlatformFactory {
         self
     }
 
-    /// The services the host gets for `layout`.
+    /// The services the host gets for `layout`: the store's capability
+    /// ledger and use log (spec 7.2), the shell's clipboard, the compiler;
+    /// the user's plugin settings arrive through `PluginBridge::configure`.
     pub fn services(&self, layout: &Layout) -> HostServices {
-        let _ = layout;
+        use hermitty_plugin_package::grants::{CapabilityLog, FileLedger, MAX_LOG_BYTES};
         let mut s = HostServices::default();
+        let grants =
+            hermitty_plugin_package::grants::read_grants(&layout.grants_file()).unwrap_or_default();
+        let ledger = FileLedger::new(
+            layout.grants_file(),
+            grants,
+            CapabilityLog::new(layout.capability_log(), MAX_LOG_BYTES),
+        );
+        s.capability_log = Arc::new(LedgerLog(Arc::new(ledger)));
         if let Some(c) = &self.clipboard {
             s.clipboard = c.clone();
         }

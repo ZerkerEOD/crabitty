@@ -3,12 +3,13 @@
 //! files itself.
 //!
 //! [`GrantsFile`] works on `<state>/plugins/grants.toml` in the format of
-//! `hermitty_plugin_package::grants::Grants`. A revoke rewrites the file
-//! (a sibling temporary file renamed over it) and the shell then tells the
-//! bridge to reload the plugin (deactivate and activate with the smaller
-//! set; spec 7.2). Logs are the host's (spec 4.7 keeps the last 1000 lines
-//! in memory); until the bridge exposes them the file implementation has
-//! none and the page says so.
+//! `hermitty_plugin_package::grants::Grants`. Opened on the store
+//! ([`GrantsFile::platform`]), a revoke goes through the installer (its
+//! lock, and the generation file bumped for other processes); the shell
+//! then calls `PluginBridge::grants_changed`, and the host restarts the
+//! plugin with the smaller set (spec 7.2). Logs are the host's (spec 4.7
+//! keeps the last 1000 lines in memory): [`WithLogs`] puts the bridge's
+//! `log_tail` in front of an admin.
 
 use std::collections::BTreeMap;
 use std::io::Read as _;
@@ -52,12 +53,24 @@ pub trait PluginAdmin: std::fmt::Debug {
 #[derive(Clone, Debug)]
 pub struct GrantsFile {
     path: PathBuf,
+    /// The store, when opened on it: revokes go through its installer.
+    layout: Option<hermitty_plugin_package::store::Layout>,
 }
 
 impl GrantsFile {
     /// The file at `path`.
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self { path, layout: None }
+    }
+
+    /// The store's grants file (`Layout::platform`), revoking through the
+    /// installer; `None` without a home directory.
+    pub fn platform() -> Option<Self> {
+        let layout = hermitty_plugin_package::store::Layout::platform()?;
+        Some(Self {
+            path: layout.grants_file(),
+            layout: Some(layout),
+        })
     }
 
     /// The grants file of the plugin store (`Layout::grants_file` of
@@ -111,12 +124,53 @@ impl PluginAdmin for GrantsFile {
 
     fn revoke(&mut self, plugin: &str, cap: &Capability) -> Result<bool, String> {
         let id = PluginId::parse(plugin).map_err(|e| e.to_string())?;
+        if let Some(layout) = &self.layout {
+            let mut inst = hermitty_plugin_package::installer::FsInstaller::open(layout.clone())
+                .map_err(|e| e.to_string())?;
+            return inst.revoke(&id, cap).map_err(|e| e.to_string());
+        }
         let mut g = self.load();
         let was = g.revoke(&id, cap);
         if was {
             self.save(&g)?;
         }
         Ok(was)
+    }
+}
+
+/// An admin with the plugin logs from somewhere else (the bridge's
+/// `log_tail`); everything else is the inner admin's.
+pub struct WithLogs<'a> {
+    /// The admin.
+    pub inner: &'a dyn PluginAdmin,
+    /// All lines of a plugin's log, oldest first.
+    pub logs: &'a dyn Fn(&str) -> Vec<String>,
+}
+
+impl std::fmt::Debug for WithLogs<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WithLogs")
+            .field("inner", &self.inner)
+            .finish()
+    }
+}
+
+impl PluginAdmin for WithLogs<'_> {
+    fn grants(&self, plugin: &str) -> Vec<Grant> {
+        self.inner.grants(plugin)
+    }
+    fn revoke(&mut self, _: &str, _: &Capability) -> Result<bool, String> {
+        Err("read-only view".into())
+    }
+    fn log_tail(&self, plugin: &str, lines: usize) -> Vec<String> {
+        let all = (self.logs)(plugin);
+        all[all.len().saturating_sub(lines)..].to_vec()
+    }
+    fn problems(&self, plugin: &str) -> Vec<String> {
+        self.inner.problems(plugin)
+    }
+    fn folder(&self, plugin: &str) -> Option<PathBuf> {
+        self.inner.folder(plugin)
     }
 }
 

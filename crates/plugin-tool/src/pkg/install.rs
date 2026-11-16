@@ -63,10 +63,7 @@ pub fn run(args: &[String]) -> Outcome {
         .map(public_key)
         .collect::<Result<Vec<_>, _>>()?;
     inst.set_extra_keys(keys);
-    // AOT compile at install (spec 4.3): WP-HOST installs a hook here that
-    // runs this tool's `compile` subcommand for the new component
-    // (`inst.set_aot_hook(...)`). Until then the host compiles on the
-    // first activation's cache miss.
+    // AOT compile at install (spec 4.3): `Ctx::installer` set the hook.
     let source = Source::File(
         std::fs::canonicalize(path)
             .unwrap_or_else(|_| path.to_path_buf())

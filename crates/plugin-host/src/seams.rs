@@ -23,6 +23,12 @@ pub trait CapabilityLog: Send + Sync {
     /// `plugin` used `capability` on `target` (a pane id, host, path or
     /// program; empty when there is none).
     fn record(&self, plugin: &str, capability: &str, target: &str);
+
+    /// `plugin` tried `capability` on `target` and was refused (the
+    /// service broker reports these). Default: not recorded.
+    fn denied(&self, plugin: &str, capability: &str, target: &str) {
+        let _ = (plugin, capability, target);
+    }
 }
 
 /// Records nothing.
@@ -89,6 +95,14 @@ impl ClipboardSource for NoClipboard {
 pub trait SettingsSource: Send + Sync {
     /// `(key, toml text)` pairs the user set.
     fn values(&self, plugin: &str) -> Vec<(String, String)>;
+
+    /// The user's `[plugin."<id>"]` table, when the source has the typed
+    /// table (then `settings.get-all` validates it against the manifest
+    /// with `core::plugins::effective_settings`). Default: none.
+    fn table(&self, plugin: &str) -> Option<hermitty_core::plugins::PluginTable> {
+        let _ = plugin;
+        None
+    }
 }
 
 /// No user values: every setting has its default.
@@ -186,3 +200,25 @@ impl Compiler for NoCompiler {
 }
 
 pub use crate::net::{NetTransport, Resolver, SystemResolver, UnavailableTransport};
+
+/// The capability log over the package store's ledger
+/// (`hermitty_plugin_package::grants::FileLedger`): one line per use in
+/// `<state>/plugins/capability-log.jsonl` and the first use of each
+/// capability remembered in the grants file (spec 7.2). Uses by a plugin
+/// whose id does not parse are not recorded (the host never creates one).
+#[derive(Debug)]
+pub struct LedgerLog(pub std::sync::Arc<hermitty_plugin_package::grants::FileLedger>);
+
+impl CapabilityLog for LedgerLog {
+    fn record(&self, plugin: &str, capability: &str, target: &str) {
+        if let Ok(id) = hermitty_plugin_api::PluginId::parse(plugin) {
+            self.0.record_name(&id, capability, target);
+        }
+    }
+
+    fn denied(&self, plugin: &str, capability: &str, target: &str) {
+        if let Ok(id) = hermitty_plugin_api::PluginId::parse(plugin) {
+            self.0.record_denied(&id, capability, target);
+        }
+    }
+}

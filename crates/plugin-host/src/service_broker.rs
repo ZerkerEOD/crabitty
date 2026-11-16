@@ -121,78 +121,30 @@ impl CapabilityAudit for MemoryAudit {
     }
 }
 
-/// `<state>/plugins/capability-log.jsonl` (spec 7.2): one JSON object per
-/// line, rotated to `.1` beyond [`CAPABILITY_LOG_MAX`].
-#[derive(Debug)]
-pub struct CapabilityLogFile {
-    path: PathBuf,
-    lock: Mutex<()>,
-}
+/// The broker's uses into the host's capability log (spec 7.2): the same
+/// `<state>/plugins/capability-log.jsonl` the component calls write
+/// (`hermitty_plugin_package::grants::CapabilityLog`, through the
+/// [`crate::seams::CapabilityLog`] the host was given), refused attempts
+/// marked `denied`.
+#[derive(Clone)]
+pub struct LogAudit(pub Arc<dyn crate::seams::CapabilityLog>);
 
-impl CapabilityLogFile {
-    /// The log at `path`.
-    pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self {
-            path: path.into(),
-            lock: Mutex::new(()),
-        }
-    }
-
-    /// The default location under `layout`.
-    pub fn in_layout(layout: &Layout) -> Self {
-        Self::new(layout.state.join("plugins").join("capability-log.jsonl"))
-    }
-
-    /// One entry as a JSON line.
-    pub fn line(e: &CapabilityUse) -> String {
-        format!(
-            "{{\"time_ms\":{},\"plugin\":{},\"capability\":{},\"target\":{},\"outcome\":\"{}\"}}\n",
-            e.time_ms,
-            json_string(&e.plugin),
-            json_string(&e.capability),
-            json_string(&e.target),
-            if e.allowed { "allowed" } else { "denied" }
-        )
+impl std::fmt::Debug for LogAudit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LogAudit").finish_non_exhaustive()
     }
 }
 
-impl CapabilityAudit for CapabilityLogFile {
+impl CapabilityAudit for LogAudit {
     fn record(&self, entry: &CapabilityUse) {
-        let Ok(_g) = self.lock.lock() else { return };
-        if let Some(dir) = self.path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if std::fs::metadata(&self.path).is_ok_and(|m| m.len() > CAPABILITY_LOG_MAX) {
-            let mut old = self.path.clone().into_os_string();
-            old.push(".1");
-            let _ = std::fs::rename(&self.path, old);
-        }
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-        {
-            let _ = f.write_all(Self::line(entry).as_bytes());
+        if entry.allowed {
+            self.0
+                .record(&entry.plugin, &entry.capability, &entry.target);
+        } else {
+            self.0
+                .denied(&entry.plugin, &entry.capability, &entry.target);
         }
     }
-}
-
-/// A JSON string literal.
-fn json_string(s: &str) -> String {
-    let mut o = String::with_capacity(s.len() + 2);
-    o.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => o.push_str("\\\""),
-            '\\' => o.push_str("\\\\"),
-            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => {
-                o.push_str(&format!("\\u{:04x}", c as u32));
-            }
-            c => o.push(c),
-        }
-    }
-    o.push('"');
-    o
 }
 
 fn now_ms() -> u64 {
@@ -772,21 +724,6 @@ fn kill_tree(child: &mut std::process::Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn json_lines_escape() {
-        let e = CapabilityUse {
-            plugin: "a.b.c".into(),
-            capability: "fs.read".into(),
-            target: "/x\"y\n\\".into(),
-            allowed: false,
-            time_ms: 5,
-        };
-        assert_eq!(
-            CapabilityLogFile::line(&e),
-            "{\"time_ms\":5,\"plugin\":\"a.b.c\",\"capability\":\"fs.read\",\"target\":\"/x\\\"y\\u000a\\\\\",\"outcome\":\"denied\"}\n"
-        );
-    }
 
     #[test]
     fn flatpak_wrapping() {

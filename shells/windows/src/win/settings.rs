@@ -317,7 +317,17 @@ impl Settings {
         };
         let entries = {
             let admin = self.admin.borrow();
-            hermitty_plugin_ui::page::entries(&c.plugins, &self.disabled, admin.as_ref())
+            let process = &self.process;
+            let logs = |id: &str| {
+                process
+                    .with_plugin_bridge(|b| b.log_tail(id))
+                    .unwrap_or_default()
+            };
+            let view = hermitty_plugin_ui::WithLogs {
+                inner: admin.as_ref(),
+                logs: &logs,
+            };
+            hermitty_plugin_ui::page::entries(&c.plugins, &self.disabled, &view)
         };
         for row in plugin_view::plugin_rows(&entries) {
             let id = ID_ROWS + (self.rows.len() as u16) * 2;
@@ -390,11 +400,8 @@ impl Settings {
                 let result = self.admin.borrow_mut().revoke(&id, &capability);
                 match result {
                     Ok(true) if !self.disabled.contains(&id) => {
-                        // Reloaded with the smaller set (spec 7.2).
-                        self.process.with_plugin_bridge(|b| {
-                            b.set_enabled(&id, false);
-                            b.set_enabled(&id, true);
-                        });
+                        // The host restarts it with the smaller set (spec 7.2).
+                        self.process.with_plugin_bridge(|b| b.grants_changed());
                         self.status("Revoked");
                     }
                     Ok(_) => self.status("Revoked"),

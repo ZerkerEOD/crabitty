@@ -39,8 +39,8 @@ use super::{about, plugin_panel, portal, settings_ui};
 /// The grants file in the state directory, or (without one) grants held
 /// in memory.
 fn default_admin() -> Box<dyn hermitty_plugin_ui::PluginAdmin> {
-    match hermitty_plugin_ui::GrantsFile::default_path() {
-        Some(p) => Box::new(hermitty_plugin_ui::GrantsFile::new(p)),
+    match hermitty_plugin_ui::GrantsFile::platform() {
+        Some(f) => Box::new(f),
         None => Box::new(hermitty_plugin_ui::MemoryAdmin::default()),
     }
 }

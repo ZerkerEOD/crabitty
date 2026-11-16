@@ -92,6 +92,51 @@ pub fn gc(args: &[String]) -> ExitCode {
     }
 }
 
+/// The installer's AOT step (spec 4.3): compiles a freshly installed
+/// component into the cache with this tool's compiler and seals it with the
+/// sidecar hash the host checks, so the first activation finds it. The
+/// cache is never required: a failure leaves the install standing and the
+/// host compiles on its cache miss.
+#[derive(Debug)]
+pub struct InstallAot {
+    cache: AotCache,
+}
+
+impl InstallAot {
+    /// The cache of the store.
+    pub fn new(layout: &hermitty_plugin_package::store::Layout) -> Self {
+        Self {
+            cache: AotCache::new(layout.aot_dir()),
+        }
+    }
+}
+
+fn unhex32(s: &str) -> Option<[u8; 32]> {
+    let b = s.as_bytes();
+    if b.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, pair) in b.chunks(2).enumerate() {
+        let v = std::str::from_utf8(pair).ok()?;
+        out[i] = u8::from_str_radix(v, 16).ok()?;
+    }
+    Some(out)
+}
+
+impl hermitty_plugin_package::installer::AotHook for InstallAot {
+    fn compile(&self, component: &Path, sha256_hex: &str) -> Result<(), String> {
+        let component_hash = unhex32(sha256_hex).ok_or_else(|| "bad component hash".to_owned())?;
+        let key = hermitty_plugin_host::aot::AotKey {
+            component: component_hash,
+            fingerprint: fingerprint(),
+        };
+        std::fs::create_dir_all(self.cache.dir()).map_err(|e| e.to_string())?;
+        compile_file(component, &self.cache.artefact(&key))?;
+        self.cache.seal(&key).map_err(|e| format!("{e:?}"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

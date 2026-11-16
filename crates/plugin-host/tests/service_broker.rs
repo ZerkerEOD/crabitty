@@ -15,8 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use hermitty_plugin_api::{Capability, TrustLevel};
 use hermitty_plugin_host::service_broker::{
-    Broker, BrokerConfig, CapabilityAudit, CapabilityLogFile, CapabilityUse, MAX_OUTPUT,
-    MemoryAudit,
+    Broker, BrokerConfig, CapabilityAudit, CapabilityUse, LogAudit, MAX_OUTPUT, MemoryAudit,
 };
 use hermitty_plugin_rpc::api::{Command, KeyValue, OpenMode, WitError};
 
@@ -474,17 +473,33 @@ fn spawned_programs_are_bounded() {
 #[test]
 fn the_capability_log_writes_json_lines() {
     let fx = Fx::new("log");
-    let log = Arc::new(CapabilityLogFile::new(
-        fx.p("app/state/plugins/capability-log.jsonl"),
+    // The one log format (the package store's), shared with the
+    // component calls: through the host's ledger-backed log.
+    let ledger = Arc::new(hermitty_plugin_package::grants::FileLedger::new(
+        fx.p("app/state/plugins/grants.toml"),
+        hermitty_plugin_package::grants::Grants::default(),
+        hermitty_plugin_package::grants::CapabilityLog::new(
+            fx.p("app/state/plugins/capability-log.jsonl"),
+            10 << 20,
+        ),
     ));
+    let log = Arc::new(LogAudit(Arc::new(hermitty_plugin_host::seams::LedgerLog(
+        ledger.clone(),
+    ))));
     let b = fx.broker_with(TrustLevel::Bundled, &["fs.read:~/.ssh/config"], log);
     read(&b, "~/.ssh/config").unwrap();
     denied(read(&b, "~/secret"), "secret");
     let text = std::fs::read_to_string(fx.p("app/state/plugins/capability-log.jsonl")).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 2, "{text}");
-    assert!(lines[0].contains("\"capability\":\"fs.read\"") && lines[0].contains("\"allowed\""));
-    assert!(lines[1].contains("\"denied\""));
+    assert!(lines[0].contains("\"cap\":\"fs.read\"") && !lines[0].contains("denied"));
+    assert!(lines[1].contains("\"denied\":true"));
+    let uses = ledger.log().read_all();
+    assert_eq!(uses.len(), 2);
+    assert_eq!(uses[0].plugin, uses[1].plugin);
+    // The allowed use is remembered as the first use in the grants file.
+    let g = std::fs::read_to_string(fx.p("app/state/plugins/grants.toml")).unwrap();
+    assert!(g.contains("fs.read"), "{g}");
     assert!(!text.contains("Host good") && !text.contains("SECRET"));
     let _ = CapabilityUse {
         plugin: String::new(),

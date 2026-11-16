@@ -104,6 +104,8 @@ impl Ctx {
             }
         };
         i.set_allow_untrusted(allow);
+        // Compile new components into the AOT cache at install (spec 4.3).
+        i.set_aot_hook(Box::new(crate::aot::InstallAot::new(&self.layout)));
         Ok(i)
     }
 }

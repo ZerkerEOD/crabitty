@@ -45,7 +45,16 @@ pub(crate) fn section(app: &Rc<App>, refresh: Rc<dyn Fn()>) -> gtk4::Widget {
         .unwrap_or_default();
     let entries = {
         let admin = app.plugin_admin.borrow();
-        page::entries(&contributions.plugins, &disabled, admin.as_ref())
+        let logs = |id: &str| {
+            process
+                .with_plugin_bridge(|b| b.log_tail(id))
+                .unwrap_or_default()
+        };
+        let view = hermitty_plugin_ui::WithLogs {
+            inner: admin.as_ref(),
+            logs: &logs,
+        };
+        page::entries(&contributions.plugins, &disabled, &view)
     };
     if entries.is_empty() {
         col.append(&dim("No plugins are installed."));
@@ -252,12 +261,9 @@ fn revoke(app: &Rc<App>, id: &str, cap: &hermitty_plugin_api::Capability, enable
     let result = app.plugin_admin.borrow_mut().revoke(id, cap);
     match result {
         Ok(true) if enabled => {
-            // Reload with the smaller set.
+            // The host restarts it with the smaller set (spec 7.2).
             let process = app.instance.borrow().process_state().clone();
-            process.with_plugin_bridge(|b| {
-                b.set_enabled(id, false);
-                b.set_enabled(id, true);
-            });
+            process.with_plugin_bridge(|b| b.grants_changed());
         }
         Ok(_) => {}
         Err(e) => report(app, &format!("Not revoked: {e}")),

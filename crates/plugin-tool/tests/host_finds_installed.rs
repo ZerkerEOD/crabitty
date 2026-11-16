@@ -102,6 +102,16 @@ fn the_host_finds_what_the_tool_installed_with_its_grants() {
         layout.grants_file().is_file(),
         "grants where the host looks"
     );
+    // The install compiled the component into the host's AOT cache.
+    let sealed = std::fs::read_dir(layout.aot_dir())
+        .map(|d| {
+            d.filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".sha256"))
+                .count()
+        })
+        .unwrap_or(0);
+    assert_eq!(sealed, 1, "one sealed artefact after install");
+    let capability_log = layout.capability_log();
     let factory = PlatformFactory::new()
         .with_layout(layout)
         .with_compiler(Arc::new(ToolCompiler { tool: tool() }));
@@ -147,6 +157,14 @@ fn the_host_finds_what_the_tool_installed_with_its_grants() {
         std::thread::sleep(Duration::from_millis(10));
     };
     assert!(!notified.is_empty());
+    // The use went to the store's capability log, in the package format.
+    let log = std::fs::read_to_string(&capability_log).unwrap_or_default();
+    assert!(
+        log.lines()
+            .any(|l| l.contains("\"plugin\":\"dev.example.hello\"")
+                && l.contains("\"cap\":\"ui.notify\"")),
+        "{log}"
+    );
     host.shutdown();
     let _ = std::fs::remove_dir_all(&root);
 }

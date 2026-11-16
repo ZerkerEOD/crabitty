@@ -115,6 +115,27 @@ pub trait PluginBridge: Send {
     fn pane_opened(&mut self, plugin: &str, token: u64, result: Result<PaneId, String>) {
         let _ = (plugin, token, result);
     }
+
+    /// The grants file changed in this process (the plugins page revoked
+    /// or granted something): the host re-reads it now; a running plugin
+    /// whose grants changed restarts with the new set (spec 7.2). Changes
+    /// the tool makes from outside reach the host through its stamp check.
+    /// Default: ignored.
+    fn grants_changed(&mut self) {}
+
+    /// The last lines of a plugin's own log, oldest first (the plugins
+    /// page). Default: none.
+    fn log_tail(&self, plugin: &str) -> Vec<String> {
+        let _ = plugin;
+        Vec::new()
+    }
+
+    /// "Restart" or "Enable again" after a plugin stopped (spec 4.7):
+    /// clears its failure count and starts it again when it starts at
+    /// start-up. Default: ignored.
+    fn resume(&mut self, plugin: &str) {
+        let _ = plugin;
+    }
 }
 
 /// Where an action or event came from.

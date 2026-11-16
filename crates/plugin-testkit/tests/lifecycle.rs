@@ -446,6 +446,35 @@ fn settings_have_defaults_and_user_values() {
 }
 
 #[test]
+fn configured_tables_reach_settings_and_are_checked() {
+    use hermitty_core::plugins::{PluginBridge, PluginTable, PluginValue, PluginsConfig};
+    let mut kit = Testkit::load(fixtures_dir().join("probe.wasm"))
+        .manifest(manifest())
+        .start()
+        .unwrap();
+    // The core's `configure` (after start and every reload) carries the
+    // `[plugin."<id>"]` tables; the value of the declared type is used.
+    let mut config = PluginsConfig::default();
+    let mut table = PluginTable::default();
+    table
+        .0
+        .insert("label".into(), PluginValue::String("Mine".into()));
+    config.tables.insert("dev.test.probe".into(), table);
+    kit.host().configure(&config);
+    kit.run_action("settings", None);
+    assert_eq!(kit.last_result("settings"), "ok [\"label=\\\"Mine\\\"\"]");
+    // A value of the wrong type falls back to the default and is reported
+    // in the plugin's log.
+    let mut table = PluginTable::default();
+    table.0.insert("label".into(), PluginValue::Integer(3));
+    config.tables.insert("dev.test.probe".into(), table);
+    kit.host().configure(&config);
+    kit.run_action("settings", None);
+    assert_eq!(kit.last_result("settings"), "ok [\"label=\\\"Failed\\\"\"]");
+    assert!(kit.log().iter().any(|l| l.contains("does not fit")));
+}
+
+#[test]
 fn shutdown_deactivates() {
     let mut kit = probe_with(manifest());
     kit.run_action("echo", None);
