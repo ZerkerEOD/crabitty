@@ -1,6 +1,6 @@
 //! Activation and call overhead (plugins spec 13.2). Ignored by default;
 //! run with
-//! `cargo test --release -p hermitty-plugin-testkit --test bench -- --ignored --nocapture --test-threads 1`.
+//! `cargo test --release -p <this crate> --test bench -- --ignored --nocapture --test-threads 1`.
 //!
 //! - activation of the template plugin with a warm AOT cache, in a fresh
 //!   host each time (load + link + instantiate + `activate`: the
@@ -17,7 +17,6 @@ use std::time::{Duration, Instant};
 
 use hermitty_core::plugins::NoPanes;
 use hermitty_plugin_api::{Manifest, TrustLevel};
-use hermitty_plugin_host::bindings::plugin::PluginPre;
 use hermitty_plugin_host::bindings::plugin::exports::hermitty::plugin::guest::ActionContext;
 use hermitty_plugin_host::caps::GrantSet;
 use hermitty_plugin_host::ctx::PluginCtx;
@@ -151,7 +150,9 @@ fn call_overhead_and_memory() {
     let pss_engine = pss_kib();
     let component = cache.load(&engine, &key).unwrap();
     let linker = rt.linker().unwrap();
-    let pre = PluginPre::new(linker.instantiate_pre(&component).unwrap()).unwrap();
+    let pre =
+        hermitty_plugin_host::worker::Linked::new(linker.instantiate_pre(&component).unwrap())
+            .unwrap();
     let manifest = Arc::new(
         Manifest::parse(&std::fs::read(fixtures_dir().join("probe/plugin.toml")).unwrap()).unwrap(),
     );
@@ -184,9 +185,8 @@ fn call_overhead_and_memory() {
         store
     };
     let mut store = new_store();
-    let plugin = pre.instantiate(&mut store).unwrap();
+    let g = pre.instantiate(&mut store).unwrap();
     let pss_one = pss_kib();
-    let g = plugin.hermitty_plugin_guest();
     let ctx = || ActionContext {
         window: None,
         pane: None,

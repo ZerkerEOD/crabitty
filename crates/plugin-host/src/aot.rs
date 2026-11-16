@@ -2,7 +2,7 @@
 //!
 //! Key: SHA-256 of the component (recorded at install in the manifest
 //! index) and the runtime's fingerprint (wasmtime version, configuration
-//! and target, from `Engine::precompile_compatibility_hash`). File:
+//! and target, from [`crate::runtime::fingerprint`]; wasmtime still checks its own header on load). File:
 //! `<cache>/plugins/aot/<component-sha256>-<fingerprint>.cwasm`, written by
 //! the plugin tool's `compile` subprocess, with a sidecar
 //! `<same>.sha256` holding the SHA-256 of the `.cwasm` itself.

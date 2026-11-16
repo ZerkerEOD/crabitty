@@ -18,7 +18,6 @@ use crate::activation::Failure;
 use crate::aot::{AotCache, AotError, AotKey};
 use crate::bindings::plugin::exports::hermitty::plugin::guest;
 use crate::bindings::plugin::hermitty::plugin::{events as ev, ui};
-use crate::bindings::plugin::{Plugin, PluginPre};
 use crate::ctx::PluginCtx;
 use crate::env::{PluginShared, lock};
 use crate::events::{BATCH_INTERVAL, bit, kinds};
@@ -83,9 +82,31 @@ pub enum WorkerEvent {
     Stopped(Option<Vec<u8>>),
 }
 
+/// A linked component: ready to instantiate, with the indices of its
+/// `guest` exports (checked against API v1 when linked).
+#[derive(Clone)]
+pub struct Linked {
+    pre: wasmtime::component::InstancePre<PluginCtx>,
+    guest: guest::GuestIndices,
+}
+
+impl Linked {
+    /// Checks the component's `guest` export.
+    pub fn new(pre: wasmtime::component::InstancePre<PluginCtx>) -> wasmtime::Result<Self> {
+        let guest = guest::GuestIndices::new(&pre)?;
+        Ok(Self { pre, guest })
+    }
+
+    /// Instantiates into `store` and returns its exports.
+    pub fn instantiate(&self, store: &mut Store<PluginCtx>) -> wasmtime::Result<guest::Guest> {
+        let instance = self.pre.instantiate(&mut *store)?;
+        self.guest.load(&mut *store, &instance)
+    }
+}
+
 /// Compiled components ready to instantiate, by component hash (spec 4.5:
 /// `instantiate_pre` cached per component).
-pub type PreCache = Arc<Mutex<HashMap<[u8; 32], PluginPre<PluginCtx>>>>;
+pub type PreCache = Arc<Mutex<HashMap<[u8; 32], Linked>>>;
 
 /// Everything a worker needs.
 pub struct Spec {
@@ -116,7 +137,7 @@ pub struct Spec {
 }
 
 /// Loads (compiling on a cache miss) and links a component (spec 4.3).
-pub fn prepare(spec: &Spec) -> Result<PluginPre<PluginCtx>, Failure> {
+pub fn prepare(spec: &Spec) -> Result<Linked, Failure> {
     if let Some(p) = lock(&spec.pre).get(&spec.sha256) {
         return Ok(p.clone());
     }
@@ -138,7 +159,7 @@ pub fn prepare(spec: &Spec) -> Result<PluginPre<PluginCtx>, Failure> {
         .linker
         .instantiate_pre(&component)
         .map_err(|e| link_error(&e))?;
-    let pre = PluginPre::new(pre).map_err(|e| {
+    let pre = Linked::new(pre).map_err(|e| {
         Failure::ActivateFailed(format!("does not export the plugin interface: {e}"))
     })?;
     lock(&spec.pre).insert(spec.sha256, pre.clone());
@@ -210,7 +231,7 @@ fn classify(err: &wasmtime::Error, ctx: &PluginCtx, export: &str) -> Failure {
 
 struct Instance {
     store: Store<PluginCtx>,
-    plugin: Plugin,
+    plugin: guest::Guest,
     ticker: Arc<EpochTicker>,
 }
 
@@ -220,7 +241,7 @@ impl Instance {
         &mut self,
         export: &str,
         timeout: Duration,
-        f: impl FnOnce(&mut Store<PluginCtx>, &Plugin) -> wasmtime::Result<T>,
+        f: impl FnOnce(&mut Store<PluginCtx>, &guest::Guest) -> wasmtime::Result<T>,
     ) -> Result<T, Failure> {
         let _tick = self.ticker.enter();
         {
@@ -283,7 +304,7 @@ fn activate(spec: &Spec) -> Result<Instance, Failure> {
         restored_state: spec.restored.clone(),
     };
     let r = inst.call("activate", LIFECYCLE_TIMEOUT, |s, p| {
-        p.hermitty_plugin_guest().call_activate(s, &info)
+        p.call_activate(s, &info)
     })?;
     r.map_err(|m| Failure::ActivateFailed(crate::sanitize::line(&m, 256)))?;
     Ok(inst)
@@ -326,22 +347,17 @@ fn run_call(inst: &mut Instance, call: &Call) -> Result<Option<String>, Failure>
                 pane: context.pane.map(|p| p.0),
             };
             let r = inst.call("run-action", timeout, |s, p| {
-                p.hermitty_plugin_guest()
-                    .call_run_action(s, name, argument.as_deref(), ctx)
+                p.call_run_action(s, name, argument.as_deref(), ctx)
             })?;
             Ok(r.err().map(|m| crate::sanitize::line(&m, 256)))
         }
         Call::Timer(id) => {
-            inst.call("on-timer", timeout, |s, p| {
-                p.hermitty_plugin_guest().call_on_timer(s, *id)
-            })?;
+            inst.call("on-timer", timeout, |s, p| p.call_on_timer(s, *id))?;
             Ok(None)
         }
         Call::Ui(e, handle) => {
             if let Some(ev) = ui_event(e.clone(), *handle) {
-                inst.call("on-ui", timeout, |s, p| {
-                    p.hermitty_plugin_guest().call_on_ui(s, &ev)
-                })?;
+                inst.call("on-ui", timeout, |s, p| p.call_on_ui(s, &ev))?;
             }
             Ok(None)
         }
@@ -391,9 +407,7 @@ fn deliver(inst: &mut Instance) -> Result<bool, Failure> {
     }
     list.extend(batch.events);
     let timeout = shared.limits.call_timeout;
-    inst.call("on-events", timeout, |s, p| {
-        p.hermitty_plugin_guest().call_on_events(s, &list)
-    })?;
+    inst.call("on-events", timeout, |s, p| p.call_on_events(s, &list))?;
     Ok(!lock(&shared.events).is_empty())
 }
 
@@ -458,16 +472,12 @@ fn run(spec: Spec, rx: Receiver<WorkerMsg>) {
                 let mut state = None;
                 if save_state {
                     state = inst
-                        .call("save-state", LIFECYCLE_TIMEOUT, |s, p| {
-                            p.hermitty_plugin_guest().call_save_state(s)
-                        })
+                        .call("save-state", LIFECYCLE_TIMEOUT, |s, p| p.call_save_state(s))
                         .ok()
                         .flatten()
                         .filter(|s| s.len() <= MAX_SAVED_STATE);
                 }
-                let _ = inst.call("deactivate", LIFECYCLE_TIMEOUT, |s, p| {
-                    p.hermitty_plugin_guest().call_deactivate(s)
-                });
+                let _ = inst.call("deactivate", LIFECYCLE_TIMEOUT, |s, p| p.call_deactivate(s));
                 report(&spec, WorkerEvent::Stopped(state));
                 return;
             }

@@ -518,7 +518,7 @@ pub fn fetch(
         if next.origin() != url.origin() {
             headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
         }
-        if matches!(resp.status, 301 | 302 | 303) && method != "GET" && method != "HEAD" {
+        if matches!(resp.status, 301..=303) && method != "GET" && method != "HEAD" {
             method = "GET".into();
             body.clear();
         }

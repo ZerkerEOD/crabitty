@@ -20,7 +20,13 @@ fn no_environment_arguments_or_working_directory() {
     assert!(std::env::vars().count() > 0);
     let mut kit = probe();
     kit.run_action("env", None);
-    assert_eq!(kit.last_result("env"), "vars=0 args=0 cwd=None");
+    // The host reports no working directory; the guest's C library then
+    // assumes "/", which names nothing (no directory is preopened).
+    let r = kit.last_result("env");
+    assert!(
+        r == "vars=0 args=0 cwd=None" || r == "vars=0 args=0 cwd=Some(\"/\")",
+        "{r}"
+    );
 }
 
 #[test]
@@ -46,7 +52,7 @@ fn storage_paths_cannot_escape() {
         .collect();
     assert_eq!(escapes.len(), 8, "{escapes:#?}");
     for l in escapes {
-        assert!(l.contains("err Invalid"), "{l}");
+        assert!(l.contains("err Error::Invalid"), "{l}");
     }
     // Nothing was written outside the plugin's data directory.
     let data = kit.layout().data_dir(&kit.manifest().id);
