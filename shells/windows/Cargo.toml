@@ -45,12 +45,7 @@ hermitty-text = { version = "0.0.0", path = "../../crates/text" }
 # - UI_Notifications, Data_Xml_Dom, Foundation: WinRT toasts (spec 11.4).
 # - Win32_Graphics_Imaging: WIC decoding of the About animation.
 [target.'cfg(windows)'.dependencies]
-# `ExitStatus` in `Host::close` and `WinSize` in the spawn-failure pane
-# (seams in src/win/startup.rs until the core re-exports them).
-hermitty-pty = { version = "0.0.0", path = "../../crates/pty" }
 hermitty-render-wgpu = { version = "0.0.0", path = "../../crates/render-wgpu" }
-# The engine for the spawn-failure pane (seam in src/win/startup.rs).
-hermitty-vt-core = { version = "0.0.0", path = "../../crates/vt-core" }
 windows = { workspace = true, features = [
   "Data_Xml_Dom",
   "Foundation",
@@ -80,9 +75,11 @@ windows = { workspace = true, features = [
 ] }
 
 # The headless end-to-end test (tests/e2e.rs, Windows only): the generated
-# test fonts and the engine/config types it builds windows from.
+# test fonts, the engine types and the PTY types it builds windows from.
 [target.'cfg(windows)'.dev-dependencies]
 hermitty-text = { version = "0.0.0", path = "../../crates/text", features = ["test-fonts"] }
+hermitty-pty = { version = "0.0.0", path = "../../crates/pty" }
+hermitty-vt-core = { version = "0.0.0", path = "../../crates/vt-core" }
 
 [lints]
 workspace = true

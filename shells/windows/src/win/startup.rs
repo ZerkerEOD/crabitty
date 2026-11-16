@@ -1,6 +1,5 @@
 //! The core's start-up sequence as the Win32 shell runs it (renderer spec
-//! section 12), and the seams for core items that are being added in
-//! parallel.
+//! section 12), and the small adapters to core input and GPU reset.
 //!
 //! Order (`run` in `mod.rs` drives it):
 //! 1. [`load_and_spawn`]: `Startup::load` (cache or TOML, marks

@@ -51,8 +51,6 @@ mod settings_ui;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod shellexec;
 #[cfg_attr(not(windows), allow(dead_code))]
-mod single;
-#[cfg_attr(not(windows), allow(dead_code))]
 mod toast;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod waker;

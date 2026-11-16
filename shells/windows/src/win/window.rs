@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use hermitty_core::chrome::{CaptionMode, Edge, TabProgress};
 use hermitty_core::input::{Modifiers, MouseButton};
-use hermitty_core::instance::WindowRequest;
+use hermitty_core::instance::{Instance, OpenOutcome, WindowRequest};
 use hermitty_core::layout::WindowId;
 use hermitty_core::notify::DesktopNotification;
 use hermitty_core::render::BackendError;
@@ -34,8 +34,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
     WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS,
-    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
-    WM_XBUTTONDOWN, WM_XBUTTONUP, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW,
+    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSDEADCHAR, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, WS_EX_APPWINDOW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW,
 };
 
 use super::app::{AppEvent, AppLink};
@@ -614,7 +615,13 @@ impl Shell {
             );
         });
         self.apply_title_colors(hwnd);
-        self.apply_backdrop(hwnd);
+        self.apply_backdrop(hwnd, deferred);
+        // The window menu's About entry (spec 17); WM_SYSCOMMAND runs it.
+        sys::nc::append_system_menu_item(
+            hwnd,
+            crate::menu::SYSTEM_MENU_ABOUT,
+            &crate::menu::system_menu_about_text(),
+        );
         deferred.push(Deferred::FrameChanged);
         sys::invalidate(hwnd);
     }
@@ -660,15 +667,21 @@ impl Shell {
     ) {
         self.with_terminal(hwnd, deferred, |t, h| t.config_reloaded(h, event));
         self.apply_title_colors(hwnd);
-        self.apply_backdrop(hwnd);
+        self.apply_backdrop(hwnd, deferred);
     }
 
     /// The system backdrop per `window.backdrop` (spec 16), on attach and
     /// after every reload. DWM draws the material behind every pixel our
     /// premultiplied composition surface leaves translucent: the default
-    /// background below `window.opacity` 1, and the strip once the core
-    /// draws it transparent (core addition requested in the report).
-    fn apply_backdrop(&mut self, hwnd: HWND) {
+    /// background below `window.opacity` 1, and the strip, which the core
+    /// draws without its opaque bar while a material is in effect
+    /// (`TerminalWindow::set_transparent_strip`). The effective state
+    /// follows the build (no material before 22621) and DWM's answer; when
+    /// Windows turns the material off itself (transparency effects off,
+    /// battery saver) DWM fills the backdrop with a solid colour, so the
+    /// strip stays readable without our bar (spec 16; unverified until the
+    /// owner's checklist W-20).
+    fn apply_backdrop(&mut self, hwnd: HWND, deferred: &mut Vec<Deferred>) {
         let Some(t) = &self.terminal else { return };
         let w = &t.config().window;
         let key = (w.backdrop, w.blur);
@@ -676,35 +689,37 @@ impl Shell {
             return;
         }
         self.backdrop = Some(key);
-        let choice = appearance::backdrop_choice(w.backdrop, w.blur, self.build);
+        let (backdrop, blur) = key;
+        let choice = appearance::backdrop_choice(backdrop, blur, self.build);
         let applied = choice
             .system_type
             .is_some_and(|v| sys::nc::set_backdrop(hwnd, v));
         let material = choice.material && applied;
         sys::nc::extend_frame(hwnd, caption::frame_margins(material));
+        self.with_terminal(hwnd, deferred, |t, h| t.set_transparent_strip(h, material));
         trace::set_info(
             "backdrop",
             format!(
                 "{:?} (DWMSBT {:?}, applied {applied}, build {:?})",
-                w.backdrop, choice.system_type, self.build
+                backdrop, choice.system_type, self.build
             ),
         );
     }
 
-    /// Opens a single-instance request as a tab of this window
-    /// (INTEGRATION: `Instance::open_request` once the core provides it).
-    pub(crate) fn open_ipc_tab(
+    /// A single-instance request with this window as the most recent one
+    /// (`Instance::open_request`: a tab opens here, or the request comes
+    /// back for a new window). `None` before the terminal is attached.
+    pub(crate) fn open_request(
         &mut self,
         hwnd: HWND,
         deferred: &mut Vec<Deferred>,
+        instance: &mut Instance,
         open: &hermitty_ipc::OpenWindow,
         config: &hermitty_config::Config,
-        detected: &[hermitty_core::profile::Detected],
-    ) -> Result<crate::single::OpenOutcome, String> {
+    ) -> Option<Result<OpenOutcome, String>> {
         self.with_terminal(hwnd, deferred, |t, h| {
-            crate::single::open_request(h, Some(t), open, config, detected)
+            instance.open_request(h, &mut [t], open, config)
         })
-        .unwrap_or_else(|| Err("the window is not ready".into()))
     }
 
     /// A toast about this window was clicked (spec 11.4).
@@ -1216,6 +1231,17 @@ impl Shell {
             WM_SETTINGCHANGE => {
                 self.setting_change(lparam);
                 None
+            }
+            // Our window-menu entries; the system's own commands go on to
+            // DefWindowProc.
+            WM_SYSCOMMAND => {
+                let action = crate::menu::system_command_action(wparam.0)?;
+                self.with_terminal(hwnd, deferred, |t, h| {
+                    if let Err(e) = t.perform(h, &action) {
+                        eprintln!("{}: {e}", hermitty_brand::BINARY_NAME);
+                    }
+                });
+                zero
             }
             WM_ACTIVATE => {
                 // WA_INACTIVE is 0.

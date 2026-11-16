@@ -14,14 +14,16 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, EnableMenuItem, GWL_STYLE, GetSystemMenu, GetWindowLongPtrW,
+    AppendMenuW, DefWindowProcW, EnableMenuItem, GWL_STYLE, GetSystemMenu, GetWindowLongPtrW,
     GetWindowPlacement, HWND_TOP, IsIconic, IsZoomed, MF_BYCOMMAND, MF_ENABLED, MF_GRAYED,
-    MINMAXINFO, NCCALCSIZE_PARAMS, PostMessageW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE,
-    SC_RESTORE, SC_SIZE, SM_CXPADDEDBORDER, SM_CYFRAME, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
-    SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, ShowWindow, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOWPLACEMENT, WM_SYSCOMMAND, WS_OVERLAPPEDWINDOW,
+    MF_SEPARATOR, MF_STRING, MINMAXINFO, NCCALCSIZE_PARAMS, PostMessageW, SC_CLOSE, SC_MAXIMIZE,
+    SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SM_CXPADDEDBORDER, SM_CYFRAME, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPlacement, SetWindowPos, ShowWindow,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOWPLACEMENT, WM_SYSCOMMAND,
+    WS_OVERLAPPEDWINDOW,
 };
+use windows::core::PCWSTR;
 
 /// Frame thickness at `dpi` (`SM_CYFRAME + SM_CXPADDEDBORDER`, spec 4.5).
 pub(crate) fn frame_thickness(dpi: u32) -> i32 {
@@ -196,6 +198,26 @@ pub(crate) fn client_to_screen(hwnd: HWND, x: i32, y: i32) -> (i32, i32) {
     // SAFETY: valid in/out POINT.
     let _ = unsafe { ClientToScreen(hwnd, &mut p) };
     (p.x, p.y)
+}
+
+/// Appends a separator and the entry `text` with command `id` to the
+/// window's system menu (Microsoft Learn, "GetSystemMenu" with `bRevert`
+/// FALSE returns the copy the window owns; "AppendMenuW"). Choosing it
+/// sends `WM_SYSCOMMAND` with `id` (Alt+Space, the caption's secondary
+/// click and [`window_menu`] alike). Call once per window.
+pub(crate) fn append_system_menu_item(hwnd: HWND, id: usize, text: &str) -> bool {
+    let text = super::wide(text);
+    // SAFETY: the system menu of a live window of this thread, owned by
+    // the window; `text` is NUL-terminated and outlives the calls
+    // (AppendMenuW copies the string).
+    unsafe {
+        let menu = GetSystemMenu(hwnd, false);
+        if menu.is_invalid() {
+            return false;
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()).is_ok()
+            && AppendMenuW(menu, MF_STRING, id, PCWSTR(text.as_ptr())).is_ok()
+    }
 }
 
 /// Shows the system window menu at a client point (the strip's secondary

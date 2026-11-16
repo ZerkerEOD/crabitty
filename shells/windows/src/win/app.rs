@@ -10,6 +10,17 @@
 //! queue an [`AppEvent`] and post `WM_APP_EVENT`, never call into it, so
 //! no window's state is borrowed while the app runs, and the app borrows
 //! one window at a time through `Window::with`.
+//!
+//! Single-instance requests (spec 10.3, 10.4; ADR 0126), in this order:
+//! mark `ipc_request_received`; check the request with the core
+//! (`Instance::open_request` against no window: profile and working
+//! directory, nothing opened, nothing spawned); reply at once (`Failed`
+//! with the core's message, else `Done`), so the reply never waits for a
+//! pane spawn; then `Instance::open_request` with the most recent window
+//! opens the tab or hands back the window request; bring the window to
+//! the front (the client called `AllowSetForegroundWindow` for us); mark
+//! `window_mapped` (a tab: when its window is raised; a new window: when
+//! its first frame is presented).
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -18,19 +29,22 @@ use std::sync::{Arc, Mutex};
 
 use hermitty_config::Config;
 use hermitty_config::model::InstanceMode;
-use hermitty_core::instance::{Instance, WindowRequest};
+use hermitty_core::instance::{Instance, OpenOutcome, WindowRequest};
 use hermitty_core::layout::WindowId;
 use hermitty_core::notify::{DesktopNotification, NotificationId};
 use hermitty_core::render::Renderer;
-use hermitty_core::{DetachedTab, LaunchOptions, Startup, TerminalWindow, Waker, trace};
-use hermitty_ipc::{InstanceRequest, Listener, Response, Server};
+use hermitty_core::{
+    ClipboardKind, ClipboardToken, DetachedTab, ExitStatus, Host, PointerShape, PromptId, Startup,
+    TerminalWindow, Waker, trace,
+};
+use hermitty_ipc::{InstanceRequest, Listener, OpenWindow, Response, Server};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{WM_APP, WM_TIMER};
 
 use super::sys::{self, Window, WindowClass, WindowProc};
 use super::window::{self, Gpu, Shell, WM_APP_WAKE, WinWaker};
 use super::{about, settings};
-use crate::{appearance, geometry, single, toast};
+use crate::{appearance, geometry, toast};
 
 /// A queued [`AppEvent`].
 pub(crate) const WM_APP_EVENT: u32 = WM_APP + 2;
@@ -91,6 +105,26 @@ type Base = (
     Option<hermitty_core::render::SurfaceSize>,
 );
 
+/// The host for `Instance::open_request` when no window takes part (the
+/// check before the reply, or no window could be borrowed): the core calls
+/// nothing on it then.
+struct NoHost;
+
+impl Host for NoHost {
+    fn request_redraw(&mut self) {}
+    fn schedule_wake(&mut self, _: std::time::Instant) {}
+    fn set_title(&mut self, _: &str) {}
+    fn bell(&mut self) {}
+    fn set_clipboard(&mut self, _: ClipboardKind, _: String) {}
+    fn read_clipboard(&mut self, _: ClipboardKind, _: ClipboardToken) {}
+    fn ask_clipboard_read(&mut self, _: PromptId) {}
+    fn set_pointer(&mut self, _: PointerShape) {}
+    fn set_ime_cursor_area(&mut self, _: [u32; 4]) {}
+    fn request_surface_size(&mut self, _: u32, _: u32) {}
+    fn set_decorations(&mut self, _: bool) {}
+    fn close(&mut self, _: Option<ExitStatus>) {}
+}
+
 /// The process state.
 pub(crate) struct App {
     link: Rc<AppLink>,
@@ -113,6 +147,9 @@ pub(crate) struct App {
     about: Option<Window<about::About>>,
     /// Events that found their window busy, retried on a timer.
     retry: Vec<AppEvent>,
+    /// Windows opened for another launch, until their first frame
+    /// (`window_mapped`).
+    mapping: Vec<WindowId>,
 }
 
 impl App {
@@ -141,6 +178,7 @@ impl App {
             about_class: None,
             about: None,
             retry: Vec::new(),
+            mapping: Vec::new(),
         }
     }
 
@@ -168,9 +206,9 @@ impl App {
             .map(|(_, w)| w.clone())
     }
 
+    /// The most recently focused window (`Instance::most_recent`, kept by
+    /// `Instance::note_focus` on every activation).
     fn most_recent(&self) -> Option<Window<Shell>> {
-        // INTEGRATION: `Instance::most_recent` (exists) with
-        // `Instance::note_focus` promised; `focused` is used meanwhile.
         self.instance
             .most_recent()
             .and_then(|id| self.window(id))
@@ -209,8 +247,14 @@ impl App {
 
     fn event(&mut self, e: AppEvent) {
         match e {
-            AppEvent::FirstFrame(id) => self.first_frame(id),
-            AppEvent::Focused(id) => self.instance.focused(id),
+            AppEvent::FirstFrame(id) => {
+                if let Some(i) = self.mapping.iter().position(|w| *w == id) {
+                    self.mapping.swap_remove(i);
+                    mark_mapped(id);
+                }
+                self.first_frame(id);
+            }
+            AppEvent::Focused(id) => self.instance.note_focus(id),
             AppEvent::Closed(id) => self.closed(id),
             AppEvent::NewWindow(req) => {
                 let _ = self.new_window(Some(req), None);
@@ -289,6 +333,7 @@ impl App {
 
     fn closed(&mut self, id: WindowId) {
         self.windows.retain(|(w, _)| *w != id);
+        self.mapping.retain(|w| *w != id);
         let last = self.instance.remove_window(id);
         if last || self.windows.is_empty() {
             if let Some(s) = self.server.take() {
@@ -325,41 +370,32 @@ impl App {
     // ------------------------------------------------------------ windows
 
     /// Opens a window for `request` (profile, command, directory) or around
-    /// a detached tab, sharing the GPU device of an existing window.
+    /// a detached tab, sharing the GPU device of an existing window. The
+    /// window takes the process's configuration; its first pane comes from
+    /// `Startup::spawn_pane` with `WindowRequest::launch_options`, which
+    /// applies the profile (`profile::pane_config`) and shell integration
+    /// (`env::pane_command`) as for the first window. The window is
+    /// attached to the instance before its first frame.
     fn new_window(
         &mut self,
         request: Option<WindowRequest>,
         detached: Option<DetachedTab>,
-    ) -> Option<HWND> {
-        let (base, sources, face, _) = self.base()?;
+    ) -> Option<WindowId> {
+        let (config, sources, face, _) = self.base()?;
         let request = request.unwrap_or_default();
-        // INTEGRATION: `Instance::open_request` resolves the profile in the
-        // core; until then the shell resolves it the same way.
-        let detected = single::cached_detected();
-        let config = match request.profile.as_deref() {
-            Some(p) => match base.profile.get(p) {
-                Some(_) => hermitty_config::profile::resolve_in(&base, p, sources.as_ref()).ok()?,
-                None => hermitty_core::profile::resolve(&base, p, &detected).ok()?,
-            },
-            None => hermitty_core::profile::resolve_default(&base, &detected),
-        };
-        let same_font = config.font == base.font;
         let startup = Startup {
             sources: sources.unwrap_or_default(),
             fingerprint: 0,
             from_cache: true,
             load_ok: true,
             diagnostics: Vec::new(),
-            primary_face: face.filter(|_| same_font),
-            cache_path: None,
-            config: config.clone(),
+            primary_face: face,
+            // Next to it is the profile detection cache (`auto:` profiles).
+            cache_path: hermitty_core::cache::default_path(),
+            config,
         };
         let waker = Arc::new(WinWaker::default());
-        let launch = LaunchOptions {
-            command: request.command.clone(),
-            working_directory: request.working_directory.clone(),
-            ..LaunchOptions::default()
-        };
+        let launch = request.launch_options();
         let pane = match &detached {
             Some(_) => None,
             None => Some(
@@ -402,11 +438,11 @@ impl App {
             (Some(tab), _) => {
                 let renderer = Renderer::new(
                     fonts,
-                    hermitty_core::apply::render_options(&config),
+                    hermitty_core::apply::render_options(&startup.config),
                     surface,
                 );
                 TerminalWindow::from_detached_tab(
-                    config,
+                    startup.config,
                     tab,
                     renderer,
                     Arc::clone(&waker) as Arc<dyn Waker>,
@@ -422,6 +458,8 @@ impl App {
             Ok(g) => g,
             Err(e) => {
                 eprintln!("{}: {e}", hermitty_brand::BINARY_NAME);
+                self.instance.remove_window(id);
+                terminal.shutdown();
                 sys::destroy(hwnd);
                 return None;
             }
@@ -430,12 +468,22 @@ impl App {
         sys::show(hwnd);
         sys::shell::foreground(hwnd);
         self.windows.push((id, win));
-        Some(hwnd)
+        Some(id)
     }
 
     // --------------------------------------------------------------- IPC
 
-    /// Spec 10.3/10.4: every queued request, in order.
+    /// The configuration in force, for requests from other launches.
+    fn config_in_force(&self) -> Option<Config> {
+        self.instance
+            .process_state()
+            .config()
+            .current()
+            .or_else(|| self.base().map(|b| b.0))
+    }
+
+    /// Spec 10.3/10.4: every queued request, in order (the order within
+    /// one is in the module documentation).
     fn ipc(&mut self) {
         loop {
             let Some(inc) = self.server.as_ref().and_then(Server::try_next) else {
@@ -450,47 +498,56 @@ impl App {
                     }
                 }
                 InstanceRequest::Open(open) => {
-                    let Some((config, _, _, _)) = self.base() else {
+                    let Some(config) = self.config_in_force() else {
                         inc.reply(Response::Failed("no window is open".into()));
                         continue;
                     };
-                    let detected = single::cached_detected();
-                    // INTEGRATION: `Instance::open_request` validates in
-                    // the core; `single::validate` until then.
-                    let request = match single::validate(&open, &config, &detected) {
-                        Ok(r) => r,
-                        Err(m) => {
-                            inc.reply(Response::Failed(m));
-                            continue;
-                        }
-                    };
-                    // Done first (the client waits at most 500 ms); the
-                    // window opens after.
-                    inc.reply(Response::Done);
-                    let shown = match (request.as_tab, self.most_recent()) {
-                        (true, Some(w)) => {
-                            let hwnd = w.hwnd;
-                            let r = w
-                                .with(|s, d| s.open_ipc_tab(hwnd, d, &open, &config, &detected))
-                                .unwrap_or_else(|| Err("busy".into()));
-                            match r {
-                                Ok(_) => {
-                                    sys::shell::foreground(hwnd);
-                                    Some(hwnd)
-                                }
-                                Err(e) => {
-                                    eprintln!("{}: {e}", hermitty_brand::BINARY_NAME);
-                                    None
-                                }
-                            }
-                        }
-                        _ => self.new_window(Some(request), None),
-                    };
-                    if shown.is_some() {
-                        trace::mark("window_mapped");
+                    // The core's checks against no window: an unknown
+                    // profile or an unusable directory fails here, and
+                    // nothing is opened or spawned, so the reply never
+                    // waits for a pane spawn (REPLY_TIMEOUT is 100 ms).
+                    if let Err(m) = self
+                        .instance
+                        .open_request(&mut NoHost, &mut [], &open, &config)
+                    {
+                        inc.reply(Response::Failed(m));
+                        continue;
                     }
+                    inc.reply(Response::Done);
+                    self.open(&open, &config);
                 }
             }
+        }
+    }
+
+    /// Realises a checked request: a tab in the most recent window (then
+    /// raised), or a new window.
+    fn open(&mut self, open: &OpenWindow, config: &Config) {
+        let target = self.instance.most_recent().and_then(|id| self.window(id));
+        let instance = &mut self.instance;
+        let outcome = target
+            .and_then(|w| {
+                let hwnd = w.hwnd;
+                w.with(|s, d| s.open_request(hwnd, d, instance, open, config))
+                    .flatten()
+            })
+            // No window could take part (busy in a modal loop, or not
+            // attached yet): the core turns a tab request into a window
+            // request.
+            .unwrap_or_else(|| instance.open_request(&mut NoHost, &mut [], open, config));
+        match outcome {
+            Ok(OpenOutcome::Tab { window, .. }) => {
+                if let Some(w) = self.window(window) {
+                    sys::shell::foreground(w.hwnd);
+                    mark_mapped(window);
+                }
+            }
+            Ok(OpenOutcome::NewWindow(req)) => {
+                if let Some(id) = self.new_window(Some(req), None) {
+                    self.mapping.push(id);
+                }
+            }
+            Err(e) => eprintln!("{}: {e}", hermitty_brand::BINARY_NAME),
         }
     }
 
@@ -556,23 +613,23 @@ impl App {
 
     // ------------------------------------------------ settings and About
 
-    fn settings_input(&self) -> Option<settings::Input> {
-        let w = self.most_recent()?;
-        w.with(|s, _| {
-            let t = s.terminal()?;
-            let p = t.process_state();
-            Some(settings::Input {
-                config: t.config().clone(),
-                sources: p.config().sources(),
-                themes: p
-                    .themes()
-                    .map(|l| l.iter().map(|t| t.name.clone()).collect())
-                    .unwrap_or_default(),
-            })
-        })
-        .flatten()
+    /// What the settings window shows: the core's model of the
+    /// configuration in force (each value's source read from the files
+    /// now), the user file it writes, and the theme names.
+    fn settings_input(&self) -> settings::Input {
+        settings::Input {
+            model: self.instance.settings_model(),
+            user_config: self.instance.user_config_path(),
+            themes: self
+                .instance
+                .process_state()
+                .themes()
+                .map(|l| l.iter().map(|t| t.name.clone()).collect())
+                .unwrap_or_default(),
+        }
     }
 
+    /// `Host::open_settings`: this shell has a settings window (spec 12).
     fn open_settings(&mut self) {
         if let Some(w) = &self.settings
             && sys::is_window(w.hwnd)
@@ -580,9 +637,7 @@ impl App {
             sys::shell::foreground(w.hwnd);
             return;
         }
-        let Some(input) = self.settings_input() else {
-            return;
-        };
+        let input = self.settings_input();
         if self.settings_class.is_none() {
             sys::ui::init_controls();
             self.settings_class = settings::register().ok();
@@ -601,12 +656,12 @@ impl App {
             self.settings = None;
             return;
         }
-        if let Some(input) = self.settings_input() {
-            let hwnd = w.hwnd;
-            w.with(|s, _| s.refresh(hwnd, input));
-        }
+        let input = self.settings_input();
+        let hwnd = w.hwnd;
+        w.with(|s, _| s.refresh(hwnd, input));
     }
 
+    /// `Host::show_about`: the About dialog (spec 17).
     fn show_about(&mut self) {
         if let Some(w) = &self.about
             && sys::is_window(w.hwnd)
@@ -670,4 +725,16 @@ impl App {
     fn waker_ack(&self) {
         self.waker.acknowledge();
     }
+}
+
+/// `window_mapped` (spec 19.2, the warm path's server side), with the
+/// window's id.
+fn mark_mapped(id: WindowId) {
+    trace::mark_with(
+        "window_mapped",
+        &[trace::Field::Int(
+            "window",
+            i64::try_from(id.0).unwrap_or(i64::MAX),
+        )],
+    );
 }

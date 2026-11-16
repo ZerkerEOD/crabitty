@@ -24,6 +24,8 @@ mod events;
 mod input;
 mod overlays;
 mod services;
+#[cfg(test)]
+mod strip_tests;
 
 pub use services::DetachedTab;
 
@@ -398,6 +400,10 @@ pub struct TerminalWindow {
     maximized: bool,
     fullscreen: bool,
     chrome_state: ChromeState,
+    /// The strip and caption are drawn without their opaque bar, so a
+    /// system backdrop shows through (Windows Mica, Mica Alt, Acrylic;
+    /// daily-driver spec 4.3, 16). Default false.
+    transparent_strip: bool,
     /// Strip height last reported through `Host::chrome_changed`.
     strip_height: u32,
     spawner: Option<PaneSpawner>,
@@ -544,6 +550,7 @@ impl TerminalWindow {
             maximized: false,
             fullscreen: false,
             chrome_state: ChromeState::default(),
+            transparent_strip: false,
             strip_height: 0,
             spawner: None,
             injected: Vec::new(),
@@ -948,6 +955,23 @@ impl TerminalWindow {
     pub fn set_caption_mode(&mut self, host: &mut dyn Host, mode: CaptionMode) {
         self.caption = mode;
         self.chrome_update(host);
+    }
+
+    /// Whether the strip and caption leave their background bar out so a
+    /// system backdrop behind the window shows through (the Windows shell
+    /// sets it while Mica, Mica Alt or Acrylic is in effect; spec 16).
+    /// Tabs, buttons and text are drawn as before. Default false.
+    pub fn set_transparent_strip(&mut self, host: &mut dyn Host, transparent: bool) {
+        if self.transparent_strip != transparent {
+            self.transparent_strip = transparent;
+            host.request_redraw();
+        }
+    }
+
+    /// Whether the strip is drawn without its bar
+    /// ([`set_transparent_strip`](Self::set_transparent_strip)).
+    pub fn transparent_strip(&self) -> bool {
+        self.transparent_strip
     }
 
     /// The window was maximised or restored (the maximise button's icon,
@@ -1432,8 +1456,14 @@ impl TerminalWindow {
         let scale = self.renderer.geometry().surface.scale.0;
         let model = self.chrome_model();
         let strip = self.strip_layout();
-        let mut items =
-            crate::chrome::strip_items(&model, &strip, &colors, &self.chrome_state, scale, false);
+        let mut items = crate::chrome::strip_items(
+            &model,
+            &strip,
+            &colors,
+            &self.chrome_state,
+            scale,
+            self.transparent_strip,
+        );
         for (_, r) in &layout.dividers {
             items.push(crate::chrome::solid(*r, colors.divider));
         }

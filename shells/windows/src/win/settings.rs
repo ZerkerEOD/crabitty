@@ -8,9 +8,8 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 
-use hermitty_config::edit::{self, Edit, EditError};
-use hermitty_config::{Config, Sources};
-use hermitty_core::settings::{LayerValues, SettingsModel, ValueKind};
+use hermitty_config::edit::Edit;
+use hermitty_core::settings::{SettingsModel, ValueKind};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_MOUSEWHEEL, WM_SIZE, WS_OVERLAPPEDWINDOW,
@@ -21,13 +20,15 @@ use super::sys::{self, Window, WindowClass, WindowProc};
 use crate::settings_ui::{self, Control};
 use crate::{geometry, mouse, shellexec};
 
-/// What the window is built from (the most recent window's state).
+/// What the window is built from (the process's `Instance`).
 #[derive(Clone, Debug)]
 pub(crate) struct Input {
-    /// The configuration in force.
-    pub config: Config,
-    /// Where it came from (layers, the user file).
-    pub sources: Option<Sources>,
+    /// `Instance::settings_model`: the rows for the configuration in
+    /// force, each value's source read from the files.
+    pub model: SettingsModel,
+    /// `Instance::user_config_path`: the file the window writes and the
+    /// "Open config file" button opens.
+    pub user_config: Option<PathBuf>,
     /// Theme names for the picker.
     pub themes: Vec<String>,
 }
@@ -61,7 +62,8 @@ struct RowCtl {
 
 /// The window state.
 pub(crate) struct Settings {
-    input: Input,
+    user_config: Option<PathBuf>,
+    themes: Vec<String>,
     model: SettingsModel,
     pages: Vec<(&'static str, String)>,
     page: usize,
@@ -78,33 +80,6 @@ pub(crate) struct Settings {
     content: i32,
 }
 
-/// INTEGRATION: `Instance::settings_model` (promised by the core).
-fn settings_model(input: &Input) -> SettingsModel {
-    match &input.sources {
-        Some(s) => SettingsModel::build_with_layers(&input.config, &LayerValues::read(s)),
-        None => SettingsModel::build(&input.config),
-    }
-}
-
-/// INTEGRATION: `Instance::user_config_path` (promised by the core).
-fn user_config_path(input: &Input) -> Option<PathBuf> {
-    input.sources.as_ref().and_then(|s| s.user.clone())
-}
-
-/// INTEGRATION: `Instance::apply_setting` (promised by the core): reads
-/// the user file, applies the edits losslessly and replaces it atomically;
-/// one retry when the file changed in between (spec 12.4).
-fn apply_setting(path: &std::path::Path, edits: &[Edit]) -> Result<(), EditError> {
-    for _ in 0..2 {
-        let file = edit::read_config_file(path)?;
-        match edit::write_user_file(path, file.stamp, edits) {
-            Err(EditError::Changed) => continue,
-            r => return r.map(|_| ()),
-        }
-    }
-    Err(EditError::Changed)
-}
-
 /// Registers the window class.
 pub(crate) fn register() -> windows::core::Result<WindowClass<Settings>> {
     WindowClass::register(&format!("{}.Settings", hermitty_brand::APP_ID))
@@ -112,10 +87,15 @@ pub(crate) fn register() -> windows::core::Result<WindowClass<Settings>> {
 
 /// Creates and shows the window.
 pub(crate) fn open(class: &WindowClass<Settings>, input: Input) -> Option<Window<Settings>> {
-    let model = settings_model(&input);
+    let Input {
+        model,
+        user_config,
+        themes,
+    } = input;
     let pages = model.pages().into_iter().map(|p| (p.id, p.title)).collect();
     let state = Settings {
-        input,
+        user_config,
+        themes,
         model,
         pages,
         page: 0,
@@ -188,8 +168,9 @@ impl Settings {
 
     /// The model was rebuilt (a reload): rows again with current values.
     pub(crate) fn refresh(&mut self, hwnd: HWND, input: Input) {
-        self.model = settings_model(&input);
-        self.input = input;
+        self.model = input.model;
+        self.user_config = input.user_config;
+        self.themes = input.themes;
         self.rebuild(hwnd);
     }
 
@@ -217,7 +198,7 @@ impl Settings {
             self.bold.as_ref().map(|f| f.0),
         );
         for (i, row) in rows.iter().enumerate() {
-            let view = settings_ui::row_view(row, &self.input.themes);
+            let view = settings_ui::row_view(row, &self.themes);
             let id = ID_ROWS + (i as u16) * 2;
             let title = ui::child(hwnd, Kind::Label, 0, &view.title, [0; 4]);
             let hint = ui::child(hwnd, Kind::Label, 0, &view.hint, [0; 4]);
@@ -350,13 +331,17 @@ impl Settings {
         }
     }
 
-    /// Writes one edit and reports the outcome in the status line.
+    /// Writes one edit to the user file and reports the outcome in the
+    /// status line (spec 12.4): the core's `apply_edits_to`, which
+    /// `Instance::apply_setting` runs for `Instance::user_config_path`
+    /// (lossless, atomic, validated, one retry when another writer saved
+    /// in between). The config watcher delivers the reload.
     fn apply(&mut self, e: Edit) {
-        let Some(path) = user_config_path(&self.input) else {
+        let Some(path) = self.user_config.clone() else {
             self.status("The config file location is not known");
             return;
         };
-        match apply_setting(&path, &[e]) {
+        match hermitty_core::instance::apply_edits_to(&path, &[e]) {
             Ok(()) => self.status("Saved"),
             Err(err) => self.status(&err.to_string()),
         }
@@ -378,7 +363,7 @@ impl Settings {
                     self.rebuild(hwnd);
                 }
             }
-            (ID_OPEN, BN_CLICKED) => match user_config_path(&self.input) {
+            (ID_OPEN, BN_CLICKED) => match self.user_config.clone() {
                 Some(p) if shellexec::open_file_allowed(&p) => {
                     if !p.exists() {
                         let _ = std::fs::create_dir_all(p.parent().unwrap_or(&p));

@@ -89,6 +89,28 @@ impl PopupMenu {
     }
 }
 
+/// The window (system) menu's About entry (spec 17), appended after a
+/// separator. Microsoft Learn, "GetSystemMenu": the predefined items have
+/// identifiers above 0xF000, and an application's own items use smaller
+/// ones; "WM_SYSCOMMAND": the four low-order bits of `wParam` are used by
+/// the system, so the id has them clear and is compared after `& 0xFFF0`.
+pub(crate) const SYSTEM_MENU_ABOUT: usize = 0x0010;
+const _: () = assert!(SYSTEM_MENU_ABOUT & 0xF == 0 && SYSTEM_MENU_ABOUT < 0xF000);
+
+/// The About entry's text.
+pub(crate) fn system_menu_about_text() -> String {
+    menu_text(&format!("About {}", hermitty_brand::PRODUCT_NAME))
+}
+
+/// The action a `WM_SYSCOMMAND` `wParam` stands for, when it is one of our
+/// window-menu entries (`None` for the system's own commands).
+pub(crate) fn system_command_action(wparam: usize) -> Option<ActionRef> {
+    match wparam & 0xFFF0 {
+        SYSTEM_MENU_ABOUT => ActionRef::parse("show_about").ok(),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +156,23 @@ mod tests {
         assert_eq!(m.action_for(0), None);
         assert_eq!(m.action_for(3), None);
         assert_eq!(m.action_for(u32::MAX), None);
+    }
+
+    #[test]
+    fn system_menu_about() {
+        assert_eq!(
+            system_command_action(SYSTEM_MENU_ABOUT).map(|a| a.id().to_owned()),
+            Some("show_about".into())
+        );
+        assert_eq!(
+            system_command_action(SYSTEM_MENU_ABOUT | 0x3).map(|a| a.id().to_owned()),
+            Some("show_about".into())
+        );
+        // SC_CLOSE, SC_MOVE, SC_KEYMENU stay with the system.
+        for sc in [0xF060, 0xF010, 0xF100] {
+            assert_eq!(system_command_action(sc), None);
+        }
+        assert!(system_menu_about_text().starts_with("About "));
     }
 
     #[test]

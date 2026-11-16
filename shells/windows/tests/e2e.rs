@@ -24,6 +24,7 @@ use hermitty_pty::{ExitStatus, WinSize};
 use hermitty_render_wgpu::{GpuContext, GpuOptions, WgpuBackend, WgpuTarget};
 use hermitty_text::{FontConfig, FontSystem, Hinting, Scale};
 use hermitty_vt_core::Size;
+use hermitty_vt_core::grid::PromptKind;
 use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, NamedKey};
 
 /// The spec 13.2 image tolerance (`Diff::within_tolerance`), shared with
@@ -157,6 +158,13 @@ impl Live {
         };
         let waker = Arc::new(TestWaker::default());
         let pane = Pane::spawn_local(opts, waker.clone()).expect("spawn through ConPTY");
+        Self::from_pane(cfg, pane, waker)
+    }
+
+    /// A window over `pane` (spawned with `waker`), 80x24 cells of the
+    /// test font.
+    fn from_pane(cfg: hermitty_config::Config, pane: Pane, waker: Arc<TestWaker>) -> Self {
+        let size = Size::new(80, 24);
         let renderer = Renderer::new(
             fonts(),
             hermitty_core::apply::render_options(&cfg),
@@ -208,6 +216,27 @@ impl Live {
 
     fn text(&self) -> String {
         self.rows().join("\n")
+    }
+
+    /// The OSC 133 marks on the visible rows of the focused pane.
+    fn marks(&self) -> Vec<(PromptKind, Option<i32>)> {
+        let t = self.window.pane().lock();
+        let n = t.size().rows;
+        (0..n)
+            .filter_map(|r| t.grid().active_row(r))
+            .flat_map(|row| {
+                row.row()
+                    .prompt_marks()
+                    .iter()
+                    .map(|m| (m.kind, m.exit_code))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// Types `line` and Enter into the focused pane.
+    fn line(&self, line: &str) {
+        self.window.pane().write(format!("{line}\r").into_bytes());
     }
 
     fn dump(&self) -> String {
@@ -381,4 +410,130 @@ fn conpty_frame_soft_versus_wgpu_within_tolerance() {
     if checked == 0 {
         eprintln!("SKIPPED: no wgpu adapter at all; only the soft backend ran");
     }
+}
+
+fn windows_powershell() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()))
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe")
+}
+
+fn scratch(tag: &str) -> std::path::PathBuf {
+    let p = std::env::temp_dir().join(format!("shell-win-e2e-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+/// The first pane through the path the shell takes for every window
+/// (`Startup::spawn_pane`: profile, then `env::pane_command` with shell
+/// integration), into a real ConPTY: Windows PowerShell's prompt marks
+/// and the exit status of a failing command reach the engine.
+#[test]
+fn startup_spawn_pane_runs_powershell_with_integration() {
+    let dir = scratch("spawn-pane");
+    let user = dir.join("config.toml");
+    std::fs::write(
+        &user,
+        format!("[shell]\nprogram = '{}'\n", windows_powershell().display()),
+    )
+    .unwrap();
+    let sources = hermitty_config::Sources {
+        user: Some(user),
+        ..hermitty_config::Sources::default()
+    };
+    let startup = hermitty_core::Startup::load_from(sources, None);
+    assert!(startup.load_ok, "{:?}", startup.diagnostics);
+    let waker = Arc::new(TestWaker::default());
+    let pane = startup
+        .spawn_pane(&LaunchOptions::default(), &[], waker.clone())
+        .expect("spawn through ConPTY");
+    let launch = pane.launch().clone();
+    eprintln!(
+        "OBSERVED: spawn_pane integrated={} error={:?} warning={:?}",
+        launch.integrated, launch.integration_error, launch.warning
+    );
+    assert!(launch.integrated, "{launch:?}");
+    let mut live = Live::from_pane(startup.config.clone(), pane, waker);
+    live.until("the first prompt mark", |l| {
+        l.marks()
+            .iter()
+            .any(|(k, _)| *k == PromptKind::CommandStart)
+    });
+    live.line("cmd /c exit 3");
+    live.until("the end mark of the failing command", |l| {
+        l.marks()
+            .iter()
+            .any(|(k, c)| *k == PromptKind::CommandEnd && *c == Some(3))
+    });
+    eprintln!("OBSERVED: spawn_pane marks {:?}", live.marks());
+    live.line("exit");
+    drop(live);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A request from another launch through `Instance::open_request` on a
+/// real ConPTY: the check against no window (what the shell does before
+/// it replies) fails bad requests and spawns nothing; with the window, a
+/// tab opens and its program runs. Prints how long each call took (the
+/// server's reply budget is `hermitty_ipc::REPLY_TIMEOUT`).
+#[test]
+fn instance_open_request_opens_a_conpty_tab() {
+    use hermitty_core::instance::{Instance, OpenOutcome};
+    use hermitty_ipc::OpenWindow;
+
+    let mut live = Live::spawn(&["cmd.exe", "/d", "/k"]);
+    let mut instance = Instance::new();
+    let id = instance.attach(&mut live.window);
+    let cfg = live.window.config().clone();
+    let request = |profile: Option<&str>, dir: Option<std::path::PathBuf>| OpenWindow {
+        profile: profile.map(Into::into),
+        command: ["cmd.exe", "/d", "/k", "echo ipc-tab-ok"]
+            .iter()
+            .map(OsString::from)
+            .collect(),
+        working_directory: dir,
+        as_tab: Some(true),
+        activation_token: None,
+    };
+
+    let e = instance
+        .open_request(&mut live.host, &mut [], &request(Some("nope"), None), &cfg)
+        .unwrap_err();
+    assert!(e.contains("nope"), "{e}");
+    let missing = std::env::temp_dir().join("shell-win-e2e-no-such-directory");
+    let e = instance
+        .open_request(&mut live.host, &mut [], &request(None, Some(missing)), &cfg)
+        .unwrap_err();
+    assert!(e.contains("directory"), "{e}");
+
+    let good = request(None, Some(std::env::temp_dir()));
+    let start = Instant::now();
+    let checked = instance.open_request(&mut live.host, &mut [], &good, &cfg);
+    let check_time = start.elapsed();
+    assert!(
+        matches!(checked, Ok(OpenOutcome::NewWindow(_))),
+        "{checked:?}"
+    );
+    assert_eq!(live.window.tabs().len(), 1, "the check opens nothing");
+
+    let start = Instant::now();
+    let out = instance
+        .open_request(&mut live.host, &mut [&mut live.window], &good, &cfg)
+        .expect("a tab");
+    let open_time = start.elapsed();
+    eprintln!(
+        "OBSERVED: open_request check {check_time:?}, with a ConPTY tab spawn {open_time:?} (reply budget {:?})",
+        hermitty_ipc::REPLY_TIMEOUT
+    );
+    assert!(
+        matches!(out, OpenOutcome::Tab { window, .. } if window == id),
+        "{out:?}"
+    );
+    assert_eq!(live.window.tabs().len(), 2);
+    live.until("the tab's program output", |l| {
+        l.text().contains("ipc-tab-ok")
+    });
 }
