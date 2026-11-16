@@ -28,6 +28,22 @@ pub mod credman;
 pub mod fake;
 #[cfg(target_os = "linux")]
 pub mod secret_service;
+pub mod tool_wire;
+
+/// The session daemon's secret store (`docs/specs/remote-sessions.md`
+/// 18.3): the Secret Service through the plugin tool's `secret` helper
+/// (`tool`, when given and a session bus is reachable and unlocked), then
+/// `systemd-creds --user`, then 0600 files in `<state_dir>/secrets/`.
+///
+/// WP-0 skeleton: no backend yet; every call fails with
+/// [`KeychainError::Unavailable`]. WP-CRYPTO implements the chain (and
+/// makes `gio` a default feature this crate builds without).
+pub fn headless_chain(state_dir: &std::path::Path, tool: Option<&std::path::Path>) -> Box<dyn Keychain> {
+    let _ = (state_dir, tool);
+    Box::new(Unavailable(
+        "the headless secret store is not implemented yet".into(),
+    ))
+}
 
 /// The `xdg:schema` attribute of every item this crate creates.
 pub fn schema() -> String {
