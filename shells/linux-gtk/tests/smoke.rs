@@ -388,9 +388,34 @@ fn shell_session_under_xvfb() {
     );
 }
 
+/// cage 0.1.x (wlroots 0.17, Ubuntu 24.04) aborts when the headless output's
+/// mode or scale is changed (`wlr_scene_output_layout_add_output:
+/// Assertion 'solo->scene_output != so' failed`, seen in CI). The scenarios
+/// that resize through `wlr-randr` need cage 0.2 or later; the start-up
+/// trace and spawn-failure tests cover Wayland on the older version.
+fn cage_cannot_change_outputs() -> bool {
+    let out = Command::new("cage").arg("-v").output();
+    let text = out
+        .map(|o| {
+            let mut t = String::from_utf8_lossy(&o.stdout).into_owned();
+            t.push_str(&String::from_utf8_lossy(&o.stderr));
+            t
+        })
+        .unwrap_or_default();
+    let version = text
+        .split_whitespace()
+        .find(|w| w.starts_with(|c: char| c.is_ascii_digit()))
+        .unwrap_or("");
+    let old = version.starts_with("0.1.") || version == "0.1";
+    if old {
+        println!("SKIPPED: cage {version} aborts on output changes; this scenario needs cage 0.2+");
+    }
+    old
+}
+
 #[test]
 fn shell_session_under_headless_cage() {
-    if skip_unless(&["cage", "wlr-randr", "sh"]) {
+    if skip_unless(&["cage", "wlr-randr", "sh"]) || cage_cannot_change_outputs() {
         return;
     }
     let mut env = wayland_env();
@@ -410,7 +435,7 @@ fn app(name: &str, wayland: bool) {
     } else {
         &["xvfb-run", "Xvfb", "xdotool"]
     };
-    if skip_unless(tools) || skip_unless(&[name]) {
+    if skip_unless(tools) || skip_unless(&[name]) || (wayland && cage_cannot_change_outputs()) {
         return;
     }
     let mut env = if wayland { wayland_env() } else { x11_env() };
