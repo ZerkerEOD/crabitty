@@ -446,6 +446,8 @@ fn set_then_load_gives_the_value_for_every_editable_key() {
         std::fs::read_to_string(format!("{CORPUS}/unusual.toml")).unwrap(),
         std::fs::read_to_string(format!("{CORPUS}/arrays.toml"))
             .unwrap()
+            // Normalised first, so a CRLF checkout does not become CR CR LF.
+            .replace("\r\n", "\n")
             .replace('\n', "\r\n"),
     ];
     let mut checked = 0;
