@@ -27,9 +27,9 @@ pub fn valid_pattern(p: &str) -> bool {
     let body = p.strip_suffix('*').unwrap_or(p);
     !p.is_empty()
         && p.len() <= MAX_PATTERN
-        && body.bytes().all(|b| {
-            b.is_ascii_lowercase() || b.is_ascii_digit() || b".-_:/".contains(&b)
-        })
+        && body
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-_:/".contains(&b))
 }
 
 /// Whether `p` is a valid event type (a pattern without `*`).
@@ -131,7 +131,14 @@ mod tests {
 
     #[test]
     fn sensitivity() {
-        for p in ["*", "c*", "command.*", "command.finished", "output.matched", "o*"] {
+        for p in [
+            "*",
+            "c*",
+            "command.*",
+            "command.finished",
+            "output.matched",
+            "o*",
+        ] {
             assert!(sensitive(p), "{p}");
         }
         for p in ["bell", "session.*", "plugin:x/*", "host.*", "commands"] {

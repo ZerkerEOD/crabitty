@@ -1,0 +1,5 @@
+# response payload: returned ok({info: {31, 12, 7, "make", some("/srv/app"), some("claude"), none, 40, 120, true, true, false}, session: some(7), host: some("prod1"), pid: some(4242)})
+# 46 bytes
+00 00 1f 0c 07 04 6d 61 6b 65 01 08 2f 73 72 76
+2f 61 70 70 01 06 63 6c 61 75 64 65 00 28 78 01
+01 00 01 07 01 05 70 72 6f 64 31 01 92 21

@@ -1,0 +1,4 @@
+# request payload: terminal2.subscribe(command-started|recording-resized|detailed-loss, some([31]))
+# 24 bytes
+13 74 65 72 6d 69 6e 61 6c 32 2e 73 75 62 73 63
+72 69 62 65 07 01 01 1f

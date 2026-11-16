@@ -161,8 +161,7 @@ pub mod terminal2 {
     use crate::types::PaneId;
 
     pub use crate::bindings::exports::hermitty::plugin::terminal2_guest::{
-        CapabilityUse, CommandStart, Kinds2, LossReason, LostDetail, RecordingResize,
-        TerminalEvent,
+        CapabilityUse, CommandStart, Kinds2, LossReason, LostDetail, RecordingResize, TerminalEvent,
     };
     pub use wit::Kinds;
 

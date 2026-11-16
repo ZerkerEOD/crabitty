@@ -1,0 +1,5 @@
+# request payload: channels.open(7, "dev.example.agents", "agents")
+# 41 bytes
+0d 63 68 61 6e 6e 65 6c 73 2e 6f 70 65 6e 07 12
+64 65 76 2e 65 78 61 6d 70 6c 65 2e 61 67 65 6e
+74 73 06 61 67 65 6e 74 73

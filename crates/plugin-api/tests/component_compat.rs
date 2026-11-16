@@ -84,7 +84,9 @@ fn same(
     }
     for (name, t) in &c.types {
         match l.types.get(name) {
-            Some(lt) if render(lr, &wit_parser::Type::Id(*lt)) == render(cr, &wit_parser::Type::Id(*t)) => {}
+            Some(lt)
+                if render(lr, &wit_parser::Type::Id(*lt))
+                    == render(cr, &wit_parser::Type::Id(*t)) => {}
             Some(_) => out.push(format!("{what}: type {name} changed")),
             None => out.push(format!("{what}: type {name} is gone")),
         }
@@ -109,7 +111,9 @@ fn link_problems(component: &[u8], live: &Path, target: &str) -> Vec<String> {
     let ext_exports = named(&lr, &ext.exports);
     let cworld = &cr.worlds[cw];
     for (name, cid) in named(&cr, &cworld.imports) {
-        let cpkg = cr.interfaces[cid].package.map(|p| cr.packages[p].name.version.clone());
+        let cpkg = cr.interfaces[cid]
+            .package
+            .map(|p| cr.packages[p].name.version.clone());
         if cpkg != Some(live_version.clone()) {
             out.push(format!("import {name}: package version {cpkg:?}"));
         }
@@ -206,7 +210,10 @@ fn a_1_1_sdk_component_links_on_a_1_0_host() {
         "notify-channel",
         "terminal2-guest",
     ] {
-        assert!(exports.iter().any(|x| x == e), "{e} not exported: {exports:?}");
+        assert!(
+            exports.iter().any(|x| x == e),
+            "{e} not exported: {exports:?}"
+        );
     }
 }
 
@@ -230,11 +237,13 @@ fn the_checker_refuses_changes() {
     let template = std::fs::read(crate_dir().join("tests/fixtures/sdk-1.1-template.wasm")).unwrap();
     let p = link_problems(&template, &tmp, hermitty_plugin_api::worlds::PLUGIN);
     assert!(
-        p.iter().any(|m| m.contains("import log: function write changed")),
+        p.iter()
+            .any(|m| m.contains("import log: function write changed")),
         "{p:#?}"
     );
     assert!(
-        p.iter().any(|m| m.contains("export notify-channel: not an export")),
+        p.iter()
+            .any(|m| m.contains("export notify-channel: not an export")),
         "{p:#?}"
     );
 }

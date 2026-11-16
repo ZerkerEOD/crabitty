@@ -18,7 +18,7 @@
 //! 4. **Calls** ([`call`], [`api`]): the WIT functions of the `service`
 //!    world, payloads in the component-model value encoding as wRPC defines
 //!    it ([`value`]; the ADR 0114 spike outcome: the encoding, not the wRPC
-//!    crates).
+//!    crates). [`remote`] adds the API 1.1 shapes (remote sessions).
 //!
 //! [`conn`] carries frames over the inherited channel, [`client`] is the
 //! plugin side. `WIRE.md` next to this crate's manifest is the normative
@@ -37,6 +37,7 @@ pub mod client;
 pub mod conn;
 #[doc(hidden)]
 pub mod fuzz;
+pub mod remote;
 mod sys;
 #[cfg(feature = "test-service")]
 pub mod test_service;

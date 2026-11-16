@@ -90,6 +90,20 @@ fn values(data: &[u8]) {
     round_trip::<Result<u32, WitError>>(data);
     round_trip::<Vec<String>>(data);
     round_trip::<(u32, i32, i64, (u64, bool))>(data);
+    // API 1.1 (remote sessions).
+    use crate::remote as r;
+    round_trip::<r::OnBusEventsArgs>(data);
+    round_trip::<r::OnHookArgs>(data);
+    round_trip::<r::HookReply>(data);
+    round_trip::<r::OnChannelArgs>(data);
+    round_trip::<r::NotifyDeliverArgs>(data);
+    round_trip::<r::NotifyDeliverResult>(data);
+    round_trip::<r::SessionsListResult>(data);
+    round_trip::<r::PaneInfo2Result>(data);
+    round_trip::<r::OpenInSessionArgs>(data);
+    round_trip::<r::Terminal2SubscribeArgs>(data);
+    round_trip::<r::OnTerminalEventsArgs>(data);
+    round_trip::<r::NetConnectArgs>(data);
 }
 
 /// Frames from the input driven through the call assembler of both sides.

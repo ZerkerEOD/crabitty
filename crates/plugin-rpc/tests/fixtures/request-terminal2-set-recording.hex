@@ -1,0 +1,4 @@
+# request payload: terminal2.set-recording(31, true)
+# 26 bytes
+17 74 65 72 6d 69 6e 61 6c 32 2e 73 65 74 2d 72
+65 63 6f 72 64 69 6e 67 1f 01

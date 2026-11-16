@@ -1283,12 +1283,18 @@ plugin = "dev.example.agents"
             (hosts("[1]"), "integer"),
             (hosts("[[\"daemon\"]]"), "nested list"),
             (hosts("{ daemon = true }"), "table"),
-            (hosts("[\"gui\"]"), "hooks and served channels without the daemon"),
+            (
+                hosts("[\"gui\"]"),
+                "hooks and served channels without the daemon",
+            ),
             (
                 AGENTS.replace("timeout_s = 600", "timeout_s = 601"),
                 "hook timeout",
             ),
-            (AGENTS.replace("timeout_s = 600", "timeout_s = 0"), "zero timeout"),
+            (
+                AGENTS.replace("timeout_s = 600", "timeout_s = 0"),
+                "zero timeout",
+            ),
             (
                 AGENTS.replace("timeout_s = 600", "timeout_s = -1"),
                 "negative timeout",
@@ -1297,7 +1303,10 @@ plugin = "dev.example.agents"
                 AGENTS.replace("name = \"codex\"", "name = \"claude\""),
                 "hook twice",
             ),
-            (AGENTS.replace("name = \"codex\"", "name = \"Codex\""), "hook name"),
+            (
+                AGENTS.replace("name = \"codex\"", "name = \"Codex\""),
+                "hook name",
+            ),
             (
                 AGENTS.replace("onHook:claude", "onHook:other"),
                 "undeclared hook",
@@ -1316,8 +1325,14 @@ plugin = "dev.example.agents"
             ),
             (AGENTS.replace("onSession", "onSession:x"), "onSession arg"),
             (AGENTS.replace("schema = 1", "schema = 0"), "schema"),
-            (AGENTS.replace("readonly = \"observe\"", "readonly = \"all\""), "readonly"),
-            (AGENTS.replace("id = \"ntfy\"", "id = \"desktop\""), "built-in kind"),
+            (
+                AGENTS.replace("readonly = \"observe\"", "readonly = \"all\""),
+                "readonly",
+            ),
+            (
+                AGENTS.replace("id = \"ntfy\"", "id = \"desktop\""),
+                "built-in kind",
+            ),
             (
                 AGENTS.replace("title = \"ntfy\"", "title = \"a\u{202e}b\""),
                 "bidi title",
@@ -1330,9 +1345,13 @@ plugin = "dev.example.agents"
                 AGENTS.replace("type = \"string\"", "type = \"string\"\nchoices = [\"a\"]"),
                 "choices on a string",
             ),
-            (format!("{AGENTS}\n[[hook]]\nname = \"x\"\nunknown = 1\n"), "unknown key"),
             (
-                AGENTS.replace("kind = \"service\"", "kind = \"component\"")
+                format!("{AGENTS}\n[[hook]]\nname = \"x\"\nunknown = 1\n"),
+                "unknown key",
+            ),
+            (
+                AGENTS
+                    .replace("kind = \"service\"", "kind = \"component\"")
                     .replace("linux = \"bin/agents\"", "component = \"a.wasm\""),
                 "net.connect in a component",
             ),
@@ -1349,7 +1368,9 @@ plugin = "dev.example.agents"
                 "readonly on an opened channel",
             ),
             (
-                format!("{AGENTS_UI}\n[[channel]]\nname = \"agents\"\nplugin = \"dev.example.agents\"\n"),
+                format!(
+                    "{AGENTS_UI}\n[[channel]]\nname = \"agents\"\nplugin = \"dev.example.agents\"\n"
+                ),
                 "opened channel twice",
             ),
         ];

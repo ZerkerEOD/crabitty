@@ -636,16 +636,36 @@ mod tests {
         // The capability table rows (remote-sessions spec 16.2), with the
         // "never" cells.
         let rows: &[(&Capability, PluginKind, [GrantMode; 4])] = &[
-            (&read_safe, PluginKind::Component, [Declared, Install, Individual, Individual]),
-            (&read_all, PluginKind::Component, [Declared, Individual, Individual, Individual]),
-            (&cap("events.emit"), PluginKind::Component, [Declared, Install, Install, Install]),
+            (
+                &read_safe,
+                PluginKind::Component,
+                [Declared, Install, Individual, Individual],
+            ),
+            (
+                &read_all,
+                PluginKind::Component,
+                [Declared, Individual, Individual, Individual],
+            ),
+            (
+                &cap("events.emit"),
+                PluginKind::Component,
+                [Declared, Install, Install, Install],
+            ),
             (
                 &cap("terminal.processes"),
                 PluginKind::Component,
                 [Declared, Individual, Individual, Individual],
             ),
-            (&connect, PluginKind::Service, [Declared, Individual, Never, Never]),
-            (&connect, PluginKind::Component, [Never, Never, Never, Never]),
+            (
+                &connect,
+                PluginKind::Service,
+                [Declared, Individual, Never, Never],
+            ),
+            (
+                &connect,
+                PluginKind::Component,
+                [Never, Never, Never, Never],
+            ),
             (
                 &cap("plugins.capability-log"),
                 PluginKind::Service,

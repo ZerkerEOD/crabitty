@@ -41,8 +41,15 @@ pub fn check(bytes: &[u8]) {
     // API 1.1 invariants (remote-sessions spec 16): one or two distinct
     // hosts; hooks and served channels only with the daemon; bounded hook
     // timeouts.
-    assert!(!m.hosts.is_empty() && m.hosts.len() <= 2, "hosts {:?}", m.hosts);
-    assert!(m.hosts.len() < 2 || m.hosts[0] != m.hosts[1], "duplicate host");
+    assert!(
+        !m.hosts.is_empty() && m.hosts.len() <= 2,
+        "hosts {:?}",
+        m.hosts
+    );
+    assert!(
+        m.hosts.len() < 2 || m.hosts[0] != m.hosts[1],
+        "duplicate host"
+    );
     let daemon = m.runs_in(hermitty_plugin_api::manifest::HostKind::Daemon);
     assert!(daemon || m.hooks.is_empty(), "a hook without the daemon");
     assert!(

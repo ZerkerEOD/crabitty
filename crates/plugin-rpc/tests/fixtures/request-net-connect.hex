@@ -1,0 +1,5 @@
+# request payload: net-connect.connect("smtp.example.com", 587)
+# 39 bytes
+13 6e 65 74 2d 63 6f 6e 6e 65 63 74 2e 63 6f 6e
+6e 65 63 74 10 73 6d 74 70 2e 65 78 61 6d 70 6c
+65 2e 63 6f 6d cb 04

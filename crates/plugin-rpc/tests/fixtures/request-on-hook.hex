@@ -1,0 +1,6 @@
+# request payload: hooks-guest.on-hook({call-id: 9, hook: "claude", args: ["PermissionRequest"], payload: "{}", pane: some(31), verified: true})
+# 53 bytes
+13 68 6f 6f 6b 73 2d 67 75 65 73 74 2e 6f 6e 2d
+68 6f 6f 6b 09 06 63 6c 61 75 64 65 01 11 50 65
+72 6d 69 73 73 69 6f 6e 52 65 71 75 65 73 74 02
+7b 7d 01 1f 01

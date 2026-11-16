@@ -95,8 +95,8 @@ use bindings::exports::hermitty::plugin::terminal2_guest as tg;
 /// the crate root wrap these with the SDK's [`Error`] and builders.
 pub mod host {
     pub use crate::bindings::hermitty::plugin::{
-        channels, clipboard, events, events2, files, hooks, log, net, palette, profiles,
-        secrets, sessions, settings, storage, terminal, terminal2, timers, ui,
+        channels, clipboard, events, events2, files, hooks, log, net, palette, profiles, secrets,
+        sessions, settings, storage, terminal, terminal2, timers, ui,
     };
 }
 
