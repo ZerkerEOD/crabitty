@@ -46,14 +46,85 @@ jobs:
           test "$rig" = "hermitty-vt-conformance"
   windows:
     runs-on: windows-2022
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - run: cargo test --workspace --all-features
+      - run: cargo test --workspace --all-features --exclude hermitty-pty --exclude hermitty-shell-windows --exclude hermitty-render-wgpu
+      # The Windows-specific tests print what they observed (Windows build,
+      # ConPTY backend, GPU adapter and whether it is WARP) on lines starting
+      # with OBSERVED, and SKIPPED where the session has no desktop or no
+      # adapter (renderer spec 13.6); --nocapture keeps those lines in the log
+      # of passing tests too.
+      - name: ConPTY, window and wgpu tests (observations in the log)
+        run: cargo test --all-features -p hermitty-pty -p hermitty-shell-windows -p hermitty-render-wgpu -- --nocapture
       # Also proves the snapshot digest goldens are identical on Windows.
       - name: fuzz seeds and regressions replay (stable toolchain)
         run: cargo test --manifest-path crates/vt-core/fuzz/harness/Cargo.toml
+      # The release binary (GUI subsystem, embedded manifest): --version must
+      # reach a redirected stdout, and on a desktop session a window must
+      # reach first content and exit by itself. Every run is bounded; a hang
+      # is killed and reported, never waited on. The trace and the program's
+      # stdout and stderr are uploaded either way.
+      - name: release smoke test
+        shell: pwsh
+        timeout-minutes: 30
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release -p hermitty
+          if ($LASTEXITCODE -ne 0) { throw "release build failed" }
+          $exe = Join-Path $PWD 'target\release\hermitty.exe'
+          $dir = Join-Path $PWD 'smoke'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          function Invoke-Bounded([string[]]$arguments, [string]$name, [int]$seconds) {
+            $p = Start-Process -FilePath $exe -ArgumentList $arguments -PassThru -NoNewWindow `
+              -RedirectStandardOutput (Join-Path $dir "$name.stdout.txt") `
+              -RedirectStandardError (Join-Path $dir "$name.stderr.txt")
+            $null = $p.Handle  # keeps the exit code readable after WaitForExit
+            if (-not $p.WaitForExit($seconds * 1000)) {
+              Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+              return 'timeout'
+            }
+            return $p.ExitCode
+          }
+          $failed = @()
+          $code = Invoke-Bounded @('--version') 'version' 30
+          $out = Get-Content -Raw (Join-Path $dir 'version.stdout.txt') -ErrorAction SilentlyContinue
+          Write-Host "OBSERVED: --version exit $code, stdout: $out"
+          if ($code -ne 0 -or $out -notmatch '\d+\.\d+\.\d+') { $failed += "--version (exit $code)" }
+          $session = (Get-Process -Id $PID).SessionId
+          $interactive = [Environment]::UserInteractive
+          Write-Host "OBSERVED: session $session, UserInteractive $interactive"
+          if ($session -eq 0 -or -not $interactive) {
+            Write-Host "SKIPPED: window smoke test: no interactive desktop in this session"
+          } else {
+            $trace = Join-Path $dir 'trace.jsonl'
+            $code = Invoke-Bounded @("--startup-trace=$trace", '--exit-after', 'first-content', '-e', 'cmd.exe', '/c', 'echo', 'ok') 'window' 120
+            Write-Host "OBSERVED: window smoke exit $code"
+            Get-Content (Join-Path $dir 'window.stderr.txt') -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "stderr: $_" }
+            if (Test-Path $trace) {
+              Get-Content $trace | ForEach-Object { Write-Host "trace: $_" }
+              $text = Get-Content -Raw $trace
+              foreach ($mark in @('toolkit_init', 'window_realized', 'gpu_context_ready', 'first_frame_presented', 'first_content_presented')) {
+                if ($text -notmatch "`"name`":`"$mark`"") { $failed += "trace mark $mark missing" }
+              }
+            } else {
+              $failed += 'no trace written'
+            }
+            if ($code -ne 0) { $failed += "window smoke (exit $code)" }
+          }
+          if ($failed.Count -gt 0) {
+            $failed | ForEach-Object { Write-Host "::error::smoke: $_" }
+            exit 1
+          }
+      - name: upload smoke artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-smoke
+          path: smoke/
+          if-no-files-found: warn
   deny:
     runs-on: ubuntu-24.04
     steps:
