@@ -189,6 +189,18 @@ fn wayland_env() -> Vec<(&'static str, String)> {
 
 /// Runs `wrapper... <this test binary> smoke_child` with `env`.
 fn run_child(name: &str, wrapper: &[&str], env: &[(&str, String)]) -> Run {
+    run_child_prepared(name, wrapper, env, &|_| Vec::new())
+}
+
+/// [`run_child`] with `prepare(dir)` run in the fresh scratch directory
+/// before the child starts; it returns extra environment variables (which
+/// may replace `SMOKE_CONFIG`).
+fn run_child_prepared(
+    name: &str,
+    wrapper: &[&str],
+    env: &[(&str, String)],
+    prepare: &dyn Fn(&Path) -> Vec<(&'static str, String)>,
+) -> Run {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = scratch(name);
     let config = dir.join("config.toml");
@@ -263,6 +275,9 @@ fn run_child(name: &str, wrapper: &[&str], env: &[(&str, String)]) -> Run {
         cmd.env("SMOKE_SHOTS", d);
     }
     for (k, v) in env {
+        cmd.env(k, v);
+    }
+    for (k, v) in prepare(&dir) {
         cmd.env(k, v);
     }
     let mut child = cmd.spawn().expect("spawn the display wrapper");
@@ -1340,4 +1355,177 @@ fn plugin_ui_under_headless_cage() {
     env.push(("GSETTINGS_BACKEND", "memory".into()));
     let run = run_child("plugins-wayland", CAGE, &env);
     check_plugins(&run);
+}
+
+/// The plugin tool next to this test binary's target directory.
+fn plugin_tool() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let p = exe
+        .parent()?
+        .parent()?
+        .join(hermitty_brand::PLUGIN_TOOL_BINARY_NAME);
+    if p.is_file() {
+        Some(p)
+    } else {
+        eprintln!("SKIPPED: {} not built (`just test` builds it)", p.display());
+        None
+    }
+}
+
+/// The SDK template plugin, packed and installed by the tool into the
+/// child's store (its HOME and XDG directories under `dir`), and the
+/// child's config file at the platform location (so `+plugin disable`
+/// edits the file the window watches).
+fn install_template(dir: &Path, tool: &Path) -> Vec<(&'static str, String)> {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let src = dir.join("hello-src");
+    std::fs::create_dir_all(&src).expect("src");
+    std::fs::copy(
+        repo.join("sdk/rust/template/plugin.toml"),
+        src.join("plugin.toml"),
+    )
+    .expect("manifest");
+    std::fs::copy(
+        repo.join("crates/plugin-testkit/fixtures/hello.wasm"),
+        src.join("hello_plugin.wasm"),
+    )
+    .expect("component");
+    let config_dir = dir.join("config").join(hermitty_brand::DIR_NAME);
+    std::fs::create_dir_all(&config_dir).expect("config dir");
+    let config = config_dir.join("config.toml");
+    std::fs::write(
+        &config,
+        "[cursor]\nblink = false\n[notifications]\nwhen = \"always\"\n",
+    )
+    .expect("config");
+    let pkg = dir.join("hello.pkg");
+    let tool_env = |c: &mut Command| {
+        c.env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default());
+        for (k, sub) in [
+            ("HOME", "home"),
+            ("XDG_CONFIG_HOME", "config"),
+            ("XDG_CACHE_HOME", "cache"),
+            ("XDG_DATA_HOME", "data"),
+            ("XDG_STATE_HOME", "state"),
+        ] {
+            let d = dir.join(sub);
+            let _ = std::fs::create_dir_all(&d);
+            c.env(k, d);
+        }
+    };
+    for args in [
+        vec![
+            "pack".to_owned(),
+            src.display().to_string(),
+            pkg.display().to_string(),
+        ],
+        vec![
+            "install".to_owned(),
+            pkg.display().to_string(),
+            "--yes".to_owned(),
+        ],
+    ] {
+        let mut c = Command::new(tool);
+        c.args(&args);
+        tool_env(&mut c);
+        let o = c.output().expect("run the plugin tool");
+        assert!(
+            o.status.success(),
+            "{args:?}: {}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+    vec![("SMOKE_CONFIG", config.display().to_string())]
+}
+
+/// `(name, t_ns)` of each mark of a start-up trace, relative to its `t0`.
+fn trace_marks(trace: &str) -> Vec<(String, u64)> {
+    let field = |l: &str, k: &str| -> Option<String> {
+        let at = l.find(&format!("\"{k}\":"))? + k.len() + 3;
+        Some(
+            l[at..]
+                .split([',', '}'])
+                .next()?
+                .trim_matches('"')
+                .to_owned(),
+        )
+    };
+    let t0: u64 = trace
+        .lines()
+        .find(|l| l.contains(r#""kind":"header""#))
+        .and_then(|l| field(l, "t0_ns"))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    trace
+        .lines()
+        .filter(|l| l.contains(r#""kind":"mark""#))
+        .filter_map(|l| {
+            let t: u64 = field(l, "t_ns")?.parse().ok()?;
+            Some((field(l, "name")?, t.saturating_sub(t0)))
+        })
+        .collect()
+}
+
+/// Plugins spec 14.7 and 4.1: the GUI's plugin host over a store the tool
+/// filled; the palette entry appears after the first frame, running it
+/// activates the plugin and its notification passes the core's policy,
+/// `+plugin disable` removes the entry live, and no plugin mark is in the
+/// trace before `first_frame_presented`.
+#[test]
+fn plugin_end_to_end_under_xvfb() {
+    if skip_unless(&["xvfb-run", "Xvfb", "sh"]) {
+        return;
+    }
+    let (Some(tool), Some(launcher)) = (plugin_tool(), launcher()) else {
+        return;
+    };
+    let trace = Path::new("/tmp").join(format!(
+        "shell-gtk-smoke-{}-plugin-e2e-trace.jsonl",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&trace);
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "plugin_e2e".into()));
+    env.push(("SMOKE_PLUGIN_TOOL", tool.display().to_string()));
+    env.push(("SMOKE_LAUNCHER", launcher.display().to_string()));
+    env.push(("SMOKE_TRACE", trace.display().to_string()));
+    let run = run_child_prepared("plugin-e2e", XVFB, &env, &|dir| {
+        install_template(dir, &tool)
+    });
+    check_common(&run);
+    assert_eq!(run.want("plugin_palette_entry"), "true");
+    assert_eq!(run.want("plugin_action_ran"), "Ok(())");
+    assert_eq!(run.want("plugin_notified"), "true");
+    assert_eq!(run.want("plugin_state_after_run"), "Active");
+    assert_eq!(run.want("plugin_disable_command"), "true");
+    assert_eq!(run.want("plugin_entry_removed"), "true");
+    assert_eq!(run.want("plugin_state_after_disable"), "Disabled");
+    let text = std::fs::read_to_string(&trace).unwrap_or_default();
+    let _ = std::fs::remove_file(&trace);
+    let marks = trace_marks(&text);
+    let ff = marks
+        .iter()
+        .position(|(n, _)| n == "first_frame_presented")
+        .unwrap_or_else(|| panic!("no first_frame_presented in\n{text}"));
+    let ff_t = marks[ff].1;
+    let plugin: Vec<&(String, u64)> = marks
+        .iter()
+        .filter(|(n, _)| n.starts_with("plugin_"))
+        .collect();
+    assert!(
+        plugin.iter().any(|(n, _)| n == "plugin_index_loaded")
+            && plugin.iter().any(|(n, _)| n == "plugin_activated"),
+        "the host's marks are in the trace:\n{text}"
+    );
+    for (i, (n, t)) in marks.iter().enumerate() {
+        if n.starts_with("plugin_") {
+            assert!(i > ff && *t >= ff_t, "{n} before the first frame:\n{text}");
+        }
+    }
+    eprintln!(
+        "plugin e2e: first_frame_presented at {:.2} ms after t0",
+        ff_t as f64 / 1e6
+    );
 }

@@ -1812,6 +1812,7 @@ dependencies = [
  "hermitty-core",
  "hermitty-ipc",
  "hermitty-plugin-api",
+ "hermitty-plugin-host",
  "hermitty-plugin-package",
  "hermitty-plugin-ui",
  "hermitty-render-gl",

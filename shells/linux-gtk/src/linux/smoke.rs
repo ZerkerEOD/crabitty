@@ -47,6 +47,9 @@ use super::{RunConfig, bridge, run_ui, startup, waker};
 mod daily;
 #[path = "fakebus.rs"]
 pub(crate) mod fakebus;
+/// The Phase 4 end-to-end scenario with the real plugin host.
+#[path = "smoke_plugin_e2e.rs"]
+mod plugin_e2e;
 /// The Phase 4 plugin UI scenario (panels, status, indicator, prompts,
 /// consent, the Plugins page) against a fake bridge.
 #[path = "smoke_plugins.rs"]
@@ -1022,6 +1025,13 @@ async fn spawn_fail_scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
 /// an error for a fatal failure (no GL context, backend error).
 pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
     let plan = Plan::from_env();
+    // The start-up trace, for the plugin marks' order (end-to-end test).
+    if let Some(p) = std::env::var_os("SMOKE_TRACE") {
+        hermitty_core::trace::init(hermitty_core::trace::TraceSink::File(p.into()));
+    }
+    if plan.scenario == "plugin_e2e" {
+        plugin_e2e::install_host();
+    }
     startup::set_identity();
     let lines: Lines = Rc::new(RefCell::new(Vec::new()));
     let frames: Frames = Rc::new(RefCell::new(Vec::new()));
@@ -1085,6 +1095,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
                 "notify" => ctx.spawn_local(daily::notify_scenario(shell, plan, lines)),
                 "ipc" => ctx.spawn_local(daily::ipc_scenario(shell, plan, lines)),
                 "plugins" => ctx.spawn_local(plugins::plugins_scenario(shell, plan, lines)),
+                "plugin_e2e" => ctx.spawn_local(plugin_e2e::scenario(shell, plan, lines)),
                 _ => ctx.spawn_local(shell_scenario(shell, plan, frames, lines)),
             };
         })),
@@ -1112,6 +1123,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
     }
     let display = gdk::Display::default().map(|d| d.type_().name().to_owned());
     say(&lines, "display", display.unwrap_or_default());
+    hermitty_core::trace::finish();
     match outcome.failure {
         Some(e) => Err(e),
         None => Ok(lines.take()),

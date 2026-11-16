@@ -33,6 +33,10 @@ glow.workspace = true
 gtk4.workspace = true
 hermitty-render-gl = { version = "0.0.0", path = "../../crates/render-gl" }
 libloading.workspace = true
+# The plugin end-to-end smoke scenario installs the GUI's host factory
+# (the GUI binary links the host anyway; ADR 0127, `just plugin-guards`
+# allows this crate).
+hermitty-plugin-host = { version = "0.0.0", path = "../../crates/plugin-host" }
 
 [lints]
 workspace = true
