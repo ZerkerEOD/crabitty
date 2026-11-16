@@ -1,0 +1,1899 @@
+//! The host thread (spec 3.1, 4.1, 4.2, 4.7, 4.8, 4.9): the manifest
+//! index, contributions, activation by event and priority band, queueing
+//! while activating, crash policy, idle unload, live enable and disable,
+//! developer-mode reload, timers, event fan-out and the high-risk
+//! indicator. It owns no `Store`: every plugin call runs on that plugin's
+//! worker ([`crate::worker`]).
+//!
+//! The thread sleeps in `recv_timeout` until the next thing it has to do
+//! (a timer, the idle band, a coalesced status update, the indicator
+//! expiring, the command log while someone listens, the index and grants
+//! check every [`STAMP_CHECK`]); with no plugin active it wakes only for
+//! that check.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use hermitty_config::ActionRef;
+use hermitty_core::action::{Category, Entry};
+use hermitty_core::events::{CommandEvent, CommandLog};
+use hermitty_core::layout::{PaneId, WindowId};
+use hermitty_core::plugins::{
+    Contributions, CoreEvent, Invocation, MenuContribution, MenuPlace, OutputSink, PluginRequest,
+    PluginState, PluginSummary, ProfileContribution, StatusSegment, Tone, UiEvent,
+};
+use hermitty_plugin_api::index::{
+    CachedEntry, CachedProfile, FileStamp, IndexEntry, ManifestIndex,
+};
+use hermitty_plugin_api::manifest::{ActivationEvent, MenuLocation, Priority, StatusSide};
+use hermitty_plugin_api::{Capability, Manifest, PluginKind};
+
+use crate::activation::{Failure, Lifecycle};
+use crate::aot::AotCache;
+use crate::bindings::plugin::hermitty::plugin::events::{self as ev, Kinds};
+use crate::caps::GrantSet;
+use crate::ctx::INDICATOR;
+use crate::env::{HostEnv, PluginShared, lock};
+use crate::events::bit;
+use crate::limits::{RateLimiter, STATUS_PER_SECOND};
+use crate::pluginlog::PluginLog;
+use crate::runtime::{Limits, Runtime};
+use crate::worker::{self, Call, PreCache, WorkerEvent, WorkerMsg};
+
+/// Calls queued while a plugin activates (spec 4.2).
+pub const MAX_PENDING: usize = 64;
+/// The `idle` band starts this long after start (spec 4.1: our choice).
+pub const IDLE_BAND_DELAY: Duration = Duration::from_millis(500);
+/// How often the index, grants and development directories are checked.
+pub const STAMP_CHECK: Duration = Duration::from_secs(5);
+/// How often idle plugins are looked for.
+pub const UNLOAD_CHECK: Duration = Duration::from_secs(60);
+/// How often the command log is drained while a plugin listens.
+pub const COMMAND_POLL: Duration = Duration::from_millis(50);
+
+/// A status value from `ui.set-status`, sanitised.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusValue {
+    /// Text.
+    pub text: String,
+    /// Tooltip.
+    pub tooltip: Option<String>,
+    /// Click action.
+    pub action: Option<ActionRef>,
+    /// Tone.
+    pub tone: Tone,
+}
+
+/// Messages to the host thread.
+#[derive(Debug)]
+pub enum HostMsg {
+    /// Run an action.
+    RunAction {
+        /// The action.
+        action: ActionRef,
+        /// Where from.
+        context: Invocation,
+    },
+    /// The user used a plugin's UI.
+    Ui {
+        /// Plugin.
+        plugin: String,
+        /// What.
+        event: UiEvent,
+    },
+    /// Something happened in the terminal.
+    Core(CoreEvent),
+    /// Enable or disable.
+    SetEnabled {
+        /// Plugin.
+        plugin: String,
+        /// On.
+        enabled: bool,
+    },
+    /// "Enable again" / "Restart" after failures.
+    Resume {
+        /// Plugin.
+        plugin: String,
+    },
+    /// Stop everything and end the thread.
+    Shutdown(Sender<()>),
+    /// A worker reports.
+    Worker {
+        /// Plugin.
+        plugin: String,
+        /// Instance generation.
+        generation: u64,
+        /// What.
+        event: WorkerEvent,
+    },
+    /// `ui.set-status`.
+    Status {
+        /// Plugin.
+        plugin: String,
+        /// Item.
+        item: String,
+        /// Window.
+        window: Option<u64>,
+        /// Content.
+        status: Option<StatusValue>,
+    },
+    /// `palette.set-entries`.
+    Palette {
+        /// Plugin.
+        plugin: String,
+        /// Entries.
+        entries: Vec<CachedEntry>,
+    },
+    /// `profiles.set-profiles`.
+    Profiles {
+        /// Plugin.
+        plugin: String,
+        /// Profiles.
+        profiles: Vec<CachedProfile>,
+    },
+    /// `timers.start`.
+    TimerStart {
+        /// Plugin.
+        plugin: String,
+        /// Id.
+        id: u64,
+        /// Delay.
+        delay: Duration,
+        /// Repeat.
+        repeat: bool,
+    },
+    /// The subscription changed.
+    Subscribed {
+        /// Plugin.
+        plugin: String,
+    },
+    /// A high-risk capability was used.
+    HighRisk {
+        /// Plugin.
+        plugin: String,
+    },
+    /// A prompt ended without answer: deliver `cancelled`.
+    Cancelled {
+        /// Plugin.
+        plugin: String,
+        /// Prompt.
+        prompt: u64,
+    },
+    /// The UI thread opened (or failed to open) a pane for a token.
+    PaneOpened {
+        /// Token.
+        token: u64,
+        /// The pane.
+        pane: Option<u64>,
+    },
+    /// Developer mode: reload a plugin now.
+    Reload {
+        /// Plugin.
+        plugin: String,
+    },
+    /// Developer mode: load an unpacked plugin directory.
+    AddDev {
+        /// Directory.
+        dir: PathBuf,
+        /// The plugin id or why not.
+        reply: Sender<Result<String, String>>,
+    },
+    /// Answers `true` when nothing is running or queued, else `false`
+    /// once the first busy plugin finished its calls (tests repeat until
+    /// `true`).
+    Sync(Sender<bool>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlotState {
+    Idle,
+    Activating,
+    Active,
+    Stopping,
+}
+
+/// What to do when a stopping instance has ended.
+#[derive(Debug)]
+enum AfterStop {
+    /// Nothing.
+    Nothing,
+    /// Activate again (revoke, reload) with this reason.
+    Reactivate(String),
+}
+
+struct Slot {
+    entry: IndexEntry,
+    manifest: Arc<Manifest>,
+    grants: Arc<GrantSet>,
+    log: Arc<PluginLog>,
+    lifecycle: Lifecycle,
+    state: SlotState,
+    unavailable: Option<String>,
+    failed: Option<String>,
+    disabled: bool,
+    pending: VecDeque<Call>,
+    worker: Option<Sender<WorkerMsg>>,
+    shared: Option<Arc<PluginShared>>,
+    generation: u64,
+    last_call: Instant,
+    busy: usize,
+    syncs: Vec<Sender<bool>>,
+    status: BTreeMap<(String, Option<u64>), StatusValue>,
+    status_limit: HashMap<String, RateLimiter>,
+    status_pending: HashMap<(String, Option<u64>), (Option<StatusValue>, Instant)>,
+    high_risk_until: Option<Instant>,
+    after_stop: AfterStop,
+    saved_state: Option<Vec<u8>>,
+    dev: Option<(PathBuf, FileStamp, FileStamp)>,
+    timers_in_flight: Vec<u64>,
+}
+
+impl Slot {
+    fn new(entry: IndexEntry, stored: &[Capability]) -> Self {
+        let manifest = Arc::new(entry.manifest.clone());
+        let grants = Arc::new(GrantSet::compute(&manifest, entry.trust, stored));
+        Self {
+            manifest,
+            grants,
+            log: Arc::new(PluginLog::default()),
+            lifecycle: Lifecycle::default(),
+            state: SlotState::Idle,
+            unavailable: None,
+            failed: None,
+            disabled: !entry.enabled,
+            pending: VecDeque::new(),
+            worker: None,
+            shared: None,
+            generation: 0,
+            last_call: Instant::now(),
+            busy: 0,
+            syncs: Vec::new(),
+            status: BTreeMap::new(),
+            status_limit: HashMap::new(),
+            status_pending: HashMap::new(),
+            high_risk_until: None,
+            after_stop: AfterStop::Nothing,
+            saved_state: None,
+            dev: None,
+            timers_in_flight: Vec::new(),
+            entry,
+        }
+    }
+
+    fn id(&self) -> &str {
+        self.manifest.id.as_str()
+    }
+
+    fn summary_state(&self) -> PluginState {
+        if self.disabled {
+            return PluginState::Disabled;
+        }
+        if let Some(u) = &self.unavailable {
+            return PluginState::Unavailable(u.clone());
+        }
+        match self.state {
+            SlotState::Activating => PluginState::Activating,
+            SlotState::Active => PluginState::Active,
+            SlotState::Idle | SlotState::Stopping => match &self.failed {
+                Some(f) => PluginState::Failed(f.clone()),
+                None => PluginState::Idle,
+            },
+        }
+    }
+
+    fn usable(&self) -> bool {
+        !self.disabled && self.unavailable.is_none()
+    }
+}
+
+struct TimerEntry {
+    plugin: String,
+    id: u64,
+    period: Option<Duration>,
+}
+
+/// Fans one pane's completed output lines out to the plugins subscribed
+/// to them (the core accepts one sink per pane).
+struct OutputMux {
+    subs: Mutex<Vec<Arc<PluginShared>>>,
+}
+
+impl OutputSink for OutputMux {
+    fn lines(&self, pane: PaneId, lines: &[String]) {
+        let subs = lock(&self.subs).clone();
+        let kind = bit(Kinds::OUTPUT);
+        for s in subs {
+            if lock(&s.subscription).wants(kind, Some(pane.0)) {
+                s.push_event(
+                    ev::Event::Output(ev::OutputLines {
+                        pane: pane.0,
+                        lines: lines.iter().map(|l| crate::events::clip_line(l)).collect(),
+                    }),
+                    kind,
+                );
+            }
+        }
+    }
+}
+
+/// Configuration of the host thread.
+pub struct LoopConfig {
+    /// Environment.
+    pub env: Arc<HostEnv>,
+    /// `[plugins]`.
+    pub config: hermitty_config::model::Plugins,
+    /// The command log (audit seam).
+    pub commands: Arc<CommandLog>,
+    /// Published contributions.
+    pub contributions: Arc<Mutex<Arc<Contributions>>>,
+    /// Plugin logs, for the plugin page.
+    pub logs: Arc<Mutex<HashMap<String, Arc<PluginLog>>>>,
+}
+
+/// The host thread's state.
+pub struct HostLoop {
+    env: Arc<HostEnv>,
+    config: hermitty_config::model::Plugins,
+    commands: Arc<CommandLog>,
+    contributions: Arc<Mutex<Arc<Contributions>>>,
+    logs: Arc<Mutex<HashMap<String, Arc<PluginLog>>>>,
+    generation: u64,
+    slots: Vec<Slot>,
+    runtime: Option<Runtime>,
+    pre: PreCache,
+    aot: AotCache,
+    dirty: bool,
+    index_dirty: bool,
+    timers: BTreeMap<(Instant, u64), TimerEntry>,
+    timer_seq: u64,
+    idle_band_at: Option<Instant>,
+    next_unload_check: Instant,
+    next_stamp_check: Instant,
+    index_stamp: FileStamp,
+    grants_stamp: FileStamp,
+    muxes: HashMap<u64, Arc<OutputMux>>,
+    commands_attached: bool,
+    next_command_poll: Instant,
+    shutting_down: Option<Sender<()>>,
+}
+
+fn stored_grants(env: &HostEnv, id: &hermitty_plugin_api::PluginId) -> Vec<Capability> {
+    let path = env.layout.state.join("plugins").join("grants.toml");
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| toml::from_str::<hermitty_plugin_package::grants::Grants>(&t).ok())
+        .map(|g| g.of(id))
+        .unwrap_or_default()
+}
+
+fn grants_file(env: &HostEnv) -> PathBuf {
+    env.layout.state.join("plugins").join("grants.toml")
+}
+
+impl HostLoop {
+    /// Reads the index and prepares the slots (on the host thread).
+    pub fn new(cfg: LoopConfig) -> Self {
+        let (index, rebuilt) = crate::indexio::load_or_rebuild(&cfg.env.layout);
+        hermitty_core::trace::mark_once("plugin_index_loaded");
+        let aot = AotCache::new(cfg.env.layout.aot_dir());
+        let mut me = Self {
+            env: cfg.env.clone(),
+            config: cfg.config,
+            commands: cfg.commands,
+            contributions: cfg.contributions,
+            logs: cfg.logs,
+            generation: 0,
+            slots: Vec::new(),
+            runtime: None,
+            pre: PreCache::default(),
+            aot,
+            dirty: true,
+            index_dirty: rebuilt,
+            timers: BTreeMap::new(),
+            timer_seq: 0,
+            idle_band_at: None,
+            next_unload_check: Instant::now() + UNLOAD_CHECK,
+            next_stamp_check: Instant::now() + STAMP_CHECK,
+            index_stamp: FileStamp::of(&cfg.env.layout.index_file()).unwrap_or_default(),
+            grants_stamp: FileStamp::of(&grants_file(&cfg.env)).unwrap_or_default(),
+            muxes: HashMap::new(),
+            commands_attached: false,
+            next_command_poll: Instant::now(),
+            shutting_down: None,
+        };
+        me.load_index(index);
+        me
+    }
+
+    fn load_index(&mut self, index: ManifestIndex) {
+        for e in index.entries {
+            self.add_entry(e);
+        }
+        self.check_availability();
+    }
+
+    fn add_entry(&mut self, e: IndexEntry) {
+        let id = e.manifest.id.clone();
+        let stored = stored_grants(&self.env, &id);
+        let mut slot = Slot::new(e, &stored);
+        if self.config.disabled.iter().any(|d| d == id.as_str()) {
+            slot.disabled = true;
+        }
+        lock(&self.logs).insert(id.to_string(), slot.log.clone());
+        self.slots.retain(|s| s.id() != id.as_str());
+        self.slots.push(slot);
+    }
+
+    /// API ranges, trust policy, tiers and load order (spec 4.4, 5.3,
+    /// 7.3).
+    fn check_availability(&mut self) {
+        let host_api = hermitty_plugin_api::version::host_api();
+        for s in &mut self.slots {
+            s.unavailable = None;
+            if !s.manifest.api.accepts(&host_api) {
+                s.unavailable = Some(format!("needs plugin API {}", s.manifest.api));
+            } else if s.entry.trust.is_untrusted() && !self.config.allow_untrusted {
+                s.unavailable = Some("untrusted plugins are switched off".into());
+            } else if s.manifest.kind == PluginKind::Service {
+                s.unavailable =
+                    Some("service plugins are started by the service supervisor".into());
+            } else if s.manifest.priority == Priority::Critical
+                && s.entry.trust != hermitty_plugin_api::TrustLevel::Bundled
+            {
+                s.unavailable = Some("only bundled plugins may use the critical band".into());
+            }
+        }
+        let enabled: Vec<&Manifest> = self
+            .slots
+            .iter()
+            .filter(|s| !s.disabled && s.unavailable.is_none())
+            .map(|s| s.manifest.as_ref())
+            .collect();
+        let (order, problems) = crate::order::load_order(&enabled);
+        let mut reasons: HashMap<String, String> = HashMap::new();
+        for p in problems {
+            match p {
+                crate::order::OrderProblem::Missing { plugin, needs } => {
+                    reasons.insert(plugin, format!("needs {needs}, which is not installed"));
+                }
+                crate::order::OrderProblem::Version {
+                    plugin,
+                    needs,
+                    range,
+                    found,
+                } => {
+                    reasons.insert(plugin, format!("needs {needs} {range}, found {found}"));
+                }
+                crate::order::OrderProblem::Cycle(ids) => {
+                    for i in &ids {
+                        reasons.insert(i.clone(), format!("dependency cycle: {}", ids.join(", ")));
+                    }
+                }
+            }
+        }
+        for s in &mut self.slots {
+            if s.unavailable.is_none() && !s.disabled && !order.iter().any(|o| o == s.id()) {
+                s.unavailable = Some(
+                    reasons
+                        .remove(s.id())
+                        .unwrap_or_else(|| "a plugin it needs cannot load".into()),
+                );
+            }
+        }
+        // Keep the slots in load order (unloadable ones last, by id).
+        self.slots.sort_by_key(|s| {
+            (
+                order.iter().position(|o| o == s.id()).unwrap_or(usize::MAX),
+                s.id().to_owned(),
+            )
+        });
+        self.dirty = true;
+    }
+
+    fn slot(&mut self, id: &str) -> Option<&mut Slot> {
+        self.slots.iter_mut().find(|s| s.id() == id)
+    }
+
+    fn slot_idx(&self, id: &str) -> Option<usize> {
+        self.slots.iter().position(|s| s.id() == id)
+    }
+
+    /// Start: publish stubs, activate `onStartupFinished` plugins of the
+    /// first bands, schedule the idle band.
+    pub fn start(&mut self) {
+        self.publish();
+        let mut idle_band = false;
+        let ids: Vec<(String, Priority, bool)> = self
+            .slots
+            .iter()
+            .map(|s| {
+                (
+                    s.id().to_owned(),
+                    s.manifest.priority,
+                    s.usable()
+                        && s.manifest
+                            .activation
+                            .contains(&ActivationEvent::StartupFinished),
+                )
+            })
+            .collect();
+        for (id, prio, startup) in ids {
+            if !startup {
+                continue;
+            }
+            match prio {
+                Priority::Critical | Priority::PostFirstFrame => {
+                    self.activate(&id, "onStartupFinished".into(), None);
+                }
+                Priority::Idle => idle_band = true,
+                Priority::OnDemand => {}
+            }
+        }
+        if idle_band {
+            self.idle_band_at = Some(Instant::now() + IDLE_BAND_DELAY);
+        }
+        // Freshness check after publication (spec 4.1 item 3).
+        let mut index = self.current_index();
+        if crate::indexio::refresh(&mut index) {
+            self.reconcile(index);
+            self.index_dirty = true;
+        }
+        self.flush_dirty();
+    }
+
+    fn current_index(&self) -> ManifestIndex {
+        ManifestIndex {
+            api_version: hermitty_plugin_api::API_VERSION.into(),
+            entries: self
+                .slots
+                .iter()
+                .filter(|s| s.dev.is_none())
+                .map(|s| s.entry.clone())
+                .collect(),
+        }
+    }
+
+    /// Applies a changed index: new entries added, removed ones
+    /// deactivated and dropped, changed ones replaced (deactivated first).
+    fn reconcile(&mut self, index: ManifestIndex) {
+        let ids: Vec<String> = self
+            .slots
+            .iter()
+            .filter(|s| s.dev.is_none())
+            .map(|s| s.id().to_owned())
+            .collect();
+        for id in &ids {
+            if !index.entries.iter().any(|e| e.manifest.id.as_str() == id) {
+                self.deactivate(id, AfterStop::Nothing);
+                self.teardown(id);
+                self.slots.retain(|s| s.id() != id);
+                lock(&self.logs).remove(id);
+            }
+        }
+        for e in index.entries {
+            let id = e.manifest.id.to_string();
+            match self.slot_idx(&id) {
+                None => self.add_entry(e),
+                Some(i) => {
+                    let s = &self.slots[i];
+                    if s.entry.manifest != e.manifest
+                        || s.entry.entry_sha256 != e.entry_sha256
+                        || s.entry.trust != e.trust
+                    {
+                        self.deactivate(&id, AfterStop::Nothing);
+                        // Close its UI now: the old instance's report will
+                        // carry the old generation and be ignored.
+                        self.teardown(&id);
+                        let log = self.slots[i].log.clone();
+                        let disabled = self.slots[i].disabled;
+                        let stored = stored_grants(&self.env, &e.manifest.id);
+                        let mut fresh = Slot::new(e, &stored);
+                        fresh.log = log;
+                        fresh.disabled = disabled;
+                        // The old instance's report arrives for the old
+                        // generation and is ignored.
+                        fresh.generation = self.slots[i].generation + 1;
+                        self.slots[i] = fresh;
+                    }
+                }
+            }
+        }
+        self.check_availability();
+    }
+
+    fn ensure_runtime(&mut self) -> Result<(), String> {
+        if self.runtime.is_none() {
+            self.runtime = Some(Runtime::new().map_err(|e| e.to_string())?);
+        }
+        Ok(())
+    }
+
+    /// Activates a plugin (instance on a new worker).
+    fn activate(&mut self, id: &str, reason: String, restored: Option<Vec<u8>>) {
+        let Some(i) = self.slot_idx(id) else { return };
+        {
+            let s = &self.slots[i];
+            if !s.usable() || s.state != SlotState::Idle {
+                return;
+            }
+            if s.lifecycle.suspended {
+                return;
+            }
+        }
+        if let Err(e) = self.ensure_runtime() {
+            let s = &mut self.slots[i];
+            s.log.host(&e);
+            self.env.requests.push(PluginRequest::Problem {
+                plugin: id.to_owned(),
+                message: format!("could not start: {e}"),
+            });
+            return;
+        }
+        let rt = self.runtime.as_ref().expect("runtime");
+        let linker = match rt.linker() {
+            Ok(l) => l,
+            Err(e) => {
+                self.env.requests.push(PluginRequest::Problem {
+                    plugin: id.to_owned(),
+                    message: format!("could not start: {e}"),
+                });
+                return;
+            }
+        };
+        let engine = rt.engine().clone();
+        let ticker = rt.ticker().clone();
+        let s = &mut self.slots[i];
+        let limits = Limits::from_config(&self.config, &s.manifest.limits);
+        let shared = Arc::new(PluginShared::new(
+            s.manifest.clone(),
+            s.entry.trust,
+            s.grants.clone(),
+            s.log.clone(),
+            limits,
+            self.env.clone(),
+        ));
+        let (tx, rx) = worker::channel();
+        *lock(&shared.worker) = Some(tx.clone());
+        s.generation += 1;
+        let Some(component) = crate::indexio::entry_file(&s.entry.dir, &s.manifest) else {
+            s.unavailable = Some("no component entry".into());
+            self.dirty = true;
+            return;
+        };
+        let spec = worker::Spec {
+            shared: shared.clone(),
+            engine,
+            linker,
+            ticker,
+            component,
+            sha256: s.entry.entry_sha256,
+            aot: self.aot.clone(),
+            compiler: self.env.services.compiler.clone(),
+            pre: self.pre.clone(),
+            reason,
+            restored,
+            generation: s.generation,
+        };
+        if let Err(e) = worker::spawn(spec, rx) {
+            s.log.host(&format!("cannot start a worker thread: {e}"));
+            return;
+        }
+        s.shared = Some(shared);
+        s.worker = Some(tx);
+        s.state = SlotState::Activating;
+        s.failed = None;
+        s.last_call = Instant::now();
+        self.dirty = true;
+    }
+
+    /// Asks an active instance to end.
+    fn deactivate(&mut self, id: &str, after: AfterStop) {
+        let Some(s) = self.slot(id) else { return };
+        match s.state {
+            SlotState::Active | SlotState::Activating => {
+                if let Some(w) = &s.worker {
+                    let _ = w.send(WorkerMsg::Stop { save_state: false });
+                }
+                s.state = SlotState::Stopping;
+                s.after_stop = after;
+                s.pending.clear();
+            }
+            SlotState::Stopping => s.after_stop = after,
+            SlotState::Idle => {
+                if let AfterStop::Reactivate(r) = after {
+                    let restored = s.saved_state.take();
+                    let id = id.to_owned();
+                    self.activate(&id, r, restored);
+                }
+            }
+        }
+    }
+
+    /// Closes what an instance left open (panels, prompts, timers,
+    /// subscriptions) and forgets the instance.
+    fn teardown(&mut self, id: &str) {
+        let Some(i) = self.slot_idx(id) else { return };
+        let s = &mut self.slots[i];
+        s.worker = None;
+        s.busy = 0;
+        s.timers_in_flight.clear();
+        if let Some(sh) = s.shared.take() {
+            *lock(&sh.worker) = None;
+            for p in lock(&sh.panels).drain() {
+                self.env.requests.push(PluginRequest::ClosePanel {
+                    plugin: id.to_owned(),
+                    panel: p,
+                });
+            }
+            for (p, _) in lock(&sh.prompts).drain() {
+                self.env.requests.push(PluginRequest::ClosePrompt {
+                    plugin: id.to_owned(),
+                    prompt: p,
+                });
+            }
+            for (_, tx) in lock(&sh.pending_confirms).drain() {
+                let _ = tx.send(false);
+            }
+            lock(&sh.timers).clear();
+            *lock(&sh.subscription) = Default::default();
+            lock(&sh.events).clear();
+        }
+        let syncs = std::mem::take(&mut s.syncs);
+        for t in syncs {
+            let _ = t.send(false);
+        }
+        self.timers.retain(|_, t| t.plugin != id);
+        self.update_subscriptions();
+        self.dirty = true;
+    }
+
+    fn handle_failure(&mut self, id: &str, failure: Failure) {
+        let Some(i) = self.slot_idx(id) else { return };
+        let suspended = {
+            let s = &mut self.slots[i];
+            s.log.host(&failure.message());
+            let susp = s.lifecycle.record_failure(Instant::now());
+            s.state = SlotState::Idle;
+            s.failed = Some(failure.message());
+            if susp {
+                s.failed = Some(format!(
+                    "{} (stopped {} times in {} minutes; suspended for this session)",
+                    failure.message(),
+                    crate::activation::MAX_CRASHES,
+                    crate::activation::CRASH_WINDOW.as_secs() / 60
+                ));
+            }
+            s.pending.clear();
+            susp
+        };
+        let message = self.slots[i].failed.clone().unwrap_or_default();
+        let _ = suspended;
+        self.teardown(id);
+        self.env.requests.push(PluginRequest::Problem {
+            plugin: id.to_owned(),
+            message,
+        });
+    }
+
+    /// Sends or queues a call (activating the plugin when idle).
+    fn call(&mut self, id: &str, call: Call, reason: Option<String>) {
+        let Some(i) = self.slot_idx(id) else { return };
+        let s = &mut self.slots[i];
+        if !s.usable() {
+            return;
+        }
+        if s.lifecycle.suspended {
+            self.env.requests.push(PluginRequest::Problem {
+                plugin: id.to_owned(),
+                message: "is suspended after repeated failures; enable it again on the plugin page"
+                    .into(),
+            });
+            return;
+        }
+        match s.state {
+            SlotState::Active => {
+                if let Some(w) = &s.worker {
+                    s.busy += 1;
+                    s.last_call = Instant::now();
+                    let _ = w.send(WorkerMsg::Call(call));
+                }
+            }
+            // Timer ticks and UI answers belong to an instance; with none
+            // running there is nothing to deliver them to.
+            SlotState::Idle | SlotState::Stopping if reason.is_none() => {}
+            SlotState::Activating | SlotState::Stopping | SlotState::Idle => {
+                if s.pending.len() >= MAX_PENDING {
+                    self.env.requests.push(PluginRequest::Problem {
+                        plugin: id.to_owned(),
+                        message: "is still starting; the request was refused".into(),
+                    });
+                    return;
+                }
+                s.pending.push_back(call);
+                if s.state == SlotState::Idle
+                    && let Some(r) = reason
+                {
+                    self.activate(id, r, None);
+                } else if s.state == SlotState::Stopping {
+                    s.after_stop =
+                        AfterStop::Reactivate(reason.unwrap_or_else(|| "onCommand".into()));
+                }
+            }
+        }
+    }
+
+    fn run_action(&mut self, action: ActionRef, context: Invocation) {
+        let Some((plugin, name)) = hermitty_plugin_api::id::split_action(action.id()) else {
+            return;
+        };
+        let id = plugin.as_str().to_owned();
+        let Some(i) = self.slot_idx(&id) else { return };
+        let s = &self.slots[i];
+        let Some(decl) = s.manifest.action(name.as_str()) else {
+            self.env.requests.push(PluginRequest::Problem {
+                plugin: id,
+                message: format!("has no action {:?}", name.as_str()),
+            });
+            return;
+        };
+        use hermitty_plugin_api::manifest::ArgumentKind;
+        let arg = action.arg().map(str::to_owned);
+        match (decl.argument, &arg) {
+            (ArgumentKind::None, Some(_)) | (ArgumentKind::Required, None) => {
+                self.env.requests.push(PluginRequest::Problem {
+                    plugin: id,
+                    message: format!("{}: wrong argument", name.as_str()),
+                });
+                return;
+            }
+            _ => {}
+        }
+        let reason = format!("onCommand:{}", name.as_str());
+        self.call(
+            &id,
+            Call::Action {
+                name: name.as_str().to_owned(),
+                argument: arg,
+                context,
+            },
+            Some(reason),
+        );
+    }
+
+    fn ui(&mut self, plugin: &str, event: UiEvent) {
+        let Some(i) = self.slot_idx(plugin) else {
+            return;
+        };
+        let Some(sh) = self.slots[i].shared.clone() else {
+            return;
+        };
+        // First-use answers go to the waiting host call.
+        if let UiEvent::Confirmed(p, yes) = &event
+            && let Some(tx) = lock(&sh.pending_confirms).remove(p)
+        {
+            let _ = tx.send(*yes);
+            return;
+        }
+        if let UiEvent::Cancelled(p) = &event
+            && let Some(tx) = lock(&sh.pending_confirms).remove(p)
+        {
+            let _ = tx.send(false);
+            return;
+        }
+        let mut handle = None;
+        match &event {
+            UiEvent::Confirmed(p, _)
+            | UiEvent::Text(p, _)
+            | UiEvent::Picked(p, _)
+            | UiEvent::Cancelled(p) => {
+                if lock(&sh.prompts).remove(p).is_none() {
+                    return;
+                }
+            }
+            UiEvent::FileChosen(p, path) => {
+                if lock(&sh.prompts).remove(p).is_none() {
+                    return;
+                }
+                let h = self.env.next_id();
+                lock(&sh.files).insert(h, path.clone());
+                handle = Some(h);
+            }
+            UiEvent::PanelClosed(panel) => {
+                if !lock(&sh.panels).remove(panel) {
+                    return;
+                }
+            }
+            UiEvent::Button { panel, .. }
+            | UiEvent::Row { panel, .. }
+            | UiEvent::Submitted { panel, .. } => {
+                if !lock(&sh.panels).contains(panel) {
+                    return;
+                }
+            }
+        }
+        self.call(plugin, Call::Ui(event, handle), None);
+    }
+
+    fn core_event(&mut self, event: CoreEvent) {
+        if let CoreEvent::UriOpened(uri) = &event {
+            let scheme = uri.split(':').next().unwrap_or("").to_ascii_lowercase();
+            let ids: Vec<String> = self
+                .slots
+                .iter()
+                .filter(|s| {
+                    s.usable()
+                        && s.state == SlotState::Idle
+                        && s.manifest
+                            .activation
+                            .contains(&ActivationEvent::Uri(scheme.clone()))
+                })
+                .map(|s| s.id().to_owned())
+                .collect();
+            for id in ids {
+                self.activate(&id, format!("onUri:{scheme}"), None);
+            }
+            return;
+        }
+        if let CoreEvent::PaneClosed(p) = &event {
+            for s in &self.slots {
+                if let Some(sh) = &s.shared {
+                    lock(&sh.owned_panes).remove(&p.0);
+                }
+            }
+            if self.muxes.remove(&p.0).is_some() {
+                self.env.panes.subscribe_output(*p, None);
+            }
+        }
+        let Some((kind, pane)) = crate::events::kind_of(&event) else {
+            return;
+        };
+        // onEvent activation.
+        let trigger = match kind {
+            k if k == Kinds::PANES => Some("panes"),
+            k if k == Kinds::BELL => Some("bell"),
+            _ => None,
+        };
+        if let Some(t) = trigger {
+            let ids: Vec<String> = self
+                .slots
+                .iter()
+                .filter(|s| {
+                    s.usable()
+                        && s.state == SlotState::Idle
+                        && s.manifest
+                            .activation
+                            .contains(&ActivationEvent::Event(t.into()))
+                })
+                .map(|s| s.id().to_owned())
+                .collect();
+            for id in ids {
+                self.activate(&id, format!("onEvent:{t}"), None);
+            }
+        }
+        let kbit = bit(kind);
+        let snapshot = if matches!(event, CoreEvent::PaneOpened { .. }) {
+            self.env.panes.panes()
+        } else {
+            Vec::new()
+        };
+        for s in &self.slots {
+            let Some(sh) = &s.shared else { continue };
+            if !lock(&sh.subscription).wants(kbit, pane) {
+                continue;
+            }
+            let e = match &event {
+                CoreEvent::PaneOpened { window, tab, pane } => {
+                    let own = lock(&sh.owned_panes).contains(&pane.0);
+                    let info = snapshot
+                        .iter()
+                        .find(|p| p.pane == *pane)
+                        .cloned()
+                        .map(|p| crate::ctx::pane_info(p, own))
+                        .unwrap_or(
+                            crate::bindings::plugin::hermitty::plugin::terminal::PaneInfo {
+                                id: pane.0,
+                                tab: tab.0,
+                                window: window.0,
+                                title: String::new(),
+                                cwd: None,
+                                foreground: None,
+                                profile: None,
+                                rows: 0,
+                                cols: 0,
+                                focused: false,
+                                integrated: false,
+                                opened_by_caller: own,
+                            },
+                        );
+                    ev::Event::PaneOpened(info)
+                }
+                CoreEvent::PaneClosed(p) => ev::Event::PaneClosed(p.0),
+                CoreEvent::PaneFocused(p) => ev::Event::PaneFocused(p.0),
+                CoreEvent::TitleChanged(p, t) => ev::Event::TitleChanged((p.0, t.clone())),
+                CoreEvent::CwdChanged(p, c) => ev::Event::CwdChanged((p.0, c.clone())),
+                CoreEvent::Bell(p) => ev::Event::Bell(p.0),
+                CoreEvent::ConfigReloaded => ev::Event::SettingsChanged,
+                CoreEvent::Appearance(d) => ev::Event::AppearanceChanged(*d),
+                CoreEvent::UriOpened(_) => continue,
+            };
+            sh.push_event(e, kbit);
+        }
+        if matches!(event, CoreEvent::PaneOpened { .. }) {
+            self.update_subscriptions();
+        }
+    }
+
+    /// Output subscriptions per pane and the command log attachment.
+    fn update_subscriptions(&mut self) {
+        let out = bit(Kinds::OUTPUT);
+        let cmd = bit(Kinds::COMMANDS);
+        let subscribers: Vec<Arc<PluginShared>> =
+            self.slots.iter().filter_map(|s| s.shared.clone()).collect();
+        let wants_output: Vec<&Arc<PluginShared>> = subscribers
+            .iter()
+            .filter(|s| lock(&s.subscription).kinds & out != 0)
+            .collect();
+        let panes: Vec<u64> = if wants_output.is_empty() {
+            Vec::new()
+        } else {
+            self.env.panes.panes().iter().map(|p| p.pane.0).collect()
+        };
+        let mut keep = Vec::new();
+        for p in panes {
+            let subs: Vec<Arc<PluginShared>> = wants_output
+                .iter()
+                .filter(|s| lock(&s.subscription).wants(out, Some(p)))
+                .map(|s| (*s).clone())
+                .collect();
+            if subs.is_empty() {
+                continue;
+            }
+            keep.push(p);
+            match self.muxes.get(&p) {
+                Some(m) => *lock(&m.subs) = subs,
+                None => {
+                    let m = Arc::new(OutputMux {
+                        subs: Mutex::new(subs),
+                    });
+                    self.env
+                        .panes
+                        .subscribe_output(PaneId(p), Some(m.clone() as Arc<dyn OutputSink>));
+                    self.muxes.insert(p, m);
+                }
+            }
+        }
+        let gone: Vec<u64> = self
+            .muxes
+            .keys()
+            .filter(|p| !keep.contains(p))
+            .copied()
+            .collect();
+        for p in gone {
+            self.muxes.remove(&p);
+            self.env.panes.subscribe_output(PaneId(p), None);
+        }
+        let attach = subscribers
+            .iter()
+            .any(|s| lock(&s.subscription).kinds & cmd != 0);
+        if attach != self.commands_attached {
+            if attach {
+                self.commands.attach();
+                self.next_command_poll = Instant::now();
+            } else {
+                // A gap is recorded from now on (spec 9.5).
+                self.commands.detach();
+            }
+            self.commands_attached = attach;
+        }
+    }
+
+    fn poll_commands(&mut self) {
+        if !self.commands_attached {
+            return;
+        }
+        let events = self.commands.drain();
+        if events.is_empty() {
+            return;
+        }
+        let cmd = bit(Kinds::COMMANDS);
+        for s in &self.slots {
+            let Some(sh) = &s.shared else { continue };
+            for e in &events {
+                match e {
+                    CommandEvent::Gap { missed } => lock(&sh.events).add_lost(*missed, cmd),
+                    CommandEvent::Finished(r) => {
+                        if !lock(&sh.subscription).wants(cmd, Some(r.pane.0)) {
+                            continue;
+                        }
+                        let ms = |t: SystemTime| {
+                            t.duration_since(SystemTime::UNIX_EPOCH)
+                                .map_or(0, |d| d.as_millis() as u64)
+                        };
+                        let started = r.output_started.map(|s| {
+                            ms(r.finished_at
+                                .checked_sub(r.finished.saturating_duration_since(s))
+                                .unwrap_or(r.finished_at))
+                        });
+                        sh.push_event(
+                            ev::Event::CommandFinished(ev::Command {
+                                pane: r.pane.0,
+                                tab: r.tab.0,
+                                window: r.window.0,
+                                command_line: None,
+                                cwd: r.cwd.clone(),
+                                exit_code: r.exit_code,
+                                started,
+                                finished: ms(r.finished_at),
+                                duration_ms: r.duration.map(|d| d.as_millis() as u64),
+                            }),
+                            cmd,
+                        );
+                    }
+                }
+            }
+            sh.nudge();
+        }
+    }
+
+    fn set_enabled(&mut self, id: &str, enabled: bool) {
+        let Some(i) = self.slot_idx(id) else { return };
+        if self.slots[i].disabled == !enabled {
+            return;
+        }
+        self.slots[i].disabled = !enabled;
+        self.slots[i].entry.enabled = enabled;
+        self.index_dirty = true;
+        if enabled {
+            self.check_availability();
+            let s = self.slot(id).expect("slot");
+            if s.usable()
+                && s.manifest
+                    .activation
+                    .contains(&ActivationEvent::StartupFinished)
+            {
+                self.activate(id, "onStartupFinished".into(), None);
+            }
+        } else {
+            self.deactivate(id, AfterStop::Nothing);
+            // Close its UI at once, without waiting for `deactivate`.
+            if let Some(sh) = self.slots[i].shared.clone() {
+                for p in lock(&sh.panels).drain() {
+                    self.env.requests.push(PluginRequest::ClosePanel {
+                        plugin: id.to_owned(),
+                        panel: p,
+                    });
+                }
+                for (p, _) in lock(&sh.prompts).drain() {
+                    self.env.requests.push(PluginRequest::ClosePrompt {
+                        plugin: id.to_owned(),
+                        prompt: p,
+                    });
+                }
+                lock(&sh.timers).clear();
+                *lock(&sh.subscription) = Default::default();
+            }
+            self.slots[i].status.clear();
+            self.timers.retain(|_, t| t.plugin != id);
+            self.update_subscriptions();
+            self.check_availability();
+        }
+        self.dirty = true;
+    }
+
+    fn worker_event(&mut self, id: &str, generation: u64, event: WorkerEvent) {
+        let Some(i) = self.slot_idx(id) else { return };
+        if self.slots[i].generation != generation {
+            return;
+        }
+        match event {
+            WorkerEvent::Activated { us } => {
+                hermitty_core::trace::mark_with(
+                    "plugin_activated",
+                    &[
+                        hermitty_core::trace::Field::Int("us", us as i64),
+                        hermitty_core::trace::Field::Int("ms", (us / 1000) as i64),
+                    ],
+                );
+                let s = &mut self.slots[i];
+                s.log.host(&format!("activated in {us} µs"));
+                if s.state == SlotState::Stopping {
+                    return;
+                }
+                s.state = SlotState::Active;
+                s.lifecycle.last_used = Some(Instant::now());
+                let pending: Vec<Call> = s.pending.drain(..).collect();
+                for c in pending {
+                    if let Some(w) = &s.worker {
+                        s.busy += 1;
+                        let _ = w.send(WorkerMsg::Call(c));
+                    }
+                }
+                if s.busy == 0 {
+                    for t in std::mem::take(&mut s.syncs) {
+                        let _ = t.send(false);
+                    }
+                }
+                self.dirty = true;
+            }
+            WorkerEvent::Failed(f) => {
+                let stopping = self.slots[i].state == SlotState::Stopping;
+                if stopping {
+                    // It was going away anyway.
+                    self.slots[i].state = SlotState::Idle;
+                    self.teardown(id);
+                    self.after_stop(id);
+                } else {
+                    self.handle_failure(id, f);
+                }
+            }
+            WorkerEvent::Done { call, error } => {
+                let s = &mut self.slots[i];
+                s.busy = s.busy.saturating_sub(1);
+                s.last_call = Instant::now();
+                if let Call::Timer(t) = &call {
+                    s.timers_in_flight.retain(|x| x != t);
+                }
+                if let (Some(e), Call::Action { name, .. }) = (error, &call) {
+                    s.log.host(&format!("{name} failed: {e}"));
+                    self.env.requests.push(PluginRequest::Problem {
+                        plugin: id.to_owned(),
+                        message: format!("{name}: {e}"),
+                    });
+                }
+                let s = &mut self.slots[i];
+                if s.busy == 0 {
+                    for t in std::mem::take(&mut s.syncs) {
+                        let _ = t.send(false);
+                    }
+                }
+            }
+            WorkerEvent::Stopped(state) => {
+                self.slots[i].state = SlotState::Idle;
+                self.slots[i].saved_state = state;
+                self.teardown(id);
+                self.after_stop(id);
+            }
+        }
+    }
+
+    fn after_stop(&mut self, id: &str) {
+        let Some(i) = self.slot_idx(id) else { return };
+        let after = std::mem::replace(&mut self.slots[i].after_stop, AfterStop::Nothing);
+        match after {
+            AfterStop::Nothing => {
+                if !self.slots[i].pending.is_empty() {
+                    self.activate(id, "onCommand".into(), None);
+                }
+            }
+            AfterStop::Reactivate(reason) => {
+                let restored = self.slots[i].saved_state.take();
+                self.activate(id, reason, restored);
+            }
+        }
+        if let Some(t) = &self.shutting_down
+            && self
+                .slots
+                .iter()
+                .all(|s| matches!(s.state, SlotState::Idle))
+        {
+            let _ = t.send(());
+        }
+    }
+
+    fn status(&mut self, id: &str, item: String, window: Option<u64>, status: Option<StatusValue>) {
+        let now = Instant::now();
+        let Some(s) = self.slot(id) else { return };
+        let lim = s
+            .status_limit
+            .entry(item.clone())
+            .or_insert_with(|| RateLimiter::new(STATUS_PER_SECOND));
+        if lim.allow_at(now) {
+            s.status_pending.remove(&(item.clone(), window));
+            match status {
+                Some(v) => {
+                    s.status.insert((item, window), v);
+                }
+                None => {
+                    s.status.remove(&(item, window));
+                }
+            }
+            self.dirty = true;
+        } else {
+            let at = now + lim.wait_at(now);
+            s.status_pending.insert((item, window), (status, at));
+        }
+    }
+
+    fn flush_status(&mut self, now: Instant) {
+        for s in &mut self.slots {
+            let due: Vec<(String, Option<u64>)> = s
+                .status_pending
+                .iter()
+                .filter(|(_, (_, at))| *at <= now)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for k in due {
+                if let Some((v, _)) = s.status_pending.remove(&k) {
+                    if let Some(l) = s.status_limit.get_mut(&k.0) {
+                        let _ = l.allow_at(now);
+                    }
+                    match v {
+                        Some(v) => {
+                            s.status.insert(k, v);
+                        }
+                        None => {
+                            s.status.remove(&k);
+                        }
+                    }
+                    self.dirty = true;
+                }
+            }
+        }
+    }
+
+    fn fire_timers(&mut self, now: Instant) {
+        while let Some((&(at, seq), _)) = self.timers.iter().next() {
+            if at > now {
+                break;
+            }
+            let t = self.timers.remove(&(at, seq)).expect("timer");
+            let Some(i) = self.slot_idx(&t.plugin) else {
+                continue;
+            };
+            let Some(sh) = self.slots[i].shared.clone() else {
+                continue;
+            };
+            if !lock(&sh.timers).contains(&t.id) {
+                continue;
+            }
+            if let Some(p) = t.period {
+                self.timer_seq += 1;
+                self.timers.insert(
+                    (now + p, self.timer_seq),
+                    TimerEntry {
+                        plugin: t.plugin.clone(),
+                        id: t.id,
+                        period: Some(p),
+                    },
+                );
+            } else {
+                lock(&sh.timers).remove(&t.id);
+            }
+            // A slow plugin does not pile up ticks of one timer.
+            if self.slots[i].timers_in_flight.contains(&t.id) {
+                continue;
+            }
+            self.slots[i].timers_in_flight.push(t.id);
+            self.call(&t.plugin, Call::Timer(t.id), None);
+        }
+    }
+
+    fn unload_idle(&mut self, now: Instant) {
+        let idle: Vec<String> = self
+            .slots
+            .iter()
+            .filter(|s| {
+                s.state == SlotState::Active
+                    && s.busy == 0
+                    && now.saturating_duration_since(s.last_call) >= crate::activation::IDLE_UNLOAD
+                    && s.shared.as_ref().is_some_and(|sh| !sh.pinned())
+            })
+            .map(|s| s.id().to_owned())
+            .collect();
+        for id in idle {
+            if let Some(s) = self.slot(&id) {
+                s.log.host("unloaded after 10 minutes without use");
+            }
+            self.deactivate(&id, AfterStop::Nothing);
+        }
+    }
+
+    fn check_stamps(&mut self) {
+        let idx = FileStamp::of(&self.env.layout.index_file()).unwrap_or_default();
+        if idx != self.index_stamp {
+            self.index_stamp = idx;
+            if let Ok(index) = ManifestIndex::read(&self.env.layout.index_file()) {
+                self.reconcile(index);
+            }
+        }
+        let g = FileStamp::of(&grants_file(&self.env)).unwrap_or_default();
+        if g != self.grants_stamp {
+            self.grants_stamp = g;
+            self.reload_grants();
+        }
+        // Developer directories.
+        let dev: Vec<(String, PathBuf, FileStamp, FileStamp)> = self
+            .slots
+            .iter()
+            .filter_map(|s| {
+                s.dev
+                    .as_ref()
+                    .map(|(d, a, b)| (s.id().to_owned(), d.clone(), *a, *b))
+            })
+            .collect();
+        for (id, dir, toml, wasm) in dev {
+            let t = FileStamp::of(&dir.join("plugin.toml")).unwrap_or_default();
+            let w = self
+                .slot(&id)
+                .and_then(|s| crate::indexio::entry_file(&dir, &s.manifest))
+                .and_then(|p| FileStamp::of(&p).ok())
+                .unwrap_or_default();
+            if t != toml || w != wasm {
+                self.reload(&id);
+            }
+        }
+    }
+
+    /// Grants changed on disk (revoke, install consent): recompute; a
+    /// running plugin whose grants changed is deactivated and activated
+    /// again with the new set (spec 7.2).
+    fn reload_grants(&mut self) {
+        let mut restart = Vec::new();
+        for s in &mut self.slots {
+            let stored = stored_grants(&self.env, &s.manifest.id);
+            let fresh = GrantSet::compute(&s.manifest, s.entry.trust, &stored);
+            if fresh.granted() != s.grants.granted() {
+                s.grants = Arc::new(fresh);
+                if matches!(s.state, SlotState::Active | SlotState::Activating) {
+                    restart.push(s.id().to_owned());
+                }
+            }
+        }
+        for id in restart {
+            self.deactivate(&id, AfterStop::Reactivate("onStartupFinished".into()));
+        }
+    }
+
+    /// Developer mode (spec 4.9): `save-state`, deactivate, re-read,
+    /// recompile, activate with the state.
+    fn reload(&mut self, id: &str) {
+        let Some(i) = self.slot_idx(id) else { return };
+        let Some((dir, _, _)) = self.slots[i].dev.clone() else {
+            return;
+        };
+        let entry = match crate::indexio::scan_dir(&dir, hermitty_plugin_api::TrustLevel::Unsigned)
+        {
+            Ok(e) => e,
+            Err(e) => {
+                self.slots[i].log.host(&format!("reload: {e}"));
+                return;
+            }
+        };
+        if entry.manifest.id.as_str() != id {
+            self.slots[i]
+                .log
+                .host("reload: the plugin id changed; add the directory again");
+            return;
+        }
+        let was = self.slots[i].state;
+        let running = matches!(
+            was,
+            SlotState::Active | SlotState::Activating | SlotState::Stopping
+        );
+        if running
+            && was != SlotState::Stopping
+            && let Some(w) = &self.slots[i].worker
+        {
+            let _ = w.send(WorkerMsg::Stop {
+                save_state: was == SlotState::Active,
+            });
+        }
+        let log = self.slots[i].log.clone();
+        let generation = self.slots[i].generation;
+        let stamps = dev_stamps(&dir, &entry.manifest);
+        let mut fresh = Slot::new(entry, &[]);
+        fresh.log = log;
+        fresh.dev = Some((dir, stamps.0, stamps.1));
+        fresh.worker = self.slots[i].worker.take();
+        fresh.shared = self.slots[i].shared.take();
+        fresh.generation = generation;
+        if running {
+            // The old instance's `Stopped` (same generation) brings the
+            // saved state; the new code is activated with it.
+            fresh.state = SlotState::Stopping;
+            fresh.after_stop = AfterStop::Reactivate("onStartupFinished".into());
+        }
+        self.slots[i] = fresh;
+        self.slots[i].log.host("reloading (developer mode)");
+        self.check_availability();
+    }
+
+    fn add_dev(&mut self, dir: PathBuf) -> Result<String, String> {
+        if !self.config.developer_mode {
+            return Err("developer mode is off (plugins.developer_mode)".into());
+        }
+        let dir = dir.canonicalize().map_err(|e| e.to_string())?;
+        let entry = crate::indexio::scan_dir(&dir, hermitty_plugin_api::TrustLevel::Unsigned)?;
+        let id = entry.manifest.id.to_string();
+        if self
+            .slots
+            .iter()
+            .any(|s| s.id() == id && s.entry.trust == hermitty_plugin_api::TrustLevel::Bundled)
+        {
+            return Err("bundled plugins cannot be replaced in developer mode".into());
+        }
+        let stamps = dev_stamps(&dir, &entry.manifest);
+        self.deactivate(&id, AfterStop::Nothing);
+        self.add_entry(entry);
+        if let Some(s) = self.slot(&id) {
+            s.dev = Some((dir, stamps.0, stamps.1));
+            s.log
+                .host("loaded from a development directory (unsigned, dev)");
+        }
+        self.check_availability();
+        if let Some(s) = self.slot(&id)
+            && s.manifest
+                .activation
+                .contains(&ActivationEvent::StartupFinished)
+        {
+            self.activate(&id, "onStartupFinished".into(), None);
+        }
+        Ok(id)
+    }
+
+    /// Builds and publishes the contributions.
+    fn publish(&mut self) {
+        self.generation += 1;
+        let now = Instant::now();
+        let mut c = Contributions {
+            generation: self.generation,
+            ..Default::default()
+        };
+        for s in &self.slots {
+            let id = s.id();
+            c.plugins.push(PluginSummary {
+                id: id.to_owned(),
+                name: s.manifest.name.clone(),
+                version: s.manifest.version.to_string(),
+                trust: s.entry.trust.label(),
+                untrusted: s.entry.trust.is_untrusted(),
+                state: s.summary_state(),
+                high_risk_active: s.high_risk_until.is_some_and(|t| t > now),
+            });
+            if !s.usable() {
+                continue;
+            }
+            for a in &s.manifest.actions {
+                let Ok(r) = ActionRef::parse(&format!("{id}.{}", a.name.as_str())) else {
+                    continue;
+                };
+                if a.palette {
+                    let mut e = Entry::new(r.clone(), a.title.clone(), Category::Plugin);
+                    e.keywords = s.manifest.name.clone().into();
+                    c.palette.push(e);
+                }
+                for k in &a.keys {
+                    c.keybinds.push((k.clone(), r.clone()));
+                }
+            }
+            for p in &s.entry.palette {
+                let text = match &p.argument {
+                    Some(arg) => format!("{id}.{}:{arg}", p.action),
+                    None => format!("{id}.{}", p.action),
+                };
+                if let Ok(r) = ActionRef::parse(&text) {
+                    let mut e = Entry::new(r, p.title.clone(), Category::Plugin);
+                    e.keywords = format!("{} {}", s.manifest.name, p.keywords).into();
+                    c.palette.push(e);
+                }
+            }
+            for m in &s.manifest.menus {
+                let Ok(r) = ActionRef::parse(&format!("{id}.{}", m.action)) else {
+                    continue;
+                };
+                c.menus.push(MenuContribution {
+                    place: match m.location {
+                        MenuLocation::Context => MenuPlace::Context,
+                        MenuLocation::Tab => MenuPlace::Tab,
+                        MenuLocation::NewTab => MenuPlace::NewTab,
+                    },
+                    label: m.title.clone(),
+                    action: r,
+                    plugin: id.to_owned(),
+                });
+            }
+            for ((item, window), v) in &s.status {
+                let Some(decl) = s.manifest.status.iter().find(|d| d.id == *item) else {
+                    continue;
+                };
+                c.status.push(StatusSegment {
+                    plugin: id.to_owned(),
+                    item: item.clone(),
+                    window: window.map(WindowId),
+                    text: v.text.clone(),
+                    tooltip: v.tooltip.clone(),
+                    action: v.action.clone(),
+                    tone: v.tone,
+                    right: matches!(decl.side, StatusSide::Right),
+                    priority: decl.priority,
+                });
+            }
+            for p in &s.entry.profiles {
+                c.profiles.push(ProfileContribution {
+                    id: format!("{id}/{}", p.name),
+                    title: format!("{}: {}", s.manifest.name, p.name),
+                    argv: p.argv.clone(),
+                    cwd: p.cwd.clone(),
+                    env: p.env.clone(),
+                    theme: p.theme.clone(),
+                    keywords: p.keywords.clone(),
+                });
+            }
+        }
+        *lock(&self.contributions) = Arc::new(c);
+        self.env.requests.push(PluginRequest::ContributionsChanged);
+    }
+
+    fn flush_dirty(&mut self) {
+        if self.dirty {
+            self.dirty = false;
+            self.publish();
+        }
+        if self.index_dirty {
+            self.index_dirty = false;
+            let index = self.current_index();
+            if crate::indexio::write(&self.env.layout, &index).is_ok() {
+                self.index_stamp = FileStamp::of(&self.env.layout.index_file()).unwrap_or_default();
+            }
+        }
+    }
+
+    fn next_wake(&self, now: Instant) -> Instant {
+        let mut t = self.next_stamp_check;
+        if let Some((&(at, _), _)) = self.timers.iter().next() {
+            t = t.min(at);
+        }
+        if let Some(i) = self.idle_band_at {
+            t = t.min(i);
+        }
+        if self.slots.iter().any(|s| s.state == SlotState::Active) {
+            t = t.min(self.next_unload_check);
+        }
+        for s in &self.slots {
+            for (_, at) in s.status_pending.values() {
+                t = t.min(*at);
+            }
+            if let Some(h) = s.high_risk_until
+                && h > now
+            {
+                t = t.min(h);
+            }
+        }
+        if self.commands_attached {
+            t = t.min(self.next_command_poll);
+        }
+        t
+    }
+
+    fn tick(&mut self, now: Instant) {
+        self.fire_timers(now);
+        self.flush_status(now);
+        if self.idle_band_at.is_some_and(|t| t <= now) {
+            self.idle_band_at = None;
+            let ids: Vec<String> = self
+                .slots
+                .iter()
+                .filter(|s| {
+                    s.usable()
+                        && s.manifest.priority == Priority::Idle
+                        && s.manifest
+                            .activation
+                            .contains(&ActivationEvent::StartupFinished)
+                })
+                .map(|s| s.id().to_owned())
+                .collect();
+            for id in ids {
+                self.activate(&id, "onStartupFinished".into(), None);
+            }
+        }
+        for s in &mut self.slots {
+            if s.high_risk_until.is_some_and(|t| t <= now) {
+                s.high_risk_until = None;
+                self.dirty = true;
+            }
+        }
+        if now >= self.next_unload_check {
+            self.next_unload_check = now + UNLOAD_CHECK;
+            self.unload_idle(now);
+        }
+        if self.commands_attached && now >= self.next_command_poll {
+            self.next_command_poll = now + COMMAND_POLL;
+            self.poll_commands();
+        }
+        if now >= self.next_stamp_check {
+            self.next_stamp_check = now + STAMP_CHECK;
+            self.check_stamps();
+        }
+    }
+
+    fn handle(&mut self, msg: HostMsg) -> bool {
+        match msg {
+            HostMsg::RunAction { action, context } => self.run_action(action, context),
+            HostMsg::Ui { plugin, event } => self.ui(&plugin, event),
+            HostMsg::Core(e) => {
+                if matches!(e, CoreEvent::ConfigReloaded) {
+                    self.next_stamp_check = Instant::now();
+                }
+                self.core_event(e);
+            }
+            HostMsg::SetEnabled { plugin, enabled } => self.set_enabled(&plugin, enabled),
+            HostMsg::Resume { plugin } => {
+                if let Some(s) = self.slot(&plugin) {
+                    s.lifecycle.resume();
+                    s.failed = None;
+                    let startup = s
+                        .manifest
+                        .activation
+                        .contains(&ActivationEvent::StartupFinished);
+                    self.dirty = true;
+                    if startup {
+                        self.activate(&plugin, "onStartupFinished".into(), None);
+                    }
+                }
+            }
+            HostMsg::Shutdown(reply) => {
+                self.shutting_down = Some(reply.clone());
+                let ids: Vec<String> = self.slots.iter().map(|s| s.id().to_owned()).collect();
+                for id in &ids {
+                    self.deactivate(id, AfterStop::Nothing);
+                }
+                if self.commands_attached {
+                    self.commands.detach();
+                    self.commands_attached = false;
+                }
+                self.index_dirty = true;
+                self.flush_dirty();
+                if self.slots.iter().all(|s| s.state == SlotState::Idle) {
+                    let _ = reply.send(());
+                }
+                return false;
+            }
+            HostMsg::Worker {
+                plugin,
+                generation,
+                event,
+            } => self.worker_event(&plugin, generation, event),
+            HostMsg::Status {
+                plugin,
+                item,
+                window,
+                status,
+            } => self.status(&plugin, item, window, status),
+            HostMsg::Palette { plugin, entries } => {
+                if let Some(s) = self.slot(&plugin) {
+                    s.entry.palette = entries;
+                    self.dirty = true;
+                    self.index_dirty = true;
+                }
+            }
+            HostMsg::Profiles { plugin, profiles } => {
+                if let Some(s) = self.slot(&plugin) {
+                    s.entry.profiles = profiles;
+                    self.dirty = true;
+                    self.index_dirty = true;
+                }
+            }
+            HostMsg::TimerStart {
+                plugin,
+                id,
+                delay,
+                repeat,
+            } => {
+                self.timer_seq += 1;
+                self.timers.insert(
+                    (Instant::now() + delay, self.timer_seq),
+                    TimerEntry {
+                        plugin,
+                        id,
+                        period: repeat.then_some(delay),
+                    },
+                );
+            }
+            HostMsg::Subscribed { .. } => self.update_subscriptions(),
+            HostMsg::HighRisk { plugin } => {
+                if let Some(s) = self.slot(&plugin) {
+                    let was = s.high_risk_until.is_some_and(|t| t > Instant::now());
+                    s.high_risk_until = Some(Instant::now() + INDICATOR);
+                    if !was {
+                        self.dirty = true;
+                    }
+                }
+            }
+            HostMsg::Cancelled { plugin, prompt } => {
+                self.call(&plugin, Call::Ui(UiEvent::Cancelled(prompt), None), None);
+            }
+            HostMsg::PaneOpened { token, pane } => {
+                if let Some(tx) = lock(&self.env.open_replies).remove(&token) {
+                    let _ = tx.send(pane);
+                }
+            }
+            HostMsg::Reload { plugin } => self.reload(&plugin),
+            HostMsg::AddDev { dir, reply } => {
+                let r = self.add_dev(dir);
+                // The caller may run its actions at once.
+                self.flush_dirty();
+                let _ = reply.send(r);
+            }
+            HostMsg::Sync(reply) => {
+                // What the caller waits for includes published state.
+                self.flush_dirty();
+                let busy: Vec<usize> = self
+                    .slots
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| {
+                        s.busy > 0 || !s.pending.is_empty() || s.state == SlotState::Activating
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                match busy.first() {
+                    None => {
+                        let _ = reply.send(true);
+                    }
+                    Some(&i) => self.slots[i].syncs.push(reply),
+                }
+            }
+        }
+        true
+    }
+
+    /// Runs the thread until shutdown.
+    pub fn run(mut self, rx: Receiver<HostMsg>) {
+        self.start();
+        let mut running = true;
+        loop {
+            let now = Instant::now();
+            let wake = self.next_wake(now);
+            let msg = rx.recv_timeout(wake.saturating_duration_since(now));
+            match msg {
+                Ok(m) => {
+                    running &= self.handle(m);
+                    // Handle everything already queued before publishing.
+                    while let Ok(m) = rx.try_recv() {
+                        running &= self.handle(m);
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            self.tick(Instant::now());
+            self.flush_dirty();
+            if !running {
+                // Wait for the workers' `deactivate` (bounded).
+                let end =
+                    Instant::now() + crate::runtime::LIFECYCLE_TIMEOUT + Duration::from_millis(500);
+                while self.slots.iter().any(|s| s.state != SlotState::Idle) {
+                    let left = end.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    match rx.recv_timeout(left) {
+                        Ok(HostMsg::Worker {
+                            plugin,
+                            generation,
+                            event,
+                        }) => self.worker_event(&plugin, generation, event),
+                        Ok(_) => {}
+                        Err(_) => break,
+                    }
+                }
+                if let Some(t) = self.shutting_down.take() {
+                    let _ = t.send(());
+                }
+                return;
+            }
+        }
+    }
+}
+
+fn dev_stamps(dir: &std::path::Path, m: &Manifest) -> (FileStamp, FileStamp) {
+    (
+        FileStamp::of(&dir.join("plugin.toml")).unwrap_or_default(),
+        crate::indexio::entry_file(dir, m)
+            .and_then(|p| FileStamp::of(&p).ok())
+            .unwrap_or_default(),
+    )
+}

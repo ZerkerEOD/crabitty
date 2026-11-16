@@ -197,6 +197,62 @@ fn marks(trace: &str) -> Vec<(String, u64)> {
         .collect()
 }
 
+/// Plugins spec 4.1 and 13.1: nothing plugin-related happens before the
+/// first frame. Whenever a plugin mark appears (`plugin_index_loaded`,
+/// `plugin_runtime_ready`, `plugin_activated`, or any later `plugin_*`
+/// mark), it is after `first_frame_presented`, in the file and in time,
+/// and the index is read before the runtime exists and before anything
+/// activates.
+fn check_plugin_marks(m: &[(String, u64)]) {
+    let Some(ff) = m.iter().position(|(n, _)| n == "first_frame_presented") else {
+        panic!("first_frame_presented missing");
+    };
+    let ff_t = m[ff].1;
+    for (i, (n, t)) in m.iter().enumerate() {
+        if n.starts_with("plugin_") {
+            assert!(i > ff, "{n} written before first_frame_presented");
+            assert!(
+                *t >= ff_t,
+                "{n} at {t} ns, before the first frame at {ff_t} ns"
+            );
+        }
+    }
+    let at = |name: &str| m.iter().position(|(n, _)| n == name);
+    if let (Some(index), Some(rt)) = (at("plugin_index_loaded"), at("plugin_runtime_ready")) {
+        assert!(index < rt, "the runtime started before the index was read");
+    }
+    if let Some(act) = at("plugin_activated") {
+        assert!(at("plugin_runtime_ready").is_some_and(|rt| rt < act));
+    }
+}
+
+#[test]
+fn plugin_marks_are_checked() {
+    let ok = |names: &[&str]| -> Vec<(String, u64)> {
+        names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| ((*n).to_owned(), i as u64 * 10))
+            .collect()
+    };
+    check_plugin_marks(&ok(&[
+        "main",
+        "first_frame_presented",
+        "plugin_index_loaded",
+        "plugin_runtime_ready",
+        "plugin_activated",
+    ]));
+    check_plugin_marks(&ok(&["main", "first_frame_presented"]));
+    let early = std::panic::catch_unwind(|| {
+        check_plugin_marks(&ok(&[
+            "main",
+            "plugin_index_loaded",
+            "first_frame_presented",
+        ]))
+    });
+    assert!(early.is_err(), "a plugin mark before the first frame fails");
+}
+
 /// Every Linux mark of spec 12 before the trace ends, and their order.
 fn check_trace(out: &Out) {
     assert!(
@@ -240,6 +296,7 @@ fn check_trace(out: &Out) {
     before("first_frame_submitted", "first_content_submitted");
     before("first_pty_output", "first_content_submitted");
     before("first_content_submitted", "first_content_presented");
+    check_plugin_marks(&m);
     assert!(out.trace.contains(r#""kind":"summary""#), "summary line");
     let warnings: Vec<_> = out
         .output

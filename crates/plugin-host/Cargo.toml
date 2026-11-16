@@ -15,8 +15,15 @@ hermitty-core = { version = "0.0.0", path = "../core" }
 hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
 hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
 hermitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
+# The WASI shim's `wasi:random` (spec 6.2): the operating system's random
+# source. MIT OR Apache-2.0; this version is already in the lock file.
+getrandom = "0.2.17"
+# Installed versions are directory names (index rebuild, spec 4.1).
+semver = "1.0.28"
 # AOT cache integrity (spec 4.3). MIT OR Apache-2.0.
 sha2 = "0.11.1"
+# Reads `grants.toml` (spec 7.2) with the package crate's types.
+toml.workspace = true
 # The component runtime: LTS line (ADR 0102), runtime only. No compiler
 # (`cranelift`, `winch`), no `async` (no fibers, no C build step for
 # Windows), no `profiling` (keeps ittapi out, ADR 0108), no wasmtime-wasi

@@ -20,7 +20,13 @@ path = "src/main.rs"
 [dependencies]
 hermitty-brand = { version = "0.0.0", path = "../brand" }
 hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
+# The engine configuration, fingerprint and AOT cache the GUI uses (the
+# compiler must match them exactly).
+hermitty-plugin-host = { version = "0.0.0", path = "../plugin-host" }
 hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
+# The AOT compiler (spec 4.3): the host's pinned wasmtime plus Cranelift.
+# Only this executable links a compiler. Apache-2.0 WITH LLVM-exception.
+wasmtime = { version = "=48.0.8", default-features = false, features = ["runtime", "component-model", "std", "cranelift"] }
 # The registry subcommands (search, outdated, registry): the client and its
 # HTTPS transport (ADR 0108 amendment "Registry transport"), and the user
 # config for plugins.registry_url.

@@ -1,0 +1,513 @@
+//! One worker thread per active component plugin (spec 3.1, 4.6, 4.7):
+//! it owns the plugin's `Store`, runs its calls one at a time under the
+//! epoch deadline, delivers its event batches, and reports to the host
+//! thread. A trap, timeout or limit ends this instance only.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use hermitty_core::plugins::{Invocation, UiEvent};
+use wasmtime::component::Linker;
+use wasmtime::{Store, UpdateDeadline};
+
+use crate::activation::Failure;
+use crate::aot::{AotCache, AotError, AotKey};
+use crate::bindings::plugin::exports::hermitty::plugin::guest;
+use crate::bindings::plugin::hermitty::plugin::{events as ev, ui};
+use crate::ctx::PluginCtx;
+use crate::env::{PluginShared, lock};
+use crate::events::{BATCH_INTERVAL, bit, kinds};
+use crate::hostloop::HostMsg;
+use crate::limits::LimitHit;
+use crate::runtime::{EpochTicker, LIFECYCLE_TIMEOUT, ticks};
+use crate::seams::Compiler;
+
+/// Largest state handed over by `save-state`.
+pub const MAX_SAVED_STATE: usize = 1 << 20;
+
+/// A call into the plugin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Call {
+    /// `run-action` (action name of this plugin).
+    Action {
+        /// Name.
+        name: String,
+        /// Argument.
+        argument: Option<String>,
+        /// Where from.
+        context: Invocation,
+    },
+    /// `on-timer`.
+    Timer(u64),
+    /// `on-ui`.
+    Ui(UiEvent, Option<u64>),
+}
+
+/// Messages to a worker.
+#[derive(Debug)]
+pub enum WorkerMsg {
+    /// Run a call.
+    Call(Call),
+    /// Events are queued.
+    Events,
+    /// Deactivate and end (optionally after `save-state`).
+    Stop {
+        /// Call `save-state` first (developer-mode reload).
+        save_state: bool,
+    },
+}
+
+/// What a worker reports.
+#[derive(Debug)]
+pub enum WorkerEvent {
+    /// `activate` returned `Ok` (load + link + instantiate + activate, µs).
+    Activated {
+        /// Microseconds.
+        us: u64,
+    },
+    /// The instance ended badly.
+    Failed(Failure),
+    /// A call finished.
+    Done {
+        /// The call.
+        call: Call,
+        /// `run-action` returned an error (shown as a banner).
+        error: Option<String>,
+    },
+    /// The instance ended after `Stop` (with the saved state).
+    Stopped(Option<Vec<u8>>),
+}
+
+/// A linked component: ready to instantiate, with the indices of its
+/// `guest` exports (checked against API v1 when linked).
+#[derive(Clone)]
+pub struct Linked {
+    pre: wasmtime::component::InstancePre<PluginCtx>,
+    guest: guest::GuestIndices,
+}
+
+impl Linked {
+    /// Checks the component's `guest` export.
+    pub fn new(pre: wasmtime::component::InstancePre<PluginCtx>) -> wasmtime::Result<Self> {
+        let guest = guest::GuestIndices::new(&pre)?;
+        Ok(Self { pre, guest })
+    }
+
+    /// Instantiates into `store` and returns its exports.
+    pub fn instantiate(&self, store: &mut Store<PluginCtx>) -> wasmtime::Result<guest::Guest> {
+        let instance = self.pre.instantiate(&mut *store)?;
+        self.guest.load(&mut *store, &instance)
+    }
+}
+
+/// Compiled components ready to instantiate, by component hash (spec 4.5:
+/// `instantiate_pre` cached per component).
+pub type PreCache = Arc<Mutex<HashMap<[u8; 32], Linked>>>;
+
+/// Everything a worker needs.
+pub struct Spec {
+    /// The instance's shared state.
+    pub shared: Arc<PluginShared>,
+    /// Engine.
+    pub engine: wasmtime::Engine,
+    /// Linker.
+    pub linker: Arc<Linker<PluginCtx>>,
+    /// Ticker.
+    pub ticker: Arc<EpochTicker>,
+    /// The component file.
+    pub component: PathBuf,
+    /// Its hash recorded at install.
+    pub sha256: [u8; 32],
+    /// AOT cache.
+    pub aot: AotCache,
+    /// Compiler.
+    pub compiler: Arc<dyn Compiler>,
+    /// Compiled components.
+    pub pre: PreCache,
+    /// Activation reason.
+    pub reason: String,
+    /// State from `save-state` (developer reload).
+    pub restored: Option<Vec<u8>>,
+    /// Instance generation (stale reports are ignored).
+    pub generation: u64,
+}
+
+/// Loads (compiling on a cache miss) and links a component (spec 4.3).
+pub fn prepare(spec: &Spec) -> Result<Linked, Failure> {
+    if let Some(p) = lock(&spec.pre).get(&spec.sha256) {
+        return Ok(p.clone());
+    }
+    let key = AotKey {
+        component: spec.sha256,
+        fingerprint: crate::runtime::fingerprint(),
+    };
+    let component = match spec.aot.load(&spec.engine, &key) {
+        Ok(c) => c,
+        Err(AotError::Missing | AotError::Corrupt | AotError::Incompatible(_)) => {
+            compile(spec, &key)?;
+            spec.aot.load(&spec.engine, &key).map_err(|e| {
+                Failure::ActivateFailed(format!("compiled component does not load: {e:?}"))
+            })?
+        }
+        Err(AotError::Io(e)) => return Err(Failure::ActivateFailed(format!("AOT cache: {e}"))),
+    };
+    let pre = spec
+        .linker
+        .instantiate_pre(&component)
+        .map_err(|e| link_error(&e))?;
+    let pre = Linked::new(pre).map_err(|e| {
+        Failure::ActivateFailed(format!("does not export the plugin interface: {e}"))
+    })?;
+    lock(&spec.pre).insert(spec.sha256, pre.clone());
+    Ok(pre)
+}
+
+fn compile(spec: &Spec, key: &AotKey) -> Result<(), Failure> {
+    // Integrity rule 3 (spec 4.3): the component must be the one the
+    // installer recorded.
+    let bytes = std::fs::read(&spec.component)
+        .map_err(|e| Failure::ActivateFailed(format!("cannot read the component: {e}")))?;
+    if crate::aot::sha256(&bytes) != spec.sha256 {
+        return Err(Failure::ActivateFailed(
+            "the component changed since it was installed".into(),
+        ));
+    }
+    std::fs::create_dir_all(spec.aot.dir())
+        .map_err(|e| Failure::ActivateFailed(format!("AOT cache: {e}")))?;
+    let out = spec.aot.artefact(key);
+    spec.shared.log.host("compiling the component");
+    spec.compiler
+        .compile(&spec.component, &out)
+        .map_err(Failure::ActivateFailed)?;
+    spec.aot
+        .seal(key)
+        .map_err(|e| Failure::ActivateFailed(format!("AOT cache: {e:?}")))
+}
+
+/// The user-facing reason a component does not link.
+fn link_error(e: &wasmtime::Error) -> Failure {
+    let msg = format!("{e:?}");
+    if msg.contains("wasi:sockets") || msg.contains("wasi:http") {
+        Failure::ActivateFailed(
+            "needs network access, which plugins only get through the net interface".into(),
+        )
+    } else {
+        Failure::ActivateFailed(format!(
+            "needs an interface this version does not provide: {}",
+            first_line(&e.to_string())
+        ))
+    }
+}
+
+fn first_line(s: &str) -> String {
+    s.lines().next().unwrap_or("").chars().take(300).collect()
+}
+
+/// Classifies a failed call.
+fn classify(err: &wasmtime::Error, ctx: &PluginCtx, export: &str) -> Failure {
+    if ctx.timed_out {
+        return Failure::Timeout {
+            export: export.to_owned(),
+        };
+    }
+    if let Some(hit) = ctx.limiter.hit {
+        return Failure::Limit(match hit {
+            LimitHit::Memory => format!("memory limit of {} MiB reached", ctx.limiter.memory >> 20),
+            LimitHit::Table => "table limit reached".into(),
+        });
+    }
+    if let Some(exit) = err.downcast_ref::<crate::wasi::ExitCalled>() {
+        return Failure::Trap(exit.to_string());
+    }
+    if let Some(t) = err.downcast_ref::<wasmtime::Trap>() {
+        return Failure::Trap(t.to_string());
+    }
+    Failure::Trap(first_line(&err.to_string()))
+}
+
+struct Instance {
+    store: Store<PluginCtx>,
+    plugin: guest::Guest,
+    ticker: Arc<EpochTicker>,
+}
+
+impl Instance {
+    /// Runs `f` under a deadline of `timeout`; classifies a failure.
+    fn call<T>(
+        &mut self,
+        export: &str,
+        timeout: Duration,
+        f: impl FnOnce(&mut Store<PluginCtx>, &guest::Guest) -> wasmtime::Result<T>,
+    ) -> Result<T, Failure> {
+        let _tick = self.ticker.enter();
+        {
+            let d = self.store.data_mut();
+            d.deadline = Instant::now() + timeout;
+            d.timed_out = false;
+            d.limiter.hit = None;
+        }
+        self.store.set_epoch_deadline(ticks(timeout));
+        let r = f(&mut self.store, &self.plugin);
+        r.map_err(|e| {
+            let failure = classify(&e, self.store.data(), export);
+            let log = &self.store.data().shared.log;
+            log.host(&format!("{export}: {}", failure.message()));
+            log.host(&first_line(&format!("{e:?}")));
+            failure
+        })
+    }
+}
+
+fn new_store(spec: &Spec) -> Store<PluginCtx> {
+    let mut store = Store::new(&spec.engine, PluginCtx::new(spec.shared.clone()));
+    store.limiter(|c| &mut c.limiter);
+    store.epoch_deadline_callback(|mut ctx| {
+        let d = ctx.data_mut();
+        let now = Instant::now();
+        if now >= d.deadline {
+            d.timed_out = true;
+            return Err(wasmtime::Trap::Interrupt.into());
+        }
+        Ok(UpdateDeadline::Continue(ticks(d.deadline - now)))
+    });
+    store
+}
+
+fn activate(spec: &Spec) -> Result<Instance, Failure> {
+    let pre = prepare(spec)?;
+    let mut store = new_store(spec);
+    let _tick = spec.ticker.enter();
+    store.data_mut().deadline = Instant::now() + LIFECYCLE_TIMEOUT;
+    store.set_epoch_deadline(ticks(LIFECYCLE_TIMEOUT));
+    let plugin = pre.instantiate(&mut store).map_err(|e| {
+        let f = classify(&e, store.data(), "instantiate");
+        match f {
+            Failure::Trap(m) => Failure::ActivateFailed(m),
+            other => other,
+        }
+    })?;
+    drop(_tick);
+    let mut inst = Instance {
+        store,
+        plugin,
+        ticker: spec.ticker.clone(),
+    };
+    let info = guest::Activation {
+        reason: spec.reason.clone(),
+        api_version: hermitty_plugin_api::API_VERSION.to_owned(),
+        host_version: env!("CARGO_PKG_VERSION").to_owned(),
+        granted: spec.shared.grants.granted_strings(),
+        restored_state: spec.restored.clone(),
+    };
+    let r = inst.call("activate", LIFECYCLE_TIMEOUT, |s, p| {
+        p.call_activate(s, &info)
+    })?;
+    r.map_err(|m| Failure::ActivateFailed(crate::sanitize::line(&m, 256)))?;
+    Ok(inst)
+}
+
+fn ui_event(e: UiEvent, file_handle: Option<u64>) -> Option<ui::UiEvent> {
+    Some(match e {
+        UiEvent::Confirmed(p, yes) => ui::UiEvent::Confirmed((p, yes)),
+        UiEvent::Text(p, t) => ui::UiEvent::Text((p, t)),
+        UiEvent::Picked(p, id) => ui::UiEvent::Picked((p, id)),
+        UiEvent::Cancelled(p) => ui::UiEvent::Cancelled(p),
+        UiEvent::Button { panel, button } => ui::UiEvent::Button((panel, button)),
+        UiEvent::Row { panel, row, action } => {
+            ui::UiEvent::Row(ui::RowEvent { panel, row, action })
+        }
+        UiEvent::Submitted {
+            panel,
+            button,
+            values,
+        } => ui::UiEvent::Submitted(ui::FormEvent {
+            panel,
+            button,
+            values,
+        }),
+        UiEvent::PanelClosed(p) => ui::UiEvent::PanelClosed(p),
+        UiEvent::FileChosen(p, _) => ui::UiEvent::FileChosen((p, file_handle?)),
+    })
+}
+
+fn run_call(inst: &mut Instance, call: &Call) -> Result<Option<String>, Failure> {
+    let timeout = inst.store.data().shared.limits.call_timeout;
+    match call {
+        Call::Action {
+            name,
+            argument,
+            context,
+        } => {
+            let ctx = guest::ActionContext {
+                window: context.window.map(|w| w.0),
+                pane: context.pane.map(|p| p.0),
+            };
+            let r = inst.call("run-action", timeout, |s, p| {
+                p.call_run_action(s, name, argument.as_deref(), ctx)
+            })?;
+            Ok(r.err().map(|m| crate::sanitize::line(&m, 256)))
+        }
+        Call::Timer(id) => {
+            inst.call("on-timer", timeout, |s, p| p.call_on_timer(s, *id))?;
+            Ok(None)
+        }
+        Call::Ui(e, handle) => {
+            if let Some(ev) = ui_event(e.clone(), *handle) {
+                inst.call("on-ui", timeout, |s, p| p.call_on_ui(s, &ev))?;
+            }
+            Ok(None)
+        }
+    }
+}
+
+/// Delivers one batch of queued events; returns whether more are queued.
+fn deliver(inst: &mut Instance) -> Result<bool, Failure> {
+    let shared = inst.store.data().shared.clone();
+    shared.nudged.store(false, Ordering::Release);
+    let Some(batch) = lock(&shared.events).take_batch() else {
+        return Ok(false);
+    };
+    let mut list = Vec::with_capacity(batch.events.len() + 1);
+    if batch.lost > 0 {
+        list.push(ev::Event::Lost(ev::LostEvents {
+            kinds: kinds(batch.lost_kinds),
+            count: batch.lost,
+        }));
+    }
+    // One capability-log line per delivered batch and capability.
+    let mut seen = 0u8;
+    for e in &batch.events {
+        let k = match e {
+            ev::Event::Output(_) => bit(ev::Kinds::OUTPUT),
+            ev::Event::CommandFinished(_) => bit(ev::Kinds::COMMANDS),
+            ev::Event::Recorded(_) => bit(ev::Kinds::RECORDING),
+            _ => 0,
+        };
+        seen |= k;
+    }
+    for (k, cap) in [
+        (ev::Kinds::OUTPUT, "scrollback.read"),
+        (ev::Kinds::COMMANDS, "terminal.commands"),
+        (ev::Kinds::RECORDING, "terminal.record"),
+    ] {
+        if seen & bit(k) != 0 {
+            shared
+                .env
+                .services
+                .capability_log
+                .record(&shared.id, cap, "events");
+            let _ = shared.env.tx.send(HostMsg::HighRisk {
+                plugin: shared.id.clone(),
+            });
+        }
+    }
+    list.extend(batch.events);
+    let timeout = shared.limits.call_timeout;
+    inst.call("on-events", timeout, |s, p| p.call_on_events(s, &list))?;
+    Ok(!lock(&shared.events).is_empty())
+}
+
+fn report(spec: &Spec, event: WorkerEvent) {
+    let _ = spec.shared.env.tx.send(HostMsg::Worker {
+        plugin: spec.shared.id.clone(),
+        generation: spec.generation,
+        event,
+    });
+}
+
+/// Starts a worker thread.
+pub fn spawn(spec: Spec, rx: Receiver<WorkerMsg>) -> std::io::Result<()> {
+    let name = format!(
+        "plugin-{}",
+        spec.shared.id.chars().take(24).collect::<String>()
+    );
+    std::thread::Builder::new()
+        .name(name)
+        .spawn(move || run(spec, rx))
+        .map(|_| ())
+}
+
+fn run(spec: Spec, rx: Receiver<WorkerMsg>) {
+    let t0 = Instant::now();
+    let mut inst = match activate(&spec) {
+        Ok(i) => i,
+        Err(f) => {
+            report(&spec, WorkerEvent::Failed(f));
+            return;
+        }
+    };
+    let us = t0.elapsed().as_micros() as u64;
+    report(&spec, WorkerEvent::Activated { us });
+    let mut last_delivery: Option<Instant> = None;
+    let mut due: Option<Instant> = None;
+    loop {
+        let msg = match due {
+            Some(d) => match rx.recv_timeout(d.saturating_duration_since(Instant::now())) {
+                Ok(m) => Some(m),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            },
+            None => match rx.recv() {
+                Ok(m) => Some(m),
+                Err(_) => return,
+            },
+        };
+        let want_events = match msg {
+            Some(WorkerMsg::Call(call)) => {
+                match run_call(&mut inst, &call) {
+                    Ok(error) => report(&spec, WorkerEvent::Done { call, error }),
+                    Err(f) => {
+                        report(&spec, WorkerEvent::Failed(f));
+                        return;
+                    }
+                }
+                due.is_some()
+            }
+            Some(WorkerMsg::Events) | None => true,
+            Some(WorkerMsg::Stop { save_state }) => {
+                let mut state = None;
+                if save_state {
+                    state = inst
+                        .call("save-state", LIFECYCLE_TIMEOUT, |s, p| p.call_save_state(s))
+                        .ok()
+                        .flatten()
+                        .filter(|s| s.len() <= MAX_SAVED_STATE);
+                }
+                let _ = inst.call("deactivate", LIFECYCLE_TIMEOUT, |s, p| p.call_deactivate(s));
+                report(&spec, WorkerEvent::Stopped(state));
+                return;
+            }
+        };
+        if want_events {
+            let now = Instant::now();
+            let ready =
+                last_delivery.is_none_or(|t| now.saturating_duration_since(t) >= BATCH_INTERVAL);
+            if ready {
+                due = None;
+                match deliver(&mut inst) {
+                    Ok(more) => {
+                        last_delivery = Some(Instant::now());
+                        if more {
+                            due = Some(Instant::now() + BATCH_INTERVAL);
+                        }
+                    }
+                    Err(f) => {
+                        report(&spec, WorkerEvent::Failed(f));
+                        return;
+                    }
+                }
+            } else if due.is_none() {
+                due = last_delivery.map(|t| t + BATCH_INTERVAL);
+            }
+        }
+    }
+}
+
+/// A channel pair for a worker.
+pub fn channel() -> (Sender<WorkerMsg>, Receiver<WorkerMsg>) {
+    std::sync::mpsc::channel()
+}

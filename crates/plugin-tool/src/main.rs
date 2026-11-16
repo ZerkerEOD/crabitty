@@ -13,6 +13,7 @@ use std::process::ExitCode;
 
 use hermitty_plugin_api::{Manifest, PluginKind, TrustLevel};
 
+mod aot;
 mod outdated;
 mod pkg;
 mod registry;
@@ -64,6 +65,10 @@ const COMMANDS: &[(&str, &str)] = &[
     (
         "compile IN.wasm OUT.cwasm",
         "internal: compile a component for the AOT cache",
+    ),
+    (
+        "gc --cache DIR",
+        "internal: remove unused artefacts from the AOT cache",
     ),
     (
         "sandbox-exec ...",
@@ -174,6 +179,8 @@ fn main() -> ExitCode {
             }
         },
         Some("verify") => verify(&args[1..]),
+        Some("compile") => aot::compile(&args[1..]),
+        Some("gc") => aot::gc(&args[1..]),
         Some("search") => search::run(&args[1..]),
         Some("outdated") => outdated::run(&args[1..]),
         Some("registry") => registry::run(&args[1..]),

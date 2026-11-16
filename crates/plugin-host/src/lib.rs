@@ -4,29 +4,48 @@
 //! - **UI thread**: calls [`PluginHost`] through the core's
 //!   [`PluginBridge`](hermitty_core::plugins::PluginBridge); every call
 //!   enqueues and returns.
-//! - **Host thread**: owns the [`runtime::Runtime`] (one `wasmtime::Engine`),
-//!   the manifest index, activation and load order, capability checks and
-//!   the request queue to the UI thread.
-//! - **Plugin workers**: one per active component plugin; each owns its
-//!   `Store` and runs that plugin's calls one at a time, bounded by the
-//!   epoch deadline. A trap, timeout or limit kills only that store.
+//! - **Host thread** ([`hostloop`]): the manifest index, activation and
+//!   load order, contributions, timers, event fan-out and the request
+//!   queue to the UI thread. Owns the [`runtime::Runtime`] (one
+//!   `wasmtime::Engine`, created at the first activation).
+//! - **Plugin workers** ([`worker`]): one per active component plugin;
+//!   each owns its `Store` and runs that plugin's calls one at a time,
+//!   bounded by the epoch deadline; host calls ([`ctx`]) check
+//!   capabilities ([`caps`]) on that thread. A trap, timeout or limit
+//!   kills only that store.
 //! - **Epoch ticker**: increments the engine epoch every
-//!   [`runtime::EPOCH_TICK`] while any call is in flight.
+//!   [`runtime::EPOCH_TICK`] while any call is in flight; parked otherwise.
 //! - **Service supervisors**: one per running service plugin; owns the
-//!   process, its RPC channel and the brokered operations.
+//!   process, its RPC channel and the brokered operations (`service`).
 //!
 //! Nothing here runs before the first frame: [`PluginHost::start`] refuses
 //! unless `hermitty_core::trace::first_frame_presented()`, the engine is
-//! created inside `start`'s worker, and nothing is compiled in this process
-//! at all (components are compiled by the plugin tool, `crates/plugin-tool`, into the
-//! AOT cache; this crate links wasmtime without a compiler).
+//! created on the host thread at the first activation, and nothing is
+//! compiled in this process at all (components are compiled by the plugin
+//! tool, `crates/plugin-tool`, into the AOT cache; this crate links
+//! wasmtime without a compiler).
 
 pub mod activation;
 pub mod aot;
+pub mod bindings;
 pub mod bridge;
+pub mod caps;
+pub mod ctx;
+pub mod env;
 pub mod events;
+pub mod hostloop;
+pub mod indexio;
+pub mod limits;
+pub mod net;
 pub mod order;
+pub mod pluginlog;
 pub mod runtime;
+pub mod sanitize;
+pub mod seams;
 pub mod service;
+pub mod storage;
+pub mod wasi;
+pub mod worker;
 
 pub use bridge::{HostOptions, PluginHost};
+pub use env::HostServices;
