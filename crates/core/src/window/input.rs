@@ -1,0 +1,981 @@
+//! Input routing: keys, IME and paste go to the focused pane; mouse
+//! presses and the wheel to the pane under the pointer (a press in an
+//! unfocused pane only focuses it); presses on the strip and on dividers
+//! are the window's (daily-driver spec sections 3.2, 3.3, 4.2, 14.5).
+
+use std::time::{Duration, Instant};
+
+use hermitty_config::{Action, ActionRef};
+use hermitty_render::{CellHit, SurfaceSize};
+use hermitty_vt_core::grid::RowId;
+use hermitty_vt_core::input::{
+    KeyEventKind, Modifiers, MouseButton, MouseEncoding, MouseEvent, MouseEventKind, MouseTracking,
+};
+
+use super::{AUTOSCROLL_INTERVAL, AUTOSCROLL_MAX_LINES, strip_controls};
+use super::{BannerKind, CloseTarget, DIVIDER_GRAB, NoHost, ReadPurpose, TerminalWindow};
+use crate::chrome::{CaptionButton, ChromeHit};
+use crate::input::{ImeEvent, KeyInput, MouseInput, MouseInputKind, ScrollInput};
+use crate::layout::{Axis, PaneId};
+use crate::selection::{GridPoint, Selection, SelectionMode};
+use crate::{ClipboardKind, ClipboardToken, Host, InputEvent, MenuItem, PointerShape, PromptId};
+
+fn menu(label: &str, action: &str) -> MenuItem {
+    MenuItem::Action {
+        label: label.into(),
+        action: ActionRef::parse(action).unwrap_or_else(|_| ActionRef::none()),
+        chord: None,
+        enabled: true,
+    }
+}
+
+impl TerminalWindow {
+    /// Handles one input event: key bindings first, then IME, selection,
+    /// scrolling and mouse reporting, then encoding for the PTY (renderer
+    /// spec section 9).
+    pub fn handle_input(&mut self, host: &mut dyn Host, event: InputEvent) {
+        match event {
+            InputEvent::Key(k) => self.key(host, k),
+            InputEvent::Ime(e) => self.ime(host, e),
+            InputEvent::Mouse(m) => self.mouse(host, m),
+            InputEvent::Scroll(s) => self.scroll(host, s),
+            InputEvent::Focus(f) => {
+                self.focused = f;
+                let id = self.focused_pane();
+                self.send_focus(id, f);
+                self.reset_blink(host);
+                host.request_redraw();
+            }
+        }
+    }
+
+    /// Mode 1004 focus report to one pane.
+    pub(super) fn send_focus(&self, id: PaneId, focused: bool) {
+        if let Some(st) = self.panes.get(&id) {
+            let mut out = Vec::new();
+            st.with_term(|t| t.encode_focus(focused, &mut out));
+            st.pane.write(out);
+        }
+    }
+
+    pub(super) fn reset_blink(&mut self, host: &mut dyn Host) {
+        self.blink_on = true;
+        if self.next_blink.is_some() {
+            let at = Instant::now() + self.blink_interval();
+            self.next_blink = Some(at);
+            host.schedule_wake(at);
+        }
+    }
+
+    pub(super) fn blink_interval(&self) -> Duration {
+        Duration::from_millis(u64::from(
+            self.config.cursor.blink_interval_ms.clamp(100, 5000),
+        ))
+    }
+
+    fn key(&mut self, host: &mut dyn Host, mut k: KeyInput) {
+        let ev = &mut k.event;
+        if ev.base_layout.is_none()
+            && let Some(c) = k.physical.and_then(|p| p.us_base_char())
+            && ev.key != hermitty_vt_core::input::Key::Char(c)
+        {
+            ev.base_layout = Some(c);
+        }
+        let ev = k.event;
+        let pressed = ev.kind != KeyEventKind::Release;
+        let id = self.focused_pane();
+        if let Some(status) = self.state(id).exited {
+            if ev.kind == KeyEventKind::Press {
+                self.close_exited(host, id, status);
+            }
+            return;
+        }
+        if pressed && let Some(action) = self.keymap.lookup(&ev) {
+            match self.perform(host, &action) {
+                Ok(()) => {
+                    self.consumed_keys.insert(ev.key);
+                    return;
+                }
+                Err(crate::action::ActionError::BadArgument(m)) => {
+                    self.show_banner(format!("{}: {m}", action.as_str()), BannerKind::Warning);
+                    self.consumed_keys.insert(ev.key);
+                    host.request_redraw();
+                    return;
+                }
+                // Not available yet (another package's action, a plugin
+                // that is not loaded): the key goes to the program, as
+                // Phase 2 did with every binding it did not run.
+                Err(_) => {}
+            }
+        }
+        if !pressed && self.consumed_keys.remove(&ev.key) {
+            return;
+        }
+        if self.preedit.is_some() {
+            return;
+        }
+        let st = self.state(id);
+        let mut out = Vec::new();
+        let wrote = st.with_term(|t| t.encode_key(&ev, &mut out));
+        if wrote && !out.is_empty() {
+            st.pane.write(out);
+            if pressed {
+                self.after_typing(host);
+            }
+        }
+    }
+
+    pub(super) fn after_typing(&mut self, host: &mut dyn Host) {
+        let id = self.focused_pane();
+        if let Some(st) = self.panes.get_mut(&id)
+            && st.scroll_top.is_some()
+        {
+            st.scroll_top = None;
+            host.request_redraw();
+        }
+        if self.config.mouse.hide_while_typing && self.pointer != PointerShape::Hidden {
+            self.pointer = PointerShape::Hidden;
+            host.set_pointer(PointerShape::Hidden);
+        }
+        self.reset_blink(host);
+    }
+
+    /// The Phase 2 actions, on the focused pane.
+    pub(super) fn action(&mut self, host: &mut dyn Host, action: Action) {
+        let id = self.focused_pane();
+        let rows = i64::from(self.geometry().grid.rows);
+        match action {
+            Action::None => {}
+            Action::Copy => {
+                if let Some(text) = self.selection_text() {
+                    host.set_clipboard(ClipboardKind::Clipboard, text);
+                }
+            }
+            Action::Paste => {
+                self.request_read(host, id, ClipboardKind::Clipboard, ReadPurpose::Paste)
+            }
+            Action::PasteSelection => {
+                let kind = if cfg!(windows) {
+                    ClipboardKind::Clipboard
+                } else {
+                    ClipboardKind::Primary
+                };
+                self.request_read(host, id, kind, ReadPurpose::Paste);
+            }
+            Action::IncreaseFontSize => self.change_font_size(host, 1.0),
+            Action::DecreaseFontSize => self.change_font_size(host, -1.0),
+            Action::ResetFontSize => {
+                self.font_size = None;
+                self.apply_fonts(host);
+            }
+            Action::ScrollLineUp => self.scroll_and_redraw(host, id, 1),
+            Action::ScrollLineDown => self.scroll_and_redraw(host, id, -1),
+            Action::ScrollPageUp => self.scroll_and_redraw(host, id, rows),
+            Action::ScrollPageDown => self.scroll_and_redraw(host, id, -rows),
+            Action::ScrollToTop => self.scroll_and_redraw(host, id, i64::from(u32::MAX)),
+            Action::ScrollToBottom => {
+                if let Some(st) = self.panes.get_mut(&id) {
+                    st.scroll_top = None;
+                }
+                host.request_redraw();
+            }
+        }
+    }
+
+    fn scroll_and_redraw(&mut self, host: &mut dyn Host, id: PaneId, lines: i64) {
+        if let Some(st) = self.panes.get_mut(&id) {
+            st.scroll_by(lines);
+        }
+        host.request_redraw();
+    }
+
+    fn change_font_size(&mut self, host: &mut dyn Host, delta: f32) {
+        let cur = self.font_size.unwrap_or(self.config.font.size);
+        let new = (cur + delta).clamp(
+            crate::apply::FONT_SIZE_RANGE.0,
+            crate::apply::FONT_SIZE_RANGE.1,
+        );
+        self.font_size = Some(new);
+        self.apply_fonts(host);
+    }
+
+    /// Applies `[font]` (and the per-window size) to the font system; on
+    /// error the previous faces stay and the error is shown. Every pane
+    /// shares the window's font size (spec section 3.4).
+    pub(super) fn apply_fonts(&mut self, host: &mut dyn Host) {
+        let fc = crate::apply::font_config(&self.config, self.font_size);
+        let first_changed = self
+            .renderer
+            .fonts()
+            .faces()
+            .regular
+            .as_ref()
+            .map(|r| &r.family)
+            != Some(&fc.families.first().cloned().unwrap_or_default());
+        match self.renderer.fonts_mut().set_config(&fc) {
+            Ok(_) => {
+                let surface = self.renderer.geometry().surface;
+                self.renderer.relayout(surface);
+                self.sync_grid();
+                if first_changed && self.background.started {
+                    self.start_discovery();
+                }
+            }
+            Err(e) => self.show_banner(e.to_string(), BannerKind::Warning),
+        }
+        host.request_redraw();
+    }
+
+    fn request_read(
+        &mut self,
+        host: &mut dyn Host,
+        id: PaneId,
+        kind: ClipboardKind,
+        purpose: ReadPurpose,
+    ) {
+        let token = self.next_token;
+        self.next_token += 1;
+        self.reads.insert(token, (id, purpose));
+        host.read_clipboard(kind, ClipboardToken(token));
+    }
+
+    fn paste(&mut self, host: &mut dyn Host, id: PaneId, text: &str) {
+        // Clipboards on Windows (and some Linux apps) use CRLF; send one
+        // line end, not two. vt-core removes every control character that
+        // could end the bracket or act as a command, and turns LF into CR
+        // without bracketed paste (vt-core spec section 9).
+        let text = text.replace("\r\n", "\n");
+        let Some(st) = self.panes.get(&id) else {
+            return;
+        };
+        let mut out = Vec::new();
+        st.with_term(|t| t.encode_paste(&text, &mut out));
+        if !out.is_empty() {
+            st.pane.write(out);
+            if let Some(st) = self.panes.get_mut(&id)
+                && st.scroll_top.is_some()
+            {
+                st.scroll_top = None;
+                host.request_redraw();
+            }
+            if id == self.focused_pane() {
+                self.after_typing(host);
+            }
+        }
+    }
+
+    fn ime(&mut self, host: &mut dyn Host, e: ImeEvent) {
+        match e {
+            ImeEvent::Preedit {
+                text,
+                caret,
+                highlight,
+            } => {
+                if text.is_empty() {
+                    self.preedit = None;
+                } else {
+                    let ok = |b: usize| b <= text.len() && text.is_char_boundary(b);
+                    let caret = caret.filter(|&c| ok(c));
+                    let highlight = highlight.filter(|&(a, b)| a <= b && ok(a) && ok(b));
+                    self.preedit = Some(hermitty_render::Preedit {
+                        text: strip_controls(&text),
+                        caret: caret.filter(|_| !text.chars().any(char::is_control)),
+                        highlight: highlight.filter(|_| !text.chars().any(char::is_control)),
+                    });
+                }
+                self.update_ime_area(host, true);
+                host.request_redraw();
+            }
+            ImeEvent::Commit(text) => {
+                self.preedit = None;
+                let text = strip_controls(&text);
+                if !text.is_empty() {
+                    self.pane().write(text.into_bytes());
+                    self.after_typing(host);
+                }
+                host.request_redraw();
+            }
+        }
+    }
+
+    /// Tells the shell where the focused pane's cursor cell is, when it
+    /// moved.
+    pub(super) fn update_ime_area(&mut self, host: &mut dyn Host, force: bool) {
+        let st = self.state(self.focused_pane());
+        let (col, row) = {
+            let t = st.pane.lock();
+            let c = t.cursor();
+            let sb = st.scroll_back_in(&t);
+            (
+                c.col,
+                (u32::from(c.row) + sb).min(u32::from(u16::MAX)) as u16,
+            )
+        };
+        let g = self.geometry();
+        let rect = g.cell_rect(col.min(g.grid.cols - 1), row.min(g.grid.rows - 1));
+        if force || self.ime_area != Some(rect) {
+            self.ime_area = Some(rect);
+            host.set_ime_cursor_area(rect);
+        }
+    }
+
+    fn tracking(&self, id: PaneId) -> (MouseTracking, MouseEncoding, bool, bool) {
+        let t = self.state(id).pane.lock();
+        let m = t.input_modes();
+        (
+            m.mouse_tracking,
+            m.mouse_encoding,
+            m.alternate_screen,
+            m.alternate_scroll,
+        )
+    }
+
+    pub(super) fn pointer_for_modes(&self, id: PaneId) -> PointerShape {
+        if self.tracking(id).0 == MouseTracking::Off {
+            PointerShape::Text
+        } else {
+            PointerShape::Default
+        }
+    }
+
+    fn pane_geom(&self, id: PaneId) -> hermitty_render::GridGeometry {
+        self.pane_geometry(id)
+            .unwrap_or_else(|| self.renderer.geometry())
+    }
+
+    fn mouse(&mut self, host: &mut dyn Host, m: MouseInput) {
+        self.mouse.pos = (m.x, m.y);
+        if (self.strip_height_now() > 0 || self.mouse.tab_drag.is_some())
+            && self.strip_mouse(host, &m)
+        {
+            return;
+        }
+        if let Some((tab, path)) = self.mouse.divider.clone() {
+            match m.kind {
+                MouseInputKind::Motion => self.drag_divider(host, tab, &path, m.x, m.y),
+                MouseInputKind::Release(MouseButton::Left) => self.mouse.divider = None,
+                _ => {}
+            }
+            return;
+        }
+        let focused = self.focused_pane();
+        if self.single_view() {
+            self.pane_mouse(host, focused, m);
+            return;
+        }
+        if let Some(p) = self.mouse.selecting {
+            self.pane_mouse(host, p, m);
+            return;
+        }
+        let layout = self.layout();
+        let scale = f64::from(self.renderer.geometry().surface.scale.0);
+        if let MouseInputKind::Press(MouseButton::Left) = m.kind
+            && let Some(path) = layout.divider_at(m.x, m.y, DIVIDER_GRAB * scale)
+        {
+            self.mouse.divider = Some((self.active_tab(), path.clone()));
+            return;
+        }
+        let Some(target) = layout.pane_at(m.x, m.y) else {
+            return;
+        };
+        if target != focused {
+            match m.kind {
+                // A click to focus is not passed to the program (our
+                // choice, spec section 3.2).
+                MouseInputKind::Press(_) => {
+                    self.focus_pane(host, target);
+                    return;
+                }
+                MouseInputKind::Motion if self.config.splits.focus_follows_mouse => {
+                    self.focus_pane(host, target);
+                }
+                _ => return,
+            }
+        }
+        self.pane_mouse(host, target, m);
+    }
+
+    /// Moves a divider being dragged to the pointer, in whole cells; the
+    /// PTYs follow at the next frame (at most one resize per frame).
+    fn drag_divider(
+        &mut self,
+        host: &mut dyn Host,
+        tab: crate::layout::TabId,
+        path: &crate::layout::SplitPath,
+        x: f64,
+        y: f64,
+    ) {
+        let bounds = self.content_bounds();
+        let params = self.layout_params();
+        let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) else {
+            return;
+        };
+        let pos = match t.tree.axis_at(path) {
+            Some(Axis::Horizontal) => x,
+            Some(Axis::Vertical) => y,
+            None => return,
+        };
+        let before = t.tree.clone();
+        let _ = t
+            .tree
+            .drag_divider(path, pos.max(0.0) as u32, bounds, &params);
+        if t.tree != before {
+            host.request_redraw();
+        }
+    }
+
+    /// Pointer events on the strip; returns whether they were the strip's.
+    fn strip_mouse(&mut self, host: &mut dyn Host, m: &MouseInput) -> bool {
+        if let Some(dragged) = self.mouse.tab_drag {
+            match m.kind {
+                MouseInputKind::Motion => {
+                    if let Some(over) = self.strip_layout().tab_at_x(m.x)
+                        && over != dragged
+                        && let Some(to) = self.tabs.iter().position(|t| t.id == over)
+                        && let Some(from) = self.tabs.iter().position(|t| t.id == dragged)
+                    {
+                        let t = self.tabs.remove(from);
+                        self.tabs.insert(to, t);
+                        self.active = to;
+                        host.request_redraw();
+                    }
+                }
+                MouseInputKind::Release(MouseButton::Left) => self.mouse.tab_drag = None,
+                _ => {}
+            }
+            return true;
+        }
+        let hit = self.chrome_hit(m.x, m.y);
+        if hit == ChromeHit::Client {
+            if self.chrome_state.hover.take().is_some() {
+                host.request_redraw();
+            }
+            return false;
+        }
+        match m.kind {
+            MouseInputKind::Motion => {
+                if self.chrome_state.hover != Some(hit) {
+                    self.chrome_state.hover = Some(hit);
+                    host.request_redraw();
+                }
+                if self.pointer != PointerShape::Default {
+                    self.pointer = PointerShape::Default;
+                    host.set_pointer(PointerShape::Default);
+                }
+            }
+            MouseInputKind::Leave => {
+                self.chrome_state.hover = None;
+                host.request_redraw();
+            }
+            MouseInputKind::Press(MouseButton::Left) => {
+                self.chrome_state.pressed = Some(hit);
+                match hit {
+                    ChromeHit::Tab(id) => {
+                        self.select_tab_id(host, id);
+                        self.mouse.tab_drag = Some(id);
+                    }
+                    ChromeHit::Drag if m.clicks >= 2 => host.toggle_maximize(),
+                    ChromeHit::Drag => host.begin_move(),
+                    ChromeHit::Resize(edge) => host.begin_resize(edge),
+                    _ => {}
+                }
+                host.request_redraw();
+            }
+            MouseInputKind::Press(MouseButton::Middle) => {
+                if let ChromeHit::Tab(id) | ChromeHit::TabClose(id) = hit {
+                    self.request_close(host, CloseTarget::Tab(id));
+                }
+            }
+            MouseInputKind::Press(MouseButton::Right) => match hit {
+                ChromeHit::Drag | ChromeHit::Caption(_) => host.show_window_menu(m.x, m.y),
+                ChromeHit::Tab(id) | ChromeHit::TabClose(id) => {
+                    self.select_tab_id(host, id);
+                    host.show_menu(&self.tab_menu(), m.x, m.y);
+                }
+                _ => {}
+            },
+            MouseInputKind::Release(MouseButton::Left) => {
+                let pressed = self.chrome_state.pressed.take();
+                if pressed == Some(hit) {
+                    match hit {
+                        ChromeHit::TabClose(id) => self.request_close(host, CloseTarget::Tab(id)),
+                        ChromeHit::NewTab => {
+                            let _ = self.perform(
+                                host,
+                                &ActionRef::parse("new_tab").unwrap_or_else(|_| ActionRef::none()),
+                            );
+                        }
+                        ChromeHit::ProfileMenu => {
+                            let items = self.profile_menu();
+                            host.show_menu(&items, m.x, m.y);
+                        }
+                        ChromeHit::Caption(CaptionButton::Minimize) => host.minimize(),
+                        ChromeHit::Caption(CaptionButton::Maximize) => host.toggle_maximize(),
+                        ChromeHit::Caption(CaptionButton::Close) => {
+                            self.request_close(host, CloseTarget::Window)
+                        }
+                        _ => {}
+                    }
+                }
+                host.request_redraw();
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// The tab context menu (spec section 4.2; the items with action ids).
+    fn tab_menu(&self) -> Vec<MenuItem> {
+        vec![
+            menu("Rename Tab", "rename_tab"),
+            menu("Duplicate Tab", "duplicate_tab"),
+            MenuItem::Separator,
+            menu("Close Tab", "close_tab"),
+        ]
+    }
+
+    /// The new-tab drop-down: the default and every visible user profile
+    /// (detected profiles join through the profile package).
+    fn profile_menu(&self) -> Vec<MenuItem> {
+        let mut items = vec![menu("New Tab", "new_tab")];
+        for (name, p) in &self.config.profile {
+            if p.hidden {
+                continue;
+            }
+            if let Ok(action) = ActionRef::parse(&format!("new_tab:{name}")) {
+                items.push(MenuItem::Action {
+                    label: p.title.clone().unwrap_or_else(|| name.clone()),
+                    action,
+                    chord: None,
+                    enabled: true,
+                });
+            }
+        }
+        items
+    }
+
+    /// The pane context menu (spec section 14.5; search and links join
+    /// through their packages).
+    fn context_menu(&self, id: PaneId) -> Vec<MenuItem> {
+        let has_selection = self.selection_text_of(id).is_some();
+        let mut copy = menu("Copy", "copy");
+        if let MenuItem::Action { enabled, .. } = &mut copy {
+            *enabled = has_selection;
+        }
+        vec![
+            copy,
+            menu("Paste", "paste"),
+            menu("Select All", "select_all"),
+            MenuItem::Separator,
+            menu("Split Right", "split_right"),
+            menu("Split Down", "split_down"),
+            menu("Close Pane", "close_pane"),
+            MenuItem::Separator,
+            menu("Settings", "open_settings"),
+        ]
+    }
+
+    /// Mouse input inside one pane (the Phase 2 rules).
+    fn pane_mouse(&mut self, host: &mut dyn Host, id: PaneId, m: MouseInput) {
+        let g = self.pane_geom(id);
+        let hit = g.cell_at(m.x, m.y);
+        if self.pointer == PointerShape::Hidden || m.kind == MouseInputKind::Motion {
+            let want = self.pointer_for_modes(id);
+            if self.pointer != want {
+                self.pointer = want;
+                host.set_pointer(want);
+            }
+        }
+        // A click on the banner dismisses it.
+        if let MouseInputKind::Press(_) = m.kind
+            && hit.row == 0
+            && id == self.focused_pane()
+            && self.banner.is_some()
+        {
+            self.banner = None;
+            host.request_redraw();
+            return;
+        }
+        let shift = m.mods.contains(Modifiers::SHIFT);
+        let (tracking, _, _, _) = self.tracking(id);
+        if tracking != MouseTracking::Off && !shift && self.mouse.selecting.is_none() {
+            self.report_mouse(id, m, hit);
+            return;
+        }
+        match m.kind {
+            MouseInputKind::Press(MouseButton::Left) => {
+                let alt = m.mods.contains(Modifiers::ALT);
+                let existing = self.state(id).selection;
+                // Shift+click extends the selection (spec 14.5) when there
+                // is one and mouse reporting is off.
+                if shift
+                    && tracking == MouseTracking::Off
+                    && m.clicks <= 1
+                    && let Some(mut s) = existing
+                {
+                    s.head = self.point_at(id, hit, s.mode);
+                    self.panes.get_mut(&id).expect("pane").selection = Some(s);
+                } else {
+                    let mode = match m.clicks {
+                        0 | 1 if alt => SelectionMode::Block,
+                        0 | 1 => SelectionMode::Cells,
+                        2 => SelectionMode::Words,
+                        _ => SelectionMode::Lines,
+                    };
+                    let p = self.point_at(id, hit, mode);
+                    self.panes.get_mut(&id).expect("pane").selection =
+                        Some(Selection::new(p, mode));
+                }
+                self.mouse.selecting = Some(id);
+                host.request_redraw();
+            }
+            MouseInputKind::Motion if self.mouse.selecting == Some(id) => {
+                self.mouse.drag_pos = (m.x, m.y);
+                self.extend_selection(host, id, hit);
+                self.update_autoscroll(host, id, m.y, Instant::now());
+            }
+            MouseInputKind::Release(MouseButton::Left) if self.mouse.selecting == Some(id) => {
+                self.mouse.selecting = None;
+                self.mouse.autoscroll = 0;
+                self.mouse.autoscroll_at = None;
+                match self.selection_text_of(id) {
+                    Some(text) => {
+                        if self.config.clipboard.copy_on_select {
+                            host.set_clipboard(ClipboardKind::Clipboard, text.clone());
+                        }
+                        host.set_clipboard(ClipboardKind::Primary, text);
+                    }
+                    None => {
+                        self.panes.get_mut(&id).expect("pane").selection = None;
+                        host.request_redraw();
+                    }
+                }
+            }
+            MouseInputKind::Press(MouseButton::Middle) if !cfg!(windows) => {
+                self.request_read(host, id, ClipboardKind::Primary, ReadPurpose::Paste);
+            }
+            MouseInputKind::Press(MouseButton::Right) => {
+                host.show_menu(&self.context_menu(id), m.x, m.y);
+            }
+            _ => {}
+        }
+    }
+
+    /// Moves the selection head to `hit`.
+    fn extend_selection(&mut self, host: &mut dyn Host, id: PaneId, hit: CellHit) {
+        if let Some(mut s) = self.state(id).selection {
+            s.head = self.point_at(id, hit, s.mode);
+            let st = self.panes.get_mut(&id).expect("pane");
+            if st.selection != Some(s) {
+                st.selection = Some(s);
+                host.request_redraw();
+            }
+        }
+    }
+
+    /// Starts, changes or stops selection autoscroll for a drag at
+    /// physical `y`: above the grid scrolls towards older output, below it
+    /// towards the bottom, one line per [`AUTOSCROLL_INTERVAL`] plus one
+    /// per cell height of distance (our choice), at most
+    /// [`AUTOSCROLL_MAX_LINES`].
+    fn update_autoscroll(&mut self, host: &mut dyn Host, id: PaneId, y: f64, now: Instant) {
+        let g = self.pane_geom(id);
+        let top = f64::from(g.origin.1);
+        let bottom = top + f64::from(g.grid.rows) * f64::from(g.cell_height);
+        let ch = f64::from(g.cell_height.max(1));
+        let speed = |d: f64| (1 + (d / ch) as i64).min(AUTOSCROLL_MAX_LINES);
+        let dir = if y < top {
+            speed(top - y)
+        } else if y >= bottom {
+            -speed(y - bottom)
+        } else {
+            0
+        };
+        self.mouse.autoscroll = dir;
+        if dir == 0 {
+            self.mouse.autoscroll_at = None;
+        } else if self.mouse.autoscroll_at.is_none() {
+            let at = now + AUTOSCROLL_INTERVAL;
+            self.mouse.autoscroll_at = Some(at);
+            host.schedule_wake(at);
+        }
+    }
+
+    /// One autoscroll step, from `on_wake`; returns whether it scrolled.
+    pub(super) fn autoscroll_step(&mut self, host: &mut dyn Host, now: Instant) -> bool {
+        let Some(at) = self.mouse.autoscroll_at else {
+            return false;
+        };
+        let Some(id) = self.mouse.selecting.filter(|p| self.panes.contains_key(p)) else {
+            self.mouse.autoscroll_at = None;
+            return false;
+        };
+        if self.mouse.autoscroll == 0 {
+            self.mouse.autoscroll_at = None;
+            return false;
+        }
+        if now < at {
+            host.schedule_wake(at);
+            return false;
+        }
+        let st = self.panes.get_mut(&id).expect("pane");
+        let sb = |st: &super::PaneState| {
+            let t = st.pane.lock();
+            st.scroll_back_in(&t)
+        };
+        let before = sb(st);
+        st.scroll_by(self.mouse.autoscroll);
+        let after = sb(st);
+        let (x, y) = self.mouse.drag_pos;
+        let hit = self.pane_geom(id).cell_at(x, y);
+        self.extend_selection(host, id, hit);
+        let next = now + AUTOSCROLL_INTERVAL;
+        self.mouse.autoscroll_at = Some(next);
+        host.schedule_wake(next);
+        before != after
+    }
+
+    fn point_at(&self, id: PaneId, hit: CellHit, mode: SelectionMode) -> GridPoint {
+        let st = self.state(id);
+        let t = st.pane.lock();
+        let top = st.viewport_top(&t);
+        let cols = t.size().cols;
+        let col = match mode {
+            SelectionMode::Cells | SelectionMode::Block => {
+                (hit.col + u16::from(hit.right_half)).min(cols)
+            }
+            SelectionMode::Words | SelectionMode::Lines => hit.col,
+        };
+        GridPoint {
+            row: RowId(top.0 + u64::from(hit.row)),
+            col,
+        }
+    }
+
+    fn report_mouse(&mut self, id: PaneId, m: MouseInput, hit: CellHit) {
+        let (kind, button) = match m.kind {
+            MouseInputKind::Press(b) => {
+                self.mouse.held = Some(b);
+                (MouseEventKind::Press, Some(b))
+            }
+            MouseInputKind::Release(b) => {
+                if self.mouse.held == Some(b) {
+                    self.mouse.held = None;
+                }
+                (MouseEventKind::Release, Some(b))
+            }
+            MouseInputKind::Motion => (MouseEventKind::Motion, self.mouse.held),
+            MouseInputKind::Leave => return,
+        };
+        let st = self.state(id);
+        let sb = {
+            let t = st.pane.lock();
+            st.scroll_back_in(&t)
+        };
+        let row = (u32::from(hit.row).saturating_sub(sb)) as u16;
+        let cell = (hit.col, row);
+        let pixels = self.tracking(id).1 == MouseEncoding::SgrPixels;
+        if kind == MouseEventKind::Motion && !pixels && self.mouse.last_cell == Some(cell) {
+            return;
+        }
+        self.mouse.last_cell = Some(cell);
+        let ev = MouseEvent {
+            kind,
+            button,
+            col: hit.col,
+            row,
+            pixel: hit.pixel,
+            mods: m.mods,
+        };
+        let st = self.state(id);
+        let mut out = Vec::new();
+        st.with_term(|t| t.encode_mouse(&ev, &mut out));
+        st.pane.write(out);
+    }
+
+    fn scroll(&mut self, host: &mut dyn Host, s: ScrollInput) {
+        // The wheel goes to the pane under the pointer, focused or not.
+        let id = if self.single_view() {
+            self.focused_pane()
+        } else {
+            match self.layout().pane_at(s.x, s.y) {
+                Some(p) => p,
+                None => return,
+            }
+        };
+        let shift = s.mods.contains(Modifiers::SHIFT);
+        let (tracking, _, alt_screen, alt_scroll) = self.tracking(id);
+        let per_notch = f64::from(self.config.mouse.scroll_lines.max(1));
+        let report = tracking != MouseTracking::Off && !shift;
+        if s.columns.is_finite() && s.columns != 0.0 {
+            self.mouse.hscroll_accum = (self.mouse.hscroll_accum + s.columns).clamp(-1e6, 1e6);
+            if report {
+                // One wheel-left/right report per notch (buttons 6 and 7).
+                let steps = (self.mouse.hscroll_accum / per_notch).trunc();
+                self.mouse.hscroll_accum -= steps * per_notch;
+                let button = if steps > 0.0 {
+                    MouseButton::WheelLeft
+                } else {
+                    MouseButton::WheelRight
+                };
+                self.report_wheel(id, s, button, steps);
+            } else {
+                // Nothing scrolls horizontally without mouse reporting.
+                self.mouse.hscroll_accum = 0.0;
+            }
+        }
+        if !s.lines.is_finite() || s.lines == 0.0 {
+            return;
+        }
+        self.mouse.scroll_accum = (self.mouse.scroll_accum + s.lines).clamp(-1e6, 1e6);
+        let arrows = !report && alt_screen && alt_scroll && !shift;
+        if report || arrows {
+            // Tracking: one wheel event per notch; alternate scroll: one
+            // arrow key per line.
+            let unit = if report { per_notch } else { 1.0 };
+            let steps = (self.mouse.scroll_accum / unit).trunc();
+            if steps == 0.0 {
+                return;
+            }
+            self.mouse.scroll_accum -= steps * unit;
+            let button = if steps > 0.0 {
+                MouseButton::WheelUp
+            } else {
+                MouseButton::WheelDown
+            };
+            self.report_wheel(id, s, button, steps);
+            return;
+        }
+        let lines = self.mouse.scroll_accum.trunc();
+        if lines == 0.0 {
+            return;
+        }
+        self.mouse.scroll_accum -= lines;
+        self.scroll_and_redraw(host, id, lines as i64);
+    }
+
+    /// Encodes `steps` presses of a wheel button at the pointer (as mouse
+    /// reports, or as arrow keys under alternate scroll: vt-core decides).
+    fn report_wheel(&mut self, id: PaneId, s: ScrollInput, button: MouseButton, steps: f64) {
+        if steps == 0.0 {
+            return;
+        }
+        let hit = self.pane_geom(id).cell_at(s.x, s.y);
+        let ev = MouseEvent {
+            kind: MouseEventKind::Press,
+            button: Some(button),
+            col: hit.col,
+            row: hit.row,
+            pixel: hit.pixel,
+            mods: s.mods,
+        };
+        let st = self.state(id);
+        let mut out = Vec::new();
+        let n = (steps.abs() as u32).min(1000);
+        st.with_term(|t| {
+            for _ in 0..n {
+                t.encode_mouse(&ev, &mut out);
+            }
+        });
+        st.pane.write(out);
+    }
+
+    // ------------------------------------------------------------ surface
+
+    /// The surface changed size or scale. Resizes the engines (under their
+    /// locks) and then the PTYs whose grid changed, and requests a redraw.
+    pub fn surface_changed(&mut self, host: &mut dyn Host, surface: SurfaceSize) {
+        let _ = self.renderer.set_surface(surface);
+        // The shell's answer to a size request (or a user resize): the
+        // window's grid wins from here on.
+        self.awaiting_surface = false;
+        self.sync_grid();
+        self.ime_area = None;
+        let h = self.strip_height_now();
+        if h != self.strip_height {
+            self.strip_height = h;
+            host.chrome_changed();
+        }
+        host.request_redraw();
+    }
+
+    // --------------------------------------------------------- clipboard
+
+    /// Answers [`Host::read_clipboard`]: `None` if the clipboard was empty
+    /// or not text.
+    pub fn clipboard_text(&mut self, token: ClipboardToken, text: Option<String>) {
+        match self.reads.remove(&token.0) {
+            Some((id, ReadPurpose::Paste)) => {
+                if let Some(text) = text {
+                    let mut host = NoHost;
+                    self.paste(&mut host, id, &text);
+                    // Scrolled to the bottom: draw on the next wake.
+                    self.redraw_pending = true;
+                    self.pane().waker().wake();
+                }
+            }
+            Some((id, ReadPurpose::Osc52(req))) => {
+                self.answer_read(id, req, text.as_deref().map(str::as_bytes))
+            }
+            None => {}
+        }
+    }
+
+    pub(super) fn answer_read(
+        &mut self,
+        id: PaneId,
+        req: hermitty_vt_core::event::ClipboardRequestId,
+        data: Option<&[u8]>,
+    ) {
+        if let Some(st) = self.panes.get(&id) {
+            st.with_term(|t| t.answer_clipboard_read(req, data));
+        }
+    }
+
+    /// Answers [`Host::ask_clipboard_read`].
+    pub fn answer_clipboard_prompt(&mut self, id: PromptId, allow: bool) {
+        let Some((pid, pane, req, kind)) = self.prompt else {
+            return;
+        };
+        if pid != id {
+            return;
+        }
+        self.prompt = None;
+        if allow {
+            // The read goes through the host on the next wake.
+            self.pending_prompt_read = Some((pane, req, kind));
+            self.pane().waker().wake();
+        } else {
+            self.answer_read(pane, req, None);
+        }
+    }
+
+    pub(super) fn take_pending_read(&mut self, host: &mut dyn Host) {
+        if let Some((pane, req, kind)) = self.pending_prompt_read.take() {
+            self.request_read(host, pane, kind, ReadPurpose::Osc52(req));
+        }
+    }
+
+    pub(super) fn ask_clipboard(
+        &mut self,
+        host: &mut dyn Host,
+        pane: PaneId,
+        req: hermitty_vt_core::event::ClipboardRequestId,
+        kind: ClipboardKind,
+    ) {
+        let pid = PromptId(self.next_token);
+        self.next_token += 1;
+        self.prompt = Some((pid, pane, req, kind));
+        host.ask_clipboard_read(pid);
+    }
+
+    pub(super) fn read_for(
+        &mut self,
+        host: &mut dyn Host,
+        pane: PaneId,
+        req: hermitty_vt_core::event::ClipboardRequestId,
+        kind: ClipboardKind,
+    ) {
+        self.request_read(host, pane, kind, ReadPurpose::Osc52(req));
+    }
+}

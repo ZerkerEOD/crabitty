@@ -60,6 +60,23 @@ pub struct WindowRequest {
     pub activation_token: Option<String>,
 }
 
+/// A pane a window wants started for a new tab or split
+/// (`TerminalWindow::set_pane_spawner` replaces the default local PTY).
+#[derive(Clone, Debug)]
+pub struct PaneRequest {
+    /// The profile asked for, if any (`new_tab:NAME`, `default_profile`).
+    pub profile: Option<String>,
+    /// The window's configuration with that profile applied.
+    pub config: Config,
+    /// `-e` command line; empty runs the profile's shell.
+    pub command: Vec<OsString>,
+    /// Working directory (spec section 3.6); `None` lets
+    /// `shell.working_directory`, else the home directory, apply.
+    pub working_directory: Option<PathBuf>,
+    /// Initial size.
+    pub size: hermitty_pty::WinSize,
+}
+
 /// The windows of this process, most recently focused last, plus the
 /// per-process services.
 #[derive(Clone, Debug, Default)]
