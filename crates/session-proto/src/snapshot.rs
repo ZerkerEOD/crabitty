@@ -442,13 +442,21 @@ fn w_row(w: &mut W, row: &Row) {
     w.u8(u8::from(row.wrapped()) | (line_attr_code(row.line_attr()) << 1));
     let cells = row.cells();
     w.usize(cells.len());
+    // Runs of equal cells: `run << 1 | style changed`, the content, and
+    // the style id only when it differs from the previous run's (the
+    // first run's previous style is 0).
     let mut i = 0;
+    let mut style = 0u32;
     while i < cells.len() {
         let c = cells[i];
         let run = cells[i..].iter().take_while(|x| **x == c).count();
-        w.usize(run);
+        let changed = c.style_id().0 != style;
+        w.var(((run as u64) << 1) | u64::from(changed));
         w.var(cell_content(c));
-        w.var(c.style_id().0.into());
+        if changed {
+            style = c.style_id().0;
+            w.var(style.into());
+        }
         i += run;
     }
     let g: Vec<(u16, &str)> = row.graphemes().collect();
@@ -511,8 +519,10 @@ fn r_row(r: &mut Rd<'_>, budget: &mut Budget) -> R<Row> {
     }
     budget.take(n)?;
     let mut cells = Vec::with_capacity(n);
+    let mut style = StyleId(0);
     while cells.len() < n {
-        let run = r.usize()?;
+        let head = r.var()?;
+        let run = usize::try_from(head >> 1).unwrap_or(usize::MAX);
         if run == 0 || run > n - cells.len() {
             return bad("cell run");
         }
@@ -526,7 +536,14 @@ fn r_row(r: &mut Rd<'_>, budget: &mut Budget) -> R<Row> {
             0 => None,
             s => Some(char::from_u32(s).ok_or(ProtoError::Snapshot("cell character"))?),
         };
-        let style = StyleId(r.u32()?);
+        if head & 1 != 0 {
+            let id = StyleId(r.u32()?);
+            if id == style {
+                // Canonical: a change bit names a different style.
+                return bad("style change");
+            }
+            style = id;
+        }
         let cell = Cell::new(ch, style, CellFlags::from_bits(flag_bits as u16));
         cells.extend(std::iter::repeat_n(cell, run));
     }

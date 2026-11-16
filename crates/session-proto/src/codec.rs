@@ -29,7 +29,7 @@ use crate::{
 };
 
 pub use check::message as check_message;
-pub use kinds::{BLOB_CHUNK_MAX, kind_of};
+pub use kinds::{BLOB_CHUNK_MAX, kind_of, kind_table};
 pub use zstd::{compress_body, decompress_bounded};
 
 use kinds::Cap;

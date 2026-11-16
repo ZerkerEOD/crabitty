@@ -174,6 +174,13 @@ pub(crate) fn table(lane: Lane) -> &'static [(u8, &'static str, Cap)] {
     }
 }
 
+/// Every `(lane, kind, variant name)` of protocol version 1 (`WIRE.md`).
+pub fn kind_table() -> impl Iterator<Item = (Lane, u8, &'static str)> {
+    Lane::ALL
+        .into_iter()
+        .flat_map(|lane| table(lane).iter().map(move |(k, n, _)| (lane, *k, *n)))
+}
+
 // ------------------------------------------------------------------ variant names
 
 /// A deserializer that only answers `deserialize_enum`, to read the

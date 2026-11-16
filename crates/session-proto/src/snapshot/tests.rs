@@ -148,8 +148,7 @@ fn a_tiny_container_cannot_expand_to_a_huge_grid() {
     for _ in 0..8192 {
         g.u8(0);
         g.usize(4096);
-        g.usize(4096);
-        g.var(0);
+        g.usize(4096 << 1);
         g.var(0);
         g.usize(0);
         g.usize(0);
@@ -166,12 +165,10 @@ fn broken_rows_are_refused() {
     // flags, 2 cells: a wide cell without its spacer.
     w.u8(0);
     w.usize(2);
-    w.usize(1);
+    w.usize(2);
     w.var(u64::from(u32::from('漢')) | (1 << 21));
-    w.var(0);
-    w.usize(1);
+    w.usize(2);
     w.var(u64::from(u32::from('a')));
-    w.var(0);
     w.usize(0);
     w.usize(0);
     w.usize(0);
@@ -181,13 +178,13 @@ fn broken_rows_are_refused() {
     let mut w = W::default();
     w.u8(0);
     w.usize(2);
-    w.usize(3);
+    w.usize(3 << 1);
     assert!(r_row(&mut Rd::new(&w.0), &mut Budget(100)).is_err());
     // A surrogate code point.
     let mut w = W::default();
     w.u8(0);
     w.usize(1);
-    w.usize(1);
+    w.usize(2);
     w.var(0xD800);
     assert!(r_row(&mut Rd::new(&w.0), &mut Budget(100)).is_err());
 }

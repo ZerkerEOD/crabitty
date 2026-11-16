@@ -42,7 +42,7 @@ pub mod snapshot;
 #[cfg(feature = "codec")]
 pub use codec::{
     BLOB_CHUNK_MAX, Credits, Decoder, Encoder, check_message, compress_body, decompress_bounded,
-    kind_of,
+    kind_of, kind_table,
 };
 pub use limits::Limits;
 pub use msg::Message;
