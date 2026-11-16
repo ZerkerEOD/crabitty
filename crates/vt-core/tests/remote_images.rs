@@ -246,7 +246,9 @@ fn data_of(s: &SavedState, i: usize) -> Vec<u8> {
     }
 }
 
-fn geometry(p: &[PlacementView]) -> Vec<(i64, u16, u16, u16, [u32; 4], [u32; 4])> {
+type Geometry = (i64, u16, u16, u16, [u32; 4], [u32; 4]);
+
+fn geometry(p: &[PlacementView]) -> Vec<Geometry> {
     p.iter()
         .map(|p| (p.row, p.col, p.cols, p.rows, p.dest, p.src))
         .collect()

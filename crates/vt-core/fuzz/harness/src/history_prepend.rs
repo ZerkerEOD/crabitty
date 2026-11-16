@@ -95,7 +95,7 @@ fn mutate(r: &mut Reader<'_>, p: &mut SavedHistoryPage, cols: u16) {
         }),
         6 => p.hyperlinks.truncate(usize::from(r.u8() % 3)),
         7 => {
-            let id = (r.u8() % 2 == 0).then(|| "x".to_owned());
+            let id = r.u8().is_multiple_of(2).then(|| "x".to_owned());
             let uri = ["https://h.test/", "javascript:x", "", "file:///a"][r.below(4) as usize];
             p.hyperlinks
                 .push(hermitty_vt_core::grid::Hyperlink::new(id, uri.to_owned()));
@@ -138,7 +138,7 @@ pub fn run(data: &[u8]) {
         history_rows: Some(keep),
     });
     let mut mirror_config = config.clone();
-    let small_mirror = r.u8() % 4 == 0;
+    let small_mirror = r.u8().is_multiple_of(4);
     if small_mirror {
         mirror_config.limits.scrollback_rows = 1 + u32::from(r.u8() % 8);
     }
