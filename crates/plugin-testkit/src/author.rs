@@ -16,8 +16,32 @@
 //! assert!(kit.requests().iter().any(|r| matches!(r, PluginRequest::Notify { .. })));
 //! ```
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
+
+/// Builds each project once per test process, one build at a time:
+/// `cargo test` runs tests in parallel, and two `componentize-go build`s
+/// writing the same output file corrupt it (found by the Go SDK-only exit
+/// test: "unexpected end-of-file", a wit-component panic). Later calls get
+/// the first result.
+fn once(
+    kind: &str,
+    project: &Path,
+    build: impl FnOnce() -> Result<PathBuf, String>,
+) -> Result<PathBuf, String> {
+    static BUILT: Mutex<Option<HashMap<(String, PathBuf), Result<PathBuf, String>>>> =
+        Mutex::new(None);
+    let mut built = BUILT.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (kind.to_owned(), project.to_path_buf());
+    if let Some(r) = built.get_or_insert_default().get(&key) {
+        return r.clone();
+    }
+    let r = build();
+    built.get_or_insert_default().insert(key, r.clone());
+    r
+}
 
 /// The types a plugin's tests use with [`crate::Testkit`], so a plugin
 /// project needs no other dependency: `use hermitty_plugin_testkit::author::prelude::*;`.
@@ -40,8 +64,13 @@ pub mod prelude {
 /// The build uses its own target directory, `<project>/target/plugin-test`,
 /// because the `cargo test` that runs this helper holds the lock of the
 /// project's normal one.
+/// Built once per test process (later calls return the same path).
 pub fn build_rust_component(project: impl AsRef<Path>) -> Result<PathBuf, String> {
     let project = project.as_ref();
+    once("rust", project, || build_rust(project))
+}
+
+fn build_rust(project: &Path) -> Result<PathBuf, String> {
     let target = project.join("target").join("plugin-test");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let out = Command::new(cargo)
@@ -84,8 +113,13 @@ pub fn build_rust_component(project: impl AsRef<Path>) -> Result<PathBuf, String
 /// registers the handlers) with `componentize-go build`, into
 /// `<project>/plugin-test.wasm`, and returns its path. `componentize-go`
 /// and `go` must be on `PATH`.
+/// Built once per test process (later calls return the same path).
 pub fn build_go_component(project: impl AsRef<Path>) -> Result<PathBuf, String> {
     let project = project.as_ref();
+    once("go", project, || build_go(project))
+}
+
+fn build_go(project: &Path) -> Result<PathBuf, String> {
     let out_path = project.join("plugin-test.wasm");
     let out = Command::new("componentize-go")
         .current_dir(project)
