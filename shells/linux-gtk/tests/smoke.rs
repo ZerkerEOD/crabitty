@@ -247,7 +247,10 @@ fn run_child(name: &str, wrapper: &[&str], env: &[(&str, String)]) -> Run {
     cmd.env("SMOKE_CHILD", "1")
         .env("SMOKE_CONFIG", &config)
         .env("LANG", "C.UTF-8")
-        .env("LC_ALL", "C.UTF-8");
+        .env("LC_ALL", "C.UTF-8")
+        // New tabs and windows run `$SHELL`: a plain shell, not the
+        // host user's (whose first-run wizards eat typed keys).
+        .env("SHELL", "/bin/sh");
     if let Some(shots) = std::env::var_os("SMOKE_SHOT_DIR") {
         let d = PathBuf::from(shots).join(name);
         let _ = std::fs::create_dir_all(&d);
@@ -651,6 +654,18 @@ fn check_daily(run: &Run, drawn: bool) {
         "{}",
         run.want("tab_moved")
     );
+    // window.opacity = 0.5 by hot reload: a translucent surface, and back.
+    let t = run.want("translucency");
+    assert!(t.starts_with("on=true min_alpha=Some("), "{t}");
+    let min_alpha: u8 = t
+        .split("min_alpha=Some(")
+        .nth(1)
+        .and_then(|s| s.split(')').next())
+        .and_then(|s| s.parse().ok())
+        .expect("alpha");
+    assert!(min_alpha < 255, "the default background is translucent: {t}");
+    assert!(t.contains("off=true alpha_after=Some(255)"), "{t}");
+    run.frame_ok("translucent");
     assert_eq!(run.want("settings_open"), "true");
     let settings = run.want("settings_write");
     assert!(
@@ -969,8 +984,20 @@ fn second_launch_opens_a_window_in_the_same_process_under_xvfb() {
     if skip_unless(&["xvfb-run", "Xvfb", "sh"]) {
         return;
     }
+    second_launch(false);
+}
+
+#[test]
+fn second_launch_opens_a_window_in_the_same_process_under_headless_cage() {
+    if skip_unless(&["cage", "sh"]) {
+        return;
+    }
+    second_launch(true);
+}
+
+fn second_launch(wayland: bool) {
     let Some(launcher) = launcher() else { return };
-    let mut env = x11_env();
+    let mut env = if wayland { wayland_env() } else { x11_env() };
     env.push(("SMOKE_SCENARIO", "ipc".into()));
     env.push(("SMOKE_IPC", "1".into()));
     env.push(("SMOKE_LAUNCHER", launcher.display().to_string()));
@@ -978,7 +1005,12 @@ fn second_launch_opens_a_window_in_the_same_process_under_xvfb() {
         "SMOKE_RUNS",
         std::env::var("SMOKE_RUNS").unwrap_or_else(|_| "3".into()),
     ));
-    let run = run_child("ipc-x11", XVFB, &env);
+    let (name, wrapper) = if wayland {
+        ("ipc-wayland", CAGE)
+    } else {
+        ("ipc-x11", XVFB)
+    };
+    let run = run_child(name, wrapper, &env);
     check_common(&run);
     assert!(run.line("ipc_bind_error").is_none());
     let opens: Vec<&str> = run

@@ -85,13 +85,19 @@ fn link(label: &str, uri: String, parent: &gtk4::Window) -> gtk4::Button {
 
 /// Builds the window (not shown).
 pub(crate) fn build(from: &Rc<Shell>) -> gtk4::Window {
-    let provider = gtk4::CssProvider::new();
-    provider.load_from_string(CSS);
-    gtk4::style_context_add_provider_for_display(
-        &WidgetExt::display(&from.window),
-        &provider,
-        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-    );
+    // The style sheet once per process, when About first opens.
+    thread_local! {
+        static STYLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if !STYLED.with(|s| s.replace(true)) {
+        let provider = gtk4::CssProvider::new();
+        provider.load_from_string(CSS);
+        gtk4::style_context_add_provider_for_display(
+            &WidgetExt::display(&from.window),
+            &provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
     let window = gtk4::Window::builder()
         .title(format!("About {}", hermitty_brand::PRODUCT_NAME))
         .transient_for(&from.window)
@@ -100,21 +106,17 @@ pub(crate) fn build(from: &Rc<Shell>) -> gtk4::Window {
         .build();
     window.add_css_class("about-window");
     let column = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
-    for m in ["top", "bottom", "start", "end"] {
-        match m {
-            "top" => column.set_margin_top(24),
-            "bottom" => column.set_margin_bottom(24),
-            "start" => column.set_margin_start(32),
-            _ => column.set_margin_end(32),
-        }
-    }
+    column.set_margin_top(24);
+    column.set_margin_bottom(24);
+    column.set_margin_start(32);
+    column.set_margin_end(32);
     if let Some(picture) = avatar() {
         column.append(&picture);
     }
     let lines = lines();
     for (i, text) in lines.iter().enumerate() {
         let l = gtk4::Label::new(Some(text));
-        l.set_selectable(i == 1);
+        l.set_selectable(false);
         if i == 0 {
             l.add_css_class("about-title");
         }

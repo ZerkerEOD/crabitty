@@ -78,6 +78,8 @@ pub(crate) struct App {
     pub(crate) settings: RefCell<Option<settings_ui::Settings>>,
     pub(crate) about: RefCell<Option<gtk4::Window>>,
     started: Cell<bool>,
+    /// Notifications approved before the first frame (sent after it).
+    early_notifications: RefCell<Vec<DesktopNotification>>,
     pub(crate) hooks: RefCell<AppHooks>,
 }
 
@@ -110,6 +112,7 @@ impl App {
             settings: RefCell::new(None),
             about: RefCell::new(None),
             started: Cell::new(false),
+            early_notifications: RefCell::new(Vec::new()),
             hooks: RefCell::new(AppHooks::default()),
         });
         let weak = Rc::downgrade(&app);
@@ -225,6 +228,10 @@ impl App {
             }
         }
         self.start_server(multiple);
+        let early = std::mem::take(&mut *self.early_notifications.borrow_mut());
+        for n in &early {
+            self.show_notification(n);
+        }
         let weak = Rc::downgrade(self);
         portal::follow(Rc::new(move |dark| {
             if let Some(a) = weak.upgrade() {
@@ -443,6 +450,15 @@ impl App {
     pub(crate) fn show_notification(self: &Rc<Self>, n: &DesktopNotification) {
         if let Some(f) = self.hooks.borrow().on_notification.as_ref() {
             f(n);
+        }
+        // Never a D-Bus connection before the first frame (spec 11.4,
+        // 19.1): a notification that early waits for it.
+        if !self.started.get() {
+            let mut early = self.early_notifications.borrow_mut();
+            if early.len() < 8 {
+                early.push(n.clone());
+            }
+            return;
         }
         let mut slot = self.notifier.borrow_mut();
         let notifier = slot.get_or_insert_with(|| {

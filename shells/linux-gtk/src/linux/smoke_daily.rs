@@ -197,6 +197,21 @@ fn shot_widget(widget: &impl IsA<gtk4::Widget>, plan: &Plan, lines: &Lines, name
     }
 }
 
+/// The smallest alpha of the GL area as GTK renders it (255: opaque).
+fn area_alpha(shell: &Rc<Shell>) -> Option<u8> {
+    let area = &shell.area;
+    let paintable = gtk4::WidgetPaintable::new(Some(area));
+    let snapshot = gtk4::Snapshot::new();
+    paintable.snapshot(&snapshot, f64::from(area.width()), f64::from(area.height()));
+    let node = snapshot.to_node()?;
+    let renderer = area.native().and_then(|n| n.renderer())?;
+    let texture = renderer.render_texture(&node, None);
+    let (w, h) = (texture.width() as usize, texture.height() as usize);
+    let mut data = vec![0u8; w * h * 4];
+    texture.download(&mut data, w * 4);
+    data.as_chunks::<4>().0.iter().map(|p| p[3]).min()
+}
+
 /// The toplevels that are not terminal windows (dialogs).
 fn dialogs(shell: &Rc<Shell>) -> Vec<gtk4::Window> {
     let ours: Vec<gtk4::Window> = shell
@@ -663,6 +678,34 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
     if let Some(p) = &plan.config {
         let _ = std::fs::write(p, DAILY_CONFIG);
     }
+
+    // ---- transparency with hot reload (spec 16)
+    if let Some(p) = &plan.config {
+        let _ = std::fs::write(p, format!("{DAILY_CONFIG}\n[window]\nopacity = 0.5\n"));
+    }
+    let translucent = wait(patient(5), || {
+        shell.window.has_css_class("translucent-background")
+    })
+    .await;
+    settle(&shell, Duration::from_millis(300), Duration::from_secs(2)).await;
+    let alpha = area_alpha(&shell);
+    check_frame(&shell, &plan, &lines, "translucent").await;
+    if let Some(p) = &plan.config {
+        let _ = std::fs::write(p, DAILY_CONFIG);
+    }
+    let opaque = wait(patient(5), || {
+        !shell.window.has_css_class("translucent-background")
+    })
+    .await;
+    settle(&shell, Duration::from_millis(300), Duration::from_secs(2)).await;
+    say(
+        &lines,
+        "translucency",
+        format!(
+            "on={translucent} min_alpha={alpha:?} off={opaque} alpha_after={:?}",
+            area_alpha(&shell)
+        ),
+    );
 
     // ---- About
     shell.menu_chosen(ActionRef::parse("show_about").expect("action id"));

@@ -109,7 +109,7 @@ impl Settings {
     pub(crate) fn new(app: &Rc<App>, from: &Rc<Shell>) -> Self {
         let window = gtk4::Window::builder()
             .title(format!("{} Settings", hermitty_brand::PRODUCT_NAME))
-            .default_width(820)
+            .default_width(900)
             .default_height(600)
             .build();
         let search = gtk4::SearchEntry::new();
@@ -133,10 +133,13 @@ impl Settings {
         rows.set_margin_bottom(8);
         rows.set_margin_start(12);
         rows.set_margin_end(12);
+        // No horizontal scrolling: rows wrap their text to the width, so
+        // every control and its Reset button stay visible.
         let main = gtk4::ScrolledWindow::builder()
             .child(&rows)
             .hexpand(true)
             .vexpand(true)
+            .hscrollbar_policy(gtk4::PolicyType::Never)
             .build();
         let status = gtk4::Label::new(None);
         status.set_xalign(0.0);
@@ -331,12 +334,14 @@ impl Inner {
         let title = gtk4::Label::new(Some(&r.title));
         title.set_xalign(0.0);
         title.set_wrap(true);
+        title.set_max_width_chars(48);
         title.add_css_class("heading");
         text.append(&title);
         if !r.help.is_empty() {
             let help = gtk4::Label::new(Some(&r.help));
             help.set_xalign(0.0);
             help.set_wrap(true);
+            help.set_max_width_chars(48);
             help.add_css_class("dim-label");
             text.append(&help);
         }
@@ -347,6 +352,8 @@ impl Inner {
         }
         let meta = gtk4::Label::new(Some(&meta));
         meta.set_xalign(0.0);
+        meta.set_wrap(true);
+        meta.set_max_width_chars(48);
         meta.add_css_class("dim-label");
         meta.add_css_class("caption");
         text.append(&meta);
@@ -521,13 +528,6 @@ impl Inner {
         match result {
             Ok(()) => self.status.set_text(""),
             Err(e) => self.status.set_text(&format!("Not saved: {e}")),
-        }
-        if let Some(app) = self.app.upgrade()
-            && let Some(f) = app.hooks.borrow().on_prefers_dark.as_ref()
-        {
-            // Smoke tests watch writes through the file itself; nothing
-            // to tell here.
-            let _ = f;
         }
     }
 }
