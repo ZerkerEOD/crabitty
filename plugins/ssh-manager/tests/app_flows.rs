@@ -19,22 +19,32 @@ use hermitty_plugin_ssh_manager::ui::{
     RowEvent, UiEvent, limits,
 };
 
-const MANAGED: &str = "~/.ssh/config.d/hermitty.conf";
+/// `~/.ssh/config.d/<dir>.conf`.
+fn managed() -> String {
+    hermitty_plugin_ssh_manager::app::default_managed_file()
+}
 
 fn granted() -> Vec<String> {
-    [
-        "fs.read:~/.ssh/config,~/.ssh/config.d/*,~/.ssh/known_hosts,~/.ssh/*.pub",
-        "fs.write:~/.ssh/config.d/hermitty.conf,~/.ssh/config,~/.ssh/known_hosts,~/.ssh/id_ed25519_*,~/.ssh/id_ecdsa_sk_*",
-        "process.spawn:ssh,ssh-keygen,ssh-add",
-        "pane.open:ssh",
-        "profiles",
-        "ui.panel",
-        "ui.prompt",
-        "ui.notify",
-        "ui.status",
-    ]
-    .map(str::to_owned)
-    .to_vec()
+    let mut g = vec![
+        "fs.read:~/.ssh/config,~/.ssh/config.d/*,~/.ssh/known_hosts,~/.ssh/*.pub".to_owned(),
+        format!(
+            "fs.write:{},~/.ssh/config,~/.ssh/known_hosts,~/.ssh/id_ed25519_*,~/.ssh/id_ecdsa_sk_*",
+            managed()
+        ),
+    ];
+    g.extend(
+        [
+            "process.spawn:ssh,ssh-keygen,ssh-add",
+            "pane.open:ssh",
+            "profiles",
+            "ui.panel",
+            "ui.prompt",
+            "ui.notify",
+            "ui.status",
+        ]
+        .map(str::to_owned),
+    );
+    g
 }
 
 type Runs = Rc<RefCell<Vec<Command>>>;
@@ -322,22 +332,22 @@ fn adding_a_host_reviews_backs_up_writes_and_compares() {
     )
     .unwrap();
     // Nothing is written before the review.
-    assert!(!h.files.contains_key(MANAGED));
+    assert!(!h.files.contains_key(&managed()));
     let (panel, _, review, buttons) = text(&h);
     assert_eq!(panel, panels::DIFF);
     assert!(review.contains("+Host new-box"), "{review}");
-    assert!(review.contains("+Include ~/.ssh/config.d/hermitty.conf"));
+    assert!(review.contains(&format!("+Include {}", managed())));
     assert!(review.contains("~/.ssh/config is your own file"));
     assert_eq!(buttons[0].id, "apply");
     a.on_ui(&mut h, UiEvent::Button(panels::DIFF.into(), "apply".into()))
         .unwrap();
-    let managed = String::from_utf8(h.files[MANAGED].clone()).unwrap();
-    assert!(managed.ends_with(
+    let written = String::from_utf8(h.files[&managed()].clone()).unwrap();
+    assert!(written.ends_with(
         "Host new-box\n    HostName 192.0.2.7\n    User me\n    Port 2200\n    IdentityFile ~/.ssh/id_ed25519_new\n    IdentitiesOnly yes\n"
-    ), "{managed}");
+    ), "{written}");
     // The main file: one line inserted at the top, every other byte kept.
     let main = h.files["~/.ssh/config"].clone();
-    let mut expected = b"# my config\n\nInclude ~/.ssh/config.d/hermitty.conf\n".to_vec();
+    let mut expected = format!("# my config\n\nInclude {}\n", managed()).into_bytes();
     expected.extend_from_slice(&MAIN[b"# my config\n\n".len()..]);
     assert_eq!(main, expected);
     // A backup of the main file was taken before the first write.
@@ -361,11 +371,11 @@ fn adding_a_host_reviews_backs_up_writes_and_compares() {
     assert!(!review.contains("+Include"), "{review}");
     a.on_ui(&mut h, UiEvent::Button(panels::DIFF.into(), "apply".into()))
         .unwrap();
-    assert!(String::from_utf8_lossy(&h.files[MANAGED]).contains("Host second\n"));
+    assert!(String::from_utf8_lossy(&h.files[&managed()]).contains("Host second\n"));
     // Undo restores the managed file.
     a.on_ui(&mut h, UiEvent::Button(panels::DIFF.into(), "undo".into()))
         .unwrap();
-    assert!(!String::from_utf8_lossy(&h.files[MANAGED]).contains("Host second"));
+    assert!(!String::from_utf8_lossy(&h.files[&managed()]).contains("Host second"));
 }
 
 #[test]
@@ -918,7 +928,8 @@ fn a_host_without_ui_calls_degrades_without_failing() {
 fn metadata_only_edits_for_files_the_plugin_may_not_write() {
     let g = granted();
     let mut refs: Vec<&str> = g.iter().map(String::as_str).collect();
-    refs[1] = "fs.write:~/.ssh/config.d/hermitty.conf";
+    let write = format!("fs.write:{}", managed());
+    refs[1] = &write;
     let mut h = FakeHost::new(&refs);
     h.file("~/.ssh/config", MAIN);
     let mut a = App::new(
