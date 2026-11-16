@@ -23,9 +23,11 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use std::collections::BTreeMap;
+
 use hermitty_render::{
     AtlasFormat, Backend, BackendCaps, BackendError, Frame, FrameStats, GlyphInstance, Image,
-    RectInstance,
+    ImageInstance, RectInstance,
 };
 
 pub mod surface;
@@ -37,6 +39,9 @@ const ATLAS_LIMIT: u32 = 4096;
 
 /// Bytes per instance (both kinds; asserted by the render crate).
 const STRIDE: u64 = 32;
+
+/// Bytes per image instance (asserted by the render crate).
+const IMAGE_STRIDE: u64 = 48;
 
 /// The shared shader source.
 const SHADER: &str = include_str!("../../render/shaders/terminal.wgsl");
@@ -190,6 +195,16 @@ struct Pipelines {
     format: wgpu::TextureFormat,
     rect: wgpu::RenderPipeline,
     glyph: wgpu::RenderPipeline,
+    image: wgpu::RenderPipeline,
+}
+
+/// An inline-image texture.
+#[derive(Debug)]
+struct ImageTex {
+    texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+    width: u32,
+    height: u32,
 }
 
 /// GPU objects; dropped together by [`Backend::reset`].
@@ -204,6 +219,7 @@ struct Resources {
     pipelines: Vec<Pipelines>,
     instances: Option<wgpu::Buffer>,
     pages: Vec<Page>,
+    images: BTreeMap<u32, ImageTex>,
     /// Offscreen colour target and readback buffer, kept between frames.
     offscreen: Option<(wgpu::Texture, wgpu::Buffer, u32, u32)>,
 }
@@ -213,6 +229,7 @@ struct Resources {
 enum Draw {
     Rects { base: u64, count: u32 },
     Glyphs { base: u64, count: u32, page: u16 },
+    Images { base: u64, count: u32, texture: u32 },
 }
 
 /// The wgpu backend.
@@ -415,6 +432,7 @@ impl WgpuBackend {
             pipelines: Vec::new(),
             instances: None,
             pages: Vec::new(),
+            images: BTreeMap::new(),
             offscreen: None,
         });
     }
@@ -428,6 +446,7 @@ impl WgpuBackend {
         let make = |layout: &wgpu::PipelineLayout,
                     vs: &str,
                     fs: &str,
+                    stride: u64,
                     attributes: &[wgpu::VertexAttribute]| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(vs),
@@ -437,7 +456,7 @@ impl WgpuBackend {
                     entry_point: Some(vs),
                     compilation_options: Default::default(),
                     buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: STRIDE,
+                        array_stride: stride,
                         step_mode: wgpu::VertexStepMode::Instance,
                         attributes,
                     })],
@@ -466,18 +485,46 @@ impl WgpuBackend {
             &res.rect_layout,
             "vs_rect",
             "fs_rect",
+            STRIDE,
             &wgpu::vertex_attr_array![0 => Float32x4, 1 => Unorm8x4, 2 => Uint32, 3 => Float32x2],
         );
         let glyph = make(
             &res.glyph_layout,
             "vs_glyph",
             "fs_glyph",
+            STRIDE,
             &wgpu::vertex_attr_array![0 => Float32x4, 1 => Uint16x4, 2 => Unorm8x4, 3 => Uint16x2],
+        );
+        // ImageInstance: rect at 0, uv at 16, texture (unused by the
+        // shader) at 32, alpha at 36.
+        let image = make(
+            &res.glyph_layout,
+            "vs_image",
+            "fs_image",
+            IMAGE_STRIDE,
+            &[
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x4,
+                    offset: 0,
+                    shader_location: 0,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32x4,
+                    offset: 16,
+                    shader_location: 1,
+                },
+                wgpu::VertexAttribute {
+                    format: wgpu::VertexFormat::Float32,
+                    offset: 36,
+                    shader_location: 2,
+                },
+            ],
         );
         res.pipelines.push(Pipelines {
             format,
             rect,
             glyph,
+            image,
         });
         res.pipelines.len() - 1
     }
@@ -550,7 +597,89 @@ impl WgpuBackend {
         if w == 0 || h == 0 {
             return err(format!("empty target {w}x{h}"));
         }
+        let mut sizes: BTreeMap<u32, (u32, u32)> = self
+            .res
+            .as_ref()
+            .map(|r| {
+                r.images
+                    .iter()
+                    .map(|(id, t)| (*id, (t.width, t.height)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        hermitty_render::validate_images(frame, &mut sizes, limit)?;
         Ok(())
+    }
+
+    /// Frees, creates and uploads image textures (validated before).
+    fn apply_images(&mut self, frame: &Frame<'_>) -> u64 {
+        let device = &self.ctx.device;
+        let queue = &self.ctx.queue;
+        let res = self.res.as_mut().expect("resources exist");
+        for id in frame.image_frees {
+            res.images.remove(id);
+        }
+        for d in frame.image_textures {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("image"),
+                size: wgpu::Extent3d {
+                    width: d.width,
+                    height: d.height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("image"),
+                layout: &res.atlas_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                }],
+            });
+            res.images.insert(
+                d.id,
+                ImageTex {
+                    texture,
+                    bind_group,
+                    width: d.width,
+                    height: d.height,
+                },
+            );
+        }
+        let mut bytes = 0;
+        for u in frame.image_uploads {
+            let Some(t) = res.images.get(&u.id) else {
+                continue;
+            };
+            bytes += u.data.len() as u64;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &t.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                u.data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(t.width * 4),
+                    rows_per_image: Some(t.height),
+                },
+                wgpu::Extent3d {
+                    width: t.width,
+                    height: t.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        bytes
     }
 
     fn apply_atlas(&mut self, frame: &Frame<'_>) -> u64 {
@@ -642,8 +771,28 @@ impl WgpuBackend {
             });
             scratch.extend_from_slice(bytemuck::cast_slice(rects));
         }
+        fn push_images(scratch: &mut Vec<u8>, draws: &mut Vec<Draw>, images: &[ImageInstance]) {
+            let mut start = 0;
+            while start < images.len() {
+                let texture = images[start].texture;
+                let end = start
+                    + images[start..]
+                        .iter()
+                        .take_while(|i| i.texture == texture)
+                        .count();
+                draws.push(Draw::Images {
+                    base: scratch.len() as u64,
+                    count: (end - start) as u32,
+                    texture,
+                });
+                scratch.extend_from_slice(bytemuck::cast_slice(&images[start..end]));
+                start = end;
+            }
+        }
         for pass in frame.passes {
+            push_images(&mut self.scratch, &mut self.draws, pass.images_under);
             push_rects(&mut self.scratch, &mut self.draws, pass.below);
+            push_images(&mut self.scratch, &mut self.draws, pass.images_mid);
             if !pass.glyphs.is_empty() {
                 self.sorted.clear();
                 self.sorted.extend_from_slice(pass.glyphs);
@@ -668,6 +817,7 @@ impl WgpuBackend {
                 }
             }
             push_rects(&mut self.scratch, &mut self.draws, pass.above);
+            push_images(&mut self.scratch, &mut self.draws, pass.images_over);
         }
     }
 
@@ -739,6 +889,22 @@ impl WgpuBackend {
                     pass.set_vertex_buffer(
                         0,
                         instances.slice(base..base + u64::from(count) * STRIDE),
+                    );
+                    pass.draw(0..4, 0..count);
+                }
+                Draw::Images {
+                    base,
+                    count,
+                    texture,
+                } => {
+                    let Some(t) = res.images.get(&texture) else {
+                        continue;
+                    };
+                    pass.set_pipeline(&pipes.image);
+                    pass.set_bind_group(1, &t.bind_group, &[]);
+                    pass.set_vertex_buffer(
+                        0,
+                        instances.slice(base..base + u64::from(count) * IMAGE_STRIDE),
                     );
                     pass.draw(0..4, 0..count);
                 }
@@ -907,7 +1073,7 @@ impl Backend for WgpuBackend {
         self.take_error()?;
         self.ensure_resources();
         self.validate(frame)?;
-        let upload_bytes = self.apply_atlas(frame);
+        let upload_bytes = self.apply_atlas(frame) + self.apply_images(frame);
         self.build(frame);
         match target {
             WgpuTarget::Surface => self.draw_surface(frame)?,
