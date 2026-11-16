@@ -268,7 +268,17 @@ fn sandboxed_service_end_to_end() {
         "process",
         "ssh-keygen\u{1f}-l\u{1f}-f\u{1f}~/.ssh/config",
     );
-    assert_eq!(out, "ok:Some(0):keygen -l -f ~/.ssh/config");
+    // The checked path reaches the program with `~` expanded.
+    assert_eq!(
+        out,
+        format!(
+            "ok:Some(0):keygen -l -f {}",
+            std::fs::canonicalize(&home)
+                .unwrap()
+                .join(".ssh/config")
+                .display()
+        )
+    );
     assert!(act(&h, "process", "ssh-keygen\u{1f}-D\u{1f}/x.so").starts_with("wit:invalid"));
     assert_eq!(
         act(&h, "process", "ssh\u{1f}-V"),

@@ -292,6 +292,7 @@ fn ssh_keygen(args: &[String], paths: &PathRules<'_>) -> Result<(), WitError> {
     let mut file = None;
     let mut writes = false;
     let mut generates = false;
+    let mut backup = false;
     for (c, v) in &opts {
         let v = v.as_deref().unwrap_or("");
         match c {
@@ -302,7 +303,14 @@ fn ssh_keygen(args: &[String], paths: &PathRules<'_>) -> Result<(), WitError> {
                 }
                 generates = true;
             }
-            'R' | 'H' | 'p' | 'c' => writes = true,
+            // `-R` and `-H` move the original to `<file>.old` beside the
+            // file (ssh-keygen(1) for `-H`; observed for `-R` with OpenSSH
+            // 10.6p1), which must be inside the grants too.
+            'R' | 'H' => {
+                writes = true;
+                backup = true;
+            }
+            'p' | 'c' => writes = true,
             'O' => {
                 let ok = matches!(v, "resident" | "verify-required" | "no-touch-required")
                     || v.strip_prefix("application=").is_some_and(|a| {
@@ -325,6 +333,9 @@ fn ssh_keygen(args: &[String], paths: &PathRules<'_>) -> Result<(), WitError> {
         (paths.write)(&format!("{file}.pub"))?;
     } else if writes {
         (paths.write)(&file)?;
+        if backup {
+            (paths.write)(&format!("{file}.old"))?;
+        }
     } else {
         (paths.read)(&file)?;
     }
@@ -529,5 +540,39 @@ mod tests {
             rules_check("sh", &["-c", "id"]),
             Err(WitError::Unsupported(_))
         ));
+    }
+
+    /// `ssh-keygen -R` and `-H` write `<file>.old`: refused unless that
+    /// file is writable under the grants as well.
+    #[test]
+    fn keygen_backup_file_needs_a_grant() {
+        let run = |granted: &'static [&'static str], args: &[&str]| {
+            let read = |_: &str| Ok(());
+            let write = |p: &str| {
+                if granted.contains(&p) {
+                    Ok(())
+                } else {
+                    Err(WitError::Denied("fs.write".into()))
+                }
+            };
+            let rules = PathRules {
+                read: &read,
+                write: &write,
+                runtime_dir: None,
+            };
+            let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+            check("ssh-keygen", &args, &rules)
+        };
+        let only = &["~/.ssh/known_hosts"];
+        let both = &["~/.ssh/known_hosts", "~/.ssh/known_hosts.old"];
+        for flag in ["-R", "-H"] {
+            let mut a = vec![flag];
+            if flag == "-R" {
+                a.push("web1");
+            }
+            a.extend(["-f", "~/.ssh/known_hosts"]);
+            assert!(matches!(run(only, &a), Err(WitError::Denied(_))), "{a:?}");
+            assert_eq!(run(both, &a), Ok(()), "{a:?}");
+        }
     }
 }

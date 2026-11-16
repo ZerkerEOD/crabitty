@@ -179,10 +179,6 @@ pub struct App<S: Store> {
     pub applied: Option<Change>,
     /// Last diagnosis per alias.
     pub diagnoses: BTreeMap<String, Diagnosis>,
-    /// The home directory as ssh sees it, once known (needed because ssh
-    /// and ssh-keygen do not expand `~` in path arguments, and the broker
-    /// passes them as written).
-    pub home: Option<String>,
     /// `ssh -V`, once known.
     pub version: Option<Version>,
     /// What the plugin told the user, newest last (also the plugin log).
@@ -249,7 +245,6 @@ impl<S: Store> App<S> {
             pending: None,
             applied: None,
             diagnoses: BTreeMap::new(),
-            home: None,
             version: None,
             messages: Vec::new(),
             last_report: String::new(),
@@ -1676,57 +1671,6 @@ impl<S: Store> App<S> {
         ui::show_text(h, panels::REPORT, "Agent keys", &text, Vec::new()).map_err(|e| e.to_string())
     }
 
-    /// Learns the home directory as ssh sees it: from an absolute `-F`
-    /// configuration under `<home>/.ssh/config`, else from `ssh -v -G`
-    /// ("Reading configuration data <home>/.ssh/config") or its
-    /// `userknownhostsfile` default.
-    pub fn discover_home(&mut self, h: &mut dyn HostApi) -> Option<String> {
-        if self.home.is_some() {
-            return self.home.clone();
-        }
-        let strip = |p: &str| -> Option<String> {
-            let p = p.trim();
-            for suffix in [
-                "/.ssh/config",
-                "\\.ssh\\config",
-                "/.ssh/known_hosts",
-                "\\.ssh\\known_hosts",
-            ] {
-                if let Some(home) = p.strip_suffix(suffix)
-                    && (home.starts_with('/') || home.get(1..2) == Some(":"))
-                {
-                    return Some(home.to_owned());
-                }
-            }
-            None
-        };
-        if let Some(c) = &self.paths.ssh_config
-            && let Some(home) = strip(c)
-        {
-            self.home = Some(home);
-            return self.home.clone();
-        }
-        if !self.grants.may_spawn("ssh") || self.evaluation_runs_commands() {
-            return None;
-        }
-        let mut cmd = effective::command("localhost", self.paths.ssh_config.as_deref()).ok()?;
-        cmd.args.insert(0, "-v".into());
-        let out = h.run(&cmd).ok()?;
-        let err = String::from_utf8_lossy(&out.stderr);
-        let found = err
-            .lines()
-            .filter_map(|l| l.split_once("Reading configuration data ").map(|(_, p)| p))
-            .find_map(strip)
-            .or_else(|| {
-                effective::parse(&out.stdout)
-                    .get("userknownhostsfile")
-                    .and_then(|v| v.first())
-                    .and_then(|v| v.split_whitespace().next().and_then(strip))
-            });
-        self.home = found;
-        self.home.clone()
-    }
-
     fn show_key_form(
         &mut self,
         h: &mut dyn HostApi,
@@ -1839,7 +1783,7 @@ impl<S: Store> App<S> {
             let out = h.run(&keys::version_command()).ok();
             self.version = out.and_then(|o| Version::parse(&String::from_utf8_lossy(&o.stderr)));
         }
-        let mut cmd = keys::generate_command(&spec, self.askpass, self.version).map_err(|e| {
+        let cmd = keys::generate_command(&spec, self.askpass, self.version).map_err(|e| {
             let field = match e {
                 keys::KeyError::NoAskpass => "passphrase",
                 keys::KeyError::TooOld(_) => "type",
@@ -1860,19 +1804,9 @@ impl<S: Store> App<S> {
         if h.stat(&tilde).is_ok() {
             return Err(one("name", format!("{tilde} already exists.")));
         }
-        let Some(home) = self.discover_home(h) else {
-            return Err(one(
-                "name",
-                "The home directory is not known yet (ssh and ssh-keygen need absolute paths)."
-                    .into(),
-            ));
-        };
-        let abs = format!("{home}/{}", tilde.trim_start_matches("~/"));
-        for a in &mut cmd.args {
-            if *a == tilde {
-                *a = abs.clone();
-            }
-        }
+        // The broker expands a leading `~/` in the path arguments it
+        // checked (plugins spec 8.6), so `-f ~/.ssh/...` reaches ssh-keygen
+        // as an absolute path.
         let out = h.run(&cmd).map_err(|e| one("name", e.to_string()))?;
         if out.code != Some(0) {
             if String::from_utf8_lossy(&out.stderr).contains("already exists") {
@@ -1894,7 +1828,7 @@ impl<S: Store> App<S> {
             ));
         }
         let fp = h
-            .run(&keys::fingerprint_command(&format!("{abs}.pub")))
+            .run(&keys::fingerprint_command(&format!("{tilde}.pub")))
             .ok()
             .map(|o| keys::parse_identities(&o.stdout))
             .and_then(|v| v.into_iter().next());

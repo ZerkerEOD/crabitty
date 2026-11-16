@@ -177,7 +177,7 @@ impl Fixture {
     fn granted() -> Vec<String> {
         [
             "fs.read:~/.ssh/config,~/.ssh/config.d/*,~/.ssh/known_hosts,~/.ssh/*.pub",
-            "fs.write:~/.ssh/config.d/*,~/.ssh/config,~/.ssh/known_hosts,~/.ssh/id_ed25519_*",
+            "fs.write:~/.ssh/config.d/*,~/.ssh/config,~/.ssh/known_hosts,~/.ssh/known_hosts.old,~/.ssh/id_ed25519_*",
             "process.spawn:ssh,ssh-keygen,ssh-add",
             "pane.open:ssh",
             "profiles",

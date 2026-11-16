@@ -487,8 +487,18 @@ impl Broker {
                 return Err(WitError::Invalid("bad environment value".into()));
             }
         }
-        let read = |s: &str| self.resolve(s, false, false).map(|_| ());
-        let write = |s: &str| self.resolve(s, true, true).map(|_| ());
+        // Path arguments the rules checked, as written: a leading `~/` in
+        // them is expanded below (ssh and ssh-keygen do not expand it in
+        // `-F`, `-f`, `-i` and similar arguments).
+        let checked = std::cell::RefCell::new(Vec::<String>::new());
+        let read = |s: &str| {
+            checked.borrow_mut().push(s.to_owned());
+            self.resolve(s, false, false).map(|_| ())
+        };
+        let write = |s: &str| {
+            checked.borrow_mut().push(s.to_owned());
+            self.resolve(s, true, true).map(|_| ())
+        };
         let rules = PathRules {
             read: &read,
             write: &write,
@@ -507,7 +517,12 @@ impl Broker {
             args.push("-o".to_owned());
             args.push("IdentityAgent=none".to_owned());
         }
-        args.extend(cmd.args.iter().cloned());
+        let home = self.fs.home.clone();
+        args.extend(
+            cmd.args
+                .iter()
+                .map(|a| expand_checked_home(a, &checked.borrow(), &home)),
+        );
         Ok((path, args))
     }
 
@@ -608,6 +623,28 @@ impl Broker {
         self.running.fetch_sub(1, Ordering::SeqCst);
         r.map_err(|e| WitError::Other(format!("could not run {}: {:?}", cmd.program, e.kind())))
     }
+}
+
+/// Expands a leading `~/` in one argument when it is, or ends with, a path
+/// the argument rules checked (`-f ~/x`, `-f~/x`, `-o IdentityFile=~/x`):
+/// the broker checked that path with `~` as `home`, so the program gets the
+/// same file. Any other argument is passed as written.
+pub fn expand_checked_home(arg: &str, checked: &[String], home: &Path) -> String {
+    for p in checked {
+        let Some(rest) = p.strip_prefix("~/").or_else(|| p.strip_prefix("~\\")) else {
+            continue;
+        };
+        let Some(prefix) = arg.strip_suffix(p.as_str()) else {
+            continue;
+        };
+        if prefix.is_empty()
+            || prefix.ends_with('=')
+            || (prefix.starts_with('-') && !prefix.starts_with("--"))
+        {
+            return format!("{prefix}{}", home.join(rest).display());
+        }
+    }
+    arg.to_owned()
 }
 
 /// The argument vector for `flatpak-spawn --host`: the environment is
@@ -747,6 +784,24 @@ fn kill_tree(child: &mut std::process::Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_paths_get_the_home_directory() {
+        let home = Path::new("/home/u");
+        let checked = ["~/.ssh/k".to_owned(), "/abs/x".to_owned()];
+        let e = |a: &str| expand_checked_home(a, &checked, home);
+        assert_eq!(e("~/.ssh/k"), "/home/u/.ssh/k");
+        assert_eq!(
+            e("-f~/.ssh/k"),
+            "/home/u/.ssh/k".replace("/home", "-f/home")
+        );
+        assert_eq!(e("IdentityFile=~/.ssh/k"), "IdentityFile=/home/u/.ssh/k");
+        // Not a checked path, or not in a path position: as written.
+        assert_eq!(e("~/.ssh/other"), "~/.ssh/other");
+        assert_eq!(e("web~/.ssh/k"), "web~/.ssh/k");
+        assert_eq!(e("--~/.ssh/k"), "--~/.ssh/k");
+        assert_eq!(e("/abs/x"), "/abs/x");
+    }
 
     #[test]
     fn flatpak_wrapping() {

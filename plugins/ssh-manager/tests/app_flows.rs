@@ -833,7 +833,7 @@ fn keys_are_generated_without_ever_handling_a_passphrase() {
             "-t",
             "ed25519",
             "-f",
-            "/home/u/.ssh/id_ed25519_work",
+            "~/.ssh/id_ed25519_work",
             "-C",
             "me@laptop",
             "-N",

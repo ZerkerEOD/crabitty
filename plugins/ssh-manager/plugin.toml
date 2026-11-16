@@ -12,11 +12,12 @@ activation = ["onStartupFinished", "onCommand:connect", "onCommand:hosts", "onVi
 # fs.read: the configuration and its includes, public keys and recorded
 # host keys (never private keys), and the agent sockets probed by path.
 # fs.write: the managed file, the main file (only the Include line, after
-# review), known_hosts (only `ssh-keygen -R` after confirmation), and new
+# review), known_hosts and the known_hosts.old ssh-keygen leaves beside it
+# (only `ssh-keygen -R` after confirmation), and new
 # keys under names no existing default key has.
 capabilities = [
   "fs.read:~/.ssh/config,~/.ssh/config.d/*,~/.ssh/known_hosts,~/.ssh/*.pub,~/.1password/agent.sock,~/.bitwarden-ssh-agent.sock",
-  "fs.write:~/.ssh/config.d/hermitty.conf,~/.ssh/config,~/.ssh/known_hosts,~/.ssh/id_ed25519_*,~/.ssh/id_ecdsa_sk_*",
+  "fs.write:~/.ssh/config.d/hermitty.conf,~/.ssh/config,~/.ssh/known_hosts,~/.ssh/known_hosts.old,~/.ssh/id_ed25519_*,~/.ssh/id_ecdsa_sk_*",
   "process.spawn:ssh,ssh-keygen,ssh-add",
   "agent.sock",
   "pane.open:ssh,wsl",
