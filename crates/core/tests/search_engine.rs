@@ -500,7 +500,7 @@ fn flood_with_wrapped_lines_during_the_scan() {
         std::thread::spawn(move || {
             let mut i = 0u64;
             while !stop.load(Ordering::Relaxed) {
-                let line = if i % 50 == 0 {
+                let line = if i.is_multiple_of(50) {
                     "short needle\r\n"
                 } else {
                     "short\r\n"
