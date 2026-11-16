@@ -45,6 +45,7 @@ pub mod chrome;
 pub mod env;
 mod error;
 mod host;
+mod images;
 pub mod input;
 pub mod instance;
 pub mod integration;
