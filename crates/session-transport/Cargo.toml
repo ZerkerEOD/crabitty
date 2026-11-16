@@ -1,0 +1,40 @@
+[package]
+name = "hermitty-session-transport"
+description = "Transports of the attach protocol: the per-user daemon endpoint with peer checks (Unix socket, Windows named pipe), daemon autostart, the SSH stdio transport and bridge, and the SSH stderr classifier."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Every dependency is already in the workspace graph (ADR 0108).
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+# `AppDirs::runtime` and `state` (spec 4.1, 18.1).
+hermitty-config = { version = "0.0.0", path = "../config" }
+# The single-instance endpoint code reused for the Windows pipe and the
+# Linux directory checks (spec 20; WP-TRANSPORT exposes its `endpoint`
+# module).
+hermitty-ipc = { version = "0.0.0", path = "../ipc" }
+# `Role` (plain data only).
+hermitty-session-proto = { version = "0.0.0", path = "../session-proto", default-features = false }
+
+# SO_PEERCRED, setsid, flock and Unix sockets through safe wrappers.
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "net", "process", "std"] }
+
+# The named pipe, its DACL and token queries (`src/sys/windows.rs` only;
+# type-checked on Linux, run by Windows CI).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_IO",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+] }
+
+[lints]
+workspace = true

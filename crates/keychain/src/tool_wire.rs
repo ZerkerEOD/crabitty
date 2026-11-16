@@ -221,7 +221,9 @@ mod tests {
         };
         assert_eq!(
             encode_request(&get),
-            [b'H', b'S', b'S', b'1', 1, 1, 0, 0, 0, b's', 1, 0, 0, 0, b'n']
+            [
+                b'H', b'S', b'S', b'1', 1, 1, 0, 0, 0, b's', 1, 0, 0, 0, b'n'
+            ]
         );
         for req in [
             get,
@@ -242,10 +244,7 @@ mod tests {
             status: SecretStatus::Unavailable,
             value_or_message: "locked".into(),
         };
-        assert_eq!(
-            encode_response(&resp)[..6],
-            [b'H', b'S', b'R', b'1', 2, 6]
-        );
+        assert_eq!(encode_response(&resp)[..6], [b'H', b'S', b'R', b'1', 2, 6]);
         assert_eq!(decode_response(&encode_response(&resp)).unwrap(), resp);
     }
 

@@ -1,0 +1,37 @@
+[package]
+name = "hermitty-sessiond"
+description = "The session daemon library: the session actor, sessions, panes, clients, sizing, intents, persistence, events wiring, headless plugin host, tmux adoption, the relay agent and the access log."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The daemon's graph has no gtk4, gio or wgpu (`just session-guards`).
+# `hermitty-keychain` and `hermitty-plugin-host` join this list only with
+# `default-features = false` (spec 3.2): WP-CRYPTO makes the keychain's
+# `gio` optional, WP-PHOST adds the plugin host (wave 2).
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-config = { version = "0.0.0", path = "../config" }
+hermitty-core = { version = "0.0.0", path = "../core" }
+hermitty-crypto = { version = "0.0.0", path = "../crypto" }
+hermitty-notify = { version = "0.0.0", path = "../notify" }
+hermitty-relay-client = { version = "0.0.0", path = "../relay-client" }
+hermitty-session-proto = { version = "0.0.0", path = "../session-proto" }
+hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
+hermitty-tmux-cc = { version = "0.0.0", path = "../tmux-cc" }
+hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
+postcard.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+getrandom = "0.2.17"
+
+# Hardening calls (prctl, setrlimit, umask, setsid, getuid) through safe
+# wrappers (spec 4.3).
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "process", "std", "thread"] }
+
+[lints]
+workspace = true

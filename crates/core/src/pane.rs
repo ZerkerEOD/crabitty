@@ -76,6 +76,14 @@ pub trait PaneSource: Send + Sync {
     /// 0112: only the engine that owns the PTY answers).
     fn engine_role(&self) -> EngineRole;
 
+    /// Whether the window decides this pane's grid size. `false` for a
+    /// remote session pane: its daemon decides sizes, which arrive as
+    /// `Resized` records, and the window never resizes its engine
+    /// (remote-sessions spec 10.1; ADR 0112 amendment).
+    fn owns_geometry(&self) -> bool {
+        true
+    }
+
     /// The process id of the pane's own program (the shell), when the
     /// source runs one locally. Phase 3 uses it for the close
     /// confirmation and the working-directory fallback.
@@ -710,6 +718,67 @@ impl Pane {
     pub fn resize(&self, size: WinSize) {
         self.source.resize(size);
     }
+
+    /// A local pane whose engine changes are also appended, as records of
+    /// the remote-sessions stream (spec 6.5), to an output ring under the
+    /// same terminal-lock hold: the daemon's panes.
+    ///
+    /// WP-0 skeleton: refused with [`CoreError::Unimplemented`]; WP-PANE
+    /// implements it.
+    pub fn spawn_streamed(
+        options: PaneOptions,
+        waker: Arc<dyn Waker>,
+        ring: crate::stream::RingConfig,
+    ) -> Result<Self, CoreError> {
+        let _ = (options, waker, ring);
+        Err(CoreError::Unimplemented("streamed panes (WP-PANE)"))
+    }
+
+    /// The pane's record ring, when it was spawned streamed.
+    ///
+    /// WP-0 skeleton: always `None` (WP-PANE).
+    pub fn stream(&self) -> Option<&Arc<crate::stream::StreamTap>> {
+        None
+    }
+
+    /// The engine's state, its state-affecting parameters and the stream
+    /// position it reflects, all under one lock hold (spec 6.5).
+    ///
+    /// WP-0 skeleton: the position is always 0 (no ring yet; WP-PANE).
+    pub fn snapshot(
+        &self,
+        options: &hermitty_vt_core::snapshot::SaveOptions,
+    ) -> (
+        hermitty_vt_core::snapshot::SavedState,
+        hermitty_vt_core::EngineParams,
+        u64,
+    ) {
+        let t = self.lock();
+        (t.save_state(options), t.engine_params(), 0)
+    }
+
+    /// Resizes the engine and sets its cell pixels, appends `Resized` and
+    /// `Digest` records under the same lock hold, then resizes the PTY
+    /// (spec 6.5, 6.6).
+    ///
+    /// WP-0 skeleton: resizes engine and PTY without records (WP-PANE).
+    pub fn resize_recorded(&self, size: WinSize) {
+        {
+            let mut t = self.lock();
+            t.resize(hermitty_vt_core::Size::new(size.cols, size.rows));
+            let cell = |px: u16, n: u16| px.checked_div(n).unwrap_or(0);
+            t.set_cell_pixels(
+                cell(size.pixel_width, size.cols),
+                cell(size.pixel_height, size.rows),
+            );
+        }
+        self.resize(size);
+    }
+
+    /// Appends a `Digest` record of the engine now (spec 6.6).
+    ///
+    /// WP-0 skeleton: does nothing (WP-PANE).
+    pub fn append_digest(&self) {}
 
     /// The next event, if any. Never blocks.
     pub fn try_event(&self) -> Option<PaneEvent> {

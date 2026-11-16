@@ -1,0 +1,59 @@
+//! The session executable (`docs/specs/remote-sessions.md` 3.1, 8):
+//! `daemon`, `stdio` (the SSH bridge), `client` (the in-terminal client)
+//! and `ctl` (control commands). The launcher maps the user-facing commands
+//! onto it by `exec` and links none of it.
+//!
+//! Owner: WP-DAEMON (this file, `daemon.rs`, `stdio.rs`); WP-TUIC
+//! (`client.rs`); WP-CLI (`ctl/` except `ctl/relay.rs`, WP-RELAYD, and
+//! `ctl/hook.rs`, WP-PHOST). WP-0 skeleton: every subcommand reports that
+//! it is not implemented.
+
+#![forbid(unsafe_code)]
+
+use std::process::ExitCode;
+
+mod client;
+mod ctl;
+mod daemon;
+mod stdio;
+
+/// Usage error (spec 8.4).
+const EXIT_USAGE: u8 = 2;
+
+fn main() -> ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    let sub = args.next();
+    let rest: Vec<std::ffi::OsString> = args.collect();
+    match sub.as_ref().and_then(|s| s.to_str()) {
+        Some("daemon") => daemon::main(&rest),
+        Some("stdio") => stdio::main(&rest),
+        Some("client") => client::main(&rest),
+        Some("ctl") => ctl::main(&rest),
+        Some("--version") => {
+            println!(
+                "{} {}",
+                hermitty_brand::SESSION_BINARY_NAME,
+                env!("CARGO_PKG_VERSION")
+            );
+            ExitCode::SUCCESS
+        }
+        _ => {
+            eprintln!(
+                "usage: {} daemon|stdio|client|ctl …\n(normally run by {}; see `{} --help`)",
+                hermitty_brand::SESSION_BINARY_NAME,
+                hermitty_brand::BINARY_NAME,
+                hermitty_brand::BINARY_NAME
+            );
+            ExitCode::from(EXIT_USAGE)
+        }
+    }
+}
+
+/// The message every skeleton subcommand prints.
+fn not_implemented(what: &str) -> ExitCode {
+    eprintln!(
+        "{}: {what} is not implemented yet",
+        hermitty_brand::SESSION_BINARY_NAME
+    );
+    ExitCode::FAILURE
+}

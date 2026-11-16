@@ -1,0 +1,42 @@
+# cargo-fuzz project for hermitty-tui (docs/specs/remote-sessions.md 23.4).
+#
+# Kept out of the repository workspace like crates/vt-core/fuzz: it declares
+# its own workspace, so the root `cargo` commands, `cargo deny` and `just ci`
+# never see libFuzzer. Each target's body is `hermitty_tui::fuzz::<target>`,
+# which the crate's stable replay test also runs over `seeds/` and
+# `regressions/` (WP-TUIR writes the bodies, seeds and that test).
+#
+#   cargo +nightly fuzz run outer_input --fuzz-dir crates/tui/fuzz -- \
+#       -max_total_time=600 crates/tui/fuzz/corpus/outer_input \
+#       crates/tui/fuzz/seeds/outer_input
+#
+# A crashing input is minimised (`cargo fuzz tmin`) and committed under
+# `regressions/<target>/`.
+
+[package]
+name = "hermitty-tui-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
+libfuzzer-sys = "0.4.13"
+hermitty-tui = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "outer_input"
+path = "fuzz_targets/outer_input.rs"
+test = false
+doc = false
+bench = false

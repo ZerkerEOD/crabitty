@@ -1,0 +1,27 @@
+[package]
+name = "hermitty-session"
+description = "The session executable: the daemon, the SSH stdio bridge, the in-terminal client and the control commands. Built with its own `cargo build -p` so its features do not unify with the GUI's (remote-sessions spec 3.1)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hermitty-session"
+path = "src/main.rs"
+
+# The daemon's graph: no gtk4, gio or wgpu (`just session-guards`).
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-config = { version = "0.0.0", path = "../config" }
+hermitty-core = { version = "0.0.0", path = "../core" }
+hermitty-session-client = { version = "0.0.0", path = "../session-client" }
+hermitty-session-proto = { version = "0.0.0", path = "../session-proto" }
+hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
+hermitty-sessiond = { version = "0.0.0", path = "../sessiond" }
+hermitty-tui = { version = "0.0.0", path = "../tui" }
+
+[lints]
+workspace = true

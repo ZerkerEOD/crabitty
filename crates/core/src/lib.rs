@@ -35,6 +35,13 @@
 //! implements, and what the core offers it. The runtime itself lives in
 //! `crates/plugin-host`, which this crate (and so the launcher) never
 //! links.
+//!
+//! Phase 5 (`docs/specs/remote-sessions.md`, ADR 0130) adds the session
+//! seams: [`session_layout`] (the layout model shared by local windows, the
+//! daemon and clients), [`session`] (the traits a window uses to reach a
+//! daemon and to report local events, implemented outside the core) and
+//! [`stream`] (a pane's record ring). The core uses
+//! the `session-proto` crate without its `codec` feature: plain data only.
 
 #![forbid(unsafe_code)]
 
@@ -66,8 +73,11 @@ pub mod plugins;
 pub mod profile;
 pub mod search;
 pub mod selection;
+pub mod session;
+pub mod session_layout;
 pub mod settings;
 pub mod startup;
+pub mod stream;
 mod tap;
 pub mod trace;
 pub mod tray;

@@ -1,0 +1,42 @@
+# cargo-fuzz project for hermitty-tmux-cc (docs/specs/remote-sessions.md 23.4).
+#
+# Kept out of the repository workspace like crates/vt-core/fuzz: it declares
+# its own workspace, so the root `cargo` commands, `cargo deny` and `just ci`
+# never see libFuzzer. Each target's body is `hermitty_tmux_cc::fuzz::<target>`,
+# which the crate's stable replay test also runs over `seeds/` and
+# `regressions/` (WP-TMUX writes the bodies, seeds and that test).
+#
+#   cargo +nightly fuzz run control --fuzz-dir crates/tmux-cc/fuzz -- \
+#       -max_total_time=600 crates/tmux-cc/fuzz/corpus/control \
+#       crates/tmux-cc/fuzz/seeds/control
+#
+# A crashing input is minimised (`cargo fuzz tmin`) and committed under
+# `regressions/<target>/`.
+
+[package]
+name = "hermitty-tmux-cc-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
+libfuzzer-sys = "0.4.13"
+hermitty-tmux-cc = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "control"
+path = "fuzz_targets/control.rs"
+test = false
+doc = false
+bench = false

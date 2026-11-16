@@ -38,7 +38,10 @@ pub mod tool_wire;
 /// WP-0 skeleton: no backend yet; every call fails with
 /// [`KeychainError::Unavailable`]. WP-CRYPTO implements the chain (and
 /// makes `gio` a default feature this crate builds without).
-pub fn headless_chain(state_dir: &std::path::Path, tool: Option<&std::path::Path>) -> Box<dyn Keychain> {
+pub fn headless_chain(
+    state_dir: &std::path::Path,
+    tool: Option<&std::path::Path>,
+) -> Box<dyn Keychain> {
     let _ = (state_dir, tool);
     Box::new(Unavailable(
         "the headless secret store is not implemented yet".into(),

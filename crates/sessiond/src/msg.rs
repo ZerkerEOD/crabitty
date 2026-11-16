@@ -1,0 +1,386 @@
+//! The session actor's message queue and the daemon's internal seams
+//! (spec 3.3, 26.2). Complete (WP-0); the integration owner's file: wave-2
+//! packages code against it and ask for new variants.
+//!
+//! Ids here are wire ids; on the daemon a wire id is the `core::layout` id
+//! of the same name (spec 3.4), so `PaneId(p.0)` converts either way.
+
+use std::path::PathBuf;
+use std::sync::mpsc::SyncSender;
+use std::time::Duration;
+
+use hermitty_config::dirs::AppDirs;
+use hermitty_session_proto::ids::{ChanId, ClientId, PaneId, SessionId};
+use hermitty_session_proto::layout::LayoutDoc;
+use hermitty_session_proto::msg::{
+    ClientKind, ControlMsg, HeartbeatResult, Notification, RelayStatusReply, Role,
+};
+use hermitty_session_transport::{Endpoint, PeerInfo, PeerKind};
+
+pub use hermitty_session_proto::msg::{WatchGranted, WatchRequest};
+
+/// The `relay status` answer.
+pub type RelayStatus = RelayStatusReply;
+
+/// A connection, numbered by the daemon (never reused within its life).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ConnId(pub u64);
+
+/// A timer the actor set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TimerId(pub u64);
+
+/// Why a connection closed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CloseReason {
+    /// The peer closed (end of stream).
+    Eof,
+    /// The peer sent `Bye`.
+    Bye(hermitty_session_proto::msg::ByeReason),
+    /// A protocol violation (logged once per connection with the peer).
+    Protocol(String),
+    /// No frame for 30 s (spec 6.11).
+    Timeout,
+    /// An I/O error.
+    Io(String),
+    /// The actor closed it (detach, kick, shutdown).
+    Closed,
+}
+
+/// Why the daemon stops.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShutdownReason {
+    /// `kill-server`.
+    KillServer,
+    /// Nothing to do for `sessiond.exit_when_idle`.
+    Idle,
+    /// `SIGTERM`, `SIGHUP`, `SIGINT` or the unit stopping.
+    Signal,
+    /// A live upgrade handed over (spec 4.4).
+    Upgrade,
+}
+
+/// A hook call routed to the plugin host (spec 16.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookCall {
+    /// The connection it came on.
+    pub conn: ConnId,
+    /// Plugin id.
+    pub plugin: String,
+    /// Arguments (at most 16 of at most 4 KiB).
+    pub args: Vec<String>,
+    /// Standard input (at most 1 MiB).
+    pub payload: Vec<u8>,
+    /// `<P>_PANE` of the caller.
+    pub pane: Option<PaneId>,
+    /// The caller's parent chain reaches that pane's shell (spec 16.3).
+    pub verified: bool,
+    /// The caller's pid (peer credentials).
+    pub pid: Option<u32>,
+}
+
+/// Where a hook's reply goes. Dropping it without sending is "no
+/// decision" (fail open, spec 16.3).
+#[derive(Debug)]
+pub struct HookReplyTx(pub SyncSender<Option<Vec<u8>>>);
+
+impl HookReplyTx {
+    /// Sends the reply (`None`: no decision). A caller that went away is
+    /// ignored.
+    pub fn send(self, reply: Option<Vec<u8>>) {
+        let _ = self.0.try_send(reply);
+    }
+}
+
+/// A plugin channel message between connections and the plugin host
+/// (spec 6.12), with the client's identity and role.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChannelMsg {
+    /// A client opens a declared channel.
+    Open {
+        /// Connection.
+        conn: ConnId,
+        /// Client.
+        client: ClientId,
+        /// Its role (read-only clients may open `observe` channels).
+        role: Role,
+        /// Channel.
+        chan: ChanId,
+        /// Plugin id.
+        plugin: String,
+        /// Channel name.
+        name: String,
+    },
+    /// Data from a client (already dropped by the core for read-only
+    /// clients on `observe` channels).
+    Data {
+        /// Connection.
+        conn: ConnId,
+        /// Channel.
+        chan: ChanId,
+        /// Bytes (at most 64 KiB).
+        bytes: Vec<u8>,
+    },
+    /// A client closed the channel or went away.
+    Close {
+        /// Connection.
+        conn: ConnId,
+        /// Channel.
+        chan: ChanId,
+    },
+}
+
+/// From the plugin host to the actor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PluginMsg {
+    /// The host has requests: call `PluginBridge::take_requests`.
+    RequestsReady,
+    /// A message for a client's channel.
+    ToClient {
+        /// Connection.
+        conn: ConnId,
+        /// The lane 4 message.
+        msg: hermitty_session_proto::msg::PluginMsg,
+    },
+    /// The host stopped (crash or disabled); its channels are closed.
+    HostStopped(String),
+}
+
+/// From the bus thread to the actor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EventsMsg {
+    /// A desktop-channel delivery for the session's GUI clients (spec
+    /// 14.4); the actor picks the client.
+    Desktop {
+        /// The session it concerns; `None`: any GUI connected.
+        session: Option<SessionId>,
+        /// The notification.
+        delivery: Notification,
+    },
+    /// An event for clients that subscribed (`EventNotice`, feature
+    /// `EVENTS`): its 12.1 JSON.
+    Notice {
+        /// The session it concerns.
+        session: Option<SessionId>,
+        /// Type string (for the clients' filters).
+        kind: String,
+        /// JSON.
+        json: String,
+    },
+}
+
+/// From the relay-agent and watcher threads to the actor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RelayMsg {
+    /// The last heartbeat's result.
+    Heartbeat(HeartbeatResult),
+    /// A watched host changed state (the watcher already raised the event
+    /// on the bus).
+    Watch {
+        /// Handle.
+        handle: [u8; 16],
+        /// Unreachable now.
+        unreachable: bool,
+    },
+    /// A relay has not been reachable for 10 minutes (spec 15.4): shown on
+    /// next attach.
+    Diagnostic(String),
+}
+
+/// The actor's queue (spec 3.3).
+#[derive(Debug)]
+pub enum ActorMsg {
+    /// A connection passed its peer check and hello.
+    Accepted(ConnId, PeerInfo),
+    /// A control message from a connection (lane 0).
+    Control(ConnId, ControlMsg),
+    /// A connection closed.
+    ConnClosed(ConnId, CloseReason),
+    /// A pane event from a pane's threads.
+    Pane(PaneId, hermitty_core::PaneEvent),
+    /// A timer fired.
+    Timer(TimerId),
+    /// From the plugin host.
+    Plugin(PluginMsg),
+    /// From the bus.
+    Events(EventsMsg),
+    /// From the relay threads.
+    Relay(RelayMsg),
+    /// A hook call to route (the reader answers on `HookReplyTx`).
+    Hook(HookCall, HookReplyTx),
+    /// Stop.
+    Shutdown(ShutdownReason),
+}
+
+/// Presence-derived facts for rules (spec 12.4), sent on change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FactsUpdate {
+    /// Session.
+    pub session: Option<SessionId>,
+    /// Panes shown by a focused following read-write client.
+    pub focused_panes: Vec<PaneId>,
+    /// Panes some client shows.
+    pub visible_panes: Vec<PaneId>,
+    /// A client is attached to the session.
+    pub client_attached: bool,
+    /// A client is connected to the daemon.
+    pub app_running: bool,
+    /// Minimum idle minutes over attached clients; `None`: none attached.
+    pub idle_minutes: Option<u32>,
+}
+
+/// The event bus (WP-EVENTS implements; WP-DAEMON calls).
+pub trait Bus: Send + Sync {
+    /// Raises an event (rate-limited into the bus, spec 4.5).
+    fn raise(&self, e: hermitty_notify::Event);
+    /// Updates the presence facts.
+    fn facts(&self, f: FactsUpdate);
+}
+
+/// The headless plugin host as the actor sees it (WP-PHOST implements).
+pub trait PluginsPort: Send + Sync {
+    /// Routes a hook call; the reply goes to `reply` (or is dropped: no
+    /// decision).
+    fn hook(&self, c: HookCall, reply: HookReplyTx);
+    /// Routes a channel message.
+    fn channel(&self, m: ChannelMsg);
+    /// Events for plugins that subscribed (`events2`).
+    fn bus_events(&self, e: &[hermitty_notify::Event]);
+}
+
+/// The relay agent and watchers (WP-RELAYD implements).
+pub trait RelayPort: Send + Sync {
+    /// Grants a watch on this (the watched) daemon (spec 15.2).
+    fn watch_request(&self, r: WatchRequest) -> Result<WatchGranted, String>;
+    /// Installs a granted watch on this (the watcher's) daemon.
+    fn install(&self, g: WatchGranted) -> Result<(), String>;
+    /// Enrols with a relay.
+    fn enroll(&self, url: &str, token: &str) -> Result<(), String>;
+    /// `relay status`.
+    fn status(&self) -> RelayStatus;
+}
+
+/// What a pane was started with, for resurrection (spec 5.10).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaunchFacts {
+    /// Pane.
+    pub pane: PaneId,
+    /// Profile.
+    pub profile: Option<String>,
+    /// Program and arguments.
+    pub argv: Vec<String>,
+    /// Directory (OSC 7 or `/proc`).
+    pub cwd: Option<PathBuf>,
+    /// Title.
+    pub title: String,
+}
+
+/// What an access-log record is about (spec 16.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AccessAction {
+    /// `new`.
+    New,
+    /// Attach.
+    Attach,
+    /// Detach.
+    Detach,
+    /// Resume after a dropped transport.
+    Resume,
+    /// Kill a session.
+    Kill,
+    /// Rename a session.
+    Rename,
+    /// `kill-server`.
+    KillServer,
+    /// Relay enrolment.
+    Enroll,
+    /// A watch granted, installed or removed.
+    Watch,
+    /// A refused connection or request.
+    Refused,
+}
+
+/// One access-log record (spec 16.5); the hash chain is added by
+/// WP-PERSIST.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessRecord {
+    /// Daemon wall clock, ms since the Unix epoch.
+    pub time_ms: u64,
+    /// What.
+    pub action: AccessAction,
+    /// Session, when one is concerned.
+    pub session: Option<SessionId>,
+    /// Client kind, after the hello.
+    pub client_kind: Option<ClientKind>,
+    /// Role.
+    pub role: Option<Role>,
+    /// Transport.
+    pub transport: PeerKind,
+    /// Peer pid.
+    pub pid: Option<u32>,
+    /// Peer uid.
+    pub uid: Option<u32>,
+    /// SSH client address from the bridge preamble.
+    pub bridge_addr: Option<String>,
+    /// A short reason for refusals (no secrets, no content).
+    pub detail: Option<String>,
+}
+
+/// Layout files and the access log (WP-PERSIST implements).
+pub trait Persist: Send + Sync {
+    /// A session's layout changed (debounced 1 s by the implementation).
+    fn layout_changed(&self, s: SessionId, doc: &LayoutDoc, launch: &[LaunchFacts]);
+    /// Appends an access-log record.
+    fn access(&self, r: AccessRecord);
+}
+
+/// How the daemon starts.
+#[derive(Clone, Debug)]
+pub struct DaemonOptions {
+    /// The endpoint to listen on.
+    pub endpoint: Endpoint,
+    /// Directories (state, runtime, config).
+    pub dirs: AppDirs,
+    /// The config file to load (`None`: the platform location).
+    pub config: Option<PathBuf>,
+    /// Stay in the foreground (`--foreground`, the user unit); else
+    /// `setsid` first (`--detach`).
+    pub foreground: bool,
+    /// Take over from a running daemon (`--take-over`, spec 4.4).
+    pub take_over: bool,
+    /// How long the actor waits between timer checks at most (tests may
+    /// shorten it).
+    pub tick: Duration,
+}
+
+/// Why the daemon could not start or stopped with an error.
+#[derive(Debug)]
+pub enum DaemonError {
+    /// Refused to run as root (spec 4.3).
+    Root,
+    /// Another daemon holds the lock.
+    AlreadyRunning,
+    /// A directory failed the checks (spec 18.1).
+    UnsafePath(PathBuf),
+    /// The transport failed.
+    Transport(hermitty_session_transport::TransportError),
+    /// Anything else.
+    Failed(String),
+    /// Not implemented by this build (WP-0 skeleton).
+    Unsupported(&'static str),
+}
+
+impl std::fmt::Display for DaemonError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Root => f.write_str("the session daemon refuses to run as root"),
+            Self::AlreadyRunning => f.write_str("a session daemon is already running"),
+            Self::UnsafePath(p) => write!(f, "refusing unsafe path {}", p.display()),
+            Self::Transport(e) => e.fmt(f),
+            Self::Failed(m) => f.write_str(m),
+            Self::Unsupported(w) => write!(f, "not implemented yet: {w}"),
+        }
+    }
+}
+
+impl std::error::Error for DaemonError {}

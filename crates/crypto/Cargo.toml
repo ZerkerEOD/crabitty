@@ -1,0 +1,21 @@
+[package]
+name = "hermitty-crypto"
+description = "Identity keys (P-256), fixed-format signatures, sealing (ChaCha20-Poly1305), SHA-256 hash chains and key storage for the session daemon (remote-sessions spec 15, 18.4; ADR 0113)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# aws-lc-rs 1.19.0 / aws-lc-sys 0.47.0 (ADR 0113; licences ISC, Apache-2.0,
+# MIT, BSD-3-Clause, checked by `cargo deny`). Not type-checkable for
+# Windows from Linux; Windows CI checks this crate (ADR 0130).
+# WP-CRYPTO adds `hermitty-keychain` here with `default-features = false`
+# once `gio` is an optional default feature there, so the daemon's graph
+# stays free of gio (spec 3.2).
+[dependencies]
+aws-lc-rs.workspace = true
+
+[lints]
+workspace = true

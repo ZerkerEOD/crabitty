@@ -5,6 +5,16 @@ all-features = true
 
 [advisories]
 yanked = "deny"
+# RUSTSEC-2026-0344 (ruzstd < 0.9.1: a crafted frame decodes one block to
+# gigabytes). ruzstd 0.9.0 is the only version in the offline registry
+# cache, and the Phase 5 skeleton (remote-sessions spec 6.2) links it but
+# decodes nothing. Until 0.9.1 or later is in Cargo.lock no build may
+# advertise the attach protocol's ZSTD feature, so no peer ever sends a
+# compressed body (WP-PROTO keeps `features::ZSTD` out of every hello).
+# Remove this entry together with that restriction (ADR 0130, "ruzstd").
+ignore = [
+  { id = "RUSTSEC-2026-0344", reason = "ruzstd 0.9.0 linked but never used to decode until 0.9.1 is available offline; ZSTD stays unnegotiated (ADR 0130)" },
+]
 
 [licenses]
 confidence-threshold = 0.93
@@ -27,6 +37,12 @@ allow = [
 exceptions = [
   { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
 ]
+# Phase 5 (ADR 0130's ADR 0108 amendment), checked by the allow-list above
+# with no exception: ruzstd 0.9.0 (MIT); aws-lc-rs 1.19.0 (ISC AND
+# (Apache-2.0 OR ISC)); aws-lc-sys 0.47.0 (ISC AND (Apache-2.0 OR ISC) AND
+# Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND
+# (Apache-2.0 OR ISC OR MIT-0)), whose build dependencies cc, cmake,
+# dunce, fs_extra and jobserver are MIT or Apache-2.0.
 
 [bans]
 multiple-versions = "warn"

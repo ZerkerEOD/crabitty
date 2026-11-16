@@ -1,0 +1,22 @@
+[package]
+name = "hermitty-session-client"
+description = "The attach protocol's client: handshake, control requests, pane mirrors (remote pane sources), resume, flow control, the layout mirror behind the core's SessionLink, the blob cache, presence and keepalive."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The GUI links this crate (spec 3.2): no TLS, no cryptography, no daemon.
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-core = { version = "0.0.0", path = "../core" }
+hermitty-session-proto = { version = "0.0.0", path = "../session-proto" }
+hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
+hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
+# Blob cache keys (spec 6.7). MIT OR Apache-2.0.
+sha2.workspace = true
+
+[lints]
+workspace = true

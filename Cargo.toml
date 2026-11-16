@@ -24,6 +24,16 @@ all = { level = "warn", priority = -1 }
 # pinned exactly and upgraded quarterly (ADR 0102); the fontations crates move
 # together as one batch (ADR 0102).
 [workspace.dependencies]
+# Phase 5 (docs/specs/remote-sessions.md 3.2, 26.1; ADR 0130 and its ADR 0108
+# amendment). Versions are the ones in the local registry cache on
+# 2026-11-16, so builds stay offline. aws-lc-rs is reached only by
+# hermitty-crypto, -relay-client, -sessiond and the hermitty-session binary
+# (`just session-guards`); `prebuilt-nasm` lets a Windows build without NASM
+# use the crate's pre-assembled objects (ADR 0130, "aws-lc-sys and Windows").
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys", "alloc", "prebuilt-nasm"] }
+ruzstd = { version = "0.9.0", default-features = false, features = ["std"] }
+serde_json = "1.0.154"
+sha2 = "0.10.9"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 fontique = { version = "0.13.0", default-features = false, features = ["system", "fontconfig-dlopen"] }
 glow = "0.18.0"

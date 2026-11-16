@@ -1,0 +1,19 @@
+[package]
+name = "hermitty-tui"
+description = "The in-terminal session client: outer-terminal probe and capability model, input decoder, compositor and minimal-update encoder, image re-encoder, status line, prefix keys and copy mode. Never passes program bytes through."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+# `session_layout::CellRect`, key bindings and actions (spec 9.4).
+hermitty-core = { version = "0.0.0", path = "../core" }
+# The mirrors' engines the compositor reads; the outer engine of tests.
+hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
+
+[lints]
+workspace = true

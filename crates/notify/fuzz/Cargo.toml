@@ -1,0 +1,56 @@
+# cargo-fuzz project for hermitty-notify (docs/specs/remote-sessions.md 23.4).
+#
+# Kept out of the repository workspace like crates/vt-core/fuzz: it declares
+# its own workspace, so the root `cargo` commands, `cargo deny` and `just ci`
+# never see libFuzzer. Each target's body is `hermitty_notify::fuzz::<target>`,
+# which the crate's stable replay test also runs over `seeds/` and
+# `regressions/` (WP-NOTIFY writes the bodies, seeds and that test).
+#
+#   cargo +nightly fuzz run event_json --fuzz-dir crates/notify/fuzz -- \
+#       -max_total_time=600 crates/notify/fuzz/corpus/event_json \
+#       crates/notify/fuzz/seeds/event_json
+#
+# A crashing input is minimised (`cargo fuzz tmin`) and committed under
+# `regressions/<target>/`.
+
+[package]
+name = "hermitty-notify-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
+libfuzzer-sys = "0.4.13"
+hermitty-notify = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "event_json"
+path = "fuzz_targets/event_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "outbox_segment"
+path = "fuzz_targets/outbox_segment.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rules_toml"
+path = "fuzz_targets/rules_toml.rs"
+test = false
+doc = false
+bench = false
