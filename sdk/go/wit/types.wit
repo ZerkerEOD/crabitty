@@ -1,0 +1,70 @@
+// The plugin API, WIT package `hermitty:plugin` (docs/specs/plugins.md section 6;
+// ADR 0127). This directory is the public contract for plugin authors.
+//
+// Version: 1.0.0-draft.1. A pre-release version: nothing is promised until the
+// owner freezes 1.0.0 at the Phase 4 exit (owner spec 12). Every function names
+// the capability it needs in a `Capability:` line; "none" means every plugin may
+// call it. A call without the capability returns `error::denied` and is logged.
+//
+// Evolution rules (spec 6.10): 1.x only adds interfaces and functions; a record,
+// variant, enum or flags type is never changed once 1.0.0 is frozen. New event
+// kinds arrive through new interfaces and new optional exports.
+
+package hermitty:plugin@1.0.0-draft.1;
+
+/// Shared types.
+interface types {
+    /// A pane. Process-unique, never reused while the process runs.
+    type pane-id = u64;
+    /// A tab. Process-unique.
+    type tab-id = u64;
+    /// A window. Process-unique.
+    type window-id = u64;
+    /// Wall-clock time, milliseconds since the Unix epoch. For display and logs
+    /// only; it can jump.
+    type timestamp-ms = u64;
+
+    /// Why a host call failed.
+    variant error {
+        /// The capability this call needs is not granted (its name).
+        denied(string),
+        /// An argument is malformed or over a limit (what was wrong).
+        invalid(string),
+        /// The pane, tab, window, prompt or panel no longer exists.
+        gone,
+        /// A rate limit was hit; the call may be retried later.
+        limited,
+        /// A storage quota is full.
+        quota,
+        /// The user declined.
+        cancelled,
+        /// Not available on this platform, build or trust level (why).
+        unsupported(string),
+        /// Anything else (a message for the plugin's log, never shown as-is).
+        other(string),
+    }
+
+    /// A string pair.
+    record key-value {
+        key: string,
+        value: string,
+    }
+
+    /// Log severity.
+    enum log-level {
+        trace,
+        debug,
+        info,
+        warn,
+        error,
+    }
+}
+
+/// The plugin's own log, shown in the plugin details page and written to the
+/// plugin's log file (capped, rotated). Rate-limited to 100 lines per second.
+interface log {
+    use types.{log-level};
+
+    /// Capability: none. Lines over 4 KiB are cut.
+    write: func(level: log-level, message: string);
+}
