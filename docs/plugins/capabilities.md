@@ -1,0 +1,113 @@
+# Capabilities
+
+A plugin can do nothing it does not declare. Every host function that touches the user's
+terminal, data, screen or network needs a **capability**, listed in the manifest's `capabilities`
+and granted by the user. A call without its capability fails with `error::denied(<capability>)`
+(Rust `Error::Denied`, Go `types.Denied`) and nothing happens. A capability the manifest does not
+list can never be granted. Every use of a capability is written to a capability log the user can
+read (which plugin, which capability, which pane, host or file, when; never content).
+
+Syntax: a name, optionally `:` and a comma-separated scope:
+`"pane.open:ssh,mosh"`, `"net:https://api.example.com/*"`, `"fs.read:~/.ssh/config"`. A name
+may appear more than once; scopes are merged. At most 64 capabilities, 512 bytes each.
+
+## The capabilities
+
+| Capability | Lets the plugin | Functions | Risk |
+|---|---|---|---|
+| `ui.notify` | show desktop notifications (through the terminal's notification policy and rate limit; attributed to the plugin) | `ui.notify` | low |
+| `ui.status` | fill the status items its manifest declares | `ui.set-status` | low |
+| `ui.prompt` | ask confirm, text and pick questions | `ui.open-prompt`, `ui.close-prompt` | low |
+| `ui.panel` | open the panels its manifest declares | `ui.show-*-panel`, `ui.close-panel` | low |
+| `ui.file-dialog` | ask the user for a file, and read or write that one file | `ui.choose-file`, `files.*` | low |
+| `clipboard.write` | put text on the clipboard | `clipboard.write-text` | low |
+| `clipboard.read` | read the clipboard | `clipboard.read-text` | high (asked at first use, every session) |
+| `terminal.info` | list panes and see their titles, directories, foreground program names, focus; focus a pane; pane, focus, title, directory and bell events | `terminal.list-panes`, `pane`, `focus`; events `panes`, `pane-state`, `bell` | medium |
+| `terminal.commands` | receive finished commands with their command lines and exit codes | events `commands` | high, indicator |
+| `scrollback.read` | read pane text and completed output lines | `terminal.read-rows`; events `output` | high, indicator |
+| `terminal.record` | receive raw output of panes the user switched recording on for | events `recording` | high, indicator |
+| `pty.write` | type or paste into panes **this plugin opened** | `terminal.send-text` | high, indicator |
+| `pty.write:any` | type or paste into any pane | `terminal.send-text` | high, indicator; never for unsigned or signed plugins |
+| `pane.open` | open tabs, splits and windows from profiles | `terminal.open` with a profile | medium |
+| `pane.open:<exe>,...` | also open panes running these programs (by basename), never through a shell | `terminal.open` with `argv` | medium |
+| `profiles` | contribute profiles to the new-tab menu (each profile's program must be on `pane.open:`) | `profiles.set-profiles` | medium |
+| `secrets` | store secrets in the OS keychain under this plugin's own namespace | `secrets.*` | medium |
+| `net:<pattern>,...` | HTTPS requests to URLs matching the patterns, made by the host | `net.fetch` | medium |
+| `fs.read:<glob>,...` | (service plugins) read matching files, opened by the host | `fs.open` (read), `fs.stat` | high |
+| `fs.write:<glob>,...` | (service plugins) write matching files | `fs.open` (write, append), `fs.replace` | high |
+| `process.spawn:<prog>,...` | (service plugins) have the host run these programs with checked arguments | `process.run` | high; never for unsigned or signed plugins |
+| `agent.sock` | (service plugins) programs the host runs for it may use the SSH agent | - | high; bundled only |
+
+Needs no capability: `log`, `storage` (the plugin's own directory), `settings` (its own settings),
+`palette` (its own actions), `timers`, and every export. The activation info lists what was granted
+(`info.granted`, `info.has(...)`), so a plugin can hide features it was not given.
+
+### `net:` patterns
+
+`scheme://host[:port]/path`, where the host may start with `*.` (any one or more labels) and the
+path may end with `*` (prefix). Examples: `net:https://api.example.com/*`,
+`net:https://*.example.org/v2/*`. The host refuses loopback, link-local and private addresses unless
+the pattern names them literally (`net:http://127.0.0.1:8080/*` allows plain HTTP to that loopback
+port only). Redirects are followed only to URLs that match too. No cookies, no cache; bodies up to
+8 MiB, 60 s at most, 4 requests at a time.
+
+### `fs.` globs (service plugins)
+
+Absolute paths or `~/...` (the home directory); `*` matches within one path component; no `**`.
+Paths inside the terminal's own configuration, data, cache and state directories are refused for
+every plugin, whatever the glob says.
+
+## What the user sees: trust levels and grant modes
+
+How a capability is granted depends on the plugin's **trust level**:
+
+- **Bundled**: shipped with the terminal.
+- **Trusted**: signed by a publisher key the project endorsed for the plugin's id prefix.
+- **Signed**: signed by any other key (the key is pinned at install; a different key on update
+  needs explicit confirmation).
+- **Unsigned**: no signature, or a development directory (`+plugin dev`).
+
+Signed and Unsigned plugins are "untrusted": the install dialog warns, they carry a visible badge,
+high-risk capabilities are confirmed one by one, and the user can block them entirely
+(`plugins.allow_untrusted = false`).
+
+| Capability | Bundled | Trusted | Signed, Unsigned |
+|---|---|---|---|
+| `ui.notify`, `ui.status`, `ui.prompt`, `ui.panel`, `ui.file-dialog`, `clipboard.write` | declared | install | install |
+| `terminal.info`, `pane.open[:exe]`, `profiles`, `secrets`, `net:` | declared | install | individual |
+| `clipboard.read` | declared | first use | first use |
+| `terminal.commands`, `scrollback.read`, `terminal.record`, `pty.write` | declared | individual | individual |
+| `pty.write:any` | declared | individual | **never** |
+| `fs.read:`, `fs.write:` (service) | declared | individual | individual |
+| `process.spawn:`, `agent.sock` (service) | declared | individual | **never** |
+
+- **declared**: granted by the declaration itself (listed on the plugin's page).
+- **install**: listed in the install dialog and granted by its one consent.
+- **individual**: its own unticked checkbox in the install dialog; the user may install without it.
+- **first use**: asked in a dialog the first time the plugin uses it in a session; a "no" holds
+  for the session.
+- **never**: cannot be granted at that trust level.
+
+Consequences for authors:
+
+- Expect any capability marked "individual" or "first use" to be missing. Check `info.granted` (or
+  handle `denied`) and degrade: show a status text instead of failing, offer the feature again
+  later.
+- The user can revoke any grant at any time from the plugin page; the plugin is restarted with the
+  smaller set and its calls start returning `denied`.
+- An update that asks for new capabilities asks the user again for exactly those; declining keeps
+  the old version.
+
+## High-risk use is visible
+
+While a plugin uses `terminal.commands`, `scrollback.read`, `terminal.record` or `pty.write`, the
+terminal shows an indicator with the plugin's name and the capability, drawn by the terminal
+itself (a plugin cannot hide it); text a plugin typed into a pane lights that pane's indicator. Use
+these capabilities only for what the plugin is for.
+
+## Ask for little
+
+- Prefer `pty.write` (panes you opened) over `pty.write:any`.
+- Scope `pane.open:` to the programs you start and `net:` to the exact host and path prefix.
+- Do not subscribe to `output` or `commands` to compute something `terminal.info` already gives.
+- Keep secrets in `secrets`, never in `storage` or settings.
