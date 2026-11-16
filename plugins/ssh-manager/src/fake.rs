@@ -69,6 +69,8 @@ impl FakeHost {
 
     /// Adds a file (and its directory to the listable ones).
     pub fn file(&mut self, path: &str, bytes: &[u8]) -> &mut Self {
+        // Keyed as the accessors look it up (normalised).
+        let path = &Self::norm(path).unwrap_or_else(|_| path.to_owned());
         self.files.insert(path.to_owned(), bytes.to_vec());
         self.clock += 1;
         self.mtimes.insert(path.to_owned(), self.clock);
@@ -100,7 +102,10 @@ impl FakeHost {
     }
 
     fn granted(globs: &[String], path: &str) -> bool {
-        globs.iter().any(|g| crate::glob::grant_matches(g, path))
+        globs.iter().any(|g| {
+            let g = crate::glob::normalise(g).unwrap_or_else(|| g.clone());
+            crate::glob::grant_matches(&g, path)
+        })
     }
 }
 
