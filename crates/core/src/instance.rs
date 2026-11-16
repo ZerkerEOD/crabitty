@@ -38,12 +38,16 @@
 //! while let Some(incoming) = server.try_next() {
 //!     trace::mark_instant("ipc_request_received", incoming.received, &[]);
 //!     match &incoming.request {
-//!         InstanceRequest::Open(open) => match instance.open_request(host_of_most_recent,
-//!                 &mut windows, open, &config) {
-//!             Ok(OpenOutcome::Tab { .. }) => { incoming.reply(Response::Done); /* raise it */ }
-//!             Ok(OpenOutcome::NewWindow(req)) => { incoming.reply(Response::Done);
-//!                 /* create a native window: Startup::spawn_pane(&req.launch_options(), ..) */ }
+//!         InstanceRequest::Open(open) => match instance.check_open(open, &config) {
 //!             Err(message) => incoming.reply(Response::Failed(message)),
+//!             Ok(target) => {
+//!                 incoming.reply(Response::Done);       // never waits for a spawn
+//!                 match target {
+//!                     OpenTarget::Tab(id, req) => { /* window id: t.open_request(host, &req); raise */ }
+//!                     OpenTarget::NewWindow(req) => { /* instance.startup_for(&req)?, then
+//!                         Startup::spawn_pane(&req.launch_options(), ..) */ }
+//!                 }
+//!             }
 //!         },
 //!         InstanceRequest::Activate { activation_token } => { incoming.reply(Response::Done);
 //!             /* present instance.most_recent() with the token */ }
@@ -115,6 +119,19 @@ pub enum OpenOutcome {
     NewWindow(WindowRequest),
 }
 
+/// Where [`Instance::check_open`] sends a request from another launch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenTarget {
+    /// A tab of this window (the most recently focused one): the shell
+    /// opens it with that window's `TerminalWindow::open_request` and
+    /// raises the window.
+    Tab(WindowId, WindowRequest),
+    /// A new native window (its first pane from
+    /// [`WindowRequest::launch_options`], its start from
+    /// [`Instance::startup_for`]).
+    NewWindow(WindowRequest),
+}
+
 /// A pane a window wants started for a new tab or split
 /// (`TerminalWindow::set_pane_spawner` replaces the default local PTY).
 #[derive(Clone, Debug)]
@@ -175,6 +192,7 @@ pub fn spawn_request_with(
     };
     let pc = crate::env::pane_command_with(&req.config, &launch, injected, env);
     let size = hermitty_vt_core::Size::new(req.size.cols, req.size.rows);
+    let program = PaneLaunch::program_name(&pc.command.program);
     let options = PaneOptions {
         command: pc.command,
         size: req.size,
@@ -186,6 +204,7 @@ pub fn spawn_request_with(
         integrated: pc.integrated,
         integration_error: pc.error.map(|e| e.to_string()),
         warning: None,
+        program,
     });
     Ok(pane)
 }
@@ -261,25 +280,28 @@ impl Instance {
         self.focused(window);
     }
 
-    /// A request from another launch (spec 10.3), validated by the ipc
-    /// crate: checks the profile (user or offered detected one; unknown →
-    /// `Err` with the message for `Response::Failed`) and the working
-    /// directory again (absolute, no control characters, an existing
-    /// directory; never interpreted further), resolves `as_tab: None`
-    /// against `instance.open` of `config` (the configuration in force),
-    /// and then opens a tab in the most recently focused window of
-    /// `windows` itself (`host` is that window's host) or returns the
-    /// [`WindowRequest`] the shell realises as a new native window. With
-    /// no window in `windows` a tab request becomes a window request.
-    /// The command stays an argument vector; nothing reaches a shell
-    /// interpreter.
-    pub fn open_request(
-        &mut self,
-        host: &mut dyn Host,
-        windows: &mut [&mut crate::TerminalWindow],
+    /// Checks a request from another launch (spec 10.3), already validated
+    /// by the ipc crate, and decides where it goes, spawning and opening
+    /// nothing: the profile (user or offered detected one; unknown → `Err`
+    /// with the message for `Response::Failed`) and the working directory
+    /// again (absolute, no control characters, an existing directory;
+    /// never interpreted further); `as_tab: None` resolves against
+    /// `instance.open` of `config` (the configuration in force). A tab
+    /// goes to the most recently focused window; with no window registered
+    /// a tab request becomes a window request. The command stays an
+    /// argument vector; nothing reaches a shell interpreter.
+    ///
+    /// Shells reply to the launching process right after this (the reply
+    /// never waits for a pane spawn), then open the target: a tab through
+    /// that window's
+    /// [`TerminalWindow::open_request`](crate::TerminalWindow::open_request)
+    /// (a new window when that window cannot take part), a window from
+    /// [`startup_for`](Self::startup_for).
+    pub fn check_open(
+        &self,
         request: &hermitty_ipc::OpenWindow,
         config: &Config,
-    ) -> Result<OpenOutcome, String> {
+    ) -> Result<OpenTarget, String> {
         if let Some(p) = &request.profile {
             let detected = self.process.detected();
             if !crate::profile::exists(config, p, &detected) {
@@ -302,20 +324,88 @@ impl Instance {
             as_tab,
             activation_token: request.activation_token.clone(),
         };
-        if as_tab
-            && let Some(target) = self.most_recent()
-            && let Some(w) = windows.iter_mut().find(|w| w.id() == target)
-        {
-            let tab = w.open_request(host, &req).map_err(|e| e.to_string())?;
-            return Ok(OpenOutcome::Tab {
-                window: target,
-                tab,
-            });
-        }
-        Ok(OpenOutcome::NewWindow(WindowRequest {
-            as_tab: false,
-            ..req
-        }))
+        Ok(match self.most_recent() {
+            Some(target) if as_tab => OpenTarget::Tab(target, req),
+            _ => OpenTarget::NewWindow(WindowRequest {
+                as_tab: false,
+                ..req
+            }),
+        })
+    }
+
+    /// [`check_open`](Self::check_open), then opens the tab in the target
+    /// window when it is among `windows` (`host` is that window's host),
+    /// or returns the [`WindowRequest`] the shell realises as a new native
+    /// window (also when the target window is not in `windows`).
+    pub fn open_request(
+        &mut self,
+        host: &mut dyn Host,
+        windows: &mut [&mut crate::TerminalWindow],
+        request: &hermitty_ipc::OpenWindow,
+        config: &Config,
+    ) -> Result<OpenOutcome, String> {
+        let req = match self.check_open(request, config)? {
+            OpenTarget::Tab(target, req) => {
+                if let Some(w) = windows.iter_mut().find(|w| w.id() == target) {
+                    let tab = w.open_request(host, &req).map_err(|e| e.to_string())?;
+                    return Ok(OpenOutcome::Tab {
+                        window: target,
+                        tab,
+                    });
+                }
+                WindowRequest {
+                    as_tab: false,
+                    ..req
+                }
+            }
+            OpenTarget::NewWindow(req) => req,
+        };
+        Ok(OpenOutcome::NewWindow(req))
+    }
+
+    /// The [`Startup`](crate::Startup) of a new window of this process for
+    /// `request`: the configuration in force (reloads and the runtime
+    /// theme included) with the request's profile applied, the process's
+    /// sources and the cached primary face (no font lookup while it is
+    /// valid). Nothing is read from disk except the detection cache for an
+    /// `auto:` profile when detection has not run yet. `Err` before any
+    /// window recorded its configuration, or for an unknown profile.
+    pub fn startup_for(&self, request: &WindowRequest) -> Result<crate::Startup, String> {
+        let svc = self.process.config();
+        let current = svc
+            .current()
+            .ok_or_else(|| "no configuration is known yet".to_string())?;
+        let sources = svc.sources().unwrap_or_default();
+        let cache_path = svc.cache_path().or_else(cache::default_path);
+        let config = match &request.profile {
+            Some(p) => {
+                let mut detected = self.process.detected();
+                if detected.is_empty() && crate::profile::needs_detected(&current, p) {
+                    let from_cache = cache_path
+                        .as_ref()
+                        .map(|c| c.with_file_name(crate::profile::CACHE_FILE_NAME))
+                        .and_then(|c| {
+                            crate::profile::load_cache(&c, crate::profile::inputs_fingerprint())
+                        })
+                        .unwrap_or_default();
+                    detected = Arc::new(from_cache);
+                }
+                crate::profile::pane_config(&current, Some(p), &detected, Some(&sources))
+                    .map_err(|e| e.to_string())?
+                    .1
+            }
+            None => current,
+        };
+        Ok(crate::Startup {
+            config,
+            fingerprint: sources.fingerprint(),
+            sources,
+            from_cache: true,
+            load_ok: true,
+            diagnostics: Vec::new(),
+            primary_face: svc.primary_face(),
+            cache_path,
+        })
     }
 
     /// Profiles detected so far (from the detection cache, then from
@@ -343,7 +433,8 @@ impl Instance {
         let layers = svc
             .base_sources()
             .map(|s| crate::settings::LayerValues::read(&s))
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .with_session_theme(svc.theme().as_deref());
         crate::settings::SettingsModel::build_with_layers(&config, &layers)
     }
 
@@ -358,14 +449,20 @@ impl Instance {
     /// validated), and on `EditError::Changed` (another writer saved
     /// between the read and the write) reads and applies once more. The
     /// running config watcher then delivers the reload to every window like
-    /// any other save; nothing is applied here.
+    /// any other save; nothing is applied here. An edit of `theme` (the
+    /// settings screen's theme picker) also drops the session's theme
+    /// choice (`set_theme` from the palette), so the saved theme shows.
     pub fn apply_setting(&mut self, edits: &[Edit]) -> Result<(), EditError> {
         let path = self.user_config_path().ok_or_else(|| {
             EditError::Io(std::io::Error::other(
                 "no user config file location is known",
             ))
         })?;
-        apply_edits_to(&path, edits)
+        apply_edits_to(&path, edits)?;
+        if edits.iter().any(|e| e.path == ["theme"]) {
+            self.process.config().set_theme(None);
+        }
+        Ok(())
     }
 
     /// A window closed; returns whether it was the last (the process ends).
@@ -777,6 +874,19 @@ impl ConfigService {
     /// The configuration in force, once known.
     pub fn current(&self) -> Option<Config> {
         lock(&self.inner).current.clone()
+    }
+
+    /// The cached regular face recorded when the service started (`None`
+    /// before).
+    pub fn primary_face(&self) -> Option<hermitty_text::FaceRecord> {
+        lock(&self.inner).faces[0]
+            .as_ref()
+            .map(cache::CachedFace::to_record)
+    }
+
+    /// The startup cache file, once the service started.
+    pub fn cache_path(&self) -> Option<PathBuf> {
+        lock(&self.inner).cache_path.clone()
     }
 
     /// The runtime theme choice (`set_theme`), if any.

@@ -21,11 +21,12 @@ use std::sync::Arc;
 
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
-use hermitty_config::model::{InstanceMode, InstanceOpen};
-use hermitty_core::instance::{Instance, WindowRequest};
+use hermitty_config::Config;
+use hermitty_config::model::InstanceMode;
+use hermitty_core::instance::{Instance, OpenTarget, WindowRequest};
 use hermitty_core::notify::{DesktopNotification, NotificationId};
 use hermitty_core::render::{Renderer, SurfaceSize};
-use hermitty_core::{DetachedTab, LaunchOptions, Scale, Startup, TerminalWindow, apply, trace};
+use hermitty_core::{DetachedTab, LaunchOptions, Scale, TerminalWindow, apply, trace};
 use hermitty_ipc::{InstanceRequest, Response};
 
 use super::bridge;
@@ -50,16 +51,6 @@ pub(crate) struct AppHooks {
     pub on_notification: Option<NotificationHook>,
     /// The system appearance was reported to the core.
     pub on_prefers_dark: Option<Box<dyn Fn(Option<bool>)>>,
-}
-
-/// Where an open request goes (`Instance::open_request` in the core
-/// once it exists).
-#[derive(Debug)]
-pub(crate) enum OpenTarget {
-    /// A tab of this window.
-    Tab(Rc<Shell>, WindowRequest),
-    /// A new window.
-    Window(WindowRequest),
 }
 
 /// The process.
@@ -155,7 +146,6 @@ impl App {
 
     /// The most recently focused window.
     pub(crate) fn most_recent(&self) -> Option<Rc<Shell>> {
-        // INTEGRATION: Instance::most_recent (exists at 8a0829d).
         let id = self.instance.borrow().most_recent()?;
         self.shell_of(id)
     }
@@ -163,9 +153,7 @@ impl App {
     /// A window got keyboard focus.
     pub(crate) fn focused(&self, shell: &Shell) {
         if let Some(id) = shell.window_id() {
-            // INTEGRATION: Instance::note_focus (the promised name;
-            // `Instance::focused` at 8a0829d).
-            self.instance.borrow_mut().focused(id);
+            self.instance.borrow_mut().note_focus(id);
         }
     }
 
@@ -314,49 +302,45 @@ impl App {
         }
     }
 
-    /// Validates an open request against the configuration in force and
-    /// decides where it goes.
+    /// The configuration in force, for requests from other launches: the
+    /// process's (reloads included), else the most recent window's.
+    fn config_in_force(&self) -> Option<Config> {
+        let current = self.instance.borrow().process_state().config().current();
+        current.or_else(|| self.most_recent()?.with_term(|t, _| t.config().clone()))
+    }
+
+    /// Checks an open request against the configuration in force and
+    /// decides where it goes (`Instance::check_open`); nothing is opened
+    /// or spawned.
     pub(crate) fn resolve_open(
         &self,
         open: &hermitty_ipc::OpenWindow,
     ) -> Result<OpenTarget, String> {
-        // INTEGRATION: Instance::open_request (validation, profile lookup
-        // and the tab-or-window decision move into the core; until then
-        // the same rules run here against the most recent window).
-        let request = WindowRequest {
-            profile: open.profile.clone(),
-            command: open.command.clone(),
-            working_directory: open.working_directory.clone(),
-            as_tab: false,
-            activation_token: open.activation_token.clone(),
-        };
-        let recent = self.most_recent();
-        let checked = recent.as_ref().and_then(|s| {
-            s.with_term(|t, _| {
-                let config = t.config().clone();
-                let sources = t.process_state().config().sources();
-                let profile_ok = match &open.profile {
-                    Some(p) => hermitty_config::profile::resolve_in(&config, p, sources.as_ref())
-                        .map(|_| ())
-                        .map_err(|e| e.to_string()),
-                    None => Ok(()),
-                };
-                (config.instance.open, profile_ok)
-            })
-        });
-        let (open_mode, profile_ok) = checked.unwrap_or((InstanceOpen::Window, Ok(())));
-        profile_ok?;
-        let as_tab = open.as_tab.unwrap_or(open_mode == InstanceOpen::Tab);
-        Ok(match recent {
-            Some(s) if as_tab => OpenTarget::Tab(s, WindowRequest { as_tab, ..request }),
-            _ => OpenTarget::Window(request),
-        })
+        let config = self
+            .config_in_force()
+            .ok_or_else(|| "no window is open".to_string())?;
+        self.instance.borrow().check_open(open, &config)
     }
 
-    /// Opens what [`resolve_open`](Self::resolve_open) decided.
+    /// Opens what [`resolve_open`](Self::resolve_open) decided: a tab
+    /// through the target window's own `TerminalWindow::open_request`
+    /// (a new window when that window is gone), or a new window.
     pub(crate) fn open(self: &Rc<Self>, target: OpenTarget) {
-        match target {
-            OpenTarget::Tab(shell, request) => {
+        let (shell, request) = match target {
+            OpenTarget::Tab(id, request) => match self.shell_of(id) {
+                Some(s) => (Some(s), request),
+                None => (
+                    None,
+                    WindowRequest {
+                        as_tab: false,
+                        ..request
+                    },
+                ),
+            },
+            OpenTarget::NewWindow(request) => (None, request),
+        };
+        match shell {
+            Some(shell) => {
                 let opened = shell.with_term(|t, host| t.open_request(host, &request));
                 if let Some(Err(e)) = opened {
                     eprintln!("{}: {e}", hermitty_brand::BINARY_NAME);
@@ -368,7 +352,7 @@ impl App {
                     f(&shell, now);
                 }
             }
-            OpenTarget::Window(request) => {
+            None => {
                 if let Err(e) = self.open_window(&request) {
                     eprintln!("{}: cannot open a window: {e}", hermitty_brand::BINARY_NAME);
                 }
@@ -391,17 +375,14 @@ impl App {
             profile: request.profile.clone(),
             ..LaunchOptions::default()
         };
-        let mut startup = Startup::load(&options);
-        if let Some(p) = &request.profile {
-            startup.config =
-                hermitty_config::profile::resolve_in(&startup.config, p, Some(&startup.sources))
-                    .map_err(|e| e.to_string())?;
-        }
+        // The configuration in force (reloads, `-o` and the session's
+        // theme included) with the profile applied, and the cached
+        // primary face.
+        let startup = self.instance.borrow().startup_for(request)?;
         let waker: Arc<dyn hermitty_core::Waker> = self.waker.clone();
         let prepared = bridge::prepare_from(startup, &options, &self.injected, waker);
         let display = gdk::Display::default().ok_or("no display")?;
-        let (term, size) =
-            bridge::build(prepared, bridge::initial_scale(&display)).map_err(|e| e.to_string())?;
+        let (term, size) = bridge::build(prepared, &display).map_err(|e| e.to_string())?;
         let shell = self.add_window(
             term,
             size,
@@ -417,15 +398,20 @@ impl App {
     /// `move_tab_to_new_window`: a window around a tab taken out of
     /// another one; its panes keep running.
     pub(crate) fn window_from_tab(self: &Rc<Self>, tab: DetachedTab) -> Result<Rc<Shell>, String> {
-        let startup = Startup::load(&LaunchOptions {
-            config: self.base.config.clone(),
-            overrides: self.base.overrides.clone(),
-            ..LaunchOptions::default()
-        });
+        // The window it left: its configuration (the panes keep their
+        // profiles) and the process's cached primary face.
+        let mut startup = self
+            .instance
+            .borrow()
+            .startup_for(&WindowRequest::default())?;
+        startup.config = tab.config().clone();
         let display = gdk::Display::default().ok_or("no display")?;
         let scale = Scale(bridge::initial_scale(&display) as f32);
         let fonts = startup.load_fonts(scale).map_err(|e| e.to_string())?;
-        let (w, h) = startup.surface_size(&fonts, scale);
+        let decorated =
+            startup.config.window.decorations == hermitty_config::model::Decorations::Auto;
+        let caption = super::chrome::display_caption_mode(&display, decorated);
+        let (w, h) = startup.surface_size_for(&fonts, scale, caption);
         let surface = SurfaceSize {
             width: w,
             height: h,

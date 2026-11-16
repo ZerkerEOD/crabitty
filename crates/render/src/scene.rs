@@ -151,8 +151,9 @@ pub enum ChromeItem {
     /// Text.
     Text(ChromeText),
     /// An icon centred in `rect`: drawn in the largest whole-pixel square
-    /// that fits, filling it (the core passes the icon's box, not the
-    /// button's).
+    /// that fits (one pixel less when that puts its centred strokes on
+    /// whole pixels), filling it, with strokes one logical pixel wide (the
+    /// core passes the icon's box, not the button's).
     Icon {
         /// The icon.
         icon: ChromeIcon,
@@ -182,6 +183,12 @@ pub struct Scene<'a> {
     pub chrome: &'a [ChromeItem],
     /// [`OverlayLayer::Overlay`] items.
     pub overlay: &'a [ChromeItem],
+    /// Clear the surface fully transparent and give every view its own
+    /// default background at the window opacity, so whatever no view
+    /// covers (the tab strip and caption over a system backdrop,
+    /// daily-driver spec 4.3 and 16) stays transparent. False: the
+    /// default background at the window opacity is the clear colour.
+    pub clear_outside_views: bool,
 }
 
 impl GridGeometry {
@@ -248,7 +255,13 @@ impl<F: GlyphSource> Renderer<F> {
     /// what was drawn before it. With one view covering the surface and no
     /// chrome or overlay the frame equals [`prepare_frame`](Self::prepare_frame)'s.
     pub fn prepare_scene(&mut self, caps: BackendCaps, scene: &Scene<'_>) -> PreparedFrame<'_> {
-        self.prepare_views(caps, scene.views, scene.chrome, scene.overlay)
+        self.prepare_views(
+            caps,
+            scene.views,
+            scene.chrome,
+            scene.overlay,
+            scene.clear_outside_views,
+        )
     }
 
     /// Drops the per-view state of every view not in `keys` (closed panes,

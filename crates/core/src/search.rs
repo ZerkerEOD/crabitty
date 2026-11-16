@@ -1652,6 +1652,23 @@ impl SearchBar {
         }
     }
 
+    /// The count in as few columns as possible, for a bar too narrow for
+    /// [`count_text`](Self::count_text): "3/41", "41", "0", "41+…".
+    pub fn count_text_short(&self) -> String {
+        let Some(s) = &self.searcher else {
+            return String::new();
+        };
+        let st = s.status();
+        let plus = if st.capped { "+" } else { "" };
+        if !st.complete {
+            return format!("{}+…", st.found);
+        }
+        match s.current_index() {
+            Some(i) => format!("{i}/{}{plus}", st.found),
+            None => format!("{}{plus}", st.found),
+        }
+    }
+
     /// Overlay items: a bar at the top-right of `pane` (`x, y, width,
     /// height` in physical pixels) with the magnifier, the query (and IME
     /// pre-edit), the count or error, the case (`Aa`) and regex (`.*`)
@@ -1689,14 +1706,14 @@ impl SearchBar {
         ));
         out.push(ChromeItem::Icon {
             icon: ChromeIcon::Search,
-            rect: [x, y, 2.0 * cw, h],
+            rect: crate::chrome::icon_box([x, y, 2.0 * cw, h], m.scale),
             color: style.dim,
         });
         // Right to left: close, regex toggle, case toggle, count.
         let close_x = x + w - 2.0 * cw;
         out.push(ChromeItem::Icon {
             icon: ChromeIcon::Close,
-            rect: [close_x, y, 2.0 * cw, h],
+            rect: crate::chrome::icon_box([close_x, y, 2.0 * cw, h], m.scale),
             color: style.dim,
         });
         let toggle = |out: &mut Vec<ChromeItem>, label: &str, tx: f32, on: bool| {
@@ -1724,10 +1741,14 @@ impl SearchBar {
             SearchCase::Insensitive => "aa",
         };
         toggle(&mut out, case_label, case_x, self.case != SearchCase::Smart);
-        let (count, color) = match &self.error {
+        let (mut count, color) = match &self.error {
             Some(e) => (e.clone(), style.error),
             None => (self.count_text(), style.dim),
         };
+        // A narrow pane: the short count rather than a cut-off long one.
+        if self.error.is_none() && m.text_width(&count) + cw > w / 3.0 {
+            count = self.count_text_short();
+        }
         let count_w = (m.text_width(&count) + cw).min(w / 3.0);
         let count_x = case_x - count_w;
         out.push(ChromeItem::Text(hermitty_render::ChromeText {

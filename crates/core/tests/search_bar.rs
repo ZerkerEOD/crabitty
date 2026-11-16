@@ -204,6 +204,19 @@ fn overlay_items() {
         );
         assert!(r[1] >= pane[1]);
     }
+    // A narrow pane (24 columns): the short count, never a cut-off one
+    // ("3 match…" was shown).
+    let narrow = bar.overlay([0.0, 0.0, 24.0 * 8.0, 400.0], &m, &style, None);
+    let texts: Vec<_> = narrow
+        .iter()
+        .filter_map(|i| match i {
+            ChromeItem::Text(t) => Some(t.text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.contains(&"3".to_owned()), "{texts:?}");
+    bar.step(true);
+    assert_eq!(bar.count_text_short(), "3/3");
     // Tiny panes do not panic.
     let _ = bar.overlay([0.0, 0.0, 3.0, 3.0], &m, &style, Some("x"));
 }

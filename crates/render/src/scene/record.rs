@@ -167,6 +167,18 @@ fn record(
     chrome: &[ChromeItem],
     overlay: &[ChromeItem],
 ) -> Vec<u8> {
+    record_with(r, panes, highlights, selection, chrome, overlay, false)
+}
+
+fn record_with(
+    r: &mut Renderer,
+    panes: &mut [Pane],
+    highlights: &[Highlight],
+    selection: &[Span],
+    chrome: &[ChromeItem],
+    overlay: &[ChromeItem],
+    clear_outside_views: bool,
+) -> Vec<u8> {
     let now = Instant::now();
     for p in panes.iter_mut() {
         let v = ViewInput {
@@ -183,6 +195,7 @@ fn record(
             views: &views,
             chrome,
             overlay,
+            clear_outside_views,
         },
     );
     scenes::encode_frame(&prepared.frame())
@@ -419,12 +432,34 @@ fn opacity() -> Vec<u8> {
     record(&mut r, &mut [left, right], &[], &[], &chrome, &[])
 }
 
+/// A transparent strip over a system backdrop (Windows Mica; spec 4.3,
+/// 16): the strip area is cleared fully transparent, the panes keep the
+/// window opacity, tabs and text are drawn as usual.
+fn transparent_strip() -> Vec<u8> {
+    let mut r = renderer(RenderOptions {
+        opacity: 0.8,
+        ..RenderOptions::default()
+    });
+    let mut left = Pane::new(&r, 1, vp(0, 14, 63, 50), b"$ ls\r\nsrc ok\r\n$ ");
+    left.focused = true;
+    let right = Pane::new(&r, 2, vp(64, 14, 64, 50), b"text");
+    let chrome = [
+        // No bar: the selected tab, its accent and text, then the divider.
+        solid([0.0, 0.0, 40.0, 14.0], [0x18, 0x18, 0x18, 255]),
+        solid([0.0, 0.0, 40.0, 2.0], ACCENT),
+        text("tab", [2.0, 0.0, 30.0, 14.0], TEXT, TextAlign::Start),
+        icon(ChromeIcon::Add, [44.0, 2.0, 10.0, 10.0], TEXT),
+        solid([63.0, 14.0, 1.0, 50.0], DIVIDER),
+    ];
+    record_with(&mut r, &mut [left, right], &[], &[], &chrome, &[], true)
+}
+
 #[test]
 fn recorded_frames_are_current() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/soft/recorded");
     let bless = std::env::var_os("RENDER_BLESS").is_some();
     type Build = fn() -> Vec<u8>;
-    let built: [(&str, Build); 7] = [
+    let built: [(&str, Build); 8] = [
         ("two_panes", two_panes),
         ("split_2x2", split_2x2),
         ("tab_strip", tab_strip),
@@ -432,6 +467,7 @@ fn recorded_frames_are_current() {
         ("palette", palette),
         ("search_bar", search_bar),
         ("opacity", opacity),
+        ("transparent_strip", transparent_strip),
     ];
     assert_eq!(built.map(|(n, _)| n), scenes::RECORDED);
     let mut stale = Vec::new();

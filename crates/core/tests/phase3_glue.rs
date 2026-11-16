@@ -387,6 +387,7 @@ fn integrated_spawner(
             .collect();
         env.append(&mut command.env);
         command.env = env;
+        let program = PaneLaunch::program_name(&command.program);
         let size = Size::new(req.size.cols, req.size.rows);
         let mut pane = Pane::spawn_local(
             PaneOptions {
@@ -401,6 +402,7 @@ fn integrated_spawner(
             integrated: pc.integrated,
             integration_error: pc.error.map(|e| e.to_string()),
             warning: None,
+            program,
         });
         Ok(pane)
     })
@@ -778,6 +780,48 @@ fn settings_model_and_apply_setting_write_the_user_file_and_reload() {
             .is_err()
     );
     assert_eq!(std::fs::read(&t.user).unwrap(), before);
+    t.instance.shutdown();
+    t.a.window.shutdown();
+    t.b.window.shutdown();
+}
+
+/// A theme chosen in the palette is this session's ("This session", not
+/// "Command line (-o)", and editable); choosing one on the settings screen
+/// saves it to the file and drops the session choice.
+#[test]
+fn the_settings_theme_picker_saves_and_replaces_the_session_theme() {
+    use hermitty_core::settings::ValueSource;
+    let mut t = TwoWindows::new("theme-session", "", None);
+    let source = |t: &TwoWindows| t.instance.settings_model().row("theme").unwrap().source;
+    assert_eq!(
+        source(&t),
+        ValueSource::User,
+        "the test config names a theme"
+    );
+    let theme_of = |w: &TerminalWindow| match &w.config().theme {
+        hermitty_config::model::ThemeSetting::Name(n) => n.clone(),
+        other => format!("{other:?}"),
+    };
+    t.a.act("set_theme:tidepool").unwrap();
+    t.until("the session theme in both windows", |t| {
+        theme_of(&t.a.window) == "tidepool" && theme_of(&t.b.window) == "tidepool"
+    });
+    let row = t.instance.settings_model().row("theme").unwrap().clone();
+    assert_eq!(row.source, ValueSource::Session);
+    assert!(row.editable);
+    t.instance
+        .apply_setting(&[hermitty_config::edit::Edit::set("theme", "abyssal")])
+        .unwrap();
+    assert!(
+        std::fs::read_to_string(&t.user)
+            .unwrap()
+            .contains("abyssal")
+    );
+    assert_eq!(t.a.window.process_state().config().theme(), None);
+    t.until("the saved theme in both windows", |t| {
+        theme_of(&t.a.window) == "abyssal" && theme_of(&t.b.window) == "abyssal"
+    });
+    assert_eq!(source(&t), ValueSource::User);
     t.instance.shutdown();
     t.a.window.shutdown();
     t.b.window.shutdown();

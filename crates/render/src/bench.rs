@@ -301,6 +301,7 @@ fn quad_frame(q: &mut Quad, timing: &mut Timing) -> usize {
             views: &q.views,
             chrome: &q.chrome,
             overlay: &[],
+            clear_outside_views: false,
         },
     );
     let n = p.frame().passes[0].glyphs.len();

@@ -82,9 +82,14 @@ const NO_SESSION_BUS: &str = "unix:path=/nonexistent/session-bus";
 
 fn run(name: &str, wrapper: &[&str], env: &[(&str, &str)], command: &[&str]) -> Out {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = std::env::temp_dir().join(format!("cli-startup-{}-{name}", std::process::id()));
+    // Private (0700) and under /tmp itself: the compositor's and the
+    // instance's sockets in `run/` must fit a socket address (107 bytes).
+    let dir = Path::new("/tmp").join(format!("cli-startup-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("scratch");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .expect("scratch");
     let trace = dir.join("trace.jsonl");
     let mut cmd = Command::new(wrapper[0]);
     cmd.process_group(0)

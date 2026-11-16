@@ -347,6 +347,21 @@ pub struct PaneLaunch {
     /// Another start-up problem the window shows as a warning banner (an
     /// unknown `--profile`, which falls back to the default).
     pub warning: Option<String>,
+    /// The file name of the program the pane runs (the tab title's last
+    /// fallback, spec section 3.7), control characters removed; empty when
+    /// the spawner did not say.
+    pub program: String,
+}
+
+impl PaneLaunch {
+    /// The file name of `program` as a tab title fallback: the last path
+    /// component (either separator, so a Windows path from any host
+    /// works), control characters removed.
+    pub fn program_name(program: &std::ffi::OsStr) -> String {
+        let s = program.to_string_lossy();
+        let name = s.rsplit(['/', '\\']).next().unwrap_or_default();
+        name.chars().filter(|c| !c.is_control()).collect()
+    }
 }
 
 /// Forwards wakes to a waker that can be replaced (a tab moved to another

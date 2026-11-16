@@ -103,3 +103,100 @@ fn transparent_strip_leaves_the_bar_out() {
     assert!(w.chrome_items(&w.layout()).contains(&bar));
     w.shutdown();
 }
+
+/// With a transparent strip and opacity below 1 the frame leaves the
+/// strip's free area fully transparent while the pane keeps the window
+/// opacity; without it the strip is opaque (spec 4.3, 16).
+#[test]
+fn transparent_strip_frame_clears_only_the_strip() {
+    let mut w = window();
+    let mut host = Redraws::default();
+    let mut c = w.config().clone();
+    c.window.opacity = 0.8;
+    w.config = c.clone();
+    w.renderer.set_options(crate::apply::render_options(&c));
+    w.set_caption_mode(&mut host, CaptionMode::Drawn);
+    let strip = w.strip_layout();
+    // Right of the profile menu, left of the caption buttons.
+    let free = (
+        strip.profile_menu[0] + strip.profile_menu[2] + 20,
+        strip.strip[3] / 2,
+    );
+    let pane = (400u32, 400u32);
+    let alpha = |img: &hermitty_render::Image, (x, y): (u32, u32)| {
+        img.pixels[((y * img.width + x) * 4 + 3) as usize]
+    };
+    let mut backend = hermitty_render::SoftBackend::new();
+    let mut img = hermitty_render::Image::new(1, 1);
+    w.render(&mut backend, &mut img, Instant::now()).unwrap();
+    assert_eq!(alpha(&img, free), 255, "opaque bar by default");
+    assert_eq!(alpha(&img, pane), 204);
+    w.set_transparent_strip(&mut host, true);
+    w.render(&mut backend, &mut img, Instant::now()).unwrap();
+    assert_eq!(alpha(&img, free), 0, "the backdrop shows through");
+    assert_eq!(alpha(&img, pane), 204, "the pane keeps the window opacity");
+    w.shutdown();
+}
+
+/// The first window holds the configured grid below its strip: the
+/// initial surface includes a drawn caption or an always-shown strip
+/// (a drawn caption used to leave the panes one or two rows short).
+#[test]
+fn initial_surface_includes_the_strip_at_four_scales() {
+    use hermitty_config::model::TabBarMode;
+    for scale in [1.0f32, 1.25, 1.5, 2.0] {
+        for (show, caption, strip_px) in [
+            (TabBarMode::Auto, CaptionMode::System, 0),
+            (TabBarMode::Auto, CaptionMode::Drawn, 36),
+            (TabBarMode::Always, CaptionMode::System, 30),
+            (TabBarMode::Never, CaptionMode::Drawn, 36),
+        ] {
+            let mut startup = crate::Startup::load_from(hermitty_config::Sources::default(), None);
+            startup.config.tabs.show = show;
+            let fc = FontConfig {
+                families: vec!["TestMono".into()],
+                size_pt: 12.0,
+                hinting: Hinting::None,
+                ..FontConfig::default()
+            };
+            let fonts = FontSystem::new(
+                &fc,
+                Scale(scale),
+                Some(&hermitty_text::test_fonts::mono_record()),
+            )
+            .expect("test font loads");
+            let plain = startup.surface_size(&fonts, Scale(scale));
+            let (w, h) = startup.surface_size_for(&fonts, Scale(scale), caption);
+            assert_eq!(w, plain.0);
+            assert_eq!(
+                h,
+                plain.1 + crate::chrome::px(strip_px, scale),
+                "{scale} {show:?}"
+            );
+            // A window of that size, told its caption mode, gives its pane
+            // exactly the configured grid.
+            let surface = SurfaceSize {
+                width: w,
+                height: h,
+                scale: Scale(scale),
+            };
+            let size = startup.initial_size();
+            let pane = Pane::message(
+                "",
+                "test",
+                crate::apply::engine_config(&startup.config, size),
+                Arc::new(NoWake),
+            );
+            let renderer = Renderer::new(
+                fonts,
+                crate::apply::render_options(&startup.config),
+                surface,
+            );
+            let mut win = TerminalWindow::new(startup.config.clone(), pane, renderer);
+            win.disable_discovery();
+            win.set_caption_mode(&mut Redraws::default(), caption);
+            assert_eq!(win.geometry().grid, size, "{scale} {show:?} {caption:?}");
+            win.shutdown();
+        }
+    }
+}

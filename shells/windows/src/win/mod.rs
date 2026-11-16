@@ -88,21 +88,21 @@ fn note_adapter(ctx: &GpuContext, warp: bool) {
     );
 }
 
-/// The client size for the configured grid at `scale`, plus the drawn
-/// caption's height when the caption is drawn (spec 4.2: 36 logical px).
+/// The client size for the configured grid at `scale`, plus the strip:
+/// the drawn caption (spec 4.2: 36 logical px), or with decorations off
+/// the strip when `tabs.show = "always"`.
 pub(crate) fn client_for_grid(
     startup: &Startup,
     fonts: &FontSystem,
     scale: hermitty_core::Scale,
 ) -> (u32, u32) {
-    let (w, h) = startup.surface_size(fonts, scale);
     let drawn = startup.config.window.decorations == hermitty_config::model::Decorations::Auto;
-    let strip = if drawn {
-        hermitty_core::chrome::px(hermitty_core::chrome::metrics::CAPTION_HEIGHT, scale.0)
+    let caption = if drawn {
+        hermitty_core::chrome::CaptionMode::Drawn
     } else {
-        0
+        hermitty_core::chrome::CaptionMode::System
     };
-    (w, h + strip)
+    startup.surface_size_for(fonts, scale, caption)
 }
 
 pub(crate) fn run_with_instance(

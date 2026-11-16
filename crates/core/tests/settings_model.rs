@@ -53,6 +53,53 @@ fn every_row_has_text_and_a_type() {
     }
 }
 
+/// Titles are short labels (the settings screen showed whole description
+/// sentences with code in them); the description goes underneath.
+#[test]
+fn titles_are_short_labels_without_code() {
+    for row in &model().rows {
+        let t = &row.title;
+        assert!(t.chars().count() <= 32, "{}: {t:?} is too long", row.path);
+        assert!(t.split_whitespace().count() <= 5, "{}: {t:?}", row.path);
+        assert!(!t.contains('`'), "{}: {t:?} has code", row.path);
+        assert!(
+            !t.ends_with(['.', ':', ';', ',']),
+            "{}: {t:?} has a punctuation tail",
+            row.path
+        );
+        assert!(
+            t.chars().next().is_some_and(char::is_uppercase),
+            "{}: {t:?}",
+            row.path
+        );
+        assert!(
+            !row.help.is_empty() && row.help == row.description,
+            "{}: the description is the help text",
+            row.path
+        );
+    }
+    // Rows without an editor say why (and the shells add "Open config
+    // file"); edited rows have no reason.
+    let m = model();
+    for p in ["keybinds", "profile", "shell.env", "version"] {
+        assert!(m.row(p).unwrap().read_only_reason().is_some(), "{p}");
+    }
+    for p in ["theme", "font.size", "cursor.blink", "colors.accent"] {
+        assert_eq!(m.row(p).unwrap().read_only_reason(), None, "{p}");
+    }
+    let c = Config {
+        theme: hermitty_config::model::ThemeSetting::FollowSystem {
+            dark: "abyssal".into(),
+            light: "sand-dollar".into(),
+        },
+        ..Config::default()
+    };
+    let m2 = SettingsModel::build(&c);
+    assert!(m2.row("theme").unwrap().read_only_reason().is_some());
+    assert_eq!(m.row("theme").unwrap().title, "Theme");
+    assert_eq!(m.row("default_profile").unwrap().title, "Default profile");
+}
+
 #[test]
 fn widgets_and_kinds_come_from_the_schema() {
     let m = model();
@@ -264,10 +311,18 @@ fn value_sources_follow_the_layers() {
         user: edit::parse_table(
             "[cursor]\nshape = \"underline\"\n[keybinds]\n\"ctrl+a\" = \"copy\"\n",
         ),
-        command_line: edit::parse_table("window.padding = 9"),
+        command_line: edit::parse_table("window.padding = 9\ntheme = \"abyssal\""),
+        session: None,
     };
+    // The palette's theme choice is this session's, above every file and
+    // the command line (it showed as "Command line (-o)", read-only).
+    let session = layers.clone().with_session_theme(Some("tidepool"));
+    let m = SettingsModel::build_with_layers(&Config::default(), &session);
+    assert_eq!(m.row("theme").unwrap().source, ValueSource::Session);
+    assert!(m.row("theme").unwrap().editable);
     let m = SettingsModel::build_with_layers(&Config::default(), &layers);
     let src = |p: &str| m.row(p).unwrap().source;
+    assert_eq!(src("theme"), ValueSource::CommandLine);
     assert_eq!(src("font.size"), ValueSource::System);
     assert_eq!(src("cursor.shape"), ValueSource::User);
     assert_eq!(src("window.padding"), ValueSource::CommandLine);

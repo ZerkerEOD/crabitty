@@ -2,7 +2,7 @@
 //! 3.2 to 3.6, 4.2 and 6): `perform`, the answers to host prompts and
 //! menus, tabs, splits, focus, zoom and closing with confirmation.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
 use hermitty_config::model::{ConfirmClose, NewWorkingDirectory};
@@ -594,16 +594,16 @@ impl TerminalWindow {
         st.profile = req.profile.clone();
         st.profile_title = self.profile_title_of(req.profile.as_deref());
         st.wsl = is_wsl(req.profile.as_deref(), &req.config);
-        let program = req
-            .command
-            .first()
-            .cloned()
-            .or_else(|| req.config.shell.program.clone().map(Into::into))
-            .unwrap_or_default();
-        st.program = Path::new(&program)
-            .file_name()
-            .map(|n| super::strip_controls(&n.to_string_lossy()))
-            .unwrap_or_default();
+        // What the spawner says it ran; else what was asked for.
+        if st.program.is_empty() {
+            let program = req
+                .command
+                .first()
+                .cloned()
+                .or_else(|| req.config.shell.program.clone().map(Into::into))
+                .unwrap_or_default();
+            st.program = crate::PaneLaunch::program_name(&program);
+        }
         self.panes.insert(id, st);
     }
 

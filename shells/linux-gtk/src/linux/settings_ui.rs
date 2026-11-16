@@ -12,9 +12,10 @@
 //! - Controls: switch (bool), spin button (numbers in the schema's
 //!   range), drop-down (enums; the theme list), entry (strings; string
 //!   lists as comma-separated text), colour button (`#rrggbb`). Key
-//!   bindings, profiles and maps are read-only here in this version, with
-//!   "Open config file" (spec 12.3 lists them as editable: not done yet,
-//!   see the report).
+//!   bindings, profiles, `shell.env`, a `{ dark, light }` theme and the
+//!   file's version have no editor here in this version: the row says why
+//!   (`SettingRow::read_only_reason`) and has a working "Open config file"
+//!   button (spec 12.3 lists them as editable: not done yet).
 //! - Writes go through the lossless editor (`hermitty_config::edit`):
 //!   comments and formatting stay, the file is replaced atomically and
 //!   refused when it changed since it was read (then read again and
@@ -27,10 +28,8 @@ use std::rc::{Rc, Weak};
 
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
-use hermitty_config::edit::{self, Edit, EditError, Value};
-use hermitty_core::settings::{
-    LayerValues, SettingRow, SettingsModel, ValueKind, ValueSource, Widget,
-};
+use hermitty_config::edit::{Edit, Value};
+use hermitty_core::settings::{SettingRow, SettingsModel, ValueKind, ValueSource, Widget};
 
 use super::app::App;
 use super::window::Shell;
@@ -42,6 +41,7 @@ pub(crate) fn source_label(s: ValueSource) -> &'static str {
         ValueSource::System => "System file",
         ValueSource::User => "Your config file",
         ValueSource::CommandLine => "Command line (-o)",
+        ValueSource::Session => "This session",
         ValueSource::Theme => "Theme",
     }
 }
@@ -242,6 +242,18 @@ impl Settings {
         None
     }
 
+    /// The row of a key on the shown page (tests).
+    pub(crate) fn row(&self, path: &str) -> Option<gtk4::Widget> {
+        let mut child = self.inner.rows.first_child();
+        while let Some(c) = child {
+            if c.widget_name() == path {
+                return Some(c);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+
     /// The status line (last write error, if any).
     pub(crate) fn status(&self) -> String {
         self.inner.status.text().to_string()
@@ -252,7 +264,7 @@ impl Settings {
     }
 }
 
-fn find_named(w: &gtk4::Widget, name: &str) -> Option<gtk4::Widget> {
+pub(crate) fn find_named(w: &gtk4::Widget, name: &str) -> Option<gtk4::Widget> {
     if w.widget_name() == name {
         return Some(w.clone());
     }
@@ -269,27 +281,12 @@ fn find_named(w: &gtk4::Widget, name: &str) -> Option<gtk4::Widget> {
 impl Inner {
     /// Rebuilds the model from the window's configuration and the layers.
     fn reload_model(&self) {
-        let Some(shell) = self.from.upgrade().or_else(|| {
-            self.app
-                .upgrade()
-                .and_then(|a| a.most_recent().or_else(|| a.shells().into_iter().next()))
-        }) else {
+        let Some(app) = self.app.upgrade() else {
             return;
         };
-        // INTEGRATION: Instance::settings_model and
-        // Instance::user_config_path (the same steps in the core).
-        let built = shell.with_term(|t, _| {
-            let sources = t.process_state().config().sources();
-            let layers = sources.as_ref().map(LayerValues::read).unwrap_or_default();
-            (
-                SettingsModel::build_with_layers(t.config(), &layers),
-                sources.and_then(|s| s.user),
-            )
-        });
-        if let Some((model, path)) = built {
-            *self.model.borrow_mut() = model;
-            *self.path.borrow_mut() = path;
-        }
+        let instance = app.instance.borrow();
+        *self.model.borrow_mut() = instance.settings_model();
+        *self.path.borrow_mut() = instance.user_config_path();
     }
 
     fn fill_pages(&self) {
@@ -381,6 +378,9 @@ impl Inner {
 
     /// The control for a row, wired to write its key.
     fn control_for(self: &Rc<Self>, r: &SettingRow) -> gtk4::Widget {
+        if let Some(reason) = r.read_only_reason() {
+            return self.open_config_control(reason);
+        }
         let path = r.path;
         let editable = r.editable && r.source != ValueSource::CommandLine;
         let weak = Rc::downgrade(self);
@@ -460,23 +460,46 @@ impl Inner {
                 b.connect_rgba_notify(move |b| set(Value::String(hex(&b.rgba()))));
                 b.upcast()
             }
-            _ => {
-                let b = gtk4::Button::with_label("Open config file");
-                let from = self.from.clone();
-                b.connect_clicked(move |_| {
-                    if let Some(s) = from.upgrade()
-                        && let Ok(a) = hermitty_config::ActionRef::parse("open_config_file")
-                    {
-                        s.menu_chosen(a);
-                    }
-                });
-                b.upcast()
-            }
+            _ => self.open_config_control(""),
         };
         if !editable {
             w.set_sensitive(false);
         }
         w
+    }
+
+    /// A row without an editor: why, and "Open config file" (always
+    /// sensitive; it runs `open_config_file` in the window the settings
+    /// came from).
+    fn open_config_control(&self, reason: &str) -> gtk4::Widget {
+        let b = gtk4::Button::with_label("Open config file");
+        b.set_widget_name("open_config");
+        let from = self.from.clone();
+        let app = self.app.clone();
+        b.connect_clicked(move |_| {
+            let shell = from
+                .upgrade()
+                .or_else(|| app.upgrade().and_then(|a| a.shells().into_iter().next()));
+            if let Some(s) = shell
+                && let Ok(a) = hermitty_config::ActionRef::parse("open_config_file")
+            {
+                s.menu_chosen(a);
+            }
+        });
+        if reason.is_empty() {
+            return b.upcast();
+        }
+        let col = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        let why = gtk4::Label::new(Some(reason));
+        why.set_widget_name("read_only_reason");
+        why.set_xalign(0.0);
+        why.set_wrap(true);
+        why.set_max_width_chars(28);
+        why.add_css_class("dim-label");
+        col.append(&why);
+        b.set_halign(gtk4::Align::Start);
+        col.append(&b);
+        col.upcast()
     }
 
     /// The theme picker: bundled and user themes once listed (after the
@@ -516,21 +539,18 @@ impl Inner {
 
     /// Writes edits to the user file.
     fn write(&self, edits: Vec<Edit>) {
-        // INTEGRATION: Instance::apply_setting (the core then owns the
-        // read, the stamp check and the retry).
-        let Some(path) = self.path.borrow().clone() else {
+        if self.path.borrow().is_none() {
             self.status
                 .set_text("The location of your config file is not known.");
             return;
+        }
+        let Some(app) = self.app.upgrade() else {
+            return;
         };
-        let attempt = || -> Result<(), EditError> {
-            let file = edit::read_config_file(&path)?;
-            edit::write_user_file(&path, file.stamp, &edits).map(|_| ())
-        };
-        let result = match attempt() {
-            Err(EditError::Changed) => attempt(),
-            r => r,
-        };
+        // The core reads the file with its stamp, writes it losslessly and
+        // retries once when another writer saved in between; a saved
+        // `theme` replaces the session's (palette) choice.
+        let result = app.instance.borrow_mut().apply_setting(&edits);
         match result {
             Ok(()) => self.status.set_text(""),
             Err(e) => self.status.set_text(&format!("Not saved: {e}")),
@@ -575,5 +595,6 @@ mod tests {
         assert_eq!(hex(&c), "#ff8000");
         assert_eq!(source_label(ValueSource::User), "Your config file");
         assert_eq!(source_label(ValueSource::CommandLine), "Command line (-o)");
+        assert_eq!(source_label(ValueSource::Session), "This session");
     }
 }

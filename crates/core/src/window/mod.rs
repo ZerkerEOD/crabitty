@@ -243,7 +243,7 @@ impl PaneState {
             exited: None,
             exit_banner: None,
             title: String::new(),
-            program: String::new(),
+            program: launch.program,
             profile: launch.profile,
             integrated: launch.integrated,
             profile_title: None,
@@ -864,19 +864,24 @@ impl TerminalWindow {
 
     /// A tab's title (spec section 3.7): the user's name for it, else its
     /// focused pane's title, else the profile title, else the program's
-    /// file name.
+    /// file name, else `Tab N` (its position; a spawner that did not name
+    /// its program). Never empty for a tab of this window.
     pub fn tab_title(&self, tab: TabId) -> Option<String> {
-        let t = self.tab(tab)?;
-        if let Some(n) = &t.name {
+        let index = self.tabs.iter().position(|t| t.id == tab)?;
+        let t = &self.tabs[index];
+        if let Some(n) = t.name.as_ref().filter(|n| !n.trim().is_empty()) {
             return Some(n.clone());
         }
-        let st = self.panes.get(&t.tree.focused())?;
-        Some(if !st.title.is_empty() {
-            st.title.clone()
-        } else if let Some(p) = st.profile_title.as_ref().filter(|p| !p.is_empty()) {
-            p.clone()
-        } else {
-            st.program.clone()
+        let st = self.panes.get(&t.tree.focused());
+        let title = st.map(|st| st.title.trim()).filter(|s| !s.is_empty());
+        let profile = st
+            .and_then(|st| st.profile_title.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let program = st.map(|st| st.program.trim()).filter(|s| !s.is_empty());
+        Some(match title.or(profile).or(program) {
+            Some(s) => s.to_owned(),
+            None => format!("Tab {}", index + 1),
         })
     }
 
@@ -1030,18 +1035,15 @@ impl TerminalWindow {
     }
 
     fn strip_height_for(&self, tabs: usize) -> u32 {
-        use crate::chrome::metrics;
-        if !self.strip_visible(tabs) {
-            return 0;
-        }
-        let drawn = self.caption == CaptionMode::Drawn && !self.fullscreen;
-        let h = if drawn {
-            metrics::CAPTION_HEIGHT
-        } else {
-            metrics::STRIP_HEIGHT
-        };
         let g = self.renderer.geometry();
-        crate::chrome::px(h, g.surface.scale.0).min(g.surface.height.saturating_sub(1))
+        crate::chrome::strip_height(
+            self.config.tabs.show,
+            self.caption,
+            self.fullscreen,
+            tabs,
+            g.surface.scale.0,
+        )
+        .min(g.surface.height.saturating_sub(1))
     }
 
     fn strip_height_now(&self) -> u32 {
@@ -1236,16 +1238,20 @@ impl TerminalWindow {
                     views: &views,
                     chrome: &[],
                     overlay: &overlay,
+                    clear_outside_views: false,
                 };
                 let prepared = self.renderer.prepare_scene(backend.caps(), &scene);
                 (had_output, outcome, backend.draw(&prepared.frame(), target))
             }
         } else {
             let (had_output, outcome, views, chrome) = self.capture_scene(now);
+            // A transparent strip: only the panes keep the window's
+            // background (spec 4.3, 16).
             let scene = Scene {
                 views: &views,
                 chrome: &chrome,
                 overlay: &overlay,
+                clear_outside_views: self.transparent_strip,
             };
             let prepared = self.renderer.prepare_scene(backend.caps(), &scene);
             (had_output, outcome, backend.draw(&prepared.frame(), target))

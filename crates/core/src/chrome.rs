@@ -191,6 +191,55 @@ pub mod metrics {
     pub const ACCENT_BAR: u16 = 2;
     /// Thickness of a tab's progress bar.
     pub const PROGRESS_BAR: u16 = 2;
+    /// The box every procedural icon is drawn in (caption buttons, tab
+    /// close, new tab, chevron, markers, search bar and palette): about the
+    /// cap height of the default 11 pt text, as Windows 11 draws its
+    /// 10 px caption glyphs (our choice). Strokes are one logical pixel.
+    pub const ICON: u16 = 10;
+}
+
+/// Height of the strip in physical pixels for a window of `tabs` tabs:
+/// a drawn caption shows it always (outside full screen), otherwise
+/// `tabs.show` decides (spec 4.2). 0 when hidden.
+pub fn strip_height(
+    show: hermitty_config::model::TabBarMode,
+    caption: CaptionMode,
+    fullscreen: bool,
+    tabs: usize,
+    scale: f32,
+) -> u32 {
+    use hermitty_config::model::TabBarMode;
+    let drawn = caption == CaptionMode::Drawn && !fullscreen;
+    let visible = drawn
+        || match show {
+            TabBarMode::Auto => tabs > 1,
+            TabBarMode::Always => true,
+            TabBarMode::Never => false,
+        };
+    if !visible {
+        return 0;
+    }
+    px(
+        if drawn {
+            metrics::CAPTION_HEIGHT
+        } else {
+            metrics::STRIP_HEIGHT
+        },
+        scale,
+    )
+}
+
+/// The box an icon is drawn in: [`metrics::ICON`] logical pixels (never
+/// more than `area`), centred in `area` (a button or a marker slot).
+pub fn icon_box(area: [f32; 4], scale: f32) -> [f32; 4] {
+    let [x, y, w, h] = area;
+    let side = (px(metrics::ICON, scale) as f32).min(w).min(h).max(0.0);
+    [
+        x + ((w - side) / 2.0).floor(),
+        y + ((h - side) / 2.0).floor(),
+        side,
+        side,
+    ]
 }
 
 /// Logical to physical pixels.
@@ -468,7 +517,14 @@ pub fn strip_items(
     let pad = px(TAB_PADDING, scale);
     let marker = px(MARKER_WIDTH, scale);
     let active_id = model.tabs.get(model.active).map(|t| t.id);
-    for (id, r, close) in &layout.tabs {
+    let plain = |id: TabId| {
+        Some(id) != active_id
+            && !matches!(
+                state.hover,
+                Some(ChromeHit::Tab(t) | ChromeHit::TabClose(t)) if t == id
+            )
+    };
+    for (n, (id, r, close)) in layout.tabs.iter().enumerate() {
         let Some(tab) = model.tabs.iter().find(|t| t.id == *id) else {
             continue;
         };
@@ -477,6 +533,19 @@ pub fn strip_items(
             state.hover,
             Some(ChromeHit::Tab(t) | ChromeHit::TabClose(t)) if t == *id
         );
+        // Two plain tabs side by side: a short separator between them,
+        // half the tab's height, in the divider colour (our choice).
+        if let Some((next, _, _)) = layout.tabs.get(n + 1)
+            && plain(*id)
+            && plain(*next)
+        {
+            let w = px(1, scale).max(1);
+            let h = r[3] / 2;
+            out.push(solid(
+                [(r[0] + r[2]).saturating_sub(w), r[1] + (r[3] - h) / 2, w, h],
+                colors.divider,
+            ));
+        }
         if active {
             out.push(solid(*r, colors.active_bg));
             out.push(solid(
@@ -502,7 +571,7 @@ pub fn strip_items(
             if on {
                 out.push(ChromeItem::Icon {
                     icon,
-                    rect: rectf([text_x, r[1], marker, r[3]]),
+                    rect: icon_box(rectf([text_x, r[1], marker, r[3]]), scale),
                     color: if icon == ChromeIcon::Bell {
                         dim(colors.accent, alpha)
                     } else {
@@ -531,7 +600,7 @@ pub fn strip_items(
             }
             out.push(ChromeItem::Icon {
                 icon: ChromeIcon::Close,
-                rect: rectf(*close),
+                rect: icon_box(rectf(*close), scale),
                 color: fg,
             });
         }
@@ -554,7 +623,7 @@ pub fn strip_items(
         }
         out.push(ChromeItem::Icon {
             icon,
-            rect: rectf(r),
+            rect: icon_box(rectf(r), scale),
             color: fg,
         });
     };
@@ -726,6 +795,76 @@ mod tests {
         assert_eq!(l.tab_at_x(10.0), Some(TabId(1)));
         assert_eq!(l.tab_at_x(300.0), None);
     }
+
+    /// Every icon of the strip gets the same box, about the text's cap
+    /// height, centred in its button; hover backgrounds fill the button
+    /// (spec 4.3; the caption glyphs were as tall as the strip).
+    #[test]
+    fn icons_share_one_box_centred_in_their_buttons_at_four_scales() {
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            let mut m = model(2, CaptionMode::Drawn);
+            m.tabs[1].bell = true;
+            let l = StripLayout::compute(&m, 1200, scale, &measure(scale));
+            let colors = ChromeColors::from_config(&Colors::default());
+            let state = ChromeState {
+                hover: Some(ChromeHit::Caption(CaptionButton::Maximize)),
+                pressed: None,
+            };
+            let items = strip_items(&m, &l, &colors, &state, scale, false);
+            let side = px(metrics::ICON, scale) as f32;
+            let icons: Vec<[f32; 4]> = items
+                .iter()
+                .filter_map(|i| match i {
+                    ChromeItem::Icon { rect, .. } => Some(*rect),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(icons.len(), 7, "close, bell, add, chevron, 3 buttons");
+            for r in &icons {
+                assert_eq!((r[2], r[3]), (side, side), "scale {scale}: {r:?}");
+            }
+            // The caption buttons: equal widths, glyph centred (to the
+            // pixel) in each, hover filling the button.
+            let widths: Vec<u32> = l.buttons.iter().map(|(_, r)| r[2]).collect();
+            assert!(widths.iter().all(|w| *w == widths[0]), "{widths:?}");
+            for ((_, b), g) in l.buttons.iter().zip(&icons[4..]) {
+                let b = rectf(*b);
+                let (cx, cy) = (b[0] + b[2] / 2.0, b[1] + b[3] / 2.0);
+                assert!((g[0] + side / 2.0 - cx).abs() <= 0.5, "scale {scale}");
+                assert!((g[1] + side / 2.0 - cy).abs() <= 0.5, "scale {scale}");
+            }
+            assert!(items.contains(&solid(l.buttons[1].1, colors.hover)));
+            // Never larger than the strip's text cell would allow.
+            assert!(side < px(STRIP_TEXT_GUARD, scale) as f32);
+        }
+    }
+
+    /// Plain (inactive, not hovered) neighbours get a separator; the
+    /// selected tab's edges do not.
+    #[test]
+    fn separators_between_plain_tabs_only() {
+        let mut m = model(4, CaptionMode::System);
+        m.active = 2;
+        let l = StripLayout::compute(&m, 1000, 1.0, &measure(1.0));
+        let colors = ChromeColors::from_config(&Colors::default());
+        let items = strip_items(&m, &l, &colors, &ChromeState::default(), 1.0, false);
+        let seps: Vec<f32> = items
+            .iter()
+            .filter_map(|i| match i {
+                ChromeItem::Rect { rect, color, .. }
+                    if *color == colors.divider && rect[2] == 1.0 =>
+                {
+                    Some(rect[0] + 1.0)
+                }
+                _ => None,
+            })
+            .collect();
+        let end = |i: usize| (l.tabs[i].1[0] + l.tabs[i].1[2]) as f32;
+        assert_eq!(seps, [end(0)], "between tabs 1 and 2 only");
+    }
+
+    /// Icons stay well below the 30 px strip (half of it, logical).
+    const STRIP_TEXT_GUARD: u16 = 15;
 
     #[test]
     fn items_mark_active_tab_markers_and_hover() {

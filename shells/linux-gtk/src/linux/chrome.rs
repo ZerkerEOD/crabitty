@@ -77,6 +77,20 @@ pub(crate) fn caption_mode(
     }
 }
 
+/// [`caption_mode`] for a window on `display`: the backend, the Wayland
+/// compositor's preference and `GTK_CSD`. The shell sizes a new window
+/// with it (the strip is part of the initial surface) and decides its
+/// titlebar with it.
+pub(crate) fn display_caption_mode(display: &gdk::Display, decorated: bool) -> CaptionMode {
+    let backend = Backend::of(display);
+    let prefers_ssd = match backend {
+        Backend::Wayland => super::sys::wayland_prefers_ssd(display),
+        _ => None,
+    };
+    let gtk_csd = std::env::var("GTK_CSD").ok();
+    caption_mode(backend, decorated, prefers_ssd, gtk_csd.as_deref())
+}
+
 /// The GDK edge for a resize the core asks for.
 pub(crate) fn surface_edge(edge: Edge) -> gdk::SurfaceEdge {
     match edge {

@@ -522,7 +522,7 @@ impl<F: GlyphSource> Renderer<F> {
             },
             dim: 0.0,
         };
-        self.prepare_views(caps, &[view], &[], &[])
+        self.prepare_views(caps, &[view], &[], &[], false)
     }
 
     /// Builds one frame from `views` (scene order), the chrome items and
@@ -534,13 +534,15 @@ impl<F: GlyphSource> Renderer<F> {
     /// view's banner and IME pre-edit; then the overlay passes. Items are
     /// drawn in list order: a rectangle that follows text or an icon starts
     /// a new pass, so it covers them. With one view, no chrome and no
-    /// overlay this is exactly the Phase 2 frame.
+    /// overlay this is exactly the Phase 2 frame. `clear_outside_views`:
+    /// see [`Scene::clear_outside_views`](crate::Scene).
     pub(crate) fn prepare_views(
         &mut self,
         caps: BackendCaps,
         views: &[SceneView],
         chrome: &[ChromeItem],
         overlay: &[ChromeItem],
+        clear_outside_views: bool,
     ) -> PreparedFrame<'_> {
         self.stats.row_cache_hits = 0;
         self.stats.row_cache_misses = 0;
@@ -579,7 +581,7 @@ impl<F: GlyphSource> Renderer<F> {
                 }
             }
         }
-        let clear = self.assemble(&order);
+        let clear = self.assemble(&order, clear_outside_views);
         self.o_below.clear();
         self.o_glyphs.clear();
         self.o_above.clear();
@@ -770,8 +772,10 @@ impl<F: GlyphSource> Renderer<F> {
     /// colour (the Phase 2 frame). Otherwise views whose background differs
     /// from the first view's get an opaque rectangle; with opacity below 1
     /// the clear is transparent and every view draws its own translucent
-    /// background, so nothing is blended twice.
-    fn assemble(&mut self, order: &[(usize, SceneView)]) -> [u8; 4] {
+    /// background, so nothing is blended twice. `clear_outside` clears
+    /// transparent and gives every view its own background, so the area
+    /// no view covers (a transparent strip) stays transparent.
+    fn assemble(&mut self, order: &[(usize, SceneView)], clear_outside: bool) -> [u8; 4] {
         self.below.clear();
         self.glyphs.clear();
         self.above.clear();
@@ -783,7 +787,9 @@ impl<F: GlyphSource> Renderer<F> {
         let uniform = order
             .iter()
             .all(|(i, _)| self.views[*i].1.colors.screen_bg() == bg0);
-        let clear = if uniform || alpha == 255 {
+        let clear = if clear_outside {
+            [0; 4]
+        } else if uniform || alpha == 255 {
             premul(bg0, alpha)
         } else {
             [0; 4]
@@ -794,7 +800,7 @@ impl<F: GlyphSource> Renderer<F> {
             let (ox, oy) = self.origin_of(sv.viewport);
             let slot = &self.views[*vi].1;
             let bg = slot.colors.screen_bg();
-            if !uniform && (alpha < 255 || bg != bg0) {
+            if clear_outside || (!uniform && (alpha < 255 || bg != bg0)) {
                 let [x, y, w, h] = sv.viewport.rect.map(|c| c as f32);
                 self.below.push(solid([x, y, w, h], premul(bg, alpha)));
             }
@@ -1096,10 +1102,16 @@ impl<F: GlyphSource> Renderer<F> {
                     if !rect.iter().all(|v| v.is_finite()) || w < 1.0 || h < 1.0 {
                         continue;
                     }
-                    let side = w.min(h).floor();
-                    let side = side.min(512.0) as u16;
+                    // One stroke weight for every icon, tied to the scale;
+                    // the side has the stroke's parity so centred lines
+                    // fall on whole pixels.
+                    let stroke = self.icon_stroke();
+                    let mut side = w.min(h).floor().min(512.0) as u16;
+                    if side > stroke && (side - stroke) % 2 == 1 {
+                        side -= 1;
+                    }
                     let Some(crate::build::GlyphEntry::Slot { slot, .. }) =
-                        self.glyph_cache.icon(*icon, side, &mut self.atlas)
+                        self.glyph_cache.icon(*icon, side, stroke, &mut self.atlas)
                     else {
                         continue;
                     };
@@ -1116,6 +1128,13 @@ impl<F: GlyphSource> Renderer<F> {
                 }
             }
         }
+    }
+
+    /// The stroke of chrome icons: one logical pixel, rounded, at least one
+    /// physical pixel (daily-driver spec 4.3).
+    fn icon_stroke(&self) -> u16 {
+        let s = self.geometry.surface.scale.sanitized().0;
+        (s.round() as u16).max(1)
     }
 
     /// One line of chrome text in the primary face, ellipsised to its box.

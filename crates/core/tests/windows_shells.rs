@@ -1,22 +1,23 @@
 //! Shell integration on Windows through a real ConPTY into the engine
 //! (daily-driver spec 7, 21, 22.1 item 8): PowerShell 7 when present,
-//! Windows PowerShell and cmd, with the scripts injected exactly as
-//! `env::pane_command_with` plans; plus an observation of profile
+//! Windows PowerShell and cmd, each started through the core's own pane
+//! spawn path (`instance::spawn_request_with`, which injects the scripts
+//! as `env::pane_command_with` plans); plus an observation of profile
 //! detection (spec 8.3). Every test prints `OBSERVED:` lines (CI runs with
 //! `--nocapture`) and `SKIPPED:` for what the machine lacks.
 
 #![cfg(windows)]
 
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hermitty_config::Config;
-use hermitty_core::LaunchOptions;
-use hermitty_core::env::{SpawnEnv, pane_command_with};
+use hermitty_core::env::SpawnEnv;
+use hermitty_core::instance::{PaneRequest, spawn_request_with};
+use hermitty_core::{Pane, PaneEvent, Waker};
+use hermitty_vt_core::Event;
 use hermitty_vt_core::grid::PromptKind;
-use hermitty_vt_core::{Event, Terminal};
 
 const TIMEOUT: Duration = Duration::from_secs(40);
 
@@ -51,14 +52,20 @@ fn cmd() -> PathBuf {
         .unwrap_or_else(|| system_root().join("System32").join("cmd.exe"))
 }
 
+/// Nothing to wake: the test polls the pane.
+struct NoWake;
+
+impl Waker for NoWake {
+    fn wake(&self) {}
+}
+
+/// One pane started the way the core starts every pane
+/// (`instance::spawn_request_with`: the profile's command with the
+/// integration scripts injected, a ConPTY, the pane's own reader and
+/// engine threads), observed through its engine events and grid.
 struct Session {
-    writer: hermitty_pty::PtyWriter,
-    _control: hermitty_pty::PtyControl,
-    _child: hermitty_pty::Child,
-    rx: Receiver<Vec<u8>>,
-    term: Terminal,
+    pane: Pane,
     marks: Vec<(PromptKind, Option<i32>)>,
-    raw: Vec<u8>,
     integrated: bool,
 }
 
@@ -68,78 +75,53 @@ impl Session {
         config.shell.program = Some(program.display().to_string());
         config.shell.working_directory = Some(dir.display().to_string());
         config.shell_integration.enabled = integration;
+        let size = hermitty_pty::WinSize {
+            cols: 120,
+            rows: 30,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        let req = PaneRequest {
+            profile: None,
+            config,
+            command: Vec::new(),
+            working_directory: None,
+            size,
+        };
         let var = |k: &str| std::env::var_os(k);
-        let pane = pane_command_with(
-            &config,
-            &LaunchOptions::default(),
+        let pane = spawn_request_with(
+            &req,
             &[],
+            Arc::new(NoWake),
             &SpawnEnv {
                 windows: true,
                 var: &var,
                 scripts_dir: Some(dir.join("shell-integration")),
             },
-        );
-        println!(
-            "OBSERVED: {} integration={integration} planned={} error={:?} args={:?}",
-            program.display(),
-            pane.integrated,
-            pane.error,
-            pane.command.args
-        );
-        let pty = hermitty_pty::spawn(&hermitty_pty::SpawnOptions {
-            command: pane.command,
-            size: hermitty_pty::WinSize {
-                cols: 120,
-                rows: 30,
-                pixel_width: 0,
-                pixel_height: 0,
-            },
-            ..Default::default()
-        })
+        )
         .expect("spawn");
-        let (tx, rx) = channel();
-        let mut reader = pty.reader;
-        std::thread::spawn(move || {
-            let mut buf = [0u8; 8192];
-            while let Ok(n) = reader.read(&mut buf) {
-                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
-                    break;
-                }
-            }
-        });
-        let cfg = hermitty_vt_core::config::Config {
-            size: hermitty_vt_core::Size::new(120, 30),
-            ..Default::default()
-        };
+        let launch = pane.launch().clone();
+        println!(
+            "OBSERVED: {} integration={integration} planned={} error={:?}",
+            program.display(),
+            launch.integrated,
+            launch.integration_error,
+        );
         Self {
-            writer: pty.writer,
-            _control: pty.control,
-            _child: pty.child,
-            rx,
-            term: Terminal::new(cfg),
+            integrated: launch.integrated,
+            pane,
             marks: Vec::new(),
-            raw: Vec::new(),
-            integrated: pane.integrated,
         }
     }
 
     fn pump(&mut self, wait: Duration) {
-        if let Ok(bytes) = self.rx.recv_timeout(wait) {
-            self.term.advance(&bytes);
-            self.raw.extend_from_slice(&bytes);
-            let mut replies = Vec::new();
-            self.term.take_replies(&mut replies);
-            if !replies.is_empty() {
-                let _ = self.writer.write_all(&replies);
-            }
-            let events: Vec<Event> = self.term.drain_events().collect();
-            for e in events {
-                if let Event::PromptMark {
-                    kind, exit_code, ..
-                } = e
-                {
-                    self.marks.push((kind, exit_code));
-                }
+        std::thread::sleep(wait);
+        while let Some(e) = self.pane.try_event() {
+            if let PaneEvent::Engine(Event::PromptMark {
+                kind, exit_code, ..
+            }) = e
+            {
+                self.marks.push((kind, exit_code));
             }
         }
     }
@@ -153,9 +135,9 @@ impl Session {
             self.pump(Duration::from_millis(25));
         }
         println!(
-            "OBSERVED: timed out waiting for {what}; marks {:?}; output {}",
+            "OBSERVED: timed out waiting for {what}; marks {:?}; screen {}",
             self.marks,
-            String::from_utf8_lossy(&self.raw).escape_debug()
+            self.output().escape_debug()
         );
         false
     }
@@ -172,15 +154,37 @@ impl Session {
     }
 
     fn line(&mut self, s: &str) {
-        self.writer.write_all(format!("{s}\r").as_bytes()).unwrap();
+        self.pane.write(format!("{s}\r").into_bytes());
     }
 
+    /// The scrollback and the screen as text.
     fn output(&self) -> String {
-        String::from_utf8_lossy(&self.raw).into_owned()
+        let t = self.pane.lock();
+        let g = t.grid();
+        let mut out = String::new();
+        for i in 0..g.history_len() {
+            if let Some(r) = g.history_row(i) {
+                out.push_str(&r.text());
+                out.push('\n');
+            }
+        }
+        for r in 0..t.size().rows {
+            if let Some(r) = g.active_row(r) {
+                out.push_str(&r.text());
+                out.push('\n');
+            }
+        }
+        out
     }
 
     fn cwd(&self) -> Option<String> {
-        self.term.working_directory().map(|w| w.path.clone())
+        self.pane.lock().working_directory().map(|w| w.path.clone())
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.pane.terminate();
     }
 }
 
@@ -302,8 +306,9 @@ fn disabled_integration_injects_nothing() {
             program.display(),
             s.marks
         );
+        // Every OSC 133 the engine parses is a prompt-mark event.
         assert!(s.marks.is_empty(), "no prompt marks");
-        assert!(!out.contains("]133;"), "no OSC 133 in the output");
+        assert!(!out.contains("]133;"), "no OSC 133 shown as text");
         assert!(
             !dir.join("shell-integration").exists(),
             "no scripts written"

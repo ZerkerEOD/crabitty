@@ -463,7 +463,7 @@ impl Palette {
         } else {
             out.push(ChromeItem::Icon {
                 icon: ChromeIcon::Search,
-                rect: [fx, y, 2.0 * cw, row_h],
+                rect: crate::chrome::icon_box([fx, y, 2.0 * cw, row_h], m.scale),
                 color: style.dim,
             });
             fx += 2.0 * cw;
