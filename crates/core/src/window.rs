@@ -157,6 +157,9 @@ pub struct TerminalWindow {
     title: String,
     pending_prompt_read: Option<(ClipboardRequestId, ClipboardKind)>,
     redraw_pending: bool,
+    /// A DECCOLM size request is out; the shell answers with
+    /// `surface_changed` (or never, when it cannot resize: maximised).
+    awaiting_surface: bool,
 }
 
 impl std::fmt::Debug for TerminalWindow {
@@ -207,6 +210,7 @@ impl TerminalWindow {
             title: String::new(),
             pending_prompt_read: None,
             redraw_pending: false,
+            awaiting_surface: false,
             config,
         };
         if let Some(e) = errors.first() {
@@ -357,7 +361,11 @@ impl TerminalWindow {
         let mut replies = Vec::new();
         let resized = {
             let mut t = self.pane.lock();
-            if t.size() != size {
+            // While the shell resizes the window for a program's DECCOLM,
+            // keep the program's size instead of resizing it back.
+            if self.awaiting_surface && t.size() != size {
+                false
+            } else if t.size() != size {
                 t.resize(size);
                 t.take_replies(&mut replies);
                 true
@@ -848,6 +856,9 @@ impl TerminalWindow {
     /// lock) and then the PTY when the grid changed, and requests a redraw.
     pub fn surface_changed(&mut self, host: &mut dyn Host, surface: SurfaceSize) {
         let _ = self.renderer.set_surface(surface);
+        // The shell's answer to a size request (or a user resize): the
+        // window's grid wins from here on.
+        self.awaiting_surface = false;
         self.sync_grid();
         self.ime_area = None;
         host.request_redraw();
@@ -1014,6 +1025,7 @@ impl TerminalWindow {
                     self.config.window.padding,
                     g.surface.scale,
                 );
+                self.awaiting_surface = true;
                 host.request_surface_size(w, h);
             }
             Event::InputModesChanged => {

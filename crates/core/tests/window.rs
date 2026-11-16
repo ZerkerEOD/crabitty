@@ -431,6 +431,14 @@ fn title_bell_notification_and_size_request() {
     // DECCOLM with mode 40.
     h.output(b"\x1b[?40h\x1b[?3h");
     assert_eq!(h.host.surface_requests.len(), 1);
+    // Until the shell answers, the program keeps its 132 columns.
+    let _ = h.render();
+    assert_eq!(h.window.pane().lock().size().cols, 132);
+    // The shell could not resize (maximised): it reports the old surface,
+    // and the window's grid wins.
+    let s = h.window.geometry().surface;
+    h.window.surface_changed(&mut h.host, s);
+    assert_eq!(h.window.pane().lock().size().cols, 20);
 }
 
 #[test]
