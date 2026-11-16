@@ -47,6 +47,9 @@ use super::{RunConfig, bridge, run_ui, startup, waker};
 mod daily;
 #[path = "fakebus.rs"]
 pub(crate) mod fakebus;
+/// Inline images in a split, zoomed, scrolled and resized.
+#[path = "smoke_images.rs"]
+mod images;
 /// The Phase 4 end-to-end scenario with the real plugin host.
 #[path = "smoke_plugin_e2e.rs"]
 mod plugin_e2e;
@@ -225,10 +228,10 @@ pub(crate) async fn settle(shell: &Rc<Shell>, quiet: Duration, timeout: Duration
 
 /// One read-back: RGB pixels, row-major.
 pub(crate) struct Readback {
-    width: usize,
-    height: usize,
-    rgb: Vec<[u8; 3]>,
-    texture: gdk::Texture,
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) rgb: Vec<[u8; 3]>,
+    pub(crate) texture: gdk::Texture,
 }
 
 pub(crate) fn readback(area: &gtk4::GLArea) -> Result<Readback, String> {
@@ -1096,6 +1099,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
                 "ipc" => ctx.spawn_local(daily::ipc_scenario(shell, plan, lines)),
                 "plugins" => ctx.spawn_local(plugins::plugins_scenario(shell, plan, lines)),
                 "plugin_e2e" => ctx.spawn_local(plugin_e2e::scenario(shell, plan, lines)),
+                "images" => ctx.spawn_local(images::scenario(shell, plan, lines)),
                 _ => ctx.spawn_local(shell_scenario(shell, plan, frames, lines)),
             };
         })),

@@ -852,6 +852,92 @@ fn daily_driver_under_headless_cage() {
     }
 }
 
+/// Writes the image escape the images scenario `cat`s: a solid
+/// `IMAGE_W` x `IMAGE_H` RGBA image in the colour the scenario looks for,
+/// transmitted and displayed (`a=T`) in 4096-byte chunks, quiet.
+fn write_image_escape(dir: &Path) -> Vec<(&'static str, String)> {
+    const IMAGE_W: u32 = 96;
+    const IMAGE_H: u32 = 64;
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let px: Vec<u8> = [17u8, 233, 211, 255].repeat((IMAGE_W * IMAGE_H) as usize);
+    let mut enc = Vec::new();
+    for c in px.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            enc.push(if i <= c.len() {
+                T[(n >> (18 - 6 * i) & 63) as usize]
+            } else {
+                b'='
+            });
+        }
+    }
+    let chunks: Vec<&[u8]> = enc.chunks(4096).collect();
+    let mut out = Vec::new();
+    for (i, c) in chunks.iter().enumerate() {
+        let more = u8::from(i + 1 < chunks.len());
+        if i == 0 {
+            out.extend_from_slice(
+                format!("\x1b_Ga=T,f=32,s={IMAGE_W},v={IMAGE_H},q=2,m={more};").as_bytes(),
+            );
+        } else {
+            out.extend_from_slice(format!("\x1b_Gm={more};").as_bytes());
+        }
+        out.extend_from_slice(c);
+        out.extend_from_slice(b"\x1b\\");
+    }
+    let path = dir.join("home").join("image.apc");
+    std::fs::write(&path, out).expect("image escape");
+    vec![
+        ("SMOKE_IMAGE", path.display().to_string()),
+        ("SMOKE_IMAGE_SIZE", format!("{IMAGE_W}x{IMAGE_H}")),
+    ]
+}
+
+/// The images scenario's checks (inline-images spec 11).
+fn check_images(run: &Run) {
+    assert!(run.ok, "child failed: {:?}", run.status);
+    assert_eq!(run.want("image_prompt"), "true");
+    assert_eq!(run.want("image_split_panes"), "true");
+    for step in [
+        "split",
+        "zoomed",
+        "unfocused",
+        "scrolled_out",
+        "scrollback",
+        "resized",
+    ] {
+        let l = run.want(&format!("image_{step}"));
+        assert!(l.starts_with("ok=true"), "image_{step}: {l}");
+    }
+    let widths = run.want("image_resize_widths");
+    let w: Vec<u32> = widths.split(' ').filter_map(|s| s.parse().ok()).collect();
+    assert!(w.len() == 2 && w[1] > w[0], "the pane grew: {widths}");
+}
+
+#[test]
+fn images_under_xvfb() {
+    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "sh", "sleep", "cat", "seq"]) {
+        return;
+    }
+    let mut env = x11_env();
+    env.push(("SMOKE_SCENARIO", "images".into()));
+    let run = run_child_prepared("images-x11", XVFB, &env, &write_image_escape);
+    check_images(&run);
+}
+
+#[test]
+fn images_under_headless_cage() {
+    if skip_unless(&["cage", "sh", "sleep", "cat", "seq"]) {
+        return;
+    }
+    let mut env = wayland_env();
+    env.push(("SMOKE_SCENARIO", "images".into()));
+    let run = run_child_prepared("images-wayland", CAGE, &env, &write_image_escape);
+    check_images(&run);
+}
+
 /// A private session bus for one test: `dbus-daemon` with no service
 /// directories (nothing is activated), stopped on drop.
 struct PrivateBus {
