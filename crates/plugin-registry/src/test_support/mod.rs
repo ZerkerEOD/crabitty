@@ -99,6 +99,56 @@ impl rcgen::SigningKey for P256Key {
     }
 }
 
+/// A committed RSA key for the server certificate where the platform's
+/// TLS server cannot use the generated P-256 key: SChannel's PKCS#8 import
+/// (native-tls `Identity::from_pkcs8`) accepts RSA keys only. A THROWAWAY
+/// TEST KEY: it protects nothing; the certificates around it are still
+/// generated per run.
+struct RsaTestKey {
+    public: Vec<u8>,
+}
+
+const RSA_TEST_KEY_PEM: &str = include_str!("THROWAWAY-TLS-TEST-KEY.pem");
+
+impl RsaTestKey {
+    fn load() -> Self {
+        let hex = include_str!("THROWAWAY-TLS-TEST-KEY.pkcs1.hex").trim();
+        let public = (0..hex.len() / 2)
+            .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+            .collect();
+        Self { public }
+    }
+}
+
+impl rcgen::PublicKeyData for RsaTestKey {
+    fn der_bytes(&self) -> &[u8] {
+        &self.public
+    }
+    fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
+        &rcgen::PKCS_RSA_SHA256
+    }
+}
+
+/// Which key the server certificate gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeafKey {
+    /// A P-256 key generated now.
+    Generated,
+    /// The committed throwaway RSA key.
+    Rsa,
+}
+
+impl LeafKey {
+    /// What the platform's TLS server accepts.
+    pub fn platform() -> Self {
+        if cfg!(windows) {
+            Self::Rsa
+        } else {
+            Self::Generated
+        }
+    }
+}
+
 /// A throwaway CA and a server certificate it issued.
 pub struct TestPki {
     /// The CA certificate (DER), the only root the test client trusts.
@@ -113,6 +163,11 @@ impl TestPki {
     /// A CA and a leaf for `dns` names plus the IP 127.0.0.1 when
     /// `with_loopback_ip`.
     pub fn new(dns: &[&str], with_loopback_ip: bool) -> Self {
+        Self::with_leaf(dns, with_loopback_ip, LeafKey::platform())
+    }
+
+    /// As [`new`](Self::new), with a chosen server key.
+    pub fn with_leaf(dns: &[&str], with_loopback_ip: bool, leaf_key: LeafKey) -> Self {
         let ca_key = P256Key::generate();
         let mut ca = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
         ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -129,7 +184,6 @@ impl TestPki {
         let ca_cert = ca.self_signed(&ca_key).unwrap();
         let issuer = rcgen::Issuer::new(ca, &ca_key);
 
-        let leaf_key = P256Key::generate();
         let mut leaf =
             rcgen::CertificateParams::new(dns.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
                 .unwrap();
@@ -145,11 +199,20 @@ impl TestPki {
         leaf.not_before = rcgen::date_time_ymd(2020, 1, 1);
         leaf.not_after = rcgen::date_time_ymd(2099, 1, 1);
         leaf.serial_number = Some(rcgen::SerialNumber::from(unique() >> 1));
-        let leaf_cert = leaf.signed_by(&leaf_key, &issuer).unwrap();
+        let (leaf_cert, key_pem) = match leaf_key {
+            LeafKey::Generated => {
+                let k = P256Key::generate();
+                (leaf.signed_by(&k, &issuer).unwrap(), k.pkcs8_pem())
+            }
+            LeafKey::Rsa => (
+                leaf.signed_by(&RsaTestKey::load(), &issuer).unwrap(),
+                RSA_TEST_KEY_PEM.to_owned(),
+            ),
+        };
         Self {
             ca_der: ca_cert.der().to_vec(),
             chain_pem: format!("{}{}", leaf_cert.pem(), ca_cert.pem()),
-            key_pem: leaf_key.pkcs8_pem(),
+            key_pem,
         }
     }
 }

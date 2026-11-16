@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::http::{HttpOptions, HttpRequest, HttpsTransport, PlainHttp, is_public};
-use crate::test_support::{Reply, Server, TestPki, not_found, ok, redirect};
+use crate::test_support::{LeafKey, Reply, Server, TestPki, not_found, ok, redirect};
 use crate::transport::{ErrorKind, Fetched, Transport, Validators};
 
 fn pki() -> TestPki {
@@ -26,6 +26,19 @@ fn trusted_test_root_works() {
     let s = Server::start(Some(&p), |_| ok("hello"));
     let r = client(&p).send(&HttpRequest::get(s.url("/x"))).unwrap();
     assert_eq!((r.status, r.body.as_slice()), (200, &b"hello"[..]));
+}
+
+#[test]
+fn both_server_key_types_work() {
+    for k in [LeafKey::Generated, LeafKey::Rsa] {
+        if cfg!(windows) && k == LeafKey::Generated {
+            continue; // SChannel's PKCS#8 import takes RSA keys only.
+        }
+        let p = TestPki::with_leaf(&["localhost"], true, k);
+        let s = Server::start(Some(&p), |_| ok("hello"));
+        let r = client(&p).send(&HttpRequest::get(s.url("/x"))).unwrap();
+        assert_eq!(r.body, b"hello", "{k:?}");
+    }
 }
 
 #[test]

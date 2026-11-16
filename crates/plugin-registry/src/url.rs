@@ -175,9 +175,6 @@ impl Url {
         if scheme == Scheme::File {
             // file:///abs/path (empty authority only).
             check_path(rest, true)?;
-            if rest.contains('%') {
-                return err("percent escapes in a file URL");
-            }
             return Ok(Self {
                 scheme,
                 host: String::new(),
@@ -282,9 +279,6 @@ impl Url {
             return err(format!("bad relative URL {:?}", clip(rel)));
         }
         check_path(rel, false)?;
-        if self.scheme == Scheme::File && rel.contains('%') {
-            return err("percent escapes in a file URL");
-        }
         let mut u = self.as_dir();
         u.path.push_str(rel);
         Ok(u)
@@ -322,12 +316,27 @@ impl Url {
         base.join(location)
     }
 
-    /// The local path of a `file` URL.
+    /// The local path of a `file` URL (percent escapes decoded; they
+    /// never encode a separator, a dot or a control character).
     pub fn to_file_path(&self) -> Option<PathBuf> {
         if self.scheme != Scheme::File {
             return None;
         }
-        let p = &self.path;
+        let raw = self.path.as_bytes();
+        let mut bytes = Vec::with_capacity(raw.len());
+        let mut i = 0;
+        while i < raw.len() {
+            if raw[i] == b'%' {
+                let h = std::str::from_utf8(raw.get(i + 1..i + 3)?).ok()?;
+                bytes.push(u8::from_str_radix(h, 16).ok()?);
+                i += 3;
+            } else {
+                bytes.push(raw[i]);
+                i += 1;
+            }
+        }
+        let decoded = String::from_utf8(bytes).ok()?;
+        let p = &decoded;
         // `/C:/dir` on Windows.
         let b = p.as_bytes();
         if cfg!(windows)
@@ -387,7 +396,7 @@ mod tests {
             "x.org/a",
             "https://x.org/a\\b",
             "file://host/x",
-            "file:///a/%41",
+            "file:///a/%2e%2e/b",
         ] {
             assert!(Url::parse(bad).is_err(), "{bad}");
         }
@@ -448,5 +457,10 @@ mod tests {
         );
         assert!(u.join("a%2fb").is_err());
         assert!(u.to_file_path().is_some());
+        let spaced = Url::parse("file:///srv/my%20registry").unwrap();
+        assert_eq!(
+            spaced.to_file_path().unwrap(),
+            PathBuf::from("/srv/my registry")
+        );
     }
 }
