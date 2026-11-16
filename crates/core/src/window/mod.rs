@@ -43,7 +43,7 @@ use crate::chrome::{
     CaptionButton, CaptionMode, ChromeColors, ChromeHit, ChromeModel, ChromeState, StripLayout,
     TabChrome, TabProgress,
 };
-use crate::instance::{CommandLog, PaneRequest, StartupInfo};
+use crate::instance::{CommandLog, PaneSpawner, StartupInfo};
 use crate::keybind::Keymap;
 use crate::layout::{
     Layout, LayoutParams, MIN_CELLS, PaneId, Rect, SplitPath, SplitTree, TabId, WindowId,
@@ -285,9 +285,6 @@ enum CloseTarget {
     Window,
 }
 
-/// Spawns a pane for a new tab or split (tests replace it).
-pub(crate) type PaneSpawner = Box<dyn FnMut(&PaneRequest) -> Result<Pane, CoreError>>;
-
 /// One window: tabs of split panes.
 ///
 /// Every method runs on the UI thread. The shell calls:
@@ -522,10 +519,7 @@ impl TerminalWindow {
     /// shells that wrap the command). The default spawns a local PTY with
     /// [`env::child_command`](crate::env::child_command) and the shell's
     /// waker.
-    pub fn set_pane_spawner(
-        &mut self,
-        spawner: Box<dyn FnMut(&PaneRequest) -> Result<Pane, CoreError>>,
-    ) {
+    pub fn set_pane_spawner(&mut self, spawner: PaneSpawner) {
         self.spawner = Some(spawner);
     }
 
@@ -725,7 +719,7 @@ impl TerminalWindow {
                     bell: t.bell,
                     activity: t.activity,
                     progress: self.tab_progress(t),
-                    panes: u16::try_from(t.tree.len()).unwrap_or(u16::MAX),
+                    panes: u16::try_from(t.tree.pane_count()).unwrap_or(u16::MAX),
                     zoomed: t.tree.zoomed().is_some(),
                 })
                 .collect(),

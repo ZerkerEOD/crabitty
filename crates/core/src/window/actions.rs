@@ -269,11 +269,11 @@ impl TerminalWindow {
 
     /// The user picked a native menu entry ([`Host::show_menu`]).
     pub fn menu_selected(&mut self, host: &mut dyn Host, action: &ActionRef) {
-        if let Err(e) = self.perform(host, action) {
-            if !matches!(e, ActionError::NotImplemented) {
-                self.show_banner(e.to_string(), BannerKind::Warning);
-                host.request_redraw();
-            }
+        if let Err(e) = self.perform(host, action)
+            && !matches!(e, ActionError::NotImplemented)
+        {
+            self.show_banner(e.to_string(), BannerKind::Warning);
+            host.request_redraw();
         }
     }
 

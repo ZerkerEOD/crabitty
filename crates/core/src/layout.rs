@@ -543,7 +543,7 @@ impl SplitTree {
     }
 
     /// Number of panes.
-    pub fn len(&self) -> usize {
+    pub fn pane_count(&self) -> usize {
         self.panes().len()
     }
 

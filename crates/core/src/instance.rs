@@ -77,6 +77,9 @@ pub struct PaneRequest {
     pub size: hermitty_pty::WinSize,
 }
 
+/// Starts a pane for a [`PaneRequest`] (`TerminalWindow::set_pane_spawner`).
+pub type PaneSpawner = Box<dyn FnMut(&PaneRequest) -> Result<crate::Pane, crate::CoreError>>;
+
 /// The windows of this process, most recently focused last, plus the
 /// per-process services.
 #[derive(Clone, Debug, Default)]
