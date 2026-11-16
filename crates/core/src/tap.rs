@@ -126,29 +126,37 @@ impl Tap {
     }
 
     /// The lines this chunk completed, read under the terminal lock the
-    /// caller holds. Empty unless line delivery is on.
-    pub(crate) fn collect(&self, t: &Terminal) -> Vec<String> {
+    /// caller holds, and the number of completed rows skipped unread (a
+    /// burst over [`MAX_LINES_PER_CHUNK`], rows evicted from the
+    /// scrollback before they were read). Empty unless line delivery is
+    /// on.
+    pub(crate) fn collect(&self, t: &Terminal) -> (Vec<String>, u64) {
         if !self.lines_on.load(Ordering::Acquire) {
-            return Vec::new();
+            return (Vec::new(), 0);
         }
         let mut i = lock(&self.inner);
         if i.lines.is_none() {
-            return Vec::new();
+            return (Vec::new(), 0);
         }
         let grid = t.grid();
         // The alternate screen: no lines, and resume at the cursor after.
         if !std::ptr::eq(grid, t.primary_grid()) {
             i.next = None;
-            return Vec::new();
+            return (Vec::new(), 0);
         }
         let epoch = grid.geometry_epoch();
         let cursor_row = grid.active_row_id(t.cursor().row).0;
+        let oldest = grid.oldest_row_id().0;
+        let mut skipped = 0;
         let start = match i.next {
-            Some((e, r)) if e == epoch => r.0.max(grid.oldest_row_id().0),
+            Some((e, r)) if e == epoch => {
+                skipped += oldest.saturating_sub(r.0);
+                r.0.max(oldest)
+            }
             // First chunk, or a resize renumbered rows: start fresh.
             _ => {
                 i.next = Some((epoch, RowId(cursor_row)));
-                return Vec::new();
+                return (Vec::new(), 0);
             }
         };
         // Only whole logical lines: stop at the last row before the cursor
@@ -181,16 +189,19 @@ impl Tap {
             row = r;
         }
         if out.len() >= MAX_LINES_PER_CHUNK {
-            // A burst larger than one delivery: the rest is skipped.
+            // A burst larger than one delivery: the rest is skipped and
+            // counted (rows, an upper bound of the lines).
+            skipped += cursor_row.saturating_sub(row);
             row = cursor_row;
         }
         i.next = Some((epoch, RowId(row)));
-        out
+        (out, skipped)
     }
 
-    /// Hands lines collected under the lock to the sink (after unlocking).
-    pub(crate) fn deliver(&self, lines: &[String]) {
-        if lines.is_empty() {
+    /// Hands what [`collect`](Self::collect) found under the lock to the
+    /// sink (after unlocking).
+    pub(crate) fn deliver(&self, (lines, skipped): &(Vec<String>, u64)) {
+        if lines.is_empty() && *skipped == 0 {
             return;
         }
         let (pane, sink) = {
@@ -198,7 +209,12 @@ impl Tap {
             (i.pane, i.lines.clone())
         };
         if let (Some(pane), Some(sink)) = (pane, sink) {
-            sink.lines(pane, lines);
+            if !lines.is_empty() {
+                sink.lines(pane, lines);
+            }
+            if *skipped > 0 {
+                sink.lost(pane, *skipped);
+            }
         }
     }
 }

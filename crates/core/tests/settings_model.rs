@@ -494,3 +494,68 @@ fn unset_optional_colour_goes_back_to_the_theme() {
     assert_eq!(back, "");
     assert_eq!(row.reset(), Edit::unset("colors.cursor"));
 }
+
+/// Plugin pages (plugins spec 9.5): a row per declared setting, written to
+/// `[plugin."<id>"]` through the lossless editor, read back, reset; a
+/// configured value that does not fit the declaration shows the default.
+#[test]
+fn plugin_pages_write_their_table() {
+    use hermitty_core::plugins::{PluginSetting, PluginSettingKind, PluginSettingsPage};
+    let page = PluginSettingsPage {
+        plugin: "com.example.tool".into(),
+        name: "Tool".into(),
+        settings: vec![
+            PluginSetting {
+                key: "count".into(),
+                title: "Count".into(),
+                description: "How many.".into(),
+                kind: PluginSettingKind::Integer { min: 1, max: 10 },
+                default: "2".into(),
+            },
+            PluginSetting {
+                key: "mode".into(),
+                title: "Mode".into(),
+                description: String::new(),
+                kind: PluginSettingKind::Choice(vec!["fast".into(), "slow".into()]),
+                default: "\"fast\"".into(),
+            },
+        ],
+    };
+    let base = "# mine\n[font]\nsize = 13.0\n\n[plugin.\"com.example.tool\"]\ncount = 99\n";
+    let cfg = parse_str(base, Layer::User).unwrap().config;
+    let layers = LayerValues {
+        user: edit::parse_table(base),
+        ..LayerValues::default()
+    };
+    let m = SettingsModel::build_with_plugins(&cfg, &layers, std::slice::from_ref(&page));
+    let count = m.row("plugin.com.example.tool.count").unwrap();
+    assert_eq!(
+        count.widget,
+        Widget::Number {
+            min: 1.0,
+            max: 10.0,
+            integer: true
+        }
+    );
+    assert_eq!(count.source, ValueSource::User);
+    assert_eq!(count.default, Some(Value::Integer(2)));
+    assert_eq!(
+        count.current,
+        Some(Value::Integer(2)),
+        "99 does not fit: the default"
+    );
+    let mode = m.row("plugin.com.example.tool.mode").unwrap();
+    assert!(matches!(mode.widget, Widget::Choice(_)));
+    assert_eq!(mode.source, ValueSource::Default);
+    assert!(m.pages().iter().any(|p| p.title == "Plugins → Tool"));
+
+    let out = edit::apply_edits(base, &[count.set(Value::Integer(5))]).unwrap();
+    assert_eq!(out, base.replace("count = 99", "count = 5"));
+    let cfg = parse_str(&out, Layer::User).unwrap().config;
+    let m = SettingsModel::build_with_plugins(&cfg, &LayerValues::default(), &[page]);
+    let count = m.row("plugin.com.example.tool.count").unwrap();
+    assert_eq!(count.current, Some(Value::Integer(5)));
+    let back = edit::apply_edits(&out, &[count.reset()]).unwrap();
+    assert!(!back.contains("count"), "{back}");
+    assert!(back.starts_with("# mine\n[font]\nsize = 13.0\n"), "{back}");
+}

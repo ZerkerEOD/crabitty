@@ -1,0 +1,685 @@
+//! A window with a plugin host, end to end against a fake bridge
+//! (`docs/specs/plugins.md` 4.1, 4.8, 5.4, 6.4 to 6.6, 9.1 to 9.5): the
+//! host starts after the first frame, contributions enter and leave the
+//! registry, keymap, menus, profiles, status and settings live, key
+//! bindings to plugin actions are inert until the index is read, plugin
+//! actions and requests flow both ways, and `[plugins]` changes apply
+//! without a restart.
+//!
+//! This binary records `first_frame_presented` for the whole process; the
+//! start-up order (nothing before it) is `tests/plugins_startup.rs`.
+
+mod support;
+
+use std::borrow::Cow;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use hermitty_config::{ActionRef, Config, ReloadEvent};
+use hermitty_core::action::{Category, Entry};
+use hermitty_core::layout::PaneId;
+use hermitty_core::plugins::{
+    BridgeError, BridgeFactory, BridgeStart, Contributions, CoreEvent, Invocation,
+    MenuContribution, MenuPlace, PaneAccess, PluginBridge, PluginRequest, PluginSetting,
+    PluginSettingKind, PluginSettingsPage, PluginState, PluginSummary, PluginsConfig,
+    ProfileContribution, StatusSegment, Tone, UiEvent,
+};
+use hermitty_core::{ConfirmRequest, InputEvent, KeyInput, MenuItem, MouseInput, MouseInputKind};
+use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, NamedKey};
+use support::{Harness, config};
+
+const ID: &str = "com.example.demo";
+
+fn greet() -> ActionRef {
+    ActionRef::parse("com.example.demo.greet").unwrap()
+}
+
+// ------------------------------------------------------------ fake host
+
+/// What the fake host saw and holds.
+#[derive(Default)]
+struct Fake {
+    created: usize,
+    started: usize,
+    shut_down: usize,
+    waker: Option<Arc<dyn hermitty_core::Waker>>,
+    panes: Option<Arc<dyn PaneAccess>>,
+    /// The contributions of the plugin while enabled.
+    full: Contributions,
+    enabled: bool,
+    generation: u64,
+    current: Arc<Contributions>,
+    requests: Vec<PluginRequest>,
+    actions: Vec<(ActionRef, Invocation)>,
+    set_enabled: Vec<(String, bool)>,
+    ui: Vec<(String, UiEvent)>,
+    core: Vec<CoreEvent>,
+    configured: Vec<PluginsConfig>,
+    opened: Vec<(String, u64, Result<PaneId, String>)>,
+}
+
+type Shared = Arc<Mutex<Fake>>;
+
+impl Fake {
+    /// The host read its index: publishes the contributions.
+    fn publish(&mut self) {
+        self.generation += 1;
+        let mut c = if self.enabled {
+            self.full.clone()
+        } else {
+            Contributions::default()
+        };
+        c.generation = self.generation;
+        self.current = Arc::new(c);
+        self.requests.push(PluginRequest::ContributionsChanged);
+        if let Some(w) = &self.waker {
+            w.wake();
+        }
+    }
+
+    fn request(&mut self, r: PluginRequest) {
+        self.requests.push(r);
+        if let Some(w) = &self.waker {
+            w.wake();
+        }
+    }
+}
+
+struct FakeBridge(Shared);
+
+impl PluginBridge for FakeBridge {
+    fn start(&mut self, start: BridgeStart) -> Result<(), BridgeError> {
+        assert!(hermitty_core::trace::first_frame_presented());
+        let mut f = self.0.lock().unwrap();
+        f.started += 1;
+        f.waker = Some(start.waker);
+        f.panes = Some(start.panes);
+        Ok(())
+    }
+    fn contributions(&self) -> Arc<Contributions> {
+        self.0.lock().unwrap().current.clone()
+    }
+    fn run_action(
+        &mut self,
+        action: &ActionRef,
+        context: Invocation,
+    ) -> Result<(), hermitty_core::action::ActionError> {
+        self.0
+            .lock()
+            .unwrap()
+            .actions
+            .push((action.clone(), context));
+        Ok(())
+    }
+    fn ui_event(&mut self, plugin: &str, event: UiEvent) {
+        self.0.lock().unwrap().ui.push((plugin.to_owned(), event));
+    }
+    fn core_event(&mut self, event: CoreEvent) {
+        self.0.lock().unwrap().core.push(event);
+    }
+    fn set_enabled(&mut self, plugin: &str, enabled: bool) {
+        let mut f = self.0.lock().unwrap();
+        f.set_enabled.push((plugin.to_owned(), enabled));
+        if plugin == ID {
+            f.enabled = enabled;
+            f.publish();
+        }
+    }
+    fn take_requests(&mut self) -> Vec<PluginRequest> {
+        std::mem::take(&mut self.0.lock().unwrap().requests)
+    }
+    fn shutdown(&mut self) {
+        self.0.lock().unwrap().shut_down += 1;
+    }
+    fn configure(&mut self, config: &PluginsConfig) {
+        self.0.lock().unwrap().configured.push(config.clone());
+    }
+    fn pane_opened(&mut self, plugin: &str, token: u64, result: Result<PaneId, String>) {
+        self.0
+            .lock()
+            .unwrap()
+            .opened
+            .push((plugin.to_owned(), token, result));
+    }
+}
+
+struct FakeFactory(Shared);
+
+impl BridgeFactory for FakeFactory {
+    fn create(&self, config: &PluginsConfig) -> Box<dyn PluginBridge> {
+        let mut f = self.0.lock().unwrap();
+        f.created += 1;
+        f.enabled = !config.plugins.disabled.iter().any(|d| d == ID);
+        Box::new(FakeBridge(self.0.clone()))
+    }
+}
+
+fn contributions() -> Contributions {
+    let mut palette = Entry::new(greet(), "Demo: Greet", Category::Plugin);
+    palette.keywords = Cow::Borrowed("Demo");
+    Contributions {
+        generation: 0,
+        palette: vec![palette],
+        keybinds: vec![
+            ("ctrl+shift+g".into(), greet()),
+            // Taken by a built-in default (copy): skipped, never stolen.
+            ("ctrl+shift+c".into(), greet()),
+        ],
+        menus: vec![MenuContribution {
+            place: MenuPlace::Context,
+            label: "Greet here".into(),
+            action: greet(),
+            plugin: ID.into(),
+        }],
+        status: vec![StatusSegment {
+            plugin: ID.into(),
+            item: "count".into(),
+            window: None,
+            text: "3 failed".into(),
+            tooltip: None,
+            action: Some(greet()),
+            tone: Tone::Warning,
+            right: true,
+            priority: 0,
+        }],
+        profiles: vec![ProfileContribution {
+            id: format!("{ID}/box"),
+            title: "Demo: box".into(),
+            argv: vec!["/bin/echo".into(), "hi".into()],
+            cwd: None,
+            env: Vec::new(),
+            theme: None,
+            keywords: String::new(),
+        }],
+        plugins: vec![PluginSummary {
+            id: ID.into(),
+            name: "Demo".into(),
+            version: "1.0.0".into(),
+            trust: "unsigned",
+            untrusted: true,
+            state: PluginState::Idle,
+            high_risk_active: false,
+        }],
+        settings: vec![PluginSettingsPage {
+            plugin: ID.into(),
+            name: "Demo".into(),
+            settings: vec![PluginSetting {
+                key: "label".into(),
+                title: "Label".into(),
+                description: "Shown in the status item.".into(),
+                kind: PluginSettingKind::String,
+                default: "\"Failed\"".into(),
+            }],
+        }],
+    }
+}
+
+/// A window with the fake host's factory, first frame presented and the
+/// host started (index not read yet).
+fn started(cfg: Config) -> (Harness, Shared) {
+    let shared: Shared = Arc::new(Mutex::new(Fake {
+        full: contributions(),
+        ..Fake::default()
+    }));
+    let mut h = Harness::with_config(40, 6, cfg);
+    h.window
+        .process_state()
+        .set_plugin_factory(Arc::new(FakeFactory(shared.clone())));
+    hermitty_core::trace::mark_at(hermitty_core::trace::FIRST_FRAME_MARK, 1, "test");
+    h.render();
+    h.window.first_frame_presented(&mut h.host);
+    (h, shared)
+}
+
+fn key(h: &mut Harness, k: Key, mods: Modifiers, text: &str) {
+    h.send(InputEvent::Key(KeyInput {
+        event: KeyEvent {
+            key: k,
+            mods,
+            kind: KeyEventKind::Press,
+            shifted: None,
+            base_layout: None,
+            text: text.to_owned(),
+        },
+        physical: None,
+    }));
+}
+
+fn cs() -> Modifiers {
+    Modifiers::CTRL | Modifiers::SHIFT
+}
+
+fn reload(h: &mut Harness, cfg: Config) {
+    h.window.config_reloaded(
+        &mut h.host,
+        ReloadEvent::Applied {
+            config: Box::new(cfg),
+            changes: Vec::new(),
+            warnings: Vec::new(),
+        },
+    );
+    h.wake();
+}
+
+fn context_menu(h: &mut Harness) -> Vec<String> {
+    let (x, y) = h.cell_center(2, 2);
+    h.send(InputEvent::Mouse(MouseInput {
+        kind: MouseInputKind::Press(MouseButton::Right),
+        x,
+        y,
+        mods: Modifiers::NONE,
+        clicks: 1,
+    }));
+    h.host
+        .menus
+        .last()
+        .map(|m| {
+            m.iter()
+                .filter_map(|i| match i {
+                    MenuItem::Action { label, .. } => Some(label.clone()),
+                    MenuItem::Separator => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn has_plugin_palette_entry(h: &Harness) -> bool {
+    h.window
+        .registry()
+        .plugin_entries()
+        .iter()
+        .any(|e| e.action == greet())
+}
+
+// ---------------------------------------------------------------- tests
+
+#[test]
+fn contributions_enter_and_leave_live_and_bindings_wait_for_the_index() {
+    let mut cfg = config();
+    cfg.keybinds.insert("ctrl+shift+y".into(), greet());
+    let (mut h, f) = started(cfg.clone());
+    {
+        let f = f.lock().unwrap();
+        assert_eq!(
+            (f.created, f.started),
+            (1, 1),
+            "started after the first frame"
+        );
+        assert_eq!(f.configured.len(), 1, "configured at start");
+    }
+    // Index not read: the user's binding is inert (no warning, nothing to
+    // the program, nothing run).
+    assert!(!h.window.plugins_known());
+    assert_eq!(h.window.banner(), None);
+    key(&mut h, Key::Char('y'), cs(), "Y");
+    assert!(h.written().is_empty());
+    assert!(f.lock().unwrap().actions.is_empty());
+
+    // The host reads its index and publishes.
+    f.lock().unwrap().publish();
+    h.wake();
+    assert!(h.window.plugins_known());
+    assert!(has_plugin_palette_entry(&h));
+    // The user's binding now runs the action, with the invocation context.
+    key(&mut h, Key::Char('y'), cs(), "Y");
+    // The plugin's default chord too; a chord a built-in has is skipped.
+    key(&mut h, Key::Char('g'), cs(), "G");
+    {
+        let f = f.lock().unwrap();
+        assert_eq!(f.actions.len(), 2, "{:?}", f.actions);
+        assert_eq!(f.actions[0].0, greet());
+        assert_eq!(f.actions[0].1.window, Some(h.window.id()));
+        assert_eq!(f.actions[0].1.pane, Some(h.window.focused_pane()));
+    }
+    assert!(
+        h.window
+            .skipped_plugin_chords()
+            .iter()
+            .any(|(c, _)| c == "ctrl+shift+c")
+    );
+    assert!(
+        h.written().is_empty(),
+        "plugin chords never reach the program"
+    );
+    // Menus, status, profiles, palette.
+    assert!(context_menu(&mut h).contains(&"Demo: Greet here".to_owned()));
+    assert_eq!(h.window.plugin_status().len(), 1);
+    assert!(
+        h.window
+            .profile_entries()
+            .iter()
+            .any(|e| e.id == "com.example.demo/box")
+    );
+    // The palette runs it like any action.
+    h.window
+        .perform(&mut h.host, &greet())
+        .expect("plugin action runs");
+    assert_eq!(f.lock().unwrap().actions.len(), 3);
+
+    // Disable live through the config file's `plugins.disabled`.
+    let mut off = cfg.clone();
+    off.plugins.disabled = vec![ID.into()];
+    reload(&mut h, off);
+    {
+        let f = f.lock().unwrap();
+        assert_eq!(f.set_enabled, [(ID.to_owned(), false)]);
+        assert_eq!(f.created, 1, "no restart");
+        assert_eq!(f.configured.last().unwrap().plugins.disabled, [ID]);
+    }
+    assert!(!has_plugin_palette_entry(&h));
+    assert!(h.window.plugin_status().is_empty());
+    assert!(
+        !h.window
+            .profile_entries()
+            .iter()
+            .any(|e| e.id.starts_with(ID))
+    );
+    assert!(!context_menu(&mut h).iter().any(|l| l.starts_with("Demo")));
+    // The index is known, so the user's binding to a disabled plugin is
+    // reported, and both chords now go to the program.
+    assert!(
+        h.window
+            .banner()
+            .is_some_and(|b| b.contains("ctrl+shift+y")),
+        "{:?}",
+        h.window.banner()
+    );
+    let before = f.lock().unwrap().actions.len();
+    key(&mut h, Key::Char('g'), cs(), "G");
+    assert_eq!(f.lock().unwrap().actions.len(), before);
+    assert!(!h.written().is_empty(), "the chord reached the program");
+    assert!(h.window.perform(&mut h.host, &greet()).is_err());
+
+    // Enable again.
+    reload(&mut h, cfg.clone());
+    assert_eq!(
+        f.lock().unwrap().set_enabled.last(),
+        Some(&(ID.to_owned(), true))
+    );
+    assert!(has_plugin_palette_entry(&h));
+    key(&mut h, Key::Char('g'), cs(), "G");
+    assert_eq!(f.lock().unwrap().actions.len(), before + 1);
+    assert!(h.written().is_empty());
+
+    // `plugins.enabled = false` stops the host; contributions vanish;
+    // `true` starts a new one.
+    let mut none = cfg.clone();
+    none.plugins.enabled = false;
+    reload(&mut h, none);
+    assert_eq!(f.lock().unwrap().shut_down, 1);
+    assert!(!h.window.process_state().has_plugin_bridge());
+    assert!(!has_plugin_palette_entry(&h));
+    assert!(!h.window.plugins_known());
+    reload(&mut h, cfg);
+    assert_eq!(f.lock().unwrap().created, 2);
+    f.lock().unwrap().publish();
+    h.wake();
+    assert!(has_plugin_palette_entry(&h));
+}
+
+#[test]
+fn plugin_settings_reach_the_host_and_the_settings_model() {
+    let mut cfg = config();
+    let (mut h, f) = started(cfg.clone());
+    f.lock().unwrap().publish();
+    h.wake();
+    // A changed table reaches the host live.
+    cfg = hermitty_config::parse_str(
+        "[plugin.\"com.example.demo\"]\nlabel = \"Broken\"\n",
+        hermitty_config::Layer::User,
+    )
+    .unwrap()
+    .config;
+    let mut with = config();
+    with.plugin = cfg.plugin.clone();
+    reload(&mut h, with.clone());
+    let last = f.lock().unwrap().configured.last().cloned().unwrap();
+    assert_eq!(last.tables, with.plugin);
+    // The page and its effective value.
+    let pages = h.window.plugin_contributions().settings.clone();
+    let (values, problems) =
+        hermitty_core::plugins::effective_settings(&pages[0], with.plugin.get(ID));
+    assert_eq!(
+        values,
+        [(
+            "label".to_owned(),
+            hermitty_config::plugin::PluginValue::String("Broken".into())
+        )]
+    );
+    assert!(problems.is_empty());
+    let model = hermitty_core::settings::SettingsModel::build_with_plugins(
+        &with,
+        &Default::default(),
+        &pages,
+    );
+    let row = model
+        .row("plugin.com.example.demo.label")
+        .expect("plugin row");
+    assert_eq!(row.plugin(), Some(ID));
+    assert!(
+        model
+            .pages()
+            .iter()
+            .any(|p| p.title == "Plugins → Demo" && p.id == row.page)
+    );
+}
+
+#[test]
+fn requests_are_applied_and_answered() {
+    let mut cfg = config();
+    cfg.notifications.when = hermitty_config::model::NotifyWhen::Always;
+    let (mut h, f) = started(cfg);
+    f.lock().unwrap().publish();
+    h.wake();
+
+    // Notification through the core's policy, attributed.
+    f.lock().unwrap().request(PluginRequest::Notify {
+        plugin: ID.into(),
+        title: "Hello".into(),
+        body: "world".into(),
+        urgency: 2,
+    });
+    h.wake();
+    let n = h.host.shown.last().expect("shown").clone();
+    assert_eq!(n.title, "Hello");
+    assert!(n.body.contains("from Demo"), "{}", n.body);
+    assert_eq!(n.urgency, Some(2));
+
+    // Confirm: native dialog, answer back to the plugin.
+    h.host.confirm_answer = true;
+    f.lock().unwrap().request(PluginRequest::Confirm {
+        plugin: ID.into(),
+        prompt: 7,
+        window: None,
+        request: ConfirmRequest {
+            title: "Delete host?".into(),
+            detail: "x".into(),
+            accept: "Delete".into(),
+            destructive: true,
+        },
+    });
+    h.wake();
+    let (id, req) = h.host.confirms.last().unwrap().clone();
+    assert_eq!(req.title, "Demo: Delete host?");
+    h.window.answer_prompt(&mut h.host, id, true);
+    assert_eq!(
+        f.lock().unwrap().ui.last(),
+        Some(&(ID.to_owned(), UiEvent::Confirmed(7, true)))
+    );
+
+    // Text prompt in the palette; typed text comes back.
+    f.lock().unwrap().request(PluginRequest::TextPrompt {
+        plugin: ID.into(),
+        prompt: 8,
+        window: None,
+        label: "Name".into(),
+        initial: "a".into(),
+        secret: false,
+    });
+    h.wake();
+    assert!(h.window.palette_open());
+    key(&mut h, Key::Char('b'), Modifiers::NONE, "b");
+    key(&mut h, Key::Named(NamedKey::Enter), Modifiers::NONE, "");
+    assert_eq!(
+        f.lock().unwrap().ui.last(),
+        Some(&(ID.to_owned(), UiEvent::Text(8, "ab".into())))
+    );
+    assert!(!h.window.palette_open());
+
+    // Escape cancels a prompt.
+    f.lock().unwrap().request(PluginRequest::TextPrompt {
+        plugin: ID.into(),
+        prompt: 9,
+        window: None,
+        label: "Secret".into(),
+        initial: "ignored".into(),
+        secret: true,
+    });
+    h.wake();
+    assert_eq!(
+        h.window.palette().unwrap().query,
+        "",
+        "no initial text for secrets"
+    );
+    key(&mut h, Key::Named(NamedKey::Escape), Modifiers::NONE, "");
+    assert_eq!(
+        f.lock().unwrap().ui.last(),
+        Some(&(ID.to_owned(), UiEvent::Cancelled(9)))
+    );
+
+    // Pick: the item id comes back, never an index or a title.
+    f.lock().unwrap().request(PluginRequest::Pick {
+        plugin: ID.into(),
+        prompt: 10,
+        window: None,
+        items: vec![
+            ("host-a".into(), "Alpha".into(), None, String::new()),
+            (
+                "host-b".into(),
+                "Beta".into(),
+                Some("prod".into()),
+                String::new(),
+            ),
+        ],
+    });
+    h.wake();
+    for c in "beta".chars() {
+        key(&mut h, Key::Char(c), Modifiers::NONE, &c.to_string());
+    }
+    key(&mut h, Key::Named(NamedKey::Enter), Modifiers::NONE, "");
+    assert_eq!(
+        f.lock().unwrap().ui.last(),
+        Some(&(ID.to_owned(), UiEvent::Picked(10, "host-b".into())))
+    );
+
+    // Typed text is written literally.
+    let pane = h.window.focused_pane();
+    f.lock().unwrap().request(PluginRequest::SendText {
+        pane,
+        text: "ls\r".into(),
+        paste: false,
+    });
+    h.wake();
+    assert_eq!(h.written(), b"ls\r");
+    assert!(h.window.plugin_wrote_to(pane, Instant::now()), "indicator");
+
+    // A multi-line paste without bracketed paste asks first.
+    h.host.confirms.clear();
+    f.lock().unwrap().request(PluginRequest::SendText {
+        pane,
+        text: "a\nb".into(),
+        paste: true,
+    });
+    h.wake();
+    assert!(h.written().is_empty(), "nothing before the answer");
+    let (id, req) = h.host.confirms.last().unwrap().clone();
+    assert!(req.title.contains("Paste"));
+    h.window.answer_prompt(&mut h.host, id, true);
+    assert_eq!(h.written(), b"a\rb");
+
+    // Clipboard, problems, panels without support, file dialogs.
+    f.lock()
+        .unwrap()
+        .request(PluginRequest::SetClipboard("copied".into()));
+    f.lock().unwrap().request(PluginRequest::ChooseFile {
+        plugin: ID.into(),
+        prompt: 11,
+        save: true,
+        title: "Export".into(),
+        suggested: None,
+    });
+    f.lock().unwrap().request(PluginRequest::Problem {
+        plugin: ID.into(),
+        message: "run-action took too long".into(),
+    });
+    h.wake();
+    assert_eq!(h.host.clipboard.last().unwrap().1, "copied");
+    assert!(
+        f.lock()
+            .unwrap()
+            .ui
+            .contains(&(ID.to_owned(), UiEvent::Cancelled(11))),
+        "no file dialog in this host: cancelled"
+    );
+    assert_eq!(
+        h.window.banner(),
+        Some("Demo stopped: run-action took too long")
+    );
+}
+
+#[test]
+fn panes_open_for_plugins_and_events_reach_the_host() {
+    let (mut h, f) = started(config());
+    let spawned = support::record_spawns(&mut h.window, h.waker.clone());
+    f.lock().unwrap().publish();
+    h.wake();
+    {
+        let f = f.lock().unwrap();
+        assert!(
+            f.core
+                .iter()
+                .any(|e| matches!(e, CoreEvent::PaneOpened { .. })),
+            "{:?}",
+            f.core
+        );
+    }
+    f.lock().unwrap().request(PluginRequest::OpenPane {
+        plugin: ID.into(),
+        token: 5,
+        profile: None,
+        argv: Some(vec!["ssh".into(), "--".into(), "box".into()]),
+        cwd: None,
+        window: None,
+        placement: 0,
+    });
+    h.wake();
+    let opened = f.lock().unwrap().opened.clone();
+    let (_, token, result) = opened.last().unwrap().clone();
+    assert_eq!(token, 5);
+    let pane = result.expect("a tab opened");
+    assert_eq!(h.window.focused_pane(), pane);
+    assert_eq!(
+        spawned.lock().unwrap()[0].request.command,
+        ["ssh", "--", "box"].map(std::ffi::OsString::from)
+    );
+    // The pane registry sees it; the host is told.
+    h.wake();
+    let access = f.lock().unwrap().panes.clone().unwrap();
+    assert!(access.panes().iter().any(|p| p.pane == pane && p.focused));
+    // A bell reaches the host.
+    spawned.lock().unwrap()[0].input.feed(b"\x07");
+    h.wake();
+    assert!(f.lock().unwrap().core.contains(&CoreEvent::Bell(pane)));
+    // A closed pane is reported.
+    h.window
+        .perform(&mut h.host, &ActionRef::parse("close_pane").unwrap())
+        .unwrap();
+    h.wake();
+    assert!(
+        f.lock()
+            .unwrap()
+            .core
+            .contains(&CoreEvent::PaneClosed(pane))
+    );
+}

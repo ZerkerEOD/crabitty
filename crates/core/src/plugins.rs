@@ -845,6 +845,13 @@ pub enum PaneAccessError {
 pub trait OutputSink: Send + Sync {
     /// New completed lines. Must not block; a full queue drops and counts.
     fn lines(&self, pane: PaneId, lines: &[String]);
+
+    /// `count` completed rows the pane's IO thread skipped without reading
+    /// them (a burst larger than one delivery), to be counted as lost like
+    /// lines the sink drops. Default: ignored.
+    fn lost(&self, pane: PaneId, count: u64) {
+        let _ = (pane, count);
+    }
 }
 
 /// Read access to panes for plugin threads (implemented by the core over
@@ -975,6 +982,13 @@ impl OutputSink for BoundedOutput {
             q.lines.push_back((pane, clip_to(l, OUTPUT_LINE_BYTES)));
         }
     }
+
+    fn lost(&self, _pane: PaneId, count: u64) {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .lost += count;
+    }
 }
 
 /// `s` clipped to at most `max` bytes at a character boundary.
@@ -1036,4 +1050,116 @@ impl PluginBridge for NullBridge {
         Vec::new()
     }
     fn shutdown(&mut self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn plugin_dirs_follow_the_platform_rules() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| OsString::from(*v))
+            }
+        };
+        let dir = hermitty_brand::DIR_NAME;
+        let linux = PluginDirs::resolve(
+            false,
+            &env(&[
+                ("HOME", "/h"),
+                ("XDG_CACHE_HOME", "/c"),
+                ("XDG_DATA_HOME", "rel"),
+            ]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(linux.cache, PathBuf::from("/c").join(dir));
+        assert_eq!(
+            linux.data,
+            Path::new("/h/.local/share").join(dir),
+            "relative ignored"
+        );
+        assert_eq!(linux.state, Path::new("/h/.local/state").join(dir));
+        assert_eq!(linux.config, Path::new("/h/.config").join(dir));
+        assert_eq!(linux.bundled, None);
+        assert_eq!(PluginDirs::resolve(false, &env(&[]), None), None);
+        let win = PluginDirs::resolve(
+            true,
+            &env(&[("APPDATA", r"C:\R"), ("LOCALAPPDATA", r"C:\L")]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(win.data, PathBuf::from(r"C:\R").join(dir));
+        assert_eq!(win.cache, PathBuf::from(r"C:\L").join(dir));
+        assert_eq!(
+            PluginDirs::resolve(true, &env(&[("APPDATA", "rel")]), None),
+            None
+        );
+    }
+
+    #[test]
+    fn bounded_output_drops_and_counts() {
+        let q = BoundedOutput::new();
+        let p = PaneId(1);
+        let lines: Vec<String> = (0..OUTPUT_QUEUE_LINES + 3).map(|i| i.to_string()).collect();
+        q.lines(p, &lines);
+        q.lost(p, 2);
+        let (got, lost) = q.drain(10);
+        assert_eq!(got.len(), 10);
+        assert_eq!(lost, 5);
+        assert_eq!(q.drain(usize::MAX).0.len(), OUTPUT_QUEUE_LINES - 10);
+        assert_eq!(q.drain(1), (Vec::new(), 0));
+        // Byte bound, and lines clipped to 4 KiB at a character boundary.
+        let big = "é".repeat(OUTPUT_LINE_BYTES);
+        q.lines(p, &vec![big; 300]);
+        let (got, lost) = q.drain(usize::MAX);
+        assert!(got.iter().all(|(_, l)| l.len() <= OUTPUT_LINE_BYTES));
+        assert_eq!(got.len(), OUTPUT_QUEUE_BYTES / OUTPUT_LINE_BYTES);
+        assert_eq!(lost, 300 - got.len() as u64);
+    }
+
+    #[test]
+    fn effective_settings_fall_back_to_defaults() {
+        let page = PluginSettingsPage {
+            plugin: "com.example.x".into(),
+            name: "X".into(),
+            settings: vec![
+                PluginSetting {
+                    key: "n".into(),
+                    title: "N".into(),
+                    description: String::new(),
+                    kind: PluginSettingKind::Integer { min: 1, max: 9 },
+                    default: "3".into(),
+                },
+                PluginSetting {
+                    key: "mode".into(),
+                    title: "Mode".into(),
+                    description: String::new(),
+                    kind: PluginSettingKind::Choice(vec!["a".into(), "b".into()]),
+                    default: "\"a\"".into(),
+                },
+            ],
+        };
+        let mut t = PluginTable::default();
+        t.0.insert("n".into(), PluginValue::Integer(42));
+        t.0.insert("mode".into(), PluginValue::String("b".into()));
+        t.0.insert("undeclared".into(), PluginValue::Bool(true));
+        let (values, problems) = effective_settings(&page, Some(&t));
+        assert_eq!(
+            values,
+            [
+                ("n".to_owned(), PluginValue::Integer(3)),
+                ("mode".to_owned(), PluginValue::String("b".into()))
+            ]
+        );
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        let (values, _) = effective_settings(&page, None);
+        assert_eq!(values[0].1, PluginValue::Integer(3));
+    }
 }

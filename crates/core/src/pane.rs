@@ -264,7 +264,7 @@ impl PaneInput {
                 if tapped {
                     self.shared.tap.collect(&t)
                 } else {
-                    Vec::new()
+                    (Vec::new(), 0)
                 }
             };
             self.shared.tap.deliver(&lines);
