@@ -70,6 +70,7 @@ jobs:
           cargo test -p hermitty-plugin-package --test archive_hostile -- fuzz_corpus_replays
           cargo test -p hermitty-plugin-rpc --test wire_mutation -- fuzz_seeds_and_regressions_replay
           cargo test -p hermitty-plugin-api --test manifest_fuzz_replay -- fuzz_seeds_and_regressions_replay
+      # Mirrors the justfile's `plugin-guards` recipe.
       # ADR 0101 as amended by ADR 0127: the rig never enters a product crate;
       # the oracle's wasmtime (50.x) only in the rig; the plugin runtime
       # (48.x LTS) only in the plugin host and what links it, never in the
@@ -91,8 +92,17 @@ jobs:
             | awk '{print $1}' | grep '^hermitty-' | sort -u)
           echo "crates depending on the plugin runtime: $plugin_users"
           for u in $plugin_users; do
-            [[ "$u" =~ ^hermitty-(plugin-host|plugin-tool|gui|shell-gtk|shell-windows)$ ]] || { echo "wasmtime reaches $u"; exit 1; }
+            [[ "$u" =~ ^hermitty-(plugin-host|plugin-tool|plugin-testkit|gui|shell-gtk|shell-windows)$ ]] || { echo "wasmtime reaches $u"; exit 1; }
           done
+          # The test kit links the host, so wasmtime; it must stay a
+          # dev-dependency only (no product crate links it).
+          testkit_users=$(cargo tree --workspace -i hermitty-plugin-testkit -e normal,build --prefix none --format '{p}' \
+            | awk '{print $1}' | sort -u)
+          echo "crates depending on the plugin test kit (normal): $testkit_users"
+          test "$testkit_users" = "hermitty-plugin-testkit"
+          if cargo tree -p hermitty-core -e normal --prefix none --format '{p}' | grep -q '^hermitty-plugin-host '; then
+            echo 'the core depends on the plugin host'; exit 1
+          fi
           if cargo tree -p hermitty --target x86_64-unknown-linux-gnu -e normal,build --prefix none --format '{p}' \
             | awk '{print $1}' | grep -E '^(wasmtime|hermitty-plugin-)'; then
             echo 'the Linux launcher links plugin code'; exit 1
