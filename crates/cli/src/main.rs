@@ -73,11 +73,20 @@ fn launch_unix(options: &hermitty_core::LaunchOptions, args: &[OsString]) -> Exi
     hermitty_launch::exec_gui(args, separate)
 }
 
-/// Windows: the instance client before anything else, then the shell in
-/// this process.
+/// Windows: whether the shell takes the bound pipe and serves it (work
+/// package X; as `SHELL_SERVES_INSTANCE` in the Linux GTK host). Until
+/// it does, this process does not bind: an unserved pipe would make every
+/// second launch wait for the hello timeout.
+#[cfg(windows)]
+const SHELL_SERVES_INSTANCE: bool = false;
+
+/// Windows: the instance client before anything else, then (when no
+/// instance answered) the pipe bound before any window exists, then the
+/// shell in this process.
 #[cfg(windows)]
 fn run_windows(options: hermitty_core::LaunchOptions, start: Instant) -> ExitCode {
     use hermitty_core::trace;
+    let mut serve = false;
     if hermitty_launch::uses_instance(&options) {
         let outcome = hermitty_launch::forward(&options);
         if !matches!(
@@ -89,10 +98,15 @@ fn run_windows(options: hermitty_core::LaunchOptions, start: Instant) -> ExitCod
         }
         match hermitty_launch::report(outcome) {
             Ok(code) => return code,
-            // Becoming the instance (binding the pipe before the window
-            // exists) is the Windows shell's step: see the work package
-            // report; until then this process runs without serving.
-            Err(_separate) => {}
+            Err(separate) => serve = !separate,
+        }
+    }
+    let mut _listener = None;
+    if SHELL_SERVES_INSTANCE && serve {
+        match hermitty_launch::bind_instance(&options) {
+            hermitty_launch::ServerRole::Joined(code) => return code,
+            hermitty_launch::ServerRole::Listening(l) => _listener = Some(l),
+            hermitty_launch::ServerRole::Standalone => {}
         }
     }
     if let Some(sink) = options.startup_trace.clone() {
