@@ -84,7 +84,7 @@ impl HostCalls for Recorder {
                 *n += 1;
                 Ok::<u64, WitError>(*n).to_bytes()
             }
-            "fs.list" => return None,
+            "fs.list-dir" => return None,
             _ => Ok::<(), WitError>(()).to_bytes(),
         }))
     }

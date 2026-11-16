@@ -74,3 +74,15 @@ Runs a program to completion with no terminal attached. Interactive
 programs (ssh sessions) run in panes instead (`terminal.open`).
 Capability: `process.spawn:<program>`.
 
+### `has-askpass`
+
+```wit
+has-askpass: func() -> bool;
+```
+
+Whether programs this plugin runs can ask the user for a passphrase
+or a confirmation through the host's askpass prompt (ADR 0105): true
+when the host has its askpass helper and can show the prompt. Without
+it ssh-keygen cannot be given a passphrase, so a plugin should not
+offer one. Capability: none.
+

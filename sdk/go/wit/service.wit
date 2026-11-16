@@ -27,9 +27,26 @@ interface fs {
     stat: func(path: string) -> result<tuple<u64, u64, bool>, error>;
 
     /// Atomically replaces a file with `contents` (at most 16 MiB; temporary
-    /// file in the same directory, fsync, rename).
-    /// Capability: `fs.write:<glob>`.
+    /// file in the same directory, fsync, rename). A missing parent directory
+    /// is created (mode 0700) when it is exactly the directory of a granted
+    /// glob and its own parent exists. Capability: `fs.write:<glob>`.
     replace: func(path: string, contents: list<u8>) -> result<_, error>;
+
+    /// The names in a directory, sorted (at most 4096; no `.` or `..`).
+    /// Only names matching the last component of an `fs.read` glob whose
+    /// directory is `path` are listed, so a plugin learns only names it may
+    /// read. Symbolic links are not followed in `path`.
+    /// Capability: `fs.read:<dir>/<pattern>`.
+    list-dir: func(path: string) -> result<list<string>, error>;
+
+    /// `replace`, but only when the file's current contents have the SHA-256
+    /// `expected-sha256` (64 lower-case hex digits; empty: the file must not
+    /// exist). Returns false, writing nothing, when they differ. The check and
+    /// the rename happen in the host back to back (not atomic against another
+    /// writer between them, a window of microseconds instead of the plugin's
+    /// read-plan-write). Capability: `fs.write:<glob>` (and `fs.read` is not
+    /// needed: the host reads the file only to hash it).
+    replace-if: func(path: string, contents: list<u8>, expected-sha256: string) -> result<bool, error>;
 }
 
 /// Brokered process spawning for service-tier plugins (ADR 0114: the host
@@ -69,4 +86,11 @@ interface process {
     /// programs (ssh sessions) run in panes instead (`terminal.open`).
     /// Capability: `process.spawn:<program>`.
     run: func(command: command) -> result<output, error>;
+
+    /// Whether programs this plugin runs can ask the user for a passphrase
+    /// or a confirmation through the host's askpass prompt (ADR 0105): true
+    /// when the host has its askpass helper and can show the prompt. Without
+    /// it ssh-keygen cannot be given a passphrase, so a plugin should not
+    /// offer one. Capability: none.
+    has-askpass: func() -> bool;
 }

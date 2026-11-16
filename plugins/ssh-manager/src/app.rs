@@ -310,6 +310,13 @@ impl<S: Store> App<S> {
 
     /// `guest.activate`.
     pub fn activate(&mut self, h: &mut dyn HostApi) -> Result<(), String> {
+        // Whether brokered programs can prompt (passphrases for new keys).
+        self.askpass = match h.call("process.has-askpass", Vec::new()) {
+            Ok(b) if <bool as hermitty_plugin_rpc::value::Value>::from_bytes(&b) == Ok(true) => {
+                AskpassSeam::Available
+            }
+            _ => AskpassSeam::Unavailable,
+        };
         self.load_settings(h);
         self.refresh(h);
         Ok(())
@@ -1368,16 +1375,37 @@ impl<S: Store> App<S> {
         //    a missing file.
         let mut written = Vec::new();
         for f in &c.files {
-            if let Err(e) = h.replace(&f.path, &f.new) {
-                let mut m = format!("writing {} failed: {e}.", f.path);
-                if !written.is_empty() {
-                    m.push_str(&format!(" Already written: {}.", written.join(", ")));
+            // Compare-and-swap in the host: written only if the file is
+            // still what the change was planned against.
+            let expected = if f.existed {
+                sha256_hex(&f.old)
+            } else {
+                String::new()
+            };
+            match h.replace_if(&f.path, &f.new, &expected) {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.refresh(h);
+                    let mut m = format!(
+                        "{} changed since it was read. Nothing more was written; review the change again.",
+                        f.path
+                    );
+                    if !written.is_empty() {
+                        m.push_str(&format!(" Already written: {}.", written.join(", ")));
+                    }
+                    return Err(m);
                 }
-                if e.is_not_found() {
-                    m.push_str(" Its directory may not exist yet; create it and try again.");
+                Err(e) => {
+                    let mut m = format!("writing {} failed: {e}.", f.path);
+                    if !written.is_empty() {
+                        m.push_str(&format!(" Already written: {}.", written.join(", ")));
+                    }
+                    if e.is_not_found() {
+                        m.push_str(" Its directory may not exist yet; create it and try again.");
+                    }
+                    self.refresh(h);
+                    return Err(m);
                 }
-                self.refresh(h);
-                return Err(m);
             }
             written.push(f.path.clone());
         }
@@ -2117,4 +2145,13 @@ fn format_age(secs: u64) -> String {
 /// What the problems of a graph say, for tests and logs.
 pub fn describe_problems(p: &[Problem]) -> Vec<String> {
     p.iter().map(Problem::describe).collect()
+}
+
+/// Lower-case hex SHA-256 (the `fs.replace-if` expectation).
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }

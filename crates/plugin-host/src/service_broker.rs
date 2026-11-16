@@ -36,8 +36,8 @@ use std::time::{Duration, Instant};
 use hermitty_plugin_api::{Capability, GrantMode, PluginKind, TrustLevel};
 use hermitty_plugin_package::store::Layout;
 use hermitty_plugin_rpc::api::{
-    Command, FsOpenArgs, FsReplaceArgs, FsStatArgs, OpenMode, Output, ProcessRunArgs, WitError,
-    names,
+    Command, FsListArgs, FsOpenArgs, FsReplaceArgs, FsReplaceIfArgs, FsStatArgs, OpenMode, Output,
+    ProcessRunArgs, WitError, names,
 };
 use hermitty_plugin_rpc::call::Response;
 use hermitty_plugin_rpc::value::Value;
@@ -334,7 +334,13 @@ impl Broker {
     pub fn handles(name: &str) -> bool {
         matches!(
             name,
-            names::FS_OPEN | names::FS_STAT | names::FS_REPLACE | names::PROCESS_RUN
+            names::FS_OPEN
+                | names::FS_STAT
+                | names::FS_REPLACE
+                | names::FS_LIST_DIR
+                | names::FS_REPLACE_IF
+                | names::PROCESS_RUN
+                | names::PROCESS_HAS_ASKPASS
         )
     }
 
@@ -362,6 +368,20 @@ impl Broker {
             names::FS_REPLACE => match FsReplaceArgs::from_bytes(args) {
                 Ok((path, contents)) => Brokered::value(&self.fs_replace(&path, &contents.0)),
                 Err(e) => bad(e),
+            },
+            names::FS_LIST_DIR => match FsListArgs::from_bytes(args) {
+                Ok((path,)) => Brokered::value(&self.fs_list(&path)),
+                Err(e) => bad(e),
+            },
+            names::FS_REPLACE_IF => match FsReplaceIfArgs::from_bytes(args) {
+                Ok((path, contents, expected)) => {
+                    Brokered::value(&self.fs_replace_if(&path, &contents.0, &expected))
+                }
+                Err(e) => bad(e),
+            },
+            names::PROCESS_HAS_ASKPASS => Brokered {
+                response: Response::Returned(self.has_askpass().to_bytes()),
+                file: None,
             },
             names::PROCESS_RUN => match ProcessRunArgs::from_bytes(args) {
                 Ok((cmd,)) => Brokered::value(&self.process_run(cmd)),
@@ -416,8 +436,23 @@ impl Broker {
 
     /// Resolves a path for reading (`fs.read`) or writing (`fs.write`).
     fn resolve(&self, raw: &str, write: bool, create: bool) -> Result<PathBuf, WitError> {
+        self.resolve_making(raw, write, create, false)
+    }
+
+    /// [`Self::resolve`]; `make_parent` creates a missing parent directory
+    /// that is exactly a granted glob's directory (`fs.open` for writing,
+    /// `fs.replace`, `fs.replace-if`; never while checking arguments).
+    fn resolve_making(
+        &self,
+        raw: &str,
+        write: bool,
+        create: bool,
+        make_parent: bool,
+    ) -> Result<PathBuf, WitError> {
         let cap = if write { "fs.write" } else { "fs.read" };
-        let r = self.fs.resolve(raw, &self.globs(write), create, cap);
+        let r = self
+            .fs
+            .resolve_making(raw, &self.globs(write), create, make_parent, cap);
         let target = r
             .as_ref()
             .map_or_else(|_| raw.to_owned(), |p| p.display().to_string());
@@ -428,7 +463,7 @@ impl Broker {
     /// `fs.open`.
     pub fn fs_open(&self, path: &str, mode: OpenMode) -> Result<File, WitError> {
         let write = mode != OpenMode::Read;
-        let canonical = self.resolve(path, write, write)?;
+        let canonical = self.resolve_making(path, write, write, write)?;
         service_fs::open(&canonical, mode).map_err(|e| service_fs::io_error(&e))
     }
 
@@ -443,8 +478,59 @@ impl Broker {
         if contents.len() > service_fs::MAX_REPLACE {
             return Err(WitError::Invalid("contents over 16 MiB".into()));
         }
-        let canonical = self.resolve(path, true, true)?;
+        let canonical = self.resolve_making(path, true, true, true)?;
         service_fs::replace(&canonical, contents).map_err(|e| service_fs::io_error(&e))
+    }
+
+    /// `fs.list-dir`.
+    pub fn fs_list(&self, path: &str) -> Result<Vec<String>, WitError> {
+        let r = self.fs.list(path, &self.globs(false), "fs.read");
+        self.audit("fs.read", path, r.is_ok());
+        r
+    }
+
+    /// `fs.replace-if`: `Ok(false)` when the current contents do not have
+    /// the expected SHA-256 (empty: the file must not exist).
+    pub fn fs_replace_if(
+        &self,
+        path: &str,
+        contents: &[u8],
+        expected: &str,
+    ) -> Result<bool, WitError> {
+        if contents.len() > service_fs::MAX_REPLACE {
+            return Err(WitError::Invalid("contents over 16 MiB".into()));
+        }
+        let valid = expected.is_empty()
+            || (expected.len() == 64
+                && expected
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        if !valid {
+            return Err(WitError::Invalid(
+                "expected-sha256 must be 64 lower-case hex digits or empty".into(),
+            ));
+        }
+        let canonical = self.resolve_making(path, true, true, true)?;
+        let current = service_fs::sha256_hex(&canonical).map_err(|e| service_fs::io_error(&e))?;
+        let matches = match current {
+            None => expected.is_empty(),
+            Some(h) => !expected.is_empty() && h == expected,
+        };
+        if !matches {
+            return Ok(false);
+        }
+        service_fs::replace(&canonical, contents).map_err(|e| service_fs::io_error(&e))?;
+        Ok(true)
+    }
+
+    /// `process.has-askpass`: programs of this plugin can prompt through
+    /// the host (the helper, the prompt and a runtime directory for the
+    /// endpoint are there; Unix only, ADR 0105).
+    pub fn has_askpass(&self) -> bool {
+        cfg!(unix)
+            && self.cfg.askpass.is_some()
+            && self.cfg.askpass_ui.is_some()
+            && self.cfg.runtime_dir.is_some()
     }
 
     /// Checks a command without running it; returns the program's path and
@@ -784,6 +870,115 @@ fn kill_tree(child: &mut std::process::Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn broker_in(root: &Path, caps: &[&str]) -> Broker {
+        let layout = Layout {
+            data: root.join("app/data"),
+            state: root.join("app/state"),
+            cache: root.join("app/cache"),
+            config: root.join("app/config"),
+            bundled: None,
+        };
+        let caps = caps.iter().map(|c| Capability::parse(c).unwrap()).collect();
+        let mut cfg = BrokerConfig::new(
+            "dev.example.t",
+            TrustLevel::Bundled,
+            caps,
+            &layout,
+            Arc::new(MemoryAudit::default()),
+        );
+        cfg.home = root.join("home");
+        Broker::new(cfg)
+    }
+
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("broker-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("home/.ssh")).unwrap();
+        d
+    }
+
+    /// `fs.list-dir` lists only names an `fs.read` glob of that directory
+    /// matches; other directories are denied.
+    #[test]
+    fn list_dir_names_only_what_the_grant_matches() {
+        let root = scratch("list");
+        std::fs::create_dir_all(root.join("home/.ssh/config.d")).unwrap();
+        for n in ["a.conf", "b.conf", "notes.txt"] {
+            std::fs::write(root.join("home/.ssh/config.d").join(n), "x").unwrap();
+        }
+        std::fs::write(root.join("home/.ssh/id_ed25519"), "k").unwrap();
+        let b = broker_in(&root, &["fs.read:~/.ssh/config.d/*.conf,~/.ssh/config"]);
+        assert_eq!(
+            b.fs_list("~/.ssh/config.d"),
+            Ok(vec!["a.conf".into(), "b.conf".into()])
+        );
+        // The directory of `~/.ssh/config`: only that name, never the key.
+        std::fs::write(root.join("home/.ssh/config"), "c").unwrap();
+        assert_eq!(b.fs_list("~/.ssh"), Ok(vec!["config".into()]));
+        assert!(matches!(b.fs_list("~"), Err(WitError::Denied(_))));
+        assert!(matches!(b.fs_list("/etc"), Err(WitError::Denied(_))));
+        assert!(matches!(
+            b.fs_list("~/.ssh/config.d/../.."),
+            Err(WitError::Denied(_))
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `fs.replace-if` writes only over the expected contents; a missing
+    /// parent that is exactly a grant's directory is created, nothing else.
+    #[test]
+    fn replace_if_and_parent_creation() {
+        let root = scratch("cas");
+        let b = broker_in(
+            &root,
+            &["fs.write:~/.ssh/config,~/.ssh/config.d/managed.conf,~/.ssh/a/*/x"],
+        );
+        let hex = |s: &[u8]| -> String {
+            use sha2::Digest as _;
+            sha2::Sha256::digest(s)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        };
+        // Must not exist yet: created.
+        assert_eq!(b.fs_replace_if("~/.ssh/config", b"one", ""), Ok(true));
+        // Wrong expectation: nothing written.
+        assert_eq!(
+            b.fs_replace_if("~/.ssh/config", b"two", &hex(b"zero")),
+            Ok(false)
+        );
+        assert_eq!(b.fs_replace_if("~/.ssh/config", b"two", ""), Ok(false));
+        assert_eq!(
+            std::fs::read(root.join("home/.ssh/config")).unwrap(),
+            b"one"
+        );
+        assert_eq!(
+            b.fs_replace_if("~/.ssh/config", b"two", &hex(b"one")),
+            Ok(true)
+        );
+        assert_eq!(
+            std::fs::read(root.join("home/.ssh/config")).unwrap(),
+            b"two"
+        );
+        assert!(matches!(
+            b.fs_replace_if("~/.ssh/config", b"x", "ABC"),
+            Err(WitError::Invalid(_))
+        ));
+        // The managed file's directory is created (0700), once.
+        assert_eq!(b.fs_replace("~/.ssh/config.d/managed.conf", b"m"), Ok(()));
+        let made = root.join("home/.ssh/config.d");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&made).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+        // A directory with a wildcard, or two levels, is never created.
+        assert!(b.fs_replace("~/.ssh/a/b/x", b"m").is_err());
+        assert!(!root.join("home/.ssh/a").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn checked_paths_get_the_home_directory() {

@@ -18,6 +18,12 @@ pub mod names {
     pub const FS_REPLACE: &str = "fs.replace";
     /// `process.run`.
     pub const PROCESS_RUN: &str = "process.run";
+    /// `fs.list-dir` (added in the final Phase 4 integration).
+    pub const FS_LIST_DIR: &str = "fs.list-dir";
+    /// `fs.replace-if` (added in the final Phase 4 integration).
+    pub const FS_REPLACE_IF: &str = "fs.replace-if";
+    /// `process.has-askpass` (added in the final Phase 4 integration).
+    pub const PROCESS_HAS_ASKPASS: &str = "process.has-askpass";
     /// `guest.activate`.
     pub const GUEST_ACTIVATE: &str = "guest.activate";
     /// `guest.deactivate`.
@@ -339,6 +345,16 @@ pub type FsStatResult = Result<(u64, u64, bool), WitError>;
 pub type FsReplaceArgs = (String, Bytes);
 /// Result of `fs.replace`.
 pub type FsReplaceResult = Result<(), WitError>;
+/// Arguments of `fs.list-dir`.
+pub type FsListArgs = (String,);
+/// Result of `fs.list-dir`: the names, sorted.
+pub type FsListResult = Result<Vec<String>, WitError>;
+/// Arguments of `fs.replace-if`: path, contents, expected SHA-256 of the
+/// current file (64 lower-case hex digits; empty: the file must not exist).
+pub type FsReplaceIfArgs = (String, Bytes, String);
+/// Result of `fs.replace-if`: `false` when the file was not as expected
+/// (nothing written).
+pub type FsReplaceIfResult = Result<bool, WitError>;
 /// Arguments of `process.run`.
 pub type ProcessRunArgs = (Command,);
 /// Result of `process.run`.

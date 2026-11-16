@@ -86,6 +86,57 @@ func (f FSClient) Replace(path string, contents []byte) error {
 	return unitResult(d)
 }
 
+// ListDir returns the names in a directory that match the last component of
+// an fs.read glob whose directory it is, sorted (at most 4096).
+// Capability: fs.read:<dir>/<pattern>.
+func (f FSClient) ListDir(path string) ([]string, error) {
+	var e Encoder
+	e.String(path)
+	d, _, err := f.c.call(NameFSListDir, &e)
+	if err != nil {
+		return nil, err
+	}
+	ok, err := d.Result()
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errResult(d)
+	}
+	names, err := d.Strings()
+	if err != nil {
+		return nil, err
+	}
+	return names, d.Finish()
+}
+
+// ReplaceIf replaces a file only when its current contents have the
+// SHA-256 expectedSHA256 (64 lower-case hex digits; "" = it must not exist).
+// It returns false, writing nothing, when they differ.
+// Capability: fs.write:<glob>.
+func (f FSClient) ReplaceIf(path string, contents []byte, expectedSHA256 string) (bool, error) {
+	var e Encoder
+	e.String(path)
+	e.ByteList(contents)
+	e.String(expectedSHA256)
+	d, _, err := f.c.call(NameFSReplaceIf, &e)
+	if err != nil {
+		return false, err
+	}
+	ok, err := d.Result()
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return false, errResult(d)
+	}
+	b, err := d.Bool()
+	if err != nil {
+		return false, err
+	}
+	return b, d.Finish()
+}
+
 // ProcessClient runs programs through the host (process in service.wit).
 type ProcessClient struct{ c *Conn }
 
@@ -110,6 +161,21 @@ func (p ProcessClient) Run(cmd Command) (Output, error) {
 		return Output{}, err
 	}
 	return o, d.Finish()
+}
+
+// HasAskpass reports whether programs this plugin runs can ask the user
+// for a passphrase through the host's prompt (capability: none).
+func (p ProcessClient) HasAskpass() (bool, error) {
+	var e Encoder
+	d, _, err := p.c.call(NameProcessAskpass, &e)
+	if err != nil {
+		return false, err
+	}
+	b, err := d.Bool()
+	if err != nil {
+		return false, err
+	}
+	return b, d.Finish()
 }
 
 // Log writes a line to the plugin's log (log.write; capability: none).

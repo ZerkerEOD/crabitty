@@ -80,6 +80,21 @@ impl FsPolicy {
         create: bool,
         capability: &str,
     ) -> Result<PathBuf, WitError> {
+        self.resolve_making(raw, globs, create, false, capability)
+    }
+
+    /// [`Self::resolve`]; with `make_parent`, a missing parent directory is
+    /// created (mode 0700) when it is exactly the directory of one of the
+    /// `globs` (no wildcard in it), outside the protected directories, and
+    /// its own parent exists. One level only.
+    pub fn resolve_making(
+        &self,
+        raw: &str,
+        globs: &[String],
+        create: bool,
+        make_parent: bool,
+        capability: &str,
+    ) -> Result<PathBuf, WitError> {
         let lexical = expand(raw, &self.home)?;
         let denied = || WitError::Denied(capability.to_owned());
         if !globs.iter().any(|g| glob_matches(g, &lexical, &self.home)) {
@@ -97,9 +112,32 @@ impl FsPolicy {
                 let parent = lexical
                     .parent()
                     .ok_or_else(|| WitError::Invalid("no parent directory".into()))?;
-                std::fs::canonicalize(parent)
-                    .map_err(|e| io_error(&e))?
-                    .join(name)
+                match std::fs::canonicalize(parent) {
+                    Ok(p) => p.join(name),
+                    Err(e)
+                        if make_parent
+                            && e.kind() == io::ErrorKind::NotFound
+                            && self.may_make(parent, globs) =>
+                    {
+                        let grand = parent
+                            .parent()
+                            .ok_or_else(|| WitError::Invalid("no parent directory".into()))?;
+                        let dir_name = parent
+                            .file_name()
+                            .ok_or_else(|| WitError::Invalid("no parent directory".into()))?;
+                        let made = std::fs::canonicalize(grand)
+                            .map_err(|e| io_error(&e))?
+                            .join(dir_name);
+                        if self.is_protected(&made) {
+                            return Err(denied());
+                        }
+                        make_dir(&made).map_err(|e| io_error(&e))?;
+                        std::fs::canonicalize(&made)
+                            .map_err(|e| io_error(&e))?
+                            .join(name)
+                    }
+                    Err(e) => return Err(io_error(&e)),
+                }
             }
             Err(e) => return Err(io_error(&e)),
         };
@@ -112,6 +150,106 @@ impl FsPolicy {
         }
         Ok(canonical)
     }
+
+    /// Whether `dir` (lexical, absolute) is exactly the directory of one of
+    /// `globs`, with no wildcard in it, and not protected.
+    fn may_make(&self, dir: &Path, globs: &[String]) -> bool {
+        !self.is_protected(dir)
+            && globs.iter().any(|g| {
+                expand(g, &self.home).ok().is_some_and(|g| {
+                    g.parent().is_some_and(|gp| {
+                        !gp.to_string_lossy().contains('*') && normalise(gp) == normalise(dir)
+                    })
+                })
+            })
+    }
+
+    /// The names in directory `raw` that match the last component of a
+    /// glob in `globs` whose directory is `raw` (lexically and after
+    /// canonicalisation), sorted, at most [`MAX_LIST`].
+    pub fn list(
+        &self,
+        raw: &str,
+        globs: &[String],
+        capability: &str,
+    ) -> Result<Vec<String>, WitError> {
+        let denied = || WitError::Denied(capability.to_owned());
+        let lexical = expand(raw, &self.home)?;
+        // (directory glob, name pattern) of every glob.
+        let split: Vec<(String, String)> = globs
+            .iter()
+            .filter_map(|g| {
+                let i = g.rfind(['/', '\\'])?;
+                Some((g[..i].to_owned(), g[i + 1..].to_owned()))
+            })
+            .filter(|(d, n)| !d.is_empty() && !n.is_empty())
+            .collect();
+        let patterns_for = |dir: &Path| -> Vec<&str> {
+            split
+                .iter()
+                .filter(|(d, _)| glob_matches(d, dir, &self.home))
+                .map(|(_, n)| n.as_str())
+                .collect()
+        };
+        if self.is_protected(&lexical) || patterns_for(&lexical).is_empty() {
+            return Err(denied());
+        }
+        let canonical = std::fs::canonicalize(&lexical).map_err(|e| io_error(&e))?;
+        let patterns = patterns_for(&canonical);
+        if self.is_protected(&canonical) || patterns.is_empty() {
+            return Err(denied());
+        }
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(&canonical).map_err(|e| io_error(&e))? {
+            let e = e.map_err(|e| io_error(&e))?;
+            let Some(name) = e.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if patterns.iter().any(|p| wildcard(p, &name)) {
+                out.push(name);
+                if out.len() >= MAX_LIST {
+                    break;
+                }
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+}
+
+/// Most names [`FsPolicy::list`] returns.
+pub const MAX_LIST: usize = 4096;
+
+#[cfg(unix)]
+fn make_dir(p: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    std::fs::DirBuilder::new().mode(0o700).create(p)
+}
+
+#[cfg(not(unix))]
+fn make_dir(p: &Path) -> io::Result<()> {
+    std::fs::DirBuilder::new().create(p)
+}
+
+/// SHA-256 of a checked canonical path's contents, `None` when it does not
+/// exist; at most [`MAX_REPLACE`] bytes are read (a larger file never
+/// matches).
+pub fn sha256_hex(canonical: &Path) -> io::Result<Option<String>> {
+    use std::io::Read as _;
+    let mut f = match open(canonical, OpenMode::Read) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut buf = Vec::new();
+    (&mut f)
+        .take(MAX_REPLACE as u64 + 1)
+        .read_to_end(&mut buf)?;
+    if buf.len() > MAX_REPLACE {
+        return Ok(Some(String::new()));
+    }
+    let d = <sha2::Sha256 as sha2::Digest>::digest(&buf);
+    Ok(Some(d.iter().map(|b| format!("{b:02x}")).collect()))
 }
 
 /// The WIT error for an I/O failure (no paths in the message: the plugin

@@ -22,7 +22,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use hermitty_core::plugins::{PanelContent, PanelModel, PluginRequest, PluginState, UiEvent};
+use hermitty_core::plugins::{
+    PanelContent, PanelModel, PluginBridge, PluginRequest, PluginState, UiEvent,
+};
 use hermitty_plugin_api::TrustLevel;
 use hermitty_plugin_testkit::Testkit;
 
@@ -272,6 +274,84 @@ fn bundled_ssh_manager_lists_edits_and_asks_ssh_through_the_host() {
             .iter()
             .any(|p| short(&p.id) == "added")
     });
+
+    // A passphrase-protected key: the host tells the plugin askpass is
+    // there (`process.has-askpass`), the real ssh-keygen asks through the
+    // host's askpass helper (SSH_ASKPASS_REQUIRE=force, no terminal, no
+    // DISPLAY), the test answers the host-drawn secret prompts, and the
+    // passphrase never passes the plugin.
+    let id = kit.id().to_owned();
+    let form = act_then_panel(
+        &mut kit,
+        |k| {
+            k.run_action("new-key", None);
+        },
+        "key",
+    );
+    assert!(format!("{form:?}").contains("passphrase"), "{form:?}");
+    kit.take_requests();
+    kit.host().ui_event(
+        &id,
+        UiEvent::Submitted {
+            panel: "key".into(),
+            button: "generate".into(),
+            values: [
+                ("type", "ed25519"),
+                ("name", "fixture"),
+                ("comment", "fixture key"),
+                ("passphrase", "true"),
+            ]
+            .map(|(a, b)| (a.to_owned(), b.to_owned()))
+            .to_vec(),
+        },
+    );
+    let pass = "fixture passphrase 1";
+    let mut answered = std::collections::HashSet::new();
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        let reqs = kit.requests();
+        for r in &reqs {
+            if let PluginRequest::TextPrompt {
+                prompt,
+                secret: true,
+                ..
+            } = r
+                && answered.insert(*prompt)
+            {
+                kit.host()
+                    .ui_event(&id, UiEvent::Text(*prompt, pass.into()));
+            }
+        }
+        if reqs
+            .iter()
+            .any(|r| matches!(r, PluginRequest::ShowPanel(m) if m.panel == "report"))
+        {
+            break;
+        }
+        assert!(Instant::now() < end, "no key report; log: {:#?}", kit.log());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    println!("OBSERVED askpass prompts for a new key: {}", answered.len());
+    assert!(!answered.is_empty(), "ssh-keygen asked through askpass");
+    let key = f.path("home/.ssh/id_ed25519_fixture");
+    assert!(key.is_file());
+    let derive = |p: &str| {
+        std::process::Command::new("/usr/bin/ssh-keygen")
+            .args(["-y", "-P", p, "-f"])
+            .arg(&key)
+            .env_clear()
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(!derive(""), "the key is encrypted");
+    assert!(derive(pass), "with the passphrase given through askpass");
+    assert!(
+        !kit.log().iter().any(|l| l.contains(pass)),
+        "the passphrase is never logged"
+    );
 
     // Every brokered operation is in the capability log; the private key
     // was never named.

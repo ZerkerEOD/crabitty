@@ -225,6 +225,9 @@ declaration. The host's encoder is `plugin-host::service_calls`; `events.kinds` 
 | `fs.stat` | plugin | `path: string` | `result<tuple<u64, u64, bool>, error>` |
 | `fs.replace` | plugin | `path: string`, `contents: list<u8>` | `result<_, error>` |
 | `process.run` | plugin | `command: command` | `result<output, error>` |
+| `fs.list-dir` | plugin | `path: string` | `result<list<string>, error>` (added in the final Phase 4 integration) |
+| `fs.replace-if` | plugin | `path: string`, `contents: list<u8>`, `expected-sha256: string` | `result<bool, error>` (same) |
+| `process.has-askpass` | plugin | (none) | `bool` (same) |
 | `guest.activate` | host | `info: activation` | `result<_, string>` |
 | `guest.deactivate` | host | (none) | (none) |
 | `guest.run-action` | host | `id: string`, `argument: option<string>`, `context: action-context` | `result<_, string>` |

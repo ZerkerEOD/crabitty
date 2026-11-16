@@ -64,6 +64,33 @@ replace: func(path: string, contents: list<u8>) -> result<_, error>;
 ```
 
 Atomically replaces a file with `contents` (at most 16 MiB; temporary
-file in the same directory, fsync, rename).
-Capability: `fs.write:<glob>`.
+file in the same directory, fsync, rename). A missing parent directory
+is created (mode 0700) when it is exactly the directory of a granted
+glob and its own parent exists. Capability: `fs.write:<glob>`.
+
+### `list-dir`
+
+```wit
+list-dir: func(path: string) -> result<list<string>, error>;
+```
+
+The names in a directory, sorted (at most 4096; no `.` or `..`).
+Only names matching the last component of an `fs.read` glob whose
+directory is `path` are listed, so a plugin learns only names it may
+read. Symbolic links are not followed in `path`.
+Capability: `fs.read:<dir>/<pattern>`.
+
+### `replace-if`
+
+```wit
+replace-if: func(path: string, contents: list<u8>, expected-sha256: string) -> result<bool, error>;
+```
+
+`replace`, but only when the file's current contents have the SHA-256
+`expected-sha256` (64 lower-case hex digits; empty: the file must not
+exist). Returns false, writing nothing, when they differ. The check and
+the rename happen in the host back to back (not atomic against another
+writer between them, a window of microseconds instead of the plugin's
+read-plan-write). Capability: `fs.write:<glob>` (and `fs.read` is not
+needed: the host reads the file only to hash it).
 

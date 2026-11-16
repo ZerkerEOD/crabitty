@@ -88,8 +88,21 @@ pub trait HostApi {
     fn stat(&mut self, path: &str) -> Result<Stat, HostError>;
     /// `fs.replace`: atomic replace (or create) of a granted file.
     fn replace(&mut self, path: &str, contents: &[u8]) -> Result<(), HostError>;
-    /// Names in a granted directory. Not served by the host yet: the RPC
-    /// implementation asks for `fs.list` and reports `unsupported`.
+    /// `fs.replace-if`: replaces only when the file's SHA-256 is
+    /// `expected` (lower-case hex; empty: it must not exist); `Ok(false)`
+    /// when it differs. The default (fakes, hosts without the function)
+    /// replaces unconditionally.
+    fn replace_if(
+        &mut self,
+        path: &str,
+        contents: &[u8],
+        expected: &str,
+    ) -> Result<bool, HostError> {
+        let _ = expected;
+        self.replace(path, contents).map(|()| true)
+    }
+    /// Names in a granted directory (`fs.list-dir`: names matching an
+    /// `fs.read` glob of that directory).
     fn list_dir(&mut self, path: &str) -> Result<Vec<String>, HostError>;
     /// `process.run`.
     fn run(&mut self, cmd: &Command) -> Result<Output, HostError>;
@@ -183,16 +196,38 @@ impl HostApi for RpcHost<'_> {
             .map_err(HostError::Wit)
     }
 
-    fn list_dir(&mut self, path: &str) -> Result<Vec<String>, HostError> {
-        // Not in the host yet (spec 12.1 amendment: the smallest change is
-        // an `fs.list` beside `fs.stat`, same grant rules, names only).
-        call_result::<_, Vec<String>>(self, "fs.list", (path.to_owned(),).to_bytes()).map_err(|e| {
-            if e.is_unsupported() {
-                HostError::Wit(WitError::Unsupported("directory listing".into()))
-            } else {
-                e
+    fn replace_if(
+        &mut self,
+        path: &str,
+        contents: &[u8],
+        expected: &str,
+    ) -> Result<bool, HostError> {
+        let args = (
+            path.to_owned(),
+            Bytes(contents.to_vec()),
+            expected.to_owned(),
+        )
+            .to_bytes();
+        match call_result::<_, bool>(self, "fs.replace-if", args) {
+            // A host without the function: the plugin's own re-read was
+            // the check.
+            Err(HostError::Failed(m)) if m.contains("unknown function") => {
+                self.replace(path, contents).map(|()| true)
             }
-        })
+            other => other,
+        }
+    }
+
+    fn list_dir(&mut self, path: &str) -> Result<Vec<String>, HostError> {
+        call_result::<_, Vec<String>>(self, "fs.list-dir", (path.to_owned(),).to_bytes()).map_err(
+            |e| {
+                if e.is_unsupported() {
+                    HostError::Wit(WitError::Unsupported("directory listing".into()))
+                } else {
+                    e
+                }
+            },
+        )
     }
 
     fn run(&mut self, cmd: &Command) -> Result<Output, HostError> {
