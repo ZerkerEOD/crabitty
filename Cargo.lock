@@ -1110,7 +1110,9 @@ version = "0.0.0"
 dependencies = [
  "hermitty-brand",
  "postcard",
+ "rustix",
  "serde",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
