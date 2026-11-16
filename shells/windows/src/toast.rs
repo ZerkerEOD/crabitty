@@ -110,6 +110,50 @@ pub(crate) fn toast_xml(n: &DesktopNotification) -> String {
     xml
 }
 
+/// How a toast is delivered for the notification's urgency (OSC 99 `u`,
+/// the same 0 low / 1 normal / 2 critical scale as the freedesktop hint).
+///
+/// The toast schema has no urgency attribute, so the mapping uses the two
+/// properties of `ToastNotification` that change delivery:
+/// - low: `SuppressPopup = true` (`IToastNotification2`): no banner, the
+///   toast goes straight to the notification centre, as a low-urgency
+///   freedesktop notification does on most desktops;
+/// - critical: `Priority = High` (`ToastNotificationPriority`,
+///   `IToastNotification4`): shown ahead of default-priority toasts;
+/// - normal or unset: neither.
+///
+/// Not used: the schema's `scenario="urgent"` ("important notifications")
+/// exists only on recent Windows 11 builds and needs the user to allow it
+/// per application, and `scenario="alarm"`/`"reminder"` keep the toast on
+/// screen until dismissed, which a program-controlled urgency must not be
+/// able to force. Sources: the property names and interfaces as the
+/// `windows` crate 0.62.2 binds them; their meaning per the Microsoft
+/// Learn reference pages of `ToastNotification.SuppressPopup` and
+/// `ToastNotification.Priority` (not re-read for this change; unverified
+/// on a real desktop, owner checklist).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Delivery {
+    /// Set `SuppressPopup`.
+    pub(crate) quiet: bool,
+    /// Set `Priority = High`.
+    pub(crate) high_priority: bool,
+}
+
+/// The [`Delivery`] for an urgency; out-of-range values count as normal.
+pub(crate) fn delivery(urgency: Option<u8>) -> Delivery {
+    match urgency {
+        Some(0) => Delivery {
+            quiet: true,
+            high_priority: false,
+        },
+        Some(2) => Delivery {
+            quiet: false,
+            high_priority: true,
+        },
+        _ => Delivery::default(),
+    }
+}
+
 /// How many shown toasts are remembered (their tags, and the objects whose
 /// `Activated` handlers must stay alive).
 pub(crate) const REMEMBERED: usize = 32;
@@ -144,6 +188,27 @@ impl Tags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn urgency_maps_to_delivery() {
+        assert_eq!(
+            delivery(Some(0)),
+            Delivery {
+                quiet: true,
+                high_priority: false
+            }
+        );
+        assert_eq!(delivery(Some(1)), Delivery::default());
+        assert_eq!(delivery(None), Delivery::default());
+        assert_eq!(
+            delivery(Some(2)),
+            Delivery {
+                quiet: false,
+                high_priority: true
+            }
+        );
+        assert_eq!(delivery(Some(9)), Delivery::default());
+    }
     use hermitty_core::layout::{PaneId, TabId, WindowId};
 
     fn n(id: u64, title: &str, body: &str, replaces: Option<u64>) -> DesktopNotification {

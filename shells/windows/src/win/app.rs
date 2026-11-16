@@ -541,6 +541,7 @@ impl App {
                     &toast::toast_xml(n),
                     &tag,
                     toast::GROUP,
+                    toast::delivery(n.urgency),
                     Arc::new(move |args: String| {
                         if let Some(id) = toast::parse_launch_arg(&args)
                             && let Ok(mut q) = clicks.lock()
