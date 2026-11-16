@@ -745,6 +745,7 @@ impl FsInstaller {
             return Err(e.into());
         }
         sync_dir(&self.layout.plugin_dir(&id));
+        let _ = std::fs::remove_dir(self.layout.staging_dir());
         self.fail(Failpoint::AfterRename)?;
 
         let sha_hex = hex(&staged.archive_sha256);
@@ -827,6 +828,7 @@ impl FsInstaller {
         {
             remove_tree(&self.layout.plugin_dir(id).join(prev))?;
         }
+        self.gc_archive_cache(&installed);
         self.clear_pending()?;
         self.bump_generation()?;
         // AOT compile (spec 4.3). Call site for WP-HOST's `compile`: the
@@ -962,13 +964,29 @@ impl FsInstaller {
                         }
                     }
                 }
+                // Fails (and stays) when the plugin's storage is there.
+                let _ = std::fs::remove_dir(e.path());
             }
         }
+        self.gc_archive_cache(&installed);
         let mut g = read_grants(&self.layout.grants_file()).map_err(io_other)?;
         if self.sanitize(&mut g)? > 0 {
             self.write_grants(&g)?;
         }
         Ok(())
+    }
+
+    /// Removes cached archives of versions that are not installed.
+    fn gc_archive_cache(&self, installed: &InstalledFile) {
+        if let Ok(rd) = std::fs::read_dir(self.layout.archive_cache_dir()) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let sha = name.split('.').next().unwrap_or("");
+                if !installed.plugin.iter().any(|r| r.archive_sha256 == sha) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
     }
 
     // ----- development directories -----
