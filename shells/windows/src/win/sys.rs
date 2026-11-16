@@ -325,6 +325,58 @@ pub(crate) fn peek_key_message(hwnd: HWND) -> Option<(u32, usize, isize, u32)> {
         .then_some((msg.message, msg.wParam.0, msg.lParam.0, msg.time))
 }
 
+/// `TranslateMessage` for one keystroke message being handled (Alt+Numpad
+/// character entry; see `keys::AltNumpad`). The character message it
+/// generates is posted to this thread's queue and arrives after the
+/// current message.
+pub(crate) fn translate(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
+    let m = MSG {
+        hwnd,
+        message: msg,
+        wParam: wparam,
+        lParam: lparam,
+        time: message_time(),
+        ..MSG::default()
+    };
+    // SAFETY: `m` is a fully initialised MSG for a keystroke message of
+    // our window; TranslateMessage only reads it.
+    let _ = unsafe { TranslateMessage(&m) };
+}
+
+/// Opens the window menu as Alt+Space does (`WM_SYSCOMMAND` with
+/// `SC_KEYMENU` and the space character; Microsoft Learn, "WM_SYSCOMMAND":
+/// "If the wParam is SC_KEYMENU, lParam contains the character code of
+/// the key that is used with the ALT key to display the popup menu").
+/// Posted, so it runs after the current message.
+pub(crate) fn post_window_menu(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{SC_KEYMENU, WM_SYSCOMMAND};
+    // SAFETY: PostMessageW validates the handle and copies the scalars.
+    let _ = unsafe {
+        PostMessageW(
+            Some(hwnd),
+            WM_SYSCOMMAND,
+            WPARAM(SC_KEYMENU as usize),
+            LPARAM(isize::from(b' ')),
+        )
+    };
+}
+
+/// `QueryPerformanceCounter` in nanoseconds: the trace clock on Windows
+/// (`hermitty_core::trace` module docs). 0 if the counter is unavailable
+/// (it never is on Windows XP and later, Microsoft Learn).
+pub(crate) fn qpc_ns() -> u64 {
+    use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+    let (mut count, mut freq) = (0i64, 0i64);
+    // SAFETY: valid out-pointers to i64.
+    let ok = unsafe {
+        QueryPerformanceCounter(&mut count).is_ok() && QueryPerformanceFrequency(&mut freq).is_ok()
+    };
+    if !ok || freq <= 0 || count < 0 {
+        return 0;
+    }
+    crate::geometry::ticks_to_ns(count.unsigned_abs(), freq.unsigned_abs())
+}
+
 /// `GetMessageTime` as the unsigned millisecond tick it is.
 pub(crate) fn message_time() -> u32 {
     // SAFETY: no arguments.
@@ -630,14 +682,27 @@ pub(crate) fn dwm_title_colors(hwnd: HWND, dark: bool, caption: u32, text: u32) 
     ]
 }
 
+/// `OpenClipboard` with the bounded retry of [`crate::clipboard::retry`]
+/// (another process may hold the clipboard for a moment). The caller must
+/// call `CloseClipboard` after a success.
+fn open_clipboard(hwnd: HWND) -> bool {
+    crate::clipboard::retry(
+        crate::clipboard::OPEN_ATTEMPTS,
+        || std::thread::sleep(crate::clipboard::OPEN_PAUSE),
+        // SAFETY: OpenClipboard associates the clipboard with our live
+        // window; on success the caller closes it.
+        || unsafe { OpenClipboard(Some(hwnd)) }.ok(),
+    )
+    .is_some()
+}
+
 /// Puts NUL-terminated UTF-16 text on the clipboard.
 pub(crate) fn clipboard_set(hwnd: HWND, text: &[u16]) -> bool {
     if text.last() != Some(&0) {
         return false;
     }
-    // SAFETY: OpenClipboard associates the clipboard with our live window;
-    // it is closed on every path below.
-    if unsafe { OpenClipboard(Some(hwnd)) }.is_err() {
+    // Closed on every path below.
+    if !open_clipboard(hwnd) {
         return false;
     }
     let ok = (|| {
@@ -682,8 +747,10 @@ pub(crate) fn clipboard_set(hwnd: HWND, text: &[u16]) -> bool {
 pub(crate) fn clipboard_get(hwnd: HWND) -> Option<Vec<u16>> {
     // SAFETY: scalar argument.
     unsafe { IsClipboardFormatAvailable(u32::from(CF_UNICODETEXT.0)) }.ok()?;
-    // SAFETY: as in `clipboard_set`; closed on every path below.
-    unsafe { OpenClipboard(Some(hwnd)) }.ok()?;
+    // Closed on every path below.
+    if !open_clipboard(hwnd) {
+        return None;
+    }
     let out = (|| {
         // SAFETY: the clipboard is open; the handle stays owned by the
         // clipboard and is valid until CloseClipboard.

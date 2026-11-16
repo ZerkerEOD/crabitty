@@ -19,8 +19,11 @@
 //!    started from Explorer; spec 10.2, owner checklist W-1), set through
 //!    the linker so `main.rs` stays platform-neutral:
 //!    `/SUBSYSTEM:WINDOWS` with the console entry point `mainCRTStartup`
-//!    (Rust's `main` is unchanged). `--version` and `--help` then need
-//!    `AttachConsole(ATTACH_PARENT_PROCESS)` in `main` (WP-W report).
+//!    (Rust's `main` is unchanged). `--version`, `--help` and argument
+//!    errors then go through `AttachConsole(ATTACH_PARENT_PROCESS)`:
+//!    `main` calls `hermitty_shell_windows::attach_parent_console` first.
+//!    Debug builds keep the console subsystem (and so a console window
+//!    when started from Explorer); the owner's checklist uses release.
 //!
 //! On a non-Windows host (`just check-windows`) the resource compiler may
 //! be missing; the manifest is then skipped with a warning, since nothing
