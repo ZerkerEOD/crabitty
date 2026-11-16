@@ -66,6 +66,9 @@ pub struct Stats {
     pub hyperlinks_rejected: u64,
     /// Code points dropped from over-long grapheme clusters.
     pub graphemes_truncated: u64,
+    /// [`Terminal::advance`](crate::Terminal::advance) calls refused by a
+    /// display-mode terminal (release builds; remote-sessions spec 6.5).
+    pub display_advance_refused: u64,
 }
 
 /// One of the 94- or 96-character sets a G-set can designate.

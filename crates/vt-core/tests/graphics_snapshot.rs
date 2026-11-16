@@ -128,15 +128,28 @@ fn version_four_states_still_restore() {
     let t = Terminal::new(config());
     let mut s = save(&t);
     s.version = 4;
-    s.conformance_rev = CONFORMANCE_REV - 1;
-    assert!(Terminal::restore_state(&s, config()).is_ok());
-    s.conformance_rev = CONFORMANCE_REV - 2;
+    // Revisions 7 (Phase 3), 8 (images) and 9 (fixed charges).
+    for rev in [CONFORMANCE_REV - 2, CONFORMANCE_REV - 1, CONFORMANCE_REV] {
+        s.conformance_rev = rev;
+        assert!(Terminal::restore_state(&s, config()).is_ok(), "rev {rev}");
+    }
+    s.conformance_rev = CONFORMANCE_REV - 3;
     assert!(matches!(
         Terminal::restore_state(&s, config()),
         Err(RestoreError::ConformanceRev(_))
     ));
-    // Version 5 needs the current revision.
+    // Version 5 restores from revisions 8 and 9.
     let mut s = save(&t);
+    s.version = 5;
+    for rev in [CONFORMANCE_REV - 1, CONFORMANCE_REV] {
+        s.conformance_rev = rev;
+        assert!(Terminal::restore_state(&s, config()).is_ok(), "rev {rev}");
+    }
+    s.conformance_rev = CONFORMANCE_REV - 2;
+    assert!(Terminal::restore_state(&s, config()).is_err());
+    // Version 6 needs the current revision.
+    let mut s = save(&t);
+    assert_eq!(s.version, 6);
     s.conformance_rev = CONFORMANCE_REV - 1;
     assert!(Terminal::restore_state(&s, config()).is_err());
     // A version 4 state cannot carry images.

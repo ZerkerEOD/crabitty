@@ -299,8 +299,8 @@ impl TermState {
         if cmd.number != 0 {
             id = self.graphics.free_id();
         }
-        let decoded = u64::from(w) * u64::from(h) * 4;
-        let cost = decoded + bytes.len() as u64;
+        // Fixed for the image's life (remote-sessions spec 6.5).
+        let cost = Image::charge_for(w, h, bytes.len() as u64);
         let rows = self.rows();
         let slot = self.screen_slot();
         if !self.graphics.make_room(cost, &limits, slot, rows) {
@@ -326,6 +326,7 @@ impl TermState {
                 },
                 last_use: self.graphics.tick,
                 deferred: None,
+                charge: cost,
             },
         );
         self.graphics.generation += 1;
