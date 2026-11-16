@@ -20,6 +20,10 @@ toml.workspace = true
 # The hostile-manifest run's accept-vector digest, compared with the Go
 # service's port of the same run (already in the graph through the host).
 sha2 = "0.11.1"
+# The API stability check (tests/wit_stability.rs, spec 6.10): parses the
+# live and frozen WIT packages. Apache-2.0 WITH LLVM-exception OR Apache-2.0
+# OR MIT; already in the graph through the SDK's wit-bindgen.
+wit-parser = { version = "0.262.0", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

@@ -69,6 +69,7 @@ jobs:
           cargo test --manifest-path crates/vt-core/fuzz/harness/Cargo.toml
           cargo test -p hermitty-plugin-package --test archive_hostile -- fuzz_corpus_replays
           cargo test -p hermitty-plugin-rpc --test wire_mutation -- fuzz_seeds_and_regressions_replay
+          cargo test -p hermitty-plugin-api --test manifest_fuzz_replay -- fuzz_seeds_and_regressions_replay
       # ADR 0101 as amended by ADR 0127: the rig never enters a product crate;
       # the oracle's wasmtime (50.x) only in the rig; the plugin runtime
       # (48.x LTS) only in the plugin host and what links it, never in the

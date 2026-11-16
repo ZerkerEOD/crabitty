@@ -1,0 +1,88 @@
+package hermitty:plugin@1.0.0-draft.1;
+
+/// What every plugin exports. All calls are synchronous (ADR 0103: WIT v1 has
+/// no `async`, `stream` or `future`) and bounded by the host's per-call
+/// deadline (spec 4.6). SDKs provide default bodies for every function.
+interface guest {
+    use types.{pane-id, window-id};
+    use events.{event};
+    use ui.{ui-event};
+
+    /// Why the plugin is being activated.
+    record activation {
+        /// The activation event, as written in the manifest (`onCommand:<id>`,
+        /// `onStartupFinished`, ...).
+        reason: string,
+        /// The host's API version (`1.0.0-draft.1`).
+        api-version: string,
+        /// The host's application version.
+        host-version: string,
+        /// The capabilities granted for this activation (manifest strings).
+        granted: list<string>,
+        /// State saved by `save-state` before a developer-mode reload.
+        restored-state: option<list<u8>>,
+    }
+
+    /// Called once per instance before any other export. An error deactivates
+    /// the plugin and is shown on its details page.
+    activate: func(info: activation) -> result<_, string>;
+
+    /// Called before the instance is dropped (disable, uninstall, update,
+    /// shutdown, idle unload). Bounded by the same deadline; never relied on.
+    deactivate: func();
+
+    /// Where an action was invoked from.
+    record action-context {
+        window: option<window-id>,
+        pane: option<pane-id>,
+    }
+
+    /// Runs one of the plugin's declared actions. Capability: none (the user
+    /// ran it).
+    run-action: func(id: string, argument: option<string>, context: action-context) -> result<_, string>;
+
+    /// Delivers subscribed events, oldest first.
+    on-events: func(batch: list<event>);
+
+    /// A timer fired.
+    on-timer: func(id: u64);
+
+    /// The user answered a prompt or used a panel.
+    on-ui: func(event: ui-event);
+
+    /// Developer mode only: state to hand to the next instance after a reload
+    /// (at most 1 MiB). `none` when there is nothing to keep.
+    save-state: func() -> option<list<u8>>;
+}
+
+/// A component-tier plugin: a WebAssembly component run in the host process
+/// (spec 4). It may also import WASI 0.2 interfaces; the host supplies them
+/// with nothing granted (no preopened directories, no environment, no
+/// sockets; clocks and random only; stdout and stderr go to the plugin log).
+world plugin {
+    import types;
+    import log;
+    import terminal;
+    import profiles;
+    import events;
+    import ui;
+    import palette;
+    import storage;
+    import files;
+    import secrets;
+    import net;
+    import clipboard;
+    import timers;
+    import settings;
+
+    export guest;
+}
+
+/// A service-tier plugin: a native process in an OS sandbox, speaking these
+/// interfaces over the RPC channel of ADR 0114 (spec 8). It sees everything a
+/// component sees plus brokered files and processes.
+world service {
+    include plugin;
+    import fs;
+    import process;
+}

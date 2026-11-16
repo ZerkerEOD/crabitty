@@ -1,0 +1,64 @@
+manifest = 1
+id = "dev.example.notes"
+name = "Notes"
+version = "0.1.0"
+api = "1.0.0-draft.1"
+kind = "component"
+description = "Short notes in a list panel: add with a form, copy to the clipboard, a count in the status bar and an optional reminder."
+publisher = "Example"
+license = "Apache-2.0"
+priority = "idle"
+activation = ["onStartupFinished"]
+capabilities = ["ui.notify", "ui.status", "ui.panel", "clipboard.write"]
+
+[entry]
+component = "notes_plugin.wasm"
+
+[[actions]]
+name = "add"
+title = "Notes: Add"
+argument = "optional"
+keys = ["ctrl+alt+n"]
+
+[[actions]]
+name = "list"
+title = "Notes: Show"
+
+[[actions]]
+name = "copy"
+title = "Notes: Copy"
+argument = "required"
+palette = false
+
+[[actions]]
+name = "clear"
+title = "Notes: Delete All"
+
+[[status]]
+id = "count"
+title = "Notes"
+
+[[panels]]
+id = "notes"
+title = "Notes"
+
+[[panels]]
+id = "add"
+title = "Add a Note"
+
+[[settings]]
+key = "reminder_minutes"
+type = "integer"
+default = "0"
+min = 0
+max = 1440
+title = "Reminder"
+description = "Minutes between reminders while notes exist (0: never)."
+
+[[settings]]
+key = "max_notes"
+type = "integer"
+default = "100"
+min = 1
+max = 1000
+title = "Maximum notes"

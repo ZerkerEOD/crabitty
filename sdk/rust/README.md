@@ -1,0 +1,22 @@
+# Rust plugin SDK (`hermitty-plugin-sdk`)
+
+Component plugins in Rust: `wit-bindgen` 0.63 bindings generated at build time from
+`crates/plugin-api/wit` (no copy of the WIT; a change there is picked up by the next build), a
+`Plugin` trait with a default for every export, `export!`, one module per host interface with the
+SDK's `Error` type and builders for UI elements.
+
+- Install the target: `rustup target add wasm32-wasip2`.
+- Start from `template/` (manifest plus 25 lines). `just plugin-template` builds and checks it.
+- Build: `cargo build --release --target wasm32-wasip2`.
+- Try: `hermitty +plugin dev DIR` (with `plugins.developer_mode = true`).
+- Test with the test kit (`crates/plugin-testkit`, `docs/plugins/testing.md`).
+- Package and sign: `hermitty-plugin pack DIR OUT`, `hermitty-plugin sign OUT --key KEY`.
+
+| Directory | What |
+|---|---|
+| `src/` | the SDK |
+| `template/` | hello-world plugin (one action, one notification) |
+| `examples/notes/` | storage, status item, list and form panels, clipboard, timers, settings, palette entries |
+| `conformance/` | the Rust half of the WIT conformance plugins (`crates/plugin-testkit/fixtures/build-sdk.sh` rebuilds it) |
+
+Author documentation: `docs/plugins/getting-started-rust.md` and the rest of `docs/plugins/`.

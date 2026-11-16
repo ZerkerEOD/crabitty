@@ -51,6 +51,8 @@ use hermitty_plugin_host::{HostOptions, HostServices, PluginHost};
 use hermitty_plugin_package::grants::{Grant, GrantHow, Grants};
 use hermitty_plugin_package::store::Layout;
 
+pub mod author;
+
 /// The directory of the committed fixture components.
 pub fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures")

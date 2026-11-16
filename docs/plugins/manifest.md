@@ -1,0 +1,169 @@
+# The manifest: `plugin.toml`
+
+Every package has a `plugin.toml` at its root. It is TOML; **unknown keys are errors**; every
+string and list is bounded; the file is at most 64 KiB and nested at most 16 levels. Displayed
+strings (`name`, titles, descriptions) must be plain text: control and bidirectional-formatting
+characters are refused. `hermitty-plugin check DIR` validates a manifest and prints what each
+capability will need at install.
+
+Everything the manifest declares exists before the plugin runs: actions are in the palette, key
+bindings work, menu entries and status items are there, settings have a page. Using any of them
+activates the plugin.
+
+## Example
+
+```toml
+manifest = 1
+id = "dev.example.hosts"
+name = "Hosts"
+version = "1.2.0"
+api = "1.0.0-draft.1"
+kind = "component"
+description = "Lists hosts and connects to them."
+publisher = "Example Ltd"
+license = "Apache-2.0"
+homepage = "https://example.com/hosts"
+priority = "on-demand"
+activation = ["onCommand:show", "onView:hosts"]
+capabilities = ["ui.panel", "ui.status", "terminal.info", "pane.open:ssh"]
+
+[entry]
+component = "hosts.wasm"
+
+[[actions]]
+name = "show"
+title = "Hosts: Show"
+keys = ["ctrl+alt+h"]
+
+[[actions]]
+name = "connect"
+title = "Hosts: Connect"
+argument = "required"
+palette = false
+
+[[menus]]
+location = "tab"
+action = "show"
+title = "Show Hosts"
+
+[[status]]
+id = "count"
+title = "Host count"
+side = "right"
+priority = 10
+
+[[panels]]
+id = "hosts"
+title = "Hosts"
+
+[[settings]]
+key = "group"
+type = "choice"
+default = "\"prod\""
+title = "Group"
+description = "Which group to list."
+choices = ["prod", "stage", "lab"]
+
+[limits]
+memory_mb = 32
+```
+
+## Top-level fields
+
+| Field | Type | Required | Rules |
+|---|---|---|---|
+| `manifest` | integer | yes | `1`. A larger number fails with "needs a newer version". |
+| `id` | string | yes | Reverse DNS: at least 3 dot-separated parts of `[a-z0-9][a-z0-9-]*`, 5 to 64 bytes (`dev.example.hosts`). Use a domain you control. |
+| `name` | string | yes | 1 to 128 characters, plain text. Shown everywhere the plugin is named. |
+| `version` | string | yes | Semantic version (`1.2.0`, `0.1.0-beta.2`). |
+| `api` | string | yes | The plugin API the plugin was built for: `"1.0.0-draft.1"` today (a pre-release matches only itself). After the freeze, `"1.N"` runs on any host `1.M` with `M >= N`. A plugin whose `api` the host does not support stays installed but unavailable ("needs ..."). |
+| `kind` | string | yes | `component` or `service`. |
+| `description` | string | no | Up to 1024 characters. |
+| `publisher`, `license`, `homepage` | string | no | Informational; never fetched. |
+| `priority` | string | no | `on-demand` (default), `idle`, `post-first-frame`. Only matters with `onStartupFinished`: `post-first-frame` activates right after the first frame, `idle` once the window has been idle for half a second. `critical` is reserved for bundled plugins. |
+| `activation` | list of strings | no | When the plugin activates (below). Every declared action implies `onCommand:<name>`. |
+| `capabilities` | list of strings | no | What the plugin may do ([capabilities](capabilities.md)). At most 64. A capability not listed can never be granted. |
+| `depends` | table | no | `{ "dev.example.base" = "^1.2" }`: required plugins and semver ranges. A plugin whose dependency is missing, the wrong version or in a cycle does not load. Dependencies only order loading; plugins cannot call each other. |
+| `load_after` | list of ids | no | Order only: load after these if they are installed. |
+| `[entry]` | table | yes | `component = "x.wasm"` (component tier) or `linux = "bin/x"` and `windows = "bin/x.exe"` (service tier). Relative paths inside the package, without `.`, `..`, hidden, drive or backslash components. |
+| `[limits]` | table | no | `memory_mb`, `call_timeout_ms`: can only lower the user's configured limits (64 MiB and 1000 ms by default). |
+
+### Activation events
+
+| Event | Fires when |
+|---|---|
+| `onStartupFinished` | after start, in the plugin's `priority` band |
+| `onCommand:<action>` | that action runs (palette, key binding, menu entry, status-item click); implied for every declared action |
+| `onView:<panel>` | the user opens that declared panel from a menu |
+| `onUri:<scheme>` | a link with that scheme is opened and nothing built in handles it (reserved: not delivered yet) |
+| `onEvent:commands`, `onEvent:panes`, `onEvent:bell` | the first event of that kind happens |
+
+Prefer `onCommand` (on demand). `onStartupFinished` costs start-up work for every user, every
+session; use it only for plugins whose status item or profiles must be there from the start, and
+then with `priority = "idle"`.
+
+## `[[actions]]` (at most 128)
+
+| Field | Rules |
+|---|---|
+| `name` | `[a-z0-9_-]`, 1 to 32 bytes. The action id is `<plugin-id>.<name>` (`dev.example.hosts.show`); `run-action` receives the `name`. |
+| `title` | Palette title, up to 128 characters. Prefix it with the plugin's name (`Hosts: Show`). |
+| `argument` | `none` (default), `optional`, `required`. Arguments come from key bindings and menu entries (`<name>:<argument>`), status items' `action`, and dynamic palette entries. The host refuses (with a "wrong argument" banner, before calling the plugin) a `required` action run without an argument, for example from its own palette entry, and any argument given to a `none` action. So give `required` actions `palette = false` and reach them through dynamic entries, menus or status items, and declare `optional` or `required` for every action a dynamic palette entry, menu or status item runs with an argument. |
+| `keys` | Up to 4 default chords (`"ctrl+alt+h"`). A chord the user or a built-in already uses is skipped (and listed on the plugin page), never taken. |
+| `palette` | `true` (default): listed in the palette. `false` for actions only reached from menus, status items, dynamic palette entries or key bindings. |
+
+Users bind actions in their config: `[keybinds]` `"ctrl+shift+h" = "dev.example.hosts.show"`.
+
+## `[[menus]]` (at most 64)
+
+| Field | Rules |
+|---|---|
+| `location` | `context` (terminal context menu), `tab` (tab menu), `new_tab` (new-tab menu) |
+| `action` | One of this plugin's action names, optionally `name:argument`. |
+| `title` | The label; shown as `<plugin name>: <title>`. |
+
+## `[[status]]` (at most 64)
+
+Declares a status-bar segment the plugin fills with `ui.set-status` (empty until it does).
+
+| Field | Rules |
+|---|---|
+| `id` | Used by `set-status`. |
+| `title` | Shown in the settings screen's list of status items. |
+| `side` | `right` (default) or `left`. |
+| `priority` | Integer; lower first within the side. Segments give way by priority when space runs out. |
+
+## `[[panels]]` (at most 64)
+
+| Field | Rules |
+|---|---|
+| `id` | Used by `ui.show-*-panel` and `onView:`. |
+| `title` | Window title and menu label. |
+
+## `[[settings]]` (at most 64)
+
+Each setting gets a row on the plugin's settings page; values live in the user's config file under
+`[plugin."<id>"]` and reach the plugin through `settings.get-all` as TOML text.
+
+| Field | Rules |
+|---|---|
+| `key` | `[a-z0-9_]`, up to 32 bytes. |
+| `type` | `bool`, `integer`, `string`, `choice`, `string_list`. |
+| `default` | **A string holding TOML text of the type**: `"true"`, `"5"`, `"\"text\""`, `"\"prod\""`, `"[\"a\", \"b\"]"`. |
+| `title` | Row title. |
+| `description` | Help text (optional). |
+| `min`, `max` | Integer bounds (optional, `integer` only). |
+| `choices` | The allowed values (`choice` only); `default` must be one of them. |
+
+A user value that does not fit the type, range or choices is ignored (the default is used and the
+mismatch is written to the plugin's log).
+
+## `[[themes]]`
+
+`name` and `file` (a theme file in the terminal's theme format, inside the package). Themes appear in
+the theme list without activating the plugin.
+
+## Profiles
+
+Profiles are not declared: a plugin contributes them at run time with `profiles.set-profiles`; the
+host remembers the last list for later sessions.

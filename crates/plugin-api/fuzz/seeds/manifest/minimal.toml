@@ -1,0 +1,8 @@
+manifest = 1
+id = "dev.example.min"
+name = "M"
+version = "0.1.0"
+api = "1.0"
+kind = "component"
+[entry]
+component = "m.wasm"
