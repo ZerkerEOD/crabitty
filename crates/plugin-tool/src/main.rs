@@ -13,7 +13,11 @@ use std::process::ExitCode;
 
 use hermitty_plugin_api::{Manifest, PluginKind, TrustLevel};
 
+mod outdated;
 mod pkg;
+mod registry;
+mod registry_env;
+mod search;
 
 const COMMANDS: &[(&str, &str)] = &[
     ("list", "installed plugins, state and trust"),
@@ -34,8 +38,16 @@ const COMMANDS: &[(&str, &str)] = &[
         "show or revoke capability grants",
     ),
     (
-        "search TEXT",
+        "search [--offline] TEXT",
         "search the configured registry (network, on request only)",
+    ),
+    (
+        "outdated [--offline]",
+        "list registry updates for installed plugins (network, on request only)",
+    ),
+    (
+        "registry [key KEY]",
+        "show the configured registry, or pin its signing key",
     ),
     ("sync", "install exactly what plugins.lock pins"),
     ("dev DIR", "load an unpacked plugin in developer mode"),
@@ -162,6 +174,9 @@ fn main() -> ExitCode {
             }
         },
         Some("verify") => verify(&args[1..]),
+        Some("search") => search::run(&args[1..]),
+        Some("outdated") => outdated::run(&args[1..]),
+        Some("registry") => registry::run(&args[1..]),
         Some(cmd) if let Some(code) = pkg::dispatch(cmd, &args[1..]) => code,
         Some(cmd)
             if COMMANDS

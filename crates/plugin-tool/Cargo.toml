@@ -21,9 +21,14 @@ path = "src/main.rs"
 hermitty-brand = { version = "0.0.0", path = "../brand" }
 hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
 hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
+# The registry subcommands (search, outdated, registry): the client and its
+# HTTPS transport (ADR 0108 amendment "Registry transport"), and the user
+# config for plugins.registry_url.
+hermitty-config = { version = "0.0.0", path = "../config" }
+hermitty-plugin-registry = { version = "0.0.0", path = "../plugin-registry" }
+semver = "1.0.28"
 # `enable`/`disable` edit `plugins.disabled` through the config crate's
 # lossless editor; the other package commands read `[plugins]` (WP-PKG).
-hermitty-config = { version = "0.0.0", path = "../config" }
 # `list`/`info`/`grants --json`. MIT OR Apache-2.0; already in the graph.
 serde_json = "1.0.154"
 

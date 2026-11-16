@@ -2,118 +2,105 @@
 //!
 //! **Network rule.** No registry is configured by default
 //! (`plugins.registry_url` is empty) and nothing in this crate runs unless
-//! the user asks: `+plugin search|install|update|sync` or the
-//! plugin page's "Check for updates" / "Install". There is no background
-//! check, no telemetry, and the request carries no identifier beyond what
-//! HTTPS itself sends. Requests go to exactly one host, the configured
-//! registry base URL (and the artefact URLs its signed index names, which
-//! must be on the same host or a host listed in the index's signed
-//! `artifact_hosts`).
+//! the user asks: `+plugin search|install|update|outdated|sync` or the
+//! plugin page's "Check for updates" / "Install". A [`Client`] without a
+//! configured URL refuses every operation with
+//! [`RegistryError::NotConfigured`] before touching its transport. There is
+//! no background check, no telemetry, and the request carries no
+//! identifier: no cookies, no `User-Agent`, no query parameters. Requests
+//! go to the configured registry base URL and to the artefact URLs its
+//! signed index names (relative to the base, or on a host listed in the
+//! index's signed `artifact_hosts`).
 //!
-//! **Protocol** (read-only; served by the services repository's registry, or any
-//! static file server):
-//! - `GET <base>/v1/index.json` and `GET <base>/v1/index.json.minisig`:
-//!   the [`RegistryIndex`], signed by the registry key, which the user pins
-//!   when adding the registry (first use shows its key fingerprint; the
-//!   project's own registry key is compiled in once it exists).
+//! **Protocol** (read-only; served by the services repository's registry,
+//! any static file server, or a local directory as a `file://` URL):
+//! - `GET <base>/v1/index.json` (conditional: `If-None-Match`,
+//!   `If-Modified-Since`) and `GET <base>/v1/index.json.minisig`: the
+//!   [`RegistryIndex`], signed by the registry key the user pinned
+//!   ([`Client::pin_key`], shown by its fingerprint), with the trusted
+//!   comment [`index::trusted_comment`].
 //! - `GET <base>/v1/publishers.toml` and `.minisig`: the publisher list,
-//!   signed by the project root key (plugin-package `signature`).
-//! - `GET <artifact url>` and its `.minisig`: a package archive and its
-//!   plugin signature.
+//!   signed by the project root key (plugin-package `signature`); not
+//!   requested while no root key exists.
+//! - `GET <artifact url>` and `<artifact url>.minisig`: a package archive
+//!   and its plugin signature.
 //!
-//! The client verifies the index signature, refuses a serial lower than the
-//! last one seen (rollback), warns when `generated` is older than 30 days
-//! (freeze), checks every archive against the index's SHA-256 and size
-//! before verifying its own signature, and caches the last good index for
-//! offline use (search and info work offline; install of a cached archive
-//! works offline).
+//! The client verifies the index signature before reading it, refuses a
+//! serial lower than the last one seen (rollback), warns when `generated`
+//! is older than 30 days (freeze), checks every archive against the
+//! index's size and SHA-256 before handing it to the installer, checks the
+//! manifest inside against the index entry, and caches the last good index
+//! and downloaded archives for offline use. Format: plugins spec 10.4;
+//! golden fixtures in `tests/fixtures/`.
+//!
+//! The HTTPS transport ([`http::HttpsTransport`]) is the platform's TLS and
+//! trust store with no cookies, no ambient credentials, caller-controlled
+//! redirects, size caps and timeouts; the plugin host's network broker
+//! (spec 6.9) reuses it.
 
 #![forbid(unsafe_code)]
 
-use serde::{Deserialize, Serialize};
+pub mod client;
+pub mod file;
+pub mod http;
+pub mod index;
+pub mod store;
+pub mod transport;
+pub mod url;
+
+#[cfg(test)]
+mod test_support;
+#[cfg(test)]
+mod tests;
+
+pub use client::{Client, ClientLimits, Downloaded, Refreshed, key_fingerprint};
+pub use file::FileTransport;
+pub use http::{HttpOptions, HttpRequest, HttpResponse, HttpsTransport};
+pub use index::{
+    INDEX_FORMAT, IndexedPlugin, RegistryIndex, Release, STALE_AFTER_SECS, UpdateStatus,
+};
+pub use store::Store;
+pub use transport::{ErrorKind, Fetched, NoTransport, Transport, TransportError, Validators};
 
 /// Largest index accepted.
-pub const MAX_INDEX_BYTES: usize = 32 << 20;
-/// Index format version.
-pub const INDEX_FORMAT: u32 = 1;
-/// Age after which the client warns that the index may be frozen.
-pub const STALE_AFTER_SECS: u64 = 30 * 24 * 3600;
+pub const MAX_INDEX_BYTES: usize = index::limits::MAX_INDEX_BYTES;
 
-/// One published version of a plugin.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Release {
-    /// Version.
-    pub version: String,
-    /// API range from its manifest.
-    pub api: String,
-    /// Tier from its manifest.
-    pub kind: hermitty_plugin_api::PluginKind,
-    /// Capabilities from its manifest, shown before download.
-    pub capabilities: Vec<String>,
-    /// Archive URL.
-    pub url: String,
-    /// Archive size in bytes.
-    pub size: u64,
-    /// Archive SHA-256, hex.
-    pub sha256: String,
-    /// The signing key (minisign base64) the publisher declared.
-    pub key: Option<String>,
-    /// Yanked: not offered for new installs; installed copies are flagged.
-    #[serde(default)]
-    pub yanked: bool,
-}
-
-/// One plugin in the index.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct IndexedPlugin {
-    /// Id.
-    pub id: String,
-    /// Name.
-    pub name: String,
-    /// Description.
-    pub description: String,
-    /// Publisher.
-    pub publisher: String,
-    /// Releases, newest first.
-    pub releases: Vec<Release>,
-}
-
-/// The signed registry index (`v1/index.json`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RegistryIndex {
-    /// [`INDEX_FORMAT`].
-    pub format: u32,
-    /// Monotonic; never accepted lower than the last seen.
-    pub serial: u64,
-    /// Seconds since the Unix epoch when generated.
-    pub generated: u64,
-    /// Extra hosts artefact URLs may point at.
-    #[serde(default)]
-    pub artifact_hosts: Vec<String>,
-    /// Plugins.
-    pub plugins: Vec<IndexedPlugin>,
-}
-
-/// Fetches bytes. The tool supplies an HTTPS implementation (rustls with
-/// the platform's roots, chosen by the registry work package under the
-/// licence policy); tests supply a local server or a map.
-pub trait Transport {
-    /// `GET url`, at most `limit` bytes, or an error message.
-    fn get(&self, url: &str, limit: usize) -> Result<Vec<u8>, String>;
+/// The transport for a configured registry URL: the local-directory
+/// transport for `file://`, otherwise HTTPS with the platform's TLS and
+/// trust store, the system proxy setting (the standard proxy environment
+/// variables), a 60 s deadline per request and bodies up to the archive
+/// limit (each request lowers it: the index, signatures and archives have
+/// their own caps). Creating it makes no request.
+pub fn registry_transport(registry_url: &str) -> Box<dyn Transport + Send + Sync> {
+    if registry_url
+        .trim_start()
+        .to_ascii_lowercase()
+        .starts_with("file://")
+    {
+        return Box::new(FileTransport);
+    }
+    Box::new(HttpsTransport::new(HttpOptions {
+        proxy: http::ProxyMode::FromEnvironment,
+        max_body: index::limits::MAX_ARCHIVE.max(MAX_INDEX_BYTES as u64),
+        ..HttpOptions::default()
+    }))
 }
 
 /// Why a registry operation failed.
 #[derive(Debug)]
 pub enum RegistryError {
-    /// No registry is configured.
+    /// No registry is configured (`plugins.registry_url` is empty).
     NotConfigured,
+    /// The registry's key has not been pinned yet.
+    KeyNotPinned,
+    /// The configured URL or key is not usable.
+    Config(String),
     /// Transport failure.
-    Fetch(String),
-    /// Signature or rollback check failed.
+    Fetch(TransportError),
+    /// Signature check failed.
     Verify(hermitty_plugin_package::signature::VerifyError),
+    /// A signature file the index requires is missing.
+    MissingSignature(String),
     /// The index is older than the last one seen.
     Rollback {
         /// Seen.
@@ -123,10 +110,32 @@ pub enum RegistryError {
     },
     /// Malformed index.
     Format(String),
-    /// Archive hash or size differs from the index.
+    /// Archive size differs from the index (truncated or padded).
+    SizeMismatch {
+        /// From the index.
+        expected: u64,
+        /// Received.
+        got: u64,
+    },
+    /// Archive hash differs from the index.
     HashMismatch,
-    /// Not implemented in the Phase 4 skeleton.
-    NotImplemented,
+    /// An artefact URL names a host the index does not allow.
+    HostNotAllowed(String),
+    /// The manifest inside the archive is not what the index described.
+    ManifestMismatch(String),
+    /// The index does not list the plugin.
+    UnknownPlugin(String),
+    /// No release of the plugin runs on this host.
+    NoCompatibleRelease {
+        /// Plugin.
+        id: String,
+        /// The host's API version.
+        host_api: String,
+    },
+    /// The installer refused the package.
+    Install(String),
+    /// Local state or cache I/O.
+    Cache(String),
 }
 
 impl std::fmt::Display for RegistryError {
@@ -135,122 +144,37 @@ impl std::fmt::Display for RegistryError {
             Self::NotConfigured => {
                 f.write_str("no plugin registry is configured (plugins.registry_url)")
             }
-            Self::Fetch(m) => write!(f, "registry: {m}"),
+            Self::KeyNotPinned => f.write_str(
+                "the registry's signing key is not pinned yet (+plugin registry key KEY)",
+            ),
+            Self::Config(m) => write!(f, "registry configuration: {m}"),
+            Self::Fetch(e) => write!(f, "registry: {e}"),
             Self::Verify(e) => write!(f, "registry: {e}"),
+            Self::MissingSignature(u) => write!(f, "registry: missing signature {u}"),
             Self::Rollback { seen, offered } => {
                 write!(f, "registry index {offered} is older than {seen} (refused)")
             }
             Self::Format(m) => write!(f, "registry index: {m}"),
+            Self::SizeMismatch { expected, got } => write!(
+                f,
+                "downloaded package has {got} bytes, the index says {expected}"
+            ),
             Self::HashMismatch => f.write_str("downloaded package does not match the index"),
-            Self::NotImplemented => f.write_str("not implemented yet"),
+            Self::HostNotAllowed(h) => {
+                write!(
+                    f,
+                    "registry index names a package on {h}, which it does not allow"
+                )
+            }
+            Self::ManifestMismatch(m) => write!(f, "{m}"),
+            Self::UnknownPlugin(id) => write!(f, "the registry does not list {id}"),
+            Self::NoCompatibleRelease { id, host_api } => {
+                write!(f, "no release of {id} runs on plugin API {host_api}")
+            }
+            Self::Install(m) => write!(f, "install: {m}"),
+            Self::Cache(m) => write!(f, "registry cache: {m}"),
         }
     }
 }
 
 impl std::error::Error for RegistryError {}
-
-impl RegistryIndex {
-    /// Parses and checks an index that has already passed its signature
-    /// check, against the highest serial seen.
-    pub fn parse(bytes: &[u8], seen_serial: u64) -> Result<Self, RegistryError> {
-        if bytes.len() > MAX_INDEX_BYTES {
-            return Err(RegistryError::Format("too large".into()));
-        }
-        let idx: Self =
-            serde_json::from_slice(bytes).map_err(|e| RegistryError::Format(e.to_string()))?;
-        if idx.format != INDEX_FORMAT {
-            return Err(RegistryError::Format(format!("format {}", idx.format)));
-        }
-        if idx.serial < seen_serial {
-            return Err(RegistryError::Rollback {
-                seen: seen_serial,
-                offered: idx.serial,
-            });
-        }
-        Ok(idx)
-    }
-
-    /// Whether the index looks frozen at time `now`.
-    pub fn is_stale(&self, now: u64) -> bool {
-        now.saturating_sub(self.generated) > STALE_AFTER_SECS
-    }
-}
-
-/// The client: one configured registry, a transport, the offline cache.
-pub struct Client<T: Transport> {
-    /// Base URL (`https://…`), from `plugins.registry_url`.
-    pub base: Option<String>,
-    /// Transport.
-    pub transport: T,
-    /// Pinned registry key (minisign base64).
-    pub registry_key: Option<String>,
-    /// Highest index serial seen (persisted in the state directory).
-    pub seen_serial: u64,
-}
-
-impl<T: Transport> Client<T> {
-    /// Fetches, verifies and caches the index. Skeleton: refuses.
-    pub fn refresh(&mut self) -> Result<RegistryIndex, RegistryError> {
-        if self.base.is_none() {
-            return Err(RegistryError::NotConfigured);
-        }
-        Err(RegistryError::NotImplemented)
-    }
-
-    /// Downloads a release's archive and signature and checks size and
-    /// hash against the index. Skeleton: refuses.
-    pub fn download(&self, _release: &Release) -> Result<(Vec<u8>, Option<String>), RegistryError> {
-        if self.base.is_none() {
-            return Err(RegistryError::NotConfigured);
-        }
-        Err(RegistryError::NotImplemented)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct Never;
-    impl Transport for Never {
-        fn get(&self, _url: &str, _limit: usize) -> Result<Vec<u8>, String> {
-            panic!("no request may be made without a configured registry")
-        }
-    }
-
-    #[test]
-    fn unconfigured_makes_no_request() {
-        let mut c = Client {
-            base: None,
-            transport: Never,
-            registry_key: None,
-            seen_serial: 0,
-        };
-        assert!(matches!(c.refresh(), Err(RegistryError::NotConfigured)));
-    }
-
-    #[test]
-    fn index_rollback_and_freeze() {
-        let json = br#"{"format":1,"serial":7,"generated":100,"plugins":[]}"#;
-        assert_eq!(RegistryIndex::parse(json, 7).unwrap().serial, 7);
-        assert!(matches!(
-            RegistryIndex::parse(json, 8),
-            Err(RegistryError::Rollback {
-                seen: 8,
-                offered: 7
-            })
-        ));
-        assert!(
-            RegistryIndex::parse(json, 0)
-                .unwrap()
-                .is_stale(100 + STALE_AFTER_SECS + 1)
-        );
-        assert!(
-            RegistryIndex::parse(
-                br#"{"format":1,"serial":1,"generated":1,"plugins":[],"x":1}"#,
-                0
-            )
-            .is_err()
-        );
-    }
-}

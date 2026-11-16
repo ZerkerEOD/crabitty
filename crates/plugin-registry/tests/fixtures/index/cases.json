@@ -1,0 +1,241 @@
+{
+  "about": "Golden registry index fixtures (docs/specs/plugins.md 10.4). Signed with a THROWAWAY TEST KEY whose seed is committed here: it protects nothing and must never sign anything real. expect: ok | signature (does not verify with the key) | statement (verifies, but the trusted comment is not `<dir>-registry-index-v1 serial=<serial>` for the file's serial) | rollback (serial lower than seen_serial) | format (verifies, content refused).",
+  "cases": [
+    {
+      "expect": "ok",
+      "index": "good.index.json",
+      "name": "good",
+      "note": "a valid index",
+      "seen_serial": 0,
+      "signature": "good.index.json.minisig"
+    },
+    {
+      "expect": "ok",
+      "index": "good-same-serial.index.json",
+      "name": "good-same-serial",
+      "note": "the serial already seen is accepted again",
+      "seen_serial": 42,
+      "signature": "good-same-serial.index.json.minisig"
+    },
+    {
+      "expect": "rollback",
+      "index": "rollback.index.json",
+      "name": "rollback",
+      "note": "serial lower than the highest seen",
+      "seen_serial": 43,
+      "signature": "rollback.index.json.minisig"
+    },
+    {
+      "expect": "ok",
+      "index": "empty.index.json",
+      "name": "empty",
+      "note": "no plugins, no artifact_hosts",
+      "seen_serial": 0,
+      "signature": "empty.index.json.minisig"
+    },
+    {
+      "expect": "signature",
+      "index": "tampered.index.json",
+      "name": "tampered",
+      "note": "one byte changed after signing",
+      "seen_serial": 0,
+      "signature": "tampered.index.json.minisig"
+    },
+    {
+      "expect": "signature",
+      "index": "wrong-key.index.json",
+      "name": "wrong-key",
+      "note": "signed by another key",
+      "seen_serial": 0,
+      "signature": "wrong-key.index.json.minisig"
+    },
+    {
+      "expect": "statement",
+      "index": "wrong-comment-serial.index.json",
+      "name": "wrong-comment-serial",
+      "note": "trusted comment names another serial",
+      "seen_serial": 0,
+      "signature": "wrong-comment-serial.index.json.minisig"
+    },
+    {
+      "expect": "statement",
+      "index": "wrong-comment-purpose.index.json",
+      "name": "wrong-comment-purpose",
+      "note": "a plugin statement, not an index",
+      "seen_serial": 0,
+      "signature": "wrong-comment-purpose.index.json.minisig"
+    },
+    {
+      "expect": "format",
+      "index": "format-2.index.json",
+      "name": "format-2",
+      "note": "unknown format version",
+      "seen_serial": 0,
+      "signature": "format-2.index.json.minisig"
+    },
+    {
+      "expect": "format",
+      "index": "unknown-field.index.json",
+      "name": "unknown-field",
+      "note": "unknown top-level field",
+      "seen_serial": 0,
+      "signature": "unknown-field.index.json.minisig"
+    },
+    {
+      "expect": "format",
+      "index": "unknown-release-field.index.json",
+      "name": "unknown-release-field",
+      "note": "unknown release field",
+      "seen_serial": 0,
+      "signature": "unknown-release-field.index.json.minisig"
+    },
+    {
+      "expect": "format",
+      "index": "bad-id.index.json",
+      "name": "bad-id",
+      "note": "not a reverse-DNS id",
+      "seen_serial": 0,
+      "signature": "bad-id.index.json.minisig"
+    },
+    {
+      "expect": "format",
+      "index": "duplicate-plugin.index.json",
+      "name": "duplicate-plugin",
+      "note": "two entries with one id",
+      "seen_serial": 0,
+      "signature": "duplicate-plugin.index.json.minisig"
+    },
+    {
+      "expect": "format",
+      "index": "duplicate-version.index.json",
+      "name": "duplicate-version",
+      "note": "two releases with one version",
+      "seen_serial": 0,
+      "signature": "duplicate-version.index.json.minisig"
+    },
+    {
+      "expect": "format",
+      "index": "bad-version.index.json",
+      "name": "bad-version",
+      "note": "not semver",
+      "seen_serial": 0,
+      "signature": "bad-version.index.json.minisig"
+    },
+    {
+      "expect": "format",
+      "index": "bad-api.index.json",
+      "name": "bad-api",
+      "note": "a released API written as a full version",
+      "seen_serial": 0,
+      "signature": "bad-api.index.json.minisig"
+    },
+    {
+      "expect": "format",
+      "index": "bad-capability.index.json",
+      "name": "bad-capability",
+      "note": "unknown capability",
+      "seen_serial": 0,
+      "signature": "bad-capability.index.json.minisig"
+    },
+    {
+      "expect": "format",
+      "index": "bad-sha256.index.json",
+      "name": "bad-sha256",
+      "note": "upper-case hex",
+      "seen_serial": 0,
+      "signature": "bad-sha256.index.json.minisig"
+    },
+    {
+      "expect": "format",
+      "index": "zero-size.index.json",
+      "name": "zero-size",
+      "note": "size 0",
+      "seen_serial": 0,
+      "signature": "zero-size.index.json.minisig"
+    },
+    {
+      "expect": "format",
+      "index": "oversize.index.json",
+      "name": "oversize",
+      "note": "larger than the 64 MiB archive limit",
+      "seen_serial": 0,
+      "signature": "oversize.index.json.minisig"
+    },
+    {
+      "expect": "format",
+      "index": "http-url.index.json",
+      "name": "http-url",
+      "note": "plain http artefact URL",
+      "seen_serial": 0,
+      "signature": "http-url.index.json.minisig"
+    },
+    {
+      "expect": "format",
+      "index": "traversal-url.index.json",
+      "name": "traversal-url",
+      "note": "dot-dot in a relative URL",
+      "seen_serial": 0,
+      "signature": "traversal-url.index.json.minisig"
+    },
+    {
+      "expect": "format",
+      "index": "userinfo-url.index.json",
+      "name": "userinfo-url",
+      "note": "user information in a URL",
+      "seen_serial": 0,
+      "signature": "userinfo-url.index.json.minisig"
+    },
+    {
+      "expect": "format",
+      "index": "bad-key.index.json",
+      "name": "bad-key",
+      "note": "not a minisign public key",
+      "seen_serial": 0,
+      "signature": "bad-key.index.json.minisig"
+    },
+    {
+      "expect": "format",
+      "index": "bidi-name.index.json",
+      "name": "bidi-name",
+      "note": "bidirectional override in a display string",
+      "seen_serial": 0,
+      "signature": "bidi-name.index.json.minisig"
+    },
+    {
+      "expect": "format",
+      "index": "control-publisher.index.json",
+      "name": "control-publisher",
+      "note": "control character in a display string",
+      "seen_serial": 0,
+      "signature": "control-publisher.index.json.minisig"
+    },
+    {
+      "expect": "format",
+      "index": "no-releases.index.json",
+      "name": "no-releases",
+      "note": "a plugin without releases",
+      "seen_serial": 0,
+      "signature": "no-releases.index.json.minisig"
+    },
+    {
+      "expect": "format",
+      "index": "bad-artifact-host.index.json",
+      "name": "bad-artifact-host",
+      "note": "artifact_hosts entries are lower-case host[:port]",
+      "seen_serial": 0,
+      "signature": "bad-artifact-host.index.json.minisig"
+    },
+    {
+      "expect": "format",
+      "index": "negative-serial.index.json",
+      "name": "negative-serial",
+      "note": "serial is an unsigned integer",
+      "seen_serial": 0,
+      "signature": "negative-serial.index.json.minisig"
+    }
+  ],
+  "public_key": "RWRURVNUS0VZMTuTAFvIzvB0PAO8nMxFO6cJPcxuU70pnunJeidZGVV+",
+  "public_key_file": "THROWAWAY-TEST-KEY.pub",
+  "secret_seed_file": "THROWAWAY-TEST-KEY-DO-NOT-USE.seed",
+  "trusted_comment": "hermitty-registry-index-v1 serial=<serial>"
+}
