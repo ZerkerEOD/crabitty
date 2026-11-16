@@ -10,7 +10,7 @@
 //! as unimplemented and the window shows the placeholder with the error
 //! (spec 8.5).
 //!
-//! Signatures requested from work package K (all in `hermitty_core`):
+//! Signatures requested from work package K (all in the core crate):
 //!
 //! ```ignore
 //! /// Startup state: config loaded (startup cache or TOML; mark

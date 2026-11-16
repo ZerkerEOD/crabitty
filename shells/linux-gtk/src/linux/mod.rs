@@ -142,6 +142,5 @@ pub(crate) fn run_ui(config: RunConfig) -> Outcome {
     // `unrealize` can release the backend's objects.
     shell.window.destroy();
     while glib::MainContext::default().iteration(false) {}
-    let outcome = std::mem::take(&mut *shell.outcome.borrow_mut());
-    outcome
+    std::mem::take(&mut *shell.outcome.borrow_mut())
 }

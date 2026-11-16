@@ -128,7 +128,11 @@ mod tests {
             t.join().expect("waker thread");
         }
         drain(&ctx);
-        assert_eq!(calls.get(), 1, "8000 wakes before the UI ran coalesce into one");
+        assert_eq!(
+            calls.get(),
+            1,
+            "8000 wakes before the UI ran coalesce into one"
+        );
 
         // After the handler ran, the next wake schedules again.
         waker.wake();

@@ -78,9 +78,17 @@ mod tests {
 
     #[test]
     fn only_non_single_underlines_count() {
-        let single = with(pango::AttrInt::new_underline(pango::Underline::Single), 0, 6);
+        let single = with(
+            pango::AttrInt::new_underline(pango::Underline::Single),
+            0,
+            6,
+        );
         assert_eq!(highlight_range(&single, 6), None);
-        let double = with(pango::AttrInt::new_underline(pango::Underline::Double), 0, 3);
+        let double = with(
+            pango::AttrInt::new_underline(pango::Underline::Double),
+            0,
+            3,
+        );
         assert_eq!(highlight_range(&double, 6), Some((0, 3)));
         assert_eq!(highlight_range(&pango::AttrList::new(), 6), None);
     }

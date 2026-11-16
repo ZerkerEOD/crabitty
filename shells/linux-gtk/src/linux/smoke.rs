@@ -22,9 +22,11 @@ use std::time::{Duration, Instant};
 
 use gtk4::prelude::*;
 use gtk4::{gdk, glib};
-use hermitty_core::InputEvent;
+use hermitty_core::{ClipboardKind, ClipboardToken, InputEvent};
 
-use super::content::{INITIAL_LOGICAL_SIZE, InputLog, PLACEHOLDER_COLOURS, Placeholder};
+use super::content::{
+    ClipboardLog, INITIAL_LOGICAL_SIZE, InputLog, PLACEHOLDER_COLOURS, Placeholder,
+};
 use super::timing::Stages;
 use super::window::{ExitWhen, FrameInfo, Hooks, Shell};
 use super::{RunConfig, run_ui, startup};
@@ -72,15 +74,17 @@ fn run_tool(cmd: &str, args: &[&str]) -> Result<String, String> {
 
 /// Reads the window's GLArea back through GTK. Returns the texture size,
 /// the number of distinct colours and which placeholder colours appear.
-fn readback(area: &gtk4::GLArea) -> Result<((i32, i32), usize, [bool; 3]), String> {
+/// Read-back result: texture size, distinct colours, placeholder colours
+/// found (background, block, strip).
+type Readback = ((i32, i32), usize, [bool; 3]);
+
+fn readback(area: &gtk4::GLArea) -> Result<Readback, String> {
     let paintable = gtk4::WidgetPaintable::new(Some(area));
     let snapshot = gtk4::Snapshot::new();
-    paintable.snapshot(
-        &snapshot,
-        f64::from(area.width()),
-        f64::from(area.height()),
-    );
-    let node = snapshot.to_node().ok_or("the area produced no render node")?;
+    paintable.snapshot(&snapshot, f64::from(area.width()), f64::from(area.height()));
+    let node = snapshot
+        .to_node()
+        .ok_or("the area produced no render node")?;
     let renderer = area
         .native()
         .and_then(|n| n.renderer())
@@ -93,7 +97,7 @@ fn readback(area: &gtk4::GLArea) -> Result<((i32, i32), usize, [bool; 3]), Strin
     // CAIRO_FORMAT_ARGB32, native endian: B, G, R, A on little-endian.
     let mut colours = std::collections::HashSet::new();
     let mut found = [false; 3];
-    for px in data.chunks_exact(4) {
+    for px in data.as_chunks::<4>().0 {
         let rgb = [px[2], px[1], px[0]];
         colours.insert(rgb);
         for (i, c) in PLACEHOLDER_COLOURS.iter().enumerate() {
@@ -141,7 +145,12 @@ fn summarise_keys(log: &InputLog) -> String {
         match ev {
             InputEvent::Key(k) => parts.push(format!(
                 "{:?}/{:?}/{:?}/mods={}/text={:?}/shifted={:?}",
-                k.event.kind, k.event.key, k.physical, k.event.mods.0, k.event.text, k.event.shifted
+                k.event.kind,
+                k.event.key,
+                k.physical,
+                k.event.mods.0,
+                k.event.text,
+                k.event.shifted
             )),
             InputEvent::Ime(i) => parts.push(format!("ime:{i:?}")),
             _ => {}
@@ -150,7 +159,14 @@ fn summarise_keys(log: &InputLog) -> String {
     parts.join(" ; ")
 }
 
-async fn script(shell: Rc<Shell>, plan: Plan, frames: Rc<RefCell<Vec<FrameInfo>>>, log: InputLog, lines: Lines) {
+async fn script(
+    shell: Rc<Shell>,
+    plan: Plan,
+    frames: Rc<RefCell<Vec<FrameInfo>>>,
+    log: InputLog,
+    clips: ClipboardLog,
+    lines: Lines,
+) {
     let title = format!("smoke-{}", std::process::id());
     shell.window.set_title(Some(&title));
     if let Some(gl) = shell.outcome.borrow().gl.clone() {
@@ -191,7 +207,16 @@ async fn script(shell: Rc<Shell>, plan: Plan, frames: Rc<RefCell<Vec<FrameInfo>>
         let _ = run_tool("xdotool", &["windowfocus", "--sync", id]);
         glib::timeout_future(Duration::from_millis(100)).await;
         log.borrow_mut().clear();
-        let keys = ["a", "shift+a", "ctrl+c", "Tab", "shift+Tab", "F5", "KP_Enter", "Escape"];
+        let keys = [
+            "a",
+            "shift+a",
+            "ctrl+c",
+            "Tab",
+            "shift+Tab",
+            "F5",
+            "KP_Enter",
+            "Escape",
+        ];
         // XTEST input to the focused window (`--window` would use
         // XSendEvent, which GTK ignores as synthetic).
         let mut args = vec!["key", "--delay", "20"];
@@ -202,6 +227,22 @@ async fn script(shell: Rc<Shell>, plan: Plan, frames: Rc<RefCell<Vec<FrameInfo>>
         glib::timeout_future(Duration::from_millis(400)).await;
         say(&lines, "keys", summarise_keys(&log));
     }
+
+    // Clipboard and primary selection through the Host, answered to the
+    // content (GDK serves a clipboard this process owns locally, so this
+    // covers our side, not the display server's selection transfer).
+    for (i, kind) in [ClipboardKind::Clipboard, ClipboardKind::Primary]
+        .into_iter()
+        .enumerate()
+    {
+        let text = format!("smoke {kind:?} \u{e9}");
+        shell.with_host(|h| {
+            h.set_clipboard(kind, text.clone());
+            h.read_clipboard(kind, ClipboardToken(i as u64));
+        });
+    }
+    glib::timeout_future(Duration::from_millis(300)).await;
+    say(&lines, "clipboard", format!("{:?}", clips.borrow()));
 
     // Resize from outside.
     let before = frames.borrow().last().map(|f| f.logical);
@@ -217,7 +258,10 @@ async fn script(shell: Rc<Shell>, plan: Plan, frames: Rc<RefCell<Vec<FrameInfo>>
     };
     match resized {
         Ok(_) => {
-            let after = wait_for(&frames, Duration::from_secs(5), |f| Some(f.logical) != before).await;
+            let after = wait_for(&frames, Duration::from_secs(5), |f| {
+                Some(f.logical) != before
+            })
+            .await;
             match after {
                 Some(f) => say(&lines, "resized", describe(&f)),
                 None => say(&lines, "resize_error", "no frame at a new size within 5 s"),
@@ -232,26 +276,29 @@ async fn script(shell: Rc<Shell>, plan: Plan, frames: Rc<RefCell<Vec<FrameInfo>>
         let s = format!("{scale}");
         match run_tool("wlr-randr", &["--output", "HEADLESS-1", "--scale", &s]) {
             Ok(_) => {
+                // Any scale change: a compositor without
+                // wp_fractional_scale_v1 makes GTK round up to an integer.
                 let f = wait_for(&frames, Duration::from_secs(5), |f| {
-                    (f.surface_scale - scale).abs() < 1e-3
+                    (f.surface_scale - 1.0).abs() > 1e-3
                 })
                 .await;
                 match f {
                     Some(f) => {
                         say(&lines, "scaled", describe(&f));
-                        let exact_w = f64::from(f.logical.0) * scale;
                         say(
                             &lines,
                             "fractional",
                             format!(
-                                "framebuffer {}x{} for logical {}x{} at {scale}: exact {:.2}x{:.2}, ceil(scale)={}",
+                                "output scale {scale}: GTK surface scale {} (widget scale factor {}); framebuffer {}x{} for logical {}x{} = {:.4} x logical; exact fractional size would be {:.2}x{:.2}",
+                                f.surface_scale,
+                                f.scale_factor,
                                 f.viewport[2],
                                 f.viewport[3],
                                 f.logical.0,
                                 f.logical.1,
-                                exact_w,
+                                f64::from(f.viewport[2]) / f64::from(f.logical.0),
+                                f64::from(f.logical.0) * scale,
                                 f64::from(f.logical.1) * scale,
-                                scale.ceil()
                             ),
                         );
                     }
@@ -260,7 +307,7 @@ async fn script(shell: Rc<Shell>, plan: Plan, frames: Rc<RefCell<Vec<FrameInfo>>
                         say(
                             &lines,
                             "scale_error",
-                            format!("no frame with surface scale {scale} within 5 s; last: {last}"),
+                            format!("no frame at a new scale within 5 s; last: {last}"),
                         );
                     }
                 }
@@ -288,9 +335,10 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
     startup::set_identity();
     let lines: Lines = Rc::new(RefCell::new(Vec::new()));
     let log: InputLog = Rc::new(RefCell::new(Vec::new()));
+    let clips = ClipboardLog::default();
     let frames: Rc<RefCell<Vec<FrameInfo>>> = Rc::new(RefCell::new(Vec::new()));
     let fr = frames.clone();
-    let (l2, log2, fr2) = (lines.clone(), log.clone(), frames.clone());
+    let (l2, log2, fr2, c2) = (lines.clone(), log.clone(), frames.clone(), clips.clone());
     let started = RefCell::new(false);
     let hooks = Hooks {
         on_frame: Some(Box::new(move |_, f| fr.borrow_mut().push(f.clone()))),
@@ -303,12 +351,13 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
                 plan.clone(),
                 fr2.clone(),
                 log2.clone(),
+                c2.clone(),
                 l2.clone(),
             ));
         })),
     };
     let outcome = run_ui(RunConfig {
-        content: Box::new(Placeholder::new(false, log)),
+        content: Box::new(Placeholder::new(false, log).with_clipboard_log(clips)),
         initial_size: INITIAL_LOGICAL_SIZE,
         exit_when: ExitWhen::Closed,
         hooks,

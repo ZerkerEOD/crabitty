@@ -31,9 +31,8 @@ fn smoke_child() {
 }
 
 fn have(tool: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| {
-        std::env::split_paths(&p).any(|d| Path::new(&d).join(tool).is_file())
-    })
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| Path::new(&d).join(tool).is_file()))
 }
 
 fn skip_unless(tools: &[&str]) -> bool {
@@ -63,8 +62,13 @@ impl Run {
     }
 }
 
+/// One display at a time: `xvfb-run -a` picks its display number racily,
+/// so two concurrent runs can share one server and kill each other's.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Runs `wrapper... <this test binary> smoke_child` with `env`.
 fn run_child(wrapper: &[&str], env: &[(&str, &str)]) -> Run {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let exe = std::env::current_exe().expect("test binary path");
     let mut cmd = Command::new(wrapper[0]);
     cmd.args(&wrapper[1..])
@@ -160,6 +164,14 @@ fn check_common(run: &Run) {
     let resized = run.line("resized").expect("resize observed");
     assert!(resized.contains("viewport"), "{resized}");
     assert!(run.line("readback_after").is_some());
+    assert_eq!(
+        run.line("clipboard").as_deref(),
+        Some(
+            "[(ClipboardToken(0), Some(\"smoke Clipboard \u{e9}\")), \
+             (ClipboardToken(1), Some(\"smoke Primary \u{e9}\"))]"
+        ),
+        "clipboard and primary round trip"
+    );
     assert!(run.line("closing").is_some(), "closed cleanly");
     assert!(
         run.stdout.contains("stage first_frame_presented"),
@@ -218,8 +230,55 @@ fn window_under_headless_cage() {
         ],
     );
     check_common(&run);
-    assert!(run.line("scaled").is_some(), "scale 1.25 applied");
+    assert!(
+        run.stdout.contains("feedback"),
+        "presentation time from wp_presentation"
+    );
+    // GtkGLArea's framebuffer follows GTK's surface scale exactly:
+    // viewport = ceil(logical x surface scale).
+    let scaled = run.line("scaled").expect("scale change observed");
+    let field = |name: &str| -> String {
+        scaled
+            .split_whitespace()
+            .find_map(|w| w.strip_prefix(name))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let scale: f64 = field("surface_scale=").parse().expect("surface scale");
+    let (lw, lh) = field("logical=")
+        .split_once('x')
+        .map(|(w, h)| (w.parse::<f64>().unwrap(), h.parse::<f64>().unwrap()))
+        .expect("logical size");
+    let want = format!(
+        "viewport=[0, 0, {}, {}]",
+        (lw * scale).ceil(),
+        (lh * scale).ceil()
+    );
+    assert!(
+        scaled.contains(&want),
+        "framebuffer does not follow the surface scale ({want}): {scaled}"
+    );
     assert!(run.line("fractional").is_some());
+}
+
+/// The GLX path of the GL loader (`glXGetProcAddressARB`) and a desktop GL
+/// core context: GTK falls back to GLX on X11 when EGL is disabled.
+#[test]
+fn window_under_xvfb_glx() {
+    if skip_unless(&["xvfb-run", "Xvfb", "xdotool", "xprop"]) {
+        return;
+    }
+    let run = run_child(
+        &["xvfb-run", "-a", "-s", "-screen 0 1280x800x24"],
+        &[
+            ("GDK_BACKEND", "x11"),
+            ("GDK_DISABLE", "vulkan,egl"),
+            ("SMOKE_KIND", "x11"),
+        ],
+    );
+    check_common(&run);
+    let gl = run.line("gl").unwrap_or_default();
+    assert!(gl.contains("GdkX11GLContextGLX"), "{gl}");
 }
 
 /// Protocol-level checks on Wayland: the `xdg_toplevel` app id, and what
@@ -244,8 +303,18 @@ fn wayland_app_id_and_fractional_protocol() {
     assert!(run.ok, "child failed");
     let app_id = format!("set_app_id(\"{}\")", hermitty_brand::APP_ID);
     assert!(run.stderr.contains(&app_id), "{app_id} not sent");
-    for proto in ["wp_fractional_scale_v1", "wp_viewport"] {
-        let n = run.stderr.lines().filter(|l| l.contains(proto)).count();
-        eprintln!("protocol {proto}: {n} log lines");
+    // For the record: whether the compositor offers fractional scaling,
+    // and what GTK asked of wp_viewport.
+    let fractional = run
+        .stderr
+        .lines()
+        .any(|l| l.contains("global(") && l.contains("wp_fractional_scale_manager_v1"));
+    eprintln!("compositor offers wp_fractional_scale_manager_v1: {fractional}");
+    for l in run.stderr.lines().filter(|l| {
+        l.contains("preferred_buffer_scale")
+            || l.contains("set_destination")
+            || l.contains("preferred_scale(")
+    }) {
+        eprintln!("protocol: {l}");
     }
 }

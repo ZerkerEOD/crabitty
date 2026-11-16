@@ -99,12 +99,16 @@ const PADDING: f32 = 2.0;
 /// A record of what reached the content, shared with the smoke tests.
 pub(crate) type InputLog = Rc<RefCell<Vec<InputEvent>>>;
 
+/// Clipboard answers that reached the content (smoke tests).
+pub(crate) type ClipboardLog = Rc<RefCell<Vec<(ClipboardToken, Option<String>)>>>;
+
 /// The synthetic content.
 #[derive(Debug)]
 pub(crate) struct Placeholder {
     surface: Option<SurfaceSize>,
     error: bool,
     log: InputLog,
+    clipboard: ClipboardLog,
     rects: Vec<RectInstance>,
 }
 
@@ -115,8 +119,15 @@ impl Placeholder {
             surface: None,
             error,
             log,
+            clipboard: ClipboardLog::default(),
             rects: Vec::new(),
         }
+    }
+
+    /// Records clipboard answers in `log`.
+    pub(crate) fn with_clipboard_log(mut self, log: ClipboardLog) -> Self {
+        self.clipboard = log;
+        self
     }
 }
 
@@ -191,7 +202,9 @@ impl Content for Placeholder {
     fn scroll_lines(&self) -> u16 {
         3
     }
-    fn clipboard_text(&mut self, _token: ClipboardToken, _text: Option<String>) {}
+    fn clipboard_text(&mut self, token: ClipboardToken, text: Option<String>) {
+        self.clipboard.borrow_mut().push((token, text));
+    }
     fn answer_clipboard_prompt(&mut self, _id: PromptId, _allow: bool) {}
     fn shutdown(&mut self) {}
 }

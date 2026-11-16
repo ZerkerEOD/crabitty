@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
-use hermitty_core::input::KeyEventKind;
 use hermitty_core::render::{Backend, BackendError, SurfaceSize};
 use hermitty_core::{
     ClipboardKind, ClipboardToken, Host, ImeEvent, InputEvent, MouseInput, MouseInputKind,
@@ -46,13 +45,18 @@ pub(crate) struct FrameInfo {
     pub resize: Option<(i32, i32)>,
 }
 
+/// Called after every frame.
+pub(crate) type FrameHook = Box<dyn Fn(&Rc<Shell>, &FrameInfo)>;
+/// Called once, when the first frame's presentation time is known.
+pub(crate) type PresentedHook = Box<dyn Fn(&Rc<Shell>)>;
+
 /// Callbacks for the smoke tests.
 #[derive(Default)]
 pub(crate) struct Hooks {
     /// After every frame.
-    pub on_frame: Option<Box<dyn Fn(&Rc<Shell>, &FrameInfo)>>,
+    pub on_frame: Option<FrameHook>,
     /// Once, when the first frame's presentation time is known.
-    pub on_presented: Option<Box<dyn Fn(&Rc<Shell>)>>,
+    pub on_presented: Option<PresentedHook>,
 }
 
 /// How the run ended.
@@ -201,7 +205,10 @@ impl Shell {
     /// Runs `f` with the state borrowed and a host. `None` if the state is
     /// already borrowed (a GTK signal emitted from inside another handler;
     /// the event is dropped rather than risking a double borrow).
-    fn with_state<R>(self: &Rc<Self>, f: impl FnOnce(&mut State, &mut HostRef<'_>) -> R) -> Option<R> {
+    fn with_state<R>(
+        self: &Rc<Self>,
+        f: impl FnOnce(&mut State, &mut HostRef<'_>) -> R,
+    ) -> Option<R> {
         let Ok(mut st) = self.state.try_borrow_mut() else {
             debug_assert!(false, "re-entrant GTK callback");
             return None;
@@ -256,7 +263,11 @@ impl Shell {
                     s.outcome.borrow_mut().gl = Some(format!(
                         "{} [{ty}, {}]",
                         b.renderer(),
-                        if ctx.api() == gdk::GLAPI::GLES { "GLES" } else { "GL" }
+                        if ctx.api() == gdk::GLAPI::GLES {
+                            "GLES"
+                        } else {
+                            "GL"
+                        }
                     ));
                     if let Ok(mut st) = s.state.try_borrow_mut() {
                         st.backend = Some(b);
@@ -396,20 +407,25 @@ impl Shell {
             if !complete && !give_up {
                 return glib::ControlFlow::Continue;
             }
+            // GDK frame times are g_get_monotonic_time (CLOCK_MONOTONIC,
+            // microseconds), the trace clock of ADR 0117.
             let now = Instant::now();
             let now_us = glib::monotonic_time();
-            let (at, source) = match timings.map(|t| t.presentation_time()) {
-                Some(p) if complete && p > 0 && p <= now_us => {
-                    let back = Duration::from_micros((now_us - p) as u64);
-                    (now.checked_sub(back).unwrap_or(now), PresentSource::Feedback)
-                }
-                _ => (now, PresentSource::Swap),
+            let (at_us, source) = match timings.map(|t| t.presentation_time()) {
+                Some(p) if complete && p > 0 && p <= now_us => (p, PresentSource::Feedback),
+                _ => (now_us, PresentSource::Swap),
             };
-            let at_ns = u64::try_from(now_us).unwrap_or(0) * 1000
-                - u64::try_from(now.saturating_duration_since(at).as_nanos()).unwrap_or(0);
-            let source_name = match source {
-                PresentSource::Feedback => "presentation",
-                PresentSource::Swap => "swap",
+            let back = Duration::from_micros(u64::try_from(now_us - at_us).unwrap_or(0));
+            let at = now.checked_sub(back).unwrap_or(now);
+            let at_ns = u64::try_from(at_us).unwrap_or(0).saturating_mul(1000);
+            let wayland = WidgetExt::display(&s.window)
+                .type_()
+                .name()
+                .contains("Wayland");
+            let source_name = match (source, wayland) {
+                (PresentSource::Feedback, true) => "wp_presentation",
+                (PresentSource::Feedback, false) => "x11_frame_timings",
+                (PresentSource::Swap, _) => "swap",
             };
             match what {
                 Presented::Frame => {
@@ -437,34 +453,40 @@ impl Shell {
 
     fn connect_keys(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        self.key_ctl.connect_key_pressed(move |ctl, _keyval, _code, _state| {
-            let Some(s) = weak.upgrade() else {
-                return glib::Propagation::Proceed;
-            };
-            let Some(raw) = current_key(ctl) else {
-                return glib::Propagation::Proceed;
-            };
-            s.key(raw, false, None)
-        });
+        self.key_ctl
+            .connect_key_pressed(move |ctl, _keyval, _code, _state| {
+                let Some(s) = weak.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
+                let Some(raw) = current_key(ctl) else {
+                    return glib::Propagation::Proceed;
+                };
+                s.key(raw, false, None)
+            });
         let weak = Rc::downgrade(self);
-        self.key_ctl.connect_key_released(move |ctl, _keyval, _code, _state| {
-            let Some(s) = weak.upgrade() else { return };
-            if let Some(raw) = current_key(ctl) {
-                s.key(raw, true, None);
-            }
-        });
+        self.key_ctl
+            .connect_key_released(move |ctl, _keyval, _code, _state| {
+                let Some(s) = weak.upgrade() else { return };
+                if let Some(raw) = current_key(ctl) {
+                    s.key(raw, true, None);
+                }
+            });
     }
 
-    fn key(self: &Rc<Self>, raw: RawKey, release: bool, committed: Option<&str>) -> glib::Propagation {
+    fn key(
+        self: &Rc<Self>,
+        raw: RawKey,
+        release: bool,
+        committed: Option<&str>,
+    ) -> glib::Propagation {
         let display = WidgetExt::display(&self.window);
         let handled = self.with_state(|st, host| {
             let Some(k) = input::translate_key(&display, &mut st.keys, raw, release, committed)
             else {
                 return false;
             };
-            if k.event.kind != KeyEventKind::Release {
-                host.shell.hide_pointer_while_typing();
-            }
+            // Hiding the pointer while typing is the core's decision
+            // (`Host::set_pointer(Hidden)` per `mouse.hide_while_typing`).
             st.content.handle_input(host, InputEvent::Key(k));
             true
         });
@@ -473,11 +495,6 @@ impl Shell {
         } else {
             glib::Propagation::Proceed
         }
-    }
-
-    fn hide_pointer_while_typing(&self) {
-        // The core decides via Host::set_pointer(Hidden) per
-        // `mouse.hide_while_typing`; nothing to do here until it does.
     }
 
     fn connect_ime(self: &Rc<Self>) {
@@ -571,7 +588,11 @@ impl Shell {
         let weak = Rc::downgrade(self);
         motion.connect_leave(move |c| {
             let Some(s) = weak.upgrade() else { return };
-            let (x, y) = s.state.try_borrow().map(|st| st.pointer).unwrap_or_default();
+            let (x, y) = s
+                .state
+                .try_borrow()
+                .map(|st| st.pointer)
+                .unwrap_or_default();
             s.input(InputEvent::Mouse(MouseInput {
                 kind: MouseInputKind::Leave,
                 x,
@@ -596,7 +617,9 @@ impl Shell {
             let k = s.scale.get();
             s.with_state(|st, host| {
                 let cell_h = st.content.geometry().map_or(17, |g| g.cell_height);
-                let lines = st.scroll.feed(unit, dy, st.content.scroll_lines(), k, cell_h);
+                let lines = st
+                    .scroll
+                    .feed(unit, dy, st.content.scroll_lines(), k, cell_h);
                 if let Some(lines) = lines {
                     let (x, y) = st.pointer;
                     st.content.handle_input(
@@ -677,6 +700,12 @@ impl Shell {
                 s.area.grab_focus();
             }
         });
+    }
+
+    /// Runs `f` with this window's [`Host`] (smoke tests drive the host
+    /// side the core would use).
+    pub(crate) fn with_host<R>(self: &Rc<Self>, f: impl FnOnce(&mut dyn Host) -> R) -> R {
+        f(&mut HostRef { shell: self })
     }
 
     /// Closes the window from a fresh main-loop turn.
@@ -779,11 +808,10 @@ impl Host for HostRef<'_> {
             glib::idle_add_local_once(move || answer(false));
             return;
         }
-        let title = self
-            .shell
-            .window
-            .title()
-            .map_or_else(|| hermitty_brand::PRODUCT_NAME.to_owned(), |t| t.to_string());
+        let title = self.shell.window.title().map_or_else(
+            || hermitty_brand::PRODUCT_NAME.to_owned(),
+            |t| t.to_string(),
+        );
         let dialog = gtk4::AlertDialog::builder()
             .modal(false)
             .message("A program wants to read the clipboard")
