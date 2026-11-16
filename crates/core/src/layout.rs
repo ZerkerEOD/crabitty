@@ -659,6 +659,35 @@ impl SplitTree {
         Ok(())
     }
 
+    /// Puts `new` in the leaf of `old` (parking and restoring;
+    /// background-tasks spec 3, 5): the tree's shape and every ratio stay,
+    /// so every other pane keeps its rectangle. `new` takes `old`'s place
+    /// in the focus history, its focus and its zoom. `new` must not be in
+    /// the tree already.
+    pub fn replace(&mut self, old: PaneId, new: PaneId) -> Result<(), LayoutError> {
+        if self.contains(new) {
+            return Err(LayoutError::NoSuchPane(new));
+        }
+        let mut path = Vec::new();
+        if !path_to(&self.root, old, &mut path) {
+            return Err(LayoutError::NoSuchPane(old));
+        }
+        let leaf = node_at_mut(&mut self.root, &path).ok_or(LayoutError::NoSuchPane(old))?;
+        *leaf = Node::Leaf(new);
+        for p in &mut self.history {
+            if *p == old {
+                *p = new;
+            }
+        }
+        if self.focused == old {
+            self.focused = new;
+        }
+        if self.zoomed == Some(old) {
+            self.zoomed = Some(new);
+        }
+        Ok(())
+    }
+
     fn set_focus(&mut self, pane: PaneId) {
         self.focused = pane;
         self.history.retain(|p| *p != pane);
@@ -904,6 +933,49 @@ mod tests {
         t.toggle_zoom();
         assert_eq!(t.zoomed(), None, "a lone pane does not zoom");
         assert_eq!(t.clone().remove(PaneId(1)), Err(LayoutError::LastPane));
+    }
+
+    /// Parking and restoring swap a leaf: geometry, focus history, focus
+    /// and zoom follow the slot (background-tasks spec 3, 5).
+    #[test]
+    fn replace_keeps_the_geometry_focus_and_zoom_of_the_slot() {
+        let (a, b, c, d) = ids();
+        let bounds = [0, 0, 805, 400];
+        let mut t = SplitTree::single(a);
+        t.split(a, Axis::Horizontal, b, bounds, &PARAMS).unwrap();
+        t.split(b, Axis::Vertical, c, bounds, &PARAMS).unwrap();
+        t.resize(Direction::Left, 3, bounds, &PARAMS).unwrap();
+        let before = t.layout(bounds, &PARAMS);
+        // Replace the focused pane `c` with `d`.
+        t.replace(c, d).unwrap();
+        t.check().unwrap();
+        let after = t.layout(bounds, &PARAMS);
+        let swap = |p: PaneId| if p == c { d } else { p };
+        assert_eq!(
+            after.panes,
+            before
+                .panes
+                .iter()
+                .map(|(p, r)| (swap(*p), *r))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(after.dividers, before.dividers);
+        assert_eq!(t.focused(), d);
+        assert!(!t.contains(c));
+        // Focus moves never reach the removed pane.
+        for _ in 0..5 {
+            assert_ne!(t.focus_cycle(true), c);
+        }
+        // Zoom follows the slot.
+        t.focus(d).unwrap();
+        t.toggle_zoom();
+        t.replace(d, c).unwrap();
+        assert_eq!(t.zoomed(), Some(c));
+        assert_eq!(t.layout(bounds, &PARAMS).panes, [(c, bounds)]);
+        // Errors: unknown old pane, new pane already present.
+        assert_eq!(t.replace(d, a), Err(LayoutError::NoSuchPane(a)));
+        assert_eq!(t.replace(PaneId(99), d), Err(LayoutError::NoSuchPane(PaneId(99))));
+        t.check().unwrap();
     }
 
     #[test]

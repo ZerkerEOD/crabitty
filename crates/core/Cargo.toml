@@ -28,6 +28,10 @@ postcard.workspace = true
 # `search::REGEX_SIZE_LIMIT`. MIT OR Apache-2.0.
 regex = "1.13.1"
 serde.workspace = true
+# The per-pane secret of the shell jobs report (background-tasks spec 7.2):
+# 128 bits from the operating system's random source. Already in the
+# graph through the plugin host; MIT OR Apache-2.0 (ADR 0128).
+getrandom = "0.2.17"
 
 # The startup trace reads CLOCK_MONOTONIC, CLOCK_BOOTTIME and the clock tick
 # rate through rustix's safe wrappers (already in the graph through the pty
