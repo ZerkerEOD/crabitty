@@ -13,7 +13,9 @@ publish.workspace = true
 hermitty-brand = { version = "0.0.0", path = "../brand" }
 serde.workspace = true
 # The event envelope's stable external form (spec 12.1). MIT OR Apache-2.0.
-serde_json.workspace = true
+# `float_roundtrip`: numbers in `data` parse exactly, so an event's JSON is
+# stable across parse and print (found by the `event_json` fuzz target).
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 # `[notify]`'s rule, channel and trigger arrays arrive as raw tables
 # (spec 21; `RuleSet::load`). MIT OR Apache-2.0.
 toml.workspace = true
