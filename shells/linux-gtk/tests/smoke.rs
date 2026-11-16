@@ -985,6 +985,17 @@ fn notifications_fail_quietly_without_a_server_under_xvfb() {
     }
 }
 
+/// Whether the single-instance socket would not fit a socket address
+/// (107 bytes) under this temporary directory: the tests then skip.
+fn socket_path_too_long() -> bool {
+    // `<tmp>/shell-gtk-smoke-<pid>-ipc-wayland/run/<dir>/instance-<16>.sock`
+    let long = std::env::temp_dir().as_os_str().len() + 70 > 107;
+    if long {
+        eprintln!("SKIPPED: the temporary directory's path is too long for a socket address");
+    }
+    long
+}
+
 /// The launcher binary next to this test binary's target directory.
 fn launcher() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -1023,6 +1034,9 @@ fn second_launch_opens_a_window_in_the_same_process_under_headless_cage() {
 }
 
 fn second_launch(wayland: bool) {
+    if socket_path_too_long() {
+        return;
+    }
     let Some(launcher) = launcher() else { return };
     let mut env = if wayland { wayland_env() } else { x11_env() };
     env.push(("SMOKE_SCENARIO", "ipc".into()));
@@ -1066,7 +1080,7 @@ fn second_launch(wayland: bool) {
 /// 10.4), which here runs `true` and exits.
 #[test]
 fn a_stopped_instance_falls_back_to_a_new_process_under_xvfb() {
-    if skip_unless(&["xvfb-run", "Xvfb", "sh", "kill"]) {
+    if skip_unless(&["xvfb-run", "Xvfb", "sh", "kill"]) || socket_path_too_long() {
         return;
     }
     let Some(launcher) = launcher() else { return };

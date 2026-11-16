@@ -15,6 +15,11 @@
 //! - **Process environment.** `std::env::set_var` is unsafe in edition 2024
 //!   because other threads may read the environment concurrently. It is
 //!   called only from `run` before any thread exists (start-up rule 1).
+//! - **Wayland decoration preference** (daily-driver spec 4.6):
+//!   `gdk_wayland_display_prefers_ssd`, a GDK function gtk4-rs does not
+//!   bind without the `gdk4-wayland` crate, looked up in the process's own
+//!   symbols (libgtk-4) and called with a live Wayland display. One
+//!   symbol lookup instead of a new binding crate.
 
 #![allow(unsafe_code)]
 

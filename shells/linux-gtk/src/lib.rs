@@ -1,13 +1,17 @@
 //! The Linux shell (GTK4).
 //!
-//! **Phase 2 status: implemented against the core's interface** (renderer
-//! spec section 10.1; work package L); the terminal itself starts once the
-//! core's startup entry points exist (`linux/bridge.rs`).
+//! **Phase 3 status** (daily-driver spec 4.4; work package G): several
+//! windows per process, the renderer-drawn caption where GTK would draw a
+//! header bar, native menus and prompts, links and files through GTK's
+//! launchers, desktop notifications over D-Bus, the settings portal's
+//! colour scheme, transparency, the settings window, About, and the
+//! single-instance server ([`run_with_instance`]).
 //!
-//! The shell owns: process start-up rules for GTK (ADR 0109), the `GtkWindow` and its `GtkGLArea`, the GL symbol loader, translation of
-//! GTK key, pointer, scroll and focus events into
+//! The shell owns: process start-up rules for GTK (ADR 0109), the
+//! `GtkWindow`s and their `GtkGLArea`s, the GL symbol loader, translation
+//! of GTK key, pointer, scroll and focus events into
 //! [`hermitty_core::InputEvent`], the `GtkIMMulticontext`, `GdkClipboard`
-//! (clipboard and primary), the OSC 52 read prompt, the waker on the GLib
+//! (clipboard and primary), prompts and menus, the waker on the GLib
 //! main context, frame-clock presentation timings for the startup trace,
 //! and decorations. It owns no terminal logic.
 //!
