@@ -54,10 +54,7 @@ pub(crate) struct RunConfig {
 /// The start-up sequence (spec 12). Must be called on the main thread
 /// before the process has started any other thread.
 pub(crate) fn run(options: LaunchOptions) -> ExitCode {
-    let mut stages = Stages {
-        run: Some(Instant::now()),
-        ..Stages::default()
-    };
+    let mut stages = Stages::start();
     // Rule 1: before any thread exists.
     let injected: Vec<OsString> = startup::apply_env_rules();
     startup::set_identity();
@@ -97,6 +94,9 @@ pub(crate) fn run(options: LaunchOptions) -> ExitCode {
     });
     if options.startup_trace.is_some() {
         hermitty_core::trace::finish();
+        // Interim, until the core's trace writer records the marks: the
+        // shell's own stage times on standard error.
+        eprint!("{}", outcome.stages.summary());
     }
     if outcome.failure.is_some() || pane_error.is_some() {
         ExitCode::FAILURE
@@ -134,7 +134,9 @@ pub(crate) fn run_ui(config: RunConfig) -> Outcome {
         hooks,
         stages,
     );
+    shell.outcome.borrow_mut().stages.window_built = Some(Instant::now());
     shell.window.present();
+    shell.outcome.borrow_mut().stages.window_presented = Some(Instant::now());
     main_loop.run();
     // Destroy the window while the GL context is still alive, so
     // `unrealize` can release the backend's objects.

@@ -192,7 +192,9 @@ async fn script(shell: Rc<Shell>, plan: Plan, frames: Rc<RefCell<Vec<FrameInfo>>
         glib::timeout_future(Duration::from_millis(100)).await;
         log.borrow_mut().clear();
         let keys = ["a", "shift+a", "ctrl+c", "Tab", "shift+Tab", "F5", "KP_Enter", "Escape"];
-        let mut args = vec!["key", "--window", id.as_str(), "--delay", "20"];
+        // XTEST input to the focused window (`--window` would use
+        // XSendEvent, which GTK ignores as synthetic).
+        let mut args = vec!["key", "--delay", "20"];
         args.extend(keys);
         if let Err(e) = run_tool("xdotool", &args) {
             say(&lines, "xdotool_key_error", e);
@@ -253,7 +255,14 @@ async fn script(shell: Rc<Shell>, plan: Plan, frames: Rc<RefCell<Vec<FrameInfo>>
                             ),
                         );
                     }
-                    None => say(&lines, "scale_error", "no frame at the new scale within 5 s"),
+                    None => {
+                        let last = frames.borrow().last().map(describe).unwrap_or_default();
+                        say(
+                            &lines,
+                            "scale_error",
+                            format!("no frame with surface scale {scale} within 5 s; last: {last}"),
+                        );
+                    }
                 }
             }
             Err(e) => say(&lines, "scale_error", e),
@@ -303,10 +312,7 @@ pub(crate) fn run_from_env() -> Result<Vec<String>, String> {
         initial_size: INITIAL_LOGICAL_SIZE,
         exit_when: ExitWhen::Closed,
         hooks,
-        stages: Stages {
-            run: Some(Instant::now()),
-            ..Stages::default()
-        },
+        stages: Stages::start(),
     });
     for line in outcome.stages.summary().lines() {
         say(&lines, "timing", line);

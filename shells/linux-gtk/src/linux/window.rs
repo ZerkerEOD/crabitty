@@ -152,6 +152,7 @@ impl Shell {
         key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
         key_ctl.set_im_context(Some(&im));
         im.set_client_widget(Some(&area));
+        window.add_controller(key_ctl.clone());
 
         let shell = Rc::new(Self {
             window,
@@ -229,6 +230,7 @@ impl Shell {
         let weak = Rc::downgrade(self);
         self.area.connect_realize(move |area| {
             let Some(s) = weak.upgrade() else { return };
+            s.outcome.borrow_mut().stages.gl_context = Some(Instant::now());
             area.make_current();
             if let Some(e) = area.error() {
                 s.fail(format!("no GL context: {e}"));
