@@ -1632,8 +1632,17 @@ dependencies = [
 name = "hermitty-plugin-audit-log"
 version = "0.0.0"
 dependencies = [
+ "ed25519-dalek",
+ "getrandom 0.2.17",
+ "hermitty-brand",
+ "hermitty-plugin-api",
+ "hermitty-plugin-host",
+ "hermitty-plugin-package",
  "hermitty-plugin-rpc",
+ "regex",
+ "serde_json",
  "sha2 0.11.1",
+ "toml",
 ]
 
 [[package]]

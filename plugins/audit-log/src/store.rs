@@ -1,0 +1,381 @@
+//! File access for the log and recordings: a small trait over one flat
+//! directory, a real implementation and an in-memory one with failpoints
+//! for the crash tests.
+//!
+//! In the service the directories are `log/` and `recordings/` under the
+//! working directory, which the launcher sets to the plugin's data
+//! directory, the one directory its sandbox may write (Landlock on Linux,
+//! the AppContainer's directory on Windows). The broker's `fs` interface
+//! refuses that directory (it lies inside the application's data
+//! directory, spec 7.6) and has no list, remove or sync, so it cannot
+//! carry the log; see the plugins spec 12.2 amendment.
+
+use std::collections::BTreeMap;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+/// One flat directory of files.
+pub trait Store: Send {
+    /// File names, sorted.
+    fn list(&self) -> io::Result<Vec<String>>;
+    /// A whole file.
+    fn read(&self, name: &str) -> io::Result<Vec<u8>>;
+    /// A file's length.
+    fn len(&self, name: &str) -> io::Result<u64>;
+    /// Appends (creating the file).
+    fn append(&mut self, name: &str, data: &[u8]) -> io::Result<()>;
+    /// Cuts a file to `len` bytes.
+    fn truncate(&mut self, name: &str, len: u64) -> io::Result<()>;
+    /// Removes a file.
+    fn remove(&mut self, name: &str) -> io::Result<()>;
+    /// Makes a file's data durable.
+    fn sync(&mut self, name: &str) -> io::Result<()>;
+    /// Makes the directory's entries durable (new and removed files).
+    fn sync_dir(&mut self) -> io::Result<()>;
+}
+
+fn check_name(name: &str) -> io::Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= 128
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
+    if ok {
+        Ok(())
+    } else {
+        Err(io::Error::new(io::ErrorKind::InvalidInput, "bad file name"))
+    }
+}
+
+/// A real directory.
+#[derive(Debug)]
+pub struct DirStore {
+    dir: PathBuf,
+    open: Option<(String, File)>,
+}
+
+impl DirStore {
+    /// Over `dir`, created when missing.
+    pub fn new(dir: impl Into<PathBuf>) -> io::Result<Self> {
+        let dir = dir.into();
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self { dir, open: None })
+    }
+
+    /// Over an existing `dir` (the verifier: never creates anything).
+    pub fn open_existing(dir: &Path) -> io::Result<Self> {
+        if !dir.is_dir() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "not a directory"));
+        }
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            open: None,
+        })
+    }
+
+    /// The directory.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn file(&mut self, name: &str) -> io::Result<&mut File> {
+        check_name(name)?;
+        if self.open.as_ref().is_none_or(|(n, _)| n != name) {
+            let f = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.dir.join(name))?;
+            self.open = Some((name.to_owned(), f));
+        }
+        match &mut self.open {
+            Some((_, f)) => Ok(f),
+            None => Err(io::Error::other("no open file")),
+        }
+    }
+}
+
+impl Store for DirStore {
+    fn list(&self) -> io::Result<Vec<String>> {
+        let mut v = Vec::new();
+        for e in std::fs::read_dir(&self.dir)? {
+            let e = e?;
+            if e.file_type()?.is_file()
+                && let Some(n) = e.file_name().to_str()
+                && check_name(n).is_ok()
+            {
+                v.push(n.to_owned());
+            }
+        }
+        v.sort();
+        Ok(v)
+    }
+
+    fn read(&self, name: &str) -> io::Result<Vec<u8>> {
+        check_name(name)?;
+        std::fs::read(self.dir.join(name))
+    }
+
+    fn len(&self, name: &str) -> io::Result<u64> {
+        check_name(name)?;
+        Ok(std::fs::metadata(self.dir.join(name))?.len())
+    }
+
+    fn append(&mut self, name: &str, data: &[u8]) -> io::Result<()> {
+        // One write call per record: a crash leaves a prefix of it at most.
+        self.file(name)?.write_all(data)
+    }
+
+    fn truncate(&mut self, name: &str, len: u64) -> io::Result<()> {
+        check_name(name)?;
+        self.open = None;
+        let f = OpenOptions::new().write(true).open(self.dir.join(name))?;
+        f.set_len(len)?;
+        f.sync_data()
+    }
+
+    fn remove(&mut self, name: &str) -> io::Result<()> {
+        check_name(name)?;
+        if self.open.as_ref().is_some_and(|(n, _)| n == name) {
+            self.open = None;
+        }
+        std::fs::remove_file(self.dir.join(name))
+    }
+
+    fn sync(&mut self, name: &str) -> io::Result<()> {
+        self.file(name)?.sync_data()
+    }
+
+    fn sync_dir(&mut self) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            File::open(&self.dir)?.sync_all()
+        }
+        #[cfg(not(unix))]
+        {
+            // Windows cannot open a directory for flushing without
+            // backup semantics; NTFS journals the entries.
+            Ok(())
+        }
+    }
+}
+
+/// When an in-memory store fails (the crash tests).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Failpoint {
+    /// Total bytes appended before the "crash": the append that crosses it
+    /// writes only the bytes up to it and fails; every later call fails.
+    pub after_bytes: Option<u64>,
+    /// Appended bytes not yet synced are lost at the crash
+    /// ([`MemStore::crash`]).
+    pub lose_unsynced: bool,
+}
+
+#[derive(Debug, Default)]
+struct MemInner {
+    files: BTreeMap<String, Vec<u8>>,
+    synced: BTreeMap<String, usize>,
+    written: u64,
+    fail: Failpoint,
+    dead: bool,
+    syncs: u64,
+}
+
+/// Files in memory, shared between clones (so a test can "restart" the
+/// writer over the files a crashed one left).
+#[derive(Clone, Debug, Default)]
+pub struct MemStore(Arc<Mutex<MemInner>>);
+
+impl MemStore {
+    /// An empty store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut MemInner) -> T) -> T {
+        let mut g = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        f(&mut g)
+    }
+
+    /// Arms a failpoint.
+    pub fn set_failpoint(&self, fp: Failpoint) {
+        self.with(|m| {
+            m.fail = fp;
+            m.written = 0;
+        });
+    }
+
+    /// Simulates the process dying (and, with `lose_unsynced`, the machine:
+    /// unsynced data is lost); afterwards the store works again for the
+    /// next writer.
+    pub fn crash(&self) {
+        self.with(|m| {
+            if m.fail.lose_unsynced {
+                let synced = m.synced.clone();
+                for (n, data) in m.files.iter_mut() {
+                    data.truncate(synced.get(n).copied().unwrap_or(0));
+                }
+            }
+            m.dead = false;
+            m.fail = Failpoint::default();
+        });
+    }
+
+    /// Whether the failpoint fired.
+    pub fn dead(&self) -> bool {
+        self.with(|m| m.dead)
+    }
+
+    /// Number of syncs so far.
+    pub fn syncs(&self) -> u64 {
+        self.with(|m| m.syncs)
+    }
+
+    /// Replaces a file's content (tamper tests).
+    pub fn put(&self, name: &str, data: Vec<u8>) {
+        self.with(|m| {
+            m.synced.insert(name.to_owned(), data.len());
+            m.files.insert(name.to_owned(), data);
+        });
+    }
+
+    fn alive(m: &MemInner) -> io::Result<()> {
+        if m.dead {
+            Err(io::Error::other("failpoint: crashed"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Store for MemStore {
+    fn list(&self) -> io::Result<Vec<String>> {
+        self.with(|m| {
+            Self::alive(m)?;
+            Ok(m.files.keys().cloned().collect())
+        })
+    }
+
+    fn read(&self, name: &str) -> io::Result<Vec<u8>> {
+        self.with(|m| {
+            Self::alive(m)?;
+            m.files
+                .get(name)
+                .cloned()
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+        })
+    }
+
+    fn len(&self, name: &str) -> io::Result<u64> {
+        self.read(name).map(|d| d.len() as u64)
+    }
+
+    fn append(&mut self, name: &str, data: &[u8]) -> io::Result<()> {
+        check_name(name)?;
+        self.with(|m| {
+            Self::alive(m)?;
+            let mut take = data.len();
+            if let Some(limit) = m.fail.after_bytes {
+                let left = limit.saturating_sub(m.written) as usize;
+                if left < take {
+                    take = left;
+                    m.dead = true;
+                }
+            }
+            m.written += take as u64;
+            m.files
+                .entry(name.to_owned())
+                .or_default()
+                .extend_from_slice(&data[..take]);
+            if m.dead {
+                Err(io::Error::other("failpoint: crashed mid-write"))
+            } else {
+                Ok(())
+            }
+        })
+    }
+
+    fn truncate(&mut self, name: &str, len: u64) -> io::Result<()> {
+        self.with(|m| {
+            Self::alive(m)?;
+            let f = m
+                .files
+                .get_mut(name)
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+            f.truncate(len as usize);
+            let l = f.len();
+            m.synced.insert(name.to_owned(), l);
+            Ok(())
+        })
+    }
+
+    fn remove(&mut self, name: &str) -> io::Result<()> {
+        self.with(|m| {
+            Self::alive(m)?;
+            m.synced.remove(name);
+            m.files
+                .remove(name)
+                .map(|_| ())
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+        })
+    }
+
+    fn sync(&mut self, name: &str) -> io::Result<()> {
+        self.with(|m| {
+            Self::alive(m)?;
+            m.syncs += 1;
+            let l = m.files.get(name).map_or(0, Vec::len);
+            m.synced.insert(name.to_owned(), l);
+            Ok(())
+        })
+    }
+
+    fn sync_dir(&mut self) -> io::Result<()> {
+        self.with(|m| Self::alive(m))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_confined() {
+        let mut s = MemStore::new();
+        for bad in ["", "../x", "a/b", ".hidden", "a\\b", "a b"] {
+            assert!(s.append(bad, b"x").is_err(), "{bad}");
+        }
+        let dir = std::env::temp_dir().join(format!("audit-store-{}", std::process::id()));
+        let mut d = DirStore::new(&dir).unwrap();
+        assert!(d.append("../escape", b"x").is_err());
+        d.append("a.jsonl", b"one\n").unwrap();
+        d.append("a.jsonl", b"two\n").unwrap();
+        d.sync("a.jsonl").unwrap();
+        d.sync_dir().unwrap();
+        assert_eq!(d.read("a.jsonl").unwrap(), b"one\ntwo\n");
+        d.truncate("a.jsonl", 4).unwrap();
+        d.append("a.jsonl", b"three\n").unwrap();
+        assert_eq!(d.read("a.jsonl").unwrap(), b"one\nthree\n");
+        assert_eq!(d.list().unwrap(), vec!["a.jsonl".to_owned()]);
+        d.remove("a.jsonl").unwrap();
+        assert!(d.list().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failpoint_tears_a_write() {
+        let mut s = MemStore::new();
+        s.set_failpoint(Failpoint {
+            after_bytes: Some(5),
+            lose_unsynced: false,
+        });
+        s.append("f", b"abc").unwrap();
+        assert!(s.append("f", b"defg").is_err());
+        assert!(s.dead());
+        assert!(s.read("f").is_err());
+        s.crash();
+        assert_eq!(s.read("f").unwrap(), b"abcde");
+    }
+}

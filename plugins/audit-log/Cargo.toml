@@ -1,6 +1,6 @@
 [package]
 name = "hermitty-plugin-audit-log"
-description = "Bundled audit log (owner spec 5.7; docs/specs/plugins.md section 12.2): a service-tier plugin. The record format, hash chain and redaction are a library so they are tested on their own; the executable speaks the service RPC."
+description = "Bundled audit log (owner spec 5.7; docs/specs/plugins.md section 12.2): a service-tier plugin. The record format, hash chain, checkpoints, verifier, redaction and recordings are a library so they are tested on their own; the executable speaks the service RPC and has an offline `verify` mode. FORMAT.md is the record format."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,9 +12,37 @@ publish.workspace = true
 name = "audit-log"
 path = "src/main.rs"
 
+# Every dependency below was already in the workspace's lock file and in the
+# product graph (ADR 0108: no new crate, no new licence).
 [dependencies]
+hermitty-brand = { version = "0.0.0", path = "../../crates/brand" }
+# The API version this plugin was built for (the `Ready` message).
+hermitty-plugin-api = { version = "0.0.0", path = "../../crates/plugin-api" }
 hermitty-plugin-rpc = { version = "0.0.0", path = "../../crates/plugin-rpc" }
+# The hash chain (SHA-256). MIT OR Apache-2.0.
 sha2 = "0.11.1"
+# Checkpoint signatures (Ed25519, RFC 8032). BSD-3-Clause; a product
+# dependency of the plugin package crate already (`+plugin sign`).
+ed25519-dalek = "3.0.0"
+# The signing key's 32 random bytes (the operating system's generator).
+# MIT OR Apache-2.0; a product dependency of the plugin host already.
+getrandom = "0.2.17"
+# Redaction rules and the user's patterns: linear-time matching with bounded
+# compile size, so a user pattern cannot backtrack catastrophically.
+# MIT OR Apache-2.0; already used by the core's search.
+regex = "1.13.1"
+# Reading records (the verifier, the list panel) and escaping strings when
+# writing them. MIT OR Apache-2.0; already in the graph.
+serde_json = "1.0.154"
+# Setting values arrive as TOML text of their declared type (WIT
+# `settings.get-all`).
+toml.workspace = true
+
+[dev-dependencies]
+# The end-to-end test launches the service through the real supervisor and
+# sandbox launcher, as `crates/plugin-host/tests/service_e2e.rs` does.
+hermitty-plugin-host = { version = "0.0.0", path = "../../crates/plugin-host" }
+hermitty-plugin-package = { version = "0.0.0", path = "../../crates/plugin-package" }
 
 [lints]
 workspace = true

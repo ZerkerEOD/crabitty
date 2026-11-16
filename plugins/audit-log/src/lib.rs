@@ -1,21 +1,38 @@
-//! The audit log's model (owner spec 5.7 "Audit and logging"; plugins spec
-//! 12.2).
+//! The audit log (owner spec 5.7 "Audit and logging"; plugins spec 12.2).
+//! `FORMAT.md` next to this crate's manifest is the record format; this
+//! library is its reference implementation.
 //!
-//! - Per-command records from OSC 133 (the core's `CommandLog` seam,
-//!   delivered as `command-finished` events), session start and end, and
-//!   explicit **gap** records whenever records were lost (plugin disabled,
-//!   queue full): silent gaps are impossible.
-//! - Records are JSON Lines, one file per session, each record carrying
-//!   the SHA-256 of the previous record's line ([`chain`]); the session's
-//!   last hash is signed with a per-install Ed25519 key kept in the OS
-//!   keychain (`secrets`) when the session ends (signing is added by the
-//!   audit work package).
-//! - Session recordings (asciicast v2) for panes the user switched
-//!   recording on for, from `recorded` events (raw output only, never
-//!   input).
-//! - Redaction ([`redact`]) runs before anything is written.
+//! - [`record`]: records as lines (writing, strict parsing).
+//! - [`chain`]: the hash chain and checkpoint signatures.
+//! - [`store`]: file access inside the plugin's data directory.
+//! - [`log`]: the append-only writer (rotation, checkpoints, retention,
+//!   gaps, crash recovery, fsync policy).
+//! - [`verify`]: the offline verifier.
+//! - [`redact`]: redaction before anything is written.
+//! - [`cast`]: asciicast v2 session recordings.
+//! - [`keys`]: the signing key behind a small trait (keychain or memory).
+//! - [`wit`]: the WIT types this plugin exchanges over the service RPC.
+//! - [`recorder`]: events in, records out (no RPC; the flood and torn-write
+//!   tests drive it directly).
+//! - [`service`]: the RPC side and the UI.
 
 #![forbid(unsafe_code)]
 
+pub mod cast;
 pub mod chain;
+pub mod clock;
+#[doc(hidden)]
+pub mod fuzz;
+pub mod keys;
+pub mod log;
+pub mod record;
+pub mod recorder;
 pub mod redact;
+pub mod service;
+pub mod settings;
+pub mod store;
+pub mod verify;
+pub mod wit;
+
+/// This plugin's version, written into `session` records.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
