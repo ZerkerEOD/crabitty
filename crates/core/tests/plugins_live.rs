@@ -199,6 +199,7 @@ fn contributions() -> Contributions {
             untrusted: true,
             state: PluginState::Idle,
             high_risk_active: false,
+            high_risk_capability: None,
         }],
         settings: vec![PluginSettingsPage {
             plugin: ID.into(),

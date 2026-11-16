@@ -469,6 +469,7 @@ mod tests {
                 untrusted: true,
                 state: PluginState::Active,
                 high_risk_active: true,
+                high_risk_capability: None,
             }],
             &[],
             &admin,

@@ -703,10 +703,15 @@ pub fn indicator_label(plugins: &[PluginSummary]) -> Option<String> {
         [] => None,
         [one] => {
             let name = sanitize_line(&one.name, limits::INDICATOR_NAME);
-            Some(if name.is_empty() {
+            let name = if name.is_empty() {
                 sanitize_line(&one.id, limits::INDICATOR_NAME)
             } else {
                 name
+            };
+            // The capability in use, when the host says which (spec 7.2).
+            Some(match one.high_risk_capability.as_deref() {
+                Some(c) => format!("{name}: {}", sanitize_line(c, limits::INDICATOR_NAME)),
+                None => name,
             })
         }
         many => Some(format!("{} plugins", many.len())),

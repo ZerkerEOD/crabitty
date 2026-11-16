@@ -164,6 +164,8 @@ pub enum HostMsg {
     HighRisk {
         /// Plugin.
         plugin: String,
+        /// Which (the indicator names it).
+        capability: String,
     },
     /// A prompt ended without answer: deliver `cancelled`.
     Cancelled {
@@ -235,6 +237,8 @@ struct Slot {
     status_limit: HashMap<String, RateLimiter>,
     status_pending: HashMap<(String, Option<u64>), (Option<StatusValue>, Instant)>,
     high_risk_until: Option<Instant>,
+    /// The high-risk capability used last.
+    high_risk_cap: Option<String>,
     after_stop: AfterStop,
     saved_state: Option<Vec<u8>>,
     dev: Option<(PathBuf, FileStamp, FileStamp)>,
@@ -265,6 +269,7 @@ impl Slot {
             status_limit: HashMap::new(),
             status_pending: HashMap::new(),
             high_risk_until: None,
+            high_risk_cap: None,
             after_stop: AfterStop::Nothing,
             saved_state: None,
             dev: None,
@@ -1569,6 +1574,11 @@ impl HostLoop {
                 untrusted: s.entry.trust.is_untrusted(),
                 state: s.summary_state(),
                 high_risk_active: s.high_risk_until.is_some_and(|t| t > now),
+                high_risk_capability: s
+                    .high_risk_until
+                    .is_some_and(|t| t > now)
+                    .then(|| s.high_risk_cap.clone())
+                    .flatten(),
             });
             if !s.usable() {
                 continue;
@@ -1825,13 +1835,16 @@ impl HostLoop {
                 );
             }
             HostMsg::Subscribed { .. } => self.update_subscriptions(),
-            HostMsg::HighRisk { plugin } => {
+            HostMsg::HighRisk { plugin, capability } => {
+                let mut changed = false;
                 if let Some(s) = self.slot(&plugin) {
                     let was = s.high_risk_until.is_some_and(|t| t > Instant::now());
                     s.high_risk_until = Some(Instant::now() + INDICATOR);
-                    if !was {
-                        self.dirty = true;
-                    }
+                    changed = !was || s.high_risk_cap.as_deref() != Some(capability.as_str());
+                    s.high_risk_cap = Some(capability);
+                }
+                if changed {
+                    self.dirty = true;
                 }
             }
             HostMsg::Cancelled { plugin, prompt } => {

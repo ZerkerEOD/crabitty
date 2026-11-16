@@ -157,6 +157,7 @@ mod tests {
             untrusted,
             state,
             high_risk_active: false,
+            high_risk_capability: None,
         }
     }
 

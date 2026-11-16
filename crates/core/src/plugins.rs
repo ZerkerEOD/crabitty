@@ -458,6 +458,9 @@ pub struct PluginSummary {
     /// `terminal.commands`) was used in the last 10 seconds: the chrome
     /// shows the indicator (owner spec 5.6).
     pub high_risk_active: bool,
+    /// The high-risk capability used last while `high_risk_active`
+    /// (`scrollback.read`, ...): the indicator names it.
+    pub high_risk_capability: Option<String>,
 }
 
 /// Something the terminal did, for plugin events and activation.

@@ -119,6 +119,7 @@ impl PluginCtx {
             *last = Some(now);
             let _ = self.shared.env.tx.send(HostMsg::HighRisk {
                 plugin: self.shared.id.clone(),
+                capability: cap.to_owned(),
             });
         }
     }

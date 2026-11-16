@@ -305,6 +305,7 @@ fn summary(name: &str, untrusted: bool, active: bool) -> PluginSummary {
         untrusted,
         state: PluginState::Active,
         high_risk_active: active,
+        high_risk_capability: None,
     }
 }
 
