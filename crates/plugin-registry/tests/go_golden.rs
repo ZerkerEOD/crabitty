@@ -167,9 +167,8 @@ fn the_go_services_golden_tree_verifies() {
     }
 }
 
-/// The strict form: no difference at all. Ignored until the Go service
-/// writes gzip-compressed ustar archives and the same index encoding (run
-/// Skipped when the services checkout is absent.
+/// The strict form: no difference at all. Skipped when the services
+/// checkout is absent.
 #[test]
 fn the_go_services_golden_tree_is_accepted_strictly() {
     let Some(g) = golden() else { return };
