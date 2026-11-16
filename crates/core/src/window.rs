@@ -222,9 +222,19 @@ impl TerminalWindow {
     /// arranges the after-first-frame work (font discovery, config
     /// watcher, cache verification and write).
     pub fn create(startup: Startup, pane: Pane, surface: SurfaceSize) -> Result<Self, CoreError> {
-        let font = apply::font_config(&startup.config, None);
-        let fonts = FontSystem::new(&font, surface.scale, startup.primary_face.as_ref())?;
-        trace::mark("primary_font_ready");
+        let fonts = startup.load_fonts(surface.scale)?;
+        Ok(Self::create_with_fonts(startup, pane, fonts, surface))
+    }
+
+    /// [`create`](Self::create) with fonts the shell loaded already with
+    /// [`Startup::load_fonts`] (to size its window from
+    /// [`Startup::surface_size`] before the surface exists).
+    pub fn create_with_fonts(
+        startup: Startup,
+        pane: Pane,
+        fonts: FontSystem,
+        surface: SurfaceSize,
+    ) -> Self {
         let renderer = Renderer::new(fonts, apply::render_options(&startup.config), surface);
         let banner = startup.banner();
         let error = !startup.load_ok;
@@ -245,7 +255,7 @@ impl TerminalWindow {
             load_ok: startup.load_ok,
             cache_path: startup.cache_path,
         });
-        Ok(w)
+        w
     }
 
     /// Searches only `files` for styles and fallback fonts instead of the
@@ -431,7 +441,9 @@ impl TerminalWindow {
     }
 
     fn blink_interval(&self) -> Duration {
-        Duration::from_millis(u64::from(self.config.cursor.blink_interval_ms.clamp(100, 5000)))
+        Duration::from_millis(u64::from(
+            self.config.cursor.blink_interval_ms.clamp(100, 5000),
+        ))
     }
 
     fn key(&mut self, host: &mut dyn Host, mut k: KeyInput) {
@@ -535,7 +547,13 @@ impl TerminalWindow {
     /// error the previous faces stay and the error is shown.
     fn apply_fonts(&mut self, host: &mut dyn Host) {
         let fc = apply::font_config(&self.config, self.font_size);
-        let first_changed = self.renderer.fonts().faces().regular.as_ref().map(|r| &r.family)
+        let first_changed = self
+            .renderer
+            .fonts()
+            .faces()
+            .regular
+            .as_ref()
+            .map(|r| &r.family)
             != Some(&fc.families.first().cloned().unwrap_or_default());
         match self.renderer.fonts_mut().set_config(&fc) {
             Ok(_) => {
@@ -612,7 +630,10 @@ impl TerminalWindow {
             let t = self.pane.lock();
             let c = t.cursor();
             let sb = self.scroll_back_in(&t);
-            (c.col, (u32::from(c.row) + sb).min(u32::from(u16::MAX)) as u16)
+            (
+                c.col,
+                (u32::from(c.row) + sb).min(u32::from(u16::MAX)) as u16,
+            )
         };
         let g = self.renderer.geometry();
         let rect = g.cell_rect(col.min(g.grid.cols - 1), row.min(g.grid.rows - 1));
@@ -883,8 +904,7 @@ impl TerminalWindow {
             let t = self.pane.lock();
             t.cursor().blinking
         };
-        let active =
-            self.config.cursor.blink && blinking && self.focused && self.preedit.is_none();
+        let active = self.config.cursor.blink && blinking && self.focused && self.preedit.is_none();
         if active {
             let interval = self.blink_interval();
             match self.next_blink {
@@ -929,9 +949,7 @@ impl TerminalWindow {
                     host.close(status);
                 } else {
                     let what = match status {
-                        Some(ExitStatus {
-                            code: Some(c), ..
-                        }) => format!("exited with code {c}"),
+                        Some(ExitStatus { code: Some(c), .. }) => format!("exited with code {c}"),
                         Some(ExitStatus {
                             signal: Some(s), ..
                         }) => format!("killed by signal {s}"),
@@ -1042,7 +1060,9 @@ impl TerminalWindow {
                     self.pane.waker().wake();
                 }
             }
-            Some(ReadPurpose::Osc52(id)) => self.answer_read(id, text.as_deref().map(str::as_bytes)),
+            Some(ReadPurpose::Osc52(id)) => {
+                self.answer_read(id, text.as_deref().map(str::as_bytes))
+            }
             None => {}
         }
     }
@@ -1242,8 +1262,7 @@ impl TerminalWindow {
                 }
                 if old.window.decorations != self.config.window.decorations {
                     host.set_decorations(
-                        self.config.window.decorations
-                            == hermitty_config::model::Decorations::Auto,
+                        self.config.window.decorations == hermitty_config::model::Decorations::Auto,
                     );
                 }
                 if live.contains(&Section::Keybinds) {

@@ -1,10 +1,18 @@
 //! Panes: one engine fed by one source (ADR 0112 `PaneSource`).
 //!
-//! Threads per local pane (renderer spec section 4.1):
-//! - **IO thread**: blocking `read` of up to 64 KiB, then under the
-//!   terminal lock `Terminal::advance`, `take_replies`, `drain_events`;
+//! Threads per local pane (renderer spec section 4.1, with the IO thread
+//! split in two so reading and parsing overlap):
+//! - **Reader thread**: blocking `read` of up to 64 KiB into one of
+//!   [`READ_BUFFERS`] recycled buffers, handed to the parser thread through
+//!   a bounded channel (when the parser falls behind the reader blocks, the
+//!   kernel buffer fills and the child waits: memory stays bounded).
+//! - **Parser thread** (the spec's IO thread): under the terminal lock
+//!   `Terminal::advance` of one buffer, `take_replies`, `drain_events`;
 //!   unlock; queue replies to the writer, push events to the pane channel,
 //!   set the dirty flag and wake the UI thread if no wake is pending.
+//!   Measured on the 64 MiB ASCII flood with `stty -opost`: reading and
+//!   parsing in one thread reached about 66-72% of the PTY ceiling,
+//!   overlapped they reach the ADR 0117 target (work package K report).
 //! - **Writer thread**: drains a channel of byte buffers into the PTY.
 //!   Keyboard input, pastes and engine replies all go through it, so the
 //!   UI thread never blocks on a full PTY.
@@ -36,6 +44,14 @@ use crate::{CoreError, Waker};
 
 /// Bytes read and parsed per lock (renderer spec section 4.2).
 pub const READ_CHUNK: usize = 64 * 1024;
+
+/// Read buffers in flight between the reader and the parser thread.
+pub const READ_BUFFERS: usize = 4;
+
+/// Size of one read. Larger than [`READ_CHUNK`] so a flood costs fewer
+/// system calls; the parser still takes the lock for at most one
+/// [`READ_CHUNK`] at a time.
+pub const READ_BUFFER_BYTES: usize = 256 * 1024;
 
 /// How long the waiter thread waits, after the child exited, for the rest
 /// of its output before reporting the exit anyway.
@@ -275,18 +291,17 @@ impl Pane {
             input: Mutex::new(tx.clone()),
             shared: shared.clone(),
         });
-        let (pane, mut input) =
-            Self::assemble(terminal, source.clone(), shared.clone(), waker, {
-                let shared = shared.clone();
-                let tx = Mutex::new(tx);
-                Box::new(move |bytes: Vec<u8>| {
-                    if shared.queued.load(Ordering::Acquire) > MAX_QUEUED_REPLY_BYTES {
-                        return;
-                    }
-                    shared.queued.fetch_add(bytes.len(), Ordering::AcqRel);
-                    let _ = lock(&tx).send(bytes);
-                })
-            });
+        let (pane, mut input) = Self::assemble(terminal, source.clone(), shared.clone(), waker, {
+            let shared = shared.clone();
+            let tx = Mutex::new(tx);
+            Box::new(move |bytes: Vec<u8>| {
+                if shared.queued.load(Ordering::Acquire) > MAX_QUEUED_REPLY_BYTES {
+                    return;
+                }
+                shared.queued.fetch_add(bytes.len(), Ordering::AcqRel);
+                let _ = lock(&tx).send(bytes);
+            })
+        });
 
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
             std::thread::Builder::new()
@@ -319,17 +334,47 @@ impl Pane {
         let exit_events = input.events.clone();
         let exit_waker = input.waker.clone();
         let exit_shared = shared.clone();
+        // Reader → parser: filled buffers one way, empty ones back.
+        let (full_tx, full_rx) =
+            mpsc::sync_channel::<Result<(Vec<u8>, usize), String>>(READ_BUFFERS);
+        let (empty_tx, empty_rx) = mpsc::sync_channel::<Vec<u8>>(READ_BUFFERS);
+        for _ in 0..READ_BUFFERS {
+            let _ = empty_tx.send(vec![0u8; READ_BUFFER_BYTES]);
+        }
+        spawn(
+            "pane-read",
+            Box::new(move || {
+                while let Ok(mut buf) = empty_rx.recv() {
+                    let r = loop {
+                        match reader.read(&mut buf) {
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                            r => break r,
+                        }
+                    };
+                    let msg = match r {
+                        Ok(0) => break,
+                        Ok(n) => Ok((buf, n)),
+                        Err(e) => Err(format!("read: {e}")),
+                    };
+                    let failed = msg.is_err();
+                    if full_tx.send(msg).is_err() || failed {
+                        break;
+                    }
+                }
+                // Dropping `full_tx` tells the parser: end of output.
+            }),
+        )?;
         spawn(
             "pane-io",
             Box::new(move || {
-                let mut buf = vec![0u8; READ_CHUNK];
-                loop {
-                    match reader.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(n) => input.feed(&buf[..n]),
-                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                while let Ok(msg) = full_rx.recv() {
+                    match msg {
+                        Ok((buf, n)) => {
+                            input.feed(&buf[..n]);
+                            let _ = empty_tx.send(buf);
+                        }
                         Err(e) => {
-                            input.post(PaneEvent::Failed(format!("read: {e}")));
+                            input.post(PaneEvent::Failed(e));
                             break;
                         }
                     }
@@ -515,8 +560,11 @@ mod tests {
     fn feed_parses_replies_events_and_coalesces_wakes() {
         let waker = Arc::new(CountingWaker::default());
         let sink = Arc::new(Sink::default());
-        let (pane, mut input) =
-            Pane::from_source(Terminal::new(Default::default()), sink.clone(), waker.clone());
+        let (pane, mut input) = Pane::from_source(
+            Terminal::new(Default::default()),
+            sink.clone(),
+            waker.clone(),
+        );
         input.feed(b"hi\x07\x1b[6n");
         input.feed(b"\x1b]2;title\x07");
         // One wake until the UI thread handles it.
@@ -536,7 +584,10 @@ mod tests {
         pane.wake_handled();
         input.post(PaneEvent::Failed("x".into()));
         assert_eq!(waker.0.load(Ordering::SeqCst), 3);
-        assert_eq!(pane.lock().grid().active_row(0).unwrap().text().trim_end(), "hix");
+        assert_eq!(
+            pane.lock().grid().active_row(0).unwrap().text().trim_end(),
+            "hix"
+        );
     }
 
     #[test]

@@ -99,7 +99,10 @@ impl TestWaker {
     /// Waits until the wake count exceeds `seen`, or `timeout`.
     pub fn wait_past(&self, seen: u64, timeout: Duration) -> u64 {
         let g = self.count.lock().unwrap();
-        let (g, _) = self.cv.wait_timeout_while(g, timeout, |c| *c <= seen).unwrap();
+        let (g, _) = self
+            .cv
+            .wait_timeout_while(g, timeout, |c| *c <= seen)
+            .unwrap();
         *g
     }
 }

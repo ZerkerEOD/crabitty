@@ -79,11 +79,26 @@ mod tests {
     #[test]
     fn writes() {
         use ClipboardKind::{Clipboard, Primary};
-        assert_eq!(write_targets(Osc52Write::Allow, t(true, false, false)), [Clipboard]);
-        assert_eq!(write_targets(Osc52Write::Allow, t(false, true, false)), [Primary]);
-        assert_eq!(write_targets(Osc52Write::Allow, t(false, false, true)), [Primary]);
-        assert_eq!(write_targets(Osc52Write::Allow, t(true, true, true)), [Clipboard, Primary]);
-        assert_eq!(write_targets(Osc52Write::Allow, t(false, false, false)), [Clipboard]);
+        assert_eq!(
+            write_targets(Osc52Write::Allow, t(true, false, false)),
+            [Clipboard]
+        );
+        assert_eq!(
+            write_targets(Osc52Write::Allow, t(false, true, false)),
+            [Primary]
+        );
+        assert_eq!(
+            write_targets(Osc52Write::Allow, t(false, false, true)),
+            [Primary]
+        );
+        assert_eq!(
+            write_targets(Osc52Write::Allow, t(true, true, true)),
+            [Clipboard, Primary]
+        );
+        assert_eq!(
+            write_targets(Osc52Write::Allow, t(false, false, false)),
+            [Clipboard]
+        );
         assert!(write_targets(Osc52Write::Deny, t(true, true, true)).is_empty());
         assert_eq!(write_text(b"ok\xff"), "ok\u{fffd}");
     }
@@ -91,7 +106,10 @@ mod tests {
     #[test]
     fn reads() {
         use ClipboardKind::{Clipboard, Primary};
-        assert_eq!(read_action(Osc52Read::Deny, t(true, false, false), false), ReadAction::Refuse);
+        assert_eq!(
+            read_action(Osc52Read::Deny, t(true, false, false), false),
+            ReadAction::Refuse
+        );
         assert_eq!(
             read_action(Osc52Read::Allow, t(true, false, false), true),
             ReadAction::Read(Clipboard)
@@ -100,6 +118,9 @@ mod tests {
             read_action(Osc52Read::Ask, t(false, true, false), false),
             ReadAction::Ask(Primary)
         );
-        assert_eq!(read_action(Osc52Read::Ask, t(true, false, false), true), ReadAction::Refuse);
+        assert_eq!(
+            read_action(Osc52Read::Ask, t(true, false, false), true),
+            ReadAction::Refuse
+        );
     }
 }

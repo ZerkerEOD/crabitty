@@ -160,8 +160,8 @@ fn corpus() {
     let mut n = 0;
     for path in files {
         let text = std::fs::read_to_string(&path).unwrap();
-        let file: File = toml::from_str(&text)
-            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let file: File =
+            toml::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         for case in &file.case {
             n += 1;
             let got = run_case(case);
@@ -177,5 +177,10 @@ fn corpus() {
         }
     }
     assert!(n >= 40, "only {n} cases");
-    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }

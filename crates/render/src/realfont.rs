@@ -107,7 +107,9 @@ fn draw<F: GlyphSource>(r: &mut Renderer<F>, t: &mut Terminal) -> (Image, Vec<[f
     let frame = prepared.frame();
     let glyphs = frame.passes[0].glyphs.iter().map(|g| g.rect).collect();
     let mut img = Image::new(1, 1);
-    SoftBackend::new().draw(&frame, &mut img).expect("soft draw");
+    SoftBackend::new()
+        .draw(&frame, &mut img)
+        .expect("soft draw");
     (img, glyphs)
 }
 
@@ -270,12 +272,24 @@ fn golden_text_and_ligature() {
 
 #[test]
 fn golden_wide_and_combining() {
-    scene("wide_combining", 10, 2, "e\u{301}a\u{301} 中\r\nαβ".as_bytes(), true);
+    scene(
+        "wide_combining",
+        10,
+        2,
+        "e\u{301}a\u{301} 中\r\nαβ".as_bytes(),
+        true,
+    );
 }
 
 #[test]
 fn golden_colour_glyphs() {
-    scene("colour", 8, 1, "\u{2665}\u{2600} \u{1F600}\x1b[1;8H".as_bytes(), true);
+    scene(
+        "colour",
+        8,
+        1,
+        "\u{2665}\u{2600} \u{1F600}\x1b[1;8H".as_bytes(),
+        true,
+    );
 }
 
 #[test]
@@ -302,7 +316,13 @@ fn golden_decorations() {
 
 #[test]
 fn golden_bold_italic_synthesised() {
-    scene("styles", 12, 1, b"R\x1b[1mB\x1b[0m\x1b[3mI\x1b[1mJ\x1b[0m\x1b[?25l", false);
+    scene(
+        "styles",
+        12,
+        1,
+        b"R\x1b[1mB\x1b[0m\x1b[3mI\x1b[1mJ\x1b[0m\x1b[?25l",
+        false,
+    );
 }
 
 // ------------------------------------------------------------------ PNG

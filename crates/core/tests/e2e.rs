@@ -210,13 +210,19 @@ fn shell_prompt_echo_and_exit_status() {
     require!("sh");
     let mut l = Live::spawn(&["sh", "-i"], 80, 24, quiet_config());
     assert!(
-        l.until(Duration::from_secs(10), |l| l.rows().iter().any(|r| r.contains("e2e$"))),
+        l.until(Duration::from_secs(10), |l| l
+            .rows()
+            .iter()
+            .any(|r| r.contains("e2e$"))),
         "no prompt:\n{}",
         l.dump()
     );
     l.type_str("echo hel''lo\r");
     assert!(
-        l.until(Duration::from_secs(10), |l| l.rows().iter().any(|r| r == "hello")),
+        l.until(Duration::from_secs(10), |l| l
+            .rows()
+            .iter()
+            .any(|r| r == "hello")),
         "no echo:\n{}",
         l.dump()
     );
@@ -240,14 +246,21 @@ fn shell_prompt_echo_and_exit_status() {
 fn environment_reaches_the_child() {
     require!("sh");
     let mut l = Live::spawn(
-        &["sh", "-c", "printf '%s|%s|%s|%s\\n' \"$TERM\" \"$COLORTERM\" \"$TERM_PROGRAM\" \"${LINES-unset}\"; sleep 5"],
+        &[
+            "sh",
+            "-c",
+            "printf '%s|%s|%s|%s\\n' \"$TERM\" \"$COLORTERM\" \"$TERM_PROGRAM\" \"${LINES-unset}\"; sleep 5",
+        ],
         80,
         24,
         quiet_config(),
     );
-    let want = format!("xterm-256color|truecolor|{}|unset", hermitty_brand::BINARY_NAME);
+    let want = format!(
+        "xterm-256color|truecolor|{}|unset",
+        hermitty_brand::BINARY_NAME
+    );
     assert!(
-        l.until(Duration::from_secs(10), |l| l.rows().iter().any(|r| *r == want)),
+        l.until(Duration::from_secs(10), |l| l.rows().contains(&want)),
         "{}",
         l.dump()
     );
@@ -258,11 +271,16 @@ fn resize_propagates_to_the_child() {
     require!("sh");
     require!("stty");
     let mut l = Live::spawn(&["sh", "-i"], 80, 24, quiet_config());
-    assert!(l.until(Duration::from_secs(10), |l| l.rows().iter().any(|r| r.contains("e2e$"))));
+    assert!(l.until(Duration::from_secs(10), |l| {
+        l.rows().iter().any(|r| r.contains("e2e$"))
+    }));
     l.resize_to(100, 30);
     l.type_str("stty size\r");
     assert!(
-        l.until(Duration::from_secs(10), |l| l.rows().iter().any(|r| r == "30 100")),
+        l.until(Duration::from_secs(10), |l| l
+            .rows()
+            .iter()
+            .any(|r| r == "30 100")),
         "{}",
         l.dump()
     );
@@ -298,7 +316,11 @@ fn wait_exit(l: &mut Live, name: &str) {
         "{name} did not exit:\n{}",
         l.dump()
     );
-    assert_eq!(l.screen(), Screen::Primary, "{name} left the alternate screen");
+    assert_eq!(
+        l.screen(),
+        Screen::Primary,
+        "{name} left the alternate screen"
+    );
     let status = l.host.closed.unwrap().unwrap();
     assert!(status.success(), "{name}: {status:?}");
 }
@@ -306,19 +328,32 @@ fn wait_exit(l: &mut Live, name: &str) {
 #[test]
 fn vim_starts_draws_and_quits() {
     require!("vim");
-    let mut l = Live::spawn(&["vim", "-u", "NONE", "-i", "NONE", "-N"], 80, 24, quiet_config());
+    let mut l = Live::spawn(
+        &["vim", "-u", "NONE", "-i", "NONE", "-N"],
+        80,
+        24,
+        quiet_config(),
+    );
     settle_tui(&mut l, "vim");
     let rows = l.rows();
     // Empty buffer: tildes down the left edge.
-    assert!(rows[1..20].iter().all(|r| r.starts_with('~')), "{}", l.dump());
+    assert!(
+        rows[1..20].iter().all(|r| r.starts_with('~')),
+        "{}",
+        l.dump()
+    );
     l.type_str("ihello vim\u{1b}");
     assert!(l.until(Duration::from_secs(5), |l| l.rows()[0] == "hello vim"));
     // Resize while running: vim redraws at the new size.
     l.resize_to(90, 30);
-    assert!(l.until(Duration::from_secs(5), |l| {
-        let r = l.rows();
-        r.len() == 30 && r[0] == "hello vim" && r[28].starts_with('~')
-    }), "{}", l.dump());
+    assert!(
+        l.until(Duration::from_secs(5), |l| {
+            let r = l.rows();
+            r.len() == 30 && r[0] == "hello vim" && r[28].starts_with('~')
+        }),
+        "{}",
+        l.dump()
+    );
     l.type_str(":q!\r");
     wait_exit(&mut l, "vim");
 }
@@ -351,13 +386,20 @@ fn btop_starts_draws_boxes_and_quits() {
     let _ = std::fs::create_dir_all(&home);
     let mut cfg = quiet_config();
     // btop writes its config under $HOME/.config; keep it out of the user's.
-    cfg.shell.env.insert("HOME".into(), home.display().to_string());
-    cfg.shell.env.insert("XDG_CONFIG_HOME".into(), home.display().to_string());
+    cfg.shell
+        .env
+        .insert("HOME".into(), home.display().to_string());
+    cfg.shell
+        .env
+        .insert("XDG_CONFIG_HOME".into(), home.display().to_string());
     let mut l = Live::spawn(&["btop"], 100, 30, cfg);
     settle_tui(&mut l, "btop");
     let rows = l.rows();
     // Box corners and continuous horizontal borders.
-    let boxes = rows.iter().filter(|r| r.contains('┌') || r.contains('╭')).count();
+    let boxes = rows
+        .iter()
+        .filter(|r| r.contains('┌') || r.contains('╭'))
+        .count();
     assert!(boxes >= 1, "no box tops:\n{}", l.dump());
     assert!(
         rows.iter().any(|r| r.contains("──────────")),
@@ -388,7 +430,10 @@ fn flood_stays_responsive_and_loses_nothing() {
     let mut worst_frame = Duration::ZERO;
     let mut frames = 0u32;
     loop {
-        assert!(start.elapsed() < Duration::from_secs(120), "flood did not finish");
+        assert!(
+            start.elapsed() < Duration::from_secs(120),
+            "flood did not finish"
+        );
         l.waker.wait_past(l.seen, Duration::from_millis(16));
         l.seen = l.waker.count();
         l.window.on_wake(&mut l.host, Instant::now());
@@ -422,8 +467,13 @@ fn flood_stays_responsive_and_loses_nothing() {
     let mut lines: Vec<String> = (0..g.history_len())
         .filter_map(|i| g.history_row(i).map(|r| r.text().trim_end().to_owned()))
         .collect();
-    lines.extend((0..t.size().rows).filter_map(|r| g.active_row(r).map(|x| x.text().trim_end().to_owned())));
-    let end = lines.iter().position(|s| s == "FLOOD-END").expect("end marker");
+    lines.extend(
+        (0..t.size().rows).filter_map(|r| g.active_row(r).map(|x| x.text().trim_end().to_owned())),
+    );
+    let end = lines
+        .iter()
+        .position(|s| s == "FLOOD-END")
+        .expect("end marker");
     let tail = &lines[end.saturating_sub(5000)..end];
     for (i, s) in tail.iter().enumerate() {
         let want = n - (tail.len() - i) as u64 + 1;
@@ -435,5 +485,8 @@ fn flood_stays_responsive_and_loses_nothing() {
     );
     // Debug build on a loaded machine: generous bounds; the point is that
     // the UI thread is never starved for long.
-    assert!(worst_lock < Duration::from_millis(250), "lock wait {worst_lock:?}");
+    assert!(
+        worst_lock < Duration::from_millis(250),
+        "lock wait {worst_lock:?}"
+    );
 }

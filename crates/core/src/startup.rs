@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 use hermitty_config::{Config, Diagnostic, Severity, Sources};
 use hermitty_pty::WinSize;
+use hermitty_text::{FontSystem, Scale};
 use hermitty_vt_core::Size;
 
 use crate::{CoreError, LaunchOptions, Pane, PaneOptions, Waker, apply, cache, trace};
@@ -122,6 +123,29 @@ impl Startup {
         }
     }
 
+    /// Loads the primary face at `scale`: from the cached record when it is
+    /// still valid (no font lookup), otherwise one family lookup (the
+    /// 38-90 ms fontique path, accepted only on a cache miss). Marks
+    /// `primary_font_ready`. Never runs discovery.
+    pub fn load_fonts(&self, scale: Scale) -> Result<FontSystem, CoreError> {
+        let fc = apply::font_config(&self.config, None);
+        let fonts = FontSystem::new(&fc, scale, self.primary_face.as_ref())?;
+        trace::mark("primary_font_ready");
+        Ok(fonts)
+    }
+
+    /// The surface size in physical pixels that holds
+    /// `window.columns` × `window.rows` cells plus padding at `scale` (the
+    /// initial window size; divide by the scale for logical pixels).
+    pub fn surface_size(&self, fonts: &FontSystem, scale: Scale) -> (u32, u32) {
+        hermitty_render::GridGeometry::surface_for(
+            self.initial_size(),
+            &fonts.metrics(),
+            self.config.window.padding,
+            scale,
+        )
+    }
+
     /// Spawns the pane (marks `pty_spawned`). Call it as early as possible,
     /// before toolkit initialisation.
     pub fn spawn_pane(
@@ -152,10 +176,8 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!(
-            "core-startup-test-{}-{name}",
-            std::process::id()
-        ));
+        let d =
+            std::env::temp_dir().join(format!("core-startup-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -191,7 +213,11 @@ mod tests {
         cached.font.size = 15.0; // proves the cache is what was read
         cache::store(
             &cache_path,
-            &cache::StartupCache::new(s.fingerprint, cached, [Some(face.clone()), None, None, None]),
+            &cache::StartupCache::new(
+                s.fingerprint,
+                cached,
+                [Some(face.clone()), None, None, None],
+            ),
         )
         .unwrap();
         let s2 = Startup::load_from(sources.clone(), Some(cache_path.clone()));

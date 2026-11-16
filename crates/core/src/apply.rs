@@ -154,7 +154,11 @@ mod tests {
         assert_eq!(e.clipboard.read, ClipboardAccess::Ask);
         assert_eq!(e.clipboard.write, ClipboardAccess::Allow);
         assert_eq!(e.identity.terminal_name, "xterm-256color");
-        assert!(e.identity.xtversion.starts_with(hermitty_brand::BINARY_NAME));
+        assert!(
+            e.identity
+                .xtversion
+                .starts_with(hermitty_brand::BINARY_NAME)
+        );
         assert_eq!(cursor_shape(&c), VtCursorShape::Block);
     }
 }

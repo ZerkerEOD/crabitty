@@ -118,10 +118,11 @@ fn copy_on_select_and_block_selection() {
     press(&mut h, 2, 0, 1, Modifiers::ALT);
     drag_to(&mut h, 4, 2);
     release(&mut h, 4, 2);
-    assert!(h
-        .host
-        .clipboard
-        .contains(&(ClipboardKind::Clipboard, "234\ncde\nCDE".to_owned())));
+    assert!(
+        h.host
+            .clipboard
+            .contains(&(ClipboardKind::Clipboard, "234\ncde\nCDE".to_owned()))
+    );
 }
 
 #[test]
@@ -179,7 +180,12 @@ fn wheel_scrolls_history_reports_or_sends_arrows() {
     h.send(wheel(-100.0));
     assert_eq!(h.window.scroll_back(), 0);
     // Shift+PageUp scrolls a page; typing goes back to the bottom.
-    key(&mut h, Key::Named(hermitty_vt_core::input::NamedKey::PageUp), Modifiers::SHIFT, "");
+    key(
+        &mut h,
+        Key::Named(hermitty_vt_core::input::NamedKey::PageUp),
+        Modifiers::SHIFT,
+        "",
+    );
     assert_eq!(h.window.scroll_back(), 3);
     key(&mut h, Key::Char('x'), Modifiers::NONE, "x");
     assert_eq!(h.window.scroll_back(), 0);
@@ -235,7 +241,10 @@ fn osc52_read_asks_once_and_answers() {
     h.output(b"\x1b]52;c;?\x07");
     assert_eq!(h.host.prompts.len(), 1);
     let refused = h.written();
-    assert!(refused.is_empty() || refused.starts_with(b"\x1b]52;"), "{refused:?}");
+    assert!(
+        refused.is_empty() || refused.starts_with(b"\x1b]52;"),
+        "{refused:?}"
+    );
     let id = h.host.prompts[0];
     h.window.answer_clipboard_prompt(id, true);
     h.wake();
@@ -311,7 +320,10 @@ fn reload_banner_and_live_changes() {
     // The banner is drawn over the top row.
     let img = h.render();
     let row0 = &img.pixels[(img.width * 4 * 4) as usize..(img.width * 4 * 5) as usize];
-    assert!(row0.chunks(4).any(|p| p[0] > 0x80 && p[1] < 0x40), "no red banner");
+    assert!(
+        row0.chunks(4).any(|p| p[0] > 0x80 && p[1] < 0x40),
+        "no red banner"
+    );
     // A successful load with no changes clears it (config contract).
     h.window.config_reloaded(
         &mut h.host,
@@ -340,7 +352,8 @@ fn reload_banner_and_live_changes() {
 
     // Live key bindings.
     let mut c = config();
-    c.keybinds.insert("ctrl+shift+c".into(), hermitty_config::Action::None);
+    c.keybinds
+        .insert("ctrl+shift+c".into(), hermitty_config::Action::None);
     h.window.config_reloaded(
         &mut h.host,
         ReloadEvent::Applied {
@@ -350,7 +363,10 @@ fn reload_banner_and_live_changes() {
         },
     );
     key(&mut h, Key::Char('c'), CS, "");
-    assert!(!h.written().is_empty(), "ctrl+shift+c now reaches the program");
+    assert!(
+        !h.written().is_empty(),
+        "ctrl+shift+c now reaches the program"
+    );
 }
 
 #[test]
@@ -377,7 +393,10 @@ fn font_size_bindings_resize_the_grid() {
     // The engine and the PTY follow.
     assert_eq!(h.window.pane().lock().size(), after.grid);
     let sizes = h.sink.sizes.lock().unwrap().clone();
-    assert_eq!(sizes.last().map(|s| (s.cols, s.rows)), Some((after.grid.cols, after.grid.rows)));
+    assert_eq!(
+        sizes.last().map(|s| (s.cols, s.rows)),
+        Some((after.grid.cols, after.grid.rows))
+    );
     plus.key = Key::Char('0');
     plus.mods = Modifiers::CTRL;
     h.send(InputEvent::Key(KeyInput {
@@ -417,10 +436,11 @@ fn title_bell_notification_and_size_request() {
 #[test]
 fn exit_closes_or_holds() {
     let mut h = Harness::new(20, 3);
-    h.input.post(hermitty_core::PaneEvent::Exited(Some(ExitStatus {
-        code: Some(0),
-        signal: None,
-    })));
+    h.input
+        .post(hermitty_core::PaneEvent::Exited(Some(ExitStatus {
+            code: Some(0),
+            signal: None,
+        })));
     h.wake();
     assert!(h.host.closed.is_some());
 
@@ -446,7 +466,11 @@ fn replies_are_written_back() {
     let mut h = Harness::new(20, 3);
     h.output(b"ab\x1b[6n\x1b[c");
     let w = h.written();
-    assert!(w.starts_with(b"\x1b[1;3R"), "{}", String::from_utf8_lossy(&w));
+    assert!(
+        w.starts_with(b"\x1b[1;3R"),
+        "{}",
+        String::from_utf8_lossy(&w)
+    );
     assert!(w.windows(3).any(|x| x == b"\x1b[?"), "DA reply");
 }
 
@@ -455,16 +479,28 @@ fn render_reports_first_content_once() {
     let mut h = Harness::new(20, 3);
     let mut backend = hermitty_core::render::SoftBackend::new();
     let mut img = hermitty_core::render::Image::new(1, 1);
-    let r = h.window.render(&mut backend, &mut img, Instant::now()).unwrap();
+    let r = h
+        .window
+        .render(&mut backend, &mut img, Instant::now())
+        .unwrap();
     assert!(!r.first_content);
     h.output(b"$ ");
-    let r = h.window.render(&mut backend, &mut img, Instant::now()).unwrap();
+    let r = h
+        .window
+        .render(&mut backend, &mut img, Instant::now())
+        .unwrap();
     assert!(r.first_content && r.drew);
-    let r = h.window.render(&mut backend, &mut img, Instant::now()).unwrap();
+    let r = h
+        .window
+        .render(&mut backend, &mut img, Instant::now())
+        .unwrap();
     assert!(!r.first_content && !r.drew);
     // A synchronized update holds the frame and asks for a timed render.
     h.output(b"\x1b[?2026hxyz");
-    let r = h.window.render(&mut backend, &mut img, Instant::now()).unwrap();
+    let r = h
+        .window
+        .render(&mut backend, &mut img, Instant::now())
+        .unwrap();
     assert!(r.wake_at.is_some());
 }
 

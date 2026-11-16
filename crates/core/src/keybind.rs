@@ -21,7 +21,8 @@ use hermitty_config::Action;
 use hermitty_vt_core::input::{Key, KeyEvent, KeyEventKind, KeypadKey, Modifiers, NamedKey};
 
 /// The modifier bits bindings consider.
-const BINDING_MODS: u8 = Modifiers::CTRL.0 | Modifiers::SHIFT.0 | Modifiers::ALT.0 | Modifiers::SUPER.0;
+const BINDING_MODS: u8 =
+    Modifiers::CTRL.0 | Modifiers::SHIFT.0 | Modifiers::ALT.0 | Modifiers::SUPER.0;
 
 /// A parsed chord.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -202,9 +203,7 @@ impl Keymap {
     /// Defaults overlaid with `[keybinds]`. Unparsable chords are returned
     /// as errors for the banner; the rest apply. `"none"` removes a
     /// binding (default or not).
-    pub fn build(
-        config: &std::collections::BTreeMap<String, Action>,
-    ) -> (Self, Vec<ChordError>) {
+    pub fn build(config: &std::collections::BTreeMap<String, Action>) -> (Self, Vec<ChordError>) {
         let mut bindings: Vec<(Chord, Action)> = DEFAULT_BINDINGS
             .iter()
             .filter_map(|(k, a)| Chord::parse(k).ok().map(|c| (c, *a)))
@@ -230,9 +229,10 @@ impl Keymap {
             return None;
         }
         // Exact matches first, so `ctrl+shift+=` beats `ctrl+plus`.
-        let exact = self.bindings.iter().find(|(c, _)| {
-            c.mods.0 == event.mods.0 & BINDING_MODS && c.key == event.key
-        });
+        let exact = self
+            .bindings
+            .iter()
+            .find(|(c, _)| c.mods.0 == event.mods.0 & BINDING_MODS && c.key == event.key);
         exact
             .or_else(|| self.bindings.iter().find(|(c, _)| c.matches(event)))
             .map(|(_, a)| *a)
@@ -268,14 +268,25 @@ mod tests {
         );
         assert_eq!(Chord::parse("ctrl+plus").unwrap().key, Key::Char('+'));
         assert_eq!(Chord::parse("ctrl++").unwrap().key, Key::Char('+'));
-        assert_eq!(Chord::parse("super+f12").unwrap().key, Key::Named(NamedKey::F(12)));
+        assert_eq!(
+            Chord::parse("super+f12").unwrap().key,
+            Key::Named(NamedKey::F(12))
+        );
         assert_eq!(
             Chord::parse("kp_7").unwrap().key,
             Key::Named(NamedKey::Keypad(KeypadKey::Digit(7)))
         );
         assert_eq!(Chord::parse("a").unwrap().mods, Modifiers::NONE);
         for bad in [
-            "", "ctrl+", "ctrl+shift", "hyper+a", "ctrl+ctrl+a", "f0", "f36", "kp_10", "ab",
+            "",
+            "ctrl+",
+            "ctrl+shift",
+            "hyper+a",
+            "ctrl+ctrl+a",
+            "f0",
+            "f36",
+            "kp_10",
+            "ab",
             "ctrl+\u{7}",
         ] {
             assert!(Chord::parse(bad).is_err(), "{bad:?} parsed");
@@ -291,7 +302,10 @@ mod tests {
         assert_eq!(map.lookup(&key(Key::Char('c'), Modifiers::CTRL)), None);
         // Caps Lock and Num Lock do not matter.
         assert_eq!(
-            map.lookup(&key(Key::Char('c'), CS | Modifiers::CAPS_LOCK | Modifiers::NUM_LOCK)),
+            map.lookup(&key(
+                Key::Char('c'),
+                CS | Modifiers::CAPS_LOCK | Modifiers::NUM_LOCK
+            )),
             Some(Action::Copy)
         );
         // Releases never match.
@@ -303,7 +317,10 @@ mod tests {
         plus.shifted = Some('+');
         assert_eq!(map.lookup(&plus), Some(Action::IncreaseFontSize));
         assert_eq!(
-            map.lookup(&key(Key::Named(NamedKey::Keypad(KeypadKey::Add)), Modifiers::CTRL)),
+            map.lookup(&key(
+                Key::Named(NamedKey::Keypad(KeypadKey::Add)),
+                Modifiers::CTRL
+            )),
             Some(Action::IncreaseFontSize)
         );
         assert_eq!(

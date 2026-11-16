@@ -127,9 +127,7 @@ pub(crate) fn build(
 
 /// A `TERM` value: printable ASCII without spaces or `=`, at most 64 bytes.
 fn is_sane_term(t: &str) -> bool {
-    !t.is_empty()
-        && t.len() <= 64
-        && t.bytes().all(|b| b.is_ascii_graphic() && b != b'=')
+    !t.is_empty() && t.len() <= 64 && t.bytes().all(|b| b.is_ascii_graphic() && b != b'=')
 }
 
 /// An environment variable name the OS accepts: non-empty, no `=`, no NUL.
@@ -188,11 +186,7 @@ mod tests {
 
     fn get<'a>(c: &'a Command, k: &str) -> Option<&'a Option<OsString>> {
         // The last change for a name wins.
-        c.env
-            .iter()
-            .rev()
-            .find(|(n, _)| n == k)
-            .map(|(_, v)| v)
+        c.env.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v)
     }
 
     #[test]

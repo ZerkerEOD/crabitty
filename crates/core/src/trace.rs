@@ -535,7 +535,8 @@ mod tests {
     #[test]
     fn proc_stat_starttime() {
         // Field 22 is the start time; the command name has spaces and `)`.
-        let line = "1234 (we ird) name) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 424242 20 21";
+        let line =
+            "1234 (we ird) name) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 424242 20 21";
         assert_eq!(parse_starttime(line), Some(424_242));
         assert_eq!(parse_starttime("garbage"), None);
         assert_eq!(parse_starttime("1 (x) S 1 2"), None);

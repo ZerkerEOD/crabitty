@@ -117,8 +117,14 @@ impl Selection {
                     self.anchor.col.max(self.head.col),
                 );
                 (
-                    GridPoint { row: a.row, col: c0 },
-                    GridPoint { row: b.row, col: c1 },
+                    GridPoint {
+                        row: a.row,
+                        col: c0,
+                    },
+                    GridPoint {
+                        row: b.row,
+                        col: c1,
+                    },
                     true,
                 )
             }
@@ -379,9 +385,21 @@ mod tests {
         assert_eq!(
             s.spans(&t, top, 3, 10),
             [
-                Span { row: 0, start: 6, end: 10 },
-                Span { row: 1, start: 0, end: 10 },
-                Span { row: 2, start: 0, end: 3 },
+                Span {
+                    row: 0,
+                    start: 6,
+                    end: 10
+                },
+                Span {
+                    row: 1,
+                    start: 0,
+                    end: 10
+                },
+                Span {
+                    row: 2,
+                    start: 0,
+                    end: 3
+                },
             ]
         );
         // Empty.
@@ -451,7 +469,11 @@ mod tests {
         assert_eq!(s.text(&t, true), "234\ncde\nCDE");
         let top = t.grid().active_row_id(0);
         assert_eq!(s.spans(&t, top, 3, 10).len(), 3);
-        assert!(s.spans(&t, top, 3, 10).iter().all(|sp| (sp.start, sp.end) == (2, 5)));
+        assert!(
+            s.spans(&t, top, 3, 10)
+                .iter()
+                .all(|sp| (sp.start, sp.end) == (2, 5))
+        );
     }
 
     #[test]
@@ -466,6 +488,13 @@ mod tests {
         assert!(s.spans(&t, top, 2, 10).is_empty());
         // Scrolled back two rows: on the first viewport row.
         let top = RowId(top.0 - 2);
-        assert_eq!(s.spans(&t, top, 2, 10), [Span { row: 0, start: 0, end: 5 }]);
+        assert_eq!(
+            s.spans(&t, top, 2, 10),
+            [Span {
+                row: 0,
+                start: 0,
+                end: 5
+            }]
+        );
     }
 }

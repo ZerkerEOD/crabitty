@@ -26,14 +26,14 @@ mod capture;
 mod color;
 mod frame;
 mod geometry;
+#[cfg(test)]
+mod realfont;
 mod renderer;
 mod soft;
 mod source;
 mod sync;
 #[cfg(test)]
 mod testfont;
-#[cfg(test)]
-mod realfont;
 #[cfg(test)]
 mod tests;
 mod view;
