@@ -451,6 +451,56 @@ impl Config {
     }
 }
 
+/// The engine parameters that affect state, which a mirror must share with
+/// the engine it mirrors (remote-sessions spec 6.5, snapshot section 0x06).
+/// Policies that only affect replies, clipboard access or colours are not
+/// here: they stay each side's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineParams {
+    /// Every limit, including the image memory budget that decides
+    /// evictions.
+    pub limits: Limits,
+    /// C1 handling.
+    pub c1: C1Policy,
+    /// OSC 8 schemes accepted (lowercase).
+    pub hyperlink_schemes: Vec<String>,
+    /// Cell size in pixels (image placement footprints).
+    pub cell_pixels: (u16, u16),
+}
+
+impl Config {
+    /// This configuration with a mirrored engine's state-affecting
+    /// parameters adopted, sanitised by this build's hard ranges. The flag
+    /// is `true` when every parameter was adopted unchanged; `false` means
+    /// [`Config::sanitized`] changed one, and the mirror cannot reproduce
+    /// the engine byte for byte (the client then asks for screen mode,
+    /// remote-sessions 6.5).
+    #[must_use]
+    pub fn with_engine_params(mut self, p: &EngineParams) -> (Self, bool) {
+        self.limits = p.limits.clone();
+        self.c1 = p.c1;
+        self.hyperlink_schemes = p.hyperlink_schemes.clone();
+        self.cell_pixels = p.cell_pixels;
+        let config = self.sanitized();
+        let unchanged = config.limits == p.limits
+            && config.c1 == p.c1
+            && config.hyperlink_schemes == p.hyperlink_schemes
+            && config.cell_pixels == p.cell_pixels;
+        (config, unchanged)
+    }
+
+    /// The state-affecting parameters of this configuration.
+    #[must_use]
+    pub fn engine_params(&self) -> EngineParams {
+        EngineParams {
+            limits: self.limits.clone(),
+            c1: self.c1,
+            hyperlink_schemes: self.hyperlink_schemes.clone(),
+            cell_pixels: self.cell_pixels,
+        }
+    }
+}
+
 /// Clamps a size to `1..=MAX_COLS` by `1..=MAX_ROWS`.
 pub fn clamp_size(size: Size) -> Size {
     Size::new(size.cols.clamp(1, MAX_COLS), size.rows.clamp(1, MAX_ROWS))
@@ -474,6 +524,36 @@ mod tests {
         assert_eq!(c.limits.osc_max_bytes, 16 << 20);
         assert_eq!(c.limits.scrollback_rows, 1_000_000);
         assert_eq!(c.hyperlink_schemes, ["https"]);
+    }
+
+    #[test]
+    fn engine_params_round_trip_and_report_clamping() {
+        let mut daemon = Config::default();
+        daemon.limits.images.max_memory_bytes = 64 << 20;
+        daemon.c1 = C1Policy::Execute;
+        daemon.cell_pixels = (9, 18);
+        let p = daemon.clone().sanitized().engine_params();
+        let (mirror, unchanged) = Config {
+            role: EngineRole::Mirror,
+            ..Config::default()
+        }
+        .with_engine_params(&p);
+        assert!(unchanged);
+        assert_eq!(mirror.engine_params(), p);
+        assert_eq!(mirror.role, EngineRole::Mirror);
+
+        // A parameter beyond this build's hard range is clamped and reported.
+        let mut hostile = p.clone();
+        hostile.limits.osc_max_bytes = usize::MAX;
+        let (clamped, unchanged) = Config::default().with_engine_params(&hostile);
+        assert!(!unchanged);
+        assert_eq!(clamped.limits.osc_max_bytes, 16 << 20);
+
+        // Upper-case schemes are lowered by `sanitized`, so they are not
+        // adopted unchanged.
+        let mut upper = p;
+        upper.hyperlink_schemes = vec!["HTTPS".into()];
+        assert!(!Config::default().with_engine_params(&upper).1);
     }
 
     #[test]

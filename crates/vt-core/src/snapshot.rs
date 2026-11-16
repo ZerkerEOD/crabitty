@@ -325,6 +325,69 @@ pub enum SavedImageData {
     Decoded(Vec<u8>),
     /// Decoding failed.
     Failed,
+    /// Pixels that arrive later (remote-sessions spec 6.5, 6.7): the
+    /// restorer supplies them with
+    /// [`Terminal::provide_image_pixels`](crate::Terminal::provide_image_pixels).
+    /// Placements of such an image keep their footprint and draw nothing.
+    ///
+    /// WP-0 skeleton: restore refuses it with [`RestoreError::Value`];
+    /// WP-VT implements it with `SAVED_STATE_VERSION` 6.
+    Deferred {
+        /// Opaque tag chosen by the restorer (`session-proto` uses the
+        /// blob's index in the snapshot's blob table).
+        tag: u64,
+        /// What the bytes will be.
+        payload: DeferredPayload,
+        /// Length in bytes of the data that will arrive.
+        len: u64,
+    },
+}
+
+/// What the bytes of a [`SavedImageData::Deferred`] image will be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeferredPayload {
+    /// Decoded premultiplied RGBA, `width * height * 4` bytes.
+    Rgba,
+    /// The transmitted payload, decoded after arrival.
+    Encoded {
+        /// 24, 32 or 100.
+        format: u32,
+        /// zlib-compressed (RGB and RGBA only).
+        zlib: bool,
+    },
+}
+
+/// How [`Terminal::restore_state_mode`](crate::Terminal::restore_state_mode)
+/// treats the saving engine's conformance revision (remote-sessions 6.5).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RestoreMode {
+    /// Same revision required; the terminal then parses further bytes.
+    #[default]
+    Exact,
+    /// Any revision; the terminal shows the state and never parses further
+    /// bytes (screen mode). WP-0 skeleton: refused with
+    /// [`RestoreError::Unsupported`].
+    Display,
+}
+
+/// Rows of primary-screen history older than a given row, for paging into
+/// a mirror ([`Terminal::save_history_page`](crate::Terminal::save_history_page),
+/// [`Terminal::prepend_history`](crate::Terminal::prepend_history);
+/// remote-sessions 6.6). Style and hyperlink numbering are the page's own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SavedHistoryPage {
+    /// Geometry epoch the rows belong to.
+    pub geometry_epoch: u64,
+    /// Row id of `rows[0]`.
+    pub first_row: u64,
+    /// History rows older than `rows[0]` still on the saving side.
+    pub older_remaining: u64,
+    /// Styles referred to by the rows' cells; entry 0 is the default.
+    pub styles: Vec<Style>,
+    /// Hyperlinks referred to by the rows; id `n` is entry `n - 1`.
+    pub hyperlinks: Vec<Hyperlink>,
+    /// The rows, oldest first.
+    pub rows: Vec<Row>,
 }
 
 /// One image.
@@ -342,6 +405,10 @@ pub struct SavedImage {
     pub data: SavedImageData,
     /// "Last used" tick.
     pub last_use: u64,
+    /// Memory charge fixed when the image was stored (remote-sessions 6.5;
+    /// `SAVED_STATE_VERSION` 6). WP-0 skeleton: saved as 0 and ignored on
+    /// restore; WP-VT fills and honours it.
+    pub charge: u64,
 }
 
 /// One placement (fields as in [`crate::graphics::PlacementView`]).
@@ -418,6 +485,9 @@ pub enum RestoreError {
     /// and their mode bits, a non-block cursor shape the program did not
     /// choose).
     Value,
+    /// The operation is not implemented by this build (the Phase 5 WP-0
+    /// skeleton's stubs return it until WP-VT implements them).
+    Unsupported,
 }
 
 impl From<RowError> for RestoreError {

@@ -57,6 +57,9 @@ pub(super) fn save_images(g: &Graphics) -> SavedImages {
                 ImageData::Failed => SavedImageData::Failed,
             },
             last_use: img.last_use,
+            // WP-0 skeleton: always 0 and ignored on restore; WP-VT fixes
+            // the charge at store time and saves it (remote-sessions 6.5).
+            charge: 0,
         })
         .collect();
     let placements = [0, 1].map(|s| {
@@ -178,6 +181,9 @@ pub(super) fn restore_images(
                 }))
             }
             SavedImageData::Failed => ImageData::Failed,
+            // WP-0 skeleton: pixels that arrive later are not supported
+            // until WP-VT implements them (remote-sessions 6.5, 26.2).
+            SavedImageData::Deferred { .. } => return Err(RestoreError::Value),
         };
         g.images.insert(
             i as u64 + 1,

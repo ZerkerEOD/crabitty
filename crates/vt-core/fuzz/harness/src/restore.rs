@@ -429,6 +429,7 @@ fn images(r: &mut Reader<'_>, size: Size) -> SavedImages {
                 height: h,
                 data,
                 last_use: u64::from(r.u8()),
+                charge: 0,
             }
         })
         .collect();

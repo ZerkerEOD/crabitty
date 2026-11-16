@@ -46,7 +46,7 @@ pub mod snapshot;
 pub mod term;
 pub mod unicode;
 
-pub use config::{Config, Limits};
+pub use config::{Config, EngineParams, Limits};
 pub use engine::{CellState, CellWidth, CursorState, Engine};
 pub use event::Event;
 pub use grid::{Attributes, Color, Screen, Size, Style, Underline};

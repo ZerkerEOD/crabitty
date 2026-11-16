@@ -45,6 +45,7 @@ mod modes_handlers;
 mod osc;
 mod print;
 mod rect;
+mod remote;
 mod reports;
 mod save;
 mod sgr;
