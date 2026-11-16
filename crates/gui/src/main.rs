@@ -66,11 +66,24 @@ fn main() -> ExitCode {
     // frame was presented, and only with `plugins.enabled` (plugins spec
     // 4.1). Installing it runs no plugin code.
     hermitty_core::plugins::set_bridge_factory(std::sync::Arc::new(
-        hermitty_plugin_host::platform::PlatformFactory::new(),
+        hermitty_plugin_host::platform::PlatformFactory::new()
+            .with_clipboard(std::sync::Arc::new(GtkClipboard)),
     ));
     let code = hermitty_shell_gtk::run_with_instance(options, listener);
     trace::finish();
     code
+}
+
+/// `clipboard.read` for plugins: the shell's clipboard through its main
+/// loop (the host asked the user first, spec 6.8).
+#[cfg(target_os = "linux")]
+struct GtkClipboard;
+
+#[cfg(target_os = "linux")]
+impl hermitty_plugin_host::seams::ClipboardSource for GtkClipboard {
+    fn read_text(&self) -> Result<String, String> {
+        hermitty_shell_gtk::read_clipboard_text(std::time::Duration::from_secs(2))
+    }
 }
 
 #[cfg(not(target_os = "linux"))]

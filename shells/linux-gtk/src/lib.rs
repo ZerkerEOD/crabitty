@@ -52,6 +52,14 @@ pub fn smoke_gtk_env(force_glx: bool) -> Vec<(&'static str, &'static str)> {
     linux::startup::smoke_env(gtk4::minor_version(), gtk4::micro_version(), force_glx)
 }
 
+/// The clipboard's text, from any thread, through the GTK main loop (the
+/// plugin host's `clipboard.read`). `Err` when no display answers within
+/// `timeout`.
+#[cfg(target_os = "linux")]
+pub fn read_clipboard_text(timeout: std::time::Duration) -> Result<String, String> {
+    linux::clipboard_read_blocking(timeout)
+}
+
 /// Runs the application until its last window closes, without serving
 /// the single instance.
 pub fn run(options: LaunchOptions) -> ExitCode {

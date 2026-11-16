@@ -23,6 +23,9 @@ pub struct PlatformFactory {
     layout: Arc<LayoutFn>,
     clipboard: Option<Arc<dyn ClipboardSource>>,
     compiler: Option<Arc<dyn Compiler>>,
+    /// The plugin tool (compiler and network helper); default: next to
+    /// the executable.
+    tool: Option<std::path::PathBuf>,
 }
 
 impl std::fmt::Debug for PlatformFactory {
@@ -45,7 +48,15 @@ impl PlatformFactory {
             layout: Arc::new(Layout::platform),
             clipboard: None,
             compiler: None,
+            tool: None,
         }
+    }
+
+    /// The plugin tool to run for compiling and for network fetches.
+    #[must_use]
+    pub fn with_tool(mut self, tool: std::path::PathBuf) -> Self {
+        self.tool = Some(tool);
+        self
     }
 
     /// Uses `layout` instead of resolving the store from the environment
@@ -84,6 +95,16 @@ impl PlatformFactory {
             CapabilityLog::new(layout.capability_log(), MAX_LOG_BYTES),
         );
         s.capability_log = Arc::new(LedgerLog(Arc::new(ledger)));
+        // `net.fetch` exchanges run in the plugin tool: the GUI process
+        // links no TLS (ADR 0127 amendment of 2026-11-16).
+        let tool = self
+            .tool
+            .clone()
+            .or_else(|| crate::seams::ToolCompiler::beside_current_exe().map(|c| c.tool));
+        if let Some(tool) = tool {
+            s.compiler = Arc::new(crate::seams::ToolCompiler { tool: tool.clone() });
+            s.net = Arc::new(crate::net_helper::ToolNetTransport { tool });
+        }
         if let Some(c) = &self.clipboard {
             s.clipboard = c.clone();
         }

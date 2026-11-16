@@ -37,6 +37,7 @@ pub mod hostloop;
 pub mod indexio;
 pub mod limits;
 pub mod net;
+pub mod net_helper;
 pub mod order;
 pub mod platform;
 pub mod pluginlog;

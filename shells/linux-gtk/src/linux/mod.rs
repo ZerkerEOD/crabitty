@@ -186,3 +186,27 @@ pub(crate) fn run_ui(config: RunConfig) -> Outcome {
     while glib::MainContext::default().iteration(false) {}
     std::mem::take(&mut *shell.outcome.borrow_mut())
 }
+
+/// The clipboard's text, read from any thread through the main loop (a
+/// plugin's `clipboard.read` runs on its worker, after the host's
+/// first-use prompt). `Err` when there is no display or nothing answers
+/// within `timeout`; an empty or non-text clipboard is `Ok("")`.
+pub(crate) fn clipboard_read_blocking(timeout: std::time::Duration) -> Result<String, String> {
+    let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
+    glib::MainContext::default().invoke(move || {
+        let Some(display) = gtk4::gdk::Display::default() else {
+            let _ = tx.send(Err("no display".into()));
+            return;
+        };
+        display
+            .clipboard()
+            .read_text_async(None::<&gtk4::gio::Cancellable>, move |r| {
+                let _ = tx.send(
+                    r.map(|t| t.map(|s| s.to_string()).unwrap_or_default())
+                        .map_err(|e| e.to_string()),
+                );
+            });
+    });
+    rx.recv_timeout(timeout)
+        .map_err(|_| "the clipboard did not answer".to_owned())?
+}
