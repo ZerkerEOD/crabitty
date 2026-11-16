@@ -198,8 +198,16 @@ fn composition_swapchain_on_warp() {
             return;
         }
     };
+    let info = ctx.adapter.get_info();
+    eprintln!(
+        "OBSERVED: composition test adapter {} ({:?}, {:?}; WARP requested)",
+        info.name, info.backend, info.device_type
+    );
     match Gpu::new(win.hwnd, ctx, 320, 200) {
-        Ok(gpu) => {
+        Ok(mut gpu) => {
+            eprintln!("OBSERVED: DirectComposition swapchain created and committed");
+            // A resize keeps the swapchain (ResizeBuffers, no new content).
+            gpu.backend.resize(400, 300);
             // wgpu is not a direct dependency; compare the debug form.
             assert_eq!(
                 format!("{:?}", gpu.backend.surface_alpha()),
@@ -211,6 +219,29 @@ fn composition_swapchain_on_warp() {
         Err(e) => skip("composition_swapchain_on_warp", e),
     }
     sys::destroy(win.hwnd);
+}
+
+#[test]
+fn window_device_selection() {
+    match Gpu::context() {
+        Ok((ctx, warp)) => {
+            let info = ctx.adapter.get_info();
+            eprintln!(
+                "OBSERVED: window device {} ({:?}, {:?}); software fallback used: {warp}",
+                info.name, info.backend, info.device_type
+            );
+        }
+        Err(e) => skip("window_device_selection", e),
+    }
+}
+
+#[test]
+fn performance_counter_runs() {
+    let a = sys::qpc_ns();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let b = sys::qpc_ns();
+    assert!(a > 0 && b > a, "QPC {a} then {b}");
+    assert!(b - a >= 4_000_000, "QPC advanced only {} ns", b - a);
 }
 
 #[test]

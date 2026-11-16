@@ -484,6 +484,11 @@ impl Shell {
         let (Some(t), Some(gpu)) = (self.terminal.as_mut(), self.gpu.as_mut()) else {
             return;
         };
+        // One attempt after a close request is enough, drawn or not (a
+        // failing surface must not keep the window open).
+        if self.host.close_requested {
+            self.drew_after_close_request = true;
+        }
         match t.render(&mut gpu.backend, WgpuTarget::Surface, Instant::now()) {
             Ok(report) => {
                 // `present` has returned: the presentation marks use this
@@ -491,9 +496,6 @@ impl Shell {
                 // submission already.
                 let presented = sys::qpc_ns();
                 self.device_resets = 0;
-                if self.host.close_requested {
-                    self.drew_after_close_request = true;
-                }
                 if let Some(at) = report.wake_at {
                     sys::set_timer(hwnd, REDRAW_TIMER, timer_ms(at, Instant::now()));
                 }
