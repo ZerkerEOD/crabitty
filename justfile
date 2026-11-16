@@ -28,12 +28,14 @@ brand-check:
 
 # Replays committed fuzz seeds and regressions on stable (no nightly needed):
 # the VT parser's harness, and the plugin package archive reader's and the
-# plugin RPC wire's seeds and regressions (their cargo-fuzz projects keep
-# their own workspaces; the replays are stable tests of the crates).
+# plugin RPC wire's and the plugin manifest parser's seeds and regressions
+# (their cargo-fuzz projects keep their own workspaces; the replays are
+# stable tests of the crates).
 fuzz-regressions:
     cargo test --manifest-path crates/vt-core/fuzz/harness/Cargo.toml
     cargo test -p hermitty-plugin-package --test archive_hostile -- fuzz_corpus_replays
     cargo test -p hermitty-plugin-rpc --test wire_mutation -- fuzz_seeds_and_regressions_replay
+    cargo test -p hermitty-plugin-api --test manifest_fuzz_replay -- fuzz_seeds_and_regressions_replay
 
 # Plugins (docs/specs/plugins.md 13.1; ADR 0127, amending the ADR 0101
 # guard): wasmtime is a normal dependency of the plugin host (and, through

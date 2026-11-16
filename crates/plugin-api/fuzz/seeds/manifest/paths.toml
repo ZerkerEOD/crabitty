@@ -1,0 +1,9 @@
+manifest = 1
+id = "dev.example.paths"
+name = "P"
+version = "0.1.0"
+api = "1.0"
+kind = "service"
+[entry]
+linux = "../bin/x"
+windows = "C:\\x.exe"

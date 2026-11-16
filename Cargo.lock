@@ -1626,6 +1626,7 @@ dependencies = [
  "serde",
  "sha2 0.11.1",
  "toml",
+ "wit-parser 0.262.0",
 ]
 
 [[package]]

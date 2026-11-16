@@ -1,0 +1,12 @@
+manifest = 1
+id = "dev.example.caps"
+name = "C"
+version = "0.1.0"
+api = "1.0.0-draft.1"
+kind = "component"
+capabilities = ["net:https://*.example.com/api/*", "pane.open:ssh,mosh", "pty.write:any", "fs.read:~/x"]
+[entry]
+component = "m.wasm"
+[limits]
+memory_mb = 8
+call_timeout_ms = 50
