@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// Bumped whenever [`StartupCache`]'s encoding changes.
-pub const CACHE_VERSION: u32 = 1;
+pub const CACHE_VERSION: u32 = 2;
 
 /// First 8 bytes of the cache file.
 pub const CACHE_MAGIC: [u8; 8] = *b"HMTYSC01";
@@ -102,6 +102,10 @@ pub struct StartupCache {
     pub config: hermitty_config::Config,
     /// Primary family faces: regular, bold, italic, bold italic.
     pub faces: [Option<CachedFace>; 4],
+    /// The system appearance last known (daily-driver spec 9.5), used for
+    /// the first frame of the next start before the shell reads it again.
+    /// Version 2.
+    pub prefers_dark: Option<bool>,
 }
 
 impl StartupCache {
@@ -117,6 +121,7 @@ impl StartupCache {
             sources_fingerprint,
             config,
             faces,
+            prefers_dark: None,
         }
     }
 

@@ -60,12 +60,18 @@ impl Startup {
 
     /// [`Startup::load`] with explicit sources and cache file (tests, and
     /// shells that need another layout).
-    pub fn load_from(sources: Sources, cache_path: Option<PathBuf>) -> Self {
+    ///
+    /// When `sources.prefers_dark` is unknown, the cache's last known system
+    /// appearance is used (daily-driver spec 9.5: the shell reads the
+    /// current one after the first frame and reports it with
+    /// `TerminalWindow::set_prefers_dark`).
+    pub fn load_from(mut sources: Sources, cache_path: Option<PathBuf>) -> Self {
+        let cached = cache_path.as_deref().and_then(cache::load);
+        if sources.prefers_dark.is_none() {
+            sources.prefers_dark = cached.as_ref().and_then(|c| c.prefers_dark);
+        }
         let fingerprint = sources.fingerprint();
-        if let Some(c) = cache_path
-            .as_deref()
-            .and_then(|p| cache::load_for(p, fingerprint))
-        {
+        if let Some(c) = cached.filter(|c| c.sources_fingerprint == fingerprint) {
             trace::mark_with("config_loaded", &[trace::Field::Bool("cached", true)]);
             return Self {
                 primary_face: c.regular_face(),

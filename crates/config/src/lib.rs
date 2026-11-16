@@ -36,7 +36,10 @@ pub use cache::{SNAPSHOT_MAGIC, SNAPSHOT_VERSION, decode_snapshot, encode_snapsh
 
 pub use color::{ColorValue, InvalidColor};
 pub use diff::{Change, Section, diff};
-pub use load::{Diagnostic, Layer, Loaded, Rejected, Severity, Sources, load, parse_str};
+pub use load::{
+    Diagnostic, Layer, Loaded, Rejected, Severity, Sources, load, load_with_theme, parse_str,
+    theme_colors,
+};
 pub use model::{Action, Config, SCHEMA_VERSION};
 pub use scope::{ApplyScope, SETTINGS, Setting, scope_of};
 pub use validate::validate;

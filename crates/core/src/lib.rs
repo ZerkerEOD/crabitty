@@ -61,7 +61,7 @@ mod window;
 pub use error::CoreError;
 pub use host::{
     ClipboardKind, ClipboardToken, ConfirmRequest, FilePurpose, Host, MenuItem, PointerShape,
-    PromptId, Waker,
+    ProgramPointer, PromptId, Waker, Win32Cursor,
 };
 pub use input::{
     ImeEvent, InputEvent, KeyInput, MouseInput, MouseInputKind, PhysicalKey, ScrollInput,
@@ -77,7 +77,13 @@ pub use startup::Startup;
 /// the types in core's signatures (`SurfaceSize::scale`, `Host::close`).
 pub use hermitty_pty::ExitStatus;
 pub use hermitty_text::Scale;
-pub use window::{RenderReport, TerminalWindow};
+pub use window::{DetachedTab, RenderReport, TerminalWindow};
+
+/// The in-process event list of finished commands (daily-driver spec
+/// section 20: the audit seam Phase 4 subscribes to).
+pub mod events {
+    pub use crate::instance::{CommandEvent, CommandLog, CommandRecord, MAX_COMMAND_EVENTS};
+}
 
 /// Re-exported so shells depend on one crate for the renderer types they
 /// handle (surface size, backend trait).

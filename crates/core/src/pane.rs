@@ -316,6 +316,18 @@ pub struct Pane {
     events: Receiver<PaneEvent>,
     shared: Arc<Shared>,
     waker: Arc<dyn Waker>,
+    relay: Arc<RelayWaker>,
+}
+
+/// Forwards wakes to a waker that can be replaced (a tab moved to another
+/// window wakes that window from then on).
+struct RelayWaker(Mutex<Arc<dyn Waker>>);
+
+impl Waker for RelayWaker {
+    fn wake(&self) {
+        let w = lock(&self.0).clone();
+        w.wake();
+    }
 }
 
 impl std::fmt::Debug for Pane {
@@ -539,6 +551,8 @@ impl Pane {
         waker: Arc<dyn Waker>,
         replies: Box<dyn FnMut(Vec<u8>) + Send>,
     ) -> (Self, PaneInput) {
+        let relay = Arc::new(RelayWaker(Mutex::new(waker)));
+        let waker: Arc<dyn Waker> = relay.clone();
         let terminal = Arc::new(Mutex::new(terminal));
         let (etx, erx) = mpsc::channel();
         let input = PaneInput {
@@ -558,6 +572,7 @@ impl Pane {
                 events: erx,
                 shared,
                 waker,
+                relay,
             },
             input,
         )
@@ -624,6 +639,15 @@ impl Pane {
     /// The waker the pane wakes the UI thread with.
     pub fn waker(&self) -> &Arc<dyn Waker> {
         &self.waker
+    }
+
+    /// Sends the pane's wakes (output, events, exit, search results) to
+    /// `waker` from now on, and wakes it once (a tab moved to another
+    /// window).
+    pub fn set_waker(&self, waker: Arc<dyn Waker>) {
+        *lock(&self.relay.0) = waker;
+        self.shared.wake_pending.store(false, Ordering::Release);
+        self.waker.wake();
     }
 
     /// The source's role.

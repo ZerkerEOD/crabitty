@@ -728,14 +728,14 @@ fn next_previous_pane_and_duplicate_tab() {
     act(&mut h, "duplicate_tab").unwrap();
     assert_eq!(h.window.tabs().len(), 2);
     assert_eq!(spawned.lock().unwrap().len(), 2);
-    // Unknown and not-yet-wired actions.
+    // Unknown actions, and actions not available here.
     assert!(matches!(
         act(&mut h, "dev.example.thing"),
         Err(ActionError::Unknown(_))
     ));
     assert!(matches!(
-        act(&mut h, "search"),
-        Err(ActionError::NotImplemented)
+        act(&mut h, "search_next"),
+        Err(ActionError::Unavailable(_))
     ));
     assert!(matches!(
         act(&mut h, "close_pane:now"),

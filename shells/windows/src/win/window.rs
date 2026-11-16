@@ -208,11 +208,15 @@ impl Host for WinHost<'_> {
 }
 
 fn cursor_for(shape: PointerShape) -> Cursor {
-    match shape {
-        PointerShape::Text => Cursor::IBeam,
-        PointerShape::Default => Cursor::Arrow,
-        PointerShape::Link => Cursor::Hand,
-        PointerShape::Hidden => Cursor::Hidden,
+    use hermitty_core::Win32Cursor;
+    // The shell loads four system cursors so far; the resize and program
+    // shapes fall back to the arrow until it loads the rest
+    // (`PointerShape::win32_cursor` names each one's `IDC_*`).
+    match shape.win32_cursor() {
+        None => Cursor::Hidden,
+        Some(Win32Cursor::IBeam) => Cursor::IBeam,
+        Some(Win32Cursor::Hand) => Cursor::Hand,
+        Some(_) => Cursor::Arrow,
     }
 }
 

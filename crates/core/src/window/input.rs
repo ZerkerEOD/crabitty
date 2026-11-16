@@ -20,6 +20,14 @@ use crate::layout::{Axis, PaneId};
 use crate::selection::{GridPoint, Selection, SelectionMode};
 use crate::{ClipboardKind, ClipboardToken, Host, InputEvent, MenuItem, PointerShape, PromptId};
 
+/// Where a key goes besides the bindings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyTarget {
+    Palette,
+    Search,
+    Pane,
+}
+
 fn menu(label: &str, action: &str) -> MenuItem {
     MenuItem::Action {
         label: label.into(),
@@ -84,7 +92,27 @@ impl TerminalWindow {
         let ev = k.event;
         let pressed = ev.kind != KeyEventKind::Release;
         let id = self.focused_pane();
-        if let Some(status) = self.state(id).exited {
+        let target = if self.palette.is_some() {
+            KeyTarget::Palette
+        } else if self.search_has_keyboard() {
+            KeyTarget::Search
+        } else {
+            KeyTarget::Pane
+        };
+        // The palette has the keyboard: nothing reaches bindings or the
+        // program (spec 6.4).
+        if target == KeyTarget::Palette {
+            if pressed {
+                self.consumed_keys.insert(ev.key);
+                self.palette_key(host, &ev);
+            } else {
+                self.consumed_keys.remove(&ev.key);
+            }
+            return;
+        }
+        if target == KeyTarget::Pane
+            && let Some(status) = self.state(id).exited
+        {
             if ev.kind == KeyEventKind::Press {
                 self.close_exited(host, id, status);
             }
@@ -102,13 +130,20 @@ impl TerminalWindow {
                     host.request_redraw();
                     return;
                 }
-                // Not available yet (another package's action, a plugin
-                // that is not loaded): the key goes to the program, as
-                // Phase 2 did with every binding it did not run.
+                // Not available here (a plugin that is not loaded, no
+                // search open): the key goes on, as Phase 2 did with every
+                // binding it did not run.
                 Err(_) => {}
             }
         }
         if !pressed && self.consumed_keys.remove(&ev.key) {
+            return;
+        }
+        if target == KeyTarget::Search {
+            if pressed {
+                self.consumed_keys.insert(ev.key);
+                self.search_key(host, &ev, Instant::now());
+            }
             return;
         }
         if self.preedit.is_some() {
@@ -289,7 +324,11 @@ impl TerminalWindow {
             ImeEvent::Commit(text) => {
                 self.preedit = None;
                 let text = strip_controls(&text);
-                if !text.is_empty() {
+                if self.palette.is_some() {
+                    self.palette_text(host, &text);
+                } else if self.search_has_keyboard() {
+                    self.search_text(host, &text, Instant::now());
+                } else if !text.is_empty() {
                     self.pane().write(text.into_bytes());
                     self.after_typing(host);
                 }
@@ -330,11 +369,34 @@ impl TerminalWindow {
         )
     }
 
+    /// The pane's usual pointer: the I-beam, or with mouse reporting on
+    /// the arrow or the shape the program chose with OSC 22 (spec 13: only
+    /// while it reports the mouse); a hovered link with the modifier held
+    /// shows the hand (spec 14.2).
     pub(super) fn pointer_for_modes(&self, id: PaneId) -> PointerShape {
-        if self.tracking(id).0 == MouseTracking::Off {
+        let usual = if self.tracking(id).0 == MouseTracking::Off {
             PointerShape::Text
         } else {
-            PointerShape::Default
+            match self.panes.get(&id).and_then(|s| s.program_pointer) {
+                Some(p) => PointerShape::Program(p),
+                None => PointerShape::Default,
+            }
+        };
+        crate::links::pointer_shape(self.link_armed(id), true, usual)
+    }
+
+    fn set_pointer(&mut self, host: &mut dyn Host, shape: PointerShape) {
+        if self.pointer != shape {
+            self.pointer = shape;
+            host.set_pointer(shape);
+        }
+    }
+
+    /// The divider pointer for a split axis (spec 3.3).
+    fn divider_pointer(axis: Option<Axis>) -> PointerShape {
+        match axis {
+            Some(Axis::Vertical) => PointerShape::RowResize,
+            _ => PointerShape::ColResize,
         }
     }
 
@@ -358,6 +420,11 @@ impl TerminalWindow {
             }
             return;
         }
+        if let MouseInputKind::Leave = m.kind
+            && self.clear_link()
+        {
+            host.request_redraw();
+        }
         let focused = self.focused_pane();
         if self.single_view() {
             self.pane_mouse(host, focused, m);
@@ -375,11 +442,23 @@ impl TerminalWindow {
         }
         let layout = self.layout();
         let scale = f64::from(self.renderer.geometry().surface.scale.0);
-        if let MouseInputKind::Press(MouseButton::Left) = m.kind
-            && let Some(path) = layout.divider_at(m.x, m.y, DIVIDER_GRAB * scale)
-        {
-            self.mouse.divider = Some((self.active_tab(), path.clone()));
-            return;
+        if let Some(path) = layout.divider_at(m.x, m.y, DIVIDER_GRAB * scale) {
+            let axis = self.tabs[self.active].tree.axis_at(path);
+            match m.kind {
+                MouseInputKind::Press(MouseButton::Left) => {
+                    self.mouse.divider = Some((self.active_tab(), path.clone()));
+                    self.set_pointer(host, Self::divider_pointer(axis));
+                    return;
+                }
+                MouseInputKind::Motion => {
+                    self.set_pointer(host, Self::divider_pointer(axis));
+                    if self.clear_link() {
+                        host.request_redraw();
+                    }
+                    return;
+                }
+                _ => {}
+            }
         }
         let Some(target) = layout.pane_at(m.x, m.y) else {
             return;
@@ -423,12 +502,14 @@ impl TerminalWindow {
             None => return,
         };
         let before = t.tree.clone();
+        let axis = t.tree.axis_at(path);
         let _ = t
             .tree
             .drag_divider(path, pos.max(0.0) as u32, bounds, &params);
         if t.tree != before {
             host.request_redraw();
         }
+        self.set_pointer(host, Self::divider_pointer(axis));
     }
 
     /// Pointer events on the strip; returns whether they were the strip's.
@@ -533,11 +614,20 @@ impl TerminalWindow {
 
     /// The tab context menu (spec section 4.2; the items with action ids).
     fn tab_menu(&self) -> Vec<MenuItem> {
+        let mut others = menu("Close Other Tabs", "close_other_tabs");
+        let mut out = menu("Move Tab to New Window", "move_tab_to_new_window");
+        for item in [&mut others, &mut out] {
+            if let MenuItem::Action { enabled, .. } = item {
+                *enabled = self.tabs.len() > 1;
+            }
+        }
         vec![
             menu("Rename Tab", "rename_tab"),
             menu("Duplicate Tab", "duplicate_tab"),
+            out,
             MenuItem::Separator,
             menu("Close Tab", "close_tab"),
+            others,
         ]
     }
 
@@ -569,10 +659,15 @@ impl TerminalWindow {
         if let MenuItem::Action { enabled, .. } = &mut copy {
             *enabled = has_selection;
         }
+        let mut search = menu("Search for Selection", "search");
+        if let MenuItem::Action { enabled, .. } = &mut search {
+            *enabled = has_selection;
+        }
         vec![
             copy,
             menu("Paste", "paste"),
             menu("Select All", "select_all"),
+            search,
             MenuItem::Separator,
             menu("Split Right", "split_right"),
             menu("Split Down", "split_down"),
@@ -586,12 +681,31 @@ impl TerminalWindow {
     fn pane_mouse(&mut self, host: &mut dyn Host, id: PaneId, m: MouseInput) {
         let g = self.pane_geom(id);
         let hit = g.cell_at(m.x, m.y);
+        if matches!(m.kind, MouseInputKind::Motion | MouseInputKind::Press(_))
+            && self.mouse.selecting.is_none()
+            && self.hover_link(id, hit.col, hit.row, m.mods)
+        {
+            host.request_redraw();
+        }
         if self.pointer == PointerShape::Hidden || m.kind == MouseInputKind::Motion {
             let want = self.pointer_for_modes(id);
-            if self.pointer != want {
-                self.pointer = want;
-                host.set_pointer(want);
-            }
+            self.set_pointer(host, want);
+        }
+        // A click on a link with the modifier held opens it (spec 14.2),
+        // before selection and mouse reporting; its release is not passed
+        // on either.
+        if let MouseInputKind::Press(MouseButton::Left) = m.kind
+            && self.link_armed(id)
+        {
+            self.mouse.swallow = Some(MouseButton::Left);
+            self.open_hovered_link(host);
+            return;
+        }
+        if let MouseInputKind::Release(b) = m.kind
+            && self.mouse.swallow == Some(b)
+        {
+            self.mouse.swallow = None;
+            return;
         }
         // A click on the banner dismisses it.
         if let MouseInputKind::Press(_) = m.kind

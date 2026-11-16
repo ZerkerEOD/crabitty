@@ -1045,13 +1045,8 @@ impl Host for HostRef<'_> {
     }
 
     fn set_pointer(&mut self, shape: PointerShape) {
-        let name = match shape {
-            PointerShape::Text => "text",
-            PointerShape::Default => "default",
-            PointerShape::Link => "pointer",
-            PointerShape::Hidden => "none",
-        };
-        self.shell.area.set_cursor_from_name(Some(name));
+        // CSS cursor names are GTK's cursor names (`none` hides it).
+        self.shell.area.set_cursor_from_name(Some(shape.css_name()));
     }
 
     fn set_ime_cursor_area(&mut self, rect: [u32; 4]) {

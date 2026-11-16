@@ -9,33 +9,22 @@ use hermitty_config::model::{ConfirmClose, NewWorkingDirectory};
 use hermitty_config::{ActionRef, Config};
 use hermitty_pty::{ExitStatus, WinSize};
 
-use super::{BannerKind, CloseTarget, PaneState, Tab, TerminalWindow};
-use crate::action::ActionError;
+use super::{BannerKind, CloseTarget, PaneState, Pending, Tab, TerminalWindow};
+use crate::action::{ActionArg, ActionError, TabIndex};
 use crate::instance::{PaneRequest, WindowRequest};
-use crate::layout::{Axis, Direction, LayoutError, PaneId, SplitTree, TabId};
-use crate::selection::Selection;
+use crate::layout::{Axis, LayoutError, PaneId, SplitTree, TabId};
+use crate::selection::{GridPoint, Selection, SelectionMode};
 use crate::{
     ClipboardToken, ConfirmRequest, CoreError, FilePurpose, Host, Pane, PaneOptions, PromptId,
 };
 
-fn no_arg(action: &ActionRef) -> Result<(), ActionError> {
-    match action.arg() {
-        Some(a) => Err(ActionError::BadArgument(format!(
-            "{} takes no argument ({a:?})",
-            action.id()
-        ))),
-        None => Ok(()),
-    }
-}
+/// Rows a prompt jump scans at most (our choice: bounds the time the pane
+/// lock is held on a huge scrollback).
+const PROMPT_SCAN_ROWS: u64 = 200_000;
 
-fn direction(action: &ActionRef) -> Result<Direction, ActionError> {
-    action.arg().and_then(Direction::parse).ok_or_else(|| {
-        ActionError::BadArgument(format!("{} needs left, right, up or down", action.id()))
-    })
-}
-
-/// This machine's host name, for OSC 7 host checks (spec section 3.6).
-fn local_host_name() -> Option<String> {
+/// This machine's host name, for OSC 7 and `file:` host checks (spec
+/// sections 3.6 and 14.2).
+pub(super) fn local_host_name() -> Option<String> {
     static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     NAME.get_or_init(|| {
         let from_file = |p: &str| {
@@ -94,35 +83,39 @@ fn is_wsl(profile: Option<&str>, config: &Config) -> bool {
 
 impl TerminalWindow {
     /// Runs an action by id (key bindings, the palette, native menus;
-    /// spec section 6). This package runs the Phase 2 actions and the
-    /// window, tab and pane ones; the actions of the search, palette,
-    /// prompt, theme and settings packages return
-    /// [`ActionError::NotImplemented`] until they are wired here.
+    /// spec section 6). The registry checks the id and parses the argument
+    /// ([`ActionRegistry::resolve`](crate::action::ActionRegistry::resolve));
+    /// every built-in is dispatched here. A namespaced (plugin) id that is
+    /// registered returns [`ActionError::Unavailable`] until Phase 4 runs
+    /// plugins.
     pub fn perform(&mut self, host: &mut dyn Host, action: &ActionRef) -> Result<(), ActionError> {
+        let arg = self.registry.resolve(action)?;
         if let Some(a) = action.builtin_phase2() {
             self.action(host, a);
             return Ok(());
         }
-        if action.is_namespaced() {
-            return Err(ActionError::Unknown(action.id().to_owned()));
-        }
-        let arg = action.arg();
-        match action.id() {
-            "new_tab" => {
-                self.new_tab(host, arg.map(str::to_owned), false)?;
+        let now = Instant::now();
+        match (action.id(), arg) {
+            (_, ActionArg::Plugin(_)) => {
+                return Err(ActionError::Unavailable("plugins arrive in Phase 4"));
             }
-            "duplicate_tab" => {
-                no_arg(action)?;
+            ("new_tab", ActionArg::Profile(p)) => self.new_tab(host, p, false)?,
+            ("duplicate_tab", _) => {
                 let profile = self.state(self.focused_pane()).profile.clone();
                 self.new_tab(host, profile, true)?;
             }
-            "close_tab" => {
-                no_arg(action)?;
+            ("close_tab", _) => {
                 let id = self.active_tab();
                 self.request_close(host, CloseTarget::Tab(id));
             }
-            "next_tab" | "previous_tab" => {
-                no_arg(action)?;
+            ("close_other_tabs", _) => {
+                let id = self.active_tab();
+                if self.tabs.len() > 1 {
+                    self.request_close(host, CloseTarget::OtherTabs(id));
+                }
+            }
+            ("move_tab_to_new_window", _) => self.move_tab_out(host)?,
+            ("next_tab" | "previous_tab", _) => {
                 let n = self.tabs.len();
                 let i = if action.id() == "next_tab" {
                     (self.active + 1) % n
@@ -131,28 +124,15 @@ impl TerminalWindow {
                 };
                 self.select_tab(host, i);
             }
-            "goto_tab" => {
+            ("goto_tab", ActionArg::Tab(t)) => {
                 let n = self.tabs.len();
-                let i = match arg {
-                    Some("last") => n - 1,
-                    Some(s) => match s.parse::<usize>() {
-                        Ok(k) if k >= 1 => (k - 1).min(n - 1),
-                        _ => {
-                            return Err(ActionError::BadArgument(format!(
-                                "goto_tab needs a tab number or `last` ({s:?})"
-                            )));
-                        }
-                    },
-                    None => {
-                        return Err(ActionError::BadArgument(
-                            "goto_tab needs a tab number or `last`".into(),
-                        ));
-                    }
+                let i = match t {
+                    TabIndex::Last => n - 1,
+                    TabIndex::Nth(k) => usize::from(k - 1).min(n - 1),
                 };
                 self.select_tab(host, i);
             }
-            "move_tab_left" | "move_tab_right" => {
-                no_arg(action)?;
+            ("move_tab_left" | "move_tab_right", _) => {
                 let i = self.active;
                 let j = if action.id() == "move_tab_left" {
                     i.checked_sub(1)
@@ -165,24 +145,20 @@ impl TerminalWindow {
                     self.chrome_update(host);
                 }
             }
-            // The rename prompt is a palette text prompt (spec 6.4); the
-            // palette package calls `rename_tab` with the answer.
-            "rename_tab" => return Err(ActionError::NotImplemented),
-            "split_right" | "split_down" => {
+            ("rename_tab", _) => self.open_rename_prompt(host),
+            ("split_right" | "split_down", ActionArg::Profile(p)) => {
                 let axis = if action.id() == "split_right" {
                     Axis::Horizontal
                 } else {
                     Axis::Vertical
                 };
-                self.split(host, axis, arg.map(str::to_owned))?;
+                self.split(host, axis, p)?;
             }
-            "close_pane" => {
-                no_arg(action)?;
+            ("close_pane", _) => {
                 let id = self.focused_pane();
                 self.request_close(host, CloseTarget::Pane(id));
             }
-            "focus_pane" => {
-                let dir = direction(action)?;
+            ("focus_pane", ActionArg::Direction(dir)) => {
                 let bounds = self.content_bounds();
                 let params = self.layout_params();
                 let tab = &mut self.tabs[self.active];
@@ -192,8 +168,7 @@ impl TerminalWindow {
                     self.focus_changed(host, before, after);
                 }
             }
-            "next_pane" | "previous_pane" => {
-                no_arg(action)?;
+            ("next_pane" | "previous_pane", _) => {
                 let tab = &mut self.tabs[self.active];
                 let before = tab.tree.focused();
                 let after = tab.tree.focus_cycle(action.id() == "next_pane");
@@ -201,41 +176,54 @@ impl TerminalWindow {
                     self.focus_changed(host, before, after);
                 }
             }
-            "resize_pane" => {
-                let dir = direction(action)?;
+            ("resize_pane", ActionArg::Direction(dir)) => {
                 let bounds = self.content_bounds();
                 let params = self.layout_params();
                 let _ = self.tabs[self.active].tree.resize(dir, 1, bounds, &params);
                 host.request_redraw();
             }
-            "toggle_zoom" => {
-                no_arg(action)?;
+            ("toggle_zoom", _) => {
                 self.tabs[self.active].tree.toggle_zoom();
                 self.chrome_update(host);
             }
-            "equalize_panes" => {
-                no_arg(action)?;
+            ("equalize_panes", _) => {
                 self.tabs[self.active].tree.equalize();
                 host.request_redraw();
             }
-            "new_window" => {
+            ("new_window", ActionArg::Profile(p)) => {
                 host.request_window(WindowRequest {
-                    profile: arg.map(str::to_owned),
+                    profile: p,
                     working_directory: self
                         .inherited_cwd(self.config.tabs.working_directory, false),
                     ..WindowRequest::default()
                 });
             }
-            "close_window" => {
-                no_arg(action)?;
-                self.request_close(host, CloseTarget::Window);
+            ("close_window", _) => self.request_close(host, CloseTarget::Window),
+            ("toggle_fullscreen", _) => host.toggle_fullscreen(),
+            ("search", _) => self.open_search(host, now),
+            ("search_next" | "search_previous", _) => {
+                let id = self.focused_pane();
+                if self.state(id).search.is_none() {
+                    return Err(ActionError::Unavailable("no search is open"));
+                }
+                self.search_step(host, id, action.id() == "search_next");
             }
-            "toggle_fullscreen" => {
-                no_arg(action)?;
-                host.toggle_fullscreen();
+            ("scroll_to_previous_prompt" | "scroll_to_next_prompt", _) => {
+                let id = self.focused_pane();
+                self.jump_to_prompt(id, action.id() == "scroll_to_previous_prompt")?;
+                host.request_redraw();
             }
-            "select_all" => {
-                no_arg(action)?;
+            ("select_command_output" | "copy_command_output", _) => {
+                let id = self.focused_pane();
+                self.select_command_output(id)?;
+                if action.id() == "copy_command_output"
+                    && let Some(text) = self.selection_text_of(id)
+                {
+                    host.set_clipboard(crate::ClipboardKind::Clipboard, text);
+                }
+                host.request_redraw();
+            }
+            ("select_all", _) => {
                 let id = self.focused_pane();
                 let st = self.panes.get_mut(&id).expect("focused pane");
                 let all = {
@@ -245,24 +233,147 @@ impl TerminalWindow {
                 st.selection = Some(all);
                 host.request_redraw();
             }
-            "open_settings" => {
-                no_arg(action)?;
-                host.open_settings();
+            ("clear_scrollback", _) => {
+                let id = self.focused_pane();
+                self.clear_scrollback(id)?;
+                host.request_redraw();
             }
-            "show_about" => {
-                no_arg(action)?;
-                host.show_about();
-            }
-            "import_theme" => {
-                no_arg(action)?;
+            ("open_palette", ActionArg::Mode(m)) => self.open_palette(host, m),
+            ("open_settings", _) => host.open_settings(),
+            ("open_config_file", _) => self.open_config_file(host)?,
+            ("reload_config", _) => self.reload_now(host)?,
+            ("set_theme", ActionArg::Theme(name)) => self.set_theme(host, &name)?,
+            ("import_theme", _) => {
                 let token = ClipboardToken(self.next_token);
                 self.next_token += 1;
                 host.pick_file(token, FilePurpose::ImportTheme);
             }
-            // Search, palette, prompt navigation, scrollback, themes,
-            // config file and terminfo: their packages wire them here.
-            id if crate::action::builtin(id).is_some() => return Err(ActionError::NotImplemented),
-            id => return Err(ActionError::Unknown(id.to_owned())),
+            ("install_terminfo", _) => {
+                return Err(ActionError::Unavailable(
+                    "installing the terminfo entry comes with shell integration",
+                ));
+            }
+            ("show_about", _) => host.show_about(),
+            (id, _) => return Err(ActionError::Unknown(id.to_owned())),
+        }
+        Ok(())
+    }
+
+    /// Scrolls the pane so the previous (older) or next OSC 133 prompt
+    /// above or below the view's top row is at the top.
+    fn jump_to_prompt(&mut self, id: PaneId, previous: bool) -> Result<(), ActionError> {
+        use hermitty_vt_core::grid::{PromptKind, RowId};
+        let st = self.panes.get_mut(&id).expect("pane");
+        let target = {
+            let t = st.pane.lock();
+            let g = t.grid();
+            let top = st.viewport_top(&t).0;
+            let oldest = g.oldest_row_id().0;
+            let bottom_top = g.active_row_id(0).0;
+            let last = g.active_row_id(t.size().rows.saturating_sub(1)).0;
+            let is_prompt = |r: u64| {
+                g.row_by_id(RowId(r)).is_some_and(|row| {
+                    row.row()
+                        .prompt_marks()
+                        .iter()
+                        .any(|m| m.kind == PromptKind::PromptStart)
+                })
+            };
+            let found = if previous {
+                let stop = top.saturating_sub(PROMPT_SCAN_ROWS).max(oldest);
+                (stop..top).rev().find(|&r| is_prompt(r))
+            } else {
+                let stop = (top + PROMPT_SCAN_ROWS).min(last);
+                (top + 1..=stop).find(|&r| is_prompt(r))
+            };
+            found.map(|r| r.min(bottom_top))
+        };
+        let Some(r) = target else {
+            return Err(ActionError::Unavailable(
+                "no prompt there (shell integration)",
+            ));
+        };
+        let bottom = st.pane.lock().grid().active_row_id(0).0;
+        st.scroll_top = (r < bottom).then_some(RowId(r));
+        Ok(())
+    }
+
+    /// Selects the output of the last command whose output started (OSC
+    /// 133 C) at or above the view's bottom: from its C mark to its D mark,
+    /// or to the cursor while it runs.
+    fn select_command_output(&mut self, id: PaneId) -> Result<(), ActionError> {
+        use hermitty_vt_core::grid::{PromptKind, RowId};
+        let st = self.panes.get_mut(&id).expect("pane");
+        let sel = {
+            let t = st.pane.lock();
+            let g = t.grid();
+            let oldest = g.oldest_row_id().0;
+            let bottom = g.active_row_id(t.size().rows.saturating_sub(1)).0;
+            let top = st.viewport_top(&t).0;
+            let view_bottom = (top + u64::from(t.size().rows)).min(bottom + 1);
+            let mark = |r: u64, k: PromptKind| {
+                g.row_by_id(RowId(r)).and_then(|row| {
+                    row.row()
+                        .prompt_marks()
+                        .iter()
+                        .rev()
+                        .find(|m| m.kind == k)
+                        .map(|m| m.col)
+                })
+            };
+            let stop = view_bottom.saturating_sub(PROMPT_SCAN_ROWS).max(oldest);
+            let start = (stop..view_bottom)
+                .rev()
+                .find_map(|r| mark(r, PromptKind::OutputStart).map(|c| (r, c)));
+            let Some((sr, sc)) = start else {
+                return Err(ActionError::Unavailable(
+                    "no command output (shell integration)",
+                ));
+            };
+            let end = (sr..=bottom)
+                .find_map(|r| mark(r, PromptKind::CommandEnd).map(|c| (r, c)))
+                .unwrap_or_else(|| {
+                    let c = t.cursor();
+                    (g.active_row_id(c.row).0, c.col)
+                });
+            let mut s = Selection::new(
+                GridPoint {
+                    row: RowId(sr),
+                    col: sc,
+                },
+                SelectionMode::Cells,
+            );
+            s.head = GridPoint {
+                row: RowId(end.0),
+                col: end.1,
+            };
+            s
+        };
+        st.selection = Some(sel);
+        Ok(())
+    }
+
+    /// `clear_scrollback`: ED 3 (xterm "Erase Saved Lines") on the pane's
+    /// engine, when its parser is between sequences.
+    fn clear_scrollback(&mut self, id: PaneId) -> Result<(), ActionError> {
+        let st = self.panes.get_mut(&id).expect("pane");
+        let done = st.with_term(|t| {
+            if t.at_ground() {
+                t.advance(b"\x1b[3J");
+                true
+            } else {
+                false
+            }
+        });
+        if !done {
+            return Err(ActionError::Unavailable(
+                "the program is writing a sequence",
+            ));
+        }
+        st.scroll_top = None;
+        st.selection = None;
+        if let Some(b) = &st.search {
+            b.refresh();
         }
         Ok(())
     }
@@ -279,10 +390,10 @@ impl TerminalWindow {
 
     /// The user answered a [`Host::confirm`] question.
     pub fn answer_prompt(&mut self, host: &mut dyn Host, id: PromptId, yes: bool) {
-        if let Some(target) = self.closes.remove(&id)
-            && yes
-        {
-            self.close_now(host, target);
+        match self.closes.remove(&id) {
+            Some(Pending::Close(target)) if yes => self.close_now(host, target),
+            Some(Pending::Link(target)) => self.answer_link(host, &target, yes),
+            _ => {}
         }
     }
 
@@ -299,8 +410,8 @@ impl TerminalWindow {
         }
     }
 
-    /// The shell's answer to [`Host::pick_file`]. Theme import belongs to
-    /// the theme package; until it is wired, a pick shows a banner.
+    /// The shell's answer to [`Host::pick_file`] (`import_theme`): the
+    /// file is imported into the user theme directory (spec 9.4).
     pub fn file_picked(
         &mut self,
         host: &mut dyn Host,
@@ -308,12 +419,8 @@ impl TerminalWindow {
         path: Option<PathBuf>,
     ) {
         let _ = token;
-        if path.is_some() {
-            self.show_banner(
-                "Theme import is not available yet".into(),
-                BannerKind::Warning,
-            );
-            host.request_redraw();
+        if let Some(p) = path {
+            self.import_theme_file(host, &p);
         }
     }
 
@@ -394,10 +501,15 @@ impl TerminalWindow {
         self.chrome_update(host);
     }
 
+    /// The configuration for a new pane of `profile`, with the profile's
+    /// theme resolved into colours (spec 8, 9.2).
     fn profile_config(&self, profile: Option<&str>) -> Result<Config, ActionError> {
         match profile {
-            Some(name) => hermitty_config::profile::resolve(&self.config, name)
-                .map_err(|e| ActionError::BadArgument(e.to_string())),
+            Some(name) => {
+                let sources = self.process.config().sources();
+                hermitty_config::profile::resolve_in(&self.config, name, sources.as_ref())
+                    .map_err(|e| ActionError::BadArgument(e.to_string()))
+            }
             None => Ok(self.config.clone()),
         }
     }
@@ -621,6 +733,12 @@ impl TerminalWindow {
         match target {
             CloseTarget::Pane(p) => vec![p],
             CloseTarget::Tab(t) => self.tab_panes(t),
+            CloseTarget::OtherTabs(keep) => self
+                .tabs
+                .iter()
+                .filter(|t| t.id != keep)
+                .flat_map(|t| t.tree.panes())
+                .collect(),
             CloseTarget::Window => self.pane_ids(),
         }
     }
@@ -651,21 +769,24 @@ impl TerminalWindow {
         let what = match target {
             CloseTarget::Pane(_) => "pane",
             CloseTarget::Tab(_) => "tab",
+            CloseTarget::OtherTabs(_) => "the other tabs",
             CloseTarget::Window => "window",
+        };
+        let (question, place) = match target {
+            CloseTarget::OtherTabs(_) => (format!("Close {what}?"), what.to_owned()),
+            _ => (format!("Close this {what}?"), format!("this {what}")),
         };
         let id = PromptId(self.next_token);
         self.next_token += 1;
         let request = ConfirmRequest {
-            title: format!("Close this {what}?"),
-            detail: format!(
-                "A program is still running in this {what}. Closing it ends the program."
-            ),
+            title: question,
+            detail: format!("A program is still running in {place}. Closing it ends the program."),
             accept: "Close".into(),
             destructive: true,
         };
         // A shell without a prompt answers `false`: treated as "no".
         if host.confirm(id, &request) {
-            self.closes.insert(id, target);
+            self.closes.insert(id, Pending::Close(target));
         }
     }
 
@@ -673,6 +794,17 @@ impl TerminalWindow {
         match target {
             CloseTarget::Pane(p) => self.remove_pane(host, p, None),
             CloseTarget::Tab(t) => self.remove_tab(host, t, None),
+            CloseTarget::OtherTabs(keep) => {
+                let others: Vec<TabId> = self
+                    .tabs
+                    .iter()
+                    .map(|t| t.id)
+                    .filter(|t| *t != keep)
+                    .collect();
+                for t in others {
+                    self.remove_tab(host, t, None);
+                }
+            }
             CloseTarget::Window => {
                 for st in self.panes.values() {
                     st.pane.terminate();
@@ -711,6 +843,7 @@ impl TerminalWindow {
         if let Some(st) = self.panes.remove(&id) {
             st.pane.terminate();
         }
+        self.forget_pane(id);
         if self.mouse.selecting == Some(id) {
             self.mouse.selecting = None;
         }
@@ -741,6 +874,7 @@ impl TerminalWindow {
             if let Some(st) = self.panes.remove(&p) {
                 st.pane.terminate();
             }
+            self.forget_pane(p);
         }
         self.mouse.selecting = None;
         if was_active {
