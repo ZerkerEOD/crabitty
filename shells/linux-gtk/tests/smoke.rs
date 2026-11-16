@@ -623,6 +623,8 @@ fn check_daily(run: &Run, drawn: bool) {
     );
     assert_eq!(run.want("tab_switch_chord"), "true true");
     assert_eq!(run.want("tab_click"), "true", "clicking the drawn strip");
+    // Every tab has a label: the OSC title, else the program.
+    assert_eq!(run.want("tab_titles"), "sh|sh|osc-title");
     run.frame_ok("tab_strip");
     let split = run.want("split");
     assert!(split.starts_with("true divider=true"), "{split}");
@@ -649,6 +651,11 @@ fn check_daily(run: &Run, drawn: bool) {
         "asked=true cancel=true kept=true asked_again=true close=true gone=true"
     );
     assert_eq!(run.want("palette"), "open=true ran=true");
+    // The crimson band under the palette was the context menu's Select
+    // All selection; a click clears it.
+    assert_eq!(run.want("palette_selection"), "1");
+    assert_eq!(run.want("selection_cleared"), "true");
+    assert!(run.line("frame_palette_over_split").is_some());
     assert!(
         run.want("search").starts_with("true"),
         "{}",
@@ -694,6 +701,19 @@ fn check_daily(run: &Run, drawn: bool) {
             "toggle=true reloaded_blink=true number=true reloaded_size=true comment_kept=true inline_kept=true"
         ),
         "{settings}"
+    );
+    let row = run.want("settings_theme_row");
+    assert!(
+        row.starts_with("sensitive=true") && row.contains("This session"),
+        "{row}"
+    );
+    assert_eq!(
+        run.want("settings_read_only"),
+        "env: button=true sensitive=true reason=true opened=true; keybinds: button=true sensitive=true reason=true"
+    );
+    assert_eq!(
+        run.want("settings_theme"),
+        "picked saved=true session_cleared=true applied=true"
     );
     let about = run.want("about");
     assert!(about.starts_with("true"), "{about}");

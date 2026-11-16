@@ -389,10 +389,34 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
     }
     let clicked = wait(patient(2), || active(&shell) == 2).await;
     say(&lines, "tab_click", clicked);
-    type_line(&shell, &plan, "clear; echo tab-three-$((1+2))").await;
+    // One tab sets a title (OSC 2); the other two show their program.
+    type_line(
+        &shell,
+        &plan,
+        "clear; printf '\\033]2;osc-title\\007'; echo tab-three-$((1+2))",
+    )
+    .await;
     wait(patient(5), || grid_contains(&shell, "tab-three-3")).await;
+    wait(patient(3), || {
+        shell
+            .with_term(|t, _| t.chrome_model().tabs.iter().any(|t| t.title == "osc-title"))
+            .unwrap_or(false)
+    })
+    .await;
     settle(&shell, Duration::from_millis(200), Duration::from_secs(3)).await;
+    let titles = shell
+        .with_term(|t, _| {
+            t.chrome_model()
+                .tabs
+                .iter()
+                .map(|t| t.title.clone())
+                .collect::<Vec<_>>()
+                .join("|")
+        })
+        .unwrap_or_default();
+    say(&lines, "tab_titles", titles);
     check_frame(&shell, &plan, &lines, "tab_strip").await;
+    check_frame(&shell, &plan, &lines, "tabs_inactive").await;
 
     // ---- split and divider drag
     keys(&shell, &plan, "ctrl+shift+d", Key::Char('d'), ctrl_shift()).await;
@@ -551,14 +575,45 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
 
     // ---- palette with real keys: run "Split Down"
     let panes_now = panes(&shell);
-    keys(&shell, &plan, "ctrl+shift+p", Key::Char('p'), ctrl_shift()).await;
-    let open = wait(patient(2), || {
-        shell.with_term(|t, _| t.palette_open()).unwrap_or(false)
-    })
-    .await;
-    type_text(&shell, &plan, "split down").await;
-    sleep(200).await;
+    // Which visible panes still hold the context menu's "Select All"
+    // selection (drawn in `colors.selection_background` under the
+    // palette).
+    let selected = |shell: &Rc<Shell>| {
+        shell
+            .with_term(|t, _| {
+                t.layout()
+                    .panes
+                    .iter()
+                    .filter(|(id, _)| t.pane_selection(*id).is_some())
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    say(&lines, "palette_selection", selected(&shell));
+    let open_palette = |shell: Rc<Shell>, plan: Plan| async move {
+        keys(&shell, &plan, "ctrl+shift+p", Key::Char('p'), ctrl_shift()).await;
+        let open = wait(patient(2), || {
+            shell.with_term(|t, _| t.palette_open()).unwrap_or(false)
+        })
+        .await;
+        type_text(&shell, &plan, "split down").await;
+        sleep(200).await;
+        open
+    };
+    let open = open_palette(shell.clone(), plan.clone()).await;
     check_frame(&shell, &plan, &lines, "palette").await;
+    // A click in the focused pane clears the selection; the same palette
+    // over the split then covers nothing but its own box.
+    escape(&shell, &plan).await;
+    let point = shell
+        .with_term(|t, _| t.layout().rect_of(t.focused_pane()).map(center))
+        .flatten()
+        .unwrap_or((100.0, 100.0));
+    click(&shell, &plan, x11.as_deref(), point, 1, 1).await;
+    let cleared = wait(patient(2), || selected(&shell) == 0).await;
+    say(&lines, "selection_cleared", cleared);
+    let open = open_palette(shell.clone(), plan.clone()).await && open;
+    check_frame(&shell, &plan, &lines, "palette_over_split").await;
     enter(&shell, &plan).await;
     let ran = wait(patient(5), || panes(&shell) == panes_now + 1).await;
     say(&lines, "palette", format!("open={open} ran={ran}"));
@@ -689,6 +744,93 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
             sleep(300).await;
             shot_widget(w, &plan, &lines, "settings");
         }
+        let settings_ui = |f: &dyn Fn(&super::super::settings_ui::Settings) -> String| {
+            app.settings.borrow().as_ref().map(f).unwrap_or_default()
+        };
+        // The palette chose the theme for this session: labelled so, and
+        // the picker is enabled.
+        let theme_row = settings_ui(&|s| {
+            s.select_page("general");
+            let mut text = Vec::new();
+            if let Some(r) = s.row("theme") {
+                labels(&r, &mut text);
+            }
+            let sensitive = s.control("theme").is_some_and(|c| c.is_sensitive());
+            format!("sensitive={sensitive} {}", text.join("|"))
+        });
+        say(&lines, "settings_theme_row", &theme_row);
+        // Rows without an editor: the reason and a working button.
+        let read_only = |page: &str, key: &str| {
+            settings_ui(&|s| {
+                s.select_page(page);
+                let reason = s
+                    .row(key)
+                    .and_then(|r| super::super::settings_ui::find_named(&r, "read_only_reason"))
+                    .is_some();
+                let button = s
+                    .control(key)
+                    .and_then(|c| super::super::settings_ui::find_named(&c, "open_config"))
+                    .and_then(|b| b.downcast::<gtk4::Button>().ok());
+                match button {
+                    Some(b) => {
+                        let sensitive = b.is_sensitive();
+                        b.emit_clicked();
+                        format!("button=true sensitive={sensitive} reason={reason}")
+                    }
+                    None => format!("button=false reason={reason}"),
+                }
+            })
+        };
+        clear_events(&shell);
+        let env = read_only("shell", "shell.env");
+        let opened = wait(patient(2), || has_event(&shell, "open_file")).await;
+        let keybinds = read_only("keybinds", "keybinds");
+        say(
+            &lines,
+            "settings_read_only",
+            format!("env: {env} opened={opened}; keybinds: {keybinds}"),
+        );
+        // The picker saves the theme to the file and drops the session's.
+        let picked = settings_ui(&|s| {
+            s.select_page("general");
+            let Some(d) = s
+                .control("theme")
+                .and_then(|c| c.downcast::<gtk4::DropDown>().ok())
+            else {
+                return "no-dropdown".into();
+            };
+            let Some(list) = d.model().and_downcast::<gtk4::StringList>() else {
+                return "no-list".into();
+            };
+            match (0..list.n_items()).find(|i| list.string(*i).as_deref() == Some("Abyssal")) {
+                Some(i) => {
+                    d.set_selected(i);
+                    "picked".into()
+                }
+                None => "no-abyssal".into(),
+            }
+        });
+        let saved = wait(patient(5), || {
+            plan.config
+                .as_ref()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .is_some_and(|t| t.contains("abyssal"))
+        })
+        .await;
+        let session_cleared = shell
+            .with_term(|t, _| t.process_state().config().theme().is_none())
+            .unwrap_or(false);
+        let applied = wait(patient(5), || {
+            shell
+                .with_term(|t, _| format!("{:?}", t.config().theme).contains("abyssal"))
+                .unwrap_or(false)
+        })
+        .await;
+        say(
+            &lines,
+            "settings_theme",
+            format!("{picked} saved={saved} session_cleared={session_cleared} applied={applied}"),
+        );
         // A toggle: cursor.blink.
         let toggled = settings_control(&app, "cursor", "cursor.blink", |c| {
             c.downcast_ref::<gtk4::Switch>()
@@ -799,6 +941,24 @@ pub(crate) async fn daily_scenario(shell: Rc<Shell>, plan: Plan, frames: Frames,
     if shell.caption_mode() == CaptionMode::Drawn {
         settle(&shell, Duration::from_millis(300), Duration::from_secs(2)).await;
         check_frame(&shell, &plan, &lines, "caption").await;
+        if plan.wayland {
+            let scale_of = |shell: &Rc<Shell>| {
+                shell
+                    .with_term(|t, _| t.geometry().surface.scale.0)
+                    .unwrap_or(1.0)
+            };
+            let output = ["--output", "HEADLESS-1", "--scale"];
+            let scaled_up = tool("wlr-randr", &[output[0], output[1], output[2], "1.25"]).await;
+            if scaled_up.is_ok() {
+                let scaled = wait(patient(5), || (scale_of(&shell) - 1.25).abs() < 0.01).await;
+                settle(&shell, Duration::from_millis(300), Duration::from_secs(3)).await;
+                say(&lines, "caption_125", scaled);
+                check_frame(&shell, &plan, &lines, "caption_125").await;
+                let _ = tool("wlr-randr", &[output[0], output[1], output[2], "1"]).await;
+                wait(patient(5), || (scale_of(&shell) - 1.0).abs() < 0.01).await;
+                settle(&shell, Duration::from_millis(300), Duration::from_secs(3)).await;
+            }
+        }
         let strip = shell.with_term(|t, _| t.strip_layout()).unwrap_or_default();
         let button = |b: CaptionButton| {
             strip

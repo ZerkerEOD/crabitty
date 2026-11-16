@@ -517,7 +517,14 @@ pub fn strip_items(
     let pad = px(TAB_PADDING, scale);
     let marker = px(MARKER_WIDTH, scale);
     let active_id = model.tabs.get(model.active).map(|t| t.id);
-    for (id, r, close) in &layout.tabs {
+    let plain = |id: TabId| {
+        Some(id) != active_id
+            && !matches!(
+                state.hover,
+                Some(ChromeHit::Tab(t) | ChromeHit::TabClose(t)) if t == id
+            )
+    };
+    for (n, (id, r, close)) in layout.tabs.iter().enumerate() {
         let Some(tab) = model.tabs.iter().find(|t| t.id == *id) else {
             continue;
         };
@@ -526,6 +533,19 @@ pub fn strip_items(
             state.hover,
             Some(ChromeHit::Tab(t) | ChromeHit::TabClose(t)) if t == *id
         );
+        // Two plain tabs side by side: a short separator between them,
+        // half the tab's height, in the divider colour (our choice).
+        if let Some((next, _, _)) = layout.tabs.get(n + 1)
+            && plain(*id)
+            && plain(*next)
+        {
+            let w = px(1, scale).max(1);
+            let h = r[3] / 2;
+            out.push(solid(
+                [(r[0] + r[2]).saturating_sub(w), r[1] + (r[3] - h) / 2, w, h],
+                colors.divider,
+            ));
+        }
         if active {
             out.push(solid(*r, colors.active_bg));
             out.push(solid(
@@ -817,6 +837,30 @@ mod tests {
             // Never larger than the strip's text cell would allow.
             assert!(side < px(STRIP_TEXT_GUARD, scale) as f32);
         }
+    }
+
+    /// Plain (inactive, not hovered) neighbours get a separator; the
+    /// selected tab's edges do not.
+    #[test]
+    fn separators_between_plain_tabs_only() {
+        let mut m = model(4, CaptionMode::System);
+        m.active = 2;
+        let l = StripLayout::compute(&m, 1000, 1.0, &measure(1.0));
+        let colors = ChromeColors::from_config(&Colors::default());
+        let items = strip_items(&m, &l, &colors, &ChromeState::default(), 1.0, false);
+        let seps: Vec<f32> = items
+            .iter()
+            .filter_map(|i| match i {
+                ChromeItem::Rect { rect, color, .. }
+                    if *color == colors.divider && rect[2] == 1.0 =>
+                {
+                    Some(rect[0] + 1.0)
+                }
+                _ => None,
+            })
+            .collect();
+        let end = |i: usize| (l.tabs[i].1[0] + l.tabs[i].1[2]) as f32;
+        assert_eq!(seps, [end(0)], "between tabs 1 and 2 only");
     }
 
     /// Icons stay well below the 30 px strip (half of it, logical).

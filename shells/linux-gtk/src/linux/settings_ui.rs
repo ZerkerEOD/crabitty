@@ -242,6 +242,18 @@ impl Settings {
         None
     }
 
+    /// The row of a key on the shown page (tests).
+    pub(crate) fn row(&self, path: &str) -> Option<gtk4::Widget> {
+        let mut child = self.inner.rows.first_child();
+        while let Some(c) = child {
+            if c.widget_name() == path {
+                return Some(c);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+
     /// The status line (last write error, if any).
     pub(crate) fn status(&self) -> String {
         self.inner.status.text().to_string()
@@ -252,7 +264,7 @@ impl Settings {
     }
 }
 
-fn find_named(w: &gtk4::Widget, name: &str) -> Option<gtk4::Widget> {
+pub(crate) fn find_named(w: &gtk4::Widget, name: &str) -> Option<gtk4::Widget> {
     if w.widget_name() == name {
         return Some(w.clone());
     }

@@ -188,6 +188,64 @@ fn palette_opens_by_chord_filters_and_runs() {
     assert!(!h.window.chrome_model().tabs[0].zoomed);
 }
 
+/// The palette over a split changes nothing outside its own box: no
+/// accent, selection or highlight lands in a pane (the crimson band seen
+/// over the right pane was the earlier "Select All" selection, drawn in
+/// `colors.selection_background`); with a selection, only its rows
+/// differ from the frame without one.
+#[test]
+fn palette_over_a_split_draws_only_inside_its_box() {
+    let (mut h, spawned) = spawning(100, 16, config());
+    h.output(b"left pane\r\n$ ");
+    act(&mut h, "split_right");
+    feed(&spawned, 0, b"right-pane-ok\r\n$ ");
+    h.wake();
+    first_frame(&mut h);
+    let before = h.render();
+    act(&mut h, "open_palette");
+    type_text(&mut h, "split down");
+    let open = h.render();
+    let m = h.window.renderer().metrics();
+    let (cw, ch) = (u32::from(m.cell_width), u32::from(m.cell_height));
+    // The palette's box (palette.rs): 72 columns centred, from one row
+    // below the top, at most PALETTE_ROWS + 1 rows of one cell plus
+    // padding each.
+    let w = before.width;
+    let box_w = (72 * cw).min(w - 2 * cw);
+    let x0 = (w - box_w) / 2;
+    let rows = 2 * ch;
+    let y1 = ch + 12 * rows;
+    for y in 0..before.height {
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            let inside = x + 1 >= x0 && x <= x0 + box_w && y + 1 >= ch && y <= y1;
+            if !inside {
+                assert_eq!(
+                    before.pixels[i..i + 4],
+                    open.pixels[i..i + 4],
+                    "({x},{y}) changed outside the palette box"
+                );
+            }
+        }
+    }
+    named(&mut h, NamedKey::Escape);
+    // A selection in the right pane is drawn on its own rows only.
+    act(&mut h, "select_all");
+    let selected = h.render();
+    let right = h.window.layout().rect_of(h.window.focused_pane()).unwrap();
+    for y in 0..before.height {
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            if before.pixels[i..i + 4] != selected.pixels[i..i + 4] {
+                assert!(
+                    x >= right[0] && x < right[0] + right[2] && y < right[1] + 2 * ch + ch,
+                    "({x},{y}): the selection reaches outside its rows"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn rename_tab_is_a_palette_prompt() {
     let (mut h, _spawned) = spawning(60, 16, config());
