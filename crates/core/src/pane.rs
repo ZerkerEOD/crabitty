@@ -75,6 +75,72 @@ pub trait PaneSource: Send + Sync {
     /// PTY, `Mirror` for an attached session whose daemon answers (ADR
     /// 0112: only the engine that owns the PTY answers).
     fn engine_role(&self) -> EngineRole;
+
+    /// The process id of the pane's own program (the shell), when the
+    /// source runs one locally. Phase 3 uses it for the close
+    /// confirmation and the working-directory fallback.
+    fn process_id(&self) -> Option<u32> {
+        None
+    }
+
+    /// Whether a program other than the pane's own one runs in the
+    /// foreground (daily-driver spec section 3.5); `None` when it cannot be
+    /// told. The default asks the operating system about
+    /// [`process_id`](Self::process_id): on Linux the terminal's
+    /// foreground process group (`tpgid` in `/proc/<pid>/stat`, which is
+    /// what `tcgetpgrp` on the master returns) differs from the shell's
+    /// process group. Elsewhere: `None` (Windows: see the window package
+    /// report; unverified).
+    fn program_running(&self) -> Option<bool> {
+        self.process_id().and_then(proc_info::program_running)
+    }
+
+    /// The working directory of the pane's own program (Linux
+    /// `/proc/<pid>/cwd`; our child only), for new tabs and splits when
+    /// the shell sent no usable OSC 7 (spec section 3.6).
+    fn process_cwd(&self) -> Option<std::path::PathBuf> {
+        self.process_id().and_then(proc_info::cwd)
+    }
+}
+
+/// Facts about our own child process, read without `unsafe` through the
+/// Linux proc file system.
+pub(crate) mod proc_info {
+    use std::path::PathBuf;
+
+    /// `Some(true)` when the terminal's foreground process group is not
+    /// the process's own group.
+    #[cfg(target_os = "linux")]
+    pub fn program_running(pid: u32) -> Option<bool> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        parse_stat(&stat)
+    }
+
+    /// Fields after the command name (which may contain spaces and
+    /// parentheses): state, ppid, pgrp, session, tty_nr, tpgid (proc(5)).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn parse_stat(stat: &str) -> Option<bool> {
+        let rest = &stat[stat.rfind(')')? + 1..];
+        let f: Vec<&str> = rest.split_whitespace().collect();
+        let pgrp: i64 = f.get(2)?.parse().ok()?;
+        let tpgid: i64 = f.get(5)?.parse().ok()?;
+        Some(tpgid > 0 && tpgid != pgrp)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn program_running(_pid: u32) -> Option<bool> {
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn cwd(pid: u32) -> Option<PathBuf> {
+        std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn cwd(_pid: u32) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// Something that happened to a pane, delivered to the UI thread.
@@ -200,6 +266,7 @@ struct LocalPty {
     control: PtyControl,
     input: Mutex<Sender<Vec<u8>>>,
     shared: Arc<Shared>,
+    pid: u32,
 }
 
 impl PaneSource for LocalPty {
@@ -221,6 +288,10 @@ impl PaneSource for LocalPty {
 
     fn engine_role(&self) -> EngineRole {
         EngineRole::Owner
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        Some(self.pid)
     }
 }
 
@@ -304,6 +375,7 @@ impl Pane {
             control,
             input: Mutex::new(tx.clone()),
             shared: shared.clone(),
+            pid: child.id(),
         });
         let (pane, mut input) = Self::assemble(terminal, source.clone(), shared.clone(), waker, {
             let shared = shared.clone();
@@ -563,12 +635,40 @@ impl Pane {
     pub fn queued_input_bytes(&self) -> usize {
         self.shared.queued.load(Ordering::Acquire)
     }
+
+    /// The pane's own program's process id ([`PaneSource::process_id`]).
+    pub fn process_id(&self) -> Option<u32> {
+        self.source.process_id()
+    }
+
+    /// Whether another program runs in the foreground
+    /// ([`PaneSource::program_running`]).
+    pub fn program_running(&self) -> Option<bool> {
+        self.source.program_running()
+    }
+
+    /// The program's working directory ([`PaneSource::process_cwd`]).
+    pub fn process_cwd(&self) -> Option<std::path::PathBuf> {
+        self.source.process_cwd()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicU32;
+
+    #[test]
+    fn stat_foreground_group() {
+        // pid (comm) state ppid pgrp session tty_nr tpgid ...
+        let at_prompt = "4242 (ba) sh) S 1 4242 4242 34816 4242 4194304 0";
+        assert_eq!(proc_info::parse_stat(at_prompt), Some(false));
+        let running = "4242 (bash) S 1 4242 4242 34816 4300 4194304 0";
+        assert_eq!(proc_info::parse_stat(running), Some(true));
+        let no_tty = "4242 (bash) S 1 4242 4242 0 -1 4194304 0";
+        assert_eq!(proc_info::parse_stat(no_tty), Some(false));
+        assert_eq!(proc_info::parse_stat("garbage"), None);
+    }
 
     #[derive(Default)]
     struct CountingWaker(AtomicU32);

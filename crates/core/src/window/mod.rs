@@ -1,0 +1,1244 @@
+//! One terminal window's state on the UI thread: tabs of split panes
+//! (`docs/specs/daily-driver.md` sections 3 and 4; ADR 0126).
+//!
+//! A window holds tabs; a tab holds a [`SplitTree`] of panes; every pane
+//! keeps its own engine, threads, selection, scroll position, title,
+//! working directory, bell, activity and prompt timing ([`PaneState`]).
+//! The window has one renderer (fonts, glyph cache and atlas shared by its
+//! panes), the chrome model and the per-window input state.
+//!
+//! **Phase 2 compatibility.** With one tab of one pane and no strip the
+//! window takes exactly the Phase 2 path: the renderer's single view
+//! ([`Renderer::capture`] / `prepare_frame`) fills the surface, and input,
+//! resizing and DECCOLM behave as before. Everything else goes through
+//! the multi-view scene ([`Renderer::capture_view`] / `prepare_scene`).
+//!
+//! Modules: `input` (keys, mouse, wheel, IME and the strip), `actions`
+//! (`perform`, tabs, splits, closing), `events` (wakes, pane events,
+//! config reloads).
+
+mod actions;
+mod events;
+mod input;
+
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use hermitty_config::Config;
+use hermitty_pty::{ExitStatus, WinSize};
+use hermitty_render::{
+    Backend, BackendError, CaptureOutcome, ChromeItem, GridGeometry, Preedit, Renderer, Scene,
+    SceneView, Span, SurfaceSize, ViewInput, ViewKey, Viewport,
+};
+use hermitty_text::{Discovery, FontSystem};
+use hermitty_vt_core::event::ClipboardRequestId;
+use hermitty_vt_core::grid::RowId;
+use hermitty_vt_core::input::{Key, MouseButton};
+use hermitty_vt_core::term::WorkingDirectory;
+
+use crate::chrome::{
+    CaptionButton, CaptionMode, ChromeColors, ChromeHit, ChromeModel, ChromeState, StripLayout,
+    TabChrome, TabProgress,
+};
+use crate::instance::{CommandLog, PaneSpawner, StartupInfo};
+use crate::keybind::Keymap;
+use crate::layout::{
+    Layout, LayoutParams, MIN_CELLS, PaneId, Rect, SplitPath, SplitTree, TabId, WindowId,
+};
+use crate::selection::Selection;
+use crate::startup::Startup;
+use crate::{ClipboardKind, CoreError, Host, Pane, PointerShape, PromptId, apply, cache, trace};
+
+/// What one [`TerminalWindow::render`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RenderReport {
+    /// Something visible changed since the previous frame. The frame is
+    /// drawn either way (GtkGLArea needs the whole area every frame); while
+    /// a synchronized update holds, it shows the previous state.
+    pub drew: bool,
+    /// The frame contained program output for the first time (startup
+    /// trace mark `first_content_presented` follows on presentation).
+    pub first_content: bool,
+    /// Render again no later than this (synchronized-update timeout); the
+    /// shell schedules a wake or a redraw.
+    pub wake_at: Option<Instant>,
+}
+
+/// How long a warnings banner stays (renderer spec section 11.4).
+const WARNING_BANNER: Duration = Duration::from_secs(10);
+
+/// Selection autoscroll step interval (our choice).
+const AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Most lines one autoscroll step moves.
+const AUTOSCROLL_MAX_LINES: i64 = 20;
+
+/// Poll interval for background font discovery.
+const DISCOVERY_POLL: Duration = Duration::from_millis(50);
+
+/// Output in a tab hidden for less than this does not set its activity
+/// marker (spec section 3.7, our choice: a prompt redraw is not activity).
+pub const ACTIVITY_GRACE: Duration = Duration::from_secs(2);
+
+/// View state of panes not drawn for this long is dropped (spec section
+/// 3.4, our choice); showing the tab again re-captures.
+pub const VIEW_RETENTION: Duration = Duration::from_secs(30);
+
+/// The mouse grabs a divider within this many logical pixels (spec 3.3).
+const DIVIDER_GRAB: f64 = 3.0;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BannerKind {
+    /// Config errors: until clicked or the next good load.
+    Error,
+    /// Config warnings and refused actions: 10 s.
+    Warning,
+}
+
+#[derive(Clone, Debug)]
+struct Banner {
+    text: String,
+    until: Option<Instant>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadPurpose {
+    Paste,
+    Osc52(ClipboardRequestId),
+}
+
+/// Fonts for background discovery.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum DiscoveryPlan {
+    /// The system's fonts (fontique), after the first frame.
+    #[default]
+    System,
+    /// Only these files (tests, hermetic runs).
+    Files(Vec<PathBuf>),
+    /// None.
+    Off,
+}
+
+/// Things that start after the first frame (renderer spec section 12).
+#[derive(Debug, Default)]
+struct Background {
+    startup: Option<StartupInfo>,
+    plan: DiscoveryPlan,
+    started: bool,
+    discovery: Option<Discovery>,
+    /// The window's own config service; `None` when an
+    /// [`Instance`](crate::instance::Instance) runs the process's one.
+    service: Option<crate::instance::ConfigService>,
+    /// Attached to an instance: the process runs the watcher and the
+    /// cache verifier.
+    managed: bool,
+}
+
+/// Mouse state between events.
+#[derive(Clone, Debug, Default)]
+struct MouseState {
+    /// The button held down, for motion reports.
+    held: Option<MouseButton>,
+    /// Last reported cell (motion is reported once per cell).
+    last_cell: Option<(u16, u16)>,
+    /// A selection drag is in progress in this pane.
+    selecting: Option<PaneId>,
+    /// Fractional wheel lines not yet used.
+    scroll_accum: f64,
+    /// Fractional horizontal wheel columns not yet used.
+    hscroll_accum: f64,
+    /// Selection autoscroll while a drag is above (`> 0`, lines per step
+    /// towards older output) or below (`< 0`) the grid.
+    autoscroll: i64,
+    /// When the next autoscroll step is due.
+    autoscroll_at: Option<Instant>,
+    /// The pointer during a selection drag, in physical pixels.
+    drag_pos: (f64, f64),
+    /// A divider being dragged (tab, split).
+    divider: Option<(TabId, SplitPath)>,
+    /// A tab being dragged to reorder.
+    tab_drag: Option<TabId>,
+    /// The release of a press that only focused a pane is not passed on
+    /// either.
+    swallow: Option<MouseButton>,
+    /// The pointer position, physical pixels.
+    pos: (f64, f64),
+}
+
+/// Prompt timing from OSC 133 marks (spec section 7.1).
+#[derive(Clone, Debug, Default)]
+struct PromptTiming {
+    input: Option<Instant>,
+    output: Option<Instant>,
+    cwd: Option<String>,
+}
+
+/// One pane and everything the window keeps about it.
+pub(crate) struct PaneState {
+    pane: Pane,
+    selection: Option<Selection>,
+    /// Viewport top while scrolled back; `None` at the bottom.
+    scroll_top: Option<RowId>,
+    /// The program exited (and the pane holds, or is closing).
+    exited: Option<Option<ExitStatus>>,
+    /// The hold banner of an exited pane.
+    exit_banner: Option<String>,
+    /// OSC 0/2 title, control characters removed.
+    title: String,
+    /// The program's file name (title fallback).
+    program: String,
+    /// The profile it was started with.
+    profile: Option<String>,
+    /// That profile's title.
+    profile_title: Option<String>,
+    /// Started in WSL: never inherit a directory into it (spec 3.6).
+    wsl: bool,
+    /// OSC 7 directory, as reported (untrusted).
+    cwd: Option<WorkingDirectory>,
+    /// OSC 9;4 progress.
+    progress: Option<TabProgress>,
+    /// Cell pixels last given to the engine.
+    cell_pixels: (u16, u16),
+    prompt: PromptTiming,
+    /// When this pane was last drawn (view retention).
+    last_drawn: Option<Instant>,
+}
+
+impl PaneState {
+    fn new(pane: Pane) -> Self {
+        Self {
+            pane,
+            selection: None,
+            scroll_top: None,
+            exited: None,
+            exit_banner: None,
+            title: String::new(),
+            program: String::new(),
+            profile: None,
+            profile_title: None,
+            wsl: false,
+            cwd: None,
+            progress: None,
+            cell_pixels: (0, 0),
+            prompt: PromptTiming::default(),
+            last_drawn: None,
+        }
+    }
+
+    fn scroll_back_in(&self, t: &hermitty_vt_core::Terminal) -> u32 {
+        let Some(top) = self.scroll_top else { return 0 };
+        let grid = t.grid();
+        let bottom = grid.active_row_id(0).0;
+        let top = top.0.max(grid.oldest_row_id().0);
+        let sb = bottom.saturating_sub(top).min(grid.history_len() as u64);
+        sb as u32
+    }
+
+    fn viewport_top(&self, t: &hermitty_vt_core::Terminal) -> RowId {
+        RowId(t.grid().active_row_id(0).0 - u64::from(self.scroll_back_in(t)))
+    }
+
+    fn scroll_by(&mut self, lines: i64) {
+        let t = self.pane.lock();
+        let hist = t.grid().history_len() as i64;
+        let sb = (i64::from(self.scroll_back_in(&t)) + lines).clamp(0, hist);
+        let bottom = t.grid().active_row_id(0).0;
+        drop(t);
+        self.scroll_top = (sb > 0).then(|| RowId(bottom - sb as u64));
+    }
+
+    /// Runs `f` on the locked terminal and writes any replies it produced.
+    fn with_term<R>(&self, f: impl FnOnce(&mut hermitty_vt_core::Terminal) -> R) -> R {
+        let mut replies = Vec::new();
+        let r = {
+            let mut t = self.pane.lock();
+            let r = f(&mut t);
+            t.take_replies(&mut replies);
+            r
+        };
+        self.pane.write(replies);
+        r
+    }
+}
+
+/// A tab: a split tree and its markers.
+#[derive(Clone, Debug)]
+struct Tab {
+    id: TabId,
+    /// The user's name for it (`rename_tab`).
+    name: Option<String>,
+    tree: SplitTree,
+    bell: bool,
+    activity: bool,
+    /// When it was last hidden (activity grace).
+    hidden_since: Option<Instant>,
+}
+
+/// What a close confirmation is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloseTarget {
+    Pane(PaneId),
+    Tab(TabId),
+    Window,
+}
+
+/// One window: tabs of split panes.
+///
+/// Every method runs on the UI thread. The shell calls:
+/// - [`handle_input`](Self::handle_input) for every translated input event;
+/// - [`surface_changed`](Self::surface_changed) on resize and scale change;
+/// - [`on_wake`](Self::on_wake) when its [`Waker`](crate::Waker) fires or a
+///   scheduled wake is due;
+/// - [`render`](Self::render) from its draw callback;
+/// - Phase 3: [`chrome_hit`](Self::chrome_hit) for hit tests of a drawn
+///   caption, [`answer_prompt`](Self::answer_prompt),
+///   [`menu_selected`](Self::menu_selected),
+///   [`notification_activated`](Self::notification_activated) and
+///   [`file_picked`](Self::file_picked) to answer [`Host`] requests, and
+///   [`close_requested`](Self::close_requested) when the user closes the
+///   native window.
+pub struct TerminalWindow {
+    id: WindowId,
+    tabs: Vec<Tab>,
+    active: usize,
+    panes: HashMap<PaneId, PaneState>,
+    renderer: Renderer,
+    config: Config,
+    keymap: Keymap,
+    preedit: Option<Preedit>,
+    focused: bool,
+    blink_on: bool,
+    next_blink: Option<Instant>,
+    banner: Option<Banner>,
+    font_size: Option<f32>,
+    next_token: u64,
+    reads: HashMap<u64, (PaneId, ReadPurpose)>,
+    prompt: Option<(PromptId, PaneId, ClipboardRequestId, ClipboardKind)>,
+    pending_prompt_read: Option<(PaneId, ClipboardRequestId, ClipboardKind)>,
+    closes: HashMap<PromptId, CloseTarget>,
+    mouse: MouseState,
+    pointer: PointerShape,
+    consumed_keys: HashSet<Key>,
+    frames: u64,
+    first_content_done: bool,
+    ime_area: Option<[u32; 4]>,
+    background: Background,
+    /// The window title last sent to the host.
+    title: String,
+    /// The taskbar progress last sent to the host.
+    progress: Option<TabProgress>,
+    redraw_pending: bool,
+    /// A DECCOLM size request is out; the shell answers with
+    /// `surface_changed` (or never, when it cannot resize: maximised).
+    awaiting_surface: bool,
+    caption: CaptionMode,
+    maximized: bool,
+    fullscreen: bool,
+    chrome_state: ChromeState,
+    /// Strip height last reported through `Host::chrome_changed`.
+    strip_height: u32,
+    spawner: Option<PaneSpawner>,
+    injected: Vec<OsString>,
+    commands: Arc<CommandLog>,
+}
+
+impl std::fmt::Debug for TerminalWindow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TerminalWindow")
+            .field("id", &self.id)
+            .field("tabs", &self.tabs.len())
+            .field("panes", &self.panes.len())
+            .field("geometry", &self.renderer.geometry())
+            .finish_non_exhaustive()
+    }
+}
+
+fn strip_controls(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
+}
+
+impl TerminalWindow {
+    /// Assembles a window from a pane spawned early and a renderer created
+    /// once the surface (and so the scale) is known. The window has one
+    /// tab holding `pane`.
+    pub fn new(config: Config, pane: Pane, renderer: Renderer) -> Self {
+        let (keymap, errors) = Keymap::build(&config.keybinds);
+        let id = PaneId::next();
+        let mut panes = HashMap::new();
+        panes.insert(id, PaneState::new(pane));
+        let mut w = Self {
+            id: WindowId::next(),
+            tabs: vec![Tab {
+                id: TabId::next(),
+                name: None,
+                tree: SplitTree::single(id),
+                bell: false,
+                activity: false,
+                hidden_since: None,
+            }],
+            active: 0,
+            panes,
+            renderer,
+            keymap,
+            preedit: None,
+            focused: true,
+            blink_on: true,
+            next_blink: None,
+            banner: None,
+            font_size: None,
+            next_token: 1,
+            reads: HashMap::new(),
+            prompt: None,
+            pending_prompt_read: None,
+            closes: HashMap::new(),
+            mouse: MouseState::default(),
+            pointer: PointerShape::Text,
+            consumed_keys: HashSet::new(),
+            frames: 0,
+            first_content_done: false,
+            ime_area: None,
+            background: Background::default(),
+            title: String::new(),
+            progress: None,
+            redraw_pending: false,
+            awaiting_surface: false,
+            caption: CaptionMode::System,
+            maximized: false,
+            fullscreen: false,
+            chrome_state: ChromeState::default(),
+            strip_height: 0,
+            spawner: None,
+            injected: Vec::new(),
+            commands: Arc::new(CommandLog::new()),
+            config,
+        };
+        if let Some(e) = errors.first() {
+            w.show_banner(e.to_string(), BannerKind::Warning);
+        }
+        w.sync_grid();
+        w
+    }
+
+    /// The whole window from a [`Startup`]: loads the primary face (from
+    /// the cached record when valid; marks `primary_font_ready`), builds
+    /// the renderer for `surface`, shows any config diagnostics, and
+    /// arranges the after-first-frame work (font discovery, config
+    /// watcher, cache verification and write).
+    pub fn create(startup: Startup, pane: Pane, surface: SurfaceSize) -> Result<Self, CoreError> {
+        let fonts = startup.load_fonts(surface.scale)?;
+        Ok(Self::create_with_fonts(startup, pane, fonts, surface))
+    }
+
+    /// [`create`](Self::create) with fonts the shell loaded already with
+    /// [`Startup::load_fonts`] (to size its window from
+    /// [`Startup::surface_size`] before the surface exists).
+    pub fn create_with_fonts(
+        startup: Startup,
+        pane: Pane,
+        fonts: FontSystem,
+        surface: SurfaceSize,
+    ) -> Self {
+        let renderer = Renderer::new(fonts, apply::render_options(&startup.config), surface);
+        let banner = startup.banner();
+        let error = !startup.load_ok;
+        let mut w = Self::new(startup.config.clone(), pane, renderer);
+        if let Some(b) = banner {
+            w.show_banner(
+                b,
+                if error {
+                    BannerKind::Error
+                } else {
+                    BannerKind::Warning
+                },
+            );
+        }
+        w.background.startup = Some(StartupInfo::of(&startup));
+        w
+    }
+
+    /// The GPU context was lost and recreated (GL context loss, device
+    /// removal): the next frame resets the atlas and uploads every glyph
+    /// again. The shell calls it before drawing with a new backend.
+    pub fn gpu_reset(&mut self) {
+        self.renderer.invalidate_gpu();
+    }
+
+    /// Searches only `files` for styles and fallback fonts instead of the
+    /// system's fonts (tests and hermetic environments); call before the
+    /// first frame.
+    pub fn set_discovery_files(&mut self, files: Vec<PathBuf>) {
+        self.background.plan = DiscoveryPlan::Files(files);
+    }
+
+    /// Disables background font discovery (tests).
+    pub fn disable_discovery(&mut self) {
+        self.background.plan = DiscoveryPlan::Off;
+    }
+
+    // ------------------------------------------------- Phase 3: identity
+
+    /// This window's id (process-unique).
+    pub fn id(&self) -> WindowId {
+        self.id
+    }
+
+    /// Joins a multi-window process: the window takes `id` from the
+    /// [`Instance`](crate::instance::Instance) registry, logs commands to
+    /// the process's `log`, and leaves the config watcher and the cache
+    /// verifier to the instance (which the shell starts with
+    /// [`take_startup_info`](Self::take_startup_info) and fans out with
+    /// [`config_reloaded`](Self::config_reloaded)). Call before the first
+    /// frame.
+    pub fn attach_to_instance(&mut self, id: WindowId, log: Arc<CommandLog>) {
+        self.id = id;
+        self.commands = log;
+        self.background.managed = true;
+    }
+
+    /// The startup facts the process's config service needs, once.
+    pub fn take_startup_info(&mut self) -> Option<StartupInfo> {
+        self.background.startup.take()
+    }
+
+    /// The loaded faces as the startup cache records them.
+    pub fn cached_faces(&self) -> [Option<cache::CachedFace>; 4] {
+        let f = self.renderer.fonts().faces();
+        [&f.regular, &f.bold, &f.italic, &f.bold_italic]
+            .map(|r| r.as_ref().map(cache::CachedFace::from_record))
+    }
+
+    /// The command log this window writes to.
+    pub fn command_log(&self) -> &Arc<CommandLog> {
+        &self.commands
+    }
+
+    /// Replaces how panes for new tabs and splits are started (tests,
+    /// shells that wrap the command). The default spawns a local PTY with
+    /// [`env::child_command`](crate::env::child_command) and the shell's
+    /// waker.
+    pub fn set_pane_spawner(&mut self, spawner: PaneSpawner) {
+        self.spawner = Some(spawner);
+    }
+
+    /// The variables the shell added to its own environment (as passed to
+    /// [`Startup::spawn_pane`]); removed from the environment of panes the
+    /// window starts later.
+    pub fn set_injected_env(&mut self, injected: Vec<OsString>) {
+        self.injected = injected;
+    }
+
+    // ------------------------------------------------------ accessors
+
+    /// The focused pane's layout (hit testing, IME area, window sizing).
+    /// With one pane and no strip this is the renderer's whole-surface
+    /// geometry, as in Phase 2.
+    pub fn geometry(&self) -> GridGeometry {
+        self.pane_geometry(self.focused_pane())
+            .unwrap_or_else(|| self.renderer.geometry())
+    }
+
+    /// The configuration in force for this window.
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Whether `window.decorations` asks for a title bar and frame (the
+    /// initial state; later changes arrive as [`Host::set_decorations`]).
+    pub fn decorations(&self) -> bool {
+        self.config.window.decorations == hermitty_config::model::Decorations::Auto
+    }
+
+    /// The focused pane.
+    pub fn pane(&self) -> &Pane {
+        &self.state(self.focused_pane()).pane
+    }
+
+    /// The focused pane's selection, if any.
+    pub fn selection(&self) -> Option<Selection> {
+        self.state(self.focused_pane()).selection
+    }
+
+    /// The focused pane's selected text, as copy would put it on the
+    /// clipboard.
+    pub fn selection_text(&self) -> Option<String> {
+        self.selection_text_of(self.focused_pane())
+    }
+
+    fn selection_text_of(&self, id: PaneId) -> Option<String> {
+        let st = self.panes.get(&id)?;
+        let s = st.selection?;
+        let t = st.pane.lock();
+        let text = s.text_with(
+            &t,
+            self.config.clipboard.trim_trailing_spaces,
+            &self.config.selection.word_separators,
+        );
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Rows the focused pane is scrolled back into history (0 at the
+    /// bottom).
+    pub fn scroll_back(&self) -> u32 {
+        let st = self.state(self.focused_pane());
+        let t = st.pane.lock();
+        st.scroll_back_in(&t)
+    }
+
+    /// The banner text the focused pane shows, if any: a window banner
+    /// (config diagnostics, refused actions), else the pane's exit banner.
+    pub fn banner(&self) -> Option<&str> {
+        self.banner
+            .as_ref()
+            .map(|b| b.text.as_str())
+            .or_else(|| self.state(self.focused_pane()).exit_banner.as_deref())
+    }
+
+    /// The focused pane's program exited (and it holds, or is closing).
+    pub fn exit_status(&self) -> Option<Option<ExitStatus>> {
+        self.state(self.focused_pane()).exited
+    }
+
+    /// The renderer (statistics, tests).
+    pub fn renderer(&self) -> &Renderer {
+        &self.renderer
+    }
+
+    /// Tabs in strip order.
+    pub fn tabs(&self) -> Vec<TabId> {
+        self.tabs.iter().map(|t| t.id).collect()
+    }
+
+    /// The selected tab.
+    pub fn active_tab(&self) -> TabId {
+        self.tabs[self.active].id
+    }
+
+    /// The panes of `tab` in tree order.
+    pub fn tab_panes(&self, tab: TabId) -> Vec<PaneId> {
+        self.tab(tab).map(|t| t.tree.panes()).unwrap_or_default()
+    }
+
+    /// The split tree of `tab`.
+    pub fn tab_tree(&self, tab: TabId) -> Option<&SplitTree> {
+        self.tab(tab).map(|t| &t.tree)
+    }
+
+    /// The focused pane of the selected tab (keyboard input goes there).
+    pub fn focused_pane(&self) -> PaneId {
+        self.tabs[self.active].tree.focused()
+    }
+
+    /// Every pane of the window.
+    pub fn pane_ids(&self) -> Vec<PaneId> {
+        self.tabs.iter().flat_map(|t| t.tree.panes()).collect()
+    }
+
+    /// A pane by id.
+    pub fn pane_by_id(&self, id: PaneId) -> Option<&Pane> {
+        self.panes.get(&id).map(|s| &s.pane)
+    }
+
+    /// A pane's OSC 0/2 title.
+    pub fn pane_title(&self, id: PaneId) -> Option<&str> {
+        self.panes.get(&id).map(|s| s.title.as_str())
+    }
+
+    /// A pane's OSC 7 directory as the program reported it (untrusted;
+    /// used only after the checks of spec section 3.6).
+    pub fn pane_working_directory(&self, id: PaneId) -> Option<&WorkingDirectory> {
+        self.panes.get(&id)?.cwd.as_ref()
+    }
+
+    /// A pane's selection.
+    pub fn pane_selection(&self, id: PaneId) -> Option<Selection> {
+        self.panes.get(&id).and_then(|s| s.selection)
+    }
+
+    /// A pane's exit status, once its program ended.
+    pub fn pane_exit_status(&self, id: PaneId) -> Option<Option<ExitStatus>> {
+        self.panes.get(&id).and_then(|s| s.exited)
+    }
+
+    /// A tab's title (spec section 3.7): the user's name for it, else its
+    /// focused pane's title, else the profile title, else the program's
+    /// file name.
+    pub fn tab_title(&self, tab: TabId) -> Option<String> {
+        let t = self.tab(tab)?;
+        if let Some(n) = &t.name {
+            return Some(n.clone());
+        }
+        let st = self.panes.get(&t.tree.focused())?;
+        Some(if !st.title.is_empty() {
+            st.title.clone()
+        } else if let Some(p) = st.profile_title.as_ref().filter(|p| !p.is_empty()) {
+            p.clone()
+        } else {
+            st.program.clone()
+        })
+    }
+
+    /// The grid geometry of a pane where its tab lays it out (`None` for an
+    /// unknown pane or a pane hidden by a zoom).
+    pub fn pane_geometry(&self, id: PaneId) -> Option<GridGeometry> {
+        if self.single_view() {
+            return self
+                .panes
+                .contains_key(&id)
+                .then(|| self.renderer.geometry());
+        }
+        let tab = self.tabs.iter().find(|t| t.tree.contains(id))?;
+        let rect = tab
+            .tree
+            .layout(self.content_bounds(), &self.layout_params())
+            .rect_of(id)?;
+        Some(self.geometry_in(rect))
+    }
+
+    /// The selected tab's layout (pane and divider rectangles, surface
+    /// coordinates).
+    pub fn layout(&self) -> Layout {
+        self.tabs[self.active]
+            .tree
+            .layout(self.content_bounds(), &self.layout_params())
+    }
+
+    // ---------------------------------------------------------- chrome
+
+    /// What the strip shows (spec section 4.2).
+    pub fn chrome_model(&self) -> ChromeModel {
+        ChromeModel {
+            tabs: self
+                .tabs
+                .iter()
+                .map(|t| TabChrome {
+                    id: t.id,
+                    title: self.tab_title(t.id).unwrap_or_default(),
+                    bell: t.bell,
+                    activity: t.activity,
+                    progress: self.tab_progress(t),
+                    panes: u16::try_from(t.tree.pane_count()).unwrap_or(u16::MAX),
+                    zoomed: t.tree.zoomed().is_some(),
+                })
+                .collect(),
+            active: self.active,
+            visible: self.strip_visible(self.tabs.len()),
+            caption: self.caption,
+            maximized: self.maximized,
+            focused: self.focused,
+        }
+    }
+
+    /// The strip's geometry for the current surface.
+    pub fn strip_layout(&self) -> StripLayout {
+        let model = self.chrome_model();
+        let g = self.renderer.geometry();
+        StripLayout::compute(&model, g.surface.width, g.surface.scale.0, &|s| {
+            self.renderer.chrome_text_width(s)
+        })
+    }
+
+    /// What is at a surface point (physical pixels): Win32 maps it to
+    /// `WM_NCHITTEST` codes, GTK starts moves and resizes from presses on
+    /// [`ChromeHit::Drag`] and the edges (spec section 4.5).
+    pub fn chrome_hit(&self, x: f64, y: f64) -> ChromeHit {
+        if self.strip_height_now() == 0 {
+            return ChromeHit::Client;
+        }
+        self.strip_layout().hit(x, y)
+    }
+
+    /// Whether we draw the caption (Windows always; GTK where the
+    /// compositor prefers client-side decorations).
+    pub fn set_caption_mode(&mut self, host: &mut dyn Host, mode: CaptionMode) {
+        self.caption = mode;
+        self.chrome_update(host);
+    }
+
+    /// The window was maximised or restored (the maximise button's icon,
+    /// the resize band).
+    pub fn set_maximized(&mut self, host: &mut dyn Host, maximized: bool) {
+        self.maximized = maximized;
+        self.chrome_update(host);
+    }
+
+    /// The window entered or left full screen (a drawn caption is hidden
+    /// in full screen).
+    pub fn set_fullscreen(&mut self, host: &mut dyn Host, fullscreen: bool) {
+        self.fullscreen = fullscreen;
+        self.chrome_update(host);
+    }
+
+    /// Hover and press state of the caption buttons when the shell tracks
+    /// them itself (Win32 non-client messages, spec section 4.5).
+    pub fn set_caption_buttons(
+        &mut self,
+        host: &mut dyn Host,
+        hover: Option<CaptionButton>,
+        pressed: Option<CaptionButton>,
+    ) {
+        let state = ChromeState {
+            hover: hover.map(ChromeHit::Caption),
+            pressed: pressed.map(ChromeHit::Caption),
+        };
+        if state != self.chrome_state {
+            self.chrome_state = state;
+            host.request_redraw();
+        }
+    }
+
+    fn tab_progress(&self, t: &Tab) -> Option<TabProgress> {
+        let focused = self.panes.get(&t.tree.focused()).and_then(|s| s.progress);
+        focused.or_else(|| {
+            t.tree
+                .panes()
+                .iter()
+                .find_map(|p| self.panes.get(p).and_then(|s| s.progress))
+        })
+    }
+
+    /// Whether the strip shows with `tabs` tabs (`tabs.show`; a drawn
+    /// caption is always shown outside full screen).
+    fn strip_visible(&self, tabs: usize) -> bool {
+        use hermitty_config::model::TabBarMode;
+        let caption = self.caption == CaptionMode::Drawn && !self.fullscreen;
+        caption
+            || match self.config.tabs.show {
+                TabBarMode::Auto => tabs > 1,
+                TabBarMode::Always => true,
+                TabBarMode::Never => false,
+            }
+    }
+
+    fn strip_height_for(&self, tabs: usize) -> u32 {
+        use crate::chrome::metrics;
+        if !self.strip_visible(tabs) {
+            return 0;
+        }
+        let drawn = self.caption == CaptionMode::Drawn && !self.fullscreen;
+        let h = if drawn {
+            metrics::CAPTION_HEIGHT
+        } else {
+            metrics::STRIP_HEIGHT
+        };
+        let g = self.renderer.geometry();
+        crate::chrome::px(h, g.surface.scale.0).min(g.surface.height.saturating_sub(1))
+    }
+
+    fn strip_height_now(&self) -> u32 {
+        self.strip_height_for(self.tabs.len())
+    }
+
+    /// One tab of one pane and no strip: the Phase 2 single view.
+    fn single_view(&self) -> bool {
+        self.tabs.len() == 1 && self.tabs[0].tree.is_single() && self.strip_height_now() == 0
+    }
+
+    /// Tells the shell when the strip appeared, vanished or changed
+    /// height; the window title and taskbar progress follow the tab.
+    fn chrome_update(&mut self, host: &mut dyn Host) {
+        let h = self.strip_height_now();
+        if h != self.strip_height {
+            self.strip_height = h;
+            host.chrome_changed();
+        }
+        self.update_title(host);
+        let progress = self.tab_progress(&self.tabs[self.active]);
+        if progress != self.progress {
+            self.progress = progress;
+            host.set_progress(progress);
+        }
+        host.request_redraw();
+    }
+
+    fn update_title(&mut self, host: &mut dyn Host) {
+        let title = self.tab_title(self.active_tab()).unwrap_or_default();
+        if title != self.title {
+            host.set_title(&title);
+            self.title = title;
+        }
+    }
+
+    // --------------------------------------------------------- geometry
+
+    fn state(&self, id: PaneId) -> &PaneState {
+        &self.panes[&id]
+    }
+
+    fn tab(&self, id: TabId) -> Option<&Tab> {
+        self.tabs.iter().find(|t| t.id == id)
+    }
+
+    fn tab_index_of_pane(&self, id: PaneId) -> Option<usize> {
+        self.tabs.iter().position(|t| t.tree.contains(id))
+    }
+
+    /// The area below the strip, physical pixels.
+    fn content_bounds(&self) -> Rect {
+        let g = self.renderer.geometry();
+        let h = self.strip_height_now();
+        [0, h, g.surface.width, g.surface.height.saturating_sub(h)]
+    }
+
+    fn layout_params(&self) -> LayoutParams {
+        let g = self.renderer.geometry();
+        let scale = g.surface.scale.0;
+        LayoutParams {
+            divider: crate::chrome::px(self.config.splits.divider_width.max(1), scale).max(1),
+            cell: (u32::from(g.cell_width), u32::from(g.cell_height)),
+            min_cells: MIN_CELLS,
+        }
+    }
+
+    fn viewport(&self, rect: Rect) -> Viewport {
+        Viewport {
+            rect,
+            padding: self.config.window.padding,
+        }
+    }
+
+    fn geometry_in(&self, rect: Rect) -> GridGeometry {
+        GridGeometry::compute_in(
+            self.renderer.geometry().surface,
+            self.viewport(rect),
+            &self.renderer.metrics(),
+        )
+    }
+
+    /// Resizes every visible pane's engine and PTY to its rectangle
+    /// (renderer spec section 8.5 order: engine under the lock, then PTY,
+    /// then cell pixels). Hidden panes keep their size until shown (a zoom
+    /// or a hidden tab causes no `SIGWINCH` storm).
+    fn sync_grid(&mut self) {
+        if self.single_view() {
+            let id = self.focused_pane();
+            let g = self.renderer.geometry();
+            self.sync_pane(id, g, true);
+            return;
+        }
+        let layout = self.layout();
+        for (id, rect) in layout.panes {
+            let g = self.geometry_in(rect);
+            self.sync_pane(id, g, false);
+        }
+    }
+
+    fn sync_pane(&mut self, id: PaneId, g: GridGeometry, single: bool) {
+        let awaiting = single && self.awaiting_surface;
+        let Some(st) = self.panes.get_mut(&id) else {
+            return;
+        };
+        let size = g.grid;
+        let px = (g.cell_width, g.cell_height);
+        let mut replies = Vec::new();
+        let resized = {
+            let mut t = st.pane.lock();
+            // While the shell resizes the window for a program's DECCOLM,
+            // keep the program's size instead of resizing it back.
+            if awaiting && t.size() != size {
+                false
+            } else if t.size() != size {
+                t.resize(size);
+                t.take_replies(&mut replies);
+                true
+            } else {
+                false
+            }
+        };
+        if resized {
+            st.pane.resize(WinSize {
+                cols: size.cols,
+                rows: size.rows,
+                pixel_width: size.cols.saturating_mul(px.0),
+                pixel_height: size.rows.saturating_mul(px.1),
+            });
+            // Row ids change with the geometry epoch.
+            st.selection = None;
+            st.scroll_top = None;
+        }
+        if resized || st.cell_pixels != px {
+            st.cell_pixels = px;
+            let mut t = st.pane.lock();
+            t.set_cell_pixels(px.0, px.1);
+            t.take_replies(&mut replies);
+        }
+        st.pane.write(replies);
+    }
+
+    // ------------------------------------------------------------- banner
+
+    fn show_banner(&mut self, text: String, kind: BannerKind) {
+        let until = (kind == BannerKind::Warning).then(|| Instant::now() + WARNING_BANNER);
+        self.banner = Some(Banner {
+            text: strip_controls(&text),
+            until,
+        });
+    }
+
+    // ------------------------------------------------------------- render
+
+    /// Captures (under each pane's lock) and draws one frame with
+    /// `backend`.
+    ///
+    /// The frame is drawn on every call (GtkGLArea needs the whole area);
+    /// while a synchronized update holds, it shows the previous state and
+    /// [`RenderReport::wake_at`] says when to render again. A lost device
+    /// is handled here: the backend is reset, the renderer's GPU state
+    /// invalidated, and `BackendError::Lost` returned so the shell draws
+    /// again.
+    pub fn render<B: Backend>(
+        &mut self,
+        backend: &mut B,
+        target: B::Target<'_>,
+        now: Instant,
+    ) -> Result<RenderReport, BackendError> {
+        self.sync_grid();
+        let (had_output, outcome, result) = if self.single_view() {
+            let (had_output, outcome) = self.capture_single(now);
+            let prepared = self.renderer.prepare_frame(backend.caps());
+            (had_output, outcome, backend.draw(&prepared.frame(), target))
+        } else {
+            let (had_output, outcome, views, chrome) = self.capture_scene(now);
+            let scene = Scene {
+                views: &views,
+                chrome: &chrome,
+                overlay: &[],
+            };
+            let prepared = self.renderer.prepare_scene(backend.caps(), &scene);
+            (had_output, outcome, backend.draw(&prepared.frame(), target))
+        };
+        match result {
+            Ok(_) => {}
+            Err(BackendError::Lost) => {
+                backend.reset();
+                self.renderer.invalidate_gpu();
+                return Err(BackendError::Lost);
+            }
+            Err(e) => return Err(e),
+        }
+        self.frames += 1;
+        if self.frames == 1 {
+            trace::mark_with("first_frame_submitted", &[trace::Field::Int("frame", 1)]);
+            // Start the after-first-frame work on the next wake.
+            self.pane().waker().wake();
+        }
+        let first_content = had_output && !self.first_content_done && !outcome.held_by_sync;
+        if first_content {
+            self.first_content_done = true;
+            trace::mark_with(
+                "first_content_submitted",
+                &[trace::Field::Int(
+                    "frame",
+                    i64::try_from(self.frames).unwrap_or(i64::MAX),
+                )],
+            );
+        }
+        Ok(RenderReport {
+            drew: outcome.changed,
+            first_content,
+            wake_at: outcome.wake_at,
+        })
+    }
+
+    /// Selection spans of a pane in viewport coordinates.
+    fn spans_of(
+        st: &PaneState,
+        t: &hermitty_vt_core::Terminal,
+        sb: u32,
+        separators: &str,
+    ) -> Vec<Span> {
+        match &st.selection {
+            Some(s) => {
+                let size = t.size();
+                let top = RowId(t.grid().active_row_id(0).0 - u64::from(sb));
+                s.spans_with(t, top, size.rows, size.cols, separators)
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// The banner a pane shows: the window's on the focused pane, else its
+    /// own exit banner.
+    fn banner_for<'a>(
+        banner: &'a Option<Banner>,
+        st: &'a PaneState,
+        focused: bool,
+    ) -> Option<&'a str> {
+        match banner {
+            Some(b) if focused => Some(&b.text),
+            _ => st.exit_banner.as_deref(),
+        }
+    }
+
+    /// The Phase 2 capture of the one pane filling the surface.
+    fn capture_single(&mut self, now: Instant) -> (bool, CaptureOutcome) {
+        let id = self.focused_pane();
+        let st = &self.panes[&id];
+        // Output parsed before this capture is in this frame.
+        let had_output = st.pane.had_output();
+        st.pane.take_dirty();
+        let mut t = st.pane.lock();
+        let sb = st.scroll_back_in(&t);
+        let spans = Self::spans_of(st, &t, sb, &self.config.selection.word_separators);
+        let view = ViewInput {
+            scroll_back: sb,
+            selection: &spans,
+            preedit: self.preedit.as_ref(),
+            banner: Self::banner_for(&self.banner, st, true),
+            focused: self.focused,
+            cursor_blink_on: self.blink_on,
+            highlights: &[],
+        };
+        let outcome = self.renderer.capture(&mut t, &view, now);
+        (had_output, outcome)
+    }
+
+    /// Captures every visible pane of the selected tab and builds the
+    /// chrome (strip, dividers).
+    fn capture_scene(
+        &mut self,
+        now: Instant,
+    ) -> (bool, CaptureOutcome, Vec<SceneView>, Vec<ChromeItem>) {
+        let layout = self.layout();
+        let focused = self.focused_pane();
+        let dim = self.config.splits.inactive_dim.clamp(0.0, 0.8);
+        let mut had_output = false;
+        let mut total = CaptureOutcome::default();
+        let mut views = Vec::with_capacity(layout.panes.len());
+        for (id, rect) in &layout.panes {
+            let viewport = self.viewport(*rect);
+            let Some(st) = self.panes.get(id) else {
+                continue;
+            };
+            had_output |= st.pane.had_output();
+            st.pane.take_dirty();
+            let is_focused = *id == focused;
+            let outcome = {
+                let mut t = st.pane.lock();
+                let sb = st.scroll_back_in(&t);
+                let spans = Self::spans_of(st, &t, sb, &self.config.selection.word_separators);
+                let view = ViewInput {
+                    scroll_back: sb,
+                    selection: &spans,
+                    preedit: if is_focused {
+                        self.preedit.as_ref()
+                    } else {
+                        None
+                    },
+                    banner: Self::banner_for(&self.banner, st, is_focused),
+                    focused: self.focused && is_focused,
+                    cursor_blink_on: !is_focused || self.blink_on,
+                    highlights: &[],
+                };
+                self.renderer
+                    .capture_view(ViewKey(id.0), &mut t, &view, viewport, now)
+            };
+            total.changed |= outcome.changed;
+            total.held_by_sync |= outcome.held_by_sync;
+            total.wake_at = match (total.wake_at, outcome.wake_at) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            views.push(SceneView {
+                key: ViewKey(id.0),
+                viewport,
+                dim: if is_focused { 0.0 } else { dim },
+            });
+            if let Some(st) = self.panes.get_mut(id) {
+                st.last_drawn = Some(now);
+            }
+        }
+        // Drop the view state of panes not drawn for a while.
+        let keep: Vec<ViewKey> = self
+            .panes
+            .iter()
+            .filter(|(_, s)| {
+                s.last_drawn
+                    .is_some_and(|t| now.saturating_duration_since(t) < VIEW_RETENTION)
+            })
+            .map(|(id, _)| ViewKey(id.0))
+            .collect();
+        self.renderer.retain_views(&keep);
+        let chrome = self.chrome_items(&layout);
+        (had_output, total, views, chrome)
+    }
+
+    /// Strip and divider items for the frame.
+    fn chrome_items(&self, layout: &Layout) -> Vec<ChromeItem> {
+        let colors = ChromeColors::from_config(&self.config.colors);
+        let scale = self.renderer.geometry().surface.scale.0;
+        let model = self.chrome_model();
+        let strip = self.strip_layout();
+        let mut items =
+            crate::chrome::strip_items(&model, &strip, &colors, &self.chrome_state, scale, false);
+        for (_, r) in &layout.dividers {
+            items.push(crate::chrome::solid(*r, colors.divider));
+        }
+        items
+    }
+
+    // --------------------------------------------------------- background
+
+    fn start_background(&mut self) {
+        self.background.started = true;
+        self.start_discovery();
+        if self.background.managed {
+            return;
+        }
+        let Some(info) = self.background.startup.clone() else {
+            return;
+        };
+        // The window's own config watcher and cache verifier (one window
+        // per process, as in Phase 2); `on_wake` drains its events.
+        let service = crate::instance::ConfigService::new();
+        let waker = self.pane().waker().clone();
+        if let Err(e) = service.start(info, self.config.clone(), self.cached_faces(), waker) {
+            self.show_banner(e, BannerKind::Warning);
+        }
+        self.background.service = Some(service);
+    }
+
+    fn start_discovery(&mut self) {
+        let fc = apply::font_config(&self.config, self.font_size);
+        self.background.discovery = match &self.background.plan {
+            DiscoveryPlan::System => Some(Discovery::spawn(&fc)),
+            DiscoveryPlan::Files(files) => Some(Discovery::spawn_from_files(&fc, files.clone())),
+            DiscoveryPlan::Off => None,
+        };
+        if self.background.discovery.is_some() {
+            self.pane().waker().wake();
+        }
+    }
+
+    /// Terminates every pane (window closing) and writes the startup trace
+    /// if it is still pending.
+    pub fn shutdown(&mut self) {
+        if let Some(s) = self.background.service.take() {
+            s.stop();
+        }
+        for st in self.panes.values() {
+            st.pane.terminate();
+        }
+        trace::finish();
+    }
+}
+
+/// A host that ignores everything, for answers that arrive without one.
+struct NoHost;
+
+impl Host for NoHost {
+    fn request_redraw(&mut self) {}
+    fn schedule_wake(&mut self, _: Instant) {}
+    fn set_title(&mut self, _: &str) {}
+    fn bell(&mut self) {}
+    fn set_clipboard(&mut self, _: ClipboardKind, _: String) {}
+    fn read_clipboard(&mut self, _: ClipboardKind, _: crate::ClipboardToken) {}
+    fn ask_clipboard_read(&mut self, _: PromptId) {}
+    fn set_pointer(&mut self, _: PointerShape) {}
+    fn set_ime_cursor_area(&mut self, _: [u32; 4]) {}
+    fn request_surface_size(&mut self, _: u32, _: u32) {}
+    fn set_decorations(&mut self, _: bool) {}
+    fn close(&mut self, _: Option<ExitStatus>) {}
+}

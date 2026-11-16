@@ -7,10 +7,12 @@
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use hermitty_core::chrome::{Edge, TabProgress};
+use hermitty_core::instance::{PaneRequest, WindowRequest};
 use hermitty_core::render::{GridGeometry, Image, Renderer, SurfaceSize};
 use hermitty_core::{
-    ClipboardKind, ClipboardToken, Host, Pane, PaneInput, PaneSource, PointerShape, PromptId,
-    TerminalWindow, Waker,
+    ClipboardKind, ClipboardToken, ConfirmRequest, Host, MenuItem, Pane, PaneInput, PaneSource,
+    PointerShape, PromptId, TerminalWindow, Waker,
 };
 use hermitty_pty::{ExitStatus, WinSize};
 use hermitty_text::{FontConfig, FontSystem, Hinting, Scale};
@@ -33,6 +35,16 @@ pub struct RecordingHost {
     pub decorations: Vec<bool>,
     pub closed: Option<Option<ExitStatus>>,
     pub notifications: Vec<(String, String)>,
+    // Phase 3.
+    /// What `confirm` answers (`false`: a shell without a prompt).
+    pub confirm_answer: bool,
+    pub confirms: Vec<(PromptId, ConfirmRequest)>,
+    pub chrome_changes: u32,
+    pub menus: Vec<Vec<MenuItem>>,
+    pub window_requests: Vec<WindowRequest>,
+    pub progress: Vec<Option<TabProgress>>,
+    pub window_ops: Vec<&'static str>,
+    pub resizes: Vec<Edge>,
 }
 
 impl Host for RecordingHost {
@@ -75,6 +87,40 @@ impl Host for RecordingHost {
     fn notify(&mut self, title: &str, body: &str) {
         self.notifications.push((title.into(), body.into()));
     }
+    fn confirm(&mut self, id: PromptId, request: &ConfirmRequest) -> bool {
+        self.confirms.push((id, request.clone()));
+        self.confirm_answer
+    }
+    fn chrome_changed(&mut self) {
+        self.chrome_changes += 1;
+    }
+    fn show_menu(&mut self, items: &[MenuItem], _x: f64, _y: f64) {
+        self.menus.push(items.to_vec());
+    }
+    fn request_window(&mut self, request: WindowRequest) {
+        self.window_requests.push(request);
+    }
+    fn set_progress(&mut self, progress: Option<TabProgress>) {
+        self.progress.push(progress);
+    }
+    fn begin_move(&mut self) {
+        self.window_ops.push("begin_move");
+    }
+    fn begin_resize(&mut self, edge: Edge) {
+        self.resizes.push(edge);
+    }
+    fn minimize(&mut self) {
+        self.window_ops.push("minimize");
+    }
+    fn toggle_maximize(&mut self) {
+        self.window_ops.push("toggle_maximize");
+    }
+    fn toggle_fullscreen(&mut self) {
+        self.window_ops.push("toggle_fullscreen");
+    }
+    fn show_window_menu(&mut self, _x: f64, _y: f64) {
+        self.window_ops.push("window_menu");
+    }
 }
 
 /// A waker whose wakes can be awaited.
@@ -113,6 +159,10 @@ pub struct Sink {
     pub written: Mutex<Vec<u8>>,
     pub sizes: Mutex<Vec<WinSize>>,
     pub terminated: Mutex<bool>,
+    /// What `program_running` reports (Phase 3 close confirmation).
+    pub running: Mutex<Option<bool>>,
+    /// What `process_cwd` reports.
+    pub cwd: Mutex<Option<std::path::PathBuf>>,
 }
 
 impl PaneSource for Sink {
@@ -128,6 +178,42 @@ impl PaneSource for Sink {
     fn engine_role(&self) -> EngineRole {
         EngineRole::Owner
     }
+    fn program_running(&self) -> Option<bool> {
+        *self.running.lock().unwrap()
+    }
+    fn process_cwd(&self) -> Option<std::path::PathBuf> {
+        self.cwd.lock().unwrap().clone()
+    }
+}
+
+/// A pane the window started through the test spawner.
+pub struct Spawned {
+    pub request: PaneRequest,
+    pub input: PaneInput,
+    pub sink: Arc<Sink>,
+}
+
+/// Makes the window start recording panes instead of PTYs; returns where
+/// they land, in spawn order.
+pub fn record_spawns(
+    window: &mut TerminalWindow,
+    waker: Arc<TestWaker>,
+) -> Arc<Mutex<Vec<Spawned>>> {
+    let spawned = Arc::new(Mutex::new(Vec::new()));
+    let out = spawned.clone();
+    window.set_pane_spawner(Box::new(move |req: &PaneRequest| {
+        let size = Size::new(req.size.cols, req.size.rows);
+        let engine = hermitty_core::apply::engine_config(&req.config, size);
+        let sink = Arc::new(Sink::default());
+        let (pane, input) = Pane::from_source(Terminal::new(engine), sink.clone(), waker.clone());
+        out.lock().unwrap().push(Spawned {
+            request: req.clone(),
+            input,
+            sink,
+        });
+        Ok(pane)
+    }));
+    spawned
 }
 
 impl Sink {
