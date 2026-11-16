@@ -380,6 +380,14 @@ mod tests {
             panic!("open");
         };
         assert_eq!(r.command.len(), 3);
+        // `/` made absolute: itself on Unix, the current drive's root
+        // (`D:\`) on Windows.
+        let root = std::path::absolute("/").unwrap();
+        assert_eq!(
+            r.working_directory,
+            Some(OsBytes::from_os_str(root.as_os_str()))
+        );
+        #[cfg(unix)]
         assert_eq!(r.working_directory, Some(OsBytes(b"/".to_vec())));
         assert_eq!(r.profile.as_deref(), Some("fish"));
         assert_eq!(r.as_tab, Some(true));
