@@ -152,25 +152,27 @@ fn with_state(f: impl FnOnce(&mut State)) {
 /// [`finish`] before it ran; appended to the sink at once after it.
 fn record(mark: Mark, once: bool) {
     let Some(t) = TRACER.get() else { return };
-    let line = {
-        let mut st = t.state.lock().unwrap_or_else(|p| p.into_inner());
-        if once && st.marks.iter().any(|m| m.name == mark.name) {
-            return;
-        }
-        if !st.finished {
-            st.marks.push(mark);
-            return;
-        }
-        if st.late >= MAX_LATE_MARKS {
-            return;
-        }
-        st.late += 1;
-        let mut line = String::with_capacity(96);
-        render_mark(&mut line, &mark, st.anchor, t.init);
+    let mut st = t.state.lock().unwrap_or_else(|p| p.into_inner());
+    if once && st.marks.iter().any(|m| m.name == mark.name) {
+        return;
+    }
+    if !st.finished {
         st.marks.push(mark);
-        line
-    };
+        return;
+    }
+    if st.late >= MAX_LATE_MARKS {
+        return;
+    }
+    st.late += 1;
+    let mut line = String::with_capacity(96);
+    render_mark(&mut line, &mark, st.anchor, t.init);
+    st.marks.push(mark);
+    // Written under the lock, after `finish` wrote the file under it too:
+    // a late mark recorded while `finish` was writing (the plugin host's
+    // `plugin_index_loaded` racing the first content) used to append to a
+    // file not created yet, or be truncated away by it.
     write_sink(&t.sink, line.as_bytes(), true);
+    drop(st);
 }
 
 /// Writes `text` to the sink: the first write creates (or truncates) a
@@ -286,16 +288,16 @@ pub fn set_info(key: &'static str, value: impl Into<String>) {
 /// marks recorded afterwards are appended one line each (module docs).
 pub fn finish() {
     let Some(t) = TRACER.get() else { return };
-    let text = {
-        let mut st = t.state.lock().unwrap_or_else(|p| p.into_inner());
-        if st.finished {
-            return;
-        }
-        st.finished = true;
-        let t0 = t0_from_env().map(|ns| (ns, "env")).or_else(process_start);
-        render(&st, t.init, t0, &os_name(), power_profile().as_deref())
-    };
+    let mut st = t.state.lock().unwrap_or_else(|p| p.into_inner());
+    if st.finished {
+        return;
+    }
+    st.finished = true;
+    let t0 = t0_from_env().map(|ns| (ns, "env")).or_else(process_start);
+    let text = render(&st, t.init, t0, &os_name(), power_profile().as_deref());
+    // Under the lock: no late mark is appended before this file exists.
     write_sink(&t.sink, text.as_bytes(), false);
+    drop(st);
 }
 
 /// Parses the harness's t0 (decimal ns).
