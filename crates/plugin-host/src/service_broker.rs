@@ -43,6 +43,7 @@ use hermitty_plugin_rpc::call::Response;
 use hermitty_plugin_rpc::value::Value;
 
 use crate::service_argv::{self, PathRules};
+use crate::service_askpass::{AskpassServer, AskpassUi};
 use crate::service_fs::{self, FsPolicy};
 
 /// Largest standard input of a spawned program.
@@ -172,6 +173,10 @@ pub struct BrokerConfig {
     pub runtime_dir: Option<PathBuf>,
     /// The askpass helper (ADR 0105), if the host has one.
     pub askpass: Option<PathBuf>,
+    /// Shows the askpass prompts of spawned programs (attributed to the
+    /// plugin); with [`Self::askpass`] and [`Self::runtime_dir`], each run
+    /// gets its own endpoint ([`crate::service_askpass`]).
+    pub askpass_ui: Option<Arc<dyn AskpassUi>>,
     /// The user's agent socket (Unix) or pipe (Windows).
     pub agent_socket: Option<PathBuf>,
     /// Host environment handed to spawned programs (the askpass helper
@@ -245,6 +250,7 @@ impl BrokerConfig {
             runtime_dir: env("XDG_RUNTIME_DIR")
                 .map(|d| PathBuf::from(d).join(hermitty_brand::DIR_NAME)),
             askpass: None,
+            askpass_ui: None,
             agent_socket: env("SSH_AUTH_SOCK").map(PathBuf::from),
             inherit_env,
             flatpak: Path::new("/.flatpak-info").exists(),
@@ -567,7 +573,24 @@ impl Broker {
         if agent {
             self.audit("agent.sock", &cmd.program, true);
         }
-        let env = self.environment(&cmd);
+        let mut env = self.environment(&cmd);
+        // The askpass endpoint lives exactly as long as this run.
+        let _askpass = match (
+            &self.cfg.askpass,
+            &self.cfg.askpass_ui,
+            &self.cfg.runtime_dir,
+        ) {
+            (Some(_), Some(ui), Some(dir)) => {
+                match AskpassServer::start(dir, &cmd.program, ui.clone()) {
+                    Ok(server) => {
+                        env.extend(server.env());
+                        Some(server)
+                    }
+                    Err(_) => None,
+                }
+            }
+            _ => None,
+        };
         let timeout = Duration::from_millis(u64::from(if cmd.timeout_ms == 0 {
             DEFAULT_TIMEOUT_MS
         } else {

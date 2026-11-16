@@ -316,6 +316,15 @@ impl Value for u8 {
     }
 }
 
+impl Value for u16 {
+    fn encode(&self, w: &mut Vec<u8>) {
+        w.uleb(u64::from(*self));
+    }
+    fn decode(r: &mut Reader<'_>) -> Result<Self, ValueError> {
+        r.u16()
+    }
+}
+
 impl Value for u32 {
     fn encode(&self, w: &mut Vec<u8>) {
         w.uleb(u64::from(*self));
@@ -450,6 +459,8 @@ tuple!(A 0);
 tuple!(A 0, B 1);
 tuple!(A 0, B 1, C 2);
 tuple!(A 0, B 1, C 2, D 3);
+tuple!(A 0, B 1, C 2, D 3, E 4);
+tuple!(A 0, B 1, C 2, D 3, E 4, F 5);
 
 #[cfg(test)]
 mod tests {

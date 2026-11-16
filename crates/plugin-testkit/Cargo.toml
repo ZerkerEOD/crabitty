@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
 hermitty-config = { version = "0.0.0", path = "../config" }
 hermitty-core = { version = "0.0.0", path = "../core" }
 hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
@@ -20,6 +21,10 @@ toml = { workspace = true, features = ["display"] }
 # `wat` lets fixtures be written as component text. Apache-2.0 WITH
 # LLVM-exception. A test-support crate: never linked into the GUI.
 wasmtime = { version = "=48.0.8", default-features = false, features = ["runtime", "component-model", "std", "cranelift", "wat"] }
+
+[dev-dependencies]
+# The service tests encode host-call arguments with the RPC value encoding.
+hermitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
 
 [lints]
 workspace = true

@@ -26,6 +26,15 @@
 //!
 //! Each [`Testkit`] gets its own directories under the system temporary
 //! directory, removed when it is dropped.
+//!
+//! **Service plugins** ([`Testkit::load_service`]): a native executable
+//! started by the real supervisor through the real launcher
+//! (`<plugin tool> sandbox-exec`, Landlock and seccomp on Linux), its
+//! host calls served by the same host code, its `fs` and `process` calls
+//! by the broker. The broker's `~` and program directories default to
+//! directories inside the harness root (`home/`, `bin/`), never the
+//! user's; the plugin tool is looked up next to the test executable's
+//! target directory (build the workspace binaries first).
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -336,6 +345,7 @@ pub struct Builder {
     responses: HashMap<String, NetResponse>,
     root: Option<PathBuf>,
     extra_files: Vec<(String, Vec<u8>)>,
+    service: hermitty_plugin_host::ServiceOptions,
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -434,6 +444,35 @@ impl Builder {
         self
     }
 
+    /// Service plugins: the plugin tool (launcher and askpass helper).
+    pub fn tool(mut self, path: impl Into<PathBuf>) -> Self {
+        self.service.tool = Some(path.into());
+        self
+    }
+
+    /// Service plugins: the directory `~` means for the broker (default
+    /// `<root>/home`).
+    pub fn home(mut self, path: impl Into<PathBuf>) -> Self {
+        self.service.home = Some(path.into());
+        self
+    }
+
+    /// Service plugins: where brokered programs are looked up (default
+    /// `<root>/bin`).
+    pub fn program_dir(mut self, path: impl Into<PathBuf>) -> Self {
+        self.service
+            .program_dirs
+            .get_or_insert_with(Vec::new)
+            .push(path.into());
+        self
+    }
+
+    /// Service plugins: supervision timing.
+    pub fn timing(mut self, t: hermitty_plugin_host::service::Timing) -> Self {
+        self.service.timing = t;
+        self
+    }
+
     /// An extra file in the plugin's package directory.
     pub fn file(mut self, name: &str, contents: &[u8]) -> Self {
         self.extra_files.push((name.into(), contents.to_vec()));
@@ -475,14 +514,32 @@ impl Builder {
         let dir = layout.version_dir(&manifest.id, &manifest.version);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         std::fs::write(dir.join("plugin.toml"), &text).map_err(|e| e.to_string())?;
-        let entry_name = manifest
-            .entry
-            .component
-            .clone()
-            .ok_or("the manifest has no component entry")?;
+        let entry_name = match manifest.kind {
+            hermitty_plugin_api::PluginKind::Component => manifest
+                .entry
+                .component
+                .clone()
+                .ok_or("the manifest has no component entry")?,
+            hermitty_plugin_api::PluginKind::Service => if cfg!(windows) {
+                manifest.entry.windows.clone()
+            } else {
+                manifest.entry.linux.clone()
+            }
+            .ok_or("the manifest has no executable for this platform")?,
+        };
         let wasm =
             std::fs::read(&self.wasm).map_err(|e| format!("{}: {e}", self.wasm.display()))?;
-        std::fs::write(dir.join(&entry_name), &wasm).map_err(|e| e.to_string())?;
+        let entry_path = dir.join(&entry_name);
+        if let Some(parent) = entry_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&entry_path, &wasm).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        if manifest.kind == hermitty_plugin_api::PluginKind::Service {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&entry_path, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())?;
+        }
         for (n, c) in &self.extra_files {
             std::fs::write(dir.join(n), c).map_err(|e| e.to_string())?;
         }
@@ -552,6 +609,20 @@ impl Builder {
             net: fake.net.clone(),
             resolver: Arc::new(FakeResolver(self.resolver.clone())),
             compiler: fake.compiler.clone(),
+            service: {
+                let mut s = self.service.clone();
+                if s.tool.is_none() {
+                    s.tool = default_tool();
+                }
+                s.home.get_or_insert_with(|| root.join("home"));
+                s.program_dirs.get_or_insert_with(|| vec![root.join("bin")]);
+                s.runtime_dir.get_or_insert_with(|| root.join("run"));
+                s.agent = false;
+                for d in [root.join("home"), root.join("bin")] {
+                    let _ = std::fs::create_dir_all(d);
+                }
+                s
+            },
         };
         let mut options = HostOptions::new(layout.clone(), self.config.clone());
         options.services = services;
@@ -608,6 +679,22 @@ impl std::fmt::Debug for Testkit {
     }
 }
 
+/// The plugin tool built with the workspace binaries (`target/<profile>/`),
+/// if it is there.
+pub fn default_tool() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let name = format!(
+        "{}{}",
+        hermitty_brand::PLUGIN_TOOL_BINARY_NAME,
+        std::env::consts::EXE_SUFFIX
+    );
+    exe.ancestors()
+        .skip(1)
+        .take(3)
+        .map(|d| d.join(&name))
+        .find(|p| p.is_file())
+}
+
 /// How long the helpers wait.
 pub const WAIT: Duration = Duration::from_secs(20);
 
@@ -629,7 +716,19 @@ impl Testkit {
             responses: HashMap::new(),
             root: None,
             extra_files: Vec::new(),
+            service: hermitty_plugin_host::ServiceOptions {
+                tool: None,
+                ..Default::default()
+            },
         }
+    }
+
+    /// Starts building a harness for a native service plugin: `exe` is
+    /// the plugin's executable (installed at the manifest's `linux` or
+    /// `windows` entry). Activation launches it through the plugin tool's
+    /// sandbox launcher exactly as the GUI does.
+    pub fn load_service(exe: impl Into<PathBuf>) -> Builder {
+        Self::load(exe)
     }
 
     /// The plugin id.
@@ -706,7 +805,12 @@ impl Testkit {
             if let Some(t) = self.requests.iter().find_map(&f) {
                 return t;
             }
-            assert!(Instant::now() < end, "timed out waiting for {what}");
+            assert!(
+                Instant::now() < end,
+                "timed out waiting for {what}; requests: {:#?}; log: {:#?}",
+                self.requests,
+                self.log()
+            );
             std::thread::sleep(Duration::from_millis(2));
         }
     }

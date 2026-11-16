@@ -52,6 +52,46 @@ pub struct HostServices {
     pub resolver: Arc<dyn Resolver>,
     /// The AOT compiler.
     pub compiler: Arc<dyn Compiler>,
+    /// How service plugins are started and what their broker sees.
+    pub service: ServiceOptions,
+}
+
+/// Service plugins (spec 8): where the launcher and the askpass helper
+/// are, and what the broker resolves `~`, programs and the runtime
+/// directory to. The defaults are this machine's; tests point them into a
+/// fixture tree.
+#[derive(Clone, Debug)]
+pub struct ServiceOptions {
+    /// The plugin tool (`sandbox-exec` launcher, askpass helper); default:
+    /// next to the running executable. Without it service plugins cannot
+    /// start.
+    pub tool: Option<PathBuf>,
+    /// The home directory `~` expands to (default: `HOME`).
+    pub home: Option<PathBuf>,
+    /// Where brokered programs are looked up (default: the platform's
+    /// fixed directories).
+    pub program_dirs: Option<Vec<PathBuf>>,
+    /// The runtime directory for askpass endpoints and ssh control
+    /// sockets (default: `$XDG_RUNTIME_DIR/<dir>`).
+    pub runtime_dir: Option<PathBuf>,
+    /// Hand the user's agent socket to programs of plugins granted
+    /// `agent.sock` (default true; tests turn it off).
+    pub agent: bool,
+    /// Supervision timing.
+    pub timing: crate::service::Timing,
+}
+
+impl Default for ServiceOptions {
+    fn default() -> Self {
+        Self {
+            tool: ToolCompiler::beside_current_exe().map(|c| c.tool),
+            home: None,
+            program_dirs: None,
+            runtime_dir: None,
+            agent: true,
+            timing: crate::service::Timing::default(),
+        }
+    }
 }
 
 impl std::fmt::Debug for HostServices {
@@ -73,6 +113,7 @@ impl Default for HostServices {
                 Some(c) => Arc::new(c),
                 None => Arc::new(NoCompiler),
             },
+            service: ServiceOptions::default(),
         }
     }
 }
@@ -255,6 +296,10 @@ pub struct PluginShared {
     pub net_in_flight: InFlight,
     /// First-use prompts waiting for the user: prompt id → answer.
     pub pending_confirms: Mutex<HashMap<u64, Sender<bool>>>,
+    /// Askpass text prompts of brokered programs waiting for the user:
+    /// prompt id → answer (`None` = cancelled). The answer goes to the
+    /// program, never to the plugin.
+    pub pending_secrets: Mutex<HashMap<u64, Sender<Option<String>>>>,
     /// Last high-risk use reported to the host thread.
     pub last_high_risk: Mutex<Option<Instant>>,
 }
@@ -301,6 +346,7 @@ impl PluginShared {
             nudged: AtomicBool::new(false),
             net_in_flight: InFlight::default(),
             pending_confirms: Mutex::new(HashMap::new()),
+            pending_secrets: Mutex::new(HashMap::new()),
             last_high_risk: Mutex::new(None),
         }
     }

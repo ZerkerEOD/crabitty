@@ -1722,11 +1722,13 @@ dependencies = [
 name = "hermitty-plugin-testkit"
 version = "0.0.0"
 dependencies = [
+ "hermitty-brand",
  "hermitty-config",
  "hermitty-core",
  "hermitty-plugin-api",
  "hermitty-plugin-host",
  "hermitty-plugin-package",
+ "hermitty-plugin-rpc",
  "toml",
  "wasmtime 48.0.8",
 ]

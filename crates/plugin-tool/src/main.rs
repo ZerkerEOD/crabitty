@@ -18,6 +18,7 @@ use std::process::ExitCode;
 use hermitty_plugin_api::{Manifest, PluginKind, TrustLevel};
 
 mod aot;
+mod askpass;
 mod net_fetch;
 mod outdated;
 mod pkg;
@@ -162,6 +163,11 @@ fn verify(args: &[String]) -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Started by a brokered ssh as its askpass helper (the prompt is the
+    // only argument, not a command).
+    if askpass::requested() {
+        return askpass::main(&args);
+    }
     match args.first().map(String::as_str) {
         None | Some("help" | "--help" | "-h") => {
             print!("{}", usage());

@@ -35,7 +35,7 @@ wasmtime = { version = "=48.0.8", default-features = false, features = ["runtime
 # `openat` without following links, `fstat`, `renameat`, `fsync` for the
 # brokered file access, and killing a spawned program's process group.
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["fs", "process", "std"] }
+rustix = { workspace = true, features = ["fs", "net", "process", "std"] }
 
 # windows-sys (already in the graph): AppContainer profile, job object,
 # process creation with attributes, anonymous pipes, DACL entries for the

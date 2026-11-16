@@ -16,7 +16,7 @@ use wasmtime::{Store, UpdateDeadline};
 
 use crate::activation::Failure;
 use crate::aot::{AotCache, AotError, AotKey};
-use crate::bindings::plugin::exports::hermitty::plugin::guest;
+use crate::bindings::plugin::exports::hermitty::plugin::{guest, links};
 use crate::bindings::plugin::hermitty::plugin::{events as ev, ui};
 use crate::ctx::PluginCtx;
 use crate::env::{PluginShared, lock};
@@ -45,6 +45,9 @@ pub enum Call {
     Timer(u64),
     /// `on-ui`.
     Ui(UiEvent, Option<u64>),
+    /// `links.on-uri` (the optional export; a plugin without it ignores
+    /// the link).
+    Uri(String),
 }
 
 /// Messages to a worker.
@@ -59,6 +62,9 @@ pub enum WorkerMsg {
         /// Call `save-state` first (developer-mode reload).
         save_state: bool,
     },
+    /// The instance died on its own (a service process exited or broke
+    /// the protocol; the supervisor reports it).
+    Died(Failure),
 }
 
 /// What a worker reports.
@@ -88,19 +94,38 @@ pub enum WorkerEvent {
 pub struct Linked {
     pre: wasmtime::component::InstancePre<PluginCtx>,
     guest: guest::GuestIndices,
+    /// The optional `links` export (absent in components built before it
+    /// existed or without `onUri` events).
+    links: Option<links::GuestIndices>,
 }
 
 impl Linked {
-    /// Checks the component's `guest` export.
+    /// Checks the component's `guest` export (and finds `links` if it
+    /// has one).
     pub fn new(pre: wasmtime::component::InstancePre<PluginCtx>) -> wasmtime::Result<Self> {
         let guest = guest::GuestIndices::new(&pre)?;
-        Ok(Self { pre, guest })
+        let links = links::GuestIndices::new(&pre).ok();
+        Ok(Self { pre, guest, links })
     }
 
-    /// Instantiates into `store` and returns its exports.
+    /// Instantiates into `store` and returns its `guest` exports.
     pub fn instantiate(&self, store: &mut Store<PluginCtx>) -> wasmtime::Result<guest::Guest> {
+        Ok(self.instantiate_all(store)?.0)
+    }
+
+    /// Instantiates into `store` and returns its `guest` exports and its
+    /// `links` export, if it has one.
+    pub fn instantiate_all(
+        &self,
+        store: &mut Store<PluginCtx>,
+    ) -> wasmtime::Result<(guest::Guest, Option<links::Guest>)> {
         let instance = self.pre.instantiate(&mut *store)?;
-        self.guest.load(&mut *store, &instance)
+        let g = self.guest.load(&mut *store, &instance)?;
+        let l = match &self.links {
+            Some(i) => i.load(&mut *store, &instance).ok(),
+            None => None,
+        };
+        Ok((g, l))
     }
 }
 
@@ -232,6 +257,7 @@ fn classify(err: &wasmtime::Error, ctx: &PluginCtx, export: &str) -> Failure {
 struct Instance {
     store: Store<PluginCtx>,
     plugin: guest::Guest,
+    links: Option<links::Guest>,
     ticker: Arc<EpochTicker>,
 }
 
@@ -283,7 +309,7 @@ fn activate(spec: &Spec) -> Result<Instance, Failure> {
     let _tick = spec.ticker.enter();
     store.data_mut().deadline = Instant::now() + LIFECYCLE_TIMEOUT;
     store.set_epoch_deadline(ticks(LIFECYCLE_TIMEOUT));
-    let plugin = pre.instantiate(&mut store).map_err(|e| {
+    let (plugin, links) = pre.instantiate_all(&mut store).map_err(|e| {
         let f = classify(&e, store.data(), "instantiate");
         match f {
             Failure::Trap(m) => Failure::ActivateFailed(m),
@@ -294,6 +320,7 @@ fn activate(spec: &Spec) -> Result<Instance, Failure> {
     let mut inst = Instance {
         store,
         plugin,
+        links,
         ticker: spec.ticker.clone(),
     };
     let info = guest::Activation {
@@ -310,7 +337,7 @@ fn activate(spec: &Spec) -> Result<Instance, Failure> {
     Ok(inst)
 }
 
-fn ui_event(e: UiEvent, file_handle: Option<u64>) -> Option<ui::UiEvent> {
+pub(crate) fn ui_event(e: UiEvent, file_handle: Option<u64>) -> Option<ui::UiEvent> {
     Some(match e {
         UiEvent::Confirmed(p, yes) => ui::UiEvent::Confirmed((p, yes)),
         UiEvent::Text(p, t) => ui::UiEvent::Text((p, t)),
@@ -361,16 +388,28 @@ fn run_call(inst: &mut Instance, call: &Call) -> Result<Option<String>, Failure>
             }
             Ok(None)
         }
+        Call::Uri(uri) => {
+            let Some(l) = inst.links.clone() else {
+                inst.store
+                    .data()
+                    .shared
+                    .log
+                    .host("a link was opened, but the plugin does not export links.on-uri");
+                return Ok(None);
+            };
+            let r = inst.call("on-uri", timeout, move |s, _| l.call_on_uri(s, uri))?;
+            Ok(r.err().map(|m| crate::sanitize::line(&m, 256)))
+        }
     }
 }
 
-/// Delivers one batch of queued events; returns whether more are queued.
-fn deliver(inst: &mut Instance) -> Result<bool, Failure> {
-    let shared = inst.store.data().shared.clone();
+/// Takes the next batch of queued events for `on-events` (a `lost` event
+/// first when events were dropped), recording one capability-log line per
+/// high-risk kind delivered and lighting the indicator. `None` when
+/// nothing is queued.
+pub(crate) fn take_batch(shared: &PluginShared) -> Option<Vec<ev::Event>> {
     shared.nudged.store(false, Ordering::Release);
-    let Some(batch) = lock(&shared.events).take_batch() else {
-        return Ok(false);
-    };
+    let batch = lock(&shared.events).take_batch()?;
     let mut list = Vec::with_capacity(batch.events.len() + 1);
     if batch.lost > 0 {
         list.push(ev::Event::Lost(ev::LostEvents {
@@ -407,15 +446,63 @@ fn deliver(inst: &mut Instance) -> Result<bool, Failure> {
         }
     }
     list.extend(batch.events);
-    let timeout = shared.limits.call_timeout;
-    inst.call("on-events", timeout, |s, p| p.call_on_events(s, &list))?;
+    Some(list)
+}
+
+/// One running instance as the worker loop drives it: a component in its
+/// `Store` ([`Instance`]) or a service process over the RPC
+/// ([`crate::service_worker`]).
+pub(crate) trait Guest {
+    /// Runs one call; `Ok(Some(e))` is an action's error for the banner.
+    fn run_call(&mut self, call: &Call) -> Result<Option<String>, Failure>;
+    /// `on-events`.
+    fn on_events(&mut self, list: &[ev::Event]) -> Result<(), Failure>;
+    /// `save-state` (when asked), `deactivate`, then the instance ends.
+    fn stop(&mut self, save_state: bool) -> Option<Vec<u8>>;
+}
+
+impl Guest for Instance {
+    fn run_call(&mut self, call: &Call) -> Result<Option<String>, Failure> {
+        run_call(self, call)
+    }
+
+    fn on_events(&mut self, list: &[ev::Event]) -> Result<(), Failure> {
+        let timeout = self.store.data().shared.limits.call_timeout;
+        self.call("on-events", timeout, |s, p| p.call_on_events(s, list))
+    }
+
+    fn stop(&mut self, save_state: bool) -> Option<Vec<u8>> {
+        let mut state = None;
+        if save_state {
+            state = self
+                .call("save-state", LIFECYCLE_TIMEOUT, |s, p| p.call_save_state(s))
+                .ok()
+                .flatten()
+                .filter(|s| s.len() <= MAX_SAVED_STATE);
+        }
+        let _ = self.call("deactivate", LIFECYCLE_TIMEOUT, |s, p| p.call_deactivate(s));
+        state
+    }
+}
+
+/// Delivers one batch of queued events; returns whether more are queued.
+fn deliver(shared: &PluginShared, inst: &mut dyn Guest) -> Result<bool, Failure> {
+    let Some(list) = take_batch(shared) else {
+        return Ok(false);
+    };
+    inst.on_events(&list)?;
     Ok(!lock(&shared.events).is_empty())
 }
 
 fn report(spec: &Spec, event: WorkerEvent) {
-    let _ = spec.shared.env.tx.send(HostMsg::Worker {
-        plugin: spec.shared.id.clone(),
-        generation: spec.generation,
+    report_to(&spec.shared, spec.generation, event);
+}
+
+/// Reports to the host thread for instance `generation` of `shared`.
+pub(crate) fn report_to(shared: &PluginShared, generation: u64, event: WorkerEvent) {
+    let _ = shared.env.tx.send(HostMsg::Worker {
+        plugin: shared.id.clone(),
+        generation,
         event,
     });
 }
@@ -443,6 +530,19 @@ fn run(spec: Spec, rx: Receiver<WorkerMsg>) {
     };
     let us = t0.elapsed().as_micros() as u64;
     report(&spec, WorkerEvent::Activated { us });
+    serve(&spec.shared, spec.generation, &mut inst, &rx);
+}
+
+/// The loop of an activated instance: calls one at a time, event batches
+/// at most every [`BATCH_INTERVAL`], until `Stop`, a failure, or the host
+/// thread dropping the queue.
+pub(crate) fn serve(
+    shared: &PluginShared,
+    generation: u64,
+    inst: &mut dyn Guest,
+    rx: &Receiver<WorkerMsg>,
+) {
+    let report = |event| report_to(shared, generation, event);
     let mut last_delivery: Option<Instant> = None;
     let mut due: Option<Instant> = None;
     loop {
@@ -450,36 +550,38 @@ fn run(spec: Spec, rx: Receiver<WorkerMsg>) {
             Some(d) => match rx.recv_timeout(d.saturating_duration_since(Instant::now())) {
                 Ok(m) => Some(m),
                 Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => {
+                    inst.stop(false);
+                    return;
+                }
             },
             None => match rx.recv() {
                 Ok(m) => Some(m),
-                Err(_) => return,
+                Err(_) => {
+                    inst.stop(false);
+                    return;
+                }
             },
         };
         let want_events = match msg {
             Some(WorkerMsg::Call(call)) => {
-                match run_call(&mut inst, &call) {
-                    Ok(error) => report(&spec, WorkerEvent::Done { call, error }),
+                match inst.run_call(&call) {
+                    Ok(error) => report(WorkerEvent::Done { call, error }),
                     Err(f) => {
-                        report(&spec, WorkerEvent::Failed(f));
+                        report(WorkerEvent::Failed(f));
                         return;
                     }
                 }
                 due.is_some()
             }
             Some(WorkerMsg::Events) | None => true,
+            Some(WorkerMsg::Died(f)) => {
+                report(WorkerEvent::Failed(f));
+                return;
+            }
             Some(WorkerMsg::Stop { save_state }) => {
-                let mut state = None;
-                if save_state {
-                    state = inst
-                        .call("save-state", LIFECYCLE_TIMEOUT, |s, p| p.call_save_state(s))
-                        .ok()
-                        .flatten()
-                        .filter(|s| s.len() <= MAX_SAVED_STATE);
-                }
-                let _ = inst.call("deactivate", LIFECYCLE_TIMEOUT, |s, p| p.call_deactivate(s));
-                report(&spec, WorkerEvent::Stopped(state));
+                let state = inst.stop(save_state);
+                report(WorkerEvent::Stopped(state));
                 return;
             }
         };
@@ -489,7 +591,7 @@ fn run(spec: Spec, rx: Receiver<WorkerMsg>) {
                 last_delivery.is_none_or(|t| now.saturating_duration_since(t) >= BATCH_INTERVAL);
             if ready {
                 due = None;
-                match deliver(&mut inst) {
+                match deliver(shared, inst) {
                     Ok(more) => {
                         last_delivery = Some(Instant::now());
                         if more {
@@ -497,7 +599,7 @@ fn run(spec: Spec, rx: Receiver<WorkerMsg>) {
                         }
                     }
                     Err(f) => {
-                        report(&spec, WorkerEvent::Failed(f));
+                        report(WorkerEvent::Failed(f));
                         return;
                     }
                 }

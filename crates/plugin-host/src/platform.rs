@@ -103,6 +103,8 @@ impl PlatformFactory {
             .or_else(|| crate::seams::ToolCompiler::beside_current_exe().map(|c| c.tool));
         if let Some(tool) = tool {
             s.compiler = Arc::new(crate::seams::ToolCompiler { tool: tool.clone() });
+            // Service plugins: the sandbox launcher and askpass helper.
+            s.service.tool = Some(tool.clone());
             s.net = Arc::new(crate::net_helper::ToolNetTransport { tool });
         }
         if let Some(c) = &self.clipboard {

@@ -46,15 +46,18 @@ pub mod sanitize;
 pub mod seams;
 pub mod service;
 pub mod service_argv;
+pub mod service_askpass;
 pub mod service_broker;
+pub mod service_calls;
 pub mod service_fs;
 #[cfg(target_os = "linux")]
 pub mod service_linux;
 #[cfg(windows)]
 pub mod service_windows;
+pub mod service_worker;
 pub mod storage;
 pub mod wasi;
 pub mod worker;
 
 pub use bridge::{HostOptions, PluginHost};
-pub use env::HostServices;
+pub use env::{HostServices, ServiceOptions};
