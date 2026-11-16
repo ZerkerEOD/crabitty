@@ -13,40 +13,49 @@ use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Instant;
 
+use hermitty_core::chrome::{CaptionMode, Edge, TabProgress};
 use hermitty_core::input::{Modifiers, MouseButton};
+use hermitty_core::instance::WindowRequest;
+use hermitty_core::layout::WindowId;
+use hermitty_core::notify::DesktopNotification;
 use hermitty_core::render::BackendError;
 use hermitty_core::{
-    ClipboardKind, ClipboardToken, ExitAfter, Host, ImeEvent, InputEvent, MouseInput,
-    MouseInputKind, PointerShape, PromptId, ScrollInput, TerminalWindow, Waker, trace,
+    ClipboardKind, ClipboardToken, ConfirmRequest, DetachedTab, ExitAfter, FilePurpose, Host,
+    ImeEvent, InputEvent, MenuItem, MouseInput, MouseInputKind, PointerShape, PromptId,
+    ScrollInput, TerminalWindow, Waker, trace,
 };
 use hermitty_render_wgpu::{GpuContext, GpuOptions, SurfaceTarget, WgpuBackend, WgpuTarget};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    HTCLIENT, SIZE_MINIMIZED, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CHAR, WM_DEADCHAR,
-    WM_DESTROY, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE,
-    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION,
-    WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_OVERLAPPEDWINDOW,
+    HTCLIENT, SIZE_MINIMIZED, WINDOW_EX_STYLE, WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CHAR,
+    WM_CLOSE, WM_DEADCHAR, WM_DESTROY, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_ERASEBKGND,
+    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+    WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS,
+    WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+    WM_XBUTTONDOWN, WM_XBUTTONUP, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP, WS_OVERLAPPEDWINDOW,
 };
 
+use super::app::{AppEvent, AppLink};
 use super::startup::{self, ExitStatus};
-use super::sys::{self, Composition, Cursor, Keyboard, WindowProc};
+use super::sys::{self, Composition, Keyboard, WindowProc};
+use crate::caption::{self, ButtonTracker, FrameState, ht};
 use crate::keys::{
     self, AltNumpad, KeyMsg, KeyStates, KeyTranslator, Layout, SystemKey, Translated,
     Utf16Assembler, vk,
 };
+use crate::menu::PopupMenu;
 use crate::mouse::{self, ClickCounter, WheelAccumulator};
 use crate::waker::WakeSlot;
-use crate::{clipboard, geometry, ime};
+use crate::{appearance, clipboard, geometry, ime, shellexec};
 
 /// The private wake message (`WM_APP` range is ours).
 pub(crate) const WM_APP_WAKE: u32 = WM_APP + 1;
-/// `WM_MOUSELEAVE` (declared in `windows` under `UI_Controls`, a feature
-/// pulled in for this one constant otherwise).
+/// `WM_MOUSELEAVE` and `WM_NCMOUSELEAVE` (Microsoft Learn), as numbers.
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_NCMOUSELEAVE: u32 = 0x02A2;
 /// Timer id for [`Host::schedule_wake`].
 const WAKE_TIMER: usize = 1;
 /// Timer id for [`RenderReport::wake_at`](hermitty_core::RenderReport)
@@ -68,9 +77,10 @@ fn timer_ms(at: Instant, now: Instant) -> u32 {
     u32::try_from(ms).unwrap_or(u32::MAX).max(1)
 }
 
-/// Window styles: a standard overlapped window. ADR 0110's custom caption
-/// (`WM_NCCALCSIZE`/`WM_NCHITTEST`) waits for a core API to draw the
-/// caption strip (report); DirectComposition needs no redirection bitmap.
+/// Window styles: an overlapped window whose caption the shell removes in
+/// `WM_NCCALCSIZE` and the renderer draws (daily-driver spec 4.5; the
+/// resize frame, system menu and min/max boxes stay, so snap, Alt+Space
+/// and Win+arrows work); DirectComposition needs no redirection bitmap.
 pub(crate) const STYLE: WINDOW_STYLE = WS_OVERLAPPEDWINDOW;
 /// Extended styles.
 pub(crate) const EX_STYLE: WINDOW_EX_STYLE =
@@ -87,6 +97,13 @@ impl WinWaker {
     pub(crate) fn set_target(&self, hwnd: HWND) {
         self.slot
             .set_target(sys::hwnd_raw(hwnd), |t| sys::post_message(t, WM_APP_WAKE));
+    }
+}
+
+impl WinWaker {
+    /// The wake message arrived (another may be posted now).
+    pub(crate) fn acknowledge(&self) {
+        self.slot.acknowledge();
     }
 }
 
@@ -109,6 +126,34 @@ pub(crate) enum Deferred {
     ApplyRect(RECT),
     /// Close the window.
     Close,
+    /// Ask a yes/no question (`Host::confirm`).
+    Confirm(PromptId, ConfirmRequest),
+    /// A popup menu at a client point (`Host::show_menu`).
+    Menu(PopupMenu, f64, f64),
+    /// The system window menu at a client point.
+    WindowMenu(f64, f64),
+    /// Minimise.
+    Minimize,
+    /// Maximise or restore.
+    ToggleMaximize,
+    /// Enter or leave full screen.
+    ToggleFullscreen,
+    /// Start a move or resize as if frame part `code` were pressed.
+    NcDrag(u32),
+    /// Recompute the non-client area (`SWP_FRAMECHANGED`).
+    FrameChanged,
+    /// `window.decorations` changed: the caption mode.
+    CaptionMode(bool),
+    /// Open an approved URI.
+    OpenUri(String),
+    /// Reveal a local file.
+    Reveal(std::path::PathBuf),
+    /// Open the config file in its handler.
+    OpenFile(std::path::PathBuf),
+    /// Ask for a file (theme import).
+    PickFile(ClipboardToken),
+    /// Apply the taskbar progress.
+    Progress,
 }
 
 /// What the [`Host`] calls change, kept apart from the terminal so both can
@@ -122,12 +167,15 @@ struct HostState {
     title: String,
     /// The core asked to close (`shell.on_exit`); see `Shell::check_close`.
     close_requested: bool,
+    /// Taskbar progress to show (`TBPF_*`, completed of 100).
+    progress: (i32, Option<u64>),
 }
 
 struct WinHost<'a> {
     hwnd: HWND,
     st: &'a mut HostState,
     deferred: &'a mut Vec<Deferred>,
+    link: &'a AppLink,
 }
 
 impl Host for WinHost<'_> {
@@ -177,7 +225,7 @@ impl Host for WinHost<'_> {
             self.st.pointer = shape;
             // Applied now if the pointer is over the client area; Windows
             // asks again with WM_SETCURSOR on the next move otherwise.
-            sys::set_cursor(cursor_for(shape));
+            sys::set_cursor(shape.win32_cursor());
         }
     }
 
@@ -193,10 +241,8 @@ impl Host for WinHost<'_> {
     }
 
     fn set_decorations(&mut self, visible: bool) {
-        // Phase 2 keeps the standard frame; `window.decorations = none`
-        // needs the custom caption (ADR 0110), which waits for the core
-        // caption API (report).
-        let _ = visible;
+        // Spec 4.5: `none` hides the drawn caption; the resize frame stays.
+        self.deferred.push(Deferred::CaptionMode(visible));
     }
 
     fn close(&mut self, status: Option<ExitStatus>) {
@@ -205,18 +251,109 @@ impl Host for WinHost<'_> {
         let _ = status;
         self.st.close_requested = true;
     }
-}
 
-fn cursor_for(shape: PointerShape) -> Cursor {
-    use hermitty_core::Win32Cursor;
-    // The shell loads four system cursors so far; the resize and program
-    // shapes fall back to the arrow until it loads the rest
-    // (`PointerShape::win32_cursor` names each one's `IDC_*`).
-    match shape.win32_cursor() {
-        None => Cursor::Hidden,
-        Some(Win32Cursor::IBeam) => Cursor::IBeam,
-        Some(Win32Cursor::Hand) => Cursor::Hand,
-        Some(_) => Cursor::Arrow,
+    fn show_notification(&mut self, n: &DesktopNotification) {
+        // Toasts are per process (registration, tags, activation).
+        self.link
+            .send(AppEvent::Notify(n.clone(), sys::hwnd_raw(self.hwnd)));
+    }
+
+    fn confirm(&mut self, id: PromptId, request: &ConfirmRequest) -> bool {
+        self.deferred.push(Deferred::Confirm(id, request.clone()));
+        true
+    }
+
+    fn open_uri(&mut self, uri: &str) {
+        if shellexec::uri_allowed(uri) {
+            self.deferred.push(Deferred::OpenUri(uri.to_owned()));
+        }
+    }
+
+    fn reveal_path(&mut self, path: &std::path::Path) {
+        if shellexec::reveal_allowed(path) {
+            self.deferred.push(Deferred::Reveal(path.to_path_buf()));
+        }
+    }
+
+    fn open_file(&mut self, path: &std::path::Path) -> bool {
+        if !shellexec::open_file_allowed(path) {
+            return false;
+        }
+        self.deferred.push(Deferred::OpenFile(path.to_path_buf()));
+        true
+    }
+
+    fn chrome_changed(&mut self) {
+        // The non-client area does not depend on the strip's height (the
+        // whole caption is removed in WM_NCCALCSIZE); recomputing it is
+        // cheap and covers a caption-mode change.
+        self.deferred.push(Deferred::FrameChanged);
+        sys::invalidate(self.hwnd);
+    }
+
+    fn begin_move(&mut self) {
+        self.deferred.push(Deferred::NcDrag(ht::CAPTION));
+    }
+
+    fn begin_resize(&mut self, edge: Edge) {
+        let code = match edge {
+            Edge::Top => ht::TOP,
+            Edge::TopLeft => ht::TOPLEFT,
+            Edge::TopRight => ht::TOPRIGHT,
+        };
+        self.deferred.push(Deferred::NcDrag(code));
+    }
+
+    fn minimize(&mut self) {
+        self.deferred.push(Deferred::Minimize);
+    }
+
+    fn toggle_maximize(&mut self) {
+        self.deferred.push(Deferred::ToggleMaximize);
+    }
+
+    fn toggle_fullscreen(&mut self) {
+        self.deferred.push(Deferred::ToggleFullscreen);
+    }
+
+    fn show_window_menu(&mut self, x: f64, y: f64) {
+        self.deferred.push(Deferred::WindowMenu(x, y));
+    }
+
+    fn show_menu(&mut self, items: &[MenuItem], x: f64, y: f64) {
+        let menu = PopupMenu::build(items);
+        if !menu.entries.is_empty() {
+            self.deferred.push(Deferred::Menu(menu, x, y));
+        }
+    }
+
+    fn set_progress(&mut self, progress: Option<TabProgress>) {
+        self.st.progress = shellexec::taskbar_progress(progress);
+        // COM calls to the taskbar may pump messages: deferred.
+        self.deferred.push(Deferred::Progress);
+    }
+
+    fn open_settings(&mut self) {
+        self.link.send(AppEvent::OpenSettings);
+    }
+
+    fn show_about(&mut self) {
+        self.link.send(AppEvent::ShowAbout);
+    }
+
+    fn pick_file(&mut self, token: ClipboardToken, purpose: FilePurpose) {
+        match purpose {
+            FilePurpose::ImportTheme => self.deferred.push(Deferred::PickFile(token)),
+        }
+    }
+
+    fn request_window(&mut self, request: WindowRequest) {
+        self.link.send(AppEvent::NewWindow(request));
+    }
+
+    fn move_tab_to_new_window(&mut self, tab: DetachedTab) -> Result<(), DetachedTab> {
+        self.link.send(AppEvent::Detached(tab));
+        Ok(())
     }
 }
 
@@ -291,6 +428,19 @@ impl Gpu {
         }
     }
 
+    /// The device of this window for another window of the process (one
+    /// device, one swapchain and visual per window; wgpu's handles are
+    /// reference-counted clones).
+    pub(crate) fn shared_context(&self) -> GpuContext {
+        let c = self.backend.context();
+        GpuContext {
+            instance: c.instance.clone(),
+            adapter: c.adapter.clone(),
+            device: c.device.clone(),
+            queue: c.queue.clone(),
+        }
+    }
+
     /// Creates the composition tree and a backend presenting to it.
     ///
     /// wgpu-hal 30.0.2 (`dx12/mod.rs`, `Surface::configure`) creates the
@@ -351,11 +501,38 @@ pub(crate) struct Shell {
     device_resets: u32,
     reported_error: bool,
     colors: Option<(u8, u8, u8, u8, u8, u8)>,
+    // Phase 3.
+    link: std::rc::Rc<AppLink>,
+    id: Option<WindowId>,
+    build: Option<u32>,
+    tracker: ButtonTracker,
+    nc_tracking: bool,
+    frame: FrameState,
+    fullscreen: Option<sys::nc::Windowed>,
+    /// `(backdrop, blur)` last applied.
+    backdrop: Option<(hermitty_config::model::Backdrop, bool)>,
+    taskbar_msg: u32,
+    taskbar_ready: bool,
 }
 
 impl Shell {
-    pub(crate) fn new(waker: Arc<WinWaker>, exit_after: Option<ExitAfter>) -> Self {
+    pub(crate) fn new(
+        waker: Arc<WinWaker>,
+        exit_after: Option<ExitAfter>,
+        link: std::rc::Rc<AppLink>,
+        build: Option<u32>,
+    ) -> Self {
         Self {
+            link,
+            id: None,
+            build,
+            tracker: ButtonTracker::default(),
+            nc_tracking: false,
+            frame: FrameState::Normal,
+            fullscreen: None,
+            backdrop: None,
+            taskbar_msg: sys::shell::taskbar_button_created_msg(),
+            taskbar_ready: false,
             terminal: None,
             gpu: None,
             host: HostState {
@@ -412,13 +589,239 @@ impl Shell {
         }
     }
 
-    /// Installs the terminal and the GPU objects once both exist.
-    pub(crate) fn attach(&mut self, hwnd: HWND, terminal: TerminalWindow, gpu: Gpu) {
+    /// Installs the terminal and the GPU objects once both exist; the
+    /// caption is drawn unless `window.decorations = "none"` (spec 4.5).
+    pub(crate) fn attach(
+        &mut self,
+        hwnd: HWND,
+        terminal: TerminalWindow,
+        gpu: Gpu,
+        deferred: &mut Vec<Deferred>,
+    ) {
         self.dpi = sys::dpi_for_window(hwnd);
+        self.id = Some(terminal.id());
+        let drawn = terminal.decorations();
         self.terminal = Some(terminal);
         self.gpu = Some(gpu);
+        self.with_terminal(hwnd, deferred, |t, h| {
+            t.set_caption_mode(
+                h,
+                if drawn {
+                    CaptionMode::Drawn
+                } else {
+                    CaptionMode::System
+                },
+            );
+        });
         self.apply_title_colors(hwnd);
+        self.apply_backdrop(hwnd);
+        deferred.push(Deferred::FrameChanged);
         sys::invalidate(hwnd);
+    }
+
+    /// The terminal, once attached.
+    pub(crate) fn terminal(&self) -> Option<&TerminalWindow> {
+        self.terminal.as_ref()
+    }
+
+    /// The terminal, once attached.
+    pub(crate) fn terminal_mut(&mut self) -> Option<&mut TerminalWindow> {
+        self.terminal.as_mut()
+    }
+
+    /// The device, for another window.
+    pub(crate) fn shared_gpu(&self) -> Option<GpuContext> {
+        self.gpu.as_ref().map(Gpu::shared_context)
+    }
+
+    /// Runs `f` with the terminal and a host for this window.
+    pub(crate) fn with_terminal<R>(
+        &mut self,
+        hwnd: HWND,
+        deferred: &mut Vec<Deferred>,
+        f: impl FnOnce(&mut TerminalWindow, &mut dyn Host) -> R,
+    ) -> Option<R> {
+        let t = self.terminal.as_mut()?;
+        let mut host = WinHost {
+            hwnd,
+            st: &mut self.host,
+            deferred,
+            link: &self.link,
+        };
+        Some(f(t, &mut host))
+    }
+
+    /// A configuration reload of the process reaches this window.
+    pub(crate) fn reload(
+        &mut self,
+        hwnd: HWND,
+        deferred: &mut Vec<Deferred>,
+        event: hermitty_config::ReloadEvent,
+    ) {
+        self.with_terminal(hwnd, deferred, |t, h| t.config_reloaded(h, event));
+        self.apply_title_colors(hwnd);
+        self.apply_backdrop(hwnd);
+    }
+
+    /// The system backdrop per `window.backdrop` (spec 16), on attach and
+    /// after every reload. DWM draws the material behind every pixel our
+    /// premultiplied composition surface leaves translucent: the default
+    /// background below `window.opacity` 1, and the strip once the core
+    /// draws it transparent (core addition requested in the report).
+    fn apply_backdrop(&mut self, hwnd: HWND) {
+        let Some(t) = &self.terminal else { return };
+        let w = &t.config().window;
+        let key = (w.backdrop, w.blur);
+        if self.backdrop == Some(key) {
+            return;
+        }
+        self.backdrop = Some(key);
+        let choice = appearance::backdrop_choice(w.backdrop, w.blur, self.build);
+        let applied = choice
+            .system_type
+            .is_some_and(|v| sys::nc::set_backdrop(hwnd, v));
+        let material = choice.material && applied;
+        sys::nc::extend_frame(hwnd, caption::frame_margins(material));
+        trace::set_info(
+            "backdrop",
+            format!(
+                "{:?} (DWMSBT {:?}, applied {applied}, build {:?})",
+                w.backdrop, choice.system_type, self.build
+            ),
+        );
+    }
+
+    /// Opens a single-instance request as a tab of this window
+    /// (INTEGRATION: `Instance::open_request` once the core provides it).
+    pub(crate) fn open_ipc_tab(
+        &mut self,
+        hwnd: HWND,
+        deferred: &mut Vec<Deferred>,
+        open: &hermitty_ipc::OpenWindow,
+        config: &hermitty_config::Config,
+        detected: &[hermitty_core::profile::Detected],
+    ) -> Result<crate::single::OpenOutcome, String> {
+        self.with_terminal(hwnd, deferred, |t, h| {
+            crate::single::open_request(h, Some(t), open, config, detected)
+        })
+        .unwrap_or_else(|| Err("the window is not ready".into()))
+    }
+
+    /// A toast about this window was clicked (spec 11.4).
+    pub(crate) fn notification_clicked(
+        &mut self,
+        hwnd: HWND,
+        deferred: &mut Vec<Deferred>,
+        id: hermitty_core::notify::NotificationId,
+    ) -> bool {
+        self.with_terminal(hwnd, deferred, |t, h| t.notification_clicked(h, id))
+            .unwrap_or(false)
+    }
+
+    /// The caption buttons' hover and press state to the core.
+    fn caption_state(&mut self, hwnd: HWND, deferred: &mut Vec<Deferred>) {
+        let (hover, pressed) = (self.tracker.hover, self.tracker.pressed);
+        self.with_terminal(hwnd, deferred, |t, h| {
+            t.set_caption_buttons(h, hover, pressed)
+        });
+    }
+
+    /// `WM_NCHITTEST`.
+    fn nc_hit_test(&mut self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> u32 {
+        let default = sys::def_window_proc(hwnd, msg, wparam, lparam).0 as u32;
+        if self.fullscreen.is_some() {
+            return ht::CLIENT;
+        }
+        let (sx, sy) = mouse::point_from_lparam(lparam.0);
+        let (x, y) = sys::screen_to_client(hwnd, sx, sy);
+        let (w, _) = sys::client_size(hwnd);
+        let band = caption::top_band(self.frame, geometry::scale_for_dpi(self.dpi).0);
+        let terminal = self.terminal.as_ref();
+        caption::nc_hit(default, x, y, w as i32, band, || {
+            terminal.map_or(hermitty_core::chrome::ChromeHit::Client, |t| {
+                t.chrome_hit(f64::from(x), f64::from(y))
+            })
+        })
+    }
+
+    /// Non-client mouse messages over the drawn caption buttons (spec 4.5).
+    fn nc_mouse(
+        &mut self,
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        deferred: &mut Vec<Deferred>,
+    ) -> Option<LRESULT> {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSEMOVE,
+        };
+        let code = wparam.0 as u32;
+        let r = match msg {
+            WM_NCMOUSEMOVE => {
+                if !self.nc_tracking {
+                    self.nc_tracking = sys::track_leave_nc(hwnd);
+                }
+                self.tracker.nc_move(code)
+            }
+            WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => self.tracker.nc_down(code),
+            WM_NCLBUTTONUP => self.tracker.nc_up(code),
+            _ => self.tracker.leave(),
+        };
+        if r.changed {
+            self.caption_state(hwnd, deferred);
+        }
+        match r.clicked {
+            Some(hermitty_core::chrome::CaptionButton::Minimize) => {
+                deferred.push(Deferred::Minimize)
+            }
+            Some(hermitty_core::chrome::CaptionButton::Maximize) => {
+                deferred.push(Deferred::ToggleMaximize)
+            }
+            Some(hermitty_core::chrome::CaptionButton::Close) => self.user_close(hwnd, deferred),
+            None => {}
+        }
+        // Over the buttons, nothing goes to DefWindowProc (it would draw
+        // the legacy buttons); elsewhere (the caption) it moves, maximises
+        // on double-click and opens the system menu.
+        r.consumed.then_some(LRESULT(0))
+    }
+
+    /// The user closes the window (caption button, `WM_CLOSE`): the core
+    /// may ask first (`tabs.confirm_close`).
+    fn user_close(&mut self, hwnd: HWND, deferred: &mut Vec<Deferred>) {
+        let now = self
+            .with_terminal(hwnd, deferred, |t, h| t.close_requested(h))
+            .unwrap_or(true);
+        if now {
+            self.close(deferred);
+        }
+    }
+
+    /// The window's frame state from `WM_SIZE`.
+    fn size_state(&mut self, hwnd: HWND, kind: u32, deferred: &mut Vec<Deferred>) {
+        const SIZE_RESTORED: u32 = 0;
+        const SIZE_MAXIMIZED: u32 = 2;
+        if self.fullscreen.is_some() {
+            return;
+        }
+        let state = match kind {
+            SIZE_MAXIMIZED => FrameState::Maximized,
+            SIZE_RESTORED => FrameState::Normal,
+            _ => return,
+        };
+        if state != self.frame {
+            self.frame = state;
+            let max = state == FrameState::Maximized;
+            self.with_terminal(hwnd, deferred, |t, h| t.set_maximized(h, max));
+        }
+    }
+
+    /// `WM_SETTINGCHANGE`: the light/dark choice (spec 9.5) is read again
+    /// by the process.
+    fn setting_change(&mut self, lparam: LPARAM) {
+        if sys::lparam_str(lparam).is_some_and(|a| appearance::is_color_set_change(&a)) {
+            self.link.send(AppEvent::SettingChange);
+        }
     }
 
     /// Dark mode and caption colours follow the terminal's default colours
@@ -447,6 +850,7 @@ impl Shell {
         let mut host = WinHost {
             hwnd,
             st: &mut self.host,
+            link: &self.link,
             deferred,
         };
         t.handle_input(&mut host, event);
@@ -457,6 +861,7 @@ impl Shell {
             let mut host = WinHost {
                 hwnd,
                 st: &mut self.host,
+                link: &self.link,
                 deferred,
             };
             t.on_wake(&mut host, Instant::now());
@@ -477,6 +882,7 @@ impl Shell {
             let mut host = WinHost {
                 hwnd,
                 st: &mut self.host,
+                link: &self.link,
                 deferred,
             };
             t.surface_changed(&mut host, geometry::surface(w, h, self.dpi));
@@ -506,6 +912,11 @@ impl Shell {
                 if !self.first_frame {
                     self.first_frame = true;
                     trace::mark_at("first_frame_presented", presented, PRESENT_SOURCE);
+                    // The process starts its after-first-frame work
+                    // (config watcher, appearance, IPC) from here.
+                    if let Some(id) = self.id {
+                        self.link.send(AppEvent::FirstFrame(id));
+                    }
                     if self.exit_after == Some(ExitAfter::FirstFrame) {
                         trace::finish();
                         self.close(deferred);
@@ -771,7 +1182,57 @@ impl Shell {
                 self.in_size_move = false;
                 None
             }
+            WM_NCCALCSIZE if wparam.0 != 0 => {
+                let state = self.frame;
+                let frame = sys::nc::frame_thickness(sys::dpi_for_window(hwnd));
+                let top = move |t: i32| caption::client_top(t, state, frame);
+                let full = self.fullscreen.is_some();
+                Some(sys::nc::nccalcsize(
+                    hwnd,
+                    msg,
+                    wparam,
+                    lparam,
+                    (!full).then_some(&top as &dyn Fn(i32) -> i32),
+                ))
+            }
+            WM_NCHITTEST => Some(LRESULT(self.nc_hit_test(hwnd, msg, wparam, lparam) as isize)),
+            WM_NCMOUSEMOVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK | WM_NCLBUTTONUP => {
+                self.nc_mouse(hwnd, msg, wparam, deferred)
+            }
+            WM_NCMOUSELEAVE => {
+                self.nc_tracking = false;
+                self.nc_mouse(hwnd, msg, wparam, deferred);
+                None
+            }
+            WM_GETMINMAXINFO => {
+                let (w, h) = caption::min_track_size(geometry::scale_for_dpi(self.dpi).0);
+                sys::nc::set_min_track(lparam, w, h);
+                zero
+            }
+            WM_CLOSE => {
+                self.user_close(hwnd, deferred);
+                zero
+            }
+            WM_SETTINGCHANGE => {
+                self.setting_change(lparam);
+                None
+            }
+            WM_ACTIVATE => {
+                // WA_INACTIVE is 0.
+                if wparam.0 & 0xFFFF != 0
+                    && let Some(id) = self.id
+                {
+                    self.link.send(AppEvent::Focused(id));
+                }
+                None
+            }
+            m if m == self.taskbar_msg && m != 0 => {
+                self.taskbar_ready = true;
+                deferred.push(Deferred::Progress);
+                zero
+            }
             WM_SIZE => {
+                self.size_state(hwnd, wparam.0 as u32, deferred);
                 if wparam.0 != SIZE_MINIMIZED as usize {
                     self.refresh_surface(hwnd, deferred);
                     // While the user drags the frame, DefWindowProc runs a
@@ -838,6 +1299,10 @@ impl Shell {
                 zero
             }
             WM_MOUSEMOVE => {
+                if self.tracker.hover.is_some() || self.tracker.pressed.is_some() {
+                    self.tracker.leave();
+                    self.caption_state(hwnd, deferred);
+                }
                 if !self.tracking_leave {
                     self.tracking_leave = sys::track_leave(hwnd);
                 }
@@ -952,7 +1417,7 @@ impl Shell {
                 }
             }
             WM_SETCURSOR if (lparam.0 & 0xFFFF) as u32 == HTCLIENT => {
-                sys::set_cursor(cursor_for(self.host.pointer));
+                sys::set_cursor(self.host.pointer.win32_cursor());
                 Some(LRESULT(1))
             }
             WM_SETFOCUS => {
@@ -978,11 +1443,29 @@ impl Shell {
                 self.gpu = None;
                 sys::kill_timer(hwnd, WAKE_TIMER);
                 sys::kill_timer(hwnd, REDRAW_TIMER);
-                sys::post_quit(0);
+                // The process ends with its last window (the app decides).
+                if let Some(id) = self.id {
+                    self.link.send(AppEvent::Closed(id));
+                }
                 zero
             }
             _ => None,
         }
+    }
+
+    /// Borrows the state after a modal call and runs `f` with the terminal
+    /// and a host (nothing happens if the state is borrowed, which the
+    /// deferral rule prevents, or the terminal is gone).
+    fn with_state(
+        state: &RefCell<Self>,
+        hwnd: HWND,
+        more: &mut Vec<Deferred>,
+        f: impl FnOnce(&mut TerminalWindow, &mut dyn Host),
+    ) {
+        if let Ok(mut s) = state.try_borrow_mut() {
+            s.with_terminal(hwnd, more, f);
+        }
+        sys::invalidate(hwnd);
     }
 
     fn run_op(state: &RefCell<Self>, hwnd: HWND, op: Deferred) {
@@ -1006,7 +1489,13 @@ impl Shell {
                     "A program in this terminal asks to read the clipboard (OSC 52).\n\nAllow {} to send the clipboard contents to it?",
                     hermitty_brand::PRODUCT_NAME
                 );
-                let allow = sys::ask_yes_no(Some(hwnd), hermitty_brand::PRODUCT_NAME, &text);
+                let allow = sys::dialogs::confirm(
+                    hwnd,
+                    hermitty_brand::PRODUCT_NAME,
+                    "Allow reading the clipboard?",
+                    &text,
+                    "Allow",
+                );
                 if let Ok(mut s) = state.try_borrow_mut()
                     && let Some(t) = s.terminal.as_mut()
                 {
@@ -1017,7 +1506,7 @@ impl Shell {
             Deferred::ResizeClient(w, h) => {
                 if !sys::is_zoomed(hwnd) {
                     let dpi = sys::dpi_for_window(hwnd);
-                    let (ww, wh) = sys::window_size_for_client(w, h, STYLE, EX_STYLE, dpi);
+                    let (ww, wh) = sys::window_size_for_client_drawn(w, h, dpi);
                     sys::set_window_rect(hwnd, 0, 0, ww, wh, false);
                 }
                 // The core waits for an answer to its size request: when
@@ -1044,6 +1533,89 @@ impl Shell {
                 }
             }
             Deferred::Close => sys::destroy(hwnd),
+            Deferred::Confirm(id, req) => {
+                let yes = sys::dialogs::confirm(
+                    hwnd,
+                    hermitty_brand::PRODUCT_NAME,
+                    &req.title,
+                    &req.detail,
+                    &req.accept,
+                );
+                Self::with_state(state, hwnd, &mut more, |t, h| t.answer_prompt(h, id, yes));
+            }
+            Deferred::Menu(menu, x, y) => {
+                let (sx, sy) = sys::nc::client_to_screen(hwnd, x as i32, y as i32);
+                let cmd = sys::dialogs::track_menu(hwnd, &menu, sx, sy);
+                if let Some(action) = menu.action_for(cmd) {
+                    Self::with_state(state, hwnd, &mut more, |t, h| t.menu_selected(h, action));
+                }
+            }
+            Deferred::WindowMenu(x, y) => sys::nc::window_menu(hwnd, x as i32, y as i32),
+            Deferred::Minimize => sys::nc::minimize(hwnd),
+            Deferred::ToggleMaximize => sys::nc::toggle_maximize(hwnd),
+            Deferred::ToggleFullscreen => {
+                let saved = state.try_borrow_mut().ok().map(|mut s| s.fullscreen.take());
+                let Some(saved) = saved else { return };
+                let entered = match saved {
+                    Some(w) => {
+                        sys::nc::leave_fullscreen(hwnd, w);
+                        None
+                    }
+                    None => sys::nc::enter_fullscreen(hwnd),
+                };
+                if let Ok(mut s) = state.try_borrow_mut() {
+                    let on = entered.is_some();
+                    s.fullscreen = entered;
+                    // WM_SIZE sets the restored state when leaving.
+                    s.frame = if on {
+                        FrameState::Fullscreen
+                    } else {
+                        FrameState::Normal
+                    };
+                    s.with_terminal(hwnd, &mut more, |t, h| t.set_fullscreen(h, on));
+                    s.refresh_surface(hwnd, &mut more);
+                }
+            }
+            Deferred::NcDrag(code) => sys::nc_drag(hwnd, code),
+            Deferred::FrameChanged => sys::nc::frame_changed(hwnd),
+            Deferred::CaptionMode(drawn) => {
+                Self::with_state(state, hwnd, &mut more, |t, h| {
+                    t.set_caption_mode(
+                        h,
+                        if drawn {
+                            CaptionMode::Drawn
+                        } else {
+                            CaptionMode::System
+                        },
+                    )
+                });
+                sys::nc::frame_changed(hwnd);
+            }
+            Deferred::OpenUri(uri) => {
+                if !sys::shell::open_uri(hwnd, &uri) {
+                    eprintln!("{}: cannot open the link", hermitty_brand::BINARY_NAME);
+                }
+            }
+            Deferred::Reveal(p) => {
+                let _ = sys::shell::reveal(&p);
+            }
+            Deferred::OpenFile(p) => {
+                let _ = sys::shell::open_file(hwnd, &p);
+            }
+            Deferred::PickFile(token) => {
+                let path = sys::dialogs::pick_file(hwnd, "Import colour scheme");
+                Self::with_state(state, hwnd, &mut more, |t, h| t.file_picked(h, token, path));
+            }
+            Deferred::Progress => {
+                let ready = state
+                    .try_borrow()
+                    .ok()
+                    .filter(|s| s.taskbar_ready)
+                    .map(|s| s.host.progress);
+                if let Some((flag, value)) = ready {
+                    let _ = sys::shell::taskbar_progress(hwnd, flag, value);
+                }
+            }
         }
         for op in more {
             Self::run_op(state, hwnd, op);

@@ -257,3 +257,52 @@ fn translate_filter() {
     assert!(!super::needs_translate(&m(WM_KEYDOWN, 0x41)));
     assert!(!super::needs_translate(&m(WM_CHAR, 0xE5)));
 }
+
+/// Phase 3 observations (daily-driver spec 21, 22.3): the Windows build and
+/// what this process gets for prompts, toasts and the backdrop. The test
+/// binary has no manifest, so `TaskDialogIndirect` is expected to be
+/// missing here (MessageBox fallback) while the release binary has it; the
+/// smoke test's trace records the release value (`prompt`).
+#[test]
+fn phase3_observations() {
+    let build = sys::shell::windows_build();
+    println!("OBSERVED: Windows build {build:?}");
+    println!(
+        "OBSERVED: prompt without manifest: {:?}",
+        sys::dialogs::prompt_kind()
+    );
+    println!(
+        "OBSERVED: COM STA init {}, AUMID set {}",
+        sys::shell::init_com(),
+        sys::shell::set_app_id(crate::toast::aumid())
+    );
+    println!(
+        "OBSERVED: AppsUseLightTheme {:?}",
+        sys::shell::apps_use_light_theme()
+    );
+    // Creating the notifier needs no registration; showing would (not done
+    // here: no toast is displayed by tests).
+    match sys::toast::Toasts::new(crate::toast::aumid()) {
+        Ok(_) => println!("OBSERVED: toast notifier created"),
+        Err(e) => println!("OBSERVED: toast notifier unavailable: {e}"),
+    }
+    let choice =
+        crate::appearance::backdrop_choice(hermitty_config::model::Backdrop::Auto, false, build);
+    println!("OBSERVED: backdrop for auto: {choice:?}");
+}
+
+/// The drawn caption on a real window: `WM_NCCALCSIZE` keeps the side
+/// frame, `WM_NCHITTEST` reaches the core mapping (here without a
+/// terminal, so the client area is `HTCLIENT`).
+#[test]
+fn drawn_caption_frame() {
+    let Some((_class, win)) = window("ShellTest.Caption") else {
+        return;
+    };
+    let dpi = sys::dpi_for_window(win.hwnd);
+    let frame = sys::nc::frame_thickness(dpi);
+    let (w, h) = sys::window_size_for_client_drawn(400, 300, dpi);
+    println!("OBSERVED: dpi {dpi}, frame {frame}, window for 400x300 client: {w}x{h}");
+    assert!(w >= 400 && h >= 300);
+    sys::destroy(win.hwnd);
+}

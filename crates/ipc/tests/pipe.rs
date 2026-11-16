@@ -112,6 +112,25 @@ fn no_pipe_is_no_instance() {
     ));
 }
 
+/// Prints what the identity check sees on this machine (CI runs it with
+/// `--nocapture`): the endpoint, and whether a client can reach a server
+/// of the same identity. Elevated versus non-elevated is on the owner's
+/// checklist (spec 22.3).
+#[test]
+fn observes_identity_and_endpoint() {
+    let e = hermitty_ipc::endpoint().unwrap();
+    println!("OBSERVED: endpoint {}", e.display());
+    let name = pipe_name("ident");
+    let listener = Listener::bind_at(&name).expect("bind");
+    let (server, ui) = serve(listener);
+    let r = connect_at(&name, &request(), APP);
+    println!("OBSERVED: same-identity connect -> {r:?}");
+    assert_eq!(r.unwrap(), Response::Done);
+    let taken = server.lock().unwrap().take();
+    taken.unwrap().shutdown();
+    let _ = ui.join();
+}
+
 #[test]
 fn the_session_endpoint_names_this_user() {
     let e = hermitty_ipc::endpoint().unwrap();
