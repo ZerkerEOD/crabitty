@@ -1,7 +1,7 @@
 //! Cross-repository check (plugins spec 10.3, 10.4, 14.6): a package made
 //! by this repository's tool (`pack`, then `sign` with a throwaway key) is
-//! accepted by the Go `registry build` of the sibling `hermitty-services`
-//! checkout; the tree it writes is installed by this tool with `install ID`
+//! accepted by the Go `registry build` of the sibling services repository
+//! (`<binary name>-services`) checkout; the tree it writes is installed by this tool with `install ID`
 //! over the `file://` transport, and the same tree served by `registry
 //! serve` on 127.0.0.1 is read by the registry client over loopback HTTP
 //! (index verified, archive downloaded and checked against the signed
@@ -16,7 +16,7 @@
 //! loopback-only plain-HTTP option instead.
 //!
 //! Skipped, with a message, when `go` or the services checkout
-//! (`$HERMITTY_SERVICES_REPO`, else a `hermitty-services` directory beside
+//! (`$<ENV_PREFIX>_SERVICES_REPO`, else a `<binary name>-services` directory beside
 //! one of this checkout's ancestors) is missing, or when the Go module
 //! cache cannot build the registry offline. Builds `registry` into the
 //! test's temporary directory; writes nothing to the services checkout.
@@ -39,13 +39,18 @@ fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+fn services_env() -> String {
+    format!("{}_SERVICES_REPO", hermitty_brand::ENV_PREFIX)
+}
+
 fn services() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("HERMITTY_SERVICES_REPO") {
+    if let Some(p) = std::env::var_os(services_env()) {
         return Some(PathBuf::from(p));
     }
     let root = std::fs::canonicalize(repo()).ok()?;
+    let name = format!("{}-services", hermitty_brand::BINARY_NAME);
     root.ancestors()
-        .map(|a| a.join("hermitty-services"))
+        .map(|a| a.join(&name))
         .find(|p| p.join("go.mod").is_file() && p.join("cmd/registry").is_dir())
 }
 
@@ -115,7 +120,10 @@ fn go_registry_accepts_our_package_and_we_install_from_its_tree() {
         return;
     }
     let Some(svc) = services() else {
-        eprintln!("SKIPPED: no hermitty-services checkout found (set HERMITTY_SERVICES_REPO)");
+        eprintln!(
+            "SKIPPED: no services repository checkout found (set {})",
+            services_env()
+        );
         return;
     };
     assert!(tool().is_file(), "build the workspace binaries first");
