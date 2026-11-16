@@ -164,7 +164,8 @@ fn window_frame_soft_versus_wgpu_after_gpu_reset() {
         .unwrap_or_else(|e| panic!("render: {e}"));
     let d = scenes::diff(&soft, &gpu);
     eprintln!("OBSERVED: {} x {}: {d:?}", soft.width, soft.height);
-    let colours: std::collections::HashSet<&[u8]> = soft.pixels.chunks_exact(4).collect();
+    let colours: std::collections::HashSet<&[u8; 4]> =
+        soft.pixels.as_chunks::<4>().0.iter().collect();
     assert!(
         colours.len() > 2,
         "the text was drawn ({} colours)",
