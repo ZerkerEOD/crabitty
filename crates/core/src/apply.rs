@@ -118,6 +118,13 @@ pub fn engine_config(config: &Config, size: Size) -> hermitty_vt_core::Config {
             terminal_name: term,
             ..Identity::default()
         },
+        // OSC 8 links with a scheme a plugin registered attach too (panes
+        // created after the plugin index was read; plugins spec 4.2).
+        hyperlink_schemes: {
+            let mut s = hermitty_vt_core::Config::default().hyperlink_schemes;
+            s.extend(crate::links::plugin_schemes());
+            s
+        },
         ..hermitty_vt_core::Config::default()
     }
     .sanitized()

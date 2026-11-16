@@ -42,6 +42,7 @@ use hermitty_plugin_rpc::value::Value;
 use hermitty_plugin_rpc::{Control, Frame, PROTOCOL_VERSION, ProtocolError, flags};
 
 use crate::activation::{Failure, Lifecycle};
+use crate::pluginlog::PluginLog;
 use crate::service_broker::Broker;
 
 /// Ping interval on the control channel.
@@ -247,11 +248,24 @@ pub trait ServiceProcess: Send {
 }
 
 /// The bounded log of a plugin's standard output and error (spec 4.7:
-/// the last 1000 lines).
+/// the last 1000 lines). When the host runs the plugin, every line is
+/// also written to the plugin's own log ([`PluginLog`]), so the plugin
+/// page shows a service's output like a component's.
 #[derive(Debug, Default)]
-pub struct ServiceLog(Mutex<VecDeque<String>>);
+pub struct ServiceLog {
+    lines: Mutex<VecDeque<String>>,
+    mirror: Option<Arc<PluginLog>>,
+}
 
 impl ServiceLog {
+    /// A log that also writes every line to `log`.
+    pub fn mirrored(log: Arc<PluginLog>) -> Self {
+        Self {
+            lines: Mutex::default(),
+            mirror: Some(log),
+        }
+    }
+
     /// Appends a line (cut to [`LOG_LINE`] bytes, control characters
     /// replaced).
     pub fn push(&self, line: &str) {
@@ -272,7 +286,13 @@ impl ServiceLog {
             }
             s.truncate(cut);
         }
-        if let Ok(mut q) = self.0.lock() {
+        if let Some(m) = &self.mirror {
+            match s.strip_prefix("supervisor: ") {
+                Some(note) => m.host(note),
+                None => m.write("output", &s),
+            }
+        }
+        if let Ok(mut q) = self.lines.lock() {
             if q.len() >= LOG_LINES {
                 q.pop_front();
             }
@@ -282,7 +302,7 @@ impl ServiceLog {
 
     /// The kept lines, oldest first.
     pub fn lines(&self) -> Vec<String> {
-        self.0
+        self.lines
             .lock()
             .map(|q| q.iter().cloned().collect())
             .unwrap_or_default()

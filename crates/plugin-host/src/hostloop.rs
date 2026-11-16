@@ -54,6 +54,12 @@ pub const IDLE_BAND_DELAY: Duration = Duration::from_secs(5);
 pub const STAMP_CHECK: Duration = Duration::from_secs(5);
 /// How often idle plugins are looked for.
 pub const UNLOAD_CHECK: Duration = Duration::from_secs(60);
+/// A compile that takes longer than this shows "Starting <plugin>…" in
+/// the status area (spec 4.3).
+pub const STARTING_STATUS_AFTER: Duration = Duration::from_millis(300);
+/// The status item of that notice (not a valid manifest item id, so no
+/// plugin can address it).
+pub const STARTING_ITEM: &str = "host:starting";
 /// How often the command log is drained while a plugin listens.
 pub const COMMAND_POLL: Duration = Duration::from_millis(50);
 
@@ -193,6 +199,16 @@ pub enum HostMsg {
         /// The plugin id or why not.
         reply: Sender<Result<String, String>>,
     },
+    /// A worker started (`on`) or finished compiling a component for the
+    /// AOT cache.
+    Compiling {
+        /// Plugin.
+        plugin: String,
+        /// Instance generation.
+        generation: u64,
+        /// Started (else finished).
+        on: bool,
+    },
     /// Answers `true` when nothing is running or queued, else `false`
     /// once the first busy plugin finished its calls (tests repeat until
     /// `true`).
@@ -243,6 +259,10 @@ struct Slot {
     saved_state: Option<Vec<u8>>,
     dev: Option<(PathBuf, FileStamp, FileStamp)>,
     timers_in_flight: Vec<u64>,
+    /// Compiling for the AOT cache since then (the "Starting" status).
+    compiling_since: Option<Instant>,
+    /// The "Starting" notice is published.
+    starting_shown: bool,
 }
 
 impl Slot {
@@ -274,6 +294,8 @@ impl Slot {
             saved_state: None,
             dev: None,
             timers_in_flight: Vec::new(),
+            compiling_since: None,
+            starting_shown: false,
             entry,
         }
     }
@@ -372,6 +394,8 @@ pub struct HostLoop {
     index_stamp: FileStamp,
     grants_stamp: FileStamp,
     muxes: HashMap<u64, Arc<OutputMux>>,
+    /// The OS sandbox's strength, read once (no process is started).
+    sandbox: Option<crate::service::SandboxSupport>,
     commands_attached: bool,
     next_command_poll: Instant,
     shutting_down: Option<Sender<()>>,
@@ -418,6 +442,7 @@ impl HostLoop {
             index_stamp: FileStamp::of(&cfg.env.layout.index_file()).unwrap_or_default(),
             grants_stamp: FileStamp::of(&grants_file(&cfg.env)).unwrap_or_default(),
             muxes: HashMap::new(),
+            sandbox: None,
             commands_attached: false,
             next_command_poll: Instant::now(),
             shutting_down: None,
@@ -455,9 +480,10 @@ impl HostLoop {
                 s.unavailable = Some(format!("needs plugin API {}", s.manifest.api));
             } else if s.entry.trust.is_untrusted() && !self.config.allow_untrusted {
                 s.unavailable = Some("untrusted plugins are switched off".into());
-            } else if s.manifest.kind == PluginKind::Service {
-                s.unavailable =
-                    Some("service plugins are started by the service supervisor".into());
+            } else if s.manifest.kind == PluginKind::Service
+                && let Some(why) = service_unavailable(s, &mut self.sandbox)
+            {
+                s.unavailable = Some(why);
             } else if s.manifest.priority == Priority::Critical
                 && s.entry.trust != hermitty_plugin_api::TrustLevel::Bundled
             {
@@ -645,6 +671,11 @@ impl HostLoop {
                 return;
             }
         }
+        if self.slots[i].manifest.kind == PluginKind::Service {
+            // No engine: a service is a process (spec 8).
+            self.activate_service(i, reason, restored);
+            return;
+        }
         if let Err(e) = self.ensure_runtime() {
             let s = &mut self.slots[i];
             s.log.host(&e);
@@ -700,6 +731,49 @@ impl HostLoop {
             generation: s.generation,
         };
         if let Err(e) = worker::spawn(spec, rx) {
+            s.log.host(&format!("cannot start a worker thread: {e}"));
+            return;
+        }
+        s.shared = Some(shared);
+        s.worker = Some(tx);
+        s.state = SlotState::Activating;
+        s.failed = None;
+        s.last_call = Instant::now();
+        self.dirty = true;
+    }
+
+    /// Starts a service plugin's worker (its process starts on that
+    /// thread, never on this one).
+    fn activate_service(&mut self, i: usize, reason: String, restored: Option<Vec<u8>>) {
+        let s = &mut self.slots[i];
+        let limits = Limits::from_config(&self.config, &s.manifest.limits);
+        let shared = Arc::new(PluginShared::new(
+            s.manifest.clone(),
+            s.entry.trust,
+            s.grants.clone(),
+            s.log.clone(),
+            limits,
+            self.env.clone(),
+        ));
+        let Some(program) = crate::indexio::entry_file(&s.entry.dir, &s.manifest) else {
+            s.unavailable = Some("no executable for this platform".into());
+            self.dirty = true;
+            return;
+        };
+        let (tx, rx) = worker::channel();
+        *lock(&shared.worker) = Some(tx.clone());
+        s.generation += 1;
+        let spec = crate::service_worker::ServiceSpec {
+            shared: shared.clone(),
+            dir: s.entry.dir.clone(),
+            program,
+            reason,
+            restored,
+            generation: s.generation,
+            options: self.env.services.service.clone(),
+            tx: tx.clone(),
+        };
+        if let Err(e) = crate::service_worker::spawn(spec, rx) {
             s.log.host(&format!("cannot start a worker thread: {e}"));
             return;
         }
@@ -905,6 +979,19 @@ impl HostLoop {
             let _ = tx.send(false);
             return;
         }
+        // Askpass answers go to the waiting program, never to the plugin.
+        if let UiEvent::Text(p, text) = &event
+            && let Some(tx) = lock(&sh.pending_secrets).remove(p)
+        {
+            let _ = tx.send(Some(text.clone()));
+            return;
+        }
+        if let UiEvent::Cancelled(p) = &event
+            && let Some(tx) = lock(&sh.pending_secrets).remove(p)
+        {
+            let _ = tx.send(None);
+            return;
+        }
         let mut handle = None;
         match &event {
             UiEvent::Confirmed(p, _)
@@ -941,22 +1028,7 @@ impl HostLoop {
 
     fn core_event(&mut self, event: CoreEvent) {
         if let CoreEvent::UriOpened(uri) = &event {
-            let scheme = uri.split(':').next().unwrap_or("").to_ascii_lowercase();
-            let ids: Vec<String> = self
-                .slots
-                .iter()
-                .filter(|s| {
-                    s.usable()
-                        && s.state == SlotState::Idle
-                        && s.manifest
-                            .activation
-                            .contains(&ActivationEvent::Uri(scheme.clone()))
-                })
-                .map(|s| s.id().to_owned())
-                .collect();
-            for id in ids {
-                self.activate(&id, format!("onUri:{scheme}"), None);
-            }
+            self.uri_opened(uri);
             return;
         }
         if let CoreEvent::PaneClosed(p) = &event {
@@ -1045,6 +1117,35 @@ impl HostLoop {
         }
         if matches!(event, CoreEvent::PaneOpened { .. }) {
             self.update_subscriptions();
+        }
+    }
+
+    /// A link whose scheme a plugin registered (`onUri:<scheme>`) was
+    /// opened: the URI goes to the first usable plugin (in load order)
+    /// that registered the scheme, activating it if needed (spec 4.2).
+    fn uri_opened(&mut self, uri: &str) {
+        let Some(scheme) = uri_scheme(uri) else {
+            return;
+        };
+        if uri.len() > MAX_URI || uri.chars().any(char::is_control) {
+            return;
+        }
+        let id = self
+            .slots
+            .iter()
+            .find(|s| {
+                s.usable()
+                    && s.manifest
+                        .activation
+                        .contains(&ActivationEvent::Uri(scheme.clone()))
+            })
+            .map(|s| s.id().to_owned());
+        if let Some(id) = id {
+            self.call(
+                &id,
+                Call::Uri(uri.to_owned()),
+                Some(format!("onUri:{scheme}")),
+            );
         }
     }
 
@@ -1258,7 +1359,12 @@ impl HostLoop {
                 if let Call::Timer(t) = &call {
                     s.timers_in_flight.retain(|x| x != t);
                 }
-                if let (Some(e), Call::Action { name, .. }) = (error, &call) {
+                let what = match &call {
+                    Call::Action { name, .. } => Some(name.clone()),
+                    Call::Uri(_) => Some("opening a link".to_owned()),
+                    _ => None,
+                };
+                if let (Some(e), Some(name)) = (error, what) {
                     s.log.host(&format!("{name} failed: {e}"));
                     self.env.requests.push(PluginRequest::Problem {
                         plugin: id.to_owned(),
@@ -1622,6 +1728,19 @@ impl HostLoop {
                     plugin: id.to_owned(),
                 });
             }
+            if s.starting_shown {
+                c.status.push(StatusSegment {
+                    plugin: id.to_owned(),
+                    item: STARTING_ITEM.to_owned(),
+                    window: None,
+                    text: format!("Starting {}\u{2026}", s.manifest.name),
+                    tooltip: Some("Preparing the plugin for its first run".into()),
+                    action: None,
+                    tone: Tone::Normal,
+                    right: true,
+                    priority: i16::MAX,
+                });
+            }
             for ((item, window), v) in &s.status {
                 let Some(decl) = s.manifest.status.iter().find(|d| d.id == *item) else {
                     continue;
@@ -1637,6 +1756,16 @@ impl HostLoop {
                     right: matches!(decl.side, StatusSide::Right),
                     priority: decl.priority,
                 });
+            }
+            for a in &s.manifest.activation {
+                if let ActivationEvent::Uri(scheme) = a {
+                    let scheme = scheme.to_ascii_lowercase();
+                    if !hermitty_core::links::BUILT_IN_SCHEMES.contains(&scheme.as_str())
+                        && !c.uri_schemes.contains(&scheme)
+                    {
+                        c.uri_schemes.push(scheme);
+                    }
+                }
             }
             if !s.manifest.settings.is_empty() {
                 c.settings
@@ -1692,6 +1821,12 @@ impl HostLoop {
             {
                 t = t.min(h);
             }
+            if let Some(c) = s.compiling_since {
+                let show = c + STARTING_STATUS_AFTER;
+                if show > now {
+                    t = t.min(show);
+                }
+            }
         }
         if self.commands_attached {
             t = t.min(self.next_command_poll);
@@ -1723,6 +1858,15 @@ impl HostLoop {
         for s in &mut self.slots {
             if s.high_risk_until.is_some_and(|t| t <= now) {
                 s.high_risk_until = None;
+                self.dirty = true;
+            }
+            // The "Starting" notice appears once the compile has run long
+            // enough (published when due; the publish checks the time).
+            if !s.starting_shown
+                && s.compiling_since
+                    .is_some_and(|c| now.saturating_duration_since(c) >= STARTING_STATUS_AFTER)
+            {
+                s.starting_shown = true;
                 self.dirty = true;
             }
         }
@@ -1761,6 +1905,9 @@ impl HostLoop {
             HostMsg::ReloadGrants => {
                 self.grants_stamp = FileStamp::of(&grants_file(&self.env)).unwrap_or_default();
                 self.reload_grants();
+                // The store changed in this process (a revoke, an install
+                // from the plugins page): look at the index now too.
+                self.next_stamp_check = Instant::now();
             }
             HostMsg::Resume { plugin } => {
                 if let Some(s) = self.slot(&plugin) {
@@ -1855,6 +2002,20 @@ impl HostLoop {
                     let _ = tx.send(pane);
                 }
             }
+            HostMsg::Compiling {
+                plugin,
+                generation,
+                on,
+            } => {
+                if let Some(s) = self.slot(&plugin)
+                    && s.generation == generation
+                {
+                    s.compiling_since = on.then(Instant::now);
+                    if std::mem::take(&mut s.starting_shown) {
+                        self.dirty = true;
+                    }
+                }
+            }
             HostMsg::Reload { plugin } => self.reload(&plugin),
             HostMsg::AddDev { dir, reply } => {
                 let r = self.add_dev(dir);
@@ -1932,6 +2093,42 @@ impl HostLoop {
             }
         }
     }
+}
+
+/// Longest URI delivered to `on-uri`.
+pub const MAX_URI: usize = 2048;
+
+/// The lowercase scheme of `uri` (`ssh` in `ssh://host`), if it has a
+/// valid one (RFC 3986: a letter, then letters, digits, `+`, `-`, `.`).
+pub fn uri_scheme(uri: &str) -> Option<String> {
+    let (scheme, _) = uri.split_once(':')?;
+    let mut chars = scheme.chars();
+    let first = chars.next()?;
+    (first.is_ascii_alphabetic()
+        && scheme.len() <= 32
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+    .then(|| scheme.to_ascii_lowercase())
+}
+
+/// Why a service plugin cannot run here (spec 8.4), if it cannot. Reads
+/// the sandbox's strength once, from files (no process is started).
+fn service_unavailable(
+    s: &Slot,
+    sandbox: &mut Option<crate::service::SandboxSupport>,
+) -> Option<String> {
+    if !cfg!(any(target_os = "linux", windows)) {
+        return Some("service plugins are not supported on this platform yet".into());
+    }
+    if crate::indexio::entry_file(&s.entry.dir, &s.manifest).is_none() {
+        return Some("no executable for this platform".into());
+    }
+    if s.entry.trust.is_untrusted() {
+        let support = sandbox.get_or_insert_with(crate::service::SandboxSupport::probe);
+        if !support.allows_untrusted() {
+            return Some("needs Landlock, which this system does not provide".into());
+        }
+    }
+    None
 }
 
 fn dev_stamps(dir: &std::path::Path, m: &Manifest) -> (FileStamp, FileStamp) {

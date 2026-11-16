@@ -15,6 +15,9 @@ hermitty-core = { version = "0.0.0", path = "../core" }
 hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
 hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
 hermitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
+# The OS keychain behind `secrets` (spec 6.8): Secret Service through GIO
+# on Linux, Credential Manager on Windows; connected at the first call.
+hermitty-keychain = { version = "0.0.0", path = "../keychain" }
 # The WASI shim's `wasi:random` (spec 6.2): the operating system's random
 # source. MIT OR Apache-2.0; this version is already in the lock file.
 getrandom = "0.2.17"
@@ -35,7 +38,7 @@ wasmtime = { version = "=48.0.8", default-features = false, features = ["runtime
 # `openat` without following links, `fstat`, `renameat`, `fsync` for the
 # brokered file access, and killing a spawned program's process group.
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["fs", "process", "std"] }
+rustix = { workspace = true, features = ["fs", "net", "process", "std"] }
 
 # windows-sys (already in the graph): AppContainer profile, job object,
 # process creation with attributes, anonymous pipes, DACL entries for the

@@ -24,6 +24,60 @@ pub mod names {
     pub const GUEST_DEACTIVATE: &str = "guest.deactivate";
     /// `guest.run-action`.
     pub const GUEST_RUN_ACTION: &str = "guest.run-action";
+    /// `guest.on-events`.
+    pub const GUEST_ON_EVENTS: &str = "guest.on-events";
+    /// `guest.on-timer`.
+    pub const GUEST_ON_TIMER: &str = "guest.on-timer";
+    /// `guest.on-ui`.
+    pub const GUEST_ON_UI: &str = "guest.on-ui";
+    /// `guest.save-state`.
+    pub const GUEST_SAVE_STATE: &str = "guest.save-state";
+    /// `links.on-uri` (optional export).
+    pub const LINKS_ON_URI: &str = "links.on-uri";
+
+    /// The host functions of the `plugin` world a service may call besides
+    /// `fs` and `process` (WIRE.md 5.4), in WIT order.
+    pub const PLUGIN_WORLD: &[&str] = &[
+        "log.write",
+        "terminal.list-panes",
+        "terminal.pane",
+        "terminal.read-rows",
+        "terminal.send-text",
+        "terminal.open",
+        "terminal.focus",
+        "profiles.set-profiles",
+        "events.subscribe",
+        "ui.notify",
+        "ui.set-status",
+        "ui.open-prompt",
+        "ui.close-prompt",
+        "ui.show-text-panel",
+        "ui.show-list-panel",
+        "ui.show-form-panel",
+        "ui.close-panel",
+        "ui.choose-file",
+        "palette.set-entries",
+        "storage.get",
+        "storage.set",
+        "storage.delete",
+        "storage.keys",
+        "storage.read-file",
+        "storage.write-file",
+        "storage.append-file",
+        "storage.remove",
+        "storage.list-dir",
+        "files.read",
+        "files.write",
+        "secrets.get",
+        "secrets.set",
+        "secrets.delete",
+        "net.fetch",
+        "clipboard.write-text",
+        "clipboard.read-text",
+        "timers.start",
+        "timers.cancel",
+        "settings.get-all",
+    ];
 }
 
 /// `types.error`.

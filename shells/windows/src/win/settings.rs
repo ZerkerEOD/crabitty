@@ -334,12 +334,19 @@ impl Settings {
             let title = ui::child(hwnd, Kind::Label, 0, &row.title, [0; 4]);
             let hint = ui::child(hwnd, Kind::Label, 0, &row.hint, [0; 4]);
             let (control, reset) = match &row.kind {
-                PluginRowKind::Plugin { enabled, .. } => {
+                PluginRowKind::Plugin {
+                    enabled,
+                    restartable,
+                    ..
+                } => {
                     let h = ui::child(hwnd, Kind::Check, id, "Enabled", [0; 4]);
                     if let Some(h) = h {
                         ui::set_checked(h, *enabled);
                     }
-                    (h, None)
+                    let restart = restartable
+                        .then(|| ui::child(hwnd, Kind::Button, id + 1, "Restart", [0; 4]))
+                        .flatten();
+                    (h, restart)
                 }
                 PluginRowKind::Grant { revocable, .. } => {
                     let b = ui::child(hwnd, Kind::Button, id + 1, "Revoke", [0; 4]);
@@ -391,6 +398,17 @@ impl Settings {
                 self.apply(Edit::set("plugins.disabled", value));
                 self.disabled = list;
                 self.process.with_plugin_bridge(|b| b.set_enabled(&id, on));
+            }
+            PluginRowKind::Plugin {
+                id,
+                restartable: true,
+                ..
+            } if reset => {
+                // Spec 4.7: Restart (or "Enable again" after repeated
+                // failures).
+                self.process.with_plugin_bridge(|b| b.resume(&id));
+                self.status("Restarting");
+                self.rebuild(hwnd);
             }
             PluginRowKind::Grant {
                 id,

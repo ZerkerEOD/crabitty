@@ -189,6 +189,7 @@ encode(v):                        decode(bytes):
 | `list<T>` | `u32` LEB128 element count, then the elements (`list<u8>`: the raw bytes) |
 | `record`, `tuple` | the fields in declaration order, nothing between |
 | `enum` | `u32` LEB128 case index |
+| `flags` (at most 8 flags) | one byte: bit *i* (value `1 << i`) is the *i*-th flag in declaration order |
 | `variant` | `u32` LEB128 case index, then that case's payload, if it has one |
 | `option<T>` | `00` (none) or `01` then `T` |
 | `result<T, E>` | `00` then `T` if any (ok), or `01` then `E` if any (err) |
@@ -210,6 +211,12 @@ order):
 | `activation` | `reason: string`, `api-version: string`, `host-version: string`, `granted: list<string>`, `restored-state: option<list<u8>>` |
 | `action-context` | `window: option<u64>`, `pane: option<u64>` |
 
+Every other type of the `plugin` world (`pane-info`, `event`, `ui-event`, `prompt`,
+`list-row`, `field`, `field-kind`, `net.request`, ...) is encoded the same way from its WIT
+declaration. The host's encoder is `plugin-host::service_calls`; `events.kinds` is the one
+`flags` type (`panes` = 1, `pane-state` = 2, `commands` = 4, `output` = 8, `bell` = 16,
+`settings` = 32, `appearance` = 64, `recording` = 128).
+
 ### 5.4 Functions in Phase 4
 
 | Name | Called by | Arguments | Result |
@@ -221,9 +228,31 @@ order):
 | `guest.activate` | host | `info: activation` | `result<_, string>` |
 | `guest.deactivate` | host | (none) | (none) |
 | `guest.run-action` | host | `id: string`, `argument: option<string>`, `context: action-context` | `result<_, string>` |
+| `guest.on-events` | host | `batch: list<event>` | (none) |
+| `guest.on-timer` | host | `id: u64` | (none) |
+| `guest.on-ui` | host | `event: ui-event` | (none) |
+| `guest.save-state` | host | (none) | `option<list<u8>>` |
+| `links.on-uri` | host | `uri: string` | `result<_, string>` (optional: a plugin without it answers `failed`) |
 
-The other interfaces of the `service` world use the same envelope with
-their WIT signatures; they are added with the host's implementation.
+The plugin may call every function of the `plugin` world's imports with the
+same envelope and its WIT signature: `log.write`, `terminal.list-panes`,
+`terminal.pane`, `terminal.read-rows`, `terminal.send-text`, `terminal.open`,
+`terminal.focus`, `profiles.set-profiles`, `events.subscribe`, `ui.notify`,
+`ui.set-status`, `ui.open-prompt`, `ui.close-prompt`, `ui.show-text-panel`,
+`ui.show-list-panel`, `ui.show-form-panel`, `ui.close-panel`,
+`ui.choose-file`, `palette.set-entries`, `storage.get`, `storage.set`,
+`storage.delete`, `storage.keys`, `storage.read-file`, `storage.write-file`,
+`storage.append-file`, `storage.remove`, `storage.list-dir`, `files.read`,
+`files.write`, `secrets.get`, `secrets.set`, `secrets.delete`, `net.fetch`,
+`clipboard.write-text`, `clipboard.read-text`, `timers.start`,
+`timers.cancel`, `settings.get-all` (the list is
+`plugin_rpc::api::names::PLUGIN_WORLD`). The host runs them with the same
+checks as a component's calls; a capability that is not granted is the
+function's `error::denied`, status 0. An unknown name is status 1.
+
+Calls the plugin makes while it handles a host call are allowed (the host
+serves them on other threads), and a plugin keeps answering pings while it
+waits for their replies.
 
 ## 6. Worked examples
 

@@ -22,6 +22,14 @@
 //!   target carries user information (`https://bank.example@evil.example/`)
 //!   or a host that is not plain ASCII or is punycode (`xn--`), our rules.
 //!
+//! - Plugin schemes (plugins spec 4.2, `onUri:<scheme>`): a scheme an
+//!   enabled plugin registered ([`set_plugin_schemes`], from the
+//!   contributions) is also detected as `<scheme>://...` and, once allowed
+//!   by the same rules (`non_web` asks), opened by handing the URI to that
+//!   plugin, never to the desktop. The built-in schemes above cannot be
+//!   taken over. OSC 8 links with a plugin scheme attach in panes created
+//!   after the plugin index was read ([`crate::apply::engine_config`]).
+//!
 //! How the window uses it (package W): on pointer motion call [`link_at`]
 //! with the viewport rows and keep the result in a [`LinkHover`]; while
 //! [`modifier_held`] the hovered link's [`HoveredLink::runs`] are drawn as
@@ -60,6 +68,42 @@ const DETECT: [(&str, &str); 5] = [
     ("file", "://"),
     ("mailto", ":"),
 ];
+
+/// Schemes the core handles itself; a plugin cannot register them.
+pub const BUILT_IN_SCHEMES: [&str; 5] = ["http", "https", "mailto", "file", "ftp"];
+
+static PLUGIN_SCHEMES: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// The schemes enabled plugins registered (`onUri:<scheme>`), lowercase,
+/// without the built-in ones. Process-wide: set from the contributions.
+pub fn set_plugin_schemes(mut schemes: Vec<String>) {
+    for s in &mut schemes {
+        s.make_ascii_lowercase();
+    }
+    schemes.retain(|s| !BUILT_IN_SCHEMES.contains(&s.as_str()) && valid_scheme(s));
+    schemes.sort();
+    schemes.dedup();
+    if let Ok(mut g) = PLUGIN_SCHEMES.write() {
+        *g = schemes;
+    }
+}
+
+/// See [`set_plugin_schemes`].
+pub fn plugin_schemes() -> Vec<String> {
+    PLUGIN_SCHEMES.read().map(|g| g.clone()).unwrap_or_default()
+}
+
+/// Whether `uri`'s scheme is one a plugin registered.
+pub fn is_plugin_scheme(uri: &str) -> bool {
+    scheme_of(uri).is_some_and(|s| plugin_schemes().contains(&s))
+}
+
+fn valid_scheme(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && s.len() <= 32
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
 
 /// What to do with a click on a link.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,6 +172,13 @@ pub fn decide_on(
 /// `file:` URI, [`OpenDecision::Refuse`] for anything else. Never
 /// [`OpenDecision::Ask`].
 pub fn resolve(target: &str, local_host: Option<&str>) -> OpenDecision {
+    resolve_with(target, local_host, &plugin_schemes())
+}
+
+/// [`resolve`] with an explicit list of plugin schemes: a target with one
+/// of them (and something after the colon) is [`OpenDecision::Open`]; the
+/// window hands it to the plugin host instead of the desktop.
+pub fn resolve_with(target: &str, local_host: Option<&str>, plugin: &[String]) -> OpenDecision {
     if target.is_empty()
         || target.len() > 64 * 1024
         || target.chars().any(|c| c.is_control() || c.is_whitespace())
@@ -154,6 +205,13 @@ pub fn resolve(target: &str, local_host: Option<&str>) -> OpenDecision {
             }
         }
         "file" => resolve_file(rest, local_host),
+        s if plugin.iter().any(|p| p == s) => {
+            if rest.trim_start_matches('/').is_empty() || target.len() > URL_MAX_BYTES {
+                OpenDecision::Refuse("the link target is not a valid address")
+            } else {
+                OpenDecision::Open(target.to_owned())
+            }
+        }
         _ => OpenDecision::Refuse("only http, https, mailto and file links are opened"),
     }
 }
@@ -399,10 +457,16 @@ fn shown(text: &str, max: usize) -> String {
 /// brackets is one), a path (`file`) or an `@` (`mailto`), and be at most
 /// [`URL_MAX_BYTES`] long.
 pub fn detect_urls(line: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    detect_urls_with(line, &plugin_schemes())
+}
+
+/// [`detect_urls`] that also detects `<scheme>://...` for each of
+/// `plugin` (registered plugin schemes).
+pub fn detect_urls_with(line: &str, plugin: &[String]) -> Vec<(std::ops::Range<usize>, String)> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < line.len() {
-        if let Some((scheme, prefix)) = scheme_at(line, i) {
+        if let Some((scheme, prefix)) = scheme_at(line, i, plugin) {
             let start_rest = i + prefix;
             let raw_end = url_end(line, start_rest);
             if raw_end - i > URL_MAX_BYTES + 64 {
@@ -430,7 +494,7 @@ pub fn detect_urls(line: &str) -> Vec<(std::ops::Range<usize>, String)> {
 
 /// The scheme starting at byte `i` and the length of scheme plus
 /// separator, at a word start.
-fn scheme_at(line: &str, i: usize) -> Option<(&'static str, usize)> {
+fn scheme_at<'a>(line: &str, i: usize, plugin: &'a [String]) -> Option<(&'a str, usize)> {
     let b = &line.as_bytes()[i..];
     if !b.first()?.is_ascii_alphabetic() {
         return None;
@@ -440,12 +504,14 @@ fn scheme_at(line: &str, i: usize) -> Option<(&'static str, usize)> {
     {
         return None;
     }
-    DETECT.iter().find_map(|(scheme, sep)| {
+    let fixed = DETECT.iter().map(|(s, sep)| (*s, *sep));
+    let extra = plugin.iter().map(|s| (s.as_str(), "://"));
+    fixed.chain(extra).find_map(|(scheme, sep)| {
         let n = scheme.len() + sep.len();
         (b.len() >= n
             && b[..scheme.len()].eq_ignore_ascii_case(scheme.as_bytes())
             && &b[scheme.len()..n] == sep.as_bytes())
-        .then_some((*scheme, n))
+        .then_some((scheme, n))
     })
 }
 
@@ -839,6 +905,57 @@ pub fn pointer_shape(
 mod tests {
     use super::*;
     use hermitty_vt_core::{Config, Size};
+
+    // -------------------------------------------------------- plugin schemes
+
+    #[test]
+    fn plugin_schemes_are_detected_and_handed_on_after_the_policy() {
+        let p = vec!["ssh".to_owned()];
+        let found: Vec<String> = detect_urls_with("x ssh://web1 y", &p)
+            .into_iter()
+            .map(|(_, u)| u)
+            .collect();
+        assert_eq!(found, ["ssh://web1"]);
+        assert!(detect_urls_with("x ssh://web1 y", &[]).is_empty());
+        assert_eq!(
+            resolve_with("ssh://web1", None, &p),
+            OpenDecision::Open("ssh://web1".into())
+        );
+        assert!(matches!(
+            resolve_with("ssh://web1", None, &[]),
+            OpenDecision::Refuse(_)
+        ));
+        assert!(matches!(
+            resolve_with("ssh://", None, &p),
+            OpenDecision::Refuse(_)
+        ));
+        // The registry drops built-ins and malformed schemes. The scheme
+        // name is unique to this test (the registry is process-wide).
+        set_plugin_schemes(vec![
+            "PlugTest".into(),
+            "https".into(),
+            "file".into(),
+            "bad scheme".into(),
+        ]);
+        assert_eq!(plugin_schemes(), ["plugtest"]);
+        assert!(is_plugin_scheme("plugtest://h/x"));
+        assert!(!is_plugin_scheme("https://h/x"));
+        // The same confirmation rules as other non-web links.
+        assert!(matches!(
+            decide("plugtest://h/x", "plugtest://h/x", LinkConfirm::NonWeb),
+            OpenDecision::Ask(_)
+        ));
+        assert_eq!(
+            decide("plugtest://h/x", "plugtest://h/x", LinkConfirm::Never),
+            OpenDecision::Open("plugtest://h/x".into())
+        );
+        // A built-in keeps its own handling.
+        assert_eq!(
+            decide("https://h/x", "https://h/x", LinkConfirm::NonWeb),
+            OpenDecision::Open("https://h/x".into())
+        );
+        set_plugin_schemes(Vec::new());
+    }
 
     // -------------------------------------------------------------- detection
 

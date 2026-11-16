@@ -10,6 +10,13 @@
 //!   probe or a brokered call; the outcome comes back as the action's error
 //!   string (`ok:<data>`, `err:<io error kind>`, `wit:<error>`), because
 //!   `run-action` has no other way to return data.
+//! - `guest.run-action("call", "<name>\u{1f}<hex of the encoded
+//!   arguments>")` (or `|` as the separator) makes any host call and reports `ok:<hex of the
+//!   response payload>` (the host's tests encode and decode with the WIT
+//!   types); `on-events`, `on-timer`, `on-ui` and `links.on-uri` are
+//!   answered and reported with a `log.write` line (`on-events <hex>`,
+//!   `on-timer <id>`, `on-ui <hex>`, `on-uri <uri>`); `save-state` returns
+//!   `saved`.
 //! - Its file name selects a misbehaviour for the handshake tests: a name
 //!   containing `silent` never answers the hello, `bad-nonce` answers with
 //!   another nonce, `old-protocol` with protocol 9, `garbage` sends bytes
@@ -155,8 +162,14 @@ fn brokered(conn: &mut PluginConn, id: &str, arg: &str) -> Result<String, ConnEr
             }
         }
         "process" => {
-            // Program and arguments separated by U+001F.
-            let mut parts = arg.split('\u{1f}').map(str::to_owned);
+            // Program and arguments separated by U+001F (or `|`, which an
+            // action argument from the palette can carry).
+            let sep = if arg.contains('\u{1f}') {
+                '\u{1f}'
+            } else {
+                '|'
+            };
+            let mut parts = arg.split(sep).map(str::to_owned);
             let program = parts.next().unwrap_or_default();
             let cmd = Command {
                 program,
@@ -177,6 +190,20 @@ fn brokered(conn: &mut PluginConn, id: &str, arg: &str) -> Result<String, ConnEr
                 }),
             }
         }
+        "call" => {
+            let (name, hex) = arg
+                .split_once('\u{1f}')
+                .or_else(|| arg.split_once('|'))
+                .unwrap_or((arg, ""));
+            let Some(args) = unhex(hex) else {
+                return Ok("err:bad hex".into());
+            };
+            let (resp, _) = conn.call(name, &args)?;
+            match resp {
+                Response::Failed(why) => format!("failed:{why}"),
+                Response::Returned(b) => format!("ok:{}", tohex(&b)),
+            }
+        }
         "unknown-call" => {
             let (resp, _) = conn.call("nothing.here", &[])?;
             match resp {
@@ -186,6 +213,27 @@ fn brokered(conn: &mut PluginConn, id: &str, arg: &str) -> Result<String, ConnEr
         }
         _ => return Ok(String::new()),
     })
+}
+
+fn tohex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+/// Writes a line to the plugin's log through the host (`log.write`, level
+/// info).
+fn host_log(conn: &mut PluginConn, line: &str) -> Result<(), ConnError> {
+    conn.call("log.write", &(2u32, line.to_owned()).to_bytes())
+        .map(|_| ())
 }
 
 fn misbehave(name: &str) -> Option<ExitCode> {
@@ -284,6 +332,34 @@ pub fn main() -> ExitCode {
                 Err(e) => Response::Failed(e.to_string()),
             },
             names::GUEST_DEACTIVATE => Response::Returned(Vec::new()),
+            names::GUEST_ON_EVENTS | names::GUEST_ON_UI => {
+                let what = if name == names::GUEST_ON_UI {
+                    "on-ui"
+                } else {
+                    "on-events"
+                };
+                if host_log(&mut conn, &format!("{what} {}", tohex(&args))).is_err() {
+                    return ExitCode::from(1);
+                }
+                Response::Returned(Vec::new())
+            }
+            names::GUEST_ON_TIMER => {
+                let id = u64::from_bytes(&args).unwrap_or(0);
+                if host_log(&mut conn, &format!("on-timer {id}")).is_err() {
+                    return ExitCode::from(1);
+                }
+                Response::Returned(Vec::new())
+            }
+            names::LINKS_ON_URI => {
+                let uri = String::from_bytes(&args).unwrap_or_default();
+                if host_log(&mut conn, &format!("on-uri {uri}")).is_err() {
+                    return ExitCode::from(1);
+                }
+                Response::Returned(GuestResult::Ok(()).to_bytes())
+            }
+            names::GUEST_SAVE_STATE => {
+                Response::Returned(Some(Bytes(b"saved".to_vec())).to_bytes())
+            }
             names::GUEST_RUN_ACTION => {
                 let Ok((id, arg, _)) = RunActionArgs::from_bytes(&args) else {
                     let _ = conn.reply(channel, &Response::Failed("bad arguments".into()));

@@ -11,6 +11,7 @@
 //! - [`page`]: the plugins page: one entry per installed plugin with its
 //!   trust badge, state, enable switch, grants (how and when, with
 //!   **Revoke**), problems and the last lines of its log.
+//! - [`install`]: "Install from file" with the tool's installer path.
 //! - [`admin`]: where the page reads grants and logs and how it revokes
 //!   ([`admin::PluginAdmin`]); a file-backed implementation over
 //!   `grants.toml` (`plugin-package::grants`).
@@ -23,6 +24,7 @@
 
 pub mod admin;
 pub mod consent;
+pub mod install;
 pub mod page;
 pub mod wording;
 

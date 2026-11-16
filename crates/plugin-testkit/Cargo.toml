@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
 hermitty-config = { version = "0.0.0", path = "../config" }
 hermitty-core = { version = "0.0.0", path = "../core" }
 hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
@@ -22,9 +23,15 @@ toml = { workspace = true, features = ["display"] }
 wasmtime = { version = "=48.0.8", default-features = false, features = ["runtime", "component-model", "std", "cranelift", "wat"] }
 
 [dev-dependencies]
-# The Go service test (tests/go_service.rs) drives the supervisor directly.
+# The Go service test (tests/go_service.rs) drives the supervisor directly;
+# the service tests encode host-call arguments with the RPC value encoding.
 hermitty-brand = { version = "0.0.0", path = "../brand" }
 hermitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
+
+# The keychain tests: the Secret Service client against a fake service on
+# a private bus.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+hermitty-keychain = { version = "0.0.0", path = "../keychain", features = ["fake-service"] }
 
 [lints]
 workspace = true

@@ -34,7 +34,7 @@ pub(crate) fn choose_file(
     plugin: &str,
     who: &str,
     prompt: u64,
-    save: bool,
+    (save, suggested): (bool, Option<&str>),
     title: &str,
     sink: EventSink,
 ) {
@@ -54,6 +54,9 @@ pub(crate) fn choose_file(
         sink(&plugin, event);
     };
     if save {
+        if let Some(n) = suggested {
+            dialog.set_initial_name(Some(n));
+        }
         dialog.save(Some(parent), None::<&gio::Cancellable>, answer);
     } else {
         dialog.open(Some(parent), None::<&gio::Cancellable>, answer);

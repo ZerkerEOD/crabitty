@@ -1707,9 +1707,23 @@ impl Host for HostRef<'_> {
     /// `GtkFileDialog` titled with the plugin's attribution
     /// (`plugin_dialogs::choose_file`).
     fn choose_plugin_file(&mut self, plugin: &str, prompt: u64, save: bool, title: &str) -> bool {
+        self.choose_plugin_file_named(plugin, prompt, save, title, None)
+    }
+
+    /// The same, the save dialog starting with the plugin's suggested
+    /// file name.
+    fn choose_plugin_file_named(
+        &mut self,
+        plugin: &str,
+        prompt: u64,
+        save: bool,
+        title: &str,
+        suggested: Option<&str>,
+    ) -> bool {
         let Some(app) = self.shell.app() else {
             return false;
         };
+        let suggested = suggested.map(str::to_owned);
         self.shell
             .record(|| format!("choose_plugin_file {plugin} save={save}"));
         let (window, plugin, title) = (
@@ -1720,7 +1734,15 @@ impl Host for HostRef<'_> {
         glib::idle_add_local_once(move || {
             let (who, _) = super::plugin_panel::who(&app, &plugin);
             let sink = app.plugin_sink();
-            super::plugin_dialogs::choose_file(&window, &plugin, &who, prompt, save, &title, sink);
+            super::plugin_dialogs::choose_file(
+                &window,
+                &plugin,
+                &who,
+                prompt,
+                (save, suggested.as_deref()),
+                &title,
+                sink,
+            );
         });
         true
     }

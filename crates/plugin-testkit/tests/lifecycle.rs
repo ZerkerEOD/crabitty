@@ -481,3 +481,60 @@ fn shutdown_deactivates() {
     kit.shutdown();
     assert!(kit.log().iter().any(|l| l.contains("DEACTIVATE")));
 }
+
+/// `onUri:<scheme>` (spec 4.2): the scheme is published for the link
+/// policy; a link activates the plugin; a component without the optional
+/// `links` export is activated and the link is noted in its log.
+#[test]
+fn uri_links_activate_and_a_missing_export_is_harmless() {
+    let m = manifest().replace(
+        "activation = [\"onCommand:echo\"]",
+        "activation = [\"onCommand:echo\", \"onUri:plugtest\", \"onUri:https\"]",
+    );
+    let mut kit = probe_with(m);
+    // Built-in schemes are never taken over.
+    assert_eq!(kit.contributions().uri_schemes, ["plugtest"]);
+    assert_eq!(kit.state(), Some(PluginState::Idle));
+    kit.core_event(hermitty_core::plugins::CoreEvent::UriOpened(
+        "plugtest://h/x".into(),
+    ));
+    kit.wait_for("activation", |k| k.state() == Some(PluginState::Active));
+    kit.wait_idle();
+    kit.wait_for("the note", |k| {
+        k.log()
+            .iter()
+            .any(|l| l.contains("does not export links.on-uri"))
+    });
+    // A scheme it did not register does nothing.
+    kit.take_requests();
+    kit.core_event(hermitty_core::plugins::CoreEvent::UriOpened(
+        "other://h/x".into(),
+    ));
+    kit.wait_idle();
+    assert!(
+        !kit.take_requests()
+            .iter()
+            .any(|r| matches!(r, PluginRequest::Problem { .. }))
+    );
+}
+
+/// A compile on a cache miss that takes longer than 300 ms shows
+/// "Starting <plugin>…" in the status area until it is done (spec 4.3).
+#[test]
+fn a_slow_compile_shows_the_starting_status() {
+    let mut kit = probe_with(manifest());
+    kit.fake.compiler.delay_ms.store(900, Ordering::SeqCst);
+    let starting = |k: &Testkit| {
+        k.contributions().status.iter().any(|s| {
+            s.item == "host:starting"
+                && s.text.starts_with("Starting ")
+                && s.text.ends_with('\u{2026}')
+        })
+    };
+    assert!(!starting(&kit));
+    kit.start_action("echo", None, Invocation::default());
+    kit.wait_for("the starting status", |k| starting(k));
+    kit.wait_idle();
+    kit.wait_for("the status to go", |k| !starting(k));
+    assert!(kit.last_result("echo").starts_with("arg=None"));
+}

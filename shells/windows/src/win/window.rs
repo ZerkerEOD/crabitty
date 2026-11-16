@@ -155,7 +155,7 @@ pub(crate) enum Deferred {
     PickFile(ClipboardToken),
     /// Ask for a file for a plugin (plugins spec 6.6): plugin, prompt
     /// id, save, title.
-    PluginFile(String, u64, bool, String),
+    PluginFile(String, u64, bool, String, Option<String>),
     /// Apply the taskbar progress.
     Progress,
 }
@@ -370,11 +370,24 @@ impl Host for WinHost<'_> {
 
     /// The common item dialog, titled with the plugin's attribution.
     fn choose_plugin_file(&mut self, plugin: &str, prompt: u64, save: bool, title: &str) -> bool {
+        self.choose_plugin_file_named(plugin, prompt, save, title, None)
+    }
+
+    /// The same, the save dialog starting with the suggested file name.
+    fn choose_plugin_file_named(
+        &mut self,
+        plugin: &str,
+        prompt: u64,
+        save: bool,
+        title: &str,
+        suggested: Option<&str>,
+    ) -> bool {
         self.deferred.push(Deferred::PluginFile(
             plugin.to_owned(),
             prompt,
             save,
             title.to_owned(),
+            suggested.map(str::to_owned),
         ));
         true
     }
@@ -1667,7 +1680,7 @@ impl Shell {
                 let path = sys::dialogs::pick_file(hwnd, "Import colour scheme");
                 Self::with_state(state, hwnd, &mut more, |t, h| t.file_picked(h, token, path));
             }
-            Deferred::PluginFile(plugin, prompt, save, title) => {
+            Deferred::PluginFile(plugin, prompt, save, title, suggested) => {
                 let who = state
                     .try_borrow()
                     .ok()
@@ -1679,7 +1692,8 @@ impl Shell {
                 } else {
                     format!("{who}: {title}")
                 };
-                let path = sys::dialogs::choose_path(hwnd, &full, save, None);
+                let name = suggested.filter(|_| save);
+                let path = sys::dialogs::choose_path(hwnd, &full, save, name.as_deref());
                 let event = match path {
                     Some(p) => hermitty_core::plugins::UiEvent::FileChosen(prompt, p),
                     None => hermitty_core::plugins::UiEvent::Cancelled(prompt),

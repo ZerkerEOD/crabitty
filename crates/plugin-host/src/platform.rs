@@ -23,6 +23,7 @@ pub struct PlatformFactory {
     layout: Arc<LayoutFn>,
     clipboard: Option<Arc<dyn ClipboardSource>>,
     compiler: Option<Arc<dyn Compiler>>,
+    secrets: Option<Arc<dyn crate::seams::SecretStore>>,
     /// The plugin tool (compiler and network helper); default: next to
     /// the executable.
     tool: Option<std::path::PathBuf>,
@@ -48,6 +49,7 @@ impl PlatformFactory {
             layout: Arc::new(Layout::platform),
             clipboard: None,
             compiler: None,
+            secrets: None,
             tool: None,
         }
     }
@@ -74,6 +76,13 @@ impl PlatformFactory {
         self
     }
 
+    /// The secret store (default: the platform keychain).
+    #[must_use]
+    pub fn with_secrets(mut self, secrets: Arc<dyn crate::seams::SecretStore>) -> Self {
+        self.secrets = Some(secrets);
+        self
+    }
+
     /// The AOT compiler (default: the plugin tool next to the executable).
     #[must_use]
     pub fn with_compiler(mut self, compiler: Arc<dyn Compiler>) -> Self {
@@ -95,6 +104,11 @@ impl PlatformFactory {
             CapabilityLog::new(layout.capability_log(), MAX_LOG_BYTES),
         );
         s.capability_log = Arc::new(LedgerLog(Arc::new(ledger)));
+        // `secrets` in the OS keychain (spec 6.8), reached lazily.
+        s.secrets = match &self.secrets {
+            Some(k) => k.clone(),
+            None => Arc::new(crate::seams::KeychainSecrets::platform()),
+        };
         // `net.fetch` exchanges run in the plugin tool: the GUI process
         // links no TLS (ADR 0127 amendment of 2026-11-16).
         let tool = self
@@ -103,6 +117,8 @@ impl PlatformFactory {
             .or_else(|| crate::seams::ToolCompiler::beside_current_exe().map(|c| c.tool));
         if let Some(tool) = tool {
             s.compiler = Arc::new(crate::seams::ToolCompiler { tool: tool.clone() });
+            // Service plugins: the sandbox launcher and askpass helper.
+            s.service.tool = Some(tool.clone());
             s.net = Arc::new(crate::net_helper::ToolNetTransport { tool });
         }
         if let Some(c) = &self.clipboard {
