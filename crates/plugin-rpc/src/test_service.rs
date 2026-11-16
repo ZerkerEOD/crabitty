@@ -376,9 +376,23 @@ pub fn main() -> ExitCode {
                         "ok".into()
                     }
                     "stop-answering" => {
-                        // Not pumping the channel: pings go unanswered.
+                        // A hung process: every thread stops, the client's
+                        // reader thread included, so pings go unanswered.
+                        #[cfg(target_os = "linux")]
+                        // SAFETY: raise takes a signal number only; SIGSTOP
+                        // stops this process until the host kills it.
+                        unsafe {
+                            libc::raise(libc::SIGSTOP);
+                        }
                         std::thread::sleep(std::time::Duration::from_secs(60));
                         "ok".into()
+                    }
+                    "busy" => {
+                        // A long handler that never touches the channel
+                        // (the client's reader thread answers the pings).
+                        let ms = arg.parse().unwrap_or(5000);
+                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                        "busy done".into()
                     }
                     "exit" => std::process::exit(3),
                     "pid" => format!("ok:{}", std::process::id()),

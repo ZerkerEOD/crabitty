@@ -1,16 +1,21 @@
 //! The plugin side of the channel: what a service plugin (and the Rust
-//! SDK's service runtime) uses. Single-threaded by design: the plugin
-//! waits for the next host call with [`PluginConn::next_incoming`], answers it with
-//! [`PluginConn::reply`], and may call the host from inside a handler with
-//! [`PluginConn::call`]; while it waits for a reply, pings are answered and
-//! host calls are queued.
+//! SDK's service runtime) uses. The plugin's own code is single-threaded:
+//! it waits for the next host call with [`PluginConn::next_incoming`],
+//! answers it with [`PluginConn::reply`], and may call the host from inside
+//! a handler with [`PluginConn::call`]; while it waits for a reply, host
+//! calls are queued. A reader thread started at the handshake reads every
+//! frame and answers pings itself (WIRE.md 3.2: "also while it is busy with
+//! a call"), so a handler that computes for longer than the ping deadline
+//! without touching the channel does not get the plugin killed.
 
 use std::collections::{HashSet, VecDeque};
+use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::{Arc, Mutex};
 
 use crate::call::{
     Assembled, Assembler, ChannelIds, Response, Side, frames, parse_request, request_payload,
 };
-use crate::conn::{ConnError, ConnReader, ConnWriter, OsHandle};
+use crate::conn::{ConnError, ConnReader, ConnWriter, OsHandle, Received};
 use crate::{Control, Frame, PROTOCOL_VERSION, ProtocolError, flags};
 
 /// What the host sent.
@@ -41,8 +46,9 @@ pub struct HelloInfo {
 /// A connected plugin.
 #[derive(Debug)]
 pub struct PluginConn {
-    reader: ConnReader,
-    writer: ConnWriter,
+    /// Frames from the reader thread (pings already answered there).
+    frames: Receiver<Result<Received, ConnError>>,
+    writer: Arc<Mutex<ConnWriter>>,
     ids: ChannelIds,
     asm: Assembler,
     pending: HashSet<u32>,
@@ -105,8 +111,10 @@ impl PluginConn {
             nonce,
         };
         writer.send(&control_frame(&ready))?;
+        let writer = Arc::new(Mutex::new(writer));
+        let frames = spawn_reader(reader, writer.clone())?;
         Ok(Self {
-            reader,
+            frames,
             writer,
             ids: ChannelIds::new(Side::Plugin),
             asm: Assembler::new(Side::Host),
@@ -136,9 +144,13 @@ impl PluginConn {
     /// Answers a host call.
     pub fn reply(&mut self, channel: u32, response: &Response) -> Result<(), ConnError> {
         for f in frames(channel, 0, &response.payload(), false) {
-            self.writer.send(&f)?;
+            self.send(&f)?;
         }
         Ok(())
+    }
+
+    fn send(&self, f: &Frame) -> Result<(), ConnError> {
+        self.writer.lock().map_err(|_| ConnError::Closed)?.send(f)
     }
 
     /// Calls a host function and waits for its response (and the
@@ -155,7 +167,7 @@ impl PluginConn {
                 "channel ids used up",
             )))?;
         for f in frames(ch, flags::OPEN, &request_payload(name, args), false) {
-            self.writer.send(&f)?;
+            self.send(&f)?;
         }
         self.pending.insert(ch);
         loop {
@@ -170,13 +182,13 @@ impl PluginConn {
     /// Reads one frame and acts on it; returns a completed reply.
     #[allow(clippy::type_complexity)]
     fn pump(&mut self) -> Result<Option<(u32, (Response, Option<OsHandle>))>, ConnError> {
-        let rx = self.reader.recv()?;
+        let rx = self.frames.recv().map_err(|_| ConnError::Closed)??;
         if rx.frame.channel == 0 {
             if rx.frame.flags != 0 {
                 return Err(ProtocolError::BadFlags(rx.frame.flags).into());
             }
             match Control::decode(&rx.frame.payload)? {
-                Control::Ping(v) => self.writer.send(&control_frame(&Control::Pong(v)))?,
+                Control::Ping(v) => self.send(&control_frame(&Control::Pong(v)))?,
                 Control::Shutdown => self.queue.push_back(Incoming::Shutdown),
                 Control::Cancel(ch) => self
                     .queue
@@ -218,6 +230,44 @@ impl PluginConn {
             }
         }
     }
+}
+
+/// Starts the thread that reads the channel: it answers pings at once
+/// and hands every other frame (and the first error, after which it ends)
+/// to the plugin's thread. The queue is bounded, so a plugin that stops
+/// taking frames stops the reading too (the host's own limits apply).
+fn spawn_reader(
+    mut reader: ConnReader,
+    writer: Arc<Mutex<ConnWriter>>,
+) -> Result<Receiver<Result<Received, ConnError>>, ConnError> {
+    let (tx, rx) = sync_channel(256);
+    std::thread::Builder::new()
+        .name("rpc-reader".into())
+        .spawn(move || {
+            loop {
+                let r = reader.recv();
+                if let Ok(got) = &r
+                    && got.frame.channel == 0
+                    && got.frame.flags == 0
+                    && let Ok(Control::Ping(v)) = Control::decode(&got.frame.payload)
+                {
+                    let sent = writer
+                        .lock()
+                        .map_err(|_| ConnError::Closed)
+                        .and_then(|mut w| w.send(&control_frame(&Control::Pong(v))));
+                    if let Err(e) = sent {
+                        let _ = tx.send(Err(e));
+                        return;
+                    }
+                    continue;
+                }
+                let end = r.is_err();
+                if tx.send(r).is_err() || end {
+                    return;
+                }
+            }
+        })?;
+    Ok(rx)
 }
 
 /// Adopts the inherited channel named by the environment without the

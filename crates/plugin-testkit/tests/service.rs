@@ -65,6 +65,7 @@ windows = "bin/svc.exe"
         ("fs-open", "required"),
         ("process", "required"),
         ("probe", "required"),
+        ("busy", "required"),
         ("exit", "none"),
         ("pid", "none"),
     ] {
@@ -262,10 +263,17 @@ fn service_plugin_end_to_end() {
         ),
         "err:PermissionDenied"
     );
-    // `process.spawn` of an allowed program with its argument rules.
+    // `process.spawn` of an allowed program with its argument rules; the
+    // checked path argument reaches the program with `~` expanded.
     assert_eq!(
         act(&mut kit, "process", Some("ssh-keygen|-l|-f|~/notes/a.txt")),
-        "ok:Some(0):keygen -l -f ~/notes/a.txt"
+        format!(
+            "ok:Some(0):keygen -l -f {}",
+            std::fs::canonicalize(root.join("home"))
+                .unwrap()
+                .join("notes/a.txt")
+                .display()
+        )
     );
     assert!(act(&mut kit, "process", Some("ssh-keygen|-D|/x.so")).starts_with("wit:invalid"));
     assert_eq!(
@@ -553,4 +561,28 @@ fn uri_links_reach_a_service() {
             .iter()
             .any(|l| l.contains("on-uri plugtest://web1/x"))
     });
+}
+
+/// A handler that runs for 5.5 s without touching the channel misses no
+/// ping (WIRE.md 3.2): the RPC client's reader thread answers them, so the
+/// host does not kill the service (pings every 5 s, 2 s deadline).
+#[test]
+fn a_long_handler_still_answers_pings() {
+    let mut kit = start(&[], &[]);
+    let pid = act(&mut kit, "pid", None);
+    let t = Instant::now();
+    kit.start_action("busy", Some("5500"), Invocation::default());
+    kit.wait_for("the busy handler's result", |k| {
+        k.log().iter().any(|l| l.contains("busy failed: busy done"))
+    });
+    assert!(t.elapsed() >= Duration::from_millis(5500));
+    assert_eq!(kit.state(), Some(PluginState::Active));
+    assert_eq!(act(&mut kit, "pid", None), pid, "the same process");
+    assert!(
+        !kit.log()
+            .iter()
+            .any(|l| l.contains("did not answer a ping")),
+        "{:#?}",
+        kit.log()
+    );
 }
