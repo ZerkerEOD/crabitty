@@ -1,0 +1,1 @@
+curl -u a:b https://x:y@h -H 'Authorization: Bearer t' GITHUB_TOKEN=x
