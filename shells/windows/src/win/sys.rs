@@ -880,3 +880,55 @@ impl Composition {
         unsafe { self.device.Commit() }
     }
 }
+
+/// Connects standard output and error to the console of the parent
+/// process (a release build uses the GUI subsystem and starts without a
+/// console; spec 10.2). Handles that are already valid (redirected to a
+/// file or pipe, or a console-subsystem build) are kept. Returns false if
+/// there is no parent console.
+pub(crate) fn attach_parent_console() -> bool {
+    use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE,
+        STD_OUTPUT_HANDLE, SetStdHandle,
+    };
+    let valid = |id: STD_HANDLE| {
+        // SAFETY: no pointers; returns the process's current handle.
+        unsafe { GetStdHandle(id) }.is_ok_and(|h| !h.is_invalid() && !h.0.is_null())
+    };
+    if valid(STD_OUTPUT_HANDLE) && valid(STD_ERROR_HANDLE) {
+        return true;
+    }
+    // SAFETY: no pointers; fails if there is no parent console or we
+    // already have one.
+    if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_err() {
+        return false;
+    }
+    let name = wide("CONOUT$");
+    // SAFETY: NUL-terminated name alive for the call; the handle is kept
+    // for the process lifetime as a standard handle.
+    let Ok(conout) = (unsafe {
+        CreateFileW(
+            PCWSTR(name.as_ptr()),
+            GENERIC_READ.0 | GENERIC_WRITE.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    }) else {
+        return false;
+    };
+    for id in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        if !valid(id) {
+            // SAFETY: a live console handle owned by the process. Rust's
+            // standard streams look the handle up on every write.
+            let _ = unsafe { SetStdHandle(id, conout) };
+        }
+    }
+    true
+}

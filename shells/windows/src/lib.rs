@@ -42,6 +42,21 @@ mod waker;
 #[cfg(windows)]
 mod win;
 
+/// Windows release builds use the GUI subsystem and have no console:
+/// `main` calls this before printing `--version` or `--help` so the text
+/// reaches the console the program was started from (spec section 10.2).
+/// Returns false where there is no such console. A no-op elsewhere.
+pub fn attach_parent_console() -> bool {
+    #[cfg(windows)]
+    {
+        win::sys::attach_parent_console()
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
 /// Runs the application until its window closes.
 pub fn run(options: LaunchOptions) -> ExitCode {
     #[cfg(windows)]

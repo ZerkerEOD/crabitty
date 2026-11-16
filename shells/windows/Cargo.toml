@@ -26,6 +26,8 @@ hermitty-text = { version = "0.0.0", path = "../../crates/text" }
 # - UI_Input_Ime: IMM32 composition strings and window placement.
 # - UI_Input_KeyboardAndMouse: key state, ToUnicodeEx, capture, TrackMouseEvent.
 # - UI_WindowsAndMessaging: window class, messages, timers, cursors, MessageBoxW.
+# - System_Console, Storage_FileSystem, Security: AttachConsole and CONOUT$
+#   for --version/--help in GUI-subsystem release builds.
 [target.'cfg(windows)'.dependencies]
 # `ExitStatus` in `Host::close` (core does not re-export it; see the report).
 hermitty-pty = { version = "0.0.0", path = "../../crates/pty" }
@@ -35,6 +37,9 @@ windows = { workspace = true, features = [
   "Win32_Graphics_DirectComposition",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Console",
   "Win32_System_DataExchange",
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
