@@ -16,6 +16,10 @@ hermitty-render = { version = "0.0.0", path = "../render" }
 hermitty-text = { version = "0.0.0", path = "../text" }
 hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
 postcard.workspace = true
+# Regular-expression search over untrusted terminal text (daily-driver spec
+# section 5.1): linear-time matching, compile size bounded by
+# `search::REGEX_SIZE_LIMIT`. MIT OR Apache-2.0.
+regex = "1.13.1"
 serde.workspace = true
 
 # The startup trace reads CLOCK_MONOTONIC, CLOCK_BOOTTIME and the clock tick
