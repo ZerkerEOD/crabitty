@@ -398,11 +398,26 @@ mod linux {
         enforced_abi: i32,
     }
 
-    fn existing(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathFd> {
+    /// Opened paths that exist, each with whether it is a directory (a
+    /// rule on a file may only carry file rights; anything else would make
+    /// the crate drop rights and report partial enforcement).
+    fn existing(paths: impl IntoIterator<Item = PathBuf>) -> Vec<(PathFd, bool)> {
         paths
             .into_iter()
-            .filter_map(|p| PathFd::new(&p).ok())
+            .filter_map(|p| {
+                let dir = std::fs::metadata(&p).ok()?.is_dir();
+                Some((PathFd::new(&p).ok()?, dir))
+            })
             .collect()
+    }
+
+    fn rule((fd, dir): (PathFd, bool), access: BitFlags<AccessFs>) -> PathBeneath<PathFd> {
+        let access = if dir {
+            access
+        } else {
+            access & AccessFs::from_file(ABI_TARGET)
+        };
+        PathBeneath::new(fd, access)
     }
 
     fn landlock(a: &Args, interp: Option<&Path>) -> Result<Report, landlock::RulesetError> {
@@ -418,32 +433,28 @@ mod linux {
             .scope(Scope::from_all(ABI_TARGET))?
             .create()?;
         for fd in existing(a.exec_dirs.iter().cloned()) {
-            ruleset = ruleset.add_rule(PathBeneath::new(fd, exec))?;
+            ruleset = ruleset.add_rule(rule(fd, exec))?;
         }
         let read_paths = SYSTEM_READ
             .iter()
             .map(PathBuf::from)
             .chain(a.read_dirs.iter().cloned());
         for fd in existing(read_paths) {
-            ruleset = ruleset.add_rule(PathBeneath::new(fd, read))?;
+            ruleset = ruleset.add_rule(rule(fd, read))?;
         }
         if let Some(i) = interp {
             // The kernel opens the interpreter for execution too; granting
             // execute on this one file rather than on a library directory
             // keeps every other program in those directories unexecutable.
             for fd in existing([i.to_path_buf()]) {
-                ruleset = ruleset
-                    .add_rule(PathBeneath::new(fd, AccessFs::Execute | AccessFs::ReadFile))?;
+                ruleset = ruleset.add_rule(rule(fd, AccessFs::Execute | AccessFs::ReadFile))?;
             }
         }
         for fd in existing([PathBuf::from("/dev/null")]) {
-            ruleset = ruleset.add_rule(PathBeneath::new(
-                fd,
-                AccessFs::ReadFile | AccessFs::WriteFile,
-            ))?;
+            ruleset = ruleset.add_rule(rule(fd, AccessFs::ReadFile | AccessFs::WriteFile))?;
         }
         for fd in existing(a.write_dirs.iter().cloned()) {
-            ruleset = ruleset.add_rule(PathBeneath::new(fd, write))?;
+            ruleset = ruleset.add_rule(rule(fd, write))?;
         }
         let status = ruleset.restrict_self()?;
         let (kernel_abi, effective) = match status.landlock {

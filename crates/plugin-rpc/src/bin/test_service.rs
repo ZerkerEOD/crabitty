@@ -242,7 +242,11 @@ fn main() -> ExitCode {
     if let Some(code) = misbehave(&me) {
         return code;
     }
-    let mut conn = match PluginConn::from_env(hermitty_brand::ENV_PREFIX, "", "rust-test/0") {
+    let mut conn = match PluginConn::from_env(
+        hermitty_brand::ENV_PREFIX,
+        hermitty_plugin_api::API_VERSION,
+        "rust-test/0",
+    ) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("test service: {e}");

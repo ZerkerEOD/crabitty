@@ -1402,6 +1402,7 @@ name = "hermitty-plugin-rpc"
 version = "0.0.0"
 dependencies = [
  "hermitty-brand",
+ "hermitty-plugin-api",
  "libc",
  "rustix",
 ]

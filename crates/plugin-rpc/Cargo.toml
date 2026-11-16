@@ -12,7 +12,7 @@ publish.workspace = true
 # Builds `plugin-rpc-test-service`, the native service the host's
 # end-to-end and sandbox tests launch (`just test` builds every binary with
 # all features). Never part of a release build.
-test-service = ["dep:libc", "dep:hermitty-brand"]
+test-service = ["dep:libc", "dep:hermitty-brand", "dep:hermitty-plugin-api"]
 
 [[bin]]
 name = "plugin-rpc-test-service"
@@ -29,8 +29,9 @@ doc = false
 rustix = { workspace = true, features = ["fs", "net", "std"] }
 
 [dependencies]
-# Test service only (the environment variable prefix).
+# Test service only (the environment variable prefix, the API version).
 hermitty-brand = { version = "0.0.0", path = "../brand", optional = true }
+hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api", optional = true }
 # Test service only: the raw `ptrace` probe of the sandbox tests. Already in
 # the lock file; MIT OR Apache-2.0.
 libc = { version = "0.2.191", optional = true }
