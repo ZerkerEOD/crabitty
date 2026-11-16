@@ -1,0 +1,79 @@
+//! Linux: the GTK host (daily-driver spec 10.1). The launcher `exec`s it
+//! with the launcher's own arguments (plus `--new-instance` first when
+//! the running instance could not be used), so the process id, and with
+//! it the startup trace's process-start `t0`, stay the same. Run by hand
+//! it behaves like the launcher without the instance client.
+//!
+//! Single instance: unless bypassed, the host binds the endpoint before
+//! the toolkit starts (spec 10.2). When another launch won the race to
+//! bind, this launch's request goes to that instance and the process
+//! exits. The listener then belongs to the shell, which starts serving it
+//! after the first frame ([`SHELL_SERVES_INSTANCE`]).
+
+#![forbid(unsafe_code)]
+
+#[cfg(target_os = "linux")]
+use std::process::ExitCode;
+
+/// Whether the GTK shell takes the bound listener and serves it. Until it
+/// does (work package G: open windows and tabs on request, after
+/// `TerminalWindow` and `core::instance` support several windows), this
+/// host does not bind at all: a bound endpoint that nobody serves would
+/// make every second launch wait for the hello timeout. Second launches
+/// then start their own process, as in Phase 2, after a failed connect
+/// (`ENOENT`, microseconds).
+#[cfg(target_os = "linux")]
+const SHELL_SERVES_INSTANCE: bool = false;
+
+#[cfg(target_os = "linux")]
+fn main() -> ExitCode {
+    use hermitty_core::{Invocation, launch, trace};
+    use hermitty_launch::ServerRole;
+
+    let start = std::time::Instant::now();
+    let invocation = match launch::parse_args(std::env::args_os().skip(1)) {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("{}: {e}\n{}", hermitty_brand::BINARY_NAME, launch::usage());
+            return ExitCode::from(2);
+        }
+    };
+    let options = match invocation {
+        Invocation::Version => {
+            println!("{}", hermitty_launch::version_line());
+            return ExitCode::SUCCESS;
+        }
+        Invocation::Help => {
+            print!("{}", launch::usage());
+            return ExitCode::SUCCESS;
+        }
+        Invocation::ImportTheme(t) => return hermitty_launch::import_theme(&t),
+        Invocation::Terminfo => return hermitty_launch::print_terminfo(),
+        Invocation::Run(options) => options,
+    };
+    if let Some(sink) = options.startup_trace.clone() {
+        trace::init(sink);
+        trace::mark_instant("main", start, &[]);
+    }
+    let mut _listener = None;
+    if SHELL_SERVES_INSTANCE && hermitty_launch::uses_instance(&options) {
+        match hermitty_launch::bind_instance(&options) {
+            ServerRole::Joined(code) => return code,
+            ServerRole::Listening(l) => _listener = Some(l),
+            ServerRole::Standalone => {}
+        }
+    }
+    let code = hermitty_shell_gtk::run(options);
+    trace::finish();
+    code
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() -> std::process::ExitCode {
+    eprintln!(
+        "{}: only used on Linux; run {}",
+        hermitty_brand::GUI_BINARY_NAME,
+        hermitty_brand::BINARY_NAME
+    );
+    std::process::ExitCode::FAILURE
+}

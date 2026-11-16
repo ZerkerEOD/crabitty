@@ -1065,9 +1065,11 @@ version = "0.0.0"
 dependencies = [
  "embed-resource",
  "hermitty-brand",
+ "hermitty-config",
  "hermitty-core",
- "hermitty-shell-gtk",
+ "hermitty-ipc",
  "hermitty-shell-windows",
+ "hermitty-theme",
 ]
 
 [[package]]
@@ -1102,6 +1104,16 @@ dependencies = [
  "rustix",
  "serde",
  "toml",
+]
+
+[[package]]
+name = "hermitty-gui"
+version = "0.0.0"
+dependencies = [
+ "hermitty",
+ "hermitty-brand",
+ "hermitty-core",
+ "hermitty-shell-gtk",
 ]
 
 [[package]]

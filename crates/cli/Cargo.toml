@@ -2,7 +2,7 @@
 # ADR 0119: the binary crate is named after the product; every library crate
 # carries the product prefix.
 name = "hermitty"
-description = "The executable: parses the command line and hands over to the platform shell."
+description = "The executable. Linux: the small launcher that hands a launch to the running instance or execs the GTK host (daily-driver spec 10.1). Windows: the one executable."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,16 +10,27 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# The launch logic is a library so the Linux GTK host (`crates/gui`) runs
+# the same steps (argument handling, the instance client, binding the
+# endpoint) without duplicating them.
+[lib]
+name = "hermitty_launch"
+path = "src/lib.rs"
+
 [[bin]]
 name = "hermitty"
 path = "src/main.rs"
 
+# Linux: no toolkit, GPU or font code is linked (spec 10.1). hermitty-core
+# is used for argument parsing, the startup cache and the startup trace
+# only; the linker drops the rest (fontique loads fontconfig with dlopen,
+# so nothing of it reaches `ldd`).
 [dependencies]
 hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-config = { version = "0.0.0", path = "../config" }
 hermitty-core = { version = "0.0.0", path = "../core" }
-
-[target.'cfg(target_os = "linux")'.dependencies]
-hermitty-shell-gtk = { version = "0.0.0", path = "../../shells/linux-gtk" }
+hermitty-ipc = { version = "0.0.0", path = "../ipc" }
+hermitty-theme = { version = "0.0.0", path = "../theme" }
 
 # build.rs embeds the Windows application manifest (PerMonitorV2, UTF-8 code
 # page, longPathAware, SegmentHeap, comctl32 v6, supportedOS; ADR 0110) with
@@ -31,6 +42,7 @@ hermitty-shell-gtk = { version = "0.0.0", path = "../../shells/linux-gtk" }
 embed-resource = "3.0.12"
 hermitty-brand = { version = "0.0.0", path = "../brand" }
 
+# Windows keeps one executable (spec 10.1): the shell is linked here.
 [target.'cfg(windows)'.dependencies]
 hermitty-shell-windows = { version = "0.0.0", path = "../../shells/windows" }
 
