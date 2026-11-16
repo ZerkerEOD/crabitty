@@ -481,3 +481,48 @@ fn dropping_the_searcher_stops_its_thread() {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+#[test]
+fn flood_with_wrapped_lines_during_the_scan() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // Wide rows (small batches) holding lines of three rows each, so lines
+    // straddle batch boundaries and are buffered across locks, while a
+    // writer of short lines evicts rows under the backward scan.
+    let t = term(4096, 4, 600);
+    let long = format!("needle{}\r\n", "x".repeat(4096 * 2 + 100));
+    for _ in 0..200 {
+        write(&t, &long);
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = {
+        let t = Arc::clone(&t);
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let mut i = 0u64;
+            while !stop.load(Ordering::Relaxed) {
+                let line = if i % 50 == 0 {
+                    "short needle\r\n"
+                } else {
+                    "short\r\n"
+                };
+                write(&t, line);
+                i += 1;
+            }
+        })
+    };
+    let mut s = Searcher::start(Arc::clone(&t), q("needle"), 1_000_000, Arc::new(NoWake)).unwrap();
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_millis(400) {
+        s.refresh();
+        s.poll();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    stop.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+    s.refresh();
+    settle(&mut s);
+    let g = t.lock().unwrap();
+    let reference = find_all(&g, &q("needle"), 1_000_000).unwrap();
+    assert_eq!(s.matches().len(), reference.len());
+    assert_eq!(s.matches(), reference.as_slice());
+}

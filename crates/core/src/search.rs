@@ -737,6 +737,38 @@ struct Worker {
 }
 
 impl Worker {
+    fn new(
+        term: Arc<Mutex<Terminal>>,
+        m: Matcher,
+        max: usize,
+        shared: Arc<Shared>,
+        waker: Arc<dyn crate::Waker>,
+    ) -> Self {
+        Self {
+            term,
+            m,
+            max,
+            shared,
+            waker,
+            s: Scratch::default(),
+            pool: Pool::default(),
+            rows: Vec::new(),
+            key: None,
+            last_active: 0,
+            last_oldest: 0,
+            fwd: Forward::default(),
+            next: 0,
+            back: Backward::default(),
+            cursor: 0,
+            back_done: false,
+            capped: false,
+            finals: 0,
+            live: 0,
+            hold: LockStats::default(),
+            last_wake: None,
+        }
+    }
+
     /// Runs `f` under the terminal lock and records how long it held it.
     fn locked<R>(&mut self, f: impl FnOnce(&Terminal, &mut Vec<RowText>, &mut Pool) -> R) -> R {
         let term = Arc::clone(&self.term);
@@ -1168,29 +1200,7 @@ impl Searcher {
         let m = query.matcher()?;
         let max = max_matches.max(1);
         let shared = Arc::new(Shared::default());
-        let worker = Worker {
-            term: terminal,
-            m,
-            max: max as usize,
-            shared: Arc::clone(&shared),
-            waker,
-            s: Scratch::default(),
-            pool: Pool::default(),
-            rows: Vec::new(),
-            key: None,
-            last_active: 0,
-            last_oldest: 0,
-            fwd: Forward::default(),
-            next: 0,
-            back: Backward::default(),
-            cursor: 0,
-            back_done: false,
-            capped: false,
-            finals: 0,
-            live: 0,
-            hold: LockStats::default(),
-            last_wake: None,
-        };
+        let worker = Worker::new(terminal, m, max as usize, Arc::clone(&shared), waker);
         std::thread::Builder::new()
             .name("search".into())
             .spawn(move || worker.run())
@@ -1734,5 +1744,69 @@ impl SearchBar {
             m,
         );
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hermitty_vt_core::{Config, Limits};
+
+    struct NoWake;
+    impl crate::Waker for NoWake {
+        fn wake(&self) {}
+    }
+
+    /// A line copied in one batch and finished in the next, after its rows
+    /// were evicted, must not produce matches (found by the flood
+    /// benchmark; deterministic here by driving the worker by hand).
+    #[test]
+    fn lines_finished_after_eviction_are_dropped() {
+        // 4096 columns: 32 rows per batch. The lowest row of a batch is
+        // buffered: its line is known to be complete only when the row
+        // below is read.
+        let t = Arc::new(Mutex::new(Terminal::new(Config {
+            size: Size::new(4096, 2),
+            limits: Limits {
+                scrollback_rows: 200,
+                ..Limits::default()
+            },
+            ..Config::default()
+        })));
+        for _ in 0..300 {
+            lock(&t).advance(b"needle\r\n");
+        }
+        let q = Query {
+            text: "needle".into(),
+            case: SearchCase::Smart,
+            regex: false,
+        };
+        let shared = Arc::new(Shared::default());
+        let mut w = Worker::new(
+            Arc::clone(&t),
+            q.matcher().unwrap(),
+            1_000_000,
+            shared,
+            Arc::new(NoWake),
+        );
+        let _ = w.init();
+        assert!(w.pass().is_ok());
+        assert!(w.back_batch().is_ok());
+        assert!(!w.back.buf.is_empty(), "a line is buffered across batches");
+        // Evict everything below and including the buffered rows.
+        for _ in 0..300 {
+            lock(&t).advance(b"short\r\n");
+        }
+        let oldest = lock(&t).grid().oldest_row_id().0;
+        assert!(w.back.buf.iter().all(|r| r.id < oldest));
+        let Ok(ops) = w.back_batch() else {
+            panic!("no restart expected");
+        };
+        for op in ops {
+            if let Op::Older(v) = op {
+                assert!(v.iter().all(|m| m.start.row.0 >= oldest), "{v:?}");
+            }
+        }
+        assert!(w.back_done);
     }
 }
