@@ -1,17 +1,17 @@
-//! Rust SDK for component plugins (`docs/specs/plugins.md` section 11).
+//! Rust SDK for component plugins (`docs/specs/plugins.md` section 11;
+//! author documentation in `docs/plugins/`).
 //!
 //! ```ignore
-//! use hermitty_plugin_sdk::{Plugin, host::{log, ui}, types::LogLevel};
+//! use hermitty_plugin_sdk::{ActionContext, Plugin, ui};
 //!
 //! struct Hello;
 //!
 //! impl Plugin for Hello {
-//!     fn run_action(id: String, argument: Option<String>, _: hermitty_plugin_sdk::ActionContext)
+//!     fn run_action(id: String, argument: Option<String>, _: ActionContext)
 //!         -> Result<(), String>
 //!     {
 //!         let who = argument.unwrap_or_else(|| "world".into());
-//!         ui::notify("Hello", &format!("Hello, {who}!"), ui::Urgency::Normal)
-//!             .map_err(|e| format!("{e:?}"))
+//!         ui::notify("Hello", &format!("Hello, {who}!")).map_err(|e| e.to_string())
 //!     }
 //! }
 //!
@@ -21,14 +21,25 @@
 //! Build with `cargo build --release --target wasm32-wasip2`; the result is
 //! a WebAssembly component. Every export has a default in [`Plugin`], so a
 //! plugin implements only what it uses. Plugins never start threads or
-//! timers of their own: use `host::timers` (ADR 0103).
+//! timers of their own: use [`timers`] (ADR 0103).
+//!
+//! One module per host interface ([`ui`], [`terminal`], [`events`],
+//! [`storage`], [`settings`], [`secrets`], [`net`], [`clipboard`],
+//! [`timers`], [`log`], [`files`], [`palette`], [`profiles`]); each
+//! function's documentation names the capability it needs, and a call
+//! without it returns [`Error::Denied`]. The raw generated bindings stay
+//! available under [`host`] and [`bindings`].
+//!
+//! Tests: build the component, then drive it from `cargo test` with
+//! `hermitty-plugin-testkit` (the real host with fake panes and UI;
+//! `docs/plugins/testing.md`).
 //!
 //! The crate also compiles for the build machine's own target, so `cargo
 //! check`, `clippy` and unit tests of pure logic work there; calling a
 //! host function outside WebAssembly panics.
 
 /// Generated bindings (`wit-bindgen`), for paths the SDK does not
-/// re-export.
+/// re-export. Regenerated from `crates/plugin-api/wit` on every build.
 ///
 /// The generated code contains `unsafe` blocks for the canonical ABI
 /// (lifting and lowering values across the component boundary, the export
@@ -47,10 +58,23 @@ pub mod bindings {
     });
 }
 
+mod error;
+pub mod events;
+pub mod profiles;
+pub mod settings;
+mod small;
+pub mod storage;
+pub mod terminal;
+pub mod ui;
+
+pub use error::{Error, Result};
+pub use small::{clipboard, files, log, net, palette, secrets, timers};
+
 use bindings::exports::hermitty::plugin::guest as g;
 
-/// Host interfaces a plugin calls (each function's doc comment names the
-/// capability it needs).
+/// The generated host interfaces as wit-bindgen produced them (each
+/// function's doc comment names the capability it needs). The modules at
+/// the crate root wrap these with the SDK's [`Error`] and builders.
 pub mod host {
     pub use crate::bindings::hermitty::plugin::{
         clipboard, events, files, log, net, palette, profiles, secrets, settings, storage,
@@ -64,7 +88,8 @@ pub use g::{ActionContext, Activation, Event, UiEvent};
 
 /// A plugin. Implement the functions you need; the rest do nothing.
 pub trait Plugin {
-    /// First call of an instance. Subscribe to events and set up here.
+    /// First call of an instance. Subscribe to events and set up here. An
+    /// error deactivates the plugin and is shown on its page.
     fn activate(info: Activation) -> Result<(), String> {
         let _ = info;
         Ok(())
@@ -72,7 +97,8 @@ pub trait Plugin {
     /// Last call of an instance (not guaranteed: a crashed or killed
     /// plugin gets none).
     fn deactivate() {}
-    /// One of the manifest's actions ran.
+    /// One of the manifest's actions ran (`id` is the action's name, without
+    /// the plugin id). An error is shown to the user as a banner.
     fn run_action(
         id: String,
         argument: Option<String>,
@@ -81,7 +107,7 @@ pub trait Plugin {
         let _ = (argument, context);
         Err(format!("action {id} is not implemented"))
     }
-    /// Subscribed events.
+    /// Subscribed events, oldest first.
     fn on_events(batch: Vec<Event>) {
         let _ = batch;
     }
@@ -124,6 +150,14 @@ impl<T: Plugin> g::Guest for T {
     }
     fn save_state() -> Option<Vec<u8>> {
         T::save_state()
+    }
+}
+
+impl Activation {
+    /// Whether a capability (a manifest string such as `ui.notify`) is
+    /// granted for this activation.
+    pub fn has(&self, capability: &str) -> bool {
+        self.granted.iter().any(|g| g == capability)
     }
 }
 
