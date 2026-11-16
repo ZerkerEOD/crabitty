@@ -45,7 +45,8 @@ Start with a component plugin unless you need what only a service plugin can do.
 4. `activate` is called once per instance, then the call that activated it (for example
    `run-action`). Every call is synchronous and bounded (1 s by default); a plugin never runs on the
    UI thread, never starts threads of its own, and uses host timers instead.
-5. After 10 minutes without calls, subscriptions, timers, prompts or panels, the instance is
+5. After 10 minutes without calls, subscriptions, timers, prompts or panels (so an event
+   subscription keeps it loaded, and a status item it set stays while it is loaded), the instance is
    unloaded; the next event loads it again. A plugin that traps or times out is stopped and shown
    with a banner; after 3 failures in 5 minutes it stays off for the session.
 

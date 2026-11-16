@@ -12,7 +12,8 @@ interface terminal {
         window: window-id,
         /// The tab title as shown (program-supplied text: untrusted).
         title: string,
-        /// OSC 7 working directory as reported (untrusted), if any.
+        /// The working directory the program reported with OSC 7, as a decoded
+        /// path (the URL's host part dropped; untrusted), if any.
         cwd: option<string>,
         /// Basename of the foreground process executable, if the platform tells.
         foreground: option<string>,

@@ -166,6 +166,23 @@ fn greet() {
 The first activation of a Go component compiles it (about 1.5 s optimised, 20 s in a debug build
 of the test kit); `cargo test --release` keeps test runs short.
 
+`build_go_component` and `build_rust_component` build each project once per test process, one
+build at a time, so calling them from every `#[test]` (which `cargo test` runs in parallel) is
+fine. A minimal `kit-test/Cargo.toml`:
+
+```toml
+[package]
+name = "my-plugin-kit-test"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dev-dependencies]
+hermitty-plugin-testkit = { path = "/path/to/checkout/crates/plugin-testkit" }
+
+[workspace]
+```
+
 ## By hand
 
 `hermitty +plugin dev DIR` with `plugins.developer_mode = true` loads the plugin into a running

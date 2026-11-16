@@ -25,7 +25,8 @@ type PaneInfo struct {
 	Window uint64
 	// The tab title as shown (program-supplied text: untrusted).
 	Title string
-	// OSC 7 working directory as reported (untrusted), if any.
+	// The working directory the program reported with OSC 7, as a decoded
+	// path (the URL's host part dropped; untrusted), if any.
 	Cwd witTypes.Option[string]
 	// Basename of the foreground process executable, if the platform tells.
 	Foreground witTypes.Option[string]

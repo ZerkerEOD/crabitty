@@ -94,6 +94,7 @@ component` is `plugin.wasm`.
 | `OnTimer func(id uint64)` | a timer fired | nothing |
 | `OnUI func(ui.Event)` | a prompt was answered or a panel used (`ui.Confirmed`, `ui.TextEntered`, `ui.Picked`, `ui.Cancelled`, `ui.ButtonPressed`, `ui.RowActivated`, `ui.FormSubmitted`, `ui.PanelClosed`, `ui.FileChosen`) | nothing |
 | `SaveState func() []byte` | developer mode, before a reload | nothing kept |
+| `OnURI func(uri string) error` | a link with one of the manifest's `onUri:<scheme>` schemes was opened (untrusted text) | the link is refused with an error |
 
 A returned `error` from `Activate` or an action is shown to the user as a banner naming the plugin.
 Call `plugin.Register` once, from `init`.
