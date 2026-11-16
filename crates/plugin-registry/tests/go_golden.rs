@@ -1,5 +1,5 @@
 //! Format agreement with the Go registry service (plugins spec 10.3, 10.4):
-//! the service's golden tree (`hermitty-services`,
+//! the service's golden tree (the `<dir>-services` repository,
 //! `internal/registry/testdata/golden/`, in the sibling checkout) must be
 //! a tree this client accepts: the index verifies with the tree's registry
 //! key and trusted comment, parses under the client's strict rules, and
@@ -20,15 +20,22 @@ use std::path::PathBuf;
 use hermitty_plugin_api::{Manifest, PluginId};
 use hermitty_plugin_registry::RegistryIndex;
 
+/// The sibling repository's directory name.
+fn services() -> String {
+    format!("{}-services", hermitty_brand::DIR_NAME)
+}
+
 fn golden() -> Option<PathBuf> {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../hermitty-services/internal/registry/testdata/golden");
+        .join("../../..")
+        .join(services())
+        .join("internal/registry/testdata/golden");
     // The checkout this worktree belongs to keeps the sibling one level
     // further up when the worktree is nested; try both.
     let alt = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .find_map(|a| {
-            let c = a.join("hermitty-services/internal/registry/testdata/golden");
+            let c = a.join(services()).join("internal/registry/testdata/golden");
             c.is_dir().then_some(c)
         });
     if p.is_dir() {
@@ -37,7 +44,8 @@ fn golden() -> Option<PathBuf> {
         Some(a)
     } else {
         eprintln!(
-            "SKIPPED: the Go registry service checkout (../hermitty-services) is not present"
+            "SKIPPED: the Go registry service checkout (../{}) is not present",
+            services()
         );
         None
     }

@@ -1,4 +1,4 @@
-//! One directory layout (plugins spec 7.6): a plugin the `hermitty-plugin`
+//! One directory layout (plugins spec 7.6): a plugin the plugin tool
 //! tool installs is found, with its grants, by the plugin host the GUI
 //! creates (`platform::PlatformFactory`, the factory the GUI binary and the
 //! Windows shell install), when both resolve their directories from the

@@ -1,6 +1,6 @@
 //! Phase 4 end to end (`docs/specs/plugins.md` 4.1, 4.8, 14.7): the real
 //! plugin host, created by the GUI's factory after the first frame, over a
-//! store the test filled with the `hermitty-plugin` tool (the SDK template
+//! store the test filled with the plugin tool (the SDK template
 //! plugin). The scenario waits for the plugin's palette entry, runs the
 //! action (activating the plugin), waits for its notification to pass the
 //! core's policy, disables the plugin with `<launcher> +plugin disable`

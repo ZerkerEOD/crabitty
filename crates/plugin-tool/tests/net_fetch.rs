@@ -1,5 +1,5 @@
 //! `net.fetch` out of the GUI process (ADR 0127 amendment of 2026-11-16):
-//! the broker's checks in the host, one exchange per `hermitty-plugin
+//! the broker's checks in the host, one exchange per `<plugin tool>
 //! net-fetch` child, against a plain HTTP server this test starts on
 //! 127.0.0.1 (an ephemeral port; plain HTTP is allowed to loopback only).
 //! No other host is contacted.

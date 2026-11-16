@@ -2,7 +2,7 @@
 //! fetches out of the GUI process"): the GUI links no TLS stack; the
 //! broker ([`crate::net`]) checks the URL, the patterns, the addresses and
 //! every redirect as before, and hands each single exchange to
-//! `hermitty-plugin net-fetch`, a short-lived child that performs it with
+//! `<plugin tool> net-fetch`, a short-lived child that performs it with
 //! the registry's HTTPS transport (platform TLS and roots), connecting only
 //! to the addresses the broker pinned.
 //!
