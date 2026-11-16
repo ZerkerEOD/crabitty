@@ -49,7 +49,11 @@ fn ty(r: &Resolve, t: &Type) -> String {
                 },
                 TypeDefKind::Tuple(x) => format!(
                     "tuple<{}>",
-                    x.types.iter().map(|t| ty(r, t)).collect::<Vec<_>>().join(", ")
+                    x.types
+                        .iter()
+                        .map(|t| ty(r, t))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ),
                 TypeDefKind::Type(t) => ty(r, t),
                 other => format!("{other:?}"),
@@ -118,7 +122,10 @@ fn page(r: &Resolve, ns: &str, name: &str, id: wit_parser::InterfaceId, version:
     );
     let _ = writeln!(out, "WIT interface `{ns}:plugin/{name}@{version}`.\n");
     let _ = writeln!(out, "{}\n", doc(&i.docs));
-    let _ = writeln!(out, "| SDK | Where |\n|---|---|\n| Rust | {rust} |\n| Go | {go} |\n");
+    let _ = writeln!(
+        out,
+        "| SDK | Where |\n|---|---|\n| Rust | {rust} |\n| Go | {go} |\n"
+    );
     if !i.types.is_empty() {
         let _ = writeln!(out, "## Types\n");
     }

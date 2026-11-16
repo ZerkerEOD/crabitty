@@ -27,7 +27,7 @@ pub mod prelude {
     pub use hermitty_core::events::CommandRecord;
     pub use hermitty_core::layout::{PaneId, TabId, WindowId};
     pub use hermitty_core::plugins::{
-        CoreEvent, Invocation, PanelContent, PanelModel, PaneSnapshot, PluginRequest, PluginState,
+        CoreEvent, Invocation, PaneSnapshot, PanelContent, PanelModel, PluginRequest, PluginState,
         StatusSegment, UiEvent,
     };
     pub use hermitty_plugin_api::TrustLevel;

@@ -72,7 +72,10 @@ fn warm_palette_cache() {
     host.ui_idle();
     let end = std::time::Instant::now() + Duration::from_secs(30);
     while ids.iter().any(|id| host.state(id).is_none()) {
-        assert!(std::time::Instant::now() < end, "the host did not publish the plugins");
+        assert!(
+            std::time::Instant::now() < end,
+            "the host did not publish the plugins"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     for id in &ids {
