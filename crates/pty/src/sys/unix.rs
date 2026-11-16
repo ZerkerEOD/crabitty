@@ -424,6 +424,7 @@ fn reset_signals() -> io::Result<()> {
         unsafe {
             let mut current: libc::sigaction = std::mem::zeroed();
             if libc::sigaction(signal, std::ptr::null(), &mut current) != 0 {
+                reset_reserved_signal(signal);
                 continue;
             }
             if current.sa_sigaction == libc::SIG_IGN {
@@ -436,6 +437,60 @@ fn reset_signals() -> io::Result<()> {
     }
     Ok(())
 }
+
+/// glibc reserves the first real-time signals for itself (32 and 33:
+/// thread cancellation and set*id broadcast) and its `sigaction` refuses
+/// them with EINVAL, but an ignored disposition of them is still inherited
+/// across `exec`. Observed: on an Ubuntu 6.8 kernel with Arch's glibc the
+/// test process itself had signal 32 ignored (`SigIgn` 0x80001000, while
+/// its parent cargo had only SIGPIPE), and every child then started with
+/// it ignored. Resets such a signal to the default with the raw system
+/// call. Only `exec` follows, which resets caught signals anyway, so the
+/// default is what the program would have started with.
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+fn reset_reserved_signal(signal: libc::c_int) {
+    if !(32..=64).contains(&signal) {
+        return;
+    }
+    /// The kernel's `struct sigaction` on x86_64 and aarch64 (handler,
+    /// flags, restorer, 64-bit mask), not the C library's.
+    #[repr(C)]
+    struct KernelSigaction {
+        handler: usize,
+        flags: libc::c_ulong,
+        restorer: usize,
+        mask: u64,
+    }
+    let default = KernelSigaction {
+        handler: libc::SIG_DFL,
+        flags: 0,
+        restorer: 0,
+        mask: 0,
+    };
+    // SAFETY: `rt_sigaction` is a system call (async-signal-safe); the new
+    // action is a valid kernel `struct sigaction` for these architectures
+    // owned by this frame; the old action is not requested (null); the
+    // size argument is the kernel's 8-byte signal set. Errors (a number
+    // the kernel does not know) are ignored, as for the other signals.
+    unsafe {
+        libc::syscall(
+            libc::SYS_rt_sigaction,
+            libc::c_long::from(signal),
+            &raw const default,
+            std::ptr::null_mut::<KernelSigaction>(),
+            8usize,
+        );
+    }
+}
+
+#[cfg(not(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+)))]
+fn reset_reserved_signal(_signal: libc::c_int) {}
 
 /// Sets close-on-exec on every descriptor above 2, so the program inherits
 /// only its stdio. Marking rather than closing keeps std's own
