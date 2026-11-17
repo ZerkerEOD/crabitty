@@ -503,6 +503,9 @@ fn trial_decryption_is_bounded_to_128_keys() {
     )
     .unwrap();
     assert_eq!(rx.receive(&push_id, &e1, T0), None);
+    // An older epoch arriving late does not push out the newer previous one.
+    rx.set_key(KeyId([0; 16]), 1, &notify(0, 1)).unwrap();
+    assert_eq!(rx.receive(&push_id, &e1, T0), None);
     assert_eq!(rx.receive(&push_id, &e2, T0).unwrap().epoch, 2);
     assert!(rx.remove(&KeyId([0; 16])));
     assert_eq!(rx.key_count(), MAX_TRIAL_KEYS - 2);

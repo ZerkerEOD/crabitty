@@ -426,7 +426,8 @@ impl PushReceiver {
     /// Records `daemon`'s `K_notify` of `epoch` (10.2). A newer epoch
     /// makes the current one the previous one; the same epoch replaces
     /// its key; an epoch older than the current one replaces the previous
-    /// one. Refused for a new daemon when [`MAX_DAEMONS`] are held.
+    /// one unless that is newer still. Refused for a new daemon when
+    /// [`MAX_DAEMONS`] are held.
     pub fn set_key(
         &mut self,
         daemon: KeyId,
@@ -441,7 +442,13 @@ impl PushReceiver {
                     d.previous = Some(old);
                 }
                 std::cmp::Ordering::Equal => d.current = (epoch, k),
-                std::cmp::Ordering::Less => d.previous = Some((epoch, k)),
+                std::cmp::Ordering::Less => {
+                    // Only a newer (or the same) previous epoch replaces the
+                    // one held; an older one is ignored.
+                    if d.previous.as_ref().is_none_or(|(e, _)| epoch >= *e) {
+                        d.previous = Some((epoch, k));
+                    }
+                }
             }
             return Ok(());
         }
