@@ -1678,10 +1678,11 @@ dependencies = [
 name = "hermitty-grant"
 version = "0.0.0"
 dependencies = [
- "base64 0.22.1",
+ "aws-lc-rs",
  "hermitty-brand",
  "hermitty-crypto",
  "hermitty-relay-client",
+ "rustix",
  "serde",
  "serde_json",
 ]

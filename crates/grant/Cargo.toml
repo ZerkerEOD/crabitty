@@ -11,11 +11,21 @@ publish.workspace = true
 [dependencies]
 hermitty-brand = { version = "0.0.0", path = "../brand" }
 hermitty-crypto = { version = "0.0.0", path = "../crypto" }
-# `Exchange`, the request seam the grant client uses (spec 9.6).
+# `Exchange`, the request seam the grant client uses (spec 9.6), and the
+# Phase 5 strict encodings (base64url, hex, JSON shape) the grant format
+# shares with the relay protocol.
 hermitty-relay-client = { version = "0.0.0", path = "../relay-client" }
-base64.workspace = true
+# Ed25519 signing for the in-process fake grant service and the fixtures
+# (`testing`); verification goes through hermitty-crypto. The same
+# provider hermitty-crypto links (ADR 0113: one provider).
+aws-lc-rs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+# The install id file is opened without following links (the Phase 5 file
+# discipline).
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "process", "std"] }
 
 [lints]
 workspace = true
