@@ -1,0 +1,53 @@
+{
+  "about": "Broker tickets (supporter-services spec 8.4), shared with the Go broker. Signed once by a throw-away daemon key whose private half was discarded; valid means: parses and the signature verifies with daemon_key (expiry is not checked here).",
+  "cases": [
+    {
+      "name": "single-use, 10 minutes (pairing)",
+      "daemon_key": "BN1y739vEaOUcuDb5Ga6Si-KEUhR3QJVNs3IllkyMua86uankWLknxRnOjnw0UxyuLHu47rbf-bLRAoUChtW5zc",
+      "ticket": "AQERERERERERERERERERERERGoo5mOpsMzha3JM6K3944wAAAZqM5-jAmnlmkuRjtusUexg7tmvmxPshYjScSLr8lINvPFmBsStoJRApst1vVjEaCo8r4QCagHsezF9FlJwesN6-YRBqfg",
+      "valid": true
+    },
+    {
+      "name": "multi-use, 24 hours",
+      "daemon_key": "BN1y739vEaOUcuDb5Ga6Si-KEUhR3QJVNs3IllkyMua86uankWLknxRnOjnw0UxyuLHu47rbf-bLRAoUChtW5zc",
+      "ticket": "AQAiIiIiIiIiIiIiIiIiIiIis3sZQXhNasHhjfeSwARnYwAAAZqSBR0AfybZjaYlccV5mcAvkrYwPLbU1CpQAmiYuSRRZdaim3urU-3KT56Ll1fzMssB8vrQFWOrGnw_NQ0wiQSr-206Lg",
+      "valid": true
+    },
+    {
+      "name": "another daemon's key",
+      "daemon_key": "BOc6_9NIki5jKWyOMz0klocj0Iy0pQDfNnpXW9L19OHshStlftlsLJerebCIZyU4RqvmL-Fy9_FrbsCxZHq4K-A",
+      "ticket": "AQERERERERERERERERERERERGoo5mOpsMzha3JM6K3944wAAAZqM5-jAmnlmkuRjtusUexg7tmvmxPshYjScSLr8lINvPFmBsStoJRApst1vVjEaCo8r4QCagHsezF9FlJwesN6-YRBqfg",
+      "valid": false
+    },
+    {
+      "name": "signature bit flipped",
+      "daemon_key": "BN1y739vEaOUcuDb5Ga6Si-KEUhR3QJVNs3IllkyMua86uankWLknxRnOjnw0UxyuLHu47rbf-bLRAoUChtW5zc",
+      "ticket": "AQERERERERERERERERERERERGoo5mOpsMzha3JM6K3944wAAAZqM5-jAmnlmkuRjtusUexg7tmvmxPshYjScSLr8lINvPFmBsStoJRApst1vVjEaCo8r4QCagHsezF9FlJwesN6-YRBqfw",
+      "valid": false
+    },
+    {
+      "name": "routing id bit flipped",
+      "daemon_key": "BN1y739vEaOUcuDb5Ga6Si-KEUhR3QJVNs3IllkyMua86uankWLknxRnOjnw0UxyuLHu47rbf-bLRAoUChtW5zc",
+      "ticket": "AQCiIiIiIiIiIiIiIiIiIiIis3sZQXhNasHhjfeSwARnYwAAAZqSBR0AfybZjaYlccV5mcAvkrYwPLbU1CpQAmiYuSRRZdaim3urU-3KT56Ll1fzMssB8vrQFWOrGnw_NQ0wiQSr-206Lg",
+      "valid": false
+    },
+    {
+      "name": "unknown version",
+      "daemon_key": "BN1y739vEaOUcuDb5Ga6Si-KEUhR3QJVNs3IllkyMua86uankWLknxRnOjnw0UxyuLHu47rbf-bLRAoUChtW5zc",
+      "ticket": "AgERERERERERERERERERERERGoo5mOpsMzha3JM6K3944wAAAZqM5-jAmnlmkuRjtusUexg7tmvmxPshYjScSLr8lINvPFmBsStoJRApst1vVjEaCo8r4QCagHsezF9FlJwesN6-YRBqfg",
+      "valid": false
+    },
+    {
+      "name": "unknown flag",
+      "daemon_key": "BN1y739vEaOUcuDb5Ga6Si-KEUhR3QJVNs3IllkyMua86uankWLknxRnOjnw0UxyuLHu47rbf-bLRAoUChtW5zc",
+      "ticket": "AQMRERERERERERERERERERERGoo5mOpsMzha3JM6K3944wAAAZqM5-jAmnlmkuRjtusUexg7tmvmxPshYjScSLr8lINvPFmBsStoJRApst1vVjEaCo8r4QCagHsezF9FlJwesN6-YRBqfg",
+      "valid": false
+    },
+    {
+      "name": "truncated",
+      "daemon_key": "BN1y739vEaOUcuDb5Ga6Si-KEUhR3QJVNs3IllkyMua86uankWLknxRnOjnw0UxyuLHu47rbf-bLRAoUChtW5zc",
+      "ticket": "AQERERERERERERERERERERERGoo5mOpsMzha3JM6K3944wAAAZqM5-jAmnlmkuRjtusUexg7tmvmxPshYjScSLr8lINvPFmBsStoJRApst1vVjEaCo8r4QCagHsezF9FlJwesN6-YRBq",
+      "valid": false
+    }
+  ]
+}

@@ -32,14 +32,17 @@ if grep -E '^(gtk4|gtk4-sys|gio|gio-sys|glib|wgpu|wgpu-core|wgpu-hal)$' <<<"$dae
 fi
 # aws-lc-rs: the Phase 5 crates and the Phase 6 crates that use
 # hermitty-crypto; never the QR encoder. In the workspace graph Cargo
-# unifies rustls's features, so notify-email's rustls (ring) shows an
-# aws-lc-rs edge it does not have on its own: its own graph is checked
-# instead.
-users=$(cargo tree --workspace -i aws-lc-rs -e normal --prefix none --format '{p}' --target all \
-    | awk '{print $1}' | grep '^hermitty-' | grep -v -x hermitty-plugin-notify-email | sort -u)
-if graph hermitty-plugin-notify-email --target all | grep -E '^(aws-lc-rs|aws-lc-sys)$'; then
-    echo 'the notify-email plugin links aws-lc-rs'; exit 1
-fi
+# unifies rustls's features, so every rustls user (notify-email and the
+# plugin registry with ring) shows an aws-lc-rs edge it does not have on
+# its own: each candidate's own graph decides.
+candidates=$(cargo tree --workspace -i aws-lc-rs -e normal --prefix none --format '{p}' --target all \
+    | awk '{print $1}' | grep '^hermitty-' | sort -u)
+users=""
+for u in $candidates; do
+    if graph "$u" --target all | grep -q -x aws-lc-rs; then
+        users="$users $u"
+    fi
+done
 for u in $users; do
     [[ "$u" =~ ^hermitty-(crypto|relay-client|sessiond|session|session-tls|ws|broker-client|grant|pairing|sync)$ ]] \
         || { echo "aws-lc-rs reaches $u"; exit 1; }
