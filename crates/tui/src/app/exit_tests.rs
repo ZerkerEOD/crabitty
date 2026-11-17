@@ -496,6 +496,22 @@ fn a_signal_to_the_guardian_restores_the_terminal() {
     assert_eq!(o.restored(), 143);
 }
 
+/// `SIGKILL` of the guardian (threat model check 24): nothing of the
+/// guardian runs, so the client restores the terminal itself on the
+/// parent-death signal it asked for (`PR_SET_PDEATHSIG` → `SIGHUP`, Linux).
+/// `sh` sees the guardian's status (137); the script's pause lets the
+/// orphaned client restore before `stty -a` runs.
+#[cfg(target_os = "linux")]
+#[test]
+fn sigkill_to_the_guardian_restores_the_terminal() {
+    needs_tools!();
+    let o = start("guardian-kill");
+    o.attached();
+    let (_, guardian) = o.pids();
+    o.kill("KILL", guardian);
+    assert_eq!(o.restored(), 128 + 9);
+}
+
 #[test]
 fn askpass_before_the_alternate_screen_hides_the_secret() {
     needs_tools!();
