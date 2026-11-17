@@ -1,0 +1,31 @@
+{
+  "daemons": [
+    {
+      "broker": {
+        "routing_id": "3d444b525960676e757c838a91989fa6",
+        "url": "https://broker.example/v1"
+      },
+      "endpoints": [
+        "100.64.0.7:7420",
+        "box.lan:7420"
+      ],
+      "key": "BCSF5hl9O8ZDoGqPL_vZc0zHXtNDOoL_BJg5_pUjh2uFf5EZ4GYzeoRX-SS0C1wIzXgfqWDYXkGpX-G-qh7OvFs",
+      "key_id": "9ed6fd4b8dbc99de446e8fbc4243a3bc",
+      "name": "build box",
+      "next_key": "BC796MSJ6TgR4IlzwzCE2VEj3KXVcPjqqpq9ZwT6cCCXXTFk4NpWn4X-y_uLiEvA3uFar4xD9Ppmwyoa0guQHxM",
+      "notify_epoch": 2,
+      "role": "read-write"
+    },
+    {
+      "broker": null,
+      "endpoints": [],
+      "key": "BJJ5chJeQWzu5KdZZTxmcOIIlrjB1Gc6bWoYAZhzanocn3l5wD1FF-CfLS-bD3JJsgwxcmY8n70L6fK_ypzFGdE",
+      "key_id": "6451171aec74cd5993c7805cfc86bc25",
+      "name": "Büro",
+      "next_key": null,
+      "notify_epoch": 1,
+      "role": "read-only"
+    }
+  ],
+  "v": 1
+}

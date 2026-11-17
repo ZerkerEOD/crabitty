@@ -1763,7 +1763,9 @@ dependencies = [
  "hermitty-brand",
  "hermitty-broker-client",
  "hermitty-crypto",
+ "hermitty-grant",
  "hermitty-session-proto",
+ "rustix",
  "serde",
  "serde_json",
 ]

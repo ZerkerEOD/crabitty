@@ -1,0 +1,17 @@
+{
+  "daemon_rotation": {
+    "announced_ms": 1763300000000,
+    "next_key_id": "507f81ac4d29a681373378f124f95c2f"
+  },
+  "denied_tickets": [
+    {
+      "exp_ms": 1763400000000,
+      "tid": "1e252c333a41484f565d646b72798087"
+    }
+  ],
+  "invitations_burned": [
+    "e0e7eef5fc030a11181f262d343b4249"
+  ],
+  "routing_id": "ff060d141b222930373e454c535a6168",
+  "v": 1
+}
