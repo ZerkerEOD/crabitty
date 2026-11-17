@@ -1760,7 +1760,10 @@ fn the_host_id_never_follows_a_link_or_trusts_a_loose_file() {
     std::os::unix::fs::symlink(&target, dir.0.join("host-id")).unwrap();
     let a = host_ref(&dir.0, None, "", &[]).unwrap();
     assert_ne!(a.id, "0123456789abcdef", "an id read through a link");
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), "0123456789abcdef");
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "0123456789abcdef"
+    );
     let m = std::fs::symlink_metadata(dir.0.join("host-id")).unwrap();
     assert!(m.is_file(), "the link was replaced by a private file");
     assert_eq!(m.permissions().mode() & 0o777, 0o600);

@@ -620,8 +620,7 @@ fn persisted_host_id(state_dir: &std::path::Path) -> Result<String, String> {
     let mut r = [0u8; 8];
     getrandom::getrandom(&mut r).map_err(|e| format!("no random source for the host id: {e}"))?;
     let id = hex(&r);
-    std::fs::create_dir_all(state_dir)
-        .map_err(|e| format!("{}: {e}", state_dir.display()))?;
+    std::fs::create_dir_all(state_dir).map_err(|e| format!("{}: {e}", state_dir.display()))?;
     crate::persist::write_atomic(state_dir, NAME, id.as_bytes()).map_err(|e| e.to_string())?;
     Ok(id)
 }
