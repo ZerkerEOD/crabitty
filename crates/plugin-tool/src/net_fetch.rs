@@ -268,43 +268,73 @@ fn plain_private(req: &HelperRequest, url: &Url) -> HelperResponse {
     }
 }
 
+/// Connect, request and the whole response share one deadline (`end`):
+/// every connect, write and read gets only the time that is left, so a
+/// server that trickles bytes just inside each timeout cannot hold the
+/// helper past it.
 fn send_plain(
     addrs: &[SocketAddr],
     request: &[u8],
     end: Instant,
     max_body: usize,
 ) -> Result<Vec<u8>, String> {
+    let left = || {
+        let l = end.saturating_duration_since(Instant::now());
+        if l.is_zero() {
+            Err(String::from("timed out"))
+        } else {
+            Ok(l)
+        }
+    };
     let mut last = String::from("no address");
     for a in addrs {
-        let left = end.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err("timed out".into());
-        }
-        let mut s = match TcpStream::connect_timeout(a, left.min(Duration::from_secs(10))) {
+        let mut s = match TcpStream::connect_timeout(a, left()?.min(Duration::from_secs(10))) {
             Ok(s) => s,
             Err(e) => {
                 last = e.to_string();
                 continue;
             }
         };
-        let left = end
-            .saturating_duration_since(Instant::now())
-            .max(Duration::from_millis(1));
-        s.set_read_timeout(Some(left)).map_err(|e| e.to_string())?;
-        s.set_write_timeout(Some(left)).map_err(|e| e.to_string())?;
-        s.write_all(request).map_err(|e| e.to_string())?;
-        let cap = (MAX_HEAD + max_body + 64 * 1024) as u64;
-        let mut raw = Vec::new();
-        (&mut s)
-            .take(cap)
-            .read_to_end(&mut raw)
-            .map_err(|e| e.to_string())?;
-        if Instant::now() > end {
-            return Err("timed out".into());
+        let mut written = 0;
+        while written < request.len() {
+            s.set_write_timeout(Some(left()?))
+                .map_err(|e| e.to_string())?;
+            match s.write(&request[written..]) {
+                Ok(0) => return Err("connection closed while sending".into()),
+                Ok(n) => written += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(timed_out_or(e)),
+            }
         }
+        let cap = MAX_HEAD + max_body + 64 * 1024;
+        let mut raw = Vec::new();
+        let mut buf = vec![0u8; 16 * 1024];
+        loop {
+            s.set_read_timeout(Some(left()?))
+                .map_err(|e| e.to_string())?;
+            let want = buf.len().min(cap - raw.len());
+            if want == 0 {
+                break;
+            }
+            match s.read(&mut buf[..want]) {
+                Ok(0) => break,
+                Ok(n) => raw.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(timed_out_or(e)),
+            }
+        }
+        left()?;
         return Ok(raw);
     }
     Err(last)
+}
+
+/// A socket timeout reads as "timed out"; other errors as they are.
+fn timed_out_or(e: std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => "timed out".into(),
+        _ => e.to_string(),
+    }
 }
 
 /// `net-fetch`: request on standard input, answer on standard output.
@@ -423,6 +453,44 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_trickling_server_cannot_hold_the_exchange_past_its_deadline() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = s.read(&mut buf);
+            // One byte every 50 ms, each well inside any per-read timeout,
+            // for up to 10 s; stops when the client hangs up.
+            let resp = b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n";
+            let started = Instant::now();
+            for i in 0.. {
+                let b = resp.get(i).copied().unwrap_or(b'x');
+                if s.write_all(&[b]).is_err() || started.elapsed() > Duration::from_secs(10) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let url = Url::parse(&format!("http://lan.example:{}/slow", addr.port())).unwrap();
+        let mut r = req(&url.to_url_string(), vec![addr], true);
+        r.timeout_ms = 600;
+        r.max_body = 1 << 20;
+        let started = Instant::now();
+        let answer = plain_private(&r, &url);
+        let took = started.elapsed();
+        assert!(
+            matches!(&answer, HelperResponse::Err(HelperErrorKind::Failed, m) if m == "timed out"),
+            "{answer:?}"
+        );
+        assert!(
+            took < Duration::from_millis(600 + 400),
+            "the exchange took {took:?} against a 600 ms deadline"
+        );
+        server.join().unwrap();
     }
 
     #[test]
