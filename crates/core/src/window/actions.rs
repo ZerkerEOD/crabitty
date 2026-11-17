@@ -82,6 +82,11 @@ impl TerminalWindow {
             self.action(host, a);
             return Ok(());
         }
+        // A session window sends layout actions to its daemon
+        // (remote-sessions 5.6, 10.1).
+        if let Some(r) = self.session_perform(host, action.id(), &arg) {
+            return r;
+        }
         let now = Instant::now();
         match (action.id(), arg) {
             (_, ActionArg::Plugin(_)) => return self.run_plugin_action(action),
@@ -185,6 +190,9 @@ impl TerminalWindow {
             }
             ("new_window", ActionArg::Profile(p)) => {
                 host.request_window(WindowRequest {
+                    // A persistent profile's window is a session window
+                    // (remote-sessions 10.2).
+                    session: crate::instance::persistent_session(&self.config, p.as_deref()),
                     profile: p,
                     working_directory: self
                         .inherited_cwd(self.config.tabs.working_directory, false),
@@ -418,6 +426,12 @@ impl TerminalWindow {
             Some(Pending::PluginPaste { pane, text }) if yes => {
                 self.plugin_write(host, pane, &text, true);
             }
+            Some(Pending::KillSession) if yes => self.kill_session(),
+            Some(
+                p @ (Pending::SessionIntent(_)
+                | Pending::SessionConfirm(_)
+                | Pending::SessionClipboard { .. }),
+            ) => self.answer_session(p, yes),
             _ => {}
         }
     }
@@ -462,6 +476,12 @@ impl TerminalWindow {
     /// `false` when a confirmation is pending (the window then closes
     /// through [`Host::close`] if the user agrees).
     pub fn close_requested(&mut self, host: &mut dyn Host) -> bool {
+        if self.is_session() {
+            // Closing a session window detaches, without a question
+            // (remote-sessions 10.1).
+            self.detach_session();
+            return true;
+        }
         if !self.needs_confirmation(CloseTarget::Window) {
             return true;
         }
@@ -616,6 +636,17 @@ impl TerminalWindow {
         duplicate: bool,
     ) -> Result<(), ActionError> {
         let (profile, config) = self.profile_config(profile.as_deref())?;
+        // A tab of a persistent profile opens in a new session window: local
+        // and session tabs do not mix (remote-sessions 5.1, 10.2).
+        if let Some(session) = crate::instance::persistent_session(&self.config, profile.as_deref())
+        {
+            host.request_window(WindowRequest {
+                profile,
+                session: Some(session),
+                ..WindowRequest::default()
+            });
+            return Ok(());
+        }
         let wsl = is_wsl(profile.as_deref(), &config);
         let mode = if duplicate {
             NewWorkingDirectory::Inherit
@@ -867,6 +898,9 @@ impl TerminalWindow {
 
     /// Closes `target`, asking first when `tabs.confirm_close` says so.
     pub(super) fn request_close(&mut self, host: &mut dyn Host, target: CloseTarget) {
+        if self.session_close(host, target) {
+            return;
+        }
         if self.needs_confirmation(target) {
             self.ask_close(host, target);
         } else {

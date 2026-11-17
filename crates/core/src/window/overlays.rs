@@ -136,6 +136,13 @@ impl TerminalWindow {
     /// `open_palette[:mode]`.
     pub(super) fn open_palette(&mut self, host: &mut dyn Host, mode: PaletteMode) {
         self.close_palette(host, false);
+        if matches!(
+            mode,
+            PaletteMode::Sessions | PaletteMode::SessionHosts | PaletteMode::SessionNew
+        ) {
+            self.open_sessions_palette(host, mode);
+            return;
+        }
         let mut palette = Palette::new(mode);
         let tabs = match mode {
             PaletteMode::Parked => self.parked_entries(),
@@ -226,6 +233,21 @@ impl TerminalWindow {
                 self.palette = None;
                 host.request_redraw();
                 self.plugin_ui_event(&plugin, crate::plugins::UiEvent::Text(prompt, text));
+            }
+            PaletteOutcome::Picked { plugin, prompt, id }
+                if plugin == crate::palette::CORE_PICK =>
+            {
+                self.palette = None;
+                host.request_redraw();
+                self.session_picked(host, prompt, &id);
+            }
+            PaletteOutcome::Text(
+                p @ (TextPrompt::SessionHost | TextPrompt::SessionName { .. }),
+                text,
+            ) => {
+                self.palette = None;
+                host.request_redraw();
+                self.session_prompt_answered(host, p, &text);
             }
             PaletteOutcome::Picked { plugin, prompt, id } => {
                 self.palette = None;

@@ -350,6 +350,18 @@ impl Model {
         *self = saved;
     }
 
+    /// A session window's layout: the daemon's document replaces the
+    /// model whole (`docs/specs/remote-sessions.md` 5.6, 10.1). The
+    /// window's own activity grace of tabs that still exist is kept; the
+    /// layout's rules are the window's (they only matter for the local
+    /// navigation of an independent view).
+    pub(super) fn replace_layout(&mut self, mut layout: SessionLayout) {
+        layout.set_rules(self.layout.rules());
+        let live: Vec<TabId> = layout.tabs().iter().map(LayoutTab::id).collect();
+        self.hidden_since.retain(|t, _| live.contains(t));
+        self.layout = layout;
+    }
+
     /// Clears one parked task's unseen marker (a desktop notification about
     /// it was clicked; background-tasks 4.3).
     pub(super) fn mark_card_seen(&mut self, pane: PaneId) -> bool {

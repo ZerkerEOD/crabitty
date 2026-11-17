@@ -45,11 +45,17 @@ impl TerminalWindow {
         if self.frames > 0 && !self.background.started {
             self.start_background();
         }
+        // A session window's link first: new panes and layouts are then
+        // drained like the others (`session`).
+        let mut session_redraw = self.session_wake(host, now);
+        self.take_session_reads(host);
+        session_redraw |= self.sessions_ui_wake(host);
         let visible = self.visible_panes();
         let mut redraw = visible
             .iter()
             .any(|p| self.panes.get(p).is_some_and(|s| s.pane.is_dirty()))
-            || std::mem::take(&mut self.redraw_pending);
+            || std::mem::take(&mut self.redraw_pending)
+            || session_redraw;
         self.take_pending_read(host);
         let mut ids = self.pane_ids();
         ids.extend(self.tray.panes());
@@ -240,6 +246,7 @@ impl TerminalWindow {
 
     fn engine_event(&mut self, host: &mut dyn Host, id: PaneId, e: Event, now: Instant) -> bool {
         let visible = self.is_visible(id);
+        let local = self.local_triggers();
         let strip = self.strip_height_now() > 0;
         let Some(st) = self.panes.get_mut(&id) else {
             return false;
@@ -260,7 +267,7 @@ impl TerminalWindow {
                         changed = strip;
                     }
                 }
-                if self.config.notifications.bell {
+                if self.config.notifications.bell && local {
                     changed |= self.notify_trigger(host, id, Trigger::Bell, now);
                 }
                 return changed;
@@ -293,6 +300,9 @@ impl TerminalWindow {
                     ReadAction::Ask(kind) => self.ask_clipboard(host, id, req, kind),
                 }
             }
+            // Session panes raise no local notifications: the daemon's
+            // desktop channel delivers (remote-sessions 10.1).
+            Event::Notification { .. } if !local => {}
             Event::Notification {
                 title,
                 body,
@@ -358,7 +368,9 @@ impl TerminalWindow {
                     // (background-tasks spec 4.3).
                     return self.parked_prompt_mark(host, id, kind, exit_code, now);
                 }
-                if let Some(t) = trigger {
+                if let Some(t) = trigger
+                    && local
+                {
                     return self.notify_trigger(host, id, t, now);
                 }
             }
@@ -437,6 +449,7 @@ impl TerminalWindow {
             })
             .flatten();
         st.jobs.mark(kind, input_at);
+        let mut started = None;
         match kind {
             PromptKind::PromptStart => st.prompt = PromptTiming::default(),
             PromptKind::CommandStart => {
@@ -460,6 +473,16 @@ impl TerminalWindow {
                     st.prompt.command = crate::pane_access::command_line(&t, b, row);
                 }
                 st.jobs.set_command(st.prompt.command.clone());
+                // The `terminal2` kind `command-started` (plugins spec 6.5;
+                // remote-sessions 26.3.1), after the pane's borrow ends.
+                started = Some(crate::plugins::CommandStart {
+                    window,
+                    tab,
+                    pane: id,
+                    command_line: st.prompt.command.clone(),
+                    cwd: st.prompt.cwd.clone(),
+                    started_at: SystemTime::now(),
+                });
             }
             PromptKind::CommandEnd => {
                 let p = std::mem::take(&mut st.prompt);
@@ -477,6 +500,10 @@ impl TerminalWindow {
                     command: p.command,
                 });
             }
+        }
+        if let Some(start) = started {
+            self.process
+                .with_plugin_bridge(|b| b.command_started(start));
         }
     }
 

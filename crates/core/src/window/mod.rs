@@ -32,6 +32,10 @@ mod plugin_glue;
 mod plugin_tests;
 mod plugins;
 mod services;
+mod session;
+#[cfg(test)]
+mod session_tests;
+mod sessions_ui;
 #[cfg(test)]
 mod strip_tests;
 
@@ -132,6 +136,9 @@ struct Banner {
 enum ReadPurpose {
     Paste,
     Osc52(ClipboardRequestId),
+    /// A session pane's OSC 52 read the user allowed (the link's request
+    /// id; remote-sessions spec 5.8).
+    Session(u64),
 }
 
 /// Fonts for background discovery.
@@ -340,6 +347,15 @@ enum Pending {
         pane: PaneId,
         text: String,
     },
+    /// A session intent the daemon wants confirmed, resent with
+    /// `confirmed = true` on yes (remote-sessions spec 5.6).
+    SessionIntent(hermitty_session_proto::intent::Intent),
+    /// A daemon plugin's or grant's question (`ConfirmRequest`).
+    SessionConfirm(u64),
+    /// A session pane's clipboard read (spec 5.8).
+    SessionClipboard { id: u64, kind: ClipboardKind },
+    /// Kill the session (spec 10.1).
+    KillSession,
 }
 
 /// The palette while it is open.
@@ -446,6 +462,15 @@ pub struct TerminalWindow {
     tray: crate::park::Tray,
     /// Pointer and timer state of the tray band.
     tray_ui: park::TrayUi,
+    /// A session window's link (`session`; remote-sessions spec 10.1);
+    /// `None` for a local window.
+    session: Option<Box<session::SessionView>>,
+    /// The banner shown is the session's state banner.
+    session_state_banner_shown: bool,
+    /// Session clipboard reads waiting for the host (token, kind).
+    pending_session_reads: Vec<(u64, ClipboardKind)>,
+    /// The session picker and host listing (`sessions_ui`).
+    sessions_ui: sessions_ui::SessionsUi,
 }
 
 impl std::fmt::Debug for TerminalWindow {
@@ -597,6 +622,10 @@ impl TerminalWindow {
             plugin_ui: plugin_glue::PluginUiState::default(),
             tray: crate::park::Tray::default(),
             tray_ui: park::TrayUi::default(),
+            session: None,
+            session_state_banner_shown: false,
+            pending_session_reads: Vec::new(),
+            sessions_ui: sessions_ui::SessionsUi::default(),
             config,
         };
         if let Some(e) = warnings.first() {
@@ -943,6 +972,9 @@ impl TerminalWindow {
                 .contains_key(&id)
                 .then(|| self.renderer.geometry());
         }
+        if let Some(l) = self.session_layout_px() {
+            return l.rect_of(id).map(|r| self.geometry_in(r));
+        }
         let tab = self.model.tabs().iter().find(|t| t.tree().contains(id))?;
         let rect = tab
             .tree()
@@ -954,6 +986,9 @@ impl TerminalWindow {
     /// The selected tab's layout (pane and divider rectangles, surface
     /// coordinates).
     pub fn layout(&self) -> Layout {
+        if let Some(l) = self.session_layout_px() {
+            return l;
+        }
         self.model
             .active_tab()
             .tree()
@@ -984,7 +1019,12 @@ impl TerminalWindow {
             caption: self.caption,
             maximized: self.maximized,
             focused: self.focused,
-            status: self.status_chrome(),
+            status: {
+                // A session window's chip first (remote-sessions 10.1).
+                let mut s = self.session_status();
+                s.extend(self.status_chrome());
+                s
+            },
             indicator: self.plugin_ui.indicator.clone(),
         }
     }
@@ -1081,7 +1121,10 @@ impl TerminalWindow {
     fn strip_visible(&self, tabs: usize) -> bool {
         use hermitty_config::model::TabBarMode;
         let caption = self.caption == CaptionMode::Drawn && !self.fullscreen;
+        // A session window always shows its strip: the chip names the
+        // session and its connection (remote-sessions 10.1).
         caption
+            || self.session.is_some()
             || match self.config.tabs.show {
                 TabBarMode::Auto => tabs > 1,
                 TabBarMode::Always => true,
@@ -1091,8 +1134,13 @@ impl TerminalWindow {
 
     fn strip_height_for(&self, tabs: usize) -> u32 {
         let g = self.renderer.geometry();
+        let show = if self.session.is_some() {
+            hermitty_config::model::TabBarMode::Always
+        } else {
+            self.config.tabs.show
+        };
         crate::chrome::strip_height(
-            self.config.tabs.show,
+            show,
             self.caption,
             self.fullscreen,
             tabs,
@@ -1177,10 +1225,14 @@ impl TerminalWindow {
     }
 
     fn viewport(&self, rect: Rect) -> Viewport {
-        Viewport {
-            rect,
-            padding: self.config.window.padding,
-        }
+        // Session panes sit at their exact cell rectangles; the window's
+        // padding is around the whole session (`session`).
+        let padding = if self.session_layout_px().is_some() {
+            0
+        } else {
+            self.config.window.padding
+        };
+        Viewport { rect, padding }
     }
 
     fn geometry_in(&self, rect: Rect) -> GridGeometry {
@@ -1196,6 +1248,12 @@ impl TerminalWindow {
     /// then cell pixels). Hidden panes keep their size until shown (a zoom
     /// or a hidden tab causes no `SIGWINCH` storm).
     fn sync_grid(&mut self) {
+        if self.session.is_some() {
+            // The daemon sizes session panes (records); the window reports
+            // its area (remote-sessions 5.3, 10.3).
+            self.session_sync();
+            return;
+        }
         if self.single_view() {
             let id = self.focused_pane();
             let g = self.renderer.geometry();
@@ -1214,6 +1272,9 @@ impl TerminalWindow {
         let Some(st) = self.panes.get_mut(&id) else {
             return;
         };
+        if !st.pane.owns_geometry() {
+            return;
+        }
         let size = g.grid;
         let px = (g.cell_width, g.cell_height);
         let mut replies = Vec::new();
@@ -1294,6 +1355,12 @@ impl TerminalWindow {
         restore_close: bool,
         in_pixels: bool,
     ) -> Result<Vec<crate::session_layout::Effect>, crate::session_layout::IntentError> {
+        if self.session.is_some() {
+            // The daemon applies it and sends the new layout
+            // (`session`); nothing changes here until then.
+            self.session_intent(i.clone(), now);
+            return Ok(Vec::new());
+        }
         let after_current = self.config.tabs.new_tab_position
             == hermitty_config::model::NewTabPosition::AfterCurrent;
         self.model.set_rules(after_current, restore_close);
@@ -1583,7 +1650,8 @@ impl TerminalWindow {
             .map(|(id, _)| ViewKey(id.0))
             .collect();
         self.renderer.retain_views(&keep);
-        let mut chrome = self.chrome_items(&layout);
+        let mut chrome = self.session_chrome();
+        chrome.extend(self.chrome_items(&layout));
         chrome.extend(self.tray_chrome(now));
         (had_output, total, views, chrome)
     }
@@ -1626,6 +1694,8 @@ impl TerminalWindow {
     fn start_background(&mut self) {
         self.background.started = true;
         self.start_discovery();
+        // The reattach banner (remote-sessions 10.2), once per process.
+        self.start_reattach_check();
         self.list_themes();
         let waker = self.pane().waker().clone();
         self.process
@@ -1667,6 +1737,8 @@ impl TerminalWindow {
     /// Terminates every pane (window closing) and writes the startup trace
     /// if it is still pending.
     pub fn shutdown(&mut self) {
+        // A session window detaches; its session lives on (spec 10.1).
+        self.detach_session();
         self.plugins_shutdown();
         if !self.background.managed {
             self.process.config().stop();

@@ -39,6 +39,10 @@ pub const PALETTE_ROWS: usize = 12;
 /// Longest palette query or prompt text, in bytes.
 pub const MAX_PALETTE_QUERY: usize = 256;
 
+/// The "plugin" of the core's own pick lists ([`Palette::core_pick`]):
+/// not a valid plugin id, so no plugin can answer as it.
+pub const CORE_PICK: &str = "core:pick";
+
 /// What the palette lists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PaletteMode {
@@ -57,6 +61,14 @@ pub enum PaletteMode {
     /// The focused pane's shell jobs: foreground, background
     /// (background-tasks spec 7.2).
     Jobs,
+    /// The local daemon's sessions, to attach in a new window
+    /// (remote-sessions spec 10.1, "Sessions: attach…"); in a session
+    /// window also detach, kill, follow and the size policy.
+    Sessions,
+    /// "Sessions on host…": an SSH alias, then that host's sessions.
+    SessionHosts,
+    /// "Sessions: new…": a name for a new session of the local daemon.
+    SessionNew,
 }
 
 impl PaletteMode {
@@ -69,6 +81,9 @@ impl PaletteMode {
             "themes" => Self::Themes,
             "parked" => Self::Parked,
             "jobs" => Self::Jobs,
+            "sessions" => Self::Sessions,
+            "session_hosts" => Self::SessionHosts,
+            "session_new" => Self::SessionNew,
             _ => return None,
         })
     }
@@ -79,6 +94,14 @@ impl PaletteMode {
 pub enum TextPrompt {
     /// Rename the current tab.
     RenameTab,
+    /// An SSH alias whose sessions to list (remote-sessions spec 10.1).
+    SessionHost,
+    /// The name of a new session (empty: the daemon picks one), on `host`
+    /// (`None`: the local daemon).
+    SessionName {
+        /// SSH alias.
+        host: Option<String>,
+    },
     /// A plugin's text prompt (`docs/specs/plugins.md` 6.6); the palette
     /// draws [`Palette::header`] (who asks) above it.
     Plugin {
@@ -98,6 +121,8 @@ impl TextPrompt {
     pub fn label(&self) -> &str {
         match self {
             Self::RenameTab => "Rename tab:",
+            Self::SessionHost => "Sessions on host (SSH alias):",
+            Self::SessionName { .. } => "New session name (empty: automatic):",
             Self::Plugin { label, .. } => label,
         }
     }
@@ -394,7 +419,39 @@ impl Palette {
         if let Some(TextPrompt::Plugin { plugin, prompt, .. }) = &self.prompt {
             return Some((plugin, *prompt));
         }
-        self.pick.as_ref().map(|p| (p.plugin.as_str(), p.prompt))
+        self.pick
+            .as_ref()
+            .filter(|p| p.plugin != CORE_PICK)
+            .map(|p| (p.plugin.as_str(), p.prompt))
+    }
+
+    /// A pick list of the core's own (the session picker,
+    /// remote-sessions spec 10.1): `header` above, one row per title;
+    /// Enter answers [`PaletteOutcome::Picked`] with [`CORE_PICK`] as the
+    /// plugin, `prompt` and the row's index as its id.
+    pub fn core_pick(header: &str, prompt: u64, rows: &[(String, String)]) -> Self {
+        let mut out = Self {
+            header: Some(header.to_owned()),
+            ..Self::default()
+        };
+        let mut entries = Vec::with_capacity(rows.len());
+        let mut ids = Vec::with_capacity(rows.len());
+        for (i, (title, keywords)) in rows.iter().enumerate() {
+            let Ok(action) = ActionRef::parse(&format!("palette.pick:{i}")) else {
+                continue;
+            };
+            let mut e = Entry::new(action, title.clone(), crate::action::Category::Window);
+            e.keywords = keywords.clone().into();
+            entries.push(e);
+            ids.push(i.to_string());
+        }
+        out.pick = Some(PluginPick {
+            plugin: CORE_PICK.to_owned(),
+            prompt,
+            ids,
+        });
+        out.set_candidates(entries, &[]);
+        out
     }
 
     /// Sets what the palette lists (see the module docs) and the recent
