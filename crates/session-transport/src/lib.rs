@@ -355,8 +355,9 @@ pub struct SshTarget {
     pub askpass: Option<Arc<dyn AskpassEnv>>,
     /// The plugin tool's absolute path (`SSH_ASKPASS`).
     pub tool: PathBuf,
-    /// Remote words after the command (`tmux -C attach` for spec 11.1);
-    /// empty for `sessiond --stdio`.
+    /// Empty: the remote command is `<remote_command or BINARY_NAME>
+    /// sessiond --stdio`. Otherwise exactly these remote words replace it
+    /// (`tmux -C attach …` for spec 11.1; [`remote_words`] checks them).
     pub extra: Vec<String>,
 }
 
