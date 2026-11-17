@@ -23,11 +23,14 @@ deny:
 # The product name may appear only in crates/brand, docs and manifests.
 # Paths into the plugin API's generated bindings (`hermitty::plugin::...`,
 # the WIT package `hermitty:plugin`) are the public contract's names and are
-# allowed (docs/specs/plugins.md 6.1).
+# allowed (docs/specs/plugins.md 6.1), and so is the one module of the Rust
+# SDK's `export!` facade that repeats that package path (sdk/rust/src/lib.rs,
+# `bindings::exports::hermitty::plugin`).
 brand-check:
     @! grep -rnI --include='*.rs' -i 'hermitty' crates shells plugins sdk 2>/dev/null \
         | grep -v '^crates/brand/' \
         | grep -v -E '(use|extern crate) hermitty_|hermitty_[a-z_]+::|hermitty_[a-z_]+!|hermitty::plugin::' \
+        | grep -v -E '^sdk/rust/src/lib\.rs:[0-9]+: +pub mod hermitty \{$' \
         || (echo 'product name hard-coded outside crates/brand' && exit 1)
 
 # Replays committed fuzz seeds and regressions on stable (no nightly needed):

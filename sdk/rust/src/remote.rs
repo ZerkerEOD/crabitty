@@ -9,8 +9,8 @@
 /// see, as the JSON envelope of remote-sessions spec 12.1. Batches arrive
 /// through [`crate::Plugin::on_bus_events`].
 pub mod bus {
-    use crate::generated::hermitty::plugin::events2 as wit;
     use crate::error::{Result, r};
+    use crate::generated::hermitty::plugin::events2 as wit;
 
     pub use crate::generated::exports::hermitty::plugin::events2_guest::BusEvent;
 
@@ -37,8 +37,8 @@ pub mod bus {
 /// [`HookReply::Pending`] and answers later with [`reply`] or [`release`].
 /// Session daemon only; only hooks the manifest declares (`[[hook]]`).
 pub mod hooks {
-    use crate::generated::hermitty::plugin::hooks as wit;
     use crate::error::{Result, r};
+    use crate::generated::hermitty::plugin::hooks as wit;
 
     pub use crate::generated::exports::hermitty::plugin::hooks_guest::{HookCall, HookReply};
 
@@ -59,8 +59,8 @@ pub mod hooks {
 /// plugin in a session daemon and the clients attached to it. Events
 /// arrive through [`crate::Plugin::on_channel`].
 pub mod channels {
-    use crate::generated::hermitty::plugin::channels as wit;
     use crate::error::{Result, r};
+    use crate::generated::hermitty::plugin::channels as wit;
 
     pub use crate::generated::exports::hermitty::plugin::channels_guest::{
         ChannelEvent, ChannelOpened, ClientRole, CloseReason,
@@ -188,8 +188,8 @@ pub mod notify {
 /// Sessions of the session daemon (WIT interface `sessions`): in the daemon
 /// its sessions, in the GUI the sessions it is attached to.
 pub mod sessions {
-    use crate::generated::hermitty::plugin::sessions as wit;
     use crate::error::{Result, r};
+    use crate::generated::hermitty::plugin::sessions as wit;
     use crate::types::PaneId;
 
     pub use wit::{Launch, PaneDetails, SessionInfo};
@@ -229,8 +229,8 @@ pub mod sessions {
 /// and the capability-use summary. Events arrive through
 /// [`crate::Plugin::on_terminal_events`].
 pub mod terminal2 {
-    use crate::generated::hermitty::plugin::terminal2 as wit;
     use crate::error::{Result, r};
+    use crate::generated::hermitty::plugin::terminal2 as wit;
     use crate::types::PaneId;
 
     pub use crate::generated::exports::hermitty::plugin::terminal2_guest::{

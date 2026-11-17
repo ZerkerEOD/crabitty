@@ -92,7 +92,8 @@ pub mod bindings {
 
     /// See [`crate::bindings`].
     pub mod exports {
-        /// See [`crate::bindings`].
+        /// See [`crate::bindings`]. (The module path is the WIT package's,
+        /// which the expansion of `export!` names.)
         pub mod hermitty {
             /// See [`crate::bindings`].
             pub mod plugin {
@@ -147,9 +148,9 @@ pub mod host {
     };
 }
 
+pub use g::{ActionContext, Activation, Event, UiEvent};
 pub use generated::export;
 pub use generated::hermitty::plugin::types;
-pub use g::{ActionContext, Activation, Event, UiEvent};
 
 /// A plugin. Implement the functions you need; the rest do nothing.
 pub trait Plugin {

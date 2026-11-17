@@ -4,8 +4,8 @@
 //! paths are relative, `/`-separated, without `.`, `..`, empty or hidden
 //! components.
 
-use crate::generated::hermitty::plugin::storage as wit;
 use crate::error::{Result, r};
+use crate::generated::hermitty::plugin::storage as wit;
 
 /// A key's value.
 pub fn get(key: &str) -> Result<Option<Vec<u8>>> {
