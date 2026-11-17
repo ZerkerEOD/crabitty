@@ -848,3 +848,55 @@ impl Worker {
         false
     }
 }
+
+#[cfg(test)]
+mod queue_tests {
+    //! Threat-model item 31: an adoption's queue is bounded and the daemon
+    //! never waits on it. With a worker that takes nothing (a tmux that
+    //! stopped reading), the actor's requests are refused or dropped once
+    //! [`QUEUE`] wait, client input is dropped, and a detach ends the tmux
+    //! client instead; none of them blocks.
+
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn a_full_queue_never_blocks_the_daemon() {
+        let (tx, rx) = sync_channel::<Msg>(QUEUE);
+        let stops = Arc::new(AtomicUsize::new(0));
+        let a = Adoption {
+            session: SessionId(1),
+            tx: tx.clone(),
+            shared: Arc::new(Mutex::new(Shared::default())),
+            stop: {
+                let s = Arc::clone(&stops);
+                Arc::new(move || {
+                    s.fetch_add(1, Ordering::SeqCst);
+                })
+            },
+        };
+        let source = TmuxSource {
+            pane: PaneId(1),
+            tx: Mutex::new(tx),
+            pid: Arc::new(AtomicU32::new(0)),
+        };
+        let start = std::time::Instant::now();
+        let taken = (0..QUEUE as u64 + 10)
+            .filter(|&id| a.intent(id, Intent::NewTab(Default::default())))
+            .count();
+        assert_eq!(taken, QUEUE, "the queue holds QUEUE requests, then refuses");
+        // Input, resizes and a detach past the bound: dropped, not waited
+        // for; the detach ends the tmux client.
+        source.write(b"typed".to_vec());
+        a.resize(100, 30);
+        a.detach();
+        assert_eq!(stops.load(Ordering::SeqCst), 1);
+        drop(a);
+        assert_eq!(stops.load(Ordering::SeqCst), 2, "dropping it ends it too");
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(5),
+            "nothing waited"
+        );
+        assert_eq!(rx.try_iter().count(), QUEUE, "never more than the bound");
+    }
+}

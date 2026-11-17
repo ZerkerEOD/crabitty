@@ -463,3 +463,87 @@ fn a_reloaded_allow_http_private_replaces_the_helper_exchanges_only_when_it_chan
     svc.stop(true);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Threat-model item 30: a planted `relay.json` (a symbolic link to a
+/// valid state file elsewhere, or a valid file open to the group or
+/// others) is refused: the relay agent does not start on it, the identity's
+/// key id is not read from it, the daemon runs on, and neither the file
+/// nor a link's target is ever written. (A damaged one:
+/// `relay::tests::the_seq_store_persists_reserves_ahead_and_ignores_replay`.)
+#[test]
+fn a_planted_relay_state_file_is_refused_and_never_written() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let valid = br#"{"v":1,"key_id":"00112233445566778899aabbccddeeff"}"#;
+    assert!(
+        super::state::RelayState::parse(valid).is_ok(),
+        "a valid file"
+    );
+    for planted in ["link", "loose"] {
+        let root = crate::testing::private_root().unwrap();
+        let dir = root.join("state").join(crate::persist::SESSIOND_DIR);
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&dir)
+                .unwrap();
+        }
+        let file = dir.join(super::state::STATE_FILE);
+        let outside = root.join("elsewhere.json");
+        let watched = if planted == "link" {
+            std::fs::write(&outside, valid).unwrap();
+            std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o600)).unwrap();
+            std::os::unix::fs::symlink(&outside, &file).unwrap();
+            outside.clone()
+        } else {
+            std::fs::write(&file, valid).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            file.clone()
+        };
+        assert!(super::state::StateFile::open(&dir).is_err(), "{planted}");
+        assert_eq!(super::state::cached_key_id(&dir), None, "{planted}");
+        let td = TestDaemon::start_with(TestOptions {
+            scripted: true,
+            services: true,
+            root: Some(root.clone()),
+            ..TestOptions::default()
+        })
+        .unwrap();
+        let c = td.connect();
+        c.send(ControlMsg::RelayStatus);
+        let a = c.expect("an answer", |m| {
+            matches!(
+                m,
+                ControlMsg::Error { .. } | ControlMsg::RelayStatusReply(_)
+            )
+        });
+        assert!(
+            matches!(
+                a,
+                ControlMsg::Error {
+                    code: ErrorCode::Unsupported,
+                    ..
+                }
+            ),
+            "{planted}: no relay agent on a refused state: {a:?}"
+        );
+        drop(c);
+        drop(td);
+        assert_eq!(
+            std::fs::read(&watched).unwrap(),
+            valid,
+            "{planted}: untouched"
+        );
+        if planted == "link" {
+            assert!(
+                std::fs::symlink_metadata(&file)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "the link is not replaced either"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

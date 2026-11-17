@@ -364,3 +364,73 @@ fn hook_env_names_no_pane_to_a_caller_outside_it() {
     c.send(ControlMsg::TmuxPane { pane: theirs });
     c.expect("no pane", no_pane);
 }
+
+/// Threat-model item 31: an adoption counts as a new session against
+/// `[sessiond.limits] sessions`: at the limit it is refused with `Limit`
+/// before tmux is even started.
+#[test]
+fn an_adoption_over_the_session_limit_is_refused() {
+    use hermitty_session_proto::msg::{Area, ErrorCode};
+    let spawned = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (d, tmux) = {
+        let n = Arc::clone(&spawned);
+        let mut t = FakeTmux::new();
+        t.add_session("work", 80, 24);
+        t.attach(None);
+        let conn = FakeConn::new(t);
+        let c = conn.clone();
+        let spawn = Arc::new(move || {
+            n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let (r, w) = c.ends();
+            let c2 = c.clone();
+            Ok(TmuxIo {
+                reader: Box::new(r),
+                writer: Box::new(w),
+                stop: Box::new(move || c2.close()),
+            })
+        });
+        let d = TestDaemon::start_with(TestOptions {
+            scripted: true,
+            limits: Some(DaemonLimits {
+                sessions: 1,
+                ..DaemonLimits::default()
+            }),
+            tmux: TmuxSettings {
+                pause_after_s: 5,
+                spawn: Some(spawn),
+                ..TmuxSettings::default()
+            },
+            ..TestOptions::default()
+        })
+        .unwrap();
+        (d, conn)
+    };
+    let c = d.connect();
+    c.send(ControlMsg::NewSession {
+        name: Some("one".into()),
+        launch: Launch::default(),
+        size: Some(Area { cols: 80, rows: 24 }),
+        attach: None,
+    });
+    c.expect("created", |m| matches!(m, ControlMsg::Created { .. }));
+    c.send(ControlMsg::TmuxAdopt {
+        target: Some("work".into()),
+    });
+    let a = c.expect("refused", |m| matches!(m, ControlMsg::Error { .. }));
+    assert!(
+        matches!(
+            a,
+            ControlMsg::Error {
+                code: ErrorCode::Limit,
+                ..
+            }
+        ),
+        "{a:?}"
+    );
+    assert_eq!(
+        spawned.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "tmux was never started"
+    );
+    assert!(tmux.with(|t| t.received.is_empty()));
+}
