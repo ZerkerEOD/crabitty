@@ -30,6 +30,18 @@ static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const LIMIT: Duration = Duration::from_secs(120);
 
+/// The GUI executable cargo built for this package's tests (next to the
+/// test binary's `deps` directory).
+fn gui_binary() -> PathBuf {
+    let exe = std::env::current_exe().expect("test binary");
+    let dir = exe.parent().and_then(Path::parent).expect("target dir");
+    dir.join(format!(
+        "{}{}",
+        hermitty_brand::GUI_BINARY_NAME,
+        std::env::consts::EXE_SUFFIX
+    ))
+}
+
 fn have(tool: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|p| std::env::split_paths(&p).any(|d| Path::new(&d).join(tool).is_file()))
@@ -70,7 +82,7 @@ fn start_gui(
             "-c",
             SCRIPT,
             "sh",
-            env!("CARGO_BIN_EXE_hermitty-gui"),
+            gui_binary().as_os_str().to_str().expect("UTF-8 path"),
             name,
         ])
         .arg(dir.join("ready"))
