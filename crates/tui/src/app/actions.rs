@@ -1,0 +1,284 @@
+//! Action ids to what the client does (spec 9.4): the ids of
+//! `[client.prefix_keys]` and direct `[keybinds]` (the GUI's action ids and
+//! [`CLIENT_ACTION_IDS`](crate::input::CLIENT_ACTION_IDS)), with an optional
+//! `:argument`.
+
+use hermitty_core::layout::Direction;
+
+/// What an action id asks the client to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// `detach`.
+    Detach,
+    /// `new_tab`.
+    NewTab,
+    /// `close_tab` (with confirmation).
+    CloseTab,
+    /// `next_tab`.
+    NextTab,
+    /// `previous_tab`.
+    PreviousTab,
+    /// `goto_tab:N` (1-based).
+    GotoTab(usize),
+    /// `move_tab_left` / `move_tab_right`.
+    MoveTab {
+        /// Towards the end.
+        right: bool,
+    },
+    /// `rename_tab` (asks for the name).
+    RenameTab,
+    /// `duplicate_tab`.
+    DuplicateTab,
+    /// `split_right`.
+    SplitRight,
+    /// `split_down`.
+    SplitDown,
+    /// `close_pane` (with confirmation).
+    ClosePane,
+    /// `focus_pane:<dir>`.
+    FocusPane(Direction),
+    /// `next_pane` / `previous_pane`.
+    CyclePane {
+        /// Forward.
+        forward: bool,
+    },
+    /// `resize_pane:<dir>`.
+    ResizePane(Direction),
+    /// `toggle_zoom`.
+    ToggleZoom,
+    /// `equalize_panes`.
+    Equalize,
+    /// `rename_session` (asks for the name).
+    RenameSession,
+    /// `park_pane`.
+    ParkPane,
+    /// `toggle_tray`.
+    ToggleTray,
+    /// `restore_parked` (picker), `restore_parked_split`,
+    /// `restore_parked_tab`.
+    RestoreParked(super::link::RestoreHow),
+    /// `dismiss_parked` (picker).
+    DismissParked,
+    /// `monitor_activity` (toggle).
+    MonitorActivity,
+    /// `monitor_silence` (asks for seconds).
+    MonitorSilence,
+    /// `job_foreground` / `job_background` (picker).
+    Job {
+        /// `bg` instead of `fg`.
+        background: bool,
+    },
+    /// `copy_mode`.
+    CopyMode,
+    /// `search` (copy mode with its search prompt).
+    Search,
+    /// `scroll_page_up` and friends: copy mode, moved.
+    Scroll(ScrollTo),
+    /// `session_picker`.
+    SessionPicker,
+    /// `open_palette`.
+    Palette,
+    /// `redraw`.
+    Redraw,
+    /// `key_help`.
+    KeyHelp,
+    /// `paste`, `copy` and others that have no meaning in the terminal
+    /// client: a message, nothing else.
+    Unavailable(String),
+    /// `none`.
+    Nothing,
+}
+
+/// Where a scroll action goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollTo {
+    /// One line up.
+    LineUp,
+    /// One line down.
+    LineDown,
+    /// A page up.
+    PageUp,
+    /// A page down.
+    PageDown,
+    /// The oldest row.
+    Top,
+    /// The live screen.
+    Bottom,
+}
+
+/// Parses an action reference (`id` or `id:argument`). `None` for an id the
+/// client does not know at all (a plugin's namespaced id).
+#[must_use]
+pub fn parse(action: &str) -> Option<Action> {
+    let (id, arg) = match action.split_once(':') {
+        Some((i, a)) => (i, Some(a)),
+        None => (action, None),
+    };
+    let dir = || arg.and_then(Direction::parse);
+    Some(match id {
+        "none" => Action::Nothing,
+        "detach" => Action::Detach,
+        "new_tab" => Action::NewTab,
+        "close_tab" => Action::CloseTab,
+        "next_tab" => Action::NextTab,
+        "previous_tab" => Action::PreviousTab,
+        "goto_tab" => Action::GotoTab(arg.and_then(|a| a.parse().ok()).filter(|n| *n > 0)?),
+        "move_tab_left" => Action::MoveTab { right: false },
+        "move_tab_right" => Action::MoveTab { right: true },
+        "rename_tab" => Action::RenameTab,
+        "duplicate_tab" => Action::DuplicateTab,
+        "split_right" => Action::SplitRight,
+        "split_down" => Action::SplitDown,
+        "close_pane" => Action::ClosePane,
+        "focus_pane" => Action::FocusPane(dir()?),
+        "next_pane" => Action::CyclePane { forward: true },
+        "previous_pane" => Action::CyclePane { forward: false },
+        "resize_pane" => Action::ResizePane(dir()?),
+        "toggle_zoom" => Action::ToggleZoom,
+        "equalize_panes" => Action::Equalize,
+        "rename_session" => Action::RenameSession,
+        "park_pane" => Action::ParkPane,
+        "toggle_tray" => Action::ToggleTray,
+        "restore_parked" => Action::RestoreParked(super::link::RestoreHow::Replace),
+        "restore_parked_split" => Action::RestoreParked(super::link::RestoreHow::Split),
+        "restore_parked_tab" => Action::RestoreParked(super::link::RestoreHow::Tab),
+        "dismiss_parked" => Action::DismissParked,
+        "monitor_activity" => Action::MonitorActivity,
+        "monitor_silence" => Action::MonitorSilence,
+        "job_foreground" => Action::Job { background: false },
+        "job_background" => Action::Job { background: true },
+        "copy_mode" => Action::CopyMode,
+        "search" => Action::Search,
+        "scroll_line_up" => Action::Scroll(ScrollTo::LineUp),
+        "scroll_line_down" => Action::Scroll(ScrollTo::LineDown),
+        "scroll_page_up" => Action::Scroll(ScrollTo::PageUp),
+        "scroll_page_down" => Action::Scroll(ScrollTo::PageDown),
+        "scroll_to_top" => Action::Scroll(ScrollTo::Top),
+        "scroll_to_bottom" => Action::Scroll(ScrollTo::Bottom),
+        "session_picker" => Action::SessionPicker,
+        "open_palette" => Action::Palette,
+        "redraw" => Action::Redraw,
+        "key_help" => Action::KeyHelp,
+        other if hermitty_config::BUILTIN_ACTION_IDS.contains(&other) => {
+            Action::Unavailable(other.to_owned())
+        }
+        _ => return None,
+    })
+}
+
+/// The ids the palette offers (`:`), in the order shown.
+pub const PALETTE_IDS: &[&str] = &[
+    "detach",
+    "new_tab",
+    "close_tab",
+    "next_tab",
+    "previous_tab",
+    "move_tab_left",
+    "move_tab_right",
+    "rename_tab",
+    "duplicate_tab",
+    "split_right",
+    "split_down",
+    "close_pane",
+    "next_pane",
+    "previous_pane",
+    "toggle_zoom",
+    "equalize_panes",
+    "rename_session",
+    "park_pane",
+    "toggle_tray",
+    "restore_parked",
+    "restore_parked_split",
+    "restore_parked_tab",
+    "dismiss_parked",
+    "monitor_activity",
+    "monitor_silence",
+    "job_foreground",
+    "job_background",
+    "copy_mode",
+    "search",
+    "redraw",
+    "key_help",
+];
+
+/// Palette entries matching `query`: every character of the query in order
+/// (a subsequence, case folded), shortest id first.
+#[must_use]
+pub fn palette_matches(query: &str) -> Vec<&'static str> {
+    let q: Vec<char> = query.to_lowercase().chars().filter(|c| *c != ' ').collect();
+    let mut v: Vec<&'static str> = PALETTE_IDS
+        .iter()
+        .copied()
+        .filter(|id| {
+            let mut it = q.iter().peekable();
+            for c in id.chars() {
+                if it.peek().is_some_and(|q| **q == c || (**q == '_' && c == ' ')) {
+                    it.next();
+                }
+            }
+            it.peek().is_none()
+        })
+        .collect();
+    v.sort_by_key(|id| (!id.starts_with(&*query.to_lowercase()), id.len()));
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::link::RestoreHow;
+
+    #[test]
+    fn every_default_prefix_key_names_an_action_the_client_runs() {
+        for (key, action) in crate::input::DEFAULT_PREFIX_KEYS {
+            let a = parse(action).unwrap_or_else(|| panic!("{key} -> {action}"));
+            assert!(
+                !matches!(a, Action::Unavailable(_) | Action::Nothing),
+                "{key} -> {action} does nothing in the client"
+            );
+        }
+    }
+
+    #[test]
+    fn every_client_action_id_parses() {
+        for id in crate::input::CLIENT_ACTION_IDS {
+            assert!(parse(id).is_some(), "{id}");
+        }
+    }
+
+    #[test]
+    fn arguments() {
+        assert_eq!(parse("goto_tab:10"), Some(Action::GotoTab(10)));
+        assert_eq!(parse("goto_tab:0"), None);
+        assert_eq!(parse("goto_tab"), None);
+        assert_eq!(
+            parse("focus_pane:left"),
+            Some(Action::FocusPane(Direction::Left))
+        );
+        assert_eq!(parse("focus_pane:sideways"), None);
+        assert_eq!(
+            parse("resize_pane:down"),
+            Some(Action::ResizePane(Direction::Down))
+        );
+        assert_eq!(
+            parse("restore_parked_tab"),
+            Some(Action::RestoreParked(RestoreHow::Tab))
+        );
+        assert_eq!(
+            parse("increase_font_size"),
+            Some(Action::Unavailable("increase_font_size".into()))
+        );
+        assert_eq!(parse("some.plugin_action"), None);
+    }
+
+    #[test]
+    fn palette_is_a_subsequence_match() {
+        let m = palette_matches("spr");
+        assert_eq!(m.first(), Some(&"split_right"));
+        assert!(palette_matches("zzz").is_empty());
+        assert_eq!(palette_matches("detach"), vec!["detach"]);
+        for id in PALETTE_IDS {
+            assert!(parse(id).is_some(), "{id}");
+        }
+    }
+}
