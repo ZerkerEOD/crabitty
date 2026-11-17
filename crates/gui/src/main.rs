@@ -73,6 +73,11 @@ fn main() -> ExitCode {
     // `session-client`. Installing it connects to nothing; its
     // configuration loads on first use, off the UI thread.
     hermitty_gui::install(&options);
+    // The local event bus (remote-sessions spec 12.3): local panes'
+    // events with `[notify]`'s rules, channels and outbox. Installing it
+    // starts nothing; it loads at its first event.
+    let events = hermitty_gui::events::install(Some(std::sync::Arc::new(KeychainSecrets)));
+    hermitty_gui::connector::set_transport_events(Some(events));
     let code = hermitty_shell_gtk::run_with_instance(options, listener);
     trace::finish();
     code
@@ -87,6 +92,21 @@ struct GtkClipboard;
 impl hermitty_plugin_host::seams::ClipboardSource for GtkClipboard {
     fn read_text(&self) -> Result<String, String> {
         hermitty_shell_gtk::read_clipboard_text(std::time::Duration::from_secs(2))
+    }
+}
+
+/// Channel secrets (remote-sessions spec 14.1, 18.3) from the platform
+/// keychain under `<APP_ID>.notify-channels`, where `notify secret set`
+/// stores them; read on a delivery worker, never on the UI thread.
+#[cfg(target_os = "linux")]
+struct KeychainSecrets;
+
+#[cfg(target_os = "linux")]
+impl hermitty_gui::events::SecretLookup for KeychainSecrets {
+    fn get(&self, service: &str, name: &str) -> Result<Option<String>, String> {
+        hermitty_keychain::platform()
+            .get(service, name)
+            .map_err(|e| e.to_string())
     }
 }
 
