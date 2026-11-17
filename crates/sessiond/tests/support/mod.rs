@@ -37,6 +37,33 @@ pub const FULL: SaveOptions = SaveOptions { history_rows: None };
 /// How long a step may take on a loaded CI host.
 pub const T: Duration = Duration::from_secs(30);
 
+/// `<ENV_PREFIX>_TEST_SKIP_LOG`: when set (the gate and
+/// `scripts/phase5/exit.sh` set it), every exit test that skips appends
+/// one line `<test>\t<reason>` to that file, so a skip is listed at the
+/// end of the run instead of passing silently.
+#[must_use]
+pub fn skip_log_variable() -> String {
+    format!("{}_TEST_SKIP_LOG", hermitty_brand::ENV_PREFIX)
+}
+
+/// Says why `test` skips (a line starting `skipping:` on standard error,
+/// which `scripts/phase5/exit.sh` reports as a skip) and records it in
+/// the skip log when one is set.
+pub fn skip(test: &str, why: &str) {
+    eprintln!("skipping: {test}: {why}");
+    if let Some(p) = std::env::var_os(skip_log_variable()) {
+        use std::io::Write as _;
+        let line = format!("{test}\t{}\n", why.replace(['\n', '\t'], " "));
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+        {
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
+}
+
 /// A waker that does nothing (the tests poll).
 pub struct NoWake;
 
@@ -66,6 +93,9 @@ pub struct LocalDialer {
     last: Mutex<Option<ShutdownHandle>>,
     /// Transports dialed so far.
     pub dials: AtomicUsize,
+    /// Rewrite the client's hello to claim this engine conformance
+    /// revision (a client of another build, spec 4.4, 6.5).
+    conformance_rev: Option<u32>,
 }
 
 impl LocalDialer {
@@ -76,6 +106,34 @@ impl LocalDialer {
             endpoint: td.endpoint(),
             last: Mutex::new(None),
             dials: AtomicUsize::new(0),
+            conformance_rev: None,
+        })
+    }
+
+    /// A dialer of a daemon's socket at `path` (a daemon process).
+    #[must_use]
+    pub fn for_socket(path: &std::path::Path) -> Arc<Self> {
+        Arc::new(Self {
+            endpoint: Endpoint {
+                path: path.to_path_buf(),
+            },
+            last: Mutex::new(None),
+            dials: AtomicUsize::new(0),
+            conformance_rev: None,
+        })
+    }
+
+    /// A dialer whose transports rewrite the client's `ClientHello` to
+    /// claim engine conformance revision `rev`: the daemon then streams
+    /// every pane in screen mode (spec 4.4, 6.5), which a client of this
+    /// build cannot otherwise provoke.
+    #[must_use]
+    pub fn with_conformance_rev(td: &TestDaemon, rev: u32) -> Arc<Self> {
+        Arc::new(Self {
+            endpoint: td.endpoint(),
+            last: Mutex::new(None),
+            dials: AtomicUsize::new(0),
+            conformance_rev: Some(rev),
         })
     }
 
@@ -92,7 +150,156 @@ impl Dialer for LocalDialer {
         let t = connect_local(&self.endpoint, Autostart::Never)?;
         *self.last.lock().unwrap() = Some(t.shutdown_handle());
         self.dials.fetch_add(1, Ordering::Relaxed);
-        Ok(t)
+        Ok(match self.conformance_rev {
+            Some(rev) => Box::new(HelloRewrite::new(t, rev)),
+            None => t,
+        })
+    }
+}
+
+/// Bytes written before the hello was rewritten, shared by a transport
+/// and its split writer (whichever writes the hello).
+struct HelloState {
+    rev: u32,
+    done: bool,
+    pending: Vec<u8>,
+}
+
+impl HelloState {
+    /// Takes `buf` into the pending bytes; once they hold the first frame
+    /// (the hello, one frame), returns the bytes to send instead: the
+    /// hello re-encoded with `rev`, then the rest unchanged.
+    fn rewrite(&mut self, buf: &[u8]) -> std::io::Result<Option<Vec<u8>>> {
+        use hermitty_session_proto::{FRAME_HEADER_LEN, FrameHeader, Limits, msg::Message};
+        if self.done {
+            return Ok(Some(buf.to_vec()));
+        }
+        self.pending.extend_from_slice(buf);
+        if self.pending.len() < FRAME_HEADER_LEN {
+            return Ok(None);
+        }
+        let mut h = [0u8; FRAME_HEADER_LEN];
+        h.copy_from_slice(&self.pending[..FRAME_HEADER_LEN]);
+        let header = FrameHeader::parse(&h)
+            .ok_or_else(|| std::io::Error::other("a malformed first frame"))?;
+        let end = FRAME_HEADER_LEN + header.len as usize;
+        if self.pending.len() < end {
+            return Ok(None);
+        }
+        let mut dec = hermitty_session_proto::Decoder::new(Limits::default());
+        dec.push(&self.pending[..end])
+            .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
+        let Some(Message::Control(ControlMsg::ClientHello {
+            magic,
+            versions,
+            app_version,
+            client_kind,
+            features,
+            conformance_rev: _,
+            saved_state_versions,
+            max_frame,
+            resume,
+        })) = dec
+            .next()
+            .map_err(|e| std::io::Error::other(format!("{e:?}")))?
+        else {
+            return Err(std::io::Error::other("the first frame is not a hello"));
+        };
+        let hello = Message::Control(ControlMsg::ClientHello {
+            magic,
+            versions,
+            app_version,
+            client_kind,
+            features,
+            conformance_rev: self.rev,
+            saved_state_versions,
+            max_frame,
+            resume,
+        });
+        let mut out = Vec::new();
+        hermitty_session_proto::Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false)
+            .encode(&hello, &mut out)
+            .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
+        out.extend_from_slice(&self.pending[end..]);
+        self.pending.clear();
+        self.done = true;
+        Ok(Some(out))
+    }
+}
+
+/// Writes through [`HelloState`].
+struct RewriteWriter {
+    inner: Box<dyn std::io::Write + Send>,
+    state: Arc<Mutex<HelloState>>,
+}
+
+impl std::io::Write for RewriteWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let out = self.state.lock().unwrap().rewrite(buf)?;
+        if let Some(out) = out {
+            self.inner.write_all(&out)?;
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// A transport whose first frame (the client's hello) is rewritten
+/// ([`LocalDialer::with_conformance_rev`]).
+struct HelloRewrite {
+    inner: Box<dyn Transport>,
+    state: Arc<Mutex<HelloState>>,
+}
+
+impl HelloRewrite {
+    fn new(inner: Box<dyn Transport>, rev: u32) -> Self {
+        Self {
+            inner,
+            state: Arc::new(Mutex::new(HelloState {
+                rev,
+                done: false,
+                pending: Vec::new(),
+            })),
+        }
+    }
+}
+
+impl std::io::Read for HelloRewrite {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl std::io::Write for HelloRewrite {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let out = self.state.lock().unwrap().rewrite(buf)?;
+        if let Some(out) = out {
+            self.inner.write_all(&out)?;
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl Transport for HelloRewrite {
+    fn split_writer(&self) -> std::io::Result<Box<dyn std::io::Write + Send>> {
+        Ok(Box::new(RewriteWriter {
+            inner: self.inner.split_writer()?,
+            state: Arc::clone(&self.state),
+        }))
+    }
+    fn shutdown(&self) {
+        self.inner.shutdown();
+    }
+    fn shutdown_handle(&self) -> ShutdownHandle {
+        self.inner.shutdown_handle()
+    }
+    fn peer(&self) -> &hermitty_session_transport::PeerInfo {
+        self.inner.peer()
     }
 }
 
@@ -136,6 +343,16 @@ pub struct Client {
     pub size: Option<(u16, u16)>,
     /// Intent outcomes by id.
     pub outcomes: BTreeMap<u64, IntentOutcome>,
+    /// The last `PaneMeta` of each pane (this process's ids).
+    pub metas: BTreeMap<CorePaneId, hermitty_session_proto::layout::PaneMetaDoc>,
+    /// OSC 52 writes routed to this client: pane, selection, bytes.
+    pub clip_writes: Vec<(
+        CorePaneId,
+        hermitty_session_proto::msg::ClipboardKind,
+        Vec<u8>,
+    )>,
+    /// OSC 52 reads offered to this client: id, pane, selection.
+    pub clip_reads: Vec<(u64, CorePaneId, hermitty_session_proto::msg::ClipboardKind)>,
     /// Every other update, in order (debugging, assertions).
     pub other: Vec<String>,
     /// `transport.lost` / `restored` counters.
@@ -154,15 +371,65 @@ impl Client {
         rows: u16,
         f: impl FnOnce(&mut AttachParams),
     ) -> Self {
-        let (mut c, dialer) = connect(td, kind);
+        Self::attach_via(LocalDialer::new(td), kind, name, new, cols, rows, f)
+    }
+
+    /// Creates session `name` whose first pane runs `launch`, attached at
+    /// `cols`×`rows`.
+    pub fn attach_launch(
+        td: &TestDaemon,
+        kind: ClientKind,
+        name: &str,
+        cols: u16,
+        rows: u16,
+        launch: Launch,
+    ) -> Self {
+        Self::attach_full(
+            LocalDialer::new(td),
+            kind,
+            name,
+            Some(launch),
+            cols,
+            rows,
+            |_| {},
+        )
+    }
+
+    /// [`Client::attach`] through `dialer`.
+    pub fn attach_via(
+        dialer: Arc<LocalDialer>,
+        kind: ClientKind,
+        name: &str,
+        new: bool,
+        cols: u16,
+        rows: u16,
+        f: impl FnOnce(&mut AttachParams),
+    ) -> Self {
+        let launch = new.then(Launch::default);
+        Self::attach_full(dialer, kind, name, launch, cols, rows, f)
+    }
+
+    /// Attaches through `dialer`: a new session running `launch`, or the
+    /// existing one when `launch` is `None`.
+    pub fn attach_full(
+        dialer: Arc<LocalDialer>,
+        kind: ClientKind,
+        name: &str,
+        launch: Option<Launch>,
+        cols: u16,
+        rows: u16,
+        f: impl FnOnce(&mut AttachParams),
+    ) -> Self {
+        let mut c = Connection::dial(dialer.clone(), HelloOptions::new(kind, "0.0.0"), timing())
+            .expect("hello with the daemon");
         let transport = Arc::new(SeenTransport::default());
         c.set_transport_events(transport.clone());
         let mut params = attach_params(cols, rows);
         f(&mut params);
-        let kind = if new {
+        let kind = if let Some(launch) = launch {
             AttachKind::New {
                 name: Some(name.into()),
-                launch: Launch::default(),
+                launch,
                 size: None,
             }
         } else {
@@ -185,6 +452,9 @@ impl Client {
             view: None,
             size: None,
             outcomes: BTreeMap::new(),
+            metas: BTreeMap::new(),
+            clip_writes: Vec::new(),
+            clip_reads: Vec::new(),
             other: Vec::new(),
             transport,
         };
@@ -207,6 +477,15 @@ impl Client {
                 SessionUpdate::Size { cols, rows, .. } => self.size = Some((cols, rows)),
                 SessionUpdate::IntentResult { id, outcome } => {
                     self.outcomes.insert(id.0, outcome);
+                }
+                SessionUpdate::Meta { pane, meta } => {
+                    self.metas.insert(pane, meta);
+                }
+                SessionUpdate::ClipboardWrite { pane, kind, data } => {
+                    self.clip_writes.push((pane, kind, data));
+                }
+                SessionUpdate::ClipboardRead { id, pane, kind } => {
+                    self.clip_reads.push((id, pane, kind));
                 }
                 u => self.other.push(format!("{u:?}")),
             }
