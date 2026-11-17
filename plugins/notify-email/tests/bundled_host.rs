@@ -121,6 +121,7 @@ fn delivery(port: u16) -> NotifyDelivery {
         envelope_json: "{}".into(),
         attempt: 1,
         allow_private_host: None,
+        endpoint_grant: None,
     }
 }
 
@@ -173,4 +174,35 @@ fn a_target_the_grant_does_not_name_is_refused_by_the_broker() {
     let e = kinds.deliver(d).unwrap_err();
     assert!(!e.retryable && e.message.contains("denied"), "{e:?}");
     assert!(seen.lock().unwrap().lines.is_empty());
+}
+
+#[test]
+fn the_channels_own_server_is_admitted_for_its_call_only() {
+    let (addr, seen) = server(true);
+    // The manifest grants another port only.
+    let other = addr.port().checked_add(1).unwrap_or(addr.port() - 1);
+    let mut kit = kit(other);
+    let kinds = kit.host().notify_kinds().unwrap();
+    let grant = format!("net.connect:127.0.0.1:{}", addr.port());
+    let e = kinds.deliver(delivery(addr.port())).unwrap_err();
+    assert!(e.message.contains("denied"), "{e:?}");
+    // The call's grant names a private address: that still needs the
+    // channel's allow_private.
+    let mut d = delivery(addr.port());
+    d.endpoint_grant = Some(grant.clone());
+    let e = kinds.deliver(d).unwrap_err();
+    assert!(e.message.contains("denied"), "{e:?}");
+    assert!(seen.lock().unwrap().lines.is_empty());
+    // With both, the server is reached (and the shipped roots refuse its
+    // certificate, as above).
+    let mut d = delivery(addr.port());
+    d.endpoint_grant = Some(grant);
+    d.allow_private_host = Some("127.0.0.1".into());
+    let e = kinds.deliver(d).unwrap_err();
+    assert!(e.message.contains("TLS"), "{e:?}");
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(seen.lock().unwrap().lines, ["EHLO localhost", "STARTTLS"]);
+    // The next call has no grant again.
+    let e = kinds.deliver(delivery(addr.port())).unwrap_err();
+    assert!(e.message.contains("denied"), "{e:?}");
 }

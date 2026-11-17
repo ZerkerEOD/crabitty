@@ -55,15 +55,53 @@ pub fn plan(
     port: u16,
     resolver: &dyn Resolver,
 ) -> Result<Vec<SocketAddr>, WitError> {
+    let admitted = if admitted {
+        Admitted::Manifest
+    } else {
+        Admitted::No
+    };
+    plan_with(admitted, false, host, port, resolver)
+}
+
+/// Which grant names the target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admitted {
+    /// None.
+    No,
+    /// A `net.connect` grant of the plugin's manifest.
+    Manifest,
+    /// The notification channel's own endpoint during its `deliver` call
+    /// (`crate::net::CallNet::grant`): never "literal", so a special
+    /// address needs the channel's `allow_private`.
+    Call,
+}
+
+/// [`plan`] with the grant that admitted the target and whether the
+/// target's host is the running `deliver` call's `allow_private` host
+/// (`private_ok`: a name may then resolve to special addresses, and a
+/// call grant may name one).
+pub fn plan_with(
+    admitted: Admitted,
+    private_ok: bool,
+    host: &str,
+    port: u16,
+    resolver: &dyn Resolver,
+) -> Result<Vec<SocketAddr>, WitError> {
     if !valid_host(host) || port == 0 {
         return Err(WitError::Invalid(
             "a host name or address and a port".into(),
         ));
     }
-    if !admitted {
+    if admitted == Admitted::No {
         return Err(WitError::Denied(format!("net.connect:{host}:{port}")));
     }
+    let by_call = admitted == Admitted::Call;
     if let Ok(ip) = host.parse::<IpAddr>() {
+        if by_call && is_special(ip) && !private_ok {
+            return Err(WitError::Denied(format!(
+                "{host} is a local or private address"
+            )));
+        }
         // An address the grant names literally: special ranges allowed.
         return Ok(vec![SocketAddr::new(ip, port)]);
     }
@@ -74,6 +112,11 @@ pub fn plan(
         return Err(WitError::Other("the name has no addresses".into()));
     }
     let localhost = host.eq_ignore_ascii_case("localhost");
+    if localhost && by_call && !private_ok {
+        return Err(WitError::Denied(
+            "localhost needs the channel's allow_private".into(),
+        ));
+    }
     if localhost {
         if addrs.iter().all(|a| a.ip().is_loopback()) {
             return Ok(addrs);
@@ -82,7 +125,7 @@ pub fn plan(
             "localhost resolves to an address that is not loopback".into(),
         ));
     }
-    if addrs.iter().any(|a| is_special(a.ip())) {
+    if !private_ok && addrs.iter().any(|a| is_special(a.ip())) {
         return Err(WitError::Denied(format!(
             "{host} resolves to a local or private address"
         )));
@@ -174,6 +217,52 @@ mod tests {
 
     fn denied<T: std::fmt::Debug>(r: Result<T, WitError>) {
         assert!(matches!(r, Err(WitError::Denied(_))), "{r:?}");
+    }
+
+    #[test]
+    fn a_call_grant_is_never_literal() {
+        let call =
+            |private_ok, host: &str| plan_with(Admitted::Call, private_ok, host, 587, &dns());
+        assert_eq!(
+            call(false, "smtp.example.com").unwrap(),
+            vec!["93.184.216.34:587".parse::<SocketAddr>().unwrap()]
+        );
+        for host in [
+            "127.0.0.1",
+            "10.0.0.5",
+            "localhost",
+            "rebind.example.com",
+            "split.example.com",
+            "lan.example.com",
+            "mapped.example.com",
+        ] {
+            denied(call(false, host));
+        }
+        // The channel's allow_private host may be private.
+        assert_eq!(
+            call(true, "lan.example.com").unwrap(),
+            vec!["192.168.1.10:587".parse::<SocketAddr>().unwrap()]
+        );
+        assert!(call(true, "10.0.0.5").is_ok());
+        assert!(call(true, "localhost").is_ok());
+        denied(plan_with(
+            Admitted::No,
+            true,
+            "smtp.example.com",
+            587,
+            &dns(),
+        ));
+        // A manifest grant keeps its rules; allow_private extends them to
+        // a name resolving to a private address.
+        assert!(plan_with(Admitted::Manifest, false, "10.0.0.5", 587, &dns()).is_ok());
+        denied(plan_with(
+            Admitted::Manifest,
+            false,
+            "lan.example.com",
+            587,
+            &dns(),
+        ));
+        assert!(plan_with(Admitted::Manifest, true, "lan.example.com", 587, &dns()).is_ok());
     }
 
     #[test]

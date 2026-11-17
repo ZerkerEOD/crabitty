@@ -85,6 +85,7 @@ fn delivery(kind: &str, options: &str, secret: &str) -> NotifyDelivery {
         envelope_json: format!(r#"{{"v":1,"id":"{EVENT}","type":"bell"}}"#),
         attempt: 1,
         allow_private_host: None,
+        endpoint_grant: None,
     }
 }
 
@@ -132,6 +133,33 @@ fn kinds_validate_and_deliver_through_the_host_broker() {
         .unwrap_err();
     assert!(!e.retryable && e.message.contains("denied"), "{e:?}");
     assert!(!e.message.contains("0123456789abcdef-key"));
+}
+
+#[test]
+fn the_channels_own_endpoint_is_admitted_for_its_call_only() {
+    let mut kit = kit(
+        &[("hooks.example.org", "93.184.216.34")],
+        &[("https://hooks.example.org:443/x", b"{}")],
+    );
+    let kinds = kit.host().notify_kinds().unwrap();
+    let opts = r#"{"url":"https://hooks.example.org/x"}"#;
+    let with_token = r#"{"url":"https://hooks.example.org/x?token=t0k3n"}"#;
+    let key = "0123456789abcdef-key";
+    let e = kinds
+        .deliver(delivery("webhook", with_token, key))
+        .unwrap_err();
+    assert!(!e.retryable && e.message.contains("denied"), "{e:?}");
+    // The broker's denial names the origin, not the path or query.
+    assert!(!e.message.contains("t0k3n"), "{e:?}");
+    let mut d = delivery("webhook", opts, key);
+    d.endpoint_grant = Some("net:https://hooks.example.org:443/*".into());
+    assert!(kinds.deliver(d).is_ok());
+    // Another endpoint's grant does not help, and the grant ends with the
+    // call.
+    let mut d = delivery("webhook", opts, key);
+    d.endpoint_grant = Some("net:https://other.example.org:443/*".into());
+    assert!(kinds.deliver(d).is_err());
+    assert!(kinds.deliver(delivery("webhook", opts, key)).is_err());
 }
 
 #[test]

@@ -286,12 +286,12 @@ pub(crate) fn run_ext(
         },
         Call::NotifyDeliver {
             delivery,
-            allow_private,
+            net,
             reply,
         } => {
-            *lock(&shared.ext.net_exception) = allow_private.clone();
+            *lock(&shared.ext.net_call) = (**net).clone();
             let r = inst.notify_deliver(delivery);
-            *lock(&shared.ext.net_exception) = None;
+            *lock(&shared.ext.net_call) = crate::net::CallNet::default();
             match r {
                 Ok(r) => {
                     reply.send(r.map(bound_delivered).unwrap_or_else(|| {

@@ -440,6 +440,7 @@ fn launch(spec: &ServiceSpec) -> Result<ServiceHandle, Failure> {
         &sh.env.layout,
         Arc::new(LogAudit(sh.env.services.capability_log.clone())),
     );
+    cfg.net_call = sh.ext.net_call.clone();
     if let Some(h) = &o.home {
         cfg.home = h.clone();
     }

@@ -421,6 +421,41 @@ pub fn fetch(
     )
 }
 
+/// What one notification channel's `deliver` call adds to the plugin's
+/// grants (remote-sessions spec 14.1, owner question 32), set by the host
+/// for the duration of that call only.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CallNet {
+    /// The channel's `allow_private` host: exactly this host
+    /// (case-insensitive) may resolve to private and other special
+    /// addresses.
+    pub allow_private: Option<String>,
+    /// The channel's own endpoint as one capability string:
+    /// `net:<scheme>://<host>:<port>/*` (every path of exactly that
+    /// origin) or `net.connect:<host>:<port>`.
+    pub grant: Option<String>,
+}
+
+impl CallNet {
+    /// The `net:` grant as a pattern: exactly one origin (no wildcard,
+    /// an explicit port, every path). Anything else grants nothing.
+    pub fn fetch_pattern(&self) -> Option<Pattern> {
+        let p = self.grant.as_deref()?.strip_prefix("net:")?;
+        let host_part = p.split_once("://")?.1;
+        let authority = &host_part[..host_part.find('/')?];
+        let explicit_port = authority.rsplit_once(':').is_some() && !authority.ends_with(']');
+        let pat = Pattern::parse(p).ok()?;
+        (explicit_port && !pat.wildcard && pat.prefix && pat.path == "/").then_some(pat)
+    }
+
+    /// Whether `host` is the `allow_private` host.
+    pub fn excepts(&self, host: &str) -> bool {
+        self.allow_private
+            .as_deref()
+            .is_some_and(|h| h.eq_ignore_ascii_case(host))
+    }
+}
+
 /// [`fetch`] with a notification channel's `allow_private` exception
 /// (remote-sessions spec 14.1): `private_host`, exactly (case-insensitive),
 /// may resolve to private and other special addresses. Nothing else
@@ -435,7 +470,34 @@ pub fn fetch_with(
     in_flight: &InFlight,
     on_use: &mut dyn FnMut(&Url),
 ) -> Result<NetResponse, NetError> {
-    if patterns.is_empty() {
+    let call = CallNet {
+        allow_private: private_host.map(str::to_owned),
+        grant: None,
+    };
+    fetch_for_call(
+        patterns, &call, request, transport, resolver, in_flight, on_use,
+    )
+}
+
+/// [`fetch_with`] during a channel's `deliver` call: besides the
+/// manifest's patterns, the channel's own endpoint ([`CallNet::grant`])
+/// is admitted. That grant never names a host literally: a private or
+/// other special address needs the channel's `allow_private` for that
+/// host; plain `http` under it goes only to the `allow_private` host and
+/// only when every address it resolves to is special (never in clear
+/// text over the internet); and a request it admitted follows no
+/// redirect that leaves its origin.
+pub fn fetch_for_call(
+    patterns: &[String],
+    call: &CallNet,
+    request: FetchRequest,
+    transport: &dyn NetTransport,
+    resolver: &dyn Resolver,
+    in_flight: &InFlight,
+    on_use: &mut dyn FnMut(&Url),
+) -> Result<NetResponse, NetError> {
+    let call_pattern = call.fetch_pattern();
+    if patterns.is_empty() && call_pattern.is_none() {
         return Err(NetError::Denied("net".into()));
     }
     let patterns: Vec<Pattern> = patterns
@@ -483,14 +545,14 @@ pub fn fetch_with(
     let mut method = method;
     let mut body = request.body;
     for hop in 0..=MAX_REDIRECTS {
-        let pattern = patterns
-            .iter()
-            .find(|p| p.matches(&url))
-            // The origin only: a path or query can carry a token
-            // (Telegram, Slack and Discord put it in the path).
-            .ok_or_else(|| NetError::Denied(format!("net:{}", url.origin())))?;
-        let literal = pattern.names_host_literally();
-        if url.scheme == "http" && !literal {
+        // The denial names the origin only: a path or query can carry a
+        // token (Telegram, Slack and Discord put it in the path).
+        let (literal, by_call) = match patterns.iter().find(|p| p.matches(&url)) {
+            Some(p) => (p.names_host_literally(), false),
+            None if call_pattern.as_ref().is_some_and(|p| p.matches(&url)) => (false, true),
+            None => return Err(NetError::Denied(format!("net:{}", url.origin()))),
+        };
+        if url.scheme == "http" && !literal && !by_call {
             return Err(NetError::Denied(
                 "plain http only to a host the pattern names literally".into(),
             ));
@@ -501,7 +563,15 @@ pub fn fetch_with(
         if addrs.is_empty() {
             return Err(NetError::Failed("the name has no addresses".into()));
         }
-        let excepted = private_host.is_some_and(|h| h.eq_ignore_ascii_case(&url.host));
+        let excepted = call.excepts(&url.host);
+        if by_call
+            && url.scheme == "http"
+            && !(excepted && addrs.iter().all(|a| is_special(a.ip())))
+        {
+            return Err(NetError::Denied(
+                "plain http only to the channel's allow_private host on a private address".into(),
+            ));
+        }
         if !literal && !excepted && addrs.iter().any(|a| is_special(a.ip())) {
             return Err(NetError::Denied(format!(
                 "{} resolves to a local or private address",
@@ -537,6 +607,11 @@ pub fn fetch_with(
             .map(|(_, v)| v.clone())
             .ok_or_else(|| NetError::Failed("redirect without a location".into()))?;
         let next = url.join(&location).map_err(NetError::Failed)?;
+        if by_call && next.origin() != url.origin() {
+            return Err(NetError::Denied(
+                "a redirect leaves the channel's endpoint".into(),
+            ));
+        }
         if next.origin() != url.origin() {
             headers.retain(|(k, _)| !k.eq_ignore_ascii_case("authorization"));
         }
@@ -809,6 +884,110 @@ mod tests {
             ),
             Err(NetError::Denied(_))
         ));
+    }
+
+    #[test]
+    fn the_call_grant_admits_exactly_the_channels_endpoint() {
+        let resolver = Map(vec![
+            ("push.example.org", "93.184.216.34"),
+            ("other.example.org", "93.184.216.35"),
+            ("ntfy.lan", "192.168.1.5"),
+            ("public.lan", "93.184.216.36"),
+            ("192.168.1.5", "192.168.1.5"),
+        ]);
+        let inf = InFlight::default();
+        let req = |url: &str| FetchRequest {
+            method: "POST".into(),
+            url: url.into(),
+            ..Default::default()
+        };
+        let t = Script(
+            Mutex::new(vec![
+                resp(200, None),
+                resp(302, Some("https://other.example.org/x")),
+                resp(302, Some("/same-origin")),
+                resp(200, None),
+                resp(200, None),
+                resp(200, None),
+            ]),
+            Mutex::new(vec![]),
+        );
+        let call = |grant: &str, private: Option<&str>| CallNet {
+            allow_private: private.map(str::to_owned),
+            grant: Some(grant.to_owned()),
+        };
+        let go = |c: &CallNet, url: &str| {
+            fetch_for_call(&[], c, req(url), &t, &resolver, &inf, &mut |_| {})
+        };
+        let g = call("net:https://push.example.org:8443/*", None);
+        // No manifest pattern at all: the call grant alone admits its
+        // origin, every path.
+        assert_eq!(
+            go(&g, "https://push.example.org:8443/a/b?c")
+                .unwrap()
+                .status,
+            200
+        );
+        // Another port, scheme or host: denied, and the denial names no path.
+        for bad in [
+            "https://push.example.org/a",
+            "http://push.example.org:8443/a",
+            "https://other.example.org:8443/a",
+            "https://x.push.example.org:8443/a",
+        ] {
+            match go(&g, bad) {
+                Err(NetError::Denied(m)) => assert!(!m.contains("/a"), "{m}"),
+                other => panic!("{bad}: {other:?}"),
+            }
+        }
+        // A redirect leaving the origin is not followed.
+        assert!(matches!(
+            go(&g, "https://push.example.org:8443/t"),
+            Err(NetError::Denied(_))
+        ));
+        // Within the origin it is.
+        assert_eq!(
+            go(&g, "https://push.example.org:8443/t").unwrap().status,
+            200
+        );
+        // A private address needs allow_private for that host.
+        let lan = call("net:https://ntfy.lan:443/*", None);
+        assert!(matches!(
+            go(&lan, "https://ntfy.lan/t"),
+            Err(NetError::Denied(_))
+        ));
+        let lan = call("net:https://ntfy.lan:443/*", Some("ntfy.lan"));
+        assert_eq!(go(&lan, "https://ntfy.lan/t").unwrap().status, 200);
+        // An address literal in the grant is not "named literally".
+        let lit = call("net:https://192.168.1.5:443/*", None);
+        assert!(matches!(
+            go(&lit, "https://192.168.1.5/t"),
+            Err(NetError::Denied(_))
+        ));
+        // Plain http: only to the allow_private host on private addresses.
+        let h = call("net:http://ntfy.lan:80/*", None);
+        assert!(matches!(
+            go(&h, "http://ntfy.lan/t"),
+            Err(NetError::Denied(_))
+        ));
+        let h = call("net:http://public.lan:80/*", Some("public.lan"));
+        assert!(matches!(
+            go(&h, "http://public.lan/t"),
+            Err(NetError::Denied(_))
+        ));
+        let h = call("net:http://ntfy.lan:80/*", Some("ntfy.lan"));
+        assert_eq!(go(&h, "http://ntfy.lan/t").unwrap().status, 200);
+        // Grants that are not exactly one origin grant nothing.
+        for g in [
+            "net:https://*.example.org:443/*",
+            "net:https://push.example.org/*",
+            "net:https://push.example.org:443/a/*",
+            "net:https://push.example.org:443/",
+            "net.connect:push.example.org:443",
+            "https://push.example.org:443/*",
+        ] {
+            assert!(call(g, None).fetch_pattern().is_none(), "{g}");
+        }
     }
 
     #[test]

@@ -287,7 +287,10 @@ impl NotifyKinds for HostNotify {
                     envelope_json: d.envelope_json,
                     attempt: d.attempt,
                 },
-                allow_private: d.allow_private_host,
+                net: Box::new(crate::net::CallNet {
+                    allow_private: d.allow_private_host,
+                    grant: d.endpoint_grant,
+                }),
                 reply: Reply::new(tx),
             },
         };
