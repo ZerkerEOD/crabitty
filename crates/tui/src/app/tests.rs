@@ -1,0 +1,972 @@
+//! End-to-end tests of the client: a scripted link, mirror panes, decoded
+//! outer input, and an outer vt-core engine that receives every byte the
+//! client writes (spec 9.1 to 9.6; 26.3's TUIC row).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use hermitty_config::remote::StatusPosition;
+use hermitty_core::Waker;
+use hermitty_core::layout::{Axis, Direction, PaneId, TabId};
+use hermitty_core::park::TaskState;
+use hermitty_core::session::ConnectionState;
+use hermitty_core::session_layout::CELL_PARAMS;
+use hermitty_vt_core::{Config, Event, Screen, Size, Terminal};
+
+use super::Exit;
+use super::fake::{self, PaneHandle, Script};
+use super::link::{Answer, Choice, Cmd, Outcome, RestoreHow, Update, ViewCard, ViewJob};
+use super::prompt::{AskKind, AskRequest, prompt_channel};
+use super::state::{App, AppConfig};
+use crate::caps::OuterCaps;
+use crate::input::InputDecoder;
+
+struct H {
+    app: App,
+    script: Arc<Mutex<Script>>,
+    outer: Terminal,
+    panes: HashMap<u64, PaneHandle>,
+    decoder: InputDecoder,
+    now: Instant,
+    out: Vec<u8>,
+}
+
+fn caps() -> OuterCaps {
+    OuterCaps {
+        osc52: true,
+        bracketed_paste: true,
+        sgr_mouse: true,
+        ..OuterCaps::default()
+    }
+}
+
+impl H {
+    fn with(cfg: AppConfig, caps: OuterCaps, cols: u16, rows: u16) -> Self {
+        let (link, script) = fake::link();
+        let now = Instant::now();
+        let app = App::new(cfg, link, caps, (cols, rows), now);
+        Self {
+            app,
+            script,
+            outer: Terminal::new(Config {
+                size: Size::new(cols, rows),
+                ..Config::default()
+            }),
+            panes: HashMap::new(),
+            decoder: InputDecoder::default(),
+            now,
+            out: Vec::new(),
+        }
+    }
+
+    fn new() -> Self {
+        Self::with(AppConfig::default(), caps(), 80, 24)
+    }
+
+    fn s(&self) -> std::sync::MutexGuard<'_, Script> {
+        self.script
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn push(&self, u: Update) {
+        self.s().push(u);
+    }
+
+    fn add_pane(&mut self, id: u64, cols: u16, rows: u16) -> PaneHandle {
+        let (p, h) = fake::pane(cols, rows);
+        self.push(Update::PaneAdded {
+            pane: PaneId(id),
+            handle: p,
+        });
+        self.panes.insert(id, h.clone());
+        h
+    }
+
+    /// A session of 80 × 23 with tab 1 split into panes 1 | 2 (2 focused)
+    /// and tab 2 holding pane 3.
+    fn session() -> Self {
+        let mut h = Self::new();
+        h.push(Update::Size { cols: 80, rows: 23 });
+        let t1 = fake::split_tab(1, 1, 2, 80, 23);
+        let l = t1.tree.layout([0, 0, 80, 23], &CELL_PARAMS);
+        for (p, r) in &l.panes {
+            h.add_pane(p.0, r[2] as u16, r[3] as u16);
+        }
+        h.add_pane(3, 80, 23);
+        h.push(fake::layout("work", vec![t1, fake::tab(2, 3)], 0));
+        h.poll();
+        h.frame();
+        h
+    }
+
+    fn poll(&mut self) {
+        self.app.poll_link(self.now);
+    }
+
+    fn frame(&mut self) -> Vec<u8> {
+        self.now += Duration::from_millis(20);
+        let mut out = Vec::new();
+        self.app.render(self.now, &mut out);
+        self.outer.advance(&out);
+        self.out.extend_from_slice(&out);
+        out
+    }
+
+    fn type_bytes(&mut self, b: &[u8]) {
+        self.now += Duration::from_millis(1);
+        let mut evs = self.decoder.feed(b, self.now);
+        evs.extend(self.decoder.timeout(self.now + Duration::from_millis(100)));
+        for e in evs {
+            self.app.input(e, self.now);
+        }
+        self.poll();
+    }
+
+    fn row(&self, r: u16) -> String {
+        self.outer.grid().active_row(r).expect("row").text()
+    }
+
+    fn screen(&self) -> String {
+        (0..self.outer.size().rows)
+            .map(|r| self.row(r))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn sent(&self) -> Vec<Cmd> {
+        self.s().sent.iter().map(|(_, c)| c.clone()).collect()
+    }
+
+    fn last_sent(&self) -> Option<Cmd> {
+        self.s().last_sent().cloned()
+    }
+}
+
+// ---------------------------------------------------------------- drawing
+
+#[test]
+fn panes_status_line_and_title_reach_the_outer_terminal() {
+    let mut h = H::session();
+    h.panes[&1].feed(b"left pane");
+    h.panes[&2].feed(b"right pane");
+    h.panes[&3].feed(b"\x1b]2;editor\x07");
+    h.frame();
+    let top = h.row(0);
+    assert!(top.starts_with("left pane"), "{top:?}");
+    assert!(top.contains("right pane"), "{top:?}");
+    let status = h.row(23);
+    assert!(status.starts_with("work @box 1:"), "{status:?}");
+    assert!(status.contains("2:editor"), "{status:?}");
+    assert_eq!(
+        h.outer.active_screen(),
+        Screen::Primary,
+        "enter is the run loop's"
+    );
+    assert_eq!(h.outer.title(), "work: ");
+    // The area reported is the outer size less the status line.
+    assert_eq!(h.s().areas.last(), Some(&(80, 23, (0, 0))));
+    // The second frame of an unchanged scene writes nothing.
+    assert!(h.frame().is_empty());
+}
+
+#[test]
+fn status_line_on_top_or_off_changes_the_reported_area() {
+    for (pos, area, status_row) in [
+        (StatusPosition::Top, (80, 23), Some(0)),
+        (StatusPosition::Off, (80, 24), None),
+    ] {
+        let cfg = AppConfig {
+            status: pos,
+            ..AppConfig::default()
+        };
+        let mut h = H::with(cfg, caps(), 80, 24);
+        h.push(fake::layout("s", vec![fake::tab(1, 1)], 0));
+        h.add_pane(1, 80, 23);
+        h.poll();
+        h.frame();
+        assert_eq!(h.s().areas.last(), Some(&(area.0, area.1, (0, 0))));
+        if let Some(r) = status_row {
+            assert!(h.row(r).starts_with("s @box"), "{:?}", h.row(r));
+        } else {
+            assert!(!h.screen().contains("s @box"));
+        }
+    }
+}
+
+#[test]
+fn letterbox_when_the_session_is_smaller_and_viewport_when_larger() {
+    let mut h = H::new();
+    h.push(Update::Size { cols: 40, rows: 10 });
+    h.add_pane(1, 40, 10);
+    h.push(fake::layout("w", vec![fake::tab(1, 1)], 0));
+    h.poll();
+    h.frame();
+    assert!(h.row(0)[40..].chars().all(|c| c == '·'), "{:?}", h.row(0));
+    assert!(h.row(12).chars().take(40).all(|c| c == '·'));
+    let mut h = H::new();
+    h.push(Update::Size {
+        cols: 120,
+        rows: 40,
+    });
+    h.add_pane(1, 120, 40);
+    h.push(fake::layout("w", vec![fake::tab(1, 1)], 0));
+    h.poll();
+    h.frame();
+    assert!(h.row(23).contains("[viewport]"), "{:?}", h.row(23));
+}
+
+// ---------------------------------------------------------------- prefix keys
+
+#[test]
+fn prefix_keys_dispatch_to_intents() {
+    let mut h = H::session();
+    let p2 = PaneId(2);
+    let t1 = TabId(1);
+    let cases: Vec<(&[u8], Cmd)> = vec![
+        (b"\x02c", Cmd::NewTab),
+        (b"\x02n", Cmd::GotoTab { tab: TabId(2) }),
+        (b"\x02p", Cmd::GotoTab { tab: TabId(2) }),
+        (b"\x022", Cmd::GotoTab { tab: TabId(2) }),
+        (
+            b"\x02%",
+            Cmd::Split {
+                pane: p2,
+                axis: Axis::Horizontal,
+            },
+        ),
+        (
+            b"\x02\"",
+            Cmd::Split {
+                pane: p2,
+                axis: Axis::Vertical,
+            },
+        ),
+        (
+            b"\x02\x1b[D",
+            Cmd::FocusDirection {
+                dir: Direction::Left,
+            },
+        ),
+        (b"\x02o", Cmd::CyclePane { forward: true }),
+        (b"\x02\x1b[1;5A", Cmd::ResizePane { dir: Direction::Up }),
+        (b"\x02z", Cmd::ToggleZoom { tab: t1 }),
+        (
+            b"\x02x",
+            Cmd::ClosePane {
+                pane: p2,
+                confirmed: false,
+            },
+        ),
+        (
+            b"\x02&",
+            Cmd::CloseTab {
+                tab: t1,
+                confirmed: false,
+            },
+        ),
+        (b"\x02b", Cmd::Park { pane: p2 }),
+    ];
+    for (keys, want) in cases {
+        h.type_bytes(keys);
+        assert_eq!(h.last_sent(), Some(want.clone()), "keys {keys:?}");
+        assert!(!h.app.prefix_armed());
+    }
+    // Nothing reached the panes.
+    assert!(h.panes[&2].take_written().is_empty());
+}
+
+#[test]
+fn prefix_twice_sends_it_and_unbound_keys_do_nothing() {
+    let mut h = H::session();
+    h.type_bytes(b"\x02");
+    assert!(h.app.prefix_armed());
+    h.frame();
+    assert!(
+        h.row(23).contains("^B"),
+        "prefix indicator: {:?}",
+        h.row(23)
+    );
+    h.type_bytes(b"\x02");
+    assert_eq!(h.panes[&2].take_written(), b"\x02");
+    let before = h.sent().len();
+    h.type_bytes(b"\x02Q");
+    assert_eq!(h.sent().len(), before);
+    assert!(h.panes[&2].take_written().is_empty());
+}
+
+#[test]
+fn single_character_prefix_keys_are_case_sensitive() {
+    // Legacy: `j` toggles the tray, `J` opens the restore picker.
+    let mut h = H::session();
+    h.type_bytes(b"\x02j");
+    assert!(h.app.tray_shown());
+    assert_eq!(h.last_sent(), Some(Cmd::ToggleTraySeen));
+    h.type_bytes(b"\x02j");
+    assert!(!h.app.tray_shown());
+    h.type_bytes(b"\x02J");
+    assert!(!h.app.tray_shown(), "no parked tasks: a message, no band");
+    h.frame();
+    assert!(h.row(23).contains("no parked tasks"), "{:?}", h.row(23));
+    // Kitty encoding (flags 31): shift+j reports the shifted key `J`.
+    let mut h = H::with(
+        AppConfig::default(),
+        OuterCaps {
+            kitty_keyboard: true,
+            ..caps()
+        },
+        80,
+        24,
+    );
+    h.push(fake::layout("w", vec![fake::tab(1, 1)], 0));
+    h.add_pane(1, 80, 23);
+    h.poll();
+    h.type_bytes(b"\x1b[98;5u\x1b[106:74;2;74u");
+    assert!(!h.app.tray_shown());
+    h.frame();
+    assert!(h.row(23).contains("no parked tasks"));
+    h.type_bytes(b"\x1b[98;5u\x1b[106;1;106u");
+    assert!(h.app.tray_shown());
+}
+
+#[test]
+fn close_asks_for_confirmation_when_the_daemon_wants_one() {
+    let mut h = H::session();
+    h.type_bytes(b"\x02x");
+    h.s()
+        .reply_last(Outcome::NeedsConfirm("vim is running.".into()));
+    h.poll();
+    h.frame();
+    assert!(
+        h.row(23).contains("vim is running. Close anyway? (y/n)"),
+        "{:?}",
+        h.row(23)
+    );
+    h.type_bytes(b"q");
+    assert_eq!(h.sent().len(), 1, "other keys wait");
+    h.type_bytes(b"y");
+    assert_eq!(
+        h.last_sent(),
+        Some(Cmd::ClosePane {
+            pane: PaneId(2),
+            confirmed: true
+        })
+    );
+    // Declined: nothing more is sent.
+    h.type_bytes(b"\x02x");
+    h.s().reply_last(Outcome::NeedsConfirm("x".into()));
+    h.poll();
+    h.type_bytes(b"n");
+    assert_eq!(h.sent().len(), 3);
+}
+
+#[test]
+fn rename_prompts_take_the_status_line() {
+    let mut h = H::session();
+    h.type_bytes(b"\x02,");
+    h.frame();
+    assert!(h.row(23).starts_with("rename tab:"), "{:?}", h.row(23));
+    h.type_bytes(b"logs\r");
+    assert_eq!(
+        h.last_sent(),
+        Some(Cmd::RenameTab {
+            tab: TabId(1),
+            name: Some("logs".into())
+        })
+    );
+    h.type_bytes(b"\x02$");
+    h.type_bytes(b"\x15bad name\r");
+    assert_ne!(
+        h.last_sent(),
+        Some(Cmd::RenameSession {
+            name: "bad name".into()
+        })
+    );
+    h.type_bytes(b"\x02$\x15prod-2\r");
+    assert_eq!(
+        h.last_sent(),
+        Some(Cmd::RenameSession {
+            name: "prod-2".into()
+        })
+    );
+    // Escape cancels.
+    h.type_bytes(b"\x02,abc\x1b");
+    assert_eq!(h.sent().len(), 2);
+}
+
+#[test]
+fn monitors_jobs_and_palette() {
+    let mut h = H::session();
+    h.type_bytes(b"\x02M");
+    assert_eq!(
+        h.last_sent(),
+        Some(Cmd::SetMonitor {
+            pane: PaneId(2),
+            activity: true,
+            silence_s: 0
+        })
+    );
+    h.type_bytes(b"\x02S\x1530\r");
+    assert_eq!(
+        h.last_sent(),
+        Some(Cmd::SetMonitor {
+            pane: PaneId(2),
+            activity: false,
+            silence_s: 30
+        })
+    );
+    h.push(Update::Meta {
+        pane: PaneId(2),
+        jobs: vec![
+            ViewJob {
+                number: 1,
+                running: false,
+                stopped: true,
+                command: "vim".into(),
+            },
+            ViewJob {
+                number: 2,
+                running: true,
+                stopped: false,
+                command: "make".into(),
+            },
+        ],
+    });
+    h.poll();
+    h.frame();
+    assert!(
+        h.row(23).contains("silence monitor: 30 s"),
+        "{:?}",
+        h.row(23)
+    );
+    // The message goes after a few seconds.
+    h.now += Duration::from_secs(4);
+    h.frame();
+    assert!(h.row(23).contains("jobs 2"), "{:?}", h.row(23));
+    h.type_bytes(b"\x02g2\r");
+    assert_eq!(
+        h.last_sent(),
+        Some(Cmd::Job {
+            pane: PaneId(2),
+            number: 2,
+            background: false
+        })
+    );
+    h.type_bytes(b"\x02:spr\r");
+    assert_eq!(
+        h.last_sent(),
+        Some(Cmd::Split {
+            pane: PaneId(2),
+            axis: Axis::Horizontal
+        })
+    );
+}
+
+#[test]
+fn help_and_redraw() {
+    let mut h = H::session();
+    h.type_bytes(b"\x02?");
+    h.frame();
+    assert!(h.screen().contains("d detach"), "{}", h.screen());
+    h.type_bytes(b"x");
+    h.frame();
+    assert!(!h.screen().contains("d detach"));
+    h.type_bytes(b"\x02r");
+    assert!(h.app.take_redraw_request());
+    assert!(!h.frame().is_empty(), "full repaint");
+}
+
+#[test]
+fn detach_ends_the_client_and_keeps_the_session() {
+    let mut h = H::session();
+    h.type_bytes(b"\x02d");
+    assert_eq!(h.app.exit(), Some(&Exit::Detached));
+    assert!(h.s().detached);
+    assert_eq!(Exit::Detached.code(), 0);
+}
+
+#[test]
+fn session_end_and_closed_links_end_the_client() {
+    let mut h = H::session();
+    h.push(Update::Ended(Some(3)));
+    h.poll();
+    assert_eq!(h.app.exit(), Some(&Exit::SessionEnded(Some(3))));
+    assert_eq!(Exit::SessionEnded(Some(3)).code(), 3);
+    let mut h = H::session();
+    h.push(Update::Connection(ConnectionState::Closed("kicked".into())));
+    h.poll();
+    assert_eq!(h.app.exit(), Some(&Exit::Closed("kicked".into())));
+}
+
+// ---------------------------------------------------------------- forwarding
+
+#[test]
+fn keys_and_pastes_are_encoded_for_the_focused_pane() {
+    let mut h = H::session();
+    h.type_bytes(b"ls\r");
+    assert_eq!(h.panes[&2].take_written(), b"ls\r");
+    // The pane asked for application cursor keys and bracketed paste.
+    h.panes[&2].feed(b"\x1b[?1h\x1b[?2004h");
+    h.type_bytes(b"\x1b[A");
+    assert_eq!(h.panes[&2].take_written(), b"\x1bOA");
+    h.type_bytes(b"\x1b[200~pasted\x1b[201~");
+    assert_eq!(h.panes[&2].take_written(), b"\x1b[200~pasted\x1b[201~");
+    assert!(h.panes[&1].take_written().is_empty());
+}
+
+#[test]
+fn direct_bindings_work_without_the_prefix() {
+    let cfg = AppConfig {
+        direct: vec![(
+            hermitty_core::keybind::Chord::parse("ctrl+shift+z").unwrap(),
+            "toggle_zoom".into(),
+        )],
+        ..AppConfig::default()
+    };
+    let mut h = H::with(
+        cfg,
+        OuterCaps {
+            kitty_keyboard: true,
+            ..caps()
+        },
+        80,
+        24,
+    );
+    h.push(fake::layout("w", vec![fake::tab(1, 1)], 0));
+    h.add_pane(1, 80, 23);
+    h.poll();
+    h.type_bytes(b"\x1b[122;6u");
+    assert_eq!(h.last_sent(), Some(Cmd::ToggleZoom { tab: TabId(1) }));
+    assert!(h.panes[&1].take_written().is_empty());
+    // Ctrl+Z alone is the program's.
+    h.type_bytes(b"\x1b[122;5u");
+    assert!(!h.panes[&1].take_written().is_empty());
+}
+
+// ---------------------------------------------------------------- mouse
+
+fn sgr(b: u8, col: u16, row: u16, press: bool) -> Vec<u8> {
+    format!(
+        "\x1b[<{b};{};{}{}",
+        col + 1,
+        row + 1,
+        if press { 'M' } else { 'm' }
+    )
+    .into_bytes()
+}
+
+#[test]
+fn mouse_focuses_forwards_switches_tabs_and_drags_dividers() {
+    let mut h = H::session();
+    // A press in pane 1 (not focused) focuses it and is not forwarded.
+    h.panes[&1].feed(b"\x1b[?1000h\x1b[?1006h");
+    h.type_bytes(&sgr(0, 2, 2, true));
+    assert_eq!(h.last_sent(), Some(Cmd::FocusPane { pane: PaneId(1) }));
+    assert!(h.panes[&1].take_written().is_empty());
+    // A press in the focused pane that asked for mouse reports is
+    // forwarded with pane-relative coordinates.
+    h.panes[&2].feed(b"\x1b[?1000h\x1b[?1006h");
+    let l = fake::split_tab(1, 1, 2, 80, 23)
+        .tree
+        .layout([0, 0, 80, 23], &CELL_PARAMS);
+    let r2 = l.panes[1].1;
+    h.type_bytes(&sgr(0, r2[0] as u16 + 3, 4, true));
+    assert_eq!(h.panes[&2].take_written(), b"\x1b[<0;4;5M");
+    // A click on the second tab in the status line.
+    h.frame();
+    let status = h.row(23);
+    let col = status.find("2:").unwrap() as u16;
+    h.type_bytes(&sgr(0, col, 23, true));
+    assert_eq!(h.last_sent(), Some(Cmd::GotoTab { tab: TabId(2) }));
+    // Dragging the divider.
+    let div = l.dividers[0].1;
+    h.type_bytes(&sgr(0, div[0] as u16, 5, true));
+    h.type_bytes(&sgr(32, 30, 5, true));
+    assert_eq!(
+        h.last_sent(),
+        Some(Cmd::DragDivider {
+            tab: TabId(1),
+            path: vec![],
+            pos: 30
+        })
+    );
+    h.type_bytes(&sgr(0, 30, 5, false));
+}
+
+#[test]
+fn wheel_scrolls_into_copy_mode_and_back() {
+    let mut h = H::session();
+    for i in 0..60 {
+        h.panes[&2].feed(format!("line {i}\r\n").as_bytes());
+    }
+    let l = fake::split_tab(1, 1, 2, 80, 23)
+        .tree
+        .layout([0, 0, 80, 23], &CELL_PARAMS);
+    let x = l.panes[1].1[0] as u16 + 1;
+    h.type_bytes(&sgr(64, x, 3, true));
+    assert!(h.app.in_copy_mode());
+    h.frame();
+    assert!(h.row(23).contains("COPY"));
+    h.type_bytes(&sgr(65, x, 3, true));
+    assert!(!h.app.in_copy_mode(), "back at the bottom");
+    // A pane on the alternate screen with alternate scroll gets arrows.
+    h.panes[&2].feed(b"\x1b[?1049h\x1b[?1007h");
+    h.type_bytes(&sgr(64, x, 3, true));
+    assert_eq!(h.panes[&2].take_written(), b"\x1b[A\x1b[A\x1b[A");
+}
+
+#[test]
+fn mouse_drag_selects_and_copies_on_release() {
+    let mut h = H::session();
+    h.panes[&2].feed(b"hello world");
+    let l = fake::split_tab(1, 1, 2, 80, 23)
+        .tree
+        .layout([0, 0, 80, 23], &CELL_PARAMS);
+    let x = l.panes[1].1[0] as u16;
+    h.type_bytes(&sgr(0, x, 0, true));
+    h.type_bytes(&sgr(32, x + 4, 0, true));
+    h.type_bytes(&sgr(0, x + 4, 0, false));
+    assert!(!h.app.in_copy_mode());
+    let out = String::from_utf8_lossy(&h.frame()).into_owned();
+    assert!(out.contains("\x1b]52;c;aGVsbG8=\x1b\\"), "{out:?}");
+    let copied = h
+        .outer
+        .drain_events()
+        .any(|e| matches!(e, Event::ClipboardWrite { .. }));
+    assert!(copied);
+}
+
+// ---------------------------------------------------------------- copy mode
+
+#[test]
+fn copy_mode_selects_copies_and_searches() {
+    let mut h = H::session();
+    for i in 0..40 {
+        h.panes[&2].feed(format!("row {i}\r\n").as_bytes());
+    }
+    h.type_bytes(b"\x02[");
+    assert!(h.app.in_copy_mode());
+    // Keys go to copy mode, not to the pane.
+    h.type_bytes(b"kkk");
+    assert!(h.panes[&2].take_written().is_empty());
+    h.type_bytes(b"/row 7\r");
+    h.type_bytes(b"y");
+    assert!(!h.app.in_copy_mode());
+    let out = String::from_utf8_lossy(&h.frame()).into_owned();
+    // "row 7" in base64.
+    assert!(out.contains("\x1b]52;c;cm93IDc=\x1b\\"), "{out:?}");
+    assert!(h.row(23).contains("copied 5 characters"));
+    // `prefix /` opens copy mode with its search prompt.
+    h.type_bytes(b"\x02/");
+    assert!(h.app.in_copy_mode());
+    h.frame();
+    assert!(h.row(23).starts_with("search up:"), "{:?}", h.row(23));
+    h.type_bytes(b"\x1b");
+    h.type_bytes(b"q");
+    assert!(!h.app.in_copy_mode());
+}
+
+#[test]
+fn copy_without_osc52_says_clipboard_unavailable() {
+    let mut h = H::with(
+        AppConfig::default(),
+        OuterCaps {
+            osc52: false,
+            ..caps()
+        },
+        80,
+        24,
+    );
+    h.push(fake::layout("w", vec![fake::tab(1, 1)], 0));
+    let p = h.add_pane(1, 80, 23);
+    h.poll();
+    p.feed(b"text");
+    h.type_bytes(b"\x02[0v$y");
+    h.frame();
+    assert!(
+        h.row(23).contains("clipboard unavailable"),
+        "{:?}",
+        h.row(23)
+    );
+}
+
+// ---------------------------------------------------------------- tray
+
+fn card(p: u64, title: &str, state: TaskState) -> ViewCard {
+    ViewCard {
+        pane: PaneId(p),
+        from_tab: TabId(1),
+        parked_ms: 0,
+        started_ms: 0,
+        state,
+        bell: false,
+        activity: false,
+        unseen: true,
+        title: title.into(),
+    }
+}
+
+fn tray_session() -> H {
+    let mut h = H::new();
+    h.add_pane(1, 80, 23);
+    let mut u = fake::layout("w", vec![fake::tab(1, 1)], 0);
+    if let Update::Layout { layout, .. } = &mut u {
+        layout.tray = vec![
+            card(7, "make test", TaskState::Running),
+            card(8, "sleep", TaskState::Done { exit: Some(0) }),
+        ];
+    }
+    h.push(u);
+    h.push(Update::TrayPreview {
+        pane: PaneId(7),
+        lines: vec!["compiling".into()],
+    });
+    h.poll();
+    h.frame();
+    h
+}
+
+#[test]
+fn tray_band_summary_and_area() {
+    let mut h = tray_session();
+    assert!(
+        h.row(23).contains("tray 2 (1 running, 1 done)"),
+        "{:?}",
+        h.row(23)
+    );
+    h.type_bytes(b"\x02j");
+    h.frame();
+    let screen = h.screen();
+    assert!(screen.contains("[1] make test  running"), "{screen}");
+    assert!(screen.contains("compiling"), "{screen}");
+    assert!(screen.contains("[2] sleep  done (0)"), "{screen}");
+    // The band's three rows are left out of the reported area (5.3).
+    assert_eq!(h.s().areas.last(), Some(&(80, 20, (0, 0))));
+    assert!(h.s().presence.last().is_some_and(|p| p.tray_expanded));
+    // A click on a card restores it.
+    let row = (0..24).find(|r| h.row(*r).contains("[2] sleep")).unwrap();
+    h.type_bytes(&sgr(0, 3, row, true));
+    assert_eq!(
+        h.last_sent(),
+        Some(Cmd::RestoreParked {
+            pane: PaneId(8),
+            how: RestoreHow::Replace
+        })
+    );
+    // A right click dismisses.
+    h.type_bytes(&sgr(2, 3, row, true));
+    assert_eq!(h.last_sent(), Some(Cmd::DismissParked { pane: PaneId(8) }));
+}
+
+#[test]
+fn restore_picker() {
+    let mut h = tray_session();
+    h.type_bytes(b"\x02J");
+    assert!(h.app.tray_shown());
+    h.frame();
+    assert!(
+        h.row(23).starts_with("restore which task?"),
+        "{:?}",
+        h.row(23)
+    );
+    h.type_bytes(b"\x1b[B\r");
+    assert_eq!(
+        h.last_sent(),
+        Some(Cmd::RestoreParked {
+            pane: PaneId(8),
+            how: RestoreHow::Replace
+        })
+    );
+    assert!(!h.app.tray_shown());
+}
+
+// ---------------------------------------------------------------- link prompts
+
+struct NoWake;
+impl Waker for NoWake {
+    fn wake(&self) {}
+}
+
+#[test]
+fn askpass_during_the_alternate_screen_takes_the_status_line() {
+    let mut h = H::session();
+    let (broker, queue) = prompt_channel(Arc::new(NoWake));
+    let asker = std::thread::spawn(move || {
+        broker.ask(AskRequest {
+            text: "user@host's password: ".into(),
+            kind: AskKind::Text,
+        })
+    });
+    let ticket = loop {
+        if let Some(t) = queue.take() {
+            break t;
+        }
+        std::thread::yield_now();
+    };
+    h.app.ask(ticket);
+    h.type_bytes(b"hunter2");
+    h.frame();
+    let status = h.row(23);
+    assert!(
+        status.starts_with("ssh: user@host's password:"),
+        "{status:?}"
+    );
+    assert!(!h.screen().contains("hunter2"), "secret input is hidden");
+    assert!(
+        h.panes[&2].take_written().is_empty(),
+        "keys went to the prompt"
+    );
+    h.type_bytes(b"\r");
+    assert_eq!(asker.join().unwrap(), Some("hunter2".into()));
+    // A cancelled prompt answers nothing.
+    let (broker, queue) = prompt_channel(Arc::new(NoWake));
+    let asker = std::thread::spawn(move || {
+        broker.ask(AskRequest {
+            text: "Are you sure (yes/no/[fingerprint])? ".into(),
+            kind: AskKind::Text,
+        })
+    });
+    let ticket = loop {
+        if let Some(t) = queue.take() {
+            break t;
+        }
+        std::thread::yield_now();
+    };
+    h.app.ask(ticket);
+    h.type_bytes(b"ye");
+    h.frame();
+    assert!(
+        h.row(23).contains("(yes/no/[fingerprint])? ye"),
+        "host keys are visible"
+    );
+    h.type_bytes(b"\x03");
+    assert_eq!(asker.join().unwrap(), None);
+}
+
+#[test]
+fn clipboard_reads_are_refused_and_confirms_answered() {
+    let mut h = H::session();
+    h.push(Update::ClipboardRead {
+        id: 9,
+        pane: PaneId(2),
+    });
+    h.push(Update::Confirm {
+        id: 4,
+        title: "grant".into(),
+        detail: "plugin x wants net".into(),
+        always: true,
+    });
+    h.poll();
+    assert_eq!(
+        h.s().answers.first(),
+        Some(&Answer::Clipboard { id: 9, data: None })
+    );
+    h.frame();
+    assert!(
+        h.row(23).contains("grant: plugin x wants net (y/n/a)"),
+        "{:?}",
+        h.row(23)
+    );
+    h.type_bytes(b"a");
+    assert_eq!(
+        h.s().answers.last(),
+        Some(&Answer::Confirm {
+            id: 4,
+            choice: Choice::AcceptAlways
+        })
+    );
+}
+
+#[test]
+fn bells_and_pane_clipboard_writes_follow_the_policies() {
+    let mut h = H::session();
+    h.panes[&1].ring();
+    h.poll();
+    assert!(h.frame().contains(&0x07));
+    let cfg = AppConfig {
+        bell_forward: false,
+        osc52_write: false,
+        ..AppConfig::default()
+    };
+    let mut h = H::with(cfg, caps(), 80, 24);
+    let p = h.add_pane(1, 80, 23);
+    h.push(fake::layout("w", vec![fake::tab(1, 1)], 0));
+    h.push(Update::ClipboardWrite {
+        pane: PaneId(1),
+        primary: false,
+        data: b"x".to_vec(),
+    });
+    h.poll();
+    p.ring();
+    h.poll();
+    let out = h.frame();
+    assert!(!out.contains(&0x07));
+    assert!(!String::from_utf8_lossy(&out).contains("]52;"));
+}
+
+// ---------------------------------------------------------------- no pass-through
+
+/// Threat model 9 item 6 (client side): what programs print into session
+/// panes, and what a hostile daemon puts in titles, names and prompts,
+/// reaches the outer terminal only as the client's own output.
+#[test]
+fn hostile_pane_output_and_metadata_never_pass_through() {
+    let corpus: &[&[u8]] = &[
+        b"\x1b]2;pwned\x07",
+        b"\x1b]52;c;?\x07\x1b]52;c;cHduZWQ=\x07",
+        b"\x1b]8;;javascript:alert(1)\x1b\\click\x1b]8;;\x1b\\",
+        b"\x1b]9;notify\x07\x1b]777;notify;a;b\x07\x1b]99;;hi\x1b\\",
+        b"\x1b[c\x1b[>c\x1b[5n\x1b[6n\x1b[>q\x1b[?u\x1b[14t\x1b[18t\x1b[21t",
+        b"\x1bP+q544e\x1b\\\x1bP$qm\x1b\\",
+        b"\x1b_Gi=1,a=q;AAAA\x1b\\",
+        b"\x1b[?1049h\x1b[?1000h\x1b[?1003h\x1b[?2004h\x1b[?1004h\x1b[>31u",
+        b"\x9b31m\xc2\x9b31m\xc2\x9d0;x\xc2\x9c",
+        b"\x07\x08\x0b\x0c\x7f\x00\x05",
+        b"\xe2\x80\xae\xe2\x80\x8brtl",
+    ];
+    let mut h = H::session();
+    // Hostile names from the daemon.
+    let mut u = fake::layout(
+        "w",
+        vec![
+            fake::split_tab(1, 1, 2, 80, 23),
+            super::link::ViewTab {
+                name: Some("\x1b]2;tab\x07\x1b[31m".into()),
+                ..fake::tab(2, 3)
+            },
+        ],
+        0,
+    );
+    if let Update::Layout { layout, .. } = &mut u {
+        layout.tray = vec![card(9, "\x1b]52;c;?\x07evil", TaskState::Running)];
+    }
+    h.push(u);
+    h.s().info = Some(super::fake::info("s\x1b]2;x\x07"));
+    h.poll();
+    h.type_bytes(b"\x02j");
+    for c in corpus {
+        for p in [1, 2, 3] {
+            h.panes[&p].feed(c);
+        }
+        h.panes[&2].ring();
+        h.poll();
+        h.frame();
+    }
+    crate::fuzz::check_output(&h.out, false, true).expect("only the client's vocabulary");
+    assert!(!h.outer.has_replies(), "a query reached the outer terminal");
+    for e in h.outer.drain_events() {
+        match e {
+            Event::ClipboardReadRequest { .. } | Event::Notification { .. } => {
+                panic!("outer event {e:?}")
+            }
+            _ => {}
+        }
+    }
+    // The title is ours ("<session>: <tab title>", the pane's own title
+    // sanitised), never a sequence the program wrote.
+    let title = h.outer.title().to_owned();
+    assert!(title.starts_with("w: "), "{title:?}");
+    assert!(!title.chars().any(char::is_control), "{title:?}");
+    assert_eq!(h.outer.active_screen(), Screen::Primary);
+}
