@@ -64,8 +64,7 @@ pub fn text(s: &str, max: usize) -> String {
     out
 }
 
-/// One line: whitespace controls become spaces, runs of spaces from them
-/// collapse, at most `max` bytes, trimmed.
+/// One line: whitespace controls become spaces, runs of spaces collapse, at most `max` bytes, trimmed.
 pub fn line(s: &str, max: usize) -> String {
     let mut out = String::with_capacity(s.len().min(max));
     let mut last_space = false;
@@ -81,6 +80,7 @@ pub fn line(s: &str, max: usize) -> String {
                 }
             }
             c if is_hidden(c) => {}
+            ' ' if last_space => {}
             c => {
                 last_space = c == ' ';
                 out.push(c);
