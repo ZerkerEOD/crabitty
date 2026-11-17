@@ -1661,19 +1661,22 @@ impl App {
             let copy = self.copy.as_ref().filter(|c| c.pane == *pane);
             let scroll = copy.map_or(0, |c| c.scroll(t));
             if Some(*pane) == focused && self.overlay.is_none() {
-                cursor = match copy {
-                    Some(c) => c.cursor(t).map(|(r, col)| CursorSpot {
+                // Grid coordinates minus the part clipped left and top
+                // (`origin`), within the shown rectangle.
+                let spot = |col: u16, row: u16, visible: bool| {
+                    let col = col.checked_sub(origin.0)?;
+                    let row = row.checked_sub(origin.1)?;
+                    (col < rect.cols && row < rect.rows).then_some(CursorSpot {
                         col: rect.x + col,
-                        row: rect.y + r,
-                        visible: true,
-                    }),
+                        row: rect.y + row,
+                        visible,
+                    })
+                };
+                cursor = match copy {
+                    Some(c) => c.cursor(t).and_then(|(r, col)| spot(col, r, true)),
                     None => {
                         let c = t.cursor();
-                        (c.col < rect.cols && c.row < rect.rows).then_some(CursorSpot {
-                            col: rect.x + c.col,
-                            row: rect.y + c.row,
-                            visible: c.visible,
-                        })
+                        spot(c.col, c.row, c.visible)
                     }
                 };
             }
