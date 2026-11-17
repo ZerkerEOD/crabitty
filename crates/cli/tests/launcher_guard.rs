@@ -8,24 +8,30 @@
 //!
 //! It runs the `cargo` that runs the tests (`CARGO`), offline, on the
 //! committed lock file. Without `CARGO` (the test binary started by hand)
-//! it skips with a message.
+//! it skips with a message. Crate names are built from the brand's binary
+//! name (the workspace's crate prefix, ADR 0119).
 
 #![cfg(target_os = "linux")]
 
 use std::path::Path;
 use std::process::Command;
 
-/// Crates the launcher must never link (spec 3.2's new crates).
+/// `<prefix>-<suffix>`: a workspace crate's package name.
+fn krate(suffix: &str) -> String {
+    format!("{}-{suffix}", hermitty_brand::BINARY_NAME)
+}
+
+/// Crates the launcher must never link (spec 3.2's new crates), by suffix.
 const SESSION_CRATES: &[&str] = &[
-    "hermitty-session",
-    "hermitty-session-transport",
-    "hermitty-session-client",
-    "hermitty-sessiond",
-    "hermitty-tui",
-    "hermitty-notify",
-    "hermitty-tmux-cc",
-    "hermitty-crypto",
-    "hermitty-relay-client",
+    "session",
+    "session-transport",
+    "session-client",
+    "sessiond",
+    "tui",
+    "notify",
+    "tmux-cc",
+    "crypto",
+    "relay-client",
 ];
 
 /// `session-proto`'s `codec` dependencies, and cryptography or TLS.
@@ -40,27 +46,32 @@ const FORBIDDEN: &[&str] = &[
     "native-tls",
 ];
 
+fn root() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
 /// `cargo tree` for the launcher package: one `name` per line, sorted,
 /// without duplicates; `None` when cargo is not available.
 fn tree() -> Option<Vec<String>> {
     let cargo = std::env::var_os("CARGO")?;
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut c = Command::new(cargo);
-    c.current_dir(&root).args([
-        "tree",
-        "--offline",
-        "-p",
-        env!("CARGO_PKG_NAME"),
-        "-e",
-        "normal,build",
-        "--target",
-        "x86_64-unknown-linux-gnu",
-        "--prefix",
-        "none",
-        "--format",
-        "{p}",
-    ]);
-    let out = c.output().expect("run cargo tree");
+    let out = Command::new(cargo)
+        .current_dir(root())
+        .args([
+            "tree",
+            "--offline",
+            "-p",
+            env!("CARGO_PKG_NAME"),
+            "-e",
+            "normal,build",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}",
+        ])
+        .output()
+        .expect("run cargo tree");
     assert!(
         out.status.success(),
         "cargo tree failed: {}",
@@ -83,12 +94,12 @@ fn the_launcher_links_no_session_code() {
         return;
     };
     assert!(
-        names.iter().any(|n| n == "hermitty-core"),
+        names.contains(&krate("core")),
         "the graph was read: {names:?}"
     );
-    for c in SESSION_CRATES {
+    for c in SESSION_CRATES.iter().map(|s| krate(s)) {
         assert!(
-            !names.iter().any(|n| n == c),
+            !names.contains(&c),
             "the launcher links {c} (spec 3.1: it execs the session executable instead)"
         );
     }
@@ -100,13 +111,12 @@ fn the_launcher_links_no_session_code() {
     }
 }
 
-/// `cargo tree -p <package> -i hermitty-session-proto` with features: the
-/// paths to session-proto, with a line `hermitty-session-proto feature
-/// "codec"` when any path enables it.
+/// `cargo tree -p <package> -i <session-proto>` with features: the paths
+/// to session-proto, with a line `<session-proto> feature "codec"` when any
+/// path enables it.
 fn proto_features(cargo: &std::ffi::OsStr, package: &str) -> String {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let out = Command::new(cargo)
-        .current_dir(&root)
+        .current_dir(root())
         .args([
             "tree",
             "--offline",
@@ -117,7 +127,7 @@ fn proto_features(cargo: &std::ffi::OsStr, package: &str) -> String {
             "--target",
             "x86_64-unknown-linux-gnu",
             "-i",
-            "hermitty-session-proto",
+            &krate("session-proto"),
             "--prefix",
             "none",
         ])
@@ -131,24 +141,25 @@ fn proto_features(cargo: &std::ffi::OsStr, package: &str) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-const CODEC: &str = "hermitty-session-proto feature \"codec\"";
-
 #[test]
 fn session_proto_comes_without_its_codec_feature() {
     let Some(cargo) = std::env::var_os("CARGO") else {
         eprintln!("skipped: CARGO is not set (run through cargo test)");
         return;
     };
+    let proto = krate("session-proto");
+    let codec = format!("{proto} feature \"codec\"");
+    let default = format!("{proto} feature \"default\"");
     // The check sees `codec` where it is on: in the session executable.
     let session = proto_features(&cargo, hermitty_brand::SESSION_BINARY_NAME);
-    assert!(session.contains(CODEC), "the probe works:\n{session}");
+    assert!(session.contains(&codec), "the probe works:\n{session}");
     let text = proto_features(&cargo, env!("CARGO_PKG_NAME"));
     assert!(
-        text.contains("hermitty-session-proto"),
+        text.contains(&proto),
         "session-proto is in the launcher's graph (through the core): {text}"
     );
     assert!(
-        !text.contains(CODEC) && !text.contains("hermitty-session-proto feature \"default\""),
+        !text.contains(&codec) && !text.contains(&default),
         "the launcher builds session-proto with `codec`:\n{text}"
     );
 }
