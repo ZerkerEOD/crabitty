@@ -277,6 +277,75 @@ pub fn has_child_processes(pid: u32) -> Option<bool> {
     }
 }
 
+/// Live upgrade of the session daemon (remote-sessions spec 4.4, Linux):
+/// a running PTY's descriptors handed to another process and adopted
+/// there, gated (pausable) reads and writes of the master, descriptor
+/// passing over a Unix socket and the new daemon's hand-over channel.
+/// Elsewhere on Unix the calls report "unsupported".
+#[cfg(unix)]
+pub mod handover {
+    pub use crate::sys::handover::{
+        CHANNEL_FD, EXIT_INFO_WAIT, Gate, Gated, MAX_FDS, PeerCred, PidfdInfo, PtyHandover,
+        claim_channel, peer_cred, pidfd_info, pidfd_pid, recv_fds, send_fds, spawn_with_channel,
+    };
+
+    /// Builds a [`crate::Pty`] over a PTY another process started and handed
+    /// over (Linux): the pidfd must name `h.pid`, a live process of our
+    /// real user, and the master must be a terminal. Waiting uses the
+    /// pidfd (the status is unknown when the kernel cannot tell, spec 4.4);
+    /// terminating hangs up the process group through the pidfd. The
+    /// process is never reaped here: its parent, or whoever it was
+    /// reparented to, does that.
+    pub fn adopt(h: PtyHandover) -> Result<crate::Pty, crate::PtyError> {
+        crate::sys::handover::adopt(h)
+    }
+}
+
+#[cfg(unix)]
+impl PtyControl {
+    /// Duplicates of the master and of the child's pidfd, for a live
+    /// upgrade (Linux). Fails when the child has exited, when the PTY was
+    /// closed, or without pidfds. Nothing changes here: call
+    /// [`PtyControl::release`] once the other side took over.
+    pub fn handover(&self) -> Result<handover::PtyHandover, PtyError> {
+        sys::handover::handover(&self.inner)
+    }
+
+    /// The PTY was handed over: from now on [`PtyControl::terminate`] and
+    /// dropping this value never signal the child; they only close our
+    /// copy of the master.
+    pub fn release(&self) {
+        sys::handover::release(&self.inner);
+    }
+}
+
+#[cfg(unix)]
+impl PtyReader {
+    /// Reads unless `gate` is closed ([`handover::Gated::Paused`]: nothing
+    /// was read). `Done(0)` at end of output. Makes the master
+    /// non-blocking on first use (every duplicate shares that flag; plain
+    /// [`io::Read::read`] still waits).
+    pub fn read_gated(
+        &mut self,
+        buf: &mut [u8],
+        gate: &handover::Gate,
+    ) -> io::Result<handover::Gated> {
+        sys::handover::set_nonblocking(self.inner.fd())?;
+        sys::handover::read_gated(&self.inner, buf, gate)
+    }
+}
+
+#[cfg(unix)]
+impl PtyWriter {
+    /// Writes some of `buf` unless `gate` is closed
+    /// ([`handover::Gated::Paused`]: nothing was written); a program that
+    /// does not read its input no longer blocks a pause.
+    pub fn write_gated(&mut self, buf: &[u8], gate: &handover::Gate) -> io::Result<handover::Gated> {
+        sys::handover::set_nonblocking(self.inner.fd())?;
+        sys::handover::write_gated(&self.inner, buf, gate)
+    }
+}
+
 /// Starts `options.command` on a new pseudoterminal of `options.size`.
 ///
 /// Guarantees (each covered by an integration test, section 13.3):
