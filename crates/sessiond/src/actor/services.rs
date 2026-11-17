@@ -574,10 +574,9 @@ impl Actor {
             row,
             ..
         }) = ev
+            && let Some(st) = self.panes.get_mut(&p)
         {
-            if let Some(st) = self.panes.get_mut(&p) {
-                st.cmd_start = Some(*row);
-            }
+            st.cmd_start = Some(*row);
         }
         if let Some(e) = &self.ports.events {
             e.pane_event(p, ev);
