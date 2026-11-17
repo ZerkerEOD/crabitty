@@ -26,6 +26,8 @@
 //! against the scripted fake tmux in `tests/tmux_adopt.rs`, not against a
 //! real tmux.
 
+mod support;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -58,8 +60,9 @@ macro_rules! need_tmux {
         match live_tmux() {
             Some(p) => p,
             None => {
-                eprintln!(
-                    "skipping: no tmux 3.2 or later on PATH (exit_tmux needs a real tmux; spec 23.5 item 7)"
+                support::skip(
+                    "exit_tmux",
+                    "no tmux 3.2 or later on PATH (exit_tmux needs a real tmux; spec 23.5 item 7)",
                 );
                 return;
             }
