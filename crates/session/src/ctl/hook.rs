@@ -322,8 +322,10 @@ mod tests {
         // At the cap it stays an argument.
         let exact = big_json(MAX_ARG);
         let r = moved(&["p", "codex", &exact], b"", false).unwrap();
-        assert!(matches!(r, ControlMsg::HookCall { ref args, ref payload, .. }
-            if args.len() == 2 && payload.is_empty()));
+        assert!(
+            matches!(r, ControlMsg::HookCall { ref args, ref payload, .. }
+            if args.len() == 2 && payload.is_empty())
+        );
     }
 
     #[test]

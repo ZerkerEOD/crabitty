@@ -316,9 +316,10 @@ impl Fixture {
                     }
                     panic!("channel refused: {message}");
                 }
-                Some(TestEvent::Msg(Message::Plugin(PluginMsg::ChannelData { chan: c, bytes })))
-                    if c == chan =>
-                {
+                Some(TestEvent::Msg(Message::Plugin(PluginMsg::ChannelData {
+                    chan: c,
+                    bytes,
+                }))) if c == chan => {
                     if let Some(ServerMsg::Hello { read_only, .. }) = ServerMsg::decode(&bytes) {
                         assert_eq!(read_only, role != Role::ReadWrite);
                         return Some(());
@@ -480,9 +481,12 @@ fn watch(f: &mut Fixture, chan: u32) {
         },
     );
     let pane = f.pane.0;
-    let st = wait_msg(&f.c, chan, "status", |m| {
-        matches!(m, ServerMsg::Status { session } if session.key == KEY && session.pane == Some(pane))
-    });
+    let st = wait_msg(
+        &f.c,
+        chan,
+        "status",
+        |m| matches!(m, ServerMsg::Status { session } if session.key == KEY && session.pane == Some(pane)),
+    );
     let ServerMsg::Status { session } = st else {
         unreachable!()
     };
