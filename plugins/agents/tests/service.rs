@@ -52,9 +52,17 @@ fn transcript_path(home: &Path) -> PathBuf {
 }
 
 fn hook_payload(home: &Path, name: &str) -> Vec<u8> {
+    hook_payload_with(home, name, "/HOME", "/HOME")
+}
+
+/// The fixture with `from` replaced by `to` first, then `/HOME` by the
+/// fake home as a JSON string body (a Windows path's backslashes escaped).
+fn hook_payload_with(home: &Path, name: &str, from: &str, to: &str) -> Vec<u8> {
+    let home = home.to_str().unwrap().replace('\\', "\\\\");
     String::from_utf8(fixture(&format!("hooks/{name}")))
         .unwrap()
-        .replace("/HOME", home.to_str().unwrap())
+        .replace(from, to)
+        .replace("/HOME", &home)
         .into_bytes()
 }
 
@@ -402,12 +410,12 @@ fn transcripts_tail_and_reach_watchers() {
     assert_eq!(more[0].1.len(), 9);
     // A transcript path outside what the broker grants is not read.
     let mut w = World::new();
-    let mut call = hook_payload(&w.home(), "claude-session-start.json");
-    let s = String::from_utf8(call.clone()).unwrap().replace(
-        &transcript_path(&w.home()).display().to_string(),
+    let call = hook_payload_with(
+        &w.home(),
+        "claude-session-start.json",
+        &format!("/HOME/.claude/projects/-home-user-parser/{SID}.jsonl"),
         "/etc/shadow.jsonl",
     );
-    call = s.into_bytes();
     w.svc.on_hook(
         &mut w.h,
         rr::HookCall {

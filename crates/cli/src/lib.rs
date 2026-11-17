@@ -696,9 +696,11 @@ mod tests {
         assert_eq!(r.session.as_deref(), Some("n"));
         assert!(r.new && !r.tmux && !r.read_only);
         assert_eq!(r.profile.as_deref(), Some("fish"));
-        // A remote host's directory travels as written.
-        assert_eq!(r.working_directory, Some(OsBytes(b"~/src".to_vec())));
-        assert_eq!(r.command, [OsBytes(b"htop".to_vec())]);
+        // A remote host's directory travels as written (in the local OS
+        // string encoding of the instance pipe: UTF-16 on Windows).
+        let os = |s: &str| OsBytes::from_os_str(std::ffi::OsStr::new(s));
+        assert_eq!(r.working_directory, Some(os("~/src")));
+        assert_eq!(r.command, [os("htop")]);
         // An attach carries no launch fields, and nothing of the cwd.
         let o = session_window_options(&session_cmd(&["attach", "--window", "-r"])).unwrap();
         let Request::OpenSession(r) = open_request(&o) else {

@@ -96,6 +96,8 @@ struct Rig {
     sent: Sent,
     app_running: Arc<AtomicBool>,
     /// Whether the actor finds a GUI client for a desktop delivery.
+    // Read only by a Unix-only test (the helper fallback).
+    #[cfg_attr(not(unix), allow(dead_code))]
     client_takes: Arc<AtomicBool>,
 }
 
@@ -1151,8 +1153,10 @@ fn desktop_goes_to_clients_when_one_is_connected() {
     assert_eq!(n.1.event_id.len(), 26);
 }
 
+#[cfg(unix)]
 struct FakeHelper(Arc<Mutex<Vec<hermitty_notify::desktop_helper::DesktopRequest>>>);
 
+#[cfg(unix)]
 impl HelperRunner for FakeHelper {
     fn show(
         &self,
@@ -1166,6 +1170,10 @@ impl HelperRunner for FakeHelper {
 /// The race of the facts: they still say a client is connected, but the
 /// actor finds no GUI client when the delivery arrives. The helper shows
 /// it instead of the notification being lost.
+// Unix only: the Windows daemon (a preview, remote-sessions spec 20) shows
+// desktop notifications through a connected client only, never through the
+// helper (`DesktopChannel`'s Windows branch).
+#[cfg(unix)]
 #[test]
 fn a_desktop_delivery_no_client_takes_falls_back_to_the_helper() {
     let shown = Arc::new(Mutex::new(Vec::new()));
@@ -1191,6 +1199,10 @@ fn a_desktop_delivery_no_client_takes_falls_back_to_the_helper() {
     assert_eq!(shown[0].title, "Build");
 }
 
+// Unix only: the Windows daemon (a preview, remote-sessions spec 20) shows
+// desktop notifications through a connected client only, never through the
+// helper (`DesktopChannel`'s Windows branch).
+#[cfg(unix)]
 #[test]
 fn with_no_client_the_daemon_applies_the_phase3_policy() {
     let shown = Arc::new(Mutex::new(Vec::new()));
@@ -1232,6 +1244,10 @@ fn with_no_client_the_daemon_applies_the_phase3_policy() {
     assert!(r.log_text().contains("[notifications] policy"));
 }
 
+// Unix only: the Windows daemon (a preview, remote-sessions spec 20) shows
+// desktop notifications through a connected client only, never through the
+// helper (`DesktopChannel`'s Windows branch).
+#[cfg(unix)]
 #[test]
 fn with_no_client_policy_switches_and_rate_limits_apply() {
     let shown = Arc::new(Mutex::new(Vec::new()));
@@ -1269,6 +1285,10 @@ fn with_no_client_policy_switches_and_rate_limits_apply() {
     assert!(shown2.lock().unwrap().is_empty());
 }
 
+// Unix only: the Windows daemon (a preview, remote-sessions spec 20) shows
+// desktop notifications through a connected client only, never through the
+// helper (`DesktopChannel`'s Windows branch).
+#[cfg(unix)]
 #[test]
 fn stale_or_headless_or_helperless_desktop_deliveries_are_dropped() {
     let mut r = desktop_rig(false, None, Notifications::default());

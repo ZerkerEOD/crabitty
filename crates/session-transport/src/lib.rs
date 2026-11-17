@@ -547,7 +547,8 @@ pub fn validate_alias(a: &str) -> Result<(), BadAlias> {
     ssh::validate_alias(a)
 }
 
-#[cfg(test)]
+// Unix only: systemd user units, with Unix paths throughout.
+#[cfg(all(test, unix))]
 mod unit_dir_tests {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};

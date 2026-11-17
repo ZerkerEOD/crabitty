@@ -214,6 +214,28 @@ pub fn private_root() -> std::io::Result<PathBuf> {
     Ok(p)
 }
 
+/// The private endpoint of a test root: a socket inside it (Unix), or a
+/// pipe named after it (Windows, where an endpoint is a pipe name under
+/// `\\.\pipe\`, never a file path; spec 4.1).
+fn test_endpoint_path(root: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let unique = root
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        PathBuf::from(format!(
+            r"\\.\pipe\{}-{}-{unique}",
+            hermitty_brand::DIR_NAME,
+            hermitty_brand::SESSION_SOCKET_NAME
+        ))
+    }
+    #[cfg(not(windows))]
+    {
+        root.join(hermitty_brand::DIR_NAME)
+            .join(format!("{}.sock", hermitty_brand::SESSION_SOCKET_NAME))
+    }
+}
+
 impl TestDaemon {
     /// Starts a daemon with real panes (`/bin/sh`, shell integration off)
     /// in a fresh temporary directory.
@@ -256,9 +278,7 @@ impl TestDaemon {
                 startup.diagnostics
             )));
         }
-        let socket = root
-            .join(hermitty_brand::DIR_NAME)
-            .join(format!("{}.sock", hermitty_brand::SESSION_SOCKET_NAME));
+        let socket = test_endpoint_path(&root);
         let endpoint = Endpoint {
             path: socket.clone(),
         };

@@ -1862,6 +1862,9 @@ mod tests {
         local.terminate();
     }
 
+    // Unix only, like `spawn_streamed_records_a_real_program`: the program
+    // is `/bin/sh`.
+    #[cfg(unix)]
     #[test]
     fn a_prelude_is_recorded_before_the_programs_first_output() {
         // The program prints at once; the prelude still comes first, in

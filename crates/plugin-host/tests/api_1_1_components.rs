@@ -68,10 +68,13 @@ impl Drop for TempDir {
 }
 
 fn temp(name: &str) -> TempDir {
+    // A counter, not `Instant`'s `Debug` text: on Windows that holds `:`,
+    // which no file name may.
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let d = std::env::temp_dir().join(format!(
-        "plugin-api11-{name}-{}-{:?}",
+        "plugin-api11-{name}-{}-{}",
         std::process::id(),
-        Instant::now()
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&d).unwrap();
     TempDir(d)

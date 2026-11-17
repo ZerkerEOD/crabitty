@@ -1751,12 +1751,22 @@ mod tests {
         }
     }
 
+    /// A Unix-style test path made absolute for this platform: a drive
+    /// on Windows, where `/home/u` is not absolute and is not persisted.
+    fn abs(p: &str) -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(format!("C:{p}"))
+        } else {
+            PathBuf::from(p)
+        }
+    }
+
     fn launch(p: u64, argv: &[&str], cwd: &str) -> LaunchFacts {
         LaunchFacts {
             pane: PaneId(p),
             profile: Some("default".into()),
             argv: argv.iter().map(|s| (*s).to_owned()).collect(),
-            cwd: Some(PathBuf::from(cwd)),
+            cwd: Some(abs(cwd)),
             title: format!("title {p}"),
         }
     }
@@ -1780,10 +1790,15 @@ mod tests {
             use std::os::unix::fs::MetadataExt as _;
             std::fs::symlink_metadata(p).unwrap().mode() & 0o777
         }
+        // No mode bits on Windows: what a private file or directory
+        // would have, so the tests check the rest of what they check.
         #[cfg(not(unix))]
         {
-            let _ = p;
-            0o600
+            if std::fs::symlink_metadata(p).unwrap().is_dir() {
+                0o700
+            } else {
+                0o600
+            }
         }
     }
 
@@ -1973,6 +1988,9 @@ mod tests {
     }
 
     /// Writes the fuzz seeds (run once with `PERSIST_WRITE_SEEDS=1`).
+    /// Unix only: the committed seeds hold Unix working directories; a
+    /// Windows build's fixture paths carry a drive (see [`abs`]).
+    #[cfg(unix)]
     #[test]
     fn fuzz_seeds() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/persisted_layout");
@@ -2270,7 +2288,10 @@ mod tests {
                 (4, Some("was running: make -j8".into())),
             ]
         );
-        assert_eq!(r.panes[1].cwd.as_deref(), Some(Path::new("/home/u/src")));
+        assert_eq!(
+            r.panes[1].cwd.as_deref(),
+            Some(abs("/home/u/src").as_path())
+        );
         assert_eq!(r.panes[1].profile.as_deref(), Some("default"));
         assert!(r.panes[2].scrollback);
         assert!(!r.panes[0].scrollback);

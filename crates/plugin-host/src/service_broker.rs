@@ -1004,11 +1004,27 @@ mod tests {
         let b = broker_in(&root, &[&grant]);
         assert!(Broker::handles(NET_CONNECT));
         let ok = b.call(NET_CONNECT, &("127.0.0.1".to_owned(), port).to_bytes());
-        assert_eq!(
-            ok.response,
-            Response::Returned(Ok::<u32, WitError>(0).to_bytes())
-        );
-        assert!(ok.file.is_some() || cfg!(not(unix)));
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                ok.response,
+                Response::Returned(Ok::<u32, WitError>(0).to_bytes())
+            );
+            assert!(ok.file.is_some());
+        }
+        // Windows passes no sockets in Phase 5: the granted target is
+        // `unsupported` (remote-sessions spec 20), never a file.
+        #[cfg(not(unix))]
+        {
+            assert!(ok.file.is_none());
+            assert!(matches!(
+                Result::<u32, WitError>::from_bytes(match &ok.response {
+                    Response::Returned(v) => v,
+                    r => panic!("{r:?}"),
+                }),
+                Ok(Err(WitError::Unsupported(_)))
+            ));
+        }
         let other = b.call(NET_CONNECT, &("127.0.0.1".to_owned(), port + 1).to_bytes());
         assert!(other.file.is_none());
         assert!(matches!(

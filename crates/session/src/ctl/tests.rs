@@ -550,7 +550,13 @@ fn new_detached_creates_with_the_launch_fields() {
             name: Some("x".into()),
             launch: Launch {
                 profile: Some("fish".into()),
-                cwd: Some("/home/u/src/proj".into()),
+                // Joined with the local separator (`\` on Windows).
+                cwd: Some(
+                    std::path::Path::new("/home/u/src")
+                        .join("proj")
+                        .display()
+                        .to_string()
+                ),
                 argv: Some(vec!["htop".into(), "-d".into(), "5".into()]),
             },
             size: None,

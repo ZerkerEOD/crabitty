@@ -728,12 +728,18 @@ mod tests {
             "work_1".into(),
         ];
         t.askpass = None;
+        // An absolute path on this platform (Windows needs a drive).
+        let config = if cfg!(windows) {
+            r"C:\fixture\ssh_config"
+        } else {
+            "/fixture/ssh_config"
+        };
         let o = SshOptions {
             program: None,
-            config_file: Some(PathBuf::from("/fixture/ssh_config")),
+            config_file: Some(PathBuf::from(config)),
         };
         let a = strings(ssh_args(&t, &o, false).unwrap());
-        assert_eq!(&a[..2], ["-F", "/fixture/ssh_config"]);
+        assert_eq!(&a[..2], ["-F", config]);
         assert!(a.contains(&"BatchMode=yes".to_owned()), "{a:?}");
         let dd = a.iter().position(|s| s == "--").unwrap();
         assert_eq!(&a[dd + 1..], ["h", "tmux", "-C", "attach", "-t", "work_1"]);
@@ -744,6 +750,9 @@ mod tests {
         assert!(ssh_args(&t, &o, false).is_err());
     }
 
+    // Unix only: askpass for the session transport is not available on
+    // Windows (remote-sessions spec 20), and the paths here are Unix ones.
+    #[cfg(unix)]
     #[test]
     fn askpass_environment_from_askpass_env() {
         let mut t = target("h");
