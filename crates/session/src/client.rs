@@ -447,7 +447,7 @@ fn attach_tmux(
     };
     let read_only = cfg.session.host.get(alias).is_some_and(|h| h.read_only);
     let (cols, rows) = term::size().unwrap_or((80, 24));
-    let options = hermitty_session_client::tmux::TmuxLinkOptions {
+    let mut options = hermitty_session_client::tmux::TmuxLinkOptions {
         role: if read_only {
             Role::ReadOnly
         } else {
@@ -455,12 +455,13 @@ fn attach_tmux(
         },
         view: ViewMode::Follow,
         waker,
-        engine: hermitty_core::apply::engine_config(
-            cfg,
-            hermitty_vt_core::Size::new(cols, rows.saturating_sub(1).max(1)),
-        ),
         ..Default::default()
     };
+    // The status line takes a row (as for a daemon session).
+    let mut size = options.engine.size;
+    size.cols = cols.max(1);
+    size.rows = rows.saturating_sub(1).max(1);
+    options.engine = hermitty_core::apply::engine_config(cfg, size);
     let link = hermitty_session_client::tmux::attach_tmux_with(&target, session, options)
         .map_err(|m| (exit_code::FAILURE, m))?;
     let mut bridge = Bridge::new(link);
