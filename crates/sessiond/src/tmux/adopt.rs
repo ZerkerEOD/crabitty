@@ -201,6 +201,105 @@ pub fn spawn_tmux(tmux: &Path, socket: Option<&Path>) -> Result<TmuxIo, String> 
     })
 }
 
+/// Starts a `tmux -C` client for an adoption (tests hand in the fake).
+pub type Spawner = Arc<dyn Fn() -> Result<TmuxIo, String> + Send + Sync>;
+
+/// The daemon's `[tmux]` settings as the actor uses them (spec 21).
+#[derive(Clone, Default)]
+pub struct TmuxSettings {
+    /// `tmux.path` resolved at daemon start (`None`: no tmux found;
+    /// adoption is then refused with a message).
+    pub path: Option<PathBuf>,
+    /// A private server socket (`-S`; tests), else the user's default
+    /// server.
+    pub socket: Option<PathBuf>,
+    /// `tmux.pause_after` in whole seconds (1 to 3600).
+    pub pause_after_s: u32,
+    /// `tmux.adopt`: names, or `["*"]`.
+    pub adopt: Vec<String>,
+    /// Replaces [`spawn_tmux`] (tests).
+    pub spawn: Option<Spawner>,
+}
+
+impl std::fmt::Debug for TmuxSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TmuxSettings")
+            .field("path", &self.path)
+            .field("socket", &self.socket)
+            .field("pause_after_s", &self.pause_after_s)
+            .field("adopt", &self.adopt)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TmuxSettings {
+    /// From `[tmux]`, resolving `path` against `search` (the daemon's
+    /// `PATH`).
+    #[must_use]
+    pub fn from_config(
+        t: &hermitty_config::remote::Tmux,
+        search: Option<&std::ffi::OsStr>,
+    ) -> Self {
+        Self {
+            path: resolve_tmux(&t.path, search),
+            socket: None,
+            pause_after_s: u32::try_from(t.pause_after.as_secs())
+                .unwrap_or(3600)
+                .clamp(1, 3600),
+            adopt: t.adopt.clone(),
+            spawn: None,
+        }
+    }
+
+    /// A new `tmux -C attach` client.
+    pub fn open(&self) -> Result<TmuxIo, String> {
+        if let Some(s) = &self.spawn {
+            return s();
+        }
+        let path = self
+            .path
+            .as_deref()
+            .ok_or("tmux was not found (tmux.path; spec 21)")?;
+        spawn_tmux(path, self.socket.as_deref())
+    }
+
+    /// The tmux server's session names (`tmux list-sessions -F
+    /// '#{session_name}'` as a separate process with a fixed argv, no
+    /// shell), for `[tmux] adopt` at start. An absent server is no
+    /// sessions.
+    pub fn list_sessions(&self) -> Result<Vec<String>, String> {
+        let path = self.path.as_deref().ok_or("tmux was not found")?;
+        let mut c = Command::new(path);
+        if let Some(s) = &self.socket {
+            c.arg("-S").arg(s);
+        }
+        let out = c
+            .args(["list-sessions", "-F", "#{session_name}"])
+            .env_remove("TMUX")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run tmux: {e}"))?;
+        if !out.status.success() {
+            return Ok(Vec::new());
+        }
+        Ok(parse_session_names(&out.stdout))
+    }
+}
+
+/// Session names from `list-sessions -F '#{session_name}'`: one per line,
+/// at most 4096, each at most 64 bytes and free of control characters
+/// (others are skipped: they could not have been configured, spec 21).
+#[must_use]
+pub fn parse_session_names(out: &[u8]) -> Vec<String> {
+    out.split(|&b| b == b'\n')
+        .take(4096)
+        .filter_map(|l| std::str::from_utf8(l.strip_suffix(b"\r").unwrap_or(l)).ok())
+        .filter(|l| !l.is_empty() && l.len() <= 64 && !l.chars().any(char::is_control))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Which tmux sessions `[tmux] adopt` names among those that exist:
 /// `["*"]` is every one, otherwise the listed names that exist, in the
 /// configuration's order, each once.

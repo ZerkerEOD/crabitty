@@ -284,6 +284,36 @@ fn a_session_that_does_not_exist_ends_at_once() {
 }
 
 #[test]
+fn settings_come_from_the_configuration() {
+    let mut t = hermitty_config::remote::Tmux::default();
+    t.path = "definitely-not-a-tmux-binary".into();
+    t.adopt = vec!["*".into()];
+    let s = super::adopt::TmuxSettings::from_config(&t, None);
+    assert_eq!(s.path, None);
+    assert_eq!(s.pause_after_s, 5);
+    assert_eq!(s.adopt, ["*"]);
+    assert!(s.open().unwrap_err().contains("not found"));
+    assert!(s.list_sessions().is_err());
+    // A spawner replaces the process (tests).
+    let s = super::adopt::TmuxSettings {
+        spawn: Some(Arc::new(|| Err("fake".into()))),
+        ..s
+    };
+    assert_eq!(s.open().unwrap_err(), "fake");
+}
+
+#[test]
+fn session_names_are_parsed_strictly() {
+    let out = b"main\nmy work\r\n\nx\x1by\n".to_vec();
+    let mut long = out.clone();
+    long.extend(std::iter::repeat_n(b'a', 65));
+    assert_eq!(
+        super::adopt::parse_session_names(&long),
+        vec!["main".to_owned(), "my work".to_owned()]
+    );
+}
+
+#[test]
 fn adopt_targets_follow_the_configuration() {
     let existing: Vec<String> = ["a", "b", "c"].iter().map(|s| (*s).to_owned()).collect();
     assert_eq!(adopt_targets(&["*".into()], &existing), existing);
