@@ -5,15 +5,24 @@ notification, a pane exited, activity or silence, a host became unreachable, …
 which events go to which **channels**: your desktop, a log, or a service such as ntfy, Slack or
 e-mail. Rules and channels live in the configuration of the host whose daemon raises the event.
 
-Without any `[notify]` configuration the built-in rules send finished long commands, bells,
-program notifications and exits of parked panes to the desktop, as before.
+The GUI does the same for its local panes (tabs that are not session windows): it raises their
+events and evaluates the `[notify]` rules, triggers and channels of its own configuration, even
+when no daemon runs. Events of session panes come from their daemon only.
+
+`notify.default_rules = true` (the default) adds built-in rules that reproduce the earlier
+notifications: finished long commands, bells and program notifications go to the desktop, and so
+does the exit of a parked pane. In the GUI they are shown as before, under the `[notifications]`
+settings. With `default_rules = false` the GUI shows finished commands, bells and program
+notifications only when one of your rules sends them to `desktop`; the exit notice of a parked
+pane stays (it follows `parking.notify`).
 
 ## Rules
 
 ```toml
 [notify]
-long_command = "10s"          # a command counts as long after this
+long_command = "10s"          # a command counts as long after this; "0s" turns it off
 default_rules = true
+log_text = false              # true: the event log also keeps titles and matched output
 
 [[notify.rule]]
 name = "failed deploys"
@@ -48,6 +57,8 @@ regex = 'Deployment (succeeded|failed)'
 panes = { session_name = "deploy*" }
 cooldown = "1m"
 ```
+
+Triggers on local panes in the GUI work whether plugins are on or off.
 
 Watch events live with `hermitty events tail` (`--json`, `--type PATTERN`, `-H HOST`).
 

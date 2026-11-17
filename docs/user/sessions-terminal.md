@@ -19,13 +19,13 @@ hermitty kill -t work         # end it (asks first; -y skips the question)
 |---|---|
 | `new` (`new-session`) | `-s NAME`, `-d` detached, `-c DIR` working directory, `--profile P`, `-H HOST`, `--window`, `-r` read-only, `--nested`, `-- PROGRAM ARGS…` |
 | `attach` (`a`, `at`, `attach-session`) | `-t NAME`, `-H HOST`, `-r` read-only, `-d` detach the other clients, `--independent` (own view), `--window`, `--nested` |
-| `ls` (`list-sessions`) | `-H HOST`, `--json`, `--all` (also dormant sessions) |
+| `ls` (`list-sessions`) | `-H HOST`, `--json`, `--all` or `-a` (also dormant sessions) |
 | `kill` (`kill-session`) | `-t NAME`, `-H HOST`, `-y` |
 | `kill-server` | `-H HOST`, `-y`: ends every session and stops the daemon |
 | `rename` (`rename-session`) | `-t NAME NEW` |
 | `detach` (`detach-client`) | inside a session pane: detaches the client showing it; `-s NAME` detaches every client of a session |
 | `resurrect` | `-t NAME`: brings a dormant session back (see [the daemon](daemon.md)) |
-| `resize-policy` | `-t NAME smallest|active|largest|fixed:COLSxROWS` |
+| `resize-policy` | `-t NAME smallest|active|largest|fixed:COLSxROWS`, `-H HOST` |
 
 Session names are 1 to 64 characters of letters, digits, `.`, `_` and `-`.
 
@@ -69,8 +69,10 @@ remote_command = "~/.local/bin/hermitty"
 read_only = false
 ```
 
-Password and passphrase prompts from `ssh` are shown by the client. On Windows `ssh` runs in
-batch mode: you need key-based authentication and a known host key.
+Password and passphrase prompts from `ssh` are shown by `attach` and `new` (in the terminal or
+the window). The other commands (`ls`, `kill`, `notify`, …) run `ssh` in batch mode and cannot
+ask: they need key-based authentication (or an agent) and a known host key. On Windows `ssh`
+always runs in batch mode.
 
 ## Detaching and the prefix keys
 
