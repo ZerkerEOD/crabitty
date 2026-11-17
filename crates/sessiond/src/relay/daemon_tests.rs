@@ -80,10 +80,7 @@ impl SocketClient {
             }
         });
         let hello = rx.recv_timeout(T).expect("a ServerHello");
-        assert!(
-            matches!(hello, ControlMsg::ServerHello { .. }),
-            "{hello:?}"
-        );
+        assert!(matches!(hello, ControlMsg::ServerHello { .. }), "{hello:?}");
         Self {
             w,
             enc: Encoder::new(MAX_MAX_FRAME, false),
@@ -155,8 +152,7 @@ fn relay_requests_are_answered_over_a_real_connection_and_the_key_id_reaches_the
         };
         assert!(s.enrollment.is_none() && s.watching.is_empty(), "{s:?}");
         // The first identity request creates the identity (18.4).
-        let ControlMsg::IdentityKey { key_id, public } = c.ask(ControlMsg::IdentityRequest)
-        else {
+        let ControlMsg::IdentityKey { key_id, public } = c.ask(ControlMsg::IdentityRequest) else {
             panic!("no IdentityKey");
         };
         assert_eq!(public.len(), 65, "an uncompressed SEC1 P-256 key");
@@ -230,7 +226,10 @@ fn only_an_admin_with_a_read_write_ceiling_may_make_relay_requests() {
     let a = ro.expect("an answer", |_| true);
     assert!(matches!(a, ControlMsg::RelayStatusReply(_)), "{a:?}");
     // No identity was created by the refused request.
-    assert_eq!(super::cached_key_id(&td.state_dir().join(crate::persist::SESSIOND_DIR)), None);
+    assert_eq!(
+        super::cached_key_id(&td.state_dir().join(crate::persist::SESSIOND_DIR)),
+        None
+    );
     td.stop();
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -278,7 +277,10 @@ fn a_watcher_diagnostic_is_shown_once_on_the_next_attach_of_a_person() {
         let m = gui2
             .recv_control(end.saturating_duration_since(Instant::now()))
             .expect("the status answer");
-        assert!(!matches!(m, ControlMsg::Notify { .. }), "shown twice: {m:?}");
+        assert!(
+            !matches!(m, ControlMsg::Notify { .. }),
+            "shown twice: {m:?}"
+        );
         if matches!(m, ControlMsg::RelayStatusReply(_)) {
             break;
         }
@@ -298,9 +300,9 @@ fn a_reloaded_relay_url_that_names_another_relay_shows_in_the_status() {
         let td = daemon(&root, "");
         let t = td.connect();
         t.send(ControlMsg::IdentityRequest);
-        let ControlMsg::IdentityKey { key_id, .. } =
-            t.expect("IdentityKey", |m| matches!(m, ControlMsg::IdentityKey { .. }))
-        else {
+        let ControlMsg::IdentityKey { key_id, .. } = t.expect("IdentityKey", |m| {
+            matches!(m, ControlMsg::IdentityKey { .. })
+        }) else {
             unreachable!()
         };
         let st = super::StateFile::open(&dir).unwrap();
@@ -361,8 +363,7 @@ impl crate::msg::RelayPort for Slow {
         crate::msg::RelayStatus::default()
     }
     fn answer(&self, _admin: bool, _c: ControlMsg) -> ControlMsg {
-        self.asked
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         let _ = self.gate.lock().unwrap().recv_timeout(T);
         ControlMsg::Done
     }

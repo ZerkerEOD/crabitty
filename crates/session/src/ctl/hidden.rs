@@ -76,7 +76,9 @@ impl<'a> NoEcho<'a> {
     /// `None` when `fd` is not a terminal (nothing to hide) or its modes
     /// cannot be changed.
     pub(crate) fn on(fd: std::os::fd::BorrowedFd<'a>) -> Option<Self> {
-        use rustix::termios::{LocalModes, OptionalActions, SpecialCodeIndex, tcgetattr, tcsetattr};
+        use rustix::termios::{
+            LocalModes, OptionalActions, SpecialCodeIndex, tcgetattr, tcsetattr,
+        };
         let saved = tcgetattr(fd).ok()?;
         let mut t = saved.clone();
         t.local_modes
@@ -91,11 +93,8 @@ impl<'a> NoEcho<'a> {
 #[cfg(unix)]
 impl Drop for NoEcho<'_> {
     fn drop(&mut self) {
-        let _ = rustix::termios::tcsetattr(
-            self.fd,
-            rustix::termios::OptionalActions::Now,
-            &self.saved,
-        );
+        let _ =
+            rustix::termios::tcsetattr(self.fd, rustix::termios::OptionalActions::Now, &self.saved);
     }
 }
 
@@ -156,14 +155,20 @@ mod tests {
             assert!(!t.local_modes.contains(LocalModes::ECHO));
             assert!(!t.local_modes.contains(LocalModes::ISIG));
         }
-        assert_eq!(tcgetattr(slave.as_fd()).unwrap().local_modes, before.local_modes);
+        assert_eq!(
+            tcgetattr(slave.as_fd()).unwrap().local_modes,
+            before.local_modes
+        );
         // Restored on an unwinding panic too.
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _g = NoEcho::on(slave.as_fd()).expect("a terminal");
             panic!("while reading");
         }));
         assert!(r.is_err());
-        assert_eq!(tcgetattr(slave.as_fd()).unwrap().local_modes, before.local_modes);
+        assert_eq!(
+            tcgetattr(slave.as_fd()).unwrap().local_modes,
+            before.local_modes
+        );
         // Not a terminal: nothing to hide.
         let f = std::fs::File::open("/dev/null").unwrap();
         assert!(NoEcho::on(f.as_fd()).is_none());

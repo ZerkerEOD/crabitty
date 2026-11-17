@@ -273,9 +273,11 @@ fn against_the_go_relay() {
     // The host stops without `bye` (as when its network dies).
     host.svc.stop(false);
     drop(host);
-    wait_for("the watcher's host.unreachable", Duration::from_secs(3 + 1 + 10), || {
-        !watcher.bus.of(EventKind::HostUnreachable).is_empty()
-    });
+    wait_for(
+        "the watcher's host.unreachable",
+        Duration::from_secs(3 + 1 + 10),
+        || !watcher.bus.of(EventKind::HostUnreachable).is_empty(),
+    );
     assert_eq!(fired("unreachable"), 1, "{}", relay_log());
     let e = &watcher.bus.of(EventKind::HostUnreachable)[0];
     assert_eq!(
@@ -294,9 +296,11 @@ fn against_the_go_relay() {
     // It comes back: its next life heartbeats from the stored state and
     // the watcher raises `host.recovered`.
     let host = node(&tool, &tmp.0, "host", Arc::clone(&host_store));
-    wait_for("the watcher's host.recovered", Duration::from_secs(15), || {
-        !watcher.bus.of(EventKind::HostRecovered).is_empty()
-    });
+    wait_for(
+        "the watcher's host.recovered",
+        Duration::from_secs(15),
+        || !watcher.bus.of(EventKind::HostRecovered).is_empty(),
+    );
     let e = &watcher.bus.of(EventKind::HostRecovered)[0];
     assert_eq!(e.host.id.as_str(), "1111111111111111");
     // A clean stop sends `bye`: no alert after the deadline.

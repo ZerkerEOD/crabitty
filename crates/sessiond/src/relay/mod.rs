@@ -35,9 +35,9 @@ pub mod state;
 mod watch;
 
 #[cfg(all(test, unix))]
-mod go_tests;
-#[cfg(all(test, unix))]
 mod daemon_tests;
+#[cfg(all(test, unix))]
+mod go_tests;
 #[cfg(all(test, unix))]
 mod tests;
 

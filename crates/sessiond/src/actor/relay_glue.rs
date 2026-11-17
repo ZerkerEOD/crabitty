@@ -191,7 +191,11 @@ impl Actor {
             return;
         }
         let shown_here = self.h.port(conn).is_some_and(|i| {
-            i.peer.admin && matches!(i.kind, ClientKind::Gui | ClientKind::Tui | ClientKind::Mobile)
+            i.peer.admin
+                && matches!(
+                    i.kind,
+                    ClientKind::Gui | ClientKind::Tui | ClientKind::Mobile
+                )
         });
         if !shown_here {
             return;

@@ -1394,11 +1394,9 @@ impl Actor {
         let found = found.filter(|(_, p)| {
             let shell = self.h.panes().get(*p).and_then(|h| h.pid());
             match (caller, shell) {
-                (Some(c), Some(s)) => crate::plugins::verify::descends_from(
-                    &crate::plugins::verify::ProcFs,
-                    c,
-                    s,
-                ),
+                (Some(c), Some(s)) => {
+                    crate::plugins::verify::descends_from(&crate::plugins::verify::ProcFs, c, s)
+                }
                 _ => false,
             }
         });
@@ -3157,8 +3155,7 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
     // The identity's key id from the relay state file (the `ServerHello`
     // and the events' `host.id`): a file read, never the key store (a
     // locked keyring would hold the start, 18.3).
-    cfg.info.key_id =
-        crate::relay::cached_key_id(&o.dirs.state.join(crate::persist::SESSIOND_DIR));
+    cfg.info.key_id = crate::relay::cached_key_id(&o.dirs.state.join(crate::persist::SESSIOND_DIR));
     let late = Arc::new(std::sync::OnceLock::new());
     let (ports, services) = daemon_ports(
         &o.dirs,

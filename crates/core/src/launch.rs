@@ -1105,65 +1105,62 @@ fn parse_notify(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
 
 fn parse_relay(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
     let sub = w.next().transpose()?;
-    let op = match sub.as_deref() {
-        Some("enroll") => {
-            let mut url = None;
-            let mut token_file = None;
-            while let Some(a) = w.next() {
-                let a = a?;
-                match a.as_str() {
-                    "--token-file" => {
-                        let f = w
-                            .next()
-                            .transpose()?
-                            .filter(|f| !f.is_empty())
-                            .ok_or_else(|| {
-                                ArgsError("relay enroll: --token-file needs a file".into())
-                            })?;
-                        if token_file.replace(f).is_some() {
-                            return Err(ArgsError(
-                                "relay enroll: --token-file given twice".into(),
-                            ));
+    let op =
+        match sub.as_deref() {
+            Some("enroll") => {
+                let mut url = None;
+                let mut token_file = None;
+                while let Some(a) = w.next() {
+                    let a = a?;
+                    match a.as_str() {
+                        "--token-file" => {
+                            let f = w.next().transpose()?.filter(|f| !f.is_empty()).ok_or_else(
+                                || ArgsError("relay enroll: --token-file needs a file".into()),
+                            )?;
+                            if token_file.replace(f).is_some() {
+                                return Err(ArgsError(
+                                    "relay enroll: --token-file given twice".into(),
+                                ));
+                            }
                         }
+                        o if o.starts_with('-') => return Err(w.unknown(o)),
+                        _ if url.is_some() => {
+                            return Err(ArgsError("relay enroll takes one URL".into()));
+                        }
+                        _ => url = Some(a),
                     }
-                    o if o.starts_with('-') => return Err(w.unknown(o)),
-                    _ if url.is_some() => {
-                        return Err(ArgsError("relay enroll takes one URL".into()));
+                }
+                let url = url
+                    .filter(|u| !u.is_empty())
+                    .ok_or_else(|| ArgsError("relay enroll needs a URL".into()))?;
+                if let Some(e) = hermitty_config::remote::relay_url_error(&url) {
+                    return Err(ArgsError(format!("relay enroll: {e}")));
+                }
+                RelayOp::Enroll { url, token_file }
+            }
+            Some("status") => RelayOp::Status,
+            Some(s @ ("watch" | "unwatch")) => {
+                let watch = s == "watch";
+                let mut host = None;
+                while let Some(a) = w.next() {
+                    match a?.as_str() {
+                        "-H" => host = w.host()?,
+                        o => return Err(w.unknown(o)),
                     }
-                    _ => url = Some(a),
+                }
+                let host = host.ok_or_else(|| ArgsError(format!("relay {s} needs -H HOST")))?;
+                if watch {
+                    RelayOp::Watch { host }
+                } else {
+                    RelayOp::Unwatch { host }
                 }
             }
-            let url = url
-                .filter(|u| !u.is_empty())
-                .ok_or_else(|| ArgsError("relay enroll needs a URL".into()))?;
-            if let Some(e) = hermitty_config::remote::relay_url_error(&url) {
-                return Err(ArgsError(format!("relay enroll: {e}")));
+            _ => {
+                return Err(ArgsError(
+                    "relay: the subcommand is enroll, status, watch or unwatch".into(),
+                ));
             }
-            RelayOp::Enroll { url, token_file }
-        }
-        Some("status") => RelayOp::Status,
-        Some(s @ ("watch" | "unwatch")) => {
-            let watch = s == "watch";
-            let mut host = None;
-            while let Some(a) = w.next() {
-                match a?.as_str() {
-                    "-H" => host = w.host()?,
-                    o => return Err(w.unknown(o)),
-                }
-            }
-            let host = host.ok_or_else(|| ArgsError(format!("relay {s} needs -H HOST")))?;
-            if watch {
-                RelayOp::Watch { host }
-            } else {
-                RelayOp::Unwatch { host }
-            }
-        }
-        _ => {
-            return Err(ArgsError(
-                "relay: the subcommand is enroll, status, watch or unwatch".into(),
-            ));
-        }
-    };
+        };
     if let Some(a) = w.next() {
         return Err(w.unknown(&a?));
     }
@@ -1908,8 +1905,20 @@ mod session_tests {
             })
         );
         for words in [
-            &["relay", "enroll", "https://relay.example.org", "--token-file", "t.txt"][..],
-            &["relay", "enroll", "--token-file", "t.txt", "https://relay.example.org"][..],
+            &[
+                "relay",
+                "enroll",
+                "https://relay.example.org",
+                "--token-file",
+                "t.txt",
+            ][..],
+            &[
+                "relay",
+                "enroll",
+                "--token-file",
+                "t.txt",
+                "https://relay.example.org",
+            ][..],
         ] {
             assert_eq!(
                 ok(words),
@@ -1981,7 +1990,15 @@ mod session_tests {
             &["relay", "enroll", "https://r.example", "--token-file", ""],
             &["relay", "enroll", "--token-file", "t"],
             &["relay", "enroll", "https://r.example", "https://s.example"],
-            &["relay", "enroll", "https://r.example", "--token-file", "a", "--token-file", "b"],
+            &[
+                "relay",
+                "enroll",
+                "https://r.example",
+                "--token-file",
+                "a",
+                "--token-file",
+                "b",
+            ],
             &["relay", "enroll", "https://r.example", "--token"],
             &["relay", "watch"],
             &["relay", "status", "now"],

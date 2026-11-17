@@ -708,8 +708,14 @@ mod tests {
         assert!(lo.check_url("http://127.0.0.1:1/").is_ok());
         assert!(lo.check_url("http://example.org/").is_err());
         // A checked query is allowed; the rest of the URL stays as strict.
-        assert!(t.check_url("https://example.org/v1/inbox?after=3&wait=25").is_ok());
-        assert!(lo.check_url("http://127.0.0.1:1/v1/inbox?through=9").is_ok());
+        assert!(
+            t.check_url("https://example.org/v1/inbox?after=3&wait=25")
+                .is_ok()
+        );
+        assert!(
+            lo.check_url("http://127.0.0.1:1/v1/inbox?through=9")
+                .is_ok()
+        );
         for bad in [
             "https://example.org/x?",
             "https://example.org/x?a#b",
