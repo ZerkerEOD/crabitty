@@ -36,6 +36,7 @@
 
 mod channels;
 mod desktop;
+pub mod endpoint;
 mod engine;
 mod facts;
 mod log;

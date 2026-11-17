@@ -1,0 +1,19 @@
+[
+  {"kind": "email", "options": {"host": "smtp.example.org", "from": "a@example.org", "to": "b@example.org"}, "host": "smtp.example.org", "port": 587},
+  {"kind": "email", "options": {"host": "SMTP.Example.Org", "from": "a@example.org", "to": "b@example.org"}, "host": "smtp.example.org", "port": 587},
+  {"kind": "email", "options": {"host": "smtp.example.org", "tls": "implicit", "from": "a@example.org", "to": "b@example.org"}, "host": "smtp.example.org", "port": 465},
+  {"kind": "email", "options": {"host": "smtp.example.org", "port": "2525", "from": "a@example.org", "to": "b@example.org"}, "host": "smtp.example.org", "port": 2525},
+  {"kind": "email", "options": {"host": "192.168.1.2", "port": 25, "from": "a@example.org", "to": ["b@example.org"]}, "host": "192.168.1.2", "port": 25},
+  {"kind": "email", "options": {"host": "127.1", "from": "a@example.org", "to": "b@example.org"}, "host": "127.1", "port": 587},
+  {"kind": "email", "options": {"host": "", "from": "a@example.org", "to": "b@example.org"}, "host": null},
+  {"kind": "email", "options": {"host": "::1", "from": "a@example.org", "to": "b@example.org"}, "host": null},
+  {"kind": "email", "options": {"host": "a..b", "from": "a@example.org", "to": "b@example.org"}, "host": null},
+  {"kind": "email", "options": {"host": "-a.example", "from": "a@example.org", "to": "b@example.org"}, "host": null},
+  {"kind": "email", "options": {"host": "u@smtp.example.org", "from": "a@example.org", "to": "b@example.org"}, "host": null},
+  {"kind": "email", "options": {"host": "smtp.example.org:25", "from": "a@example.org", "to": "b@example.org"}, "host": null},
+  {"kind": "email", "options": {"host": "smtp.example.org", "port": 0, "from": "a@example.org", "to": "b@example.org"}, "host": null},
+  {"kind": "email", "options": {"host": "smtp.example.org", "port": 70000, "from": "a@example.org", "to": "b@example.org"}, "host": null},
+  {"kind": "email", "options": {"host": "smtp.example.org", "port": "25x", "from": "a@example.org", "to": "b@example.org"}, "host": null},
+  {"kind": "email", "options": {"host": "smtp.example.org", "tls": "none", "from": "a@example.org", "to": "b@example.org"}, "host": null},
+  {"kind": "email", "options": {"host": 7, "from": "a@example.org", "to": "b@example.org"}, "host": null}
+]
