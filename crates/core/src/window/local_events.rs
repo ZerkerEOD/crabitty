@@ -263,7 +263,7 @@ impl TerminalWindow {
                     .profile
                     .as_deref()
                     .and_then(|p| self.config.profile.get(p))
-                    .map(|p| p.monitor.clone())
+                    .map(|p| p.monitor)
                     .unwrap_or_default();
                 if m.activity || m.silence > 0 {
                     self.local.monitors.insert(
