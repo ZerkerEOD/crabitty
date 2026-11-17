@@ -23,7 +23,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock};
 
 use hermitty_core::env::SessionEnv;
 use hermitty_core::stream::{RingConfig, StreamTap};
@@ -35,6 +35,7 @@ use hermitty_vt_core::EngineParams;
 use hermitty_vt_core::snapshot::{SaveOptions, SavedState};
 
 use crate::msg::ActorMsg;
+use crate::stream::{CorePane, InputSink, StreamPane};
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -55,8 +56,32 @@ struct Cell {
     instance: Instance,
     pane: Mutex<Pane>,
     stream: Option<Arc<StreamTap>>,
+    source: Option<Arc<dyn StreamPane>>,
+    input: Arc<dyn InputSink>,
+    pid: Option<u32>,
     size: Mutex<WinSize>,
     output: AtomicBool,
+    on_output: OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+/// [`InputSink`] over the core pane's input path (`Pane::input_handle`):
+/// writes and the queued count, without the pane's lock.
+struct CoreInput<W, Q> {
+    write: W,
+    queued: Q,
+}
+
+impl<W, Q> InputSink for CoreInput<W, Q>
+where
+    W: Fn(Vec<u8>) + Send + Sync,
+    Q: Fn() -> usize + Send + Sync,
+{
+    fn write(&self, bytes: Vec<u8>) {
+        (self.write)(bytes);
+    }
+    fn queued(&self) -> usize {
+        (self.queued)()
+    }
 }
 
 /// A daemon pane, shared by the actor, the event pump and the connection
@@ -78,14 +103,55 @@ impl PaneHandle {
     #[must_use]
     pub fn new(id: PaneId, pane: Pane, size: WinSize) -> Self {
         let stream = pane.stream().cloned();
+        let instance = next_instance();
+        let source = CorePane::of(&pane, instance).map(|c| Arc::new(c) as Arc<dyn StreamPane>);
+        let input: Arc<dyn InputSink> = {
+            let (w, q) = (pane.input_handle(), pane.input_handle());
+            Arc::new(CoreInput {
+                write: move |b: Vec<u8>| w.write(b),
+                queued: move || q.queued(),
+            })
+        };
+        let pid = pane.process_id();
         Self(Arc::new(Cell {
             id,
-            instance: next_instance(),
+            instance,
             pane: Mutex::new(pane),
             stream,
+            source,
+            input,
+            pid,
             size: Mutex::new(size),
             output: AtomicBool::new(false),
+            on_output: OnceLock::new(),
         }))
+    }
+
+    /// The pane as a connection's scheduler streams it (`None` for a pane
+    /// without a ring).
+    #[must_use]
+    pub fn stream_source(&self) -> Option<Arc<dyn StreamPane>> {
+        self.0.source.clone()
+    }
+
+    /// The pane's input path (lock-free; connection readers write client
+    /// input to it, spec 3.3).
+    #[must_use]
+    pub fn input_sink(&self) -> Arc<dyn InputSink> {
+        Arc::clone(&self.0.input)
+    }
+
+    /// The process id of the pane's program (`None` for scripted and
+    /// message panes).
+    #[must_use]
+    pub fn pid(&self) -> Option<u32> {
+        self.0.pid
+    }
+
+    /// Called by the event pump whenever the pane produced output (the
+    /// bus's output clock, spec 12.2). Set once.
+    pub fn set_on_output(&self, f: Box<dyn Fn() + Send + Sync>) {
+        let _ = self.0.on_output.set(f);
     }
 
     /// Pane id.
@@ -116,7 +182,7 @@ impl PaneHandle {
     /// Queues input for the program (client input, engine replies, the
     /// fixed job commands; never program output, threat model item 21).
     pub fn write(&self, bytes: Vec<u8>) {
-        self.pane().write(bytes);
+        self.0.input.write(bytes);
     }
 
     /// The engine's state, parameters and stream position under one lock
@@ -489,6 +555,7 @@ pub fn spawn_pump(
     q: Arc<WakeQueue>,
     table: Arc<PaneTable>,
     tx: Sender<ActorMsg>,
+    on_output: Arc<dyn Fn() + Send + Sync>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("sessiond-pump".into())
@@ -506,17 +573,24 @@ pub fn spawn_pump(
                     }
                     std::mem::take(&mut g.ids)
                 };
+                let mut any_output = false;
                 for id in ids {
                     let Some(h) = table.get(id) else { continue };
                     let mut events = Vec::new();
-                    {
+                    let output = {
                         let p = h.pane();
                         p.wake_handled();
-                        if p.take_dirty() {
-                            h.0.output.store(true, Ordering::Release);
-                        }
+                        let dirty = p.take_dirty();
                         while let Some(ev) = p.try_event() {
                             events.push(ev);
+                        }
+                        dirty
+                    };
+                    if output {
+                        any_output = true;
+                        h.0.output.store(true, Ordering::Release);
+                        if let Some(f) = h.0.on_output.get() {
+                            f();
                         }
                     }
                     for ev in events {
@@ -524,6 +598,11 @@ pub fn spawn_pump(
                             return;
                         }
                     }
+                }
+                // New records somewhere: the connection schedulers look at
+                // their rings now instead of at their next poll.
+                if any_output {
+                    on_output();
                 }
             }
         })

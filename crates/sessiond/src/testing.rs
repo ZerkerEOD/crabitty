@@ -22,9 +22,10 @@
 //!   input routing), [`TestDaemon::stop`] stops it, and dropping it does
 //!   too and removes its directories.
 //!
-//! Until WP-STREAM's connection module replaces it, the socket is served
-//! by the temporary control-lane shim (`clients::shim`): no pane output
-//! is streamed over the socket.
+//! The socket is served by the daemon's own connection code
+//! ([`crate::conn::StreamServer`]): the bridge preamble, the hello, input
+//! routed past the actor, pane streams within credits, keepalives and the
+//! hostile-peer caps, exactly as in the daemon.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -43,7 +44,8 @@ use hermitty_session_transport::{Endpoint, PeerInfo, PeerKind};
 
 use crate::DaemonError;
 use crate::actor::{ActorConfig, ActorHandle, InputRefusal, Ports, Running};
-use crate::clients::{ConnInfo, ConnPort, DaemonInfo, StreamCmd};
+use crate::clients::DaemonInfo;
+use crate::msg::{ConnInfo, ConnPort, StreamCmd};
 use crate::limits::DaemonLimits;
 use crate::msg::{ActorMsg, CloseReason, ConnId, ShutdownReason};
 use crate::panes::{PaneFactory, SpawnRequest};
@@ -211,6 +213,7 @@ impl TestDaemon {
             },
         };
         let scripts = ScriptPanes::default();
+        let startup_config = startup.config.clone();
         let factory: Box<dyn PaneFactory> = if o.scripted {
             Box::new(ScriptFactory {
                 panes: scripts.clone(),
@@ -218,13 +221,8 @@ impl TestDaemon {
         } else {
             Box::new(crate::panes::ConfigFactory::new(startup))
         };
-        let running = crate::actor::start(
-            cfg,
-            o.ports,
-            factory,
-            listener,
-            Arc::new(crate::clients::shim::ShimConnServer),
-        )
+        let server = crate::actor::conn_server(&cfg, &startup_config, o.ports.plugins.clone());
+        let running = crate::actor::start(cfg, o.ports, factory, listener, Arc::new(server))
         .map_err(|e| DaemonError::Failed(e.to_string()))?;
         let handle = running.handle.clone();
         Ok(Self {

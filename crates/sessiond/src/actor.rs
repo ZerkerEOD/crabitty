@@ -40,13 +40,13 @@ use hermitty_session_transport::PeerInfo;
 use hermitty_vt_core::Event;
 
 use crate::clients::{
-    ClientSlot, ConnInfo, DaemonInfo, INTENTS_PER_SEC, RESUME_GRACE, RateLimiter, StreamCmd,
-    clamp_area, effective_role,
+    ClientSlot, DaemonInfo, INTENTS_PER_SEC, RESUME_GRACE, RateLimiter, clamp_area,
+    effective_role,
 };
 use crate::limits::DaemonLimits;
 use crate::msg::{
-    AccessAction, AccessRecord, ActorMsg, Bus, CloseReason, ConnId, FactsUpdate, LaunchFacts,
-    Persist, PluginsPort, RelayPort, ShutdownReason,
+    AccessAction, AccessRecord, ActorMsg, Bus, CloseReason, ConnId, ConnInfo, FactsUpdate,
+    LaunchFacts, Persist, PluginsPort, RelayPort, ShutdownReason, StreamCmd,
 };
 use crate::panes::{PaneFactory, PaneHandle, PaneTable, WakeQueue};
 use crate::sessions::{self, Session};
@@ -119,6 +119,8 @@ pub struct ActorConfig {
 /// role and pane against it without asking the actor).
 #[derive(Debug)]
 pub struct Route {
+    /// The attached client.
+    pub client: ClientId,
     /// The attachment's role.
     pub role: Role,
     /// Its session.
@@ -126,8 +128,29 @@ pub struct Route {
     /// The session's panes now.
     pub panes: BTreeSet<PaneId>,
     /// Stamp of the last input (for the `active` policy and the clipboard
-    /// target).
-    pub last_input: AtomicU64,
+    /// target); kept across route updates, shared with the connection's
+    /// input sinks.
+    pub last_input: Arc<AtomicU64>,
+}
+
+/// A connection's input sink for one pane: the pane's own sink, and the
+/// connection's last-input stamp (the `active` policy and the clipboard's
+/// active client, spec 5.4, 5.8).
+struct StampedInput {
+    inner: Arc<dyn crate::stream::InputSink>,
+    last: Arc<AtomicU64>,
+    stamps: Arc<AtomicU64>,
+}
+
+impl crate::stream::InputSink for StampedInput {
+    fn write(&self, bytes: Vec<u8>) {
+        let stamp = self.stamps.fetch_add(1, Ordering::Relaxed) + 1;
+        self.last.store(stamp, Ordering::Relaxed);
+        self.inner.write(bytes);
+    }
+    fn queued(&self) -> usize {
+        self.inner.queued()
+    }
 }
 
 /// Why input was not routed.
@@ -147,8 +170,9 @@ struct Shared {
     conns: Mutex<HashMap<ConnId, ConnInfo>>,
     panes: Arc<PaneTable>,
     routes: RwLock<HashMap<ConnId, Arc<Route>>>,
+    registry: crate::conn::Connections,
     next_conn: AtomicU64,
-    stamps: AtomicU64,
+    stamps: Arc<AtomicU64>,
     stopping: AtomicBool,
 }
 
@@ -199,6 +223,13 @@ impl ActorHandle {
     #[must_use]
     pub fn panes(&self) -> &Arc<PaneTable> {
         &self.0.panes
+    }
+
+    /// The live connections served by [`crate::conn`] (the actor looks up
+    /// the handle of every `Accepted` here).
+    #[must_use]
+    pub fn connections(&self) -> &crate::conn::Connections {
+        &self.0.registry
     }
 
     /// Where a connection's input for `pane` goes: refused for an
@@ -476,7 +507,23 @@ impl Actor {
 
     fn accepted(&mut self, conn: ConnId, peer: &PeerInfo) {
         if self.h.port(conn).is_none() {
-            return;
+            // A connection served by `crate::conn`: its handle is in the
+            // registry from before its hello completed.
+            let Some(c) = self.h.connections().get(conn) else {
+                return;
+            };
+            let Some(hello) = c.hello() else { return };
+            lock(&self.h.0.conns).insert(
+                conn,
+                ConnInfo {
+                    port: Arc::new(c),
+                    kind: hello.client_kind,
+                    features: hello.features,
+                    conformance_rev: hello.conformance_rev,
+                    saved_state_version: hello.saved_state_version,
+                    peer: peer.clone(),
+                },
+            );
         }
         if let Err(e) = self.cfg.limits.check_connection(self.accepted.len()) {
             self.error(conn, ErrorCode::Limit, &e.to_string(), ErrorAbout::Request);
@@ -538,26 +585,61 @@ impl Actor {
         }
     }
 
+    /// Sets (or clears) a connection's input route, and publishes it to the
+    /// connection's reader (spec 3.3: the reader checks role and pane
+    /// against it without asking the actor).
     pub(crate) fn set_route(&self, conn: ConnId, route: Option<Route>) {
-        let mut g = self
-            .h
-            .0
-            .routes
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match route {
-            Some(r) => {
-                // Keep the last input stamp across updates.
-                let last = g
-                    .get(&conn)
-                    .map_or(0, |o| o.last_input.load(Ordering::Relaxed));
-                r.last_input.store(last, Ordering::Relaxed);
-                g.insert(conn, Arc::new(r));
+        let published = {
+            let mut g = self
+                .h
+                .0
+                .routes
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match route {
+                Some(mut r) => {
+                    // Keep the last input stamp across updates.
+                    if let Some(o) = g.get(&conn) {
+                        r.last_input = Arc::clone(&o.last_input);
+                    }
+                    let r = Arc::new(r);
+                    g.insert(conn, Arc::clone(&r));
+                    Some(r)
+                }
+                None => {
+                    g.remove(&conn);
+                    None
+                }
             }
-            None => {
-                g.remove(&conn);
-            }
-        }
+        };
+        let Some(info) = self.h.port(conn) else {
+            return;
+        };
+        let routes = match published {
+            Some(r) => crate::conn::Routes {
+                client: Some(r.client),
+                role: r.role,
+                panes: if r.role == Role::ReadWrite {
+                    r.panes
+                        .iter()
+                        .filter_map(|p| {
+                            let h = self.h.panes().get(*p)?;
+                            let sink: Arc<dyn crate::stream::InputSink> = Arc::new(StampedInput {
+                                inner: h.input_sink(),
+                                last: Arc::clone(&r.last_input),
+                                stamps: Arc::clone(&self.h.0.stamps),
+                            });
+                            Some((*p, sink))
+                        })
+                        .collect()
+                } else {
+                    // A read-only attachment gets no sink at all (spec 7.3).
+                    std::collections::BTreeMap::new()
+                },
+            },
+            None => crate::conn::Routes::detached(),
+        };
+        info.port.set_routes(routes);
     }
 
     fn route_input_stamp(&self, conn: ConnId) -> u64 {
@@ -584,10 +666,11 @@ impl Actor {
                 self.set_route(
                     conn,
                     Some(Route {
+                        client: slot.id,
                         role: slot.role,
                         session: sid,
                         panes: panes.clone(),
-                        last_input: AtomicU64::new(0),
+                        last_input: Arc::new(AtomicU64::new(0)),
                     }),
                 );
             }
@@ -2330,9 +2413,7 @@ impl Actor {
 // ------------------------------------------------------------- the daemon
 
 /// Accepts connections and runs them (the reader and scheduler threads of
-/// spec 3.3). WP-STREAM's connection module implements it; until it lands,
-/// [`crate::clients::shim::ShimConnServer`] (control lane only, no
-/// streaming) does.
+/// spec 3.3): [`crate::conn::StreamServer`].
 pub trait ConnServer: Send + Sync {
     /// Runs one accepted connection (on its own threads; returns at once).
     fn serve(
@@ -2418,13 +2499,20 @@ pub fn start(
         conns: Mutex::new(HashMap::new()),
         panes: Arc::clone(&table),
         routes: RwLock::new(HashMap::new()),
+        registry: crate::conn::Connections::default(),
         next_conn: AtomicU64::new(1),
-        stamps: AtomicU64::new(0),
+        stamps: Arc::new(AtomicU64::new(0)),
         stopping: AtomicBool::new(false),
     });
     let handle = ActorHandle(shared);
     let wake = Arc::new(WakeQueue::default());
-    let pump = crate::panes::spawn_pump(Arc::clone(&wake), Arc::clone(&table), tx)?;
+    let registry = handle.connections().clone();
+    let pump = crate::panes::spawn_pump(
+        Arc::clone(&wake),
+        Arc::clone(&table),
+        tx,
+        Arc::new(move || registry.wake_all()),
+    )?;
     let actor_handle = handle.clone();
     let actor_wake = Arc::clone(&wake);
     let actor = std::thread::Builder::new()
@@ -2531,13 +2619,14 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
     let key_store = open_key_store(&o.dirs.state);
     let _ = key_store; // Handed to PERSIST, RELAYD and EVENTS at integration.
     let cfg = actor_config(&startup.config, &o, random_epoch());
+    let server = conn_server(&cfg, &startup.config, None);
     let factory = Box::new(crate::panes::ConfigFactory::new(startup));
     let running = start(
         cfg,
         Ports::default(),
         factory,
         Some(listener),
-        Arc::new(crate::clients::shim::ShimConnServer),
+        Arc::new(server),
     )
     .map_err(|e| crate::DaemonError::Failed(e.to_string()))?;
     match running.wait() {
@@ -2546,6 +2635,27 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         | ShutdownReason::Signal
         | ShutdownReason::Upgrade => Ok(()),
     }
+}
+
+/// The connection server of a daemon with these settings: pending
+/// connections (4.5), the snapshot history (`session.snapshot_history_rows`)
+/// and the plugin host's channels (6.12).
+#[must_use]
+pub fn conn_server(
+    cfg: &ActorConfig,
+    c: &hermitty_config::Config,
+    plugins: Option<Arc<dyn PluginsPort>>,
+) -> crate::conn::StreamServer {
+    let mut server = crate::conn::StreamServer::new(
+        usize::try_from(cfg.limits.pending_connections).unwrap_or(usize::MAX),
+    );
+    server.snapshot_history_rows =
+        usize::try_from(c.session.snapshot_history_rows).unwrap_or(usize::MAX);
+    server.channels = plugins.map(|p| {
+        let port: crate::conn::ChannelPort = Arc::new(move |m| p.channel(m));
+        port
+    });
+    server
 }
 
 /// The key store of spec 18.3 (`KeychainStore` over the headless chain,
