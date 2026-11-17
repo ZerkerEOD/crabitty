@@ -26,7 +26,15 @@ use hermitty_keychain::fake::{Fake, FakeItem, PrivateBus};
 use hermitty_keychain::tool_wire::{self, SecretRequest, SecretResponse, SecretStatus};
 use hermitty_notify::desktop_helper::{self, DesktopRequest, DesktopResponse, DesktopStatus};
 
-const TOOL: &str = env!("CARGO_BIN_EXE_hermitty-plugin");
+/// The tool built next to this test (`target/<profile>/`).
+fn tool() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    exe.parent().and_then(Path::parent).unwrap().join(format!(
+        "{}{}",
+        hermitty_brand::PLUGIN_TOOL_BINARY_NAME,
+        std::env::consts::EXE_SUFFIX
+    ))
+}
 const SVC: &str = "io.example.App.sessiond";
 
 fn dir(tag: &str) -> PathBuf {
@@ -51,7 +59,7 @@ fn bus(d: &Path) -> Option<PrivateBus> {
 /// cleared: the bus is `address` (or none), the runtime directory is
 /// private and empty, so the `$XDG_RUNTIME_DIR/bus` fallback finds nothing.
 fn run(cmd: &str, d: &Path, address: Option<&str>, input: &[u8]) -> Output {
-    let mut c = Command::new(TOOL);
+    let mut c = Command::new(tool());
     c.arg(cmd)
         .env_clear()
         .env("XDG_RUNTIME_DIR", d.join("runtime"))
@@ -306,7 +314,7 @@ fn secret_refuses_hostile_requests_without_touching_the_bus() {
     assert!(fake.calls().is_empty(), "{:?}", fake.calls());
     assert!(fake.items().is_empty());
     // Arguments are a usage error.
-    let o = Command::new(TOOL)
+    let o = Command::new(tool())
         .args(["secret", "extra"])
         .env_clear()
         .output()
@@ -594,7 +602,7 @@ fn notify_desktop_refuses_hostile_requests() {
     );
     assert_eq!(notify(&d, a, &max).status, DesktopStatus::Shown);
     assert_eq!(server.shown().len(), 1);
-    let o = Command::new(TOOL)
+    let o = Command::new(tool())
         .args(["notify-desktop", "extra"])
         .env_clear()
         .output()
