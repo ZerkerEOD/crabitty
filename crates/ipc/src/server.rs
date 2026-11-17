@@ -313,8 +313,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        Listener, MIN_PROTOCOL_VERSION, OpenRequest, OpenSessionRequest, OsBytes,
-        PROTOCOL_VERSION, Request, connect_at,
+        Listener, MIN_PROTOCOL_VERSION, OpenRequest, OpenSessionRequest, OsBytes, PROTOCOL_VERSION,
+        Request, connect_at,
     };
 
     const APP: &str = "9.9.9-v2";
@@ -414,11 +414,7 @@ mod tests {
     /// A hand-written exchange: hello offering `versions`, then `request`
     /// as raw frame bytes; returns the server's hello and its response, if
     /// any.
-    fn raw(
-        endpoint: &Path,
-        versions: Vec<u16>,
-        request: &[u8],
-    ) -> (ServerHello, Option<Response>) {
+    fn raw(endpoint: &Path, versions: Vec<u16>, request: &[u8]) -> (ServerHello, Option<Response>) {
         let mut s = UnixStream::connect(endpoint).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let hello = ClientHello {
@@ -441,7 +437,10 @@ mod tests {
     fn version_2_open_session_reaches_the_session_queue() {
         let (_d, ep) = runtime("v2");
         let ui = Ui::start(&ep, ServeOptions { sessions: true });
-        assert_eq!(connect_at(&ep, &session_request(), APP).unwrap(), Response::Done);
+        assert_eq!(
+            connect_at(&ep, &session_request(), APP).unwrap(),
+            Response::Done
+        );
         assert_eq!(ui.seen(), [r#"session Some("work")"#]);
         // Version-1 kinds still go to the old queue under version 2.
         let open = Request::Open(OpenRequest::default());
@@ -479,10 +478,14 @@ mod tests {
         let (_d, ep) = runtime("v1");
         let ui = Ui::start(&ep, ServeOptions { sessions: true });
         // A version-1 client: hello [1], then a version-1 Open.
-        let (hello, response) = raw(&ep, vec![1], &frame(&Request::Open(OpenRequest {
-            command: vec![OsBytes(b"htop".to_vec())],
-            ..OpenRequest::default()
-        })));
+        let (hello, response) = raw(
+            &ep,
+            vec![1],
+            &frame(&Request::Open(OpenRequest {
+                command: vec![OsBytes(b"htop".to_vec())],
+                ..OpenRequest::default()
+            })),
+        );
         assert!(
             matches!(hello, ServerHello::Accept { version: 1, .. }),
             "{hello:?}"

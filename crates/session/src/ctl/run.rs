@@ -105,7 +105,9 @@ fn expect_done(reply: ControlMsg) -> Result<(), Fail> {
 /// surprise.
 fn unexpected(reply: ControlMsg) -> Fail {
     match reply {
-        ControlMsg::Error { code, message, .. } => Fail::Client(ClientError::Daemon { code, message }),
+        ControlMsg::Error { code, message, .. } => {
+            Fail::Client(ClientError::Daemon { code, message })
+        }
         _ => Fail::Client(ClientError::Daemon {
             code: ErrorCode::Protocol,
             message: "unexpected reply from the daemon".into(),
@@ -299,13 +301,18 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
             )))
         }
         // Dispatched before `run` (their own modules).
-        SessionCommand::Relay(_) | SessionCommand::Hook(_) | SessionCommand::Sessiond(SessiondOp::Stdio) => {
-            Err(Fail::Code(exit_code::USAGE))
-        }
+        SessionCommand::Relay(_)
+        | SessionCommand::Hook(_)
+        | SessionCommand::Sessiond(SessiondOp::Stdio) => Err(Fail::Code(exit_code::USAGE)),
     }
 }
 
-fn kill_server(c: &dyn Connector, host: Option<&str>, yes: bool, con: &mut Console<'_>) -> Result<u8, Fail> {
+fn kill_server(
+    c: &dyn Connector,
+    host: Option<&str>,
+    yes: bool,
+    con: &mut Console<'_>,
+) -> Result<u8, Fail> {
     let mut p = c.connect(host, None, false)?;
     let sessions = p.list(false)?;
     let q = format!(
@@ -355,9 +362,11 @@ fn new_detached(c: &dyn Connector, n: &NewSession, con: &mut Console<'_>) -> Res
     let cwd = match &n.cwd {
         // The local daemon resolves the path in its own directory: make it
         // ours. A remote host's path stays as written.
-        Some(d) if n.host.is_none() && d.is_relative() => {
-            Some(con.cwd.as_deref().map_or_else(|| d.clone(), |base| base.join(d)))
-        }
+        Some(d) if n.host.is_none() && d.is_relative() => Some(
+            con.cwd
+                .as_deref()
+                .map_or_else(|| d.clone(), |base| base.join(d)),
+        ),
         other => other.clone(),
     };
     let cwd = match cwd {
@@ -577,16 +586,13 @@ pub(crate) fn human_event(json: &str) -> String {
     match (field("time"), field("type")) {
         (Some(t), Some(ty)) => {
             let mut s = format!("{t} {ty}");
-            if let Some(n) = json
-                .find("\"session\":{")
-                .and_then(|i| {
-                    let rest = &json[i..];
-                    let k = "\"name\":\"";
-                    let s = rest.find(k)? + k.len();
-                    let e = rest[s..].find('"')?;
-                    Some(rest[s..s + e].to_owned())
-                })
-            {
+            if let Some(n) = json.find("\"session\":{").and_then(|i| {
+                let rest = &json[i..];
+                let k = "\"name\":\"";
+                let s = rest.find(k)? + k.len();
+                let e = rest[s..].find('"')?;
+                Some(rest[s..s + e].to_owned())
+            }) {
                 s.push_str(&format!(" session={n}"));
             }
             s

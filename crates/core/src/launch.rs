@@ -679,7 +679,9 @@ fn check_target(flag: &str, t: &str) -> Result<(), ArgsError> {
 /// A name a command sends as text (a channel or secret name): 1 to 64
 /// bytes without control characters.
 fn check_plain(what: &str, v: &str) -> Result<(), ArgsError> {
-    if v.is_empty() || v.len() > hermitty_session_proto::text::NAME_MAX || v.chars().any(char::is_control)
+    if v.is_empty()
+        || v.len() > hermitty_session_proto::text::NAME_MAX
+        || v.chars().any(char::is_control)
     {
         Err(ArgsError(format!(
             "{what} {v:?}: 1 to 64 bytes without control characters"
@@ -886,7 +888,9 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
                 }
             }
             match op {
-                Some(SessiondOp::Stop { .. }) => Ok(SessionCommand::Sessiond(SessiondOp::Stop { yes })),
+                Some(SessiondOp::Stop { .. }) => {
+                    Ok(SessionCommand::Sessiond(SessiondOp::Stop { yes }))
+                }
                 Some(_) if yes => Err(ArgsError("sessiond: -y goes with --stop only".into())),
                 Some(op) => Ok(SessionCommand::Sessiond(op)),
                 None => Err(ArgsError(
@@ -913,7 +917,9 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
                             )));
                         }
                         if types.len() == 64 {
-                            return Err(ArgsError("events tail: at most 64 --type patterns".into()));
+                            return Err(ArgsError(
+                                "events tail: at most 64 --type patterns".into(),
+                            ));
                         }
                         types.push(t);
                     }
@@ -949,7 +955,10 @@ fn parse_new(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
             "-d" => n.detached = true,
             "-c" => {
                 let d = w.value("-c")?;
-                if d.is_empty() || d.len() > hermitty_session_proto::text::PATH_MAX || d.contains('\0') {
+                if d.is_empty()
+                    || d.len() > hermitty_session_proto::text::PATH_MAX
+                    || d.contains('\0')
+                {
                     return Err(ArgsError(format!("-c {d:?}: not a usable directory")));
                 }
                 n.cwd = Some(d.into());
@@ -1050,7 +1059,9 @@ fn parse_tmux(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
             }
             Ok(SessionCommand::TmuxAdopt { session })
         }
-        _ => Err(ArgsError("tmux: the subcommand is `attach` or `adopt`".into())),
+        _ => Err(ArgsError(
+            "tmux: the subcommand is `attach` or `adopt`".into(),
+        )),
     }
 }
 
@@ -1063,7 +1074,11 @@ fn parse_notify(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
             Some("delete") => Some(false),
             _ => return Err(ArgsError("notify secret: `set` or `delete`".into())),
         },
-        _ => return Err(ArgsError("notify: the subcommand is `test` or `secret`".into())),
+        _ => {
+            return Err(ArgsError(
+                "notify: the subcommand is `test` or `secret`".into(),
+            ));
+        }
     };
     let (mut name, mut host) = (None, None);
     while let Some(a) = w.next() {
@@ -1261,7 +1276,11 @@ pub fn session_argv(cmd: &SessionCommand, args: &[OsString]) -> Option<Vec<OsStr
 /// Spec 8.3: the in-terminal client needs a terminal on standard input
 /// and output; without one, `attach` and `new` fail unless `-d` or
 /// `--window`. `Err` carries the message.
-pub fn terminal_check(cmd: &SessionCommand, stdin_tty: bool, stdout_tty: bool) -> Result<(), String> {
+pub fn terminal_check(
+    cmd: &SessionCommand,
+    stdin_tty: bool,
+    stdout_tty: bool,
+) -> Result<(), String> {
     if cmd.needs_terminal() && !(stdin_tty && stdout_tty) {
         let hint = match cmd {
             SessionCommand::New(_) => "use -d to create it detached, or --window",
@@ -1341,7 +1360,11 @@ impl fmt::Display for TargetError {
             Self::NotFound(t) if t.is_empty() => f.write_str("no sessions"),
             Self::NotFound(t) => write!(f, "no session named {t:?}"),
             Self::Ambiguous(names) => {
-                write!(f, "ambiguous session prefix; candidates: {}", names.join(", "))
+                write!(
+                    f,
+                    "ambiguous session prefix; candidates: {}",
+                    names.join(", ")
+                )
             }
         }
     }
@@ -2060,7 +2083,11 @@ mod session_tests {
         assert!(terminal_check(&attach, false, true).is_err());
         assert!(terminal_check(&attach, true, false).is_err());
         let new = ok(&["new"]);
-        assert!(terminal_check(&new, false, false).unwrap_err().contains("-d"));
+        assert!(
+            terminal_check(&new, false, false)
+                .unwrap_err()
+                .contains("-d")
+        );
         // -d and --window need no terminal; neither do control commands.
         for a in [
             &["new", "-d"][..],

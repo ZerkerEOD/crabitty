@@ -46,21 +46,20 @@ fn tree() -> Option<Vec<String>> {
     let cargo = std::env::var_os("CARGO")?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut c = Command::new(cargo);
-    c.current_dir(&root)
-        .args([
-            "tree",
-            "--offline",
-            "-p",
-            env!("CARGO_PKG_NAME"),
-            "-e",
-            "normal,build",
-            "--target",
-            "x86_64-unknown-linux-gnu",
-            "--prefix",
-            "none",
-            "--format",
-            "{p}",
-        ]);
+    c.current_dir(&root).args([
+        "tree",
+        "--offline",
+        "-p",
+        env!("CARGO_PKG_NAME"),
+        "-e",
+        "normal,build",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--prefix",
+        "none",
+        "--format",
+        "{p}",
+    ]);
     let out = c.output().expect("run cargo tree");
     assert!(
         out.status.success(),

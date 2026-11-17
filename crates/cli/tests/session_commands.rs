@@ -63,8 +63,11 @@ impl Sandbox {
         // A copy, not a link: the launcher finds its neighbours through
         // `current_exe`, which resolves links.
         let _files = exec_files();
-        std::fs::copy(launcher(), root.join("bin").join(hermitty_brand::BINARY_NAME))
-            .expect("copy the launcher (build it first)");
+        std::fs::copy(
+            launcher(),
+            root.join("bin").join(hermitty_brand::BINARY_NAME),
+        )
+        .expect("copy the launcher (build it first)");
         Self { root }
     }
 
@@ -147,14 +150,26 @@ fn text(b: &[u8]) -> String {
 fn control_commands_exec_the_session_executable_with_canonical_words() {
     let sb = Sandbox::new("ctl");
     for (args, expected) in [
-        (&["list-sessions", "--json"][..], &["ctl", "ls", "--json"][..]),
-        (&["kill-session", "-t", "w", "-y"], &["ctl", "kill", "-t", "w", "-y"]),
+        (
+            &["list-sessions", "--json"][..],
+            &["ctl", "ls", "--json"][..],
+        ),
+        (
+            &["kill-session", "-t", "w", "-y"],
+            &["ctl", "kill", "-t", "w", "-y"],
+        ),
         (&["new", "-d", "-s", "x"], &["ctl", "new", "-d", "-s", "x"]),
         (&["sessiond", "--stdio"], &["stdio"]),
         (&["sessiond", "--status"], &["ctl", "sessiond", "--status"]),
-        (&["tmux", "adopt", "-t", "w"], &["ctl", "tmux", "adopt", "-t", "w"]),
+        (
+            &["tmux", "adopt", "-t", "w"],
+            &["ctl", "tmux", "adopt", "-t", "w"],
+        ),
         (&["relay", "status"], &["ctl", "relay", "status"]),
-        (&["hook", "agents", "--x"], &["ctl", "hook", "agents", "--x"]),
+        (
+            &["hook", "agents", "--x"],
+            &["ctl", "hook", "agents", "--x"],
+        ),
     ] {
         sb.fake(session(), 0);
         let out = sb.run(args);
@@ -193,7 +208,11 @@ fn usage_errors_exit_2_without_running_anything() {
             "{}",
             text(&out.stderr)
         );
-        assert_eq!(sb.args_of(session()), None, "{args:?} ran the session executable");
+        assert_eq!(
+            sb.args_of(session()),
+            None,
+            "{args:?} ran the session executable"
+        );
     }
 }
 
@@ -201,10 +220,19 @@ fn usage_errors_exit_2_without_running_anything() {
 fn the_in_terminal_client_needs_a_terminal() {
     let sb = Sandbox::new("tty");
     sb.fake(session(), 0);
-    for args in [&["attach"][..], &["a", "-t", "w"], &["new"], &["tmux", "attach"]] {
+    for args in [
+        &["attach"][..],
+        &["a", "-t", "w"],
+        &["new"],
+        &["tmux", "attach"],
+    ] {
         let out = sb.run(args);
         assert_eq!(out.status.code(), Some(1), "{args:?}");
-        assert!(text(&out.stderr).contains("terminal"), "{}", text(&out.stderr));
+        assert!(
+            text(&out.stderr).contains("terminal"),
+            "{}",
+            text(&out.stderr)
+        );
         assert_eq!(sb.args_of(session()), None, "{args:?}");
     }
     // -d needs none.
@@ -242,7 +270,16 @@ fn a_window_command_without_an_instance_starts_the_gui_with_the_request() {
             "--session-read-only"
         ]
     );
-    let out = sb.run(&["new", "--window", "-s", "n", "--profile", "fish", "--", "htop"]);
+    let out = sb.run(&[
+        "new",
+        "--window",
+        "-s",
+        "n",
+        "--profile",
+        "fish",
+        "--",
+        "htop",
+    ]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(
         sb.args_of(hermitty_brand::GUI_BINARY_NAME).unwrap(),
@@ -257,7 +294,11 @@ fn a_window_command_without_an_instance_starts_the_gui_with_the_request() {
             "htop"
         ]
     );
-    assert_eq!(sb.args_of(session()), None, "no session executable for --window");
+    assert_eq!(
+        sb.args_of(session()),
+        None,
+        "no session executable for --window"
+    );
 }
 
 /// An instance served in this process; its UI thread answers every
@@ -266,7 +307,10 @@ fn serve(
     endpoint: &Path,
     options: ServeOptions,
     answer: Response,
-) -> (Arc<Mutex<Option<hermitty_ipc::Server>>>, mpsc::Receiver<OpenSessionWindow>) {
+) -> (
+    Arc<Mutex<Option<hermitty_ipc::Server>>>,
+    mpsc::Receiver<OpenSessionWindow>,
+) {
     let (wake_tx, wake_rx) = mpsc::channel::<()>();
     let wake_tx = Mutex::new(wake_tx);
     let server = Listener::bind_at(endpoint)
@@ -300,9 +344,13 @@ fn a_window_command_goes_to_the_running_instance_as_open_session() {
         ServeOptions { sessions: true },
         Response::Done,
     );
-    let out = sb.run(&["new", "--window", "-s", "n", "-c", "sub", "--", "htop", "-d"]);
+    let out = sb.run(&[
+        "new", "--window", "-s", "n", "-c", "sub", "--", "htop", "-d",
+    ]);
     assert!(out.status.success(), "{}", text(&out.stderr));
-    let w = seen.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let w = seen
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
     assert!(w.new);
     assert_eq!(w.session.as_deref(), Some("n"));
     assert_eq!(w.command, ["htop", "-d"]);
@@ -311,9 +359,15 @@ fn a_window_command_goes_to_the_running_instance_as_open_session() {
     assert!(cwd.is_absolute() && cwd.ends_with("sub"), "{cwd:?}");
     let out = sb.run(&["tmux", "attach", "-t", "main", "--window"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
-    let w = seen.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    let w = seen
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
     assert!(w.tmux && w.session.as_deref() == Some("main"));
-    assert_eq!(sb.args_of(hermitty_brand::GUI_BINARY_NAME), None, "no GUI started");
+    assert_eq!(
+        sb.args_of(hermitty_brand::GUI_BINARY_NAME),
+        None,
+        "no GUI started"
+    );
     if let Some(s) = server.lock().unwrap().take() {
         s.shutdown();
     }

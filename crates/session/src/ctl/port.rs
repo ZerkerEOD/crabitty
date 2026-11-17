@@ -50,9 +50,9 @@ pub(crate) fn exit_for(e: &ClientError) -> u8 {
             TransportError::NotRunning => exit_code::NOT_RUNNING,
             TransportError::Ssh(_) | TransportError::Io(_) => exit_code::TRANSPORT,
             TransportError::BadAlias(_) => exit_code::USAGE,
-            TransportError::Unsafe(_) | TransportError::Peer(_) | TransportError::Unsupported(_) => {
-                exit_code::FAILURE
-            }
+            TransportError::Unsafe(_)
+            | TransportError::Peer(_)
+            | TransportError::Unsupported(_) => exit_code::FAILURE,
         },
         // The hello was refused; `session-client` carries the reason as
         // text, and version skew is what a working daemon refuses a hello
@@ -88,9 +88,13 @@ pub(crate) fn message_for(e: &ClientError) -> String {
 fn ssh_text(f: &hermitty_session_transport::SshFailure) -> String {
     use hermitty_session_transport::SshFailure as F;
     match f {
-        F::HostKeyUnknown => "the host key is not known (connect once with ssh to check and accept it)".into(),
+        F::HostKeyUnknown => {
+            "the host key is not known (connect once with ssh to check and accept it)".into()
+        }
         F::HostKeyChanged => "the host key changed (possible attack; check known_hosts)".into(),
-        F::PermissionDenied => "permission denied (no usable key in the agent; passwords cannot be asked here)".into(),
+        F::PermissionDenied => {
+            "permission denied (no usable key in the agent; passwords cannot be asked here)".into()
+        }
         F::Refused => "connection refused".into(),
         F::TimedOut => "connection timed out".into(),
         F::NameNotResolved => "host name not resolved".into(),
@@ -137,7 +141,13 @@ impl Live {
 fn remote_command(alias: &str) -> Option<String> {
     let sources = hermitty_config::Sources::platform_default(None);
     let loaded = hermitty_config::load(&sources).ok()?;
-    loaded.config.session.host.get(alias)?.remote_command.clone()
+    loaded
+        .config
+        .session
+        .host
+        .get(alias)?
+        .remote_command
+        .clone()
 }
 
 impl Connector for Live {
@@ -180,7 +190,10 @@ impl Connector for Live {
             }
         }
         .map_err(ClientError::Transport)?;
-        Ok(Box::new(LivePort(Connection::open(transport, self.hello())?)))
+        Ok(Box::new(LivePort(Connection::open(
+            transport,
+            self.hello(),
+        )?)))
     }
 
     fn local_endpoint(&self) -> Option<PathBuf> {

@@ -69,8 +69,7 @@ impl Port for FakePort {
     fn list(&mut self, dormant: bool) -> Result<Vec<SessionInfo>, ClientError> {
         let mut s = self.0.lock().unwrap();
         s.lists.push(dormant);
-        Ok(s
-            .sessions
+        Ok(s.sessions
             .iter()
             .filter(|x| dormant || !x.dormant)
             .cloned()
@@ -222,10 +221,18 @@ fn ls_json_is_the_versioned_object() {
     let f = Fake::with(vec![info(7, "work")]);
     let r = run(&["list-sessions", "--json"], &f);
     assert_eq!(r.code, 0);
-    assert!(r.out.starts_with(r#"{"v":1,"sessions":[{"id":7,"name":"work","#), "{}", r.out);
+    assert!(
+        r.out
+            .starts_with(r#"{"v":1,"sessions":[{"id":7,"name":"work","#),
+        "{}",
+        r.out
+    );
     assert!(r.out.ends_with("]}\n"));
     let empty = Fake::default();
-    assert_eq!(run(&["ls", "--json"], &empty).out, "{\"v\":1,\"sessions\":[]}\n");
+    assert_eq!(
+        run(&["ls", "--json"], &empty).out,
+        "{\"v\":1,\"sessions\":[]}\n"
+    );
 }
 
 #[test]
@@ -304,7 +311,11 @@ fn failures_map_to_the_exit_statuses_of_8_4() {
             exit: Some(255),
         }))
     });
-    assert!(run(&["ls", "-H", "h"], &f).err.contains("ssh exit status 255"));
+    assert!(
+        run(&["ls", "-H", "h"], &f)
+            .err
+            .contains("ssh exit status 255")
+    );
 }
 
 // ------------------------------------------------------------------ kill and friends
@@ -341,7 +352,10 @@ fn unknown_and_ambiguous_targets_are_exit_3() {
     assert_eq!(r.code, exit_code::NO_SESSION);
     assert!(r.err.contains("work, worker"), "{}", r.err);
     // A dormant session is not a kill target.
-    assert_eq!(run(&["kill", "-t", "old", "-y"], &f).code, exit_code::NO_SESSION);
+    assert_eq!(
+        run(&["kill", "-t", "old", "-y"], &f).code,
+        exit_code::NO_SESSION
+    );
     assert!(f.sent().is_empty());
 }
 
@@ -498,7 +512,20 @@ fn new_detached_creates_with_the_launch_fields() {
         name: "x".into(),
     });
     let r = run(
-        &["new", "-d", "-s", "x", "-c", "proj", "--profile", "fish", "--", "htop", "-d", "5"],
+        &[
+            "new",
+            "-d",
+            "-s",
+            "x",
+            "-c",
+            "proj",
+            "--profile",
+            "fish",
+            "--",
+            "htop",
+            "-d",
+            "5",
+        ],
         &f,
     );
     assert_eq!(r.code, 0, "{}", r.err);
@@ -546,7 +573,10 @@ fn new_detached_creates_with_the_launch_fields() {
 fn hostile_replies_are_errors_and_their_text_is_sanitised() {
     let f = Fake::with(sessions());
     f.reply(ControlMsg::Pong { nonce: 1 });
-    assert_eq!(run(&["kill", "-t", "web", "-y"], &f).code, exit_code::FAILURE);
+    assert_eq!(
+        run(&["kill", "-t", "web", "-y"], &f).code,
+        exit_code::FAILURE
+    );
     let f = Fake::with(sessions());
     f.reply(ControlMsg::Error {
         code: ErrorCode::Failed,
@@ -555,7 +585,11 @@ fn hostile_replies_are_errors_and_their_text_is_sanitised() {
     });
     let r = run(&["kill", "-t", "web", "-y"], &f);
     assert_eq!(r.code, exit_code::FAILURE);
-    assert!(!r.err.contains('\u{1b}') && !r.err.contains('\u{202e}'), "{:?}", r.err);
+    assert!(
+        !r.err.contains('\u{1b}') && !r.err.contains('\u{202e}'),
+        "{:?}",
+        r.err
+    );
     // A NotFound error from the daemon (the session ended meanwhile).
     let f = Fake::with(sessions());
     f.reply(ControlMsg::Error {
@@ -577,8 +611,9 @@ fn sessiond_status_and_verify_log() {
     let r = run(&["sessiond", "--status"], &f);
     assert_eq!(r.code, 0);
     assert!(
-        r.out
-            .contains("running at /run/user/1000/app/sessiond.sock: 3 sessions (1 dormant), 3 clients"),
+        r.out.contains(
+            "running at /run/user/1000/app/sessiond.sock: 3 sessions (1 dormant), 3 clients"
+        ),
         "{}",
         r.out
     );
@@ -602,7 +637,10 @@ fn sessiond_status_and_verify_log() {
     f.reply(verdict(true));
     let r = run(&["sessiond", "--verify-log"], &f);
     assert_eq!(r.code, 0);
-    assert!(r.out.starts_with("ok: 10 records, 2 checkpoints (1 signed)"));
+    assert!(
+        r.out
+            .starts_with("ok: 10 records, 2 checkpoints (1 signed)")
+    );
     assert_eq!(f.sent(), [ControlMsg::VerifyLog]);
     let f = Fake::default();
     f.reply(verdict(false));
@@ -617,7 +655,8 @@ fn sessiond_status_and_verify_log() {
 
 #[test]
 fn logind_settings_and_the_advice() {
-    let conf = "[Login]\n#KillUserProcesses=no\nKillUserProcesses=yes\n[Other]\nKillUserProcesses=no\n";
+    let conf =
+        "[Login]\n#KillUserProcesses=no\nKillUserProcesses=yes\n[Other]\nKillUserProcesses=no\n";
     assert_eq!(run::kill_user_processes([conf].into_iter()), Some(true));
     let dropin = "[Login]\nKillUserProcesses=no\n";
     assert_eq!(
@@ -663,10 +702,7 @@ fn tmux_adopt_and_notify() {
     );
     let f = Fake::default();
     assert_eq!(run(&["notify", "secret", "delete", "tok"], &f).code, 0);
-    assert_eq!(
-        f.sent(),
-        [ControlMsg::SecretDelete { name: "tok".into() }]
-    );
+    assert_eq!(f.sent(), [ControlMsg::SecretDelete { name: "tok".into() }]);
 }
 
 #[test]
@@ -768,7 +804,11 @@ fn events_tail_subscribes_and_prints_each_event() {
 #[test]
 fn client_commands_and_unimplemented_ones() {
     for args in [&["attach"][..], &["new"], &["tmux", "attach"]] {
-        assert_eq!(run(args, &Fake::default()).code, exit_code::USAGE, "{args:?}");
+        assert_eq!(
+            run(args, &Fake::default()).code,
+            exit_code::USAGE,
+            "{args:?}"
+        );
     }
     let r = run(&["hook-env"], &Fake::default());
     assert_eq!(r.code, exit_code::FAILURE);
@@ -817,7 +857,11 @@ fn the_nesting_check_before_an_attach() {
     assert_eq!(r, Ok(Some(SessionId(3))));
     assert!(err.is_empty());
     let (r, err) = check(&["attach"], None);
-    assert_eq!(r, Ok(Some(SessionId(3))), "the most recent session (a tie: the newest id)");
+    assert_eq!(
+        r,
+        Ok(Some(SessionId(3))),
+        "the most recent session (a tie: the newest id)"
+    );
     assert!(err.is_empty());
     // An unknown target: exit 3.
     let (r, _) = check(&["attach", "-t", "nope"], None);

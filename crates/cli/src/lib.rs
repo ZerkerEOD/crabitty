@@ -181,8 +181,8 @@ pub fn session_binary_near(launcher: &Path) -> Option<PathBuf> {
 /// words to the session executable (Unix: `exec`, so its exit status is
 /// ours; Windows: run and wait). The launcher links no session code.
 pub fn run_session_command(cmd: &SessionCommand, args: &[std::ffi::OsString]) -> ExitCode {
-    use std::io::IsTerminal as _;
     use hermitty_core::launch::exit_code;
+    use std::io::IsTerminal as _;
     let Some(argv) = hermitty_core::launch::session_argv(cmd, args) else {
         return ExitCode::from(exit_code::USAGE);
     };
@@ -675,7 +675,17 @@ mod tests {
     #[test]
     fn window_commands_become_open_session_requests() {
         let cmd = session_cmd(&[
-            "new", "--window", "-s", "n", "-H", "box", "-c", "~/src", "--profile", "fish", "--",
+            "new",
+            "--window",
+            "-s",
+            "n",
+            "-H",
+            "box",
+            "-c",
+            "~/src",
+            "--profile",
+            "fish",
+            "--",
             "htop",
         ]);
         let o = session_window_options(&cmd).unwrap();
@@ -706,7 +716,19 @@ mod tests {
     #[test]
     fn session_gui_args_parse_back_to_the_same_options() {
         for args in [
-            &["new", "--window", "-s", "n", "--profile", "p", "-c", "/srv", "--", "a", "-b"][..],
+            &[
+                "new",
+                "--window",
+                "-s",
+                "n",
+                "--profile",
+                "p",
+                "-c",
+                "/srv",
+                "--",
+                "a",
+                "-b",
+            ][..],
             &["attach", "--window", "-t", "w", "-H", "h", "--independent"],
             &["tmux", "attach", "--window", "-t", "x"],
         ] {

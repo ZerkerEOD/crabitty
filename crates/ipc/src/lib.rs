@@ -616,7 +616,13 @@ impl Listener {
         options: ServeOptions,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Server, IpcError> {
-        server::Server::start(self.sys, self.endpoint, app_version, options, Box::new(wake))
+        server::Server::start(
+            self.sys,
+            self.endpoint,
+            app_version,
+            options,
+            Box::new(wake),
+        )
     }
 }
 
