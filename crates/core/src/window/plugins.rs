@@ -6,6 +6,32 @@
 //!
 //! Every call into the host returns at once (`PluginBridge`); nothing here
 //! waits for a plugin, and no pane lock is held across a host call.
+//!
+//! **Session windows** (remote-sessions spec 10.1, 6.12, 16.5). Plugins see
+//! a session window's panes like local ones (its panes are mirrors; see
+//! `crate::pane_access`). What differs, and what the session window's
+//! owner calls here:
+//! - [`TerminalWindow::set_plugin_session`] when the window attaches, when
+//!   its link's [`SessionInfoView`] changes, and with `None` when the
+//!   session ends or detaches: the session is listed for plugins
+//!   (`sessions.list-sessions`, `pane-info2`'s `session` and `host`), and
+//!   its channels end with it.
+//! - [`TerminalWindow::plugin_session_wake`] on every wake of the window
+//!   with its link and the link's updates: the plugin channel updates are
+//!   handled here and the rest is handed back. GUI plugins open daemon
+//!   plugins' channels through the link (`RemoteRequest::OpenRemoteChannel`
+//!   → [`SessionLink::open_channel`]; the link's `ChannelOpened`,
+//!   `ChannelData`, `ChannelClosed` → the bridge's `channel_open`,
+//!   `channel_data`, `channel_close`).
+//! - A read-only attachment is a security boundary: plugin text for its
+//!   panes (`pty.write`) is refused here, before the link (whose input sink
+//!   drops it too), plugins' channel messages into it are dropped, and
+//!   plugins cannot open panes in it. The daemon decides which channels a
+//!   read-only client may open (`readonly = "observe"`).
+//! - [`TerminalWindow::plugin_capture_hooks`]: a session window's panes do
+//!   not feed this process's capture hooks (the command log the GUI
+//!   instance of the audit-log plugin reads); the daemon's instance
+//!   records them (spec 16.5).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,9 +46,50 @@ use crate::notify::{Decision, NotifyPolicy, Trigger, Visibility};
 use crate::pane_access::PaneHandle;
 use crate::plugin_ui::PluginPrompt;
 use crate::plugins::{
-    Contributions, CoreEvent, Invocation, MenuPlace, PaneSnapshot, PluginRequest, UiEvent,
+    ChannelOpen, Contributions, CoreEvent, Invocation, MenuPlace, PaneSnapshot, PluginRequest,
+    RemoteRequest, SessionSnapshot, UiEvent,
 };
+use crate::session::{Role, SessionInfoView, SessionLink, SessionUpdate};
 use crate::{ClipboardKind, ConfirmRequest, Host, MenuItem, PromptId};
+
+/// Largest plugin channel message passed on (remote-sessions spec 6.12:
+/// 64 KiB); larger ones are dropped and counted.
+pub const MAX_CHANNEL_MESSAGE: usize = 64 * 1024;
+
+/// What plugins see of a session window's session (set by the window's
+/// owner with [`TerminalWindow::set_plugin_session`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginSession {
+    /// Session name (untrusted: the daemon's).
+    pub name: String,
+    /// The host's label (the daemon's), or the SSH alias.
+    pub host: String,
+    /// The attachment is read-only.
+    pub read_only: bool,
+    /// Creation time, ms since the Unix epoch (0: unknown).
+    pub created_ms: u64,
+    /// Clients attached (0: unknown).
+    pub clients: u32,
+}
+
+impl PluginSession {
+    /// From the link's [`SessionInfoView`] (creation time and client count
+    /// unknown; fill them from a `SessionInfo` when the window has one).
+    pub fn from_info(info: &SessionInfoView) -> Self {
+        let host = if info.host.is_empty() {
+            info.alias.clone().unwrap_or_default()
+        } else {
+            info.host.clone()
+        };
+        Self {
+            name: info.name.clone(),
+            host,
+            read_only: info.role != Role::ReadWrite,
+            created_ms: 0,
+            clients: 0,
+        }
+    }
+}
 
 /// Most text one `SendText` request writes (spec 6.4: 64 KiB).
 pub const MAX_PLUGIN_TEXT: usize = 64 * 1024;
@@ -56,6 +123,12 @@ pub(super) struct WindowPlugins {
     busy_at: Option<Instant>,
     /// The idle signal went out.
     idle_sent: bool,
+    /// The window shows a session (spec 10.1).
+    session: Option<PluginSession>,
+    /// The session snapshot last published.
+    published_session: Option<SessionSnapshot>,
+    /// Plugin writes refused (read-only attachment).
+    refused_writes: u64,
 }
 
 fn clip_chars(s: &str, max: usize) -> String {
@@ -86,6 +159,9 @@ impl TerminalWindow {
         if !self.plugin.registered {
             self.plugin.registered = true;
             let waker = self.pane().waker().clone();
+            self.process
+                .plugin_panes()
+                .set_waker(self.id, waker.clone());
             self.process.plugin_window_opened(self.id, waker);
         }
         if self.frames > 0
@@ -99,6 +175,12 @@ impl TerminalWindow {
         self.publish_panes();
         for r in self.process.plugin_requests(self.id) {
             redraw |= self.plugin_request(host, r, now);
+        }
+        // Channel traffic for session windows: filed under the window
+        // whose link carries it; a session window carries out its own in
+        // `plugin_session_wake`, where it has its link.
+        if self.route_remote(false).left_for_me {
+            self.pane().waker().wake();
         }
         self.plugin_idle_check(host, now);
         let before = self.plugin.writes.len();
@@ -156,6 +238,9 @@ impl TerminalWindow {
         for (plugin, prompt) in open {
             self.plugin_ui_event(&plugin, UiEvent::Cancelled(prompt));
         }
+        // The window's plugin channels end with it.
+        self.end_session_channels();
+        self.process.plugin_panes().publish_session(self.id, None);
         if self.plugin.registered {
             self.plugin.registered = false;
             self.process.plugin_window_closed(self.id);
@@ -325,6 +410,7 @@ impl TerminalWindow {
                 });
             }
         }
+        self.publish_session();
         if self.plugin.published.as_ref() == Some(&snaps) {
             return;
         }
@@ -387,6 +473,220 @@ impl TerminalWindow {
                 }
             });
         }
+    }
+
+    // ----------------------------------------------------- session windows
+
+    /// The window shows a session (`Some`, on attach and whenever the
+    /// link's information changes) or no longer does (`None`: the link
+    /// closed, the window detached). Plugins list it with the window's id
+    /// as its session id; with `None` its plugin channels end.
+    pub fn set_plugin_session(&mut self, session: Option<PluginSession>) {
+        if session.is_none() {
+            self.end_session_channels();
+        }
+        self.plugin.session = session;
+        self.publish_session();
+    }
+
+    /// What plugins see of this window's session, if it shows one.
+    pub fn plugin_session(&self) -> Option<&PluginSession> {
+        self.plugin.session.as_ref()
+    }
+
+    /// Whether this window's panes feed the process's capture hooks: the
+    /// command log that the GUI's audit plugin reads (and local event
+    /// capture). Not a session window's: the daemon's instance of the
+    /// plugin records its panes (remote-sessions spec 16.5), so a command
+    /// is logged once, by the host it ran on.
+    pub fn plugin_capture_hooks(&self) -> bool {
+        self.plugin.session.is_none()
+    }
+
+    /// Whether plugins must not write to this window's panes: a read-only
+    /// attachment.
+    fn plugin_read_only(&self) -> bool {
+        self.plugin.session.as_ref().is_some_and(|s| s.read_only)
+    }
+
+    /// Plugin writes this window refused (read-only attachment).
+    pub fn plugin_writes_refused(&self) -> u64 {
+        self.plugin.refused_writes
+    }
+
+    /// Publishes the session snapshot when it changed: the window's id as
+    /// the session id, its panes in tab order and its parked panes last.
+    fn publish_session(&mut self) {
+        let snap = self.plugin.session.as_ref().map(|s| {
+            let mut panes: Vec<PaneId> = self
+                .model
+                .tabs()
+                .iter()
+                .flat_map(|t| t.tree().panes())
+                .collect();
+            for p in self.tray.panes() {
+                if !panes.contains(&p) {
+                    panes.push(p);
+                }
+            }
+            SessionSnapshot {
+                id: self.id.0,
+                name: s.name.clone(),
+                host: s.host.clone(),
+                created_ms: s.created_ms,
+                panes,
+                clients: s.clients,
+            }
+        });
+        if self.plugin.published_session == snap {
+            return;
+        }
+        let read_only = self.plugin_read_only();
+        self.process
+            .plugin_panes()
+            .publish_session(self.id, snap.clone().map(|s| (s, read_only)));
+        self.plugin.published_session = snap;
+    }
+
+    /// Ends every plugin channel this window's link carries: the host
+    /// tells their plugins they closed.
+    fn end_session_channels(&self) {
+        let chans = self.process.plugin_panes().take_window_chans(self.id);
+        if !chans.is_empty() {
+            self.process.with_plugin_bridge(|b| {
+                for c in chans {
+                    b.channel_close(c);
+                }
+            });
+        }
+    }
+
+    /// Drains the host's remote requests and files them under their
+    /// windows (`crate::pane_access::PaneRegistry::route_remote`); with
+    /// `take_mine`, returns this window's. Channels naming no session are
+    /// closed at once.
+    fn route_remote(&self, take_mine: bool) -> crate::pane_access::Routed {
+        let drained = self
+            .process
+            .with_plugin_bridge(|b| b.take_remote_requests())
+            .unwrap_or_default();
+        let epoch = self.process.plugin_rt().epoch();
+        let routed = self
+            .process
+            .plugin_panes()
+            .route_remote(epoch, drained, self.id, take_mine);
+        if !routed.refused.is_empty() {
+            self.process.with_plugin_bridge(|b| {
+                for c in &routed.refused {
+                    b.channel_close(*c);
+                }
+            });
+        }
+        routed
+    }
+
+    /// A session window's plugin work of one wake, with its link: carries
+    /// out the channel requests filed for this window (opens through
+    /// [`SessionLink::open_channel`], messages through
+    /// [`SessionLink::channel_send`]) and applies the link's channel
+    /// updates to the host; every other update is returned, in order, for
+    /// the window to apply. Never blocks.
+    pub fn plugin_session_wake(
+        &self,
+        link: &dyn SessionLink,
+        updates: Vec<SessionUpdate>,
+    ) -> Vec<SessionUpdate> {
+        let reg = self.process.plugin_panes();
+        // Unknown attachment: treated as read-only (refuse when in doubt).
+        let read_only = self.plugin.session.as_ref().is_none_or(|s| s.read_only);
+        for r in self.route_remote(true).mine {
+            match r {
+                RemoteRequest::OpenRemoteChannel {
+                    chan, plugin, name, ..
+                } => {
+                    let opened = if self.plugin.session.is_some() {
+                        link.open_channel(&plugin, &name)
+                    } else {
+                        Err("the window shows no session".into())
+                    };
+                    match opened {
+                        Ok(c) => reg.set_chan_link(chan, c),
+                        Err(_) => {
+                            reg.remove_chan(chan);
+                            self.process.with_plugin_bridge(|b| b.channel_close(chan));
+                        }
+                    }
+                }
+                RemoteRequest::ChannelData { chan, bytes } => {
+                    let route = reg.chan_route(chan);
+                    match route {
+                        Some(crate::pane_access::ChanRoute {
+                            link: Some(c),
+                            opened: true,
+                            ..
+                        }) if !read_only && bytes.len() <= MAX_CHANNEL_MESSAGE => {
+                            link.channel_send(c, bytes);
+                        }
+                        _ => reg.channel_dropped(),
+                    }
+                }
+                RemoteRequest::ChannelClosed { chan, .. } => {
+                    // The plugin closed it. The link has no call to close
+                    // one channel: the daemon's side stays open until the
+                    // link ends, and its messages are dropped here.
+                    reg.remove_chan(chan);
+                }
+                RemoteRequest::ChannelOpened { .. } | RemoteRequest::Emit { .. } => {}
+            }
+        }
+        let mut rest = Vec::with_capacity(updates.len());
+        for u in updates {
+            match u {
+                SessionUpdate::ChannelOpened(c) => {
+                    let Some(chan) = reg.chan_of_link(self.id, c) else {
+                        reg.channel_dropped();
+                        continue;
+                    };
+                    let Some(route) = reg.chan_opened(chan) else {
+                        continue;
+                    };
+                    let open = ChannelOpen {
+                        chan,
+                        client: 0,
+                        read_only,
+                        plugin: route.plugin,
+                        name: route.name,
+                    };
+                    let accepted = self
+                        .process
+                        .with_plugin_bridge(|b| b.channel_open(open))
+                        .is_some_and(|r| r.is_ok());
+                    if !accepted {
+                        reg.remove_chan(chan);
+                    }
+                }
+                SessionUpdate::ChannelData { chan: c, bytes } => {
+                    let chan = reg
+                        .chan_of_link(self.id, c)
+                        .filter(|ch| reg.chan_route(*ch).is_some_and(|r| r.opened));
+                    match chan {
+                        Some(chan) if bytes.len() <= MAX_CHANNEL_MESSAGE => {
+                            self.process
+                                .with_plugin_bridge(|b| b.channel_data(chan, bytes));
+                        }
+                        _ => reg.channel_dropped(),
+                    }
+                }
+                SessionUpdate::ChannelClosed { chan: c, .. } => {
+                    if let Some(chan) = reg.chan_of_link(self.id, c) {
+                        reg.remove_chan(chan);
+                        self.process.with_plugin_bridge(|b| b.channel_close(chan));
+                    }
+                }
+                other => rest.push(other),
+            }
+        }
+        rest
     }
 
     // ------------------------------------------------------------ requests
@@ -598,6 +898,9 @@ impl TerminalWindow {
         cwd: Option<String>,
         placement: u8,
     ) -> Result<PaneId, String> {
+        if self.plugin_read_only() && placement != 3 {
+            return Err("this window is a read-only session attachment".into());
+        }
         let command: Vec<std::ffi::OsString> = argv
             .unwrap_or_default()
             .into_iter()
@@ -658,6 +961,12 @@ impl TerminalWindow {
     /// `clipboard.confirm_multiline_paste` is on and the program has not
     /// enabled bracketed paste, as a user's paste would.
     fn plugin_send_text(&mut self, host: &mut dyn Host, pane: PaneId, text: String, paste: bool) {
+        if self.plugin_read_only() {
+            // A read-only attachment takes no input from anyone (spec 7.3,
+            // 10.1); refused before any prompt.
+            self.plugin.refused_writes += 1;
+            return;
+        }
         let Some(st) = self.panes.get(&pane) else {
             return;
         };
@@ -696,6 +1005,12 @@ impl TerminalWindow {
         text: &str,
         paste: bool,
     ) {
+        if self.plugin_read_only() {
+            // Also for a paste confirmed before the attachment became
+            // read-only.
+            self.plugin.refused_writes += 1;
+            return;
+        }
         if paste {
             self.paste(host, pane, text);
         } else if let Some(st) = self.panes.get(&pane) {

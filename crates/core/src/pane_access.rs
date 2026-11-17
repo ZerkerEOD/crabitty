@@ -16,16 +16,46 @@
 //!
 //! Every text a plugin receives here is program output: untrusted, passed
 //! as data.
+//!
+//! **Session panes** (remote-sessions spec 10.1, 16.2). A session window's
+//! panes are mirrors (`Pane::from_source` over the link's remote source):
+//! the same terminal and taps as a local pane, fed by the link's thread
+//! instead of a PTY reader, so `read_rows`, output lines and recording
+//! read the mirror exactly as they read a local engine (rows the mirror
+//! does not hold are not fetched for a plugin). The registry also keeps:
+//! - the **sessions** the process's windows show ([`PaneAccess::sessions`]:
+//!   one per session window, its id the window's id, its host the daemon's
+//!   label, its panes in tab order with parked panes last), from which the
+//!   plugin host derives `pane-info2`'s `session` and `host`;
+//! - the **routes of plugin channels** a GUI plugin opened into a session
+//!   (spec 6.12): which window's link carries each, so requests drained by
+//!   any window reach the window holding the link ([`PaneRegistry::route_remote`]).
+//!
+//! Recording ([`PaneAccess::record_output`]) wraps the plugin's sink so
+//! that a size change of the recorded engine is reported with
+//! [`RecordSink::resized`] before the first bytes parsed at the new size
+//! (asciicast `r` events in order with the output; a resize followed by no
+//! output is reported with the next output).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use hermitty_vt_core::Terminal;
 use hermitty_vt_core::grid::RowId;
 
+use crate::Waker;
 use crate::layout::{PaneId, WindowId};
-use crate::plugins::{OutputSink, PaneAccess, PaneAccessError, PaneSnapshot, RecordSink, clip_to};
+use crate::plugins::{
+    OutputSink, PaneAccess, PaneAccessError, PaneSnapshot, RecordSink, RemoteRequest,
+    SessionSnapshot, clip_to,
+};
+use crate::session::ChannelId;
 use crate::tap::Tap;
+
+/// Most remote requests waiting for one window (our choice, as the
+/// window's plugin request inbox); further channel data is dropped and
+/// counted, opens and closes are always kept.
+pub const MAX_REMOTE_INBOX: usize = 1024;
 
 /// Most rows one [`PaneAccess::read_rows`] call reads (spec 6.4).
 pub const MAX_READ_ROWS: u32 = 1000;
@@ -50,6 +80,58 @@ pub struct PaneRegistry {
 struct Inner {
     windows: HashMap<WindowId, Arc<Vec<PaneSnapshot>>>,
     handles: HashMap<PaneId, (WindowId, PaneHandle)>,
+    /// Session windows: what plugins see of their sessions.
+    sessions: HashMap<WindowId, SessionEntry>,
+    /// Windows' wakers (a window is woken for remote requests filed for it).
+    wakers: HashMap<WindowId, Arc<dyn Waker>>,
+    remote: Remote,
+}
+
+/// A session window as plugins see it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SessionEntry {
+    snapshot: SessionSnapshot,
+    read_only: bool,
+}
+
+/// Remote requests waiting for their windows, and channel routes.
+#[derive(Default)]
+struct Remote {
+    /// The plugin host's epoch the routes belong to: a new host starts
+    /// with new channel ids.
+    epoch: u64,
+    inbox: HashMap<WindowId, VecDeque<RemoteRequest>>,
+    chans: HashMap<u64, ChanRoute>,
+    /// Channel messages dropped (read-only attachment, unknown or not yet
+    /// open channel, oversize, full inbox).
+    dropped: u64,
+}
+
+/// A plugin channel a GUI plugin opened into a session (spec 6.12).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChanRoute {
+    /// The session window whose link carries it.
+    pub(crate) window: WindowId,
+    /// The link's id for it, once the link took the open.
+    pub(crate) link: Option<ChannelId>,
+    /// The daemon accepted it.
+    pub(crate) opened: bool,
+    /// The daemon plugin serving it.
+    pub(crate) plugin: String,
+    /// Its declared name.
+    pub(crate) name: String,
+}
+
+/// What [`PaneRegistry::route_remote`] found.
+#[derive(Default)]
+pub(crate) struct Routed {
+    /// The caller's own requests (when it asked for them), oldest first.
+    pub(crate) mine: Vec<RemoteRequest>,
+    /// Channels refused at once (no such session): the host is told
+    /// they closed.
+    pub(crate) refused: Vec<u64>,
+    /// Requests were filed for the caller and left in its inbox.
+    pub(crate) left_for_me: bool,
 }
 
 impl std::fmt::Debug for PaneRegistry {
@@ -58,6 +140,8 @@ impl std::fmt::Debug for PaneRegistry {
         f.debug_struct("PaneRegistry")
             .field("windows", &i.windows.len())
             .field("panes", &i.handles.len())
+            .field("sessions", &i.sessions.len())
+            .field("channels", &i.remote.chans.len())
             .finish()
     }
 }
@@ -101,10 +185,220 @@ impl PaneRegistry {
         }
     }
 
-    /// A window closed: its panes are gone.
+    /// A window closed: its panes are gone, and with them its session, its
+    /// waiting remote requests and its channel routes (the window told the
+    /// host about its channels before, `TerminalWindow::plugins_shutdown`).
     pub(crate) fn remove_window(&self, window: WindowId) {
         self.publish(window, Vec::new(), Vec::new());
-        self.lock().windows.remove(&window);
+        let mut i = self.lock();
+        i.windows.remove(&window);
+        i.sessions.remove(&window);
+        i.wakers.remove(&window);
+        i.remote.inbox.remove(&window);
+        i.remote.chans.retain(|_, r| r.window != window);
+    }
+
+    /// The window's waker, so requests filed for it by another window's
+    /// drain wake it.
+    pub(crate) fn set_waker(&self, window: WindowId, waker: Arc<dyn Waker>) {
+        self.lock().wakers.insert(window, waker);
+    }
+
+    /// A session window publishes what plugins see of its session (`None`:
+    /// it is no session window, or no longer). Returns whether anything
+    /// changed.
+    pub(crate) fn publish_session(
+        &self,
+        window: WindowId,
+        session: Option<(SessionSnapshot, bool)>,
+    ) -> bool {
+        let mut i = self.lock();
+        match session {
+            Some((snapshot, read_only)) => {
+                let e = SessionEntry {
+                    snapshot,
+                    read_only,
+                };
+                i.sessions.insert(window, e.clone()) != Some(e)
+            }
+            None => i.sessions.remove(&window).is_some(),
+        }
+    }
+
+    /// Whether `pane` is a pane of a session window.
+    pub fn is_session_pane(&self, pane: PaneId) -> bool {
+        let i = self.lock();
+        i.handles
+            .get(&pane)
+            .is_some_and(|(w, _)| i.sessions.contains_key(w))
+    }
+
+    // ------------------------------------------------- remote requests
+
+    /// Files the requests the host returned (`take_remote_requests`) under
+    /// the window each is for, wakes the other windows that got some, and
+    /// with `take_mine` hands `me` its own. `OpenRemoteChannel` goes to the
+    /// session window whose session it names (a session id is its window's
+    /// id) and starts that channel's route; channel data and closes follow
+    /// their channel's route; a channel naming no session is refused at
+    /// once; anything else (`Emit`, and `ChannelOpened`, which only a
+    /// daemon's host sends) is not for a window and is dropped here.
+    pub(crate) fn route_remote(
+        &self,
+        epoch: u64,
+        drained: Vec<RemoteRequest>,
+        me: WindowId,
+        take_mine: bool,
+    ) -> Routed {
+        let mut out = Routed::default();
+        let mut wake: Vec<Arc<dyn Waker>> = Vec::new();
+        {
+            let mut i = self.lock();
+            let i = &mut *i;
+            if i.remote.epoch != epoch {
+                // Another host: the old one's channel ids mean nothing now.
+                i.remote.epoch = epoch;
+                i.remote.chans.clear();
+                i.remote.inbox.clear();
+            }
+            let mut targets = Vec::new();
+            for r in drained {
+                let target = match &r {
+                    RemoteRequest::OpenRemoteChannel {
+                        chan,
+                        session,
+                        plugin,
+                        name,
+                        ..
+                    } => {
+                        let w = WindowId(*session);
+                        if !i.sessions.contains_key(&w) || i.remote.chans.contains_key(chan) {
+                            out.refused.push(*chan);
+                            continue;
+                        }
+                        i.remote.chans.insert(
+                            *chan,
+                            ChanRoute {
+                                window: w,
+                                link: None,
+                                opened: false,
+                                plugin: plugin.clone(),
+                                name: name.clone(),
+                            },
+                        );
+                        w
+                    }
+                    RemoteRequest::ChannelData { chan, .. }
+                    | RemoteRequest::ChannelClosed { chan, .. } => {
+                        match i.remote.chans.get(chan) {
+                            Some(route) => route.window,
+                            None => {
+                                if matches!(r, RemoteRequest::ChannelData { .. }) {
+                                    i.remote.dropped += 1;
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    RemoteRequest::ChannelOpened { .. } | RemoteRequest::Emit { .. } => continue,
+                };
+                let inbox = i.remote.inbox.entry(target).or_default();
+                if inbox.len() >= MAX_REMOTE_INBOX
+                    && matches!(r, RemoteRequest::ChannelData { .. })
+                {
+                    i.remote.dropped += 1;
+                    continue;
+                }
+                inbox.push_back(r);
+                targets.push(target);
+            }
+            for t in targets {
+                if t == me {
+                    out.left_for_me = true;
+                } else if let Some(w) = i.wakers.get(&t)
+                    && !wake.iter().any(|x| Arc::ptr_eq(x, w))
+                {
+                    wake.push(w.clone());
+                }
+            }
+            if take_mine {
+                out.mine = i
+                    .remote
+                    .inbox
+                    .remove(&me)
+                    .map(Vec::from)
+                    .unwrap_or_default();
+                out.left_for_me = false;
+            }
+        }
+        for w in wake {
+            w.wake();
+        }
+        out
+    }
+
+    /// The route of a channel.
+    pub(crate) fn chan_route(&self, chan: u64) -> Option<ChanRoute> {
+        self.lock().remote.chans.get(&chan).cloned()
+    }
+
+    /// The link took the open of `chan` as `link`.
+    pub(crate) fn set_chan_link(&self, chan: u64, link: ChannelId) {
+        if let Some(r) = self.lock().remote.chans.get_mut(&chan) {
+            r.link = Some(link);
+        }
+    }
+
+    /// The host's channel for `window`'s link channel `link`.
+    pub(crate) fn chan_of_link(&self, window: WindowId, link: ChannelId) -> Option<u64> {
+        self.lock()
+            .remote
+            .chans
+            .iter()
+            .find(|(_, r)| r.window == window && r.link == Some(link))
+            .map(|(c, _)| *c)
+    }
+
+    /// The daemon accepted `chan`.
+    pub(crate) fn chan_opened(&self, chan: u64) -> Option<ChanRoute> {
+        let mut i = self.lock();
+        let r = i.remote.chans.get_mut(&chan)?;
+        r.opened = true;
+        Some(r.clone())
+    }
+
+    /// Forgets a channel's route.
+    pub(crate) fn remove_chan(&self, chan: u64) -> Option<ChanRoute> {
+        self.lock().remote.chans.remove(&chan)
+    }
+
+    /// Forgets every channel of `window` (its session ended or the window
+    /// closes), and its waiting requests; returns the channels.
+    pub(crate) fn take_window_chans(&self, window: WindowId) -> Vec<u64> {
+        let mut i = self.lock();
+        i.remote.inbox.remove(&window);
+        let chans: Vec<u64> = i
+            .remote
+            .chans
+            .iter()
+            .filter(|(_, r)| r.window == window)
+            .map(|(c, _)| *c)
+            .collect();
+        for c in &chans {
+            i.remote.chans.remove(c);
+        }
+        chans
+    }
+
+    /// Counts a channel message dropped.
+    pub(crate) fn channel_dropped(&self) {
+        self.lock().remote.dropped += 1;
+    }
+
+    /// Channel messages dropped so far (read-only attachment, unknown or
+    /// unopened channel, oversize, full inbox).
+    pub fn channel_messages_dropped(&self) -> u64 {
+        self.lock().remote.dropped
     }
 
     /// The window a pane belongs to now.
@@ -174,11 +468,90 @@ impl PaneAccess for PaneRegistry {
     fn record_output(&self, pane: PaneId, sink: Option<Arc<dyn RecordSink>>) -> bool {
         match self.handle(pane) {
             Some(h) => {
+                let sink = sink.map(|s| SizedRecord::wrap(s, h.terminal.clone()));
                 h.tap.set_record(pane, sink);
                 true
             }
             None => false,
         }
+    }
+
+    fn sessions(&self) -> Vec<SessionSnapshot> {
+        let mut out: Vec<SessionSnapshot> = self
+            .lock()
+            .sessions
+            .values()
+            .map(|e| e.snapshot.clone())
+            .collect();
+        out.sort_by_key(|s| s.id);
+        out
+    }
+
+    fn pane_pid(&self, pane: PaneId) -> Option<u32> {
+        // A session pane's program runs on the daemon's host: its source
+        // reports no process id, and none is made up here.
+        self.handle(pane).and_then(|h| h.pid)
+    }
+}
+
+/// A recording sink that reports the recorded engine's size changes
+/// ([`RecordSink::resized`]) before the bytes parsed at the new size. The
+/// size is read with the terminal lock on the pane's feeding thread just
+/// before the chunk's own lock hold (`PaneInput::feed` hands the chunk to
+/// the recording first), so a resize made between the two is reported with
+/// the following chunk.
+struct SizedRecord {
+    inner: Arc<dyn RecordSink>,
+    terminal: Arc<Mutex<Terminal>>,
+    /// (rows, cols) last reported or found at the start.
+    last: Mutex<(u16, u16)>,
+}
+
+impl SizedRecord {
+    fn wrap(inner: Arc<dyn RecordSink>, terminal: Arc<Mutex<Terminal>>) -> Arc<dyn RecordSink> {
+        let size = Self::size_of(&terminal);
+        Arc::new(Self {
+            inner,
+            terminal,
+            last: Mutex::new(size),
+        })
+    }
+
+    fn size_of(t: &Mutex<Terminal>) -> (u16, u16) {
+        let s = t
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .size();
+        (s.rows, s.cols)
+    }
+}
+
+impl RecordSink for SizedRecord {
+    fn bytes(&self, pane: PaneId, offset: u64, data: &[u8]) {
+        let now = Self::size_of(&self.terminal);
+        let changed = {
+            let mut last = self
+                .last
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::replace(&mut *last, now) != now
+        };
+        if changed {
+            self.inner.resized(pane, now.0, now.1);
+        }
+        self.inner.bytes(pane, offset, data);
+    }
+
+    fn ended(&self, pane: PaneId, total: u64) {
+        self.inner.ended(pane, total);
+    }
+
+    fn resized(&self, pane: PaneId, rows: u16, cols: u16) {
+        *self
+            .last
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = (rows, cols);
+        self.inner.resized(pane, rows, cols);
     }
 }
 
