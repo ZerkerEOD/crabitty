@@ -29,7 +29,7 @@
 //!
 //! ```sh
 //! cargo build --workspace --bins   # the plugin tool
-//! cargo test -p hermitty-plugin-agents --test exit_agents -- --ignored long_permission_hold
+//! cd plugins/agents && cargo test --test exit_agents -- --ignored long_permission_hold
 //! ```
 
 #![cfg(target_os = "linux")]
