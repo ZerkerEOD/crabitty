@@ -123,7 +123,9 @@ fn run(work: &Work, sink: &dyn ChannelSink, log: &Mutex<EventLog>) {
                         .wait(o)
                         .unwrap_or_else(std::sync::PoisonError::into_inner),
                     Some(t) => {
-                        let wait = t.duration_since(now).map_or(Duration::ZERO, |d| d.min(IDLE_WAIT));
+                        let wait = t
+                            .duration_since(now)
+                            .map_or(Duration::ZERO, |d| d.min(IDLE_WAIT));
                         work.cv
                             .wait_timeout(o, wait.max(Duration::from_millis(1)))
                             .unwrap_or_else(std::sync::PoisonError::into_inner)

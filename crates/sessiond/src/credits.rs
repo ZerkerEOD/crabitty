@@ -290,7 +290,11 @@ pub fn stream_step(p: &StreamPos) -> StreamStep {
 /// rate limit of [`SCREEN_SNAPSHOTS_PER_S`]. `None` when nothing is owed
 /// or it waits for an ack (a command wakes the scheduler then).
 #[must_use]
-pub fn screen_due_at(head: u64, last_sent: Option<(u64, Instant)>, awaiting_ack: bool) -> Option<Instant> {
+pub fn screen_due_at(
+    head: u64,
+    last_sent: Option<(u64, Instant)>,
+    awaiting_ack: bool,
+) -> Option<Instant> {
     match last_sent {
         Some((seq, at)) if !awaiting_ack && head != seq => {
             Some(at + Duration::from_secs(1) / SCREEN_SNAPSHOTS_PER_S)

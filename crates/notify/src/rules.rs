@@ -1488,7 +1488,9 @@ mod equivalence {
         "client.*",
         "output.matched",
     ];
-    const GLOBS: &[&str] = &["*", "pro*", "deploy*", "*a*", "?e*", "eu", "x", "*-api", "daemon"];
+    const GLOBS: &[&str] = &[
+        "*", "pro*", "deploy*", "*a*", "?e*", "eu", "x", "*-api", "daemon",
+    ];
 
     fn cond(r: &mut Rng) -> String {
         let b = |r: &mut Rng| if r.coin() { "true" } else { "false" };
@@ -1538,7 +1540,10 @@ mod equivalence {
             let events: Vec<String> = (0..1 + r.below(3))
                 .map(|_| format!("\"{}\"", r.pick(PATTERNS)))
                 .collect();
-            t.push_str(&format!("[[rule]]\nname = \"r{i}\"\nevents = [{}]\n", events.join(", ")));
+            t.push_str(&format!(
+                "[[rule]]\nname = \"r{i}\"\nevents = [{}]\n",
+                events.join(", ")
+            ));
             for key in ["any", "all", "none"] {
                 if r.below(3) == 0 {
                     let sets: Vec<String> = (0..1 + r.below(2))
@@ -1548,9 +1553,9 @@ mod equivalence {
                             } else {
                                 // A set of several conditions (all must hold).
                                 {
-                                let n = 1 + r.below(2);
-                                format!("[{}]", conds(r, n))
-                            }
+                                    let n = 1 + r.below(2);
+                                    format!("[{}]", conds(r, n))
+                                }
                             }
                         })
                         .collect();
@@ -1624,7 +1629,8 @@ mod equivalence {
             });
         }
         if r.coin() {
-            e.data.insert("exit_code".into(), (r.below(4) as i64).into());
+            e.data
+                .insert("exit_code".into(), (r.below(4) as i64).into());
         }
         if r.coin() {
             e.data
