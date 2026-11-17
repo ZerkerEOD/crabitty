@@ -747,7 +747,9 @@ fn secrets_stay_out_of_debug_output() {
         format!("{held:?}"),
         format!("{:?}", w.agent(Intervals::default())),
     ] {
-        assert!(!text.contains("238"), "{text}");
+        // 0xee = 238: a key printed as bytes would show "238, 238"; a
+        // random device id may contain "238" on its own.
+        assert!(!text.contains("238, 238"), "{text}");
         assert!(!text.to_lowercase().contains("eeee"), "{text}");
     }
 }
