@@ -60,13 +60,34 @@ pub fn frames(data: &[u8]) {
 /// (the body split in two fragments when the first byte's top bit is set;
 /// the kind byte is used whole, since the Phase 6 kinds reach 0xA6).
 pub fn messages(data: &[u8]) {
-    let [lane, kind, body @ ..] = data else {
+    let Some(wire) = messages_wire(data) else {
         return;
+    };
+    let mut d = messages_decoder();
+    if d.push(&wire).is_ok() {
+        drain(&mut d);
+    }
+}
+
+/// The decoder the `messages` target feeds: every offered feature (Phase 6
+/// bits included) and the largest `max_frame`.
+#[must_use]
+pub fn messages_decoder() -> Decoder {
+    decoder(crate::MAX_MAX_FRAME)
+}
+
+/// The frames the `messages` target builds from its input (`None` for an
+/// input shorter than two bytes): the first byte's low seven bits pick the
+/// lane (modulo 5) and its top bit splits the body in two fragments, the
+/// second byte is the kind, used whole. Public so a test can show which
+/// kinds the committed seeds reach.
+#[must_use]
+pub fn messages_wire(data: &[u8]) -> Option<Vec<u8>> {
+    let [lane, kind, body @ ..] = data else {
+        return None;
     };
     let split = *lane & 0x80 != 0;
-    let Some(lane) = Lane::from_u8((*lane & 0x7F) % 5) else {
-        return;
-    };
+    let lane = Lane::from_u8((*lane & 0x7F) % 5)?;
     let header = |len: usize, flags: u8| {
         crate::FrameHeader {
             len: len as u32,
@@ -87,10 +108,7 @@ pub fn messages(data: &[u8]) {
         wire.extend_from_slice(&header(body.len(), 0));
         wire.extend_from_slice(body);
     }
-    let mut d = decoder(crate::MAX_MAX_FRAME);
-    if d.push(&wire).is_ok() {
-        drain(&mut d);
-    }
+    Some(wire)
 }
 
 /// The snapshot container and sections, into `restore_state`.
