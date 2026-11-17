@@ -6,6 +6,8 @@
 //! within the hard caps, the whole within the memory cap. Structural
 //! corruption is rejected; placements whose rows the restored grid no
 //! longer has are dropped (clamped, like scrollback beyond the local cap).
+//! Rows a partial snapshot left out still count as scrollback
+//! (`history_omitted`): a mirror pages them in later.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -199,8 +201,9 @@ pub(super) fn restore_images(
             {
                 return Err(RestoreError::Value);
             }
-            // Rows the restored grid no longer has (partial history, a
-            // smaller local cap): the placement goes.
+            // Rows the restored grid no longer has (a smaller local cap;
+            // `history` counts rows a partial snapshot left out): the
+            // placement goes.
             if p.row + i64::from(p.rows) - i64::from(p.clip_bottom) <= -(history[s] as i64) {
                 continue;
             }
