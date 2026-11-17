@@ -553,6 +553,7 @@ fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
         C::IdentityRequest => |m| matches!(m, C::IdentityKey { .. }),
         C::RelayStatus => |m| matches!(m, C::RelayStatusReply(_)),
         C::VerifyLog => |m| matches!(m, C::LogVerdict(_)),
+        C::TmuxPane { .. } => |m| matches!(m, C::TmuxPaneIs { .. }),
         C::DetachClients { .. }
         | C::KillSession { .. }
         | C::RenameSession { .. }
@@ -584,6 +585,7 @@ fn is_reply(m: &ControlMsg) -> bool {
             | C::IdentityKey { .. }
             | C::RelayStatusReply(_)
             | C::LogVerdict(_)
+            | C::TmuxPaneIs { .. }
             | C::Done
             | C::Attached { .. }
     )
