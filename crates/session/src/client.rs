@@ -230,34 +230,21 @@ fn new_cwd(n: &hermitty_core::launch::NewSession) -> Result<Option<String>, Stri
     .transpose()
 }
 
-/// Connects, checks nesting and the target, and attaches. `Err` carries
-/// the exit status of spec 8.4 and the message.
-/// ASKPASS SEAM (spec 7.2; I2b). The askpass environment for `ssh` and
-/// the helper it runs, with prompts shown through `broker` (before the
-/// alternate screen on the plain terminal, during it in the status line).
-///
-/// The per-run endpoint (`AskpassServer`) lives in the plugin host, which
-/// this executable does not link: the plugin host brings wasmtime, and
-/// `just plugin-guards` refuses wasmtime in the session executable. Until
-/// the endpoint moves to a crate this executable links (the integration
-/// report names the move), this returns `None` and SSH runs in batch mode:
-/// a host that needs a passphrase or a host-key answer cannot be attached
-/// from the terminal client.
-///
-/// Joined, it is: start `AskpassServer::start(<runtime dir>, "ssh", ui)`
-/// with a `ui` whose `ask` maps the request to
-/// `hermitty_tui::app::prompt::AskRequest{text, kind}` and calls
-/// `broker.ask(..)`; return an `AskpassEnv` whose `env()` is the server's
-/// two variables plus `SSH_ASKPASS=<helper>` and
-/// `SSH_ASKPASS_REQUIRE=force`; keep the server alive in the `Bridge` for
-/// reconnects.
+/// The askpass of `ssh` (spec 7.2): an endpoint under the runtime
+/// directory whose prompts go to `broker` (before the alternate screen on
+/// the plain terminal, during it in the status line), and this executable
+/// as the helper. `None` (no runtime directory, Windows, the endpoint
+/// cannot be opened): `ssh` runs in batch mode.
 fn ssh_askpass(
     broker: &hermitty_tui::app::prompt::PromptBroker,
 ) -> Option<(Arc<dyn hermitty_session_transport::AskpassEnv>, PathBuf)> {
-    let _ = broker;
-    None
+    let runtime = hermitty_config::dirs::AppDirs::from_env()?.runtime?;
+    let helper = std::env::current_exe().ok()?;
+    crate::askpass::start(broker, &runtime, helper).ok()
 }
 
+/// Connects, checks nesting and the target, and attaches. `Err` carries
+/// the exit status of spec 8.4 and the message.
 fn attach(
     cmd: &SessionCommand,
     cfg: &hermitty_config::Config,
@@ -269,7 +256,7 @@ fn attach(
     let fail = |e: &ClientError| (exit_for(e), message_for(e));
     let host = cmd.host();
     let host_cfg = host.and_then(|h| cfg.session.host.get(h));
-    let (transport, endpoint) = match host {
+    let (transport, endpoint, dialer) = match host {
         None => {
             let dirs = hermitty_config::dirs::AppDirs::from_env().ok_or((
                 exit_code::FAILURE,
@@ -285,19 +272,26 @@ fn attach(
                 },
             )
             .map_err(|e| fail(&ClientError::Transport(e)))?;
-            (t, Some(e.path))
+            (t, Some(e.path), None)
         }
         Some(alias) => {
-            let askpass = ssh_askpass(broker);
-            let target = tr::SshTarget {
-                alias: alias.to_owned(),
-                remote_command: host_cfg.and_then(|h| h.remote_command.clone()),
-                askpass: askpass.as_ref().map(|(a, _)| a.clone()),
-                tool: askpass.as_ref().map(|(_, t)| t.clone()).unwrap_or_default(),
-                extra: Vec::new(),
+            // With an askpass `ssh` runs without batch mode; the endpoint
+            // lives in the dialer, so it outlives this connect and serves
+            // every reconnect's prompts too.
+            let (askpass, tool) = ssh_askpass(broker).unzip();
+            let dialer = crate::askpass::SshDialer {
+                target: tr::SshTarget {
+                    alias: alias.to_owned(),
+                    remote_command: host_cfg.and_then(|h| h.remote_command.clone()),
+                    askpass,
+                    tool: tool.unwrap_or_default(),
+                    extra: Vec::new(),
+                },
+                options: tr::SshOptions::default(),
             };
-            let t = tr::connect_ssh(&target).map_err(|e| fail(&ClientError::Transport(e)))?;
-            (t, None)
+            let t = hermitty_session_client::Dialer::dial(&dialer)
+                .map_err(|e| fail(&ClientError::Transport(e)))?;
+            (t, None, Some(Arc::new(dialer)))
         }
     };
     let mut conn = Connection::open(
@@ -311,6 +305,9 @@ fn attach(
         },
     )
     .map_err(|e| fail(&e))?;
+    if let Some(d) = dialer {
+        conn.set_dialer(d);
+    }
     // Spec 8.2 and 8.3: the target resolves (exit 3 when it does not), and
     // inside a session pane attaching to the same session is refused and
     // to another one warned about.

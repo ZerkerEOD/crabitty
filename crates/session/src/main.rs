@@ -1,7 +1,10 @@
 //! The session executable (`docs/specs/remote-sessions.md` 3.1, 8):
 //! `daemon`, `stdio` (the SSH bridge), `client` (the in-terminal client)
 //! and `ctl` (control commands). The launcher maps the user-facing commands
-//! onto it by `exec` and links none of it.
+//! onto it by `exec` and links none of it. It is also the askpass helper
+//! of the in-terminal client's `ssh` (`askpass.rs`): `ssh` runs it with the
+//! prompt as the only argument and the askpass endpoint in the
+//! environment.
 //!
 //! Owner: WP-DAEMON (this file, `daemon.rs`, `stdio.rs`); WP-TUIC
 //! (`client.rs`); WP-CLI (`ctl/` except `ctl/relay.rs`, WP-RELAYD, and
@@ -15,6 +18,7 @@
 
 use std::process::ExitCode;
 
+mod askpass;
 mod client;
 mod ctl;
 mod daemon;
@@ -24,7 +28,11 @@ mod stdio;
 const EXIT_USAGE: u8 = 2;
 
 fn main() -> ExitCode {
-    let mut args = std::env::args_os().skip(1);
+    let all: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if askpass::requested(&all) {
+        return askpass::helper_main(&all);
+    }
+    let mut args = all.into_iter();
     let sub = args.next();
     let rest: Vec<std::ffi::OsString> = args.collect();
     match sub.as_ref().and_then(|s| s.to_str()) {
