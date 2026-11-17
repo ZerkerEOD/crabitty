@@ -441,3 +441,45 @@ fn transport_get_reports_messages() {
     let e = client(&p).get(&s.url("/nope"), 10).unwrap_err();
     assert!(e.contains("not found"), "{e}");
 }
+
+#[test]
+fn a_checked_query_reaches_the_server_unchanged() {
+    // The relay inbox's request-targets (remote-sessions 15.3.1) carry a
+    // query; the signature covers the exact target, so it must arrive as
+    // written, over TLS and over plain loopback.
+    let p = pki();
+    let s = Server::start(Some(&p), |_| ok("inbox"));
+    let target = "/v1/inbox?after=17&wait=25";
+    let r = client(&p).send(&HttpRequest::get(s.url(target))).unwrap();
+    assert_eq!(r.body, b"inbox");
+    assert_eq!(s.paths(), [target]);
+
+    let plain = Server::start(None, |_| ok("plain"));
+    let lo = HttpsTransport::new(HttpOptions {
+        plain_http: PlainHttp::LoopbackOnly,
+        ..HttpOptions::default()
+    });
+    let r = lo
+        .send(&HttpRequest::get(plain.url("/v1/inbox?through=9")))
+        .unwrap();
+    assert_eq!(r.body, b"plain");
+    assert_eq!(plain.paths(), ["/v1/inbox?through=9"]);
+
+    // A bad query is refused before any connection.
+    let e = client(&p)
+        .send(&HttpRequest::get(s.url("/v1/inbox?a#b")))
+        .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::InvalidUrl, "{e}");
+    assert_eq!(s.paths().len(), 1);
+}
+
+#[test]
+fn registry_fetches_still_refuse_a_query() {
+    let p = pki();
+    let s = Server::start(Some(&p), |_| ok("x"));
+    let e = client(&p)
+        .fetch(&s.url("/index.json?x=1"), 1024, &Validators::default())
+        .unwrap_err();
+    assert_eq!(e.kind, ErrorKind::InvalidUrl, "{e}");
+    assert!(s.seen().is_empty(), "a refused registry URL was contacted");
+}
