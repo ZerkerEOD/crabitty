@@ -1004,7 +1004,7 @@ impl secrets::Host for PluginCtx {
             .env
             .services
             .secrets
-            .get(&crate::seams::secret_service(&self.shared.id), &name)
+            .get(&self.shared.env.secret_service(&self.shared.id), &name)
             .map_err(secret_err)
     }
     fn set(&mut self, name: String, value: String) -> R<()> {
@@ -1017,7 +1017,7 @@ impl secrets::Host for PluginCtx {
             .services
             .secrets
             .set(
-                &crate::seams::secret_service(&self.shared.id),
+                &self.shared.env.secret_service(&self.shared.id),
                 &name,
                 &value,
             )
@@ -1029,7 +1029,7 @@ impl secrets::Host for PluginCtx {
             .env
             .services
             .secrets
-            .delete(&crate::seams::secret_service(&self.shared.id), &name)
+            .delete(&self.shared.env.secret_service(&self.shared.id), &name)
             .map_err(secret_err)
     }
 }

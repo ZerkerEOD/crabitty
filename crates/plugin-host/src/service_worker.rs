@@ -419,7 +419,7 @@ fn launch(spec: &ServiceSpec) -> Result<ServiceHandle, Failure> {
             hermitty_brand::PLUGIN_TOOL_BINARY_NAME
         ))
     })?;
-    let data = sh.env.layout.data_dir(&sh.manifest.id);
+    let data = sh.env.data_dir(&sh.manifest.id);
     std::fs::create_dir_all(&data)
         .map_err(|e| Failure::ActivateFailed(format!("its data directory: {e}")))?;
     let plan = LaunchPlan {

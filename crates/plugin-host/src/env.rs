@@ -358,7 +358,7 @@ impl PluginShared {
         env: Arc<HostEnv>,
     ) -> Self {
         let id = manifest.id.to_string();
-        let storage = Storage::new(env.layout.data_dir(&manifest.id));
+        let storage = Storage::new(env.data_dir(&manifest.id));
         Self {
             name: manifest.name.clone(),
             id,

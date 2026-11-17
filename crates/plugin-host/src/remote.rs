@@ -229,7 +229,37 @@ impl RemoteQueue {
     }
 }
 
+/// The suffix that keeps the session daemon's instance of a plugin apart
+/// from the GUI's on the same machine (`@` cannot occur in a plugin id).
+pub const DAEMON_SUFFIX: &str = "@sessiond";
+
 impl HostEnv {
+    /// A plugin's own data directory. The session daemon's instance gets a
+    /// sibling of the GUI's (`<plugins>/<id>/data@sessiond`), outside the
+    /// GUI instance's sandbox: two processes never write one audit log or
+    /// one storage at once.
+    pub fn data_dir(&self, id: &hermitty_plugin_api::PluginId) -> std::path::PathBuf {
+        let d = self.layout.data_dir(id);
+        if self.mode.is_headless() {
+            let mut name = d.file_name().unwrap_or_default().to_os_string();
+            name.push(DAEMON_SUFFIX);
+            d.with_file_name(name)
+        } else {
+            d
+        }
+    }
+
+    /// The keychain service of a plugin's secrets; the daemon's instance
+    /// has its own (its signing key and anchor are its own log's).
+    pub fn secret_service(&self, plugin: &str) -> String {
+        let s = crate::seams::secret_service(plugin);
+        if self.mode.is_headless() {
+            format!("{s}{DAEMON_SUFFIX}")
+        } else {
+            s
+        }
+    }
+
     /// Queues a remote request and wakes the process.
     pub fn push_remote(&self, r: RemoteRequest) -> bool {
         let ok = self.remote.push(r);

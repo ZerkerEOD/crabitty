@@ -4,6 +4,9 @@ name = "Audit Log"
 version = "0.1.0"
 api = "1.0.0-draft.1"
 kind = "service"
+# The session daemon runs its own instance for daemon panes (remote-sessions
+# spec 16.5); the GUI instance records local panes only.
+hosts = ["gui", "daemon"]
 description = "Hash-chained, signed per-command log from shell integration, optional session recordings, redaction before storage, offline verification and export for reports."
 publisher = "Hermitty"
 license = "Apache-2.0"

@@ -127,6 +127,24 @@ fn denied<T: std::fmt::Debug>(r: Result<T, Error>) {
     assert!(matches!(r, Err(Error::Denied(_))), "{r:?}");
 }
 
+#[test]
+fn the_daemon_instance_has_its_own_data_and_secrets() {
+    let g = fixture(HostMode::Gui, "", &[]);
+    let d = fixture(HostMode::Headless, "", &[]);
+    let id = hermitty_plugin_api::PluginId::parse("dev.example.remote").unwrap();
+    let gd = g.env.data_dir(&id);
+    let dd = d.env.data_dir(&id);
+    assert_ne!(gd, dd);
+    assert_eq!(gd.parent(), dd.parent(), "siblings");
+    assert!(!dd.starts_with(&gd), "outside the GUI instance's directory");
+    assert_ne!(
+        g.env.secret_service("dev.example.remote"),
+        d.env.secret_service("dev.example.remote")
+    );
+    // No plugin id can name the daemon instance's keychain service.
+    assert!(d.env.secret_service("dev.example.remote").contains('@'));
+}
+
 // ------------------------------------------------------------ events2
 
 #[test]
