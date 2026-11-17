@@ -43,11 +43,11 @@ pub use answers::{
     ServiceEnd,
 };
 pub use clock::{Clock, ManualClock, SystemClock};
-pub use notice::{Notice, NoticeHost, NotifyKey, open_notice, seal_notice};
 pub use hosted::{
     PushOutcome, PushProvider, PushToken, SignedBy, check_grant, delete_push, enroll_with_grant,
     register_push, renew_grant, send_push,
 };
+pub use notice::{Notice, NoticeHost, NotifyKey, open_notice, seal_notice};
 pub use push::{
     PushDelivery, PushPayload, PushReceiver, Received, collapse_id, k_collapse, k_push, open_push,
     open_push_indexed, seal_push,

@@ -130,7 +130,9 @@ fn push_side(body: &[u8]) {
     let _ = crate::open_push(&[kp], &FUZZ_PUSH_ID, body);
     let _ = crate::PushDelivery::parse(body);
     let mut r = crate::PushReceiver::new();
-    if r.set_key(hermitty_crypto::KeyId([0x03; 16]), 1, &FUZZ_KEY).is_ok() {
+    if r.set_key(hermitty_crypto::KeyId([0x03; 16]), 1, &FUZZ_KEY)
+        .is_ok()
+    {
         // Twice: the second is a repeated event id.
         let _ = r.receive(&FUZZ_PUSH_ID, body, FUZZ_NOW_MS);
         let _ = r.receive(&FUZZ_PUSH_ID, body, FUZZ_NOW_MS);

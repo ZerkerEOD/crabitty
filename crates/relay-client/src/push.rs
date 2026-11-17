@@ -534,8 +534,14 @@ mod tests {
     const ID: &str = "01KAB3CDEFGHJKMNPQRSTVWXYZ";
 
     fn payload() -> PushPayload {
-        PushPayload::new(ID, "command.finished", "build", "make finished", 1_800_000_000_000)
-            .unwrap()
+        PushPayload::new(
+            ID,
+            "command.finished",
+            "build",
+            "make finished",
+            1_800_000_000_000,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -563,11 +569,23 @@ mod tests {
         assert_eq!(p.title.len(), 80);
         let p = PushPayload::new(ID, "bell", "a\u{1b}[31m\u{202e}b", "t\n", 0).unwrap();
         assert_eq!((p.session.as_str(), p.title.as_str()), ("a[31mb", "t"));
-        for bad_id in ["", "01KAB3CDEFGHJKMNPQRSTVWXY", "81KAB3CDEFGHJKMNPQRSTVWXYZ", "01kab3cdefghjkmnpqrstvwxyz", "01KAB3CDEFGHJKMNPQRSTVWXYI"] {
-            assert!(PushPayload::new(bad_id, "bell", "", "", 0).is_err(), "{bad_id}");
+        for bad_id in [
+            "",
+            "01KAB3CDEFGHJKMNPQRSTVWXY",
+            "81KAB3CDEFGHJKMNPQRSTVWXYZ",
+            "01kab3cdefghjkmnpqrstvwxyz",
+            "01KAB3CDEFGHJKMNPQRSTVWXYI",
+        ] {
+            assert!(
+                PushPayload::new(bad_id, "bell", "", "", 0).is_err(),
+                "{bad_id}"
+            );
         }
         for bad_kind in ["", "a b", "a\"b", &"k".repeat(65)] {
-            assert!(PushPayload::new(ID, bad_kind, "", "", 0).is_err(), "{bad_kind}");
+            assert!(
+                PushPayload::new(ID, bad_kind, "", "", 0).is_err(),
+                "{bad_kind}"
+            );
         }
         let mut p = payload();
         p.title = "x".repeat(81);
@@ -593,7 +611,11 @@ mod tests {
         let s = seal_push(&k, &[1; 16], &payload()).unwrap();
         assert_eq!(open_push(&[k], &[1; 16], &s), Some(payload()));
         assert_eq!(open_push(&[k], &[2; 16], &s), None);
-        assert_eq!(open_push(&[[7; 32]], &[1; 16], &s), None, "K_notify is not K_push");
+        assert_eq!(
+            open_push(&[[7; 32]], &[1; 16], &s),
+            None,
+            "K_notify is not K_push"
+        );
         let mut t = s.clone();
         *t.last_mut().unwrap() ^= 1;
         assert_eq!(open_push(&[k], &[1; 16], &t), None);
@@ -624,7 +646,10 @@ mod tests {
     #[test]
     fn deliveries_are_classified() {
         let s = seal_push(&[3; 32], &[0; 16], &payload()).unwrap();
-        assert_eq!(PushDelivery::parse(&s), Some(PushDelivery::Payload(s.clone())));
+        assert_eq!(
+            PushDelivery::parse(&s),
+            Some(PushDelivery::Payload(s.clone()))
+        );
         let n = format!(
             r#"{{"v":1,"notice":"{}","handle":"0123456789abcdef0123456789abcdef"}}"#,
             crate::encoding::b64_encode(&[1; 40])

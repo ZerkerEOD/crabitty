@@ -370,15 +370,7 @@ mod tests {
     fn grant_form_is_checked_never_echoed() {
         assert!(check_grant("eyJ2IjoxfQ.c2ln").is_ok());
         for bad in [
-            "",
-            "nodot",
-            ".x",
-            "x.",
-            "a.b.c",
-            "a b.c",
-            "a+b.c",
-            "a=.b",
-            "é.b",
+            "", "nodot", ".x", "x.", "a.b.c", "a b.c", "a+b.c", "a=.b", "é.b",
         ] {
             let e = check_grant(bad).unwrap_err();
             assert!(bad.is_empty() || !e.to_string().contains(bad), "{bad}");
