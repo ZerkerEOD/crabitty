@@ -2,27 +2,36 @@
 //! 3.2, 8.2, 8.7): the client handshake (`Sec-WebSocket-Key` random,
 //! `Sec-WebSocket-Accept` checked with SHA-1), every client frame masked
 //! with a fresh random key, ping, pong and close handled, no extensions,
-//! no redirects, the response head capped at 8 KiB.
+//! no redirects, the response head capped at 8 KiB. Written from RFC 6455
+//! alone; the profile it speaks is in this crate's `WIRE.md`.
 //!
-//! # Ownership (spec 27)
-//! WP-0 wrote the [`frame`] types and [`frame::encode_client`]; the
-//! handshake, [`frame::decode`], [`WsStream`] and [`WsText`] are stubs
-//! answering [`WsError::Protocol`] with [`NOT_BUILT`] until WP-WS
-//! implements them.
+//! The peer is untrusted: every length is checked against its cap before
+//! anything is buffered or allocated for it (a frame header over the cap
+//! fails at once), and no input makes the code panic (fuzz targets
+//! `ws_frames` and `ws_handshake`, spec 23.4).
+//!
+//! # Use
+//! The caller opens the byte stream (TCP, or the outer `wss` TLS stream),
+//! sets read and write timeouts on it if it wants calls to return
+//! periodically, and calls [`client_handshake`]. The answer is a
+//! [`WsStream`] (binary messages as a byte stream, for the data sockets
+//! and the inner TLS) that [`WsStream::into_text`] turns into a [`WsText`]
+//! (the control socket). Neither is split into halves: one owner reads and
+//! writes, as rustls needs anyway.
 
 #![forbid(unsafe_code)]
 
 use std::io::{self, Read, Write};
 use std::time::Instant;
 
+mod conn;
 pub mod frame;
+#[doc(hidden)]
+pub mod fuzz;
 mod handshake;
 mod stream;
 
 pub use stream::{WsStream, WsText};
-
-/// The text of every WP-0 stub's error.
-pub const NOT_BUILT: &str = "not built yet (WP-0 skeleton; WP-WS)";
 
 /// The largest message on a data socket (spec 8.2).
 pub const MAX_MESSAGE: usize = 64 << 10;
@@ -42,8 +51,8 @@ impl<T: Read + Write + Send> ReadWrite for T {}
 pub enum WsError {
     /// The stream failed.
     Io(io::Error),
-    /// The peer broke RFC 6455 or our profile (or, in the WP-0 skeleton,
-    /// [`NOT_BUILT`]).
+    /// The peer broke RFC 6455 or our profile, or a handshake argument
+    /// was invalid.
     Protocol(&'static str),
     /// The handshake answered this HTTP status instead of 101.
     Status(u16),
@@ -74,7 +83,27 @@ impl From<io::Error> for WsError {
 }
 
 /// The client handshake (RFC 6455 4.1) to `host` and `path` with extra
-/// `headers` (the broker's `Authorization`) before `deadline`. Stub.
+/// `headers` (the broker's `Authorization`) before `deadline`.
+///
+/// `host` is the `Host` header's value (`host[:port]`, an IPv6 literal in
+/// brackets); `path` starts with `/` and is visible ASCII (the query, if
+/// any, included); header names are tokens, values visible ASCII, space
+/// and tab, and none may be one the handshake writes itself (`Host`,
+/// `Upgrade`, `Connection`, `Sec-WebSocket-Key`, `-Version`,
+/// `-Extensions`). The key is 16 fresh random bytes.
+///
+/// `deadline` is checked before each read of the response head: a read
+/// that blocks is not interrupted, so the caller sets a read timeout on
+/// the stream (a `WouldBlock` or `TimedOut` read is retried until the
+/// deadline, which then answers a `TimedOut` I/O error). The stream must
+/// be blocking (with or without timeouts): a non-blocking one would spin.
+///
+/// Errors: [`WsError::Status`] for any status but 101 (redirects are not
+/// followed), [`WsError::TooLarge`] for a head over
+/// [`MAX_RESPONSE_HEAD`], [`WsError::Protocol`] for a bad request argument
+/// or a response that breaks RFC 6455 4.1 (see `WIRE.md`),
+/// [`WsError::Io`] otherwise. Bytes the server sent after the head are
+/// kept as the first frames.
 pub fn client_handshake(
     io: Box<dyn ReadWrite>,
     host: &str,

@@ -1,7 +1,7 @@
-//! The RFC 6455 section 5 frame. The types and the client encoder are
-//! complete (WP-0); [`decode`] is a stub (WP-WS).
+//! The RFC 6455 section 5 frame: the types, the server-frame decoder and
+//! the client encoder.
 
-use crate::{NOT_BUILT, WsError};
+use crate::WsError;
 
 /// A frame's opcode (RFC 6455 5.2). Reserved opcodes are a protocol error
 /// when decoding.
@@ -72,18 +72,99 @@ pub struct Frame {
 /// more bytes are needed, else the frame and the bytes it used. A masked
 /// server frame, a reserved bit or opcode, a fragmented or over-125-byte
 /// control frame, a non-minimal length or a payload over `cap` is an
-/// error. Stub (WP-WS).
+/// error (RFC 6455 5.1, 5.2, 5.5).
+///
+/// Every check that the header alone decides is made as soon as the header
+/// is complete, before waiting for the payload: a hostile length is refused
+/// without buffering or allocating it. The only allocation is the payload
+/// itself, at most `cap` bytes, made once all of it is in `b`.
 pub fn decode(b: &[u8], cap: usize) -> Result<Option<(Frame, usize)>, WsError> {
-    let _ = (b, cap);
-    Err(WsError::Protocol(NOT_BUILT))
+    let Some(&b0) = b.first() else {
+        return Ok(None);
+    };
+    if b0 & 0x70 != 0 {
+        // RSV1-3: no extension is negotiated (5.2).
+        return Err(WsError::Protocol("reserved bit set"));
+    }
+    let opcode = Opcode::from_bits(b0 & 0x0f).ok_or(WsError::Protocol("reserved opcode"))?;
+    let fin = b0 & 0x80 != 0;
+    if opcode.is_control() && !fin {
+        return Err(WsError::Protocol("fragmented control frame"));
+    }
+    let Some(&b1) = b.get(1) else {
+        return Ok(None);
+    };
+    if b1 & 0x80 != 0 {
+        // 5.1: a client closes the connection on a masked server frame.
+        return Err(WsError::Protocol("masked server frame"));
+    }
+    let len7 = b1 & 0x7f;
+    if opcode.is_control() && len7 > 125 {
+        return Err(WsError::Protocol("control frame over 125 bytes"));
+    }
+    let (len, header) = match len7 {
+        126 => {
+            let Some(ext) = b.get(2..4) else {
+                return Ok(None);
+            };
+            let n = u16::from_be_bytes([ext[0], ext[1]]);
+            if n < 126 {
+                return Err(WsError::Protocol("non-minimal length"));
+            }
+            (u64::from(n), 4)
+        }
+        127 => {
+            let Some(ext) = b.get(2..10) else {
+                return Ok(None);
+            };
+            let mut a = [0; 8];
+            a.copy_from_slice(ext);
+            let n = u64::from_be_bytes(a);
+            if n >> 63 != 0 {
+                // 5.2: the most significant bit MUST be 0.
+                return Err(WsError::Protocol("length with the top bit set"));
+            }
+            if n <= 0xffff {
+                return Err(WsError::Protocol("non-minimal length"));
+            }
+            (n, 10)
+        }
+        n => (u64::from(n), 2),
+    };
+    let len = match usize::try_from(len) {
+        Ok(n) if n <= cap => n,
+        _ => return Err(WsError::TooLarge),
+    };
+    let Some(payload) = b.get(header..header + len) else {
+        return Ok(None);
+    };
+    Ok(Some((
+        Frame {
+            fin,
+            opcode,
+            payload: payload.to_vec(),
+        },
+        header + len,
+    )))
 }
 
 /// Appends `f` as a client frame (RFC 6455 5.2): FIN and opcode, the MASK
 /// bit set, the minimal length encoding, `mask` and the masked payload.
 /// The caller draws a fresh random `mask` per frame (5.3). Complete.
 pub fn encode_client(f: &Frame, mask: [u8; 4], out: &mut Vec<u8>) {
-    out.push(if f.fin { 0x80 } else { 0 } | f.opcode.bits());
-    let n = f.payload.len();
+    encode_client_parts(f.fin, f.opcode, &f.payload, mask, out);
+}
+
+/// [`encode_client`] over a borrowed payload (no copy into a [`Frame`]).
+pub(crate) fn encode_client_parts(
+    fin: bool,
+    opcode: Opcode,
+    payload: &[u8],
+    mask: [u8; 4],
+    out: &mut Vec<u8>,
+) {
+    out.push(if fin { 0x80 } else { 0 } | opcode.bits());
+    let n = payload.len();
     if n < 126 {
         // `n` < 126 fits the 7-bit field.
         out.push(0x80 | n as u8);
@@ -95,7 +176,7 @@ pub fn encode_client(f: &Frame, mask: [u8; 4], out: &mut Vec<u8>) {
         out.extend_from_slice(&(n as u64).to_be_bytes());
     }
     out.extend_from_slice(&mask);
-    out.extend(f.payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+    out.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
 }
 
 #[cfg(test)]
