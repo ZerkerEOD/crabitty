@@ -332,6 +332,7 @@ fn a_plugin_reads_subscribes_writes_and_records_a_session_pane() {
             .sessions()
             .first()
             .is_some_and(|s| s.name == "plugged" && s.panes.contains(&focused))
+            && g.window.session_pane_facts(focused).is_some()
     });
     let pane = gui.window.focused_pane();
     assert!(gui.panes().is_session_pane(pane));
@@ -343,11 +344,30 @@ fn a_plugin_reads_subscribes_writes_and_records_a_session_pane() {
     let rec = Arc::new(Rec::default());
     assert!(gui.panes().record_output(pane, Some(rec.clone())));
     td.scripts().output(first, b"one plugin line\r\n");
-    gui.until("the mirror shows it", |g| {
-        g.panes()
-            .read_rows(pane, 0, 24, 1 << 16)
+    let deadline = Instant::now() + T;
+    loop {
+        gui.frame();
+        let rows = gui.panes().read_rows(pane, 0, 200, 1 << 16);
+        if rows
+            .as_ref()
             .is_ok_and(|rows| rows.iter().any(|r| r.contains("one plugin line")))
-    });
+        {
+            break;
+        }
+        let shown: Vec<String> = {
+            let t = gui.window.pane().lock();
+            (0..t.size().rows)
+                .filter_map(|r| t.grid().active_row(r).map(|row| row.text()))
+                .filter(|r| !r.trim().is_empty())
+                .collect()
+        };
+        assert!(
+            Instant::now() < deadline,
+            "DIAG plugin rows {rows:?}; window shows {shown:?}; focused {:?} pane {pane:?}",
+            gui.window.focused_pane()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     eventually("the subscriber got the line", || {
         let (lines, _) = out.drain(16);
         lines
@@ -417,6 +437,7 @@ fn a_read_only_attachment_refuses_plugin_input() {
                 .sessions()
                 .first()
                 .is_some_and(|s| s.panes.contains(&focused))
+            && g.window.session_pane_facts(focused).is_some()
     });
     let pane = gui.window.focused_pane();
     assert!(gui.panes().is_session_pane(pane));
@@ -441,11 +462,32 @@ fn a_read_only_attachment_refuses_plugin_input() {
     );
     // Reading still works.
     td.scripts().output(first, b"visible to readers\r\n");
-    gui.until("the reader sees output", |g| {
-        g.panes()
-            .read_rows(pane, 0, 24, 1 << 16)
+    let deadline = Instant::now() + T;
+    loop {
+        owner.frame();
+        gui.frame();
+        let rows = gui.panes().read_rows(pane, 0, 200, 1 << 16);
+        if rows
+            .as_ref()
             .is_ok_and(|rows| rows.iter().any(|r| r.contains("visible to readers")))
-    });
+        {
+            break;
+        }
+        let shown: Vec<String> = {
+            let t = gui.window.pane().lock();
+            (0..t.size().rows)
+                .filter_map(|r| t.grid().active_row(r).map(|row| row.text()))
+                .filter(|r| !r.trim().is_empty())
+                .collect()
+        };
+        assert!(
+            Instant::now() < deadline,
+            "the reader sees output: plugin rows {:?}; window shows {shown:?}; focused {:?} pane {pane:?}",
+            rows.map(|r| r.into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>()),
+            gui.window.focused_pane()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]
