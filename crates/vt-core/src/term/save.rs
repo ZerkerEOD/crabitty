@@ -21,8 +21,9 @@ use crate::grid::{
 use crate::input::{KittyKeyboardFlags, MouseEncoding, MouseTracking};
 use crate::parser::{Parser, ParserMode, ParserTail};
 use crate::snapshot::{
-    RestoreError, SAVED_STATE_VERSION, SaveOptions, SavedCharsets, SavedCursor, SavedGrid,
-    SavedLastPrint, SavedState,
+    RestoreError, SAVED_STATE_VERSION, SAVED_STATE_VERSION_NO_CHARGES,
+    SAVED_STATE_VERSION_NO_IMAGES, SaveOptions, SavedCharsets, SavedCursor, SavedGrid,
+    SavedHistoryPage, SavedLastPrint, SavedState,
 };
 use crate::term::WorkingDirectory;
 use crate::unicode::GraphemeState;
@@ -76,6 +77,231 @@ impl LinkCanon<'_> {
     }
 }
 
+/// Copies `rows` of a grid whose styles are `src`, with style ids
+/// renumbered in order of first use (dense, no unused entries) and links
+/// renumbered through `links`. Returns the new style table and the rows.
+fn canon_rows<'r>(
+    src: &StyleTable,
+    rows: impl Iterator<Item = &'r Row>,
+    links: &mut LinkCanon<'_>,
+) -> (Vec<Style>, Vec<Row>) {
+    let mut canon = StyleTable::default();
+    let mut map: Vec<u32> = vec![u32::MAX; src.slot_count()];
+    let out = rows
+        .map(|r| {
+            let mut row = r.clone();
+            row.remap_ids(
+                |id| {
+                    let slot = usize::try_from(id.0).ok().and_then(|i| map.get_mut(i));
+                    match slot {
+                        Some(m) if *m != u32::MAX => StyleId(*m),
+                        _ => {
+                            let style = *src.get(id);
+                            let new = canon.lookup(&style).unwrap_or_else(|| canon.insert(style));
+                            if let Some(m) = slot {
+                                *m = new.0;
+                            }
+                            new
+                        }
+                    }
+                },
+                |id| links.map(id),
+            );
+            row
+        })
+        .collect();
+    let styles = (0..canon.slot_count())
+        .map(|i| *canon.get(StyleId(u32::try_from(i).unwrap_or(u32::MAX))))
+        .collect();
+    (styles, out)
+}
+
+/// Up to `max_rows` primary-screen history rows with ids below
+/// `before_row` (the newest such rows), with the page's own style and link
+/// numbering (remote-sessions spec 6.6).
+pub(super) fn save_page(state: &TermState, before_row: u64, max_rows: usize) -> SavedHistoryPage {
+    let g = &state.primary;
+    let first = g.oldest_row_id().0;
+    let end = usize::try_from(before_row.saturating_sub(first))
+        .unwrap_or(usize::MAX)
+        .min(g.history_len());
+    let start = end.saturating_sub(max_rows);
+    let mut links = LinkCanon {
+        table: &state.hyperlinks,
+        map: BTreeMap::new(),
+        out: Vec::new(),
+    };
+    let rows = (start..end)
+        .filter_map(|i| g.history_row(i))
+        .map(|r| r.row());
+    let (styles, rows) = canon_rows(g.styles(), rows, &mut links);
+    // An empty page names the row it was asked about (clamped to the
+    // scrollback's end), so it always ends where the asker's rows start.
+    let first_row = if start == end {
+        before_row.min(first + g.history_len() as u64)
+    } else {
+        first + start as u64
+    };
+    SavedHistoryPage {
+        geometry_epoch: g.geometry_epoch(),
+        first_row,
+        older_remaining: start as u64,
+        styles,
+        hyperlinks: links.out,
+        rows,
+    }
+}
+
+/// Validates a history page like a restore and puts its rows in front of
+/// the primary screen's scrollback (remote-sessions spec 6.6). Refused
+/// (nothing changes): another geometry epoch or rows that do not end right
+/// before the oldest stored row ([`RestoreError::Geometry`]); a malformed
+/// style table or a style or link index out of range
+/// ([`RestoreError::Index`]); a style table larger than the page's cells
+/// plus one ([`RestoreError::Limits`]); a broken row
+/// ([`RestoreError::Row`]). Clamped: rows beyond the local scrollback caps
+/// (the oldest are left out), grapheme tails and marks as in a restore,
+/// links refused by the local OSC 8 rules or a full link table (dropped
+/// from their cells).
+pub(super) fn prepend_page(
+    state: &mut TermState,
+    page: &SavedHistoryPage,
+) -> Result<usize, RestoreError> {
+    let g = &state.primary;
+    let cols = g.size().cols;
+    if page.geometry_epoch != g.geometry_epoch()
+        || u64::try_from(page.rows.len())
+            .ok()
+            .and_then(|n| page.first_row.checked_add(n))
+            != Some(g.oldest_row_id().0)
+    {
+        return Err(RestoreError::Geometry);
+    }
+    let cells = page.rows.len().saturating_mul(usize::from(cols));
+    if page.styles.len() > cells.saturating_add(1) {
+        return Err(RestoreError::Limits);
+    }
+    if StyleTable::from_styles(&page.styles).is_none() {
+        return Err(RestoreError::Index);
+    }
+    let max_cp = state.config.limits.grapheme_max_codepoints;
+    let mut rows = Vec::with_capacity(page.rows.len());
+    for src in &page.rows {
+        let mut row = src.clone();
+        row.validate_restored(cols, max_cp)?;
+        if row
+            .cells()
+            .iter()
+            .any(|c| usize::try_from(c.style_id().0).map_or(true, |s| s >= page.styles.len()))
+        {
+            return Err(RestoreError::Index);
+        }
+        if row.hyperlink_spans().iter().any(|s| {
+            usize::try_from(s.link.get())
+                .ok()
+                .is_none_or(|v| v == 0 || v > page.hyperlinks.len())
+        }) {
+            return Err(RestoreError::Index);
+        }
+        rows.push(row);
+    }
+    if rows.is_empty() {
+        return Ok(0);
+    }
+
+    // Every check passed. Links: the local OSC 8 rules and table cap, as
+    // for a link a program sends now; refused ones leave their cells.
+    let mut link_ids: Vec<Option<Option<HyperlinkId>>> = vec![None; page.hyperlinks.len()];
+    let mut style_ids: Vec<Option<StyleId>> = vec![None; page.styles.len()];
+    let mut held: Vec<HyperlinkId> = Vec::new();
+    // A link that continues across the page boundary (a long URL wrapped
+    // onto the next row, or one left open across lines) is one link on the
+    // saving side, but a page carries its own table and anonymous links
+    // (no `id=`) are never merged by interning. So a page link without an
+    // id that the newest page row uses, and that is equal in value to a
+    // link of the oldest row held here, is taken to be that link. (Two
+    // distinct anonymous links with the same URI on exactly those two rows
+    // become one: they look alike and differ only in hover grouping.)
+    {
+        let g = &state.primary;
+        let oldest = g.history_row(0).or_else(|| g.active_row(0));
+        let held_links: Vec<HyperlinkId> = oldest
+            .map(|r| r.row().hyperlink_spans().iter().map(|s| s.link).collect())
+            .unwrap_or_default();
+        if let Some(newest) = rows.last() {
+            for span in newest.hyperlink_spans() {
+                let i = span.link.get() as usize - 1;
+                let link = &page.hyperlinks[i];
+                if link.id().is_some() || link_ids[i].is_some() {
+                    continue;
+                }
+                if let Some(id) = held_links
+                    .iter()
+                    .copied()
+                    .find(|id| state.hyperlinks.get(*id) == Some(link))
+                {
+                    link_ids[i] = Some(Some(id));
+                    held.push(id);
+                }
+            }
+        }
+    }
+    for row in &mut rows {
+        for span in row.hyperlink_spans() {
+            let i = span.link.get() as usize - 1;
+            if link_ids[i].is_none() {
+                let link = &page.hyperlinks[i];
+                let id = if super::osc::link_acceptable(
+                    &state.config,
+                    link.id().map(str::as_bytes),
+                    link.uri().as_bytes(),
+                ) {
+                    state.intern_link(link.clone(), &held)
+                } else {
+                    None
+                };
+                held.extend(id);
+                link_ids[i] = Some(id);
+            }
+        }
+        let primary = &mut state.primary;
+        row.remap_ids(
+            |id| {
+                let i = id.0 as usize;
+                *style_ids[i].get_or_insert_with(|| primary.adopt_style(&page.styles[i]))
+            },
+            |id| link_ids[id.get() as usize - 1].flatten(),
+        );
+    }
+    Ok(state.primary.prepend_history(rows))
+}
+
+impl TermState {
+    /// Interns an already checked link with the table cap and collection
+    /// roots an OSC 8 link gets (`osc.rs`), plus `held`: ids interned for
+    /// rows not in a grid yet, which a collection must keep. `None`: the
+    /// table is full.
+    fn intern_link(&mut self, link: Hyperlink, held: &[HyperlinkId]) -> Option<HyperlinkId> {
+        let max = self.config.limits.hyperlinks_max;
+        if self.hyperlinks.len() < max as usize {
+            // No collection will run, so no roots are needed.
+            return self.hyperlinks.intern(link, max, &[], &[]);
+        }
+        let roots: Vec<HyperlinkId> = [
+            self.cursor.pen.hyperlink,
+            self.saved[0].and_then(|s| s.cursor.pen.hyperlink),
+            self.saved[1].and_then(|s| s.cursor.pen.hyperlink),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(held.iter().copied())
+        .collect();
+        let mut grids = vec![&self.primary];
+        grids.extend(self.alternate.as_ref());
+        self.hyperlinks.intern(link, max, &grids, &roots)
+    }
+}
+
 /// One grid with style ids renumbered in order of first use (dense, no
 /// unused entries) and links renumbered through `links`. History is cut to
 /// the newest `history_rows`.
@@ -83,41 +309,12 @@ fn save_grid(g: &Grid, history_rows: Option<usize>, links: &mut LinkCanon<'_>) -
     let h = g.history_len();
     let n = history_rows.map_or(h, |n| n.min(h));
     let start = h - n;
-    let src = g.styles();
-    let mut canon = StyleTable::default();
-    let mut map: Vec<u32> = vec![u32::MAX; src.slot_count()];
-    let mut copy = |r: &Row| -> Row {
-        let mut row = r.clone();
-        row.remap_ids(
-            |id| {
-                let slot = usize::try_from(id.0).ok().and_then(|i| map.get_mut(i));
-                match slot {
-                    Some(m) if *m != u32::MAX => StyleId(*m),
-                    _ => {
-                        let style = *src.get(id);
-                        let new = canon.lookup(&style).unwrap_or_else(|| canon.insert(style));
-                        if let Some(m) = slot {
-                            *m = new.0;
-                        }
-                        new
-                    }
-                }
-            },
-            |id| links.map(id),
-        );
-        row
-    };
-    let history: Vec<Row> = (start..h)
+    let rows = (start..h)
         .filter_map(|i| g.history_row(i))
-        .map(|r| copy(r.row()))
-        .collect();
-    let active: Vec<Row> = (0..g.size().rows)
-        .filter_map(|r| g.active_row(r))
-        .map(|r| copy(r.row()))
-        .collect();
-    let styles = (0..canon.slot_count())
-        .map(|i| *canon.get(StyleId(u32::try_from(i).unwrap_or(u32::MAX))))
-        .collect();
+        .chain((0..g.size().rows).filter_map(|r| g.active_row(r)))
+        .map(|r| r.row());
+    let (styles, mut history) = canon_rows(g.styles(), rows, links);
+    let active = history.split_off(n.min(history.len()));
     SavedGrid {
         styles,
         history,
@@ -335,27 +532,55 @@ fn restore_cwd(wd: &WorkingDirectory, limits: &Limits) -> Option<WorkingDirector
     (path_ok && host_ok).then(|| wd.clone())
 }
 
+/// The conformance revisions an exact restore accepts for each saved-state
+/// version. Version 6 needs this revision. Version 5 (images, no charges)
+/// also restores from revision 8: the only behaviour revision 9 adds is the
+/// fixed image charge, which restore derives for a version 5 state. Version
+/// 4 (no images) also restores from revisions 7 and 8, whose only additions
+/// are APC G handling and the charge (ADR 0115, ADR 0129).
+fn revision_accepted(version: u32, rev: u32) -> bool {
+    let current = crate::CONFORMANCE_REV;
+    match version {
+        SAVED_STATE_VERSION => rev == current,
+        SAVED_STATE_VERSION_NO_CHARGES => (current - 1..=current).contains(&rev),
+        SAVED_STATE_VERSION_NO_IMAGES => (current - 2..=current).contains(&rev),
+        _ => false,
+    }
+}
+
 /// Validates `saved` against the local configuration and loads it (rules in
 /// [`crate::snapshot`]). Nothing in `state` changes unless every check
-/// passes, except the parser tail replay at the very end.
+/// passes, except the parser tail replay at the very end. `display` is the
+/// display-mode restore (remote-sessions spec 6.5): any conformance
+/// revision is accepted, since the terminal will never parse further bytes.
 #[allow(clippy::too_many_lines)]
 pub(super) fn restore(
     state: &mut TermState,
     parser: &mut Parser,
     saved: &SavedState,
+    display: bool,
 ) -> Result<(), RestoreError> {
-    // Version 4 (no images, conformance revision 7) still restores: the
-    // only behaviour revision 8 adds is APC G handling (ADR 0129).
-    let old = saved.version == crate::snapshot::SAVED_STATE_VERSION_NO_IMAGES;
-    if saved.version != SAVED_STATE_VERSION && !old {
-        return Err(RestoreError::Version(saved.version));
+    let version = saved.version;
+    if !matches!(
+        version,
+        SAVED_STATE_VERSION | SAVED_STATE_VERSION_NO_CHARGES | SAVED_STATE_VERSION_NO_IMAGES
+    ) {
+        return Err(RestoreError::Version(version));
     }
-    let rev_ok = saved.conformance_rev == crate::CONFORMANCE_REV
-        || (old && saved.conformance_rev == crate::CONFORMANCE_REV - 1);
-    if !rev_ok {
+    if !display && !revision_accepted(version, saved.conformance_rev) {
         return Err(RestoreError::ConformanceRev(saved.conformance_rev));
     }
-    if old && saved.images != crate::snapshot::SavedImages::default() {
+    if version == SAVED_STATE_VERSION_NO_IMAGES
+        && saved.images != crate::snapshot::SavedImages::default()
+    {
+        return Err(RestoreError::Value);
+    }
+    // A version 5 state has no charges and no deferred data.
+    if version == SAVED_STATE_VERSION_NO_CHARGES
+        && saved.images.images.iter().any(|i| {
+            i.charge != 0 || matches!(i.data, crate::snapshot::SavedImageData::Deferred { .. })
+        })
+    {
         return Err(RestoreError::Value);
     }
     let size = saved.size;
@@ -581,6 +806,7 @@ pub(super) fn restore(
     let graphics = super::graphics_save::restore_images(
         &saved.images,
         &limits.images,
+        version == SAVED_STATE_VERSION,
         [
             primary.history_len(),
             alternate.as_ref().map_or(0, Grid::history_len),

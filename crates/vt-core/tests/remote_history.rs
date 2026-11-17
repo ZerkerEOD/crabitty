@@ -1,0 +1,342 @@
+//! History paging into a mirror (`docs/specs/remote-sessions.md` 6.6,
+//! 26.2): `save_history_page` and `prepend_history`.
+//!
+//! The round-trip property: a mirror restored from a snapshot with part of
+//! the history, then given every older page (pages of random sizes), saves
+//! exactly what the engine it mirrors saves, and stays equal under further
+//! bytes and resizes.
+
+use hermitty_vt_core::grid::{Cell, CellFlags, LineAttr, LinkSpan, Row, RowError, StyleId};
+use hermitty_vt_core::snapshot::{RestoreError, SaveOptions, SavedHistoryPage, SavedState};
+use hermitty_vt_core::{Color, Config, Size, Style, Terminal};
+
+/// xorshift64*: deterministic randomness for the property.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n.max(1)
+    }
+}
+
+fn save(t: &Terminal) -> SavedState {
+    t.save_state(&SaveOptions::default())
+}
+
+fn config(cols: u16, rows: u16, scrollback: u32) -> Config {
+    let mut c = Config {
+        size: Size::new(cols, rows),
+        ..Config::default()
+    };
+    c.limits.scrollback_rows = scrollback;
+    c
+}
+
+/// Lines with colours, wide characters, clusters, links and prompt marks.
+fn stream(rng: &mut Rng, lines: usize) -> Vec<u8> {
+    let mut s = String::new();
+    for i in 0..lines {
+        match rng.below(8) {
+            0 => s += &format!("\x1b[3{}m", rng.below(8)),
+            1 => s += "\x1b[1;4m",
+            2 => s += "\x1b[0m",
+            3 => {
+                s += &format!(
+                    "\x1b]8;id={};https://example.test/{}\x1b\\",
+                    rng.below(4),
+                    rng.below(6)
+                )
+            }
+            4 => s += "\x1b]8;;\x1b\\",
+            5 => s += "\x1b]133;A\x07",
+            _ => {}
+        }
+        let words = 1 + rng.below(6);
+        for _ in 0..words {
+            match rng.below(5) {
+                0 => s += "\u{4e00}\u{4e8c}",
+                1 => s += "e\u{301}",
+                _ => s += &"abcdefghij"[..1 + rng.below(9) as usize],
+            }
+            s.push(' ');
+        }
+        s += &format!("{i}\r\n");
+    }
+    s.into_bytes()
+}
+
+/// Pages `mirror` from `daemon` until the daemon has nothing older; pages
+/// have random sizes. Returns the number of pages.
+fn page_all(rng: &mut Rng, daemon: &Terminal, mirror: &mut Terminal) -> usize {
+    let mut pages = 0;
+    loop {
+        let before = mirror.primary_grid().oldest_row_id().0;
+        let page = daemon.save_history_page(before, 1 + rng.below(40) as usize);
+        let added = mirror
+            .prepend_history(&page)
+            .unwrap_or_else(|e| panic!("page {pages}: {e:?}"));
+        assert_eq!(added, page.rows.len());
+        assert_eq!(
+            page.older_remaining,
+            page.first_row - daemon.primary_grid().oldest_row_id().0
+        );
+        pages += 1;
+        if page.rows.is_empty() {
+            assert_eq!(page.older_remaining, 0);
+            return pages;
+        }
+        assert!(pages < 10_000);
+    }
+}
+
+#[test]
+fn page_save_and_prepend_round_trip_property() {
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    for case in 0..40 {
+        let cols = 8 + rng.below(40) as u16;
+        let rows = 2 + rng.below(10) as u16;
+        // Some cases fill the scrollback, so eviction has moved row ids.
+        let cap = [50, 200, 1000][case % 3];
+        let cfg = config(cols, rows, cap);
+        let mut daemon = Terminal::new(cfg.clone());
+        let n = 20 + rng.below(300) as usize;
+        daemon.advance(&stream(&mut rng, n));
+        if rng.below(3) == 0 {
+            daemon.resize(Size::new(cols + 3, rows + 1));
+            let n = rng.below(40) as usize;
+            daemon.advance(&stream(&mut rng, n));
+        }
+        let keep = rng.below(daemon.primary_grid().history_len() as u64 + 2) as usize;
+        let snap = daemon.save_state(&SaveOptions {
+            history_rows: Some(keep),
+        });
+        let mut mirror = Terminal::restore_state(&snap, cfg.clone()).unwrap();
+        page_all(&mut rng, &daemon, &mut mirror);
+        assert_eq!(save(&mirror), save(&daemon), "case {case}: paged mirror");
+
+        // It stays equal: same bytes, same resizes.
+        let more = stream(&mut rng, 30);
+        for t in [&mut daemon, &mut mirror] {
+            t.advance(&more);
+            t.resize(Size::new(cols.saturating_sub(3).max(2), rows + 2));
+        }
+        assert_eq!(save(&mirror), save(&daemon), "case {case}: after more");
+        assert_eq!(mirror.digest(), daemon.digest());
+    }
+}
+
+#[test]
+fn pages_are_newest_rows_before_the_given_row() {
+    let mut t = Terminal::new(config(10, 2, 100));
+    for i in 0..10 {
+        t.advance(format!("r{i}\r\n").as_bytes());
+    }
+    let g = t.primary_grid();
+    let oldest = g.oldest_row_id().0;
+    assert_eq!(g.history_len(), 9);
+    let p = t.save_history_page(oldest + 5, 3);
+    assert_eq!(p.first_row, oldest + 2);
+    assert_eq!(p.older_remaining, 2);
+    assert_eq!(p.rows.len(), 3);
+    assert_eq!(p.geometry_epoch, g.geometry_epoch());
+    // A row id past the scrollback means "the newest rows".
+    let p = t.save_history_page(u64::MAX, 2);
+    assert_eq!(p.first_row, oldest + 7);
+    // Nothing older: empty, at the oldest row.
+    let p = t.save_history_page(oldest, 5);
+    assert!(p.rows.is_empty());
+    assert_eq!((p.first_row, p.older_remaining), (oldest, 0));
+    let p = t.save_history_page(0, 0);
+    assert!(p.rows.is_empty());
+    // The alternate screen does not change what is paged.
+    t.advance(b"\x1b[?1049h");
+    assert_eq!(t.save_history_page(u64::MAX, 100).rows.len(), 9);
+}
+
+#[test]
+fn a_link_across_the_page_boundary_stays_one_link() {
+    let mut daemon = Terminal::new(config(10, 2, 100));
+    // An anonymous link wrapped over three rows, then rows that push it
+    // into the scrollback.
+    daemon.advance(b"\x1b]8;;https://a.test/long\x1b\\abcdefghijklmnopqrstuvwxy\x1b]8;;\x1b\\\r\n");
+    daemon.advance(b"1\r\n2\r\n3\r\n");
+    assert_eq!(save(&daemon).hyperlinks.len(), 1);
+    // The snapshot cuts the link: its last row is held, the rest paged.
+    let h = daemon.primary_grid().history_len();
+    let snap = daemon.save_state(&SaveOptions {
+        history_rows: Some(h - 2),
+    });
+    let mut mirror = Terminal::restore_state(&snap, config(10, 2, 100)).unwrap();
+    let page = next_page(&daemon, &mirror);
+    assert_eq!(mirror.prepend_history(&page), Ok(2));
+    assert_eq!(save(&mirror), save(&daemon));
+    // Still equal after a reflow that joins the rows again.
+    for t in [&mut daemon, &mut mirror] {
+        t.resize(Size::new(30, 3));
+    }
+    assert_eq!(save(&mirror), save(&daemon));
+}
+
+/// A daemon with history and a mirror holding only its newest 2 rows.
+fn pair() -> (Terminal, Terminal) {
+    let mut daemon = Terminal::new(config(10, 2, 100));
+    daemon.advance(b"\x1b[31m");
+    for i in 0..10 {
+        daemon
+            .advance(format!("\x1b]8;;https://a.test/{i}\x1b\\r{i}\x1b]8;;\x1b\\\r\n").as_bytes());
+    }
+    let snap = daemon.save_state(&SaveOptions {
+        history_rows: Some(2),
+    });
+    let mirror = Terminal::restore_state(&snap, config(10, 2, 100)).unwrap();
+    (daemon, mirror)
+}
+
+fn next_page(daemon: &Terminal, mirror: &Terminal) -> SavedHistoryPage {
+    daemon.save_history_page(mirror.primary_grid().oldest_row_id().0, 3)
+}
+
+#[test]
+fn hostile_or_stale_pages_are_refused_and_change_nothing() {
+    let (daemon, mut mirror) = pair();
+    let good = next_page(&daemon, &mirror);
+    assert_eq!(good.rows.len(), 3);
+    assert!(!good.hyperlinks.is_empty());
+    let before = save(&mirror);
+    let refused = |m: &mut Terminal, f: &dyn Fn(&mut SavedHistoryPage)| {
+        let mut p = good.clone();
+        f(&mut p);
+        m.prepend_history(&p).err()
+    };
+    let geo = Some(RestoreError::Geometry);
+    assert_eq!(refused(&mut mirror, &|p| p.geometry_epoch += 1), geo);
+    assert_eq!(refused(&mut mirror, &|p| p.first_row -= 1), geo);
+    assert_eq!(refused(&mut mirror, &|p| p.first_row = u64::MAX), geo);
+    assert_eq!(
+        refused(&mut mirror, &|p| {
+            p.rows.pop();
+        }),
+        geo
+    );
+    assert_eq!(
+        refused(&mut mirror, &|p| p.styles[0] = Style {
+            fg: Color::Palette(2),
+            ..Style::DEFAULT
+        }),
+        Some(RestoreError::Index)
+    );
+    assert_eq!(
+        refused(&mut mirror, &|p| {
+            let s = p.styles[1];
+            p.styles.push(s);
+        }),
+        Some(RestoreError::Index)
+    );
+    assert_eq!(
+        refused(&mut mirror, &|p| p.styles = vec![Style::DEFAULT; 1000]),
+        Some(RestoreError::Limits)
+    );
+    assert_eq!(
+        refused(&mut mirror, &|p| p.styles.truncate(1)),
+        Some(RestoreError::Index)
+    );
+    assert_eq!(
+        refused(&mut mirror, &|p| p.hyperlinks.clear()),
+        Some(RestoreError::Index)
+    );
+    assert_eq!(
+        refused(&mut mirror, &|p| p.rows[0] = Row::new(9)),
+        Some(RestoreError::Row(RowError::BadWidth))
+    );
+    // A wrap spacer holding text.
+    let ws = Cell::new(Some('x'), StyleId(0), CellFlags::WRAP_SPACER);
+    let mut cells = vec![Cell::EMPTY; 10];
+    cells[9] = ws;
+    let broken = Row::from_parts(cells, false, LineAttr::Single, vec![], vec![], vec![]).unwrap();
+    assert_eq!(
+        refused(&mut mirror, &|p| p.rows[1] = broken.clone()),
+        Some(RestoreError::Row(RowError::BrokenWide))
+    );
+    // A link span naming link 0 or one past the table.
+    let linked = |n: u32| {
+        let cells = vec![Cell::new(Some('a'), StyleId(0), CellFlags::HYPERLINK); 10];
+        let span = LinkSpan {
+            start: 0,
+            end: 10,
+            link: hermitty_vt_core::grid::HyperlinkId::new(n).unwrap(),
+        };
+        Row::from_parts(cells, false, LineAttr::Single, vec![], vec![span], vec![]).unwrap()
+    };
+    let n = u32::try_from(good.hyperlinks.len()).unwrap();
+    assert_eq!(
+        refused(&mut mirror, &|p| p.rows[2] = linked(n + 1)),
+        Some(RestoreError::Index)
+    );
+    assert!(refused(&mut mirror, &|p| p.rows[2] = linked(n)).is_none());
+    // The accepted one above changed the mirror; the refused ones did not.
+    let (daemon, mut mirror) = pair();
+    for f in [
+        &(|p: &mut SavedHistoryPage| p.geometry_epoch += 1) as &dyn Fn(&mut SavedHistoryPage),
+        &|p| p.styles.truncate(1),
+        &|p| p.rows[0] = Row::new(9),
+    ] {
+        let mut p = next_page(&daemon, &mirror);
+        f(&mut p);
+        assert!(mirror.prepend_history(&p).is_err());
+        assert_eq!(save(&mirror), before);
+    }
+}
+
+#[test]
+fn a_reflow_makes_older_pages_stale() {
+    let (mut daemon, mut mirror) = pair();
+    let old = next_page(&daemon, &mirror);
+    // Both resize at the same byte offset (a `Resized` record).
+    daemon.resize(Size::new(12, 2));
+    mirror.resize(Size::new(12, 2));
+    assert_eq!(mirror.prepend_history(&old), Err(RestoreError::Geometry));
+    // A page of the new epoch is accepted.
+    let fresh = next_page(&daemon, &mirror);
+    assert_eq!(fresh.geometry_epoch, daemon.primary_grid().geometry_epoch());
+    assert_eq!(mirror.prepend_history(&fresh), Ok(fresh.rows.len()));
+}
+
+#[test]
+fn local_caps_and_link_rules_clamp_a_page() {
+    let (daemon, _) = pair();
+    let snap = daemon.save_state(&SaveOptions {
+        history_rows: Some(2),
+    });
+    // A mirror whose own scrollback cap is 4 rows takes the 2 newest of a
+    // 3-row page, then nothing.
+    let mut small = Terminal::restore_state(&snap, config(10, 2, 4)).unwrap();
+    let p = next_page(&daemon, &small);
+    assert_eq!(small.prepend_history(&p), Ok(2));
+    assert_eq!(small.primary_grid().history_len(), 4);
+    assert_eq!(
+        small.primary_grid().oldest_row_id().0,
+        p.first_row + 1,
+        "the oldest row of the page was left out"
+    );
+    let p = next_page(&daemon, &small);
+    assert_eq!(small.prepend_history(&p), Ok(0));
+
+    // A mirror that refuses the scheme drops the links, keeps the text.
+    let mut cfg = config(10, 2, 100);
+    cfg.hyperlink_schemes = vec!["file".into()];
+    let mut strict = Terminal::restore_state(&snap, cfg).unwrap();
+    let p = next_page(&daemon, &strict);
+    assert_eq!(strict.prepend_history(&p), Ok(3));
+    let row = strict.primary_grid().history_row(0).unwrap();
+    assert!(row.row().hyperlink_spans().is_empty());
+    assert!(row.text().starts_with('r'));
+}

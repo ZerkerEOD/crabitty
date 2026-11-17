@@ -138,7 +138,7 @@ fn transmission(r: &mut Reader<'_>, t: &mut Terminal) {
     let h = 1 + r.below(12);
     let fmt = [24u32, 32][r.below(2) as usize];
     let bpp = fmt / 8;
-    let action = [b'T', b't', b'q', b'T'][r.below(4) as usize] as char;
+    let action = b"TtqT"[r.below(4) as usize] as char;
     let id = r.below(5);
     let mut data = vec![r.u8(); (w * h * bpp) as usize];
     if r.below(4) == 0 {
