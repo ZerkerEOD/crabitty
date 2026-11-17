@@ -486,7 +486,9 @@ pub fn fetch_with(
         let pattern = patterns
             .iter()
             .find(|p| p.matches(&url))
-            .ok_or_else(|| NetError::Denied(format!("net:{}", url.to_url_string())))?;
+            // The origin only: a path or query can carry a token
+            // (Telegram, Slack and Discord put it in the path).
+            .ok_or_else(|| NetError::Denied(format!("net:{}", url.origin())))?;
         let literal = pattern.names_host_literally();
         if url.scheme == "http" && !literal {
             return Err(NetError::Denied(
@@ -547,10 +549,98 @@ pub fn fetch_with(
     Err(NetError::Failed("too many redirects".into()))
 }
 
+/// `message` without `url`'s path and query: what the host logs or
+/// returns about a request names its origin only, because a path or query
+/// can carry a token (remote-sessions threat model: secrets in URLs). Any
+/// text quoting the request URL, whole or from its path on, is cut to the
+/// origin.
+pub fn scrub_url(message: &str, url: &str) -> String {
+    let Ok(u) = Url::parse(url) else {
+        // Not a URL we would send: nothing of it may appear either.
+        return if url.len() > 1 && message.contains(url) {
+            message.replace(url, "<url>")
+        } else {
+            message.to_owned()
+        };
+    };
+    let origin = u.origin();
+    let mut out = message.replace(url, &origin);
+    out = out.replace(&u.to_url_string(), &origin);
+    if u.path.len() > 1 {
+        out = out.replace(&u.path, "/\u{2026}");
+        // The path without its query, and the query alone.
+        if let Some((p, q)) = u.path.split_once('?') {
+            if p.len() > 1 {
+                out = out.replace(p, "/\u{2026}");
+            }
+            if !q.is_empty() {
+                out = out.replace(q, "\u{2026}");
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn denials_and_errors_name_the_origin_never_the_path() {
+        let token_url = "https://api.telegram.org/bot123456:SECRET-tok/sendMessage?chat_id=9";
+        let r = fetch_with(
+            &["https://example.com/*".into()],
+            None,
+            FetchRequest {
+                method: "POST".into(),
+                url: token_url.into(),
+                headers: Vec::new(),
+                body: Vec::new(),
+                timeout_ms: None,
+            },
+            &NoNet,
+            &NoResolve,
+            &InFlight::default(),
+            &mut |_| {},
+        );
+        match r {
+            Err(NetError::Denied(m)) => {
+                assert_eq!(m, "net:https://api.telegram.org:443");
+            }
+            other => panic!("{other:?}"),
+        }
+        for m in [
+            format!("connect to {token_url} failed"),
+            "GET /bot123456:SECRET-tok/sendMessage?chat_id=9: 404".to_owned(),
+            "bad request: /bot123456:SECRET-tok/sendMessage".to_owned(),
+            "query chat_id=9 rejected".to_owned(),
+        ] {
+            let s = scrub_url(&m, token_url);
+            assert!(!s.contains("SECRET") && !s.contains("chat_id"), "{m} -> {s}");
+        }
+        assert_eq!(
+            scrub_url("timed out", token_url),
+            "timed out",
+            "nothing else changes"
+        );
+        let hook = "https://hooks.slack.com/services/T0/B0/XSECRETX";
+        let s = scrub_url(&format!("refused: {hook}"), hook);
+        assert_eq!(s, "refused: https://hooks.slack.com:443");
+    }
+
+    struct NoNet;
+    impl NetTransport for NoNet {
+        fn send(&self, _: &NetRequest, _: usize) -> Result<NetResponse, NetError> {
+            Err(NetError::Failed("no network in tests".into()))
+        }
+    }
+    struct NoResolve;
+    impl Resolver for NoResolve {
+        fn resolve(&self, _: &str, _: u16) -> Result<Vec<std::net::SocketAddr>, String> {
+            Err("no resolver in tests".into())
+        }
+    }
 
     #[test]
     fn urls_and_patterns() {

@@ -208,8 +208,10 @@ impl<T: Plugin> nc::Guest for T {
     fn validate(kind: String, options_json: String) -> Result<(), String> {
         T::validate_channel(kind, options_json)
     }
-    fn deliver(delivery: notify::Delivery) -> Result<notify::Delivered, notify::DeliveryError> {
-        T::deliver(delivery)
+    fn deliver(
+        delivery: nc::Delivery,
+    ) -> Result<notify::Delivered, notify::DeliveryError> {
+        T::deliver(delivery.into())
     }
 }
 

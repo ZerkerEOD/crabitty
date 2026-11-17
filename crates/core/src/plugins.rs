@@ -1155,6 +1155,14 @@ pub trait PaneAccess: Send + Sync {
     fn host_label(&self) -> Option<String> {
         None
     }
+
+    /// Whether plugins may write to `pane` (`pty.write`): not to a pane of
+    /// a read-only session attachment (remote-sessions spec 7.3, 10.1).
+    /// Default: every pane.
+    fn writable(&self, pane: PaneId) -> bool {
+        let _ = pane;
+        true
+    }
 }
 
 /// Raw output of a recorded pane (the audit seam). Every method has a

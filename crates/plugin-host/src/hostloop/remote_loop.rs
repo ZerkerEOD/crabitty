@@ -528,11 +528,18 @@ impl HostLoop {
         let Some(sh) = self.slots[i].shared.clone() else {
             return;
         };
-        let was_open = lock(&sh.ext.channels).remove(&chan).is_some_and(|c| c.open);
-        if was_open {
+        let removed = lock(&sh.ext.channels).remove(&chan);
+        // An open channel closed; one this plugin opened that never opened
+        // was refused (the plugin is waiting for its answer).
+        let reason = match removed {
+            Some(c) if c.open => Some(rr::CloseReason::Normal),
+            Some(c) if c.opened_here => Some(rr::CloseReason::Refused),
+            _ => None,
+        };
+        if let Some(reason) = reason {
             self.call(
                 &owner,
-                Call::Channel(rr::ChannelEvent::Closed(chan, rr::CloseReason::Normal)),
+                Call::Channel(rr::ChannelEvent::Closed(chan, reason)),
                 None,
             );
         }

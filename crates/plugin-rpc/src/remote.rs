@@ -325,8 +325,9 @@ impl Value for ChannelEvent {
     }
 }
 
-/// `notify-channel.delivery`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// `notify-channel.delivery`. Its `Debug` leaves the secret and the text
+/// out (a token must never reach a log).
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Delivery {
     /// `event-id`.
     pub event_id: String,
@@ -344,6 +345,18 @@ pub struct Delivery {
     pub envelope_json: String,
     /// `attempt`.
     pub attempt: u32,
+}
+
+impl std::fmt::Debug for Delivery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Delivery")
+            .field("event_id", &self.event_id)
+            .field("channel", &self.channel)
+            .field("kind", &self.kind)
+            .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
+            .field("attempt", &self.attempt)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Value for Delivery {
@@ -879,6 +892,24 @@ mod tests {
 
     fn rt<T: Value + PartialEq + std::fmt::Debug>(v: T) {
         assert_eq!(T::from_bytes(&v.to_bytes()), Ok(v));
+    }
+
+    #[test]
+    fn a_deliverys_debug_never_shows_the_secret() {
+        let d = Delivery {
+            event_id: "01J".into(),
+            channel: "phone".into(),
+            kind: "telegram".into(),
+            secret: Some("123456:SECRET-token".into()),
+            text: "hello".into(),
+            attempt: 2,
+            ..Delivery::default()
+        };
+        let s = format!("{d:?} {d:#?}");
+        assert!(!s.contains("SECRET"), "{s}");
+        assert!(s.contains("phone") && s.contains("<redacted>"), "{s}");
+        // The secret still crosses the wire.
+        rt(d);
     }
 
     #[test]

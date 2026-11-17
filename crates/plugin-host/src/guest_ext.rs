@@ -229,30 +229,44 @@ pub(crate) fn run_ext(
                 // a channel the plugin does not have open.
                 return Ok(());
             }
-            let has = inst.on_channel(e)?;
-            if let rr::ChannelEvent::Opened(o) = e {
-                let mut chans = lock(&shared.ext.channels);
-                if has && let Some(c) = chans.get_mut(&o.chan) {
-                    c.open = true;
-                    drop(chans);
-                    shared
-                        .env
-                        .push_remote(RemoteRequest::ChannelOpened { chan: o.chan });
-                } else {
-                    chans.remove(&o.chan);
-                    drop(chans);
-                    if !has {
+            // The channel is open before the plugin's `opened` handler
+            // runs, so `channels.send` works inside it; the other side
+            // learns it opened first, and that it closed if the plugin
+            // turns out not to take channels.
+            let opening = match e {
+                rr::ChannelEvent::Opened(o) => {
+                    let mut chans = lock(&shared.ext.channels);
+                    match chans.get_mut(&o.chan) {
+                        Some(c) => {
+                            c.open = true;
+                            drop(chans);
+                            shared
+                                .env
+                                .push_remote(RemoteRequest::ChannelOpened { chan: o.chan });
+                            Some((o.chan, true))
+                        }
+                        None => Some((o.chan, false)),
+                    }
+                }
+                _ => None,
+            };
+            let r = inst.on_channel(e);
+            if let Some((chan, known)) = opening {
+                let has = matches!(r, Ok(true));
+                if !(has && known) {
+                    lock(&shared.ext.channels).remove(&chan);
+                    if matches!(r, Ok(false)) {
                         shared.log.host(
                             "a channel was opened, but the plugin does not export channels-guest",
                         );
                     }
                     shared.env.push_remote(RemoteRequest::ChannelClosed {
-                        chan: o.chan,
+                        chan,
                         reason: ChannelEnd::Refused,
                     });
                 }
             }
-            Ok(())
+            r.map(|_| ())
         }
         Call::NotifyValidate {
             kind,

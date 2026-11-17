@@ -90,9 +90,82 @@ pub mod channels {
 /// and [`crate::Plugin::deliver`] for the kinds the manifest declares
 /// (`[[channel_kind]]`).
 pub mod notify {
-    pub use crate::bindings::exports::hermitty::plugin::notify_channel::{
-        Delivered, Delivery, DeliveryError,
-    };
+    use crate::bindings::exports::hermitty::plugin::notify_channel as wit;
+
+    pub use wit::{Delivered, DeliveryError};
+
+    /// One delivery of one event to one configured channel (the WIT
+    /// record `delivery`). Its `Debug` leaves the secret and the text out,
+    /// so logging a delivery never leaks the channel's token.
+    #[derive(Clone, PartialEq, Eq)]
+    pub struct Delivery {
+        /// The event's id (ULID): the same on every retry.
+        pub event_id: String,
+        /// The configured channel's name.
+        pub channel: String,
+        /// Its kind (one of the manifest's `[[channel_kind]]` ids).
+        pub kind: String,
+        /// `[notify.channel.options]` as a JSON object.
+        pub options_json: String,
+        /// The secret the channel names, resolved by the core; never log
+        /// it.
+        pub secret: Option<String>,
+        /// The rendered text (untrusted: never render it as markup).
+        pub text: String,
+        /// The spec 12.1 envelope as JSON.
+        pub envelope_json: String,
+        /// 1 for the first attempt.
+        pub attempt: u32,
+    }
+
+    impl core::fmt::Debug for Delivery {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.debug_struct("Delivery")
+                .field("event_id", &self.event_id)
+                .field("channel", &self.channel)
+                .field("kind", &self.kind)
+                .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
+                .field("attempt", &self.attempt)
+                .finish_non_exhaustive()
+        }
+    }
+
+    impl From<wit::Delivery> for Delivery {
+        fn from(d: wit::Delivery) -> Self {
+            Self {
+                event_id: d.event_id,
+                channel: d.channel,
+                kind: d.kind,
+                options_json: d.options_json,
+                secret: d.secret,
+                text: d.text,
+                envelope_json: d.envelope_json,
+                attempt: d.attempt,
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::Delivery;
+
+        #[test]
+        fn debug_never_shows_the_secret() {
+            let d = Delivery {
+                event_id: "01J".into(),
+                channel: "phone".into(),
+                kind: "ntfy".into(),
+                options_json: "{}".into(),
+                secret: Some("tk_SECRET_123".into()),
+                text: "body".into(),
+                envelope_json: "{}".into(),
+                attempt: 1,
+            };
+            let s = format!("{d:?} {d:#?}");
+            assert!(!s.contains("tk_SECRET_123"), "{s}");
+            assert!(s.contains("phone") && s.contains("<redacted>"), "{s}");
+        }
+    }
 
     impl DeliveryError {
         /// A failure the core retries with backoff.

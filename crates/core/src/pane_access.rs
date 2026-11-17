@@ -489,6 +489,14 @@ impl PaneAccess for PaneRegistry {
         // reports no process id, and none is made up here.
         self.handle(pane).and_then(|h| h.pid)
     }
+
+    fn writable(&self, pane: PaneId) -> bool {
+        let i = self.lock();
+        i.handles
+            .get(&pane)
+            .and_then(|(w, _)| i.sessions.get(w))
+            .is_none_or(|e| !e.read_only)
+    }
 }
 
 /// A recording sink that reports the recorded engine's size changes
