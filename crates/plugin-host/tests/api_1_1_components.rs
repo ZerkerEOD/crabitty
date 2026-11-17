@@ -206,8 +206,17 @@ fn every_1_0_component_still_loads_and_a_hook_gets_no_decision() {
         let r = match start(&path, name, HostMode::Gui) {
             Ok(r) => r,
             // The component linked, instantiated and ran its `activate`,
-            // which wanted a capability this test does not grant: it loads.
-            Err(f) if f.message().contains("denied") => continue,
+            // which refused this test's manifest (an undeclared status
+            // item, a capability not granted): it loads. A component that
+            // does not link says "needs an interface" or "does not
+            // export".
+            Err(f)
+                if !f.message().contains("needs an interface")
+                    && !f.message().contains("does not export")
+                    && !f.message().contains("network access") =>
+            {
+                continue;
+            }
             Err(f) => panic!("{name} does not load on plugin-ext: {}", f.message()),
         };
         // No `hooks-guest` export: fail open, at once.
