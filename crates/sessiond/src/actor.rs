@@ -2865,7 +2865,8 @@ pub fn daemon_ports(
     }
     let files = Arc::new(files);
     let sessiond_dir = dirs.state.join(crate::persist::SESSIOND_DIR);
-    let host = crate::events::host_ref(&sessiond_dir, None, &cfg.info.host_label, &sc.host_tags);
+    let host = crate::events::host_ref(&sessiond_dir, None, &cfg.info.host_label, &sc.host_tags)
+        .map_err(crate::DaemonError::Failed)?;
     let helper = o.helper.clone().or_else(|| {
         std::env::current_exe()
             .ok()

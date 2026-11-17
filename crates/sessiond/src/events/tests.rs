@@ -1737,12 +1737,41 @@ fn tail_filters_and_lines() {
 #[test]
 fn host_ref_from_key_or_persisted_id() {
     let dir = TempDir::new("host");
-    let h = host_ref(&dir.0, Some([0xab; 16]), "lbl", &["prod".into()]);
+    let h = host_ref(&dir.0, Some([0xab; 16]), "lbl", &["prod".into()]).unwrap();
     assert_eq!(h.id, "abababababababab");
     assert_eq!(h.label, "lbl");
-    let a = host_ref(&dir.0, None, "", &[]);
-    let b = host_ref(&dir.0, None, "", &[]);
+    let a = host_ref(&dir.0, None, "", &[]).unwrap();
+    let b = host_ref(&dir.0, None, "", &[]).unwrap();
     assert_eq!(a.id, b.id, "persisted");
     assert_eq!(a.id.len(), 16);
     assert!(!a.label.is_empty());
+}
+
+/// The host id file is read without following a link and only when it is
+/// ours and private; otherwise a fresh id replaces it (the link itself,
+/// never its target) (I2c review item).
+#[cfg(unix)]
+#[test]
+fn the_host_id_never_follows_a_link_or_trusts_a_loose_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = TempDir::new("hostlink");
+    let target = dir.0.join("elsewhere");
+    std::fs::write(&target, "0123456789abcdef").unwrap();
+    std::os::unix::fs::symlink(&target, dir.0.join("host-id")).unwrap();
+    let a = host_ref(&dir.0, None, "", &[]).unwrap();
+    assert_ne!(a.id, "0123456789abcdef", "an id read through a link");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "0123456789abcdef");
+    let m = std::fs::symlink_metadata(dir.0.join("host-id")).unwrap();
+    assert!(m.is_file(), "the link was replaced by a private file");
+    assert_eq!(m.permissions().mode() & 0o777, 0o600);
+    // A world-readable id is not trusted either.
+    std::fs::set_permissions(
+        dir.0.join("host-id"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    let b = host_ref(&dir.0, None, "", &[]).unwrap();
+    assert_ne!(a.id, b.id);
+    let c = host_ref(&dir.0, None, "", &[]).unwrap();
+    assert_eq!(b.id, c.id);
 }
