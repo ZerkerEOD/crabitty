@@ -83,6 +83,14 @@ jobs:
       - name: wasmtime, the conformance rig and TLS stay where they belong
         if: ${{ !cancelled() }}
         run: scripts/plugin-guards.sh
+      # Phase 6 (docs/specs/supporter-services.md 3.5, 9.4, 23.6): the same
+      # scripts as `just wording-guard` and `just limit-guard`.
+      - name: no supporter wording in the crates a phone build links
+        if: ${{ !cancelled() }}
+        run: scripts/wording-guard.sh
+      - name: no numeric value assigned to a named limit
+        if: ${{ !cancelled() }}
+        run: scripts/limit-literal-guard.sh
   windows:
     runs-on: windows-2022
     timeout-minutes: 90

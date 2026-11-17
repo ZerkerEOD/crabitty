@@ -73,6 +73,10 @@ plugin-template:
 # - The session executable (hermitty-session) links no gtk4, gio or wgpu.
 # - Only crypto, relay-client, sessiond and the session executable reach
 #   aws-lc-rs; no new crate reaches a TLS stack.
+# Phase 6 (docs/specs/supporter-services.md 3.5): the GUI may link the QR
+# encoder and no other Phase 6 crate; rustls is linked directly only by
+# session-tls and broker-client, with aws-lc-rs (no ring, tls12 or
+# logging); `session-tls/insecure-test-plaintext` is in no product graph.
 session-guards:
     scripts/session-guards.sh
 
@@ -81,7 +85,19 @@ session-guards:
 session-build:
     cargo build --release -p hermitty-session
 
-ci: fmt lint test fuzz-regressions deny brand-check plugin-guards session-guards
+# Phase 6 (docs/specs/supporter-services.md principle 8, 3.5): no
+# supporter, tier, price or purchase wording in a string literal of the
+# crates a phone build links. CI runs the same script.
+wording-guard:
+    scripts/wording-guard.sh
+
+# Phase 6 (spec principle 4, 9.4): no numeric value next to a named limit
+# outside tests and fixtures; values are data from the entitlement answer.
+# The services repository runs the same rule. CI runs the same script.
+limit-guard:
+    scripts/limit-literal-guard.sh
+
+ci: fmt lint test fuzz-regressions deny brand-check plugin-guards session-guards wording-guard limit-guard
 
 # Type-checks and lints the Windows build from Linux. Needs
 # `rustup target add x86_64-pc-windows-msvc`; nothing is linked, so no Windows
