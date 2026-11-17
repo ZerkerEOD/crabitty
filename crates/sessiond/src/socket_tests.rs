@@ -666,3 +666,36 @@ fn read_only_input_never_reaches_the_pane_over_the_socket() {
         .sum();
     assert_eq!(refused, 1);
 }
+
+/// Bytes that are not a hello, and a hello-sized frame of another kind:
+/// closed without a byte of reply (spec 6.3); the daemon serves on.
+#[test]
+fn garbage_before_the_hello_closes_silently_and_the_daemon_serves_on() {
+    let td = scripted(TestOptions::default());
+    for junk in [
+        &b"GET / HTTP/1.1\r\nHost: x\r\n\r\n"[..],
+        &[0xff; 64][..],
+        &b"HMTYBRG\0\x09\x01\x05bad"[..],
+    ] {
+        let mut t =
+            hermitty_session_transport::connect_local(&td.endpoint(), Autostart::Never).unwrap();
+        let mut w = t.split_writer().unwrap();
+        let _ = w.write_all(junk);
+        let _ = w.flush();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            let _ = tx.send(t.read(&mut buf).unwrap_or(0));
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(8)),
+            Ok(0),
+            "closed without a reply"
+        );
+    }
+    let mut c = Client::connect(&td, false, true);
+    c.control(ControlMsg::ListSessions { dormant: false });
+    c.expect("SessionList", |m| {
+        matches!(m, ControlMsg::SessionList { .. })
+    });
+}
