@@ -8,10 +8,11 @@
 //!
 //! **What moves on and what does not.** Only
 //! [`KeychainError::Unavailable`] passes a call to the next backend: no
-//! session bus, no Secret Service or a locked collection (the helper's
+//! session bus, no Secret Service or no default collection (the helper's
 //! status 2), a helper that cannot be started or does not answer, no
 //! usable `systemd-creds`. Every other error ends the call and is
-//! returned: a keyring that failed or whose prompt was dismissed, a
+//! returned: a locked keyring or one whose unlock prompt was dismissed
+//! ([`KeychainError::Locked`], the helper's status 4), a keyring that failed, a
 //! credential that does not decrypt (including one stored with
 //! `systemd-creds` while it is unusable), a malformed helper answer, a
 //! secrets directory or file that is not ours, is a symbolic link, is
@@ -23,15 +24,13 @@
 //! - `set` stores in the first backend that is available, then removes
 //!   the entry from the others (best effort), so no stale or plaintext
 //!   copy stays behind to shadow it.
-//! - `delete` and `purge` go to every backend (the helper format has no
-//!   purge, so purging leaves the Secret Service's entries; see
-//!   [`crate::tool`]).
+//! - `delete` and `purge` go to every backend.
 //!
-//! **Unverified / residual.** The helper reports a locked collection and
-//! a missing Secret Service with the same status, so a desktop daemon
-//! that starts before the keyring is unlocked uses the next backend for
-//! the secrets it creates then; once unlocked, a value stored earlier in
-//! the Secret Service is found first again.
+//! **Locked keyring.** A daemon that starts before the keyring is
+//! unlocked gets [`KeychainError::Locked`] for every call until it is
+//! unlocked; it never creates a secret (an identity key) in a weaker
+//! backend that a later unlock would then shadow. [`HeadlessChain::active`]
+//! names the Secret Service while it is locked.
 
 use std::path::Path;
 
@@ -195,14 +194,15 @@ impl HeadlessChain {
 
     /// The backend a new secret would be stored in now: the first whose
     /// probe passes (the helper's `probe`, the `systemd-creds` round
-    /// trip, the secrets directory check). An error other than
-    /// `Unavailable` is returned as it is (for the file store: the
-    /// directory is unsafe, and the daemon refuses to start).
+    /// trip, the secrets directory check), or that is locked (calls fail
+    /// until it is unlocked; the chain does not move on). Any other error
+    /// than `Unavailable` and `Locked` is returned as it is (for the file
+    /// store: the directory is unsafe, and the daemon refuses to start).
     pub fn active(&self) -> Result<Backend, KeychainError> {
         let mut why = Vec::new();
         for (kind, m) in &self.members {
             match m.probe() {
-                Ok(()) => return Ok(*kind),
+                Ok(()) | Err(KeychainError::Locked(_)) => return Ok(*kind),
                 Err(KeychainError::Unavailable(w)) => why.push(format!("{}: {w}", kind.name())),
                 Err(e) => return Err(e),
             }

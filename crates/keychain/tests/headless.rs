@@ -476,12 +476,23 @@ fn tool_backend_speaks_tool_wire() {
     assert!(argv.lines().all(|l| l == "secret"), "{argv}");
     assert!(!argv.contains("new value"));
     // Statuses.
-    answer(&fakes, SecretStatus::Unavailable, "collection locked");
+    answer(&fakes, SecretStatus::Unavailable, "no bus");
     assert_eq!(
         tool.get(S, "k"),
-        Err(KeychainError::Unavailable("collection locked".into()))
+        Err(KeychainError::Unavailable("no bus".into()))
     );
     assert!(matches!(tool.probe(), Err(KeychainError::Unavailable(_))));
+    answer(&fakes, SecretStatus::Locked, "collection locked");
+    assert_eq!(
+        tool.get(S, "k"),
+        Err(KeychainError::Locked("collection locked".into()))
+    );
+    assert!(matches!(tool.probe(), Err(KeychainError::Locked(_))));
+    answer(&fakes, SecretStatus::Locked, "");
+    assert!(matches!(
+        tool.set(S, "k", "v"),
+        Err(KeychainError::Locked(_))
+    ));
     answer(&fakes, SecretStatus::Failed, "D-Bus error");
     assert_eq!(
         tool.set(S, "k", "v"),
@@ -503,8 +514,17 @@ fn tool_backend_speaks_tool_wire() {
     failed(tool.get(S, "k"), "too large");
     std::fs::write(fakes.join("resp"), b"").unwrap();
     failed(tool.get(S, "k"), "malformed");
-    // No purge in the format.
-    assert!(matches!(tool.purge(S), Err(KeychainError::Unavailable(_))));
+    // Purge (op 5) answers the count in decimal.
+    answer(&fakes, SecretStatus::Ok, "3");
+    assert_eq!(tool.purge(S), Ok(3));
+    assert_eq!(
+        requests(&fakes).last(),
+        Some(&SecretRequest::Purge { service: S.into() })
+    );
+    answer(&fakes, SecretStatus::Ok, "three");
+    failed(tool.purge(S), "count");
+    answer(&fakes, SecretStatus::Locked, "");
+    assert!(matches!(tool.purge(S), Err(KeychainError::Locked(_))));
     // Caps are checked before anything runs.
     let before = requests(&fakes).len();
     assert!(matches!(
@@ -549,8 +569,8 @@ fn chain_order_and_fall_through() {
         [Backend::SecretService, Backend::SystemdCreds, Backend::File]
     );
 
-    // Secret Service locked, systemd too old: the file store, reported.
-    answer(&fakes, SecretStatus::Unavailable, "locked");
+    // No Secret Service, systemd too old: the file store, reported.
+    answer(&fakes, SecretStatus::Unavailable, "no secret service");
     assert_eq!(chain.active(), Ok(Backend::File));
     assert_eq!(
         chain.active().unwrap().warning(),
@@ -595,6 +615,29 @@ fn chain_order_and_fall_through() {
         Err(KeychainError::Failed(_))
     ));
     assert!(matches!(chain.active(), Err(KeychainError::Failed(_))));
+
+    // A locked keyring (I1 B2) is not passed over either: a daemon started
+    // before the unlock must not create a secret in a weaker backend that
+    // the keyring would shadow afterwards. `active` names the keyring.
+    answer(
+        &fakes,
+        SecretStatus::Locked,
+        "the default collection is locked",
+    );
+    assert_eq!(chain.active(), Ok(Backend::SecretService));
+    assert!(matches!(
+        chain.set(S, "identity", "v"),
+        Err(KeychainError::Locked(_))
+    ));
+    assert_eq!(FileStore::new(&state).get(S, "identity"), Ok(None));
+    assert!(matches!(
+        chain.get(S, "only-file"),
+        Err(KeychainError::Locked(_))
+    ));
+    assert!(matches!(
+        chain.get(S, "identity"),
+        Err(KeychainError::Locked(_))
+    ));
 
     // An unsafe secrets directory is an error, not a reason to move on.
     answer(&fakes, SecretStatus::Unavailable, "no bus");

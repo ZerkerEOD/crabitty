@@ -7,14 +7,19 @@
 //! its standard output. WP-TOOL serves it; this crate's `tool` backend
 //! (WP-CRYPTO) calls it.
 //!
-//! - Request: `b"HSS1"`, `op: u8` (1 get, 2 set, 3 delete, 4 probe),
-//!   `service: str` (at most 256 B), `name: str` (at most 256 B), and for
-//!   `set` only `value: str` (at most 64 KiB). `probe` carries empty
-//!   `service` and `name`.
+//! - Request: `b"HSS1"`, `op: u8` (1 get, 2 set, 3 delete, 4 probe,
+//!   5 purge), `service: str` (at most 256 B), `name: str` (at most 256 B),
+//!   and for `set` only `value: str` (at most 64 KiB). `probe` carries
+//!   empty `service` and `name`; `purge` an empty `name`.
 //! - Response: `b"HSR1"`, `status: u8` (0 ok, 1 not found, 2 unavailable:
-//!   no bus or the collection is locked, 3 failed), `value_or_message: str`
-//!   (at most 64 KiB; the value for a successful `get`, else a message or
-//!   empty).
+//!   no session bus, no Secret Service or no default collection, 3 failed,
+//!   4 locked: the keyring is there but locked, or its unlock prompt was
+//!   dismissed), `value_or_message: str` (at most 64 KiB; the value for a
+//!   successful `get`, the number of entries removed in decimal for a
+//!   successful `purge`, else a message or empty).
+//! - Only status 2 lets the headless chain move to a weaker backend; 4
+//!   ends the call (spec 18.3), so a daemon started before the keyring is
+//!   unlocked never creates a second identity elsewhere.
 //! - `str` is a `u32` little-endian length and that many UTF-8 bytes.
 //!   Lengths are checked against the cap before anything is allocated;
 //!   trailing bytes are refused.
@@ -56,6 +61,11 @@ pub enum SecretRequest {
     },
     /// Is the Secret Service reachable and unlocked?
     Probe,
+    /// Remove every secret of a service.
+    Purge {
+        /// Service.
+        service: String,
+    },
 }
 
 /// A response status.
@@ -65,10 +75,13 @@ pub enum SecretStatus {
     Ok = 0,
     /// No such secret.
     NotFound = 1,
-    /// No session bus, no Secret Service, or the collection is locked.
+    /// No session bus, no Secret Service, or no default collection.
     Unavailable = 2,
     /// Anything else.
     Failed = 3,
+    /// The keyring is there but locked (its default collection is locked,
+    /// or the unlock prompt was dismissed).
+    Locked = 4,
 }
 
 /// A response.
@@ -147,6 +160,11 @@ pub fn encode_request(r: &SecretRequest) -> Vec<u8> {
             put_str(&mut out, "");
             put_str(&mut out, "");
         }
+        SecretRequest::Purge { service } => {
+            out.push(5);
+            put_str(&mut out, service);
+            put_str(&mut out, "");
+        }
     }
     out
 }
@@ -173,6 +191,8 @@ pub fn decode_request(b: &[u8]) -> Result<SecretRequest, String> {
         3 => SecretRequest::Delete { service, name },
         4 if service.is_empty() && name.is_empty() => SecretRequest::Probe,
         4 => return Err("probe with a service or name".into()),
+        5 if name.is_empty() => SecretRequest::Purge { service },
+        5 => return Err("purge with a name".into()),
         _ => return Err("unknown operation".into()),
     };
     r.end()?;
@@ -199,6 +219,7 @@ pub fn decode_response(b: &[u8]) -> Result<SecretResponse, String> {
         1 => SecretStatus::NotFound,
         2 => SecretStatus::Unavailable,
         3 => SecretStatus::Failed,
+        4 => SecretStatus::Locked,
         _ => return Err("unknown status".into()),
     };
     let value_or_message = r.str(VALUE_MAX, "value")?;
@@ -237,9 +258,27 @@ mod tests {
                 name: "k".into(),
             },
             SecretRequest::Probe,
+            SecretRequest::Purge {
+                service: "svc".into(),
+            },
         ] {
             assert_eq!(decode_request(&encode_request(&req)).unwrap(), req);
         }
+        assert_eq!(
+            encode_request(&SecretRequest::Purge {
+                service: "s".into()
+            }),
+            [b'H', b'S', b'S', b'1', 5, 1, 0, 0, 0, b's', 0, 0, 0, 0]
+        );
+        let locked = SecretResponse {
+            status: SecretStatus::Locked,
+            value_or_message: String::new(),
+        };
+        assert_eq!(
+            encode_response(&locked),
+            [b'H', b'S', b'R', b'1', 4, 0, 0, 0, 0]
+        );
+        assert_eq!(decode_response(&encode_response(&locked)).unwrap(), locked);
         let resp = SecretResponse {
             status: SecretStatus::Unavailable,
             value_or_message: "locked".into(),
@@ -260,6 +299,13 @@ mod tests {
         let mut bad_op = encode_request(&SecretRequest::Probe);
         bad_op[4] = 9;
         assert!(decode_request(&bad_op).is_err());
+        // A purge names no entry.
+        let mut purge_name = encode_request(&SecretRequest::Delete {
+            service: "s".into(),
+            name: "n".into(),
+        });
+        purge_name[4] = 5;
+        assert!(decode_request(&purge_name).is_err());
         assert!(decode_request(b"HSS").is_err());
         assert!(decode_request(b"XXXX\x01").is_err());
         let mut not_utf8 = REQUEST_MAGIC.to_vec();

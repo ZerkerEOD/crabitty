@@ -179,6 +179,22 @@ fn secret_gets_sets_and_deletes_in_the_secret_service() {
     // Absent: not an error, as in the keychain.
     assert_eq!(secret(&d, a, &del("token")).status, SecretStatus::Ok);
     assert_eq!(fake.items().len(), 1);
+    // Purge removes every entry of the service and answers the count.
+    let purge = req(&SecretRequest::Purge {
+        service: SVC.into(),
+    });
+    let r = secret(&d, a, &purge);
+    assert_eq!(
+        (r.status, r.value_or_message.as_str()),
+        (SecretStatus::Ok, "1")
+    );
+    assert!(fake.items().is_empty());
+    let r = secret(&d, a, &purge);
+    assert_eq!(
+        (r.status, r.value_or_message.as_str()),
+        (SecretStatus::Ok, "0")
+    );
+    assert_eq!(secret(&d, a, &set).status, SecretStatus::Ok);
     // The secret travelled in a plain session on the private bus.
     assert!(fake.calls().iter().any(|c| c == "OpenSession plain"));
 
@@ -200,7 +216,7 @@ fn secret_gets_sets_and_deletes_in_the_secret_service() {
 }
 
 #[test]
-fn secret_reports_a_locked_keyring_and_a_missing_service_as_unavailable() {
+fn secret_reports_a_missing_service_as_unavailable_and_a_locked_keyring_as_locked() {
     let d = dir("secret-unavail");
     let Some(bus) = bus(&d) else { return };
     let a = Some(bus.address.as_str());
@@ -239,7 +255,7 @@ fn secret_reports_a_locked_keyring_and_a_missing_service_as_unavailable() {
     .unwrap();
     fake.dismiss_prompts.store(true, Ordering::SeqCst);
     let r = secret(&d, a, &get("k"));
-    assert_eq!(r.status, SecretStatus::Unavailable, "{r:?}");
+    assert_eq!(r.status, SecretStatus::Locked, "{r:?}");
     assert!(!r.value_or_message.contains("hidden"));
     // Unlocked through the keyring's prompt.
     fake.dismiss_prompts.store(false, Ordering::SeqCst);

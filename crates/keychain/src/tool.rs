@@ -6,13 +6,13 @@
 //! - The request goes on the helper's standard input and the answer comes
 //!   on its standard output (at most a response header and 64 KiB); the
 //!   value never appears on a command line. Standard error is ignored.
-//! - Status `unavailable` (no session bus, no Secret Service, a locked
+//! - Status `unavailable` (no session bus, no Secret Service, no default
 //!   collection), a tool that cannot be started, and a tool that does not
 //!   answer within [`TIMEOUT`] are [`KeychainError::Unavailable`], so the
-//!   headless chain moves on; a malformed answer or status `failed` is
-//!   [`KeychainError::Failed`], which the chain does not pass over.
-//! - The format has no `purge`; [`ToolStore::purge`] answers
-//!   `Unavailable` (the chain then purges the other backends only).
+//!   headless chain moves on. Status `locked` is [`KeychainError::Locked`]
+//!   and a malformed answer or status `failed` is [`KeychainError::Failed`];
+//!   the chain passes over neither.
+//! - `purge` is op 5; the answer carries the number removed in decimal.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -99,6 +99,13 @@ impl ToolStore {
                     resp.value_or_message
                 },
             )),
+            SecretStatus::Locked => {
+                Err(KeychainError::Locked(if resp.value_or_message.is_empty() {
+                    "unlock the keyring and try again".into()
+                } else {
+                    resp.value_or_message
+                }))
+            }
             SecretStatus::Failed => {
                 Err(KeychainError::Failed(if resp.value_or_message.is_empty() {
                     "the secret helper failed".into()
@@ -179,8 +186,21 @@ impl Keychain for ToolStore {
 
     fn purge(&self, service: &str) -> Result<usize, KeychainError> {
         check(service, None)?;
-        Err(KeychainError::Unavailable(
-            "the secret helper has no purge operation".into(),
-        ))
+        if service.len() > NAME_MAX {
+            return Err(KeychainError::Invalid(format!(
+                "services are at most {NAME_MAX} bytes"
+            )));
+        }
+        let r = self.call(&SecretRequest::Purge {
+            service: service.into(),
+        })?;
+        match r.status {
+            SecretStatus::Ok => r.value_or_message.parse().map_err(|_| {
+                KeychainError::Failed("the secret helper's purge count is malformed".into())
+            }),
+            _ => Err(KeychainError::Failed(
+                "the secret helper did not purge".into(),
+            )),
+        }
     }
 }
