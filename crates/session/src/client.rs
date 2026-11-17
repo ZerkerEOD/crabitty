@@ -19,7 +19,6 @@
 //! link the protocol crates.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
@@ -237,7 +236,7 @@ fn new_cwd(n: &hermitty_core::launch::NewSession) -> Result<Option<String>, Stri
 /// cannot be opened): `ssh` runs in batch mode.
 fn ssh_askpass(
     broker: &hermitty_tui::app::prompt::PromptBroker,
-) -> Option<(Arc<dyn hermitty_session_transport::AskpassEnv>, PathBuf)> {
+) -> Option<crate::askpass::SshAskpass> {
     let runtime = hermitty_config::dirs::AppDirs::from_env()?.runtime?;
     let helper = std::env::current_exe().ok()?;
     crate::askpass::start(broker, &runtime, helper).ok()
@@ -251,12 +250,19 @@ fn attach(
     broker: &hermitty_tui::app::prompt::PromptBroker,
     waker: Arc<dyn Waker>,
 ) -> Result<Box<dyn ClientLink>, (u8, String)> {
-    use hermitty_session_client::{AttachKind, AttachRequest, Connection, HelloOptions};
+    use hermitty_session_client::{AttachKind, AttachRequest, Connection, HelloOptions, Timing};
     use hermitty_session_transport as tr;
     let fail = |e: &ClientError| (exit_for(e), message_for(e));
     let host = cmd.host();
     let host_cfg = host.and_then(|h| cfg.session.host.get(h));
-    let (transport, endpoint, dialer) = match host {
+    let hello = HelloOptions {
+        client_kind: ClientKind::Tui,
+        features: hermitty_session_proto::features::OFFERED,
+        max_frame: hermitty_session_proto::DEFAULT_MAX_FRAME,
+        app_version: env!("CARGO_PKG_VERSION").into(),
+        resume: false,
+    };
+    let (mut conn, endpoint) = match host {
         None => {
             let dirs = hermitty_config::dirs::AppDirs::from_env().ok_or((
                 exit_code::FAILURE,
@@ -272,42 +278,27 @@ fn attach(
                 },
             )
             .map_err(|e| fail(&ClientError::Transport(e)))?;
-            (t, Some(e.path), None)
+            (
+                Connection::open(t, hello).map_err(|e| fail(&e))?,
+                Some(e.path),
+            )
         }
         Some(alias) => {
             // With an askpass `ssh` runs without batch mode; the endpoint
             // lives in the dialer, so it outlives this connect and serves
-            // every reconnect's prompts too.
-            let (askpass, tool) = ssh_askpass(broker).unzip();
-            let dialer = crate::askpass::SshDialer {
-                target: tr::SshTarget {
-                    alias: alias.to_owned(),
-                    remote_command: host_cfg.and_then(|h| h.remote_command.clone()),
-                    askpass,
-                    tool: tool.unwrap_or_default(),
-                    extra: Vec::new(),
-                },
-                options: tr::SshOptions::default(),
-            };
-            let t = hermitty_session_client::Dialer::dial(&dialer)
-                .map_err(|e| fail(&ClientError::Transport(e)))?;
-            (t, None, Some(Arc::new(dialer)))
+            // every reconnect's prompts too, and the hello timer waits
+            // while the user answers.
+            let dialer = crate::askpass::SshDialer::new(
+                alias.to_owned(),
+                host_cfg.and_then(|h| h.remote_command.clone()),
+                ssh_askpass(broker),
+                tr::SshOptions::default(),
+            );
+            let conn = Connection::dial(Arc::new(dialer), hello, Timing::default())
+                .map_err(|e| fail(&e))?;
+            (conn, None)
         }
     };
-    let mut conn = Connection::open(
-        transport,
-        HelloOptions {
-            client_kind: ClientKind::Tui,
-            features: hermitty_session_proto::features::OFFERED,
-            max_frame: hermitty_session_proto::DEFAULT_MAX_FRAME,
-            app_version: env!("CARGO_PKG_VERSION").into(),
-            resume: false,
-        },
-    )
-    .map_err(|e| fail(&e))?;
-    if let Some(d) = dialer {
-        conn.set_dialer(d);
-    }
     // Spec 8.2 and 8.3: the target resolves (exit 3 when it does not), and
     // inside a session pane attaching to the same session is refused and
     // to another one warned about.

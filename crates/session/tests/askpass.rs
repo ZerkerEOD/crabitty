@@ -27,7 +27,7 @@ use hermitty_core::session::{
     ConnectionState, IntentId, Presence, Role, SessionInfoView, ViewMode,
 };
 use hermitty_session_client::Dialer as _;
-use hermitty_session_transport::{SshOptions, SshTarget, Transport};
+use hermitty_session_transport::{SshOptions, Transport};
 use hermitty_tui::app::link::{Answer, ClientLink, Cmd, Update};
 use hermitty_tui::app::run::{Connect, Io, run_on};
 use hermitty_tui::app::term::Restorer;
@@ -213,21 +213,21 @@ impl Client {
         let out = Sink::default();
         let (dialed_tx, dialed) = mpsc::channel();
         let connect: Connect = Box::new(move |broker, _waker| {
-            let (env, tool) = askpass::start(&broker, &runtime, PathBuf::from(HELPER))
+            let a = askpass::start(&broker, &runtime, PathBuf::from(HELPER))
                 .map_err(|e| e.to_string())?;
-            let dialer = Arc::new(askpass::SshDialer {
-                target: SshTarget {
-                    alias: "box".into(),
-                    remote_command: None,
-                    askpass: Some(env),
-                    tool,
-                    extra: Vec::new(),
-                },
-                options: SshOptions {
+            let dialer = Arc::new(askpass::SshDialer::new(
+                "box".into(),
+                None,
+                Some(a),
+                SshOptions {
                     program: Some(ssh),
                     config_file: None,
                 },
-            });
+            ));
+            // The connect's hello waits for the prompt (spec 6.3, 7.2).
+            if !dialer.awaiting_user() {
+                return Err("the hello timer was not held after a prompt".into());
+            }
             let mut t = dialer.dial().map_err(|e| e.to_string())?;
             ready(t.as_mut())?;
             let _ = dialed_tx.send((dialer, t));
@@ -303,7 +303,8 @@ fn contains(hay: &[u8], needle: &str) -> bool {
 }
 
 fn position(hay: &[u8], needle: &str) -> Option<usize> {
-    hay.windows(needle.len()).position(|w| w == needle.as_bytes())
+    hay.windows(needle.len())
+        .position(|w| w == needle.as_bytes())
 }
 
 // ---------------------------------------------------------------- tests
@@ -326,12 +327,17 @@ fn passphrase_prompts_before_and_during_the_screen_never_leak_the_secret() {
 
     // (a) The initial connect asks on the primary screen.
     c.wait_screen("the first prompt", "ssh: Enter passphrase for key '/x':");
-    assert!(!contains(&c.output(), "\x1b[?1049h"), "not yet on the screen");
+    assert!(
+        !contains(&c.output(), "\x1b[?1049h"),
+        "not yet on the screen"
+    );
     c.type_keys(first.as_bytes());
     std::thread::sleep(Duration::from_millis(100));
     c.type_keys(b"\r");
     let (dialer, t1) = dialed.recv_timeout(WAIT).expect("connected");
-    wait("the alternate screen", || contains(&c.output(), "\x1b[?1049h"));
+    wait("the alternate screen", || {
+        contains(&c.output(), "\x1b[?1049h")
+    });
     let out = c.output();
     let asked = position(&out, "Enter passphrase").unwrap();
     assert!(asked < position(&out, "\x1b[?1049h").unwrap());
@@ -348,7 +354,12 @@ fn passphrase_prompts_before_and_during_the_screen_never_leak_the_secret() {
             let _ = tx.send(r);
         });
     }
-    c.wait_screen("the reconnect's prompt", "ssh: Enter passphrase for key '/x':");
+    c.wait_screen(
+        "the reconnect's prompt",
+        "ssh: Enter passphrase for key '/x':",
+    );
+    // The reconnect's hello timer is held while the user answers.
+    assert!(dialer.awaiting_user());
     c.type_keys(second.as_bytes());
     std::thread::sleep(Duration::from_millis(100));
     c.type_keys(b"\r");
@@ -396,8 +407,14 @@ fn a_host_key_question_is_shown_and_never_answered_by_the_client() {
     let (mut c, dialed) = Client::start(s.0.join("run"), ssh);
     c.wait_screen("the host-key question", "(yes/no/[fingerprint])?");
     let screen = c.screen();
-    assert!(screen.contains("The authenticity of host 'box (192.0.2.7)'"), "{screen}");
-    assert!(screen.contains("SHA256:abcdefghijklmnopqrstuvwxyz"), "{screen}");
+    assert!(
+        screen.contains("The authenticity of host 'box (192.0.2.7)'"),
+        "{screen}"
+    );
+    assert!(
+        screen.contains("SHA256:abcdefghijklmnopqrstuvwxyz"),
+        "{screen}"
+    );
     // Nothing answers on the user's behalf.
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(s.read("result"), "", "answered without the user");
@@ -443,10 +460,19 @@ fn the_helper_fails_closed() {
     assert!(o.stdout.is_empty());
     let missing = s.0.join("nothing-here").display().to_string();
     for env in [
-        vec![(sock_var.as_str(), missing.as_str()), (token_var.as_str(), good_token.as_str())],
-        vec![(sock_var.as_str(), ""), (token_var.as_str(), good_token.as_str())],
+        vec![
+            (sock_var.as_str(), missing.as_str()),
+            (token_var.as_str(), good_token.as_str()),
+        ],
+        vec![
+            (sock_var.as_str(), ""),
+            (token_var.as_str(), good_token.as_str()),
+        ],
         vec![(sock_var.as_str(), missing.as_str())],
-        vec![(sock_var.as_str(), missing.as_str()), (token_var.as_str(), "zz")],
+        vec![
+            (sock_var.as_str(), missing.as_str()),
+            (token_var.as_str(), "zz"),
+        ],
     ] {
         let o = run(&env);
         assert_eq!(o.status.code(), Some(1), "{env:?}");
@@ -466,7 +492,10 @@ fn the_helper_fails_closed() {
     let mut wrong = token.into_bytes();
     wrong[0] = if wrong[0] == b'0' { b'1' } else { b'0' };
     let wrong = String::from_utf8(wrong).unwrap();
-    let o = run(&[(sock_var.as_str(), sock.as_str()), (token_var.as_str(), wrong.as_str())]);
+    let o = run(&[
+        (sock_var.as_str(), sock.as_str()),
+        (token_var.as_str(), wrong.as_str()),
+    ]);
     assert_eq!(o.status.code(), Some(1));
     assert!(o.stdout.is_empty());
     assert_eq!(*ui.0.lock().unwrap(), 0);

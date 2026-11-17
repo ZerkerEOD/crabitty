@@ -6,7 +6,9 @@
 //!   prompts go to the client's prompt broker
 //!   (`hermitty_tui::app::prompt`): before the alternate screen on the
 //!   plain terminal, during it in the status line. It lives as long as the
-//!   attachment's [`SshDialer`], so every reconnect can ask again.
+//!   attachment's [`SshDialer`], so every reconnect can ask again, and
+//!   while a prompt is open (and for [`AFTER_ANSWER`] after it closed) the
+//!   dialer holds the hello timer (spec 6.3) of the connect or reconnect.
 //! - The helper ([`requested`], [`helper_main`]): `ssh` runs
 //!   `SSH_ASKPASS=<this executable>` with the prompt as the only argument;
 //!   the endpoint's variables in the environment select this mode. The
@@ -24,7 +26,9 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use hermitty_session_transport::askpass::{self as ap, AskKind, AskRequest, AskpassServer};
 use hermitty_session_transport::{
@@ -39,52 +43,132 @@ pub const MAX_PROMPTS: usize = 4096;
 /// The subcommands of the session executable, never read as a prompt.
 const SUBCOMMANDS: &[&str] = &["daemon", "stdio", "client", "ctl", "--version"];
 
+/// How long after a prompt closed the hello timer is still held: `ssh`
+/// finishes authenticating and the remote bridge starts (spec 6.3's hello
+/// timeout).
+pub const AFTER_ANSWER: Duration = Duration::from_secs(5);
+
+/// Whether one of an endpoint's prompts is open, and when the last closed.
+#[derive(Debug, Default)]
+pub struct Prompts {
+    open: AtomicUsize,
+    closed: Mutex<Option<Instant>>,
+}
+
+impl Prompts {
+    /// A prompt is open, or one closed less than [`AFTER_ANSWER`] ago.
+    pub fn awaiting(&self) -> bool {
+        self.open.load(Ordering::SeqCst) > 0
+            || self
+                .closed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some_and(|t| t.elapsed() < AFTER_ANSWER)
+    }
+}
+
 /// Shows `ssh`'s prompts through the client's broker.
-struct BrokerUi(PromptBroker);
+struct BrokerUi {
+    broker: PromptBroker,
+    prompts: Arc<Prompts>,
+}
 
 impl ap::AskpassUi for BrokerUi {
     fn ask(&self, r: &AskRequest) -> Option<String> {
-        self.0.ask(prompt::AskRequest {
+        self.prompts.open.fetch_add(1, Ordering::SeqCst);
+        let answer = self.broker.ask(prompt::AskRequest {
             text: r.text.clone(),
             kind: match r.kind {
                 AskKind::Text => prompt::AskKind::Text,
                 AskKind::Confirm => prompt::AskKind::Confirm,
                 AskKind::Notice => prompt::AskKind::Notice,
             },
-        })
+        });
+        *self
+            .prompts
+            .closed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
+        self.prompts.open.fetch_sub(1, Ordering::SeqCst);
+        answer
     }
 }
 
+/// An attachment's askpass: the endpoint (as `ssh`'s environment), the
+/// helper `ssh` runs, and the endpoint's prompt state.
+pub struct SshAskpass {
+    /// [`SshTarget::askpass`].
+    pub env: Arc<dyn AskpassEnv>,
+    /// [`SshTarget::tool`]: the helper's absolute path.
+    pub tool: PathBuf,
+    /// Whether a prompt is open.
+    pub prompts: Arc<Prompts>,
+}
+
 /// Starts an attachment's askpass endpoint under `runtime_dir`, asking
-/// through `broker`; `helper` (absolute) is what `ssh` runs. Returns the
-/// [`SshTarget`]'s `askpass` and `tool`.
+/// through `broker`; `helper` (absolute) is what `ssh` runs.
 ///
 /// # Errors
-/// The endpoint cannot be opened (always on Windows).
+/// The endpoint cannot be opened (always on Windows), or `helper` is not
+/// absolute.
 pub fn start(
     broker: &PromptBroker,
     runtime_dir: &Path,
     helper: PathBuf,
-) -> std::io::Result<(Arc<dyn AskpassEnv>, PathBuf)> {
+) -> std::io::Result<SshAskpass> {
     if !helper.is_absolute() {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
+    let prompts = Arc::new(Prompts::default());
     let server = AskpassServer::start_with_limit(
         runtime_dir,
         "ssh",
-        Arc::new(BrokerUi(broker.clone())),
+        Arc::new(BrokerUi {
+            broker: broker.clone(),
+            prompts: prompts.clone(),
+        }),
         MAX_PROMPTS,
     )?;
-    Ok((Arc::new(server), helper))
+    Ok(SshAskpass {
+        env: Arc::new(server),
+        tool: helper,
+        prompts,
+    })
 }
 
 /// Opens `ssh` transports to one host, for the first connect and for
-/// every reconnect (spec 6.11); it keeps the askpass endpoint alive.
+/// every reconnect (spec 6.11); it keeps the askpass endpoint alive and
+/// holds the hello timer while one of its prompts is open.
 pub struct SshDialer {
-    /// The destination (with its askpass, if any).
-    pub target: SshTarget,
-    /// The `ssh` program and configuration file.
-    pub options: SshOptions,
+    target: SshTarget,
+    options: SshOptions,
+    prompts: Option<Arc<Prompts>>,
+}
+
+impl SshDialer {
+    /// A dialer for `alias`; without `askpass`, `ssh` runs in batch mode.
+    pub fn new(
+        alias: String,
+        remote_command: Option<String>,
+        askpass: Option<SshAskpass>,
+        options: SshOptions,
+    ) -> Self {
+        let (env, tool, prompts) = match askpass {
+            Some(a) => (Some(a.env), a.tool, Some(a.prompts)),
+            None => (None, PathBuf::new(), None),
+        };
+        Self {
+            target: SshTarget {
+                alias,
+                remote_command,
+                askpass: env,
+                tool,
+                extra: Vec::new(),
+            },
+            options,
+            prompts,
+        }
+    }
 }
 
 impl hermitty_session_client::Dialer for SshDialer {
@@ -94,6 +178,10 @@ impl hermitty_session_client::Dialer for SshDialer {
 
     fn alias(&self) -> Option<String> {
         Some(self.target.alias.clone())
+    }
+
+    fn awaiting_user(&self) -> bool {
+        self.prompts.as_ref().is_some_and(|p| p.awaiting())
     }
 }
 
