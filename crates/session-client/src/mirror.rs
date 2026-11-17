@@ -1062,6 +1062,15 @@ mod tests {
     }
 
     #[test]
+    fn mirrors_move_between_threads() {
+        fn send<T: Send>() {}
+        send::<Mirror>();
+        send::<crate::blobs::BlobFetcher>();
+        fn shared<T: Send + Sync>() {}
+        shared::<crate::blobs::BlobCache>();
+    }
+
+    #[test]
     fn records_replay_and_acks_fall_due() {
         let mut d = daemon();
         d.advance(b"hello\r\n");
