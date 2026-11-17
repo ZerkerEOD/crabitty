@@ -13,6 +13,11 @@
 //!
 //! Geometry is in session cells (spec 5.3): [`CELL_PARAMS`] (one-cell
 //! dividers, cells of 1 × 1, [`MIN_CELLS`]) over `[0, 0, cols, rows]`.
+//! An owner that lays out in other units (a local window, in pixels)
+//! applies intents with [`SessionLayout::apply_in`] and its own bounds and
+//! [`LayoutParams`]; only the decisions that depend on geometry (minimum
+//! sizes of splits, the neighbour of a focus move, divider positions) use
+//! them. Pane sizes in effects stay in the context's cells.
 //!
 //! # The tree
 //!
@@ -553,6 +558,9 @@ pub struct SessionLayout {
     jobs: BTreeMap<PaneId, PaneJobs>,
     /// The last Ctrl+Z park: (parked, replacement).
     undo: Option<(PaneId, PaneId)>,
+    /// The owner's answer to "is this pane an idle shell" for the next
+    /// intent only ([`set_restore_idle`](Self::set_restore_idle)).
+    restore_idle: Option<(PaneId, bool)>,
     rules: LayoutRules,
 }
 
@@ -580,6 +588,36 @@ impl SessionLayout {
             panes,
             jobs: BTreeMap::new(),
             undo: None,
+            restore_idle: None,
+            rules: LayoutRules::default(),
+        }
+    }
+
+    /// A layout of one tab `tab` named `name` holding `tree` as it is
+    /// (ratios, focus, history and zoom kept): a tab moved in from another
+    /// window. Every pane gets an empty record; the name is sanitised as
+    /// `RenameTab` does. A tree beyond the rules' limits is taken as is and
+    /// fails [`check`](Self::check); the owner decides what to do then.
+    #[must_use]
+    pub fn from_tab(tab: TabId, name: Option<String>, tree: SplitTree) -> Self {
+        let panes = tree
+            .panes()
+            .into_iter()
+            .map(|p| (p, PaneRecord::default()))
+            .collect();
+        let mut t = LayoutTab::new(tab, tree);
+        t.name = name
+            .as_deref()
+            .map(|n| text::sanitize(n, text::TITLE_MAX))
+            .filter(|n| !n.is_empty());
+        Self {
+            tabs: vec![t],
+            active: 0,
+            tray: Vec::new(),
+            panes,
+            jobs: BTreeMap::new(),
+            undo: None,
+            restore_idle: None,
             rules: LayoutRules::default(),
         }
     }
@@ -1006,13 +1044,39 @@ impl SessionLayout {
     /// they are validated here and answered with no effects, and the owner
     /// applies them.
     pub fn apply(&mut self, i: &Intent, ctx: &IntentCtx<'_>) -> Result<Vec<Effect>, IntentError> {
+        self.apply_in(i, ctx, ctx.bounds(), &CELL_PARAMS)
+    }
+
+    /// [`apply`](Self::apply) in the owner's geometry: `bounds` and
+    /// `params` (pixels for a local window, the session's cells for the
+    /// daemon) decide `FocusDirection`, `ResizePane` (one cell of
+    /// `params.cell`), `DragDivider` (`pos` in the units of `bounds`) and
+    /// the minimum size of `Split` and of `RestoreParked { how: Split }`.
+    /// Spawn and resize sizes in the effects stay in `ctx`'s cells.
+    ///
+    /// An idleness answer set with
+    /// [`set_restore_idle`](Self::set_restore_idle) is used by this call
+    /// and then forgotten, whatever the outcome.
+    pub fn apply_in(
+        &mut self,
+        i: &Intent,
+        ctx: &IntentCtx<'_>,
+        bounds: Rect,
+        params: &LayoutParams,
+    ) -> Result<Vec<Effect>, IntentError> {
+        let idle = self.restore_idle.take();
         if self.tabs.is_empty() {
             return Err(refused("the session has ended"));
         }
         let sizes = self.pane_sizes(ctx.cols, ctx.rows);
         let focus = self.focused_pane();
         let mut fx = Vec::new();
-        self.apply_inner(i, ctx, &mut fx)?;
+        let geo = Geo {
+            bounds,
+            params,
+            idle,
+        };
+        self.apply_inner(i, ctx, geo, &mut fx)?;
         debug_assert_eq!(self.check(), Ok(()));
         Ok(self.finish(fx, &sizes, focus, ctx))
     }
@@ -1057,6 +1121,7 @@ impl SessionLayout {
         &mut self,
         i: &Intent,
         ctx: &IntentCtx<'_>,
+        geo: Geo<'_>,
         fx: &mut Vec<Effect>,
     ) -> Result<(), IntentError> {
         match i {
@@ -1104,7 +1169,7 @@ impl SessionLayout {
                 self.new_tab(launch, Some(src), ctx, fx)
             }
             Intent::Split { pane, axis, launch } => {
-                self.split(core_pane(*pane), core_axis(*axis), launch, ctx, fx)
+                self.split(core_pane(*pane), core_axis(*axis), launch, ctx, geo, fx)
             }
             Intent::ClosePane { pane, confirmed } => {
                 let p = core_pane(*pane);
@@ -1124,7 +1189,7 @@ impl SessionLayout {
             }
             Intent::FocusDirection { dir } => {
                 let t = &mut self.tabs[self.active].tree;
-                let layout = t.layout_all(ctx.bounds(), &CELL_PARAMS);
+                let layout = t.layout_all(geo.bounds, geo.params);
                 let _ = t.focus_direction(core_dir(*dir), &layout);
                 Ok(())
             }
@@ -1133,12 +1198,10 @@ impl SessionLayout {
                 Ok(())
             }
             Intent::ResizePane { dir } => {
-                let _ = self.tabs[self.active].tree.resize(
-                    core_dir(*dir),
-                    1,
-                    ctx.bounds(),
-                    &CELL_PARAMS,
-                );
+                let _ =
+                    self.tabs[self.active]
+                        .tree
+                        .resize(core_dir(*dir), 1, geo.bounds, geo.params);
                 Ok(())
             }
             Intent::DragDivider { tab, path, pos } => {
@@ -1149,12 +1212,10 @@ impl SessionLayout {
                 {
                     return Err(IntentError::Stale);
                 }
-                let _ = self.tabs[i].tree.drag_divider(
-                    &path,
-                    u32::from(*pos),
-                    ctx.bounds(),
-                    &CELL_PARAMS,
-                );
+                let _ =
+                    self.tabs[i]
+                        .tree
+                        .drag_divider(&path, u32::from(*pos), geo.bounds, geo.params);
                 Ok(())
             }
             Intent::Equalize { tab } => {
@@ -1168,7 +1229,7 @@ impl SessionLayout {
                 Ok(())
             }
             Intent::Park { pane, reason } => self.park(core_pane(*pane), *reason, ctx, fx),
-            Intent::RestoreParked { selector, how } => self.restore(*selector, *how, ctx, fx),
+            Intent::RestoreParked { selector, how } => self.restore(*selector, *how, ctx, geo, fx),
             Intent::DismissParked { pane } => {
                 let p = core_pane(*pane);
                 match self.locate(p) {
@@ -1408,13 +1469,14 @@ impl SessionLayout {
         axis: Axis,
         launch: &Launch,
         ctx: &IntentCtx<'_>,
+        geo: Geo<'_>,
         fx: &mut Vec<Effect>,
     ) -> Result<(), IntentError> {
         let i = self.in_tab(at, "this pane is parked: restore it first")?;
         self.room_for(0, 1)?;
         let new = PaneId::next();
         let mut probe = self.tabs[i].tree.clone();
-        match probe.split(at, axis, new, ctx.bounds(), &CELL_PARAMS) {
+        match probe.split(at, axis, new, geo.bounds, geo.params) {
             Ok(()) => {}
             Err(TreeError::TooSmall) => return Err(refused(TreeError::TooSmall.to_string())),
             Err(_) => return Err(refused("this pane cannot split")),
@@ -1684,14 +1746,52 @@ impl SessionLayout {
     }
 
     /// An idle shell (background-tasks 5): its shell reports a prompt, no
-    /// program runs in it, it has no live jobs.
-    fn idle_shell(&self, p: PaneId, ctx: &IntentCtx<'_>) -> bool {
-        !ctx.exited(p)
-            && (ctx.program_running)(p) != Some(true)
-            && self
+    /// program runs in it, it has no live jobs. The prompt-and-jobs part is
+    /// the owner's answer when it gave one for `p` (`owner`), else the
+    /// layout's jobs table; an ended pane or one running a program is never
+    /// idle.
+    fn idle_shell(&self, p: PaneId, ctx: &IntentCtx<'_>, owner: Option<(PaneId, bool)>) -> bool {
+        let shell_idle = match owner {
+            Some((q, idle)) if q == p => idle,
+            _ => self
                 .jobs
                 .get(&p)
-                .is_some_and(|j| j.token.is_some() && j.at_prompt && j.live().next().is_none())
+                .is_some_and(|j| j.token.is_some() && j.at_prompt && j.live().next().is_none()),
+        };
+        !ctx.exited(p) && (ctx.program_running)(p) != Some(true) && shell_idle
+    }
+
+    /// Tells the next intent whether `pane` is an idle shell (prompt
+    /// reported, no live jobs; background-tasks 5), for owners that keep
+    /// those facts outside the layout's jobs tables (a local window keeps
+    /// them in its pane state). Restoring in place over `pane`
+    /// (`RestoreParked { how: Replace }`) then closes it when `idle` and
+    /// `restore_close_idle` hold, and swaps otherwise. The answer is used by
+    /// the next [`apply`](Self::apply) or [`apply_in`](Self::apply_in) only
+    /// and then forgotten, so a stale fact never closes a pane later. An
+    /// ended pane or one where `program_running` is true is never idle,
+    /// whatever the answer.
+    pub fn set_restore_idle(&mut self, pane: PaneId, idle: bool) {
+        self.restore_idle = Some((pane, idle));
+    }
+
+    /// The last Ctrl+Z park that `UndoPark` can still undo: (parked pane,
+    /// its replacement).
+    #[must_use]
+    pub fn undo_slot(&self) -> Option<(PaneId, PaneId)> {
+        self.undo
+    }
+
+    /// Clears one parked task's unseen marker (a desktop notification about
+    /// it was clicked; background-tasks 4.3). Returns whether it changed.
+    pub fn mark_card_seen(&mut self, pane: PaneId) -> bool {
+        match self.tray.iter_mut().find(|c| c.pane == pane) {
+            Some(c) if c.unseen => {
+                c.unseen = false;
+                true
+            }
+            _ => false,
+        }
     }
 
     fn restore(
@@ -1699,19 +1799,20 @@ impl SessionLayout {
         sel: TaskSelector,
         how: RestoreHow,
         ctx: &IntentCtx<'_>,
+        geo: Geo<'_>,
         fx: &mut Vec<Effect>,
     ) -> Result<(), IntentError> {
         let parked = self.resolve(sel)?;
         match how {
             RestoreHow::Replace => {
                 let place = self.tabs[self.active].tree.focused();
-                let close = self.rules.restore_close_idle && self.idle_shell(place, ctx);
+                let close = self.rules.restore_close_idle && self.idle_shell(place, ctx, geo.idle);
                 self.swap_in(parked, place, close, ctx, fx);
             }
             RestoreHow::Split => {
                 let at = self.tabs[self.active].tree.focused();
                 let mut probe = self.tabs[self.active].tree.clone();
-                match probe.split(at, Axis::Horizontal, parked, ctx.bounds(), &CELL_PARAMS) {
+                match probe.split(at, Axis::Horizontal, parked, geo.bounds, geo.params) {
                     Ok(()) => {}
                     Err(TreeError::TooSmall) => {
                         return Err(refused(TreeError::TooSmall.to_string()));
@@ -1902,11 +2003,20 @@ impl SessionLayout {
             panes,
             jobs: BTreeMap::new(),
             undo: None,
+            restore_idle: None,
             rules: LayoutRules::default(),
         };
         s.check().map_err(|_| bad("inconsistent layout"))?;
         Ok(s)
     }
+}
+
+/// The owner's geometry and idleness answer for one intent.
+#[derive(Clone, Copy)]
+struct Geo<'a> {
+    bounds: Rect,
+    params: &'a LayoutParams,
+    idle: Option<(PaneId, bool)>,
 }
 
 fn cell_bounds(cols: u16, rows: u16) -> Rect {
@@ -4283,5 +4393,270 @@ mod tests {
                 }
             }
         }
+    }
+
+    // ------------------------------------------------- owner geometry
+
+    /// A local window's pixel geometry: 9 × 18 cells, a 1 px divider.
+    const PX: LayoutParams = LayoutParams {
+        divider: 1,
+        cell: (9, 18),
+        min_cells: MIN_CELLS,
+    };
+    const PX_BOUNDS: Rect = [0, 0, 800, 600];
+
+    fn restore_last(how: RestoreHow) -> Intent {
+        Intent::RestoreParked {
+            selector: TaskSelector::Last,
+            how,
+        }
+    }
+
+    #[test]
+    fn apply_in_decides_geometry_in_the_owners_units() {
+        let (mut l, p1) = session(80, 24);
+        let tab = l.active_tab().unwrap();
+        let c = ctx(80, 24);
+        let fx = l
+            .apply_in(
+                &Intent::Split {
+                    pane: wp(p1),
+                    axis: pi::Axis::Horizontal,
+                    launch: Launch::default(),
+                },
+                &c,
+                PX_BOUNDS,
+                &PX,
+            )
+            .unwrap();
+        let p2 = spawned(&fx);
+        let mut local = SplitTree::single(p1);
+        local
+            .split(p1, Axis::Horizontal, p2, PX_BOUNDS, &PX)
+            .unwrap();
+        assert_eq!(l.tabs()[0].tree(), &local);
+        // A drag to pixel 200 is the same drag on the bare tree in pixels
+        // (in cells, 200 would be past the right edge of an 80-column
+        // session).
+        l.apply_in(
+            &Intent::DragDivider {
+                tab: wt(tab),
+                path: vec![],
+                pos: 200,
+            },
+            &c,
+            PX_BOUNDS,
+            &PX,
+        )
+        .unwrap();
+        local
+            .drag_divider(&SplitPath(vec![]), 200, PX_BOUNDS, &PX)
+            .unwrap();
+        assert_eq!(l.tabs()[0].tree(), &local);
+        let mut cells = l.clone();
+        cells
+            .apply(
+                &Intent::DragDivider {
+                    tab: wt(tab),
+                    path: vec![],
+                    pos: 200,
+                },
+                &c,
+            )
+            .unwrap();
+        assert_ne!(cells.tabs()[0].tree(), &local);
+        // One cell of the owner's cell size.
+        l.apply_in(
+            &Intent::ResizePane { dir: pi::Dir::Left },
+            &c,
+            PX_BOUNDS,
+            &PX,
+        )
+        .unwrap();
+        local.resize(Direction::Left, 1, PX_BOUNDS, &PX).unwrap();
+        assert_eq!(l.tabs()[0].tree(), &local);
+        // Focus moves over the owner's layout.
+        l.apply_in(
+            &Intent::FocusDirection { dir: pi::Dir::Left },
+            &c,
+            PX_BOUNDS,
+            &PX,
+        )
+        .unwrap();
+        let layout = local.layout_all(PX_BOUNDS, &PX);
+        assert_eq!(local.focus_direction(Direction::Left, &layout), Some(p1));
+        assert_eq!(l.focused_pane(), Some(p1));
+        assert_eq!(l.tabs()[0].tree(), &local);
+        assert_eq!(l.check(), Ok(()));
+    }
+
+    #[test]
+    fn apply_in_refuses_splits_too_small_in_the_owners_units() {
+        // 30 × 18 px: three cells of 9 px, no room for two panes of two.
+        let small: Rect = [0, 0, 30, 18];
+        let (mut l, p1) = session(80, 24);
+        let split = Intent::Split {
+            pane: wp(p1),
+            axis: pi::Axis::Horizontal,
+            launch: Launch::default(),
+        };
+        let before = l.clone();
+        assert!(matches!(
+            l.apply_in(&split, &ctx(80, 24), small, &PX),
+            Err(IntentError::Refused(_))
+        ));
+        assert_eq!(l, before);
+        // Restoring as a split is refused the same way; the task stays
+        // parked.
+        let r = park(&mut l, p1, ParkReason::User);
+        let parked = l.clone();
+        assert!(matches!(
+            l.apply_in(&restore_last(RestoreHow::Split), &ctx(80, 24), small, &PX),
+            Err(IntentError::Refused(_))
+        ));
+        assert_eq!(l, parked);
+        assert_eq!(l.focused_pane(), Some(r));
+        // In the session's 80 × 24 cells both fit.
+        l.apply(&restore_last(RestoreHow::Split), &ctx(80, 24))
+            .unwrap();
+        assert!(l.tray().is_empty());
+        l.apply(&split, &ctx(80, 24)).unwrap();
+    }
+
+    #[test]
+    fn the_owner_decides_whether_the_replaced_pane_is_an_idle_shell() {
+        let (mut l, p1) = session(80, 24);
+        let r = park(&mut l, p1, ParkReason::User);
+        // No jobs table for `r`, but the owner knows it is an idle shell.
+        l.set_restore_idle(r, true);
+        let fx = l
+            .apply(&restore_last(RestoreHow::Replace), &ctx(80, 24))
+            .unwrap();
+        assert_eq!(ended(&fx), [r]);
+        assert_eq!(l.focused_pane(), Some(p1));
+        assert!(l.tray().is_empty());
+        let tray = |l: &SessionLayout| l.tray().iter().map(|c| c.pane()).collect::<Vec<_>>();
+        // The answer holds for the next intent only: `r2` (no jobs table)
+        // is swapped, not closed.
+        let r2 = park(&mut l, p1, ParkReason::User);
+        l.set_restore_idle(r2, true);
+        l.apply(&Intent::CyclePane { forward: true }, &ctx(80, 24))
+            .unwrap();
+        let fx = l
+            .apply(&restore_last(RestoreHow::Replace), &ctx(80, 24))
+            .unwrap();
+        assert!(ended(&fx).is_empty());
+        assert_eq!(l.focused_pane(), Some(p1));
+        assert_eq!(tray(&l), [r2]);
+        // "Not idle" wins over the layout's jobs table.
+        l.set_jobs(p1, idle_jobs());
+        l.set_restore_idle(p1, false);
+        let fx = l
+            .apply(&restore_last(RestoreHow::Replace), &ctx(80, 24))
+            .unwrap();
+        assert!(ended(&fx).is_empty());
+        assert_eq!(l.focused_pane(), Some(r2));
+        assert_eq!(tray(&l), [p1]);
+        // An answer about another pane than the replaced one is not used.
+        l.set_restore_idle(p1, true);
+        let fx = l
+            .apply(&restore_last(RestoreHow::Replace), &ctx(80, 24))
+            .unwrap();
+        assert!(ended(&fx).is_empty());
+        assert_eq!(l.focused_pane(), Some(p1));
+        assert_eq!(tray(&l), [r2]);
+        // A running program is never idle, whatever the answer.
+        fn running(_: PaneId) -> Option<bool> {
+            Some(true)
+        }
+        let busy = IntentCtx {
+            program_running: &running,
+            ..ctx(80, 24)
+        };
+        l.set_restore_idle(p1, true);
+        let fx = l.apply(&restore_last(RestoreHow::Replace), &busy).unwrap();
+        assert!(ended(&fx).is_empty());
+        assert_eq!(l.focused_pane(), Some(r2));
+        assert_eq!(tray(&l), [p1]);
+        // A refused intent forgets the answer too.
+        l.set_restore_idle(r2, true);
+        assert_eq!(
+            l.apply(&Intent::FocusPane { pane: wp(p1) }, &ctx(80, 24)),
+            Err(IntentError::Refused(
+                "this pane is parked: restore it first".into()
+            ))
+        );
+        let fx = l
+            .apply(&restore_last(RestoreHow::Replace), &ctx(80, 24))
+            .unwrap();
+        assert!(ended(&fx).is_empty());
+        assert_eq!(tray(&l), [r2]);
+        assert_eq!(l.check(), Ok(()));
+    }
+
+    #[test]
+    fn undo_slot_names_the_last_ctrl_z_park() {
+        let (mut l, p1) = session(80, 24);
+        assert_eq!(l.undo_slot(), None);
+        let r = park(&mut l, p1, ParkReason::CtrlZ);
+        assert_eq!(l.undo_slot(), Some((p1, r)));
+        l.apply(&Intent::UndoPark { pane: wp(p1) }, &ctx(80, 24))
+            .unwrap();
+        assert_eq!(l.undo_slot(), None);
+        assert_eq!(l.focused_pane(), Some(p1));
+    }
+
+    #[test]
+    fn mark_card_seen_clears_one_cards_unseen_marker() {
+        let (mut l, p1) = session(80, 24);
+        let p2 = split(&mut l, p1, pi::Axis::Horizontal);
+        let _ = park(&mut l, p2, ParkReason::User);
+        assert!(!l.mark_card_seen(p2), "not unseen yet");
+        assert!(l.set_task_state(p2, TaskStateDoc::Done { exit: Some(0) }, None));
+        assert!(l.note_bell(p2));
+        assert!(l.tray_card(p2).unwrap().unseen());
+        assert!(l.mark_card_seen(p2));
+        let card = l.tray_card(p2).unwrap();
+        assert!(!card.unseen());
+        assert!(card.bell(), "only the unseen marker clears");
+        assert!(!l.mark_card_seen(p2));
+        assert!(!l.mark_card_seen(p1), "not parked");
+        assert!(!l.mark_card_seen(PaneId::next()), "unknown");
+    }
+
+    #[test]
+    fn from_tab_keeps_the_tree_and_sanitises_the_name() {
+        let (a, b, c) = (PaneId::next(), PaneId::next(), PaneId::next());
+        let mut tree = SplitTree::single(a);
+        tree.split(a, Axis::Horizontal, b, PX_BOUNDS, &PX).unwrap();
+        tree.split(b, Axis::Vertical, c, PX_BOUNDS, &PX).unwrap();
+        tree.drag_divider(&SplitPath(vec![]), 300, PX_BOUNDS, &PX)
+            .unwrap();
+        tree.focus(a).unwrap();
+        tree.toggle_zoom();
+        let tab = TabId::next();
+        let l = SessionLayout::from_tab(tab, Some("build\u{202e} logs".into()), tree.clone());
+        assert_eq!(l.tabs().len(), 1);
+        assert_eq!(l.active_tab(), Some(tab));
+        assert_eq!(l.tab(tab).unwrap().tree(), &tree);
+        assert_eq!(
+            l.tab(tab).unwrap().name(),
+            Some(text::sanitize("build\u{202e} logs", text::TITLE_MAX).as_str())
+        );
+        assert!(!l.tab(tab).unwrap().name().unwrap().contains('\u{202e}'));
+        assert_eq!(l.pane_ids(), tree.panes());
+        assert!(l.tray().is_empty());
+        assert_eq!(l.check(), Ok(()));
+        round_trip(&l);
+        // An empty name is no name.
+        let l = SessionLayout::from_tab(tab, Some(String::new()), tree.clone());
+        assert_eq!(l.tab(tab).unwrap().name(), None);
+        // A tree deeper than the rules allow fails the check.
+        let mut l = SessionLayout::from_tab(tab, None, tree);
+        l.set_rules(LayoutRules {
+            max_depth: 1,
+            ..LayoutRules::default()
+        });
+        assert!(l.check().is_err());
     }
 }
