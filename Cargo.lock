@@ -2035,6 +2035,7 @@ version = "0.0.0"
 dependencies = [
  "hermitty-brand",
  "hermitty-crypto",
+ "hermitty-grant",
  "serde",
  "serde_json",
 ]
