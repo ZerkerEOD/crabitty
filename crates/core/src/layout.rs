@@ -40,6 +40,24 @@ fn next_id() -> u64 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Highest id [`reserve_ids_above`] reserves past: ids at or above it (from
+/// a file this process's counter never wrote) are not chased, so the
+/// counter keeps room and can never wrap.
+pub const RESERVE_IDS_MAX: u64 = 1 << 62;
+
+/// Makes every id handed out from now on, of every kind, greater than `n`
+/// (a session daemon reserves the ids of its dormant sessions, whose files
+/// a reused id would overwrite; remote-sessions spec 5.10). One atomic
+/// `fetch_max`; the counter never moves backwards. Returns `false`, and
+/// changes nothing, when `n` is at or above [`RESERVE_IDS_MAX`].
+pub fn reserve_ids_above(n: u64) -> bool {
+    if n >= RESERVE_IDS_MAX {
+        return false;
+    }
+    NEXT_ID.fetch_max(n + 1, Ordering::Relaxed);
+    true
+}
+
 impl PaneId {
     /// A new process-unique pane id.
     pub fn next() -> Self {
@@ -952,6 +970,21 @@ impl SplitTree {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reserving_ids_moves_the_counter_forward_only() {
+        let before = super::PaneId::next().0;
+        assert!(super::reserve_ids_above(before + 1000));
+        let after = super::TabId::next().0;
+        assert!(after > before + 1000);
+        // Never backwards.
+        assert!(super::reserve_ids_above(5));
+        assert!(super::WindowId::next().0 > after);
+        // Far ids are not chased.
+        assert!(!super::reserve_ids_above(super::RESERVE_IDS_MAX));
+        assert!(!super::reserve_ids_above(u64::MAX));
+        assert!(super::PaneId::next().0 < super::RESERVE_IDS_MAX);
+    }
+
     use super::*;
 
     const PARAMS: LayoutParams = LayoutParams {

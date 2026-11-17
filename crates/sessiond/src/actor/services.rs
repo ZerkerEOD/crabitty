@@ -341,7 +341,10 @@ impl Actor {
             max = doc.panes.iter().map(|p| p.pane.0).fold(max, u64::max);
             self.dormant.insert(d.id(), d);
         }
-        reserve_ids_above(max);
+        // Spec 3.4, 5.10: new sessions, tabs and panes never reuse a
+        // dormant session's ids. Ids far above the counter (a file this
+        // daemon's counter did not write) are not chased.
+        let _ = hermitty_core::layout::reserve_ids_above(max);
     }
 
     pub(super) fn session_ref(&self, sid: SessionId) -> Option<SessionRef> {
@@ -1192,21 +1195,6 @@ impl Actor {
         if let Some(host) = &self.ports.host {
             host.conn_closed(conn);
         }
-    }
-}
-
-/// Advances the process-wide id counter past `max` (spec 3.4, 5.10: new
-/// sessions, tabs and panes never reuse a dormant session's ids). Bounded:
-/// ids from a file far above the counter are not chased (the counter is
-/// 64-bit; such a file was not written by this daemon's counter).
-fn reserve_ids_above(max: u64) {
-    const CHASE_MAX: u64 = 1 << 24;
-    let mut n = 0;
-    while n < CHASE_MAX {
-        if WindowId::next().0 > max {
-            return;
-        }
-        n += 1;
     }
 }
 
