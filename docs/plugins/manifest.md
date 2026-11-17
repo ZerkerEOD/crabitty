@@ -204,8 +204,9 @@ How channels behave: you may send on a channel from inside your `opened` handler
 the daemon refuses (no such plugin or channel, a read-only client on a channel that is not
 `observe`, a limit) reaches the plugin that opened it as `closed` with reason `refused`, also
 when it was refused before `opened`. Closing a channel with `channels.close` tells the other
-side. When the session window detaches or its session ends, its open channels close (`closed`
-with reason `normal`).
+side. When the session window detaches or closes, its session ends, or the client's connection
+to the daemon is lost, its open channels close on both sides with reason `detached`. A close
+that comes from the daemon's side reaches a GUI plugin with reason `normal`.
 
 Rules the host checks (a manifest that breaks one does not load):
 - `hosts` names `"gui"`, `"daemon"` or both, none twice.
@@ -215,6 +216,11 @@ Rules the host checks (a manifest that breaks one does not load):
   version of your message format, for the other side's information.
 - `[[channel_kind]]` may be declared by a component or a service plugin, in either host. An
   option with `choices` must have `type = "choice"`, and a `"choice"` option must list them.
+  During each `deliver` call in the session daemon, your plugin may also reach the channel's
+  own endpoint, even when your `net:` capabilities do not list it: the origin of the first of
+  the options `server`, `homeserver`, `url` that is a non-empty `http(s)` URL (every path), or
+  for the kind `email` the options `host` and `port` (`net.connect`). Nothing else is added; a
+  private address or plain `http` needs the channel's `allow_private`.
 - `onHook:`, `onChannel:` and `onNotifyKind:` must name a declared hook, served channel and
   channel kind; `onEvent:<pattern>` must be covered by one of your `events.read` capabilities. Hooks fail open on every error: a missing, late or failed answer is "no
 decision" for the calling program; a call from a process the daemon could not place below the
