@@ -40,7 +40,7 @@ mod connector;
 /// The GUI's local event bus (remote-sessions spec 12.3), the same source
 /// as `crates/gui`'s (see `connector`). Some of its public items are used
 /// only by the GUI crate's tests.
-#[allow(dead_code)]
+#[allow(dead_code, unused_imports)]
 #[path = "../../../../crates/gui/src/events/mod.rs"]
 mod events;
 mod plugin_dialogs;
