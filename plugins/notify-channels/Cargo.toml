@@ -29,6 +29,10 @@ sha2 = "0.11.1"
 [dev-dependencies]
 # The shipped manifest parses with the host's own parser.
 hermitty-plugin-api = { version = "0.0.0", path = "../../crates/plugin-api" }
+# tests/component_host.rs runs the committed component in the real plugin
+# host (test-only: the component links none of them).
+hermitty-core = { version = "0.0.0", path = "../../crates/core" }
+hermitty-plugin-testkit = { version = "0.0.0", path = "../../crates/plugin-testkit" }
 
 [lints]
 workspace = true
