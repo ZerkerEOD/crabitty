@@ -1,0 +1,121 @@
+{
+  "about": "Short codes (Phase 6 spec 7.6: inv_id[0..4] and a 16-byte secret, 33 Crockford Base32 symbols with a mod-37 check symbol, groups of five) and recovery codes (11.3: ns, epoch, K_sync; 85 symbols). Valid entries encode to `code` and decode back; `typed` spellings decode to the same values; invalid entries are refused.",
+  "recovery_invalid": [
+    {
+      "code": "Z3ZGC38M3CH2JC1Q7S2MRMTTC40000032WF2AB1K790MGKTPBNJ6PWKSG23RX5CWMENB3E5ZRV6X9PZ2X7R1~",
+      "name": "non-zero pad bits"
+    },
+    {
+      "code": "Z3ZGC38M3CH2JC1Q7S2MRMTTC40000032WF2AB1K790MGKTPBNJ6PWKSG23RX5CWMENB3E5ZRV6X9PZ2X7R0",
+      "name": "84 symbols"
+    },
+    {
+      "code": "04106-16SW3-KYXXF-W0C51-260Z4-RPK8E-T2Y",
+      "name": "a short code"
+    }
+  ],
+  "recovery_valid": [
+    {
+      "code": "Z3ZGC-38M3C-H2JC1-Q7S2M-RMTTC-40000-032WF-2AB1K-790MG-KTPBN-J6PWK-SG23R-X5CWM-ENB3E-5ZRV6-X9PZ2-X7R0*",
+      "epoch": 3,
+      "k_sync": "171e252c333a41484f565d646b727980878e959ca3aab1b8bfc6cdd4dbe2e9f0",
+      "ns": "f8ff060d141b222930373e454c535a61"
+    }
+  ],
+  "short_invalid": [
+    {
+      "code": "",
+      "name": "empty"
+    },
+    {
+      "code": "0410616SW3KYXXFW0C51260Z4RPK8ET2",
+      "name": "32 symbols"
+    },
+    {
+      "code": "0410616SW3KYXXFW0C51260Z4RPK8ET2Y0",
+      "name": "34 symbols"
+    },
+    {
+      "code": "0410616SW3KYXXFW0C51260Z4RPK8ET20",
+      "name": "wrong check symbol"
+    },
+    {
+      "code": "0410616SW3AYXXFW0C51260Z4RPK8ET2Y",
+      "name": "one data symbol changed"
+    },
+    {
+      "code": "U410616SW3KYXXFW0C51260Z4RPK8ET2Y",
+      "name": "U as a data symbol"
+    },
+    {
+      "code": "041*616SW3KYXXFW0C51260Z4RPK8ET2Y",
+      "name": "* as a data symbol"
+    },
+    {
+      "code": "04106 16SW3-KYXXF-W0C51-260Z4-RPK8E-T2Y",
+      "name": "space"
+    },
+    {
+      "code": "0410616SW3KYXXFW0C51260Z4RPK8ET2Ä",
+      "name": "non-ASCII"
+    },
+    {
+      "code": "04106-16SW3-KYXXF-W0C51-260Z4-RPK8E-T2Y------------------------------------------------------------",
+      "name": "over 80 bytes"
+    }
+  ],
+  "short_typed": [
+    {
+      "code": "04106-16sw3-kyxxf-w0c51-260z4-rpk8e-t2y",
+      "inv_prefix": "01020304",
+      "name": "lower case",
+      "secret": "d9e0e7eef5fc030a11181f262d343b42"
+    },
+    {
+      "code": "0410616SW3KYXXFW0C51260Z4RPK8ET2Y",
+      "inv_prefix": "01020304",
+      "name": "no hyphens",
+      "secret": "d9e0e7eef5fc030a11181f262d343b42"
+    },
+    {
+      "code": "0-4-1-0-6-1-6-S-W-3-K-Y-X-X-F-W-0-C-5-1-2-6-0-Z-4-R-P-K-8-E-T-2-Y-",
+      "inv_prefix": "01020304",
+      "name": "hyphens anywhere",
+      "secret": "d9e0e7eef5fc030a11181f262d343b42"
+    },
+    {
+      "code": "O4IO6-I6SW3-KYXXF-WOC5I-26OZ4-RPK8E-T2Y",
+      "inv_prefix": "01020304",
+      "name": "O for 0, I and L for 1",
+      "secret": "d9e0e7eef5fc030a11181f262d343b42"
+    },
+    {
+      "code": "04l06-l6SW3-KYXXF-W0C5l-260Z4-RPK8E-T2Y",
+      "inv_prefix": "01020304",
+      "name": "l for 1",
+      "secret": "d9e0e7eef5fc030a11181f262d343b42"
+    }
+  ],
+  "short_valid": [
+    {
+      "code": "00000-00000-00000-00000-00000-00000-000",
+      "inv_prefix": "00000000",
+      "secret": "00000000000000000000000000000000"
+    },
+    {
+      "code": "ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ-ZZ8",
+      "inv_prefix": "ffffffff",
+      "secret": "ffffffffffffffffffffffffffffffff"
+    },
+    {
+      "code": "VTPVX-VXTR7-4CZNP-XWKNZ-5Y800-W71A7-13Q",
+      "inv_prefix": "deadbeef",
+      "secret": "bac1c8cfd6dde4ebf2f900070e151c23"
+    },
+    {
+      "code": "04106-16SW3-KYXXF-W0C51-260Z4-RPK8E-T2Y",
+      "inv_prefix": "01020304",
+      "secret": "d9e0e7eef5fc030a11181f262d343b42"
+    }
+  ]
+}

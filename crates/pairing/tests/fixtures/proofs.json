@@ -1,0 +1,44 @@
+{
+  "about": "Pairing proofs (Phase 6 spec 7.3, 7.6) and the signed statements of 7.4 and 7.7. `message_after_context` is the signed message after `PROTOCOL_CONTEXT ‖ \" \" ‖ suffix` (prepended by the test; it starts with the 0x00 separator). Keys are throw-away P-256 keys (SEC1 hex); signatures are fixed-form r ‖ s.",
+  "enroll_ssh": {
+    "daemon_key_id": "b21300227e1d2ef6307b0c8ab4e3d44e",
+    "device": "049d110a71aafadf6ab67a19117ebfc35d3765cd4c46bd92aa99ae4c57673ed29fce7b6a6a48f296fa72642852a9de7dc42331697d86af3a77e21bf39aca963a5a",
+    "message_after_context": "00b2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848bb21300227e1d2ef6307b0c8ab4e3d44e049d110a71aafadf6ab67a19117ebfc35d3765cd4c46bd92aa99ae4c57673ed29fce7b6a6a48f296fa72642852a9de7dc42331697d86af3a77e21bf39aca963a5a",
+    "nonce": "b2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b",
+    "sig": "91da242c957d9939249e7dc32828e4ba8b6721c4afa6aba968e41826152ce670acb0fdd3bb9946dd30094a8e341d5bd8c6d94cae9ca887e908d121bc13b7edb3",
+    "suffix": "enroll ssh v1"
+  },
+  "pair_proofs": [
+    {
+      "device": "049d110a71aafadf6ab67a19117ebfc35d3765cd4c46bd92aa99ae4c57673ed29fce7b6a6a48f296fa72642852a9de7dc42331697d86af3a77e21bf39aca963a5a",
+      "exporter": "555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e",
+      "inv_id": "363d444b525960676e757c838a91989f",
+      "proof": "5e429aee8ad085fbe6f439910fda5e979c9097d2f4dcd4c34b4f48826126a1c4",
+      "secret": "747b828990979ea5acb3bac1c8cfd6dde4ebf2f900070e151c232a31383f464d"
+    },
+    {
+      "device": "049d110a71aafadf6ab67a19117ebfc35d3765cd4c46bd92aa99ae4c57673ed29fce7b6a6a48f296fa72642852a9de7dc42331697d86af3a77e21bf39aca963a5a",
+      "exporter": "555c636a71787f868d949ba2a9b0b7bec5ccd3dae1e8eff6fd040b121920272e",
+      "inv_id": "363d444b525960676e757c838a91989f",
+      "proof": "a1d410d95cfda4246760f9111def09928414fea7eea53b41206d17882742e9d4",
+      "secret": "939aa1a8afb6bdc4cbd2d9e0e7eef5fc"
+    }
+  ],
+  "rotate_daemon": {
+    "message_after_context": "00b21300227e1d2ef6307b0c8ab4e3d44e5a156792305ef1ef65e6e87db0493e54",
+    "next": "04d5d4e98bf15160cab46570c52e9b3157d92f47fc2d302c35b37bf56205e6e35b9e42b4350e6dca3f07f6b4c43ece639c66008bacff79a39fb5dbc5f40472bf37",
+    "old": "0433ad6676146d09cacd792698e42cfda7bb4bcda60b36e3a5e7bb4fff8ff51272d5c653eb75eac34ff8115ceb4609c844b7998ec9875879bbea64377d745c9baa",
+    "sig_next": "9e955324e7838a9e3f2d8652afe99fea17ea1e46c359e46792afce2bd48a7b74c390a3c80b2e1577489e8a0412791e89e68271357a6a4a47ec9283e20b356942",
+    "sig_old": "a626e8f7a20e289c934d8f49a4c0d7bb9fbf1ef06bc319298e0fbe4f5029ea829d8557bba413b5e7a7e343db42dfc48e5d2cd5c56431557a87e924abe161aa7e",
+    "suffix": "rotate-daemon v1"
+  },
+  "rotate_device": {
+    "daemon_key_id": "b21300227e1d2ef6307b0c8ab4e3d44e",
+    "exporter": "d1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aa",
+    "message_after_context": "00b21300227e1d2ef6307b0c8ab4e3d44e6e5947b9a5df2c6fd014bbc6047764f8049bfd4ab0514ceb66e9b9c520bdcdebdb3c29b1c3734c7f14f8b14cda4dc10934f24925b19db2a4d4a0fb488d92fa21a6628c6c922af33bbcc8f7420fa83bfea2d1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aa",
+    "new": "049bfd4ab0514ceb66e9b9c520bdcdebdb3c29b1c3734c7f14f8b14cda4dc10934f24925b19db2a4d4a0fb488d92fa21a6628c6c922af33bbcc8f7420fa83bfea2",
+    "old_key_id": "6e5947b9a5df2c6fd014bbc6047764f8",
+    "sig_new": "b4013fa2a472798bfc23ee172f2af01e10eee3cc16aa5cdfd4eb19402ddea570701f6e39731c67bb21291f920738938f96f0a55831c6f066a6ccd39fdfcfcef9",
+    "suffix": "rotate-device v1"
+  }
+}
