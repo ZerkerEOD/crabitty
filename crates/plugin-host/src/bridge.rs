@@ -375,7 +375,12 @@ impl PluginBridge for PluginHost {
         if self.tx.is_none() {
             return Err("plugins are not running".into());
         }
-        if self.options.mode.is_headless() {
+        // Checked here once the host thread has published its plugins;
+        // before that (a host started lazily by this very open) the host
+        // thread checks the same rules and refuses through the remote
+        // queue (`ChannelClosed { Refused }`), never "no such plugin" for
+        // a plugin that is there.
+        if self.options.mode.is_headless() && self.published.is_ready() {
             let m = self
                 .published
                 .manifest(&open.plugin)

@@ -33,15 +33,54 @@ use crate::worker::{Call, Reply};
 
 /// The manifests of the usable plugins, published by the host thread for
 /// checks made on other threads (channel opens, notification kinds).
+///
+/// Until the host thread has read its index and published once, nothing
+/// here is known: a lazily started host must not refuse its first caller
+/// ([`Published::is_ready`], [`Published::wait_ready`]).
 #[derive(Debug, Default)]
 pub struct Published {
     manifests: Mutex<Arc<HashMap<String, Arc<Manifest>>>>,
+    ready: Mutex<bool>,
+    ready_cv: std::sync::Condvar,
 }
+
+/// How long a caller waits for a lazily started host's first publication.
+pub const FIRST_PUBLICATION: Duration = Duration::from_secs(10);
 
 impl Published {
     /// The manifest of a usable plugin.
     pub fn manifest(&self, id: &str) -> Option<Arc<Manifest>> {
         lock(&self.manifests).get(id).cloned()
+    }
+
+    /// Whether the host thread has published at least once.
+    pub fn is_ready(&self) -> bool {
+        *lock(&self.ready)
+    }
+
+    /// Waits up to `timeout` for the first publication; whether it came.
+    pub fn wait_ready(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut ready = lock(&self.ready);
+        while !*ready {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            ready = self
+                .ready_cv
+                .wait_timeout(ready, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        true
+    }
+
+    /// Replaces the manifests and marks the publication made.
+    fn set(&self, m: HashMap<String, Arc<Manifest>>) {
+        *lock(&self.manifests) = Arc::new(m);
+        *lock(&self.ready) = true;
+        self.ready_cv.notify_all();
     }
 
     /// Every declared notification channel kind: (kind, plugin).
@@ -210,6 +249,8 @@ const NOTIFY_SLACK: Duration = Duration::from_secs(5);
 
 impl NotifyKinds for HostNotify {
     fn kinds(&self) -> Vec<(String, String)> {
+        // A lazily started host: its first answer waits for the index.
+        self.published.wait_ready(FIRST_PUBLICATION);
         self.published.kinds()
     }
 
@@ -283,7 +324,7 @@ impl HostLoop {
             .filter(|s| s.usable())
             .map(|s| (s.id().to_owned(), s.manifest.clone()))
             .collect();
-        *lock(&self.remote.published.manifests) = Arc::new(m);
+        self.remote.published.set(m);
     }
 
     /// Activates an idle plugin for an API 1.1 event; `true` when an
