@@ -447,6 +447,14 @@ impl Engine {
         self.by_id.get(&pane.0).copied()
     }
 
+    /// The process id of a shown pane's first process (`pane_pid` from the
+    /// last pane listing; `None` until listed or when tmux gave none).
+    #[must_use]
+    pub fn process_id(&self, pane: PaneId) -> Option<u32> {
+        let t = self.by_id.get(&pane.0)?;
+        self.model.pane(*t)?.pid
+    }
+
     /// Our id of a shown tmux pane.
     #[must_use]
     pub fn pane_of_tmux(&self, tmux: u32) -> Option<PaneId> {

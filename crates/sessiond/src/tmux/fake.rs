@@ -78,6 +78,8 @@ pub struct FakePane {
     pub alternate: bool,
     /// Cursor.
     pub cursor: (u16, u16),
+    /// `pane_pid` (empty when `None`).
+    pub pid: Option<u32>,
 }
 
 /// The fake server.
@@ -552,6 +554,10 @@ impl FakeTmux {
             "cursor_x" => pane.map(|x| x.cursor.0.to_string()).unwrap_or_default(),
             "cursor_y" => pane.map(|x| x.cursor.1.to_string()).unwrap_or_default(),
             "history_size" => pane.map(|x| x.history.to_string()).unwrap_or_default(),
+            "pane_pid" => pane
+                .and_then(|x| x.pid)
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
             _ => String::new(),
         }
     }

@@ -26,6 +26,7 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -450,10 +451,14 @@ enum Msg {
 }
 
 /// A daemon pane's source: input goes to tmux as `send-keys -H` through
-/// the adoption's worker; tmux decides sizes; closing is an intent.
+/// the adoption's worker; tmux decides sizes; closing is an intent. Its
+/// process id is tmux's `pane_pid` (the tmux server runs on this host), so
+/// hooks from the pane can be verified (spec 16.3, 17.6).
 pub struct TmuxSource {
     pane: PaneId,
     tx: Mutex<Sender<Msg>>,
+    /// `pane_pid` from the last listing; 0 while unknown.
+    pid: Arc<AtomicU32>,
 }
 
 impl std::fmt::Debug for TmuxSource {
@@ -481,6 +486,10 @@ impl PaneSource for TmuxSource {
 
     fn owns_geometry(&self) -> bool {
         false
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        Some(self.pid.load(Ordering::Acquire)).filter(|&p| p > 1)
     }
 }
 
@@ -633,7 +642,7 @@ struct Worker {
     session: SessionId,
     engine: Engine,
     writer: Box<dyn Write + Send>,
-    panes: BTreeMap<u64, (PaneHandle, PaneInput)>,
+    panes: BTreeMap<u64, (PaneHandle, PaneInput, Arc<AtomicU32>)>,
     sink: Arc<dyn AdoptSink>,
     tx: Sender<Msg>,
     config: Config,
@@ -691,12 +700,21 @@ impl Worker {
                     return;
                 }
             }
+            self.update_pids();
+        }
+    }
+
+    /// Each pane's process id from the engine's last pane listing.
+    fn update_pids(&self) {
+        for (id, (_, _, pid)) in &self.panes {
+            let v = self.engine.process_id(PaneId(*id)).unwrap_or(0);
+            pid.store(v, Ordering::Release);
         }
     }
 
     fn finish(&mut self, reason: String) {
         (self.stop)();
-        for (_, (_, mut input)) in std::mem::take(&mut self.panes) {
+        for (_, (_, mut input, _)) in std::mem::take(&mut self.panes) {
             input.end_of_output();
         }
         self.sink.event(self.session, AdoptEvent::Ended { reason });
@@ -724,9 +742,13 @@ impl Worker {
                 let mut cfg = self.config.clone();
                 cfg.role = EngineRole::Mirror;
                 cfg.size = Size::new(cols.max(1), rows.max(1));
+                let pid = Arc::new(AtomicU32::new(
+                    self.engine.process_id(pane).unwrap_or(0),
+                ));
                 let source = Arc::new(TmuxSource {
                     pane,
                     tx: Mutex::new(self.tx.clone()),
+                    pid: Arc::clone(&pid),
                 });
                 let (p, input) = Pane::from_source_streamed(
                     Terminal::new(cfg),
@@ -740,19 +762,20 @@ impl Worker {
                     pixel_width: 0,
                     pixel_height: 0,
                 };
-                let handle = PaneHandle::new(pane, p, size);
-                self.panes.insert(pane.0, (handle.clone(), input));
+                let handle = PaneHandle::with_live_pid(pane, p, size, Arc::clone(&pid));
+                self.panes.insert(pane.0, (handle.clone(), input, pid));
                 lock(&self.shared).panes.insert(tmux, pane);
                 self.sink.event(s, AdoptEvent::PaneAdded { pane, handle });
             }
             Event::PaneResized { pane, cols, rows } => {
-                if let Some((h, _)) = self.panes.get(&pane.0) {
+                if let Some((h, ..)) = self.panes.get(&pane.0) {
                     h.resize(cols, rows, (0, 0));
                 }
             }
             Event::PaneGone { pane } => {
-                if let Some((_, mut input)) = self.panes.remove(&pane.0) {
+                if let Some((_, mut input, pid)) = self.panes.remove(&pane.0) {
                     input.end_of_output();
+                    pid.store(0, Ordering::Release);
                 }
                 lock(&self.shared).panes.retain(|_, p| *p != pane);
                 self.sink.event(s, AdoptEvent::PaneGone { pane });
@@ -760,7 +783,7 @@ impl Worker {
             Event::Seed { pane, bytes }
             | Event::Gap { pane, bytes }
             | Event::Output { pane, bytes } => {
-                if let Some((_, input)) = self.panes.get_mut(&pane.0) {
+                if let Some((_, input, _)) = self.panes.get_mut(&pane.0) {
                     input.feed(&bytes);
                 }
             }

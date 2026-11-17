@@ -230,19 +230,30 @@ fn list_replies() {
     m.load_windows(3, &[b"$3 @4 0 1 1 0000,80x24,0,0,6 w".to_vec()])
         .unwrap();
     assert!(m.window(4).unwrap().zoomed);
-    m.load_panes(&[b"%6 @4 1 80 24 0 1 3 5 1200".to_vec()])
+    m.load_panes(&[b"%6 @4 1 80 24 0 1 3 5 1200 4242".to_vec()])
         .unwrap();
     let p = m.pane(6).unwrap();
     assert!(p.alternate);
     assert_eq!(p.cursor, (3, 5));
     assert_eq!(p.history, 1200);
+    assert_eq!(p.pid, Some(4242));
     assert_eq!(m.window(4).unwrap().active_pane, Some(6));
+    // `pane_pid` is optional and checked: empty, 0, 1, too long or not a
+    // number is no process id (the line still counts).
+    for pid in [&b""[..], b"0", b"1", b"99999999999", b"-5", b"12x", b"\x1b[31m"] {
+        let mut l = b"%6 @4 1 80 24 0 1 3 5 1200 ".to_vec();
+        l.extend_from_slice(pid);
+        m.load_panes(&[l]).unwrap();
+        assert_eq!(m.pane(6).unwrap().pid, None, "{pid:?}");
+    }
 
     for bad in [
         &b"%6 @4 1 80 24 0 1 3 5"[..],
-        b"%6 @4 1 80 24 0 2 3 5 1",
-        b"6 @4 1 80 24 0 1 3 5 1",
-        b"%6 @4 1 70000 24 0 1 3 5 1",
+        b"%6 @4 1 80 24 0 1 3 5 1",
+        b"%6 @4 1 80 24 0 1 3 5 1 7 8",
+        b"%6 @4 1 80 24 0 2 3 5 1 7",
+        b"6 @4 1 80 24 0 1 3 5 1 7",
+        b"%6 @4 1 70000 24 0 1 3 5 1 7",
     ] {
         assert!(
             m.load_panes(&[bad.to_vec()]).is_err(),

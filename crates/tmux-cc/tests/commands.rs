@@ -30,7 +30,7 @@ fn golden_lines() {
         ),
         (
             c.list_panes(3).line,
-            "list-panes -s -t '$3' -F '#{pane_id} #{window_id} #{pane_active} #{pane_width} #{pane_height} #{pane_in_mode} #{alternate_on} #{cursor_x} #{cursor_y} #{history_size}'\n",
+            "list-panes -s -t '$3' -F '#{pane_id} #{window_id} #{pane_active} #{pane_width} #{pane_height} #{pane_in_mode} #{alternate_on} #{cursor_x} #{cursor_y} #{history_size} #{pane_pid}'\n",
         ),
         (
             c.capture_pane(7, -100, 23, false).unwrap().line,

@@ -84,6 +84,7 @@ fn start() -> (FakeConn, Arc<Sink>, Adoption, u32) {
     let _ = t.add_session("other", 80, 24);
     let (_, _, p) = t.add_session("work", 80, 24);
     t.panes.get_mut(&p).unwrap().lines = vec!["hello from tmux".into()];
+    t.panes.get_mut(&p).unwrap().pid = Some(4242);
     // `tmux -C attach` without -t attaches to some session; the engine
     // then switches to the named one by id.
     t.attach(None);
@@ -138,6 +139,21 @@ fn adopted_panes_show_the_capture_then_live_output() {
     };
     assert_eq!(d.session, SessionId(42));
     assert_eq!(d.name, "tmux:work");
+}
+
+#[test]
+fn an_adopted_pane_carries_its_tmux_process_id() {
+    // `pane_pid` from the pane listing, so hooks from the pane can be
+    // verified by process ancestry (spec 16.3, 17.6).
+    let (_conn, sink, _a, _p) = start();
+    let hs = sink.handles();
+    let (_, h) = &hs[0];
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.pid().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(h.pid(), Some(4242));
+    assert_eq!(h.pane().process_id(), Some(4242));
 }
 
 #[test]
