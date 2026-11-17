@@ -30,14 +30,16 @@ brand-check:
 
 # Replays committed fuzz seeds and regressions on stable (no nightly needed):
 # the VT parser's harness, and the plugin package archive reader's and the
-# plugin RPC wire's and the plugin manifest parser's seeds and regressions
-# (their cargo-fuzz projects keep their own workspaces; the replays are
-# stable tests of the crates).
+# plugin RPC wire's and the plugin manifest parser's and the plugin tool's
+# plain-HTTP response parser's seeds and regressions (their cargo-fuzz
+# projects keep their own workspaces; the replays are stable tests of the
+# crates).
 fuzz-regressions:
     cargo test --manifest-path crates/vt-core/fuzz/harness/Cargo.toml
     cargo test -p hermitty-plugin-package --test archive_hostile -- fuzz_corpus_replays
     cargo test -p hermitty-plugin-rpc --test wire_mutation -- fuzz_seeds_and_regressions_replay
     cargo test -p hermitty-plugin-api --test manifest_fuzz_replay -- fuzz_seeds_and_regressions_replay
+    cargo test -p hermitty-plugin-tool --test plain_http_fuzz_replay
     cargo test -p hermitty-session-proto -p hermitty-tui -p hermitty-tmux-cc -p hermitty-notify \
         -p hermitty-relay-client -p hermitty-sessiond --test fuzz_replay
 
