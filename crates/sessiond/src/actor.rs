@@ -2819,8 +2819,14 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
     let running = start(cfg, ports, factory, Some(listener), Arc::new(server))
         .map_err(|e| crate::DaemonError::Failed(e.to_string()))?;
     let _ = late.set(running.handle.clone());
+    #[cfg(unix)]
+    let signals = stop_on_signals(running.handle.clone());
     let reason = running.wait();
     drop(watcher);
+    #[cfg(unix)]
+    if let Some(s) = signals {
+        s.close();
+    }
     services.shutdown();
     match reason {
         ShutdownReason::KillServer
@@ -2828,6 +2834,43 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         | ShutdownReason::Signal
         | ShutdownReason::Upgrade => Ok(()),
     }
+}
+
+/// `SIGTERM` (the user unit stopping), `SIGHUP` and `SIGINT` stop the
+/// daemon as [`ShutdownReason::Signal`] (spec 4.3, 5.10): the actor ends
+/// the panes, the writers flush and the sessions stay dormant. Without
+/// this the default action killed the daemon before any of that. A second
+/// signal while stopping takes the default action, so a stuck stop can
+/// still be ended.
+#[cfg(unix)]
+fn stop_on_signals(h: ActorHandle) -> Option<signal_hook::iterator::Handle> {
+    use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGTERM};
+    let name = hermitty_brand::SESSION_BINARY_NAME;
+    let mut signals = match signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT]) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{name}: cannot handle signals: {e}");
+            return None;
+        }
+    };
+    let handle = signals.handle();
+    let spawned = std::thread::Builder::new()
+        .name("sessiond-signals".into())
+        .spawn(move || {
+            let mut stopping = false;
+            for sig in signals.forever() {
+                if stopping {
+                    let _ = signal_hook::low_level::emulate_default_handler(sig);
+                }
+                stopping = true;
+                h.post(ActorMsg::Shutdown(ShutdownReason::Signal));
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("{name}: cannot handle signals: {e}");
+        return None;
+    }
+    Some(handle)
 }
 
 /// The services a daemon runs beside the actor, for stopping them after
