@@ -110,6 +110,19 @@ impl LocalDialer {
         })
     }
 
+    /// A dialer of a daemon's socket at `path` (a daemon process).
+    #[must_use]
+    pub fn for_socket(path: &std::path::Path) -> Arc<Self> {
+        Arc::new(Self {
+            endpoint: Endpoint {
+                path: path.to_path_buf(),
+            },
+            last: Mutex::new(None),
+            dials: AtomicUsize::new(0),
+            conformance_rev: None,
+        })
+    }
+
     /// A dialer whose transports rewrite the client's `ClientHello` to
     /// claim engine conformance revision `rev`: the daemon then streams
     /// every pane in screen mode (spec 4.4, 6.5), which a client of this
@@ -360,6 +373,19 @@ impl Client {
         Self::attach_via(LocalDialer::new(td), kind, name, new, cols, rows, f)
     }
 
+    /// Creates session `name` whose first pane runs `launch`, attached at
+    /// `cols`×`rows`.
+    pub fn attach_launch(
+        td: &TestDaemon,
+        kind: ClientKind,
+        name: &str,
+        cols: u16,
+        rows: u16,
+        launch: Launch,
+    ) -> Self {
+        Self::attach_full(LocalDialer::new(td), kind, name, Some(launch), cols, rows, |_| {})
+    }
+
     /// [`Client::attach`] through `dialer`.
     pub fn attach_via(
         dialer: Arc<LocalDialer>,
@@ -370,16 +396,31 @@ impl Client {
         rows: u16,
         f: impl FnOnce(&mut AttachParams),
     ) -> Self {
+        let launch = new.then(Launch::default);
+        Self::attach_full(dialer, kind, name, launch, cols, rows, f)
+    }
+
+    /// Attaches through `dialer`: a new session running `launch`, or the
+    /// existing one when `launch` is `None`.
+    pub fn attach_full(
+        dialer: Arc<LocalDialer>,
+        kind: ClientKind,
+        name: &str,
+        launch: Option<Launch>,
+        cols: u16,
+        rows: u16,
+        f: impl FnOnce(&mut AttachParams),
+    ) -> Self {
         let mut c = Connection::dial(dialer.clone(), HelloOptions::new(kind, "0.0.0"), timing())
             .expect("hello with the daemon");
         let transport = Arc::new(SeenTransport::default());
         c.set_transport_events(transport.clone());
         let mut params = attach_params(cols, rows);
         f(&mut params);
-        let kind = if new {
+        let kind = if let Some(launch) = launch {
             AttachKind::New {
                 name: Some(name.into()),
-                launch: Launch::default(),
+                launch,
                 size: None,
             }
         } else {
