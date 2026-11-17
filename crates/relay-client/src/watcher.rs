@@ -108,12 +108,19 @@ pub struct WatchView {
     pub host_label: String,
     /// Currently reported unreachable.
     pub unreachable: bool,
+    /// When the relay's monitoring of the host ends (Unix ms, the relay's
+    /// clock), from the last inbox answer's `service_ends`
+    /// (supporter-services spec 9.8, 10.1): the watched daemon's relay
+    /// grant runs out. `None` when the relay listed nothing for this
+    /// watch.
+    pub service_ends_ms: Option<u64>,
 }
 
 struct WatchState {
     held: HeldWatch,
     unreachable_since: Option<u64>,
     seen: VecDeque<u64>,
+    service_ends_ms: Option<u64>,
 }
 
 /// A device key's client for one relay's inbox.
@@ -192,6 +199,7 @@ impl Watcher {
                 held: w,
                 unreachable_since: None,
                 seen: VecDeque::new(),
+                service_ends_ms: None,
             },
         );
     }
@@ -212,9 +220,25 @@ impl Watcher {
                 host_id: s.held.host_id.clone(),
                 host_label: s.held.host_label.clone(),
                 unreachable: s.unreachable_since.is_some(),
+                service_ends_ms: s.service_ends_ms,
             })
             .collect();
         v.sort_by_key(|w| w.handle);
+        v
+    }
+
+    /// The held watches whose monitoring ends (handle and Unix ms), from
+    /// the last inbox answer, in handle order. The daemon raises a local
+    /// diagnostic for each (spec 9.8): a silent stop must never be
+    /// mistaken for "host is fine".
+    #[must_use]
+    pub fn service_ends(&self) -> Vec<([u8; 16], u64)> {
+        let mut v: Vec<([u8; 16], u64)> = self
+            .watches
+            .values()
+            .filter_map(|s| s.service_ends_ms.map(|e| (s.held.handle, e)))
+            .collect();
+        v.sort_unstable();
         v
     }
 
@@ -246,7 +270,7 @@ impl Watcher {
     fn call(&self) -> SignedCall<'_> {
         SignedCall {
             relay: &self.relay,
-            id: &self.id,
+            id: &*self.id,
             seqs: &self.seqs,
             clock: &*self.clock,
             role: Role::Device,
@@ -265,6 +289,15 @@ impl Watcher {
         let a = self.call().send(ex, "GET", &target, Vec::new())?;
         expect_status(&a, 200)?;
         let page = answers::parse_inbox(&a.body, self.after)?;
+        // Each answer carries the whole current list (10.1): a watch it
+        // does not name has no end (any more: its daemon renewed).
+        for w in self.watches.values_mut() {
+            w.service_ends_ms = page
+                .service_ends
+                .iter()
+                .find(|e| e.handle == w.held.handle)
+                .map(|e| e.ends_ms);
+        }
         let mut events = Vec::new();
         for n in page.notices {
             let Some(w) = self.watches.get_mut(&n.handle) else {
