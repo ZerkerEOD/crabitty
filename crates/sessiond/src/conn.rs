@@ -645,6 +645,7 @@ struct Shared {
     reason: Mutex<Option<CloseReason>>,
     closed: AtomicBool,
     accepted: AtomicBool,
+    wake_queued: AtomicBool,
     last_rx_ms: AtomicU64,
     cmds: SyncSender<Cmd>,
     shutdown: ShutdownHandle,
@@ -782,7 +783,14 @@ impl ConnHandle {
     /// Pane output arrived (the scheduler also polls subscribed rings every
     /// few milliseconds; a wake from the pane's waker makes it prompt).
     pub fn wake(&self) {
-        let _ = self.0.cmds.try_send(Cmd::Wake);
+        // One wake queued at most: the pump wakes every connection per
+        // output burst, and a queue full of wakes would close a slow
+        // client for the actor's next real message.
+        if !self.0.wake_queued.swap(true, Ordering::AcqRel)
+            && self.0.cmds.try_send(Cmd::Wake).is_err()
+        {
+            self.0.wake_queued.store(false, Ordering::Release);
+        }
     }
 
     /// Ends the connection: `Bye` (when given) is sent first, then the
@@ -1032,6 +1040,7 @@ pub fn spawn(
         reason: Mutex::new(None),
         closed: AtomicBool::new(false),
         accepted: AtomicBool::new(false),
+        wake_queued: AtomicBool::new(false),
         last_rx_ms: AtomicU64::new(0),
         cmds: tx,
         shutdown: transport.shutdown_handle(),
@@ -1799,7 +1808,7 @@ impl Scheduler {
                 }
             }
             Cmd::Answered(m) => self.gate.answered(&m),
-            Cmd::Wake => {}
+            Cmd::Wake => self.shared.wake_queued.store(false, Ordering::Release),
         }
         true
     }

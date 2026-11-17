@@ -49,6 +49,9 @@ pub mod tmux;
 // WP-UPGRADE (wave 4).
 pub mod upgrade;
 
+#[cfg(all(test, unix))]
+mod socket_tests;
+
 pub use msg::{DaemonError, DaemonOptions};
 
 /// Runs the daemon until it exits (idle, `kill-server`, a signal):
