@@ -26,8 +26,8 @@ impl Actor {
             && self.attachment_role(conn) != Some(Role::ReadOnly)
     }
 
-    /// The relay requests (15.2): answered on a worker by the relay
-    /// service, which refuses every one but `RelayStatus` to a non-admin.
+    /// The relay requests (15.2): every one but `RelayStatus` is an admin
+    /// request (6.4), answered on a worker by the relay service.
     /// Enrolment and watch changes are recorded in the access log (16.5)
     /// whatever their outcome.
     pub(super) fn relay_request(&self, conn: ConnId, m: ControlMsg) {
@@ -40,18 +40,31 @@ impl Actor {
             );
             return;
         };
-        let admin = self.relay_admin(conn);
+        // The status is a snapshot that never blocks, and a refusal needs
+        // nothing: both are answered here, so only an admin's requests
+        // start a worker.
+        if matches!(m, ControlMsg::RelayStatus) {
+            self.send(conn, ControlMsg::RelayStatusReply(relay.status()));
+            return;
+        }
+        if !self.relay_admin(conn) {
+            self.error(
+                conn,
+                ErrorCode::Forbidden,
+                "an admin request",
+                ErrorAbout::Request,
+            );
+            return;
+        }
         let action = match &m {
             ControlMsg::RelayEnroll { .. } => Some(AccessAction::Enroll),
-            ControlMsg::RelayStatus | ControlMsg::IdentityRequest => None,
+            ControlMsg::IdentityRequest => None,
             _ => Some(AccessAction::Watch),
         };
-        if let Some(a) = action
-            && admin
-        {
+        if let Some(a) = action {
             self.access(Some(conn), a, None, None);
         }
-        self.answer_later(conn, "relay", move || relay.answer(admin, m));
+        self.answer_later(conn, "relay", move || relay.answer(true, m));
     }
 
     /// A message from the relay threads.
