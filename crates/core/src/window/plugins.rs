@@ -544,10 +544,32 @@ impl TerminalWindow {
     /// `take_mine`, returns this window's. Channels naming no session are
     /// closed at once.
     fn route_remote(&self, take_mine: bool) -> crate::pane_access::Routed {
-        let drained = self
+        let mut drained = self
             .process
             .with_plugin_bridge(|b| b.take_remote_requests())
             .unwrap_or_default();
+        // `events2.emit` of GUI plugins: a local plugin event for the
+        // GUI's rule engine (remote-sessions spec 12.2, 12.3; the bus
+        // applies the daemon's name and rate rules and marks every data
+        // field untrusted). Not for a window: taken out before routing.
+        drained.retain(|r| match r {
+            RemoteRequest::Emit {
+                plugin,
+                event_type,
+                data_json,
+                ..
+            } => {
+                let name = event_type
+                    .strip_prefix("plugin:")
+                    .and_then(|r| r.strip_prefix(plugin.as_str()))
+                    .and_then(|r| r.strip_prefix('/'));
+                if let Some(name) = name {
+                    self.local_plugin_event(plugin.clone(), name.to_owned(), data_json.clone());
+                }
+                false
+            }
+            _ => true,
+        });
         let epoch = self.process.plugin_rt().epoch();
         let routed = self
             .process

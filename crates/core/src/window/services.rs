@@ -256,6 +256,7 @@ impl TerminalWindow {
             u.limiter.forget(id);
             u.activations.forget_pane(id);
         });
+        self.local_pane_gone(id);
         if self.link.pane == Some(id) {
             self.link = super::LinkState::default();
         }

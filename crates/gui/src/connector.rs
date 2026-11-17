@@ -192,6 +192,28 @@ impl std::fmt::Debug for Connector {
     }
 }
 
+/// Where every connection of this process reports `transport.lost` and
+/// `transport.restored` (remote-sessions spec 12.2, 12.3: the client raises
+/// them and evaluates them with its own `[notify]` rules): the GUI's local
+/// event bus, set by the executable at start ([`set_transport_events`]).
+static TRANSPORT_EVENTS: Mutex<Option<Arc<dyn hermitty_session_client::TransportEvents>>> =
+    Mutex::new(None);
+
+/// Sets (or with `None` clears) the process's transport event sink, used
+/// by connections made afterwards.
+pub fn set_transport_events(e: Option<Arc<dyn hermitty_session_client::TransportEvents>>) {
+    *TRANSPORT_EVENTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = e;
+}
+
+fn transport_events() -> Option<Arc<dyn hermitty_session_client::TransportEvents>> {
+    TRANSPORT_EVENTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 /// Installs a [`Connector`] as the core's session connector; its
 /// configuration is loaded as `launch` loads it, on first use.
 pub fn install(launch: &hermitty_core::LaunchOptions) {
@@ -322,6 +344,9 @@ impl Connector {
         let size = hermitty_vt_core::Size::new(80, 24);
         conn.set_engine_config(hermitty_core::apply::engine_config(self.config(), size));
         conn.set_blob_cache(self.blobs.clone());
+        if let Some(e) = transport_events() {
+            conn.set_transport_events(e);
+        }
         Ok(conn)
     }
 

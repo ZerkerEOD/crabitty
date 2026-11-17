@@ -65,6 +65,9 @@ impl TerminalWindow {
                 redraw |= self.pane_event(host, id, ev, now);
             }
         }
+        // Before `track_activity` takes hidden panes' dirty flags: the
+        // monitors read them (`local_events`).
+        redraw |= self.local_wake(host, now);
         redraw |= self.search_wake(host, now);
         redraw |= self.track_activity(now);
         redraw |= self.tray_wake(host, now);
@@ -192,6 +195,16 @@ impl TerminalWindow {
 
     /// Applies one pane event; returns whether a redraw is needed.
     fn pane_event(&mut self, host: &mut dyn Host, id: PaneId, ev: PaneEvent, now: Instant) -> bool {
+        if let PaneEvent::Exited(status) = &ev {
+            // `pane.exited` (spec 12.2), before closing forgets the pane.
+            self.local_event(
+                id,
+                crate::session::LocalEventKind::PaneExited {
+                    exit_code: status.as_ref().and_then(|s| s.code),
+                    signal: status.as_ref().and_then(|s| s.signal),
+                },
+            );
+        }
         match ev {
             PaneEvent::Engine(e) => self.engine_event(host, id, e, now),
             PaneEvent::Exited(status) if self.model.is_parked(id) => {
@@ -254,6 +267,8 @@ impl TerminalWindow {
         };
         match e {
             Event::Bell => {
+                // `bell` (spec 12.2; the bus keeps one per pane per 5 s).
+                self.local_event(id, crate::session::LocalEventKind::Bell);
                 host.bell();
                 self.plugin_core_event(crate::plugins::CoreEvent::Bell(id));
                 let mut changed = false;
@@ -268,7 +283,7 @@ impl TerminalWindow {
                         changed = strip;
                     }
                 }
-                if self.config.notifications.bell && local {
+                if self.config.notifications.bell && local && self.inline_default_rules() {
                     changed |= self.notify_trigger(host, id, Trigger::Bell, now);
                 }
                 return changed;
@@ -310,6 +325,16 @@ impl TerminalWindow {
                 urgency,
                 ..
             } => {
+                self.local_event(
+                    id,
+                    crate::session::LocalEventKind::OscNotify {
+                        title: title.clone(),
+                        body: body.clone(),
+                    },
+                );
+                if !self.inline_default_rules() {
+                    return false;
+                }
                 let t = Trigger::Program {
                     title,
                     body,
@@ -363,6 +388,22 @@ impl TerminalWindow {
                 row,
             } => {
                 let trigger = st.clock.mark(kind, exit_code, now);
+                // `command.finished` (spec 12.2) with the command line read
+                // at C (sent only by rules with `include_command`); the bus
+                // applies `notify.long_command`. Parked panes too, as the
+                // daemon's do.
+                if let Some(Trigger::CommandFinished { duration, .. }) = &trigger {
+                    let command = st.prompt.command.clone();
+                    let duration_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+                    self.local_event(
+                        id,
+                        crate::session::LocalEventKind::CommandFinished {
+                            exit_code,
+                            duration_ms,
+                            command,
+                        },
+                    );
+                }
                 self.prompt_mark(id, kind, row, exit_code, now);
                 if self.model.is_parked(id) {
                     // The parked task's own notice covers a long command
@@ -371,6 +412,7 @@ impl TerminalWindow {
                 }
                 if let Some(t) = trigger
                     && local
+                    && self.inline_default_rules()
                 {
                     return self.notify_trigger(host, id, t, now);
                 }
@@ -588,6 +630,9 @@ impl TerminalWindow {
                     self.show_banner(m, BannerKind::Warning);
                 }
                 self.plugin_core_event(crate::plugins::CoreEvent::ConfigReloaded);
+                // `[notify]` and `[notifications]` reach the local event
+                // bus (remote-sessions spec 13.2).
+                self.local_config_reloaded();
                 if self.plugins_refresh(host, std::time::Instant::now()) && self.palette.is_some() {
                     host.request_redraw();
                 }

@@ -5,10 +5,15 @@
 //! broker. The core cannot link `session-client` (which links the core), so
 //! the executables install the connector at start with [`install`].
 //!
+//! Also the GUI's local event bus ([`events`], remote-sessions spec 12.3):
+//! local panes' events evaluated with `[notify]` through the `notify`
+//! crate, installed with [`events::install`].
+//!
 //! No cryptography and no TLS here or below (`just session-guards`).
 
 #![forbid(unsafe_code)]
 
 pub mod connector;
+pub mod events;
 
 pub use connector::{Connector, install};

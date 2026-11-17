@@ -22,6 +22,9 @@
 mod actions;
 mod events;
 mod input;
+mod local_events;
+#[cfg(test)]
+mod local_events_tests;
 mod model;
 #[cfg(test)]
 mod model_tests;
@@ -476,6 +479,9 @@ pub struct TerminalWindow {
     pending_session_reads: Vec<(u64, ClipboardKind)>,
     /// The session picker and host listing (`sessions_ui`).
     sessions_ui: sessions_ui::SessionsUi,
+    /// Local panes' events for the GUI's rule engine
+    /// (`local_events`; remote-sessions spec 12.3).
+    local: local_events::LocalState,
 }
 
 impl std::fmt::Debug for TerminalWindow {
@@ -631,6 +637,7 @@ impl TerminalWindow {
             session_state_banner_shown: false,
             pending_session_reads: Vec::new(),
             sessions_ui: sessions_ui::SessionsUi::default(),
+            local: local_events::LocalState::new(crate::notify::local_events()),
             config,
         };
         if let Some(e) = warnings.first() {
