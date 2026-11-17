@@ -69,7 +69,7 @@ impl Drop for TempDir {
 
 fn temp(name: &str) -> TempDir {
     let d = std::env::temp_dir().join(format!(
-        "hermitty-api11-{name}-{}-{:?}",
+        "plugin-api11-{name}-{}-{:?}",
         std::process::id(),
         Instant::now()
     ));

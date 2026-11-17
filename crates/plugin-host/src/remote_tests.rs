@@ -97,7 +97,7 @@ struct Fixture {
 fn fixture(mode: HostMode, extra: &str, caps: &[&str]) -> Fixture {
     let m = Arc::new(manifest(extra, caps));
     let (tx, rx) = channel();
-    let dir = std::env::temp_dir().join("hermitty-remote-tests-nonexistent");
+    let dir = std::env::temp_dir().join("plugin-remote-tests-nonexistent");
     let mut env = HostEnv::new(
         Arc::new(RequestQueue::default()),
         Arc::new(Panes),

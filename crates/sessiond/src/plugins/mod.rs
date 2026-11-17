@@ -5,7 +5,7 @@
 //!
 //! Owner: WP-PHOST (spec 26.3).
 //!
-//! The daemon's graph links the plugin host (`hermitty-plugin-host` with
+//! The daemon's graph links the plugin host (the plugin host crate with
 //! `default-features = false`, spec 3.2) at its composition point, which
 //! hands this module a [`BridgeFactory`] (the host's
 //! `PlatformFactory::new().headless().with_secrets(..)`); this module itself

@@ -932,7 +932,7 @@ mod tests {
     fn host(mode: HostMode, panes: Arc<Panes>) -> (HostLoop, Receiver<HostMsg>) {
         let (tx, rx) = std::sync::mpsc::channel();
         let dir = std::env::temp_dir().join(format!(
-            "hermitty-loop-test-{}-nonexistent",
+            "plugin-loop-test-{}-nonexistent",
             std::process::id()
         ));
         let mut env = HostEnv::new(
