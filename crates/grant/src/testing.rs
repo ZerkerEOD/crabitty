@@ -475,13 +475,17 @@ impl FakeGrantService {
             let Ok(q) = serde_json::from_slice::<DenyJson>(&r.body) else {
                 return error(400, "bad_request");
             };
-            if q.subs.is_empty() || q.subs.len() > MAX_DENY {
+            // 0 to 64 distinct subjects (the Go handler's rule).
+            if q.subs.len() > MAX_DENY {
                 return error(400, "bad_request");
             }
             for s in &q.subs {
                 let Some(id) = hex_decode::<16>(s) else {
                     return error(400, "bad_request");
                 };
+                if subs.contains(&KeyId(id)) {
+                    return error(400, "bad_request");
+                }
                 subs.push(KeyId(id));
             }
             st.denied.extend(subs.iter().copied());

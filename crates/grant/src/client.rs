@@ -152,10 +152,14 @@ pub(crate) fn grant_body(subjects: &[Subject]) -> Result<Vec<u8>, GrantError> {
     .map_err(|_| GrantError::Invalid("grant request"))
 }
 
-/// The `POST /v1/deny` body (1 to 64 subjects).
+/// The `POST /v1/deny` body (1 to 64 distinct subjects; the client sends
+/// nothing for none).
 pub(crate) fn deny_body(subs: &[KeyId]) -> Result<Vec<u8>, GrantError> {
     if subs.is_empty() || subs.len() > MAX_DENY {
         return Err(GrantError::Invalid("deny request (1 to 64 subjects)"));
+    }
+    if subs.iter().collect::<std::collections::BTreeSet<_>>().len() != subs.len() {
+        return Err(GrantError::Invalid("deny request (a subject twice)"));
     }
     serde_json::to_vec(&DenyJson {
         subs: subs.iter().map(KeyId::hex).collect(),

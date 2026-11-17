@@ -31,12 +31,13 @@ signature = Ed25519(grant key, GRANT_CONTEXT || 0x00 || <the ASCII of b64url(pay
 | `svc` | string | `relay`, `sync` or `tunnel` (exact, lowercase) |
 | `sub` | string | the subject's key id: 32 lowercase hex digits (first 16 bytes of SHA-256 of the SEC1 point) |
 | `acct` | string | 32 lowercase hex digits (the account pseudonym; 32 zeros under the `none` authorizer) |
-| `iat` | integer | Unix seconds |
-| `exp` | integer | Unix seconds; `iat ≤ exp ≤ iat + 604 800` (7 days, inclusive) |
+| `iat` | integer | Unix seconds, at most 2^63 − 1 |
+| `exp` | integer | Unix seconds, at most 2^63 − 1; `iat ≤ exp ≤ iat + 604 800` (7 days, inclusive) |
 | `lim` | object | at most 32 entries; `{}` when empty (never `null`, never absent) |
 
-- `lim` names: 1 to 64 bytes, dot-separated labels, each label one or more of `a-z`, `0-9`,
-  `_` (so `example.limit`, `tunnel.idle_s`; not `Example`, `a..b`, `.a`, `a-b`). A name appears at
+- `lim` names: 1 to 64 bytes, dot-separated labels, each `[a-z][a-z0-9_]*` (so
+  `example.limit`, `tunnel.idle_s`; not `Example`, `a..b`, `.a`, `a-b`, `a.1x`; the Go services'
+  rule, `internal/grant/WIRE.md`). A name appears at
   most once. Values are `u64` integers. The names of spec 9.4 are protocol; values are data that
   clients never interpret; unknown names are allowed (services ignore them, 9.4).
 - Nesting deeper than the object and `lim` is refused.
@@ -52,8 +53,9 @@ rules above (whitespace, other field orders); only the signature binds the exact
 **Client checks.** A client parses `svc`, `sub` and `exp` (to schedule renewal) and checks every
 rule above, never the signature as an authorisation input (9.2). `Grant::verify` checks the
 signature for fixtures and self-tests. **Service checks** (Go `Verify(pub, token, svc, now)`):
-every rule above, the signature under its own key, `svc` equal to its own service, `now < exp +
-60 s`, the subject equal to the key that proves possession, and the deny list (9.2).
+every rule above, the signature under its own key, `svc` equal to its own service, `exp ≥ now −
+60 s` and `iat ≤ now + 60 s`, the subject equal to the key that proves possession, and the deny
+list (9.2).
 
 ## 2. `POST /v1/grant`
 
@@ -71,7 +73,7 @@ service URL carries one (the `static` and `remote` authorizers), absent otherwis
 | `subjects` | 1 to 16 entries, no key twice |
 | `key` | base64url of the 65-byte uncompressed SEC1 point of a P-256 key, on the curve |
 | `class` | `device` or `daemon` |
-| `platform` | `linux`, `windows`, `macos`, `ios` or `android` (spec 14.2; the client never sends `other`) |
+| `platform` | `linux`, `windows`, `macos`, `ios` or `android` (spec 14.2; the client never sends `other`, which the Go handler accepts: an open disagreement, see the package report) |
 | `install_id` | 32 lowercase hex digits (section 5) |
 | `name` | optional (absent, not `null`, when the user gave none); 1 to 64 bytes of UTF-8 without control characters (Unicode `Cc`) or the invisible format characters U+200B–U+200F, U+202A–U+202E, U+2060–U+2069, U+FEFF |
 
@@ -103,8 +105,9 @@ it). Statuses and codes of spec 9.3: `bad_request` 400, `unauthorized` 401, `not
 
 ## 3. `POST /v1/deny`
 
-Request: as above (same bearer), body `{"subs":["<32 hex>", ...]}` with 1 to 64 key ids. The
-client sends nothing for an empty list. Answer `204` with an empty body; errors as in section 2.
+Request: as above (same bearer), body `{"subs":["<32 hex>", ...]}` with 0 to 64 distinct key
+ids (the service accepts an empty list; the client sends nothing for one and refuses a repeated
+id). Answer `204` with an empty body; errors as in section 2.
 
 ## 4. `GET /v1/grant-key`
 
@@ -157,24 +160,29 @@ format only, and limit names are examples (`example.*`), never product limits. R
 out identical (Ed25519 is deterministic and a test fails if `grants.json` drifts), the subject
 keys of the other two files are new.
 
-**`grants.json`**: `{about, test_key_seed (64 hex), grant_key (b64url 32 bytes), now (Unix s),
-cases: [...]}`. Each case: `name`; `token`; `svc` (the service a verifier checks for);
-`parse` (every rule of section 1 holds); `signature` (Ed25519 under `grant_key` over
-`GRANT_CONTEXT || 0x00 || <first part>` verifies, where the token is split at its first `.` and
-the second part must be strict base64url of 64 bytes); `valid_at_now` (`parse` and `signature`
-and the token's `svc` equals `svc` and `now < exp + 60`); `claims` (`{v, svc, sub, acct, iat,
-exp, lim}` when `parse`, else `null`); `canonical` (signing `claims` with the test key reproduces
-`token` byte for byte). Go: `Verify(grant_key, token, svc, now)` succeeds exactly for
-`valid_at_now`; `Sign(seed key, claims)` equals `token` for every `canonical` case.
+`grants.json` and `requests.json` have the same shapes as the Go service's
+`internal/grant/testdata/` files, and each side's tests read the other's (this crate's
+`tests/fixtures.rs` finds the services checkout through `<ENV_PREFIX>_SERVICES_REPO` or a
+`<DIR_NAME>-services` directory beside an ancestor, and skips with a message without it).
 
-**`requests.json`**: `{about, grant: [...], deny: [...]}`, each case `{name, body, valid}` with
-`body` the exact request body as a JSON string. `valid` bodies are the bytes the client sends
-(the handler must accept them); `invalid` ones must be answered `400 bad_request`.
+**`grants.json`**: `{about, test_seed (optional, b64url 32-byte Ed25519 seed), public_key (b64url
+32 bytes), now (Unix s), cases: [...]}`. Each case: `name`; `token`; `svc` (the service a verifier
+checks for); `valid` (full verification at `now` for `svc`: `parses`, the signature under
+`public_key`, the token's `svc` equal to `svc`, `exp + 60 ≥ now`, `iat ≤ now + 60`); `parses`
+(outer form and strict payload only: every rule of section 1); `claims` (`{v, svc, sub, acct,
+iat, exp, lim}`, present exactly when `parses`). Every `valid` case except the one named "not
+canonical" is byte-identical to signing its claims with the test key (section 1, canonical
+encoding).
+
+**`requests.json`**: `{about, cases: [...]}`, each case `{name, endpoint ("grant" or "deny"),
+body (the exact body as a JSON string), valid (the service accepts it; `400 bad_request`
+otherwise), subs (the subject ids, when valid)}`. Every valid body except the empty deny list
+is exactly what the client sends.
 
 **`answers.json`**: `{about, grant_key, subject_keys: [b64url SEC1], cases: [...]}`, each case
 `{name, svc, subjects (indexes into subject_keys, request order), status, body, result}` where
 `result` is one of `{"outcomes": [{sub, grant, error, reason}]}` (one per requested subject in
 request order; `grant` set when granted, else `error` and `reason` as the client keeps them),
 `{"service_error": {status, code}}` or `"malformed"` (the whole answer refused). Grants in it are
-signed by the key of `grants.json`. Go: the handler's answers must have the shape of the
-`outcomes` cases.
+signed by the key of `grants.json`. This file is the client's own (the Go side does not read
+it); the handler's answers have the shape of its `outcomes` cases.

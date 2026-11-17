@@ -81,18 +81,22 @@ impl<'de> Deserialize<'de> for Limits {
     }
 }
 
-/// A limit name: 1 to 64 bytes of `a-z`, `0-9`, `_` in dot-separated
-/// non-empty labels (`WIRE.md`). Names are protocol; their values are data
-/// a client never interprets (9.4).
+/// A limit name: 1 to 64 bytes of dot-separated labels, each
+/// `[a-z][a-z0-9_]*` (`WIRE.md`; the Go services' rule). Names are
+/// protocol; their values are data a client never interprets (9.4).
 pub(crate) fn limit_name_ok(n: &str) -> bool {
     !n.is_empty()
         && n.len() <= MAX_LIMIT_NAME
         && n.split('.').all(|l| {
-            !l.is_empty()
+            l.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
                 && l.bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
         })
 }
+
+/// The largest `iat` or `exp`: Unix seconds fit in a signed 64-bit integer
+/// on both sides (`WIRE.md`).
+pub(crate) const MAX_TIME_S: u64 = i64::MAX as u64;
 
 /// 32 lowercase hex digits.
 fn hex16(s: &str) -> Option<[u8; 16]> {
@@ -125,7 +129,7 @@ pub(crate) fn parse_full(s: &str) -> Result<(Grant, Payload), GrantError> {
     let svc = Service::parse(&c.svc).ok_or(bad("grant (service)"))?;
     let sub = hex16(&c.sub).ok_or(bad("grant (subject)"))?;
     hex16(&c.acct).ok_or(bad("grant (account)"))?;
-    if c.exp < c.iat || c.exp - c.iat > MAX_LIFETIME_S {
+    if c.exp > MAX_TIME_S || c.exp < c.iat || c.exp - c.iat > MAX_LIFETIME_S {
         return Err(bad("grant (lifetime)"));
     }
     let g = Grant {
@@ -212,6 +216,11 @@ mod tests {
             good(r#"{"example.limit":18446744073709551616}"#),
             good(r#"{"Example":1}"#),
             good(r#"{"a..b":1}"#),
+            good(r#"{"example.1x":1}"#),
+            good(r#"{"_a":1}"#),
+            good("{}")
+                .replace(r#""iat":100"#, r#""iat":9223372036854775807"#)
+                .replace(r#""exp":200"#, r#""exp":9223372036854775808"#),
             good(r#"{".a":1}"#),
             good(r#"{"":1}"#),
             good(r#"{"a":1,"a":2}"#),

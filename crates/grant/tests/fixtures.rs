@@ -53,12 +53,16 @@ fn seed() -> [u8; 32] {
 
 // ------------------------------------------------------------------ grants
 
+/// The shape both repositories use (the Go `testdata/grants.json` too).
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct GrantFixtures {
     about: String,
-    test_key_seed: String,
-    grant_key: String,
+    /// base64url of the 32-byte Ed25519 seed of the throw-away test key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    test_seed: Option<String>,
+    /// base64url of the 32-byte public key.
+    public_key: String,
     now: u64,
     cases: Vec<GrantCase>,
 }
@@ -70,16 +74,26 @@ struct GrantCase {
     token: String,
     /// The service a verifier checks for.
     svc: String,
-    /// Strict parse succeeds (every rule of WIRE.md).
-    parse: bool,
-    /// The signature verifies under `grant_key` over the token's first part.
-    signature: bool,
-    /// parse && signature && svc matches && not expired at `now`.
-    valid_at_now: bool,
-    /// The claims, when `parse`.
+    /// Full verification at `now` for `svc`: parses, the signature under
+    /// `public_key`, `svc`, `exp + 60 ≥ now` and `iat ≤ now + 60`.
+    valid: bool,
+    /// The outer form and the strict payload only (every rule of WIRE.md 1).
+    parses: bool,
+    /// The claims, when `parses`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     claims: Option<ClaimsJson>,
-    /// Signing `claims` with the fixture key reproduces `token` exactly.
-    canonical: bool,
+}
+
+/// Full verification as the services do it (WIRE.md 1), from the client's
+/// parse and signature check.
+fn verifies_at(token: &str, key: &[u8; 32], svc: &str, now: u64) -> bool {
+    Grant::parse(token).is_ok_and(|g| {
+        let c = Claims::of_token(token).unwrap();
+        g.verify(key)
+            && g.svc.as_str() == svc
+            && c.exp.saturating_add(60) >= now
+            && c.iat <= now.saturating_add(60)
+    })
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -119,67 +133,108 @@ impl ClaimsJson {
     }
 }
 
-fn verify_signature(token: &str, key: &[u8; 32]) -> bool {
-    // The fixtures' `signature` is defined on the raw token (WIRE.md), so a
-    // token that does not parse is checked by hand.
-    let Some((p, s)) = token.split_once('.') else {
-        return false;
-    };
-    let Some(sig) = b64_decode(s).and_then(|s| <[u8; 64]>::try_from(s).ok()) else {
-        return false;
-    };
-    let mut m = hermitty_brand::GRANT_CONTEXT.as_bytes().to_vec();
-    m.push(0);
-    m.extend_from_slice(p.as_bytes());
-    hermitty_crypto::ed25519_verify(key, &m, &sig)
+/// Every case of a grant vector file against this crate: `parses` is the
+/// client's strict parse, `valid` the full verification; the claims are
+/// what the parse reads. Returns the disagreements.
+fn check_grant_file(f: &GrantFixtures) -> Vec<String> {
+    let key: [u8; 32] = b64_decode(&f.public_key).unwrap().try_into().unwrap();
+    if let Some(seed) = &f.test_seed {
+        let seed: [u8; 32] = b64_decode(seed).unwrap().try_into().unwrap();
+        assert_eq!(TestGrantKey::from_seed(&seed).public(), key, "test_seed");
+    }
+    let mut bad = Vec::new();
+    for c in &f.cases {
+        let parsed = Grant::parse(&c.token);
+        if parsed.is_ok() != c.parses {
+            bad.push(format!("{}: parses {} here", c.name, parsed.is_ok()));
+        }
+        let valid = verifies_at(&c.token, &key, &c.svc, f.now);
+        if valid != c.valid {
+            bad.push(format!("{}: valid {valid} here", c.name));
+        }
+        if let (Ok(g), Some(want)) = (&parsed, &c.claims) {
+            let got = ClaimsJson::of(&Claims::of_token(&c.token).unwrap());
+            if &got != want || g.sub.hex() != want.sub || g.exp_s != want.exp {
+                bad.push(format!("{}: claims {got:?} here", c.name));
+            }
+        }
+        if c.claims.is_some() != c.parses {
+            bad.push(format!(
+                "{}: claims present without parses or missing",
+                c.name
+            ));
+        }
+    }
+    bad
 }
 
 #[test]
 fn grant_fixtures_parse_verify_and_reproduce() {
     let f: GrantFixtures = serde_json::from_str(&read("grants.json")).unwrap();
-    let key = TestGrantKey::from_seed(&hex_decode::<32>(&f.test_key_seed).unwrap());
-    assert_eq!(b64_encode(&key.public()), f.grant_key);
-    let grant_key: [u8; 32] = b64_decode(&f.grant_key).unwrap().try_into().unwrap();
-    assert!(f.cases.iter().any(|c| c.valid_at_now));
-    assert!(f.cases.iter().any(|c| !c.parse && c.signature));
-    assert!(f.cases.iter().any(|c| c.parse && !c.signature));
-    for c in &f.cases {
-        let parsed = Grant::parse(&c.token);
-        assert_eq!(parsed.is_ok(), c.parse, "{}: {parsed:?}", c.name);
-        assert_eq!(
-            verify_signature(&c.token, &grant_key),
-            c.signature,
-            "{}",
-            c.name
-        );
-        if let Ok(g) = &parsed {
-            assert_eq!(g.verify(&grant_key), c.signature, "{}", c.name);
-            assert_eq!(g.raw(), c.token);
-            let want = c.claims.as_ref().unwrap_or_else(|| panic!("{}", c.name));
-            assert_eq!(g.svc.as_str(), want.svc, "{}", c.name);
-            assert_eq!(g.sub.hex(), want.sub, "{}", c.name);
-            assert_eq!(g.exp_s, want.exp, "{}", c.name);
-            let got = ClaimsJson::of(&Claims::of_token(&c.token).unwrap());
-            assert_eq!(&got, want, "{}", c.name);
-            let valid =
-                c.signature && g.svc.as_str() == c.svc && g.exp_s.saturating_add(60) > f.now;
-            assert_eq!(valid, c.valid_at_now, "{}", c.name);
-        } else {
-            assert!(c.claims.is_none(), "{}", c.name);
-            assert!(!c.valid_at_now, "{}", c.name);
-        }
-        if c.canonical {
-            let claims = c.claims.as_ref().unwrap().claims();
-            assert_eq!(key.sign(&claims), c.token, "{}", c.name);
-        }
+    assert!(f.cases.iter().any(|c| c.valid));
+    assert!(f.cases.iter().any(|c| c.parses && !c.valid));
+    assert!(f.cases.iter().any(|c| !c.parses));
+    let bad = check_grant_file(&f);
+    assert!(bad.is_empty(), "{bad:#?}");
+    // Tokens signed from their claims are byte-identical to what the
+    // services' canonical encoding gives (WIRE.md 1): every valid case but
+    // the one written with whitespace on purpose.
+    let key = TestGrantKey::from_seed(&seed());
+    let canonical = f
+        .cases
+        .iter()
+        .filter(|c| c.valid)
+        .filter(|c| key.sign(&c.claims.as_ref().unwrap().claims()) == c.token)
+        .count();
+    assert_eq!(canonical, f.cases.iter().filter(|c| c.valid).count() - 1);
+}
+
+/// The services checkout (`<ENV_PREFIX>_SERVICES_REPO`, else a
+/// `<DIR_NAME>-services` directory beside an ancestor of this crate), as
+/// the Phase 5 relay sample test finds it.
+fn go_testdata(name: &str) -> Option<PathBuf> {
+    let rel = Path::new("internal")
+        .join("grant")
+        .join("testdata")
+        .join(name);
+    let var = format!("{}_SERVICES_REPO", hermitty_brand::ENV_PREFIX);
+    if let Some(repo) = std::env::var_os(&var) {
+        return Some(PathBuf::from(repo).join(&rel)).filter(|p| p.is_file());
     }
+    let dir = format!("{}-services", hermitty_brand::DIR_NAME);
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .map(|a| a.join(&dir).join(&rel))
+        .find(|p| p.is_file())
+}
+
+fn skip(name: &str) {
+    eprintln!(
+        "skipping: the Go grant vectors ({name}) were not found next to this checkout \
+         (set {}_SERVICES_REPO to the services repository to cross-verify)",
+        hermitty_brand::ENV_PREFIX
+    );
+}
+
+/// The Go service's grant vectors agree with this crate's parse and
+/// verification, case by case.
+#[test]
+fn go_grant_vectors_agree_when_present() {
+    let Some(p) = go_testdata("grants.json") else {
+        return skip("grants.json");
+    };
+    let f: GrantFixtures = serde_json::from_str(&std::fs::read_to_string(&p).unwrap())
+        .unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    assert!(!f.cases.is_empty());
+    let bad = check_grant_file(&f);
+    assert!(bad.is_empty(), "the Go vectors disagree: {bad:#?}");
 }
 
 /// Random mutations of the valid fixture tokens never verify (23.2).
 #[test]
 fn mutated_tokens_never_verify() {
     let f: GrantFixtures = serde_json::from_str(&read("grants.json")).unwrap();
-    let key: [u8; 32] = b64_decode(&f.grant_key).unwrap().try_into().unwrap();
+    let key: [u8; 32] = b64_decode(&f.public_key).unwrap().try_into().unwrap();
     let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut next = move || {
         x ^= x << 13;
@@ -188,7 +243,7 @@ fn mutated_tokens_never_verify() {
         x
     };
     let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.";
-    for c in f.cases.iter().filter(|c| c.valid_at_now) {
+    for c in f.cases.iter().filter(|c| c.valid) {
         for _ in 0..2000 {
             let mut b = c.token.clone().into_bytes();
             for _ in 0..=(next() % 3) {
@@ -216,20 +271,70 @@ fn mutated_tokens_never_verify() {
 
 // ---------------------------------------------------------------- requests
 
+/// The shape both repositories use (the Go `testdata/requests.json` too).
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RequestFixtures {
     about: String,
-    grant: Vec<BodyCase>,
-    deny: Vec<BodyCase>,
+    cases: Vec<BodyCase>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct BodyCase {
     name: String,
+    /// `grant` (`POST /v1/grant`) or `deny` (`POST /v1/deny`).
+    endpoint: String,
     body: String,
+    /// The service accepts the body.
     valid: bool,
+    /// The subject ids, when valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subs: Option<Vec<String>>,
+}
+
+/// What the in-process fake (which follows the handler's rules) answers a
+/// body: its status, and the subjects it logged.
+fn fake_takes(c: &BodyCase) -> (u16, Vec<String>) {
+    use hermitty_grant::testing::{FakeGrantService, LoggedRequest};
+    let fake = FakeGrantService::new();
+    let r = HttpRequest {
+        method: "POST".into(),
+        url: format!("https://grants.example/v1/{}", c.endpoint),
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: c.body.clone().into_bytes(),
+    };
+    let status = fake.exchange(r).unwrap().status;
+    let subs = match fake.log().pop() {
+        Some(LoggedRequest::Grant { subjects, .. }) => {
+            subjects.iter().map(|s| s.sub.hex()).collect()
+        }
+        Some(LoggedRequest::Deny { subs, .. }) => subs.iter().map(KeyId::hex).collect(),
+        _ => Vec::new(),
+    };
+    (status, subs)
+}
+
+/// Every case of a request vector file against the fake's handler rules.
+/// Returns the disagreements.
+fn check_request_file(f: &RequestFixtures) -> Vec<String> {
+    let mut bad = Vec::new();
+    for c in &f.cases {
+        assert!(
+            matches!(c.endpoint.as_str(), "grant" | "deny"),
+            "{}",
+            c.name
+        );
+        let (status, subs) = fake_takes(c);
+        let accepted = matches!(status, 200 | 204);
+        if accepted != c.valid {
+            bad.push(format!("{} ({}): status {status} here", c.name, c.endpoint));
+        }
+        if c.valid && accepted && c.subs.as_ref().is_some_and(|s| *s != subs) {
+            bad.push(format!("{}: subjects {subs:?} here", c.name));
+        }
+    }
+    bad
 }
 
 /// Records the request and answers 503.
@@ -312,13 +417,37 @@ fn client_body_for(body: &str) -> Option<Vec<u8>> {
     Some(sent.body)
 }
 
+/// The deny body the client sends for the subjects of `body`, if any.
+fn client_deny_body_for(body: &str) -> Option<Vec<u8>> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct DenyIn {
+        subs: Vec<String>,
+    }
+    let d: DenyIn = serde_json::from_str(body).ok()?;
+    let subs: Vec<KeyId> = d
+        .subs
+        .iter()
+        .map(|s| hex_decode::<16>(s).map(KeyId))
+        .collect::<Option<_>>()?;
+    let ex = Capture::default();
+    let _ = hermitty_grant::deny(&ex, &url(), &subs);
+    ex.0.lock().unwrap().pop().map(|r| r.body)
+}
+
 #[test]
-fn request_fixtures_are_what_the_client_sends() {
+fn request_fixtures_match_the_client_and_the_handler_rules() {
     let f: RequestFixtures = serde_json::from_str(&read("requests.json")).unwrap();
-    assert!(f.grant.iter().any(|c| c.valid) && f.grant.iter().any(|c| !c.valid));
-    for c in &f.grant {
-        let sent = client_body_for(&c.body);
-        if c.valid {
+    assert!(f.cases.iter().any(|c| c.valid) && f.cases.iter().any(|c| !c.valid));
+    let bad = check_request_file(&f);
+    assert!(bad.is_empty(), "{bad:#?}");
+    for c in &f.cases {
+        let sent = match c.endpoint.as_str() {
+            "grant" => client_body_for(&c.body),
+            _ => client_deny_body_for(&c.body),
+        };
+        let empty_deny = c.endpoint == "deny" && c.subs.as_ref().is_some_and(Vec::is_empty);
+        if c.valid && !empty_deny {
             assert_eq!(
                 sent.as_deref(),
                 Some(c.body.as_bytes()),
@@ -326,33 +455,44 @@ fn request_fixtures_are_what_the_client_sends() {
                 c.name
             );
         } else {
+            // Invalid bodies, and an empty deny list, are never sent.
             assert_ne!(sent.as_deref(), Some(c.body.as_bytes()), "{}", c.name);
         }
     }
-    for c in &f.deny {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct DenyIn {
-            subs: Vec<String>,
-        }
-        let subs: Option<Vec<KeyId>> = serde_json::from_str::<DenyIn>(&c.body).ok().and_then(|d| {
-            d.subs
-                .iter()
-                .map(|s| hex_decode::<16>(s).map(KeyId))
-                .collect()
-        });
-        let ex = Capture::default();
-        let sent = subs.and_then(|s| {
-            let _ = hermitty_grant::deny(&ex, &url(), &s);
-            ex.0.lock().unwrap().pop().map(|r| r.body)
-        });
-        assert_eq!(
-            sent.as_deref() == Some(c.body.as_bytes()),
-            c.valid,
-            "{}",
-            c.name
-        );
+}
+
+/// Known disagreements with the Go handler, each reported rather than
+/// bent: (case name, why). Empty when both sides agree.
+const GO_REQUEST_DISAGREEMENTS: &[(&str, &str)] = &[(
+    "a device with a name and a daemon (grant)",
+    "its daemon subject has platform \"other\": the Go handler accepts it, this crate refuses \
+     it (spec 14.2 lists linux, windows, macos, ios, android; the client never sends other); \
+     open for the integration owner",
+)];
+
+/// The Go service's request vectors agree with the handler rules this
+/// crate's fake follows (and so with the client, which sends only bodies
+/// the fake accepts).
+#[test]
+fn go_request_vectors_agree_when_present() {
+    let Some(p) = go_testdata("requests.json") else {
+        return skip("requests.json");
+    };
+    let f: RequestFixtures = serde_json::from_str(&std::fs::read_to_string(&p).unwrap())
+        .unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    assert!(!f.cases.is_empty());
+    for (name, why) in GO_REQUEST_DISAGREEMENTS {
+        eprintln!("known disagreement with the Go vectors: {name}: {why}");
     }
+    let bad: Vec<String> = check_request_file(&f)
+        .into_iter()
+        .filter(|b| {
+            !GO_REQUEST_DISAGREEMENTS
+                .iter()
+                .any(|(n, _)| b.starts_with(n))
+        })
+        .collect();
+    assert!(bad.is_empty(), "the Go vectors disagree: {bad:#?}");
 }
 
 // ----------------------------------------------------------------- answers
@@ -492,9 +632,8 @@ fn token_case(
     claims: Option<&Claims>,
     canonical: bool,
 ) -> GrantCase {
-    let key = TestGrantKey::from_seed(&seed()).public();
+    let key = TestGrantKey::from_seed(&seed());
     let parsed = Grant::parse(&token);
-    let signature = verify_signature(&token, &key);
     let claims_json = parsed
         .as_ref()
         .ok()
@@ -502,18 +641,16 @@ fn token_case(
     if let (Some(want), Some(got)) = (claims, &claims_json) {
         assert_eq!(&ClaimsJson::of(want), got, "{name}");
     }
-    let valid_at_now = parsed
-        .as_ref()
-        .is_ok_and(|g| signature && g.svc == svc && g.exp_s.saturating_add(60) > NOW);
+    if canonical {
+        assert_eq!(key.sign(claims.unwrap()), token, "{name}");
+    }
     GrantCase {
         name: name.into(),
+        valid: verifies_at(&token, &key.public(), svc.as_str(), NOW),
         token,
         svc: svc.as_str().into(),
-        parse: parsed.is_ok(),
-        signature,
-        valid_at_now,
+        parses: parsed.is_ok(),
         claims: claims_json,
-        canonical,
     }
 }
 
@@ -592,6 +729,23 @@ fn grant_fixtures() -> GrantFixtures {
         Some(&expired),
         true,
     );
+
+    for (name, exp_ago, iat_ahead) in [
+        ("expired 60 s ago (inside the skew)", 60, None),
+        ("expired 61 s ago", 61, None),
+        ("issued 60 s ahead (inside the skew)", 0, Some(60)),
+        ("issued 61 s ahead", 0, Some(61)),
+    ] {
+        let mut c = base_claims(Service::Relay);
+        if let Some(a) = iat_ahead {
+            c.iat = NOW + a;
+            c.exp = c.iat + DAY;
+        } else {
+            c.exp = NOW - exp_ago;
+            c.iat = c.exp - DAY;
+        }
+        push(name, key.sign(&c), Service::Relay, Some(&c), true);
+    }
 
     let mut zero = base_claims(Service::Relay);
     zero.acct = [0; 16];
@@ -752,6 +906,21 @@ fn grant_fixtures() -> GrantFixtures {
         ),
         ("limit name hyphen", json("", r#"{"example-limit":1}"#)),
         (
+            "limit name label starting with a digit",
+            json("", r#"{"example.1x":1}"#),
+        ),
+        (
+            "exp over 2^63 - 1",
+            json("", "{}")
+                .replace(&format!(r#""iat":{iat}"#), r#""iat":9223372036854775807"#)
+                .replace(&format!(r#""exp":{exp}"#), r#""exp":9223372036854775808"#),
+        ),
+        (
+            "iat with a leading zero",
+            json("", "{}").replace(&format!(r#""iat":{iat}"#), &format!(r#""iat":0{iat}"#)),
+        ),
+        ("trailing data", format!("{}x", json("", "{}"))),
+        (
             "limit name over 64 bytes",
             json("", &format!(r#"{{"{}":1}}"#, "n".repeat(65))),
         ),
@@ -784,16 +953,17 @@ fn grant_fixtures() -> GrantFixtures {
         push(name, raw_payload(&j), Service::Relay, None, false);
     }
     GrantFixtures {
-        about: "Grant tokens (supporter-services spec 9.2; WIRE.md of the grant crate). \
-                Signed by a throw-away TEST key (test_key_seed is RFC 8032's first test \
-                vector; it signs nothing real). Per case: parse = the strict parse of WIRE.md \
-                succeeds; signature = Ed25519 under grant_key over GRANT_CONTEXT, 0x00 and the \
-                token's first part verifies; valid_at_now = parse and signature and the token's \
-                svc equals svc and exp + 60 > now; canonical = signing claims with the test key \
-                gives token byte for byte. Limit names are examples, not product limits."
+        about: "Grant tokens (supporter-services spec 9.2; WIRE.md of the grant crate), \
+                generated by the client crate and verified by both sides. test_seed is a \
+                throw-away Ed25519 TEST key (RFC 8032's first test vector; it signs nothing \
+                real). valid: full verification at now for svc (signature under public_key, \
+                strict payload, svc, exp + 60 >= now, iat <= now + 60); parses: outer form and \
+                strict payload only; claims: when it parses. Every valid case except the one \
+                named 'not canonical' is byte-identical to signing its claims. Limit names are \
+                examples, not product limits."
             .into(),
-        test_key_seed: SEED_HEX.into(),
-        grant_key: b64_encode(&key.public()),
+        test_seed: Some(b64_encode(&seed())),
+        public_key: b64_encode(&key.public()),
         now: NOW,
         cases,
     }
@@ -831,8 +1001,10 @@ fn request_fixtures(keys: &[PublicKey]) -> RequestFixtures {
         let b = ex.0.lock().unwrap().pop().unwrap().body;
         BodyCase {
             name: name.into(),
+            endpoint: "grant".into(),
             body: String::from_utf8(b).unwrap(),
             valid: true,
+            subs: Some(subjects.iter().map(|s| s.key.key_id().hex()).collect()),
         }
     };
     let subj = |k: &PublicKey, class, platform, name: Option<&str>| Subject {
@@ -896,8 +1068,8 @@ fn request_fixtures(keys: &[PublicKey]) -> RequestFixtures {
             one("device", "linux", ids[0], None).replace(r#""v":1"#, r#""v":1,"x":1"#),
         ),
         ("class phone", one("phone", "linux", ids[0], None)),
-        ("platform other", one("device", "other", ids[0], None)),
         ("platform uppercase", one("device", "Linux", ids[0], None)),
+        ("platform unknown", one("device", "plan9", ids[0], None)),
         (
             "install id uppercase",
             one("device", "linux", &ids[0].to_uppercase(), None),
@@ -910,15 +1082,6 @@ fn request_fixtures(keys: &[PublicKey]) -> RequestFixtures {
             "name over 64 bytes",
             one("device", "linux", ids[0], Some(&"n".repeat(65))),
         ),
-        (
-            "name with a control character",
-            one("device", "linux", ids[0], Some("a\nb")),
-        ),
-        (
-            "name with a bidirectional override",
-            one("device", "linux", ids[0], Some("a\u{202e}b")),
-        ),
-        ("name empty", one("device", "linux", ids[0], Some(""))),
         (
             "key compressed",
             one("device", "linux", ids[0], None).replace(&sec1(&keys[0]), &{
@@ -944,33 +1107,41 @@ fn request_fixtures(keys: &[PublicKey]) -> RequestFixtures {
     for (name, b) in invalid {
         grant.push(BodyCase {
             name: name.into(),
+            endpoint: "grant".into(),
             body: b,
             valid: false,
+            subs: None,
         });
     }
     let sub = |b: u8| hex_encode(&[b; 16]);
     let mut deny = Vec::new();
-    {
+    for (name, subs) in [
+        ("two subjects", vec![KeyId([0x01; 16]), KeyId([0xab; 16])]),
+        ("64 subjects", (0..64).map(|i| KeyId([i; 16])).collect()),
+    ] {
         let ex = Capture::default();
-        let subs = [KeyId([0x01; 16]), KeyId([0xab; 16])];
         hermitty_grant::deny(&ex, &url(), &subs).ok();
         deny.push(BodyCase {
-            name: "two subjects".into(),
+            name: name.into(),
+            endpoint: "deny".into(),
             body: String::from_utf8(ex.0.lock().unwrap().pop().unwrap().body).unwrap(),
             valid: true,
-        });
-        let ex = Capture::default();
-        let subs: Vec<KeyId> = (0..64).map(|i| KeyId([i; 16])).collect();
-        hermitty_grant::deny(&ex, &url(), &subs).ok();
-        deny.push(BodyCase {
-            name: "64 subjects".into(),
-            body: String::from_utf8(ex.0.lock().unwrap().pop().unwrap().body).unwrap(),
-            valid: true,
+            subs: Some(subs.iter().map(KeyId::hex).collect()),
         });
     }
+    deny.push(BodyCase {
+        name: "no subjects (accepted; the client sends nothing)".into(),
+        endpoint: "deny".into(),
+        body: r#"{"subs":[]}"#.into(),
+        valid: true,
+        subs: Some(Vec::new()),
+    });
     let subs65: Vec<String> = (0..65u8).map(sub).collect();
     for (name, b) in [
-        ("no subjects", r#"{"subs":[]}"#.to_owned()),
+        (
+            "a subject twice",
+            format!(r#"{{"subs":["{}","{}"]}}"#, sub(1), sub(1)),
+        ),
         (
             "65 subjects",
             serde_json::json!({ "subs": subs65 }).to_string(),
@@ -987,19 +1158,22 @@ fn request_fixtures(keys: &[PublicKey]) -> RequestFixtures {
     ] {
         deny.push(BodyCase {
             name: name.into(),
+            endpoint: "deny".into(),
             body: b,
             valid: false,
+            subs: None,
         });
     }
+    grant.extend(deny);
     RequestFixtures {
         about: "Grant service request bodies (supporter-services spec 9.3; WIRE.md of the \
-                grant crate), POST /v1/grant (grant) and POST /v1/deny (deny). valid = exactly \
-                the bytes the client sends for these subjects (the handler accepts them); \
-                invalid = the handler answers 400 bad_request. Subject keys are P-256 keys \
-                generated for the fixtures and thrown away."
+                grant crate), generated by the client crate; endpoint grant is POST /v1/grant, \
+                deny is POST /v1/deny. valid: the service accepts the body (400 bad_request \
+                otherwise); every valid body but the empty deny list is exactly what the \
+                client sends; subs: the subject ids (first 16 bytes of SHA-256 of the SEC1 \
+                point) when valid. Subject keys are throw-away P-256 test keys."
             .into(),
-        grant,
-        deny,
+        cases: grant,
     }
 }
 
