@@ -74,11 +74,7 @@ impl Endpoint {
     /// The host is private by its spelling: `localhost` or a loopback,
     /// private, link-local or other special address literal.
     pub fn names_a_private_address(&self) -> bool {
-        self.host == "localhost"
-            || self
-                .host
-                .parse::<IpAddr>()
-                .is_ok_and(special_address)
+        self.host == "localhost" || self.host.parse::<IpAddr>().is_ok_and(special_address)
     }
 }
 
