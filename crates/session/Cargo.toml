@@ -23,5 +23,9 @@ hermitty-session-transport = { version = "0.0.0", path = "../session-transport" 
 hermitty-sessiond = { version = "0.0.0", path = "../sessiond" }
 hermitty-tui = { version = "0.0.0", path = "../tui" }
 
+# Closing inherited descriptors at daemon start (spec 4.3).
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["std"] }
+
 [lints]
 workspace = true

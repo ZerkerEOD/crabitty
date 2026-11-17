@@ -3,11 +3,104 @@
 //! secrets directories, the `test` channel enabled, fixture programs in
 //! panes. Never the user's runtime directory, bus or keyring.
 //!
-//! Owner: WP-DAEMON (spec 26.3). WP-0 skeleton: refuses to start.
+//! Owner: WP-DAEMON (spec 26.3).
+//!
+//! # The API (kept small and stable for the packages that build on it)
+//!
+//! - [`TestDaemon::start`]: real panes (`/bin/sh` with shell integration
+//!   off) and a socket. [`TestDaemon::scripted`]: scripted panes (no
+//!   processes; the test writes their output and ends them through
+//!   [`TestDaemon::scripts`]) and a socket. [`TestDaemon::start_with`]
+//!   takes [`TestOptions`].
+//! - [`TestDaemon::socket`] is the private endpoint (connect with
+//!   `session_transport::connect_local(&td.endpoint(), Autostart::Never)`
+//!   or `session-client`); [`TestDaemon::connect`] is an in-process
+//!   connection that skips the transport and the hello ([`TestConn`]):
+//!   control messages go straight to the actor, and what the actor sends
+//!   (messages and stream instructions) comes back on a channel.
+//! - [`TestDaemon::handle`] is the daemon's [`ActorHandle`] (pane table,
+//!   input routing), [`TestDaemon::stop`] stops it, and dropping it does
+//!   too and removes its directories.
+//!
+//! Until WP-STREAM's connection module replaces it, the socket is served
+//! by the temporary control-lane shim (`clients::shim`): no pane output
+//! is streamed over the socket.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use hermitty_core::{Pane, PaneEvent, PaneInput, PaneLaunch, PaneSource, Waker};
+use hermitty_pty::WinSize;
+use hermitty_session_proto::features;
+use hermitty_session_proto::ids::PaneId;
+use hermitty_session_proto::intent::SizePolicy;
+use hermitty_session_proto::msg::{ClientKind, ControlMsg, Message, Role};
+use hermitty_session_transport::{Endpoint, PeerInfo, PeerKind};
 
 use crate::DaemonError;
+use crate::actor::{ActorConfig, ActorHandle, InputRefusal, Ports, Running};
+use crate::clients::{ConnInfo, ConnPort, DaemonInfo, StreamCmd};
+use crate::limits::DaemonLimits;
+use crate::msg::{ActorMsg, CloseReason, ConnId, ShutdownReason};
+use crate::panes::{PaneFactory, SpawnRequest};
+
+/// How long the helpers wait for an answer by default.
+pub const WAIT: Duration = Duration::from_secs(10);
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Options of a test daemon.
+#[derive(Clone)]
+pub struct TestOptions {
+    /// Scripted panes instead of processes.
+    pub scripted: bool,
+    /// Serve the private socket.
+    pub listen: bool,
+    /// Extra configuration (TOML), appended to the test defaults, which
+    /// set `shell.program` and `shell_integration.enabled` as dotted keys
+    /// (so add `shell.*` keys the same way, not as a `[shell]` table).
+    pub config_toml: String,
+    /// Limits (`None`: the defaults of spec 4.5).
+    pub limits: Option<DaemonLimits>,
+    /// Size policy of new sessions (`None`: `smallest`).
+    pub policy: Option<SizePolicy>,
+    /// Idle exit (`None`: never).
+    pub exit_when_idle: Option<Duration>,
+    /// Timer granularity.
+    pub tick: Duration,
+    /// The other packages' services.
+    pub ports: Ports,
+}
+
+impl Default for TestOptions {
+    fn default() -> Self {
+        Self {
+            scripted: false,
+            listen: true,
+            config_toml: String::new(),
+            limits: None,
+            policy: None,
+            exit_when_idle: None,
+            tick: Duration::from_millis(20),
+            ports: Ports::default(),
+        }
+    }
+}
+
+impl std::fmt::Debug for TestOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TestOptions")
+            .field("scripted", &self.scripted)
+            .field("listen", &self.listen)
+            .finish_non_exhaustive()
+    }
+}
 
 /// A running test daemon; dropping it stops the daemon and removes its
 /// directories.
@@ -17,13 +110,1596 @@ pub struct TestDaemon {
     pub socket: PathBuf,
     /// The temporary root (config, state, secrets, runtime).
     pub root: PathBuf,
+    running: Option<Running>,
+    handle: ActorHandle,
+    scripts: ScriptPanes,
+}
+
+fn private_root() -> std::io::Result<PathBuf> {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let mut b = [0u8; 4];
+    getrandom::getrandom(&mut b).map_err(|e| std::io::Error::other(e.to_string()))?;
+    // Short: a socket address holds at most 107 bytes.
+    let base = if cfg!(unix) {
+        PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    };
+    let p = base.join(format!(
+        "sdt-{}-{}-{:08x}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed),
+        u32::from_le_bytes(b)
+    ));
+    let mut d = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        d.mode(0o700);
+    }
+    d.create(&p)?;
+    Ok(p)
 }
 
 impl TestDaemon {
-    /// Starts a daemon in a fresh temporary directory.
-    ///
-    /// WP-0 skeleton: refused (WP-DAEMON).
+    /// Starts a daemon with real panes (`/bin/sh`, shell integration off)
+    /// in a fresh temporary directory.
     pub fn start() -> Result<Self, DaemonError> {
-        Err(DaemonError::Unsupported("the test daemon (WP-DAEMON)"))
+        Self::start_with(TestOptions::default())
+    }
+
+    /// Starts a daemon with scripted panes (see [`ScriptPanes`]).
+    pub fn scripted() -> Result<Self, DaemonError> {
+        Self::start_with(TestOptions {
+            scripted: true,
+            ..TestOptions::default()
+        })
+    }
+
+    /// Starts a daemon with these options.
+    pub fn start_with(o: TestOptions) -> Result<Self, DaemonError> {
+        let root = private_root().map_err(|e| DaemonError::Failed(e.to_string()))?;
+        let state = root.join("state");
+        crate::hardening::check_daemon_dirs(&state)?;
+        let config_path = root.join("config.toml");
+        // Dotted keys, so `config_toml` may add `shell.*` keys of its own.
+        let toml = format!(
+            "shell.program = \"/bin/sh\"\nshell_integration.enabled = false\n{}\n",
+            o.config_toml
+        );
+        std::fs::write(&config_path, toml).map_err(|e| DaemonError::Failed(e.to_string()))?;
+        let sources = hermitty_config::Sources {
+            user: Some(config_path),
+            ..hermitty_config::Sources::default()
+        };
+        let startup = hermitty_core::Startup::load_from(sources, None);
+        if !startup.load_ok {
+            return Err(DaemonError::Failed(format!(
+                "test config: {:?}",
+                startup.diagnostics
+            )));
+        }
+        let socket = root
+            .join(hermitty_brand::DIR_NAME)
+            .join(format!("{}.sock", hermitty_brand::SESSION_SOCKET_NAME));
+        let endpoint = Endpoint {
+            path: socket.clone(),
+        };
+        let listener = if o.listen {
+            Some(
+                hermitty_session_transport::Listener::bind(&endpoint)
+                    .map_err(DaemonError::Transport)?,
+            )
+        } else {
+            None
+        };
+        let limits = o.limits.unwrap_or_default();
+        let cfg = ActorConfig {
+            limits,
+            policy: o.policy.unwrap_or(SizePolicy::Smallest),
+            exit_when_idle: o.exit_when_idle,
+            tick: o.tick,
+            rules: hermitty_core::session_layout::LayoutRules::default(),
+            on_exit: startup.config.shell.on_exit,
+            socket: socket.clone(),
+            info: DaemonInfo {
+                epoch: crate::actor::random_epoch(),
+                app_version: env!("CARGO_PKG_VERSION").into(),
+                host_label: "test-host".into(),
+                key_id: None,
+                limits: limits.summary(),
+            },
+        };
+        let scripts = ScriptPanes::default();
+        let factory: Box<dyn PaneFactory> = if o.scripted {
+            Box::new(ScriptFactory {
+                panes: scripts.clone(),
+            })
+        } else {
+            Box::new(crate::panes::ConfigFactory::new(startup))
+        };
+        let running = crate::actor::start(
+            cfg,
+            o.ports,
+            factory,
+            listener,
+            Arc::new(crate::clients::shim::ShimConnServer),
+        )
+        .map_err(|e| DaemonError::Failed(e.to_string()))?;
+        let handle = running.handle.clone();
+        Ok(Self {
+            socket,
+            root,
+            running: Some(running),
+            handle,
+            scripts,
+        })
+    }
+
+    /// The private endpoint.
+    #[must_use]
+    pub fn endpoint(&self) -> Endpoint {
+        Endpoint {
+            path: self.socket.clone(),
+        }
+    }
+
+    /// The daemon's handle (pane table, input routing, posting messages).
+    #[must_use]
+    pub fn handle(&self) -> &ActorHandle {
+        &self.handle
+    }
+
+    /// The scripted panes (empty for a daemon with real panes).
+    #[must_use]
+    pub fn scripts(&self) -> &ScriptPanes {
+        &self.scripts
+    }
+
+    /// The state directory.
+    #[must_use]
+    pub fn state_dir(&self) -> PathBuf {
+        self.root.join("state")
+    }
+
+    /// An in-process connection of a test client (read-write ceiling, every
+    /// feature).
+    #[must_use]
+    pub fn connect(&self) -> TestConn {
+        self.connect_as(ClientKind::Test, features::OFFERED, Role::ReadWrite)
+    }
+
+    /// An in-process connection with this kind, these features and this
+    /// role ceiling.
+    #[must_use]
+    pub fn connect_as(&self, kind: ClientKind, features: u64, ceiling: Role) -> TestConn {
+        let (tx, rx) = channel();
+        let port = Arc::new(TestPort {
+            tx: Mutex::new(tx),
+            closed: AtomicBool::new(false),
+        });
+        let id = self.handle.next_conn_id();
+        self.handle.register(
+            id,
+            ConnInfo {
+                port: port.clone(),
+                kind,
+                features,
+                conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
+                saved_state_version: hermitty_vt_core::snapshot::SAVED_STATE_VERSION,
+                peer: PeerInfo {
+                    kind: PeerKind::Local,
+                    admin: true,
+                    pid: Some(std::process::id()),
+                    uid: crate::hardening::current_euid(),
+                    bridge_addr: None,
+                    device: None,
+                    role_ceiling: ceiling,
+                },
+            },
+        );
+        TestConn {
+            id,
+            h: self.handle.clone(),
+            rx,
+            port,
+        }
+    }
+
+    /// Stops the daemon and waits for it.
+    pub fn stop(mut self) -> ShutdownReason {
+        self.running
+            .take()
+            .map_or(ShutdownReason::Signal, Running::stop)
+    }
+
+    /// Waits until the daemon stops by itself (idle exit, `kill-server`),
+    /// at most `timeout`; `None` when it did not.
+    pub fn wait_stopped(&mut self, timeout: Duration) -> Option<ShutdownReason> {
+        let until = Instant::now() + timeout;
+        while Instant::now() < until {
+            if self.handle.stopping() {
+                return self.running.take().map(Running::wait);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        None
+    }
+}
+
+impl Drop for TestDaemon {
+    fn drop(&mut self) {
+        if let Some(r) = self.running.take() {
+            r.stop();
+        }
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+// ------------------------------------------------------- in-process client
+
+/// What a [`TestConn`] receives.
+#[derive(Clone, Debug)]
+pub enum TestEvent {
+    /// A message for the client.
+    Msg(Message),
+    /// A stream instruction for the connection's scheduler.
+    Stream(StreamCmd),
+    /// The actor closed the connection.
+    Closed,
+}
+
+struct TestPort {
+    tx: Mutex<Sender<TestEvent>>,
+    closed: AtomicBool,
+}
+
+impl ConnPort for TestPort {
+    fn send(&self, m: Message) -> bool {
+        !self.closed.load(Ordering::Acquire) && lock(&self.tx).send(TestEvent::Msg(m)).is_ok()
+    }
+    fn stream(&self, c: StreamCmd) {
+        if !self.closed.load(Ordering::Acquire) {
+            let _ = lock(&self.tx).send(TestEvent::Stream(c));
+        }
+    }
+    fn close(&self) {
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            let _ = lock(&self.tx).send(TestEvent::Closed);
+        }
+    }
+}
+
+/// An in-process connection: what a connection reader would post, without
+/// a transport.
+pub struct TestConn {
+    /// Its connection id.
+    pub id: ConnId,
+    h: ActorHandle,
+    rx: Receiver<TestEvent>,
+    port: Arc<TestPort>,
+}
+
+impl std::fmt::Debug for TestConn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TestConn").field("id", &self.id).finish()
+    }
+}
+
+impl TestConn {
+    /// Sends a control message to the actor.
+    pub fn send(&self, c: ControlMsg) {
+        self.h.post(ActorMsg::Control(self.id, c));
+    }
+
+    /// Input for a pane, routed as a connection reader routes it (spec
+    /// 3.3): refused for read-only attachments and foreign panes.
+    pub fn input(&self, pane: PaneId, bytes: &[u8]) -> Result<(), InputRefusal> {
+        let p = self.h.input_target(self.id, pane)?;
+        self.h.note_input(self.id);
+        p.write(bytes.to_vec());
+        Ok(())
+    }
+
+    /// The next event, waiting at most `timeout`.
+    #[must_use]
+    pub fn recv(&self, timeout: Duration) -> Option<TestEvent> {
+        self.rx.recv_timeout(timeout).ok()
+    }
+
+    /// The next control message (stream instructions skipped), waiting at
+    /// most `timeout`.
+    #[must_use]
+    pub fn recv_control(&self, timeout: Duration) -> Option<ControlMsg> {
+        let until = Instant::now() + timeout;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(left).ok()? {
+                TestEvent::Msg(Message::Control(c)) => return Some(c),
+                TestEvent::Closed => return None,
+                _ => {}
+            }
+        }
+    }
+
+    /// The first control message matching `f` within [`WAIT`]; panics
+    /// (listing what came) otherwise.
+    pub fn expect(&self, what: &str, f: impl Fn(&ControlMsg) -> bool) -> ControlMsg {
+        let until = Instant::now() + WAIT;
+        let mut seen = Vec::new();
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(left) {
+                Ok(TestEvent::Msg(Message::Control(c))) => {
+                    if f(&c) {
+                        return c;
+                    }
+                    seen.push(format!("{c:?}"));
+                }
+                Ok(TestEvent::Closed) => panic!("closed while waiting for {what}; saw {seen:#?}"),
+                Ok(_) => {}
+                Err(_) => panic!("no {what} within {WAIT:?}; saw {seen:#?}"),
+            }
+        }
+    }
+
+    /// Everything received until nothing came for `quiet`.
+    #[must_use]
+    pub fn drain(&self, quiet: Duration) -> Vec<TestEvent> {
+        let mut out = Vec::new();
+        while let Ok(e) = self.rx.recv_timeout(quiet) {
+            out.push(e);
+        }
+        out
+    }
+
+    /// The actor closed this connection (a `Closed` event arrives within
+    /// `timeout`, after whatever came before it).
+    #[must_use]
+    pub fn closed_within(&self, timeout: Duration) -> bool {
+        let until = Instant::now() + timeout;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(left) {
+                Ok(TestEvent::Closed) => return true,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+    }
+
+    /// The transport dropped (no `Bye`): the slot stays for a resume.
+    pub fn drop_transport(self) {
+        self.port.closed.store(true, Ordering::Release);
+        self.h.post(ActorMsg::ConnClosed(
+            self.id,
+            CloseReason::Io("test transport dropped".into()),
+        ));
+    }
+
+    /// The client closed after `Bye { Detach }`.
+    pub fn close(self) {
+        self.port.closed.store(true, Ordering::Release);
+        self.h.post(ActorMsg::ConnClosed(
+            self.id,
+            CloseReason::Bye(hermitty_session_proto::msg::ByeReason::Detach),
+        ));
+    }
+}
+
+// ---------------------------------------------------------- scripted panes
+
+/// A scripted pane's program side: what was written to it, and whether it
+/// was ended.
+#[derive(Debug, Default)]
+pub struct ScriptSource {
+    written: Mutex<Vec<u8>>,
+    terminated: AtomicBool,
+    running: Mutex<Option<bool>>,
+    sizes: Mutex<Vec<WinSize>>,
+}
+
+impl PaneSource for ScriptSource {
+    fn write(&self, bytes: Vec<u8>) {
+        lock(&self.written).extend_from_slice(&bytes);
+    }
+    fn resize(&self, size: WinSize) {
+        lock(&self.sizes).push(size);
+    }
+    fn terminate(&self) {
+        self.terminated.store(true, Ordering::Release);
+    }
+    fn engine_role(&self) -> hermitty_vt_core::config::EngineRole {
+        hermitty_vt_core::config::EngineRole::Owner
+    }
+    fn program_running(&self) -> Option<bool> {
+        *lock(&self.running)
+    }
+}
+
+struct ScriptPane {
+    input: Mutex<PaneInput>,
+    source: Arc<ScriptSource>,
+    request: SpawnRequest,
+}
+
+/// The scripted panes of a test daemon, by pane id.
+#[derive(Clone, Default)]
+pub struct ScriptPanes {
+    panes: Arc<Mutex<HashMap<PaneId, Arc<ScriptPane>>>>,
+    order: Arc<Mutex<Vec<PaneId>>>,
+    fail_next: Arc<Mutex<Option<String>>>,
+}
+
+impl std::fmt::Debug for ScriptPanes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScriptPanes")
+            .field("panes", &lock(&self.order).len())
+            .finish()
+    }
+}
+
+impl ScriptPanes {
+    fn get(&self, p: PaneId) -> Arc<ScriptPane> {
+        lock(&self.panes)
+            .get(&p)
+            .cloned()
+            .unwrap_or_else(|| panic!("no scripted pane {p:?}"))
+    }
+
+    /// Every pane started, in order (respawns included again).
+    #[must_use]
+    pub fn started(&self) -> Vec<PaneId> {
+        lock(&self.order).clone()
+    }
+
+    /// What the daemon asked for when it started `p`.
+    #[must_use]
+    pub fn request(&self, p: PaneId) -> SpawnRequest {
+        self.get(p).request.clone()
+    }
+
+    /// The program prints `bytes`.
+    pub fn output(&self, p: PaneId, bytes: &[u8]) {
+        lock(&self.get(p).input).feed(bytes);
+    }
+
+    /// The program exits with `code`.
+    pub fn exit(&self, p: PaneId, code: i32) {
+        let pane = self.get(p);
+        let mut i = lock(&pane.input);
+        i.end_of_output();
+        i.post(PaneEvent::Exited(Some(hermitty_core::ExitStatus {
+            code: Some(code),
+            signal: None,
+        })));
+    }
+
+    /// The pane's threads report a failure (what a caught panic in the
+    /// engine posts, spec 4.3).
+    pub fn fail(&self, p: PaneId, why: &str) {
+        lock(&self.get(p).input).post(PaneEvent::Failed(why.into()));
+    }
+
+    /// Bytes written to the program (client input, replies, job text,
+    /// focus reports).
+    #[must_use]
+    pub fn written(&self, p: PaneId) -> Vec<u8> {
+        lock(&self.get(p).source.written).clone()
+    }
+
+    /// The PTY sizes the pane was given, in order.
+    #[must_use]
+    pub fn sizes(&self, p: PaneId) -> Vec<(u16, u16)> {
+        lock(&self.get(p).source.sizes)
+            .iter()
+            .map(|s| (s.cols, s.rows))
+            .collect()
+    }
+
+    /// The program was ended.
+    #[must_use]
+    pub fn terminated(&self, p: PaneId) -> bool {
+        self.get(p).source.terminated.load(Ordering::Acquire)
+    }
+
+    /// What `program_running` answers for `p` (`None`: unknown).
+    pub fn set_program_running(&self, p: PaneId, v: Option<bool>) {
+        *lock(&self.get(p).source.running) = v;
+    }
+
+    /// The next spawn fails with this message.
+    pub fn fail_next_spawn(&self, why: &str) {
+        *lock(&self.fail_next) = Some(why.into());
+    }
+}
+
+/// The factory of scripted panes.
+struct ScriptFactory {
+    panes: ScriptPanes,
+}
+
+impl PaneFactory for ScriptFactory {
+    fn spawn(&mut self, r: &SpawnRequest, waker: Arc<dyn Waker>) -> Result<Pane, String> {
+        if let Some(why) = lock(&self.panes.fail_next).take() {
+            return Err(why);
+        }
+        let source = Arc::new(ScriptSource::default());
+        let engine = self.engine(r.launch.profile.as_deref(), r.size);
+        let (mut pane, input) = Pane::from_source_streamed(
+            hermitty_vt_core::Terminal::new(engine),
+            source.clone(),
+            waker,
+            r.ring,
+        );
+        pane.set_launch(PaneLaunch {
+            profile: r.launch.profile.clone(),
+            program: "script".into(),
+            ..PaneLaunch::default()
+        });
+        lock(&self.panes.panes).insert(
+            r.pane,
+            Arc::new(ScriptPane {
+                input: Mutex::new(input),
+                source,
+                request: r.clone(),
+            }),
+        );
+        lock(&self.panes.order).push(r.pane);
+        Ok(pane)
+    }
+
+    fn engine(&self, _profile: Option<&str>, size: (u16, u16)) -> hermitty_vt_core::Config {
+        hermitty_vt_core::Config {
+            size: hermitty_vt_core::Size::new(size.0.max(1), size.1.max(1)),
+            ..hermitty_vt_core::Config::default()
+        }
+    }
+}
+
+/// Polls `f` until it is true or [`WAIT`] passes.
+pub fn eventually(what: &str, f: impl Fn() -> bool) {
+    let until = Instant::now() + WAIT;
+    while Instant::now() < until {
+        if f() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("not within {WAIT:?}: {what}");
+}
+
+/// Whether a directory is gone (dropping a [`TestDaemon`] removes its
+/// root).
+#[must_use]
+pub fn gone(p: &Path) -> bool {
+    !p.exists()
+}
+
+/// Attach parameters of a read-write, following client of this area that
+/// streams every pane (tests).
+#[must_use]
+pub fn attach_params(cols: u16, rows: u16) -> hermitty_session_proto::msg::AttachParams {
+    use hermitty_session_proto::msg::{Area, AttachParams, Presence, Subscription, ViewMode};
+    let mut token = [0u8; 16];
+    let _ = getrandom::getrandom(&mut token);
+    AttachParams {
+        role: Role::ReadWrite,
+        view: ViewMode::Follow,
+        area: Area { cols, rows },
+        cell_px: (8, 16),
+        subscribe: Subscription::All,
+        presence: Presence::default(),
+        resume_token: token,
+        resume: None,
+    }
+}
+
+/// The daemon's behaviour, end to end through the actor (spec 23.3; the
+/// tests of WP-DAEMON's row in 26.3).
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hermitty_session_proto::ids::{ClientId, SessionId, TabId};
+    use hermitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
+    use hermitty_session_proto::layout::LayoutDoc;
+    use hermitty_session_proto::msg::{
+        Area, ByeReason, ErrorCode, GoneReason, Presence, Resume, SessionTarget, ViewMode,
+    };
+
+    const Q: Duration = Duration::from_millis(150);
+
+    fn scripted() -> TestDaemon {
+        TestDaemon::scripted().unwrap()
+    }
+
+    fn with(o: TestOptions) -> TestDaemon {
+        TestDaemon::start_with(TestOptions {
+            scripted: true,
+            listen: false,
+            ..o
+        })
+        .unwrap()
+    }
+
+    fn new_detached(c: &TestConn, name: Option<&str>) -> (SessionId, String) {
+        c.send(ControlMsg::NewSession {
+            name: name.map(str::to_owned),
+            launch: Launch::default(),
+            size: Some(Area { cols: 80, rows: 24 }),
+            attach: None,
+        });
+        match c.expect("Created", |m| {
+            matches!(m, ControlMsg::Created { .. } | ControlMsg::Error { .. })
+        }) {
+            ControlMsg::Created { session, name } => (session, name),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    struct Attached {
+        session: SessionId,
+        client: ClientId,
+        doc: LayoutDoc,
+    }
+
+    fn attached(c: &TestConn) -> Attached {
+        match c.expect("Attached", |m| {
+            matches!(m, ControlMsg::Attached { .. } | ControlMsg::Error { .. })
+        }) {
+            ControlMsg::Attached {
+                session,
+                client_id,
+                layout,
+                ..
+            } => Attached {
+                session,
+                client: client_id,
+                doc: layout,
+            },
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn attach(
+        c: &TestConn,
+        target: &str,
+        p: hermitty_session_proto::msg::AttachParams,
+    ) -> Attached {
+        c.send(ControlMsg::Attach {
+            target: SessionTarget::Name(target.into()),
+            params: p,
+        });
+        attached(c)
+    }
+
+    fn new_attached(c: &TestConn, name: &str, cols: u16, rows: u16) -> Attached {
+        c.send(ControlMsg::NewSession {
+            name: Some(name.into()),
+            launch: Launch::default(),
+            size: None,
+            attach: Some(attach_params(cols, rows)),
+        });
+        attached(c)
+    }
+
+    fn first_pane(d: &LayoutDoc) -> PaneId {
+        d.panes[0].pane
+    }
+
+    fn intent(c: &TestConn, id: u64, i: Intent) -> IntentOutcome {
+        c.send(ControlMsg::Intent {
+            id,
+            rev: 0,
+            intent: i,
+        });
+        match c.expect(
+            "IntentResult",
+            |m| matches!(m, ControlMsg::IntentResult { id: x, .. } if *x == id),
+        ) {
+            ControlMsg::IntentResult { outcome, .. } => outcome,
+            _ => unreachable!(),
+        }
+    }
+
+    fn layout_update(c: &TestConn) -> LayoutDoc {
+        match c.expect("LayoutUpdate", |m| {
+            matches!(m, ControlMsg::LayoutUpdate { .. })
+        }) {
+            ControlMsg::LayoutUpdate { doc } => doc,
+            _ => unreachable!(),
+        }
+    }
+
+    fn list(c: &TestConn) -> Vec<hermitty_session_proto::msg::SessionInfo> {
+        c.send(ControlMsg::ListSessions { dormant: false });
+        match c.expect("SessionList", |m| {
+            matches!(m, ControlMsg::SessionList { .. })
+        }) {
+            ControlMsg::SessionList { sessions } => sessions,
+            _ => unreachable!(),
+        }
+    }
+
+    fn error_code(c: &TestConn) -> ErrorCode {
+        match c.expect("Error", |m| matches!(m, ControlMsg::Error { .. })) {
+            ControlMsg::Error { code, .. } => code,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn sessions_names_and_targets() {
+        let td = scripted();
+        let c = td.connect();
+        assert_eq!(new_detached(&c, None).1, "0");
+        assert_eq!(new_detached(&c, None).1, "1");
+        let (work, _) = new_detached(&c, Some("work"));
+        new_detached(&c, Some("workshop"));
+        // A name in use; a bad name.
+        c.send(ControlMsg::NewSession {
+            name: Some("work".into()),
+            launch: Launch::default(),
+            size: None,
+            attach: None,
+        });
+        assert_eq!(error_code(&c), ErrorCode::Exists);
+        c.send(ControlMsg::NewSession {
+            name: Some("a b".into()),
+            launch: Launch::default(),
+            size: None,
+            attach: None,
+        });
+        assert_eq!(error_code(&c), ErrorCode::Invalid);
+        let names: Vec<String> = list(&c).into_iter().map(|s| s.name).collect();
+        assert_eq!(names.len(), 4);
+        for n in ["0", "1", "work", "workshop"] {
+            assert!(names.contains(&n.to_string()), "{names:?}");
+        }
+        // Exact name; unique prefix; ambiguous prefix lists candidates.
+        let a = attach(&c, "work", attach_params(80, 24));
+        assert_eq!(a.session, work);
+        let c2 = td.connect();
+        assert!(attach(&c2, "works", attach_params(80, 24)).doc.name == "workshop");
+        let c3 = td.connect();
+        c3.send(ControlMsg::Attach {
+            target: SessionTarget::Name("wo".into()),
+            params: attach_params(80, 24),
+        });
+        match c3.expect("Error", |m| matches!(m, ControlMsg::Error { .. })) {
+            ControlMsg::Error { code, message, .. } => {
+                assert_eq!(code, ErrorCode::NotFound);
+                assert!(message.contains("work, workshop"), "{message}");
+            }
+            _ => unreachable!(),
+        }
+        // Most recent: the last attached.
+        c3.send(ControlMsg::Attach {
+            target: SessionTarget::MostRecent,
+            params: attach_params(80, 24),
+        });
+        assert_eq!(attached(&c3).doc.name, "workshop");
+        // Rename, then kill.
+        c.send(ControlMsg::RenameSession {
+            target: SessionTarget::Name("0".into()),
+            name: "zero".into(),
+        });
+        c.expect("Done", |m| matches!(m, ControlMsg::Done));
+        let c4 = td.connect();
+        c4.send(ControlMsg::KillSession {
+            target: SessionTarget::Name("zero".into()),
+        });
+        c4.expect("Done", |m| matches!(m, ControlMsg::Done));
+        assert!(!list(&c4).iter().any(|s| s.name == "zero"));
+    }
+
+    #[test]
+    fn panes_get_the_session_environment() {
+        let td = scripted();
+        let c = td.connect();
+        let a = new_attached(&c, "env", 100, 30);
+        let p = first_pane(&a.doc);
+        let r = td.scripts().request(p);
+        assert_eq!(r.session, a.session);
+        assert_eq!(r.session_env.socket, td.socket);
+        assert_eq!(r.session_env.session, a.session.0);
+        assert_eq!(r.session_env.epoch, td.handle().info().epoch);
+        assert_eq!(r.pane, p);
+        assert_eq!(r.size, (100, 30));
+    }
+
+    #[test]
+    fn intents_are_applied_and_broadcast() {
+        let td = scripted();
+        let a_conn = td.connect();
+        let a = new_attached(&a_conn, "s", 80, 24);
+        let b_conn = td.connect();
+        attach(&b_conn, "s", attach_params(80, 24));
+        let p = first_pane(&a.doc);
+        let out = intent(
+            &a_conn,
+            1,
+            Intent::Split {
+                pane: p,
+                axis: Axis::Horizontal,
+                launch: Launch::default(),
+            },
+        );
+        let IntentOutcome::Applied { rev } = out else {
+            panic!("{out:?}")
+        };
+        let doc = layout_update(&a_conn);
+        assert_eq!(doc.rev, rev);
+        assert_eq!(doc.panes.len(), 2);
+        // The other client gets the same document.
+        let doc_b = layout_update(&b_conn);
+        assert_eq!(doc_b.rev, rev);
+        assert_eq!(doc_b.tabs, doc.tabs);
+        // Metadata and a stream for the new pane.
+        let new = doc.panes.iter().map(|f| f.pane).find(|x| *x != p).unwrap();
+        a_conn.expect(
+            "PaneMeta",
+            |m| matches!(m, ControlMsg::PaneMeta { pane, .. } if *pane == new),
+        );
+        // Stale ids are refused.
+        assert_eq!(
+            intent(
+                &a_conn,
+                2,
+                Intent::FocusPane {
+                    pane: PaneId(u64::MAX)
+                }
+            ),
+            IntentOutcome::Stale
+        );
+        // Closing the new pane ends it.
+        let out = intent(
+            &a_conn,
+            3,
+            Intent::ClosePane {
+                pane: new,
+                confirmed: true,
+            },
+        );
+        assert!(matches!(out, IntentOutcome::Applied { .. }), "{out:?}");
+        eventually("closed pane ended", || td.scripts().terminated(new));
+        // A running program needs confirmation.
+        td.scripts().set_program_running(p, Some(true));
+        let out = intent(
+            &a_conn,
+            4,
+            Intent::ClosePane {
+                pane: p,
+                confirmed: false,
+            },
+        );
+        assert!(matches!(out, IntentOutcome::NeedsConfirm(_)), "{out:?}");
+        // Renaming the session through an intent.
+        assert!(matches!(
+            intent(&a_conn, 5, Intent::RenameSession { name: "t".into() }),
+            IntentOutcome::Applied { .. }
+        ));
+        b_conn.expect(
+            "renamed document",
+            |m| matches!(m, ControlMsg::LayoutUpdate { doc } if doc.name == "t"),
+        );
+    }
+
+    #[test]
+    fn new_panes_stream_and_parked_panes_stop() {
+        use hermitty_session_proto::intent::ParkReason;
+        let td = scripted();
+        let c = td.connect();
+        let a = new_attached(&c, "s", 80, 24);
+        let p = first_pane(&a.doc);
+        let mut started = Vec::new();
+        let mut stopped = Vec::new();
+        let collect = |started: &mut Vec<PaneId>, stopped: &mut Vec<(PaneId, GoneReason)>| {
+            for e in c.drain(Q) {
+                match e {
+                    TestEvent::Stream(StreamCmd::Start { pane, .. }) => started.push(pane.id()),
+                    TestEvent::Stream(StreamCmd::Stop { pane, reason }) => {
+                        stopped.push((pane, reason))
+                    }
+                    _ => {}
+                }
+            }
+        };
+        collect(&mut started, &mut stopped);
+        assert_eq!(started, [p]);
+        c.send(ControlMsg::Intent {
+            id: 1,
+            rev: 0,
+            intent: Intent::Park {
+                pane: p,
+                reason: ParkReason::User,
+            },
+        });
+        started.clear();
+        collect(&mut started, &mut stopped);
+        assert_eq!(stopped, [(p, GoneReason::Parked)]);
+        assert_eq!(started.len(), 1, "the replacement shell streams");
+        assert_ne!(started[0], p);
+    }
+
+    #[test]
+    fn read_only_clients_cannot_change_the_session() {
+        let td = scripted();
+        let rw = td.connect();
+        let a = new_attached(&rw, "s", 80, 24);
+        let p = first_pane(&a.doc);
+        let ro = td.connect();
+        let mut params = attach_params(80, 24);
+        params.role = Role::ReadOnly;
+        attach(&ro, "s", params);
+        assert_eq!(
+            intent(
+                &ro,
+                1,
+                Intent::ToggleZoom {
+                    tab: a.doc.tabs[0].id
+                }
+            ),
+            IntentOutcome::Forbidden
+        );
+        assert_eq!(ro.input(p, b"x"), Err(InputRefusal::ReadOnly));
+        ro.send(ControlMsg::RenameSession {
+            target: SessionTarget::Name("s".into()),
+            name: "x".into(),
+        });
+        assert_eq!(error_code(&ro), ErrorCode::Forbidden);
+        ro.send(ControlMsg::KillSession {
+            target: SessionTarget::Name("s".into()),
+        });
+        assert_eq!(error_code(&ro), ErrorCode::Forbidden);
+        // A read-write client types; an unattached one cannot.
+        rw.input(p, b"ls\r").unwrap();
+        eventually("input written", || {
+            td.scripts().written(p).ends_with(b"ls\r")
+        });
+        assert_eq!(td.connect().input(p, b"x"), Err(InputRefusal::NotAttached));
+        assert_eq!(
+            rw.input(PaneId(u64::MAX), b"x"),
+            Err(InputRefusal::NoSuchPane)
+        );
+        // A peer whose ceiling is read-only attaches read-only.
+        let low = td.connect_as(ClientKind::Gui, features::OFFERED, Role::ReadOnly);
+        attach(&low, "s", attach_params(80, 24));
+        assert_eq!(low.input(p, b"x"), Err(InputRefusal::ReadOnly));
+        assert_eq!(
+            intent(&low, 2, Intent::ToggleTraySeen),
+            IntentOutcome::Forbidden
+        );
+    }
+
+    #[test]
+    fn intents_are_rate_limited() {
+        let td = scripted();
+        let c = td.connect();
+        new_attached(&c, "s", 80, 24);
+        for i in 0..60 {
+            c.send(ControlMsg::Intent {
+                id: i,
+                rev: 0,
+                intent: Intent::ToggleTraySeen,
+            });
+        }
+        let mut limited = 0;
+        let mut applied = 0;
+        for e in c.drain(Q) {
+            if let TestEvent::Msg(Message::Control(ControlMsg::IntentResult { outcome, .. })) = e {
+                match outcome {
+                    IntentOutcome::Limited => limited += 1,
+                    IntentOutcome::Applied { .. } => applied += 1,
+                    o => panic!("{o:?}"),
+                }
+            }
+        }
+        assert_eq!(applied, 50);
+        assert_eq!(limited, 10);
+    }
+
+    fn session_size(c: &TestConn) -> (u16, u16) {
+        match c.expect("SessionSize", |m| {
+            matches!(m, ControlMsg::SessionSize { .. })
+        }) {
+            ControlMsg::SessionSize { cols, rows, .. } => (cols, rows),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn sizing_policies_follow_the_clients() {
+        let td = scripted();
+        let a_conn = td.connect();
+        let a = new_attached(&a_conn, "s", 120, 40);
+        let p = first_pane(&a.doc);
+        let b_conn = td.connect();
+        attach(&b_conn, "s", attach_params(100, 50));
+        // smallest: the minimum of each dimension over the following
+        // read-write clients.
+        assert_eq!(session_size(&a_conn), (100, 40));
+        eventually("pane resized", || {
+            td.scripts().sizes(p).last() == Some(&(100, 40))
+        });
+        // A read-only client does not count.
+        let ro = td.connect();
+        let mut params = attach_params(30, 10);
+        params.role = Role::ReadOnly;
+        attach(&ro, "s", params);
+        // An independent one neither.
+        let ind = td.connect();
+        let mut params = attach_params(20, 8);
+        params.view = ViewMode::Independent;
+        attach(&ind, "s", params);
+        assert!(
+            !a_conn.drain(Q).iter().any(|e| matches!(
+                e,
+                TestEvent::Msg(Message::Control(ControlMsg::SessionSize { .. }))
+            )),
+            "read-only and independent clients changed the size"
+        );
+        // The smaller client leaves: the session grows.
+        b_conn.send(ControlMsg::Detach);
+        assert!(b_conn.closed_within(WAIT));
+        assert_eq!(session_size(&a_conn), (120, 40));
+        // A client's area changes.
+        a_conn.send(ControlMsg::ClientArea {
+            cols: 90,
+            rows: 30,
+            cell_px: (9, 18),
+        });
+        assert_eq!(session_size(&a_conn), (90, 30));
+        // fixed.
+        a_conn.send(ControlMsg::SetSizePolicy {
+            target: SessionTarget::Name("s".into()),
+            policy: SizePolicy::Fixed { cols: 50, rows: 20 },
+        });
+        assert_eq!(session_size(&a_conn), (50, 20));
+        eventually("fixed size applied", || {
+            td.scripts().sizes(p).last() == Some(&(50, 20))
+        });
+        a_conn.send(ControlMsg::SetSizePolicy {
+            target: SessionTarget::Name("s".into()),
+            policy: SizePolicy::Fixed { cols: 0, rows: 20 },
+        });
+        assert_eq!(error_code(&a_conn), ErrorCode::Invalid);
+    }
+
+    #[test]
+    fn active_policy_follows_input() {
+        let td = with(TestOptions {
+            policy: Some(SizePolicy::Active),
+            ..TestOptions::default()
+        });
+        let a_conn = td.connect();
+        let a = new_attached(&a_conn, "s", 120, 40);
+        let p = first_pane(&a.doc);
+        let b_conn = td.connect();
+        attach(&b_conn, "s", attach_params(100, 50));
+        assert_eq!(session_size(&a_conn), (100, 50));
+        a_conn.input(p, b"x").unwrap();
+        assert_eq!(session_size(&a_conn), (120, 40));
+    }
+
+    #[test]
+    fn focus_reports_come_from_following_clients_only() {
+        let td = scripted();
+        let ind = td.connect();
+        let a = new_attached(&ind, "s", 80, 24);
+        let p = first_pane(&a.doc);
+        // The program asks for focus reports (mode 1004).
+        td.scripts().output(p, b"\x1b[?1004h");
+        eventually("mode applied", || {
+            td.handle().panes().get(p).is_some_and(|h| {
+                let mut v = Vec::new();
+                h.pane().lock().encode_focus(true, &mut v)
+            })
+        });
+        ind.send(ControlMsg::ViewMode(ViewMode::Independent));
+        ind.send(ControlMsg::Presence(Presence {
+            focused: true,
+            ..Presence::default()
+        }));
+        let _ = ind.drain(Q);
+        assert!(
+            td.scripts().written(p).is_empty(),
+            "independent focus reported"
+        );
+        let fol = td.connect();
+        let mut params = attach_params(80, 24);
+        params.presence.focused = true;
+        attach(&fol, "s", params);
+        eventually("focus in", || td.scripts().written(p) == b"\x1b[I");
+        fol.send(ControlMsg::Presence(Presence::default()));
+        eventually("focus out", || td.scripts().written(p) == b"\x1b[I\x1b[O");
+    }
+
+    #[test]
+    fn limits_refuse_new_items() {
+        let td = with(TestOptions {
+            limits: Some(DaemonLimits {
+                sessions: 2,
+                panes: 4,
+                tabs_per_session: 2,
+                clients_per_session: 1,
+                ..DaemonLimits::default()
+            }),
+            ..TestOptions::default()
+        });
+        let c = td.connect();
+        let a = new_attached(&c, "a", 80, 24);
+        new_detached(&c, Some("b"));
+        c.send(ControlMsg::NewSession {
+            name: Some("c".into()),
+            launch: Launch::default(),
+            size: None,
+            attach: None,
+        });
+        assert_eq!(error_code(&c), ErrorCode::Limit);
+        // Tabs per session: the layout refuses the third tab.
+        assert!(matches!(
+            intent(&c, 1, Intent::NewTab(Launch::default())),
+            IntentOutcome::Applied { .. }
+        ));
+        let out = intent(&c, 2, Intent::NewTab(Launch::default()));
+        assert!(matches!(out, IntentOutcome::Failed(_)), "{out:?}");
+        // Panes per daemon: 3 exist (a: 2, b: 1); one more fits.
+        let split = |id| {
+            intent(
+                &c,
+                id,
+                Intent::Split {
+                    pane: first_pane(&a.doc),
+                    axis: Axis::Vertical,
+                    launch: Launch::default(),
+                },
+            )
+        };
+        assert!(matches!(split(3), IntentOutcome::Applied { .. }));
+        match split(4) {
+            IntentOutcome::Failed(m) => assert!(m.contains("4 panes"), "{m}"),
+            o => panic!("{o:?}"),
+        }
+        // Clients per session.
+        let d = td.connect();
+        d.send(ControlMsg::Attach {
+            target: SessionTarget::Name("a".into()),
+            params: attach_params(80, 24),
+        });
+        assert_eq!(error_code(&d), ErrorCode::Limit);
+        // Nothing existing was evicted.
+        assert_eq!(list(&c).len(), 2);
+    }
+
+    #[test]
+    fn a_failed_pane_ends_alone() {
+        let td = scripted();
+        let c = td.connect();
+        let a = new_attached(&c, "s", 80, 24);
+        let p = first_pane(&a.doc);
+        assert!(matches!(
+            intent(
+                &c,
+                1,
+                Intent::Split {
+                    pane: p,
+                    axis: Axis::Horizontal,
+                    launch: Launch::default(),
+                },
+            ),
+            IntentOutcome::Applied { .. }
+        ));
+        let doc = layout_update(&c);
+        let q = doc.panes.iter().map(|f| f.pane).find(|x| *x != p).unwrap();
+        let _ = c.drain(Q);
+        // What the pane threads post after catching a panic in the engine.
+        td.scripts().fail(p, "engine panicked");
+        let mut gone = false;
+        let mut held = false;
+        let mut exited = false;
+        for e in c.drain(Q * 2) {
+            match e {
+                TestEvent::Stream(StreamCmd::Stop {
+                    pane,
+                    reason: GoneReason::Failed,
+                }) if pane == p => gone = true,
+                TestEvent::Msg(Message::Control(ControlMsg::PaneMeta { pane, meta }))
+                    if pane == p =>
+                {
+                    held = meta.hold_text.as_deref() == Some("internal error");
+                }
+                TestEvent::Msg(Message::Control(ControlMsg::LayoutUpdate { doc })) => {
+                    exited = doc.panes.iter().any(|f| {
+                        f.pane == p
+                            && f.exited
+                                .is_some_and(|e| e.code.is_none() && e.signal.is_none())
+                    });
+                }
+                _ => {}
+            }
+        }
+        assert!(gone && held && exited, "{gone} {held} {exited}");
+        assert!(td.scripts().terminated(p));
+        // The other pane and the daemon carry on.
+        assert!(!td.scripts().terminated(q));
+        c.input(q, b"ok").unwrap();
+        eventually("other pane typed", || td.scripts().written(q) == b"ok");
+        assert_eq!(list(&td.connect()).len(), 1);
+    }
+
+    #[test]
+    fn an_exited_program_closes_its_pane_and_the_last_ends_the_session() {
+        let td = scripted();
+        let c = td.connect();
+        let a = new_attached(&c, "s", 80, 24);
+        let p = first_pane(&a.doc);
+        td.scripts().exit(p, 0);
+        match c.expect("Bye", |m| matches!(m, ControlMsg::Bye { .. })) {
+            ControlMsg::Bye { reason } => assert_eq!(reason, ByeReason::SessionEnded),
+            _ => unreachable!(),
+        }
+        assert!(list(&td.connect()).is_empty());
+    }
+
+    #[test]
+    fn hold_keeps_an_exited_pane() {
+        let td = with(TestOptions {
+            config_toml: "shell.on_exit = \"hold\"\n".into(),
+            ..TestOptions::default()
+        });
+        let c = td.connect();
+        let a = new_attached(&c, "s", 80, 24);
+        let p = first_pane(&a.doc);
+        let _ = c.drain(Q);
+        td.scripts().exit(p, 3);
+        match c.expect(
+            "PaneMeta",
+            |m| matches!(m, ControlMsg::PaneMeta { pane, .. } if *pane == p),
+        ) {
+            ControlMsg::PaneMeta { meta, .. } => {
+                assert_eq!(
+                    meta.hold_text.as_deref(),
+                    Some("The program exited with code 3")
+                );
+            }
+            _ => unreachable!(),
+        }
+        let doc = layout_update(&c);
+        assert_eq!(doc.panes[0].exited.and_then(|e| e.code), Some(3));
+        assert_eq!(doc.panes[0].program_running, Some(false));
+        // A held, ended pane respawns in place with a new instance.
+        let before = doc.panes[0].instance;
+        assert!(matches!(
+            intent(&c, 1, Intent::RespawnPane { pane: p }),
+            IntentOutcome::Applied { .. }
+        ));
+        let doc = layout_update(&c);
+        assert_ne!(doc.panes[0].instance, before);
+        assert!(doc.panes[0].exited.is_none(), "{:?}", doc.panes[0]);
+    }
+
+    #[test]
+    fn a_failed_spawn_holds_a_message_pane() {
+        let td = scripted();
+        let c = td.connect();
+        let a = new_attached(&c, "s", 80, 24);
+        td.scripts().fail_next_spawn("no such program");
+        let out = intent(&c, 1, Intent::NewTab(Launch::default()));
+        assert!(matches!(out, IntentOutcome::Applied { .. }), "{out:?}");
+        let doc = layout_update(&c);
+        let p = first_pane(&a.doc);
+        let new = doc.panes.iter().find(|f| f.pane != p).unwrap();
+        assert!(new.exited.is_some());
+        match c.expect(
+            "PaneMeta",
+            |m| matches!(m, ControlMsg::PaneMeta { pane, .. } if *pane == new.pane),
+        ) {
+            ControlMsg::PaneMeta { meta, .. } => {
+                assert_eq!(meta.hold_text.as_deref(), Some("no such program"));
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn idle_exit() {
+        let mut td = with(TestOptions {
+            exit_when_idle: Some(Duration::from_millis(100)),
+            ..TestOptions::default()
+        });
+        // A session keeps the daemon.
+        let c = td.connect();
+        new_detached(&c, Some("s"));
+        c.close();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!td.handle().stopping());
+        let c = td.connect();
+        c.send(ControlMsg::KillSession {
+            target: SessionTarget::Name("s".into()),
+        });
+        c.expect("Done", |m| matches!(m, ControlMsg::Done));
+        // A connected client keeps it too.
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!td.handle().stopping());
+        c.close();
+        assert_eq!(td.wait_stopped(WAIT), Some(ShutdownReason::Idle));
+    }
+
+    #[test]
+    fn kill_server_ends_everything() {
+        let td = scripted();
+        let c = td.connect();
+        let a = new_attached(&c, "s", 80, 24);
+        let p = first_pane(&a.doc);
+        let k = td.connect();
+        k.send(ControlMsg::KillServer { confirm: false });
+        assert_eq!(error_code(&k), ErrorCode::Invalid);
+        k.send(ControlMsg::KillServer { confirm: true });
+        k.expect("Done", |m| matches!(m, ControlMsg::Done));
+        match c.expect("Bye", |m| matches!(m, ControlMsg::Bye { .. })) {
+            ControlMsg::Bye { reason } => assert_eq!(reason, ByeReason::ServerExit),
+            _ => unreachable!(),
+        }
+        eventually("pane ended", || td.scripts().terminated(p));
+        assert!(td.handle().stopping());
+    }
+
+    #[test]
+    fn detach_and_resume() {
+        let td = scripted();
+        let c = td.connect();
+        let params = attach_params(80, 24);
+        let token = params.resume_token;
+        c.send(ControlMsg::NewSession {
+            name: Some("s".into()),
+            launch: Launch::default(),
+            size: None,
+            attach: Some(params),
+        });
+        let a = attached(&c);
+        c.drop_transport();
+        // Resume within the grace: the same client id, `resumed`.
+        let c2 = td.connect();
+        let mut p = attach_params(80, 24);
+        p.resume_token = token;
+        p.resume = Some(Resume {
+            daemon_epoch: td.handle().info().epoch,
+            client: a.client,
+            panes: Vec::new(),
+            input_seq: 0,
+        });
+        c2.send(ControlMsg::Attach {
+            target: SessionTarget::Id(a.session),
+            params: p.clone(),
+        });
+        match c2.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. })) {
+            ControlMsg::Attached {
+                client_id, resumed, ..
+            } => {
+                assert_eq!(client_id, a.client);
+                assert!(resumed);
+            }
+            _ => unreachable!(),
+        }
+        // A wrong token or epoch is a new attachment.
+        c2.drop_transport();
+        let c3 = td.connect();
+        p.resume_token = [9; 16];
+        c3.send(ControlMsg::Attach {
+            target: SessionTarget::Id(a.session),
+            params: p,
+        });
+        match c3.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. })) {
+            ControlMsg::Attached {
+                client_id, resumed, ..
+            } => {
+                assert_ne!(client_id, a.client);
+                assert!(!resumed);
+            }
+            _ => unreachable!(),
+        }
+        // Detach: Bye, then the connection closes; detach others.
+        let c4 = td.connect();
+        attach(&c4, "s", attach_params(80, 24));
+        c4.send(ControlMsg::DetachClients {
+            target: SessionTarget::Name("s".into()),
+            all_but_me: true,
+        });
+        c4.expect("Done", |m| matches!(m, ControlMsg::Done));
+        match c3.expect("Bye", |m| matches!(m, ControlMsg::Bye { .. })) {
+            ControlMsg::Bye { reason } => assert_eq!(reason, ByeReason::Kicked),
+            _ => unreachable!(),
+        }
+        c4.send(ControlMsg::Detach);
+        match c4.expect("Bye", |m| matches!(m, ControlMsg::Bye { .. })) {
+            ControlMsg::Bye { reason } => assert_eq!(reason, ByeReason::Detach),
+            _ => unreachable!(),
+        }
+        assert!(c4.closed_within(WAIT));
+        let info = list(&td.connect());
+        assert_eq!(info[0].clients, 0);
+    }
+
+    #[test]
+    fn independent_focus_is_checked() {
+        let td = scripted();
+        let c = td.connect();
+        let mut params = attach_params(80, 24);
+        params.view = ViewMode::Independent;
+        c.send(ControlMsg::NewSession {
+            name: Some("s".into()),
+            launch: Launch::default(),
+            size: None,
+            attach: Some(params),
+        });
+        let a = attached(&c);
+        assert_eq!(
+            intent(
+                &c,
+                1,
+                Intent::GotoTab {
+                    tab: a.doc.tabs[0].id
+                }
+            ),
+            IntentOutcome::Forbidden
+        );
+        c.send(ControlMsg::IndependentFocus {
+            tab: TabId(u64::MAX),
+            pane: first_pane(&a.doc),
+        });
+        assert_eq!(error_code(&c), ErrorCode::NotFound);
+    }
+
+    #[test]
+    fn hello_over_the_socket() {
+        use hermitty_session_proto::{Decoder, Encoder, Limits};
+        use std::io::{Read, Write};
+        let td = scripted();
+        let mut t = hermitty_session_transport::connect_local(
+            &td.endpoint(),
+            hermitty_session_transport::Autostart::Never,
+        )
+        .unwrap();
+        let mut enc = Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false);
+        let mut dec = Decoder::new(Limits::default());
+        let mut send = |t: &mut Box<dyn hermitty_session_transport::Transport>, m: ControlMsg| {
+            let mut out = Vec::new();
+            enc.encode(&Message::Control(m), &mut out).unwrap();
+            t.write_all(&out).unwrap();
+        };
+        let mut recv = |t: &mut Box<dyn hermitty_session_transport::Transport>| -> ControlMsg {
+            let mut buf = [0u8; 4096];
+            loop {
+                if let Some(Message::Control(c)) = dec.next().unwrap() {
+                    return c;
+                }
+                let n = t.read(&mut buf).unwrap();
+                assert!(n > 0, "closed");
+                dec.push(&buf[..n]).unwrap();
+            }
+        };
+        send(
+            &mut t,
+            ControlMsg::ClientHello {
+                magic: hermitty_brand::SESSION_PROTO_MAGIC,
+                versions: [1, 1],
+                app_version: "test".into(),
+                client_kind: ClientKind::Ctl,
+                features: 0,
+                conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
+                saved_state_versions: vec![hermitty_vt_core::snapshot::SAVED_STATE_VERSION],
+                max_frame: hermitty_session_proto::DEFAULT_MAX_FRAME,
+                resume: false,
+            },
+        );
+        match recv(&mut t) {
+            ControlMsg::ServerHello {
+                daemon_epoch,
+                admin,
+                ..
+            } => {
+                assert_eq!(daemon_epoch, td.handle().info().epoch);
+                assert!(admin);
+            }
+            other => panic!("{other:?}"),
+        }
+        send(
+            &mut t,
+            ControlMsg::NewSession {
+                name: Some("sock".into()),
+                launch: Launch::default(),
+                size: None,
+                attach: None,
+            },
+        );
+        assert!(matches!(recv(&mut t), ControlMsg::Created { .. }));
+        send(&mut t, ControlMsg::ListSessions { dormant: false });
+        match recv(&mut t) {
+            ControlMsg::SessionList { sessions } => assert_eq!(sessions[0].name, "sock"),
+            other => panic!("{other:?}"),
+        }
+        // A client of another major version is refused with both named.
+        let mut t2 = hermitty_session_transport::connect_local(
+            &td.endpoint(),
+            hermitty_session_transport::Autostart::Never,
+        )
+        .unwrap();
+        let mut enc2 = Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false);
+        let mut out = Vec::new();
+        enc2.encode(
+            &Message::Control(ControlMsg::ClientHello {
+                magic: hermitty_brand::SESSION_PROTO_MAGIC,
+                versions: [7, 9],
+                app_version: "future".into(),
+                client_kind: ClientKind::Ctl,
+                features: 0,
+                conformance_rev: 0,
+                saved_state_versions: vec![6],
+                max_frame: hermitty_session_proto::DEFAULT_MAX_FRAME,
+                resume: false,
+            }),
+            &mut out,
+        )
+        .unwrap();
+        t2.write_all(&out).unwrap();
+        let mut dec2 = Decoder::new(Limits::default());
+        let mut buf = [0u8; 4096];
+        let refused = loop {
+            if let Some(Message::Control(c)) = dec2.next().unwrap() {
+                break c;
+            }
+            let n = t2.read(&mut buf).unwrap();
+            assert!(n > 0, "closed without an answer");
+            dec2.push(&buf[..n]).unwrap();
+        };
+        assert!(
+            matches!(
+                refused,
+                ControlMsg::Refused {
+                    reason: hermitty_session_proto::msg::RefuseReason::Version,
+                    daemon_versions: [1, 1],
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+    }
+
+    /// A real shell: the pane environment of spec 5.11 reaches it, and its
+    /// exit ends the session.
+    #[cfg(unix)]
+    #[test]
+    fn a_real_shell_gets_the_pane_environment() {
+        let td = TestDaemon::start_with(TestOptions {
+            listen: false,
+            ..TestOptions::default()
+        })
+        .unwrap();
+        let c = td.connect();
+        let a = new_attached(&c, "real", 80, 24);
+        let p = first_pane(&a.doc);
+        let out = td.root.join("env.out");
+        let cmd = format!(
+            "printf '%s|%s' \"${}\" \"${}\" > {}; exit 3\n",
+            hermitty_core::env::session_variable(),
+            hermitty_core::env::pane_variable(),
+            out.display()
+        );
+        c.input(p, cmd.as_bytes()).unwrap();
+        match c.expect("Bye", |m| matches!(m, ControlMsg::Bye { .. })) {
+            ControlMsg::Bye { reason } => assert_eq!(reason, ByeReason::SessionEnded),
+            _ => unreachable!(),
+        }
+        let got = std::fs::read_to_string(&out).unwrap();
+        let want_session = hermitty_core::env::SessionEnv {
+            socket: td.socket.clone(),
+            session: a.session.0,
+            epoch: td.handle().info().epoch,
+        };
+        assert_eq!(
+            got,
+            format!("{}|{}", want_session.value().to_string_lossy(), p.0)
+        );
     }
 }

@@ -5,10 +5,13 @@
 //!
 //! Owner: WP-DAEMON (this file, `daemon.rs`, `stdio.rs`); WP-TUIC
 //! (`client.rs`); WP-CLI (`ctl/` except `ctl/relay.rs`, WP-RELAYD, and
-//! `ctl/hook.rs`, WP-PHOST). WP-0 skeleton: every subcommand reports that
-//! it is not implemented.
+//! `ctl/hook.rs`, WP-PHOST). `daemon` and `stdio` are implemented
+//! (WP-DAEMON); the others report what is not implemented yet.
+//!
+//! `unsafe` is denied; the one exception is `daemon.rs`'s descriptor
+//! close, allowed on that function alone with its safety argument.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use std::process::ExitCode;
 

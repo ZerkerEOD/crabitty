@@ -1944,6 +1944,7 @@ dependencies = [
  "hermitty-session-transport",
  "hermitty-sessiond",
  "hermitty-tui",
+ "rustix",
 ]
 
 [[package]]
@@ -1993,7 +1994,9 @@ dependencies = [
  "hermitty-config",
  "hermitty-core",
  "hermitty-crypto",
+ "hermitty-keychain",
  "hermitty-notify",
+ "hermitty-pty",
  "hermitty-relay-client",
  "hermitty-session-proto",
  "hermitty-session-transport",

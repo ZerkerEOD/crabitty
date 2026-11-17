@@ -17,7 +17,11 @@ hermitty-brand = { version = "0.0.0", path = "../brand" }
 hermitty-config = { version = "0.0.0", path = "../config" }
 hermitty-core = { version = "0.0.0", path = "../core" }
 hermitty-crypto = { version = "0.0.0", path = "../crypto" }
+# Without `gio`: the daemon reaches the Secret Service only through the
+# plugin tool's `secret` helper (spec 3.2, 18.3).
+hermitty-keychain = { version = "0.0.0", path = "../keychain", default-features = false }
 hermitty-notify = { version = "0.0.0", path = "../notify" }
+hermitty-pty = { version = "0.0.0", path = "../pty" }
 hermitty-relay-client = { version = "0.0.0", path = "../relay-client" }
 hermitty-session-proto = { version = "0.0.0", path = "../session-proto" }
 hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
@@ -31,7 +35,7 @@ getrandom = "0.2.17"
 # Hardening calls (prctl, setrlimit, umask, setsid, getuid) through safe
 # wrappers (spec 4.3).
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["fs", "process", "std", "thread"] }
+rustix = { workspace = true, features = ["fs", "process", "std", "system", "thread"] }
 
 [lints]
 workspace = true
