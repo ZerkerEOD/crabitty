@@ -285,9 +285,11 @@ fn a_session_that_does_not_exist_ends_at_once() {
 
 #[test]
 fn settings_come_from_the_configuration() {
-    let mut t = hermitty_config::remote::Tmux::default();
-    t.path = "definitely-not-a-tmux-binary".into();
-    t.adopt = vec!["*".into()];
+    let t = hermitty_config::remote::Tmux {
+        path: "definitely-not-a-tmux-binary".into(),
+        adopt: vec!["*".into()],
+        ..hermitty_config::remote::Tmux::default()
+    };
     let s = super::adopt::TmuxSettings::from_config(&t, None);
     assert_eq!(s.path, None);
     assert_eq!(s.pause_after_s, 5);
