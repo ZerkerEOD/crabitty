@@ -2127,10 +2127,13 @@ dependencies = [
 name = "hermitty-shell-windows"
 version = "0.0.0"
 dependencies = [
+ "getrandom 0.2.17",
  "hermitty-brand",
  "hermitty-config",
  "hermitty-core",
  "hermitty-ipc",
+ "hermitty-keychain",
+ "hermitty-notify",
  "hermitty-plugin-api",
  "hermitty-plugin-host",
  "hermitty-plugin-package",
@@ -2142,6 +2145,8 @@ dependencies = [
  "hermitty-session-transport",
  "hermitty-text",
  "hermitty-vt-core",
+ "serde_json",
+ "toml",
  "windows",
 ]
 
