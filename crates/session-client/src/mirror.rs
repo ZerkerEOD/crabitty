@@ -247,7 +247,7 @@ pub struct Mirror {
     blobs: Vec<BlobRef>,
     slots: Vec<BlobSlot>,
     pager: HistoryPager,
-    /// The scrollback's row ids are the daemon's (false after a reflow
+    /// The scrollback's row ids are the daemon's (false after a resize
     /// while the daemon held rows the mirror did not).
     aligned: bool,
     resync_asked: bool,
@@ -312,7 +312,10 @@ fn restore(d: &Decoded, local: &Config, mode: SnapshotMode) -> Result<Restored, 
 /// Puts the rows of `old`'s scrollback older than `new`'s oldest row (and
 /// not older than the daemon's oldest, `daemon_oldest`) in front of `new`'s:
 /// history paged into a mirror survives the next snapshot of the same
-/// instance and geometry epoch. Returns the rows added.
+/// instance and geometry epoch, as long as `old` holds the row right before
+/// `new`'s oldest (no rows scrolled into the daemon's history between the
+/// two that neither holds; such a gap drops the paged rows, which the pager
+/// then fetches again). Returns the rows added.
 fn carry_history(old: &Terminal, new: &mut Terminal, daemon_oldest: u64) -> usize {
     if old.primary_grid().geometry_epoch() != new.primary_grid().geometry_epoch() {
         return 0;
@@ -700,14 +703,15 @@ impl Mirror {
                     cell_h,
                 } => {
                     let mut t = self.lock();
-                    let reflow = t.primary_grid().size().cols != cols;
                     t.resize(Size::new(cols, rows));
                     t.set_cell_pixels(cell_w, cell_h);
                     drop(t);
-                    // Rows the daemon holds and this mirror does not reflow
-                    // into different rows and ids there (vt-core numbers
-                    // rows afresh after a reflow).
-                    if reflow && !self.pager.complete() {
+                    // Every resize reflows the primary screen and numbers
+                    // its rows afresh from the oldest one held (vt-core). On
+                    // the daemon that includes rows this mirror does not
+                    // hold, so the mirror's row ids (and, after a column
+                    // change, its oldest rows) are no longer the daemon's.
+                    if !self.pager.complete() {
                         self.aligned = false;
                     }
                 }
@@ -1069,7 +1073,10 @@ mod tests {
         d.advance(b"world");
         append(&mut recs, &Record::Digest(d.digest()));
         assert_eq!(m.apply_records(99, &recs), Err(MirrorError::OutOfOrder));
-        assert_eq!(m.apply_output(Instance(1), 100, &recs), Err(MirrorError::OutOfOrder));
+        assert_eq!(
+            m.apply_output(Instance(1), 100, &recs),
+            Err(MirrorError::OutOfOrder)
+        );
         assert_eq!(m.apply_records(100, &recs), Ok(recs.len()));
         assert_eq!(m.seq(), 100 + recs.len() as u64);
         assert_eq!(m.stats().digests, 1);

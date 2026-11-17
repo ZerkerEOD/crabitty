@@ -111,9 +111,9 @@ impl HistoryPager {
         {
             return None;
         }
-        let max_rows = self
-            .older
-            .map_or(PAGE_ROWS, |n| PAGE_ROWS.min(u32::try_from(n).unwrap_or(u32::MAX)));
+        let max_rows = self.older.map_or(PAGE_ROWS, |n| {
+            PAGE_ROWS.min(u32::try_from(n).unwrap_or(u32::MAX))
+        });
         let f = InFlight {
             epoch: self.epoch,
             before_row: self.oldest,

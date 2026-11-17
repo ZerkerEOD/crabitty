@@ -555,11 +555,17 @@ mod tests {
         assert!(f.want(r(&data), u64::MAX, now));
         let total = data.len() as u64;
         // Wrong total, a chunk past the end, out of order, oversize, empty.
-        assert_eq!(f.chunk(&h, 0, total + 1, &data[..1]), Err(BlobRefusal::Length));
+        assert_eq!(
+            f.chunk(&h, 0, total + 1, &data[..1]),
+            Err(BlobRefusal::Length)
+        );
         assert!(!f.is_wanted(&h), "a lying total abandons the blob");
         assert!(f.want(r(&data), u64::MAX, now));
         assert_eq!(f.chunk(&h, 5, total, &data[..1]), Err(BlobRefusal::Chunk));
-        assert!(f.is_wanted(&h), "a stray chunk before the transfer is dropped");
+        assert!(
+            f.is_wanted(&h),
+            "a stray chunk before the transfer is dropped"
+        );
         assert_eq!(
             f.chunk(&h, 0, total, &data[..BLOB_CHUNK_MAX + 1]),
             Err(BlobRefusal::Chunk)
