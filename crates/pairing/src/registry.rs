@@ -1,22 +1,37 @@
-//! The device registry (spec 4.2) and the device's known daemons (7.3).
+//! The device registry (spec 4.2) and the device's known daemons (7.3):
+//! the in-memory models, their strict JSON (`WIRE.md`) and their files.
 //!
-//! WP-0 wrote the entry types and the in-memory operations; the files
-//! (`devices.json` and `daemons.json`: strict JSON, versioned, unknown
-//! fields refused, read without following links and only when ours and
-//! 0600, written atomically, at most 256 KiB, damaged or planted files
-//! refused and never repaired) are WP-PAIRF's; [`Registry::load`] and
-//! [`Registry::save`] answer [`PairError::NotBuilt`] until then.
+//! Both files follow the 4.2 discipline (`file`): version 1, unknown
+//! fields refused, every field checked (canonical lowercase hex, base64url
+//! SEC1 points on the curve, key ids that match their keys, clean names,
+//! bounded lists, no duplicate keys), at most 256 KiB, read without
+//! following links and only when ours and private, written atomically
+//! with mode 0600; a damaged or planted file is refused and never
+//! repaired. [`Registry::save`] refuses a model it would refuse to load.
 
 use std::path::Path;
 
-use hermitty_crypto::{KeyId, PublicKey};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hermitty_crypto::{KeyId, PublicKey, SEC1_LEN};
+use hermitty_grant::{Service, ServiceUrl};
+use hermitty_session_proto::text::{HOST_LABEL_MAX, NAME_MAX, is_clean};
+use serde::{Deserialize, Serialize};
 
-use crate::{PairError, Platform, Role};
+use crate::{PairError, Platform, Role, file};
 
 /// The most devices per daemon (a technical bound, 4.2).
 pub const MAX_DEVICES: usize = 64;
 /// The most known daemons per device (7.3).
 pub const MAX_KNOWN_DAEMONS: usize = 256;
+/// The most burned invitation ids kept (4.2).
+pub const BURNED_MAX: usize = 256;
+/// The most denied ticket ids kept (4.2).
+pub const DENIED_MAX: usize = 1024;
+/// The most direct endpoints of a known daemon (as in the URI, 7.2).
+const KNOWN_ENDPOINTS_MAX: usize = 4;
+/// The longest relay or broker URL kept.
+const URL_MAX: usize = 2048;
 
 /// A device's push target (10.3).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,7 +44,7 @@ pub struct PushEntry {
     pub enabled: bool,
 }
 
-/// One registry entry (4.2). Complete.
+/// One registry entry (4.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceEntry {
     /// The device key.
@@ -66,6 +81,23 @@ impl DeviceEntry {
     pub fn key_id(&self) -> KeyId {
         self.key.key_id()
     }
+
+    /// Checks what the file format requires of an entry.
+    fn check(&self) -> Result<(), PairError> {
+        if !is_clean(&self.name, NAME_MAX) {
+            return Err(PairError::Invalid("device name (unclean or over 64 bytes)"));
+        }
+        if !(self.added_by == "local" || self.added_by == "ssh" || is_hex(&self.added_by, 32)) {
+            return Err(PairError::Invalid("device added_by"));
+        }
+        if let Some(p) = &self.push {
+            check_url(&p.relay_url, Service::Relay)?;
+        }
+        if self.next_key.as_ref().is_some_and(|k| *k == self.key) {
+            return Err(PairError::Invalid("device next key (equals its key)"));
+        }
+        Ok(())
+    }
 }
 
 /// A daemon key rotation in progress (7.7).
@@ -82,32 +114,131 @@ pub struct DaemonRotation {
 pub struct Registry {
     /// The devices (at most [`MAX_DEVICES`]).
     pub devices: Vec<DeviceEntry>,
-    /// Burned invitation ids (at most 256, pruned after a day).
+    /// Burned invitation ids (at most [`BURNED_MAX`]).
     pub invitations_burned: Vec<[u8; 16]>,
     /// The broker routing id (8.3).
     pub routing_id: Option<[u8; 16]>,
-    /// Denied ticket ids with their expiry (at most 1 024).
+    /// Denied ticket ids with their expiry (at most [`DENIED_MAX`]).
     pub denied_tickets: Vec<([u8; 16], u64)>,
     /// A daemon key rotation in progress.
     pub daemon_rotation: Option<DaemonRotation>,
 }
 
 impl Registry {
-    /// Loads `devices.json` with the file discipline of 4.2. Stub.
+    /// Loads `devices.json` with the file discipline of 4.2. A missing file
+    /// (or directory) is an empty registry.
     pub fn load(path: &Path) -> Result<Self, PairError> {
-        let _ = path;
-        Err(PairError::NotBuilt)
+        match file::read(path)? {
+            None => Ok(Self::default()),
+            Some(b) => Self::from_json(&b)
+                .map_err(|e| PairError::Refused(format!("{}: {e}", path.display()))),
+        }
     }
 
-    /// Writes `devices.json` atomically, 0600. Stub.
+    /// Writes `devices.json` atomically, 0600. Refuses a registry that
+    /// [`Registry::from_json`] would refuse.
     pub fn save(&self, path: &Path) -> Result<(), PairError> {
-        let _ = path;
-        Err(PairError::NotBuilt)
+        file::write(path, &self.to_json()?)
     }
 
-    /// Adds a device; refused when its key is present or the registry is
-    /// full.
+    /// Parses and checks a file body (fuzzed as `registry_file`).
+    pub fn from_json(b: &[u8]) -> Result<Self, PairError> {
+        if b.len() > file::FILE_MAX {
+            return Err(PairError::Invalid("registry (larger than 256 KiB)"));
+        }
+        let f: RegistryFile =
+            serde_json::from_slice(b).map_err(|_| PairError::Invalid("registry (not its JSON)"))?;
+        if f.v != 1 {
+            return Err(PairError::Invalid("registry (unknown version)"));
+        }
+        let mut devices = Vec::with_capacity(f.devices.len().min(MAX_DEVICES));
+        if f.devices.len() > MAX_DEVICES {
+            return Err(PairError::Invalid("registry (more than 64 devices)"));
+        }
+        for d in &f.devices {
+            devices.push(d.to_entry()?);
+        }
+        if f.invitations_burned.len() > BURNED_MAX || f.denied_tickets.len() > DENIED_MAX {
+            return Err(PairError::Invalid("registry (list too long)"));
+        }
+        let r = Self {
+            devices,
+            invitations_burned: f
+                .invitations_burned
+                .iter()
+                .map(|h| unhex16(h))
+                .collect::<Result<_, _>>()?,
+            routing_id: f.routing_id.as_deref().map(unhex16).transpose()?,
+            denied_tickets: f
+                .denied_tickets
+                .iter()
+                .map(|t| Ok((unhex16(&t.tid)?, t.exp_ms)))
+                .collect::<Result<_, PairError>>()?,
+            daemon_rotation: f
+                .daemon_rotation
+                .as_ref()
+                .map(|r| {
+                    Ok::<_, PairError>(DaemonRotation {
+                        next_key_id: KeyId(unhex16(&r.next_key_id)?),
+                        announced_ms: r.announced_ms,
+                    })
+                })
+                .transpose()?,
+        };
+        r.check()?;
+        Ok(r)
+    }
+
+    /// The file body (pretty JSON); refuses a registry that does not pass
+    /// the checks of [`Registry::from_json`].
+    pub fn to_json(&self) -> Result<Vec<u8>, PairError> {
+        self.check()?;
+        let f = RegistryFile {
+            v: 1,
+            devices: self.devices.iter().map(DeviceJson::of).collect(),
+            invitations_burned: self.invitations_burned.iter().map(|b| hex(b)).collect(),
+            routing_id: self.routing_id.as_ref().map(|b| hex(b)),
+            denied_tickets: self
+                .denied_tickets
+                .iter()
+                .map(|(t, e)| DeniedJson {
+                    tid: hex(t),
+                    exp_ms: *e,
+                })
+                .collect(),
+            daemon_rotation: self.daemon_rotation.as_ref().map(|r| RotationJson {
+                next_key_id: r.next_key_id.hex(),
+                announced_ms: r.announced_ms,
+            }),
+        };
+        let b = serde_json::to_vec_pretty(&f).map_err(|_| PairError::Invalid("registry"))?;
+        if b.len() > file::FILE_MAX {
+            return Err(PairError::Invalid("registry (larger than 256 KiB)"));
+        }
+        Ok(b)
+    }
+
+    fn check(&self) -> Result<(), PairError> {
+        if self.devices.len() > MAX_DEVICES {
+            return Err(PairError::Invalid("registry (more than 64 devices)"));
+        }
+        if self.invitations_burned.len() > BURNED_MAX || self.denied_tickets.len() > DENIED_MAX {
+            return Err(PairError::Invalid("registry (list too long)"));
+        }
+        for (i, d) in self.devices.iter().enumerate() {
+            d.check()?;
+            let id = d.key_id();
+            if self.devices[..i].iter().any(|o| o.key_id() == id) {
+                return Err(PairError::Invalid("registry (a device key twice)"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds a device; refused when its key is present, the registry is
+    /// full or the entry would not pass the file's checks.
     pub fn add(&mut self, e: DeviceEntry) -> Result<(), PairError> {
+        e.check()?;
         if self.lookup(&e.key_id()).is_some() {
             return Err(PairError::Invalid("device already registered"));
         }
@@ -140,6 +271,60 @@ impl Registry {
     pub fn lookup(&self, id: &KeyId) -> Option<&DeviceEntry> {
         self.devices.iter().find(|d| d.key_id() == *id)
     }
+
+    /// Replaces device `old`'s key with `new` in place (7.7: the entry,
+    /// role and history stay); refused when `old` is absent or `new` is
+    /// already registered.
+    pub fn rotate_key(&mut self, old: &KeyId, new: PublicKey) -> Result<(), PairError> {
+        if self.lookup(&new.key_id()).is_some() {
+            return Err(PairError::Invalid("device already registered"));
+        }
+        let d = self
+            .devices
+            .iter_mut()
+            .find(|d| d.key_id() == *old)
+            .ok_or(PairError::Invalid("device not registered"))?;
+        d.key = new;
+        d.next_key = None;
+        Ok(())
+    }
+
+    /// Records a burned invitation id, dropping the oldest beyond
+    /// [`BURNED_MAX`].
+    pub fn burn(&mut self, inv_id: [u8; 16]) {
+        if self.invitations_burned.contains(&inv_id) {
+            return;
+        }
+        if self.invitations_burned.len() >= BURNED_MAX {
+            self.invitations_burned.remove(0);
+        }
+        self.invitations_burned.push(inv_id);
+    }
+
+    /// Denies a ticket id until `exp_ms`, after dropping expired entries;
+    /// refused (never silently dropped) when [`DENIED_MAX`] live entries
+    /// remain.
+    pub fn deny_ticket(
+        &mut self,
+        tid: [u8; 16],
+        exp_ms: u64,
+        now_ms: u64,
+    ) -> Result<(), PairError> {
+        self.prune_denied(now_ms);
+        if self.denied_tickets.iter().any(|(t, _)| *t == tid) {
+            return Ok(());
+        }
+        if self.denied_tickets.len() >= DENIED_MAX {
+            return Err(PairError::Invalid("deny list full (1 024 tickets)"));
+        }
+        self.denied_tickets.push((tid, exp_ms));
+        Ok(())
+    }
+
+    /// Drops denied tickets whose expiry has passed.
+    pub fn prune_denied(&mut self, now_ms: u64) {
+        self.denied_tickets.retain(|(_, e)| *e > now_ms);
+    }
 }
 
 /// One daemon a device paired with (7.3).
@@ -149,14 +334,43 @@ pub struct KnownDaemon {
     pub key: PublicKey,
     /// The announced next key (7.7).
     pub next_key: Option<PublicKey>,
-    /// Its name.
+    /// Its name (at most 255 bytes, clean).
     pub name: String,
-    /// Its direct endpoints.
+    /// Its direct endpoints (at most 4; `ip:port`, `[ipv6]:port` or a
+    /// host name the user typed with a short code, 7.6).
     pub endpoints: Vec<String>,
-    /// Its broker route: URL and routing id.
+    /// Its broker route: URL (without credential) and routing id.
     pub broker: Option<(String, [u8; 16])>,
     /// The role it gave this device.
     pub role: Role,
+    /// The current `K_notify` epoch for this daemon (10.2; the key itself
+    /// is in the key store, 4.1).
+    pub notify_epoch: u32,
+}
+
+impl KnownDaemon {
+    fn check(&self) -> Result<(), PairError> {
+        if !is_clean(&self.name, HOST_LABEL_MAX) {
+            return Err(PairError::Invalid(
+                "daemon name (unclean or over 255 bytes)",
+            ));
+        }
+        if self.endpoints.len() > KNOWN_ENDPOINTS_MAX {
+            return Err(PairError::Invalid("daemon endpoints (more than 4)"));
+        }
+        if self.endpoints.iter().any(|e| {
+            e.is_empty() || e.len() > HOST_LABEL_MAX || !e.bytes().all(|b| b.is_ascii_graphic())
+        }) {
+            return Err(PairError::Invalid("daemon endpoint"));
+        }
+        if let Some((url, _)) = &self.broker {
+            check_url(url, Service::Tunnel)?;
+        }
+        if self.next_key.as_ref().is_some_and(|k| *k == self.key) {
+            return Err(PairError::Invalid("daemon next key (equals its key)"));
+        }
+        Ok(())
+    }
 }
 
 /// The device side's `daemons.json` (7.3).
@@ -167,17 +381,380 @@ pub struct KnownDaemons {
 }
 
 impl KnownDaemons {
-    /// Loads `daemons.json` with the file discipline of 4.2. Stub.
+    /// Loads `daemons.json` with the file discipline of 4.2. A missing
+    /// file (or directory) is an empty list.
     pub fn load(path: &Path) -> Result<Self, PairError> {
-        let _ = path;
-        Err(PairError::NotBuilt)
+        match file::read(path)? {
+            None => Ok(Self::default()),
+            Some(b) => Self::from_json(&b)
+                .map_err(|e| PairError::Refused(format!("{}: {e}", path.display()))),
+        }
     }
 
-    /// Writes `daemons.json` atomically, 0600. Stub.
+    /// Writes `daemons.json` atomically, 0600. Refuses a list that
+    /// [`KnownDaemons::from_json`] would refuse.
     pub fn save(&self, path: &Path) -> Result<(), PairError> {
-        let _ = path;
-        Err(PairError::NotBuilt)
+        file::write(path, &self.to_json()?)
     }
+
+    /// Parses and checks a file body (fuzzed as `registry_file`).
+    pub fn from_json(b: &[u8]) -> Result<Self, PairError> {
+        if b.len() > file::FILE_MAX {
+            return Err(PairError::Invalid("known daemons (larger than 256 KiB)"));
+        }
+        let f: KnownFile = serde_json::from_slice(b)
+            .map_err(|_| PairError::Invalid("known daemons (not their JSON)"))?;
+        if f.v != 1 {
+            return Err(PairError::Invalid("known daemons (unknown version)"));
+        }
+        if f.daemons.len() > MAX_KNOWN_DAEMONS {
+            return Err(PairError::Invalid("known daemons (more than 256)"));
+        }
+        let mut daemons = Vec::with_capacity(f.daemons.len());
+        for d in &f.daemons {
+            let key = key_of(&d.key, &d.key_id)?;
+            daemons.push(KnownDaemon {
+                key,
+                next_key: d.next_key.as_deref().map(sec1).transpose()?,
+                name: d.name.clone(),
+                endpoints: d.endpoints.clone(),
+                broker: d
+                    .broker
+                    .as_ref()
+                    .map(|b| Ok::<_, PairError>((b.url.clone(), unhex16(&b.routing_id)?)))
+                    .transpose()?,
+                role: role_of(&d.role)?,
+                notify_epoch: d.notify_epoch,
+            });
+        }
+        let k = Self { daemons };
+        k.check()?;
+        Ok(k)
+    }
+
+    /// The file body (pretty JSON); refuses a list that does not pass the
+    /// checks of [`KnownDaemons::from_json`].
+    pub fn to_json(&self) -> Result<Vec<u8>, PairError> {
+        self.check()?;
+        let f = KnownFile {
+            v: 1,
+            daemons: self
+                .daemons
+                .iter()
+                .map(|d| KnownJson {
+                    key: b64(&d.key.sec1()),
+                    key_id: d.key.key_id().hex(),
+                    next_key: d.next_key.as_ref().map(|k| b64(&k.sec1())),
+                    name: d.name.clone(),
+                    endpoints: d.endpoints.clone(),
+                    broker: d.broker.as_ref().map(|(u, r)| BrokerJson {
+                        url: u.clone(),
+                        routing_id: hex(r),
+                    }),
+                    role: role_name(d.role).to_owned(),
+                    notify_epoch: d.notify_epoch,
+                })
+                .collect(),
+        };
+        let b = serde_json::to_vec_pretty(&f).map_err(|_| PairError::Invalid("known daemons"))?;
+        if b.len() > file::FILE_MAX {
+            return Err(PairError::Invalid("known daemons (larger than 256 KiB)"));
+        }
+        Ok(b)
+    }
+
+    fn check(&self) -> Result<(), PairError> {
+        if self.daemons.len() > MAX_KNOWN_DAEMONS {
+            return Err(PairError::Invalid("known daemons (more than 256)"));
+        }
+        for (i, d) in self.daemons.iter().enumerate() {
+            d.check()?;
+            let id = d.key.key_id();
+            if self.daemons[..i].iter().any(|o| o.key.key_id() == id) {
+                return Err(PairError::Invalid("known daemons (a daemon key twice)"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The daemon pinned by `id` (its key or its announced next key).
+    #[must_use]
+    pub fn lookup(&self, id: &KeyId) -> Option<&KnownDaemon> {
+        self.daemons.iter().find(|d| {
+            d.key.key_id() == *id || d.next_key.as_ref().is_some_and(|k| k.key_id() == *id)
+        })
+    }
+
+    /// Adds `d`, or replaces the entry with the same key (pairing again);
+    /// refused when the list is full or the entry would not pass the
+    /// file's checks.
+    pub fn upsert(&mut self, d: KnownDaemon) -> Result<(), PairError> {
+        d.check()?;
+        let id = d.key.key_id();
+        if let Some(e) = self.daemons.iter_mut().find(|e| e.key.key_id() == id) {
+            *e = d;
+            return Ok(());
+        }
+        if self.daemons.len() >= MAX_KNOWN_DAEMONS {
+            return Err(PairError::Invalid("known daemons full (256)"));
+        }
+        self.daemons.push(d);
+        Ok(())
+    }
+
+    /// Removes the daemon whose current key has id `id`.
+    pub fn remove(&mut self, id: &KeyId) -> Option<KnownDaemon> {
+        let i = self.daemons.iter().position(|d| d.key.key_id() == *id)?;
+        Some(self.daemons.remove(i))
+    }
+}
+
+// ---------------------------------------------------------------- JSON
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegistryFile {
+    v: u32,
+    devices: Vec<DeviceJson>,
+    invitations_burned: Vec<String>,
+    routing_id: Option<String>,
+    denied_tickets: Vec<DeniedJson>,
+    daemon_rotation: Option<RotationJson>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeviceJson {
+    key: String,
+    key_id: String,
+    name: String,
+    platform: String,
+    role: String,
+    added_by: String,
+    added_ms: u64,
+    expires_ms: Option<u64>,
+    last_seen_ms: Option<u64>,
+    install_id: String,
+    notify_epoch: u32,
+    epoch_started_ms: u64,
+    push: Option<PushJson>,
+    next_key: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PushJson {
+    push_id: String,
+    relay_url: String,
+    enabled: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeniedJson {
+    tid: String,
+    exp_ms: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RotationJson {
+    next_key_id: String,
+    announced_ms: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnownFile {
+    v: u32,
+    daemons: Vec<KnownJson>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnownJson {
+    key: String,
+    key_id: String,
+    next_key: Option<String>,
+    name: String,
+    endpoints: Vec<String>,
+    broker: Option<BrokerJson>,
+    role: String,
+    notify_epoch: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BrokerJson {
+    url: String,
+    routing_id: String,
+}
+
+impl DeviceJson {
+    fn of(d: &DeviceEntry) -> Self {
+        Self {
+            key: b64(&d.key.sec1()),
+            key_id: d.key_id().hex(),
+            name: d.name.clone(),
+            platform: platform_name(d.platform).to_owned(),
+            role: role_name(d.role).to_owned(),
+            added_by: d.added_by.clone(),
+            added_ms: d.added_ms,
+            expires_ms: d.expires_ms,
+            last_seen_ms: d.last_seen_ms,
+            install_id: hex(&d.install_id),
+            notify_epoch: d.notify_epoch,
+            epoch_started_ms: d.epoch_started_ms,
+            push: d.push.as_ref().map(|p| PushJson {
+                push_id: hex(&p.push_id),
+                relay_url: p.relay_url.clone(),
+                enabled: p.enabled,
+            }),
+            next_key: d.next_key.as_ref().map(|k| b64(&k.sec1())),
+        }
+    }
+
+    fn to_entry(&self) -> Result<DeviceEntry, PairError> {
+        Ok(DeviceEntry {
+            key: key_of(&self.key, &self.key_id)?,
+            name: self.name.clone(),
+            platform: platform_of(&self.platform)?,
+            role: role_of(&self.role)?,
+            added_by: self.added_by.clone(),
+            added_ms: self.added_ms,
+            expires_ms: self.expires_ms,
+            last_seen_ms: self.last_seen_ms,
+            install_id: unhex16(&self.install_id)?,
+            notify_epoch: self.notify_epoch,
+            epoch_started_ms: self.epoch_started_ms,
+            push: self
+                .push
+                .as_ref()
+                .map(|p| {
+                    Ok::<_, PairError>(PushEntry {
+                        push_id: unhex16(&p.push_id)?,
+                        relay_url: p.relay_url.clone(),
+                        enabled: p.enabled,
+                    })
+                })
+                .transpose()?,
+            next_key: self.next_key.as_deref().map(sec1).transpose()?,
+        })
+    }
+}
+
+// ---------------------------------------------------------------- fields
+
+fn is_hex(s: &str, n: usize) -> bool {
+    s.len() == n
+        && s.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+fn hex(b: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(b.len() * 2);
+    for &x in b {
+        s.push(char::from(DIGITS[usize::from(x >> 4)]));
+        s.push(char::from(DIGITS[usize::from(x & 15)]));
+    }
+    s
+}
+
+/// 32 lowercase hex digits to 16 bytes.
+fn unhex16(s: &str) -> Result<[u8; 16], PairError> {
+    if !is_hex(s, 32) {
+        return Err(PairError::Invalid("hex id (32 lowercase digits)"));
+    }
+    let d = |c: u8| {
+        if c.is_ascii_digit() {
+            c - b'0'
+        } else {
+            c - b'a' + 10
+        }
+    };
+    let b = s.as_bytes();
+    let mut out = [0u8; 16];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = d(b[2 * i]) << 4 | d(b[2 * i + 1]);
+    }
+    Ok(out)
+}
+
+fn b64(b: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(b)
+}
+
+/// A base64url (no padding) SEC1 point on P-256.
+fn sec1(s: &str) -> Result<PublicKey, PairError> {
+    // 65 bytes are 87 characters.
+    if s.len() != SEC1_LEN.div_ceil(3) * 4 - 1 {
+        return Err(PairError::Invalid("public key (length)"));
+    }
+    let b = URL_SAFE_NO_PAD
+        .decode(s)
+        .map_err(|_| PairError::Invalid("public key (base64url)"))?;
+    PublicKey::from_sec1(&b).map_err(|_| PairError::Invalid("public key (not a P-256 point)"))
+}
+
+/// A key and its recorded id, which must match.
+fn key_of(key: &str, key_id: &str) -> Result<PublicKey, PairError> {
+    let k = sec1(key)?;
+    if KeyId(unhex16(key_id)?) != k.key_id() {
+        return Err(PairError::Invalid("key id (does not match the key)"));
+    }
+    Ok(k)
+}
+
+fn check_url(u: &str, kind: Service) -> Result<(), PairError> {
+    if u.len() > URL_MAX {
+        return Err(PairError::Invalid("service URL (too long)"));
+    }
+    match ServiceUrl::parse_with(u, kind, true) {
+        Ok(p) if p.credential().is_none() => Ok(()),
+        Ok(_) => Err(PairError::Invalid("service URL (carries a credential)")),
+        Err(_) => Err(PairError::Invalid("service URL")),
+    }
+}
+
+pub(crate) fn role_name(r: Role) -> &'static str {
+    match r {
+        Role::ReadOnly => "read-only",
+        Role::ReadWrite => "read-write",
+        Role::Admin => "admin",
+    }
+}
+
+fn role_of(s: &str) -> Result<Role, PairError> {
+    Ok(match s {
+        "read-only" => Role::ReadOnly,
+        "read-write" => Role::ReadWrite,
+        "admin" => Role::Admin,
+        _ => return Err(PairError::Invalid("role")),
+    })
+}
+
+fn platform_name(p: Platform) -> &'static str {
+    match p {
+        Platform::Linux => "linux",
+        Platform::Windows => "windows",
+        Platform::Macos => "macos",
+        Platform::Ios => "ios",
+        Platform::Android => "android",
+        Platform::Other => "other",
+    }
+}
+
+fn platform_of(s: &str) -> Result<Platform, PairError> {
+    Ok(match s {
+        "linux" => Platform::Linux,
+        "windows" => Platform::Windows,
+        "macos" => Platform::Macos,
+        "ios" => Platform::Ios,
+        "android" => Platform::Android,
+        "other" => Platform::Other,
+        _ => return Err(PairError::Invalid("platform")),
+    })
 }
 
 #[cfg(test)]
@@ -185,7 +762,7 @@ mod tests {
     use super::*;
     use hermitty_crypto::Identity;
 
-    fn entry() -> DeviceEntry {
+    pub(crate) fn entry() -> DeviceEntry {
         DeviceEntry {
             key: Identity::generate().unwrap().public(),
             name: "laptop".into(),
@@ -219,5 +796,125 @@ mod tests {
             r.add(entry()).unwrap();
         }
         assert!(r.add(entry()).is_err());
+    }
+
+    #[test]
+    fn add_refuses_what_the_file_refuses() {
+        let mut r = Registry::default();
+        let mut e = entry();
+        e.name = "a\u{202e}b".into();
+        assert!(r.add(e).is_err());
+        let mut e = entry();
+        e.name = "x".repeat(65);
+        assert!(r.add(e).is_err());
+        let mut e = entry();
+        e.added_by = "someone".into();
+        assert!(r.add(e).is_err());
+        let mut e = entry();
+        e.push = Some(PushEntry {
+            push_id: [1; 16],
+            relay_url: "https://key@relay.example".into(),
+            enabled: true,
+        });
+        assert!(r.add(e).is_err());
+        assert!(r.devices.is_empty());
+    }
+
+    #[test]
+    fn rotation_burn_and_deny() {
+        let mut r = Registry::default();
+        let e = entry();
+        let old = e.key_id();
+        r.add(e).unwrap();
+        let new = Identity::generate().unwrap().public();
+        r.rotate_key(&old, new.clone()).unwrap();
+        assert!(r.lookup(&old).is_none());
+        assert!(r.lookup(&new.key_id()).is_some());
+        assert!(
+            r.rotate_key(&old, Identity::generate().unwrap().public())
+                .is_err()
+        );
+
+        for i in 0..=BURNED_MAX {
+            r.burn([
+                (i % 256) as u8,
+                (i / 256) as u8,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ]);
+        }
+        assert_eq!(r.invitations_burned.len(), BURNED_MAX);
+        assert_eq!(r.invitations_burned[0][0], 1);
+
+        for i in 0..DENIED_MAX {
+            r.deny_ticket(
+                [
+                    (i % 256) as u8,
+                    (i / 256) as u8,
+                    1,
+                    1,
+                    1,
+                    1,
+                    1,
+                    1,
+                    1,
+                    1,
+                    1,
+                    1,
+                    1,
+                    1,
+                    1,
+                    1,
+                ],
+                10,
+                0,
+            )
+            .unwrap();
+        }
+        assert!(r.deny_ticket([9; 16], 10, 0).is_err());
+        // Expired entries make room.
+        r.deny_ticket([9; 16], 20, 10).unwrap();
+        assert_eq!(r.denied_tickets, vec![([9; 16], 20)]);
+    }
+
+    #[test]
+    fn known_daemons_operations() {
+        let mut k = KnownDaemons::default();
+        let key = Identity::generate().unwrap().public();
+        let next = Identity::generate().unwrap().public();
+        let d = KnownDaemon {
+            key: key.clone(),
+            next_key: Some(next.clone()),
+            name: "build box".into(),
+            endpoints: vec!["100.64.0.7:7420".into()],
+            broker: None,
+            role: Role::ReadWrite,
+            notify_epoch: 1,
+        };
+        k.upsert(d.clone()).unwrap();
+        assert_eq!(k.lookup(&key.key_id()), Some(&d));
+        assert_eq!(k.lookup(&next.key_id()), Some(&d));
+        let mut d2 = d.clone();
+        d2.notify_epoch = 2;
+        k.upsert(d2).unwrap();
+        assert_eq!(k.daemons.len(), 1);
+        assert_eq!(k.daemons[0].notify_epoch, 2);
+        let mut bad = d.clone();
+        bad.endpoints = vec!["a b".into()];
+        assert!(k.upsert(bad).is_err());
+        assert!(k.remove(&key.key_id()).is_some());
+        assert!(k.daemons.is_empty());
     }
 }

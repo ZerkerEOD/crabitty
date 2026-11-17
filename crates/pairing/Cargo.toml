@@ -13,11 +13,19 @@ hermitty-brand = { version = "0.0.0", path = "../brand" }
 # `Ticket` in the pairing URI's broker route (8.4).
 hermitty-broker-client = { version = "0.0.0", path = "../broker-client" }
 hermitty-crypto = { version = "0.0.0", path = "../crypto" }
+# `ServiceUrl`: the broker and sync URLs in the URIs and the relay and
+# broker URLs in the state files (spec 9.5).
+hermitty-grant = { version = "0.0.0", path = "../grant" }
 # `DeviceRole` and `Platform` (plain data only).
 hermitty-session-proto = { version = "0.0.0", path = "../session-proto", default-features = false }
 base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+# The state files are opened without following links and checked against
+# the process's uid (spec 4.2, as the daemon's Phase 5 persistence does).
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "process", "std"] }
 
 [lints]
 workspace = true
