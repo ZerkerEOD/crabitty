@@ -648,9 +648,10 @@ impl Actor {
         }
     }
 
-    /// Shows a desktop notification on a GUI client (spec 14.4): the
-    /// session's most recently active one, else any GUI connected. `false`
-    /// when there is none.
+    /// Shows a desktop notification (spec 14.4): on the session's most
+    /// recently active GUI client, else any GUI connected, and on every
+    /// in-terminal client attached to the session. `false` when nobody
+    /// showed it.
     pub(super) fn desktop(&mut self, session: Option<SessionId>, delivery: Notification) -> bool {
         let gui = |a: &Self, c: ConnId| {
             a.h.port(c)
@@ -677,8 +678,34 @@ impl Actor {
                         .map_or(0, |s| s.last_active)
                 })
         });
-        let Some(conn) = target else { return false };
-        self.send(conn, ControlMsg::Notify { delivery })
+        // In-terminal clients of the session show it in their status line
+        // (and as an OSC notification when configured), each of them.
+        let kind_of = |a: &Self, c: ConnId| a.h.port(c).map(|i| i.kind);
+        let terminals: Vec<ConnId> = session
+            .and_then(|sid| self.sessions.get(&sid))
+            .map(|s| {
+                s.clients
+                    .iter()
+                    .filter_map(|c| self.clients.get(c)?.conn)
+                    .filter(|c| {
+                        kind_of(self, *c) == Some(hermitty_session_proto::msg::ClientKind::Tui)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut shown = false;
+        for c in terminals {
+            shown |= self.send(
+                c,
+                ControlMsg::Notify {
+                    delivery: delivery.clone(),
+                },
+            );
+        }
+        match target {
+            Some(conn) => self.send(conn, ControlMsg::Notify { delivery }) || shown,
+            None => shown,
+        }
     }
 
     pub(super) fn events_subscribe(&mut self, conn: ConnId, filter: &[String]) {

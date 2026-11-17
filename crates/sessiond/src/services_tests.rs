@@ -132,6 +132,35 @@ fn a_program_notification_goes_to_the_gui_client() {
     assert_eq!(delivery.pane, Some(p));
 }
 
+/// In-terminal clients attached to the session show desktop deliveries
+/// too (spec 14.4), with or without a GUI attached (I2c).
+#[test]
+fn a_program_notification_reaches_in_terminal_clients() {
+    let td = daemon("");
+    let tui = td.connect_as(ClientKind::Tui, features::OFFERED, Role::ReadWrite);
+    let (_, p) = session(&tui, "term");
+    td.scripts().output(p, b"\x1b]9;alone\x07");
+    let ControlMsg::Notify { delivery } =
+        tui.expect("Notify", |m| matches!(m, ControlMsg::Notify { .. }))
+    else {
+        unreachable!()
+    };
+    assert!(delivery.body.contains("alone"), "{delivery:?}");
+    let gui = td.connect_as(ClientKind::Gui, features::OFFERED, Role::ReadWrite);
+    gui.send(ControlMsg::Attach {
+        target: SessionTarget::Name("term".into()),
+        params: attach_params(80, 24),
+    });
+    gui.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }));
+    td.scripts().output(p, b"\x1b]9;both\x07");
+    for c in [&tui, &gui] {
+        c.expect(
+            "Notify both",
+            |m| matches!(m, ControlMsg::Notify { delivery } if delivery.body.contains("both")),
+        );
+    }
+}
+
 #[test]
 fn notify_test_verify_log_and_secrets_are_answered() {
     let td = daemon(ALL_TO_TEST);
@@ -506,7 +535,9 @@ fn a_late_tray_gets_the_previews_without_new_output() {
         ..Default::default()
     };
     a.send(ControlMsg::Presence(expanded.clone()));
-    a.expect("A's preview", |m| matches!(m, ControlMsg::TrayPreview { .. }));
+    a.expect("A's preview", |m| {
+        matches!(m, ControlMsg::TrayPreview { .. })
+    });
     // B attaches later and expands its tray; nothing new was printed.
     let b = td.connect();
     b.send(ControlMsg::Attach {
