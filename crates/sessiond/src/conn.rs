@@ -1119,10 +1119,17 @@ pub fn spawn(
 /// 6.8: input runs only as fast as the writer drains; our number).
 pub const INPUT_QUEUE_MAX: usize = 1 << 20;
 
-/// A hook call waits this long for the plugin host's reply, then answers
-/// "no decision" (spec 16.3: hooks fail open; the hook default is 30 s,
-/// I1 notes).
-pub const HOOK_REPLY_DEADLINE: Duration = Duration::from_secs(35);
+/// A hook call waits at most this long for the plugin host's reply, then
+/// answers "no decision" (spec 16.3: hooks fail open). The plugin host
+/// answers at the hook's own declared `timeout_s` (1 to 600 s, enforced
+/// there); this is only the backstop, so it is the longest declarable
+/// timeout plus a margin and never cuts a long hold (a permission hook
+/// held for minutes).
+pub const HOOK_REPLY_DEADLINE: Duration = Duration::from_secs(MAX_HOOK_TIMEOUT_S + 5);
+
+/// The longest `timeout_s` a `[[hook]]` may declare (plugin manifest rule,
+/// `plugin-api`'s `MAX_HOOK_TIMEOUT_S`; checked equal in a test).
+pub const MAX_HOOK_TIMEOUT_S: u64 = 600;
 
 struct Reader {
     shared: Arc<Shared>,

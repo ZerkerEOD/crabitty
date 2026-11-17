@@ -42,6 +42,8 @@ rustix = { workspace = true, features = ["fs", "process", "std", "system", "thre
 # The exit tests (spec 23.5) join the real daemon with the real client.
 [dev-dependencies]
 hermitty-session-client = { version = "0.0.0", path = "../session-client" }
+# The hook backstop is checked against the manifest's longest hook timeout.
+hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
 
 [lints]
 workspace = true

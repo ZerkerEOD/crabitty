@@ -1998,6 +1998,7 @@ dependencies = [
  "hermitty-crypto",
  "hermitty-keychain",
  "hermitty-notify",
+ "hermitty-plugin-api",
  "hermitty-plugin-host",
  "hermitty-pty",
  "hermitty-relay-client",
