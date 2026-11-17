@@ -1358,8 +1358,19 @@ impl Actor {
         };
         let n = self.next_tmux_intent;
         self.next_tmux_intent += 1;
-        self.tmux_intents.insert(n, (conn, id, sid));
-        a.intent(n, intent.clone());
+        if a.intent(n, intent.clone()) {
+            self.tmux_intents.insert(n, (conn, id, sid));
+        } else {
+            self.send(
+                conn,
+                ControlMsg::IntentResult {
+                    id,
+                    outcome: hermitty_session_proto::intent::IntentOutcome::Failed(
+                        "tmux is busy; try again".into(),
+                    ),
+                },
+            );
+        }
         true
     }
 
@@ -1368,10 +1379,28 @@ impl Actor {
     /// included: it only maps a tmux pane number to ids every client
     /// already sees in `ListSessions` and `Attached`, and changes nothing.
     fn tmux_pane(&self, conn: ConnId, pane: u32) {
+        // `TMUX_PANE` names a pane of whichever tmux server the caller runs
+        // under, and another server numbers its panes the same way: the
+        // answer names a pane only when the caller runs inside it (its
+        // parent chain reaches that tmux pane's process, `pane_pid`, as
+        // hook verification checks, 16.3). Elsewhere (no `/proc`) it never
+        // names one.
+        let caller = self.h.port(conn).and_then(|i| i.peer.pid);
         let found = self.tmux.iter().find_map(|(sid, (a, _))| {
             let p = a.pane_of_tmux(pane)?;
             // Only a pane the actor has taken in (its `PaneAdded` applied).
             self.panes.contains_key(&p).then_some((*sid, p))
+        });
+        let found = found.filter(|(_, p)| {
+            let shell = self.h.panes().get(*p).and_then(|h| h.pid());
+            match (caller, shell) {
+                (Some(c), Some(s)) => crate::plugins::verify::descends_from(
+                    &crate::plugins::verify::ProcFs,
+                    c,
+                    s,
+                ),
+                _ => false,
+            }
         });
         self.send(
             conn,

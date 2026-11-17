@@ -186,7 +186,7 @@ fn client_input_goes_out_as_hex_and_queries_never_do() {
 fn intents_split_the_tmux_window_and_add_a_pane() {
     let (conn, sink, a, _) = start();
     let (pane, _) = sink.handles().remove(0);
-    a.intent(
+    let _ = a.intent(
         9,
         Intent::Split {
             pane,
@@ -229,7 +229,7 @@ fn intents_split_the_tmux_window_and_add_a_pane() {
             == 2
     }));
     let before = conn.with(|t| t.received.len());
-    a.intent(10, Intent::ToggleTraySeen);
+    let _ = a.intent(10, Intent::ToggleTraySeen);
     sink.wait("the refusal", |e| {
         e.iter().any(|x| {
             matches!(

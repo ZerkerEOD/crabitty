@@ -208,6 +208,13 @@ fn hook_env_maps_a_tmux_pane_to_its_daemon_pane() {
     // Before any adoption: no answer names a pane.
     c.send(ControlMsg::TmuxPane { pane: 0 });
     c.expect("no pane", no_pane);
+    // The caller runs inside the tmux pane: here it is the pane's process
+    // (the in-process client's pid is this test's).
+    tmux.with(|t| {
+        for p in t.panes.values_mut() {
+            p.pid = Some(std::process::id());
+        }
+    });
     c.send(ControlMsg::TmuxAdopt {
         target: Some("work".into()),
     });
@@ -293,4 +300,29 @@ fn a_tmux_session_over_the_pane_limit_is_not_adopted() {
     };
     assert!(sessions.is_empty());
     assert!(d.handle().panes().is_empty());
+}
+
+#[test]
+fn hook_env_names_no_pane_to_a_caller_outside_it() {
+    // Another tmux server numbers its panes the same way: a caller whose
+    // parent chain does not reach the adopted pane's process gets none.
+    let (d, tmux) = daemon();
+    tmux.with(|t| {
+        for p in t.panes.values_mut() {
+            p.pid = Some(u32::MAX - 7);
+        }
+    });
+    let c = d.connect();
+    c.send(ControlMsg::TmuxAdopt {
+        target: Some("work".into()),
+    });
+    c.expect("done", |m| matches!(m, ControlMsg::Done));
+    c.send(ControlMsg::Attach {
+        target: SessionTarget::Name("tmux:work".into()),
+        params: attach_params(80, 24),
+    });
+    c.expect("attached", |m| matches!(m, ControlMsg::Attached { .. }));
+    let theirs = tmux.with(|t| *t.panes.keys().next().unwrap());
+    c.send(ControlMsg::TmuxPane { pane: theirs });
+    c.expect("no pane", no_pane);
 }

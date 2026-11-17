@@ -27,7 +27,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, channel, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -456,7 +456,7 @@ enum Msg {
 /// hooks from the pane can be verified (spec 16.3, 17.6).
 pub struct TmuxSource {
     pane: PaneId,
-    tx: Mutex<Sender<Msg>>,
+    tx: Mutex<SyncSender<Msg>>,
     /// `pane_pid` from the last listing; 0 while unknown.
     pid: Arc<AtomicU32>,
 }
@@ -471,8 +471,13 @@ impl std::fmt::Debug for TmuxSource {
 
 impl PaneSource for TmuxSource {
     fn write(&self, bytes: Vec<u8>) {
-        if !bytes.is_empty() {
-            let _ = lock(&self.tx).send(Msg::Input(self.pane, bytes));
+        // Never blocks the caller: input past a full queue is dropped (a
+        // tmux that stopped reading cannot hold the daemon's memory).
+        if !bytes.is_empty()
+            && let Err(TrySendError::Full(_)) =
+                lock(&self.tx).try_send(Msg::Input(self.pane, bytes))
+        {
+            log_full("input");
         }
     }
 
@@ -502,7 +507,7 @@ struct Shared {
 /// One adopted tmux session.
 pub struct Adoption {
     session: SessionId,
-    tx: Sender<Msg>,
+    tx: SyncSender<Msg>,
     shared: Arc<Mutex<Shared>>,
     stop: Arc<dyn Fn() + Send + Sync>,
 }
@@ -517,15 +522,37 @@ impl std::fmt::Debug for Adoption {
 
 impl Drop for Adoption {
     fn drop(&mut self) {
-        let _ = self.tx.send(Msg::Detach);
+        // A full queue: end the tmux client instead (the worker then ends
+        // on the reader's end of file).
+        if let Err(TrySendError::Full(_)) = self.tx.try_send(Msg::Detach) {
+            (self.stop)();
+        }
     }
+}
+
+/// Messages queued for an adoption's worker: tmux's output (the reader
+/// waits when it is full, so tmux is read no faster than it is handled)
+/// and the daemon's requests (refused or dropped when it is full, never
+/// waited for).
+pub const QUEUE: usize = 1024;
+
+/// Logs the first drop of a daemon's life (a flood would repeat it).
+fn log_full(what: &str) {
+    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    eprintln!(
+        "{}: tmux: the adoption's queue is full; {what} dropped",
+        hermitty_brand::SESSION_BINARY_NAME
+    );
 }
 
 impl Adoption {
     /// Starts adopting over `io` (a `tmux -C attach` from [`spawn_tmux`],
     /// or the fake in tests). Events go to `sink` from the worker thread.
     pub fn start(o: AdoptOptions, io: TmuxIo, sink: Arc<dyn AdoptSink>) -> Result<Self, String> {
-        let (tx, rx) = channel::<Msg>();
+        let (tx, rx) = sync_channel::<Msg>(QUEUE);
         let shared = Arc::new(Mutex::new(Shared::default()));
         let TmuxIo {
             mut reader,
@@ -605,19 +632,28 @@ impl Adoption {
 
     /// Maps an intent of the session to tmux commands; the outcome comes
     /// back as [`AdoptEvent::IntentDone`] with `id`.
-    pub fn intent(&self, id: u64, i: Intent) {
-        let _ = self.tx.send(Msg::Intent(id, i));
+    /// `false` when the queue is full (the intent was not taken).
+    #[must_use]
+    pub fn intent(&self, id: u64, i: Intent) -> bool {
+        !matches!(
+            self.tx.try_send(Msg::Intent(id, i)),
+            Err(TrySendError::Full(_))
+        )
     }
 
     /// The session's size (the size policy's result): `refresh-client -C`.
     pub fn resize(&self, cols: u16, rows: u16) {
-        let _ = self.tx.send(Msg::Resize(cols, rows));
+        if let Err(TrySendError::Full(_)) = self.tx.try_send(Msg::Resize(cols, rows)) {
+            log_full("a resize");
+        }
     }
 
     /// Detaches from tmux (the tmux session goes on); the adoption then
     /// reports [`AdoptEvent::Ended`].
     pub fn detach(&self) {
-        let _ = self.tx.send(Msg::Detach);
+        if let Err(TrySendError::Full(_)) = self.tx.try_send(Msg::Detach) {
+            (self.stop)();
+        }
     }
 
     /// Ends the tmux client process at once.
@@ -644,7 +680,7 @@ struct Worker {
     writer: Box<dyn Write + Send>,
     panes: BTreeMap<u64, (PaneHandle, PaneInput, Arc<AtomicU32>)>,
     sink: Arc<dyn AdoptSink>,
-    tx: Sender<Msg>,
+    tx: SyncSender<Msg>,
     config: Config,
     ring: RingConfig,
     shared: Arc<Mutex<Shared>>,
