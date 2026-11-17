@@ -217,6 +217,14 @@ pub trait Dialer: Send + Sync {
     fn alias(&self) -> Option<String> {
         None
     }
+    /// Whether the user is answering, or has just answered, a prompt of
+    /// this dialer's transport (an SSH askpass prompt, spec 7.2): the
+    /// hello timer (spec 6.3) does not expire meanwhile, so a slowly typed
+    /// passphrase fails neither the connect ([`Connection::dial`]) nor a
+    /// reconnect.
+    fn awaiting_user(&self) -> bool {
+        false
+    }
 }
 
 /// The client-side events of spec 12.2, raised by an attached session for
@@ -271,9 +279,19 @@ impl Connection {
         h: HelloOptions,
         timing: Timing,
     ) -> Result<Self, ClientError> {
+        Self::open_held(t, h, timing, &|| false)
+    }
+
+    /// [`Connection::open_with`] whose hello timer `hold` can stop.
+    fn open_held(
+        t: Box<dyn Transport>,
+        h: HelloOptions,
+        timing: Timing,
+        hold: &dyn Fn() -> bool,
+    ) -> Result<Self, ClientError> {
         let mut chan = Chan::new();
         let mut wire = Wire::start(t, &mut chan)?;
-        let server = wire.handshake(&chan, &h, timing.hello)?;
+        let server = wire.handshake(&chan, &h, timing.hello, hold)?;
         Ok(Self {
             chan,
             wire,
@@ -293,7 +311,7 @@ impl Connection {
     /// this connection reconnects through `d` (spec 6.10, 6.11).
     pub fn dial(d: Arc<dyn Dialer>, h: HelloOptions, timing: Timing) -> Result<Self, ClientError> {
         let t = d.dial().map_err(ClientError::Transport)?;
-        let mut c = Self::open_with(t, h, timing)?;
+        let mut c = Self::open_held(t, h, timing, &|| d.awaiting_user())?;
         c.opts.dialer = Some(d);
         Ok(c)
     }
