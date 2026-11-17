@@ -640,6 +640,22 @@ const MODE_ENTRIES: &[(&str, &str, Category)] = &[
     ("open_palette:themes", "Change Theme…", Category::View),
     ("open_palette:parked", "Parked Tasks…", Category::Pane),
     ("open_palette:jobs", "Shell Jobs…", Category::Pane),
+    // The attach UI (docs/specs/remote-sessions.md 10.1).
+    (
+        "open_palette:sessions",
+        "Sessions: Attach…",
+        Category::Window,
+    ),
+    (
+        "open_palette:session_new",
+        "Sessions: New…",
+        Category::Window,
+    ),
+    (
+        "open_palette:session_hosts",
+        "Sessions on Host…",
+        Category::Window,
+    ),
 ];
 
 impl ActionRegistry {
@@ -721,9 +737,12 @@ impl ActionRegistry {
             },
             ArgKind::PaletteMode => match arg {
                 None => Ok(ActionArg::Mode(PaletteMode::Actions)),
-                Some(m) => PaletteMode::parse(m)
-                    .map(ActionArg::Mode)
-                    .ok_or_else(|| bad("expected actions, tabs, profiles, themes, parked or jobs")),
+                Some(m) => PaletteMode::parse(m).map(ActionArg::Mode).ok_or_else(|| {
+                    bad(
+                        "expected actions, tabs, profiles, themes, parked, jobs, sessions, \
+                         session_new or session_hosts",
+                    )
+                }),
             },
             ArgKind::Direction => arg
                 .and_then(Direction::parse)

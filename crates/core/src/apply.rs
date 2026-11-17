@@ -123,6 +123,9 @@ pub fn engine_config(config: &Config, size: Size) -> hermitty_vt_core::Config {
         hyperlink_schemes: {
             let mut s = hermitty_vt_core::Config::default().hyperlink_schemes;
             s.extend(crate::links::plugin_schemes());
+            // Session links (remote-sessions spec 10.1); opening one
+            // always asks (`links::decide_on`).
+            s.push(crate::links::SESSION_SCHEME.to_owned());
             s
         },
         ..hermitty_vt_core::Config::default()
