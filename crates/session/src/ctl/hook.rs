@@ -73,7 +73,10 @@ fn run(args: &[OsString]) -> Option<Vec<u8>> {
                     hermitty_session_client::HelloOptions {
                         client_kind: ClientKind::Ctl,
                         features: 0,
-                        max_frame: (MAX_BYTES as u32) * 2,
+                        // Frames, not messages: a 1 MiB payload is sent in
+                        // fragments; the message caps of `HookCall` and
+                        // `HookReply` hold a 1 MiB payload or reply.
+                        max_frame: hermitty_session_proto::MAX_MAX_FRAME,
                         app_version: env!("CARGO_PKG_VERSION").into(),
                         resume: false,
                     },
