@@ -1254,6 +1254,10 @@ impl Reader {
     fn input(&mut self, pane: PaneId, input_seq: u32, bytes: Vec<u8>) -> Result<(), CloseReason> {
         let routes = self.handle().routes();
         let c = &self.shared.counters;
+        if routes.client.is_none() {
+            c.input_unrouted.fetch_add(1, Ordering::Relaxed);
+            return Ok(());
+        }
         if routes.role == Role::ReadOnly {
             c.input_read_only.fetch_add(1, Ordering::Relaxed);
             if let Some(n) = self.read_only_log.per_minute(Instant::now()) {
