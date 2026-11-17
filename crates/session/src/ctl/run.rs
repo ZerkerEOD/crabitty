@@ -1,0 +1,629 @@
+//! The control commands themselves (spec 8.1), against a [`Connector`]
+//! and a [`Console`], so tests script both.
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use hermitty_core::env::SessionEnv;
+use hermitty_core::launch::{
+    DetachScope, NewSession, SessionCommand, SessiondOp, TargetError, exit_code, resolve_target,
+};
+use hermitty_session_client::ClientError;
+use hermitty_session_proto::ids::SessionId;
+use hermitty_session_proto::intent::Launch;
+use hermitty_session_proto::msg::{ControlMsg, ErrorCode, SessionInfo, SessionTarget};
+use hermitty_session_proto::text::{MESSAGE_MAX, sanitize};
+
+use super::ls;
+use super::port::{Connector, Port, exit_for, message_for};
+
+/// Largest secret value read from standard input (spec 6.4: `SecretSet`
+/// values are at most 64 KiB).
+pub(crate) const MAX_SECRET_BYTES: usize = 64 * 1024;
+
+/// The process's side of a command: output, questions, input.
+pub(crate) struct Console<'a> {
+    /// Standard output.
+    pub out: &'a mut dyn Write,
+    /// Standard error.
+    pub err: &'a mut dyn Write,
+    /// Standard input is a terminal (questions can be asked).
+    pub interactive: bool,
+    /// Asks a yes/no question on the terminal; `true` for yes.
+    pub ask: &'a mut dyn FnMut(&str) -> bool,
+    /// Standard input (secrets).
+    pub stdin: &'a mut dyn Read,
+    /// Wall clock, milliseconds since the Unix epoch.
+    pub now_ms: u64,
+    /// `<P>_SESSION` of this process, parsed (inside a session pane).
+    pub inside: Option<SessionEnv>,
+    /// The current directory (to make a local `-c DIR` absolute).
+    pub cwd: Option<PathBuf>,
+}
+
+impl Console<'_> {
+    fn fail(&mut self, code: u8, msg: &str) -> u8 {
+        let _ = writeln!(self.err, "{}: {msg}", hermitty_brand::BINARY_NAME);
+        code
+    }
+
+    fn client(&mut self, e: &ClientError) -> u8 {
+        let code = exit_for(e);
+        let msg = message_for(e);
+        self.fail(code, &msg)
+    }
+
+    /// A confirmation unless `yes`: refused without a terminal.
+    fn confirm(&mut self, yes: bool, question: &str) -> Result<(), u8> {
+        if yes {
+            return Ok(());
+        }
+        if !self.interactive {
+            return Err(self.fail(
+                exit_code::FAILURE,
+                "refusing without confirmation (no terminal); pass -y",
+            ));
+        }
+        if (self.ask)(question) {
+            Ok(())
+        } else {
+            Err(self.fail(exit_code::FAILURE, "cancelled"))
+        }
+    }
+}
+
+/// Runs a control command; returns the exit status (spec 8.4).
+pub(crate) fn run(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> u8 {
+    match run_inner(cmd, c, con) {
+        Ok(code) => code,
+        Err(Fail::Client(e)) => con.client(&e),
+        Err(Fail::Code(code)) => code,
+    }
+}
+
+enum Fail {
+    Client(ClientError),
+    /// The message was printed.
+    Code(u8),
+}
+
+impl From<ClientError> for Fail {
+    fn from(e: ClientError) -> Self {
+        Self::Client(e)
+    }
+}
+
+/// `Done`, else the reply as an error.
+fn expect_done(reply: ControlMsg) -> Result<(), Fail> {
+    match reply {
+        ControlMsg::Done => Ok(()),
+        other => Err(unexpected(other)),
+    }
+}
+
+/// An `Error` reply as a daemon error, anything else as a protocol
+/// surprise.
+fn unexpected(reply: ControlMsg) -> Fail {
+    match reply {
+        ControlMsg::Error { code, message, .. } => Fail::Client(ClientError::Daemon { code, message }),
+        _ => Fail::Client(ClientError::Daemon {
+            code: ErrorCode::Protocol,
+            message: "unexpected reply from the daemon".into(),
+        }),
+    }
+}
+
+/// Resolves `target` against the daemon's list (spec 8.2).
+fn resolve(
+    port: &mut dyn Port,
+    target: &str,
+    dormant: bool,
+    con: &mut Console<'_>,
+) -> Result<SessionInfo, Fail> {
+    let list = port.list(dormant)?;
+    match resolve_target(Some(target), &list, dormant) {
+        Ok(id) => Ok(list
+            .into_iter()
+            .find(|s| s.id == id)
+            .expect("resolved from this list")),
+        Err(e @ (TargetError::NotFound(_) | TargetError::Ambiguous(_))) => {
+            Err(Fail::Code(con.fail(exit_code::NO_SESSION, &e.to_string())))
+        }
+    }
+}
+
+fn shown(name: &str) -> String {
+    sanitize(name, 69)
+}
+
+fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> Result<u8, Fail> {
+    match cmd {
+        SessionCommand::Ls { host, json, all } => {
+            let mut p = c.connect(host.as_deref(), None, false)?;
+            let mut list = p.list(*all)?;
+            list.sort_by(|a, b| a.name.cmp(&b.name));
+            let text = if *json {
+                ls::json(&list)
+            } else {
+                ls::table(&list, con.now_ms)
+            };
+            let _ = con.out.write_all(text.as_bytes());
+            Ok(exit_code::SUCCESS)
+        }
+        SessionCommand::Kill { target, host, yes } => {
+            let mut p = c.connect(host.as_deref(), None, false)?;
+            let s = resolve(p.as_mut(), target, false, con)?;
+            let q = format!(
+                "kill session {} ({} panes, {} clients)? [y/N] ",
+                shown(&s.name),
+                s.panes,
+                s.clients
+            );
+            con.confirm(*yes, &q).map_err(Fail::Code)?;
+            expect_done(p.control(ControlMsg::KillSession {
+                target: SessionTarget::Id(s.id),
+            })?)?;
+            Ok(exit_code::SUCCESS)
+        }
+        SessionCommand::KillServer { host, yes } => kill_server(c, host.as_deref(), *yes, con),
+        SessionCommand::Sessiond(SessiondOp::Stop { yes }) => kill_server(c, None, *yes, con),
+        SessionCommand::Rename { target, name } => {
+            let mut p = c.connect(None, None, false)?;
+            let s = resolve(p.as_mut(), target, false, con)?;
+            expect_done(p.control(ControlMsg::RenameSession {
+                target: SessionTarget::Id(s.id),
+                name: name.clone(),
+            })?)?;
+            Ok(exit_code::SUCCESS)
+        }
+        SessionCommand::Detach(scope) => detach(c, scope, con),
+        SessionCommand::Resurrect { target } => {
+            // Dormant sessions outlive the daemon (spec 5.10): start it.
+            let mut p = c.connect(None, None, true)?;
+            let s = resolve(p.as_mut(), target, true, con)?;
+            if !s.dormant {
+                return Err(Fail::Code(con.fail(
+                    exit_code::FAILURE,
+                    &format!("session {} is running, not dormant", shown(&s.name)),
+                )));
+            }
+            expect_done(p.control(ControlMsg::Resurrect {
+                target: SessionTarget::Id(s.id),
+            })?)?;
+            Ok(exit_code::SUCCESS)
+        }
+        SessionCommand::ResizePolicy {
+            target,
+            policy,
+            host,
+        } => {
+            let mut p = c.connect(host.as_deref(), None, false)?;
+            let s = resolve(p.as_mut(), target, false, con)?;
+            expect_done(p.control(ControlMsg::SetSizePolicy {
+                target: SessionTarget::Id(s.id),
+                policy: *policy,
+            })?)?;
+            Ok(exit_code::SUCCESS)
+        }
+        SessionCommand::New(n) if n.detached => new_detached(c, n, con),
+        SessionCommand::Sessiond(SessiondOp::Status) => status(c, con),
+        SessionCommand::Sessiond(SessiondOp::VerifyLog) => {
+            let mut p = c.connect(None, None, true)?;
+            match p.control(ControlMsg::VerifyLog)? {
+                ControlMsg::LogVerdict(v) => {
+                    let _ = writeln!(
+                        con.out,
+                        "{}: {} records, {} checkpoints ({} signed){}",
+                        if v.ok { "ok" } else { "BROKEN" },
+                        v.records,
+                        v.checkpoints,
+                        v.signed_checkpoints,
+                        v.first_bad
+                            .map(|r| format!(", first bad record {r}"))
+                            .unwrap_or_default()
+                    );
+                    if !v.message.is_empty() {
+                        let _ = writeln!(con.out, "{}", sanitize(&v.message, MESSAGE_MAX));
+                    }
+                    Ok(if v.ok {
+                        exit_code::SUCCESS
+                    } else {
+                        exit_code::FAILURE
+                    })
+                }
+                other => Err(unexpected(other)),
+            }
+        }
+        SessionCommand::Sessiond(SessiondOp::Upgrade) => Err(Fail::Code(con.fail(
+            exit_code::FAILURE,
+            "sessiond --upgrade is not implemented yet (live upgrade, spec 4.4)",
+        ))),
+        SessionCommand::TmuxAdopt { session } => {
+            let mut p = c.connect(None, None, true)?;
+            expect_done(p.control(ControlMsg::TmuxAdopt {
+                target: session.clone(),
+            })?)?;
+            Ok(exit_code::SUCCESS)
+        }
+        SessionCommand::EventsTail { json, host, types } => {
+            let mut p = c.connect(host.as_deref(), None, false)?;
+            let filter = if types.is_empty() {
+                vec!["*".to_owned()]
+            } else {
+                types.clone()
+            };
+            expect_done(p.control(ControlMsg::EventsSubscribe { filter })?)?;
+            while let Some(e) = p.next_event()? {
+                // One event per line; text a program controls is already
+                // sanitised by the daemon (12.1), and again here.
+                let line = sanitize(&e, 64 * 1024);
+                let _ = if *json {
+                    writeln!(con.out, "{line}")
+                } else {
+                    writeln!(con.out, "{}", human_event(&line))
+                };
+                let _ = con.out.flush();
+            }
+            Ok(exit_code::SUCCESS)
+        }
+        SessionCommand::NotifyTest { channel, host } => {
+            let mut p = c.connect(host.as_deref(), None, false)?;
+            expect_done(p.control(ControlMsg::NotifyTest {
+                channel: channel.clone(),
+            })?)?;
+            let _ = writeln!(con.out, "sent a test notification through {channel}");
+            Ok(exit_code::SUCCESS)
+        }
+        SessionCommand::NotifySecret { set, name, host } => {
+            let msg = if *set {
+                let value = read_secret(con).map_err(Fail::Code)?;
+                ControlMsg::SecretSet {
+                    name: name.clone(),
+                    value,
+                }
+            } else {
+                ControlMsg::SecretDelete { name: name.clone() }
+            };
+            let mut p = c.connect(host.as_deref(), None, true)?;
+            expect_done(p.control(msg)?)?;
+            Ok(exit_code::SUCCESS)
+        }
+        SessionCommand::HookEnv => Err(Fail::Code(con.fail(
+            exit_code::FAILURE,
+            "hook-env is not implemented yet (it needs the daemon's tmux adoption, spec 17.6)",
+        ))),
+        SessionCommand::Attach(_) | SessionCommand::New(_) | SessionCommand::TmuxAttach { .. } => {
+            Err(Fail::Code(con.fail(
+                exit_code::USAGE,
+                "this command runs in the in-terminal client, not as a control command",
+            )))
+        }
+        // Dispatched before `run` (their own modules).
+        SessionCommand::Relay(_) | SessionCommand::Hook(_) | SessionCommand::Sessiond(SessiondOp::Stdio) => {
+            Err(Fail::Code(exit_code::USAGE))
+        }
+    }
+}
+
+fn kill_server(c: &dyn Connector, host: Option<&str>, yes: bool, con: &mut Console<'_>) -> Result<u8, Fail> {
+    let mut p = c.connect(host, None, false)?;
+    let sessions = p.list(false)?;
+    let q = format!(
+        "end all {} sessions and stop the session daemon? [y/N] ",
+        sessions.len()
+    );
+    con.confirm(yes, &q).map_err(Fail::Code)?;
+    expect_done(p.control(ControlMsg::KillServer { confirm: true })?)?;
+    Ok(exit_code::SUCCESS)
+}
+
+fn detach(c: &dyn Connector, scope: &DetachScope, con: &mut Console<'_>) -> Result<u8, Fail> {
+    match scope {
+        DetachScope::Current => {
+            let Some(inside) = con.inside.clone() else {
+                return Err(Fail::Code(con.fail(
+                    exit_code::USAGE,
+                    "detach without -s works inside a session pane only",
+                )));
+            };
+            // The daemon this pane belongs to (spec 5.11).
+            let mut p = c.connect(None, Some(&inside.socket), false)?;
+            expect_done(p.control(ControlMsg::DetachClients {
+                target: SessionTarget::Id(SessionId(inside.session)),
+                all_but_me: false,
+            })?)?;
+            Ok(exit_code::SUCCESS)
+        }
+        DetachScope::Session(name) => {
+            let mut p = c.connect(None, None, false)?;
+            let s = resolve(p.as_mut(), name, false, con)?;
+            expect_done(p.control(ControlMsg::DetachClients {
+                target: SessionTarget::Id(s.id),
+                all_but_me: false,
+            })?)?;
+            Ok(exit_code::SUCCESS)
+        }
+        DetachScope::Others => Err(Fail::Code(con.fail(
+            exit_code::FAILURE,
+            "detach -a needs the client showing this pane, which a control command cannot \
+             name yet; use the detach key in that client, or detach -s",
+        ))),
+    }
+}
+
+fn new_detached(c: &dyn Connector, n: &NewSession, con: &mut Console<'_>) -> Result<u8, Fail> {
+    let cwd = match &n.cwd {
+        // The local daemon resolves the path in its own directory: make it
+        // ours. A remote host's path stays as written.
+        Some(d) if n.host.is_none() && d.is_relative() => {
+            Some(con.cwd.as_deref().map_or_else(|| d.clone(), |base| base.join(d)))
+        }
+        other => other.clone(),
+    };
+    let cwd = match cwd {
+        None => None,
+        Some(d) => Some(d.into_os_string().into_string().map_err(|_| {
+            Fail::Code(con.fail(exit_code::USAGE, "-c: the directory is not UTF-8"))
+        })?),
+    };
+    let argv = if n.command.is_empty() {
+        None
+    } else {
+        // The launcher checked that every word is UTF-8.
+        Some(
+            n.command
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect(),
+        )
+    };
+    let mut p = c.connect(n.host.as_deref(), None, true)?;
+    match p.control(ControlMsg::NewSession {
+        name: n.name.clone(),
+        launch: Launch {
+            profile: n.profile.clone(),
+            cwd,
+            argv,
+        },
+        size: None,
+        attach: None,
+    })? {
+        ControlMsg::Created { .. } => Ok(exit_code::SUCCESS),
+        ControlMsg::Error {
+            code: ErrorCode::Exists,
+            message,
+            ..
+        } => Err(Fail::Code(con.fail(
+            exit_code::FAILURE,
+            &format!("duplicate session: {}", sanitize(&message, MESSAGE_MAX)),
+        ))),
+        other => Err(unexpected(other)),
+    }
+}
+
+/// `sessiond --status` (spec 4.2 item 2): running or not, the sessions,
+/// and whether logind would end an on-demand daemon at logout.
+fn status(c: &dyn Connector, con: &mut Console<'_>) -> Result<u8, Fail> {
+    let endpoint = c
+        .local_endpoint()
+        .map_or_else(|| "(unknown)".into(), |p| p.display().to_string());
+    let code = match c.connect(None, None, false) {
+        Ok(mut p) => {
+            let list = p.list(true)?;
+            let live = list.iter().filter(|s| !s.dormant).count();
+            let clients: u32 = list.iter().map(|s| s.clients).sum();
+            let _ = writeln!(
+                con.out,
+                "running at {endpoint}: {live} sessions ({} dormant), {clients} clients",
+                list.len() - live
+            );
+            exit_code::SUCCESS
+        }
+        Err(ClientError::Transport(hermitty_session_transport::TransportError::NotRunning)) => {
+            let _ = writeln!(con.out, "not running ({endpoint})");
+            exit_code::NOT_RUNNING
+        }
+        Err(e) => return Err(e.into()),
+    };
+    if let Some(note) = logind_note(&LogindFacts::read()) {
+        let _ = writeln!(con.out, "{note}");
+    }
+    Ok(code)
+}
+
+/// What decides whether logind ends an on-demand daemon at logout.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LogindFacts {
+    /// The effective `KillUserProcesses=` of `logind.conf` and its drop-ins
+    /// (`None`: not set, the build default `no`).
+    pub kill_user_processes: Option<bool>,
+    /// `/var/lib/systemd/linger/<user>` exists.
+    pub linger: bool,
+    /// The user unit is installed (`~/.config/systemd/user/` or the
+    /// system's user unit directories).
+    pub unit_installed: bool,
+}
+
+impl LogindFacts {
+    /// Reads the files (Linux; elsewhere nothing applies). Never changes
+    /// anything.
+    fn read() -> Self {
+        if !cfg!(target_os = "linux") {
+            return Self::default();
+        }
+        let mut texts = Vec::new();
+        if let Ok(t) = std::fs::read_to_string("/etc/systemd/logind.conf") {
+            texts.push(t);
+        }
+        for dir in [
+            "/usr/lib/systemd/logind.conf.d",
+            "/etc/systemd/logind.conf.d",
+        ] {
+            let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|e| e == "conf"))
+                .collect();
+            files.sort();
+            texts.extend(files.iter().filter_map(|f| std::fs::read_to_string(f).ok()));
+        }
+        let user = std::env::var("USER").ok().filter(|u| !u.contains('/'));
+        let linger = user.is_some_and(|u| Path::new("/var/lib/systemd/linger").join(u).exists());
+        let unit = hermitty_brand::SESSIOND_UNIT_NAME;
+        let home_unit = std::env::var_os("HOME")
+            .map(|h| Path::new(&h).join(".config/systemd/user").join(unit))
+            .is_some_and(|p| p.exists());
+        let unit_installed = home_unit
+            || ["/usr/lib/systemd/user", "/etc/systemd/user"]
+                .iter()
+                .any(|d| Path::new(d).join(unit).exists());
+        Self {
+            kill_user_processes: kill_user_processes(texts.iter().map(String::as_str)),
+            linger,
+            unit_installed,
+        }
+    }
+}
+
+/// The last `KillUserProcesses=` in `[Login]` sections, in file order.
+pub(crate) fn kill_user_processes<'a>(files: impl Iterator<Item = &'a str>) -> Option<bool> {
+    let mut value = None;
+    for text in files {
+        let mut in_login = false;
+        for line in text.lines() {
+            let l = line.trim();
+            if l.starts_with('[') {
+                in_login = l == "[Login]";
+            } else if in_login && let Some(v) = l.strip_prefix("KillUserProcesses=") {
+                value = match v.trim().to_ascii_lowercase().as_str() {
+                    "yes" | "true" | "on" | "1" => Some(true),
+                    "no" | "false" | "off" | "0" => Some(false),
+                    _ => value,
+                };
+            }
+        }
+    }
+    value
+}
+
+/// The advice of spec 4.2 item 2, when it applies.
+pub(crate) fn logind_note(f: &LogindFacts) -> Option<String> {
+    if f.kill_user_processes != Some(true) || f.linger {
+        return None;
+    }
+    let unit = hermitty_brand::SESSIOND_UNIT_NAME;
+    Some(if f.unit_installed {
+        format!(
+            "note: logind ends your processes at logout (KillUserProcesses=yes); \
+             sessions survive it when the daemon runs as the user unit {unit} with \
+             lingering on: loginctl enable-linger"
+        )
+    } else {
+        format!(
+            "note: logind ends your processes at logout (KillUserProcesses=yes), \
+             which would end an on-demand daemon and its sessions; install the user \
+             unit {unit} and run loginctl enable-linger"
+        )
+    })
+}
+
+/// Reads a secret value from standard input (spec 18.3: never from the
+/// command line): at most 64 KiB, one trailing newline removed. A terminal
+/// is refused, because this command cannot turn its echo off.
+fn read_secret(con: &mut Console<'_>) -> Result<Vec<u8>, u8> {
+    if con.interactive {
+        return Err(con.fail(
+            exit_code::FAILURE,
+            "the secret is read from standard input, which is a terminal here; \
+             pipe it in instead (for example from a password manager)",
+        ));
+    }
+    let mut value = Vec::new();
+    let read = con
+        .stdin
+        .take(MAX_SECRET_BYTES as u64 + 1)
+        .read_to_end(&mut value);
+    if read.is_err() {
+        return Err(con.fail(exit_code::FAILURE, "cannot read standard input"));
+    }
+    if value.len() > MAX_SECRET_BYTES {
+        return Err(con.fail(exit_code::FAILURE, "the secret is over 64 KiB"));
+    }
+    if value.ends_with(b"\n") {
+        value.pop();
+        if value.ends_with(b"\r") {
+            value.pop();
+        }
+    }
+    if value.is_empty() {
+        return Err(con.fail(exit_code::FAILURE, "the secret is empty"));
+    }
+    Ok(value)
+}
+
+/// One event for people: `time type` and the session and pane names when
+/// the envelope has them, found by key; the whole line when it is not the
+/// expected shape.
+pub(crate) fn human_event(json: &str) -> String {
+    let field = |key: &str| -> Option<&str> {
+        let k = format!("\"{key}\":\"");
+        let start = json.find(&k)? + k.len();
+        let rest = &json[start..];
+        let end = rest.find('"')?;
+        Some(&rest[..end])
+    };
+    match (field("time"), field("type")) {
+        (Some(t), Some(ty)) => {
+            let mut s = format!("{t} {ty}");
+            if let Some(n) = json
+                .find("\"session\":{")
+                .and_then(|i| {
+                    let rest = &json[i..];
+                    let k = "\"name\":\"";
+                    let s = rest.find(k)? + k.len();
+                    let e = rest[s..].find('"')?;
+                    Some(rest[s..s + e].to_owned())
+                })
+            {
+                s.push_str(&format!(" session={n}"));
+            }
+            s
+        }
+        _ => json.to_owned(),
+    }
+}
+
+/// The nesting check before an attach (spec 8.3), for the in-terminal
+/// client (WP-TUIC's `client.rs`): resolves `cmd`'s target on `port` and
+/// applies [`hermitty_core::launch::nesting_check`]. `Err` carries the
+/// exit status after the message was printed; a warning is printed and
+/// `Ok` returned.
+#[allow(dead_code)] // Called by the in-terminal client (WP-TUIC) at integration.
+pub(crate) fn attach_nesting(
+    cmd: &SessionCommand,
+    port: &mut dyn Port,
+    daemon: Option<&Path>,
+    con: &mut Console<'_>,
+) -> Result<Option<SessionId>, u8> {
+    use hermitty_core::launch::Nesting;
+    let target = match cmd {
+        SessionCommand::Attach(a) => {
+            let list = port.list(false).map_err(|e| con.client(&e))?;
+            match resolve_target(a.target.as_deref(), &list, false) {
+                Ok(id) => Some(id),
+                Err(e) => return Err(con.fail(exit_code::NO_SESSION, &e.to_string())),
+            }
+        }
+        _ => None,
+    };
+    match hermitty_core::launch::nesting_check(cmd, con.inside.as_ref(), daemon, target) {
+        Nesting::Ok => Ok(target),
+        Nesting::Warn(w) => {
+            let _ = writeln!(con.err, "{}: warning: {w}", hermitty_brand::BINARY_NAME);
+            Ok(target)
+        }
+        Nesting::Refuse(m) => Err(con.fail(exit_code::FAILURE, &m)),
+    }
+}
