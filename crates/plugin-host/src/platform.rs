@@ -66,6 +66,21 @@ impl PlatformFactory {
         self
     }
 
+    /// The session daemon's factory, complete (remote-sessions spec 16.1):
+    /// a headless host over the plugin store of `dirs`, with secrets in
+    /// the headless order of spec 18.3 (the plugin tool's `secret` helper,
+    /// `systemd-creds`, the file backend) rooted at `secrets_dir`, the
+    /// daemon's own secrets directory. Nothing starts until the daemon
+    /// first needs a plugin.
+    pub fn daemon(dirs: hermitty_config::dirs::AppDirs, secrets_dir: &std::path::Path) -> Self {
+        let tool = crate::seams::ToolCompiler::beside_current_exe().map(|c| c.tool);
+        let chain = hermitty_keychain::headless_chain(secrets_dir, tool.as_deref());
+        Self::new()
+            .headless()
+            .with_layout(Layout::from_dirs(dirs))
+            .with_secrets(Arc::new(crate::seams::KeychainSecrets(chain)))
+    }
+
     /// The plugin tool to run for compiling and for network fetches.
     #[must_use]
     pub fn with_tool(mut self, tool: std::path::PathBuf) -> Self {
