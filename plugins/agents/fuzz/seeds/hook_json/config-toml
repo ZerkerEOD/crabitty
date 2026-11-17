@@ -1,0 +1,4 @@
+model = "o3"
+
+[mcp_servers.x]
+command = "y"

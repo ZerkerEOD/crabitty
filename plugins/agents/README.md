@@ -1,0 +1,106 @@
+# Agents plugin (daemon side)
+
+Remote-sessions spec section 17; ADR 0121. A bundled service plugin that runs in the session
+daemon (`hosts = ["daemon"]`) and lets a user see and steer coding-agent sessions (Claude Code,
+Codex) running in the daemon's panes. Its GUI part is `plugins/agents-ui`; both speak the `agents`
+channel, schema 1 (`src/schema.rs`, compiled by both crates). The user can disable it like any
+plugin.
+
+## What it does
+
+| Spec | Where |
+|---|---|
+| 17.2 discovery: hooks, process scan every 5 s, files | `service.rs` (`on_hook`, `scan_panes`, `scan_files`), `registry.rs` |
+| 17.3 transcripts: appended bytes, 500 ms watched / 5 s otherwise, lines ≤ 1 MiB, entries ≤ 64 KiB, ring of 2 000 | `transcript.rs`, `claude.rs`, `codex.rs`, `service.rs` (`poll_one`) |
+| 17.4 status hooks and bus events `waiting`, `finished`, `permission`, `permission-decided` | `hook.rs`, `service.rs` |
+| 17.4 permission broker | `broker.rs` (rules), `service.rs` (`decide`, timer, watchers) |
+| 17.4 hook installation as a reviewed diff | `install.rs`, `json.rs`, `service.rs` (`preview`, `apply`) |
+| 17.5 prompts (typed text then Enter, read-write only), starting agents within `workspaces` | `service.rs` (`prompt`, `spawn`) |
+| 17.7 channel schema | `schema.rs` |
+| demo mode (scripted data, inert) | `demo.rs` |
+
+Rules of the permission broker (each has a test in `src/broker.rs` and `tests/service.rs`, and
+end to end in `tests/exit_agents.rs`): a request is held only from a verified pane and only while a
+read-write client watches that agent session; the first read-write answer wins; read-only answers
+are dropped (by the host on an `observe` channel, and again by the plugin); the timeout
+(`permission_timeout`, default 120 s, 1 to 600) or the last read-write watcher leaving ends it with
+no decision; nothing ever allows without a person's answer. Every outcome is logged and raised as
+`plugin:io.zerkersec.agents/permission-decided`.
+
+All agent-produced text (transcripts, tool names, paths, permission prompts, hook payloads) is
+untrusted: `sanitize.rs` removes control and bidirectional-formatting characters and caps every
+string before it is stored, sent or logged; nothing is rendered as markup; paths are checked before
+they reach the broker (which checks the grant again); prompts are sent as typed text, never through
+a shell; the hook command is written only with a launcher path that needs no shell quoting.
+
+## Unverified (as of 2026-11-17; no network, the owner's agent data not read)
+
+Checked on this machine without reading private data: `claude --help`, `codex --help` and the
+subcommands' help, and strings of the installed programs (Claude Code 2.1.319, `/opt/claude-code`;
+`codex-cli` 0.163.0). No agent session was run.
+
+Verified that way (installed versions only; the public documentation was not reachable):
+- Claude Code's `PermissionRequest` hook event exists; its output is
+  `hookSpecificOutput.decision.behavior` = `allow` (optional `updatedInput`) or `deny` (optional
+  `message`, `interrupt`), with `hookEventName` = `PermissionRequest`.
+- Hook input fields: `session_id`, `transcript_path`, `cwd`, `permission_mode`, `hook_event_name`;
+  per event `tool_name`/`tool_input`/`permission_suggestions` (PermissionRequest), `message`/
+  `title`/`notification_type` (Notification), `prompt` (UserPromptSubmit),
+  `last_assistant_message` (Stop), `reason` (SessionEnd), `source` (SessionStart).
+- A command hook has `type`, `command` and an optional positive `timeout` in seconds;
+  `PermissionRequest` entries are matcher groups.
+- Transcripts are `<session id>.jsonl` under the configuration directory's `projects`.
+- Codex's notification type `agent-turn-complete` with `thread-id`, `turn-id`, `cwd`,
+  `input-messages`, `last-assistant-message`; rollout record types `session_meta`,
+  `response_item`, `event_msg`, `turn_context`, `compacted`; the `rollout-` prefix.
+
+Still Unverified (each isolated in one place, with hand-written fixtures in `tests/fixtures/`):
+1. Claude Code's default hook timeout (the program holds both 60 000 and 600 000 ms constants);
+   irrelevant here because the installation always writes `timeout`.
+2. That `"matcher": "*"` matches every tool for `PermissionRequest` (`install.rs`).
+3. Claude Code transcript record shapes (`claude.rs`, `tests/fixtures/claude/`).
+4. The project directory naming (`/` and other non-alphanumerics become `-`), used only to pair a
+   pane found by the process scan with its newest transcript (`registry::claude_project_dir`).
+5. Codex's `notify` setting: the key, and that the JSON is appended as the last argument
+   (`hook::parse_codex`, `install::plan_codex`).
+6. Codex rollout layout and record shapes (`codex.rs`, `registry::codex_id_from_name`). The
+   installed Codex also writes compressed rollouts (`.jsonl.zst`) and has a `migrate-rollouts`
+   command to a "paginated thread history": newer Codex sessions may not be plain JSON-lines files;
+   those are not read.
+7. Whether `claude` offers a JSON session listing (spec 17.5): not used; `process.spawn:claude`
+   is not declared.
+8. Codex has a hooks engine of its own in 0.163.0 (strings `codex_hooks`); not used: Codex
+   permission requests are not brokered, only its turn-complete notification is read.
+
+## Corrections to spec 17.8
+
+- The broker's globs have no `**` (`plugin-host/src/service_fs.rs`: `*` within one component), so
+  `fs.read:~/.claude/projects/**` and `~/.codex/sessions/**` would grant nothing. The manifest
+  grants the trees level by level: `~/.claude/projects/*`, `~/.claude/projects/*/*.jsonl`,
+  `~/.codex/sessions/*`, `.../*/*`, `.../*/*/*`, `.../*/*/*/rollout-*.jsonl`.
+- `process.spawn:claude` is left out (no argument rules for `claude` in the broker; item 7 above).
+- The plugin's `[[hook]] claude` declares `timeout_s = 600` (the maximum), so the host never ends a
+  held request before the plugin's own `permission_timeout` does.
+
+## Limits of this package
+
+- Hook installation: the launcher's path comes from the `launcher` setting (default: the bare
+  launcher name, found through `PATH` by the agent); a service plugin cannot learn the launcher's
+  path itself. Removal is offered by the "Remove hooks" actions; it is not offered automatically
+  when the plugin is disabled (the host does not tell a plugin it is being disabled).
+- `workspaces` globs are absolute paths (`~` is not expanded: the sandboxed plugin does not know
+  the home directory's path).
+- The process scan pairs a Codex pane with a placeholder until a hook names the session (rollouts
+  are named by date, not by directory).
+- The GUI-side channel path depends on GUIC's wiring of `RemoteRequest::OpenRemoteChannel`
+  (wave 3); `plugins/agents-ui/tests/component.rs` plays the GUI glue's part.
+
+## Tests
+
+- `src/*` unit tests; `tests/parsers.rs` (fixtures), `tests/service.rs` (every rule over a scripted
+  host), `tests/fuzz_replay.rs`.
+- `tests/exit_agents.rs`: spec 23.5 item 8 in the real headless plugin host with the real
+  supervisor, sandbox launcher and broker; `long_permission_hold_is_not_cut` (125 s hold) is
+  ignored by default: `cargo test -p hermitty-plugin-agents --test exit_agents -- --ignored
+  long_permission_hold` after `cargo build --workspace --bins`.
+- Fuzz: `fuzz/` (`claude_transcript`, `codex_rollout`, `hook_json`).
