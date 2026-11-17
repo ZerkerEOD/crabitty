@@ -22,6 +22,7 @@
 #![forbid(unsafe_code)]
 
 pub mod desktop_helper;
+pub mod endpoint;
 mod event;
 #[doc(hidden)]
 pub mod fuzz;

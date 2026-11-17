@@ -241,6 +241,17 @@ pub enum ActorMsg {
     ConfigReloaded,
     /// From an adopted tmux session's worker (spec 11.1; WP-TMUXI).
     Tmux(SessionId, crate::tmux::adopt::AdoptEvent),
+    /// A live upgrade's new daemon brings the handed sessions back (spec
+    /// 4.4): each dormant session by id, with the panes the factory took
+    /// over, without the signs of a resurrection (no `session.created`, no
+    /// access-log record, whatever `sessiond.resurrect` says). The reply
+    /// says, per session, why it did not come back.
+    Import {
+        /// The handed sessions.
+        ids: Vec<SessionId>,
+        /// `(session, why not)` for each one that failed.
+        reply: std::sync::mpsc::Sender<Vec<(SessionId, String)>>,
+    },
     /// Stop.
     Shutdown(ShutdownReason),
 }
@@ -485,7 +496,8 @@ pub struct DaemonOptions {
     pub foreground: bool,
     /// Take over from a running daemon (`--take-over`, spec 4.4).
     pub take_over: bool,
-    /// How long the actor waits between timer checks at most (tests may
+    /// How long the actor waits between timer checks at most: a backstop,
+    /// as it wakes on messages and on its nearest deadline (tests may
     /// shorten it).
     pub tick: Duration,
 }

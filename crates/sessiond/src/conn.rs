@@ -130,7 +130,8 @@ pub struct Timeouts {
     pub hello: Duration,
     /// Nothing received (30 s).
     pub idle: Duration,
-    /// Nothing sent: send a `Ping` (5 s).
+    /// Nothing sent: send a `Ping` (5 s, plus
+    /// [`crate::credits::DAEMON_PING_SLACK`]).
     pub ping: Duration,
 }
 
@@ -139,7 +140,7 @@ impl Default for Timeouts {
         Self {
             hello: Duration::from_secs(5),
             idle: crate::credits::IDLE_TIMEOUT,
-            ping: crate::credits::PING_AFTER,
+            ping: crate::credits::PING_AFTER + crate::credits::DAEMON_PING_SLACK,
         }
     }
 }
@@ -678,6 +679,9 @@ impl Shared {
         self.set_reason(r);
         self.closed.store(true, Ordering::Release);
         self.shutdown.shutdown();
+        // The scheduler waits for commands without a poll: wake it so it
+        // sees the close (a full queue means it is busy and looks anyway).
+        let _ = self.cmds.try_send(Cmd::Wake);
     }
 
     fn cmd(&self, c: Cmd) -> bool {
@@ -790,8 +794,10 @@ impl ConnHandle {
         self.0.cmd(Cmd::Unsubscribe(pane, reason));
     }
 
-    /// Pane output arrived (the scheduler also polls subscribed rings every
-    /// few milliseconds; a wake from the pane's waker makes it prompt).
+    /// Pane output arrived, or a pane's ring changed otherwise (a recorded
+    /// resize): the scheduler looks at its rings. It does not poll them, so
+    /// every ring change must be followed by a wake (the event pump's, or
+    /// the actor's after a recorded resize).
     pub fn wake(&self) {
         // One wake queued at most: the pump wakes every connection per
         // output burst, and a queue full of wakes would close a slow
@@ -1578,10 +1584,6 @@ impl Reader {
 /// between batches (our choice).
 const WRITE_BATCH: usize = 256 << 10;
 
-/// How often a scheduler with subscribed panes looks at their rings
-/// without a wake (our choice).
-const STREAM_POLL: Duration = Duration::from_millis(5);
-
 /// Plugin-lane bytes queued per connection at most: one channel window
 /// for each channel a client may open (spec 6.9, 6.12: 256 KiB per
 /// channel, 16 channels). Data beyond it is dropped and counted (our
@@ -1642,18 +1644,24 @@ impl Scheduler {
             if self.shared.closed.load(Ordering::Acquire) {
                 return;
             }
+            // Event-driven (spec 22 idle budget): a command, a pane's wake
+            // (new records), or the nearest real deadline (the keepalive
+            // clock, a screen-mode pane's next screen); never a poll.
             let busy = !self.enc.is_idle() || !self.coalesce.is_empty();
-            let timeout = if busy {
-                Duration::ZERO
-            } else if self.streams.as_ref().is_some_and(Streams::active) {
-                STREAM_POLL
+            let first = if busy {
+                self.rx.try_recv().ok()
             } else {
-                Duration::from_millis(200)
-            };
-            let first = match self.rx.recv_timeout(timeout) {
-                Ok(c) => Some(c),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => return,
+                let now = Instant::now();
+                let deadline = self.next_deadline(now);
+                let r = match deadline {
+                    None => self.rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                    Some(d) => self.rx.recv_timeout(d.saturating_duration_since(now)),
+                };
+                match r {
+                    Ok(c) => Some(c),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
             };
             let mut cmds: Vec<Cmd> = first.into_iter().collect();
             while cmds.len() < 256 {
@@ -1693,6 +1701,17 @@ impl Scheduler {
                 return;
             }
         }
+    }
+
+    /// When the scheduler must look again without a command: the
+    /// keepalive clock's next action (re-read from the reader's last
+    /// receive time), and the streams' next screen.
+    fn next_deadline(&mut self, now: Instant) -> Option<Instant> {
+        self.clock.last_rx = self.shared.started
+            + Duration::from_millis(self.shared.last_rx_ms.load(Ordering::Acquire));
+        let clock = Some(self.clock.next_deadline());
+        let streams = self.streams.as_ref().and_then(|s| s.next_deadline(now));
+        clock.into_iter().chain(streams).min()
     }
 
     fn produce(&mut self, now: Instant) {

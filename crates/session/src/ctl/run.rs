@@ -250,10 +250,26 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
                 other => Err(unexpected(other)),
             }
         }
-        SessionCommand::Sessiond(SessiondOp::Upgrade) => Err(Fail::Code(con.fail(
-            exit_code::FAILURE,
-            "sessiond --upgrade is not implemented yet (live upgrade, spec 4.4)",
-        ))),
+        // Live upgrade (spec 4.4, WP-UPGRADE): the running daemon hands
+        // over to its installed executable and still serves on failure.
+        // Through the connector's endpoint, so tests (`Fake`) never reach a
+        // real daemon.
+        SessionCommand::Sessiond(SessiondOp::Upgrade) => {
+            let Some(path) = c.local_endpoint() else {
+                return Err(Fail::Code(con.fail(
+                    exit_code::NOT_RUNNING,
+                    "cannot find the session daemon's endpoint",
+                )));
+            };
+            let e = hermitty_session_transport::Endpoint { path };
+            match hermitty_sessiond::upgrade::request_upgrade(&e) {
+                Ok(m) => {
+                    let _ = writeln!(con.out, "{m}");
+                    Ok(exit_code::SUCCESS)
+                }
+                Err(m) => Err(Fail::Code(con.fail(exit_code::FAILURE, &m))),
+            }
+        }
         SessionCommand::TmuxAdopt { session } => {
             let mut p = c.connect(None, None, true)?;
             expect_done(p.control(ControlMsg::TmuxAdopt {

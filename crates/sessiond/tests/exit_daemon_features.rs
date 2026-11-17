@@ -249,7 +249,10 @@ env = {{ HOME = "{}", HISTFILE = "/dev/null" }}
             })
         })
     });
-    input(&c, p, b"kill %1\r");
+    // `wait` reaps it before the next prompt reports the table: without
+    // it a loaded machine's prompt can list the job still running (bash
+    // has not seen it die yet), and no later prompt comes.
+    input(&c, p, b"kill %1; wait\r");
     c.wait("the job gone from the meta", |c| {
         c.metas.get(&core).is_some_and(|m| {
             m.jobs

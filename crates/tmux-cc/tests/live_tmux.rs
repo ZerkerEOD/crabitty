@@ -44,10 +44,31 @@ fn pump_until(
     false
 }
 
+/// As `hermitty_sessiond::testing::skip` (this crate is below the daemon):
+/// a `skipping:` line, and `<test>\t<why>` in the skip log the gate lists
+/// (`<ENV_PREFIX>_TEST_SKIP_LOG`, `scripts/phase5/gate-skips.sh`).
+fn skip(test: &str, why: &str) {
+    eprintln!("skipping: {test}: {why}");
+    let var = format!("{}_TEST_SKIP_LOG", hermitty_brand::ENV_PREFIX);
+    if let Some(p) = std::env::var_os(var) {
+        use std::io::Write as _;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+        {
+            let _ = writeln!(f, "{test}\t{}", why.replace(['\n', '\t'], " "));
+        }
+    }
+}
+
 #[test]
 fn live_control_mode_round_trip() {
     let Some(v) = tmux_version().filter(|v| v.supported()) else {
-        eprintln!("skipping: no tmux 3.2 or later on PATH (live control-mode test)");
+        skip(
+            "live_tmux::live_control_mode_round_trip",
+            "no tmux 3.2 or later on PATH (live control-mode test)",
+        );
         return;
     };
     let dir = std::env::temp_dir().join(format!("tmux-cc-live-{}", std::process::id()));

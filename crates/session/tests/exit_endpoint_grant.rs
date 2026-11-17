@@ -143,9 +143,10 @@ fn notify_test(c: &TestConn, name: &str) -> Result<(), String> {
 #[test]
 fn a_channels_own_endpoint_is_granted_for_its_delivery_only() {
     let Some(tool) = built_binary(hermitty_brand::PLUGIN_TOOL_BINARY_NAME) else {
-        eprintln!(
-            "skipping: the plugin tool is not built beside the tests \
-             (`cargo build --workspace --bins`, as `just test` does)"
+        hermitty_sessiond::testing::skip(
+            "exit_endpoint_grant::a_channels_own_endpoint_is_granted_for_its_delivery_only",
+            "the plugin tool is not built beside the tests \
+             (`cargo build --workspace --bins`, as `just test` does)",
         );
         return;
     };

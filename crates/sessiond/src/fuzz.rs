@@ -20,3 +20,9 @@ pub fn hook_payload(data: &[u8]) {
 pub fn persisted_layout(data: &[u8]) {
     crate::persist::fuzz_persisted_layout(data);
 }
+
+/// Live-upgrade hand-over frames (WP-UPGRADE): the descriptor count, then
+/// a frame body.
+pub fn handover(data: &[u8]) {
+    crate::upgrade::fuzz_handover(data);
+}

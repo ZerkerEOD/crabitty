@@ -270,6 +270,12 @@ impl Engine {
         }
     }
 
+    /// Whether [`Engine::tick`] has anything to do (a monitored pane).
+    #[must_use]
+    pub fn needs_tick(&self) -> bool {
+        self.panes.monitored()
+    }
+
     /// The monitors (activity, silence).
     pub fn tick(&mut self, now: SystemTime) {
         for e in self.panes.tick(&self.host, ms(now)) {

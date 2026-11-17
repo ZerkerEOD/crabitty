@@ -452,9 +452,8 @@ mod tests {
         &f[4..]
     }
 
-    #[test]
-    fn every_kind_round_trips() {
-        let all = [
+    fn every_kind() -> Vec<Msg> {
+        vec![
             Msg::Hello(Hello {
                 magic: MAGIC,
                 version: VERSION,
@@ -479,7 +478,27 @@ mod tests {
             Msg::Bound,
             Msg::Released,
             Msg::Failed("no".into()),
-        ];
+        ]
+    }
+
+    /// The committed fuzz seeds (`fuzz/seeds/handover`: the descriptor
+    /// count, then a frame body; made from [`every_kind`]) are one valid
+    /// frame of every kind.
+    #[test]
+    fn the_fuzz_seeds_are_valid_frames_of_every_kind() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/handover");
+        let mut kinds = std::collections::BTreeSet::new();
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let seed = std::fs::read(e.unwrap().path()).unwrap();
+            let m = decode(&seed[1..], usize::from(seed[0] % 4)).unwrap();
+            kinds.insert(format!("{:?}", std::mem::discriminant(&m)));
+        }
+        assert_eq!(kinds.len(), 9, "every kind");
+    }
+
+    #[test]
+    fn every_kind_round_trips() {
+        let all = every_kind();
         for m in all {
             let f = encode(&m).unwrap();
             assert_eq!(decode(body(&f), m.fds()).unwrap(), m);

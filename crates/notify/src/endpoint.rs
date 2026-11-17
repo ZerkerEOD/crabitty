@@ -1,4 +1,5 @@
-//! A plugin channel's own endpoint (spec 14.1): the host its options
+//! A plugin channel's own endpoint (spec 14.1), shared by the daemon and
+//! the GUI (local rules' plugin channels): the host its options
 //! send to, the channel's `allow_private` exception for that host, and
 //! the per-call grant that admits exactly that endpoint while one
 //! `deliver` call runs (owner question 32).
@@ -73,11 +74,7 @@ impl Endpoint {
     /// The host is private by its spelling: `localhost` or a loopback,
     /// private, link-local or other special address literal.
     pub fn names_a_private_address(&self) -> bool {
-        self.host == "localhost"
-            || self
-                .host
-                .parse::<IpAddr>()
-                .is_ok_and(hermitty_plugin_host::net::is_special)
+        self.host == "localhost" || self.host.parse::<IpAddr>().is_ok_and(special_address)
     }
 }
 
@@ -306,273 +303,41 @@ fn find_scheme(s: &str) -> Option<usize> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use hermitty_plugin_api::Capability;
-    use hermitty_plugin_host::net::{Pattern, Url};
-
-    /// The table shared with the bundled plugins' tests.
-    const TABLES: [&str; 2] = [
-        include_str!("../../../../plugins/notify-channels/tests/endpoint_hosts.json"),
-        include_str!("../../../../plugins/notify-email/tests/endpoint_hosts.json"),
-    ];
-
-    #[test]
-    fn the_shared_tables_agree() {
-        let mut cases: Vec<Value> = Vec::new();
-        for t in TABLES {
-            let more: Vec<Value> = serde_json::from_str(t).expect("the table parses");
-            assert!(more.len() >= 10);
-            cases.extend(more);
+/// Loopback, private, link-local, unspecified, multicast, shared and
+/// documentation ranges: the plugin host's `net::is_special` (the plugin
+/// broker refuses them unless named literally). This crate cannot depend on
+/// the plugin host; the daemon's tests check that both agree.
+#[must_use]
+pub fn special_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(a) => {
+            let o = a.octets();
+            a.is_loopback()
+                || a.is_private()
+                || a.is_link_local()
+                || a.is_unspecified()
+                || a.is_broadcast()
+                || a.is_multicast()
+                || a.is_documentation()
+                || o[0] == 0
+                || (o[0] == 100 && (64..128).contains(&o[1]))
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+                || o[0] >= 240
         }
-        for c in &cases {
-            let kind = c["kind"].as_str().unwrap();
-            let options = c["options"].to_string();
-            let want = c["host"].as_str();
-            assert_eq!(
-                channel_endpoint_host(kind, &options).as_deref(),
-                want,
-                "{kind} {options}"
-            );
-            let want_port = c.get("port").and_then(Value::as_u64);
-            assert_eq!(
-                channel_endpoint(kind, &options).map(|e| u64::from(e.port)),
-                want_port,
-                "port of {kind} {options}"
-            );
-        }
-    }
-
-    fn grant(kind: &str, options: &str, allow_private: bool) -> Option<String> {
-        DeliveryEndpoint::for_channel(kind, options, allow_private)
-            .grant
-            .map(|e| e.capability())
-    }
-
-    #[test]
-    fn allow_private_host_only_when_set() {
-        let o = r#"{"topic":"a","server":"https://NTFY.lan:8080/base"}"#;
-        let on = DeliveryEndpoint::for_channel("ntfy", o, true);
-        assert_eq!(on.allow_private_host.as_deref(), Some("ntfy.lan"));
-        let off = DeliveryEndpoint::for_channel("ntfy", o, false);
-        assert_eq!(off.allow_private_host, None);
-        assert_eq!(
-            DeliveryEndpoint::for_channel("slack", "{}", true),
-            DeliveryEndpoint::default()
-        );
-        let mail = r#"{"host":"Mail.LAN","from":"a@b","to":"c@d"}"#;
-        assert_eq!(
-            DeliveryEndpoint::for_channel(EMAIL_KIND, mail, true)
-                .allow_private_host
-                .as_deref(),
-            Some("mail.lan")
-        );
-        assert_eq!(
-            DeliveryEndpoint::for_channel(EMAIL_KIND, mail, false).allow_private_host,
-            None
-        );
-    }
-
-    #[test]
-    fn grants_name_exactly_one_endpoint() {
-        let cases = [
-            (
-                "ntfy",
-                r#"{"server":"https://ntfy.example.org"}"#,
-                false,
-                "net:https://ntfy.example.org:443/*",
-            ),
-            (
-                "gotify",
-                r#"{"server":"https://Push.Example.org:8443/g/"}"#,
-                false,
-                "net:https://push.example.org:8443/*",
-            ),
-            (
-                "matrix",
-                r#"{"homeserver":"https://[2001:db9::1]:8448"}"#,
-                false,
-                "net:https://[2001:db9::1]:8448/*",
-            ),
-            (
-                "webhook",
-                r#"{"url":"https://hooks.example.org/x?token=abc"}"#,
-                false,
-                "net:https://hooks.example.org:443/*",
-            ),
-            (
-                "webhook",
-                r#"{"url":"http://10.0.0.5:8080/hook"}"#,
-                true,
-                "net:http://10.0.0.5:8080/*",
-            ),
-            (
-                "ntfy",
-                r#"{"server":"https://ntfy.lan"}"#,
-                true,
-                "net:https://ntfy.lan:443/*",
-            ),
-            (
-                EMAIL_KIND,
-                r#"{"host":"smtp.example.org"}"#,
-                false,
-                "net.connect:smtp.example.org:587",
-            ),
-            (
-                EMAIL_KIND,
-                r#"{"host":"smtp.example.org","tls":"implicit"}"#,
-                false,
-                "net.connect:smtp.example.org:465",
-            ),
-            (
-                EMAIL_KIND,
-                r#"{"host":"smtp.example.org","port":"2525"}"#,
-                false,
-                "net.connect:smtp.example.org:2525",
-            ),
-            (
-                EMAIL_KIND,
-                r#"{"host":"192.168.1.2","port":25}"#,
-                true,
-                "net.connect:192.168.1.2:25",
-            ),
-        ];
-        for (kind, o, private, want) in cases {
-            let got = grant(kind, o, private);
-            assert_eq!(got.as_deref(), Some(want), "{kind} {o}");
-            // The host's own parser reads it as one exact grant.
-            assert!(Capability::parse(want).is_ok(), "{want}");
-        }
-    }
-
-    #[test]
-    fn a_net_grant_admits_its_origin_only() {
-        let g = grant(
-            "gotify",
-            r#"{"server":"https://push.example.org:8443/g"}"#,
-            false,
-        )
-        .unwrap();
-        let p = Pattern::parse(g.strip_prefix("net:").unwrap()).unwrap();
-        let ok = |u: &str| p.matches(&Url::parse(u).unwrap());
-        assert!(ok("https://push.example.org:8443/g/message"));
-        assert!(ok("https://PUSH.example.org:8443/other?x"));
-        assert!(!ok("https://push.example.org/g/message"));
-        assert!(!ok("http://push.example.org:8443/g/message"));
-        assert!(!ok("https://evil.push.example.org:8443/"));
-        assert!(!ok("https://push.example.org.evil:8443/"));
-        // Not a literal pattern: special addresses stay refused.
-        assert!(!p.names_host_literally());
-    }
-
-    #[test]
-    fn a_connect_grant_admits_its_target_only() {
-        let g = grant(
-            EMAIL_KIND,
-            r#"{"host":"smtp.example.org","port":2525}"#,
-            false,
-        )
-        .unwrap();
-        let c = Capability::parse(&g).unwrap();
-        assert!(c.admits_connect("smtp.example.org", 2525));
-        assert!(c.admits_connect("SMTP.example.org", 2525));
-        assert!(!c.admits_connect("smtp.example.org", 25));
-        assert!(!c.admits_connect("example.org", 2525));
-    }
-
-    #[test]
-    fn refused_for_malformed_or_odd_input() {
-        for (kind, o) in [
-            ("ntfy", "{}"),
-            ("ntfy", "not json"),
-            ("ntfy", "[1]"),
-            ("ntfy", r#"{"server":""}"#),
-            ("ntfy", r#"{"server":7}"#),
-            ("ntfy", r#"{"server":7,"url":"https://a.example"}"#),
-            ("webhook", r#"{"url":"https://user:pw@hooks.example.org/"}"#),
-            ("webhook", r#"{"url":"https://@hooks.example.org/"}"#),
-            ("webhook", r#"{"url":"https:///x"}"#),
-            ("webhook", r#"{"url":"https://:443/x"}"#),
-            ("webhook", r#"{"url":"https://h.example:0/"}"#),
-            ("webhook", r#"{"url":"https://h.example:65536/"}"#),
-            ("webhook", r#"{"url":"https://h.example:+443/"}"#),
-            ("webhook", r#"{"url":"https://h.example:/"}"#),
-            ("webhook", r#"{"url":"https://*.example.org/"}"#),
-            ("webhook", r#"{"url":"https://h.example/#f"}"#),
-            ("webhook", r#"{"url":"https://h.example\\@evil/"}"#),
-            ("webhook", r#"{"url":"https://h .example/"}"#),
-            ("webhook", r#"{"url":"https://hé.example/"}"#),
-            ("webhook", r#"{"url":"ftp://h.example/"}"#),
-            ("webhook", r#"{"url":"h.example/x"}"#),
-            ("webhook", r#"{"url":"https://[zz]/"}"#),
-            ("webhook", r#"{"url":"https://[::1/"}"#),
-            ("webhook", r#"{"url":"https://-h.example/"}"#),
-            ("webhook", r#"{"url":"https://2130706433/"}"#),
-            ("webhook", r#"{"url":"https://127.1/"}"#),
-            ("webhook", r#"{"url":"https://0x7f.0.0.1/"}"#),
-            (EMAIL_KIND, "{}"),
-            (EMAIL_KIND, r#"{"host":"user@smtp.example.org"}"#),
-            (EMAIL_KIND, r#"{"host":"smtp.example.org:25"}"#),
-            (EMAIL_KIND, r#"{"host":"::1"}"#),
-            (EMAIL_KIND, r#"{"host":"smtp.example.org","port":0}"#),
-            (EMAIL_KIND, r#"{"host":"smtp.example.org","port":70000}"#),
-            (EMAIL_KIND, r#"{"host":"smtp.example.org","port":-25}"#),
-            (EMAIL_KIND, r#"{"host":"smtp.example.org","port":"25x"}"#),
-            (EMAIL_KIND, r#"{"host":"smtp.example.org","tls":"none"}"#),
-            (EMAIL_KIND, r#"{"host":"127.1"}"#),
-        ] {
-            for private in [false, true] {
-                let d = DeliveryEndpoint::for_channel(kind, o, private);
-                assert_eq!(d.grant, None, "{kind} {o}");
+        IpAddr::V6(a) => {
+            let s = a.segments();
+            if let Some(v4) = a.to_ipv4_mapped() {
+                return special_address(IpAddr::V4(v4));
             }
+            a.is_loopback()
+                || a.is_unspecified()
+                || a.is_multicast()
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] & 0xffc0) == 0xfec0
+                || (s[0] == 0x2001 && s[1] == 0x0db8)
+                || (s[0] == 0x0064 && s[1] == 0xff9b)
+                || (s[0] == 0x2002)
         }
-    }
-
-    #[test]
-    fn private_hosts_need_allow_private() {
-        for (kind, o) in [
-            ("webhook", r#"{"url":"https://10.0.0.5/hook"}"#),
-            ("webhook", r#"{"url":"https://127.0.0.1:8080/"}"#),
-            ("webhook", r#"{"url":"https://[::1]:8080/"}"#),
-            ("webhook", r#"{"url":"https://[::ffff:192.168.0.1]/"}"#),
-            ("webhook", r#"{"url":"https://169.254.169.254/latest"}"#),
-            ("ntfy", r#"{"server":"https://localhost:2586"}"#),
-            ("ntfy", r#"{"server":"http://ntfy.lan"}"#),
-            (EMAIL_KIND, r#"{"host":"127.0.0.1"}"#),
-            (EMAIL_KIND, r#"{"host":"localhost"}"#),
-            (EMAIL_KIND, r#"{"host":"10.1.2.3","port":25}"#),
-        ] {
-            assert_eq!(grant(kind, o, false), None, "{kind} {o}");
-            assert!(grant(kind, o, true).is_some(), "{kind} {o}");
-        }
-        // A public address literal needs no exception.
-        assert!(grant("webhook", r#"{"url":"https://198.51.99.7/"}"#, false).is_some());
-    }
-
-    #[test]
-    fn messages_lose_url_paths_and_the_secret() {
-        let m = "denied: net:https://api.telegram.org:443/bot123:ABC/sendMessage?x=1 (not granted)";
-        assert_eq!(
-            redact_message(m, None),
-            "denied: net:https://api.telegram.org:443/<redacted> (not granted)"
-        );
-        assert_eq!(
-            redact_message("HTTPS://u:p@h.example/x\"tail", None),
-            "HTTPS://h.example/<redacted>\"tail"
-        );
-        assert_eq!(
-            redact_message(
-                "see http://h.example and https://hooks.slack.com/services/T/B/X",
-                None
-            ),
-            "see http://h.example and https://hooks.slack.com/<redacted>"
-        );
-        assert_eq!(
-            redact_message("bad token tok-123 at end", Some("tok-123")),
-            "bad token <redacted> at end"
-        );
-        assert_eq!(redact_message("plain", Some("")), "plain");
-        assert_eq!(redact_message("https://", None), "https://");
     }
 }

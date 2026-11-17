@@ -979,6 +979,16 @@ impl Actor {
     /// Commands are never re-run. The session keeps its ids (the daemon's
     /// counter is above them).
     pub(super) fn resurrect(&mut self, id: SessionId) -> Result<SessionId, String> {
+        self.resurrect_as(id, true)
+    }
+
+    /// [`Actor::resurrect`]; `announce` false for a live upgrade's import
+    /// (the session never ended: no `session.created`).
+    pub(super) fn resurrect_as(
+        &mut self,
+        id: SessionId,
+        announce: bool,
+    ) -> Result<SessionId, String> {
         let d = self
             .dormant
             .get(&id)
@@ -1067,7 +1077,9 @@ impl Actor {
         }
         self.persist_layout(id);
         self.publish_view();
-        self.raise_session_created(id, true);
+        if announce {
+            self.raise_session_created(id, true);
+        }
         Ok(id)
     }
 
@@ -1075,9 +1087,13 @@ impl Actor {
     /// a clean exit).
     pub(super) fn save_scrollback(&self) {
         let Some(f) = &self.ports.files else { return };
+        if !f.persists_scrollback() {
+            return;
+        }
         for (p, st) in &self.panes {
             let Some(sid) = st.session else { continue };
-            if let Some(h) = self.h.panes().get(*p) {
+            // An unchanged pane's saved state is still right.
+            if let Some(h) = self.h.panes().get(*p).filter(|h| h.take_unsaved()) {
                 let (state, params, _) =
                     h.snapshot(&hermitty_vt_core::snapshot::SaveOptions { history_rows: None });
                 f.save_scrollback(sid, *p, state, params);
@@ -1222,6 +1238,37 @@ impl hermitty_core::Waker for PluginWaker {
     }
 }
 
+/// What a plugin channel kind's `deliver` gets for one attempt of `d`
+/// (spec 14.1, 14.3): the channel's options, its secret, the text and
+/// envelope, the attempt number (1 for the first; `Delivery::attempt`
+/// counts the attempts so far), and the channel's own endpoint: its
+/// `allow_private` host and the grant for exactly that endpoint during
+/// this call (owner question 32).
+pub(crate) fn notify_delivery(
+    d: &hermitty_notify::Delivery,
+    spec: &hermitty_notify::ChannelSpec,
+    secret: Option<String>,
+) -> hermitty_core::plugins::NotifyDelivery {
+    let options_json = serde_json::to_string(&spec.options).unwrap_or_else(|_| "{}".into());
+    let endpoint = crate::events::endpoint::DeliveryEndpoint::for_channel(
+        &d.kind,
+        &options_json,
+        spec.allow_private,
+    );
+    hermitty_core::plugins::NotifyDelivery {
+        event_id: d.event.id.clone(),
+        channel: d.channel.clone(),
+        kind: d.kind.clone(),
+        options_json,
+        secret,
+        text: d.render(),
+        envelope_json: d.envelope(),
+        attempt: d.attempt + 1,
+        allow_private_host: endpoint.allow_private_host,
+        endpoint_grant: endpoint.grant.as_ref().map(|e| e.capability()),
+    }
+}
+
 /// The bus's sink for plugin channel kinds (spec 14.1): the channel's
 /// options and secret resolved here, the delivery made by the plugin that
 /// declared the kind (the host starts for it, spec 16.1).
@@ -1268,28 +1315,8 @@ impl hermitty_notify::ChannelSink for PluginChannels {
             }
             (None, _) => None,
         };
-        let options_json = serde_json::to_string(&spec.options).unwrap_or_else(|_| "{}".into());
-        // The channel's own endpoint (spec 14.1, owner question 32): its
-        // `allow_private` host, and the grant for exactly that endpoint
-        // during this call.
-        let endpoint = crate::events::endpoint::DeliveryEndpoint::for_channel(
-            &d.kind,
-            &options_json,
-            spec.allow_private,
-        );
         let redact_secret = secret.clone();
-        let r = kinds.deliver(hermitty_core::plugins::NotifyDelivery {
-            event_id: d.event.id.clone(),
-            channel: d.channel.clone(),
-            kind: d.kind.clone(),
-            options_json,
-            secret,
-            text: d.render(),
-            envelope_json: d.envelope(),
-            attempt: d.attempt,
-            allow_private_host: endpoint.allow_private_host,
-            endpoint_grant: endpoint.grant.as_ref().map(|e| e.capability()),
-        });
+        let r = kinds.deliver(notify_delivery(d, &spec, secret));
         match r {
             Ok(_) => Ok(()),
             // The plugin's message reaches the event log and `notify

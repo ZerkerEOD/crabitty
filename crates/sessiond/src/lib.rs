@@ -58,7 +58,8 @@ mod services_tests;
 pub use msg::{DaemonError, DaemonOptions};
 
 /// Runs the daemon until it exits (idle, `kill-server`, a signal):
-/// [`actor::run_daemon`].
+/// [`upgrade::run_daemon`] (a daemon able to hand over on Linux,
+/// [`actor::run_daemon`] elsewhere).
 pub fn run(o: DaemonOptions) -> Result<(), DaemonError> {
-    actor::run_daemon(o)
+    upgrade::run_daemon(o)
 }

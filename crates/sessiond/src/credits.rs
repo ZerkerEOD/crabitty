@@ -36,6 +36,13 @@ pub const SCREEN_SNAPSHOTS_PER_S: u32 = 30;
 /// Send a `Ping` after this long without sending anything (spec 6.11).
 pub const PING_AFTER: Duration = Duration::from_secs(5);
 
+/// The daemon pings this much later than [`PING_AFTER`] (still "after 5 s
+/// without sending"): a client pings on the same 5 s clock, and its ping,
+/// arriving first, is answered with a `Pong` that restarts the daemon's
+/// clock. Both sides pinging each other at the same instant would double
+/// an idle connection's wake-ups (spec 22 idle budget).
+pub const DAEMON_PING_SLACK: Duration = Duration::from_millis(750);
+
 /// Close a connection after this long without receiving anything (spec
 /// 6.11).
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -275,6 +282,24 @@ pub fn stream_step(p: &StreamPos) -> StreamStep {
     }
     StreamStep::Records {
         max: p.room.min(OUTPUT_BATCH_BYTES),
+    }
+}
+
+/// When a screen-mode pane's next screen may go at the earliest, if one
+/// is owed (`head` moved past the last screen sent, its ack arrived): the
+/// rate limit of [`SCREEN_SNAPSHOTS_PER_S`]. `None` when nothing is owed
+/// or it waits for an ack (a command wakes the scheduler then).
+#[must_use]
+pub fn screen_due_at(
+    head: u64,
+    last_sent: Option<(u64, Instant)>,
+    awaiting_ack: bool,
+) -> Option<Instant> {
+    match last_sent {
+        Some((seq, at)) if !awaiting_ack && head != seq => {
+            Some(at + Duration::from_secs(1) / SCREEN_SNAPSHOTS_PER_S)
+        }
+        _ => None,
     }
 }
 
@@ -521,6 +546,16 @@ impl ConnClock {
             last_rx: now,
             last_tx: now,
         }
+    }
+
+    /// When [`ConnClock::check`] may next answer something other than
+    /// `None` (the scheduler sleeps until then when nothing else wakes it).
+    #[must_use]
+    pub fn next_deadline(&self) -> Instant {
+        if !self.hello_done {
+            return self.started + self.hello_timeout;
+        }
+        (self.last_rx + self.idle_timeout).min(self.last_tx + self.ping_after)
     }
 
     /// The action due at `now`.

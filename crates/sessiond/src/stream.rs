@@ -592,10 +592,32 @@ impl Streams {
         self.stats
     }
 
-    /// Whether any pane is subscribed (the scheduler then polls its rings).
+    /// Whether any pane is subscribed.
     #[must_use]
     pub fn active(&self) -> bool {
         !self.panes.is_empty()
+    }
+
+    /// When [`Streams::produce`] has something to do without a wake: a
+    /// screen-mode pane whose next screen waits only for the rate limit
+    /// (spec 6.5). Records wait for a wake from the pane, acks and
+    /// requests arrive as commands, so nothing else is timed.
+    #[must_use]
+    pub fn next_deadline(&self, now: Instant) -> Option<Instant> {
+        self.panes
+            .values()
+            .filter(|p| p.screens)
+            .filter_map(|p| {
+                if p.need_snapshot {
+                    return Some(now);
+                }
+                crate::credits::screen_due_at(
+                    p.src.head(),
+                    p.screen_last,
+                    p.screen_awaiting.is_some(),
+                )
+            })
+            .min()
     }
 
     /// Whether `pane` is subscribed.

@@ -139,6 +139,51 @@ pub fn request_upgrade(e: &hermitty_session_transport::Endpoint) -> Result<Strin
     }
 }
 
+/// The variable the shipped systemd user unit sets
+/// (`<ENV_PREFIX>_SESSIOND_EXIT_TYPE=cgroup`, beside `ExitType=cgroup`):
+/// the unit outlives its main process, so a live upgrade under it keeps
+/// the sessions.
+#[must_use]
+pub fn unit_exit_type_var() -> String {
+    format!("{}_SESSIOND_EXIT_TYPE", hermitty_brand::ENV_PREFIX)
+}
+
+/// Whether a live upgrade may run under systemd (spec 4.2, 4.4). The old
+/// daemon exits at the end of a hand-over; when it is a service's main
+/// process and the service has the default `ExitType=main`, systemd then
+/// stops the service and with it the new daemon and every shell (its
+/// whole control group). The shipped unit sets `ExitType=cgroup` (systemd
+/// 250 or newer, `systemd.service(5)`) and says so in
+/// [`unit_exit_type_var`]; any other unit is refused with a message naming
+/// the setting. A daemon is the service's main process when it was started
+/// in the foreground under systemd (`INVOCATION_ID`) or systemd says so
+/// (`SYSTEMD_EXEC_PID`); a daemon started on demand is not.
+///
+/// # Errors
+/// The refusal's text.
+pub fn systemd_unit_allows_upgrade(
+    foreground: bool,
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<(), String> {
+    if env("INVOCATION_ID").is_none() {
+        return Ok(());
+    }
+    let main = foreground
+        || env("SYSTEMD_EXEC_PID").and_then(|v| v.to_str().and_then(|s| s.parse::<u32>().ok()))
+            == Some(std::process::id());
+    if !main || env(&unit_exit_type_var()).is_some_and(|v| v == "cgroup") {
+        return Ok(());
+    }
+    Err(format!(
+        "the daemon runs as a systemd service that would stop it and every session when \
+         the old process exits: set `ExitType=cgroup` (systemd 250 or newer) and \
+         `Environment={}=cgroup` in its unit, as the shipped `{}` does, or restart the \
+         service instead",
+        unit_exit_type_var(),
+        hermitty_brand::SESSIOND_UNIT_NAME
+    ))
+}
+
 /// Fuzz body of `handover` (spec 23.4): the hand-over frame decoder.
 pub fn fuzz_handover(data: &[u8]) {
     wire::fuzz(data);

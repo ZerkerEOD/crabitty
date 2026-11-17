@@ -208,6 +208,9 @@ impl Live {
         self.write_gate.resume();
         *lock(&self.reader_parked) = false;
         self.reader_cv.notify_all();
+        // Under the lock: the writer may be between its gate check and its
+        // wait.
+        drop(lock(&self.input));
         self.input_cv.notify_all();
     }
 
@@ -513,11 +516,13 @@ fn writer_loop(live: &Live, mut writer: PtyWriter) {
                     input.busy = true;
                     break b;
                 }
+                // Every change the writer waits for (input, the gate
+                // opening, the stop) notifies under the lock: no poll
+                // (spec 22 idle budget).
                 input = live
                     .input_cv
-                    .wait_timeout(input, Duration::from_millis(200))
-                    .map(|r| r.0)
-                    .unwrap_or_else(|e| e.into_inner().0);
+                    .wait(input)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         };
         let mut at = 0;
@@ -601,6 +606,9 @@ pub struct UpgradeFactory {
     inner: crate::panes::ConfigFactory,
     registry: Arc<Registry>,
     adopted: Arc<Mutex<HashMap<(SessionId, PaneId), Adopted>>>,
+    /// Handed-over panes whose program had exited
+    /// ([`PaneFactory::handed_exit`]).
+    exited: Mutex<std::collections::HashSet<PaneId>>,
 }
 
 /// Panes waiting to be claimed by the actor's resurrection.
@@ -619,6 +627,7 @@ impl UpgradeFactory {
             startup,
             registry,
             adopted,
+            exited: Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -642,7 +651,7 @@ impl UpgradeFactory {
         hermitty_core::env::add_session_env(&mut pc.command, &r.session_env, r.pane.0);
         let program = PaneLaunch::program_name(&pc.command.program);
         let size = r.win_size();
-        let mut engine = hermitty_core::apply::engine_config(
+        let mut engine = crate::panes::daemon_engine_config(
             &config,
             hermitty_vt_core::Size::new(size.cols, size.rows),
         );
@@ -710,6 +719,7 @@ impl UpgradeFactory {
                     r.ring,
                 );
                 input.end_of_output();
+                lock(&self.exited).insert(r.pane);
                 input.post(PaneEvent::Exited(a.exit));
                 pane.set_launch(launch);
                 Ok(pane)
@@ -729,6 +739,10 @@ impl PaneFactory for UpgradeFactory {
 
     fn engine(&self, profile: Option<&str>, size: (u16, u16)) -> hermitty_vt_core::Config {
         self.inner.engine(profile, size)
+    }
+
+    fn handed_exit(&mut self, pane: PaneId) -> bool {
+        lock(&self.exited).remove(&pane)
     }
 
     fn profiles(&self) -> Vec<hermitty_session_proto::msg::ProfileInfo> {

@@ -48,8 +48,12 @@ impl Work {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Wakes the workers (new deliveries).
+    /// Wakes the workers (new deliveries, a settled attempt, the stop).
+    /// Takes the journal's lock first, so a worker between its check and
+    /// its wait cannot miss it (the workers wait without a timeout when
+    /// nothing is journalled). Never call it with the lock held.
     pub fn wake(&self) {
+        drop(self.lock());
         self.cv.notify_all();
     }
 }
@@ -109,15 +113,25 @@ fn run(work: &Work, sink: &dyn ChannelSink, log: &Mutex<EventLog>) {
                 if let Some(l) = o.take_due(now, 1).pop() {
                     break l;
                 }
-                let wait = o
-                    .next_due()
-                    .and_then(|t| t.duration_since(now).ok())
-                    .map_or(IDLE_WAIT, |d| d.min(IDLE_WAIT));
-                o = work
-                    .cv
-                    .wait_timeout(o, wait.max(Duration::from_millis(1)))
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .0;
+                // Nothing journalled: wait for an enqueue or the stop (spec
+                // 22 idle budget). Otherwise until the next retry is due,
+                // looking again at least every IDLE_WAIT (the wall clock
+                // may jump).
+                o = match o.next_due() {
+                    None => work
+                        .cv
+                        .wait(o)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    Some(t) => {
+                        let wait = t
+                            .duration_since(now)
+                            .map_or(Duration::ZERO, |d| d.min(IDLE_WAIT));
+                        work.cv
+                            .wait_timeout(o, wait.max(Duration::from_millis(1)))
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .0
+                    }
+                };
             }
         };
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -130,5 +144,7 @@ fn run(work: &Work, sink: &dyn ChannelSink, log: &Mutex<EventLog>) {
             })
         });
         settle(work, log, lease.seq, &lease.delivery, &r, SystemTime::now());
+        // A retry may now be due earlier than another worker's wait.
+        work.wake();
     }
 }

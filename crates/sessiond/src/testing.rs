@@ -57,6 +57,32 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The variable naming the skip log (`scripts/phase5/gate-skips.sh`).
+#[must_use]
+pub fn skip_log_variable() -> String {
+    format!("{}_TEST_SKIP_LOG", hermitty_brand::ENV_PREFIX)
+}
+
+/// Says why `test` skips (a line starting `skipping:` on standard error,
+/// which `scripts/phase5/exit.sh` reports as a skip) and records
+/// `<test>\t<why>` in the skip log when `<ENV_PREFIX>_TEST_SKIP_LOG` names
+/// one, so the gate lists every skipped test at its end
+/// (`scripts/phase5/gate-skips.sh`).
+pub fn skip(test: &str, why: &str) {
+    eprintln!("skipping: {test}: {why}");
+    if let Some(p) = std::env::var_os(skip_log_variable()) {
+        use std::io::Write as _;
+        let line = format!("{test}\t{}\n", why.replace(['\n', '\t'], " "));
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+        {
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
+}
+
 /// Options of a test daemon.
 #[derive(Clone)]
 pub struct TestOptions {
@@ -117,7 +143,9 @@ impl Default for TestOptions {
             limits: None,
             policy: None,
             exit_when_idle: None,
-            tick: Duration::from_millis(20),
+            // Long, so a timer that needs the tick (not an event or its
+            // deadline) shows up as a slow test (spec 22 idle budget).
+            tick: Duration::from_secs(5),
             ports: Ports::default(),
             services: false,
             root: None,
@@ -241,7 +269,13 @@ impl TestDaemon {
         } else {
             None
         };
-        let limits = o.limits.unwrap_or_default();
+        // As `run_daemon`: the configuration's `[sessiond.limits]`.
+        let limits = o.limits.unwrap_or_else(|| {
+            DaemonLimits::from_config(
+                &startup.config.sessiond.limits,
+                startup.config.sessiond.output_ring.as_bytes(),
+            )
+        });
         let cfg = ActorConfig {
             limits,
             policy: o.policy.unwrap_or(SizePolicy::Smallest),
@@ -297,6 +331,7 @@ impl TestDaemon {
         let kept = ports.clone();
         let factory: Box<dyn PaneFactory> = if o.scripted {
             Box::new(ScriptFactory {
+                image_budget: limits.image_budget,
                 panes: scripts.clone(),
                 monitors: startup_config
                     .profile
@@ -752,6 +787,8 @@ impl ScriptPanes {
 
 /// The factory of scripted panes.
 struct ScriptFactory {
+    /// `sessiond.limits.image_budget`, as the daemon caps its engines.
+    image_budget: u64,
     panes: ScriptPanes,
     /// The configuration's profile `monitor` tables.
     monitors: BTreeMap<String, (bool, u32)>,
@@ -795,10 +832,12 @@ impl PaneFactory for ScriptFactory {
     }
 
     fn engine(&self, _profile: Option<&str>, size: (u16, u16)) -> hermitty_vt_core::Config {
-        hermitty_vt_core::Config {
+        let mut e = hermitty_vt_core::Config {
             size: hermitty_vt_core::Size::new(size.0.max(1), size.1.max(1)),
             ..hermitty_vt_core::Config::default()
-        }
+        };
+        crate::panes::cap_images(&mut e, self.image_budget);
+        e
     }
 }
 

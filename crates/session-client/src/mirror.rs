@@ -242,6 +242,10 @@ pub struct Mirror {
     seq: u64,
     acked: u64,
     unacked_since: Option<Instant>,
+    /// The screen shown last (screen mode) is not acknowledged yet: the
+    /// daemon sends the next screen only after its ack (spec 6.5, 6.9),
+    /// the first screen of an instance included.
+    ack_screen: bool,
     /// A snapshot was asked for (divergence, refusal): records are ignored.
     awaiting: bool,
     blobs: Vec<BlobRef>,
@@ -455,6 +459,7 @@ impl Mirror {
             seq: snapshot.seq,
             acked: snapshot.seq,
             unacked_since: None,
+            ack_screen: false,
             awaiting: false,
             blobs: Vec::new(),
             slots: Vec::new(),
@@ -466,6 +471,10 @@ impl Mirror {
             stats: MirrorStats::default(),
         };
         m.adopt(snapshot, screen);
+        if screen.is_some() {
+            m.ack_screen = true;
+            m.unacked_since = Some(Instant::now());
+        }
         m
     }
 
@@ -768,14 +777,18 @@ impl Mirror {
     /// anything was applied (spec 6.9). The mirror counts it as sent.
     pub fn ack_due(&mut self, now: Instant) -> Option<u64> {
         let since = self.unacked_since?;
-        if self.seq == self.acked {
+        if self.seq == self.acked && !self.ack_screen {
             self.unacked_since = None;
             return None;
         }
         let bytes = self.seq.saturating_sub(self.acked);
-        if bytes >= ACK_BYTES || now.saturating_duration_since(since) >= ACK_DELAY {
+        if self.ack_screen
+            || bytes >= ACK_BYTES
+            || now.saturating_duration_since(since) >= ACK_DELAY
+        {
             self.acked = self.seq;
             self.unacked_since = None;
+            self.ack_screen = false;
             return Some(self.seq);
         }
         None
@@ -829,17 +842,19 @@ impl Mirror {
             }
             *t = new;
         }
-        let first_of_instance = instance != self.instance;
         self.instance = instance;
         self.mode = mode;
         self.adopt(&snapshot, r.screen);
-        if first_of_instance || r.screen.is_none() {
+        if r.screen.is_some() {
+            // Screen mode: tell the daemon which screen is shown, the
+            // first of an instance too (it sends the next only after).
+            self.ack_screen = true;
+            self.unacked_since = Some(Instant::now());
+        } else {
             // Credits restart at the snapshot's position (spec 6.9).
             self.acked = self.seq;
             self.unacked_since = None;
-        } else if self.seq != self.acked {
-            // Screen mode: tell the daemon which screen is shown.
-            self.unacked_since = Some(Instant::now());
+            self.ack_screen = false;
         }
         Ok(())
     }
@@ -1103,6 +1118,42 @@ mod tests {
             d.save_state(&FULL),
             "equal after replay"
         );
+    }
+
+    /// Screen mode (spec 6.5, 6.9): the daemon sends the next screen only
+    /// after the client acknowledged the one it shows, the first screen of
+    /// an instance included. A mirror that took the first screen as acked
+    /// froze after one snapshot.
+    #[test]
+    fn every_screen_is_acknowledged_at_once_the_first_included() {
+        let mut d = daemon();
+        d.advance(b"one\r\n");
+        let screen_of = |d: &Terminal, seq: u64| {
+            let mut s = snap(d, seq);
+            s.state.conformance_rev = hermitty_vt_core::CONFORMANCE_REV + 1;
+            s
+        };
+        let mut m = Mirror::new(screen_of(&d, 7), Config::default()).unwrap();
+        assert!(m.is_screen_mode());
+        let now = Instant::now();
+        assert!(m.ack_deadline().is_some(), "the first screen is acked");
+        assert_eq!(m.ack_due(now), Some(7), "at once, not after 50 ms");
+        assert_eq!(m.ack_due(now + ACK_DELAY), None, "once");
+        // A screen-mode snapshot at the same position is acked again.
+        d.advance(b"two\r\n");
+        m.apply_snapshot_mode(screen_of(&d, 7), Instance(0), SnapshotMode::Screens)
+            .unwrap();
+        assert_eq!(m.ack_due(now), Some(7));
+        // The first screen of a new instance as well.
+        m.apply_snapshot_mode(screen_of(&d, 3), Instance(1), SnapshotMode::Screens)
+            .unwrap();
+        assert_eq!(m.ack_due(now), Some(3));
+        assert_eq!(m.ack_due(now), None);
+        // Back in byte mode a new instance restarts credits: no ack.
+        m.apply_snapshot_mode(snap(&d, 9), Instance(2), SnapshotMode::Bytes)
+            .unwrap();
+        assert!(!m.is_screen_mode());
+        assert_eq!(m.ack_due(now + ACK_DELAY), None);
     }
 
     #[test]

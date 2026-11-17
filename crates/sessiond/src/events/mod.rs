@@ -36,7 +36,11 @@
 
 mod channels;
 mod desktop;
-pub mod endpoint;
+/// A plugin channel's own endpoint (moved to the notify crate, shared with
+/// the GUI).
+pub use hermitty_notify::endpoint;
+#[cfg(test)]
+mod endpoint_tests;
 mod engine;
 mod facts;
 mod log;
@@ -529,11 +533,20 @@ fn bus_loop(engine: &mut Engine, rx: &Receiver<Input>, lines: &LineQueues, tick:
     let mut next_tick = Instant::now() + tick;
     let mut lost_seen = 0;
     loop {
-        let wait = next_tick.saturating_duration_since(Instant::now());
-        let input = match rx.recv_timeout(wait) {
-            Ok(i) => Some(i),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => return,
+        // The monitors' tick runs only while a pane is monitored; otherwise
+        // the bus waits for input (spec 22 idle budget).
+        let input = if engine.needs_tick() {
+            let wait = next_tick.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(wait) {
+                Ok(i) => Some(i),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            match rx.recv() {
+                Ok(i) => Some(i),
+                Err(_) => return,
+            }
         };
         let now = SystemTime::now();
         match input {

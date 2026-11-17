@@ -1402,3 +1402,61 @@ mod exchange_tests {
         );
     }
 }
+
+/// Threat-model item 35: after an enrolment the token is in no file the
+/// daemon wrote (relay state, logs, anything under its directory), in no
+/// key-store entry, in no event raised or message to the actor, and in no
+/// debug output of the service or its status.
+#[test]
+fn the_enrolment_token_is_stored_and_shown_nowhere() {
+    const TOKEN: &str = "enrol-6f1c9e2a7b40d3";
+    let rig = Rig::new();
+    rig.relay.add_token(TOKEN);
+    let d = rig.daemon("host");
+    let r = d.svc.answer(
+        true,
+        ControlMsg::RelayEnroll {
+            url: RELAY.into(),
+            token: TOKEN.into(),
+        },
+    );
+    assert_eq!(r, ControlMsg::Done, "{r:?}");
+    // A heartbeat after the enrolment writes the state again.
+    rig.advance(60_000);
+    d.svc.wake();
+    std::thread::sleep(Duration::from_millis(200));
+    fn files(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                files(&p, out);
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    let mut all = Vec::new();
+    files(&rig._tmp.0, &mut all);
+    assert!(
+        all.iter().any(|p| p.ends_with(super::state::STATE_FILE)),
+        "the state was written: {all:?}"
+    );
+    for p in &all {
+        let b = std::fs::read(p).unwrap_or_default();
+        assert!(
+            !b.windows(TOKEN.len()).any(|w| w == TOKEN.as_bytes()),
+            "{} holds the token",
+            p.display()
+        );
+    }
+    assert!(!d.store.any_value_contains(TOKEN.as_bytes()));
+    for text in [
+        format!("{:?}", d.svc),
+        format!("{:?}", crate::msg::RelayPort::status(d.svc.as_ref())),
+        format!("{:?}", d.actor.lock().unwrap()),
+        format!("{:?}", d.bus.0.lock().unwrap()),
+    ] {
+        assert!(!text.contains(TOKEN), "{text}");
+    }
+    d.svc.stop(false);
+}

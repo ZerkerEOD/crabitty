@@ -340,6 +340,15 @@ impl PaneTracker {
         }
     }
 
+    /// Whether a pane has a monitor on (the bus ticks only then; spec 22
+    /// idle budget).
+    #[must_use]
+    pub fn monitored(&self) -> bool {
+        self.panes
+            .values()
+            .any(|s| s.info.monitor_activity || s.info.monitor_silence_s > 0)
+    }
+
     /// The monitors (12.2): `activity` for monitored panes whose output
     /// ended a quiet stretch, `silence` once per quiet stretch of a
     /// monitored pane's period. Called on the bus thread's tick.

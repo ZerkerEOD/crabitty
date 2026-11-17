@@ -226,10 +226,16 @@ impl Wire {
             max_frame,
             resume: h.resume,
         });
+        // While the transport holds a prompt the timer does not run; once
+        // the prompt was seen answered the hello gets one whole timeout
+        // more (it may be on its way already: the daemon answers right
+        // after the prompt).
+        let mut held = false;
         let m = loop {
             match self.next_message(chan, Instant::now() + hello_timeout) {
                 Ok(m) => break m,
-                Err(ClientError::Timeout) if hold() => {}
+                Err(ClientError::Timeout) if hold() => held = true,
+                Err(ClientError::Timeout) if held => held = false,
                 Err(e) => {
                     self.kill();
                     return Err(e);

@@ -2086,6 +2086,7 @@ dependencies = [
  "hermitty-config",
  "hermitty-core",
  "hermitty-crypto",
+ "hermitty-image",
  "hermitty-keychain",
  "hermitty-notify",
  "hermitty-plugin-api",
@@ -2103,6 +2104,7 @@ dependencies = [
  "serde",
  "serde_json",
  "signal-hook",
+ "toml",
 ]
 
 [[package]]
@@ -2170,6 +2172,9 @@ dependencies = [
 [[package]]
 name = "hermitty-tmux-cc"
 version = "0.0.0"
+dependencies = [
+ "hermitty-brand",
+]
 
 [[package]]
 name = "hermitty-tui"
