@@ -499,6 +499,20 @@ fn session_end_and_closed_links_end_the_client() {
     assert_eq!(h.app.exit(), Some(&Exit::Closed("kicked".into())));
 }
 
+/// I2c regression: `detach -s` (or another client's `attach -d`) ended the
+/// client with status 1 as a closed link; it is a detach (spec 8.4: 0).
+#[test]
+fn a_detach_by_the_daemon_exits_as_a_detach() {
+    let mut h = H::session();
+    h.push(Update::Detached { by_other: true });
+    h.push(Update::Connection(ConnectionState::Closed(
+        "detached by another client".into(),
+    )));
+    h.poll();
+    assert_eq!(h.app.exit(), Some(&Exit::Detached));
+    assert_eq!(h.app.exit().map(Exit::code), Some(0));
+}
+
 // ---------------------------------------------------------------- forwarding
 
 #[test]

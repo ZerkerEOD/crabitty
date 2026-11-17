@@ -629,6 +629,7 @@ fn update(u: SessionUpdate) -> Option<Update> {
         },
         SessionUpdate::Connection(s) => Update::Connection(s),
         SessionUpdate::Ended { code } => Update::Ended(code),
+        SessionUpdate::Detached { by_other } => Update::Detached { by_other },
         SessionUpdate::Sessions(list) => Update::Sessions(
             list.into_iter()
                 .filter(|s| !s.dormant)

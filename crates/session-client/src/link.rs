@@ -1071,8 +1071,16 @@ impl Link {
             ByeReason::Upgrade | ByeReason::Timeout => {
                 self.lost(&format!("the daemon closed the connection ({reason:?})"));
             }
-            ByeReason::Detach => self.close("detached".into()),
-            ByeReason::Kicked => self.close("detached by another client".into()),
+            ByeReason::Detach => {
+                self.shared
+                    .update(SessionUpdate::Detached { by_other: false });
+                self.close("detached".into());
+            }
+            ByeReason::Kicked => {
+                self.shared
+                    .update(SessionUpdate::Detached { by_other: true });
+                self.close("detached by another client".into());
+            }
             ByeReason::SessionEnded => self.ended(),
             ByeReason::ServerExit => self.close("the session daemon exited".into()),
         }

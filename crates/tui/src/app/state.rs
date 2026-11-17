@@ -699,6 +699,10 @@ impl App {
                 }
                 self.info.state = state;
             }
+            Update::Detached { .. } => {
+                // The link closes next; that close is a detach (exit 0).
+                self.detached = true;
+            }
             Update::Ended(code) => {
                 if self.exit.is_none() || matches!(self.exit, Some(Exit::Closed(_))) {
                     self.exit = Some(Exit::SessionEnded(code));
