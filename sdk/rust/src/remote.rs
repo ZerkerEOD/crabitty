@@ -9,10 +9,10 @@
 /// see, as the JSON envelope of remote-sessions spec 12.1. Batches arrive
 /// through [`crate::Plugin::on_bus_events`].
 pub mod bus {
-    use crate::bindings::hermitty::plugin::events2 as wit;
     use crate::error::{Result, r};
+    use crate::generated::hermitty::plugin::events2 as wit;
 
-    pub use crate::bindings::exports::hermitty::plugin::events2_guest::BusEvent;
+    pub use crate::generated::exports::hermitty::plugin::events2_guest::BusEvent;
 
     /// Replaces the subscription with these type patterns (`command.*`,
     /// `plugin:<id>/*`, `bell`; at most 32; empty stops it). Capability:
@@ -37,10 +37,10 @@ pub mod bus {
 /// [`HookReply::Pending`] and answers later with [`reply`] or [`release`].
 /// Session daemon only; only hooks the manifest declares (`[[hook]]`).
 pub mod hooks {
-    use crate::bindings::hermitty::plugin::hooks as wit;
     use crate::error::{Result, r};
+    use crate::generated::hermitty::plugin::hooks as wit;
 
-    pub use crate::bindings::exports::hermitty::plugin::hooks_guest::{HookCall, HookReply};
+    pub use crate::generated::exports::hermitty::plugin::hooks_guest::{HookCall, HookReply};
 
     /// Answers a pending call: `reply` is the hook program's standard
     /// output (at most 1 MiB). `gone` after the hook's timeout.
@@ -59,10 +59,10 @@ pub mod hooks {
 /// plugin in a session daemon and the clients attached to it. Events
 /// arrive through [`crate::Plugin::on_channel`].
 pub mod channels {
-    use crate::bindings::hermitty::plugin::channels as wit;
     use crate::error::{Result, r};
+    use crate::generated::hermitty::plugin::channels as wit;
 
-    pub use crate::bindings::exports::hermitty::plugin::channels_guest::{
+    pub use crate::generated::exports::hermitty::plugin::channels_guest::{
         ChannelEvent, ChannelOpened, ClientRole, CloseReason,
     };
 
@@ -90,7 +90,7 @@ pub mod channels {
 /// and [`crate::Plugin::deliver`] for the kinds the manifest declares
 /// (`[[channel_kind]]`).
 pub mod notify {
-    use crate::bindings::exports::hermitty::plugin::notify_channel as wit;
+    use crate::generated::exports::hermitty::plugin::notify_channel as wit;
 
     pub use wit::{Delivered, DeliveryError};
 
@@ -188,8 +188,8 @@ pub mod notify {
 /// Sessions of the session daemon (WIT interface `sessions`): in the daemon
 /// its sessions, in the GUI the sessions it is attached to.
 pub mod sessions {
-    use crate::bindings::hermitty::plugin::sessions as wit;
     use crate::error::{Result, r};
+    use crate::generated::hermitty::plugin::sessions as wit;
     use crate::types::PaneId;
 
     pub use wit::{Launch, PaneDetails, SessionInfo};
@@ -229,11 +229,11 @@ pub mod sessions {
 /// and the capability-use summary. Events arrive through
 /// [`crate::Plugin::on_terminal_events`].
 pub mod terminal2 {
-    use crate::bindings::hermitty::plugin::terminal2 as wit;
     use crate::error::{Result, r};
+    use crate::generated::hermitty::plugin::terminal2 as wit;
     use crate::types::PaneId;
 
-    pub use crate::bindings::exports::hermitty::plugin::terminal2_guest::{
+    pub use crate::generated::exports::hermitty::plugin::terminal2_guest::{
         CapabilityUse, CommandStart, Kinds2, LossReason, LostDetail, RecordingResize, TerminalEvent,
     };
     pub use wit::Kinds;

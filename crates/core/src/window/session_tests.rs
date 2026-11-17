@@ -576,6 +576,40 @@ fn clipboard_reads_are_always_asked_and_writes_follow_the_policy() {
     );
 }
 
+/// `clipboard.osc52_write = "deny"` (threat model check 7): a session
+/// pane's OSC 52 writes, which the daemon routes to this client, never
+/// reach the clipboard, either selection; reads are still asked.
+#[test]
+fn osc52_write_deny_drops_session_pane_writes() {
+    let link = FakeLink::default();
+    let mut c = Config::default();
+    c.window.padding = 0;
+    c.clipboard.osc52_write = hermitty_config::model::Osc52Write::Deny;
+    let (mut w, mut host) = window_with(c, &link);
+    let (l, _, b) = split_layout();
+    link.push(layout_update(l, 1));
+    w.on_wake(&mut host, Instant::now());
+    for kind in [
+        hermitty_session_proto::msg::ClipboardKind::Clipboard,
+        hermitty_session_proto::msg::ClipboardKind::Primary,
+    ] {
+        link.push(SessionUpdate::ClipboardWrite {
+            pane: b,
+            kind,
+            data: b"planted".to_vec(),
+        });
+    }
+    w.on_wake(&mut host, Instant::now());
+    assert!(host.clipboard.is_empty(), "{:?}", host.clipboard);
+    link.push(SessionUpdate::ClipboardRead {
+        id: 9,
+        pane: b,
+        kind: hermitty_session_proto::msg::ClipboardKind::Clipboard,
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(host.confirms.len(), 1, "reads are still asked");
+}
+
 #[test]
 fn a_pane_gone_from_the_layout_is_dropped() {
     let (mut w, mut host, link, a, b) = attached();

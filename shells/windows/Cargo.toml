@@ -65,6 +65,17 @@ hermitty-session-client = { version = "0.0.0", path = "../../crates/session-clie
 hermitty-session-proto = { version = "0.0.0", path = "../../crates/session-proto" }
 hermitty-session-transport = { version = "0.0.0", path = "../../crates/session-transport" }
 hermitty-vt-core = { version = "0.0.0", path = "../../crates/vt-core" }
+# The local event bus (remote-sessions spec 12.3; `crates/gui/src/events`,
+# compiled here like the connector): rules, outbox and channels for local
+# panes; channel secrets from the platform keychain (Credential Manager,
+# already linked through the plugin host). No TLS or cryptography
+# (`just session-guards`). serde_json, toml and getrandom are already in
+# the graph through the config and notify crates (MIT OR Apache-2.0).
+hermitty-notify = { version = "0.0.0", path = "../../crates/notify" }
+hermitty-keychain = { version = "0.0.0", path = "../../crates/keychain" }
+serde_json.workspace = true
+toml.workspace = true
+getrandom = "0.2.17"
 hermitty-render-wgpu = { version = "0.0.0", path = "../../crates/render-wgpu" }
 windows = { workspace = true, features = [
   "Data_Xml_Dom",

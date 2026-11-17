@@ -27,8 +27,11 @@
 //! [`storage`], [`settings`], [`secrets`], [`net`], [`clipboard`],
 //! [`timers`], [`log`], [`files`], [`palette`], [`profiles`]); each
 //! function's documentation names the capability it needs, and a call
-//! without it returns [`Error::Denied`]. The raw generated bindings stay
-//! available under [`host`] and [`bindings`].
+//! without it returns [`Error::Denied`]. The generated host interfaces stay
+//! available under [`host`]; the rest of the generated bindings is private
+//! (the generated notification `delivery` record's `Debug` prints the
+//! channel's secret; plugins get [`notify::Delivery`], whose `Debug` does
+//! not).
 //!
 //! API 1.1 (remote sessions, WIT world `plugin-ext`): [`bus`] (event bus),
 //! [`hooks`], [`channels`], [`notify`] (notification channel kinds),
@@ -44,8 +47,10 @@
 //! check`, `clippy` and unit tests of pure logic work there; calling a
 //! host function outside WebAssembly panics.
 
-/// Generated bindings (`wit-bindgen`), for paths the SDK does not
-/// re-export. Regenerated from `crates/plugin-api/wit` on every build.
+/// Generated bindings (`wit-bindgen`), private: the modules at the crate
+/// root wrap them, [`host`] re-exports the host interfaces, and
+/// [`bindings`] carries only what the `export!` macro expands to.
+/// Regenerated from `crates/plugin-api/wit` on every build.
 ///
 /// The generated code contains `unsafe` blocks for the canonical ABI
 /// (lifting and lowering values across the component boundary, the export
@@ -55,7 +60,7 @@
 /// hand-written here, and it is only ever executed inside a WebAssembly
 /// sandbox, where a memory error stays inside the plugin's own instance.
 #[allow(unsafe_code, missing_docs, clippy::all, clippy::pedantic)]
-pub mod bindings {
+mod generated {
     wit_bindgen::generate!({
         path: "../../crates/plugin-api/wit",
         // API 1.1 (`plugin` plus the remote-sessions interfaces). A
@@ -66,6 +71,49 @@ pub mod bindings {
         pub_export_macro: true,
         default_bindings_module: "hermitty_plugin_sdk::bindings",
     });
+}
+
+/// What [`export!`] expands to (the export functions of each exported
+/// interface), and nothing else: not an API. The generated notification
+/// `Delivery` record is shadowed here, so a plugin cannot name it; its
+/// `Debug` prints the channel's secret (plugins get [`notify::Delivery`]).
+///
+/// ```compile_fail
+/// // The generated record (with its secret) is not reachable here.
+/// fn secret(
+///     d: hermitty_plugin_sdk::bindings::exports::hermitty::plugin::notify_channel::Delivery,
+/// ) -> Option<String> {
+///     d.secret
+/// }
+/// ```
+#[doc(hidden)]
+pub mod bindings {
+    pub use crate::generated::export;
+
+    /// See [`crate::bindings`].
+    pub mod exports {
+        /// See [`crate::bindings`]. (The module path is the WIT package's,
+        /// which the expansion of `export!` names.)
+        pub mod hermitty {
+            /// See [`crate::bindings`].
+            pub mod plugin {
+                pub use crate::generated::exports::hermitty::plugin::{
+                    channels_guest, events2_guest, guest, hooks_guest, links, terminal2_guest,
+                };
+
+                /// The `notify-channel` export functions; its `Delivery`
+                /// record is not re-exported.
+                pub mod notify_channel {
+                    pub use crate::generated::exports::hermitty::plugin::notify_channel::*;
+
+                    /// Shadows the generated record (see
+                    /// [`crate::bindings`]); never constructed.
+                    #[doc(hidden)]
+                    pub enum Delivery {}
+                }
+            }
+        }
+    }
 }
 
 mod error;
@@ -82,27 +130,27 @@ pub use error::{Error, Result};
 pub use remote::{bus, channels, hooks, notify, sessions, terminal2};
 pub use small::{clipboard, files, log, net, palette, secrets, timers};
 
-use bindings::exports::hermitty::plugin::channels_guest as cg;
-use bindings::exports::hermitty::plugin::events2_guest as eg;
-use bindings::exports::hermitty::plugin::guest as g;
-use bindings::exports::hermitty::plugin::hooks_guest as hg;
-use bindings::exports::hermitty::plugin::links as l;
-use bindings::exports::hermitty::plugin::notify_channel as nc;
-use bindings::exports::hermitty::plugin::terminal2_guest as tg;
+use generated::exports::hermitty::plugin::channels_guest as cg;
+use generated::exports::hermitty::plugin::events2_guest as eg;
+use generated::exports::hermitty::plugin::guest as g;
+use generated::exports::hermitty::plugin::hooks_guest as hg;
+use generated::exports::hermitty::plugin::links as l;
+use generated::exports::hermitty::plugin::notify_channel as nc;
+use generated::exports::hermitty::plugin::terminal2_guest as tg;
 
 /// The generated host interfaces as wit-bindgen produced them (each
 /// function's doc comment names the capability it needs). The modules at
 /// the crate root wrap these with the SDK's [`Error`] and builders.
 pub mod host {
-    pub use crate::bindings::hermitty::plugin::{
+    pub use crate::generated::hermitty::plugin::{
         channels, clipboard, events, events2, files, hooks, log, net, palette, profiles, secrets,
         sessions, settings, storage, terminal, terminal2, timers, ui,
     };
 }
 
-pub use bindings::export;
-pub use bindings::hermitty::plugin::types;
 pub use g::{ActionContext, Activation, Event, UiEvent};
+pub use generated::export;
+pub use generated::hermitty::plugin::types;
 
 /// A plugin. Implement the functions you need; the rest do nothing.
 pub trait Plugin {

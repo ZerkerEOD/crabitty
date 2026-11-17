@@ -74,19 +74,37 @@ fn start_gui(
     env: &[(&str, &str)],
     name: &str,
 ) -> Child {
+    let ready = dir.join("ready");
+    let status = dir.join("second.status");
+    let args = [
+        name,
+        ready.to_str().expect("UTF-8 path"),
+        status.to_str().expect("UTF-8 path"),
+    ];
+    start_script(td, dir, wrapper, env, SCRIPT, &args)
+}
+
+/// Starts `wrapper... sh -c script sh <GUI binary> args...` on `td`, in
+/// the private environment the module docs describe.
+fn start_script(
+    td: &TestDaemon,
+    dir: &Path,
+    wrapper: &[&str],
+    env: &[(&str, &str)],
+    script: &str,
+    args: &[&str],
+) -> Child {
     let mut cmd = Command::new(wrapper[0]);
     cmd.process_group(0)
         .args(&wrapper[1..])
         .args([
             "sh",
             "-c",
-            SCRIPT,
+            script,
             "sh",
             gui_binary().as_os_str().to_str().expect("UTF-8 path"),
-            name,
         ])
-        .arg(dir.join("ready"))
-        .arg(dir.join("second.status"))
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -275,4 +293,89 @@ fn a_session_window_under_headless_cage() {
             ("GDK_BACKEND", "wayland"),
         ],
     );
+}
+
+/// What runs inside the private X server for the palette test: the GUI as
+/// a plain local window whose shell sets the title `$2`; once the window
+/// exists (`xdotool`, XTEST: the real GTK input path), Ctrl+Shift+P opens
+/// the command palette, "Sessions: Attach" runs the entry, and in the
+/// picker "work" and Return attach that session in a new window. Progress
+/// goes to `$3` (the test reads it when something fails).
+const PALETTE_SCRIPT: &str = "\"$1\" -e sh -c 'printf \"\\033]2;%s\\007\" \"$0\"; exec sleep 600' \"$2\" & gui=$!; \
+w=; i=0; while [ -z \"$w\" ] && [ $i -lt 600 ]; do \
+  w=$(xdotool search --name \"$2\" 2>/dev/null | head -n 1); i=$((i+1)); sleep 0.1; done; \
+[ -n \"$w\" ] || { echo 'no window' >> \"$3\"; kill $gui; exit 1; }; \
+echo \"window $w\" >> \"$3\"; sleep 3; \
+xdotool windowfocus --sync \"$w\"; sleep 0.5; \
+xdotool key ctrl+shift+p; sleep 1; \
+xdotool type --delay 40 'Sessions: Attach'; sleep 0.5; xdotool key Return; \
+echo 'palette entry run' >> \"$3\"; sleep 3; \
+xdotool type --delay 40 work; sleep 0.5; xdotool key Return; \
+echo 'picked' >> \"$3\"; wait $gui";
+
+/// Remote-sessions spec 10.1 through the real executable: the palette's
+/// "Sessions: Attach…" entry lists the daemon's sessions and a pick
+/// attaches one in a session window (checked from the daemon's side: the
+/// session gains its client). X11 only: headless cage has no input
+/// devices to type with.
+#[test]
+fn the_palette_attaches_a_session_on_a_private_x_server() {
+    if !have("Xvfb") || !have("xauth") || !have("xdotool") {
+        eprintln!(
+            "SKIPPED: Xvfb, xauth or xdotool not installed; the palette attach test needs them"
+        );
+        return;
+    }
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let td = TestDaemon::scripted().expect("test daemon");
+    // A detached session to attach.
+    {
+        let conn = td.connect();
+        conn.send(hermitty_session_proto::msg::ControlMsg::NewSession {
+            name: Some("work".into()),
+            launch: hermitty_session_proto::intent::Launch::default(),
+            size: None,
+            attach: None,
+        });
+        conn.expect("the session is created", |m| {
+            matches!(m, hermitty_session_proto::msg::ControlMsg::Created { .. })
+        });
+    }
+    let dir = scratch("palette");
+    let title = format!("palette-{}", std::process::id());
+    let progress = dir.join("progress");
+    let mut child = start_script(
+        &td,
+        &dir,
+        &[XVFB_PRIVATE, "-s", "-screen 0 1280x800x24"],
+        &[("GDK_BACKEND", "x11")],
+        PALETTE_SCRIPT,
+        &[&title, progress.to_str().expect("UTF-8 path")],
+    );
+    let c = Connector::new(&Config::default()).with_endpoint(td.endpoint());
+    let clients = |c: &Connector| {
+        c.list(None)
+            .ok()
+            .and_then(|l| l.into_iter().find(|s| s.name == "work"))
+            .map(|s| s.clients)
+    };
+    let deadline = Instant::now() + LIMIT;
+    let attached = loop {
+        if clients(&c) == Some(1) {
+            break true;
+        }
+        if Instant::now() >= deadline || matches!(child.try_wait(), Ok(Some(_))) {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let log = std::fs::read_to_string(&progress).unwrap_or_default();
+    stop(&mut child);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        attached,
+        "the palette did not attach the session (clients {:?}); progress:\n{log}",
+        clients(&c)
+    );
+    assert!(log.contains("palette entry run"), "{log}");
 }

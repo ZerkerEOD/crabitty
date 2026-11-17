@@ -566,3 +566,88 @@ fn plugin_emit_becomes_a_local_plugin_event() {
         }]
     );
 }
+
+/// A plugin bridge with nothing to say (the plugin registry is live).
+struct QuietBridge;
+
+impl crate::plugins::PluginBridge for QuietBridge {
+    fn start(&mut self, _: crate::plugins::BridgeStart) -> Result<(), crate::plugins::BridgeError> {
+        Ok(())
+    }
+    fn contributions(&self) -> Arc<crate::plugins::Contributions> {
+        Arc::new(crate::plugins::Contributions::default())
+    }
+    fn run_action(
+        &mut self,
+        _: &hermitty_config::ActionRef,
+        _: crate::plugins::Invocation,
+    ) -> Result<(), crate::action::ActionError> {
+        Ok(())
+    }
+    fn ui_event(&mut self, _: &str, _: crate::plugins::UiEvent) {}
+    fn core_event(&mut self, _: crate::plugins::CoreEvent) {}
+    fn set_enabled(&mut self, _: &str, _: bool) {}
+    fn take_requests(&mut self) -> Vec<crate::plugins::PluginRequest> {
+        Vec::new()
+    }
+    fn shutdown(&mut self) {}
+}
+
+fn output_lines(bus: &Bus) -> Vec<String> {
+    bus.kinds()
+        .into_iter()
+        .filter_map(|k| match k {
+            LocalEventKind::OutputLine(l) => Some(l),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn triggers_run_with_plugins_enabled_beside_a_plugin_subscriber() {
+    use crate::plugins::PaneAccess as _;
+    let mut c = hermitty_config::parse_str(
+        "[[notify.trigger]]\nname = \"done\"\nregex = 'done'\n",
+        hermitty_config::Layer::User,
+    )
+    .expect("trigger config")
+    .config;
+    c.window.padding = 0;
+    assert!(c.plugins.enabled, "plugins on (the default)");
+    let bus = Arc::new(Bus::default());
+    let mut h = Harness::new(c, Some(bus.clone()));
+    h.w.process_state().set_plugin_bridge(Box::new(QuietBridge));
+    h.w.on_wake(&mut h.host, h.now);
+    // A plugin subscribes to the pane's lines through the plugin host's
+    // registry, after the trigger tap was installed.
+    let plugin = Arc::new(crate::plugins::BoundedOutput::new());
+    let access = h.w.process_state().plugin_panes();
+    assert!(access.subscribe_output(h.pane, Some(plugin.clone())));
+    h.output(b"one\r\nbuild done\r\n");
+    h.output(b"three\r\n");
+    assert_eq!(output_lines(&bus), ["one", "build done", "three"]);
+    let (got, lost) = plugin.drain(16);
+    assert_eq!(lost, 0);
+    let got: Vec<String> = got.into_iter().map(|(_, l)| l).collect();
+    assert_eq!(got, ["one", "build done", "three"], "each line once");
+    // The plugin unsubscribing leaves the triggers' tap alone, and the
+    // reverse.
+    assert!(access.subscribe_output(h.pane, None));
+    h.output(b"four\r\n");
+    assert_eq!(output_lines(&bus).last().map(String::as_str), Some("four"));
+    assert!(plugin.drain(16).0.is_empty());
+    assert!(access.subscribe_output(h.pane, Some(plugin.clone())));
+    h.w.pane().set_trigger_lines(h.pane, None);
+    h.input.feed(b"five\r\n");
+    assert_eq!(
+        plugin
+            .drain(16)
+            .0
+            .into_iter()
+            .map(|(_, l)| l)
+            .collect::<Vec<_>>(),
+        ["five"]
+    );
+    assert_eq!(output_lines(&bus).last().map(String::as_str), Some("four"));
+    h.w.shutdown();
+}

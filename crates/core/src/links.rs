@@ -30,6 +30,15 @@
 //!   taken over. OSC 8 links with a plugin scheme attach in panes created
 //!   after the plugin index was read ([`crate::apply::engine_config`]).
 //!
+//! - Session links (remote-sessions spec 10.1): `<BINARY_NAME>://session/<alias>`
+//!   ([`SESSION_SCHEME`]) is detected and taken from OSC 8 like a plugin
+//!   scheme, but never handed to a plugin or the desktop: its alias must
+//!   pass the SSH alias whitelist ([`session_link_alias`]), and a click
+//!   always asks, whatever `links.confirm` says, naming the host, because
+//!   opening one makes the window run `ssh` to that host to list its
+//!   sessions. On "yes" the window shows the session picker for the host
+//!   (`TerminalWindow::open_session_link`); attaching is a further pick.
+//!
 //! How the window uses it (package W): on pointer motion call [`link_at`]
 //! with the viewport rows and keep the result in a [`LinkHover`]; while
 //! [`modifier_held`] the hovered link's [`HoveredLink::runs`] are drawn as
@@ -69,8 +78,54 @@ const DETECT: [(&str, &str); 5] = [
     ("mailto", ":"),
 ];
 
-/// Schemes the core handles itself; a plugin cannot register them.
+/// Schemes the core handles itself; a plugin cannot register them (nor
+/// [`SESSION_SCHEME`]).
 pub const BUILT_IN_SCHEMES: [&str; 5] = ["http", "https", "mailto", "file", "ftp"];
+
+/// The scheme of session links, `<BINARY_NAME>://session/<alias>`
+/// (remote-sessions spec 10.1).
+pub const SESSION_SCHEME: &str = hermitty_brand::BINARY_NAME;
+
+/// The SSH alias of a `<BINARY_NAME>://session/<alias>` link (spec 10.1),
+/// checked with the alias rule of spec 7.2 ([`alias_ok`]).
+pub fn session_link_alias(uri: &str) -> Option<String> {
+    let rest = uri
+        .get(..SESSION_SCHEME.len())
+        .filter(|s| s.eq_ignore_ascii_case(SESSION_SCHEME))
+        .and_then(|_| uri[SESSION_SCHEME.len()..].strip_prefix("://session/"))?;
+    let alias = rest.strip_suffix('/').unwrap_or(rest);
+    alias_ok(alias).then(|| alias.to_owned())
+}
+
+/// The alias rule of remote-sessions spec 7.2 (a whitelist): 1 to 255
+/// bytes of `[user@]host`, each part an ASCII letter or digit followed by
+/// letters, digits, `.`, `_` or `-`; or a bracketed IPv6 literal host.
+pub fn alias_ok(a: &str) -> bool {
+    if a.is_empty() || a.len() > 255 {
+        return false;
+    }
+    let part = |p: &str| {
+        let mut c = p.chars();
+        c.next().is_some_and(|f| f.is_ascii_alphanumeric())
+            && c.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+    };
+    let (user, host) = match a.split_once('@') {
+        Some((u, h)) => (Some(u), h),
+        None => (None, a),
+    };
+    if user.is_some_and(|u| !part(u)) {
+        return false;
+    }
+    if let Some(inner) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        return inner.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    part(host)
+}
+
+/// Whether `uri` is a session link ([`session_link_alias`] accepts it).
+pub fn is_session_link(uri: &str) -> bool {
+    session_link_alias(uri).is_some()
+}
 
 static PLUGIN_SCHEMES: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
 
@@ -80,7 +135,9 @@ pub fn set_plugin_schemes(mut schemes: Vec<String>) {
     for s in &mut schemes {
         s.make_ascii_lowercase();
     }
-    schemes.retain(|s| !BUILT_IN_SCHEMES.contains(&s.as_str()) && valid_scheme(s));
+    schemes.retain(|s| {
+        !BUILT_IN_SCHEMES.contains(&s.as_str()) && s != SESSION_SCHEME && valid_scheme(s)
+    });
     schemes.sort();
     schemes.dedup();
     if let Ok(mut g) = PLUGIN_SCHEMES.write() {
@@ -150,6 +207,10 @@ pub fn decide_on(
     if let OpenDecision::Refuse(_) = action {
         return action;
     }
+    if let Some(alias) = session_link_alias(target) {
+        // Always asked (spec 10.1): the answer runs `ssh` to `alias`.
+        return OpenDecision::Ask(session_confirm_text(target, visible_text, &alias));
+    }
     let web = matches!(scheme_of(target).as_deref(), Some("http" | "https"));
     let spoof = spoofed(target, visible_text);
     let risky = web && risky_web_target(target);
@@ -205,6 +266,13 @@ pub fn resolve_with(target: &str, local_host: Option<&str>, plugin: &[String]) -
             }
         }
         "file" => resolve_file(rest, local_host),
+        s if s == SESSION_SCHEME => {
+            if is_session_link(target) {
+                OpenDecision::Open(target.to_owned())
+            } else {
+                OpenDecision::Refuse("the session link does not name a valid SSH host")
+            }
+        }
         s if plugin.iter().any(|p| p == s) => {
             if rest.trim_start_matches('/').is_empty() || target.len() > URL_MAX_BYTES {
                 OpenDecision::Refuse("the link target is not a valid address")
@@ -424,6 +492,25 @@ fn confirm_text(
     s
 }
 
+/// The confirmation of a session link: names the SSH host the answer
+/// connects to, the link, and the visible text when it differs.
+fn session_confirm_text(target: &str, visible: &str, alias: &str) -> String {
+    let mut s = format!(
+        "List the sessions on the SSH host \u{201c}{alias}\u{201d}?\n\
+         This connects to that host with ssh.\n"
+    );
+    s.push_str(&shown(target, CONFIRM_TARGET_MAX_CHARS));
+    let text = crate::notify::sanitize(visible, CONFIRM_TEXT_MAX_CHARS);
+    if !text.is_empty() && text != target {
+        s.push_str("\nLink text: ");
+        s.push_str(&text);
+        if session_link_alias(&text).is_some_and(|a| a != alias) {
+            s.push_str("\nWarning: the link text names a different host than the link opens.");
+        }
+    }
+    s
+}
+
 /// `text` without control characters, cut in the middle with `…` when
 /// longer than `max` characters.
 fn shown(text: &str, max: usize) -> String {
@@ -457,7 +544,9 @@ fn shown(text: &str, max: usize) -> String {
 /// brackets is one), a path (`file`) or an `@` (`mailto`), and be at most
 /// [`URL_MAX_BYTES`] long.
 pub fn detect_urls(line: &str) -> Vec<(std::ops::Range<usize>, String)> {
-    detect_urls_with(line, &plugin_schemes())
+    let mut extra = plugin_schemes();
+    extra.push(SESSION_SCHEME.to_owned());
+    detect_urls_with(line, &extra)
 }
 
 /// [`detect_urls`] that also detects `<scheme>://...` for each of
@@ -936,6 +1025,7 @@ mod tests {
             "https".into(),
             "file".into(),
             "bad scheme".into(),
+            SESSION_SCHEME.to_ascii_uppercase(),
         ]);
         assert_eq!(plugin_schemes(), ["plugtest"]);
         assert!(is_plugin_scheme("plugtest://h/x"));
@@ -955,6 +1045,50 @@ mod tests {
             OpenDecision::Open("https://h/x".into())
         );
         set_plugin_schemes(Vec::new());
+    }
+
+    #[test]
+    fn session_links_always_ask_naming_the_host() {
+        let s = SESSION_SCHEME;
+        let link = format!("{s}://session/build-01");
+        assert_eq!(
+            detect_urls(&format!("open {link}."))
+                .into_iter()
+                .map(|(_, u)| u)
+                .collect::<Vec<_>>(),
+            [link.as_str()]
+        );
+        for confirm in [LinkConfirm::Never, LinkConfirm::NonWeb, LinkConfirm::Always] {
+            let OpenDecision::Ask(text) = decide(&link, &link, confirm) else {
+                panic!("a session link asks ({confirm:?})");
+            };
+            assert!(text.contains("\u{201c}build-01\u{201d}"), "{text}");
+            assert!(text.contains(&link), "{text}");
+        }
+        // Link text naming another host is called out.
+        let OpenDecision::Ask(text) = decide(
+            &link,
+            &format!("{s}://session/trusted"),
+            LinkConfirm::NonWeb,
+        ) else {
+            panic!("asks")
+        };
+        assert!(text.contains("different host"), "{text}");
+        assert_eq!(resolve(&link, None), OpenDecision::Open(link.clone()));
+        for bad in ["-oProxyCommand=x", "a%20b", "", "h;x"] {
+            assert!(matches!(
+                decide(&format!("{s}://session/{bad}"), "x", LinkConfirm::Never),
+                OpenDecision::Refuse(_)
+            ));
+        }
+        assert!(matches!(
+            decide(&format!("{s}://other/host"), "x", LinkConfirm::Never),
+            OpenDecision::Refuse(_)
+        ));
+        // OSC 8 targets with the scheme attach (the engine allow-list).
+        let cfg =
+            crate::apply::engine_config(&hermitty_config::Config::default(), Size::new(10, 2));
+        assert!(cfg.hyperlink_schemes.iter().any(|x| x == s));
     }
 
     // -------------------------------------------------------------- detection

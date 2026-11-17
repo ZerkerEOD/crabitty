@@ -37,6 +37,12 @@ pub(crate) mod app;
 #[allow(dead_code)]
 #[path = "../../../../crates/gui/src/connector.rs"]
 mod connector;
+/// The GUI's local event bus (remote-sessions spec 12.3), the same source
+/// as `crates/gui`'s (see `connector`). Some of its public items are used
+/// only by the GUI crate's tests.
+#[allow(dead_code, unused_imports)]
+#[path = "../../../../crates/gui/src/events/mod.rs"]
+mod events;
 mod plugin_dialogs;
 mod plugin_panel;
 mod plugins;
@@ -50,6 +56,20 @@ mod tests;
 
 use app::{App, AppLink};
 use window::{Gpu, Shell, WinWaker};
+
+/// Channel secrets (remote-sessions spec 14.1, 18.3) from the platform
+/// keychain (Credential Manager) under `<APP_ID>.notify-channels`, where
+/// `notify secret set` stores them; read on a delivery worker, never on
+/// the UI thread.
+struct KeychainSecrets;
+
+impl events::SecretLookup for KeychainSecrets {
+    fn get(&self, service: &str, name: &str) -> Result<Option<String>, String> {
+        hermitty_keychain::platform()
+            .get(service, name)
+            .map_err(|e| e.to_string())
+    }
+}
 
 /// The window class name, from the brand crate (ADR 0119).
 fn class_name() -> String {
@@ -138,15 +158,12 @@ pub(crate) fn run_with_instance(
     // Session windows (remote-sessions spec 3.1, 10): the connector over
     // `session-client`; it connects to nothing until a window asks.
     connector::install(&options);
-    // SEAM(GUIN, windows): the local event bus (remote-sessions spec 12.3)
-    // is `crates/gui/src/events`, compiled here through `#[path]` like the
-    // connector once this crate's `Cargo.toml` gains its dependencies
-    // (the notify and keychain crates, `serde_json`, `toml`, `getrandom`;
-    // the WP-GUIN report has the change). Then:
-    // `let events = events::install(Some(secrets));
-    //  connector::set_transport_events(Some(events));`
-    // Until then Windows windows raise no local events and the Phase 3
-    // notifications run as before (the window's inline path).
+    // The local event bus (remote-sessions spec 12.3): local panes' events
+    // with `[notify]`'s rules, channels and outbox, and the connector's
+    // `transport.*` events. Installing it starts nothing; it loads at its
+    // first event.
+    let events = events::install(Some(Arc::new(KeychainSecrets)));
+    connector::set_transport_events(Some(events));
     let build = sys::shell::windows_build();
     trace::set_info("windows_build", format!("{build:?}"));
     let waker = Arc::new(WinWaker::default());

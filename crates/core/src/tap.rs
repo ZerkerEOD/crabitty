@@ -5,7 +5,9 @@
 //! Cost when nobody listens: the pane's IO thread loads one atomic flag per
 //! chunk ([`Tap::active`]) and does nothing else. When a subscriber is
 //! attached:
-//! - **lines**: after a chunk is parsed, still under the terminal lock, the
+//! - **lines** (two subscribers: the plugin host's, [`Tap::set_lines`],
+//!   and the core's own `output.matched` triggers, [`Tap::set_core_lines`];
+//!   each receives every line once): after a chunk is parsed, still under the terminal lock, the
 //!   rows that the chunk completed (above the cursor's row, on the primary
 //!   screen) are read as text, wrapped rows joined into one line, at most
 //!   [`MAX_LINES_PER_CHUNK`] lines and [`OUTPUT_LINE_BYTES`] bytes each;
@@ -34,6 +36,18 @@ pub const MAX_LINES_PER_CHUNK: usize = 1024;
 /// clipped).
 const MAX_ROWS_PER_LINE: u64 = 64;
 
+/// What [`Tap::take_over`] hands to the pane's new engine.
+pub(crate) struct TakenOver {
+    /// The plugin host's line subscriber.
+    pub(crate) lines: Option<Arc<dyn OutputSink>>,
+    /// The core's trigger subscriber.
+    pub(crate) core_lines: Option<Arc<dyn OutputSink>>,
+    /// A recording was on.
+    pub(crate) recording: bool,
+    /// The recording's offset.
+    pub(crate) offset: u64,
+}
+
 /// The taps of one pane.
 #[derive(Default)]
 pub(crate) struct Tap {
@@ -55,6 +69,9 @@ impl std::fmt::Debug for Tap {
 struct TapInner {
     pane: Option<PaneId>,
     lines: Option<Arc<dyn OutputSink>>,
+    /// The core's trigger subscriber (remote-sessions spec 13.3), beside
+    /// the plugin host's `lines`.
+    core_lines: Option<Arc<dyn OutputSink>>,
     record: Option<Arc<dyn RecordSink>>,
     /// The next row to deliver and the geometry epoch it belongs to.
     next: Option<(u64, RowId)>,
@@ -72,17 +89,50 @@ impl Tap {
         self.lines_on.load(Ordering::Acquire) || self.record_on.load(Ordering::Acquire)
     }
 
-    /// Starts or stops line delivery. Lines start at the cursor's row as
-    /// `t` shows it now (earlier output is never replayed); the caller
-    /// holds the terminal lock, so no chunk is parsed in between.
+    /// Starts or stops the plugin host's line delivery. Lines start at the
+    /// cursor's row as `t` shows it now (earlier output is never
+    /// replayed); the caller holds the terminal lock, so no chunk is
+    /// parsed in between. The core's subscriber ([`Tap::set_core_lines`])
+    /// is untouched.
     pub(crate) fn set_lines(&self, pane: PaneId, sink: Option<Arc<dyn OutputSink>>, t: &Terminal) {
         let mut i = lock(&self.inner);
-        i.pane = Some(pane);
-        let g = t.grid();
-        i.next = std::ptr::eq(g, t.primary_grid())
-            .then(|| (g.geometry_epoch(), g.active_row_id(t.cursor().row)));
-        self.lines_on.store(sink.is_some(), Ordering::Release);
+        Self::start_lines(&mut i, pane, t);
         i.lines = sink;
+        self.update_lines_on(&i);
+    }
+
+    /// Starts or stops the core's own line delivery (the GUI's local
+    /// `output.matched` triggers, remote-sessions spec 13.3), beside the
+    /// plugin host's ([`Tap::set_lines`]), which it never replaces.
+    pub(crate) fn set_core_lines(
+        &self,
+        pane: PaneId,
+        sink: Option<Arc<dyn OutputSink>>,
+        t: &Terminal,
+    ) {
+        let mut i = lock(&self.inner);
+        Self::start_lines(&mut i, pane, t);
+        i.core_lines = sink;
+        self.update_lines_on(&i);
+    }
+
+    /// When no line subscriber is on yet, lines start at the cursor's row
+    /// now. While one is, its position stays (the other then sees at most
+    /// the line the cursor is still on, when it completes).
+    fn start_lines(i: &mut TapInner, pane: PaneId, t: &Terminal) {
+        i.pane = Some(pane);
+        if i.lines.is_none() && i.core_lines.is_none() {
+            let g = t.grid();
+            i.next = std::ptr::eq(g, t.primary_grid())
+                .then(|| (g.geometry_epoch(), g.active_row_id(t.cursor().row)));
+        }
+    }
+
+    fn update_lines_on(&self, i: &TapInner) {
+        self.lines_on.store(
+            i.lines.is_some() || i.core_lines.is_some(),
+            Ordering::Release,
+        );
     }
 
     /// Starts or stops recording; the offset restarts at 0 for a new
@@ -99,15 +149,20 @@ impl Tap {
     }
 
     /// The pane's engine is being replaced (a session pane's mirror
-    /// arrived, or ended): takes this tap's line sink and whether it
-    /// records, and the recording's offset, without ending the recording.
-    /// This tap delivers nothing afterwards.
-    pub(crate) fn take_over(&self) -> (Option<Arc<dyn OutputSink>>, bool, u64) {
+    /// arrived, or ended): takes this tap's line sinks (both subscribers)
+    /// and whether it records, and the recording's offset, without ending
+    /// the recording. This tap delivers nothing afterwards.
+    pub(crate) fn take_over(&self) -> TakenOver {
         let mut i = lock(&self.inner);
         self.lines_on.store(false, Ordering::Release);
         self.record_on.store(false, Ordering::Release);
         let recording = i.record.take().is_some();
-        (i.lines.take(), recording, i.offset)
+        TakenOver {
+            lines: i.lines.take(),
+            core_lines: i.core_lines.take(),
+            recording,
+            offset: i.offset,
+        }
     }
 
     /// Continues a recording handed over from the pane's previous engine
@@ -127,6 +182,7 @@ impl Tap {
             r.ended(pane, i.offset);
         }
         i.lines = None;
+        i.core_lines = None;
         self.lines_on.store(false, Ordering::Release);
         self.record_on.store(false, Ordering::Release);
     }
@@ -160,7 +216,7 @@ impl Tap {
             return (Vec::new(), 0);
         }
         let mut i = lock(&self.inner);
-        if i.lines.is_none() {
+        if i.lines.is_none() && i.core_lines.is_none() {
             return (Vec::new(), 0);
         }
         let grid = t.grid();
@@ -229,11 +285,14 @@ impl Tap {
         if lines.is_empty() && *skipped == 0 {
             return;
         }
-        let (pane, sink) = {
+        let (pane, sinks) = {
             let i = lock(&self.inner);
-            (i.pane, i.lines.clone())
+            (i.pane, [i.lines.clone(), i.core_lines.clone()])
         };
-        if let (Some(pane), Some(sink)) = (pane, sink) {
+        let Some(pane) = pane else {
+            return;
+        };
+        for sink in sinks.into_iter().flatten() {
             if !lines.is_empty() {
                 sink.lines(pane, lines);
             }

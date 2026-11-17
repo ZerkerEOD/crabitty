@@ -63,42 +63,7 @@ impl std::fmt::Debug for SessionsUi {
     }
 }
 
-/// The SSH alias of a `<BINARY_NAME>://session/<alias>` link (spec 10.1),
-/// checked with the alias rule of spec 7.2.
-pub fn session_link_alias(uri: &str) -> Option<String> {
-    let scheme = hermitty_brand::BINARY_NAME;
-    let rest = uri
-        .get(..scheme.len())
-        .filter(|s| s.eq_ignore_ascii_case(scheme))
-        .and_then(|_| uri[scheme.len()..].strip_prefix("://session/"))?;
-    let alias = rest.strip_suffix('/').unwrap_or(rest);
-    alias_ok(alias).then(|| alias.to_owned())
-}
-
-/// The alias rule of spec 7.2 (a whitelist): 1 to 255 bytes of
-/// `[user@]host`, each part an ASCII letter or digit followed by letters,
-/// digits, `.`, `_` or `-`; or a bracketed IPv6 literal host.
-pub fn alias_ok(a: &str) -> bool {
-    if a.is_empty() || a.len() > 255 {
-        return false;
-    }
-    let part = |p: &str| {
-        let mut c = p.chars();
-        c.next().is_some_and(|f| f.is_ascii_alphanumeric())
-            && c.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
-    };
-    let (user, host) = match a.split_once('@') {
-        Some((u, h)) => (Some(u), h),
-        None => (None, a),
-    };
-    if user.is_some_and(|u| !part(u)) {
-        return false;
-    }
-    if let Some(inner) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
-        return inner.parse::<std::net::Ipv6Addr>().is_ok();
-    }
-    part(host)
-}
+use crate::links::{alias_ok, session_link_alias};
 
 /// A session name as `new -s` takes it (spec 8.2): 1 to 64 of
 /// `[A-Za-z0-9._-]`.
@@ -394,11 +359,13 @@ impl TerminalWindow {
         });
     }
 
-    /// A `<scheme>://session/<alias>` link (spec 10.1): the SSH manager's
-    /// "Attach sessions" asks through it. Shows `alias`'s sessions; returns
-    /// whether `uri` was such a link. Links in terminal output never come
-    /// here (their scheme is refused like any other unknown scheme), so a
-    /// program cannot make the window dial a host.
+    /// A `<scheme>://session/<alias>` link (spec 10.1): shows `alias`'s
+    /// sessions; returns whether `uri` was such a link (its alias passes
+    /// the whitelist, [`alias_ok`]). A link clicked in pane output comes
+    /// here only after the user confirmed a question that names the host
+    /// (`links::decide_on` always asks for this scheme), so a program
+    /// printing a link cannot make the window dial a host; attaching is a
+    /// further pick in the picker.
     pub fn open_session_link(&mut self, host: &mut dyn Host, uri: &str) -> bool {
         let Some(alias) = session_link_alias(uri) else {
             return false;

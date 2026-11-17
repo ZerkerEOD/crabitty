@@ -63,7 +63,7 @@ key = "workspaces"
 type = "string_list"
 default = "[]"
 title = "Directories agents may be started in"
-description = "Globs (`~` for home, `*` within one path component). Starting an agent from a client is refused outside them; empty refuses every start."
+description = "Absolute directory globs (`*` within one path component). `~` is not expanded: write the home directory in full. Starting an agent from a client is refused outside them; empty refuses every start."
 
 [[settings]]
 key = "launcher"

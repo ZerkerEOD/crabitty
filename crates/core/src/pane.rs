@@ -1114,10 +1114,22 @@ impl Pane {
     /// to `sink`, under the id `id` (plugins spec 6.5; the session
     /// daemon's `output.matched` triggers, remote-sessions spec 13.3).
     /// Lines start at the cursor's row now; earlier output is never
-    /// replayed. One sink at a time: a new one replaces the old.
+    /// replayed. One sink at a time: a new one replaces the old (the
+    /// core's trigger subscriber, [`set_trigger_lines`](Self::set_trigger_lines),
+    /// is separate).
     pub fn set_output_lines(&self, id: PaneId, sink: Option<Arc<dyn OutputSink>>) {
         let t = lock(&self.terminal);
         self.shared.tap.set_lines(id, sink, &t);
+    }
+
+    /// Starts (or with `None` stops) the core's own completed-line
+    /// delivery of this pane to `sink` (the GUI's local `output.matched`
+    /// triggers, remote-sessions spec 13.3): a second subscriber beside
+    /// [`set_output_lines`](Self::set_output_lines)'s, which it never
+    /// replaces; each receives every line once.
+    pub fn set_trigger_lines(&self, id: PaneId, sink: Option<Arc<dyn OutputSink>>) {
+        let t = lock(&self.terminal);
+        self.shared.tap.set_core_lines(id, sink, &t);
     }
 
     /// Starts (or with `None` stops) raw output recording of this pane to

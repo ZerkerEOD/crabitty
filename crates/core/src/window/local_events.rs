@@ -316,23 +316,17 @@ impl TerminalWindow {
     }
 
     /// Completed lines of local panes for the bus's triggers (13.3), while
-    /// `[[notify.trigger]]` entries exist.
-    ///
-    /// SEAM(GUIN, tap): a pane has one line subscriber
-    /// (`Pane::set_output_lines`: a new one replaces the old) and the GUI's
-    /// plugin host uses it for plugins' `output` events (`pane_access.rs`).
-    /// Until the tap gains a second subscriber for the core's own triggers
-    /// (the change is in the WP-GUIN report, for `crates/core/src/tap.rs`
-    /// and `pane.rs`), local triggers tap panes only while plugins are off
-    /// (`plugins.enabled = false`), so they never take a plugin's lines.
+    /// `[[notify.trigger]]` entries exist. The core's own line subscriber
+    /// (`Pane::set_trigger_lines`), beside the plugin host's, so triggers
+    /// run whether plugins are on or off and never take a plugin's lines.
     fn local_line_taps(&mut self, events: &Arc<dyn LocalEvents>) {
-        let want = !self.config.notify.trigger.0.is_empty() && !self.config.plugins.enabled;
+        let want = !self.config.notify.trigger.0.is_empty();
         let mut ids = self.pane_ids();
         ids.extend(self.tray.panes());
         if !want {
             for (id, _) in std::mem::take(&mut self.local.lines) {
                 if let Some(st) = self.panes.get(&id) {
-                    st.pane.set_output_lines(id, None);
+                    st.pane.set_trigger_lines(id, None);
                 }
             }
             return;
@@ -355,7 +349,7 @@ impl TerminalWindow {
                     });
                     if let Some(st) = self.panes.get(&id) {
                         st.pane
-                            .set_output_lines(id, Some(tap.clone() as Arc<dyn OutputSink>));
+                            .set_trigger_lines(id, Some(tap.clone() as Arc<dyn OutputSink>));
                     }
                     self.local.lines.insert(id, tap);
                 }

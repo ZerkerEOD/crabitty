@@ -15,8 +15,8 @@
 //!     .show()?;
 //! ```
 
-use crate::bindings::hermitty::plugin::ui as wit;
 use crate::error::{Result, r};
+use crate::generated::hermitty::plugin::ui as wit;
 use crate::types::WindowId;
 
 pub use wit::{FileDialogMode, FormEvent, PromptId, RowEvent, Tone, UiEvent, Urgency};

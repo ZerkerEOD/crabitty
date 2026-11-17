@@ -444,7 +444,7 @@ impl Connector {
             // No direct local transport (spec 11.1, 11.3): the session
             // daemon adopts a local tmux server.
             return Err(format!(
-                "tmux on this host is attached through the session daemon: run `{0} tmux adopt [-t SESSION]` and attach that session; a host alias attaches a remote tmux server",
+                "tmux on this host is attached through the session daemon: run `{0} tmux adopt -t NAME`, then `{0} attach -t tmux:NAME --window`; a host alias attaches a remote tmux server",
                 hermitty_brand::BINARY_NAME
             ));
         };

@@ -8,8 +8,8 @@
 //! let label = s.string("label").unwrap_or("Failed".into());
 //! ```
 
-use crate::bindings::hermitty::plugin::settings as wit;
 use crate::error::{Result, r};
+use crate::generated::hermitty::plugin::settings as wit;
 
 /// Every declared setting with its effective value (the user's or the
 /// default).

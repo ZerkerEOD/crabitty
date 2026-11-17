@@ -346,6 +346,11 @@ impl TerminalWindow {
 
     pub(super) fn act_on_link(&mut self, host: &mut dyn Host, decision: OpenDecision) {
         match decision {
+            // A session link (remote-sessions spec 10.1): the session
+            // picker for its host, never the desktop or a plugin.
+            OpenDecision::Open(uri) if links::is_session_link(&uri) => {
+                self.open_session_link(host, &uri);
+            }
             // A scheme a plugin registered goes to that plugin, never to
             // the desktop (plugins spec 4.2, `onUri`).
             OpenDecision::Open(uri) if links::is_plugin_scheme(&uri) => {
