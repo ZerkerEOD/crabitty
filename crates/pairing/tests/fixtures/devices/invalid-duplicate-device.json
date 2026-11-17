@@ -64,7 +64,10 @@
     }
   ],
   "invitations_burned": [
-    "e0e7eef5fc030a11181f262d343b4249"
+    {
+      "at_ms": 1763300000000,
+      "id": "e0e7eef5fc030a11181f262d343b4249"
+    }
   ],
   "routing_id": "ff060d141b222930373e454c535a6168",
   "v": 1
