@@ -192,10 +192,41 @@ fn raise(core: &Core, events: Vec<WatcherEvent>, origin: &str) {
     }
 }
 
+/// Logs the first failed exchange of a run of failures (the relay-down
+/// diagnostic comes only after 10 minutes; this says why at once).
+struct Noted {
+    inner: Arc<dyn Exchange>,
+    origin: String,
+    failing: std::sync::atomic::AtomicBool,
+}
+
+impl Exchange for Noted {
+    fn exchange(
+        &self,
+        r: hermitty_relay_client::HttpRequest,
+    ) -> Result<hermitty_relay_client::HttpResponse, hermitty_relay_client::ExchangeError> {
+        use std::sync::atomic::Ordering;
+        let out = self.inner.exchange(r);
+        match &out {
+            Ok(_) => self.failing.store(false, Ordering::Relaxed),
+            Err(e) => {
+                if !self.failing.swap(true, Ordering::Relaxed) {
+                    log(&format!("polling {} failed: {e}", self.origin));
+                }
+            }
+        }
+        out
+    }
+}
+
 fn run(core: &Arc<Core>, relay: RelayUrl, rx: &Receiver<Cmd>) {
     let origin = relay.origin().to_string();
     let poll_timeout = Duration::from_secs(core.opts.poll_wait_s + 10);
-    let ex: Arc<dyn Exchange> = core.exchanges.pinned(&relay, poll_timeout);
+    let ex: Arc<dyn Exchange> = Arc::new(Noted {
+        inner: core.exchanges.pinned(&relay, poll_timeout),
+        origin: origin.clone(),
+        failing: std::sync::atomic::AtomicBool::new(false),
+    });
     let mut watcher: Option<Watcher> = None;
     // Commands that arrived before the identity and the stored keys loaded.
     let mut pending: Vec<Cmd> = Vec::new();

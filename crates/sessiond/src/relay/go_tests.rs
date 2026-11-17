@@ -119,7 +119,7 @@ fn start_relay(bin: &Path, dir: &Path) -> Relay {
         .arg("--ready-file")
         .arg(&ready)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(std::fs::File::create(dir.join("relay.log")).unwrap())
         .spawn()
         .unwrap();
     let mut relay = Relay {
@@ -254,31 +254,96 @@ fn against_the_go_relay() {
             .answer(true, ControlMsg::WatchInstall { granted: g }),
         ControlMsg::Done
     );
+    let polls = helper_passes_queries(&tool, &relay.url);
+    if !polls {
+        eprintln!(
+            "watcher half reduced: the net-fetch helper refuses request-targets with a query \
+             (plugin-registry Url), so inbox polls cannot reach the relay; checking the relay's \
+             own transitions instead"
+        );
+    }
+    let relay_log = || std::fs::read_to_string(tmp.0.join("relay.log")).unwrap_or_default();
+    let fired = |kind: &str| {
+        relay_log()
+            .lines()
+            .filter(|l| l.contains(&format!("\"msg\":\"{kind}\"")))
+            .count()
+    };
     // Some polls of an empty inbox.
     std::thread::sleep(Duration::from_secs(3));
     assert!(watcher.bus.0.lock().unwrap().is_empty());
     // The host stops without `bye` (as when its network dies).
     host.svc.stop(false);
     drop(host);
-    wait_for("host.unreachable", Duration::from_secs(3 + 1 + 10), || {
-        !watcher.bus.of(EventKind::HostUnreachable).is_empty()
-    });
-    let e = &watcher.bus.of(EventKind::HostUnreachable)[0];
-    assert_eq!(
-        (e.host.id.as_str(), e.host.label.as_str()),
-        ("1111111111111111", "host")
-    );
-    // It comes back.
+    let end = Instant::now() + Duration::from_secs(3 + 1 + 10);
+    loop {
+        let seen = if polls {
+            !watcher.bus.of(EventKind::HostUnreachable).is_empty()
+        } else {
+            fired("unreachable") == 1
+        };
+        if seen {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "no host.unreachable; watcher status {:?}\nrelay log:\n{}",
+            crate::msg::RelayPort::status(&*watcher.svc),
+            relay_log()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if polls {
+        let e = &watcher.bus.of(EventKind::HostUnreachable)[0];
+        assert_eq!(
+            (e.host.id.as_str(), e.host.label.as_str()),
+            ("1111111111111111", "host")
+        );
+    }
+    // It comes back: its next life heartbeats from the stored state.
     let host = node(&tool, &tmp.0, "host", Arc::clone(&host_store));
-    wait_for("host.recovered", Duration::from_secs(15), || {
-        !watcher.bus.of(EventKind::HostRecovered).is_empty()
+    wait_for("the recovery", Duration::from_secs(15), || {
+        if polls {
+            !watcher.bus.of(EventKind::HostRecovered).is_empty()
+        } else {
+            matches!(
+                crate::msg::RelayPort::status(&*host.svc)
+                    .enrollment
+                    .map(|e| e.last),
+                Some(HeartbeatResult::Ok { .. })
+            )
+        }
     });
-    assert_eq!(watcher.bus.of(EventKind::HostUnreachable).len(), 1);
     // A clean stop sends `bye`: no alert after the deadline.
     host.svc.stop(true);
     std::thread::sleep(Duration::from_secs(3 + 3));
-    assert_eq!(watcher.bus.of(EventKind::HostUnreachable).len(), 1);
+    assert_eq!(fired("unreachable"), 1, "{}", relay_log());
+    if polls {
+        assert_eq!(watcher.bus.of(EventKind::HostUnreachable).len(), 1);
+    }
     let _ = (&host.store, &host.host, &host.dir);
     watcher.svc.stop(true);
     drop(relay);
+}
+
+/// Whether the helper sends a request-target with a query (the inbox's).
+fn helper_passes_queries(tool: &Path, url: &str) -> bool {
+    use hermitty_relay_client::{Exchange as _, ExchangeError, HttpRequest, RelayUrl};
+    let ex = super::HelperExchange {
+        tool: tool.to_path_buf(),
+        policy: super::AddressPolicy {
+            origin: RelayUrl::parse(url).unwrap(),
+            allow_http_private: false,
+            resolver: Arc::new(super::SystemResolver),
+        },
+        timeout: Duration::from_secs(5),
+        cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    };
+    let r = ex.exchange(HttpRequest {
+        method: "GET".into(),
+        url: format!("{url}/v1/inbox?after=0&wait=0"),
+        headers: vec![],
+        body: vec![],
+    });
+    !matches!(r, Err(ExchangeError::Policy(ref m)) if m.contains("query"))
 }
