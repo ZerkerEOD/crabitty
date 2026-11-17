@@ -661,3 +661,84 @@ fn a_tab_of_a_persistent_profile_opens_a_session_window() {
     assert_eq!(r.profile.as_deref(), Some("keep"));
     assert!(r.session.unwrap().new);
 }
+
+/// Records `command_started` (the GUI's call site in `events.rs`).
+#[derive(Clone, Default)]
+struct StartLog(Arc<Mutex<Vec<crate::plugins::CommandStart>>>);
+
+impl crate::plugins::PluginBridge for StartLog {
+    fn start(&mut self, _: crate::plugins::BridgeStart) -> Result<(), crate::plugins::BridgeError> {
+        Ok(())
+    }
+    fn contributions(&self) -> Arc<crate::plugins::Contributions> {
+        Arc::new(crate::plugins::Contributions::default())
+    }
+    fn run_action(
+        &mut self,
+        _: &ActionRef,
+        _: crate::plugins::Invocation,
+    ) -> Result<(), crate::action::ActionError> {
+        Ok(())
+    }
+    fn ui_event(&mut self, _: &str, _: crate::plugins::UiEvent) {}
+    fn core_event(&mut self, _: crate::plugins::CoreEvent) {}
+    fn set_enabled(&mut self, _: &str, _: bool) {}
+    fn take_requests(&mut self) -> Vec<crate::plugins::PluginRequest> {
+        Vec::new()
+    }
+    fn shutdown(&mut self) {}
+    fn command_started(&mut self, start: crate::plugins::CommandStart) {
+        self.0.lock().unwrap().push(start);
+    }
+}
+
+#[test]
+fn an_output_start_mark_tells_the_plugins_a_command_started() {
+    #[derive(Debug)]
+    struct Sink;
+    impl crate::PaneSource for Sink {
+        fn write(&self, _: Vec<u8>) {}
+        fn resize(&self, _: crate::WinSize) {}
+        fn terminate(&self) {}
+        fn engine_role(&self) -> hermitty_vt_core::config::EngineRole {
+            hermitty_vt_core::config::EngineRole::Owner
+        }
+    }
+    let c = Config::default();
+    let engine = crate::apply::engine_config(&c, hermitty_vt_core::Size::new(80, 24));
+    let (pane, mut input) = Pane::from_source(
+        hermitty_vt_core::Terminal::new(engine),
+        Arc::new(Sink),
+        Arc::new(NoWake),
+    );
+    let fc = FontConfig {
+        families: vec!["TestMono".into()],
+        size_pt: 12.0,
+        hinting: Hinting::None,
+        ..FontConfig::default()
+    };
+    let fonts = FontSystem::new(
+        &fc,
+        Scale(1.0),
+        Some(&hermitty_text::test_fonts::mono_record()),
+    )
+    .unwrap();
+    let surface = SurfaceSize {
+        width: 800,
+        height: 600,
+        scale: Scale(1.0),
+    };
+    let renderer = Renderer::new(fonts, crate::apply::render_options(&c), surface);
+    let mut w = TerminalWindow::new(c, pane, renderer);
+    w.disable_discovery();
+    let log = StartLog::default();
+    w.process_state().set_plugin_bridge(Box::new(log.clone()));
+    let mut host = TestHost::default();
+    input.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07make test\x1b]133;C\x07\r\n");
+    w.on_wake(&mut host, Instant::now());
+    let got = log.0.lock().unwrap().clone();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].pane, w.focused_pane());
+    assert_eq!(got[0].tab, w.active_tab());
+    assert_eq!(got[0].command_line.as_deref(), Some("make test"));
+}
