@@ -439,7 +439,7 @@ fn other_versions_are_incompatible() {
     let mut s = UnixStream::connect(&rt.endpoint).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     let hello = ClientHello {
-        versions: vec![2, 3],
+        versions: vec![3, 4],
         ..ClientHello::current(APP)
     };
     write_frame(&mut s, &hello).unwrap();
