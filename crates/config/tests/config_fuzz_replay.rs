@@ -1,0 +1,89 @@
+//! Stable replay of the `config_file` fuzz target's committed seeds and
+//! regressions (`fuzz/seeds/config_file`, `fuzz/regressions/config_file`),
+//! run in every CI run with the crate's tests. Also writes the seeds
+//! (`--ignored write_fuzz_seeds`).
+
+mod fuzz_body;
+
+use std::path::{Path, PathBuf};
+
+fn fuzz_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz")
+}
+
+/// The hand-written seeds: the example configuration, the Phase 5 and 6
+/// tables, hostile shapes and managed documents.
+fn seeds() -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        ("empty.toml", Vec::new()),
+        (
+            "example.toml",
+            include_bytes!("../example-config.toml").to_vec(),
+        ),
+        (
+            "phase5.toml",
+            include_bytes!("fixtures/snapshot-v6.toml").to_vec(),
+        ),
+        (
+            "phase6.toml",
+            b"[sessiond.listen]\nenabled = true\naddress = \"[fd00::5]:7443\"\nallow_public_bind = \"i-understand\"\n[notify]\naccept_managed = false\n[broker]\nenabled = true\nallow_plain_private = true\n[services]\nsync = \"https://sync.example/base\"\ntunnel = \"http://127.0.0.1:9000\"\n[sync]\nenabled = true\ninterval = \"2h\"\n".to_vec(),
+        ),
+        (
+            "credential.toml",
+            b"[services]\nsync = \"https://TESTKEY-fuzz@sync.example\"\ntunnel = \"TESTKEY-fuzz@t\"\n[relay]\nurl = \"https://u:TESTKEY-fuzz@r\"\n".to_vec(),
+        ),
+        (
+            "bounds.toml",
+            b"sync.interval = \"59s\"\nsessiond.listen.address = \"localhost:0\"\nsessiond.listen.allow_public_bind = \"yes\"\n".to_vec(),
+        ),
+        (
+            "managed.toml",
+            b"[notify]\nlong_command = \"30s\"\ndefault_rules = false\n[[notify.rule]]\nname = \"a\"\nevents = [\"command.*\"]\n[[notify.channel]]\nname = \"c\"\nkind = \"log\"\n".to_vec(),
+        ),
+        (
+            "managed-hostile.toml",
+            b"[notify]\naccept_managed = true\n[sessiond.listen]\nenabled = true\n[a.b.c.d.e.f.g.h.i.j.k]\nx = 1\n".to_vec(),
+        ),
+        ("deep.toml", format!("x = {}{}", "[".repeat(64), "]".repeat(64)).into_bytes()),
+        ("bom.toml", b"\xef\xbb\xbfsync.enabled = true\n".to_vec()),
+    ]
+}
+
+#[test]
+fn fuzz_seeds_and_regressions_replay() {
+    let mut n = 0;
+    for sub in ["seeds/config_file", "regressions/config_file"] {
+        let Ok(rd) = std::fs::read_dir(fuzz_dir().join(sub)) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let data = std::fs::read(e.path()).unwrap();
+            fuzz_body::check(&data);
+            n += 1;
+        }
+    }
+    assert!(n >= 10, "only {n} seeds under {}", fuzz_dir().display());
+}
+
+#[test]
+fn the_committed_seeds_are_current() {
+    for (name, bytes) in seeds() {
+        let on_disk = std::fs::read(fuzz_dir().join("seeds/config_file").join(name))
+            .unwrap_or_else(|e| panic!("{name}: {e}; run write_fuzz_seeds"));
+        assert_eq!(on_disk, bytes, "{name}: run write_fuzz_seeds");
+    }
+}
+
+/// Regenerates the hand-written seeds.
+#[test]
+#[ignore = "writes files; run by hand"]
+fn write_fuzz_seeds() {
+    let dir = fuzz_dir().join("seeds/config_file");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, bytes) in seeds() {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+}
