@@ -154,6 +154,7 @@ pub(crate) fn run_ui(config: RunConfig) -> Outcome {
             ..Outcome::default()
         };
     };
+    let session = prepared.session.clone();
     let (term, size) = match bridge::build(prepared, &display) {
         Ok(t) => t,
         Err(e) => {
@@ -172,6 +173,11 @@ pub(crate) fn run_ui(config: RunConfig) -> Outcome {
     let app = App::new(main_loop.clone(), waker, injected, options, listener);
     *app.hooks.borrow_mut() = app_hooks;
     let shell = app.add_window(term, size, exit_when, hooks, stages);
+    if let Some(request) = &session {
+        // A session window (`--session`, a persistent profile): bound
+        // through the connector; it returns at once (remote-sessions 10).
+        shell.with_term(|t, host| t.open_session_window(host, request));
+    }
     shell.outcome.borrow_mut().stages.window_built = Some(Instant::now());
     shell.window.present();
     shell.outcome.borrow_mut().stages.window_presented = Some(Instant::now());

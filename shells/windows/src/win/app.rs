@@ -351,7 +351,10 @@ impl App {
             return;
         }
         let target = sys::hwnd_raw(self.hwnd);
-        match listener.serve(env!("CARGO_PKG_VERSION"), move || {
+        // `OpenSession` (IPC version 2, remote-sessions 8.3) is queued for
+        // `ipc`.
+        let options = hermitty_ipc::ServeOptions { sessions: true };
+        match listener.serve_with(env!("CARGO_PKG_VERSION"), options, move || {
             sys::post_message(target, WM_APP_IPC);
         }) {
             Ok(server) => {
@@ -436,9 +439,20 @@ impl App {
             startup.config = tab.config().clone();
         }
         let waker = Arc::new(WinWaker::default());
-        let launch = request.launch_options();
+        let mut launch = request.launch_options();
+        launch.session.clone_from(&request.session);
+        // A session window spawns nothing locally (remote-sessions 10).
+        let session = match &detached {
+            Some(_) => None,
+            None => hermitty_core::instance::launch_session(&launch, &startup.config),
+        };
         let pane = match &detached {
             Some(_) => None,
+            None if session.is_some() => Some(TerminalWindow::session_placeholder(
+                &startup.config,
+                "",
+                Arc::clone(&waker) as Arc<dyn Waker>,
+            )),
             None => Some(
                 match startup.spawn_pane(&launch, &[], Arc::clone(&waker) as Arc<dyn Waker>) {
                     Ok(p) => p,
@@ -506,6 +520,9 @@ impl App {
             }
         };
         win.with(|s, d| s.attach(hwnd, terminal, gpu, d));
+        if let Some(r) = &session {
+            win.with(|s, d| s.open_session(hwnd, d, r));
+        }
         sys::show(hwnd);
         sys::shell::foreground(hwnd);
         self.windows.push((id, win));
@@ -526,6 +543,16 @@ impl App {
     /// Spec 10.3/10.4: every queued request, in order (the order within
     /// one is in the module documentation).
     fn ipc(&mut self) {
+        // Session windows (`attach --window`): reply first (100 ms), the
+        // connector attaches on its own thread.
+        while let Some(inc) = self.server.as_ref().and_then(Server::try_next_session) {
+            trace::mark_instant("ipc_request_received", inc.received, &[]);
+            let request = hermitty_core::instance::session_request(&inc.request);
+            inc.reply(Response::Done);
+            if let Some(id) = self.new_window(Some(request), None) {
+                self.mapping.push(id);
+            }
+        }
         loop {
             let Some(inc) = self.server.as_ref().and_then(Server::try_next) else {
                 return;

@@ -31,6 +31,12 @@ use crate::keys::vk;
 
 mod about;
 pub(crate) mod app;
+/// The GUI's session connector (remote-sessions spec 3.1, 7.2, 10), the
+/// same source as `crates/gui`'s: the launcher links this crate, so it
+/// cannot depend on the GUI crate. Its test helpers go unused here.
+#[allow(dead_code)]
+#[path = "../../../../crates/gui/src/connector.rs"]
+mod connector;
 mod plugin_dialogs;
 mod plugin_panel;
 mod plugins;
@@ -129,11 +135,15 @@ pub(crate) fn run_with_instance(
     sys::shell::set_app_id(crate::toast::aumid());
     // The plugin host's factory; used only after the first frame.
     plugins::install();
+    // Session windows (remote-sessions spec 3.1, 10): the connector over
+    // `session-client`; it connects to nothing until a window asks.
+    connector::install(&options);
     let build = sys::shell::windows_build();
     trace::set_info("windows_build", format!("{build:?}"));
     let waker = Arc::new(WinWaker::default());
     // Config, then the pane (spawned before any window exists).
-    let (startup, pane) = startup::load_and_spawn(&options, Arc::clone(&waker) as Arc<dyn Waker>);
+    let (startup, pane, session) =
+        startup::load_and_spawn(&options, Arc::clone(&waker) as Arc<dyn Waker>);
 
     let class = match sys::WindowClass::<Shell>::register(&class_name()) {
         Ok(c) => Rc::new(c),
@@ -220,6 +230,9 @@ pub(crate) fn run_with_instance(
         return fail(&options, "cannot register the window", "busy");
     };
     win.with(|s, d| s.attach(hwnd, terminal, gpu, d));
+    if let Some(request) = &session {
+        win.with(|s, d| s.open_session(hwnd, d, request));
+    }
     app.with(|a, _| a.adopt(id, win.clone()));
     sys::show(hwnd);
     let code = sys::message_loop(needs_translate);

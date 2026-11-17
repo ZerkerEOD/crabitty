@@ -161,9 +161,12 @@ impl Dialer for SshDialer {
 
 /// The GUI's [`SessionConnector`].
 pub struct Connector {
-    /// The configuration the GUI started with (engine policies for the
-    /// mirrors, `[session]`).
-    config: Config,
+    /// The configuration (engine policies for the mirrors, `[session]`):
+    /// given, or loaded once on first use from `launch`, off the UI thread
+    /// (nothing of it before the first frame).
+    config: Arc<std::sync::OnceLock<Config>>,
+    /// Where the configuration comes from (`--config`, `-o`).
+    launch: Option<hermitty_core::LaunchOptions>,
     /// One blob cache per process (spec 6.7).
     blobs: Arc<BlobCache>,
     /// The local daemon's endpoint (`None`: from the environment).
@@ -182,20 +185,47 @@ impl std::fmt::Debug for Connector {
     }
 }
 
-/// Installs a [`Connector`] for `config` as the core's session connector.
-pub fn install(config: &Config) {
-    hermitty_core::instance::set_session_connector(Some(Arc::new(Connector::new(config))));
+/// Installs a [`Connector`] as the core's session connector; its
+/// configuration is loaded as `launch` loads it, on first use.
+pub fn install(launch: &hermitty_core::LaunchOptions) {
+    hermitty_core::instance::set_session_connector(Some(Arc::new(Connector::lazy(launch))));
 }
 
 impl Connector {
     /// A connector with the GUI's configuration.
     pub fn new(config: &Config) -> Self {
+        let cell = std::sync::OnceLock::new();
+        let _ = cell.set(config.clone());
         Self {
-            config: config.clone(),
+            config: Arc::new(cell),
+            launch: None,
             blobs: BlobCache::shared(),
             endpoint: None,
             session_binary: session_binary(),
         }
+    }
+
+    /// A connector whose configuration loads on first use as `launch`
+    /// loads it.
+    pub fn lazy(launch: &hermitty_core::LaunchOptions) -> Self {
+        Self {
+            config: Arc::new(std::sync::OnceLock::new()),
+            launch: Some(hermitty_core::LaunchOptions {
+                config: launch.config.clone(),
+                overrides: launch.overrides.clone(),
+                ..hermitty_core::LaunchOptions::default()
+            }),
+            blobs: BlobCache::shared(),
+            endpoint: None,
+            session_binary: session_binary(),
+        }
+    }
+
+    fn config(&self) -> &Config {
+        self.config.get_or_init(|| match &self.launch {
+            Some(l) => hermitty_core::Startup::load(l).config,
+            None => Config::default(),
+        })
     }
 
     /// The local daemon at `endpoint`, never started by the connector
@@ -232,7 +262,7 @@ impl Connector {
         hermitty_session_transport::validate_alias(alias)
             .map_err(|e| format!("not an SSH alias: {e:?}"))?;
         let remote_command = self
-            .config
+            .config()
             .session
             .host
             .get(alias)
@@ -283,7 +313,7 @@ impl Connector {
         let mut conn =
             Connection::dial(dialer, self.hello(), Timing::default()).map_err(|e| text(&e))?;
         let size = hermitty_vt_core::Size::new(80, 24);
-        conn.set_engine_config(hermitty_core::apply::engine_config(&self.config, size));
+        conn.set_engine_config(hermitty_core::apply::engine_config(self.config(), size));
         conn.set_blob_cache(self.blobs.clone());
         Ok(conn)
     }
@@ -336,7 +366,7 @@ impl Connector {
             view: o.view,
             area: Area { cols, rows },
             cell_px,
-            subscribe: match self.config.session.subscribe {
+            subscribe: match self.config().session.subscribe {
                 hermitty_config::remote::Subscribe::All => Subscription::All,
                 hermitty_config::remote::Subscribe::Visible => Subscription::Visible,
             },
@@ -457,6 +487,7 @@ impl SessionOpener for Connector {
         let shared = pending.shared.clone();
         let me = Connector {
             config: self.config.clone(),
+            launch: self.launch.clone(),
             blobs: self.blobs.clone(),
             endpoint: self.endpoint.clone(),
             session_binary: self.session_binary.clone(),

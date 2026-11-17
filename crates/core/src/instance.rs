@@ -1703,3 +1703,41 @@ pub(crate) fn askpass_answer(id: u64, answer: Option<String>) {
         let _ = tx.send(answer);
     }
 }
+
+/// The window request of an `OpenSession` from another launch (IPC
+/// version 2; spec 8.3: `attach --window`, `new --window`).
+pub fn session_request(o: &hermitty_ipc::OpenSessionWindow) -> WindowRequest {
+    WindowRequest {
+        profile: o.profile.clone(),
+        command: o.command.clone(),
+        working_directory: o.working_directory.clone(),
+        as_tab: false,
+        activation_token: o.activation_token.clone(),
+        session: Some(crate::launch::SessionWindow {
+            host: o.host.clone(),
+            session: o.session.clone(),
+            new: o.new,
+            tmux: o.tmux,
+            read_only: o.read_only,
+            independent: o.independent,
+        }),
+    }
+}
+
+/// The session window a launch opens instead of a local one: its
+/// `--session` options (spec 8.3), else a persistent profile's session
+/// (spec 10.2) under `config`.
+pub fn launch_session(launch: &LaunchOptions, config: &Config) -> Option<WindowRequest> {
+    let session = launch
+        .session
+        .clone()
+        .or_else(|| persistent_session(config, launch.profile.as_deref()))?;
+    Some(WindowRequest {
+        profile: launch.profile.clone(),
+        command: launch.command.clone(),
+        working_directory: launch.working_directory.clone(),
+        as_tab: false,
+        activation_token: None,
+        session: Some(session),
+    })
+}

@@ -760,6 +760,16 @@ impl Shell {
         })
     }
 
+    /// Binds the window to a session (remote-sessions spec 10.1).
+    pub(crate) fn open_session(
+        &mut self,
+        hwnd: HWND,
+        deferred: &mut Vec<Deferred>,
+        request: &WindowRequest,
+    ) {
+        self.with_terminal(hwnd, deferred, |t, h| t.open_session_window(h, request));
+    }
+
     /// A toast about this window was clicked (spec 11.4).
     pub(crate) fn notification_clicked(
         &mut self,

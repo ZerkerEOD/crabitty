@@ -323,6 +323,23 @@ impl TerminalWindow {
         self.pane().waker().wake();
     }
 
+    /// Binds this window to the session `request` names through the
+    /// installed connector ([`crate::instance::open_session`]); a request
+    /// refused before any connection (no connector, a bad alias) shows as
+    /// a closed link with the reason (spec 10.1's banners).
+    pub fn open_session_window(
+        &mut self,
+        host: &mut dyn Host,
+        request: &crate::instance::WindowRequest,
+    ) {
+        let waker = self.pane().waker().clone();
+        let link: Box<dyn SessionLink> = match crate::instance::open_session(request, waker) {
+            Ok(l) => l,
+            Err(why) => Box::new(FailedLink::new(request, why)),
+        };
+        self.attach_session(host, link);
+    }
+
     /// Whether this is a session window.
     pub fn is_session(&self) -> bool {
         self.session.is_some()
@@ -1337,6 +1354,59 @@ impl TerminalWindow {
     pub fn session_reported_area(&self) -> Option<(u16, u16, (u16, u16))> {
         self.session.as_ref()?.reported
     }
+}
+
+/// A link that never connected: it says why (spec 10.1's banner) and
+/// does nothing else.
+struct FailedLink {
+    info: SessionInfoView,
+    told: std::sync::atomic::AtomicBool,
+}
+
+impl FailedLink {
+    fn new(request: &crate::instance::WindowRequest, why: String) -> Self {
+        let w = request.session.clone().unwrap_or_default();
+        Self {
+            info: SessionInfoView {
+                name: w.session.unwrap_or_default(),
+                host: w.host.clone().unwrap_or_default(),
+                alias: w.host,
+                role: if w.read_only {
+                    Role::ReadOnly
+                } else {
+                    Role::ReadWrite
+                },
+                view: ViewMode::Follow,
+                state: ConnectionState::Closed(crate::notify::sanitize(&why, 256)),
+                tmux: w.tmux,
+            },
+            told: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl SessionLink for FailedLink {
+    fn info(&self) -> SessionInfoView {
+        self.info.clone()
+    }
+    fn send_intent(&self, _: Intent) -> IntentId {
+        IntentId(0)
+    }
+    fn take_updates(&self) -> Vec<SessionUpdate> {
+        if self.told.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return Vec::new();
+        }
+        vec![SessionUpdate::Connection(self.info.state.clone())]
+    }
+    fn report_area(&self, _: u16, _: u16, _: (u16, u16)) {}
+    fn presence(&self, _: Presence) {}
+    fn answer(&self, _: ClientAnswer) {}
+    fn set_view(&self, _: ViewMode) {}
+    fn open_channel(&self, _: &str, _: &str) -> Result<crate::session::ChannelId, String> {
+        Err("not connected".into())
+    }
+    fn channel_send(&self, _: crate::session::ChannelId, _: Vec<u8>) {}
+    fn detach(&self) {}
 }
 
 /// The same intent with `confirmed = true`.
