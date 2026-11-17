@@ -18,6 +18,7 @@ hmac	sync name v1
 hkdf	sync blob v1
 hkdf	sync join v1
 hkdf	push key v1
+hkdf	push collapse v1
 aad	notice v1
 aad	push v1
 aad	sync v1
