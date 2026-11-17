@@ -940,30 +940,50 @@ pub const MAX_URL_BYTES: usize = 2048;
 /// Longest `tmux.path`, in bytes.
 pub const MAX_PATH_BYTES: usize = 4096;
 
-/// Why `alias` is not a usable SSH host alias (spec 7.2: 1 to 255 bytes,
-/// no leading `-`, no white space, control characters, quotes, `#`, `=`,
-/// `\` or pattern characters `* ? ! ,`).
+/// Why `alias` is not a usable SSH host alias (spec 7.2's rule, a
+/// whitelist; the session transport's `validate_alias` and the SSH
+/// manager's `alias::validate` apply the same rule): 1 to 255 bytes of
+/// `[user@]host`, each part `[A-Za-z0-9][A-Za-z0-9._-]*`, or a host
+/// `[<IPv6 address>]`. Everything else (shell syntax, `%`, `+`, `:`
+/// outside brackets, white space, control and non-ASCII characters) is
+/// refused: `ssh` may pass the host to a local shell through `%h` in a
+/// `ProxyCommand` (CVE-2023-51385 class).
 pub fn ssh_alias_error(alias: &str) -> Option<String> {
-    if alias.is_empty() || alias.len() > 255 {
-        Some("an SSH host alias is 1 to 255 bytes".into())
-    } else if alias.starts_with('-') {
-        Some("an SSH host alias must not start with `-`".into())
-    } else if alias.chars().any(|c| {
-        c.is_whitespace()
-            || c.is_control()
-            || matches!(
-                c,
-                '"' | '\'' | '`' | '#' | '=' | '\\' | '*' | '?' | '!' | ','
-            )
-    }) {
-        Some(
-            "an SSH host alias must not contain white space, control characters, quotes, \
-             `#`, `=`, `\\` or the pattern characters `* ? ! ,`"
-                .into(),
-        )
-    } else {
-        None
+    fn word(w: &str) -> Option<String> {
+        let mut chars = w.chars();
+        match chars.next() {
+            None => Some("an SSH host alias has an empty user or host around `@`".into()),
+            Some(c) if !c.is_ascii_alphanumeric() => {
+                Some("the user and host of an SSH host alias start with a letter or digit".into())
+            }
+            Some(_) if chars.any(|c| !(c.is_ascii_alphanumeric() || "._-".contains(c))) => Some(
+                "an SSH host alias holds only letters, digits, `.`, `_`, `-` and one `@` \
+                 (or a bracketed IPv6 address)"
+                    .into(),
+            ),
+            Some(_) => None,
+        }
     }
+    if alias.is_empty() || alias.len() > 255 {
+        return Some("an SSH host alias is 1 to 255 bytes".into());
+    }
+    if alias.starts_with('-') {
+        return Some("an SSH host alias must not start with `-`".into());
+    }
+    let (user, host) = match alias.split_once('@') {
+        Some((u, h)) => (Some(u), h),
+        None => (None, alias),
+    };
+    if let Some(e) = user.and_then(word) {
+        return Some(e);
+    }
+    if let Some(inner) = host.strip_prefix('[') {
+        let ok = inner
+            .strip_suffix(']')
+            .is_some_and(|v| v.parse::<std::net::Ipv6Addr>().is_ok());
+        return (!ok).then(|| "a bracketed SSH host must be exactly an IPv6 address".into());
+    }
+    word(host)
 }
 
 /// Why `cmd` is not a usable `remote_command` (spec 7.2: an absolute path,
@@ -1321,28 +1341,90 @@ pub(crate) fn monitor_error(m: &ProfileMonitor) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// The alias cases, `(alias, accepted)`. Keep this table identical to
+    /// the copies in `crates/session-transport/src/ssh.rs` and
+    /// `plugins/ssh-manager/src/alias.rs` (same rule).
+    const ALIAS_CASES: &[(&str, bool)] = &[
+        ("host", true),
+        ("my-host.example.org", true),
+        ("host_1", true),
+        ("1host", true),
+        ("a", true),
+        ("10.0.0.1", true),
+        ("user@host", true),
+        ("[::1]", true),
+        ("[fe80::1]", true),
+        ("user@[2001:db8::1]", true),
+        ("", false),
+        ("a;id", false),
+        ("a|b", false),
+        ("a&b", false),
+        ("$(id)", false),
+        ("a`id`", false),
+        ("`id`", false),
+        ("a b", false),
+        ("a\tb", false),
+        ("a\nb", false),
+        ("-oProxyCommand=x", false),
+        ("-F/dev/null", false),
+        ("a'b", false),
+        ("a\"b", false),
+        ("a\\b", false),
+        ("a/b", false),
+        ("*", false),
+        ("a*", false),
+        ("?", false),
+        ("a?", false),
+        ("~", false),
+        ("~a", false),
+        ("%h", false),
+        ("a%", false),
+        ("a%h", false),
+        ("fe80::1%eth0", false),
+        ("[fe80::1%eth0]", false),
+        ("a+b", false),
+        ("a#b", false),
+        ("a=b", false),
+        ("a,b", false),
+        ("!a", false),
+        ("a<b", false),
+        ("a>b", false),
+        ("a(b)", false),
+        ("a{b}", false),
+        ("h\u{e4}", false),
+        ("\u{e4}", false),
+        ("a\u{ff1b}id", false),
+        ("a\u{a0}b", false),
+        ("a\0b", false),
+        ("a\u{1b}b", false),
+        ("a\u{7f}", false),
+        ("a\rb", false),
+        ("::1", false),
+        ("a:b", false),
+        ("[::1", false),
+        ("[zz::1]", false),
+        ("[::1]x", false),
+        ("[::1]:22", false),
+        ("[]", false),
+        ("[host]", false),
+        ("[1.2.3.4]", false),
+        ("@host", false),
+        ("user@", false),
+        ("@", false),
+        ("a@b@c", false),
+        ("-user@host", false),
+        ("user@-host", false),
+        (".host", false),
+        ("_host", false),
+        ("-host", false),
+        ("user@.host", false),
+        ("_user@host", false),
+    ];
+
     #[test]
     fn aliases() {
-        for ok in ["prod1", "host.example.com", "a_b-c", "user@host"] {
-            assert_eq!(ssh_alias_error(ok), None, "{ok}");
-        }
-        for bad in [
-            "",
-            "-oProxyCommand=x",
-            "a b",
-            "a\tb",
-            "a\"b",
-            "a'b",
-            "a#b",
-            "a=b",
-            "a\\b",
-            "a*",
-            "a?",
-            "!a",
-            "a,b",
-            "a\u{7}",
-        ] {
-            assert!(ssh_alias_error(bad).is_some(), "{bad:?}");
+        for &(alias, ok) in ALIAS_CASES {
+            assert_eq!(ssh_alias_error(alias).is_none(), ok, "{alias:?}");
         }
         assert!(ssh_alias_error(&"a".repeat(256)).is_some());
         assert!(ssh_alias_error(&"a".repeat(255)).is_none());
