@@ -778,14 +778,24 @@ fn a_parked_session_panes_preview_is_the_daemons() {
     assert!(!task.preview.is_empty());
     assert_eq!(task.preview.last().map(String::as_str), Some("[31mred"));
     assert!(task.preview.len() <= 8, "{:?}", task.preview);
-    assert!(task.preview.iter().all(|l| !l.chars().any(char::is_control)));
+    assert!(
+        task.preview
+            .iter()
+            .all(|l| !l.chars().any(char::is_control))
+    );
     // A newer preview replaces it on the next wake.
     link.push(SessionUpdate::TrayPreview {
         pane: b,
         lines: vec!["done".into()],
     });
     w.on_wake(&mut host, Instant::now());
-    let task = w.tray().tasks().iter().find(|t| t.pane == b).unwrap().clone();
+    let task = w
+        .tray()
+        .tasks()
+        .iter()
+        .find(|t| t.pane == b)
+        .unwrap()
+        .clone();
     assert_eq!(task.preview, vec!["done".to_owned()]);
 }
 
@@ -795,7 +805,10 @@ fn plugins_see_the_session_while_attached_and_not_after() {
     let s = w.plugin_session().cloned().expect("listed for plugins");
     assert_eq!((s.name.as_str(), s.host.as_str()), ("work", "box"));
     assert!(!s.read_only);
-    assert!(!w.plugin_capture_hooks(), "session panes feed no capture hooks");
+    assert!(
+        !w.plugin_capture_hooks(),
+        "session panes feed no capture hooks"
+    );
     // The link's information changes: plugins follow it.
     link.with(|st| {
         st.info = Some(info(
@@ -926,9 +939,7 @@ fn a_session_panes_commands_feed_no_local_capture_hook() {
     });
     w.on_wake(&mut host, Instant::now());
     w.command_log().attach();
-    input.feed(
-        b"\x1b]133;A\x07$ \x1b]133;B\x07make test\x1b]133;C\x07\r\nok\r\n\x1b]133;D;0\x07",
-    );
+    input.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07make test\x1b]133;C\x07\r\nok\r\n\x1b]133;D;0\x07");
     w.on_wake(&mut host, Instant::now());
     assert!(log.0.lock().unwrap().is_empty(), "no command-started");
     let events = w.command_log().drain();

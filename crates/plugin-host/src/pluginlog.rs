@@ -190,6 +190,9 @@ mod tests {
         let b = lines.iter().filter(|l| l.contains("] b ")).count();
         assert_eq!(a, LOG_LINES_PER_SECOND as usize);
         assert_eq!(b, LOG_LINES_PER_SECOND as usize / 2);
-        assert!(lines.iter().any(|l| l.contains("100 log lines dropped")), "{lines:#?}");
+        assert!(
+            lines.iter().any(|l| l.contains("100 log lines dropped")),
+            "{lines:#?}"
+        );
     }
 }

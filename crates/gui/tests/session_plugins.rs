@@ -95,7 +95,10 @@ impl PluginsPort for DaemonPlugin {
                 name,
                 ..
             } => {
-                self.seen.lock().unwrap().push(format!("open {plugin}/{name}"));
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push(format!("open {plugin}/{name}"));
                 self.to_client(conn, WirePluginMsg::ChannelOpened { chan });
             }
             ChannelMsg::Data { conn, chan, bytes } => {
@@ -183,7 +186,10 @@ impl RecordSink for Rec {
             .push(format!("bytes {}", String::from_utf8_lossy(data)));
     }
     fn resized(&self, _: PaneId, rows: u16, cols: u16) {
-        self.0.lock().unwrap().push(format!("resized {cols}x{rows}"));
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("resized {cols}x{rows}"));
     }
 }
 
@@ -342,10 +348,16 @@ fn a_plugin_reads_subscribes_writes_and_records_a_session_pane() {
     });
     eventually("the subscriber got the line", || {
         let (lines, _) = out.drain(16);
-        lines.iter().any(|(p, l)| *p == pane && l.contains("one plugin line"))
+        lines
+            .iter()
+            .any(|(p, l)| *p == pane && l.contains("one plugin line"))
     });
     eventually("the recording got the bytes", || {
-        rec.0.lock().unwrap().iter().any(|e| e.contains("one plugin line"))
+        rec.0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.contains("one plugin line"))
     });
 
     // A plugin types into the pane: it reaches the daemon's pane.

@@ -409,7 +409,8 @@ impl TerminalWindow {
     pub fn detach_session(&mut self) {
         if let Some(s) = self.session.as_mut() {
             s.link.detach();
-            s.end.get_or_insert(SessionEnd::Detached { by_other: false });
+            s.end
+                .get_or_insert(SessionEnd::Detached { by_other: false });
         }
         // Plugins stop seeing the session; its channels end.
         self.sync_plugin_session();

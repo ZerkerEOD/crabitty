@@ -1524,7 +1524,12 @@ pub fn open_session(
     } else {
         crate::session::ViewMode::Follow
     };
-    c.attach(session_target(w, Some(session_launch(request))), role, view, waker)
+    c.attach(
+        session_target(w, Some(session_launch(request))),
+        role,
+        view,
+        waker,
+    )
 }
 
 /// The session window a new window of `profile` opens instead of a local

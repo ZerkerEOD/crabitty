@@ -354,7 +354,9 @@ fn pty_write_to_a_read_only_session_is_denied_to_the_plugin() {
         &["terminal.info", "pty.write:any"],
         Arc::new(ReadOnlyPanes),
     );
-    let r = f.ctx.send_text(7, "rm -rf ~\r".into(), terminal::SendMode::Typed);
+    let r = f
+        .ctx
+        .send_text(7, "rm -rf ~\r".into(), terminal::SendMode::Typed);
     assert!(
         matches!(&r, Err(Error::Denied(why)) if why.contains("read-only")),
         "{r:?}"

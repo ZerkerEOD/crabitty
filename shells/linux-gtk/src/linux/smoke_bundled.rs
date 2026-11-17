@@ -285,9 +285,9 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
     for id in BUNDLED {
         set_enabled(&shell, id, false);
         let off = wait(patient(10), || {
-            summaries(&shell).iter().any(|(h, s)| {
-                h == id && *s == hermitty_core::plugins::PluginState::Disabled
-            })
+            summaries(&shell)
+                .iter()
+                .any(|(h, s)| h == id && *s == hermitty_core::plugins::PluginState::Disabled)
         })
         .await;
         if !off {

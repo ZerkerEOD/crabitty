@@ -354,7 +354,9 @@ impl terminal::Host for PluginCtx {
         if !self.shared.env.panes.writable(PaneId(pane)) {
             // A read-only session attachment takes no input from anyone
             // (remote-sessions spec 7.3); the plugin is told, not the core.
-            return Err(Error::Denied("pty.write: the pane's session is attached read-only".into()));
+            return Err(Error::Denied(
+                "pty.write: the pane's session is attached read-only".into(),
+            ));
         }
         self.rate()?;
         self.used_high("pty.write", &pane.to_string());

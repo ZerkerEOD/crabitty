@@ -436,7 +436,13 @@ pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
         K::None,
         &[],
     ),
-    a("session_kill", "Kill This Session…", C::Window, K::None, &[]),
+    a(
+        "session_kill",
+        "Kill This Session…",
+        C::Window,
+        K::None,
+        &[],
+    ),
     a(
         "session_follow",
         "Follow or Unfollow the Session's View",

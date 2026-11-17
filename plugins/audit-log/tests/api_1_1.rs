@@ -164,7 +164,9 @@ fn logged(dir: &std::path::Path) -> String {
     let mut out = String::new();
     if let Ok(rd) = std::fs::read_dir(dir.join("log")) {
         for e in rd.flatten() {
-            out.push_str(&String::from_utf8_lossy(&std::fs::read(e.path()).unwrap_or_default()));
+            out.push_str(&String::from_utf8_lossy(
+                &std::fs::read(e.path()).unwrap_or_default(),
+            ));
         }
     }
     out
@@ -216,7 +218,11 @@ fn the_gui_instance_skips_session_panes_completely() {
     assert_eq!(host.info2, vec![5, 9]);
     // Recording a session pane is refused here.
     let mut svc = Service::new(&dir);
-    returned(svc.handle(&mut host, "guest.activate", &(Activation::default(),).to_bytes()));
+    returned(svc.handle(
+        &mut host,
+        "guest.activate",
+        &(Activation::default(),).to_bytes(),
+    ));
     let args = (
         "record".to_owned(),
         None::<String>,

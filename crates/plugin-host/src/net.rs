@@ -617,7 +617,10 @@ mod tests {
             "query chat_id=9 rejected".to_owned(),
         ] {
             let s = scrub_url(&m, token_url);
-            assert!(!s.contains("SECRET") && !s.contains("chat_id"), "{m} -> {s}");
+            assert!(
+                !s.contains("SECRET") && !s.contains("chat_id"),
+                "{m} -> {s}"
+            );
         }
         assert_eq!(
             scrub_url("timed out", token_url),
