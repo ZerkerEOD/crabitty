@@ -1705,7 +1705,7 @@ fn bundled_run(theme: &str, theme_name: &str) {
     }
     let Some(tool) = plugin_tool() else { return };
     let target = tool.parent().expect("target dir").to_path_buf();
-    for exe in ["ssh-manager", "audit-log"] {
+    for exe in ["ssh-manager", "audit-log", "notify-email", "agents"] {
         if !target.join(exe).is_file() {
             eprintln!("SKIPPED: {exe} not built (`just test` builds it)");
             return;
@@ -1766,6 +1766,8 @@ fn bundled_run(theme: &str, theme_name: &str) {
     assert!(indicator.starts_with("true"), "{indicator}");
     assert_eq!(run.want("parked"), "ok true");
     run.frame_ok(&format!("bundled_{theme}"));
+    assert_eq!(run.want("bundled_listed"), "true []");
+    assert_eq!(run.want("bundled_disabled"), "true []");
     let text = std::fs::read_to_string(&trace).unwrap_or_default();
     let _ = std::fs::remove_file(&trace);
     let marks = trace_marks(&text);
