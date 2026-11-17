@@ -366,7 +366,7 @@ pub(crate) struct Actor {
     /// Adoptions that are not attached yet, with the connection to answer.
     tmux_waiting: BTreeMap<SessionId, Option<ConnId>>,
     /// Intents handed to an adoption: our id to the client's.
-    tmux_intents: HashMap<u64, (ConnId, hermitty_session_proto::ids::IntentId)>,
+    tmux_intents: HashMap<u64, (ConnId, hermitty_session_proto::ids::IntentId, SessionId)>,
     next_tmux_intent: u64,
 }
 
@@ -1358,7 +1358,7 @@ impl Actor {
         };
         let n = self.next_tmux_intent;
         self.next_tmux_intent += 1;
-        self.tmux_intents.insert(n, (conn, id));
+        self.tmux_intents.insert(n, (conn, id, sid));
         a.intent(n, intent.clone());
         true
     }
@@ -1389,6 +1389,22 @@ impl Actor {
         }
         match e {
             E::PaneAdded { pane, handle } => {
+                // tmux decides how many panes the session has; the daemon's
+                // limits (spec 4.3) still hold: past them the adoption ends.
+                let in_session = self
+                    .panes
+                    .values()
+                    .filter(|p| p.session == Some(sid))
+                    .count();
+                if let Err(e) = self
+                    .cfg
+                    .limits
+                    .check_new_panes(in_session, self.h.panes().len(), 1)
+                {
+                    handle.terminate();
+                    let reason = format!("the tmux session is too large to adopt: {e}");
+                    return self.tmux_event(sid, E::Ended { reason });
+                }
                 self.h.panes().insert(handle);
                 self.panes.insert(
                     pane,
@@ -1466,7 +1482,7 @@ impl Actor {
                 self.send_pane_meta(pane);
             }
             E::IntentDone { id, outcome } => {
-                if let Some((conn, iid)) = self.tmux_intents.remove(&id) {
+                if let Some((conn, iid, _)) = self.tmux_intents.remove(&id) {
                     self.send(conn, ControlMsg::IntentResult { id: iid, outcome });
                 }
             }
@@ -1477,11 +1493,44 @@ impl Actor {
                 }
             }
             E::Ended { reason } => {
+                // Dropping the adoption detaches from tmux (if it is not
+                // over already).
                 self.tmux.remove(&sid);
                 if let Some(Some(c)) = self.tmux_waiting.remove(&sid) {
                     self.error(c, ErrorCode::Failed, &reason, ErrorAbout::Request);
                 }
+                // Intents tmux will never answer now.
+                let open: Vec<u64> = self
+                    .tmux_intents
+                    .iter()
+                    .filter(|(_, (.., s))| *s == sid)
+                    .map(|(n, _)| *n)
+                    .collect();
+                for n in open {
+                    if let Some((conn, iid, _)) = self.tmux_intents.remove(&n) {
+                        self.send(
+                            conn,
+                            ControlMsg::IntentResult {
+                                id: iid,
+                                outcome: hermitty_session_proto::intent::IntentOutcome::Failed(
+                                    "the tmux session ended".into(),
+                                ),
+                            },
+                        );
+                    }
+                }
                 self.end_session(sid, ByeReason::SessionEnded);
+                // Panes added before the first layout belong to no session
+                // layout: end them too.
+                let orphans: Vec<PaneId> = self
+                    .panes
+                    .iter()
+                    .filter(|(_, st)| st.session == Some(sid))
+                    .map(|(p, _)| *p)
+                    .collect();
+                for p in orphans {
+                    self.drop_pane(p);
+                }
             }
         }
     }

@@ -620,6 +620,31 @@ fn a_capture_whose_guard_is_forged_exactly_is_still_body() {
 }
 
 #[test]
+fn a_layout_that_cannot_be_shown_makes_no_panes() {
+    // A server with more windows than a document may hold (512 tabs): the
+    // document fails validation, and no pane (with its grid) is made for
+    // it.
+    let mut t = FakeTmux::new();
+    let (s, _, _) = t.add_session("main", 20, 5);
+    t.attached = Some(s);
+    for _ in 0..Limits::default().layout_tabs {
+        t.input(format!("new-window -t '${s}'\n").as_bytes());
+    }
+    let _ = t.take_out();
+    t.received.clear();
+    t.attached = None;
+    let (e, ev) = attached(&mut t, Target::Attached);
+    assert!(!e.is_over(), "{ev:?}");
+    assert!(!ev.iter().any(|x| matches!(x, Event::PaneAdded { .. })));
+    assert!(!ev.iter().any(|x| matches!(x, Event::Layout(_))));
+    assert!(
+        ev.iter()
+            .any(|x| matches!(x, Event::Notice(m) if m.contains("cannot be shown")))
+    );
+    assert!(!t.received.iter().any(|l| l.starts_with("capture-pane")));
+}
+
+#[test]
 fn names_from_tmux_lose_control_characters() {
     let mut t = two_windows();
     let (mut e, _) = attached(&mut t, Target::Attached);

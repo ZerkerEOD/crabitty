@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use hermitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
 use hermitty_session_proto::msg::{ControlMsg, Role, SessionTarget};
+use hermitty_sessiond::limits::DaemonLimits;
 use hermitty_sessiond::testing::{TestDaemon, TestOptions, attach_params};
 use hermitty_sessiond::tmux::adopt::{TmuxIo, TmuxSettings};
 use hermitty_sessiond::tmux::fake::{FakeConn, FakeTmux};
@@ -235,4 +236,61 @@ fn hook_env_maps_a_tmux_pane_to_its_daemon_pane() {
         pane: theirs + 1000,
     });
     c.expect("no pane", no_pane);
+}
+
+#[test]
+fn a_tmux_session_over_the_pane_limit_is_not_adopted() {
+    // Three tmux panes against `panes_per_session = 2`: the adoption ends
+    // with the limit as the reason, and no pane is left behind.
+    let mut t = FakeTmux::new();
+    let (s, _, p) = t.add_session("big", 80, 24);
+    t.attached = Some(s);
+    t.input(format!("split-window -t '%{p}' -h\n").as_bytes());
+    t.input(format!("split-window -t '%{p}' -v\n").as_bytes());
+    let _ = t.take_out();
+    t.received.clear();
+    t.attached = None;
+    t.attach(None);
+    let conn = FakeConn::new(t);
+    let c = conn.clone();
+    let spawn = Arc::new(move || {
+        let (r, w) = c.ends();
+        let c2 = c.clone();
+        Ok(TmuxIo {
+            reader: Box::new(r),
+            writer: Box::new(w),
+            stop: Box::new(move || c2.close()),
+        })
+    });
+    let d = TestDaemon::start_with(TestOptions {
+        limits: Some(DaemonLimits {
+            panes_per_session: 2,
+            ..DaemonLimits::default()
+        }),
+        tmux: TmuxSettings {
+            pause_after_s: 5,
+            spawn: Some(spawn),
+            ..TmuxSettings::default()
+        },
+        ..TestOptions::default()
+    })
+    .unwrap();
+    let c = d.connect();
+    c.send(ControlMsg::TmuxAdopt {
+        target: Some("big".into()),
+    });
+    let ControlMsg::Error { message, .. } =
+        c.expect("the error", |m| matches!(m, ControlMsg::Error { .. }))
+    else {
+        unreachable!()
+    };
+    assert!(message.contains("too large"), "{message}");
+    c.send(ControlMsg::ListSessions { dormant: false });
+    let ControlMsg::SessionList { sessions } =
+        c.expect("the list", |m| matches!(m, ControlMsg::SessionList { .. }))
+    else {
+        unreachable!()
+    };
+    assert!(sessions.is_empty());
+    assert!(d.handle().panes().is_empty());
 }

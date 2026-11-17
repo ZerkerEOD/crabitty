@@ -240,7 +240,15 @@ fn list_replies() {
     assert_eq!(m.window(4).unwrap().active_pane, Some(6));
     // `pane_pid` is optional and checked: empty, 0, 1, too long or not a
     // number is no process id (the line still counts).
-    for pid in [&b""[..], b"0", b"1", b"99999999999", b"-5", b"12x", b"\x1b[31m"] {
+    for pid in [
+        &b""[..],
+        b"0",
+        b"1",
+        b"99999999999",
+        b"-5",
+        b"12x",
+        b"\x1b[31m",
+    ] {
         let mut l = b"%6 @4 1 80 24 0 1 3 5 1200 ".to_vec();
         l.extend_from_slice(pid);
         m.load_panes(&[l]).unwrap();

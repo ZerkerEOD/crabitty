@@ -1328,7 +1328,11 @@ impl Engine {
                 }
             }
         }
-        // Panes that appeared.
+        // Panes that appeared: announced only with a document that passes
+        // validation, so a layout tmux sends that cannot be shown (too many
+        // panes, tabs or levels) never makes panes (and their grids).
+        let mut added: Vec<Event> = Vec::new();
+        let mut new_panes: Vec<u32> = Vec::new();
         for (p, (cols, rows)) in &shown {
             if !self.panes.contains_key(p) {
                 let id = PaneId(CorePane::next().0);
@@ -1345,7 +1349,8 @@ impl Engine {
                     },
                 );
                 self.by_id.insert(id.0, *p);
-                self.events.push(Event::PaneAdded {
+                new_panes.push(*p);
+                added.push(Event::PaneAdded {
                     pane: id,
                     tmux: *p,
                     cols: *cols,
@@ -1456,6 +1461,7 @@ impl Engine {
             };
             match doc.validate(&Limits::default()) {
                 Ok(()) => {
+                    self.events.append(&mut added);
                     let changed = self.doc.as_ref().is_none_or(|d| {
                         let mut a = d.clone();
                         a.rev = doc.rev;
@@ -1469,6 +1475,11 @@ impl Engine {
                     }
                 }
                 Err(e) => {
+                    for p in new_panes {
+                        if let Some(s) = self.panes.remove(&p) {
+                            self.by_id.remove(&s.id.0);
+                        }
+                    }
                     self.events.push(Event::Notice(clip(
                         &format!("tmux's layout cannot be shown: {e}"),
                         NOTICE_MAX,
@@ -1477,6 +1488,7 @@ impl Engine {
                 }
             }
         }
+        self.events.append(&mut added);
         for p in gone {
             if let Some(s) = self.panes.remove(&p) {
                 self.by_id.remove(&s.id.0);

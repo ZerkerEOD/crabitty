@@ -856,9 +856,7 @@ fn hook_env_prints_the_daemon_pane_of_an_adopted_tmux_pane() {
     let p = hermitty_core::env::pane_variable();
     assert_eq!(
         r.out,
-        format!(
-            "{s}='/run/user/1000/app/sessiond.sock,4,99'; export {s}\n{p}='9'; export {p}\n"
-        )
+        format!("{s}='/run/user/1000/app/sessiond.sock,4,99'; export {s}\n{p}='9'; export {p}\n")
     );
     // A tmux pane no adopted session shows.
     let f = Fake::default();

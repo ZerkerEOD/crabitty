@@ -742,9 +742,7 @@ impl Worker {
                 let mut cfg = self.config.clone();
                 cfg.role = EngineRole::Mirror;
                 cfg.size = Size::new(cols.max(1), rows.max(1));
-                let pid = Arc::new(AtomicU32::new(
-                    self.engine.process_id(pane).unwrap_or(0),
-                ));
+                let pid = Arc::new(AtomicU32::new(self.engine.process_id(pane).unwrap_or(0)));
                 let source = Arc::new(TmuxSource {
                     pane,
                     tx: Mutex::new(self.tx.clone()),

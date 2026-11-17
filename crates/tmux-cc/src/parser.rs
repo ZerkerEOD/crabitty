@@ -502,10 +502,7 @@ impl ControlParser {
                 !error
                     && g != block.guard
                     && block.fence.as_deref() == Some(block.lines[n - 1].as_slice())
-                    && block.lines[n - 2]
-                        .strip_prefix(b"%begin ")
-                        .and_then(guard)
-                        == Some(g)
+                    && block.lines[n - 2].strip_prefix(b"%begin ").and_then(guard) == Some(g)
             });
         if !closes {
             if block.lines.len() >= self.limits.block_lines.saturating_add(FENCE_SLACK_LINES)
