@@ -344,7 +344,11 @@ pub const CLIENT_ACTION_IDS: &[&str] = &[
 ];
 
 /// The built-in prefix keys (spec 9.4), which `[client.prefix_keys]` is
-/// merged over.
+/// merged over. The only list: the in-terminal client re-exports it. In
+/// the client the built-in `search` opens copy mode with its search
+/// prompt. A one-character key is matched case-sensitively by the
+/// character typed (`j` and `J` differ); the chord check that validates it
+/// folds case only to recognise modifier and key names.
 pub const DEFAULT_PREFIX_KEYS: &[(&str, &str)] = &[
     ("d", "detach"),
     ("c", "new_tab"),

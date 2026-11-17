@@ -1030,72 +1030,10 @@ fn x10_mouse(r: [u8; 3]) -> Option<MouseEvent> {
 
 // ------------------------------------------------------------------ prefix keys
 
-/// Ids of the client's own actions, bound after the prefix by default but
-/// not in the GUI's registry (spec 9.4): the in-terminal client handles
-/// them itself.
-pub const CLIENT_ACTION_IDS: &[&str] = &[
-    "detach",
-    "rename_session",
-    "monitor_activity",
-    "monitor_silence",
-    "copy_mode",
-    "copy_mode_search",
-    "session_picker",
-    "redraw",
-    "key_help",
-];
-
-/// The default keys after the prefix (spec 9.4) and their action ids. The
-/// ids are the GUI's built-in action ids where one exists, so the palette
-/// and the client agree; the rest are [`CLIENT_ACTION_IDS`]. Digits select
-/// tabs 1-based as `goto_tab` counts them, `0` the tenth (our choice).
-pub const DEFAULT_PREFIX_KEYS: &[(&str, &str)] = &[
-    ("d", "detach"),
-    ("c", "new_tab"),
-    ("n", "next_tab"),
-    ("p", "previous_tab"),
-    ("1", "goto_tab:1"),
-    ("2", "goto_tab:2"),
-    ("3", "goto_tab:3"),
-    ("4", "goto_tab:4"),
-    ("5", "goto_tab:5"),
-    ("6", "goto_tab:6"),
-    ("7", "goto_tab:7"),
-    ("8", "goto_tab:8"),
-    ("9", "goto_tab:9"),
-    ("0", "goto_tab:10"),
-    ("%", "split_right"),
-    ("\"", "split_down"),
-    ("left", "focus_pane:left"),
-    ("right", "focus_pane:right"),
-    ("up", "focus_pane:up"),
-    ("down", "focus_pane:down"),
-    ("o", "next_pane"),
-    ("ctrl+left", "resize_pane:left"),
-    ("ctrl+right", "resize_pane:right"),
-    ("ctrl+up", "resize_pane:up"),
-    ("ctrl+down", "resize_pane:down"),
-    ("z", "toggle_zoom"),
-    ("x", "close_pane"),
-    ("&", "close_tab"),
-    (",", "rename_tab"),
-    ("$", "rename_session"),
-    ("b", "park_pane"),
-    ("j", "toggle_tray"),
-    ("J", "restore_parked"),
-    ("M", "monitor_activity"),
-    ("S", "monitor_silence"),
-    ("g", "job_foreground"),
-    ("[", "copy_mode"),
-    ("/", "copy_mode_search"),
-    ("s", "session_picker"),
-    (":", "open_palette"),
-    ("r", "redraw"),
-    ("?", "key_help"),
-];
-
-/// Most entries of a prefix table (defaults plus `[client.prefix_keys]`).
-pub const MAX_PREFIX_KEYS: usize = 256;
+/// The client's own action ids, the default keys after the prefix and the
+/// table cap (spec 9.4). One list, kept by the config crate, which also
+/// validates `[client.prefix_keys]` against it.
+pub use hermitty_config::remote::{CLIENT_ACTION_IDS, DEFAULT_PREFIX_KEYS, MAX_PREFIX_KEYS};
 
 /// A key after the prefix. Keys that differ only by Shift are told apart by
 /// the character they produce (`J` against `j`, `%` against `5`), which
