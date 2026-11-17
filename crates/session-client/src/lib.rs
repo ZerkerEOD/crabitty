@@ -7,32 +7,58 @@
 //! `session::SessionConnector`, which the GUI executable implements with
 //! [`Connection`] and [`AttachedSession`].
 //!
-//! WP-0 skeleton: the types and signatures are fixed (spec 26.2); every
-//! operation answers [`ClientError::Unsupported`] until the packages
-//! implement them. [`NoPrediction`] is complete.
+//! - [`Connection::open`] runs the hello exchange (spec 6.3) and checks the
+//!   daemon's answer; [`Connection::list`] and [`Connection::control`] are
+//!   the request and reply kinds of spec 6.4; [`Connection::attach`] turns
+//!   the connection into an [`AttachedSession`].
+//! - [`AttachedSession`] is the core's [`SessionLink`]: a worker thread owns
+//!   the connection, validates every layout document
+//!   (`LayoutDoc::validate`, then `SessionLayout::from_doc`) and uses only
+//!   newer revisions (`RevisionGate`), feeds pane streams to the mirrors,
+//!   acknowledges records (spec 6.9), keeps the connection alive (spec
+//!   6.11), reports `transport.lost` and `transport.restored`
+//!   ([`TransportEvents`]) and reconnects with backoff and resume (spec
+//!   6.10) when it has a [`Dialer`].
+//! - The daemon is untrusted input (threat model B2, client view): every
+//!   cap of spec 6.13 is applied on receipt; violations close the
+//!   connection or drop and count ([`LinkStats`]).
+//!
+//! Every thread this crate starts ends when its transport ends; a blocked
+//! read is ended through `Transport::shutdown_handle` (spec 26.2).
 
 #![forbid(unsafe_code)]
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use hermitty_core::Waker;
-use hermitty_core::session::{
-    ChannelId, ClientAnswer, ConnectionState, IntentId, Presence, SessionInfoView, SessionLink,
-    SessionUpdate, ViewMode,
-};
-use hermitty_session_proto::intent::{Intent, Launch};
+use hermitty_session_proto::ids::SessionId;
+use hermitty_session_proto::intent::Launch;
 use hermitty_session_proto::msg::{
     Area, AttachParams, ClientKind, ControlMsg, SessionInfo, SessionTarget,
 };
-use hermitty_session_transport::Transport;
+use hermitty_session_proto::{Message, features, text};
+use hermitty_session_transport::{Transport, TransportError};
 
 pub mod blobs;
+mod guard;
 pub mod history;
+mod ids;
+mod inflight;
+mod link;
 pub mod mirror;
+mod mirror_glue;
 pub mod tmux;
+mod wire;
 
 pub use blobs::BlobCache;
+pub use guard::LinkStats;
+pub use ids::IdMap;
+pub use link::{AttachedSession, InputSink};
 pub use mirror::Mirror;
+pub use wire::ServerInfo;
+
+use wire::{Chan, Wire};
 
 /// Why a client operation failed.
 #[derive(Debug)]
@@ -52,7 +78,7 @@ pub enum ClientError {
     },
     /// Timed out.
     Timeout,
-    /// Not implemented by this build (WP-0 skeleton).
+    /// Not implemented by this build, or not a request this call sends.
     Unsupported(&'static str),
 }
 
@@ -64,7 +90,7 @@ impl std::fmt::Display for ClientError {
             Self::Refused(m) => write!(f, "the daemon refused: {m}"),
             Self::Daemon { code, message } => write!(f, "{code:?}: {message}"),
             Self::Timeout => f.write_str("the daemon did not answer in time"),
-            Self::Unsupported(w) => write!(f, "not implemented yet: {w}"),
+            Self::Unsupported(w) => write!(f, "not supported: {w}"),
         }
     }
 }
@@ -76,14 +102,28 @@ impl std::error::Error for ClientError {}
 pub struct HelloOptions {
     /// Client kind.
     pub client_kind: ClientKind,
-    /// Feature bits offered.
+    /// Feature bits offered (limited to `features::OFFERED`).
     pub features: u64,
-    /// Largest frame accepted.
+    /// Largest frame accepted (clamped to 64 KiB to 1 MiB).
     pub max_frame: u32,
     /// This build's version (for messages).
     pub app_version: String,
     /// The client intends to resume.
     pub resume: bool,
+}
+
+impl HelloOptions {
+    /// Every feature this build offers, 1 MiB frames.
+    #[must_use]
+    pub fn new(client_kind: ClientKind, app_version: &str) -> Self {
+        Self {
+            client_kind,
+            features: features::OFFERED,
+            max_frame: hermitty_session_proto::MAX_MAX_FRAME,
+            app_version: app_version.to_owned(),
+            resume: false,
+        }
+    }
 }
 
 /// A control-only request of spec 6.4 (a [`ControlMsg`] request variant).
@@ -112,100 +152,395 @@ pub enum AttachKind {
 pub struct AttachRequest {
     /// Target.
     pub kind: AttachKind,
-    /// Parameters (role, view, area, …; `resume` is filled by the client).
+    /// Parameters (role, view, area, …; `resume` is filled by the client,
+    /// and an all-zero `resume_token` is replaced by a random one).
     pub params: AttachParams,
 }
 
+/// Timers of the client side of the protocol. The defaults are the spec's
+/// numbers; tests shorten them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Timing {
+    /// Each hello (spec 6.3: 5 s).
+    pub hello: Duration,
+    /// A request's reply, and `Attached` after `Attach` (our choice: 60 s;
+    /// a hook call may wait for its plugin).
+    pub request: Duration,
+    /// A `Ping` after this long without sending anything (spec 6.11: 5 s).
+    pub ping_after: Duration,
+    /// `transport.lost` after this long without any received frame
+    /// (`session.lost_after`, spec 6.11: 15 s).
+    pub lost_after: Duration,
+    /// The first reconnect delay (spec 6.11: 0.5 s), doubling to
+    /// [`Timing::backoff_max`].
+    pub backoff_first: Duration,
+    /// The longest reconnect delay (spec 6.11: 30 s).
+    pub backoff_max: Duration,
+    /// An `Ack` at the latest this long after applying records (spec 6.9:
+    /// 50 ms; at once after 64 KiB).
+    pub ack_delay: Duration,
+    /// An unanswered clipboard read or confirmation stops blocking the next
+    /// one after this long (the daemon's 30 s for clipboard reads, spec
+    /// 6.4; our choice for confirmations).
+    pub prompt_expiry: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            hello: Duration::from_secs(5),
+            request: Duration::from_secs(60),
+            ping_after: Duration::from_secs(5),
+            lost_after: Duration::from_secs(15),
+            backoff_first: Duration::from_millis(500),
+            backoff_max: Duration::from_secs(30),
+            ack_delay: Duration::from_millis(50),
+            prompt_expiry: Duration::from_secs(30),
+        }
+    }
+}
+
+/// Opens new transports to the same daemon, for reconnecting (spec 6.11).
+/// The GUI and the in-terminal client implement it with
+/// `session_transport::connect_local` or `connect_ssh`.
+pub trait Dialer: Send + Sync {
+    /// A new transport to the daemon.
+    fn dial(&self) -> Result<Box<dyn Transport>, TransportError>;
+    /// The SSH alias, for `SessionInfoView::alias` and `transport.lost`.
+    fn alias(&self) -> Option<String> {
+        None
+    }
+}
+
+/// The client-side events of spec 12.2, raised by an attached session for
+/// the client's own rules (spec 12.3): the GUI executable evaluates them
+/// with its `[notify]` rules, the in-terminal client with its host's.
+pub trait TransportEvents: Send + Sync {
+    /// `transport.lost`: no frames for `session.lost_after`, or a transport
+    /// error. `transport` is `local`, `ssh`, `tls` or `broker`.
+    fn lost(&self, transport: &str, host_alias: Option<&str>);
+    /// `transport.restored`: reattached after `transport.lost`.
+    fn restored(&self, down_ms: u64);
+}
+
+/// Everything a connection carries into an attachment besides the wire.
+#[derive(Clone)]
+pub(crate) struct Options {
+    pub(crate) timing: Timing,
+    pub(crate) dialer: Option<Arc<dyn Dialer>>,
+    pub(crate) engine: hermitty_vt_core::Config,
+    pub(crate) blobs: Arc<BlobCache>,
+    pub(crate) events: Option<Arc<dyn TransportEvents>>,
+}
+
 /// One connection to a daemon after the hello exchange.
-#[derive(Debug)]
 pub struct Connection {
-    _skeleton: (),
+    chan: Chan,
+    wire: Wire,
+    server: ServerInfo,
+    hello: HelloOptions,
+    opts: Options,
+}
+
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connection")
+            .field("server", &self.server)
+            .field("hello", &self.hello)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Connection {
-    /// Runs the hello exchange on a transport.
-    ///
-    /// WP-0 skeleton: refused (WP-CLIENT).
+    /// Runs the hello exchange on a transport (spec 6.3), with the default
+    /// [`Timing`].
     pub fn open(t: Box<dyn Transport>, h: HelloOptions) -> Result<Self, ClientError> {
-        let _ = (t, h);
-        Err(ClientError::Unsupported("handshake (WP-CLIENT)"))
+        Self::open_with(t, h, Timing::default())
     }
 
-    /// `ListSessions`.
-    ///
-    /// WP-0 skeleton: refused (WP-CLIENT).
+    /// [`Connection::open`] with explicit timers.
+    pub fn open_with(
+        t: Box<dyn Transport>,
+        h: HelloOptions,
+        timing: Timing,
+    ) -> Result<Self, ClientError> {
+        let mut chan = Chan::new();
+        let mut wire = Wire::start(t, &mut chan)?;
+        let server = wire.handshake(&chan, &h, timing.hello)?;
+        Ok(Self {
+            chan,
+            wire,
+            server,
+            hello: h,
+            opts: Options {
+                timing,
+                dialer: None,
+                engine: hermitty_vt_core::Config::default(),
+                blobs: Arc::new(BlobCache::new(blobs::DEFAULT_CAPACITY)),
+                events: None,
+            },
+        })
+    }
+
+    /// Dials with `d` and runs the hello exchange; an attachment made from
+    /// this connection reconnects through `d` (spec 6.10, 6.11).
+    pub fn dial(d: Arc<dyn Dialer>, h: HelloOptions, timing: Timing) -> Result<Self, ClientError> {
+        let t = d.dial().map_err(ClientError::Transport)?;
+        let mut c = Self::open_with(t, h, timing)?;
+        c.opts.dialer = Some(d);
+        Ok(c)
+    }
+
+    /// Sets the dialer an attachment reconnects with.
+    pub fn set_dialer(&mut self, d: Arc<dyn Dialer>) {
+        self.opts.dialer = Some(d);
+    }
+
+    /// Sets this client's engine configuration (the policies that stay the
+    /// client's own in a mirror, spec 6.5).
+    pub fn set_engine_config(&mut self, c: hermitty_vt_core::Config) {
+        self.opts.engine = c;
+    }
+
+    /// Shares a process-wide blob cache (spec 6.7).
+    pub fn set_blob_cache(&mut self, c: Arc<BlobCache>) {
+        self.opts.blobs = c;
+    }
+
+    /// Where `transport.lost` and `transport.restored` go (spec 12.3).
+    pub fn set_transport_events(&mut self, e: Arc<dyn TransportEvents>) {
+        self.opts.events = Some(e);
+    }
+
+    /// What the daemon said in its hello.
+    #[must_use]
+    pub fn server(&self) -> &ServerInfo {
+        &self.server
+    }
+
+    /// `ListSessions` (spec 8.1 `ls`). Names are sanitised.
     pub fn list(&mut self, dormant: bool) -> Result<Vec<SessionInfo>, ClientError> {
-        let _ = dormant;
-        Err(ClientError::Unsupported("list (WP-CLIENT)"))
+        match self.control(ControlMsg::ListSessions { dormant })? {
+            ControlMsg::SessionList { mut sessions } => {
+                for s in &mut sessions {
+                    s.name = text::sanitize(&s.name, text::NAME_MAX);
+                }
+                Ok(sessions)
+            }
+            _ => Err(ClientError::Protocol(
+                hermitty_session_proto::ProtoError::Malformed("reply"),
+            )),
+        }
     }
 
-    /// A control-only request and its reply.
-    ///
-    /// WP-0 skeleton: refused (WP-CLIENT).
+    /// A request of spec 6.4 that has one reply, and its reply: the
+    /// control-only requests, the session commands (`DetachClients`,
+    /// `KillSession`, `RenameSession`, `KillServer`, `Resurrect`, a
+    /// detached `NewSession`), `ListSessions`, `ListProfiles` and
+    /// `WatchRequest`. `Error` becomes [`ClientError::Daemon`]. A request
+    /// whose feature was not negotiated is refused without sending.
     pub fn control(&mut self, c: ControlRequest) -> Result<ControlReply, ClientError> {
-        let _ = c;
-        Err(ClientError::Unsupported("control requests (WP-CLIENT)"))
+        let Some(expect) = reply_of(&c) else {
+            return Err(ClientError::Unsupported("not a request with one reply"));
+        };
+        let need = Message::Control(c.clone()).required_feature();
+        if need & !self.server.features != 0 {
+            return Err(ClientError::Unsupported("the daemon did not negotiate this feature"));
+        }
+        self.wire.control(c);
+        let deadline = Instant::now() + self.opts.timing.request;
+        loop {
+            let m = self.next(deadline)?;
+            let Message::Control(m) = m else { continue };
+            if let ControlMsg::Error { code, message, .. } = m {
+                return Err(ClientError::Daemon {
+                    code,
+                    message: text::sanitize(&message, text::MESSAGE_MAX),
+                });
+            }
+            if let ControlMsg::Bye { reason } = m {
+                self.wire.kill();
+                return Err(ClientError::Transport(TransportError::Io(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionAborted,
+                    format!("the daemon closed the connection ({reason:?})"),
+                ))));
+            }
+            if expect(&m) {
+                return Ok(m);
+            }
+            if is_reply(&m) {
+                let e = hermitty_session_proto::ProtoError::Malformed("a reply of another request");
+                self.wire.violation(&e);
+                return Err(ClientError::Protocol(e));
+            }
+            // Anything else (notices, a `Pong`) is not for this request.
+        }
     }
 
-    /// Attaches; the result reconnects by itself (spec 6.10, 6.11).
-    ///
-    /// WP-0 skeleton: refused (WP-CLIENT).
+    /// Asks for the daemon's events for display (feature `EVENTS`; spec
+    /// 12.3); [`Connection::next_event`] receives them. An empty filter
+    /// unsubscribes.
+    pub fn subscribe_events(&mut self, filter: Vec<String>) -> Result<(), ClientError> {
+        if self.server.features & features::EVENTS == 0 {
+            return Err(ClientError::Unsupported("the daemon did not negotiate events"));
+        }
+        let m = ControlMsg::EventsSubscribe { filter };
+        hermitty_session_proto::check_message(
+            &Message::Control(m.clone()),
+            self.wire.decoder.limits(),
+        )
+        .map_err(ClientError::Protocol)?;
+        self.wire.control(m);
+        Ok(())
+    }
+
+    /// The next event's 12.1 JSON (untrusted text), waiting at most
+    /// `timeout`; `None` when none arrived in time.
+    pub fn next_event(&mut self, timeout: Duration) -> Result<Option<String>, ClientError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.next(deadline) {
+                Ok(Message::Control(ControlMsg::EventNotice { json })) => return Ok(Some(json)),
+                Ok(Message::Control(ControlMsg::Bye { .. })) => {
+                    self.wire.kill();
+                    return Err(ClientError::Transport(TransportError::Io(wire::eof())));
+                }
+                Ok(_) => {}
+                Err(ClientError::Timeout) => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// The next message; a decoder error closes the connection with
+    /// `Error{Protocol}` (spec 6.13).
+    fn next(&mut self, deadline: Instant) -> Result<Message, ClientError> {
+        match self.wire.next_message(&self.chan, deadline) {
+            Err(ClientError::Protocol(e)) => {
+                self.wire.violation(&e);
+                Err(ClientError::Protocol(e))
+            }
+            r => r,
+        }
+    }
+
+    /// Attaches; the result reconnects by itself when the connection has a
+    /// [`Dialer`] (spec 6.10, 6.11). The layout document of `Attached` is
+    /// validated; an invalid one fails the attach.
     pub fn attach(
-        self,
+        mut self,
         r: AttachRequest,
         waker: Arc<dyn Waker>,
     ) -> Result<AttachedSession, ClientError> {
-        let _ = (r, waker);
-        Err(ClientError::Unsupported("attach (WP-CLIENT)"))
-    }
-}
-
-/// An attached session: the core's [`SessionLink`] for the GUI, and the
-/// in-terminal client's model.
-#[derive(Debug)]
-pub struct AttachedSession {
-    _skeleton: (),
-}
-
-impl SessionLink for AttachedSession {
-    fn info(&self) -> SessionInfoView {
-        SessionInfoView {
-            name: String::new(),
-            host: String::new(),
-            alias: None,
-            role: hermitty_core::session::Role::ReadWrite,
-            view: ViewMode::Follow,
-            state: ConnectionState::Closed("not implemented yet (WP-CLIENT)".into()),
-            tmux: false,
+        let mut params = r.params;
+        params.resume = None;
+        if params.resume_token == [0; 16] {
+            params.resume_token = random_token()?;
         }
+        if params.view == hermitty_session_proto::msg::ViewMode::Independent
+            && self.server.features & features::INDEPENDENT_VIEW == 0
+        {
+            return Err(ClientError::Unsupported("the daemon did not negotiate independent view"));
+        }
+        let m = match r.kind {
+            AttachKind::Existing(target) => ControlMsg::Attach {
+                target,
+                params: params.clone(),
+            },
+            AttachKind::New { name, launch, size } => ControlMsg::NewSession {
+                name,
+                launch,
+                size,
+                attach: Some(params.clone()),
+            },
+        };
+        hermitty_session_proto::check_message(
+            &Message::Control(m.clone()),
+            self.wire.decoder.limits(),
+        )
+        .map_err(ClientError::Protocol)?;
+        self.wire.control(m);
+        let deadline = Instant::now() + self.opts.timing.request;
+        let (attached, stray) = link::await_attached(&mut self.wire, &self.chan, deadline)?;
+        AttachedSession::start(
+            link::Start {
+                chan: self.chan,
+                wire: self.wire,
+                server: self.server,
+                hello: self.hello,
+                opts: self.opts,
+                params,
+                attached,
+                stray,
+            },
+            waker,
+        )
     }
-    fn send_intent(&self, i: Intent) -> IntentId {
-        let _ = i;
-        IntentId(0)
-    }
-    fn take_updates(&self) -> Vec<SessionUpdate> {
-        Vec::new()
-    }
-    fn report_area(&self, cols: u16, rows: u16, cell_px: (u16, u16)) {
-        let _ = (cols, rows, cell_px);
-    }
-    fn presence(&self, p: Presence) {
-        let _ = p;
-    }
-    fn answer(&self, a: ClientAnswer) {
-        let _ = a;
-    }
-    fn set_view(&self, v: ViewMode) {
-        let _ = v;
-    }
-    fn open_channel(&self, plugin: &str, name: &str) -> Result<ChannelId, String> {
-        let _ = (plugin, name);
-        Err("plugin channels are not implemented yet".into())
-    }
-    fn channel_send(&self, c: ChannelId, bytes: Vec<u8>) {
-        let _ = (c, bytes);
-    }
-    fn detach(&self) {}
+}
+
+/// A random resume token (spec 3.4).
+fn random_token() -> Result<[u8; 16], ClientError> {
+    let mut t = [0u8; 16];
+    getrandom::getrandom(&mut t).map_err(|_| {
+        ClientError::Transport(TransportError::Io(std::io::Error::other(
+            "no random source for the resume token",
+        )))
+    })?;
+    Ok(t)
+}
+
+/// The reply a request expects, when it is a request with one reply.
+fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
+    use ControlMsg as C;
+    Some(match c {
+        C::ListSessions { .. } => |m| matches!(m, C::SessionList { .. }),
+        C::NewSession { attach: None, .. } => |m| matches!(m, C::Created { .. }),
+        C::ListProfiles => |m| matches!(m, C::Profiles { .. }),
+        C::WatchRequest(_) => |m| matches!(m, C::WatchGranted(_)),
+        C::HookCall { .. } => |m| matches!(m, C::HookReply { .. }),
+        C::IdentityRequest => |m| matches!(m, C::IdentityKey { .. }),
+        C::RelayStatus => |m| matches!(m, C::RelayStatusReply(_)),
+        C::VerifyLog => |m| matches!(m, C::LogVerdict(_)),
+        C::DetachClients { .. }
+        | C::KillSession { .. }
+        | C::RenameSession { .. }
+        | C::KillServer { .. }
+        | C::Resurrect { .. }
+        | C::WatchInstall { .. }
+        | C::Unwatch { .. }
+        | C::UnwatchHost { .. }
+        | C::RelayEnroll { .. }
+        | C::NotifyTest { .. }
+        | C::SecretSet { .. }
+        | C::SecretDelete { .. }
+        | C::TmuxAdopt { .. }
+        | C::SetSizePolicy { .. } => |m| matches!(m, C::Done),
+        _ => return None,
+    })
+}
+
+/// Whether `m` is the reply of some request (a reply nobody asked for is a
+/// protocol error).
+fn is_reply(m: &ControlMsg) -> bool {
+    use ControlMsg as C;
+    matches!(
+        m,
+        C::SessionList { .. }
+            | C::Created { .. }
+            | C::Profiles { .. }
+            | C::WatchGranted(_)
+            | C::HookReply { .. }
+            | C::IdentityKey { .. }
+            | C::RelayStatusReply(_)
+            | C::LogVerdict(_)
+            | C::Done
+            | C::Attached { .. }
+    )
+}
+
+/// The session id an [`AttachedSession`] reattaches to.
+pub(crate) fn reattach_target(s: SessionId) -> SessionTarget {
+    SessionTarget::Id(s)
 }
 
 /// Predictive local echo (Phase 8; spec 6.8). Only [`NoPrediction`] exists

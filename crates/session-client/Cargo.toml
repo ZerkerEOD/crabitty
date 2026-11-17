@@ -17,6 +17,13 @@ hermitty-session-transport = { version = "0.0.0", path = "../session-transport" 
 hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
 # Blob cache keys (spec 6.7). MIT OR Apache-2.0.
 sha2.workspace = true
+# The resume token (spec 3.4: a client-chosen 128-bit secret). Already in
+# the workspace graph (core, sessiond, notify). MIT OR Apache-2.0.
+getrandom = "0.2.17"
+
+[dev-dependencies]
+# Hostile-daemon tests craft frames the encoder refuses to build.
+postcard.workspace = true
 
 [lints]
 workspace = true
