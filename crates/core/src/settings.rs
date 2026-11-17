@@ -895,7 +895,7 @@ pub const TITLES: &[(&str, &str)] = &[
     ("broker.enabled", "Use the hosted channel"),
     (
         "broker.allow_plain_private",
-        "Plain WebSocket on private networks",
+        "Plain WebSocket on LAN",
     ),
     ("services.sync", "Sync service address"),
     ("services.tunnel", "Tunnel service address"),
