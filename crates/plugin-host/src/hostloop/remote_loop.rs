@@ -836,3 +836,500 @@ impl HostLoop {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::Receiver;
+
+    use hermitty_core::layout::{TabId, WindowId};
+    use hermitty_core::plugins::{OutputSink, PaneAccess, PaneAccessError, PaneSnapshot};
+    use hermitty_plugin_api::TrustLevel;
+    use hermitty_plugin_api::index::{FileStamp, IndexEntry};
+    use hermitty_plugin_package::store::Layout;
+
+    use super::*;
+    use crate::bridge::HostMode;
+    use crate::caps::GrantSet;
+    use crate::env::{HostServices, RequestQueue};
+    use crate::hostloop::LoopConfig;
+    use crate::pluginlog::PluginLog;
+    use crate::runtime::Limits;
+
+    /// Panes whose recording a test can drive.
+    #[derive(Default)]
+    struct Panes {
+        sink: Mutex<Option<Arc<dyn RecordSink>>>,
+        calls: Mutex<Vec<bool>>,
+    }
+
+    impl PaneAccess for Panes {
+        fn panes(&self) -> Vec<PaneSnapshot> {
+            vec![PaneSnapshot {
+                pane: PaneId(7),
+                tab: TabId(2),
+                window: WindowId(1),
+                title: String::new(),
+                cwd: None,
+                foreground: None,
+                profile: None,
+                rows: 24,
+                cols: 80,
+                focused: false,
+                integrated: false,
+            }]
+        }
+        fn read_rows(
+            &self,
+            _: PaneId,
+            _: u32,
+            _: u32,
+            _: usize,
+        ) -> Result<Vec<String>, PaneAccessError> {
+            Ok(Vec::new())
+        }
+        fn subscribe_output(&self, _: PaneId, _: Option<Arc<dyn OutputSink>>) -> bool {
+            true
+        }
+        fn record_output(&self, pane: PaneId, sink: Option<Arc<dyn RecordSink>>) -> bool {
+            if pane != PaneId(7) {
+                return false;
+            }
+            lock(&self.calls).push(sink.is_some());
+            *lock(&self.sink) = sink;
+            true
+        }
+    }
+
+    fn manifest(id: &str, hosts: &str, caps: &[&str], extra: &str) -> Manifest {
+        let list: Vec<String> = caps.iter().map(|c| format!("\"{c}\"")).collect();
+        let text = format!(
+            "manifest = 1\nid = \"{id}\"\nname = \"T\"\nversion = \"1.0.0\"\n\
+             api = \"1.0.0-draft.1\"\nkind = \"component\"\nhosts = [{hosts}]\n\
+             capabilities = [{}]\n[entry]\ncomponent = \"x.wasm\"\n{extra}\n",
+            list.join(",")
+        );
+        Manifest::parse(text.as_bytes()).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn entry(m: Manifest) -> IndexEntry {
+        IndexEntry {
+            manifest: m,
+            trust: TrustLevel::Bundled,
+            enabled: true,
+            dir: "/nonexistent/plugin".into(),
+            manifest_stamp: FileStamp::default(),
+            entry_sha256: [0; 32],
+            palette: Vec::new(),
+            profiles: Vec::new(),
+        }
+    }
+
+    fn host(mode: HostMode, panes: Arc<Panes>) -> (HostLoop, Receiver<HostMsg>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let dir = std::env::temp_dir().join(format!(
+            "hermitty-loop-test-{}-nonexistent",
+            std::process::id()
+        ));
+        let mut env = HostEnv::new(
+            Arc::new(crate::env::RequestQueue::default()),
+            panes,
+            HostServices::default(),
+            tx,
+            Layout {
+                data: dir.join("d"),
+                state: dir.join("s"),
+                cache: dir.join("c"),
+                config: dir.join("cfg"),
+                bundled: None,
+            },
+        );
+        env.mode = mode;
+        let cfg = LoopConfig {
+            env: Arc::new(env),
+            config: hermitty_config::model::Plugins::default(),
+            commands: Arc::new(hermitty_core::events::CommandLog::new()),
+            contributions: Arc::default(),
+            logs: Arc::default(),
+            published: Arc::default(),
+        };
+        let _ = RequestQueue::default();
+        (HostLoop::new(cfg), rx)
+    }
+
+    /// Gives slot `id` a running instance (no worker: calls go nowhere).
+    fn instance(h: &mut HostLoop, id: &str) -> Arc<PluginShared> {
+        let i = h.slot_idx(id).unwrap();
+        let env = h.env.clone();
+        let s = &mut h.slots[i];
+        let sh = Arc::new(PluginShared::new(
+            s.manifest.clone(),
+            TrustLevel::Bundled,
+            Arc::new(GrantSet::compute(&s.manifest, TrustLevel::Bundled, &[])),
+            Arc::new(PluginLog::default()),
+            Limits::default(),
+            env,
+        ));
+        s.shared = Some(sh.clone());
+        s.state = SlotState::Active;
+        sh
+    }
+
+    fn unavailable(h: &HostLoop, id: &str) -> Option<String> {
+        h.slots[h.slot_idx(id).unwrap()].unavailable.clone()
+    }
+
+    #[test]
+    fn hosts_keep_gui_plugins_out_of_daemons_and_back() {
+        for mode in [HostMode::Gui, HostMode::Headless] {
+            let (mut h, _rx) = host(mode, Arc::default());
+            h.add_entry(entry(manifest("dev.example.gui", "\"gui\"", &[], "")));
+            h.add_entry(entry(manifest("dev.example.daemon", "\"daemon\"", &[], "")));
+            h.add_entry(entry(manifest(
+                "dev.example.both",
+                "\"gui\", \"daemon\"",
+                &[],
+                "",
+            )));
+            h.check_availability();
+            let (on, off) = match mode {
+                HostMode::Gui => ("dev.example.gui", "dev.example.daemon"),
+                HostMode::Headless => ("dev.example.daemon", "dev.example.gui"),
+            };
+            assert_eq!(unavailable(&h, on), None, "{mode:?}");
+            assert_eq!(unavailable(&h, "dev.example.both"), None, "{mode:?}");
+            assert!(unavailable(&h, off).is_some(), "{mode:?}");
+        }
+        // A Phase 4 manifest (no `hosts`) is a GUI plugin.
+        let m = Manifest::parse(
+            b"manifest = 1\nid = \"dev.example.old\"\nname = \"O\"\nversion = \"1.0.0\"\n\
+              api = \"1.0\"\nkind = \"component\"\n[entry]\ncomponent = \"x.wasm\"\n",
+        )
+        .unwrap();
+        let (mut h, _rx) = host(HostMode::Headless, Arc::default());
+        h.add_entry(entry(m));
+        h.check_availability();
+        assert!(unavailable(&h, "dev.example.old").is_some());
+    }
+
+    type Got = Arc<Mutex<Option<Option<Vec<u8>>>>>;
+
+    fn reply_slot() -> (HookReplier, Got) {
+        let got = Arc::new(Mutex::new(None));
+        let g = got.clone();
+        (HookReplier::new(move |r| *lock(&g) = Some(r)), got)
+    }
+
+    fn call(plugin: &str, hook: &str) -> HookRequest {
+        HookRequest {
+            plugin: plugin.into(),
+            hook: hook.into(),
+            args: Vec::new(),
+            payload: b"{}".to_vec(),
+            pane: None,
+            verified: false,
+        }
+    }
+
+    #[test]
+    fn hooks_fail_open_on_every_refusal() {
+        let hooked = "[[hook]]\nname = \"claude\"\ntimeout_s = 1\n";
+        let (mut h, _rx) = host(HostMode::Headless, Arc::default());
+        h.add_entry(entry(manifest("dev.example.a", "\"daemon\"", &[], hooked)));
+        h.check_availability();
+        for c in [
+            call("dev.example.nope", "claude"),
+            call("dev.example.a", "codex"),
+        ] {
+            let (r, got) = reply_slot();
+            h.hook(c, r);
+            assert_eq!(*lock(&got), Some(None));
+        }
+        let mut big = call("dev.example.a", "claude");
+        big.payload = vec![0; (1 << 20) + 1];
+        let (r, got) = reply_slot();
+        h.hook(big, r);
+        assert_eq!(*lock(&got), Some(None));
+        // In the GUI there are no hooks at all.
+        let (mut g, _rx) = host(HostMode::Gui, Arc::default());
+        g.add_entry(entry(manifest(
+            "dev.example.a",
+            "\"gui\", \"daemon\"",
+            &[],
+            hooked,
+        )));
+        g.check_availability();
+        let (r, got) = reply_slot();
+        g.hook(call("dev.example.a", "claude"), r);
+        assert_eq!(*lock(&got), Some(None));
+    }
+
+    #[test]
+    fn hooks_wait_for_their_timeout_then_answer_no_decision() {
+        let hooked = "[[hook]]\nname = \"claude\"\ntimeout_s = 1\n";
+        let (mut h, _rx) = host(HostMode::Headless, Arc::default());
+        h.add_entry(entry(manifest("dev.example.a", "\"daemon\"", &[], hooked)));
+        h.check_availability();
+        let sh = instance(&mut h, "dev.example.a");
+        let mut waiting = Vec::new();
+        for _ in 0..MAX_PENDING_HOOKS {
+            let (r, got) = reply_slot();
+            h.hook(call("dev.example.a", "claude"), r);
+            assert_eq!(*lock(&got), None, "pending");
+            waiting.push(got);
+        }
+        // The 17th waiting call is refused at once.
+        let (r, got) = reply_slot();
+        h.hook(call("dev.example.a", "claude"), r);
+        assert_eq!(*lock(&got), Some(None));
+        assert_eq!(lock(&sh.ext.hooks).len(), MAX_PENDING_HOOKS);
+        // The declared timeout (1 s) ends them all with no decision.
+        h.remote_tick(Instant::now() + Duration::from_millis(1100));
+        assert!(lock(&sh.ext.hooks).is_empty());
+        for g in waiting {
+            assert_eq!(*lock(&g), Some(None));
+        }
+    }
+
+    fn open(chan: u64, plugin: &str, name: &str, read_only: bool) -> ChannelOpen {
+        ChannelOpen {
+            chan,
+            client: 4,
+            read_only,
+            plugin: plugin.into(),
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn channels_open_only_when_served_and_respect_read_only_rules() {
+        let served = "[[channel]]\nname = \"agents\"\nreadonly = \"observe\"\n\
+                      [[channel]]\nname = \"admin\"\n";
+        let (mut h, _rx) = host(HostMode::Headless, Arc::default());
+        h.add_entry(entry(manifest("dev.example.a", "\"daemon\"", &[], served)));
+        h.check_availability();
+        let sh = instance(&mut h, "dev.example.a");
+        let refused = |h: &HostLoop, chan: u64| {
+            h.env.remote.take().iter().any(|r| {
+                matches!(r, RemoteRequest::ChannelClosed { chan: c, reason: ChannelEnd::Refused } if *c == chan)
+            })
+        };
+        h.channel_opened(open(1, "dev.example.a", "nope", false));
+        assert!(refused(&h, 1), "undeclared name");
+        h.channel_opened(open(2, "dev.example.a", "admin", true));
+        assert!(refused(&h, 2), "read-only on a channel that is not observe");
+        h.channel_opened(open(3, "dev.example.other", "agents", false));
+        assert!(refused(&h, 3), "no such plugin");
+        h.channel_opened(open(4, "dev.example.a", "agents", true));
+        assert!(!refused(&h, 4), "read-only may observe");
+        assert!(lock(&sh.ext.channels).get(&4).is_some_and(|c| c.read_only));
+        // The same channel id twice: refused.
+        h.channel_opened(open(4, "dev.example.a", "agents", false));
+        assert!(refused(&h, 4));
+        // A read-only client's message never reaches the plugin.
+        lock(&sh.ext.channels).get_mut(&4).unwrap().open = true;
+        h.channel_data(4, b"x".to_vec());
+        assert!(h.slots[h.slot_idx("dev.example.a").unwrap()]
+            .pending
+            .is_empty());
+    }
+
+    #[test]
+    fn bus_events_reach_matching_subscriptions_only() {
+        let (mut h, _rx) = host(HostMode::Headless, Arc::default());
+        h.add_entry(entry(manifest(
+            "dev.example.a",
+            "\"daemon\"",
+            &["events.read:command.*"],
+            "",
+        )));
+        h.add_entry(entry(manifest("dev.example.b", "\"daemon\"", &[], "")));
+        h.check_availability();
+        let a = instance(&mut h, "dev.example.a");
+        let b = instance(&mut h, "dev.example.b");
+        *lock(&a.ext.bus_patterns) = vec!["command.*".into()];
+        let ev = |t: &str, n: usize| BusEvent {
+            id: "01J00000000000000000000000".into(),
+            event_type: t.into(),
+            time_ms: 1,
+            origin: "daemon".into(),
+            envelope_json: "x".repeat(n),
+        };
+        h.bus(vec![
+            ev("command.finished", 10),
+            ev("session.created", 10),
+            ev("command.finished", MAX_ENVELOPE + 1),
+        ]);
+        let batch = lock(&a.ext.bus).take_batch().unwrap();
+        assert_eq!(batch.events.len(), 1);
+        assert_eq!(batch.events[0].event_type, "command.finished");
+        assert!(lock(&b.ext.bus).take_batch().is_none());
+    }
+
+    #[test]
+    fn the_capability_summary_goes_to_holders_of_the_capability_only() {
+        let (mut h, _rx) = host(HostMode::Headless, Arc::default());
+        h.add_entry(entry(manifest(
+            "dev.example.audit",
+            "\"daemon\"",
+            &["plugins.capability-log"],
+            "",
+        )));
+        h.add_entry(entry(manifest("dev.example.nosy", "\"daemon\"", &[], "")));
+        h.check_availability();
+        let audit = instance(&mut h, "dev.example.audit");
+        let nosy = instance(&mut h, "dev.example.nosy");
+        *lock(&audit.ext.t2) = crate::remote::T2Sub {
+            kinds: rr::Kinds2::CAPABILITY_USE,
+            panes: None,
+        };
+        // Forged into the state: the summary still checks the grant.
+        *lock(&nosy.ext.t2) = crate::remote::T2Sub {
+            kinds: rr::Kinds2::CAPABILITY_USE,
+            panes: None,
+        };
+        h.env.tally.used("dev.example.x", "scrollback.read");
+        h.remote_tick(Instant::now());
+        assert!(lock(&audit.ext.t2_events).is_empty(), "not before 10 s");
+        h.remote_tick(Instant::now() + SUMMARY_INTERVAL + Duration::from_millis(10));
+        let got = lock(&audit.ext.t2_events).take_batch().unwrap();
+        assert!(matches!(
+            got.events.as_slice(),
+            [rr::TerminalEvent::CapabilitySummary(l)] if l[0].plugin == "dev.example.x"
+        ));
+        assert!(lock(&nosy.ext.t2_events).is_empty());
+    }
+
+    #[test]
+    fn command_started_honours_the_pane_filter_and_clips() {
+        let (mut h, _rx) = host(HostMode::Headless, Arc::default());
+        h.add_entry(entry(manifest(
+            "dev.example.a",
+            "\"daemon\"",
+            &["terminal.commands"],
+            "",
+        )));
+        h.check_availability();
+        let a = instance(&mut h, "dev.example.a");
+        *lock(&a.ext.t2) = crate::remote::T2Sub {
+            kinds: rr::Kinds2::COMMAND_STARTED,
+            panes: Some(vec![7]),
+        };
+        let start = |pane: u64| CommandStart {
+            window: WindowId(1),
+            tab: TabId(2),
+            pane: PaneId(pane),
+            command_line: Some("x".repeat(10_000)),
+            cwd: Some("/tmp".into()),
+            started_at: std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1),
+        };
+        h.command_started(start(8));
+        assert!(lock(&a.ext.t2_events).is_empty());
+        h.command_started(start(7));
+        let got = lock(&a.ext.t2_events).take_batch().unwrap();
+        match got.events.as_slice() {
+            [rr::TerminalEvent::CommandStarted(c)] => {
+                assert_eq!(c.command_line.as_ref().unwrap().len(), MAX_COMMAND_LINE);
+                assert_eq!(c.started, 1000);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn recording_switched_on_by_plugins_with_offsets_resizes_and_no_op_repeats() {
+        let panes = Arc::new(Panes::default());
+        let (mut h, _rx) = host(HostMode::Headless, panes.clone());
+        h.add_entry(entry(manifest(
+            "dev.example.a",
+            "\"daemon\"",
+            &["terminal.record"],
+            "",
+        )));
+        h.add_entry(entry(manifest(
+            "dev.example.b",
+            "\"daemon\"",
+            &["terminal.record"],
+            "",
+        )));
+        h.check_availability();
+        let a = instance(&mut h, "dev.example.a");
+        *lock(&a.subscription) = crate::env::Subscription {
+            kinds: bit(Kinds::RECORDING),
+            panes: None,
+        };
+        *lock(&a.ext.t2) = crate::remote::T2Sub {
+            kinds: rr::Kinds2::RECORDING_RESIZED,
+            panes: None,
+        };
+        assert!(
+            h.set_recording("dev.example.a", 99, true).is_err(),
+            "unknown pane"
+        );
+        h.set_recording("dev.example.a", 7, true).unwrap();
+        h.set_recording("dev.example.a", 7, true).unwrap();
+        h.set_recording("dev.example.b", 7, true).unwrap();
+        assert_eq!(*lock(&panes.calls), vec![true], "recording started once");
+        let changed: Vec<_> = lock(&a.events).take_batch().unwrap().events;
+        assert_eq!(changed.len(), 1, "one recording-changed: {changed:?}");
+        assert!(matches!(
+            changed[0],
+            ev::Event::RecordingChanged((7, 24, 80, true))
+        ));
+        let sink = lock(&panes.sink).clone().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        sink.bytes(PaneId(7), 0, &vec![b'x'; MAX_RECORDED_CHUNK + 1]);
+        sink.resized(PaneId(7), 30, 100);
+        let rec = lock(&a.events).take_batch().unwrap().events;
+        assert_eq!(rec.len(), 2, "split at 64 KiB");
+        match &rec[0] {
+            ev::Event::Recorded(r) => {
+                assert!(r.offset_ms >= 20, "ms since the start: {}", r.offset_ms);
+                assert_eq!(r.data.len(), MAX_RECORDED_CHUNK);
+            }
+            other => panic!("{other:?}"),
+        }
+        let t2 = lock(&a.ext.t2_events).take_batch().unwrap().events;
+        assert!(matches!(
+            t2.as_slice(),
+            [rr::TerminalEvent::RecordingResized(r)]
+                if r.rows == 30 && r.cols == 100 && r.offset_ms >= 20
+        ));
+        // Off by one plugin keeps it on for the other; off by the last
+        // stops it.
+        h.set_recording("dev.example.a", 7, false).unwrap();
+        assert_eq!(*lock(&panes.calls), vec![true]);
+        h.set_recording("dev.example.b", 7, false).unwrap();
+        assert_eq!(*lock(&panes.calls), vec![true, false]);
+        let changed = lock(&a.events).take_batch().unwrap().events;
+        assert!(matches!(
+            changed[0],
+            ev::Event::RecordingChanged((7, 24, 80, false))
+        ));
+        // Off again: nothing.
+        h.set_recording("dev.example.b", 7, false).unwrap();
+        assert!(lock(&a.events).take_batch().is_none());
+    }
+
+    #[test]
+    fn notification_kinds_route_to_their_plugin_or_fail() {
+        let kinds = "[[channel_kind]]\nid = \"ntfy\"\ntitle = \"ntfy\"\n";
+        let (mut h, _rx) = host(HostMode::Headless, Arc::default());
+        h.add_entry(entry(manifest("dev.example.n", "\"daemon\"", &[], kinds)));
+        h.check_availability();
+        h.publish_manifests();
+        assert_eq!(
+            h.remote.published.kinds(),
+            vec![("ntfy".to_owned(), "dev.example.n".to_owned())]
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        h.notify(
+            "slack",
+            Call::NotifyValidate {
+                kind: "slack".into(),
+                options: "{}".into(),
+                reply: Reply::new(tx),
+            },
+        );
+        assert!(rx.try_recv().unwrap().is_err());
+    }
+}

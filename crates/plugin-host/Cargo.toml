@@ -71,6 +71,9 @@ windows-sys = { workspace = true, features = [
 # The Windows service tests run the test service from their own executable
 # (Windows CI builds no workspace binaries before testing).
 hermitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc", features = ["test-service"] }
+# The API 1.1 compatibility tests compile the committed components in the
+# test process (as the test kit does); release builds keep no compiler.
+wasmtime = { version = "=48.0.8", default-features = false, features = ["runtime", "component-model", "std", "cranelift"] }
 
 [lints]
 workspace = true
