@@ -9,6 +9,7 @@
 //! the limits of 13.2, and takes its clock and time zone from the caller.
 
 use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -404,6 +405,7 @@ impl Rule {
         self.any.iter().chain(&self.all).chain(&self.none).flatten()
     }
 
+    #[cfg(test)]
     fn when_holds(&self, c: &Ctx<'_>) -> bool {
         let set = |s: &Vec<Cond>| s.iter().all(|x| x.holds(c));
         (self.any.is_empty() || self.any.iter().any(set))
@@ -426,7 +428,48 @@ enum Scope {
 /// per-pane cooldowns (13.3).
 #[derive(Clone, Debug, Default)]
 pub struct Cooldowns {
-    last: HashMap<(String, Scope), u64>,
+    last: HashMap<(Arc<str>, Scope), u64, BuildHasherDefault<KeyHasher>>,
+}
+
+/// A fast hasher for the cooldown keys (FxHash's multiply-rotate): their
+/// parts are rule and trigger names from the configuration and the
+/// daemon's own pane, session and host ids, and the table holds at most
+/// [`MAX_COOLDOWN_ENTRIES`], so a slow keyed hash buys nothing there.
+#[derive(Clone, Copy, Debug, Default)]
+struct KeyHasher(u64);
+
+impl std::hash::Hasher for KeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let (words, rest) = bytes.as_chunks::<8>();
+        for w in words {
+            self.add(u64::from_le_bytes(*w));
+        }
+        for &b in rest {
+            self.add(u64::from(b));
+        }
+    }
+
+    fn write_u8(&mut self, i: u8) {
+        self.add(u64::from(i));
+    }
+
+    fn write_u64(&mut self, i: u64) {
+        self.add(i);
+    }
+
+    fn write_usize(&mut self, i: usize) {
+        self.add(i as u64);
+    }
+}
+
+impl KeyHasher {
+    fn add(&mut self, w: u64) {
+        self.0 = (self.0.rotate_left(5) ^ w).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
 }
 
 impl Cooldowns {
@@ -437,21 +480,31 @@ impl Cooldowns {
         if cooldown == 0 {
             return true;
         }
-        let key = (name.to_string(), scope);
-        match self.last.get(&key) {
-            Some(&t) if now < t => {
-                self.last.insert(key, now);
-                false
-            }
-            Some(&t) if now - t < cooldown => false,
-            _ => {
-                if self.last.len() >= MAX_COOLDOWN_ENTRIES && !self.last.contains_key(&key) {
-                    self.prune(now);
-                }
-                self.last.insert(key, now);
-                true
-            }
+        self.allow_key(&Arc::from(name), &scope, cooldown, now)
+    }
+
+    /// [`Cooldowns::allow`] for a rule's shared name.
+    fn allow_key(&mut self, name: &Arc<str>, scope: &Scope, cooldown: u64, now: u64) -> bool {
+        if cooldown == 0 {
+            return true;
         }
+        let key = (Arc::clone(name), scope.clone());
+        if let Some(t) = self.last.get_mut(&key) {
+            return if now < *t {
+                *t = now;
+                false
+            } else if now - *t < cooldown {
+                false
+            } else {
+                *t = now;
+                true
+            };
+        }
+        if self.last.len() >= MAX_COOLDOWN_ENTRIES {
+            self.prune(now);
+        }
+        self.last.insert(key, now);
+        true
     }
 
     fn prune(&mut self, now: u64) {
@@ -513,6 +566,167 @@ pub struct RuleSet {
     triggers: TriggerSet,
     zone: Option<Arc<Zone>>,
     rejected: usize,
+    /// The rules compiled for [`RuleSet::evaluate`] (built by
+    /// [`RuleSet::load`]).
+    index: Index,
+}
+
+/// The rules as [`RuleSet::evaluate`] runs them (spec 22: one event
+/// against 256 rules in 50 µs): every distinct condition and every
+/// distinct `when` (`any`, `all`, `none` together) once, since their
+/// results are the same for every rule of one evaluation and are computed
+/// at most once per event; the rules each built-in event type can match;
+/// the channels by index; the names shared with the cooldowns.
+#[derive(Clone, Debug, Default)]
+struct Index {
+    /// The distinct conditions of all rules.
+    conds: Vec<Cond>,
+    /// The distinct `when`s of all rules, over `conds`.
+    whens: Vec<When>,
+    rules: Vec<Compiled>,
+    /// Built-in event types to the rules their patterns match, in order.
+    by_type: HashMap<String, Vec<u32>>,
+}
+
+/// A rule's `when`, as sets of condition indices.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct When {
+    any: Vec<Box<[u32]>>,
+    all: Vec<Box<[u32]>>,
+    none: Vec<Box<[u32]>>,
+}
+
+/// One rule, compiled.
+#[derive(Clone, Debug)]
+struct Compiled {
+    name: Arc<str>,
+    when: u32,
+    needs_local: bool,
+    /// Indices into the channels; unknown names are left out (evaluation
+    /// skips them).
+    channels: Vec<u32>,
+}
+
+fn index_u32(i: usize) -> u32 {
+    u32::try_from(i).unwrap_or(u32::MAX)
+}
+
+/// The index of `x` in `v`, added when absent.
+fn intern<T: PartialEq + Clone>(v: &mut Vec<T>, x: &T) -> u32 {
+    let i = v.iter().position(|y| y == x).unwrap_or_else(|| {
+        v.push(x.clone());
+        v.len() - 1
+    });
+    index_u32(i)
+}
+
+impl Index {
+    fn build(rules: &[Rule], channels: &[ChannelSpec]) -> Self {
+        let mut conds: Vec<Cond> = Vec::new();
+        let mut whens: Vec<When> = Vec::new();
+        let mut groups = |g: &[Vec<Cond>]| -> Vec<Box<[u32]>> {
+            g.iter()
+                .map(|set| set.iter().map(|c| intern(&mut conds, c)).collect())
+                .collect()
+        };
+        let compiled = rules
+            .iter()
+            .map(|r| {
+                let w = When {
+                    any: groups(&r.any),
+                    all: groups(&r.all),
+                    none: groups(&r.none),
+                };
+                Compiled {
+                    name: Arc::from(r.name.as_str()),
+                    when: intern(&mut whens, &w),
+                    needs_local: r.conditions().any(Cond::needs_local_time),
+                    channels: r
+                        .channels
+                        .iter()
+                        .filter_map(|c| channels.iter().position(|x| &x.name == c))
+                        .map(index_u32)
+                        .collect(),
+                }
+            })
+            .collect();
+        let by_type = EventKind::BUILTIN
+            .iter()
+            .map(|k| {
+                let ty = k.as_type();
+                let ix = matching(rules, &ty);
+                (ty, ix)
+            })
+            .collect();
+        Self {
+            conds,
+            whens,
+            rules: compiled,
+            by_type,
+        }
+    }
+}
+
+/// The rules whose patterns match event type `ty`, in order.
+fn matching(rules: &[Rule], ty: &str) -> Vec<u32> {
+    rules
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.events.iter().any(|p| p.matches(ty)))
+        .map(|(i, _)| index_u32(i))
+        .collect()
+}
+
+/// One evaluation's results of conditions and `when`s (0 unknown, 1
+/// false, 2 true).
+struct Memo<'a> {
+    ix: &'a Index,
+    conds: Vec<u8>,
+    whens: Vec<u8>,
+}
+
+impl<'a> Memo<'a> {
+    fn new(ix: &'a Index) -> Self {
+        Self {
+            ix,
+            conds: vec![0; ix.conds.len()],
+            whens: vec![0; ix.whens.len()],
+        }
+    }
+
+    fn cond(&mut self, i: u32, c: &Ctx<'_>) -> bool {
+        let i = i as usize;
+        match self.conds[i] {
+            1 => false,
+            2 => true,
+            _ => {
+                let v = self.ix.conds[i].holds(c);
+                self.conds[i] = 1 + u8::from(v);
+                v
+            }
+        }
+    }
+
+    fn set(&mut self, s: &[u32], c: &Ctx<'_>) -> bool {
+        s.iter().all(|&i| self.cond(i, c))
+    }
+
+    /// Whether rule `r`'s `when` holds (13.1).
+    fn when_holds(&mut self, r: &Compiled, c: &Ctx<'_>) -> bool {
+        let i = r.when as usize;
+        match self.whens[i] {
+            1 => false,
+            2 => true,
+            _ => {
+                let w = &self.ix.whens[i];
+                let v = (w.any.is_empty() || w.any.iter().any(|s| self.set(s, c)))
+                    && w.all.iter().all(|s| self.set(s, c))
+                    && !w.none.iter().any(|s| self.set(s, c));
+                self.whens[i] = 1 + u8::from(v);
+                v
+            }
+        }
+    }
 }
 
 type TomlTable = toml::Table;
@@ -1034,6 +1248,7 @@ impl RuleSet {
             }
         }
         let (triggers, trejected) = TriggerSet::parse(t, &mut d);
+        let index = Index::build(&rules, &channels);
         (
             Self {
                 rules,
@@ -1041,6 +1256,7 @@ impl RuleSet {
                 triggers,
                 zone: None,
                 rejected: rejected + trejected,
+                index,
             },
             d.finish(),
         )
@@ -1089,6 +1305,81 @@ impl RuleSet {
     /// `stop = true`.
     #[must_use]
     pub fn evaluate(
+        &self,
+        e: &Event,
+        f: &Facts,
+        now: SystemTime,
+        cd: &mut Cooldowns,
+    ) -> Vec<Delivery> {
+        let ty = e.kind.as_type();
+        let now_ms = ms(now);
+        let utc_s = (now_ms / 1000) as i64;
+        let mut local: Option<i64> = None;
+        let mut out: Vec<Delivery> = Vec::new();
+        let ix = &self.index;
+        let mut memo = Memo::new(ix);
+        // The channels delivered to (an event goes to each once).
+        let mut sent = vec![false; self.channels.len()];
+        let scope = match (&e.kind, &e.pane, &e.session) {
+            (EventKind::HostUnreachable | EventKind::HostRecovered, _, _) => {
+                Scope::Host(e.host.id.clone())
+            }
+            (_, Some(p), _) => Scope::Pane(p.id),
+            (_, None, Some(s)) => Scope::Session(s.id),
+            _ => Scope::Host(e.host.id.clone()),
+        };
+        let other: Vec<u32>;
+        let candidates: &[u32] = if let Some(v) = ix.by_type.get(&ty) {
+            v
+        } else {
+            other = matching(&self.rules, &ty);
+            &other
+        };
+        for &i in candidates {
+            let i = i as usize;
+            let (r, c) = (&self.rules[i], &ix.rules[i]);
+            if local.is_none() && c.needs_local {
+                let z = self.zone.clone().unwrap_or_else(Zone::local_shared);
+                local = Some(utc_s + i64::from(z.offset_at(utc_s)));
+            }
+            let ctx = Ctx {
+                e,
+                f,
+                utc_s,
+                local_s: local.unwrap_or(utc_s),
+            };
+            if !memo.when_holds(c, &ctx) {
+                continue;
+            }
+            if cd.allow_key(&c.name, &scope, r.cooldown_ms, now_ms) {
+                for &ch in &c.channels {
+                    let ch = ch as usize;
+                    if std::mem::replace(&mut sent[ch], true) {
+                        continue;
+                    }
+                    let spec = &self.channels[ch];
+                    out.push(Delivery {
+                        event: e.clone(),
+                        channel: spec.name.clone(),
+                        kind: spec.kind.clone(),
+                        rule: r.name.clone(),
+                        template: spec.template,
+                        include_command: r.include_command,
+                        attempt: 0,
+                    });
+                }
+            }
+            if r.stop {
+                break;
+            }
+        }
+        out
+    }
+
+    /// The evaluation before [`Index`] (each rule in turn, every condition
+    /// evaluated where it appears): the oracle of the equivalence test.
+    #[cfg(test)]
+    fn evaluate_reference(
         &self,
         e: &Event,
         f: &Facts,
@@ -1149,5 +1440,232 @@ impl RuleSet {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod equivalence {
+    //! The indexed evaluation equals the reference one (each rule in turn,
+    //! every condition evaluated where it appears) on random rule sets,
+    //! events, facts, times and cooldown histories.
+
+    use super::*;
+    use crate::event::{HostRef, Origin, PaneRef, SessionRef};
+
+    /// xorshift64*: reproducible without a dependency.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+        fn pick<'a>(&mut self, v: &[&'a str]) -> &'a str {
+            v[self.below(v.len())]
+        }
+        fn coin(&mut self) -> bool {
+            self.next() & 1 == 1
+        }
+    }
+
+    const PATTERNS: &[&str] = &[
+        "*",
+        "command.finished",
+        "command.*",
+        "session.*",
+        "session.exited",
+        "pane.exited",
+        "host.*",
+        "host.unreachable",
+        "bell",
+        "osc.notify",
+        "plugin:*",
+        "plugin:io.example.agents/*",
+        "client.*",
+        "output.matched",
+    ];
+    const GLOBS: &[&str] = &["*", "pro*", "deploy*", "*a*", "?e*", "eu", "x", "*-api", "daemon"];
+
+    fn cond(r: &mut Rng) -> String {
+        let b = |r: &mut Rng| if r.coin() { "true" } else { "false" };
+        match r.below(15) {
+            0 => format!("{{ session_focused = {} }}", b(r)),
+            1 => format!("{{ pane_visible = {} }}", b(r)),
+            2 => format!("{{ client_attached = {} }}", b(r)),
+            3 => format!("{{ app_running = {} }}", b(r)),
+            4 => format!("{{ parked = {} }}", b(r)),
+            5 => format!("{{ idle_minutes_gte = {} }}", r.below(30)),
+            6 => format!("{{ host_tag = \"{}\" }}", r.pick(GLOBS)),
+            7 => format!("{{ host_label = \"{}\" }}", r.pick(GLOBS)),
+            8 => format!("{{ session_name = \"{}\" }}", r.pick(GLOBS)),
+            9 => format!("{{ origin = \"{}\" }}", r.pick(GLOBS)),
+            10 => {
+                let h = |r: &mut Rng| format!("{:02}:{:02}", r.below(24), r.below(2) * 30);
+                let tz = if r.coin() { ", tz = \"utc\"" } else { "" };
+                format!(
+                    "{{ time_window = {{ from = \"{}\", to = \"{}\"{tz} }} }}",
+                    h(r),
+                    h(r)
+                )
+            }
+            11 => format!("{{ exit_code_eq = {} }}", r.below(4)),
+            12 => format!("{{ exit_code_ne = {} }}", r.below(4)),
+            13 => format!("{{ duration_gte = \"{}s\" }}", r.below(1000)),
+            _ => format!("{{ exit_code_in = [{}, {}] }}", r.below(4), r.below(4)),
+        }
+    }
+
+    fn conds(r: &mut Rng, n: usize) -> String {
+        (0..n).map(|_| cond(r)).collect::<Vec<_>>().join(", ")
+    }
+
+    fn rule_set(r: &mut Rng) -> RuleSet {
+        let mut t = String::new();
+        t.push_str(if r.coin() {
+            "default_rules = false\n"
+        } else {
+            "default_rules = true\n"
+        });
+        let channels = 1 + r.below(8);
+        for i in 0..channels {
+            t.push_str(&format!("[[channel]]\nname = \"c{i}\"\nkind = \"test\"\n"));
+        }
+        for i in 0..r.below(40) {
+            let events: Vec<String> = (0..1 + r.below(3))
+                .map(|_| format!("\"{}\"", r.pick(PATTERNS)))
+                .collect();
+            t.push_str(&format!("[[rule]]\nname = \"r{i}\"\nevents = [{}]\n", events.join(", ")));
+            for key in ["any", "all", "none"] {
+                if r.below(3) == 0 {
+                    let sets: Vec<String> = (0..1 + r.below(2))
+                        .map(|_| {
+                            if r.coin() {
+                                cond(r)
+                            } else {
+                                // A set of several conditions (all must hold).
+                                {
+                                let n = 1 + r.below(2);
+                                format!("[{}]", conds(r, n))
+                            }
+                            }
+                        })
+                        .collect();
+                    t.push_str(&format!("when.{key} = [{}]\n", sets.join(", ")));
+                }
+            }
+            // Unknown channel names are kept (and skipped) too.
+            let chans: Vec<String> = (0..1 + r.below(3))
+                .map(|_| format!("\"c{}\"", r.below(channels + 2)))
+                .collect();
+            t.push_str(&format!("channels = [{}]\n", chans.join(", ")));
+            if r.coin() {
+                t.push_str(&format!("cooldown = \"{}s\"\n", r.below(120)));
+            }
+            if r.below(6) == 0 {
+                t.push_str("stop = true\n");
+            }
+            if r.below(4) == 0 {
+                t.push_str("include_command = true\n");
+            }
+        }
+        let table: toml::Table = t.parse().unwrap_or_else(|e| panic!("{e}\n{t}"));
+        let (mut rs, _) = RuleSet::load(&table);
+        rs.set_zone(Arc::new(
+            Zone::from_posix("CET-1CEST,M3.5.0,M10.5.0/3").expect("zone"),
+        ));
+        rs
+    }
+
+    fn event(r: &mut Rng, time_ms: u64) -> Event {
+        let kind = match r.below(EventKind::BUILTIN.len() + 2) {
+            n if n < EventKind::BUILTIN.len() => EventKind::BUILTIN[n].clone(),
+            n if n == EventKind::BUILTIN.len() => EventKind::Plugin {
+                id: "io.example.agents".into(),
+                name: "waiting".into(),
+            },
+            _ => EventKind::Plugin {
+                id: "org.other".into(),
+                name: "x".into(),
+            },
+        };
+        let origin = match r.below(3) {
+            0 => Origin::Daemon,
+            1 => Origin::Client,
+            _ => Origin::Plugin("io.example.agents".into()),
+        };
+        let mut e = Event::new(
+            kind,
+            origin,
+            HostRef {
+                id: format!("host{}", r.below(2)),
+                label: r.pick(&["prod1", "dev", "eu"]).into(),
+                tags: (0..r.below(3))
+                    .map(|_| r.pick(&["prod", "eu", "x"]).to_string())
+                    .collect(),
+            },
+            time_ms,
+        );
+        if r.coin() {
+            e.session = Some(SessionRef {
+                id: r.below(3) as u64,
+                name: r.pick(&["deploy-api", "work", "x"]).into(),
+            });
+        }
+        if r.coin() {
+            e.pane = Some(PaneRef {
+                id: r.below(3) as u64,
+                title: "t".into(),
+                cwd: None,
+                parked: r.coin(),
+            });
+        }
+        if r.coin() {
+            e.data.insert("exit_code".into(), (r.below(4) as i64).into());
+        }
+        if r.coin() {
+            e.data
+                .insert("duration_ms".into(), (r.below(2_000_000) as u64).into());
+        }
+        if r.below(4) == 0 {
+            e.data.insert("parked".into(), true.into());
+        }
+        e
+    }
+
+    fn facts(r: &mut Rng) -> Facts {
+        Facts {
+            session_focused: r.coin(),
+            pane_visible: r.coin(),
+            client_attached: r.coin(),
+            app_running: r.coin(),
+            idle_minutes: r.coin().then(|| r.below(30) as u32),
+        }
+    }
+
+    #[test]
+    fn the_indexed_evaluation_equals_the_reference_on_random_rule_sets() {
+        let mut r = Rng(0x9E37_79B9_7F4A_7C15);
+        let mut delivered = 0;
+        for _ in 0..300 {
+            let rs = rule_set(&mut r);
+            let (mut a, mut b) = (Cooldowns::default(), Cooldowns::default());
+            let mut time_ms = 1_794_837_787_412 + r.below(86_400_000) as u64;
+            for _ in 0..40 {
+                time_ms += r.below(90_000) as u64;
+                let e = event(&mut r, time_ms);
+                let f = facts(&mut r);
+                let now = SystemTime::UNIX_EPOCH + Duration::from_millis(time_ms);
+                let new = rs.evaluate(&e, &f, now, &mut a);
+                let old = rs.evaluate_reference(&e, &f, now, &mut b);
+                assert_eq!(new, old, "{e:?} {f:?}");
+                assert_eq!(a.last, b.last, "cooldowns");
+                delivered += new.len();
+            }
+        }
+        assert!(delivered > 1000, "the sets deliver: {delivered}");
     }
 }
