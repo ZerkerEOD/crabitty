@@ -1092,6 +1092,27 @@ impl Actor {
         }
     }
 
+    /// The current preview lines of every parked pane of session `sid`,
+    /// to one client whose tray just expanded.
+    pub(super) fn tray_previews_for(&self, sid: SessionId, conn: ConnId) {
+        let rows = usize::from(hermitty_core::park::PREVIEW_ROWS_RANGE.1);
+        let Some(s) = self.sessions.get(&sid) else {
+            return;
+        };
+        for card in s.layout.tray() {
+            let p = wire_pane(card.pane());
+            let Some(h) = self.h.panes().get(p) else {
+                continue;
+            };
+            let lines = {
+                let pane = h.pane();
+                let t = pane.lock();
+                hermitty_core::park::preview_lines(&t, rows)
+            };
+            self.send(conn, ControlMsg::TrayPreview { pane: p, lines });
+        }
+    }
+
     // --------------------------------------------------------- plugins
 
     pub(super) fn plugin_requests(&mut self) {

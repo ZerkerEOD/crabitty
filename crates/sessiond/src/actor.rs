@@ -1609,6 +1609,7 @@ impl Actor {
             return;
         };
         let gained = p.focused && !s.presence.focused;
+        let tray_opened = p.tray_expanded && !s.presence.tray_expanded;
         let visible_changed = s.presence.visible_panes != p.visible_panes;
         if gained {
             s.last_active = stamp;
@@ -1624,6 +1625,12 @@ impl Actor {
         }
         self.update_focus(sid);
         self.facts(sid);
+        if tray_opened {
+            // A tray expanded after the previews were last sent (to
+            // another client, or before any output): this client gets the
+            // current lines now, not only after the next output.
+            self.tray_previews_for(sid, conn);
+        }
     }
 
     fn view_mode(&mut self, conn: ConnId, v: ViewMode) {

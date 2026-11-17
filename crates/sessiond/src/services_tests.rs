@@ -452,3 +452,43 @@ fn parked_panes_send_tray_previews_while_a_tray_is_expanded() {
     );
     assert!(lines.len() <= 20);
 }
+
+/// A client whose tray expands after another client already received the
+/// previews (and with no new output since) gets them at once (I2c).
+#[test]
+fn a_late_tray_gets_the_previews_without_new_output() {
+    let td = TestDaemon::scripted().unwrap();
+    let a = td.connect();
+    let (_, p) = session(&a, "tray");
+    td.scripts().output(p, b"step 1\r\nstep 2\r\n");
+    a.send(ControlMsg::Intent {
+        id: 1,
+        rev: 0,
+        intent: hermitty_session_proto::intent::Intent::Park {
+            pane: p,
+            reason: hermitty_session_proto::intent::ParkReason::User,
+        },
+    });
+    let expanded = hermitty_session_proto::msg::Presence {
+        focused: true,
+        tray_expanded: true,
+        ..Default::default()
+    };
+    a.send(ControlMsg::Presence(expanded.clone()));
+    a.expect("A's preview", |m| matches!(m, ControlMsg::TrayPreview { .. }));
+    // B attaches later and expands its tray; nothing new was printed.
+    let b = td.connect();
+    b.send(ControlMsg::Attach {
+        target: SessionTarget::Name("tray".into()),
+        params: attach_params(80, 24),
+    });
+    b.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }));
+    b.send(ControlMsg::Presence(expanded));
+    let ControlMsg::TrayPreview { pane, lines } = b.expect("B's preview", |m| {
+        matches!(m, ControlMsg::TrayPreview { .. })
+    }) else {
+        unreachable!()
+    };
+    assert_eq!(pane, p);
+    assert!(lines.iter().any(|l| l.contains("step 2")), "{lines:?}");
+}
