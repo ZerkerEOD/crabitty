@@ -525,6 +525,27 @@ fn resume_params(
     }
 }
 
+/// Waits until the daemon has seen the dropped transport (the session
+/// counts no connected client): a resume is for a slot whose connection
+/// is gone, and the old reader notices its end of file on its own time.
+fn until_dropped(td: &TestDaemon, sid: SessionId) {
+    let t = td.connect();
+    let end = Instant::now() + T;
+    loop {
+        t.send(ControlMsg::ListSessions { dormant: false });
+        let ControlMsg::SessionList { sessions } = t.expect("SessionList", |m| {
+            matches!(m, ControlMsg::SessionList { .. })
+        }) else {
+            unreachable!()
+        };
+        if sessions.iter().any(|s| s.id == sid && s.clients == 0) {
+            return;
+        }
+        assert!(Instant::now() < end, "the drop was never seen");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn a_dropped_client_resumes_with_records_within_the_grace() {
     let td = scripted(TestOptions::default());
@@ -545,6 +566,7 @@ fn a_dropped_client_resumes_with_records_within_the_grace() {
         same_as_daemon(&td, m, p) && m.panes[&p].t.size().cols == 90
     });
     c.drop_transport();
+    until_dropped(&td, sid);
     td.scripts().output(p, b"while away\r\n");
     let mut c2 = Client::connect(&td, true, true);
     let mine = m.panes.remove(&p).unwrap();
@@ -594,6 +616,7 @@ fn a_resume_after_the_ring_overwrote_the_position_gets_a_snapshot() {
         same_as_daemon(&td, m, p) && m.panes[&p].t.size().cols == 90
     });
     c.drop_transport();
+    until_dropped(&td, sid);
     let line = format!("{}\r\n", "y".repeat(100));
     for _ in 0..2000 {
         td.scripts().output(p, line.as_bytes());
