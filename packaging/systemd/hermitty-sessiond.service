@@ -1,7 +1,10 @@
 # The session daemon as a systemd user service (docs/specs/remote-sessions.md
 # 4.2). Install it as ~/.config/systemd/user/hermitty-sessiond.service (a
-# package puts it in /usr/lib/systemd/user/), adjusting ExecStart to where the
-# session executable is, then `systemctl --user daemon-reload`. The client
+# package puts it in /usr/lib/systemd/user/), then `systemctl --user
+# daemon-reload`. ExecStart names where a default install (prefix /usr) puts
+# the session executable and where the launcher looks for it:
+# <prefix>/lib/hermitty/. A package or a manual install that puts it
+# elsewhere (beside the launcher, another prefix) edits ExecStart. The client
 # starts it on demand once it is installed; `systemctl --user enable` starts it
 # at login, `loginctl enable-linger` keeps it running after logout.
 #
@@ -14,7 +17,7 @@ Documentation=man:systemd.service(5)
 
 [Service]
 Type=exec
-ExecStart=/usr/bin/hermitty-session daemon --foreground
+ExecStart=/usr/lib/hermitty/hermitty-session daemon --foreground
 # Live upgrade (`hermitty sessiond --upgrade`, spec 4.4): the old daemon hands
 # its sessions to a new one it started and exits. With the default
 # ExitType=main systemd would then stop the unit, and with it the new daemon
