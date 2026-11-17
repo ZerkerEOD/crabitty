@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use hermitty_core::plugins::{NotifyDelivery, NotifyKinds, PluginBridge};
+use hermitty_core::plugins::{NotifyDelivery, PluginBridge};
 use hermitty_plugin_api::TrustLevel;
 use hermitty_plugin_notify_channels::KINDS;
 use hermitty_plugin_notify_channels::kinds::matrix::txn_id;
