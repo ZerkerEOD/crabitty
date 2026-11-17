@@ -1727,6 +1727,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermitty-plugin-agents-ui"
+version = "0.0.0"
+dependencies = [
+ "hermitty-config",
+ "hermitty-core",
+ "hermitty-plugin-api",
+ "hermitty-plugin-host",
+ "hermitty-plugin-package",
+ "hermitty-plugin-sdk",
+ "hermitty-plugin-testkit",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "hermitty-plugin-api"
 version = "0.0.0"
 dependencies = [

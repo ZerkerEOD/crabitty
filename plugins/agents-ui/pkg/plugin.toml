@@ -1,0 +1,75 @@
+manifest = 1
+id = "io.zerkersec.agents-ui"
+name = "Agents"
+version = "0.1.0"
+api = "1.0.0-draft.1"
+kind = "component"
+# The GUI side of io.zerkersec.agents (remote-sessions spec 17.1): it talks
+# to the daemon plugin over the `agents` channel of each attached session.
+hosts = ["gui"]
+description = "Agent sessions (Claude Code, Codex) of your session daemons: what they do, their transcripts, and their permission requests answered from here."
+publisher = "Hermitty"
+license = "Apache-2.0"
+priority = "idle"
+activation = ["onStartupFinished"]
+capabilities = ["terminal.info", "ui.status", "ui.panel", "ui.prompt", "ui.notify"]
+
+[entry]
+component = "agents-ui.wasm"
+
+[[channel]]
+name = "agents"
+plugin = "io.zerkersec.agents"
+
+[[actions]]
+name = "open"
+title = "Agents: Open"
+
+[[actions]]
+name = "prompt"
+title = "Agents: Send Prompt…"
+
+[[actions]]
+name = "start-claude"
+title = "Agents: Start Claude Code Here"
+
+[[actions]]
+name = "start-codex"
+title = "Agents: Start Codex Here"
+
+[[actions]]
+name = "install-claude"
+title = "Agents: Install Hooks (Claude Code)"
+
+[[actions]]
+name = "install-codex"
+title = "Agents: Install Hooks (Codex)"
+
+[[actions]]
+name = "remove-claude"
+title = "Agents: Remove Hooks (Claude Code)"
+
+[[actions]]
+name = "remove-codex"
+title = "Agents: Remove Hooks (Codex)"
+
+[[actions]]
+name = "demo"
+title = "Agents: Demo"
+
+[[status]]
+id = "waiting"
+title = "Agent sessions and those waiting for you"
+side = "right"
+
+[[panels]]
+id = "sessions"
+title = "Agent Sessions"
+
+[[panels]]
+id = "transcript"
+title = "Agent Transcript"
+
+[[panels]]
+id = "install"
+title = "Agent Hooks"
