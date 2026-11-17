@@ -280,6 +280,25 @@ fn outcome_text(o: &IntentOutcome) -> Option<String> {
     }
 }
 
+/// A parked pane's preview from the daemon's `TrayPreview` lines
+/// (untrusted): the last `rows` non-blank lines, without control
+/// characters, each cut as the local tray cuts its own.
+pub(super) fn preview_of(lines: &[String], rows: usize) -> Vec<String> {
+    let clean: Vec<String> = lines
+        .iter()
+        .map(|l| {
+            l.trim_end()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(crate::park::PREVIEW_LINE_MAX_CHARS)
+                .collect::<String>()
+        })
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let skip = clean.len().saturating_sub(rows);
+    clean.into_iter().skip(skip).collect()
+}
+
 /// `colors.letterbox`, else the background mixed 8 % towards the
 /// foreground (spec 5.3).
 fn letterbox_color(c: &hermitty_config::model::Colors) -> [u8; 4] {
@@ -679,7 +698,10 @@ impl TerminalWindow {
                 true
             }
             SessionUpdate::TrayPreview { pane, lines } => {
+                // Drawn by the tray (`tray_wake`), at most a few lines of
+                // bounded length kept per pane.
                 if let Some(s) = self.session.as_mut() {
+                    let lines = preview_of(&lines, 32);
                     s.previews.insert(pane, lines);
                 }
                 !self.tray.is_empty()

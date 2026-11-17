@@ -771,6 +771,22 @@ impl TerminalWindow {
             self.sync_tray(now);
         }
         for task in self.tray.tasks_mut() {
+            // A session window's parked pane has no mirror to read: its
+            // preview is the daemon's (`SessionUpdate::TrayPreview`), shown
+            // as the local tray shows its own.
+            if let Some(lines) = self
+                .session
+                .as_ref()
+                .and_then(|s| s.previews.get(&task.pane))
+            {
+                let lines = super::session::preview_of(lines, rows);
+                task.preview_stale = false;
+                if lines != task.preview {
+                    task.preview = lines;
+                    redraw |= previews;
+                }
+                continue;
+            }
             let Some(st) = self.panes.get(&task.pane) else {
                 continue;
             };
