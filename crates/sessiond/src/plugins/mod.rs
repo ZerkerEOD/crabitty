@@ -103,7 +103,8 @@ pub struct DaemonPluginsOptions {
 
 impl std::fmt::Debug for DaemonPluginsOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DaemonPluginsOptions").finish_non_exhaustive()
+        f.debug_struct("DaemonPluginsOptions")
+            .finish_non_exhaustive()
     }
 }
 
@@ -268,7 +269,11 @@ impl DaemonPlugins {
 
     /// Hook pane verification (spec 16.3): the caller's parent chain
     /// reaches the named pane's shell.
-    pub fn verify(&self, pane: Option<hermitty_session_proto::ids::PaneId>, pid: Option<u32>) -> bool {
+    pub fn verify(
+        &self,
+        pane: Option<hermitty_session_proto::ids::PaneId>,
+        pid: Option<u32>,
+    ) -> bool {
         let (Some(pane), Some(pid)) = (pane, pid) else {
             return false;
         };
@@ -518,7 +523,14 @@ impl DaemonPlugins {
                 data_json,
                 time_ms,
             } => {
-                if let Some(e) = plugin_event(&self.options.host, &plugin, &id, &event_type, &data_json, time_ms) {
+                if let Some(e) = plugin_event(
+                    &self.options.host,
+                    &plugin,
+                    &id,
+                    &event_type,
+                    &data_json,
+                    time_ms,
+                ) {
                     clients.raise(e);
                 }
             }
@@ -687,7 +699,8 @@ impl PluginsPort for DaemonPlugins {
                 let Some(id) = route else { return };
                 let role = lock(&self.channels).by_id.get(&id).map(|r| r.role);
                 if role != Some(Role::ReadWrite) {
-                    self.dropped_channel_messages.fetch_add(1, Ordering::Relaxed);
+                    self.dropped_channel_messages
+                        .fetch_add(1, Ordering::Relaxed);
                     return;
                 }
                 if bytes.len() > MAX_CHANNEL_MESSAGE {
@@ -755,7 +768,11 @@ pub fn fuzz_hook_payload(data: &[u8]) {
         .split(|&x| x == 0)
         .map(|s| String::from_utf8_lossy(s).into_owned())
         .collect();
-    let plugin = if words.is_empty() { String::new() } else { words.remove(0) };
+    let plugin = if words.is_empty() {
+        String::new()
+    } else {
+        words.remove(0)
+    };
     let plugins = DaemonPlugins::new(DaemonPluginsOptions {
         factory: Arc::new(NoHost),
         config: PluginsConfig::default(),

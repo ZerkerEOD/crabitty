@@ -19,7 +19,6 @@ use crate::aot::{AotCache, AotError, AotKey};
 use crate::bindings::plugin::exports::hermitty::plugin::{
     channels_guest, events2_guest, guest, hooks_guest, links, notify_channel, terminal2_guest,
 };
-use hermitty_plugin_rpc::remote as rr;
 use crate::bindings::plugin::hermitty::plugin::{events as ev, ui};
 use crate::ctx::PluginCtx;
 use crate::env::{PluginShared, lock};
@@ -28,6 +27,7 @@ use crate::hostloop::HostMsg;
 use crate::limits::LimitHit;
 use crate::runtime::{EpochTicker, LIFECYCLE_TIMEOUT, ticks};
 use crate::seams::Compiler;
+use hermitty_plugin_rpc::remote as rr;
 
 /// Largest state handed over by `save-state`.
 pub const MAX_SAVED_STATE: usize = 1 << 20;
@@ -555,9 +555,10 @@ fn run_call(inst: &mut Instance, call: &Call) -> Result<Option<String>, Failure>
             Ok(r.err().map(|m| crate::sanitize::line(&m, 256)))
         }
         // API 1.1 calls run through `guest_ext::run_ext`.
-        Call::Hook(_) | Call::Channel(_) | Call::NotifyValidate { .. } | Call::NotifyDeliver { .. } => {
-            Ok(None)
-        }
+        Call::Hook(_)
+        | Call::Channel(_)
+        | Call::NotifyValidate { .. }
+        | Call::NotifyDeliver { .. } => Ok(None),
     }
 }
 
@@ -749,7 +750,9 @@ impl Guest for Instance {
             return Ok(None);
         };
         let timeout = self.store.data().shared.limits.call_timeout;
-        let r = self.call("validate", timeout, move |s, _| g.call_validate(s, kind, options))?;
+        let r = self.call("validate", timeout, move |s, _| {
+            g.call_validate(s, kind, options)
+        })?;
         Ok(Some(r.map_err(|m| crate::sanitize::line(&m, 1024))))
     }
 
@@ -761,7 +764,9 @@ impl Guest for Instance {
             return Ok(None);
         };
         let d = crate::guest_ext::delivery(delivery);
-        let r = self.call("deliver", NOTIFY_DEADLINE, move |s, _| g.call_deliver(s, &d))?;
+        let r = self.call("deliver", NOTIFY_DEADLINE, move |s, _| {
+            g.call_deliver(s, &d)
+        })?;
         Ok(Some(crate::guest_ext::delivered(r)))
     }
 }

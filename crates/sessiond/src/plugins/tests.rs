@@ -174,7 +174,10 @@ impl DaemonClients for Clients {
         self.sent.lock().unwrap().push((conn, m));
     }
     fn notify(&self, plugin: &str, title: &str, _: &str, _: u8) {
-        self.notified.lock().unwrap().push(format!("{plugin}: {title}"));
+        self.notified
+            .lock()
+            .unwrap()
+            .push(format!("{plugin}: {title}"));
     }
     fn open_pane(
         &self,
@@ -192,7 +195,11 @@ impl DaemonClients for Clients {
     fn log(&self, _: &str) {}
 }
 
-fn call(args: &[&str], pane: Option<u64>, pid: Option<u32>) -> (HookCall, Receiver<Option<Vec<u8>>>) {
+fn call(
+    args: &[&str],
+    pane: Option<u64>,
+    pid: Option<u32>,
+) -> (HookCall, Receiver<Option<Vec<u8>>>) {
     let (tx, rx) = sync_channel(1);
     let _ = HookReplyTx(tx.clone());
     (
@@ -256,13 +263,21 @@ fn hooks_split_the_name_verify_the_pane_and_fail_open() {
     assert_eq!(hook(&p, c), Some(Some(b"{\"decision\":1}".to_vec())));
     // The reader's flag is not trusted: not below the shell, another pane,
     // no pid, no pane.
-    for (pane, pid) in [(Some(3), Some(400)), (Some(4), Some(300)), (Some(3), None), (None, Some(300))] {
+    for (pane, pid) in [
+        (Some(3), Some(400)),
+        (Some(4), Some(300)),
+        (Some(3), None),
+        (None, Some(300)),
+    ] {
         let (c, _) = call(&["claude"], pane, pid);
         hook(&p, c);
     }
     let seen = fake.seen.lock().unwrap();
     assert_eq!(seen.hooks[0].hook, "claude");
-    assert_eq!(seen.hooks[0].args, vec!["PreToolUse".to_owned(), "x".to_owned()]);
+    assert_eq!(
+        seen.hooks[0].args,
+        vec!["PreToolUse".to_owned(), "x".to_owned()]
+    );
     assert!(seen.hooks[0].verified);
     assert_eq!(seen.hooks[0].pane, Some(hermitty_core::layout::PaneId(3)));
     assert!(seen.hooks[1..].iter().all(|h| !h.verified));
@@ -392,7 +407,10 @@ fn channels_route_by_connection_with_roles() {
     assert_eq!(
         *sent,
         vec![
-            (ConnId(2), Message::Plugin(ProtoPluginMsg::ChannelOpened { chan: 1 })),
+            (
+                ConnId(2),
+                Message::Plugin(ProtoPluginMsg::ChannelOpened { chan: 1 })
+            ),
             (
                 ConnId(2),
                 Message::Plugin(ProtoPluginMsg::ChannelData {
@@ -427,7 +445,10 @@ fn channel_refusals_and_the_per_client_limit() {
     p.serve(&clients);
     assert!(matches!(
         clients.sent.lock().unwrap().as_slice(),
-        [(ConnId(1), Message::Plugin(ProtoPluginMsg::ChannelRefused { chan: 5, .. }))]
+        [(
+            ConnId(1),
+            Message::Plugin(ProtoPluginMsg::ChannelRefused { chan: 5, .. })
+        )]
     ));
     let ok = Fake::default();
     let p = plugins(&ok);
@@ -468,21 +489,31 @@ fn prompts_go_to_a_read_write_client_or_are_denied() {
     assert_eq!(p.denied_prompts(), 1);
     assert_eq!(
         fake.seen.lock().unwrap().ui,
-        vec![("dev.example.agents".to_owned(), UiEvent::Confirmed(1, false))]
+        vec![(
+            "dev.example.agents".to_owned(),
+            UiEvent::Confirmed(1, false)
+        )]
     );
     // With one: asked; only that client's read-write answer counts.
     let clients = Clients {
         target: Some(ConnId(4)),
         ..Clients::default()
     };
-    fake.requests.lock().unwrap().extend([confirm(2), confirm(3), confirm(5)]);
+    fake.requests
+        .lock()
+        .unwrap()
+        .extend([confirm(2), confirm(3), confirm(5)]);
     p.serve(&clients);
     assert!(matches!(
         clients.sent.lock().unwrap().first(),
         Some((ConnId(4), Message::Control(ControlMsg::ConfirmRequest(c)))) if c.id == 2 && !c.always
     ));
     p.confirm_answer(ConnId(7), Role::ReadWrite, 2, ConfirmChoice::Accept);
-    assert_eq!(fake.seen.lock().unwrap().ui.len(), 1, "another client's answer is ignored");
+    assert_eq!(
+        fake.seen.lock().unwrap().ui.len(),
+        1,
+        "another client's answer is ignored"
+    );
     p.confirm_answer(ConnId(4), Role::ReadWrite, 2, ConfirmChoice::Accept);
     p.confirm_answer(ConnId(4), Role::ReadOnly, 3, ConfirmChoice::Accept);
     p.conn_closed(ConnId(4));
@@ -491,8 +522,14 @@ fn prompts_go_to_a_read_write_client_or_are_denied() {
         ui[1..],
         [
             ("dev.example.agents".to_owned(), UiEvent::Confirmed(2, true)),
-            ("dev.example.agents".to_owned(), UiEvent::Confirmed(3, false)),
-            ("dev.example.agents".to_owned(), UiEvent::Confirmed(5, false)),
+            (
+                "dev.example.agents".to_owned(),
+                UiEvent::Confirmed(3, false)
+            ),
+            (
+                "dev.example.agents".to_owned(),
+                UiEvent::Confirmed(5, false)
+            ),
         ]
     );
 }
@@ -525,7 +562,10 @@ fn ui_requests_are_cancelled_and_notices_become_deliveries() {
         fake.seen.lock().unwrap().ui,
         vec![("dev.example.agents".to_owned(), UiEvent::Cancelled(8))]
     );
-    assert_eq!(*clients.notified.lock().unwrap(), vec!["dev.example.agents: Done"]);
+    assert_eq!(
+        *clients.notified.lock().unwrap(),
+        vec!["dev.example.agents: Done"]
+    );
 }
 
 #[test]
@@ -559,7 +599,11 @@ fn emitted_events_are_plugin_events_with_untrusted_data() {
     assert_eq!(e.kind.as_type(), "plugin:dev.example.agents/waiting");
     assert_eq!(e.origin.to_string(), "plugin:dev.example.agents");
     assert_eq!(e.id, "01J00000000000000000000000");
-    assert!(e.untrusted.iter().any(|u| u.starts_with("data")), "{:?}", e.untrusted);
+    assert!(
+        e.untrusted.iter().any(|u| u.starts_with("data")),
+        "{:?}",
+        e.untrusted
+    );
     assert!(plugin_event(&e.host, "a", "x", "plugin:a/x", "[1]", 0).is_none());
 }
 
@@ -588,7 +632,12 @@ fn bus_events_start_the_host_and_session_creation_activates() {
 
 #[test]
 fn the_fuzz_body_survives_its_seeds() {
-    for seed in [&b""[..], b"\x05abc)d", b"\x00dev.example.x\0claude\0\0{\"a\":1}", &[0xff; 300]] {
+    for seed in [
+        &b""[..],
+        b"\x05abc)d",
+        b"\x00dev.example.x\0claude\0\0{\"a\":1}",
+        &[0xff; 300],
+    ] {
         fuzz_hook_payload(seed);
     }
 }

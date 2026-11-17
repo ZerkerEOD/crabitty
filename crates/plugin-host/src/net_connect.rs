@@ -41,7 +41,9 @@ fn valid_host(host: &str) -> bool {
             && label.len() <= 63
             && !label.starts_with('-')
             && !label.ends_with('-')
-            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
     })
 }
 
@@ -54,7 +56,9 @@ pub fn plan(
     resolver: &dyn Resolver,
 ) -> Result<Vec<SocketAddr>, WitError> {
     if !valid_host(host) || port == 0 {
-        return Err(WitError::Invalid("a host name or address and a port".into()));
+        return Err(WitError::Invalid(
+            "a host name or address and a port".into(),
+        ));
     }
     if !admitted {
         return Err(WitError::Denied(format!("net.connect:{host}:{port}")));
@@ -150,11 +154,17 @@ mod tests {
             [
                 ("smtp.example.com".to_owned(), vec![ip("93.184.216.34")]),
                 ("rebind.example.com".to_owned(), vec![ip("127.0.0.1")]),
-                ("split.example.com".to_owned(), vec![ip("93.184.216.34"), ip("10.0.0.5")]),
+                (
+                    "split.example.com".to_owned(),
+                    vec![ip("93.184.216.34"), ip("10.0.0.5")],
+                ),
                 ("lan.example.com".to_owned(), vec![ip("192.168.1.10")]),
                 ("ll.example.com".to_owned(), vec![ip("169.254.1.1")]),
                 ("v6.example.com".to_owned(), vec![ip("fd00::1")]),
-                ("mapped.example.com".to_owned(), vec![ip("::ffff:127.0.0.1")]),
+                (
+                    "mapped.example.com".to_owned(),
+                    vec![ip("::ffff:127.0.0.1")],
+                ),
                 ("localhost".to_owned(), vec![ip("127.0.0.1"), ip("::1")]),
             ]
             .into_iter()

@@ -128,7 +128,10 @@ fn start(component: &Path, name: &str) -> Result<Running, Failure> {
     // Keep the runtime (engine, ticker) alive with the worker.
     std::mem::forget(rt);
     loop {
-        match hrx.recv_timeout(Duration::from_secs(120)).expect("worker report") {
+        match hrx
+            .recv_timeout(Duration::from_secs(120))
+            .expect("worker report")
+        {
             HostMsg::Worker {
                 event: WorkerEvent::Activated { .. },
                 ..
@@ -159,16 +162,15 @@ fn hook(r: &Running, call_id: u64) -> Option<Vec<u8>> {
             deadline: Instant::now() + Duration::from_secs(30),
         },
     );
-    r.tx
-        .send(WorkerMsg::Call(Call::Hook(rr::HookCall {
-            call_id,
-            hook: "claude".into(),
-            args: vec!["PreToolUse".into()],
-            payload: b"{}".to_vec(),
-            pane: Some(7),
-            verified: false,
-        })))
-        .unwrap();
+    r.tx.send(WorkerMsg::Call(Call::Hook(rr::HookCall {
+        call_id,
+        hook: "claude".into(),
+        args: vec!["PreToolUse".into()],
+        payload: b"{}".to_vec(),
+        pane: Some(7),
+        verified: false,
+    })))
+    .unwrap();
     loop {
         match r.rx.recv_timeout(Duration::from_secs(30)).expect("report") {
             HostMsg::Worker {
@@ -189,7 +191,13 @@ fn hook(r: &Running, call_id: u64) -> Option<Vec<u8>> {
 #[test]
 fn every_1_0_component_still_loads_and_a_hook_gets_no_decision() {
     let fixtures = root().join("plugin-testkit/fixtures");
-    for name in ["hello", "notes", "probe", "probe-without-links", "conformance-rust"] {
+    for name in [
+        "hello",
+        "notes",
+        "probe",
+        "probe-without-links",
+        "conformance-rust",
+    ] {
         let path = fixtures.join(format!("{name}.wasm"));
         let r = start(&path, name)
             .unwrap_or_else(|f| panic!("{name} does not load on plugin-ext: {}", f.message()));

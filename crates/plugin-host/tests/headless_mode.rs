@@ -73,14 +73,15 @@ fn hook_answer(h: &mut PluginHost, plugin: &str) -> Option<Vec<u8>> {
 
 #[test]
 fn the_headless_host_has_no_first_frame_gate_and_fails_open() {
-    let dir = TempDir(std::env::temp_dir().join(format!(
-        "hermitty-headless-{}",
-        std::process::id()
-    )));
+    let dir =
+        TempDir(std::env::temp_dir().join(format!("hermitty-headless-{}", std::process::id())));
     std::fs::create_dir_all(&dir.0).unwrap();
     assert!(!hermitty_core::trace::first_frame_presented());
     // The GUI's host and runtime still wait for the first frame.
-    assert!(matches!(Runtime::new(), Err(RuntimeError::BeforeFirstFrame)));
+    assert!(matches!(
+        Runtime::new(),
+        Err(RuntimeError::BeforeFirstFrame)
+    ));
     assert_eq!(
         host(&dir, HostMode::Gui).start(start()),
         Err(BridgeError::BeforeFirstFrame)

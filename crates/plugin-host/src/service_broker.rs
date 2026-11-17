@@ -420,7 +420,11 @@ impl Broker {
                 crate::net_connect::connect(&addrs, crate::net_connect::CONNECT_TIMEOUT)
             })
             .and_then(crate::net_connect::into_file);
-        self.audit("net.connect", &target, !matches!(r, Err(WitError::Denied(_))));
+        self.audit(
+            "net.connect",
+            &target,
+            !matches!(r, Err(WitError::Denied(_))),
+        );
         r
     }
 

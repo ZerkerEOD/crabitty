@@ -91,7 +91,9 @@ fn is_lan(ip: IpAddr) -> bool {
 }
 
 fn token_ok(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.!#$%&'*+^`|~".contains(&b))
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.!#$%&'*+^`|~".contains(&b))
 }
 
 /// The request bytes of a plain exchange (`Connection: close`).
@@ -110,13 +112,19 @@ fn plain_request(req: &HelperRequest, url: &Url) -> Result<Vec<u8>, String> {
         format!("{host}:{}", url.port)
     };
     let path = if url.path.is_empty() { "/" } else { &url.path };
-    let mut out = format!("{} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n", req.method);
+    let mut out = format!(
+        "{} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n",
+        req.method
+    );
     for (k, v) in &req.headers {
         if !token_ok(k) || v.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
             return Err(format!("bad header {k:?}"));
         }
         let l = k.to_ascii_lowercase();
-        if matches!(l.as_str(), "host" | "connection" | "content-length" | "transfer-encoding") {
+        if matches!(
+            l.as_str(),
+            "host" | "connection" | "content-length" | "transfer-encoding"
+        ) {
             continue;
         }
         out.push_str(&format!("{k}: {v}\r\n"));
@@ -131,14 +139,20 @@ fn plain_request(req: &HelperRequest, url: &Url) -> Result<Vec<u8>, String> {
 }
 
 /// Parses a complete plain response (read to the end of the connection).
-fn plain_response(raw: &[u8], max_body: usize) -> Result<HelperResponse, (HelperErrorKind, String)> {
+fn plain_response(
+    raw: &[u8],
+    max_body: usize,
+) -> Result<HelperResponse, (HelperErrorKind, String)> {
     let failed = |m: &str| (HelperErrorKind::Failed, m.to_owned());
     let end = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .ok_or_else(|| failed("no response head"))?;
     if end > MAX_HEAD {
-        return Err((HelperErrorKind::TooLarge, "response head over 64 KiB".into()));
+        return Err((
+            HelperErrorKind::TooLarge,
+            "response head over 64 KiB".into(),
+        ));
     }
     let head = std::str::from_utf8(&raw[..end]).map_err(|_| failed("response head not UTF-8"))?;
     let mut lines = head.split("\r\n");
@@ -173,12 +187,20 @@ fn plain_response(raw: &[u8], max_body: usize) -> Result<HelperResponse, (Helper
     } else if let Some(n) = header("content-length") {
         let n: usize = n.parse().map_err(|_| failed("bad content length"))?;
         if n > max_body {
-            return Err((HelperErrorKind::TooLarge, "response body over the limit".into()));
+            return Err((
+                HelperErrorKind::TooLarge,
+                "response body over the limit".into(),
+            ));
         }
-        rest.get(..n).ok_or_else(|| failed("truncated body"))?.to_vec()
+        rest.get(..n)
+            .ok_or_else(|| failed("truncated body"))?
+            .to_vec()
     } else {
         if rest.len() > max_body {
-            return Err((HelperErrorKind::TooLarge, "response body over the limit".into()));
+            return Err((
+                HelperErrorKind::TooLarge,
+                "response body over the limit".into(),
+            ));
         }
         rest.to_vec()
     };
@@ -208,12 +230,17 @@ fn dechunk(mut b: &[u8], max_body: usize) -> Result<Vec<u8>, (HelperErrorKind, S
             return Ok(out);
         }
         if out.len() + size > max_body {
-            return Err((HelperErrorKind::TooLarge, "response body over the limit".into()));
+            return Err((
+                HelperErrorKind::TooLarge,
+                "response body over the limit".into(),
+            ));
         }
         let data = b.get(..size).ok_or_else(|| failed("truncated chunk"))?;
         out.extend_from_slice(data);
         b = b.get(size..).ok_or_else(|| failed("truncated chunk"))?;
-        b = b.strip_prefix(b"\r\n").ok_or_else(|| failed("bad chunk end"))?;
+        b = b
+            .strip_prefix(b"\r\n")
+            .ok_or_else(|| failed("bad chunk end"))?;
     }
 }
 
@@ -260,7 +287,9 @@ fn send_plain(
                 continue;
             }
         };
-        let left = end.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
+        let left = end
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_millis(1));
         s.set_read_timeout(Some(left)).map_err(|e| e.to_string())?;
         s.set_write_timeout(Some(left)).map_err(|e| e.to_string())?;
         s.write_all(request).map_err(|e| e.to_string())?;
@@ -324,10 +353,25 @@ mod tests {
 
     #[test]
     fn lan_addresses() {
-        for a in ["10.1.2.3", "172.16.0.1", "192.168.1.1", "169.254.0.1", "127.0.0.1", "fd00::1", "fe80::1", "::1", "::ffff:192.168.1.1"] {
+        for a in [
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.0.1",
+            "127.0.0.1",
+            "fd00::1",
+            "fe80::1",
+            "::1",
+            "::ffff:192.168.1.1",
+        ] {
             assert!(is_lan(a.parse().unwrap()), "{a}");
         }
-        for a in ["93.184.216.34", "100.64.0.1", "2606:2800:220:1::1", "::ffff:8.8.8.8"] {
+        for a in [
+            "93.184.216.34",
+            "100.64.0.1",
+            "2606:2800:220:1::1",
+            "::ffff:8.8.8.8",
+        ] {
             assert!(!is_lan(a.parse().unwrap()), "{a}");
         }
     }
@@ -339,7 +383,10 @@ mod tests {
             vec!["93.184.216.34:80".parse().unwrap()],
             true,
         ));
-        assert!(matches!(r, HelperResponse::Err(HelperErrorKind::Refused, _)), "{r:?}");
+        assert!(
+            matches!(r, HelperResponse::Err(HelperErrorKind::Refused, _)),
+            "{r:?}"
+        );
     }
 
     #[test]
@@ -365,7 +412,11 @@ mod tests {
         assert!(sent.contains("Content-Length: 2\r\n"));
         assert!(sent.ends_with("\r\n\r\nhi"));
         match r {
-            HelperResponse::Ok { status, headers, body } => {
+            HelperResponse::Ok {
+                status,
+                headers,
+                body,
+            } => {
                 assert_eq!(status, 200);
                 assert_eq!(body, b"abcde");
                 assert!(headers.iter().any(|(k, v)| k == "X-A" && v == "b"));
@@ -380,8 +431,20 @@ mod tests {
         assert!(plain_response(b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n", 100).is_err());
         assert!(plain_response(b"SSH-2.0\r\n\r\n", 100).is_err());
         assert!(plain_response(b"HTTP/1.1 2000 OK\r\n\r\n", 100).is_err());
-        assert!(plain_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nfffffffff\r\n", 100).is_err());
-        assert!(plain_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n80\r\nab", 1000).is_err());
+        assert!(
+            plain_response(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nfffffffff\r\n",
+                100
+            )
+            .is_err()
+        );
+        assert!(
+            plain_response(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n80\r\nab",
+                1000
+            )
+            .is_err()
+        );
         assert!(plain_response(b"HTTP/1.1 200 OK\r\nno colon\r\n\r\n", 100).is_err());
         let ok = plain_response(b"HTTP/1.1 204 No Content\r\n\r\n", 100).unwrap();
         assert!(matches!(ok, HelperResponse::Ok { status: 204, .. }));

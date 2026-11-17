@@ -105,14 +105,16 @@ fn kinds2(bits: u8) -> tg::Kinds2 {
 /// [`rr::TerminalEvent`] for a component.
 pub fn terminal_event(e: &rr::TerminalEvent) -> tg::TerminalEvent {
     match e {
-        rr::TerminalEvent::CommandStarted(c) => tg::TerminalEvent::CommandStarted(tg::CommandStart {
-            pane: c.pane,
-            tab: c.tab,
-            window: c.window,
-            command_line: c.command_line.clone(),
-            cwd: c.cwd.clone(),
-            started: c.started,
-        }),
+        rr::TerminalEvent::CommandStarted(c) => {
+            tg::TerminalEvent::CommandStarted(tg::CommandStart {
+                pane: c.pane,
+                tab: c.tab,
+                window: c.window,
+                command_line: c.command_line.clone(),
+                cwd: c.cwd.clone(),
+                started: c.started,
+            })
+        }
         rr::TerminalEvent::RecordingResized(x) => {
             tg::TerminalEvent::RecordingResized(tg::RecordingResize {
                 pane: x.pane,
@@ -162,7 +164,9 @@ pub fn delivery(d: &rr::Delivery) -> ng::Delivery {
 
 /// A component's `deliver` answer, bounded (receipt 256 bytes, message
 /// 1 KiB, both plain text).
-pub fn delivered(r: Result<ng::Delivered, ng::DeliveryError>) -> Result<rr::Delivered, rr::DeliveryError> {
+pub fn delivered(
+    r: Result<ng::Delivered, ng::DeliveryError>,
+) -> Result<rr::Delivered, rr::DeliveryError> {
     bound_delivered(match r {
         Ok(d) => Ok(rr::Delivered { receipt: d.receipt }),
         Err(e) => Err(rr::DeliveryError {
@@ -193,7 +197,11 @@ pub fn bound_delivered(
 /// notification calls answer their caller. `Err` is the instance's
 /// failure (the caller reports it; teardown answers every pending hook
 /// with "no decision").
-pub(crate) fn run_ext(shared: &PluginShared, inst: &mut dyn Guest, call: &Call) -> Result<(), Failure> {
+pub(crate) fn run_ext(
+    shared: &PluginShared,
+    inst: &mut dyn Guest,
+    call: &Call,
+) -> Result<(), Failure> {
     match call {
         Call::Hook(h) => {
             let r = inst.on_hook(h)?;
@@ -234,9 +242,9 @@ pub(crate) fn run_ext(shared: &PluginShared, inst: &mut dyn Guest, call: &Call) 
                     chans.remove(&o.chan);
                     drop(chans);
                     if !has {
-                        shared
-                            .log
-                            .host("a channel was opened, but the plugin does not export channels-guest");
+                        shared.log.host(
+                            "a channel was opened, but the plugin does not export channels-guest",
+                        );
                     }
                     shared.env.push_remote(RemoteRequest::ChannelClosed {
                         chan: o.chan,
@@ -325,11 +333,11 @@ pub(crate) fn deliver_ext(shared: &PluginShared, inst: &mut dyn Guest) -> Result
         list.extend(batch.events);
         if !list.is_empty() {
             if commands {
-                shared
-                    .env
-                    .services
-                    .capability_log
-                    .record(&shared.id, "terminal.commands", "events");
+                shared.env.services.capability_log.record(
+                    &shared.id,
+                    "terminal.commands",
+                    "events",
+                );
             }
             let had = inst.on_terminal_events(&list)?;
             if !had {

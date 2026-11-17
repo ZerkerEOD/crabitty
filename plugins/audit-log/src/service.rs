@@ -343,7 +343,11 @@ impl Service {
         let want: std::collections::BTreeSet<u64> = rec.switched_on().into_iter().collect();
         let on: Vec<u64> = want.difference(&self.requested).copied().collect();
         let off: Vec<u64> = self.requested.difference(&want).copied().collect();
-        for (pane, flag) in on.iter().map(|p| (*p, true)).chain(off.iter().map(|p| (*p, false))) {
+        for (pane, flag) in on
+            .iter()
+            .map(|p| (*p, true))
+            .chain(off.iter().map(|p| (*p, false)))
+        {
             match call_result::<(), H>(host, "terminal2.set-recording", &(pane, flag).to_bytes()) {
                 Ok(()) => {
                     if flag {
@@ -521,7 +525,11 @@ impl Service {
             "terminal2.subscribe",
             &(k2, None::<Vec<u64>>).to_bytes(),
         ) {
-            Self::log_line(host, 3, &format!("API 1.1 terminal events unavailable: {e}"));
+            Self::log_line(
+                host,
+                3,
+                &format!("API 1.1 terminal events unavailable: {e}"),
+            );
         }
         if let Err(e) = call_result::<u64, H>(host, "timers.start", &wit::timer_start(30_000, true))
         {
@@ -947,7 +955,9 @@ impl Service {
         let mut status = false;
         for e in batch {
             match e {
-                TerminalEvent::RecordingResized(r) => rec.resized(r.pane, r.offset_ms, r.rows, r.cols),
+                TerminalEvent::RecordingResized(r) => {
+                    rec.resized(r.pane, r.offset_ms, r.rows, r.cols)
+                }
                 TerminalEvent::Lost(l) => {
                     let mut kinds = wit::kinds::names(l.kinds.0);
                     for (bit, name) in [

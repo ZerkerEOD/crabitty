@@ -506,7 +506,11 @@ impl PluginCtx {
             ));
         }
         if !lock(&self.shared.ext.emits).allow() {
-            let n = self.shared.ext.emits_dropped.fetch_add(1, Ordering::Relaxed);
+            let n = self
+                .shared
+                .ext
+                .emits_dropped
+                .fetch_add(1, Ordering::Relaxed);
             if n.is_power_of_two() {
                 self.shared.log.host(&format!(
                     "events2.emit: over 10 events per second; {} refused so far",
@@ -516,7 +520,8 @@ impl PluginCtx {
             return Err(Error::Limited);
         }
         let id = ulid();
-        let event_type = hermitty_plugin_api::bus::plugin_event_type(&self.shared.manifest.id, &name);
+        let event_type =
+            hermitty_plugin_api::bus::plugin_event_type(&self.shared.manifest.id, &name);
         self.used("events.emit", &event_type);
         let queued = self.shared.env.push_remote(RemoteRequest::Emit {
             plugin: self.shared.id.clone(),
@@ -633,13 +638,15 @@ impl PluginCtx {
             chan
         };
         self.used("channels", &format!("{plugin}/{name}"));
-        self.shared.env.push_remote(RemoteRequest::OpenRemoteChannel {
-            chan,
-            opener: self.shared.id.clone(),
-            session,
-            plugin,
-            name,
-        });
+        self.shared
+            .env
+            .push_remote(RemoteRequest::OpenRemoteChannel {
+                chan,
+                opener: self.shared.id.clone(),
+                session,
+                plugin,
+                name,
+            });
         Ok(chan)
     }
 
@@ -719,8 +726,7 @@ impl PluginCtx {
     ) -> R<u64> {
         if !self.headless() {
             return Err(Error::Unsupported(
-                "opening panes in sessions from the application window is not available yet"
-                    .into(),
+                "opening panes in sessions from the application window is not available yet".into(),
             ));
         }
         if !self
@@ -944,12 +950,16 @@ pub fn dispatch(c: &mut PluginCtx, name: &str, args: &[u8]) -> Option<Response> 
             c.bus_subscribe(p)
         }),
         n::EVENTS2_EMIT => run(name, args, |(k, d): r::Events2EmitArgs| c.bus_emit(k, d)),
-        n::HOOKS_REPLY => run(name, args, |(id, b): r::HooksReplyArgs| c.hook_reply(id, b.0)),
+        n::HOOKS_REPLY => run(name, args, |(id, b): r::HooksReplyArgs| {
+            c.hook_reply(id, b.0)
+        }),
         n::HOOKS_RELEASE => run(name, args, |(id,): r::HooksReleaseArgs| c.hook_release(id)),
         n::CHANNELS_SEND => run(name, args, |(ch, b): r::ChannelsSendArgs| {
             c.channel_send(ch, b.0)
         }),
-        n::CHANNELS_CLOSE => run(name, args, |(ch,): r::ChannelsCloseArgs| c.channel_close(ch)),
+        n::CHANNELS_CLOSE => run(name, args, |(ch,): r::ChannelsCloseArgs| {
+            c.channel_close(ch)
+        }),
         n::CHANNELS_OPEN => run(name, args, |(s, p, nm): r::ChannelsOpenArgs| {
             c.channel_open(s, p, nm)
         }),
@@ -974,4 +984,3 @@ pub fn dispatch(c: &mut PluginCtx, name: &str, args: &[u8]) -> Option<Response> 
         _ => return None,
     })
 }
-

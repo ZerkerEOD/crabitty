@@ -50,7 +50,13 @@ impl PaneAccess for Panes {
             integrated: true,
         }]
     }
-    fn read_rows(&self, _: PaneId, _: u32, _: u32, _: usize) -> Result<Vec<String>, PaneAccessError> {
+    fn read_rows(
+        &self,
+        _: PaneId,
+        _: u32,
+        _: u32,
+        _: usize,
+    ) -> Result<Vec<String>, PaneAccessError> {
         Ok(Vec::new())
     }
     fn sessions(&self) -> Vec<SessionSnapshot> {
@@ -152,14 +158,23 @@ fn subscriptions_need_a_covering_grant() {
     let mut f = fixture(HostMode::Headless, "", &[]);
     denied(f.ctx.bus_subscribe(vec!["session.created".into()]));
     let mut f2 = fixture(HostMode::Headless, "", &["events.read:command.*"]);
-    assert_r!(f2.ctx.bus_subscribe(vec!["command.finished".into()]), "Ok(())");
+    assert_r!(
+        f2.ctx.bus_subscribe(vec!["command.finished".into()]),
+        "Ok(())"
+    );
     assert_r!(f2.ctx.bus_subscribe(vec!["command.*".into()]), "Ok(())");
     // A wider pattern than the grant, or another namespace: refused, and
     // the whole call fails.
-    denied(f2.ctx.bus_subscribe(vec!["command.finished".into(), "*".into()]));
+    denied(
+        f2.ctx
+            .bus_subscribe(vec!["command.finished".into(), "*".into()]),
+    );
     denied(f2.ctx.bus_subscribe(vec!["comm*".into()]));
     // The refused call left the previous subscription in place.
-    assert_eq!(*lock(&f2.ctx.shared.ext.bus_patterns), vec!["command.*".to_owned()]);
+    assert_eq!(
+        *lock(&f2.ctx.shared.ext.bus_patterns),
+        vec!["command.*".to_owned()]
+    );
     assert!(matches!(
         f2.ctx.bus_subscribe(vec!["Command.X".into()]),
         Err(Error::Invalid(_))
@@ -178,13 +193,19 @@ fn emit_checks_name_data_rate_and_namespace() {
     let mut f = fixture(HostMode::Headless, "", &["events.emit"]);
     for bad in ["", "Done", "a/b", "x y", &"a".repeat(65)] {
         assert!(
-            matches!(f.ctx.bus_emit(bad.into(), "{}".into()), Err(Error::Invalid(_))),
+            matches!(
+                f.ctx.bus_emit(bad.into(), "{}".into()),
+                Err(Error::Invalid(_))
+            ),
             "{bad:?}"
         );
     }
     for bad in ["[]", "1", "\"x\"", "{", "null"] {
         assert!(
-            matches!(f.ctx.bus_emit("done".into(), bad.into()), Err(Error::Invalid(_))),
+            matches!(
+                f.ctx.bus_emit("done".into(), bad.into()),
+                Err(Error::Invalid(_))
+            ),
             "{bad:?}"
         );
     }
@@ -345,18 +366,28 @@ fn channel_sends_only_on_own_open_channels_within_limits() {
 fn channels_open_only_in_the_gui_and_only_when_declared() {
     let mut f = fixture(HostMode::Headless, "", &[]);
     assert!(matches!(
-        f.ctx.channel_open(1, "dev.example.agents".into(), "agents".into()),
+        f.ctx
+            .channel_open(1, "dev.example.agents".into(), "agents".into()),
         Err(Error::Unsupported(_))
     ));
     let mut f = fixture(HostMode::Gui, "", &[]);
-    denied(f.ctx.channel_open(1, "dev.example.agents".into(), "agents".into()));
+    denied(
+        f.ctx
+            .channel_open(1, "dev.example.agents".into(), "agents".into()),
+    );
     let mut f = fixture(
         HostMode::Gui,
         "[[channel]]\nname = \"agents\"\nplugin = \"dev.example.agents\"\n",
         &[],
     );
-    denied(f.ctx.channel_open(1, "dev.example.other".into(), "agents".into()));
-    denied(f.ctx.channel_open(1, "dev.example.agents".into(), "secrets".into()));
+    denied(
+        f.ctx
+            .channel_open(1, "dev.example.other".into(), "agents".into()),
+    );
+    denied(
+        f.ctx
+            .channel_open(1, "dev.example.agents".into(), "secrets".into()),
+    );
     let chan = f
         .ctx
         .channel_open(1, "dev.example.agents".into(), "agents".into())
@@ -372,7 +403,9 @@ fn channels_open_only_in_the_gui_and_only_when_declared() {
     }
     assert_r!(
         f.ctx
-            .channel_open(1, "dev.example.agents".into(), "agents".into()), "Err(Error::Limited)");
+            .channel_open(1, "dev.example.agents".into(), "agents".into()),
+        "Err(Error::Limited)"
+    );
 }
 
 // ------------------------------------------------------------ sessions, terminal2, UI
@@ -392,7 +425,11 @@ fn sessions_need_terminal_info_and_pids_need_terminal_processes() {
     assert_eq!(d.host.as_deref(), Some("box"));
     assert_r!(d.pid, "None", "no pid without terminal.processes");
     assert_r!(f.ctx.pane_info2(8).map(|_| ()), "Err(Error::Gone)");
-    let mut f = fixture(HostMode::Headless, "", &["terminal.info", "terminal.processes"]);
+    let mut f = fixture(
+        HostMode::Headless,
+        "",
+        &["terminal.info", "terminal.processes"],
+    );
     assert_eq!(f.ctx.pane_info2(7).unwrap().pid, Some(4242));
 }
 
@@ -403,18 +440,31 @@ fn terminal2_kinds_need_their_capabilities() {
     assert_r!(f.ctx.t2_subscribe(K::DETAILED_LOSS, None), "Ok(())");
     denied(f.ctx.t2_subscribe(K::COMMAND_STARTED, None));
     denied(f.ctx.t2_subscribe(K::RECORDING_RESIZED, None));
-    denied(f.ctx.t2_subscribe(K::CAPABILITY_USE | K::DETAILED_LOSS, None));
-    assert_eq!(lock(&f.ctx.shared.ext.t2).kinds, K::DETAILED_LOSS, "unchanged");
+    denied(
+        f.ctx
+            .t2_subscribe(K::CAPABILITY_USE | K::DETAILED_LOSS, None),
+    );
+    assert_eq!(
+        lock(&f.ctx.shared.ext.t2).kinds,
+        K::DETAILED_LOSS,
+        "unchanged"
+    );
     let mut f = fixture(
         HostMode::Headless,
         "",
-        &["terminal.commands", "terminal.record", "plugins.capability-log"],
+        &[
+            "terminal.commands",
+            "terminal.record",
+            "plugins.capability-log",
+        ],
     );
     assert_r!(
         f.ctx.t2_subscribe(
             K::COMMAND_STARTED | K::RECORDING_RESIZED | K::CAPABILITY_USE,
             Some(vec![7])
-        ), "Ok(())");
+        ),
+        "Ok(())"
+    );
     assert!(lock(&f.ctx.shared.ext.t2).wants(K::COMMAND_STARTED, Some(7)));
     assert!(!lock(&f.ctx.shared.ext.t2).wants(K::COMMAND_STARTED, Some(8)));
     let _ = f.rx.try_recv();
@@ -434,7 +484,12 @@ fn ui_interfaces_answer_unsupported_in_the_daemon() {
     let mut f = fixture(
         HostMode::Headless,
         "",
-        &["ui.status", "ui.prompt", "clipboard.write", "ui.file-dialog"],
+        &[
+            "ui.status",
+            "ui.prompt",
+            "clipboard.write",
+            "ui.file-dialog",
+        ],
     );
     assert!(matches!(
         ui::Host::set_status(&mut f.ctx, "x".into(), None, None),

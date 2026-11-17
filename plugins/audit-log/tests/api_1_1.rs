@@ -24,7 +24,8 @@ impl Host for Fake {
                 Err(format!("unknown function {name}"))
             }
             "terminal2.set-recording" => {
-                self.recording.push(<(u64, bool)>::from_bytes(args).unwrap());
+                self.recording
+                    .push(<(u64, bool)>::from_bytes(args).unwrap());
                 Ok(ok())
             }
             "terminal2.subscribe" => {
@@ -68,7 +69,11 @@ fn the_record_action_switches_the_hosts_recording() {
     let _ = std::fs::remove_dir_all(&dir);
     let mut host = Fake::default();
     let mut svc = Service::new(&dir);
-    returned(svc.handle(&mut host, "guest.activate", &(Activation::default(),).to_bytes()));
+    returned(svc.handle(
+        &mut host,
+        "guest.activate",
+        &(Activation::default(),).to_bytes(),
+    ));
     assert_eq!(
         host.subscribed2,
         Some(Kinds2::RECORDING_RESIZED | Kinds2::DETAILED_LOSS)
@@ -104,7 +109,11 @@ fn an_api_1_0_host_is_asked_once() {
         ..Fake::default()
     };
     let mut svc = Service::new(&dir);
-    returned(svc.handle(&mut host, "guest.activate", &(Activation::default(),).to_bytes()));
+    returned(svc.handle(
+        &mut host,
+        "guest.activate",
+        &(Activation::default(),).to_bytes(),
+    ));
     record_action(&mut svc, &mut host, 7);
     record_action(&mut svc, &mut host, 8);
     assert!(host.recording.is_empty());

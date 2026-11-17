@@ -331,7 +331,8 @@ impl HostLoop {
                 .count();
             let waiting = s.shared.as_ref().map_or(0, |sh| lock(&sh.ext.hooks).len());
             if queued.max(waiting) >= MAX_PENDING_HOOKS {
-                s.log.host("hook call refused: 16 calls are waiting already");
+                s.log
+                    .host("hook call refused: 16 calls are waiting already");
                 return reply.send(None);
             }
             (
@@ -527,9 +528,7 @@ impl HostLoop {
         let Some(sh) = self.slots[i].shared.clone() else {
             return;
         };
-        let was_open = lock(&sh.ext.channels)
-            .remove(&chan)
-            .is_some_and(|c| c.open);
+        let was_open = lock(&sh.ext.channels).remove(&chan).is_some_and(|c| c.open);
         if was_open {
             self.call(
                 &owner,
@@ -748,7 +747,9 @@ impl HostLoop {
     fn light_indicator(&mut self, plugin: &str) {
         if let Some(s) = self.slot(plugin) {
             let now = Instant::now();
-            if s.high_risk_until.is_none_or(|t| t < now + Duration::from_secs(1)) {
+            if s.high_risk_until
+                .is_none_or(|t| t < now + Duration::from_secs(1))
+            {
                 s.high_risk_until = Some(now + INDICATOR);
                 s.high_risk_cap = Some("terminal.record".into());
                 self.dirty = true;
@@ -764,7 +765,9 @@ impl HostLoop {
         let id = self
             .slots
             .iter()
-            .find(|s| s.usable() && !s.lifecycle.suspended && s.manifest.channel_kind(kind).is_some())
+            .find(|s| {
+                s.usable() && !s.lifecycle.suspended && s.manifest.channel_kind(kind).is_some()
+            })
             .map(|s| s.id().to_owned());
         let Some(id) = id else {
             let msg = format!("no plugin provides the channel kind {kind:?}");
@@ -787,12 +790,14 @@ impl HostLoop {
     pub(super) fn remote_wake(&self) -> Option<Instant> {
         let mut t = self.remote.hook_deadlines.keys().next().map(|(at, _)| *at);
         let summary = self.slots.iter().any(|s| {
-            s.shared.as_ref().is_some_and(|sh| {
-                lock(&sh.ext.t2).kinds & rr::Kinds2::CAPABILITY_USE != 0
-            })
+            s.shared
+                .as_ref()
+                .is_some_and(|sh| lock(&sh.ext.t2).kinds & rr::Kinds2::CAPABILITY_USE != 0)
         });
         if summary {
-            t = Some(t.map_or(self.remote.next_summary, |x| x.min(self.remote.next_summary)));
+            t = Some(t.map_or(self.remote.next_summary, |x| {
+                x.min(self.remote.next_summary)
+            }));
         }
         if !self.remote.recordings.is_empty() {
             let soon = Instant::now() + INDICATOR / 2;
@@ -1128,9 +1133,11 @@ mod tests {
         // A read-only client's message never reaches the plugin.
         lock(&sh.ext.channels).get_mut(&4).unwrap().open = true;
         h.channel_data(4, b"x".to_vec());
-        assert!(h.slots[h.slot_idx("dev.example.a").unwrap()]
-            .pending
-            .is_empty());
+        assert!(
+            h.slots[h.slot_idx("dev.example.a").unwrap()]
+                .pending
+                .is_empty()
+        );
     }
 
     #[test]

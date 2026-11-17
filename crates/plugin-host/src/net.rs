@@ -416,7 +416,9 @@ pub fn fetch(
     in_flight: &InFlight,
     on_use: &mut dyn FnMut(&Url),
 ) -> Result<NetResponse, NetError> {
-    fetch_with(patterns, None, request, transport, resolver, in_flight, on_use)
+    fetch_with(
+        patterns, None, request, transport, resolver, in_flight, on_use,
+    )
 }
 
 /// [`fetch`] with a notification channel's `allow_private` exception
@@ -647,12 +649,22 @@ mod tests {
             ..Default::default()
         };
         let t = Script(
-            Mutex::new(vec![resp(200, None), resp(302, Some("https://other.lan/x"))]),
+            Mutex::new(vec![
+                resp(200, None),
+                resp(302, Some("https://other.lan/x")),
+            ]),
             Mutex::new(vec![]),
         );
         // Without the exception: refused (SSRF into the LAN).
         assert!(matches!(
-            fetch(&pats, req("https://ntfy.lan/t"), &t, &resolver, &inf, &mut |_| {}),
+            fetch(
+                &pats,
+                req("https://ntfy.lan/t"),
+                &t,
+                &resolver,
+                &inf,
+                &mut |_| {}
+            ),
             Err(NetError::Denied(_))
         ));
         // With it, for exactly that host.

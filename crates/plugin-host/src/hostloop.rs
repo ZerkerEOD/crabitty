@@ -23,8 +23,8 @@ use hermitty_core::events::{CommandEvent, CommandLog};
 use hermitty_core::layout::{PaneId, WindowId};
 use hermitty_core::plugins::{
     BusEvent, ChannelOpen, CommandStart, Contributions, CoreEvent, HookReplier, HookRequest,
-    Invocation, MenuContribution, MenuPlace, OutputSink, PluginRequest, PluginState,
-    PluginSummary, ProfileContribution, StatusSegment, Tone, UiEvent,
+    Invocation, MenuContribution, MenuPlace, OutputSink, PluginRequest, PluginState, PluginSummary,
+    ProfileContribution, StatusSegment, Tone, UiEvent,
 };
 use hermitty_plugin_api::index::{
     CachedEntry, CachedProfile, FileStamp, IndexEntry, ManifestIndex,

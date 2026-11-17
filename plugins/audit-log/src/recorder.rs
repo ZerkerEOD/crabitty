@@ -434,7 +434,9 @@ impl Recorder {
         self.stats.lost += count;
         let detail = match reason {
             "queue-full" => "the host dropped events: this plugin did not keep up",
-            "plugin-inactive" => "events happened while this plugin was disabled, unloaded or restarting",
+            "plugin-inactive" => {
+                "events happened while this plugin was disabled, unloaded or restarting"
+            }
             _ => "the host could not produce these events (a recording failed or a limit)",
         };
         self.put(&body::gap(reason, Some(count), kinds, detail));
