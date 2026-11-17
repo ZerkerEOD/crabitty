@@ -4,8 +4,10 @@
 //!
 //! Rules (implemented by work package WP-S on `toml_edit`'s spans; the
 //! editor splices the original text and never re-serialises the document):
-//! - Only the user file is ever written, never the system file or a
-//!   `--config` file named on the command line unless it is the user layer.
+//! - Only the user file (and, since Phase 6, `local.toml` beside it, the
+//!   `Local` layer; [`move_key`]) is ever written, never the system file or
+//!   a `--config` file named on the command line unless it is the user
+//!   layer.
 //! - [`apply_edits`] is pure: original text in, new text out. Comments,
 //!   blank lines, key order, quoting style, inline tables, dotted keys,
 //!   line endings (LF or CRLF) and a UTF-8 byte order mark are kept byte
