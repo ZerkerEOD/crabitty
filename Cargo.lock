@@ -1949,11 +1949,13 @@ dependencies = [
 name = "hermitty-session-client"
 version = "0.0.0"
 dependencies = [
+ "getrandom 0.2.17",
  "hermitty-brand",
  "hermitty-core",
  "hermitty-session-proto",
  "hermitty-session-transport",
  "hermitty-vt-core",
+ "postcard",
  "sha2 0.10.9",
 ]
 
