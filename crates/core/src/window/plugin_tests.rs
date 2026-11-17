@@ -446,8 +446,8 @@ mod session {
         Invocation, PaneAccess, PluginBridge, PluginRequest, RecordSink, RemoteRequest, UiEvent,
     };
     use crate::session::{
-        ChannelId, ClientAnswer, ConnectionState, IntentId, Presence, SessionInfoView, SessionLink,
-        SessionUpdate,
+        ChannelCloseCause, ChannelId, ClientAnswer, ConnectionState, IntentId, Presence,
+        SessionInfoView, SessionLink, SessionUpdate,
     };
     use crate::window::TerminalWindow;
     use crate::window::plugins::{MAX_CHANNEL_MESSAGE, PluginSession};
@@ -965,6 +965,7 @@ mod session {
             vec![
                 SessionUpdate::ChannelClosed {
                     chan: ChannelId(1),
+                    cause: ChannelCloseCause::PluginGone,
                     reason: "the plugin stopped".into(),
                 },
                 SessionUpdate::ChannelData {
@@ -978,20 +979,27 @@ mod session {
     }
 
     /// The daemon's reason for closing a channel reaches the GUI plugin
-    /// (its `closed` handler), as `session_client`'s link words it.
+    /// (its `closed` handler) from the link's typed cause; the text is for
+    /// display only (a wording that names another cause changes nothing).
     #[test]
     fn the_daemons_close_reason_reaches_the_plugin() {
+        use ChannelCloseCause as C;
         let f = Fixture::new(Role::ReadWrite);
         let link = Link::default();
         let cases = [
-            ("the plugin stopped", true, "PluginGone"),
-            ("a channel limit was exceeded", true, "Limit"),
-            ("detached", true, "Detached"),
-            ("the connection was lost", true, "Detached"),
-            ("closed", true, "Normal"),
-            ("no such plugin", false, "Refused"),
+            (C::PluginGone, true, "PluginGone"),
+            (C::Limit, true, "Limit"),
+            (C::Detached, true, "Detached"),
+            (C::LinkEnded, true, "Detached"),
+            (C::LinkEnded, false, "Detached"),
+            (C::Normal, true, "Normal"),
+            (C::Refused, false, "Refused"),
+            (C::Error, false, "Refused"),
+            (C::Error, true, "Normal"),
         ];
-        for (i, (reason, accept, want)) in cases.into_iter().enumerate() {
+        for (i, (cause, accept, want)) in cases.into_iter().enumerate() {
+            // Misleading text: the cause alone decides.
+            let reason = "the plugin stopped: a channel limit was exceeded";
             let chan = 20 + i as u64;
             let link_chan = ChannelId(i as u32 + 1);
             f.open_remote(chan, f.session());
@@ -1004,10 +1012,11 @@ mod session {
                 &link,
                 vec![SessionUpdate::ChannelClosed {
                     chan: link_chan,
+                    cause,
                     reason: reason.into(),
                 }],
             );
-            assert_eq!(f.host.log(), [format!("close {chan} {want}")], "{reason}");
+            assert_eq!(f.host.log(), [format!("close {chan} {want}")], "{cause:?}");
         }
     }
 

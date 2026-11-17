@@ -57,24 +57,24 @@ use crate::{ClipboardKind, ConfirmRequest, Host, MenuItem, PromptId};
 pub const MAX_CHANNEL_MESSAGE: usize = 64 * 1024;
 
 /// Why a channel the link closed ended, for the plugin's `closed` handler
-/// (`SessionUpdate::ChannelClosed` carries the link's text, spec 6.12):
-/// the daemon's `ChannelClose` reasons as `session_client`'s link words
-/// them (`closed`, `the plugin stopped`, `a channel limit was exceeded`,
-/// `detached`), the link itself ending (`the session link closed`, `the
-/// connection was lost`, `not connected`: the client is gone, so
-/// `detached`), and anything else (a refusal or an error naming the
-/// channel) `refused` before the daemon accepted it, else `normal`.
-pub(crate) fn channel_end_of(reason: &str, opened: bool) -> crate::plugins::ChannelEnd {
+/// (spec 6.12): the daemon's `ChannelClose` reasons map one to one; the
+/// link itself ending means the client is gone (`detached`); a refusal is
+/// `refused`; an error naming the channel is `refused` before the daemon
+/// accepted the channel, else `normal`.
+pub(crate) fn channel_end_of(
+    cause: crate::session::ChannelCloseCause,
+    opened: bool,
+) -> crate::plugins::ChannelEnd {
     use crate::plugins::ChannelEnd as E;
-    match reason {
-        "closed" => E::Normal,
-        "the plugin stopped" => E::PluginGone,
-        "a channel limit was exceeded" => E::Limit,
-        "detached" | "the session link closed" | "the connection was lost" | "not connected" => {
-            E::Detached
-        }
-        _ if !opened => E::Refused,
-        _ => E::Normal,
+    use crate::session::ChannelCloseCause as C;
+    match cause {
+        C::Normal => E::Normal,
+        C::PluginGone => E::PluginGone,
+        C::Limit => E::Limit,
+        C::Detached | C::LinkEnded => E::Detached,
+        C::Refused => E::Refused,
+        C::Error if !opened => E::Refused,
+        C::Error => E::Normal,
     }
 }
 
@@ -702,11 +702,11 @@ impl TerminalWindow {
                         _ => reg.channel_dropped(),
                     }
                 }
-                SessionUpdate::ChannelClosed { chan: c, reason } => {
+                SessionUpdate::ChannelClosed { chan: c, cause, .. } => {
                     if let Some(chan) = reg.chan_of_link(self.id, c) {
                         let opened = reg.chan_route(chan).is_some_and(|r| r.opened);
                         reg.remove_chan(chan);
-                        let end = channel_end_of(&reason, opened);
+                        let end = channel_end_of(cause, opened);
                         self.process
                             .with_plugin_bridge(|b| b.channel_ended(chan, end));
                     }

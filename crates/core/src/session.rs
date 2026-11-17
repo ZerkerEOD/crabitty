@@ -218,13 +218,38 @@ pub enum SessionUpdate {
         /// Bytes.
         bytes: Vec<u8>,
     },
-    /// A plugin channel closed or was refused (with a reason).
+    /// A plugin channel closed or was refused.
     ChannelClosed {
         /// Channel.
         chan: ChannelId,
-        /// Why.
+        /// Why, as a type (what the window maps to the plugin's
+        /// `ChannelEnd`).
+        cause: ChannelCloseCause,
+        /// Why, as text for display and logs (sanitised).
         reason: String,
     },
+}
+
+/// Why a plugin channel ended, as the link knows it (spec 6.12). The
+/// daemon's `ChannelClose` reasons, the link itself ending, a refusal
+/// and an error naming the channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelCloseCause {
+    /// The daemon's plugin closed it (`ChannelClose{Normal}`).
+    Normal,
+    /// The daemon's plugin stopped (`ChannelClose{PluginGone}`).
+    PluginGone,
+    /// A channel limit was exceeded (`ChannelClose{Limit}`).
+    Limit,
+    /// The daemon detached the channel (`ChannelClose{Detached}`).
+    Detached,
+    /// The link closed, was lost or was never connected: the client is
+    /// gone.
+    LinkEnded,
+    /// The daemon refused to open it (`ChannelRefused`).
+    Refused,
+    /// The daemon reported an error naming the channel.
+    Error,
 }
 
 /// The window's answer to a prompt from the link.
