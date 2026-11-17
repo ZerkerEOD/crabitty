@@ -210,15 +210,15 @@ pub fn session_usage() -> String {
         "session commands (aliases in brackets):\n\
          \x20      {0} new [-s NAME] [-d] [-c DIR] [--profile P] [-H HOST] [--window] [-r] [--nested] [-- ARGV...]  [new-session]\n\
          \x20      {0} attach [-t NAME] [-H HOST] [-r] [-d] [--independent] [--window] [--nested]  [a, at, attach-session]\n\
-         \x20      {0} ls [-H HOST] [--json] [--all]  [list-sessions]\n\
+         \x20      {0} ls [-H HOST] [--json] [-a | --all]  [list-sessions]\n\
          \x20      {0} kill -t NAME [-H HOST] [-y]  [kill-session]\n\
          \x20      {0} kill-server [-H HOST] [-y]\n\
          \x20      {0} rename -t NAME NEW  [rename-session]\n\
-         \x20      {0} detach [-s NAME | -a]  [detach-client]\n\
+         \x20      {0} detach [-s NAME]  [detach-client]\n\
          \x20      {0} resurrect -t NAME\n\
          \x20      {0} resize-policy -t NAME smallest|active|largest|fixed:COLSxROWS [-H HOST]\n\
          \x20      {0} sessiond --stdio | --status | --stop [-y] | --upgrade | --verify-log\n\
-         \x20      {0} tmux attach [-H HOST] [-t SESSION] [--window] | tmux adopt [-t SESSION]\n\
+         \x20      {0} tmux attach [-H HOST] [-t SESSION] [--window] | tmux adopt -t SESSION\n\
          \x20      {0} events tail [--json] [-H HOST] [--type PATTERN]...\n\
          \x20      {0} notify test CHANNEL [-H HOST] | notify secret set|delete NAME [-H HOST]\n\
          \x20      {0} relay enroll URL | status | watch -H HOST | unwatch -H HOST\n\
@@ -434,15 +434,13 @@ pub struct AttachSession {
     pub nested: bool,
 }
 
-/// `detach [-s NAME | -a]`.
+/// `detach [-s NAME]` (`-a` is refused: not built).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DetachScope {
     /// No option: the clients of the session this pane belongs to.
     Current,
     /// `-s NAME`: every client of that session.
     Session(String),
-    /// `-a`: every client except this one.
-    Others,
 }
 
 /// `sessiond …` (spec 4.2, 4.4, 16.5).
@@ -555,7 +553,7 @@ pub enum SessionCommand {
         /// `--window`.
         window: bool,
     },
-    /// `tmux adopt [-t SESSION]`.
+    /// `tmux adopt -t SESSION` (the parser refuses it without `-t`; `None` never comes from it).
     TmuxAdopt {
         /// `-t SESSION`; `None`: the most recent tmux session.
         session: Option<String>,
@@ -823,11 +821,18 @@ fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, A
             while let Some(a) = w.next() {
                 let next = match a?.as_str() {
                     "-s" => DetachScope::Session(w.target("-s")?),
-                    "-a" => DetachScope::Others,
+                    "-a" => {
+                        return Err(ArgsError(
+                            "detach -a is not built: a control command cannot name the \
+                             client showing this pane; use the detach key in that client, \
+                             or detach -s NAME"
+                                .into(),
+                        ));
+                    }
                     o => return Err(w.unknown(o)),
                 };
                 if scope != DetachScope::Current {
-                    return Err(ArgsError("detach: -s and -a exclude each other".into()));
+                    return Err(ArgsError("detach: -s is given once".into()));
                 }
                 scope = next;
             }
@@ -1060,6 +1065,10 @@ fn parse_tmux(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
                     "-t" => session = Some(tmux_name(w)?),
                     o => return Err(w.unknown(o)),
                 }
+            }
+            if session.is_none() {
+                // The daemon refuses it the same way.
+                return Err(ArgsError("name the tmux session to adopt (-t NAME)".into()));
             }
             Ok(SessionCommand::TmuxAdopt { session })
         }
@@ -1646,7 +1655,11 @@ mod session_tests {
             ok(&["rename-session", "-t", "x", "y"]),
             ok(&["rename", "-t", "x", "y"])
         );
-        assert_eq!(ok(&["detach-client", "-a"]), ok(&["detach", "-a"]));
+        assert_eq!(
+            ok(&["detach-client", "-s", "x"]),
+            ok(&["detach", "-s", "x"])
+        );
+        assert_eq!(ok(&["ls", "-a"]), ok(&["ls", "--all"]));
     }
 
     #[test]
@@ -1818,10 +1831,8 @@ mod session_tests {
             ok(&["detach", "-s", "w"]),
             SessionCommand::Detach(DetachScope::Session("w".into()))
         );
-        assert_eq!(
-            ok(&["detach", "-a"]),
-            SessionCommand::Detach(DetachScope::Others)
-        );
+        let e = parse(&["detach", "-a"]).unwrap_err();
+        assert!(e.0.contains("not built"), "{e:?}");
         assert_eq!(
             ok(&["resurrect", "-t", "old"]),
             SessionCommand::Resurrect {
@@ -1861,9 +1872,13 @@ mod session_tests {
             }
         );
         assert_eq!(
-            ok(&["tmux", "adopt"]),
-            SessionCommand::TmuxAdopt { session: None }
+            ok(&["tmux", "adopt", "-t", "main"]),
+            SessionCommand::TmuxAdopt {
+                session: Some("main".into())
+            }
         );
+        let e = parse(&["tmux", "adopt"]).unwrap_err();
+        assert!(e.0.contains("-t NAME"), "{e:?}");
         assert_eq!(
             ok(&[
                 "events", "tail", "--json", "--type", "pane.*", "--type", "x", "-H", "h"
@@ -1962,7 +1977,9 @@ mod session_tests {
             &["rename", "-t", "w", "tmux:x"],
             &["rename", "-t", "w", "a", "b"],
             &["detach", "-s", "a", "-a"],
-            &["detach", "-a", "-a"],
+            &["detach", "-a"],
+            &["detach", "-s", "a", "-s", "b"],
+            &["tmux", "adopt"],
             &["resurrect"],
             &["resize-policy", "-t", "w"],
             &["resize-policy", "-t", "w", "huge"],
@@ -2054,7 +2071,10 @@ mod session_tests {
             argv(&["tmux", "attach", "-t", "s"]).unwrap(),
             ["client", "tmux", "attach", "-t", "s"]
         );
-        assert_eq!(argv(&["tmux", "adopt"]).unwrap(), ["ctl", "tmux", "adopt"]);
+        assert_eq!(
+            argv(&["tmux", "adopt", "-t", "m"]).unwrap(),
+            ["ctl", "tmux", "adopt", "-t", "m"]
+        );
         assert_eq!(
             argv(&["hook", "agents", "pre"]).unwrap(),
             ["ctl", "hook", "agents", "pre"]
