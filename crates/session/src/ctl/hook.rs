@@ -1,12 +1,244 @@
-//! `ctl hook PLUGIN-ID [ARGS…]` (spec 16.3). Owner: WP-PHOST.
+//! `ctl hook PLUGIN-ID [ARGS…]` (remote-sessions spec 16.3). Owner:
+//! WP-PHOST.
 //!
-//! Fails open, always: no daemon, an unknown plugin, a timeout or any
-//! error exits 0 with no output. The WP-0 skeleton does exactly that.
+//! Programs such as coding agents run `<launcher> hook <plugin-id> <hook>
+//! [ARGS…]` with the event JSON on standard input; the launcher execs this.
+//! It reads at most 1 MiB, connects to the daemon named by `<P>_SESSION`
+//! (else the default endpoint) as a `Ctl` client, sends `HookCall` with
+//! `<P>_PANE`, waits for the reply (the daemon ends the wait at the hook's
+//! declared timeout) and writes the plugin's reply to standard output.
+//!
+//! Fails open, always (ADR 0121): no daemon (a hook never starts one), an
+//! unknown or disabled plugin, a timeout, input over 1 MiB, arguments over
+//! their caps, any error: exit 0 with no output, which the calling program
+//! treats as "no decision". Nothing but the plugin's reply is ever printed.
 
 use std::ffi::OsString;
+use std::io::{Read, Write as _};
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
+
+use hermitty_session_proto::ids::PaneId;
+use hermitty_session_proto::msg::{ClientKind, ControlMsg};
+
+/// Largest payload read from standard input and largest reply written.
+const MAX_BYTES: usize = 1 << 20;
+/// Most arguments after the plugin id (the hook name included).
+const MAX_ARGS: usize = 16;
+/// Largest argument.
+const MAX_ARG: usize = 4 << 10;
+/// Longest plugin id.
+const MAX_PLUGIN_ID: usize = 255;
+/// How long the command waits for the daemon at most: the longest hook
+/// timeout (600 s) plus slack; the daemon answers earlier.
+const WAIT: Duration = Duration::from_secs(610);
 
 pub(crate) fn main(args: &[OsString]) -> ExitCode {
-    let _ = args;
+    if let Some(reply) = run(args) {
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(&reply).and_then(|()| out.flush());
+    }
     ExitCode::SUCCESS
+}
+
+fn env(name: &str) -> Option<OsString> {
+    std::env::var_os(format!("{}_{name}", hermitty_brand::ENV_PREFIX))
+}
+
+/// Everything up to the reply; `None` is "no decision".
+fn run(args: &[OsString]) -> Option<Vec<u8>> {
+    let request = request(args, &mut std::io::stdin().lock(), env("PANE"))?;
+    let endpoint = endpoint(env("SESSION"))?;
+    let transport = hermitty_session_transport::connect_local(
+        &endpoint,
+        // A hook never starts a daemon.
+        hermitty_session_transport::Autostart::Never,
+    )
+    .ok()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("hook".into())
+        .spawn(move || {
+            let r = (|| {
+                let mut c = hermitty_session_client::Connection::open(
+                    transport,
+                    hermitty_session_client::HelloOptions {
+                        client_kind: ClientKind::Ctl,
+                        features: 0,
+                        max_frame: (MAX_BYTES as u32) * 2,
+                        app_version: env!("CARGO_PKG_VERSION").into(),
+                        resume: false,
+                    },
+                )
+                .ok()?;
+                c.control(request).ok()
+            })();
+            let _ = tx.send(r);
+        })
+        .ok()?;
+    reply(rx.recv_timeout(WAIT).ok()??)
+}
+
+/// The `HookCall` for `args` (plugin id, hook name, arguments), standard
+/// input and `<P>_PANE`; `None` when anything is over a cap or not text.
+fn request(args: &[OsString], stdin: &mut dyn Read, pane: Option<OsString>) -> Option<ControlMsg> {
+    let (plugin, rest) = args.split_first()?;
+    let plugin = plugin.to_str()?;
+    if plugin.is_empty() || plugin.len() > MAX_PLUGIN_ID || plugin.chars().any(char::is_control) {
+        return None;
+    }
+    if rest.is_empty() || rest.len() > MAX_ARGS {
+        return None;
+    }
+    let mut list = Vec::with_capacity(rest.len());
+    for a in rest {
+        let a = a.to_str()?;
+        if a.len() > MAX_ARG {
+            return None;
+        }
+        list.push(a.to_owned());
+    }
+    let mut payload = Vec::new();
+    stdin
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut payload)
+        .ok()?;
+    if payload.len() > MAX_BYTES {
+        return None;
+    }
+    // A value that does not parse is ignored (the call is unverified).
+    let pane = pane
+        .and_then(|p| p.to_str()?.trim().parse::<u64>().ok())
+        .map(PaneId);
+    Some(ControlMsg::HookCall {
+        plugin: plugin.to_owned(),
+        args: list,
+        payload,
+        pane,
+    })
+}
+
+/// The socket path of `<P>_SESSION=<socket path>,<session id>,<epoch>`,
+/// parsed from the right (the path may contain commas, spec 5.11).
+fn session_socket(v: &str) -> Option<PathBuf> {
+    let (rest, epoch) = v.rsplit_once(',')?;
+    let (path, session) = rest.rsplit_once(',')?;
+    epoch.parse::<u64>().ok()?;
+    session.parse::<u64>().ok()?;
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
+/// The daemon to ask: the one `<P>_SESSION` names (checked like the
+/// socket override), else the default endpoint.
+fn endpoint(session: Option<OsString>) -> Option<hermitty_session_transport::Endpoint> {
+    let dirs = hermitty_config::dirs::AppDirs::from_env()?;
+    let named = session.and_then(|s| session_socket(s.to_str()?));
+    match named {
+        Some(path) => {
+            let var = hermitty_session_transport::Endpoint::env_var();
+            hermitty_session_transport::Endpoint::from_lookup(&dirs, &|k| {
+                (k == var).then(|| path.clone().into_os_string())
+            })
+            .ok()
+        }
+        None => hermitty_session_transport::Endpoint::from_env_or(&dirs).ok(),
+    }
+}
+
+/// What to print for the daemon's answer: the plugin's bytes, or nothing.
+fn reply(m: ControlMsg) -> Option<Vec<u8>> {
+    match m {
+        ControlMsg::HookReply { reply: Some(b) } if b.len() <= MAX_BYTES => Some(b),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn os(v: &[&str]) -> Vec<OsString> {
+        v.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn requests_carry_the_hook_arguments_payload_and_pane() {
+        let mut input: &[u8] = b"{\"hook_event_name\":\"Stop\"}";
+        let r = request(
+            &os(&["dev.example.agents", "claude", "Stop"]),
+            &mut input,
+            Some("12".into()),
+        );
+        assert_eq!(
+            r,
+            Some(ControlMsg::HookCall {
+                plugin: "dev.example.agents".into(),
+                args: vec!["claude".into(), "Stop".into()],
+                payload: b"{\"hook_event_name\":\"Stop\"}".to_vec(),
+                pane: Some(PaneId(12)),
+            })
+        );
+        // A pane that does not parse: unverified, not refused.
+        let mut empty: &[u8] = b"";
+        let r = request(&os(&["p", "h"]), &mut empty, Some("x".into())).unwrap();
+        assert!(matches!(r, ControlMsg::HookCall { pane: None, .. }));
+    }
+
+    #[test]
+    fn every_cap_fails_open() {
+        let big = vec![b'x'; MAX_BYTES + 1];
+        let exact = vec![b'x'; MAX_BYTES];
+        let none = |args: &[&str], input: &[u8]| {
+            let mut i = input;
+            request(&os(args), &mut i, None).is_none()
+        };
+        assert!(none(&[], b""));
+        assert!(none(&["dev.example.agents"], b""), "no hook name");
+        assert!(none(&["dev.example.agents", "claude"], &big));
+        assert!(!none(&["dev.example.agents", "claude"], &exact));
+        assert!(none(&["", "claude"], b""));
+        assert!(none(&[&"p".repeat(256), "claude"], b""));
+        assert!(none(&["a\nb", "claude"], b""));
+        let many: Vec<&str> = std::iter::once("p").chain(["a"; 17]).collect();
+        assert!(none(&many, b""));
+        let long = "a".repeat(MAX_ARG + 1);
+        assert!(none(&["p", "h", &long], b""));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt as _;
+            let bad = vec![OsString::from("p"), OsString::from_vec(vec![0xff, 0xfe])];
+            assert!(request(&bad, &mut &b""[..], None).is_none());
+        }
+    }
+
+    #[test]
+    fn only_the_plugins_reply_is_printed() {
+        assert_eq!(
+            reply(ControlMsg::HookReply {
+                reply: Some(b"{}".to_vec())
+            }),
+            Some(b"{}".to_vec())
+        );
+        assert_eq!(reply(ControlMsg::HookReply { reply: None }), None);
+        assert_eq!(
+            reply(ControlMsg::HookReply {
+                reply: Some(vec![0; MAX_BYTES + 1])
+            }),
+            None
+        );
+        assert_eq!(reply(ControlMsg::Done), None);
+    }
+
+    #[test]
+    fn the_session_variable_is_parsed_from_the_right() {
+        assert_eq!(
+            session_socket("/run/user/1/x,y/sessiond,4,99"),
+            Some(PathBuf::from("/run/user/1/x,y/sessiond"))
+        );
+        assert_eq!(session_socket("/s,4"), None);
+        assert_eq!(session_socket("/s,a,1"), None);
+        assert_eq!(session_socket(",4,1"), None);
+        assert_eq!(session_socket(""), None);
+    }
 }
