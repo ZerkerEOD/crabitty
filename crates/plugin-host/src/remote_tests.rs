@@ -11,7 +11,7 @@ use hermitty_core::layout::{PaneId, TabId, WindowId};
 use hermitty_core::plugins::{
     HookReplier, PaneAccess, PaneAccessError, PaneSnapshot, RemoteRequest, SessionSnapshot,
 };
-use hermitty_plugin_api::{Manifest, TrustLevel};
+use hermitty_plugin_api::{Capability, Manifest, TrustLevel};
 use hermitty_plugin_package::store::Layout;
 use hermitty_plugin_rpc::remote as rr;
 
@@ -100,13 +100,24 @@ fn fixture(mode: HostMode, extra: &str, caps: &[&str]) -> Fixture {
 
 /// [`fixture`] over another pane registry.
 fn fixture_over(mode: HostMode, extra: &str, caps: &[&str], panes: Arc<dyn PaneAccess>) -> Fixture {
+    fixture_with(mode, extra, caps, panes, HostServices::default())
+}
+
+/// [`fixture_over`] with the host's services.
+fn fixture_with(
+    mode: HostMode,
+    extra: &str,
+    caps: &[&str],
+    panes: Arc<dyn PaneAccess>,
+    services: HostServices,
+) -> Fixture {
     let m = Arc::new(manifest(extra, caps));
     let (tx, rx) = channel();
     let dir = std::env::temp_dir().join("plugin-remote-tests-nonexistent");
     let mut env = HostEnv::new(
         Arc::new(RequestQueue::default()),
         panes,
-        HostServices::default(),
+        services,
         tx,
         Layout {
             data: dir.join("d"),
@@ -597,4 +608,119 @@ fn service_dispatch_serves_every_host_1_1_function_but_net_connect() {
         }
     }
     assert!(crate::remote::dispatch(&mut f.ctx, "events2.nope", &[]).is_none());
+}
+
+// ----------------------------------------------------- channel secrets
+
+/// A keychain that records every service a call names.
+#[derive(Default)]
+struct Keychain {
+    values: Mutex<std::collections::HashMap<(String, String), String>>,
+    services: Mutex<Vec<String>>,
+}
+
+impl crate::seams::SecretStore for Keychain {
+    fn get(&self, service: &str, name: &str) -> Result<Option<String>, String> {
+        lock(&self.services).push(service.to_owned());
+        Ok(lock(&self.values)
+            .get(&(service.to_owned(), name.to_owned()))
+            .cloned())
+    }
+    fn set(&self, service: &str, name: &str, value: &str) -> Result<(), String> {
+        lock(&self.services).push(service.to_owned());
+        lock(&self.values).insert((service.to_owned(), name.to_owned()), value.to_owned());
+        Ok(())
+    }
+    fn delete(&self, service: &str, name: &str) -> Result<(), String> {
+        lock(&self.services).push(service.to_owned());
+        lock(&self.values).remove(&(service.to_owned(), name.to_owned()));
+        Ok(())
+    }
+}
+
+/// Threat model check 10: the channel secrets (`<APP_ID>.notify-channels`,
+/// where `notify secret set` stores them) are out of every plugin's reach
+/// through the `secrets` interface, in the GUI and in the daemon, whatever
+/// its capabilities and whatever name it asks for: every call names the
+/// plugin's own service only. (The daemon's file backend lies in its
+/// state directory, which the file broker protects:
+/// `service_fs::tests::the_daemons_secret_files_are_protected`.)
+#[test]
+fn plugins_cannot_reach_the_channel_secret_store() {
+    use crate::bindings::plugin::hermitty::plugin::secrets::Host as _;
+    let channels = format!("{}.notify-channels", hermitty_brand::APP_ID);
+    let every_cap = [
+        "secrets",
+        "net:*",
+        "fs.read:~/*",
+        "fs.write:~/*",
+        "events.read:*",
+        "events.emit",
+        "terminal.info",
+        "terminal.commands",
+        "scrollback.read",
+        "terminal.record",
+        "pty.write:any",
+        "clipboard.read",
+        "clipboard.write",
+        "ui.notify",
+        "profiles",
+        "agent.sock",
+    ];
+    for mode in [HostMode::Gui, HostMode::Headless] {
+        let store = Arc::new(Keychain::default());
+        lock(&store.values).insert(
+            (channels.clone(), "slack".to_owned()),
+            "xoxb-channel-secret".to_owned(),
+        );
+        let services = HostServices {
+            secrets: store.clone(),
+            ..HostServices::default()
+        };
+        // Every capability a component plugin of both hosts may declare
+        // (the service-only ones, `fs.*`, cannot reach the keychain at all).
+        let caps: Vec<&str> = every_cap
+            .iter()
+            .copied()
+            .filter(|c| Capability::parse(c).is_ok())
+            .filter(|c| {
+                let text = format!(
+                    "manifest = 1\nid = \"dev.example.remote\"\nname = \"Remote\"\n\
+                     version = \"1.0.0\"\napi = \"1.0.0-draft.1\"\nkind = \"component\"\n\
+                     hosts = [\"gui\", \"daemon\"]\ncapabilities = [\"{c}\"]\n\
+                     [entry]\ncomponent = \"x.wasm\"\n"
+                );
+                Manifest::parse(text.as_bytes()).is_ok()
+            })
+            .collect();
+        assert!(caps.contains(&"secrets"));
+        let mut f = fixture_with(mode, "", &caps, Arc::new(Panes), services);
+        let own = f.env.secret_service("dev.example.remote");
+        assert_ne!(own, channels);
+        for name in [
+            "slack".to_owned(),
+            channels.clone(),
+            format!("../{channels}/slack"),
+            format!("{channels}/slack"),
+            format!("{channels}:slack"),
+            "*".to_owned(),
+            "notify-channels".to_owned(),
+        ] {
+            let got = f.ctx.get(name.clone());
+            assert!(
+                !format!("{got:?}").contains("xoxb-channel-secret"),
+                "{name}: {got:?}"
+            );
+            let _ = f.ctx.set(name.clone(), "overwritten".into());
+            let _ = f.ctx.delete(name.clone());
+        }
+        assert_eq!(
+            lock(&store.values).get(&(channels.clone(), "slack".to_owned())),
+            Some(&"xoxb-channel-secret".to_owned()),
+            "untouched"
+        );
+        let touched = lock(&store.services).clone();
+        assert!(!touched.is_empty());
+        assert!(touched.iter().all(|s| *s == own), "{touched:?}");
+    }
 }

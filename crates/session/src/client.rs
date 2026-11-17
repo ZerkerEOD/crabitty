@@ -851,10 +851,11 @@ mod tests {
         let bin = hermitty_brand::BINARY_NAME;
         assert!(m.contains(&format!("`{bin} tmux adopt -t NAME`")), "{m}");
         assert!(m.contains(&format!("`{bin} attach -t tmux:NAME`")), "{m}");
-        assert!(
-            command(&os(&["tmux", "adopt", "-t", "NAME"])).is_ok()
-                && command(&os(&["attach", "-t", "tmux:NAME"])).is_ok()
-        );
+        assert!(matches!(
+            parse_session_command(&os(&["tmux", "adopt", "-t", "NAME"])),
+            Some(Ok(SessionCommand::TmuxAdopt { session: Some(s) })) if s == "NAME"
+        ));
+        assert!(command(&os(&["attach", "-t", "tmux:NAME"])).is_ok());
         // A bad alias is refused before any `ssh` runs.
         let Err((code, _)) = attach_tmux(Some("-oProxy=x"), None, &cfg, &broker, Arc::new(NoWake))
         else {
