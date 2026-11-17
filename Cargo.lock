@@ -1940,6 +1940,9 @@ dependencies = [
  "hermitty-brand",
  "hermitty-config",
  "hermitty-core",
+ "hermitty-plugin-api",
+ "hermitty-plugin-host",
+ "hermitty-plugin-package",
  "hermitty-session-client",
  "hermitty-session-proto",
  "hermitty-session-transport",
@@ -1947,6 +1950,7 @@ dependencies = [
  "hermitty-tui",
  "hermitty-vt-core",
  "rustix",
+ "wasmtime 48.0.8",
 ]
 
 [[package]]
