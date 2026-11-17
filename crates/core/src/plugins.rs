@@ -174,6 +174,16 @@ pub trait PluginBridge: Send {
         let _ = chan;
     }
 
+    /// [`channel_close`](Self::channel_close) with why it ended, for the
+    /// plugin's `closed` handler: [`ChannelEnd::Detached`] when the
+    /// client detached or was lost (a closed session window, a dropped
+    /// connection). Default: [`channel_close`](Self::channel_close),
+    /// which reports `normal`.
+    fn channel_ended(&mut self, chan: u64, reason: ChannelEnd) {
+        let _ = reason;
+        self.channel_close(chan);
+    }
+
     /// Bus events (spec 12) for plugins subscribed through `events2`, and
     /// for `onEvent:<pattern>` activation. Default: ignored.
     fn bus_events(&mut self, events: &[BusEvent]) {

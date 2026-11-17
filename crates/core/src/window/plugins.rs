@@ -527,13 +527,13 @@ impl TerminalWindow {
     }
 
     /// Ends every plugin channel this window's link carries: the host
-    /// tells their plugins they closed.
+    /// tells their plugins they closed, `detached`.
     fn end_session_channels(&self) {
         let chans = self.process.plugin_panes().take_window_chans(self.id);
         if !chans.is_empty() {
             self.process.with_plugin_bridge(|b| {
                 for c in chans {
-                    b.channel_close(c);
+                    b.channel_ended(c, crate::plugins::ChannelEnd::Detached);
                 }
             });
         }
