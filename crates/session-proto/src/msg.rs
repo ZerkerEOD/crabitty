@@ -1148,14 +1148,19 @@ impl Message {
     }
 
     /// The reassembled-size cap of this message under `l` (spec 6.13):
-    /// `hello_bytes` (4 KiB) for the two hellos, 1 MiB for the large
-    /// control kinds, 64 KiB for other control kinds, and the lane's own
+    /// `hello_bytes` (4 KiB) for the two hellos, the payload cap plus the
+    /// arguments plus 1 KiB for `HookCall` and `HookReply` (so a 1 MiB
+    /// payload or reply fits), 1 MiB for the other large control kinds,
+    /// 64 KiB for other control kinds, and the lane's own
     /// caps for the rest (the decoder applies the same caps).
     #[must_use]
     pub fn size_cap(&self, l: &crate::Limits) -> usize {
         match self {
             Self::Control(ControlMsg::ClientHello { .. } | ControlMsg::ServerHello { .. }) => {
                 l.hello_bytes
+            }
+            Self::Control(ControlMsg::HookCall { .. } | ControlMsg::HookReply { .. }) => {
+                crate::codec::hook_cap(l)
             }
             Self::Control(c) => {
                 if c.is_large() {
@@ -1346,6 +1351,9 @@ mod tests {
         assert_eq!(m.required_feature(), 0);
         let m = Message::Control(ControlMsg::Ping { nonce: 1 });
         assert_eq!(m.size_cap(&l), 64 << 10);
+        // Hooks: a payload or reply of exactly 1 MiB fits with the rest.
+        let m = Message::Control(ControlMsg::HookReply { reply: None });
+        assert_eq!(m.size_cap(&l), (1 << 20) + 16 * 4096 + 1024);
         // The hellos: 4 KiB, as the decoder (spec 6.13).
         let m = Message::Control(ControlMsg::ServerHello {
             version: 1,

@@ -364,6 +364,43 @@ fn oversize_control_messages_close() {
     );
 }
 
+/// Spec 16.3 allows a hook payload and reply of 1 MiB each: the whole
+/// message, with the largest plugin id and arguments, must pass both the
+/// sender and the receiver (it did not when the 1 MiB large-control cap
+/// applied to the body), and one byte more of payload closes.
+#[test]
+fn hook_calls_and_replies_of_1_mib_fit() {
+    let l = Limits::default();
+    let call = |payload: usize| {
+        Message::Control(ControlMsg::HookCall {
+            plugin: "p".repeat(255),
+            args: vec!["a".repeat(l.hook_arg_bytes); l.hook_args],
+            payload: vec![7; payload],
+            pane: Some(PaneId(u64::MAX)),
+        })
+    };
+    let reply = Message::Control(ControlMsg::HookReply {
+        reply: Some(vec![9; l.hook_payload_bytes]),
+    });
+    for m in [call(l.hook_payload_bytes), reply] {
+        for max_frame in [64 << 10, 1 << 20] {
+            let mut wire = Vec::new();
+            Encoder::new(max_frame, false)
+                .encode(&m, &mut wire)
+                .unwrap();
+            let mut d = dec();
+            d.set_max_frame(max_frame);
+            assert_eq!(decode_all(&mut d, &wire), vec![m.clone()]);
+        }
+    }
+    let over = call(l.hook_payload_bytes + 1);
+    assert!(
+        Encoder::new(1 << 20, false)
+            .encode(&over, &mut Vec::new())
+            .is_err()
+    );
+}
+
 #[test]
 fn oversize_snapshot_is_refused_and_the_stream_goes_on() {
     let l = Limits {
