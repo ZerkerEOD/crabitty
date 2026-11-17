@@ -137,8 +137,9 @@ ListPanel::new("hosts", "Hosts")
     .show()?;
 ```
 
-The raw generated bindings remain available (`hermitty_plugin_sdk::host::*`,
-`hermitty_plugin_sdk::bindings`). The [API reference](api/README.md) lists every function.
+The generated host interfaces remain available as `hermitty_plugin_sdk::host::*` (their shared
+types as `hermitty_plugin_sdk::types`); the rest of the generated bindings is private. The
+[API reference](api/README.md) lists every function.
 
 Plugins keep state in `thread_local!`/`static` cells or in [storage](api/storage.md): the instance
 lives between calls, but can be unloaded when idle, so anything that must survive goes to storage.

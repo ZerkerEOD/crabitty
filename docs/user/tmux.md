@@ -2,8 +2,9 @@
 
 Hermitty can show tmux sessions through tmux's control mode, in two ways.
 
-**From the GUI, over SSH:** `hermitty tmux attach -H HOST -t SESSION --window` opens a window
-for a tmux session on another host (the GUI runs `ssh … tmux -C`).
+**On another host, over SSH:** `hermitty tmux attach -H HOST -t SESSION` shows a tmux session of
+another host in this terminal; add `--window` to open it in a GUI window instead. Hermitty runs
+`ssh … tmux -C attach` itself. Without `-t`, tmux picks the session to attach.
 
 **Adopted by the daemon:** the daemon on a host becomes a tmux client and shows a tmux session
 as one of its own, named `tmux:<name>`, to every client:
@@ -35,9 +36,10 @@ tmux decides some things itself, and some of our features have no tmux equivalen
 | respawn a pane | not mapped for tmux sessions |
 | rename the session | rename it in tmux (`rename-session`) |
 | activity and silence monitors | not available in tmux sessions |
+| clear a tab's name | tmux windows always have a name |
 
-Attaching a tmux session of the same machine directly (`attach -t tmux:NAME` without adoption
-by the daemon) is refused; adopt it with `hermitty tmux adopt -t NAME` first.
+Attaching a tmux server of this machine directly (`tmux attach` without `-H HOST`) is refused;
+adopt the session with `hermitty tmux adopt -t NAME`, then `hermitty attach -t tmux:NAME`.
 
 ## Not tested against a real tmux
 
