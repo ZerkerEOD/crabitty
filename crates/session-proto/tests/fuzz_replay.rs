@@ -109,5 +109,9 @@ fn messages_seeds_reach_every_kind() {
         .map(|(_, k)| *k)
         .collect();
     assert!(split_reached.is_subset(&phase6_with_body));
-    assert!(split_reached.len() >= 30, "split seeds: {}", split_reached.len());
+    assert!(
+        split_reached.len() >= 30,
+        "split seeds: {}",
+        split_reached.len()
+    );
 }
