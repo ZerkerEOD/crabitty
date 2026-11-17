@@ -24,7 +24,7 @@ const MAX_PATH: usize = 256;
 /// The longest host name (RFC 1035).
 const MAX_HOST: usize = 253;
 /// What the redacted form shows in place of a credential.
-const MASK: &str = "\u{2022}\u{2022}\u{2022}\u{2022}";
+pub(crate) const MASK: &str = "\u{2022}\u{2022}\u{2022}\u{2022}";
 
 /// A parsed service URL. The credential is opaque to every component
 /// (9.1).
@@ -76,16 +76,14 @@ impl ServiceUrl {
         if path.len() > MAX_PATH {
             return Err(GrantError::Invalid("service URL (path too long)"));
         }
-        if path.contains("/../") || path.ends_with("/..") || path.contains(['\\', '@']) {
+        if !path_ok(path) {
             return Err(GrantError::Invalid("service URL (path)"));
         }
         let (credential, hostport) = match authority.rsplit_once('@') {
             Some((c, h)) => (Some(c), h),
             None => (None, authority),
         };
-        if let Some(c) = credential
-            && (c.is_empty() || c.len() > MAX_CREDENTIAL || c.contains([':', '/', '@']))
-        {
+        if credential.is_some_and(|c| !credential_ok(c)) {
             return Err(GrantError::Invalid("service URL (credential)"));
         }
         let (host, port) = split_host_port(hostport)?;
@@ -132,6 +130,18 @@ impl ServiceUrl {
         s
     }
 
+    /// The URL of an endpoint below this URL's path (`suffix` starts with
+    /// `/`), without the credential: a trailing `/` of the path is not
+    /// doubled.
+    pub(crate) fn endpoint(&self, suffix: &str) -> String {
+        let mut s = self.base();
+        if s.ends_with('/') {
+            s.pop();
+        }
+        s.push_str(suffix);
+        s
+    }
+
     /// The credential, if any (the bearer of `/v1/grant` and `/v1/deny`).
     #[must_use]
     pub fn credential(&self) -> Option<&str> {
@@ -150,8 +160,11 @@ impl ServiceUrl {
         let mut u = self.clone();
         u.credential = None;
         if let Some(c) = credential {
-            let probe = format!("https://{c}@h");
-            Self::parse(&probe, self.kind).ok()?;
+            // Checked in place: a probe URL built around it would be one
+            // more copy of the credential that nothing wipes.
+            if !credential_ok(c) {
+                return None;
+            }
             u.credential = Some(Zeroizing::new(c.to_owned()));
         }
         Some(u)
@@ -183,6 +196,36 @@ impl std::fmt::Display for ServiceUrl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.redacted())
     }
+}
+
+/// A credential (9.5): 1 to 128 bytes of printable ASCII without `:`,
+/// `/`, `@` (nor `?` or `#`, which would end the authority).
+fn credential_ok(c: &str) -> bool {
+    !c.is_empty()
+        && c.len() <= MAX_CREDENTIAL
+        && c.bytes()
+            .all(|b| b.is_ascii_graphic() && !matches!(b, b':' | b'/' | b'@' | b'?' | b'#'))
+}
+
+/// A path (9.5): empty, or `/` followed by RFC 3986 path characters
+/// without percent-encoding (so no other URL parser reads it differently),
+/// with no dot segments and no empty segments (one trailing `/` aside).
+fn path_ok(path: &str) -> bool {
+    if path.is_empty() {
+        return true;
+    }
+    let chars_ok = path
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:/".contains(&b));
+    let Some(body) = path.strip_prefix('/') else {
+        return false;
+    };
+    let body = body.strip_suffix('/').unwrap_or(body);
+    chars_ok
+        && (body.is_empty()
+            || body
+                .split('/')
+                .all(|seg| !seg.is_empty() && seg != "." && seg != ".."))
 }
 
 fn strip_prefix_ci<'a>(s: &'a str, p: &str) -> Option<&'a str> {
@@ -217,6 +260,17 @@ fn split_host_port(hp: &str) -> Result<(String, Option<u16>), GrantError> {
                         .all(|b| b.is_ascii_alphanumeric() || b == b'-')
             });
         if !valid {
+            return Err(bad());
+        }
+        // A name whose last label is a number is an IPv4 address to other
+        // URL parsers (WHATWG's "ends in a number"): only the plain
+        // dotted-quad form is accepted, so every reader sees one address.
+        let last = h.rsplit('.').next().unwrap_or(h).to_ascii_lowercase();
+        let numeric = last.bytes().all(|b| b.is_ascii_digit())
+            || last
+                .strip_prefix("0x")
+                .is_some_and(|x| x.bytes().all(|b| b.is_ascii_hexdigit()));
+        if numeric && h.parse::<std::net::Ipv4Addr>().is_err() {
             return Err(bad());
         }
         (h.to_ascii_lowercase(), port)
@@ -317,8 +371,35 @@ mod tests {
             "http://relay.example",
             "http://10.0.0.1",
             "http://[fe80::1]",
+            "https://h/%2e%2e/x",
+            "https://h/a%20b",
+            "https://h//x",
+            "https://h/./x",
+            "https://h/a/.",
+            "https://h/a/..",
+            "https://h/a\\b",
+            "https://h/a@b",
+            "https://127.1",
+            "https://0x7f000001",
+            "https://2130706433",
+            "https://h.123",
+            "https://h.0x1f",
+            "https://01.2.3.4",
+            "https://h\u{e9}",
+            "https://h.example.",
         ] {
             assert!(p(bad).is_err(), "{bad}");
+        }
+        for ok in [
+            "https://h/",
+            "https://h/a/b/",
+            "https://h.example/v-1.2/~x",
+            "https://192.168.1.1:443/x",
+            "https://h.0x1g",
+            "https://a\\b@h",
+            "HTTPS://H",
+        ] {
+            assert!(p(ok).is_ok(), "{ok}");
         }
         let long_cred = format!("https://{}@h", "c".repeat(129));
         assert!(p(&long_cred).is_err());
