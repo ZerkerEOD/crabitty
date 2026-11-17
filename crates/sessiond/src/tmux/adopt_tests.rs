@@ -202,7 +202,16 @@ fn intents_split_the_tmux_window_and_add_a_pane() {
     let hs = sink.handles();
     assert_eq!(hs[0].1.size(), (40, 24));
     assert_eq!(hs[1].1.size(), (39, 24));
-    // An unsupported intent: refused with the reason, nothing sent.
+    // An unsupported intent: refused with the reason, nothing sent. The
+    // split's last follow-up (the new pane's capture) is sent after its
+    // `PaneAdded`; it must be in before counting.
+    assert!(conn.wait_for(Duration::from_secs(10), |t| {
+        t.received
+            .iter()
+            .filter(|l| l.starts_with("capture-pane "))
+            .count()
+            == 2
+    }));
     let before = conn.with(|t| t.received.len());
     a.intent(10, Intent::ToggleTraySeen);
     sink.wait("the refusal", |e| {
