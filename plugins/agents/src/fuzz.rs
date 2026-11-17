@@ -8,7 +8,9 @@ use crate::transcript::{Format, Lines, MAX_TEXT, Parsed, Ring};
 
 fn transcript(format: Format, data: &[u8]) {
     // The bytes arrive in two appends split at a point the input chooses.
-    let split = data.first().map_or(0, |b| usize::from(*b) % (data.len() + 1));
+    let split = data
+        .first()
+        .map_or(0, |b| usize::from(*b) % (data.len() + 1));
     let mut lines = Lines::default();
     let mut ring = Ring::default();
     for part in [&data[..split], &data[split..]] {
@@ -59,7 +61,11 @@ pub fn hook_json(data: &[u8]) {
         0 => {
             if let Ok(e) = crate::hook::parse_claude(rest) {
                 assert!(crate::sanitize::valid_session_id(&e.session_id));
-                assert!(e.transcript_path.as_deref().is_none_or(crate::sanitize::valid_agent_path));
+                assert!(
+                    e.transcript_path
+                        .as_deref()
+                        .is_none_or(crate::sanitize::valid_agent_path)
+                );
                 assert!(e.input_summary.as_ref().is_none_or(|s| s.len() <= 512));
             }
         }
@@ -76,14 +82,28 @@ pub fn hook_json(data: &[u8]) {
             }
         }
         3 => {
-            let p = crate::install::plan_claude(Some(rest), "/usr/bin/launcher", "io.example.agents", 120, rest.len() % 2 == 0);
+            let p = crate::install::plan_claude(
+                Some(rest),
+                "/usr/bin/launcher",
+                "io.example.agents",
+                120,
+                rest.len() % 2 == 0,
+            );
             if let Some(new) = p.new {
                 // An edited file is valid JSON and still an object.
-                assert!(matches!(crate::json::parse(&new), Ok(crate::json::J::Obj(_))));
+                assert!(matches!(
+                    crate::json::parse(&new),
+                    Ok(crate::json::J::Obj(_))
+                ));
             }
         }
         _ => {
-            let p = crate::install::plan_codex(Some(rest), "/usr/bin/launcher", "io.example.agents", rest.len() % 2 == 0);
+            let p = crate::install::plan_codex(
+                Some(rest),
+                "/usr/bin/launcher",
+                "io.example.agents",
+                rest.len() % 2 == 0,
+            );
             if let Some(new) = p.new {
                 let text = String::from_utf8(new).expect("UTF-8");
                 assert!(toml::from_str::<toml::Table>(&text).is_ok());

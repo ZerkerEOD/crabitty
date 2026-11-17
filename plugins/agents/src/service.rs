@@ -165,6 +165,8 @@ pub struct Service {
     demo: bool,
     demo_perm: Option<u64>,
     active: bool,
+    /// Messages for channels opened in the current call, sent at the next.
+    fresh: std::cell::RefCell<BTreeMap<u64, Vec<Vec<u8>>>>,
 }
 
 fn now(h: &mut dyn Host) -> u64 {
@@ -191,6 +193,7 @@ impl Service {
             demo: false,
             demo_perm: None,
             active: false,
+            fresh: std::cell::RefCell::new(BTreeMap::new()),
         }
     }
 
@@ -220,7 +223,10 @@ impl Service {
         self.settings = Settings::parse(&h.settings());
         self.timer = h.timer(TICK_MS);
         if self.timer.is_none() {
-            h.log(Level::Warn, "no timer: transcripts and the process scan update only on hook calls");
+            h.log(
+                Level::Warn,
+                "no timer: transcripts and the process scan update only on hook calls",
+            );
         }
         if self.settings.demo {
             self.set_demo(h, true);
@@ -262,13 +268,17 @@ impl Service {
 
     /// `hooks-guest.on-hook`.
     pub fn on_hook(&mut self, h: &mut dyn Host, call: rr::HookCall) -> rr::HookReply {
+        self.flush(h);
         if !self.active {
             let _ = self.activate(h);
         }
         let e = match hook::parse(&call.hook, &call.args, &call.payload) {
             Ok(e) => e,
             Err(why) => {
-                h.log(Level::Debug, &format!("hook {}: ignored ({why:?})", sanitize::line(&call.hook, 32)));
+                h.log(
+                    Level::Debug,
+                    &format!("hook {}: ignored ({why:?})", sanitize::line(&call.hook, 32)),
+                );
                 return rr::HookReply::None;
             }
         };
@@ -319,7 +329,12 @@ impl Service {
         match e.event {
             Event::Notification => {
                 let mut d = base.clone();
-                d["message"] = e.message.as_deref().map(clip_json).unwrap_or_default().into();
+                d["message"] = e
+                    .message
+                    .as_deref()
+                    .map(clip_json)
+                    .unwrap_or_default()
+                    .into();
                 h.emit("waiting", &d.to_string());
             }
             Event::Stop | Event::TurnComplete => h.emit("finished", &base.to_string()),
@@ -349,7 +364,9 @@ impl Service {
                     }
                     h.log(
                         Level::Info,
-                        &format!("permission {id}: {key} asks for {tool}; held for watching clients"),
+                        &format!(
+                            "permission {id}: {key} asks for {tool}; held for watching clients"
+                        ),
                     );
                     let msg = ServerMsg::Permission {
                         id,
@@ -364,7 +381,10 @@ impl Service {
                 Admit::NoDecision(outcome) => {
                     h.log(
                         Level::Info,
-                        &format!("permission for {key} ({tool}): no decision ({})", outcome.name()),
+                        &format!(
+                            "permission for {key} ({tool}): no decision ({})",
+                            outcome.name()
+                        ),
                     );
                     let mut d = base;
                     d["outcome"] = outcome.name().into();
@@ -399,8 +419,29 @@ impl Service {
 
     fn send(&self, h: &mut dyn Host, chan: u64, m: &ServerMsg) {
         let b = m.encode();
-        if b.len() <= MAX_MESSAGE {
-            let _ = h.send(chan, b);
+        if b.len() > MAX_MESSAGE {
+            return;
+        }
+        if let Some(q) = self.fresh.borrow_mut().get_mut(&chan) {
+            if q.len() < 64 {
+                q.push(b);
+            }
+            return;
+        }
+        let _ = h.send(chan, b);
+    }
+
+    /// Sends what was queued for channels opened during an earlier call:
+    /// the host accepts `channels.send` on a channel only after the
+    /// plugin's `opened` handler returned.
+    fn flush(&self, h: &mut dyn Host) {
+        let queued = std::mem::take(&mut *self.fresh.borrow_mut());
+        for (chan, msgs) in queued {
+            if self.clients.contains_key(&chan) {
+                for b in msgs {
+                    let _ = h.send(chan, b);
+                }
+            }
         }
     }
 
@@ -437,7 +478,12 @@ impl Service {
     fn sessions_msg(&self) -> ServerMsg {
         let mut sessions = Vec::new();
         let mut size = 64;
-        for s in self.reg.ordered().into_iter().take(crate::schema::MAX_SESSIONS) {
+        for s in self
+            .reg
+            .ordered()
+            .into_iter()
+            .take(crate::schema::MAX_SESSIONS)
+        {
             let Some(v) = self.view(&s.key) else { continue };
             let n = serde_json::to_vec(&v).map_or(0, |b| b.len()) + 1;
             if size + n > MAX_MESSAGE - 1024 {
@@ -513,6 +559,7 @@ impl Service {
 
     /// `channels-guest.on-channel`.
     pub fn on_channel(&mut self, h: &mut dyn Host, ev: rr::ChannelEvent) {
+        self.flush(h);
         if !self.active {
             let _ = self.activate(h);
         }
@@ -523,6 +570,7 @@ impl Service {
                     return;
                 }
                 let read_write = o.role == ClientRole::ReadWrite;
+                self.fresh.borrow_mut().insert(o.chan, Vec::new());
                 self.clients.insert(
                     o.chan,
                     Client {
@@ -586,7 +634,10 @@ impl Service {
                 let m = self.sessions_msg();
                 self.send(h, chan, &m);
             }
-            ClientMsg::Subscribe { agent_session, from } => {
+            ClientMsg::Subscribe {
+                agent_session,
+                from,
+            } => {
                 if !self.reg.sessions.contains_key(&agent_session) {
                     self.result(h, chan, "subscribe", false, "no such agent session");
                     return;
@@ -649,7 +700,10 @@ impl Service {
                 self.watchers_changed(h, &agent_session);
             }
             ClientMsg::Decide { id, allow } => self.decide(h, chan, id, allow, client.read_write),
-            ClientMsg::Prompt { agent_session, text } => self.prompt(h, chan, &agent_session, &text),
+            ClientMsg::Prompt {
+                agent_session,
+                text,
+            } => self.prompt(h, chan, &agent_session, &text),
             ClientMsg::Spawn {
                 agent,
                 session,
@@ -663,7 +717,13 @@ impl Service {
             } => self.apply(h, chan, agent, remove, &token),
             ClientMsg::Demo { on } => {
                 self.set_demo(h, on);
-                self.result(h, chan, "demo", true, if on { "demo on" } else { "demo off" });
+                self.result(
+                    h,
+                    chan,
+                    "demo",
+                    true,
+                    if on { "demo on" } else { "demo off" },
+                );
             }
         }
     }
@@ -678,7 +738,13 @@ impl Service {
                 s.state = State::Working;
             }
             self.status_changed(h, &key);
-            self.result(h, chan, "decide", true, "demo: nothing was sent to an agent");
+            self.result(
+                h,
+                chan,
+                "decide",
+                true,
+                "demo: nothing was sent to an agent",
+            );
             return;
         }
         match self.broker.answer(id, read_write, allow) {
@@ -703,8 +769,17 @@ impl Service {
                     },
                 );
             }
-            Answered::ReadOnly => h.log(Level::Info, &format!("permission {id}: a read-only answer was dropped")),
-            Answered::Unknown => self.result(h, chan, "decide", false, "no such request (answered or ended)"),
+            Answered::ReadOnly => h.log(
+                Level::Info,
+                &format!("permission {id}: a read-only answer was dropped"),
+            ),
+            Answered::Unknown => self.result(
+                h,
+                chan,
+                "decide",
+                false,
+                "no such request (answered or ended)",
+            ),
         }
     }
 
@@ -714,7 +789,13 @@ impl Service {
             return;
         };
         let Some(pane) = s.pane.filter(|_| !s.read_only()) else {
-            self.result(h, chan, "prompt", false, "this agent session does not run in a session pane");
+            self.result(
+                h,
+                chan,
+                "prompt",
+                false,
+                "this agent session does not run in a session pane",
+            );
             return;
         };
         // Typed text, literally, then Enter (spec 17.5); controls are
@@ -733,7 +814,13 @@ impl Service {
 
     fn spawn(&mut self, h: &mut dyn Host, chan: u64, agent: Agent, session: u64, cwd: &str) {
         if !sanitize::valid_agent_path(cwd) || !cwd.starts_with('/') {
-            self.result(h, chan, "spawn", false, "the directory must be an absolute path");
+            self.result(
+                h,
+                chan,
+                "spawn",
+                false,
+                "the directory must be an absolute path",
+            );
             return;
         }
         if !self.settings.workspaces.iter().any(|g| within(g, cwd)) {
@@ -748,7 +835,10 @@ impl Service {
         }
         match h.open_in_session(session, vec![agent.name().to_owned()], Some(cwd.to_owned())) {
             Ok(pane) => {
-                h.log(Level::Info, &format!("started {} in pane {pane}", agent.name()));
+                h.log(
+                    Level::Info,
+                    &format!("started {} in pane {pane}", agent.name()),
+                );
                 self.result(h, chan, "spawn", true, format!("started in pane {pane}"));
             }
             Err(e) => self.result(h, chan, "spawn", false, sanitize::line(&e, 256)),
@@ -776,9 +866,12 @@ impl Service {
                 self.settings.permission_timeout_s,
                 remove,
             ),
-            Agent::Codex => {
-                install::plan_codex(current.as_deref(), &self.settings.launcher, &self.plugin_id, remove)
-            }
+            Agent::Codex => install::plan_codex(
+                current.as_deref(),
+                &self.settings.launcher,
+                &self.plugin_id,
+                remove,
+            ),
         };
         Ok((current, plan))
     }
@@ -820,7 +913,13 @@ impl Service {
             Err(e) => return self.result(h, chan, op, false, e),
         };
         if token.is_empty() || install::token_of(current.as_deref()) != token {
-            return self.result(h, chan, op, false, "the file changed since the preview; preview again");
+            return self.result(
+                h,
+                chan,
+                op,
+                false,
+                "the file changed since the preview; preview again",
+            );
         }
         let Some(new) = plan.new else {
             return self.result(h, chan, op, false, plan.note);
@@ -830,11 +929,24 @@ impl Service {
             Ok(true) => {
                 h.log(
                     Level::Info,
-                    &format!("{} {path} after the user confirmed the diff", if remove { "removed the hooks from" } else { "installed the hooks in" }),
+                    &format!(
+                        "{} {path} after the user confirmed the diff",
+                        if remove {
+                            "removed the hooks from"
+                        } else {
+                            "installed the hooks in"
+                        }
+                    ),
                 );
                 self.result(h, chan, op, true, format!("{path} written"));
             }
-            Ok(false) => self.result(h, chan, op, false, "the file changed since the preview; preview again"),
+            Ok(false) => self.result(
+                h,
+                chan,
+                op,
+                false,
+                "the file changed since the preview; preview again",
+            ),
             Err(e) => self.result(h, chan, op, false, sanitize::line(&e, 256)),
         }
     }
@@ -848,7 +960,11 @@ impl Service {
         } else {
             crate::demo::clear(&mut self.reg);
             for c in self.clients.values_mut() {
-                c.watching.retain(|k| !crate::demo::IDS.iter().any(|(a, id)| registry::key(*a, id) == *k));
+                c.watching.retain(|k| {
+                    !crate::demo::IDS
+                        .iter()
+                        .any(|(a, id)| registry::key(*a, id) == *k)
+                });
             }
             self.demo_perm = None;
         }
@@ -859,6 +975,7 @@ impl Service {
 
     /// `guest.on-timer`.
     pub fn on_timer(&mut self, h: &mut dyn Host) {
+        self.flush(h);
         let t = now(h);
         for r in self.broker.expire(t) {
             h.hook_release(r.pending.call_id);
@@ -884,13 +1001,19 @@ impl Service {
     /// Reads what was appended to one session's transcript, when due.
     fn poll_one(&mut self, h: &mut dyn Host, key: &str, t: u64) {
         let watched = self.watched(key);
-        let Some(s) = self.reg.sessions.get_mut(key) else { return };
+        let Some(s) = self.reg.sessions.get_mut(key) else {
+            return;
+        };
         let agent = s.agent;
         let Some(tail) = s.tail.as_mut() else { return };
         if tail.failed || tail.path.is_empty() {
             return;
         }
-        let every = if watched { u64::from(TICK_MS) } else { IDLE_POLL_MS };
+        let every = if watched {
+            u64::from(TICK_MS)
+        } else {
+            IDLE_POLL_MS
+        };
         if tail.polled_ms != 0 && t.saturating_sub(tail.polled_ms) < every.saturating_sub(50) {
             return;
         }
@@ -942,11 +1065,14 @@ impl Service {
                     h.forget(&path);
                     h.log(
                         Level::Info,
-                        &format!("transcript of {key} not readable: {}", match e {
-                            FsError::NotFound => "gone".to_owned(),
-                            FsError::Denied => "not granted".to_owned(),
-                            FsError::Other(m) => sanitize::line(&m, 128),
-                        }),
+                        &format!(
+                            "transcript of {key} not readable: {}",
+                            match e {
+                                FsError::NotFound => "gone".to_owned(),
+                                FsError::Denied => "not granted".to_owned(),
+                                FsError::Other(m) => sanitize::line(&m, 128),
+                            }
+                        ),
                     );
                     break;
                 }
@@ -988,8 +1114,10 @@ impl Service {
             .sessions
             .values()
             .filter(|s| match s.pane {
-                Some(p) => !panes.iter().any(|x| x.id == p)
-                    || (s.bound == Bound::Scan && running.get(&p) != Some(&s.agent)),
+                Some(p) => {
+                    !panes.iter().any(|x| x.id == p)
+                        || (s.bound == Bound::Scan && running.get(&p) != Some(&s.agent))
+                }
                 None => false,
             })
             .map(|s| s.key.clone())
@@ -997,7 +1125,9 @@ impl Service {
         let mut changed = false;
         for k in stale {
             changed = true;
-            if k.split_once(':').is_some_and(|(_, id)| id.starts_with("pane-")) {
+            if k.split_once(':')
+                .is_some_and(|(_, id)| id.starts_with("pane-"))
+            {
                 self.reg.sessions.remove(&k);
             } else if let Some(s) = self.reg.sessions.get_mut(&k) {
                 s.pane = None;
@@ -1052,7 +1182,10 @@ impl Service {
         let names = h.list_dir(&base).ok()?;
         let mut best: Option<(u64, String, String)> = None;
         for n in names.iter().rev().take(64) {
-            let Some(id) = n.strip_suffix(".jsonl").filter(|i| sanitize::valid_session_id(i)) else {
+            let Some(id) = n
+                .strip_suffix(".jsonl")
+                .filter(|i| sanitize::valid_session_id(i))
+            else {
                 continue;
             };
             let p = format!("{base}/{n}");
@@ -1068,7 +1201,10 @@ impl Service {
     /// The file scan (spec 17.2 item 3): recent transcripts, shown
     /// read-only unless a pane is bound later.
     fn scan_files(&mut self, h: &mut dyn Host, t: u64) {
-        if self.last_files_ms.is_some_and(|l| t.saturating_sub(l) < FILES_MS) {
+        if self
+            .last_files_ms
+            .is_some_and(|l| t.saturating_sub(l) < FILES_MS)
+        {
             return;
         }
         self.last_files_ms = Some(t);
@@ -1079,15 +1215,21 @@ impl Service {
                 && n.len() <= 255
                 && !n.starts_with('.')
                 && !n.contains(['/', '\\'])
-                && !n.chars().any(|c| sanitize::is_hidden(c) || c == '\n' || c == '\t')
+                && !n
+                    .chars()
+                    .any(|c| sanitize::is_hidden(c) || c == '\n' || c == '\t')
         };
         // Claude Code: every project directory, its .jsonl files.
         if let Ok(dirs) = h.list_dir("~/.claude/projects") {
             for d in dirs.iter().filter(|d| safe(d)).take(256) {
                 let base = format!("~/.claude/projects/{d}");
-                let Ok(names) = h.list_dir(&base) else { continue };
+                let Ok(names) = h.list_dir(&base) else {
+                    continue;
+                };
                 for n in names.iter().filter(|n| safe(n)).rev().take(64) {
-                    let Some(id) = n.strip_suffix(".jsonl").filter(|i| sanitize::valid_session_id(i))
+                    let Some(id) = n
+                        .strip_suffix(".jsonl")
+                        .filter(|i| sanitize::valid_session_id(i))
                     else {
                         continue;
                     };
@@ -1122,7 +1264,9 @@ impl Service {
                 for d in newest(h, &m, 2) {
                     let Ok(names) = h.list_dir(&d) else { continue };
                     for n in names.iter().filter(|n| safe(n)).rev().take(64) {
-                        let Some(id) = registry::codex_id_from_name(n) else { continue };
+                        let Some(id) = registry::codex_id_from_name(n) else {
+                            continue;
+                        };
                         if stats >= MAX_STATS {
                             break;
                         }
@@ -1179,8 +1323,10 @@ impl Service {
             }
             "guest.on-events" | "guest.on-ui" => ok_unit(),
             "guest.run-action" => Response::Returned(
-                Result::<(), String>::Err("this plugin has no actions in the session daemon".into())
-                    .to_bytes(),
+                Result::<(), String>::Err(
+                    "this plugin has no actions in the session daemon".into(),
+                )
+                .to_bytes(),
             ),
             "guest.save-state" => {
                 Response::Returned(None::<hermitty_plugin_rpc::value::Bytes>.to_bytes())
@@ -1210,7 +1356,10 @@ mod tests {
     fn settings_parse() {
         let s = Settings::parse(&[
             ("permission_timeout".into(), "300".into()),
-            ("workspaces".into(), "[\"/w/*\", \"relative\", \"/a/../b\"]".into()),
+            (
+                "workspaces".into(),
+                "[\"/w/*\", \"relative\", \"/a/../b\"]".into(),
+            ),
             ("launcher".into(), "\"/opt/l\"".into()),
             ("demo".into(), "true".into()),
         ]);

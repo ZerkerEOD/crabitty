@@ -73,7 +73,9 @@ impl FakeHost {
         } else {
             PathBuf::from(path)
         };
-        if p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+        if p.components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
             return Err(FsError::Denied);
         }
         if !p.starts_with(&self.home) {
@@ -153,7 +155,12 @@ impl Host for FakeHost {
         self.opened.push((session, argv, cwd));
         Ok(99)
     }
-    fn read_from(&mut self, path: &str, offset: u64, max: usize) -> Result<(Vec<u8>, u64), FsError> {
+    fn read_from(
+        &mut self,
+        path: &str,
+        offset: u64,
+        max: usize,
+    ) -> Result<(Vec<u8>, u64), FsError> {
         self.reads += 1;
         let p = self.resolve(path)?;
         let mut f = std::fs::File::open(&p).map_err(|e| io(&e))?;
@@ -163,7 +170,9 @@ impl Host for FakeHost {
         }
         f.seek(SeekFrom::Start(offset)).map_err(|e| io(&e))?;
         let mut buf = Vec::new();
-        f.take(max as u64).read_to_end(&mut buf).map_err(|e| io(&e))?;
+        f.take(max as u64)
+            .read_to_end(&mut buf)
+            .map_err(|e| io(&e))?;
         Ok((buf, size))
     }
     fn read_all(&mut self, path: &str, max: usize) -> Result<Option<Vec<u8>>, FsError> {

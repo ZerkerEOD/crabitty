@@ -36,7 +36,12 @@ fn home() -> Dir {
 }
 
 fn fixture(p: &str) -> Vec<u8> {
-    std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(p)).unwrap()
+    std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(p),
+    )
+    .unwrap()
 }
 
 /// The transcript of the fixtures, placed under the fake home; the hook
@@ -198,7 +203,10 @@ fn status_hooks_bind_the_pane_and_raise_events() {
     let (_, r) = w.hook("claude-session-start.json", true);
     assert_eq!(r, rr::HookReply::None);
     let s = &w.svc.registry().sessions[KEY];
-    assert_eq!((s.pane, s.session, s.state), (Some(7), Some(3), State::Started));
+    assert_eq!(
+        (s.pane, s.session, s.state),
+        (Some(7), Some(3), State::Started)
+    );
     w.hook("claude-user-prompt-submit.json", true);
     assert_eq!(w.svc.registry().sessions[KEY].state, State::Working);
     w.hook("claude-notification.json", true);
@@ -241,17 +249,25 @@ fn a_watched_request_is_held_and_answered_allow_then_deny() {
     assert_eq!(got, call);
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(v["hookSpecificOutput"]["decision"]["behavior"], "allow");
-    assert!(w.h.take(1).iter().any(|m| matches!(m, ServerMsg::PermissionClosed { id: i, outcome: Outcome::Allow } if *i == id)));
+    assert!(w.h.take(1).iter().any(
+        |m| matches!(m, ServerMsg::PermissionClosed { id: i, outcome: Outcome::Allow } if *i == id)
+    ));
     // A second answer finds nothing.
     w.say(1, &ClientMsg::Decide { id, allow: false });
-    assert_eq!(result_of(&w.h.take(1), "decide").unwrap().0, false);
+    assert!(!result_of(&w.h.take(1), "decide").unwrap().0);
     // Deny.
     let (call, _) = w.hook("claude-permission-request.json", true);
     let id = w.permission_id(1);
     w.say(1, &ClientMsg::Decide { id, allow: false });
     let (got, bytes) = w.h.replies.last().unwrap().clone();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!((got, v["hookSpecificOutput"]["decision"]["behavior"].as_str()), (call, Some("deny")));
+    assert_eq!(
+        (
+            got,
+            v["hookSpecificOutput"]["decision"]["behavior"].as_str()
+        ),
+        (call, Some("deny"))
+    );
     assert_eq!(decided(&w.h), ["allow", "deny"]);
     assert_eq!(w.svc.registry().sessions[KEY].state, State::Working);
 }
@@ -273,10 +289,19 @@ fn read_only_watchers_neither_hold_nor_answer() {
     w.hook("claude-permission-request.json", true);
     let id = w.permission_id(1);
     w.say(1, &ClientMsg::Decide { id, allow: true });
-    assert!(w.h.replies.is_empty(), "a read-only answer never reaches the agent");
+    assert!(
+        w.h.replies.is_empty(),
+        "a read-only answer never reaches the agent"
+    );
     assert_eq!(w.svc.broker().pending().count(), 1);
     // Read-only clients can send nothing that acts.
-    w.say(1, &ClientMsg::Prompt { agent_session: KEY.into(), text: "rm -rf /".into() });
+    w.say(
+        1,
+        &ClientMsg::Prompt {
+            agent_session: KEY.into(),
+            text: "rm -rf /".into(),
+        },
+    );
     w.say(1, &ClientMsg::Demo { on: true });
     assert!(w.h.typed.is_empty());
     assert!(!w.svc.registry().sessions.keys().any(|k| k.contains("demo")));
@@ -317,7 +342,12 @@ fn the_timeout_and_the_last_watcher_leaving_give_no_decision() {
     w.open(2, true);
     w.subscribe(2);
     let (call, _) = w.hook("claude-permission-request.json", true);
-    w.say(2, &ClientMsg::Unsubscribe { agent_session: KEY.into() });
+    w.say(
+        2,
+        &ClientMsg::Unsubscribe {
+            agent_session: KEY.into(),
+        },
+    );
     assert_eq!(w.h.released.last(), Some(&call));
 }
 
@@ -347,28 +377,26 @@ fn transcripts_tail_and_reach_watchers() {
     w.hook("claude-session-start.json", true);
     w.open(1, true);
     w.subscribe(1);
-    let first: Vec<_> = w
-        .h
-        .take(1)
-        .into_iter()
-        .filter_map(|m| match m {
-            ServerMsg::Transcript { entries, from, .. } => Some((from, entries.len())),
-            _ => None,
-        })
-        .collect();
+    let first: Vec<_> =
+        w.h.take(1)
+            .into_iter()
+            .filter_map(|m| match m {
+                ServerMsg::Transcript { entries, from, .. } => Some((from, entries.len())),
+                _ => None,
+            })
+            .collect();
     assert_eq!(first, [(0, 1)]);
     // The rest is appended; a watched transcript is read within a tick.
     std::fs::write(&path, &full).unwrap();
     w.tick(500);
-    let more: Vec<_> = w
-        .h
-        .take(1)
-        .into_iter()
-        .filter_map(|m| match m {
-            ServerMsg::Transcript { entries, from, .. } => Some((from, entries)),
-            _ => None,
-        })
-        .collect();
+    let more: Vec<_> =
+        w.h.take(1)
+            .into_iter()
+            .filter_map(|m| match m {
+                ServerMsg::Transcript { entries, from, .. } => Some((from, entries)),
+                _ => None,
+            })
+            .collect();
     assert_eq!(more.len(), 1);
     assert_eq!(more[0].0, 1);
     assert_eq!(more[0].1.len(), 9);
@@ -409,7 +437,13 @@ fn prompts_and_spawns() {
     assert_eq!(w.h.typed, [(7, "run the[2J tests\r".to_owned())]);
     // A session without a pane takes no input.
     w.hook("claude-session-end.json", true);
-    w.say(1, &ClientMsg::Prompt { agent_session: KEY.into(), text: "x".into() });
+    w.say(
+        1,
+        &ClientMsg::Prompt {
+            agent_session: KEY.into(),
+            text: "x".into(),
+        },
+    );
     assert!(!result_of(&w.h.take(1), "prompt").unwrap().0);
     // Spawning is refused outside the workspaces, allowed within.
     let spawn = |cwd: &str| ClientMsg::Spawn {
@@ -427,7 +461,11 @@ fn prompts_and_spawns() {
     w.say(2, &spawn("/home/user/parser"));
     assert_eq!(
         w.h.opened,
-        [(3, vec!["codex".to_owned()], Some("/home/user/parser".to_owned()))]
+        [(
+            3,
+            vec!["codex".to_owned()],
+            Some("/home/user/parser".to_owned())
+        )]
     );
 }
 
@@ -451,14 +489,29 @@ fn the_process_scan_and_the_file_scan_find_sessions() {
         .as_millis() as u64;
     w.tick(5_000);
     let s = &w.svc.registry().sessions[KEY];
-    assert_eq!((s.pane, s.session), (Some(7), Some(3)), "pane 7 runs claude in that directory");
-    // A client connects: the recent files are listed, the rollout read-only.
+    assert_eq!(
+        (s.pane, s.session),
+        (Some(7), Some(3)),
+        "pane 7 runs claude in that directory"
+    );
+    // A client connects: the recent files are listed, the rollout read-only
+    // (sent with the next call: the host takes a channel's messages only
+    // after its `opened` handler returned).
     w.open(1, true);
+    assert!(w.h.take(1).is_empty());
+    w.tick(0);
     let msgs = w.h.take(1);
-    let Some(ServerMsg::Sessions { sessions }) = msgs.iter().rev().find(|m| matches!(m, ServerMsg::Sessions { .. })) else {
+    let Some(ServerMsg::Sessions { sessions }) = msgs
+        .iter()
+        .rev()
+        .find(|m| matches!(m, ServerMsg::Sessions { .. }))
+    else {
         panic!("{msgs:?}")
     };
-    let codex = sessions.iter().find(|s| s.agent == Agent::Codex).expect("rollout found");
+    let codex = sessions
+        .iter()
+        .find(|s| s.agent == Agent::Codex)
+        .expect("rollout found");
     assert!(codex.read_only);
     assert_eq!(codex.session_id, "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b");
     // The pane stops running claude: the binding goes.
@@ -483,54 +536,100 @@ fn hook_installation_is_a_reviewed_diff() {
     w.svc.activate(&mut w.h).unwrap();
     w.open(1, true);
     w.open(2, false);
-    w.say(1, &ClientMsg::InstallPreview { agent: Agent::Claude, remove: false });
-    let token = w
-        .h
-        .take(1)
-        .into_iter()
-        .find_map(|m| match m {
-            ServerMsg::InstallDiff { diff, token, note, path, .. } => {
-                assert_eq!(path, "~/.claude/settings.json");
-                assert!(diff.contains("+    \"PermissionRequest\": ["), "{diff}");
-                assert!(diff.contains("/opt/app/bin/launcher hook io.zerkersec.agents claude"));
-                assert!(note.contains("130 s"));
-                Some(token)
-            }
-            _ => None,
-        })
-        .unwrap();
+    w.say(
+        1,
+        &ClientMsg::InstallPreview {
+            agent: Agent::Claude,
+            remove: false,
+        },
+    );
+    let token =
+        w.h.take(1)
+            .into_iter()
+            .find_map(|m| match m {
+                ServerMsg::InstallDiff {
+                    diff,
+                    token,
+                    note,
+                    path,
+                    ..
+                } => {
+                    assert_eq!(path, "~/.claude/settings.json");
+                    assert!(diff.contains("+    \"PermissionRequest\": ["), "{diff}");
+                    assert!(diff.contains("/opt/app/bin/launcher hook io.zerkersec.agents claude"));
+                    assert!(note.contains("130 s"));
+                    Some(token)
+                }
+                _ => None,
+            })
+            .unwrap();
     assert!(w.h.written.is_empty(), "a preview writes nothing");
     // A read-only client cannot apply.
-    w.say(2, &ClientMsg::InstallApply { agent: Agent::Claude, remove: false, token: token.clone() });
+    w.say(
+        2,
+        &ClientMsg::InstallApply {
+            agent: Agent::Claude,
+            remove: false,
+            token: token.clone(),
+        },
+    );
     assert!(w.h.written.is_empty());
     // The file changes after the preview: refused.
     let settings = w.home().join(".claude/settings.json");
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     std::fs::write(&settings, "{\"model\": \"x\"}\n").unwrap();
-    w.say(1, &ClientMsg::InstallApply { agent: Agent::Claude, remove: false, token: token.clone() });
+    w.say(
+        1,
+        &ClientMsg::InstallApply {
+            agent: Agent::Claude,
+            remove: false,
+            token: token.clone(),
+        },
+    );
     assert!(!result_of(&w.h.take(1), "install_apply").unwrap().0);
     assert!(w.h.written.is_empty());
     // Preview again and apply.
-    w.say(1, &ClientMsg::InstallPreview { agent: Agent::Claude, remove: false });
-    let token = w
-        .h
-        .take(1)
-        .into_iter()
-        .find_map(|m| match m {
-            ServerMsg::InstallDiff { token, .. } => Some(token),
-            _ => None,
-        })
-        .unwrap();
-    w.say(1, &ClientMsg::InstallApply { agent: Agent::Claude, remove: false, token });
+    w.say(
+        1,
+        &ClientMsg::InstallPreview {
+            agent: Agent::Claude,
+            remove: false,
+        },
+    );
+    let token =
+        w.h.take(1)
+            .into_iter()
+            .find_map(|m| match m {
+                ServerMsg::InstallDiff { token, .. } => Some(token),
+                _ => None,
+            })
+            .unwrap();
+    w.say(
+        1,
+        &ClientMsg::InstallApply {
+            agent: Agent::Claude,
+            remove: false,
+            token,
+        },
+    );
     assert!(result_of(&w.h.take(1), "install_apply").unwrap().0);
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
     assert_eq!(v["model"], "x");
-    assert_eq!(v["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"], 130);
+    assert_eq!(
+        v["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"],
+        130
+    );
     // Codex: a foreign notify program is never replaced.
     let cfg = w.home().join(".codex/config.toml");
     std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
     std::fs::write(&cfg, "notify = [\"python3\", \"/x.py\"]\n").unwrap();
-    w.say(1, &ClientMsg::InstallPreview { agent: Agent::Codex, remove: false });
+    w.say(
+        1,
+        &ClientMsg::InstallPreview {
+            agent: Agent::Codex,
+            remove: false,
+        },
+    );
     let m = w.h.take(1);
     assert!(m.iter().any(|m| matches!(m, ServerMsg::InstallDiff { token, note, .. } if token.is_empty() && note.contains("another notify program"))));
 }
@@ -543,7 +642,13 @@ fn demo_mode_is_scripted_and_inert() {
     let key = "claude:demo-claude";
     assert!(w.svc.registry().sessions[key].demo);
     w.h.take(1);
-    w.say(1, &ClientMsg::Subscribe { agent_session: key.into(), from: None });
+    w.say(
+        1,
+        &ClientMsg::Subscribe {
+            agent_session: key.into(),
+            from: None,
+        },
+    );
     let msgs = w.h.take(1);
     let id = msgs
         .iter()
@@ -552,10 +657,22 @@ fn demo_mode_is_scripted_and_inert() {
             _ => None,
         })
         .unwrap();
-    assert!(msgs.iter().any(|m| matches!(m, ServerMsg::Transcript { entries, .. } if entries.len() == 8)));
-    w.say(1, &ClientMsg::Prompt { agent_session: key.into(), text: "hi".into() });
+    assert!(
+        msgs.iter()
+            .any(|m| matches!(m, ServerMsg::Transcript { entries, .. } if entries.len() == 8))
+    );
+    w.say(
+        1,
+        &ClientMsg::Prompt {
+            agent_session: key.into(),
+            text: "hi".into(),
+        },
+    );
     w.say(1, &ClientMsg::Decide { id, allow: true });
-    assert!(w.h.typed.is_empty() && w.h.replies.is_empty(), "demo reaches no program");
+    assert!(
+        w.h.typed.is_empty() && w.h.replies.is_empty(),
+        "demo reaches no program"
+    );
     let r = result_of(&w.h.take(1), "decide").unwrap();
     assert!(r.0 && r.1.contains("demo"));
     w.say(1, &ClientMsg::Demo { on: false });
@@ -566,10 +683,19 @@ fn demo_mode_is_scripted_and_inert() {
 fn junk_on_the_channel_is_answered_not_acted_on() {
     let mut w = World::new();
     w.open(1, true);
-    w.svc.on_channel(&mut w.h, rr::ChannelEvent::Data(1, b"{\"type\":\"rm\"}".to_vec()));
-    w.svc.on_channel(&mut w.h, rr::ChannelEvent::Data(1, vec![b'x'; 70_000]));
+    w.svc.on_channel(
+        &mut w.h,
+        rr::ChannelEvent::Data(1, b"{\"type\":\"rm\"}".to_vec()),
+    );
+    w.svc
+        .on_channel(&mut w.h, rr::ChannelEvent::Data(1, vec![b'x'; 70_000]));
     let r = w.h.take(1);
-    assert_eq!(r.iter().filter(|m| matches!(m, ServerMsg::Result { ok: false, .. })).count(), 2);
+    assert_eq!(
+        r.iter()
+            .filter(|m| matches!(m, ServerMsg::Result { ok: false, .. }))
+            .count(),
+        2
+    );
     // A channel of another name is closed.
     w.svc.on_channel(
         &mut w.h,
@@ -582,6 +708,9 @@ fn junk_on_the_channel_is_answered_not_acted_on() {
     );
     assert_eq!(w.h.closed, [9]);
     // Data from a channel that never opened is ignored.
-    w.svc.on_channel(&mut w.h, rr::ChannelEvent::Data(55, ClientMsg::Demo { on: true }.encode()));
+    w.svc.on_channel(
+        &mut w.h,
+        rr::ChannelEvent::Data(55, ClientMsg::Demo { on: true }.encode()),
+    );
     assert!(!w.svc.registry().sessions.keys().any(|k| k.contains("demo")));
 }

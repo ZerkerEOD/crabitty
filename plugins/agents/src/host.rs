@@ -75,7 +75,8 @@ pub trait Host {
         cwd: Option<String>,
     ) -> Result<u64, String>;
     /// Bytes of a file from `offset` (at most `max`), and the file's size.
-    fn read_from(&mut self, path: &str, offset: u64, max: usize) -> Result<(Vec<u8>, u64), FsError>;
+    fn read_from(&mut self, path: &str, offset: u64, max: usize)
+    -> Result<(Vec<u8>, u64), FsError>;
     /// A whole small file (`None`: it does not exist).
     fn read_all(&mut self, path: &str, max: usize) -> Result<Option<Vec<u8>>, FsError>;
     /// `fs.list-dir`.
@@ -94,7 +95,11 @@ pub trait Host {
 fn fs_error(e: &WitError) -> FsError {
     match e {
         WitError::Denied(_) => FsError::Denied,
-        WitError::Other(m) if m.contains("No such file") || m.contains("no such file") || m.contains("not found") => {
+        WitError::Other(m)
+            if m.contains("No such file")
+                || m.contains("no such file")
+                || m.contains("not found") =>
+        {
             FsError::NotFound
         }
         WitError::Gone => FsError::NotFound,
@@ -127,7 +132,11 @@ impl RpcHost {
         }
     }
 
-    fn raw(&mut self, name: &str, args: &[u8]) -> Option<(Vec<u8>, Option<hermitty_plugin_rpc::conn::OsHandle>)> {
+    fn raw(
+        &mut self,
+        name: &str,
+        args: &[u8],
+    ) -> Option<(Vec<u8>, Option<hermitty_plugin_rpc::conn::OsHandle>)> {
         match self.conn.call(name, args) {
             Ok((Response::Returned(b), h)) => Some((b, h)),
             _ => None,
@@ -144,7 +153,10 @@ impl RpcHost {
 
     fn open(&mut self, path: &str) -> Result<std::fs::File, FsError> {
         let (b, h) = self
-            .raw(names::FS_OPEN, &(path.to_owned(), OpenMode::Read).to_bytes())
+            .raw(
+                names::FS_OPEN,
+                &(path.to_owned(), OpenMode::Read).to_bytes(),
+            )
             .ok_or_else(|| FsError::Other("fs.open failed".into()))?;
         match FsOpenResult::from_bytes(&b) {
             Ok(Ok(v)) => file_from(h, v),
@@ -206,7 +218,10 @@ impl Host for RpcHost {
     }
 
     fn emit(&mut self, name: &str, data_json: &str) {
-        let _ = self.raw(rn::EVENTS2_EMIT, &(name.to_owned(), data_json.to_owned()).to_bytes());
+        let _ = self.raw(
+            rn::EVENTS2_EMIT,
+            &(name.to_owned(), data_json.to_owned()).to_bytes(),
+        );
     }
 
     fn send(&mut self, chan: u64, bytes: Vec<u8>) -> bool {
@@ -259,7 +274,8 @@ impl Host for RpcHost {
         pane.encode(&mut w);
         text.to_owned().encode(&mut w);
         w.uleb(1); // send-mode.typed
-        self.unit("terminal.send-text", &w).map_err(|e| e.to_string())
+        self.unit("terminal.send-text", &w)
+            .map_err(|e| e.to_string())
     }
 
     fn open_in_session(
@@ -279,7 +295,12 @@ impl Host for RpcHost {
             .map_err(|e| e.to_string())
     }
 
-    fn read_from(&mut self, path: &str, offset: u64, max: usize) -> Result<(Vec<u8>, u64), FsError> {
+    fn read_from(
+        &mut self,
+        path: &str,
+        offset: u64,
+        max: usize,
+    ) -> Result<(Vec<u8>, u64), FsError> {
         if !self.files.contains_key(path) {
             if self.files.len() >= MAX_OPEN {
                 self.files.clear();
@@ -348,7 +369,12 @@ impl Host for RpcHost {
         let (b, _) = self
             .raw(
                 names::FS_REPLACE_IF,
-                &(path.to_owned(), Bytes(contents.to_vec()), expected.to_owned()).to_bytes(),
+                &(
+                    path.to_owned(),
+                    Bytes(contents.to_vec()),
+                    expected.to_owned(),
+                )
+                    .to_bytes(),
             )
             .ok_or("fs.replace-if failed")?;
         FsReplaceIfResult::from_bytes(&b)

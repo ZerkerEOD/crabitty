@@ -24,20 +24,61 @@ fn script(agent: Agent) -> Vec<Draft> {
     let d = |role, kind, text: &str| Draft::new(role, kind, text, None);
     match agent {
         Agent::Claude => vec![
-            d(Role::User, Kind::Text, "The parser tests fail on Windows line endings. Fix them."),
-            d(Role::Assistant, Kind::Thinking, "Look at how lines are split first."),
-            d(Role::Assistant, Kind::Text, "I'll read the line splitter and its tests."),
+            d(
+                Role::User,
+                Kind::Text,
+                "The parser tests fail on Windows line endings. Fix them.",
+            ),
+            d(
+                Role::Assistant,
+                Kind::Thinking,
+                "Look at how lines are split first.",
+            ),
+            d(
+                Role::Assistant,
+                Kind::Text,
+                "I'll read the line splitter and its tests.",
+            ),
             d(Role::Assistant, Kind::ToolCall, "file_path: src/lines.rs").tool("Read"),
-            d(Role::Tool, Kind::ToolResult, "pub fn split(s: &str) -> Vec<&str> {\n    s.split('\\n').collect()\n}"),
-            d(Role::Assistant, Kind::Text, "A trailing carriage return stays on every line. I'll strip it and add a test."),
+            d(
+                Role::Tool,
+                Kind::ToolResult,
+                "pub fn split(s: &str) -> Vec<&str> {\n    s.split('\\n').collect()\n}",
+            ),
+            d(
+                Role::Assistant,
+                Kind::Text,
+                "A trailing carriage return stays on every line. I'll strip it and add a test.",
+            ),
             d(Role::Assistant, Kind::ToolCall, "file_path: src/lines.rs").tool("Edit"),
-            d(Role::Assistant, Kind::Text, "Now I'd like to run the whole test suite."),
+            d(
+                Role::Assistant,
+                Kind::Text,
+                "Now I'd like to run the whole test suite.",
+            ),
         ],
         Agent::Codex => vec![
-            d(Role::User, Kind::Text, "Summarise what changed in the last three commits."),
-            d(Role::Assistant, Kind::ToolCall, "command: git log -3 --stat").tool("shell"),
-            d(Role::Tool, Kind::ToolResult, " src/lines.rs | 4 +++-\n tests/lines.rs | 12 ++++++++++++"),
-            d(Role::Assistant, Kind::Text, "Three commits: the line splitter now strips carriage returns, with a new test file."),
+            d(
+                Role::User,
+                Kind::Text,
+                "Summarise what changed in the last three commits.",
+            ),
+            d(
+                Role::Assistant,
+                Kind::ToolCall,
+                "command: git log -3 --stat",
+            )
+            .tool("shell"),
+            d(
+                Role::Tool,
+                Kind::ToolResult,
+                " src/lines.rs | 4 +++-\n tests/lines.rs | 12 ++++++++++++",
+            ),
+            d(
+                Role::Assistant,
+                Kind::Text,
+                "Three commits: the line splitter now strips carriage returns, with a new test file.",
+            ),
         ],
     }
 }

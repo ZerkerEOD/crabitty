@@ -299,9 +299,16 @@ mod tests {
         }
         let mut ends: Vec<Outcome> = b.expire(u64::MAX).into_iter().map(|r| r.outcome).collect();
         held(&mut b, 1, 1);
-        ends.extend(b.watchers_changed("claude:s", 0).into_iter().map(|r| r.outcome));
+        ends.extend(
+            b.watchers_changed("claude:s", 0)
+                .into_iter()
+                .map(|r| r.outcome),
+        );
         held(&mut b, 1, 1);
         ends.extend(b.release_all().into_iter().map(|r| r.outcome));
-        assert!(ends.iter().all(|o| !matches!(o, Outcome::Allow | Outcome::Deny)));
+        assert!(
+            ends.iter()
+                .all(|o| !matches!(o, Outcome::Allow | Outcome::Deny))
+        );
     }
 }

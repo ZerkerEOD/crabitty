@@ -10,7 +10,9 @@ use hermitty_plugin_agents::schema::{Agent, Entry, Kind, Role};
 use hermitty_plugin_agents::transcript::{Format, MAX_TEXT};
 
 fn fixture(p: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(p)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(p)
 }
 
 fn tail_of(p: &str, format: Format) -> Tail {
@@ -54,7 +56,12 @@ fn claude_session_file() {
     assert_eq!(e[1].time_ms, Some(1_794_907_800_000));
     assert_eq!(e[2].time_ms, Some(1_794_907_802_500));
     assert_eq!((t.ring.unknown, t.ring.malformed), (1, 1));
-    assert_eq!(t.offset, std::fs::metadata(fixture("claude/session.jsonl")).unwrap().len());
+    assert_eq!(
+        t.offset,
+        std::fs::metadata(fixture("claude/session.jsonl"))
+            .unwrap()
+            .len()
+    );
 }
 
 #[test]
@@ -73,7 +80,10 @@ fn codex_rollout_file() {
         ]
     );
     assert_eq!(e[2].text, "command: git log -3 --stat");
-    assert_eq!(e[4].text, "Three commits: carriage returns are now stripped.");
+    assert_eq!(
+        e[4].text,
+        "Three commits: carriage returns are now stripped."
+    );
     // turn_context and two event_msg records.
     assert_eq!((t.ring.unknown, t.ring.malformed), (3, 0));
 }
@@ -84,9 +94,11 @@ fn hostile_transcripts_become_plain_capped_text() {
     let e: Vec<&Entry> = t.ring.since(0).collect();
     for x in &e {
         assert!(
-            !x.text.chars().any(|c| (c.is_control() && c != '\n' && c != '\t')
-                || ('\u{202a}'..='\u{202e}').contains(&c)
-                || ('\u{2066}'..='\u{2069}').contains(&c)),
+            !x.text
+                .chars()
+                .any(|c| (c.is_control() && c != '\n' && c != '\t')
+                    || ('\u{202a}'..='\u{202e}').contains(&c)
+                    || ('\u{2066}'..='\u{2069}').contains(&c)),
             "{:?}",
             x.text
         );
@@ -123,11 +135,22 @@ fn claude_hook_payloads() {
         assert_eq!(e.cwd.as_deref(), Some("/home/user/parser"));
         assert!(e.transcript_path.as_deref().unwrap().ends_with(".jsonl"));
     }
-    let p = hook::parse("claude", &[], &hook_fixture("claude-permission-request.json")).unwrap();
+    let p = hook::parse(
+        "claude",
+        &[],
+        &hook_fixture("claude-permission-request.json"),
+    )
+    .unwrap();
     assert_eq!(p.tool.as_deref(), Some("Bash"));
-    assert_eq!(p.input_summary.as_deref(), Some("command: cargo test --workspace"));
+    assert_eq!(
+        p.input_summary.as_deref(),
+        Some("command: cargo test --workspace")
+    );
     let n = hook::parse("claude", &[], &hook_fixture("claude-notification.json")).unwrap();
-    assert_eq!(n.message.as_deref(), Some("Claude needs your permission to use Bash"));
+    assert_eq!(
+        n.message.as_deref(),
+        Some("Claude needs your permission to use Bash")
+    );
 }
 
 #[test]
@@ -136,6 +159,9 @@ fn codex_notify_payload() {
     let e = hook::parse("codex", &["codex".into(), json.trim().into()], b"").unwrap();
     assert_eq!((e.agent, e.event), (Agent::Codex, Event::TurnComplete));
     assert_eq!(e.session_id, "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b");
-    assert_eq!(e.message.as_deref(), Some("Three commits: carriage returns are now stripped."));
+    assert_eq!(
+        e.message.as_deref(),
+        Some("Three commits: carriage returns are now stripped.")
+    );
     assert!(hook::parse("nope", &[], b"{}").is_err());
 }

@@ -285,10 +285,10 @@ mod tests {
     fn lines_split_across_pushes_and_drop_oversize() {
         let mut l = Lines::default();
         assert!(l.push(b"{\"a\":").is_empty());
-        assert_eq!(l.push(b"1}\r\n{\"b\":2}\n\n{"), vec![
-            b"{\"a\":1}".to_vec(),
-            b"{\"b\":2}".to_vec()
-        ]);
+        assert_eq!(
+            l.push(b"1}\r\n{\"b\":2}\n\n{"),
+            vec![b"{\"a\":1}".to_vec(), b"{\"b\":2}".to_vec()]
+        );
         // The partial `{` above plus a full line's worth is over the limit.
         let big = vec![b'x'; MAX_LINE];
         assert!(l.push(&big).is_empty());
@@ -307,7 +307,12 @@ mod tests {
     fn ring_keeps_the_last_entries() {
         let mut r = Ring::default();
         for i in 0..(RING + 5) {
-            r.push(vec![Draft::new(Role::User, Kind::Text, &i.to_string(), None)]);
+            r.push(vec![Draft::new(
+                Role::User,
+                Kind::Text,
+                &i.to_string(),
+                None,
+            )]);
         }
         assert_eq!(r.len(), RING);
         assert_eq!(r.since(0).next().unwrap().seq, 5);

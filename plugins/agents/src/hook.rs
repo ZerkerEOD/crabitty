@@ -219,7 +219,10 @@ mod tests {
         assert_eq!(e.event, Event::PermissionRequest);
         assert_eq!(e.session_id, "s-1");
         assert_eq!(e.tool.as_deref(), Some("Bash"));
-        assert_eq!(e.input_summary.as_deref(), Some("command: rm -rf build]0;x"));
+        assert_eq!(
+            e.input_summary.as_deref(),
+            Some("command: rm -rf build]0;x")
+        );
         assert_eq!(e.cwd.as_deref(), Some("/w"));
         assert!(e.transcript_path.is_some());
     }
@@ -245,7 +248,10 @@ mod tests {
     fn codex_notify_from_the_argument() {
         let json = r#"{"type":"agent-turn-complete","thread-id":"0199-x","turn-id":"1","cwd":"/w","input-messages":["hi"],"last-assistant-message":"done"}"#;
         let e = parse_codex(&["codex".into(), json.into()], b"").unwrap();
-        assert_eq!((e.agent, e.event.clone()), (Agent::Codex, Event::TurnComplete));
+        assert_eq!(
+            (e.agent, e.event.clone()),
+            (Agent::Codex, Event::TurnComplete)
+        );
         assert_eq!(e.message.as_deref(), Some("done"));
         // Standard input as a fall-back.
         let e = parse_codex(&["codex".into()], json.as_bytes()).unwrap();
@@ -255,7 +261,10 @@ mod tests {
     #[test]
     fn decision_shape() {
         let v: Value = serde_json::from_slice(&claude_decision(true)).unwrap();
-        assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PermissionRequest");
+        assert_eq!(
+            v["hookSpecificOutput"]["hookEventName"],
+            "PermissionRequest"
+        );
         assert_eq!(v["hookSpecificOutput"]["decision"]["behavior"], "allow");
         let v: Value = serde_json::from_slice(&claude_decision(false)).unwrap();
         assert_eq!(v["hookSpecificOutput"]["decision"]["behavior"], "deny");

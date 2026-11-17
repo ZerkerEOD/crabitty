@@ -110,8 +110,7 @@ pub fn valid_session_id(s: &str) -> bool {
 /// the grant after canonicalising; this keeps obviously hostile strings
 /// out of every call and every log line.
 pub fn valid_agent_path(p: &str) -> bool {
-    if p.is_empty() || p.len() > 4096 || p.chars().any(|c| is_hidden(c) || c == '\n' || c == '\t')
-    {
+    if p.is_empty() || p.len() > 4096 || p.chars().any(|c| is_hidden(c) || c == '\n' || c == '\t') {
         return false;
     }
     let bytes = p.as_bytes();

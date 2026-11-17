@@ -106,7 +106,8 @@ pub fn parse_line(line: &[u8]) -> (Parsed, Meta) {
         .get("timestamp")
         .and_then(Value::as_str)
         .and_then(crate::time::parse_rfc3339);
-    let (Some(ty), Some(Value::Object(p))) = (o.get("type").and_then(Value::as_str), o.get("payload"))
+    let (Some(ty), Some(Value::Object(p))) =
+        (o.get("type").and_then(Value::as_str), o.get("payload"))
     else {
         return (Parsed::Malformed, Meta::default());
     };
@@ -147,7 +148,10 @@ mod tests {
         let e = entries(
             r#"{"timestamp":"2026-11-17T09:30:00.5Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"add tests"}]}}"#,
         );
-        assert_eq!((e[0].role, e[0].kind, e[0].text.as_str()), (Role::User, Kind::Text, "add tests"));
+        assert_eq!(
+            (e[0].role, e[0].kind, e[0].text.as_str()),
+            (Role::User, Kind::Text, "add tests")
+        );
         assert_eq!(e[0].time_ms.map(|t| t % 1000), Some(500));
         let e = entries(
             r#"{"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"bash\",\"-lc\",\"ls\"]}","call_id":"c1"}}"#,
@@ -171,12 +175,20 @@ mod tests {
         );
         assert_eq!(p, Parsed::Entries(Vec::new()));
         assert_eq!(m.session_id.as_deref(), Some("0199-aa"));
-        assert_eq!(parse_line(br#"{"type":"event_msg","payload":{}}"#).0, Parsed::Unknown);
+        assert_eq!(
+            parse_line(br#"{"type":"event_msg","payload":{}}"#).0,
+            Parsed::Unknown
+        );
         assert_eq!(
             parse_line(br#"{"type":"response_item","payload":{"type":"web_search_call"}}"#).0,
             Parsed::Unknown
         );
-        for bad in [&b""[..], b"{", br#"{"type":"response_item"}"#, br#"{"type":"response_item","payload":{"type":"message","role":"x"}}"#] {
+        for bad in [
+            &b""[..],
+            b"{",
+            br#"{"type":"response_item"}"#,
+            br#"{"type":"response_item","payload":{"type":"message","role":"x"}}"#,
+        ] {
             assert_eq!(parse_line(bad).0, Parsed::Malformed, "{bad:?}");
         }
     }

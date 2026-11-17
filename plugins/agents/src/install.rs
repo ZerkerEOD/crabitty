@@ -188,7 +188,9 @@ pub fn plan_claude(
 ) -> Plan {
     let path = settings_path(Agent::Claude);
     if !valid_launcher(launcher) {
-        return refused("The launcher path needs quoting for a shell; set an absolute path of letters, digits and / . _ + - in the plugin's settings.");
+        return refused(
+            "The launcher path needs quoting for a shell; set an absolute path of letters, digits and / . _ + - in the plugin's settings.",
+        );
     }
     let before = match current {
         Some(b) => match std::str::from_utf8(b) {
@@ -209,7 +211,12 @@ pub fn plan_claude(
     let cmd = command_words(launcher, plugin, Agent::Claude).join(" ");
     if root.get("hooks").is_none() {
         if remove {
-            return finish(path, &before, before.clone(), "No hooks of this plugin are installed.".into());
+            return finish(
+                path,
+                &before,
+                before.clone(),
+                "No hooks of this plugin are installed.".into(),
+            );
         }
         root.set("hooks", J::Obj(Vec::new()));
     }
@@ -225,7 +232,9 @@ pub fn plan_claude(
             hooks.set(event, J::Arr(Vec::new()));
         }
         let Some(J::Arr(groups)) = hooks.get_mut(event) else {
-            return refused(format!("`hooks.{event}` in {path} is not a list; not changed."));
+            return refused(format!(
+                "`hooks.{event}` in {path} is not a list; not changed."
+            ));
         };
         let stripped = strip_groups(groups, plugin);
         removed_any |= stripped;
@@ -262,7 +271,8 @@ pub fn plan_claude(
         )
     };
     // An unchanged file (only whitespace would differ) is left alone.
-    if current.is_some() && json::parse(before.as_bytes()).ok() == json::parse(after.as_bytes()).ok()
+    if current.is_some()
+        && json::parse(before.as_bytes()).ok() == json::parse(after.as_bytes()).ok()
     {
         return finish(path, &before, before.clone(), note);
     }
@@ -323,7 +333,9 @@ fn find_notify(text: &str) -> Option<(usize, usize)> {
 pub fn plan_codex(current: Option<&[u8]>, launcher: &str, plugin: &str, remove: bool) -> Plan {
     let path = settings_path(Agent::Codex);
     if !valid_launcher(launcher) {
-        return refused("The launcher path needs quoting; set an absolute path of letters, digits and / . _ + - in the plugin's settings.");
+        return refused(
+            "The launcher path needs quoting; set an absolute path of letters, digits and / . _ + - in the plugin's settings.",
+        );
     }
     let before = match current {
         Some(b) => match std::str::from_utf8(b) {
@@ -364,12 +376,22 @@ pub fn plan_codex(current: Option<&[u8]>, launcher: &str, plugin: &str, remove: 
             ));
         }
         (Some(_), true) if !ours => {
-            return finish(path, &before, before.clone(), "The notify program there is not this plugin's.".into());
+            return finish(
+                path,
+                &before,
+                before.clone(),
+                "The notify program there is not this plugin's.".into(),
+            );
         }
         (Some((s, e)), false) => format!("{}{line}{}", &before[..s], &before[e..]),
         (Some((s, e)), true) => format!("{}{}", &before[..s], &before[e..]),
         (None, true) => {
-            return finish(path, &before, before.clone(), "No notify program of this plugin is installed.".into());
+            return finish(
+                path,
+                &before,
+                before.clone(),
+                "No notify program of this plugin is installed.".into(),
+            );
         }
         // A top-level key must come before the first table.
         (None, false) => format!("{line}{before}"),
@@ -433,12 +455,10 @@ pub fn unified_diff(path: &str, a: &str, b: &str) -> String {
     let ctx_before = &al[pre.saturating_sub(3)..pre];
     let ctx_after = &al[al.len() - suf..(al.len() - suf + 3).min(al.len())];
     let a_start = pre - ctx_before.len();
-    let a_count = ctx_before.len()
-        + ops.iter().filter(|(c, _)| *c != '+').count()
-        + ctx_after.len();
-    let b_count = ctx_before.len()
-        + ops.iter().filter(|(c, _)| *c != '-').count()
-        + ctx_after.len();
+    let a_count =
+        ctx_before.len() + ops.iter().filter(|(c, _)| *c != '+').count() + ctx_after.len();
+    let b_count =
+        ctx_before.len() + ops.iter().filter(|(c, _)| *c != '-').count() + ctx_after.len();
     let mut out = format!("--- {path}\n+++ {path} (after)\n");
     let start = |s: usize, c: usize| if c == 0 { s } else { s + 1 };
     out.push_str(&format!(
@@ -512,9 +532,18 @@ mod tests {
         let new = String::from_utf8(p.new.unwrap()).unwrap();
         assert!(new.find("\"model\"").unwrap() < new.find("\"zeta\"").unwrap());
         let v: serde_json::Value = serde_json::from_str(&new).unwrap();
-        assert_eq!(v["hooks"]["Stop"][0]["hooks"][0]["command"], "notify-send done");
-        assert_eq!(v["hooks"]["Stop"][1]["hooks"][0]["command"], format!("{L} hook {ID} claude"));
-        assert_eq!(v["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"], 310);
+        assert_eq!(
+            v["hooks"]["Stop"][0]["hooks"][0]["command"],
+            "notify-send done"
+        );
+        assert_eq!(
+            v["hooks"]["Stop"][1]["hooks"][0]["command"],
+            format!("{L} hook {ID} claude")
+        );
+        assert_eq!(
+            v["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"],
+            310
+        );
         // Removal leaves the user's entry alone.
         let back = plan_claude(Some(new.as_bytes()), L, ID, 300, true);
         let v: serde_json::Value = serde_json::from_slice(&back.new.unwrap()).unwrap();
@@ -550,7 +579,10 @@ mod tests {
     fn codex_notify() {
         let p = plan_codex(None, L, ID, false);
         let text = String::from_utf8(p.new.clone().unwrap()).unwrap();
-        assert_eq!(text, format!("notify = [\"{L}\", \"hook\", \"{ID}\", \"codex\"]\n"));
+        assert_eq!(
+            text,
+            format!("notify = [\"{L}\", \"hook\", \"{ID}\", \"codex\"]\n")
+        );
         // Inserted before the first table; removal restores the file.
         let user = "model = \"o3\"\n\n[mcp_servers.x]\ncommand = \"y\"\n";
         let p = plan_codex(Some(user.as_bytes()), L, ID, false);
@@ -566,17 +598,25 @@ mod tests {
         assert_eq!(p.new, None);
         assert!(p.note.contains("another notify program"));
         // Ours with an old launcher, multi-line: replaced in place.
-        let old = format!("notify = [\n  \"/old\",\n  \"hook\",\n  \"{ID}\",\n  \"codex\",\n]\nmodel = \"o3\"\n");
+        let old = format!(
+            "notify = [\n  \"/old\",\n  \"hook\",\n  \"{ID}\",\n  \"codex\",\n]\nmodel = \"o3\"\n"
+        );
         let p = plan_codex(Some(old.as_bytes()), L, ID, false);
         let text = String::from_utf8(p.new.unwrap()).unwrap();
-        assert_eq!(text, format!("notify = [\"{L}\", \"hook\", \"{ID}\", \"codex\"]\nmodel = \"o3\"\n"));
+        assert_eq!(
+            text,
+            format!("notify = [\"{L}\", \"hook\", \"{ID}\", \"codex\"]\nmodel = \"o3\"\n")
+        );
         assert_eq!(plan_codex(Some(b"x = "), L, ID, false).new, None);
     }
 
     #[test]
     fn diffs() {
         let d = unified_diff("f", "a\nb\nc\nd\ne\nf\ng\n", "a\nb\nc\nX\ne\nf\ng\n");
-        assert_eq!(d, "--- f\n+++ f (after)\n@@ -1,7 +1,7 @@\n a\n b\n c\n-d\n+X\n e\n f\n g\n");
+        assert_eq!(
+            d,
+            "--- f\n+++ f (after)\n@@ -1,7 +1,7 @@\n a\n b\n c\n-d\n+X\n e\n f\n g\n"
+        );
         let d = unified_diff("f", "", "x\n");
         assert_eq!(d, "--- f\n+++ f (after)\n@@ -0,0 +1,1 @@\n+x\n");
         assert!(token_of(None) == "none" && token_of(Some(b"")).len() == 64);

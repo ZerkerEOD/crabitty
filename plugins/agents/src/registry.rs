@@ -329,8 +329,10 @@ mod tests {
     fn names() {
         assert_eq!(claude_project_dir("/home/u/my.proj"), "-home-u-my-proj");
         assert_eq!(
-            codex_id_from_name("rollout-2026-11-17T09-30-00-0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b.jsonl")
-                .as_deref(),
+            codex_id_from_name(
+                "rollout-2026-11-17T09-30-00-0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b.jsonl"
+            )
+            .as_deref(),
             Some("0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b")
         );
         assert_eq!(codex_id_from_name("x.jsonl"), None);
