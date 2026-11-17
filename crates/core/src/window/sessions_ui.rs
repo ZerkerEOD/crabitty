@@ -285,6 +285,22 @@ impl TerminalWindow {
         host.request_redraw();
     }
 
+    /// Asks whether to kill the window's session (spec 10.1); the answer
+    /// kills it.
+    pub(super) fn ask_kill_session(&mut self, host: &mut dyn Host) {
+        let pid = crate::PromptId(self.next_token);
+        self.next_token += 1;
+        let request = crate::ConfirmRequest {
+            title: "Kill this session?".into(),
+            detail: "Every program in the session ends.".into(),
+            accept: "Kill".into(),
+            destructive: true,
+        };
+        if host.confirm(pid, &request) {
+            self.closes.insert(pid, Pending::KillSession);
+        }
+    }
+
     /// A picker row was chosen.
     pub(super) fn session_picked(&mut self, host: &mut dyn Host, prompt: u64, id: &str) {
         if prompt != PICKER {
@@ -312,19 +328,7 @@ impl TerminalWindow {
                 self.detach_session();
                 host.close(None);
             }
-            Row::Kill => {
-                let pid = crate::PromptId(self.next_token);
-                self.next_token += 1;
-                let request = crate::ConfirmRequest {
-                    title: "Kill this session?".into(),
-                    detail: "Every program in the session ends.".into(),
-                    accept: "Kill".into(),
-                    destructive: true,
-                };
-                if host.confirm(pid, &request) {
-                    self.closes.insert(pid, Pending::KillSession);
-                }
-            }
+            Row::Kill => self.ask_kill_session(host),
             Row::View(v) => {
                 self.set_session_view(v);
                 host.request_redraw();

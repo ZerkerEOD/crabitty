@@ -289,6 +289,9 @@ impl TerminalWindow {
             ("job_foreground" | "job_background", ActionArg::Job(n)) => {
                 self.job_action(host, n, action.id() == "job_background")?;
             }
+            ("session_detach" | "session_kill" | "session_follow", _) => {
+                return Err(ActionError::Unavailable("this window shows no session"));
+            }
             (id, _) => return Err(ActionError::Unknown(id.to_owned())),
         }
         Ok(())

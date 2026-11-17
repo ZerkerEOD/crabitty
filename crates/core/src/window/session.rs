@@ -1110,6 +1110,32 @@ impl TerminalWindow {
             cwd: None,
             argv: None,
         };
+        match id {
+            "session_detach" => {
+                self.detach_session();
+                host.close(None);
+                return Some(Ok(()));
+            }
+            "session_kill" => {
+                if self.session.as_ref().is_some_and(|s| s.read_only()) {
+                    return Some(Err(ActionError::Unavailable(
+                        "this window is attached read-only",
+                    )));
+                }
+                self.ask_kill_session(host);
+                return Some(Ok(()));
+            }
+            "session_follow" => {
+                let v = match self.session.as_ref().map(|s| s.info.view) {
+                    Some(ViewMode::Independent) => ViewMode::Follow,
+                    _ => ViewMode::Independent,
+                };
+                self.set_session_view(v);
+                host.request_redraw();
+                return Some(Ok(()));
+            }
+            _ => {}
+        }
         let pane = wp(self.focused_pane());
         let tab = wt(self.active_tab());
         let intent = match (id, arg) {

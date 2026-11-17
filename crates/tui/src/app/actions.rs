@@ -117,7 +117,7 @@ pub fn parse(action: &str) -> Option<Action> {
     let dir = || arg.and_then(Direction::parse);
     Some(match id {
         "none" => Action::Nothing,
-        "detach" => Action::Detach,
+        "detach" | "session_detach" => Action::Detach,
         "new_tab" => Action::NewTab,
         "close_tab" => Action::CloseTab,
         "next_tab" => Action::NextTab,
