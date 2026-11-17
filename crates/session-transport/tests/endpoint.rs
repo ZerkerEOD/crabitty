@@ -443,6 +443,27 @@ fn the_ssh_peer_is_derived_from_the_preamble() {
     assert_eq!(local.via_bridge(&empty).role_ceiling, Role::ReadWrite);
 }
 
+/// A network peer whose first bytes look like a bridge preamble stays what
+/// it is (supporter-services spec 6.6: never an SSH peer).
+#[test]
+fn a_network_peer_never_becomes_an_ssh_peer() {
+    let p = preamble::parse(&preamble::encode(Some("192.0.2.7 50022 198.51.100.1 22"))).unwrap();
+    for kind in [PeerKind::Tls, PeerKind::Broker, PeerKind::Ssh] {
+        let peer = hermitty_session_transport::PeerInfo {
+            kind,
+            admin: false,
+            pid: None,
+            uid: None,
+            bridge_addr: Some("203.0.113.9:4000".into()),
+            device: Some(hermitty_session_transport::DeviceRef {
+                key_id: "00".repeat(16),
+            }),
+            role_ceiling: Role::ReadOnly,
+        };
+        assert_eq!(peer.via_bridge(&p), peer, "{kind:?}");
+    }
+}
+
 #[test]
 fn the_stopper_ends_accept_now_and_later() {
     let rt = Runtime::new("stop");
