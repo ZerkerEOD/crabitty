@@ -197,7 +197,11 @@ fn a_session_window_shows_the_daemons_panes_and_sends_intents() {
     // policy finds nothing to change and no resize follows.
     eventually("the pane was sized", || {
         let s = td.scripts();
-        s.sizes(first).last().copied().unwrap_or(s.request(first).size) == (cols, rows)
+        s.sizes(first)
+            .last()
+            .copied()
+            .unwrap_or(s.request(first).size)
+            == (cols, rows)
     });
     // Typing reaches the daemon's pane (input lane).
     gui.window.handle_input(

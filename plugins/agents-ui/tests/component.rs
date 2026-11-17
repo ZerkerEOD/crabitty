@@ -306,7 +306,10 @@ fn the_component_talks_to_the_daemon_plugin_over_the_channel() {
         g.remote
     );
     let hello = g.sent(chan);
-    assert_eq!(hello[..2], [ClientMsg::Hello { schema: 1 }, ClientMsg::List]);
+    assert_eq!(
+        hello[..2],
+        [ClientMsg::Hello { schema: 1 }, ClientMsg::List]
+    );
     // The daemon plugin answers.
     let send = |g: &mut Gui, m: ServerMsg| g.host.channel_data(chan, m.encode());
     send(

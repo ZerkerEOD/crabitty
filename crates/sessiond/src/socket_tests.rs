@@ -647,12 +647,15 @@ fn a_resume_takes_over_a_live_connection_with_records() {
     assert_eq!(m2.panes[&p].snapshots, 0, "records only, no snapshot");
     // The old transport ends; the slot stays with the new one.
     let end = Instant::now() + T;
-    while c.recv(end.saturating_duration_since(Instant::now())).is_some() {}
+    while c
+        .recv(end.saturating_duration_since(Instant::now()))
+        .is_some()
+    {}
     let t = td.connect();
     t.send(ControlMsg::ListSessions { dormant: false });
-    let ControlMsg::SessionList { sessions } =
-        t.expect("SessionList", |m| matches!(m, ControlMsg::SessionList { .. }))
-    else {
+    let ControlMsg::SessionList { sessions } = t.expect("SessionList", |m| {
+        matches!(m, ControlMsg::SessionList { .. })
+    }) else {
         unreachable!()
     };
     assert_eq!(sessions.iter().find(|s| s.id == sid).unwrap().clients, 1);
