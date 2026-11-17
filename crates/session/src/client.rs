@@ -15,8 +15,8 @@
 //! This module also adapts an attached session (`core::session::
 //! SessionLink`) to the client's own link seam (`hermitty_tui::app::
 //! ClientLink`): intents from the client's commands, the client's updates
-//! from the link's. The seam stays: `hermitty-tui` does not link the
-//! protocol crates.
+//! from the link's. The seam stays: the terminal client's crate does not
+//! link the protocol crates.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -94,11 +94,7 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
             let cfg = config.clone();
             let failed = failed.clone();
             Box::new(move |broker, waker| {
-                // ASKPASS SEAM (spec 7.2): see `askpass` below; until the
-                // session binary links an askpass server, SSH runs in batch
-                // mode (no prompts) and `broker` is unused.
-                let _ = broker;
-                attach(&cmd, &cfg, waker).map_err(|(code, m)| {
+                attach(&cmd, &cfg, &broker, waker).map_err(|(code, m)| {
                     *failed
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(code);
@@ -236,9 +232,36 @@ fn new_cwd(n: &hermitty_core::launch::NewSession) -> Result<Option<String>, Stri
 
 /// Connects, checks nesting and the target, and attaches. `Err` carries
 /// the exit status of spec 8.4 and the message.
+/// ASKPASS SEAM (spec 7.2; I2b). The askpass environment for `ssh` and
+/// the helper it runs, with prompts shown through `broker` (before the
+/// alternate screen on the plain terminal, during it in the status line).
+///
+/// The per-run endpoint (`AskpassServer`) lives in the plugin host, which
+/// this executable does not link: the plugin host brings wasmtime, and
+/// `just plugin-guards` refuses wasmtime in the session executable. Until
+/// the endpoint moves to a crate this executable links (the integration
+/// report names the move), this returns `None` and SSH runs in batch mode:
+/// a host that needs a passphrase or a host-key answer cannot be attached
+/// from the terminal client.
+///
+/// Joined, it is: start `AskpassServer::start(<runtime dir>, "ssh", ui)`
+/// with a `ui` whose `ask` maps the request to
+/// `hermitty_tui::app::prompt::AskRequest{text, kind}` and calls
+/// `broker.ask(..)`; return an `AskpassEnv` whose `env()` is the server's
+/// two variables plus `SSH_ASKPASS=<helper>` and
+/// `SSH_ASKPASS_REQUIRE=force`; keep the server alive in the `Bridge` for
+/// reconnects.
+fn ssh_askpass(
+    broker: &hermitty_tui::app::prompt::PromptBroker,
+) -> Option<(Arc<dyn hermitty_session_transport::AskpassEnv>, PathBuf)> {
+    let _ = broker;
+    None
+}
+
 fn attach(
     cmd: &SessionCommand,
     cfg: &hermitty_config::Config,
+    broker: &hermitty_tui::app::prompt::PromptBroker,
     waker: Arc<dyn Waker>,
 ) -> Result<Box<dyn ClientLink>, (u8, String)> {
     use hermitty_session_client::{AttachKind, AttachRequest, Connection, HelloOptions};
@@ -265,11 +288,12 @@ fn attach(
             (t, Some(e.path))
         }
         Some(alias) => {
+            let askpass = ssh_askpass(broker);
             let target = tr::SshTarget {
                 alias: alias.to_owned(),
                 remote_command: host_cfg.and_then(|h| h.remote_command.clone()),
-                askpass: None,
-                tool: PathBuf::new(),
+                askpass: askpass.as_ref().map(|(a, _)| a.clone()),
+                tool: askpass.as_ref().map(|(_, t)| t.clone()).unwrap_or_default(),
                 extra: Vec::new(),
             };
             let t = tr::connect_ssh(&target).map_err(|e| fail(&ClientError::Transport(e)))?;

@@ -1280,6 +1280,17 @@ impl Link {
         for b in m.wanted_blobs() {
             self.fetcher.want(b, u64::MAX, now);
         }
+        // Blobs no mirror waits for any more (replaced by this snapshot,
+        // or of panes gone) are forgotten: the wants stay bounded by what
+        // the mirrors hold.
+        let wanted: std::collections::BTreeSet<[u8; 32]> = self
+            .panes
+            .values()
+            .filter_map(|p| p.mirror.as_ref())
+            .flat_map(Mirror::wanted_blobs)
+            .map(|b| b.sha256)
+            .collect();
+        self.fetcher.retain(|h| wanted.contains(h));
     }
 
     fn update_screen_mode(&mut self) {
