@@ -163,9 +163,12 @@ fn a_zstd_ratio_over_256_closes() {
 
 #[test]
 fn zstd_output_over_the_kinds_cap_closes() {
-    // About 4:1, so the ratio is fine but 200 KiB exceeds a Ping's 64 KiB.
+    // A 4 KiB random block repeated: about 50:1, so the ratio is fine but
+    // 200 KiB exceeds a Ping's 64 KiB.
     let (kind, _) = raw_control(&ControlMsg::Ping { nonce: 1 });
-    let z = hermitty_session_proto::compress_body(&noise(200 << 10, 4));
+    let block = noise(4 << 10, 255);
+    let body: Vec<u8> = block.iter().copied().cycle().take(200 << 10).collect();
+    let z = hermitty_session_proto::compress_body(&body);
     assert!(z.len() < 64 << 10 && z.len() * 256 > 200 << 10);
     hostile(features::ZSTD, &frame(Lane::Control, kind, FLAG_ZSTD, &z));
 }

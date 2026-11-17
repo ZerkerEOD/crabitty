@@ -92,6 +92,7 @@ fn a_dropped_transport_reconnects_and_resumes() {
     // The layout is resent in full; the same revision is not posted again,
     // a newer one is.
     d2.attached(doc(3, 2), true);
+    seen.clear();
     wait_for(&s.link, &mut seen, T, |u| {
         matches!(
             u,

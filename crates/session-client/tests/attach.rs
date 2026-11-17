@@ -689,3 +689,53 @@ fn attach_to_a_named_session() {
         }) if n == "work"
     ));
 }
+
+#[test]
+fn messages_arriving_with_attached_are_not_left_in_the_decoder() {
+    let (t, mut d) = support::pair();
+    let h = std::thread::spawn(move || {
+        d.accept(0);
+        d.expect_attach();
+        // One write: Attached and a size change behind it.
+        let lay = doc(1, 1);
+        let mut b = Vec::new();
+        let mut enc = hermitty_session_proto::Encoder::new(1 << 20, false);
+        enc.encode(
+            &Message::Control(ControlMsg::Attached {
+                session: lay.session,
+                client_id: hermitty_session_proto::ids::ClientId(5),
+                layout: lay,
+                panes: Vec::new(),
+                resumed: false,
+            }),
+            &mut b,
+        )
+        .unwrap();
+        enc.encode(
+            &Message::Control(ControlMsg::SessionSize {
+                cols: 132,
+                rows: 50,
+                policy: SizePolicy::Fixed {
+                    cols: 132,
+                    rows: 50,
+                },
+            }),
+            &mut b,
+        )
+        .unwrap();
+        d.send_raw(&b);
+        d
+    });
+    let c = Connection::open_with(t, support::hello(), timing()).unwrap();
+    let link = c
+        .attach(
+            support::attach_request(Role::ReadWrite),
+            std::sync::Arc::new(support::TestWaker::default()),
+        )
+        .unwrap();
+    let _d = h.join().unwrap();
+    let mut seen = Vec::new();
+    wait_for(&link, &mut seen, Duration::from_secs(2), |u| {
+        matches!(u, SessionUpdate::Size { cols: 132, .. })
+    });
+}

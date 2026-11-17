@@ -119,6 +119,9 @@ pub(crate) struct Wire {
     pub(crate) ended: bool,
     /// Why the daemon refused the hello, if it did.
     pub(crate) refused: Option<RefuseReason>,
+    /// The hello exchange succeeded: before it, even a `Ping` is a message
+    /// before the hello (spec 6.3).
+    greeted: bool,
 }
 
 impl Wire {
@@ -153,6 +156,7 @@ impl Wire {
             last_sent: now,
             ended: false,
             refused: None,
+            greeted: false,
         })
     }
 
@@ -289,6 +293,7 @@ impl Wire {
         };
         match r {
             Ok(info) => {
+                self.greeted = true;
                 self.decoder.set_features(info.features);
                 self.decoder.set_max_frame(info.max_frame);
                 let _ = self.out.send(WOut::Configure {
@@ -316,7 +321,7 @@ impl Wire {
     ) -> Result<Message, ClientError> {
         loop {
             match self.decoder.next() {
-                Ok(Some(Message::Control(ControlMsg::Ping { nonce }))) => {
+                Ok(Some(Message::Control(ControlMsg::Ping { nonce }))) if self.greeted => {
                     self.control(ControlMsg::Pong { nonce });
                     continue;
                 }

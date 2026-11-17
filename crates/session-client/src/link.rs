@@ -505,6 +505,9 @@ impl Link {
             }
             self.on_message(m);
         }
+        if !self.done {
+            self.pump();
+        }
         while !self.done {
             let now = Instant::now();
             let deadline = self.next_deadline(now);
@@ -568,21 +571,27 @@ impl Link {
                     self.violation(&e);
                     return;
                 }
-                loop {
-                    let Some(w) = &mut self.wire else { return };
-                    match w.decoder.next() {
-                        Ok(Some(m)) => self.on_message(m),
-                        Ok(None) => return,
-                        Err(e) => self.message_error(&e),
-                    }
-                    if self.done || w_gone(&self.wire) {
-                        return;
-                    }
-                }
+                self.pump();
             }
             Net::End(e) => {
                 let why = crate::wire::end_error(e).to_string();
                 self.lost(&why);
+            }
+        }
+    }
+
+    /// Handles every message the decoder holds (also those that arrived
+    /// with `Attached`, before the worker took the connection over).
+    fn pump(&mut self) {
+        loop {
+            let Some(w) = &mut self.wire else { return };
+            match w.decoder.next() {
+                Ok(Some(m)) => self.on_message(m),
+                Ok(None) => return,
+                Err(e) => self.message_error(&e),
+            }
+            if self.done || w_gone(&self.wire) {
+                return;
             }
         }
     }
@@ -1711,6 +1720,9 @@ impl Link {
                 break;
             }
             self.on_message(m);
+        }
+        if !self.done {
+            self.pump();
         }
     }
 
