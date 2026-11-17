@@ -26,6 +26,17 @@ hermitty-session-client = { version = "0.0.0", path = "../session-client" }
 hermitty-session-proto = { version = "0.0.0", path = "../session-proto" }
 hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
 hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
+# The local event bus (remote-sessions spec 12.3, src/events): rules,
+# outbox and channels for local panes. No TLS or cryptography
+# (`just session-guards` allows it in the GUI).
+hermitty-notify = { version = "0.0.0", path = "../notify" }
+# `[notify]`'s raw tables and the event data (already in the graph through
+# the config and notify crates). MIT OR Apache-2.0.
+serde_json.workspace = true
+toml.workspace = true
+# The GUI's own random host id when no daemon id exists (already in the
+# graph through the notify crate). MIT OR Apache-2.0.
+getrandom = "0.2.17"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 hermitty = { version = "0.0.0", path = "../cli" }
@@ -35,6 +46,9 @@ hermitty-shell-gtk = { version = "0.0.0", path = "../../shells/linux-gtk" }
 # launcher never links these (just plugin-guards).
 hermitty-plugin-host = { version = "0.0.0", path = "../plugin-host" }
 hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
+# Channel secrets for local rules (remote-sessions spec 14.1, 18.3): the
+# platform keychain, already linked through the plugin host.
+hermitty-keychain = { version = "0.0.0", path = "../keychain" }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The instance test's hello probe (already in the graph through the
@@ -44,8 +58,6 @@ hermitty-ipc = { version = "0.0.0", path = "../ipc" }
 # `TestDaemon` (test-only: the daemon and its cryptography never reach the
 # GUI's normal graph), the test fonts and the software renderer.
 hermitty-sessiond = { version = "0.0.0", path = "../sessiond" }
-# The daemon plugin port of tests/session_plugins.rs names its event type.
-hermitty-notify = { version = "0.0.0", path = "../notify" }
 hermitty-text = { version = "0.0.0", path = "../text", features = ["test-fonts"] }
 hermitty-pty = { version = "0.0.0", path = "../pty" }
 
