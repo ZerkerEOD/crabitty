@@ -1277,13 +1277,6 @@ impl hermitty_notify::ChannelSink for PluginChannels {
             &options_json,
             spec.allow_private,
         );
-        // SEAM(I3b): `NotifyDelivery` has no field for the per-call grant
-        // yet. When it gains `endpoint_grant: Option<String>` (the
-        // capability string, `net:https://host:port/*` or
-        // `net.connect:host:port`), pass
-        // `endpoint.grant.as_ref().map(Endpoint::capability)` here. Until
-        // then a channel whose endpoint the manifest does not list is
-        // refused by the broker (`denied`).
         let redact_secret = secret.clone();
         let r = kinds.deliver(hermitty_core::plugins::NotifyDelivery {
             event_id: d.event.id.clone(),
@@ -1295,6 +1288,7 @@ impl hermitty_notify::ChannelSink for PluginChannels {
             envelope_json: d.envelope(),
             attempt: d.attempt,
             allow_private_host: endpoint.allow_private_host,
+            endpoint_grant: endpoint.grant.as_ref().map(|e| e.capability()),
         });
         match r {
             Ok(_) => Ok(()),

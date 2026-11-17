@@ -403,7 +403,14 @@ impl PluginBridge for PluginHost {
     }
 
     fn channel_close(&mut self, chan: u64) {
-        self.send(HostMsg::ChannelClose { chan });
+        self.send(HostMsg::ChannelClose {
+            chan,
+            reason: hermitty_core::plugins::ChannelEnd::Normal,
+        });
+    }
+
+    fn channel_ended(&mut self, chan: u64, reason: hermitty_core::plugins::ChannelEnd) {
+        self.send(HostMsg::ChannelClose { chan, reason });
     }
 
     fn bus_events(&mut self, events: &[BusEvent]) {

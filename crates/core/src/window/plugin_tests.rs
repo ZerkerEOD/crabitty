@@ -543,6 +543,12 @@ mod session {
         fn channel_close(&mut self, chan: u64) {
             self.log.lock().unwrap().push(format!("close {chan}"));
         }
+        fn channel_ended(&mut self, chan: u64, reason: ChannelEnd) {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("close {chan} {reason:?}"));
+        }
         fn take_remote_requests(&mut self) -> Vec<RemoteRequest> {
             std::mem::take(&mut *self.remote.lock().unwrap())
         }
@@ -1008,7 +1014,7 @@ mod session {
         // Detached: the host hears the channel closed; the plugin's closing
         // it afterwards is a no-op, and late daemon data is dropped.
         f.w.set_plugin_session(None);
-        assert_eq!(f.host.log(), ["close 7"]);
+        assert_eq!(f.host.log(), ["close 7 Detached"]);
         f.host.remote(RemoteRequest::ChannelClosed {
             chan: 7,
             reason: ChannelEnd::Normal,
@@ -1020,14 +1026,14 @@ mod session {
                 bytes: b"late".to_vec(),
             }],
         );
-        assert_eq!(f.host.log(), ["close 7"]);
+        assert_eq!(f.host.log(), ["close 7 Detached"]);
         // Attached again; the window closes with a channel open.
         f.w.set_plugin_session(Some(PluginSession::from_info(&link.info())));
         f.open_remote(8, f.session());
         f.w.plugin_session_wake(&link, vec![]);
         f.host.clear();
         f.w.shutdown();
-        assert_eq!(f.host.log(), ["close 8"]);
+        assert_eq!(f.host.log(), ["close 8 Detached"]);
         assert!(f.access().sessions().is_empty());
     }
 

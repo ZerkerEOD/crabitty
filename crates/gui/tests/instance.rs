@@ -74,10 +74,13 @@ fn second_launch_opens_a_window_in_the_first_process_under_xvfb() {
     let Some(target) = target_dir() else { return };
     let launcher = target.join(hermitty_brand::BINARY_NAME);
     let gui = target.join(hermitty_brand::GUI_BINARY_NAME);
-    if !launcher.is_file() || !gui.is_file() {
-        eprintln!("SKIPPED: the binaries are not built (`just test` builds them)");
-        return;
-    }
+    // The display tools are here: a missing binary fails (libtest captures
+    // standard error, so a skip in the gate would look like a pass).
+    assert!(
+        launcher.is_file() && gui.is_file(),
+        "the display tools are installed but the binaries are not built \
+         (`cargo build --workspace --bins`, as `just test` does)"
+    );
     // `/tmp/gui-instance-<pid>/run/<dir>/instance-<16 hex>.sock` fits a
     // socket address (107 bytes) whatever `TMPDIR` is.
     let root = std::path::Path::new("/tmp").join(format!("gui-instance-{}", std::process::id()));

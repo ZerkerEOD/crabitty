@@ -16,8 +16,8 @@
 //! only to holders of `plugins.capability-log`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use hermitty_core::layout::PaneId;
@@ -336,10 +336,11 @@ pub struct ExtState {
     pub t2: Mutex<T2Sub>,
     /// 1.1 terminal events waiting for `on-terminal-events`.
     pub t2_events: Mutex<EventQueue<r::TerminalEvent>>,
-    /// The channel's `allow_private` host during a `deliver` call (spec
-    /// 14.1): `net.fetch` may reach private addresses of exactly this host
-    /// while the call runs.
-    pub net_exception: Mutex<Option<String>>,
+    /// The channel's `allow_private` host and its own endpoint during a
+    /// `deliver` call (spec 14.1): `net.fetch` and `net-connect.connect`
+    /// may reach exactly that endpoint, and private addresses of exactly
+    /// that host, while the call runs. Shared with a service's broker.
+    pub net_call: Arc<Mutex<crate::net::CallNet>>,
     /// The plugin does not export `events2-guest` (stop queueing).
     pub no_bus_export: AtomicBool,
     /// The plugin does not export `terminal2-guest`.
@@ -357,7 +358,7 @@ impl Default for ExtState {
             channels: Mutex::new(HashMap::new()),
             t2: Mutex::new(T2Sub::default()),
             t2_events: Mutex::new(EventQueue::default()),
-            net_exception: Mutex::new(None),
+            net_call: Arc::default(),
             no_bus_export: AtomicBool::new(false),
             no_t2_export: AtomicBool::new(false),
         }

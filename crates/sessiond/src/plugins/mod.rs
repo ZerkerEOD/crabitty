@@ -325,7 +325,7 @@ impl DaemonPlugins {
         };
         if let Some(h) = lock(&self.bridge).as_mut() {
             for id in ids {
-                h.channel_close(id);
+                h.channel_ended(id, hermitty_core::plugins::ChannelEnd::Detached);
             }
         }
         let gone: Vec<(u64, String)> = {

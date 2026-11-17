@@ -18,6 +18,14 @@ pub use crate::msg::{ConnInfo, ConnPort, StreamCmd};
 /// How long a dropped client's slot is kept for a resume (spec 6.10).
 pub const RESUME_GRACE: Duration = Duration::from_secs(120);
 
+/// Whether two resume tokens are equal, in time independent of where they
+/// differ (the token is the only proof a resume needs, spec 6.10).
+#[must_use]
+pub fn token_eq(a: &ResumeToken, b: &ResumeToken) -> bool {
+    let d = a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y));
+    std::hint::black_box(d) == 0
+}
+
 /// Intents per second per client (spec 5.6, 6.13).
 pub const INTENTS_PER_SEC: u32 = 50;
 

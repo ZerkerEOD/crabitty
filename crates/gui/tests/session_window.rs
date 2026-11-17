@@ -191,8 +191,17 @@ fn a_session_window_shows_the_daemons_panes_and_sends_intents() {
     gui.until("the session takes the window's size", |w| {
         w.session_size() == Some((cols, rows))
     });
+    // The pane's size is its last resize or, when the window's area was
+    // known before the session was made (the attach carried it, which a
+    // loaded host makes likely), the size it was started with: then the
+    // policy finds nothing to change and no resize follows.
     eventually("the pane was sized", || {
-        td.scripts().sizes(first).last() == Some(&(cols, rows))
+        let s = td.scripts();
+        s.sizes(first)
+            .last()
+            .copied()
+            .unwrap_or(s.request(first).size)
+            == (cols, rows)
     });
     // Typing reaches the daemon's pane (input lane).
     gui.window.handle_input(

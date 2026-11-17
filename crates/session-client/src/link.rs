@@ -941,6 +941,7 @@ impl Link {
                 | C::IdentityKey { .. }
                 | C::RelayStatusReply(_)
                 | C::LogVerdict(_)
+                | C::TmuxPaneIs { .. }
                 | C::WatchGranted(_) => {
                     self.violation(&ProtoError::Malformed("a reply nobody asked for"));
                 }
@@ -1085,6 +1086,13 @@ impl Link {
                 self.shared
                     .update(SessionUpdate::Detached { by_other: true });
                 self.close("detached by another client".into());
+            }
+            // Another connection holding this slot's token resumed it:
+            // reconnecting would only take it back (spec 6.10).
+            ByeReason::ResumedElsewhere => {
+                self.shared
+                    .update(SessionUpdate::Detached { by_other: true });
+                self.close("resumed on another connection".into());
             }
             ByeReason::SessionEnded => self.ended(),
             ByeReason::ServerExit => self.close("the session daemon exited".into()),

@@ -1068,7 +1068,8 @@ impl PluginCtx {
 impl net::Host for PluginCtx {
     fn fetch(&mut self, request: net::Request) -> R<net::Response> {
         let patterns = self.shared.grants.net_patterns();
-        if patterns.is_empty() {
+        let call = lock(&self.shared.ext.net_call).clone();
+        if patterns.is_empty() && call.grant.is_none() {
             return Err(Error::Denied("net".into()));
         }
         let url_text = request.url.clone();
@@ -1091,10 +1092,9 @@ impl net::Host for PluginCtx {
                 .capability_log
                 .record(&shared.id, "net", &u.origin());
         };
-        let exception = lock(&shared.ext.net_exception).clone();
-        let res = crate::net::fetch_with(
+        let res = crate::net::fetch_for_call(
             &patterns,
-            exception.as_deref(),
+            &call,
             req,
             services.net.as_ref(),
             services.resolver.as_ref(),

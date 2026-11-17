@@ -381,6 +381,19 @@ impl TestDaemon {
     /// role ceiling.
     #[must_use]
     pub fn connect_as(&self, kind: ClientKind, features: u64, ceiling: Role) -> TestConn {
+        self.connect_peer(kind, features, ceiling, true)
+    }
+
+    /// [`connect_as`](Self::connect_as) with the peer's admin flag (a
+    /// non-admin is a peer of another user that a bridge admitted, 6.4).
+    #[must_use]
+    pub fn connect_peer(
+        &self,
+        kind: ClientKind,
+        features: u64,
+        ceiling: Role,
+        admin: bool,
+    ) -> TestConn {
         let (tx, rx) = channel();
         let port = Arc::new(TestPort {
             tx: Mutex::new(tx),
@@ -397,7 +410,7 @@ impl TestDaemon {
                 saved_state_version: hermitty_vt_core::snapshot::SAVED_STATE_VERSION,
                 peer: PeerInfo {
                     kind: PeerKind::Local,
-                    admin: true,
+                    admin,
                     pid: Some(std::process::id()),
                     uid: crate::hardening::current_euid(),
                     bridge_addr: None,
@@ -1673,6 +1686,180 @@ mod tests {
         assert!(c4.closed_within(WAIT));
         let info = list(&td.connect());
         assert_eq!(info[0].clients, 0);
+    }
+
+    /// A new session attached on `c`; its token and attachment.
+    fn resumable(c: &TestConn) -> ([u8; 16], Attached) {
+        let params = attach_params(80, 24);
+        let token = params.resume_token;
+        c.send(ControlMsg::NewSession {
+            name: Some("s".into()),
+            launch: Launch::default(),
+            size: None,
+            attach: Some(params),
+        });
+        (token, attached(c))
+    }
+
+    fn resume_of(
+        td: &TestDaemon,
+        a: &Attached,
+        token: [u8; 16],
+    ) -> hermitty_session_proto::msg::AttachParams {
+        let mut p = attach_params(80, 24);
+        p.resume_token = token;
+        p.resume = Some(Resume {
+            daemon_epoch: td.handle().info().epoch,
+            client: a.client,
+            panes: Vec::new(),
+            input_seq: 0,
+        });
+        p
+    }
+
+    /// `Attached`'s client id and `resumed`.
+    fn attached_as(c: &TestConn) -> (ClientId, bool) {
+        match c.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. })) {
+            ControlMsg::Attached {
+                client_id, resumed, ..
+            } => (client_id, resumed),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn a_resume_takes_over_a_slot_whose_connection_is_alive_but_silent() {
+        let td = scripted();
+        let old = td.connect();
+        let (token, a) = resumable(&old);
+        let p = first_pane(&a.doc);
+        // The old connection never says another word; the daemon has not
+        // noticed anything wrong with it.
+        let new = td.connect();
+        new.send(ControlMsg::Attach {
+            target: SessionTarget::Id(a.session),
+            params: resume_of(&td, &a, token),
+        });
+        assert_eq!(attached_as(&new), (a.client, true));
+        match old.expect("Bye", |m| matches!(m, ControlMsg::Bye { .. })) {
+            ControlMsg::Bye { reason } => assert_eq!(reason, ByeReason::ResumedElsewhere),
+            _ => unreachable!(),
+        }
+        assert!(old.closed_within(WAIT));
+        // One client, on the new connection: its input reaches the pane,
+        // the old one's does not.
+        assert_eq!(list(&td.connect())[0].clients, 1);
+        assert!(old.input(p, b"old\r").is_err());
+        new.input(p, b"new\r").unwrap();
+        eventually("the input", || td.scripts().written(p).ends_with(b"new\r"));
+        // The old connection's own close, arriving late, changes nothing.
+        old.drop_transport();
+        assert_eq!(list(&td.connect())[0].clients, 1);
+        new.input(p, b"again\r").unwrap();
+        eventually("more input", || {
+            td.scripts().written(p).ends_with(b"again\r")
+        });
+    }
+
+    #[test]
+    fn a_wrong_token_never_touches_a_live_slot() {
+        let td = scripted();
+        let old = td.connect();
+        let (token, a) = resumable(&old);
+        let p = first_pane(&a.doc);
+        let mut bad = token;
+        bad[15] ^= 1;
+        let other = td.connect();
+        other.send(ControlMsg::Attach {
+            target: SessionTarget::Id(a.session),
+            params: resume_of(&td, &a, bad),
+        });
+        // A fresh attachment, not the slot.
+        let (id, resumed) = attached_as(&other);
+        assert_ne!(id, a.client);
+        assert!(!resumed);
+        assert_eq!(list(&td.connect())[0].clients, 2);
+        // The old connection is untouched: no Bye, still attached, still
+        // writing.
+        old.input(p, b"still\r").unwrap();
+        eventually("the old input", || {
+            td.scripts().written(p).ends_with(b"still\r")
+        });
+        old.send(ControlMsg::ListSessions { dormant: false });
+        let seen = old.drain(Duration::from_millis(200));
+        assert!(
+            !seen.iter().any(|e| matches!(
+                e,
+                TestEvent::Closed | TestEvent::Msg(Message::Control(ControlMsg::Bye { .. }))
+            )),
+            "{seen:?}"
+        );
+        // Another epoch or another session is no resume either.
+        let mut p2 = resume_of(&td, &a, token);
+        if let Some(r) = p2.resume.as_mut() {
+            r.daemon_epoch ^= 1;
+        }
+        let third = td.connect();
+        third.send(ControlMsg::Attach {
+            target: SessionTarget::Id(a.session),
+            params: p2,
+        });
+        assert_ne!(attached_as(&third).0, a.client);
+        old.input(p, b"and still\r").unwrap();
+        eventually("more old input", || {
+            td.scripts().written(p).ends_with(b"and still\r")
+        });
+    }
+
+    #[test]
+    fn a_takeover_racing_the_old_connections_close() {
+        // The actor sees the two in either order; both end with the slot
+        // resumed on the new connection and one client.
+        for close_first in [true, false] {
+            let td = scripted();
+            let old = td.connect();
+            let (token, a) = resumable(&old);
+            let p = first_pane(&a.doc);
+            let new = td.connect();
+            if close_first {
+                old.drop_transport();
+                new.send(ControlMsg::Attach {
+                    target: SessionTarget::Id(a.session),
+                    params: resume_of(&td, &a, token),
+                });
+            } else {
+                new.send(ControlMsg::Attach {
+                    target: SessionTarget::Id(a.session),
+                    params: resume_of(&td, &a, token),
+                });
+                old.drop_transport();
+            }
+            assert_eq!(attached_as(&new), (a.client, true), "{close_first}");
+            assert_eq!(list(&td.connect())[0].clients, 1, "{close_first}");
+            new.input(p, b"x\r").unwrap();
+            eventually("the input", || td.scripts().written(p).ends_with(b"x\r"));
+            // The slot is bound: the new connection's drop keeps it for a
+            // resume as any drop does.
+            new.drop_transport();
+            let again = td.connect();
+            again.send(ControlMsg::Attach {
+                target: SessionTarget::Id(a.session),
+                params: resume_of(&td, &a, token),
+            });
+            assert_eq!(attached_as(&again), (a.client, true), "{close_first}");
+        }
+    }
+
+    #[test]
+    fn attach_params_never_show_the_resume_token() {
+        let mut p = attach_params(80, 24);
+        p.resume_token = [0xab; 16];
+        let shown = format!("{p:?}");
+        assert!(!shown.contains("171"), "{shown}");
+        assert!(crate::clients::token_eq(&[7; 16], &[7; 16]));
+        let mut q = [7; 16];
+        q[0] = 6;
+        assert!(!crate::clients::token_eq(&[7; 16], &q));
     }
 
     #[test]

@@ -239,6 +239,9 @@ pub enum HostMsg {
     ChannelClose {
         /// Channel.
         chan: u64,
+        /// Why (`Normal`: the client closed it; `Detached`: the client
+        /// detached or was lost).
+        reason: hermitty_core::plugins::ChannelEnd,
     },
     /// Bus events (`events2`, `onEvent:<pattern>`).
     Bus(Vec<BusEvent>),
@@ -2140,7 +2143,7 @@ impl HostLoop {
             HostMsg::Hook { call, reply } => self.hook(call, reply),
             HostMsg::ChannelOpen(o) => self.channel_opened(o),
             HostMsg::ChannelData { chan, bytes } => self.channel_data(chan, bytes),
-            HostMsg::ChannelClose { chan } => self.channel_closed(chan),
+            HostMsg::ChannelClose { chan, reason } => self.channel_closed(chan, reason),
             HostMsg::Bus(events) => self.bus(events),
             HostMsg::Session(s) => self.session_activity(s),
             HostMsg::CommandStarted(c) => self.command_started(c),

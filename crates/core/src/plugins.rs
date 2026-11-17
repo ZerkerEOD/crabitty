@@ -174,6 +174,16 @@ pub trait PluginBridge: Send {
         let _ = chan;
     }
 
+    /// [`channel_close`](Self::channel_close) with why it ended, for the
+    /// plugin's `closed` handler: [`ChannelEnd::Detached`] when the
+    /// client detached or was lost (a closed session window, a dropped
+    /// connection). Default: [`channel_close`](Self::channel_close),
+    /// which reports `normal`.
+    fn channel_ended(&mut self, chan: u64, reason: ChannelEnd) {
+        let _ = reason;
+        self.channel_close(chan);
+    }
+
     /// Bus events (spec 12) for plugins subscribed through `events2`, and
     /// for `onEvent:<pattern>` activation. Default: ignored.
     fn bus_events(&mut self, events: &[BusEvent]) {
@@ -408,6 +418,12 @@ pub struct NotifyDelivery {
     /// resolve to private addresses for the network broker during this
     /// delivery only (spec 14.1).
     pub allow_private_host: Option<String>,
+    /// The channel's own endpoint, admitted for this delivery only even
+    /// when the plugin's manifest does not list it (spec 14.1, owner
+    /// question 32): one capability string naming exactly one endpoint,
+    /// `net:<scheme>://<host>:<port>/*` or `net.connect:<host>:<port>`,
+    /// computed by the core from the channel's options.
+    pub endpoint_grant: Option<String>,
 }
 
 impl std::fmt::Debug for NotifyDelivery {

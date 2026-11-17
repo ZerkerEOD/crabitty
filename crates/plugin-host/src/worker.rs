@@ -71,8 +71,11 @@ pub enum Call {
     NotifyDeliver {
         /// The delivery.
         delivery: rr::Delivery,
-        /// The exception host.
-        allow_private: Option<String>,
+        /// The channel's `allow_private` host and its own endpoint for
+        /// the network broker during this call
+        /// (`NotifyDelivery::allow_private_host`, `endpoint_grant`;
+        /// boxed: `Call` travels in every `WorkerEvent::Done`).
+        net: Box<crate::net::CallNet>,
         /// The answer.
         reply: Reply<Result<rr::Delivered, rr::DeliveryError>>,
     },

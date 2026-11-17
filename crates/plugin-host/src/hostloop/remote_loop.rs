@@ -287,7 +287,10 @@ impl NotifyKinds for HostNotify {
                     envelope_json: d.envelope_json,
                     attempt: d.attempt,
                 },
-                allow_private: d.allow_private_host,
+                net: Box::new(crate::net::CallNet {
+                    allow_private: d.allow_private_host,
+                    grant: d.endpoint_grant,
+                }),
                 reply: Reply::new(tx),
             },
         };
@@ -555,8 +558,9 @@ impl HostLoop {
         }
     }
 
-    /// The client side closed a channel.
-    pub(super) fn channel_closed(&mut self, chan: u64) {
+    /// The client side closed a channel (`reason`: `Normal`, or
+    /// `Detached` when the client detached or was lost).
+    pub(super) fn channel_closed(&mut self, chan: u64, reason: ChannelEnd) {
         let owner = self
             .remote
             .chan_owner
@@ -573,7 +577,13 @@ impl HostLoop {
         // An open channel closed; one this plugin opened that never opened
         // was refused (the plugin is waiting for its answer).
         let reason = match removed {
-            Some(c) if c.open => Some(rr::CloseReason::Normal),
+            Some(c) if c.open => Some(match reason {
+                ChannelEnd::Detached => rr::CloseReason::Detached,
+                ChannelEnd::Limit => rr::CloseReason::Limit,
+                ChannelEnd::PluginGone => rr::CloseReason::PluginGone,
+                ChannelEnd::Refused => rr::CloseReason::Refused,
+                ChannelEnd::Normal => rr::CloseReason::Normal,
+            }),
             Some(c) if c.opened_here => Some(rr::CloseReason::Refused),
             _ => None,
         };
@@ -1212,7 +1222,7 @@ mod tests {
         };
         // Refused (or the session went away) before `opened`.
         lock(&sh.ext.channels).insert(9, pending(false));
-        h.channel_closed(9);
+        h.channel_closed(9, ChannelEnd::Normal);
         let got = rx.try_recv().expect("the plugin is told");
         assert!(
             matches!(
@@ -1227,7 +1237,7 @@ mod tests {
         assert!(lock(&sh.ext.channels).get(&9).is_none());
         // An open one closes normally.
         lock(&sh.ext.channels).insert(10, pending(true));
-        h.channel_closed(10);
+        h.channel_closed(10, ChannelEnd::Normal);
         assert!(matches!(
             rx.try_recv(),
             Ok(WorkerMsg::Call(Call::Channel(rr::ChannelEvent::Closed(
@@ -1235,8 +1245,18 @@ mod tests {
                 rr::CloseReason::Normal
             ))))
         ));
+        // The session window detached (or the link was lost): `detached`.
+        lock(&sh.ext.channels).insert(12, pending(true));
+        h.channel_closed(12, ChannelEnd::Detached);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(WorkerMsg::Call(Call::Channel(rr::ChannelEvent::Closed(
+                12,
+                rr::CloseReason::Detached
+            ))))
+        ));
         // Unknown: nothing.
-        h.channel_closed(11);
+        h.channel_closed(11, ChannelEnd::Normal);
         assert!(rx.try_recv().is_err());
     }
 

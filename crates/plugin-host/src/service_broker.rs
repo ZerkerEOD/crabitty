@@ -188,6 +188,9 @@ pub struct BrokerConfig {
     pub audit: Arc<dyn CapabilityAudit>,
     /// Name resolution for `net-connect.connect` (API 1.1).
     pub resolver: Arc<dyn crate::net::Resolver>,
+    /// What the running `deliver` call adds (the plugin's
+    /// `ExtState::net_call`, set by the host for that call only).
+    pub net_call: Arc<Mutex<crate::net::CallNet>>,
 }
 
 impl std::fmt::Debug for BrokerConfig {
@@ -258,6 +261,7 @@ impl BrokerConfig {
             flatpak: Path::new("/.flatpak-info").exists(),
             audit,
             resolver: Arc::new(crate::net::SystemResolver),
+            net_call: Arc::default(),
         }
     }
 }
@@ -413,13 +417,36 @@ impl Broker {
     /// `net-connect.connect` (API 1.1, `crate::net_connect`): a socket to
     /// exactly a granted `host:port`, checked address by address.
     pub fn net_connect(&self, host: &str, port: u16) -> Result<File, WitError> {
-        let admitted = self.effective().any(|c| c.admits_connect(host, port));
+        use crate::net_connect::Admitted;
+        let call = self
+            .cfg
+            .net_call
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let admitted = if self.effective().any(|c| c.admits_connect(host, port)) {
+            Admitted::Manifest
+        } else if call
+            .grant
+            .as_deref()
+            .filter(|g| g.starts_with("net.connect:"))
+            .and_then(|g| Capability::parse(g).ok())
+            .is_some_and(|c| c.admits_connect(host, port))
+        {
+            Admitted::Call
+        } else {
+            Admitted::No
+        };
         let target = format!("{}:{port}", crate::sanitize::line(host, 253));
-        let r = crate::net_connect::plan(admitted, host, port, self.cfg.resolver.as_ref())
-            .and_then(|addrs| {
-                crate::net_connect::connect(&addrs, crate::net_connect::CONNECT_TIMEOUT)
-            })
-            .and_then(crate::net_connect::into_file);
+        let r = crate::net_connect::plan_with(
+            admitted,
+            call.excepts(host),
+            host,
+            port,
+            self.cfg.resolver.as_ref(),
+        )
+        .and_then(|addrs| crate::net_connect::connect(&addrs, crate::net_connect::CONNECT_TIMEOUT))
+        .and_then(crate::net_connect::into_file);
         self.audit(
             "net.connect",
             &target,
