@@ -231,7 +231,10 @@ fn history_pages_round_trip_over_the_corpus() {
 /// (spec 6.5; written in I1 once WP-VT accepted `Deferred`).
 #[test]
 fn deferred_images_restore_and_fill_from_their_blobs() {
-    let (_, bytes) = scenarios().into_iter().find(|(n, _)| *n == "images").unwrap();
+    let (_, bytes) = scenarios()
+        .into_iter()
+        .find(|(n, _)| *n == "images")
+        .unwrap();
     let t = terminal(&bytes, 40, 10);
     let s = t.save_state(&SaveOptions::default());
     let e = snapshot::encode(&s, &t.engine_params(), &EncodeOptions::default()).unwrap();
@@ -272,7 +275,11 @@ fn history_pages_complete_a_partial_snapshot() {
     let (_, bytes) = &scenarios()[0];
     let t = terminal(bytes, 40, 10);
     let full = t.save_state(&SaveOptions::default());
-    assert!(full.primary.history.len() > 8, "{}", full.primary.history.len());
+    assert!(
+        full.primary.history.len() > 8,
+        "{}",
+        full.primary.history.len()
+    );
     let partial = t.save_state(&SaveOptions {
         history_rows: Some(3),
     });
