@@ -50,12 +50,10 @@ fn same_path(a: &Path, b: &Path) -> bool {
 pub fn verdict(n: &Nesting, nested_flag: bool) -> Result<Option<String>, String> {
     match (n, nested_flag) {
         (Nesting::Outside, _) | (_, true) => Ok(None),
-        (Nesting::Same, false) => Err(
-            "refusing to attach a session from inside itself (use --nested to force it)".into(),
-        ),
-        (Nesting::Other, false) => {
-            Ok(Some("attaching from inside another session's pane".into()))
+        (Nesting::Same, false) => {
+            Err("refusing to attach a session from inside itself (use --nested to force it)".into())
         }
+        (Nesting::Other, false) => Ok(Some("attaching from inside another session's pane".into())),
     }
 }
 
@@ -76,7 +74,10 @@ mod tests {
 
     #[test]
     fn outside_any_session() {
-        assert_eq!(classify(None, Some(Path::new("/s")), Some(1)), Nesting::Outside);
+        assert_eq!(
+            classify(None, Some(Path::new("/s")), Some(1)),
+            Nesting::Outside
+        );
         let bad = OsString::from("garbage");
         assert_eq!(
             classify(Some(&bad), Some(Path::new("/s")), Some(1)),
@@ -88,7 +89,11 @@ mod tests {
     #[test]
     fn same_session_is_refused_unless_nested() {
         let v = value("/run/u/sock,with,commas", 3);
-        let n = classify(Some(&v), Some(Path::new("/run/u/sock,with,commas")), Some(3));
+        let n = classify(
+            Some(&v),
+            Some(Path::new("/run/u/sock,with,commas")),
+            Some(3),
+        );
         assert_eq!(n, Nesting::Same);
         assert!(verdict(&n, false).is_err());
         assert_eq!(verdict(&n, true), Ok(None));

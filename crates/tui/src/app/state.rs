@@ -15,15 +15,15 @@ use hermitty_core::session::{ConnectionState, IntentId, Presence, Role, SessionI
 use hermitty_core::session_layout::{CELL_PARAMS, ClientView, client_view, task_elapsed};
 use hermitty_vt_core::Terminal;
 use hermitty_vt_core::input::{
-    Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, MouseEvent, MouseEventKind,
-    MouseTracking, NamedKey,
+    Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, MouseEvent, MouseEventKind, MouseTracking,
+    NamedKey,
 };
 
 use super::Exit;
 use super::actions::{self, Action, ScrollTo};
 use super::copy::{CopyMode, CopyOutcome};
 use super::link::{
-    AppPane, Answer, Choice, ClientLink, Cmd, Outcome, RestoreHow, Update, ViewFacts, ViewJob,
+    Answer, AppPane, Choice, ClientLink, Cmd, Outcome, RestoreHow, Update, ViewFacts, ViewJob,
     ViewLayout, lock,
 };
 use super::prompt::{AskKind, AskTicket, EditOutcome, LineEdit};
@@ -556,7 +556,11 @@ impl App {
                     );
                 }
             }
-            Update::ClipboardWrite { pane, primary, data } => {
+            Update::ClipboardWrite {
+                pane,
+                primary,
+                data,
+            } => {
                 let _ = pane;
                 if primary || !self.cfg.osc52_write {
                     return;
@@ -772,7 +776,9 @@ impl App {
             Overlay::Confirm { text, purpose } => {
                 let choice = match ch {
                     Some('y' | 'Y') => Some(Choice::Accept),
-                    Some('a' | 'A') if matches!(purpose, ConfirmFor::Plugin { always: true, .. }) => {
+                    Some('a' | 'A')
+                        if matches!(purpose, ConfirmFor::Plugin { always: true, .. }) =>
+                    {
                         Some(Choice::AcceptAlways)
                     }
                     Some('n' | 'N') => Some(Choice::Decline),
@@ -920,9 +926,7 @@ impl App {
                 let pick = if actions::parse(t).is_some() {
                     Some(t.to_owned())
                 } else {
-                    actions::palette_matches(t)
-                        .first()
-                        .map(|s| (*s).to_owned())
+                    actions::palette_matches(t).first().map(|s| (*s).to_owned())
                 };
                 match pick {
                     Some(a) => self.run_action(&a, now),
@@ -1217,13 +1221,16 @@ impl App {
         let g = self.geo.clone();
         // The status line: tab clicks.
         if g.status_row == Some(m.row) {
-            if m.kind == MouseEventKind::Press && m.button == Some(MouseButton::Left) {
-                if let Some(&(_, _, i)) = g.tab_hits.iter().find(|(s, e, _)| m.col >= *s && m.col < *e)
-                    && let Some(t) = self.layout.as_ref().and_then(|l| l.tabs.get(i))
-                {
-                    let tab = t.id;
-                    self.send(Cmd::GotoTab { tab });
-                }
+            if m.kind == MouseEventKind::Press
+                && m.button == Some(MouseButton::Left)
+                && let Some(&(_, _, i)) = g
+                    .tab_hits
+                    .iter()
+                    .find(|(s, e, _)| m.col >= *s && m.col < *e)
+                && let Some(t) = self.layout.as_ref().and_then(|l| l.tabs.get(i))
+            {
+                let tab = t.id;
+                self.send(Cmd::GotoTab { tab });
             }
             return;
         }
@@ -1333,7 +1340,10 @@ impl App {
         }
         if wheel {
             let up = m.button == Some(MouseButton::WheelUp);
-            if !matches!(m.button, Some(MouseButton::WheelUp | MouseButton::WheelDown)) {
+            if !matches!(
+                m.button,
+                Some(MouseButton::WheelUp | MouseButton::WheelDown)
+            ) {
                 return;
             }
             if alt_scroll && self.copy.is_none() {
@@ -1481,7 +1491,13 @@ impl App {
                 task_elapsed(c.started_ms, now_ms, now.saturating_duration_since(at))
             };
             let max = usize::from(rows.saturating_sub(4) / 2).max(1);
-            Some(tray::band(&cards, self.tray_sel, &self.previews, &elapsed, max))
+            Some(tray::band(
+                &cards,
+                self.tray_sel,
+                &self.previews,
+                &elapsed,
+                max,
+            ))
         } else {
             None
         };
@@ -1527,7 +1543,9 @@ impl App {
         let any = self
             .focused_pane()
             .and_then(|p| self.panes.get(&p))
-            .is_some_and(|p| lock(p.terminal()).input_modes().mouse_tracking == MouseTracking::AnyEvent);
+            .is_some_and(|p| {
+                lock(p.terminal()).input_modes().mouse_tracking == MouseTracking::AnyEvent
+            });
         if any != self.any_motion {
             encode::mouse_any_motion(any, out);
             self.any_motion = any;
@@ -1608,7 +1626,10 @@ impl App {
         }
         if let Some(Overlay::Prompt { .. } | Overlay::Ask { .. }) = &self.overlay {
             // The cursor sits at the end of the prompt's text.
-            let w = status_line.banner.as_ref().map_or(0, |b| status::width(&b.text));
+            let w = status_line
+                .banner
+                .as_ref()
+                .map_or(0, |b| status::width(&b.text));
             cursor = Some(CursorSpot {
                 col: w.min(cols.saturating_sub(1)),
                 row: status_row,
@@ -1745,7 +1766,11 @@ impl App {
             if let Some(s) = &c.search {
                 let text = format!(
                     "{}{}",
-                    if s.forward { "search down: " } else { "search up: " },
+                    if s.forward {
+                        "search down: "
+                    } else {
+                        "search up: "
+                    },
                     s.edit.shown()
                 );
                 return (status::banner(row, &text, true), Vec::new());
@@ -1767,14 +1792,9 @@ impl App {
                 .as_ref()
                 .map(|l| l.tray.iter().map(|c| c.state).collect())
                 .unwrap_or_default(),
-            jobs: focused
-                .and_then(|p| self.jobs.get(&p))
-                .map_or(0, Vec::len),
+            jobs: focused.and_then(|p| self.jobs.get(&p)).map_or(0, Vec::len),
             connection: Some(self.info.state.clone()),
-            prefix: self
-                .prefix
-                .armed()
-                .then(|| self.cfg.prefix_label.clone()),
+            prefix: self.prefix.armed().then(|| self.cfg.prefix_label.clone()),
             viewport: g.view.clipped,
             read_only: self.info.role == Role::ReadOnly,
             mode: self.copy.as_ref().map(|_| "COPY".to_owned()),
@@ -1859,7 +1879,6 @@ fn typed_char(ev: &KeyEvent) -> Option<char> {
 #[must_use]
 pub fn valid_session_name(s: &str) -> bool {
     (1..=64).contains(&s.len())
-        && s
-            .bytes()
+        && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }

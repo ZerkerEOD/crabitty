@@ -81,7 +81,7 @@ pub fn band(
         b.cards.push(0);
         return b;
     }
-    let max_rows = max_rows.min(MAX_BAND_ROWS).max(1);
+    let max_rows = max_rows.clamp(1, MAX_BAND_ROWS);
     // Keep the selected card in view: start so that it and its previews fit.
     let sel = selected.min(cards.len() - 1);
     let preview: Vec<String> = previews
@@ -200,9 +200,7 @@ mod tests {
 
     #[test]
     fn the_selected_card_stays_in_view() {
-        let cards: Vec<ViewCard> = (0..30)
-            .map(|i| card(i, "t", TaskState::Running))
-            .collect();
+        let cards: Vec<ViewCard> = (0..30).map(|i| card(i, "t", TaskState::Running)).collect();
         let b = band(&cards, 25, &HashMap::new(), &|_| Duration::ZERO, 5);
         assert_eq!(b.lines.len(), 5);
         let sel = b.selected.unwrap();

@@ -21,9 +21,7 @@ use hermitty_vt_core::input::{Key, KeyEventKind, Modifiers};
 
 use super::Exit;
 use super::link::ClientLink;
-use super::prompt::{
-    AskKind, AskTicket, EditOutcome, LineEdit, PromptBroker, prompt_channel,
-};
+use super::prompt::{AskKind, AskTicket, EditOutcome, LineEdit, PromptBroker, prompt_channel};
 use super::state::{App, AppConfig};
 use super::term::Restorer;
 use crate::caps::CapsOverrides;
@@ -39,9 +37,8 @@ pub const SIZE_POLL: Duration = Duration::from_secs(1);
 
 /// Connects; runs on its own thread. The broker asks the user (askpass);
 /// the waker wakes the event loop when the link has updates.
-pub type Connect = Box<
-    dyn FnOnce(PromptBroker, Arc<dyn Waker>) -> Result<Box<dyn ClientLink>, String> + Send,
->;
+pub type Connect =
+    Box<dyn FnOnce(PromptBroker, Arc<dyn Waker>) -> Result<Box<dyn ClientLink>, String> + Send>;
 
 /// How the client runs.
 #[derive(Debug, Default)]
@@ -386,11 +383,11 @@ impl Loop {
         let mut decoder = InputDecoder::default();
         loop {
             let deadline = decoder.deadline();
-            let ev = match self.rx.recv_timeout(
-                deadline.map_or(Duration::from_secs(3600), |d| {
+            let ev = match self
+                .rx
+                .recv_timeout(deadline.map_or(Duration::from_secs(3600), |d| {
                     d.saturating_duration_since(Instant::now())
-                }),
-            ) {
+                })) {
                 Ok(e) => Some(e),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => Some(Ev::InputClosed),
@@ -413,7 +410,8 @@ impl Loop {
                     OuterInput::Paste(p) => {
                         edit.insert(&p);
                         if !secret {
-                            self.restorer.write(crate::encode::sanitize_text(&p, 4096).as_bytes());
+                            self.restorer
+                                .write(crate::encode::sanitize_text(&p, 4096).as_bytes());
                         }
                         continue;
                     }
@@ -434,7 +432,8 @@ impl Loop {
                                 if !secret {
                                     let now_n = edit.text().chars().count();
                                     if now_n > before {
-                                        let added: String = edit.text().chars().skip(before).collect();
+                                        let added: String =
+                                            edit.text().chars().skip(before).collect();
                                         self.restorer.write(added.as_bytes());
                                     } else {
                                         for _ in now_n..before {

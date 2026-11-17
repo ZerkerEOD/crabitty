@@ -172,7 +172,10 @@ pub fn connection_text(c: &ConnectionState) -> Option<String> {
 pub fn build(input: &StatusInput, row: u16, cols: u16) -> (StatusLine, Vec<(u16, u16, usize)>) {
     let mut left = vec![seg(clip(&input.session, MAX_NAME_CHARS), true)];
     if !input.host.is_empty() {
-        left.push(seg(format!("@{}", clip(&input.host, MAX_NAME_CHARS)), false));
+        left.push(seg(
+            format!("@{}", clip(&input.host, MAX_NAME_CHARS)),
+            false,
+        ));
     }
     let middle: Vec<StatusSegment> = input
         .tabs

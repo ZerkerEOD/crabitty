@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hermitty_config::remote::StatusPosition;
+use hermitty_core::Waker;
 use hermitty_core::layout::{Axis, Direction, PaneId, TabId};
 use hermitty_core::park::TaskState;
-use hermitty_core::Waker;
 use hermitty_core::session::ConnectionState;
 use hermitty_core::session_layout::CELL_PARAMS;
 use hermitty_vt_core::{Config, Event, Screen, Size, Terminal};
@@ -159,7 +159,11 @@ fn panes_status_line_and_title_reach_the_outer_terminal() {
     let status = h.row(23);
     assert!(status.starts_with("work @box 1:"), "{status:?}");
     assert!(status.contains("2:editor"), "{status:?}");
-    assert_eq!(h.outer.active_screen(), Screen::Primary, "enter is the run loop's");
+    assert_eq!(
+        h.outer.active_screen(),
+        Screen::Primary,
+        "enter is the run loop's"
+    );
     assert_eq!(h.outer.title(), "work: ");
     // The area reported is the outer size less the status line.
     assert_eq!(h.s().areas.last(), Some(&(80, 23, (0, 0))));
@@ -202,7 +206,10 @@ fn letterbox_when_the_session_is_smaller_and_viewport_when_larger() {
     assert!(h.row(0)[40..].chars().all(|c| c == '·'), "{:?}", h.row(0));
     assert!(h.row(12).chars().take(40).all(|c| c == '·'));
     let mut h = H::new();
-    h.push(Update::Size { cols: 120, rows: 40 });
+    h.push(Update::Size {
+        cols: 120,
+        rows: 40,
+    });
     h.add_pane(1, 120, 40);
     h.push(fake::layout("w", vec![fake::tab(1, 1)], 0));
     h.poll();
@@ -243,10 +250,7 @@ fn prefix_keys_dispatch_to_intents() {
             },
         ),
         (b"\x02o", Cmd::CyclePane { forward: true }),
-        (
-            b"\x02\x1b[1;5A",
-            Cmd::ResizePane { dir: Direction::Up },
-        ),
+        (b"\x02\x1b[1;5A", Cmd::ResizePane { dir: Direction::Up }),
         (b"\x02z", Cmd::ToggleZoom { tab: t1 }),
         (
             b"\x02x",
@@ -279,7 +283,11 @@ fn prefix_twice_sends_it_and_unbound_keys_do_nothing() {
     h.type_bytes(b"\x02");
     assert!(h.app.prefix_armed());
     h.frame();
-    assert!(h.row(23).contains("^B"), "prefix indicator: {:?}", h.row(23));
+    assert!(
+        h.row(23).contains("^B"),
+        "prefix indicator: {:?}",
+        h.row(23)
+    );
     h.type_bytes(b"\x02");
     assert_eq!(h.panes[&2].take_written(), b"\x02");
     let before = h.sent().len();
@@ -326,10 +334,15 @@ fn single_character_prefix_keys_are_case_sensitive() {
 fn close_asks_for_confirmation_when_the_daemon_wants_one() {
     let mut h = H::session();
     h.type_bytes(b"\x02x");
-    h.s().reply_last(Outcome::NeedsConfirm("vim is running.".into()));
+    h.s()
+        .reply_last(Outcome::NeedsConfirm("vim is running.".into()));
     h.poll();
     h.frame();
-    assert!(h.row(23).contains("vim is running. Close anyway? (y/n)"), "{:?}", h.row(23));
+    assert!(
+        h.row(23).contains("vim is running. Close anyway? (y/n)"),
+        "{:?}",
+        h.row(23)
+    );
     h.type_bytes(b"q");
     assert_eq!(h.sent().len(), 1, "other keys wait");
     h.type_bytes(b"y");
@@ -422,7 +435,11 @@ fn monitors_jobs_and_palette() {
     });
     h.poll();
     h.frame();
-    assert!(h.row(23).contains("silence monitor: 30 s"), "{:?}", h.row(23));
+    assert!(
+        h.row(23).contains("silence monitor: 30 s"),
+        "{:?}",
+        h.row(23)
+    );
     // The message goes after a few seconds.
     h.now += Duration::from_secs(4);
     h.frame();
@@ -550,7 +567,9 @@ fn mouse_focuses_forwards_switches_tabs_and_drags_dividers() {
     // A press in the focused pane that asked for mouse reports is
     // forwarded with pane-relative coordinates.
     h.panes[&2].feed(b"\x1b[?1000h\x1b[?1006h");
-    let l = fake::split_tab(1, 1, 2, 80, 23).tree.layout([0, 0, 80, 23], &CELL_PARAMS);
+    let l = fake::split_tab(1, 1, 2, 80, 23)
+        .tree
+        .layout([0, 0, 80, 23], &CELL_PARAMS);
     let r2 = l.panes[1].1;
     h.type_bytes(&sgr(0, r2[0] as u16 + 3, 4, true));
     assert_eq!(h.panes[&2].take_written(), b"\x1b[<0;4;5M");
@@ -581,7 +600,9 @@ fn wheel_scrolls_into_copy_mode_and_back() {
     for i in 0..60 {
         h.panes[&2].feed(format!("line {i}\r\n").as_bytes());
     }
-    let l = fake::split_tab(1, 1, 2, 80, 23).tree.layout([0, 0, 80, 23], &CELL_PARAMS);
+    let l = fake::split_tab(1, 1, 2, 80, 23)
+        .tree
+        .layout([0, 0, 80, 23], &CELL_PARAMS);
     let x = l.panes[1].1[0] as u16 + 1;
     h.type_bytes(&sgr(64, x, 3, true));
     assert!(h.app.in_copy_mode());
@@ -599,7 +620,9 @@ fn wheel_scrolls_into_copy_mode_and_back() {
 fn mouse_drag_selects_and_copies_on_release() {
     let mut h = H::session();
     h.panes[&2].feed(b"hello world");
-    let l = fake::split_tab(1, 1, 2, 80, 23).tree.layout([0, 0, 80, 23], &CELL_PARAMS);
+    let l = fake::split_tab(1, 1, 2, 80, 23)
+        .tree
+        .layout([0, 0, 80, 23], &CELL_PARAMS);
     let x = l.panes[1].1[0] as u16;
     h.type_bytes(&sgr(0, x, 0, true));
     h.type_bytes(&sgr(32, x + 4, 0, true));
@@ -661,7 +684,11 @@ fn copy_without_osc52_says_clipboard_unavailable() {
     p.feed(b"text");
     h.type_bytes(b"\x02[0v$y");
     h.frame();
-    assert!(h.row(23).contains("clipboard unavailable"), "{:?}", h.row(23));
+    assert!(
+        h.row(23).contains("clipboard unavailable"),
+        "{:?}",
+        h.row(23)
+    );
 }
 
 // ---------------------------------------------------------------- tray
@@ -703,7 +730,11 @@ fn tray_session() -> H {
 #[test]
 fn tray_band_summary_and_area() {
     let mut h = tray_session();
-    assert!(h.row(23).contains("tray 2 (1 running, 1 done)"), "{:?}", h.row(23));
+    assert!(
+        h.row(23).contains("tray 2 (1 running, 1 done)"),
+        "{:?}",
+        h.row(23)
+    );
     h.type_bytes(b"\x02j");
     h.frame();
     let screen = h.screen();
@@ -734,7 +765,11 @@ fn restore_picker() {
     h.type_bytes(b"\x02J");
     assert!(h.app.tray_shown());
     h.frame();
-    assert!(h.row(23).starts_with("restore which task?"), "{:?}", h.row(23));
+    assert!(
+        h.row(23).starts_with("restore which task?"),
+        "{:?}",
+        h.row(23)
+    );
     h.type_bytes(b"\x1b[B\r");
     assert_eq!(
         h.last_sent(),
@@ -773,9 +808,15 @@ fn askpass_during_the_alternate_screen_takes_the_status_line() {
     h.type_bytes(b"hunter2");
     h.frame();
     let status = h.row(23);
-    assert!(status.starts_with("ssh: user@host's password:"), "{status:?}");
+    assert!(
+        status.starts_with("ssh: user@host's password:"),
+        "{status:?}"
+    );
     assert!(!h.screen().contains("hunter2"), "secret input is hidden");
-    assert!(h.panes[&2].take_written().is_empty(), "keys went to the prompt");
+    assert!(
+        h.panes[&2].take_written().is_empty(),
+        "keys went to the prompt"
+    );
     h.type_bytes(b"\r");
     assert_eq!(asker.join().unwrap(), Some("hunter2".into()));
     // A cancelled prompt answers nothing.
@@ -795,7 +836,10 @@ fn askpass_during_the_alternate_screen_takes_the_status_line() {
     h.app.ask(ticket);
     h.type_bytes(b"ye");
     h.frame();
-    assert!(h.row(23).contains("(yes/no/[fingerprint])? ye"), "host keys are visible");
+    assert!(
+        h.row(23).contains("(yes/no/[fingerprint])? ye"),
+        "host keys are visible"
+    );
     h.type_bytes(b"\x03");
     assert_eq!(asker.join().unwrap(), None);
 }
@@ -819,7 +863,11 @@ fn clipboard_reads_are_refused_and_confirms_answered() {
         Some(&Answer::Clipboard { id: 9, data: None })
     );
     h.frame();
-    assert!(h.row(23).contains("grant: plugin x wants net (y/n/a)"), "{:?}", h.row(23));
+    assert!(
+        h.row(23).contains("grant: plugin x wants net (y/n/a)"),
+        "{:?}",
+        h.row(23)
+    );
     h.type_bytes(b"a");
     assert_eq!(
         h.s().answers.last(),

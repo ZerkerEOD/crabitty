@@ -212,7 +212,10 @@ pub fn palette_matches(query: &str) -> Vec<&'static str> {
         .filter(|id| {
             let mut it = q.iter().peekable();
             for c in id.chars() {
-                if it.peek().is_some_and(|q| **q == c || (**q == '_' && c == ' ')) {
+                if it
+                    .peek()
+                    .is_some_and(|q| **q == c || (**q == '_' && c == ' '))
+                {
                     it.next();
                 }
             }

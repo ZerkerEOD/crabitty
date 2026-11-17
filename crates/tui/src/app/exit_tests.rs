@@ -39,7 +39,10 @@ impl Waker for NoWake {
 
 fn tools_present() -> bool {
     std::process::Command::new("/bin/sh")
-        .args(["-c", "command -v stty && command -v kill && command -v sleep"])
+        .args([
+            "-c",
+            "command -v stty && command -v kill && command -v sleep",
+        ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
@@ -61,8 +64,14 @@ fn exit_helper() {
     );
     if role == "guardian" {
         let mut cmd = std::process::Command::new(std::env::current_exe().expect("exe"));
-        cmd.args([HELPER_TEST, "--exact", "--nocapture", "--test-threads=1", "-q"])
-            .env(HELPER_VAR, format!("ui:{scenario}:{}", dir.display()));
+        cmd.args([
+            HELPER_TEST,
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+            "-q",
+        ])
+        .env(HELPER_VAR, format!("ui:{scenario}:{}", dir.display()));
         let status = term::guard(cmd).expect("guard");
         std::process::exit(i32::from(term::passed_on(&status)));
     }
@@ -248,7 +257,11 @@ impl Outer {
         self.wait("the settings after the exit", |t| text(t).contains("DONE"));
         let t = self.pane.lock();
         let screen = text(&t);
-        assert_eq!(t.active_screen(), Screen::Primary, "alternate screen left\n{screen}");
+        assert_eq!(
+            t.active_screen(),
+            Screen::Primary,
+            "alternate screen left\n{screen}"
+        );
         let m = t.input_modes();
         assert_eq!(m.mouse_tracking, MouseTracking::Off, "mouse\n{screen}");
         assert!(!m.bracketed_paste, "bracketed paste\n{screen}");

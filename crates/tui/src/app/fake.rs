@@ -12,7 +12,7 @@ use hermitty_core::session::{
 use hermitty_core::session_layout::CELL_PARAMS;
 use hermitty_vt_core::{Config, Size, Terminal};
 
-use super::link::{AppPane, Answer, ClientLink, Cmd, Outcome, Update, ViewLayout, ViewTab, lock};
+use super::link::{Answer, AppPane, ClientLink, Cmd, Outcome, Update, ViewLayout, ViewTab, lock};
 
 /// What the fake link saw and will report.
 #[derive(Default)]

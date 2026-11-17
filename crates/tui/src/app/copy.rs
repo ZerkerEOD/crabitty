@@ -485,7 +485,10 @@ mod tests {
         c.key(&k('v'), &t);
         c.key(&k('j'), &t);
         c.key(&k('$'), &t);
-        assert_eq!(c.key(&named(NamedKey::Enter), &t), CopyOutcome::Copy("abc\ndef".into()));
+        assert_eq!(
+            c.key(&named(NamedKey::Enter), &t),
+            CopyOutcome::Copy("abc\ndef".into())
+        );
     }
 
     #[test]

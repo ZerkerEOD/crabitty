@@ -396,8 +396,18 @@ mod tests {
     fn the_guardians_reset_leaves_every_mode() {
         let b = String::from_utf8(reset_bytes()).unwrap();
         for s in [
-            "\x18", "\x1b[<u", "?2004l", "?1004l", "?1006l", "?1003l", "?1002l", "?1000l",
-            "?1049l", "?25h", "?7h", "\x1b[23;0t",
+            "\x18",
+            "\x1b[<u",
+            "?2004l",
+            "?1004l",
+            "?1006l",
+            "?1003l",
+            "?1002l",
+            "?1000l",
+            "?1049l",
+            "?25h",
+            "?7h",
+            "\x1b[23;0t",
         ] {
             assert!(b.contains(s), "{s:?} missing");
         }
