@@ -1229,13 +1229,14 @@ pub(crate) mod tests {
             snap[0],
             Message::Stream(StreamMsg::Snapshot { .. })
         ));
-        // 1.2 MiB of output (behind by less than the skip threshold once
-        // the window is full): only the 1 MiB pane window goes out.
+        // 1.2 MiB of output in bursts the scheduler keeps up with (it polls
+        // every few milliseconds): only the 1 MiB pane window goes out, and
+        // the backlog stays under the skip threshold.
         let line = [b'x'; 1024];
-        for _ in 0..1200 {
-            core.feed(&line);
-        }
         for _ in 0..20 {
+            for _ in 0..60 {
+                core.feed(&line);
+            }
             s.produce(&mut enc, &|_| 0, Instant::now());
             drain(&mut enc);
         }

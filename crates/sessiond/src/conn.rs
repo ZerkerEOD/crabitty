@@ -2472,11 +2472,10 @@ mod tests {
         );
         // A wrong magic.
         let mut r = rig_raw(|_| {}, local_peer());
-        let mut m = hello_msg(0, MAX_MAX_FRAME);
-        if let Message::Control(ControlMsg::ClientHello { magic, .. }) = &mut m {
-            *magic = *b"NOTMAGIC";
-        }
-        r.c.send(&m);
+        // (Patched in the frame: the client's encoder refuses the field.)
+        let mut b = hello_bytes(0, MAX_MAX_FRAME);
+        b[8..16].copy_from_slice(b"NOTMAGIC");
+        r.c.s.write_all(&b).unwrap();
         assert!(r.c.rest().is_empty());
         // A version this daemon does not speak: Refused, then closed.
         let mut r = rig_raw(|_| {}, local_peer());
