@@ -151,6 +151,8 @@ pub fn run(data: &[u8]) {
     // Placements in history the snapshot left out are not paged (pages
     // carry text only), so their loss also rules equality out.
     let mut honest = !small_mirror && save(&mirror).images == save(&daemon).images;
+    // Row ids match the daemon's, so an honest page always fits.
+    let mut in_step = true;
 
     for _ in 0..MAX_OPS {
         if r.is_empty() {
@@ -164,9 +166,18 @@ pub fn run(data: &[u8]) {
             0 | 1 => {
                 let page = daemon.save_history_page(before, max_rows);
                 let len_before = mirror.primary_grid().history_len();
-                let added = mirror
-                    .prepend_history(&page)
-                    .unwrap_or_else(|e| panic!("an honest page was refused: {e}"));
+                let saved = save(&mirror);
+                let added = match mirror.prepend_history(&page) {
+                    Ok(n) => n,
+                    // Once a reflow of partial history made the mirror
+                    // diverge (its row ids too; the daemon's digest would
+                    // ask for a resync), even an honest page may not fit.
+                    Err(_) if !in_step => {
+                        assert_eq!(save(&mirror), saved, "a refused page changed state");
+                        continue;
+                    }
+                    Err(e) => panic!("an honest page was refused: {e}"),
+                };
                 assert!(
                     added <= page.rows.len(),
                     "added more rows than the page has"
@@ -217,6 +228,11 @@ pub fn run(data: &[u8]) {
                 let size = Size::new(1 + u16::from(r.u8() % 40), 1 + u16::from(r.u8() % 12));
                 if mirror.primary_grid().oldest_row_id() != daemon.primary_grid().oldest_row_id() {
                     honest = false;
+                }
+                // A mirror whose history differs from the daemon's (part of
+                // it, or rows from a hostile page) may reflow differently.
+                if !honest {
+                    in_step = false;
                 }
                 daemon.resize(size);
                 mirror.resize(size);
