@@ -2,6 +2,11 @@
 //! (`fuzz/seeds/<target>/`, `fuzz/regressions/<target>/`) through the same
 //! bodies the fuzz binaries run, on the stable toolchain
 //! (docs/specs/remote-sessions.md 23.4; `just fuzz-regressions`).
+//!
+//! The `control` seeds are hand-written from the tmux manual (CONTROL MODE),
+//! not recorded from a real tmux. The first byte of each seed steers the
+//! body (chunk size, and an odd byte queues a fixed-length reply of
+//! `byte >> 4` lines); see `src/fuzz.rs`.
 
 use std::path::Path;
 

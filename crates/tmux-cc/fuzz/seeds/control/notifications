@@ -1,0 +1,13 @@
+B%extended-output %1 1500 x : abc\134def\033[0m
+%pause %1
+%continue %1
+%pane-mode-changed %1
+%window-add @3
+%window-renamed @3 a b
+%window-close @3
+%subscription-changed s $1 @3 2 %4 : v
+%sessions-changed
+%message hi
+%config-error x
+%unknown
+%exit bye
