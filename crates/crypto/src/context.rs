@@ -66,6 +66,8 @@ pub mod kdf {
     pub const SYNC_JOIN: &str = "sync join v1";
     /// `K_push` (10.3).
     pub const PUSH_KEY: &str = "push key v1";
+    /// `K_collapse`, the key of push collapse ids (10.3).
+    pub const PUSH_COLLAPSE: &str = "push collapse v1";
 }
 
 /// AEAD associated-data prefixes.
@@ -99,6 +101,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("hkdf", kdf::SYNC_BLOB),
     ("hkdf", kdf::SYNC_JOIN),
     ("hkdf", kdf::PUSH_KEY),
+    ("hkdf", kdf::PUSH_COLLAPSE),
     ("aad", aad::NOTICE),
     ("aad", aad::PUSH),
     ("aad", aad::SYNC),

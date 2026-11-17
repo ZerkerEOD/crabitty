@@ -1,9 +1,16 @@
 //! [`WsStream`]: `Read + Write` over binary messages of at most 64 KiB
-//! (spec 8.2); [`WsText`]: the broker control socket's text messages.
+//! (spec 8.2), and its independent halves [`WsReader`] and [`WsWriter`];
+//! [`WsText`]: the broker control socket's text messages.
 
+use std::any::Any;
 use std::io::{self, ErrorKind, Read, Write};
+use std::net::{Shutdown, TcpStream};
+use std::sync::Arc;
 
-use crate::conn::{CLOSE_INVALID_DATA, CLOSE_PROTOCOL, CLOSE_TOO_BIG, Conn, Event};
+use crate::conn::{
+    self, CLOSE_INVALID_DATA, CLOSE_PROTOCOL, CLOSE_TOO_BIG, Event, HalfLink, Link, Rx, Shared,
+    TxLink, Whole,
+};
 use crate::frame::Opcode;
 use crate::{MAX_CONTROL_MESSAGE, MAX_MESSAGE, ReadWrite, WsError};
 
@@ -26,8 +33,17 @@ use crate::{MAX_CONTROL_MESSAGE, MAX_MESSAGE, ReadWrite, WsError};
 /// - A read timeout set on the underlying stream comes back as the
 ///   stream's `WouldBlock` or `TimedOut` error with the state kept, so the
 ///   read can be repeated. A write error of any kind ends the connection.
+/// - One owner reads and writes; [`WsStream::into_halves`] splits it into
+///   halves that read and write on different threads at once.
 pub struct WsStream {
-    pub(crate) conn: Conn,
+    rx: Rx,
+    link: Whole,
+    bin: Binary,
+}
+
+/// The binary-message state of a data socket's reader.
+#[derive(Default)]
+struct Binary {
     /// Inside a fragmented binary message: its length so far.
     msg_len: Option<usize>,
     /// Payload not handed out yet: `pending[pos..]`.
@@ -45,42 +61,12 @@ fn to_io(e: WsError) -> io::Error {
     }
 }
 
-impl WsStream {
-    pub(crate) fn new(io: Box<dyn ReadWrite>, leftover: Vec<u8>) -> Self {
-        Self {
-            conn: Conn::new(io, leftover),
-            msg_len: None,
-            pending: Vec::new(),
-            pos: 0,
-        }
-    }
-
-    /// The control-socket view of this WebSocket (text messages). Fails if
-    /// binary payload was already received and not read, or a binary
-    /// message is half received.
-    pub fn into_text(self) -> Result<WsText, WsError> {
-        if self.pos < self.pending.len() || self.msg_len.is_some() {
-            return Err(WsError::Protocol("binary data before the text view"));
-        }
-        Ok(WsText {
-            conn: self.conn,
-            msg: None,
-        })
-    }
-
-    /// Sends a close frame with `code` and flushes (once; later calls do
-    /// nothing). `code` must be one a client may send (1000 to 1003, 1007
-    /// to 1014, 3000 to 4999). The peer's answering close is read by a
-    /// later read; the caller may simply drop the stream.
-    pub fn close(&mut self, code: u16) -> Result<(), WsError> {
-        self.conn.close(code)
-    }
-
+impl Binary {
     /// Receives the next binary payload into `pending`; `false` at the end
     /// of the stream.
-    fn next_payload(&mut self) -> Result<bool, WsError> {
+    fn next_payload<L: Link>(&mut self, rx: &mut Rx, link: &mut L) -> Result<bool, WsError> {
         loop {
-            let f = match self.conn.next_event(MAX_MESSAGE)? {
+            let f = match rx.next_event(link, MAX_MESSAGE)? {
                 Event::Data(f) => f,
                 Event::Closed(1000 | 1001 | 1005) | Event::Eof if self.msg_len.is_none() => {
                     return Ok(false);
@@ -97,19 +83,22 @@ impl WsStream {
                 (Opcode::Binary, None) => 0,
                 (Opcode::Continuation, Some(n)) => n,
                 (Opcode::Text, _) => {
-                    return Err(self.conn.fail(
+                    return Err(conn::fail(
+                        link,
                         CLOSE_PROTOCOL,
                         WsError::Protocol("text message on a data socket"),
                     ));
                 }
                 (Opcode::Continuation, None) => {
-                    return Err(self.conn.fail(
+                    return Err(conn::fail(
+                        link,
                         CLOSE_PROTOCOL,
                         WsError::Protocol("continuation without a message"),
                     ));
                 }
                 _ => {
-                    return Err(self.conn.fail(
+                    return Err(conn::fail(
+                        link,
                         CLOSE_PROTOCOL,
                         WsError::Protocol("new message inside a fragmented one"),
                     ));
@@ -117,7 +106,7 @@ impl WsStream {
             };
             let total = so_far + f.payload.len();
             if total > MAX_MESSAGE {
-                return Err(self.conn.fail(CLOSE_TOO_BIG, WsError::TooLarge));
+                return Err(conn::fail(link, CLOSE_TOO_BIG, WsError::TooLarge));
             }
             self.msg_len = (!f.fin).then_some(total);
             if !f.payload.is_empty() {
@@ -129,14 +118,12 @@ impl WsStream {
             // (an `Ok(0)` would read as the end of the stream).
         }
     }
-}
 
-impl Read for WsStream {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+    fn read<L: Link>(&mut self, rx: &mut Rx, link: &mut L, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
         }
-        if self.pos >= self.pending.len() && !self.next_payload().map_err(to_io)? {
+        if self.pos >= self.pending.len() && !self.next_payload(rx, link).map_err(to_io)? {
             return Ok(0);
         }
         let n = buf.len().min(self.pending.len() - self.pos);
@@ -150,14 +137,205 @@ impl Read for WsStream {
     }
 }
 
+/// One binary message of at most [`MAX_MESSAGE`] bytes from `buf`.
+fn write_binary<L: TxLink>(link: &mut L, buf: &[u8]) -> io::Result<usize> {
+    if buf.is_empty() {
+        return Ok(0);
+    }
+    let n = buf.len().min(MAX_MESSAGE);
+    conn::send(link, Opcode::Binary, &buf[..n]).map_err(to_io)?;
+    Ok(n)
+}
+
+/// The two halves a split stream reads and writes through, and what ends
+/// them both (the answer of the `split` function given to
+/// [`WsStream::into_halves_with`]).
+pub struct SplitIo {
+    /// The read half of the underlying stream.
+    pub reader: Box<dyn Read + Send>,
+    /// The write half of the underlying stream.
+    pub writer: Box<dyn Write + Send>,
+    /// Ends both halves of the underlying stream (idempotent): a read
+    /// blocked in `reader` returns, a write blocked in `writer` fails.
+    pub shutdown: WsShutdown,
+}
+
+/// Ends a split stream from any thread: a read blocked in [`WsReader`]
+/// returns (the end of the stream, or an error inside a frame) and a write
+/// blocked in [`WsWriter`] fails. Idempotent; sends no close frame (the
+/// caller that wants one calls [`WsWriter::close`] first). Cheap to clone.
+#[derive(Clone)]
+pub struct WsShutdown(Arc<dyn Fn() + Send + Sync>);
+
+impl WsShutdown {
+    /// A handle that runs `f`, which must be idempotent.
+    pub fn new(f: impl Fn() + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+
+    /// Shuts the underlying stream down.
+    pub fn shutdown(&self) {
+        (self.0)();
+    }
+}
+
+impl std::fmt::Debug for WsShutdown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WsShutdown")
+    }
+}
+
+/// The split of a plain TCP stream: two clones of the socket and a third
+/// that shuts both directions down.
+fn split_tcp(io: Box<dyn ReadWrite>) -> io::Result<SplitIo> {
+    let any: Box<dyn Any + Send> = io;
+    let sock = any.downcast::<TcpStream>().map_err(|_| {
+        io::Error::new(
+            ErrorKind::Unsupported,
+            "into_halves needs a TcpStream underneath; use into_halves_with",
+        )
+    })?;
+    let reader = sock.try_clone()?;
+    let writer = sock.try_clone()?;
+    Ok(SplitIo {
+        reader: Box::new(reader),
+        writer: Box::new(writer),
+        shutdown: WsShutdown::new(move || {
+            let _ = sock.shutdown(Shutdown::Both);
+        }),
+    })
+}
+
+impl WsStream {
+    pub(crate) fn new(io: Box<dyn ReadWrite>, leftover: Vec<u8>) -> Self {
+        Self {
+            rx: Rx::new(leftover),
+            link: Whole::new(io),
+            bin: Binary::default(),
+        }
+    }
+
+    /// The control-socket view of this WebSocket (text messages). Fails if
+    /// binary payload was already received and not read, or a binary
+    /// message is half received.
+    pub fn into_text(self) -> Result<WsText, WsError> {
+        if self.bin.pos < self.bin.pending.len() || self.bin.msg_len.is_some() {
+            return Err(WsError::Protocol("binary data before the text view"));
+        }
+        Ok(WsText {
+            rx: self.rx,
+            link: self.link,
+            msg: None,
+        })
+    }
+
+    /// Sends a close frame with `code` and flushes (once; later calls do
+    /// nothing). `code` must be one a client may send (1000 to 1003, 1007
+    /// to 1014, 3000 to 4999). The peer's answering close is read by a
+    /// later read; the caller may simply drop the stream.
+    pub fn close(&mut self, code: u16) -> Result<(), WsError> {
+        conn::close(&mut self.link, code)
+    }
+
+    /// Splits a stream whose underlying stream is a [`TcpStream`] (a plain
+    /// `ws://` connection) into independent halves over clones of the
+    /// socket, and a handle that shuts the socket down. A stream over
+    /// anything else (the outer `wss` TLS) fails with `Unsupported` and is
+    /// closed: such a caller splits its stream itself with
+    /// [`WsStream::into_halves_with`].
+    pub fn into_halves(self) -> io::Result<(WsReader, WsWriter, WsShutdown)> {
+        self.into_halves_with(split_tcp)
+    }
+
+    /// Splits the stream into a [`WsReader`] and a [`WsWriter`] that may
+    /// be used on two threads at once (full duplex), with `split` turning
+    /// the underlying stream into independent halves.
+    ///
+    /// The halves keep every duty of the single owner: the reader answers
+    /// pings and the peer's close through the writer's side, and a failure
+    /// either half meets ends both (the other answers the same error). The
+    /// sending side is shared behind a lock held for one whole frame (at
+    /// most 64 KiB and 14 bytes of header), so frames never interleave and a
+    /// pong waits at most for the frame being written; a reader never
+    /// waits for a writer otherwise. Bytes and a half-received message
+    /// already buffered go to the reader. Dropping both halves sends a
+    /// close with 1000 if none was sent or received (best effort).
+    ///
+    /// If `split` fails, its error is returned and the stream is gone
+    /// (dropped without a close frame).
+    pub fn into_halves_with(
+        mut self,
+        split: impl FnOnce(Box<dyn ReadWrite>) -> io::Result<SplitIo>,
+    ) -> io::Result<(WsReader, WsWriter, WsShutdown)> {
+        let (io, tx, dead) = self.link.take_parts();
+        let SplitIo {
+            reader,
+            writer,
+            shutdown,
+        } = split(io)?;
+        let shared = Shared::new(writer, tx, dead);
+        let r = WsReader {
+            rx: std::mem::replace(&mut self.rx, Rx::new(Vec::new())),
+            link: HalfLink {
+                rd: Some(reader),
+                shared: shared.clone(),
+            },
+            bin: std::mem::take(&mut self.bin),
+        };
+        let w = WsWriter {
+            link: HalfLink { rd: None, shared },
+        };
+        Ok((r, w, shutdown))
+    }
+}
+
+impl Read for WsStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.bin.read(&mut self.rx, &mut self.link, buf)
+    }
+}
+
 impl Write for WsStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        let n = buf.len().min(MAX_MESSAGE);
-        self.conn.send(Opcode::Binary, &buf[..n]).map_err(to_io)?;
-        Ok(n)
+        write_binary(&mut self.link, buf)
+    }
+
+    /// Every frame is flushed when sent; nothing is left to flush.
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The read half of a split [`WsStream`]: reads as [`WsStream`] does, and
+/// answers pings and the peer's close through the shared sending side.
+pub struct WsReader {
+    rx: Rx,
+    link: HalfLink,
+    bin: Binary,
+}
+
+impl Read for WsReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.bin.read(&mut self.rx, &mut self.link, buf)
+    }
+}
+
+/// The write half of a split [`WsStream`]: writes as [`WsStream`] does.
+pub struct WsWriter {
+    link: HalfLink,
+}
+
+impl WsWriter {
+    /// Sends a close frame with `code` (once), as [`WsStream::close`]. The
+    /// peer's answering close ends the [`WsReader`]'s stream.
+    pub fn close(&mut self, code: u16) -> Result<(), WsError> {
+        conn::close(&mut self.link, code)
+    }
+}
+
+impl Write for WsWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        write_binary(&mut self.link, buf)
     }
 
     /// Every frame is flushed when sent; nothing is left to flush.
@@ -175,7 +353,8 @@ impl Write for WsStream {
 /// [`WsError::Io`] with a partly received message kept, so `recv` may be
 /// called again.
 pub struct WsText {
-    conn: Conn,
+    rx: Rx,
+    link: Whole,
     /// Inside a fragmented text message: its bytes so far.
     msg: Option<Vec<u8>>,
 }
@@ -187,7 +366,7 @@ impl WsText {
         if text.len() > MAX_CONTROL_MESSAGE {
             return Err(WsError::TooLarge);
         }
-        self.conn.send(Opcode::Text, text.as_bytes())
+        conn::send(&mut self.link, Opcode::Text, text.as_bytes())
     }
 
     /// The next text message (pings answered on the way). A close from the
@@ -195,7 +374,7 @@ impl WsText {
     /// end of the stream answers an `UnexpectedEof` I/O error.
     pub fn recv(&mut self) -> Result<String, WsError> {
         loop {
-            let f = match self.conn.next_event(MAX_CONTROL_MESSAGE)? {
+            let f = match self.rx.next_event(&mut self.link, MAX_CONTROL_MESSAGE)? {
                 Event::Data(f) => f,
                 Event::Closed(code) => return Err(WsError::Closed(code)),
                 Event::Eof => {
@@ -209,25 +388,28 @@ impl WsText {
                 (Opcode::Text, None) => f.payload,
                 (Opcode::Continuation, Some(mut m)) => {
                     if m.len() + f.payload.len() > MAX_CONTROL_MESSAGE {
-                        return Err(self.conn.fail(CLOSE_TOO_BIG, WsError::TooLarge));
+                        return Err(conn::fail(&mut self.link, CLOSE_TOO_BIG, WsError::TooLarge));
                     }
                     m.extend_from_slice(&f.payload);
                     m
                 }
                 (Opcode::Binary, _) => {
-                    return Err(self.conn.fail(
+                    return Err(conn::fail(
+                        &mut self.link,
                         CLOSE_PROTOCOL,
                         WsError::Protocol("binary message on the control socket"),
                     ));
                 }
                 (Opcode::Continuation, None) => {
-                    return Err(self.conn.fail(
+                    return Err(conn::fail(
+                        &mut self.link,
                         CLOSE_PROTOCOL,
                         WsError::Protocol("continuation without a message"),
                     ));
                 }
                 _ => {
-                    return Err(self.conn.fail(
+                    return Err(conn::fail(
+                        &mut self.link,
                         CLOSE_PROTOCOL,
                         WsError::Protocol("new message inside a fragmented one"),
                     ));
@@ -238,7 +420,8 @@ impl WsText {
                 continue;
             }
             return String::from_utf8(msg).map_err(|_| {
-                self.conn.fail(
+                conn::fail(
+                    &mut self.link,
                     CLOSE_INVALID_DATA,
                     WsError::Protocol("text message is not UTF-8"),
                 )
@@ -249,12 +432,12 @@ impl WsText {
     /// Sends a ping (the daemon's 30 s keepalive, spec 8.2) with an empty
     /// payload. The pong is consumed by a later [`WsText::recv`].
     pub fn ping(&mut self) -> Result<(), WsError> {
-        self.conn.send(Opcode::Ping, &[])
+        conn::send(&mut self.link, Opcode::Ping, &[])
     }
 
     /// Sends a close frame with `code` and flushes (once), as
     /// [`WsStream::close`].
     pub fn close(&mut self, code: u16) -> Result<(), WsError> {
-        self.conn.close(code)
+        conn::close(&mut self.link, code)
     }
 }

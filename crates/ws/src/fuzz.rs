@@ -67,22 +67,52 @@ impl Read for MockIo {
     }
 }
 
+/// Records `buf` in `written` (up to 4 MiB in all).
+fn record(written: &Mutex<Vec<u8>>, buf: &[u8]) -> io::Result<usize> {
+    let mut w = written.lock().map_err(|_| io::Error::other("poisoned"))?;
+    if w.len() + buf.len() > 4 << 20 {
+        return Err(io::Error::new(ErrorKind::BrokenPipe, "scripted peer full"));
+    }
+    w.extend_from_slice(buf);
+    Ok(buf.len())
+}
+
 impl Write for MockIo {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let mut w = self
-            .written
-            .lock()
-            .map_err(|_| io::Error::other("poisoned"))?;
-        if w.len() + buf.len() > 4 << 20 {
-            return Err(io::Error::new(ErrorKind::BrokenPipe, "scripted peer full"));
-        }
-        w.extend_from_slice(buf);
-        Ok(buf.len())
+        record(&self.written, buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// The write half of a split [`MockIo`]: writes land in the same buffer.
+struct MockWriter(Arc<Mutex<Vec<u8>>>);
+
+impl Write for MockWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        record(&self.0, buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Splits a stream over a [`MockIo`] into its reader and a writer into the
+/// same record (tests and the fuzz target's split mode).
+pub fn split_mock(io: Box<dyn crate::ReadWrite>) -> io::Result<crate::SplitIo> {
+    let any: Box<dyn std::any::Any + Send> = io;
+    let mock = any
+        .downcast::<MockIo>()
+        .map_err(|_| io::Error::new(ErrorKind::Unsupported, "not a MockIo"))?;
+    let writer = MockWriter(mock.written.clone());
+    Ok(crate::SplitIo {
+        reader: mock,
+        writer: Box::new(writer),
+        shutdown: crate::WsShutdown::new(|| {}),
+    })
 }
 
 /// `f` as a server sends it: unmasked, minimal length encoding.
@@ -169,12 +199,14 @@ pub fn handshake_with_key(
 const CHUNKS: [usize; 8] = [1, 2, 3, 7, 64, 1000, 4096, 1 << 20];
 
 /// The selector byte: bits 0-1 the decode cap, bit 2 the text view, bit 3
-/// stalls, bits 4-6 the read chunk.
+/// stalls, bits 4-6 the read chunk, bit 7 (`ws_frames`, byte-stream view
+/// only) the split halves instead of the whole stream.
 struct Sel {
     cap: usize,
     text: bool,
     stall: bool,
     chunk: usize,
+    halves: bool,
 }
 
 fn sel(b: u8) -> Sel {
@@ -183,7 +215,26 @@ fn sel(b: u8) -> Sel {
         text: b & 4 != 0,
         stall: b & 8 != 0,
         chunk: CHUNKS[usize::from((b >> 4) & 7)],
+        halves: b & 0x80 != 0,
     }
+}
+
+/// Reads `r` to its end; the payload bytes read.
+fn drain_bytes(r: &mut impl Read) -> usize {
+    let mut total = 0usize;
+    let mut buf = [0u8; 4096];
+    loop {
+        match r.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                assert!(n <= buf.len());
+                total += n;
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+            Err(_) => break,
+        }
+    }
+    total
 }
 
 /// Drives `s` to its end: as a byte stream, or as the text view.
@@ -204,18 +255,7 @@ fn drain(mut s: WsStream, text: bool, input_len: usize) {
             }
         }
     } else {
-        let mut buf = [0u8; 4096];
-        loop {
-            match s.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    assert!(n <= buf.len());
-                    total += n;
-                }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
-                Err(_) => break,
-            }
-        }
+        total = drain_bytes(&mut s);
     }
     assert!(total <= input_len, "more payload out than bytes in");
 }
@@ -263,7 +303,20 @@ pub fn ws_frames(data: &[u8]) {
         left = &left[n..];
     }
     let (io, written) = MockIo::new(rest, s.chunk, s.stall);
-    drain(stream(Box::new(io), Vec::new()), s.text, rest.len());
+    let ws = stream(Box::new(io), Vec::new());
+    if s.halves && !s.text {
+        // The reader half answers through the shared sending side; the
+        // writer half sends nothing here. Dropping both says goodbye as
+        // the whole stream does.
+        let (mut r, w, _shutdown) = ws.into_halves_with(split_mock).expect("a MockIo splits");
+        assert!(
+            drain_bytes(&mut r) <= rest.len(),
+            "more payload out than bytes in"
+        );
+        drop((r, w));
+    } else {
+        drain(ws, s.text, rest.len());
+    }
     let w = written.lock().map(|w| w.clone()).unwrap_or_default();
     check_written(&w);
 }

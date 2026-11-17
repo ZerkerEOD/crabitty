@@ -27,5 +27,12 @@ serde_json.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs", "process", "std"] }
 
+# tests/over_tls.rs (J1, spec 27.4): the proofs over a real handshake of the
+# 5.1 profile. pairing already reaches session-tls through broker-client,
+# so neither crate's product graph changes.
+[dev-dependencies]
+hermitty-session-tls = { version = "0.0.0", path = "../session-tls" }
+hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
+
 [lints]
 workspace = true
