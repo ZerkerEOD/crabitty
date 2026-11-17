@@ -47,6 +47,9 @@ pub const MAX_SMALL_FRAME: usize = 64 << 10;
 pub const MAX_MANIFEST_FRAME: usize = 64 << 20;
 /// Panes in one hand-over (the daemon's hard maximum, 4.5).
 pub const MAX_PANES: u32 = 4096;
+/// The highest pane instance a manifest may name (the new daemon counts up
+/// to it).
+pub const MAX_INSTANCE: u32 = 1 << 26;
 /// Sessions in one hand-over (the hard maximum, 4.5).
 pub const MAX_SESSIONS: usize = 1024;
 /// A pane's input not yet written to its program.
@@ -92,6 +95,11 @@ pub struct Manifest {
     pub tmux: Vec<String>,
     /// How many `Pane` frames follow.
     pub panes: u32,
+    /// The highest pane instance the old daemon gave out: the new one
+    /// gives out higher ones only, so a client never takes a taken-over
+    /// pane for the one its mirror holds (6.10: a new instance means a
+    /// snapshot; the record stream starts over in the new daemon).
+    pub max_instance: u32,
 }
 
 /// How a pane was started (`core::PaneLaunch`).
@@ -270,6 +278,9 @@ fn validate(m: &Msg) -> Result<(), WireError> {
         Msg::Manifest(x) => {
             if x.sessions.len() > MAX_SESSIONS || x.tmux.len() > MAX_SESSIONS {
                 return Err(bad("too many sessions"));
+            }
+            if x.max_instance > MAX_INSTANCE {
+                return Err(bad("pane instance"));
             }
             if x.panes > MAX_PANES {
                 return Err(bad("too many panes"));
@@ -458,6 +469,7 @@ mod tests {
                 sessions: vec![SessionMsg { saved: vec![9; 10] }],
                 tmux: vec!["work".into()],
                 panes: 2,
+                max_instance: 5,
             }),
             Msg::Pane(pane(true)),
             Msg::Pane(pane(false)),
@@ -518,6 +530,7 @@ mod tests {
                 .collect(),
             tmux: Vec::new(),
             panes: 0,
+            max_instance: 0,
         });
         let f = encode(&big).unwrap();
         assert!(decode(body(&f), 0).is_err());

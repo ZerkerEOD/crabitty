@@ -310,6 +310,9 @@ fn start(
         child,
     } = pty;
     let pid = child.id();
+    // Gated writes must not block (a program that does not read its input
+    // would otherwise hold up a pause).
+    reader.set_nonblocking().map_err(|e| e.to_string())?;
     let live = Arc::new(Live {
         pid,
         control,

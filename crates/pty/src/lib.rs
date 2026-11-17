@@ -322,26 +322,31 @@ impl PtyControl {
 #[cfg(unix)]
 impl PtyReader {
     /// Reads unless `gate` is closed ([`handover::Gated::Paused`]: nothing
-    /// was read). `Done(0)` at end of output. Makes the master
-    /// non-blocking on first use (every duplicate shares that flag; plain
-    /// [`io::Read::read`] still waits).
+    /// was read). `Done(0)` at end of output.
     pub fn read_gated(
         &mut self,
         buf: &mut [u8],
         gate: &handover::Gate,
     ) -> io::Result<handover::Gated> {
-        sys::handover::set_nonblocking(self.inner.fd())?;
         sys::handover::read_gated(&self.inner, buf, gate)
+    }
+
+    /// Makes the master non-blocking. The flag belongs to the open file
+    /// description, so every duplicate shares it (the writer and control
+    /// here, and another process's after a hand-over); plain
+    /// [`io::Read::read`] and [`io::Write::write`] still wait for the PTY.
+    pub fn set_nonblocking(&self) -> io::Result<()> {
+        sys::handover::set_nonblocking(self.inner.fd())
     }
 }
 
 #[cfg(unix)]
 impl PtyWriter {
     /// Writes some of `buf` unless `gate` is closed
-    /// ([`handover::Gated::Paused`]: nothing was written); a program that
-    /// does not read its input no longer blocks a pause.
+    /// ([`handover::Gated::Paused`]: nothing was written). With the master
+    /// non-blocking ([`PtyReader::set_nonblocking`]), a program that does
+    /// not read its input does not hold up a pause.
     pub fn write_gated(&mut self, buf: &[u8], gate: &handover::Gate) -> io::Result<handover::Gated> {
-        sys::handover::set_nonblocking(self.inner.fd())?;
         sys::handover::write_gated(&self.inner, buf, gate)
     }
 }

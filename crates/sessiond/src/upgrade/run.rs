@@ -941,6 +941,7 @@ fn send_all(
                 .collect(),
             tmux,
             panes: n,
+            max_instance: h.panes().all().iter().map(|p| p.instance().0).max().unwrap_or(0),
         }),
         &[],
     )
@@ -1281,6 +1282,8 @@ fn receive(ch: &Channel, startup: &hermitty_core::Startup) -> Result<Received, S
         _ => return Err("out of order: no manifest".into()),
     };
     fail_point("manifest")?;
+    // Instances above every one the old daemon gave out (`Manifest`).
+    while crate::panes::next_instance().0 <= manifest.max_instance {}
     let mut dormant = Vec::new();
     let mut handed: BTreeSet<SessionId> = BTreeSet::new();
     for s in &manifest.sessions {

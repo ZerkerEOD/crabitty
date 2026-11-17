@@ -594,7 +594,14 @@ fn fd_kinds(list: &str) -> BTreeMap<String, usize> {
     let mut m = BTreeMap::new();
     for l in list.lines() {
         let Some((_, t)) = l.split_once(' ') else { continue };
-        let kind = if t.starts_with("socket:") {
+        if t.starts_with("/proc/") {
+            // The listing's own directory.
+            continue;
+        }
+        let kind = if t.contains("/outbox/") {
+            // The delivery journal's current segment (numbered).
+            "outbox".to_owned()
+        } else if t.starts_with("socket:") {
             "socket".to_owned()
         } else if t.starts_with("pipe:") {
             "pipe".to_owned()

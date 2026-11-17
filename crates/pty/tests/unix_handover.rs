@@ -180,6 +180,7 @@ fn a_gated_read_pauses_without_consuming_and_resumes() {
     let pty = hermitty_pty::spawn(&options(command("sh", &[]))).unwrap();
     let gate = std::sync::Arc::new(Gate::new().unwrap());
     let mut reader = pty.reader;
+    reader.set_nonblocking().unwrap();
     let mut writer = pty.writer;
     let (tx, rx) = std::sync::mpsc::channel::<Option<Vec<u8>>>();
     let g = std::sync::Arc::clone(&gate);
@@ -241,6 +242,7 @@ fn a_gated_write_to_a_program_that_does_not_read_can_be_paused() {
     // plain write would block for ever.
     let pty = hermitty_pty::spawn(&options(command("sleep", &["30"]))).unwrap();
     let gate = std::sync::Arc::new(Gate::new().unwrap());
+    pty.reader.set_nonblocking().unwrap();
     let g = std::sync::Arc::clone(&gate);
     let mut writer = pty.writer;
     let t = std::thread::spawn(move || {

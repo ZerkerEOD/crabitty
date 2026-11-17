@@ -188,18 +188,26 @@ impl Steps for Real {
     }
 }
 
+/// Asks the daemon of this user's endpoint (`<P>_SESSIOND_SOCKET` or the
+/// runtime directory's) to hand over to a new one (spec 4.4): `Ok` with its
+/// answer once the new daemon serves, `Err` with why not (the running
+/// daemon then still serves). For `daemon --upgrade` and `sessiond
+/// --upgrade`.
+pub(crate) fn request_upgrade() -> Result<String, String> {
+    let endpoint = hermitty_config::dirs::AppDirs::from_env()
+        .ok_or_else(|| "no home or application data directory".to_owned())
+        .and_then(|d| {
+            hermitty_session_transport::Endpoint::from_env_or(&d).map_err(|e| e.to_string())
+        })?;
+    hermitty_sessiond::upgrade::request_upgrade(&endpoint)
+}
+
 /// `daemon --upgrade` (spec 4.4): asks the running daemon to hand over and
 /// says how it went. Exit 0 once the new daemon serves; 1 when the running
 /// daemon refused or the hand-over failed (it then still serves).
 fn upgrade() -> ExitCode {
     let name = hermitty_brand::SESSION_BINARY_NAME;
-    let endpoint = hermitty_config::dirs::AppDirs::from_env()
-        .ok_or_else(|| "no home or application data directory".to_owned())
-        .and_then(|d| {
-            hermitty_session_transport::Endpoint::from_env_or(&d).map_err(|e| e.to_string())
-        });
-    let r = endpoint.and_then(|e| hermitty_sessiond::upgrade::request_upgrade(&e));
-    match r {
+    match request_upgrade() {
         Ok(m) => {
             println!("{name}: {m}");
             ExitCode::SUCCESS
