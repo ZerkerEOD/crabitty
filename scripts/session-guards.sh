@@ -11,7 +11,7 @@ fi
 if grep -E '^(ruzstd|aws-lc-rs|aws-lc-sys|ring|rustls)$' <<<"$launcher"; then
     echo 'the Linux launcher links session-proto with `codec`, or cryptography'; exit 1
 fi
-gui_allowed='^hermitty-(session-proto|session-transport|session-client|notify)$'
+gui_allowed='^hermitty-(session-proto|session-transport|session-client|notify|tmux-cc)$'
 for exe in "hermitty-gui --target x86_64-unknown-linux-gnu" "hermitty-shell-windows --target x86_64-pc-windows-msvc"; do
     g=$(graph $exe)
     for c in $(grep -E "$new" <<<"$g" || true); do
