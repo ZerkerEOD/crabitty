@@ -6,6 +6,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
+use std::time::Instant;
 
 use crate::limits::{LOG_LINES_KEPT, LOG_LINES_PER_SECOND, MAX_LOG_LINE, RateLimiter};
 
@@ -56,7 +57,11 @@ fn clip(s: &str) -> String {
 
 impl Inner {
     fn push(&mut self, line: String, limited: bool) {
-        if limited && !self.limiter.allow() {
+        self.push_at(line, limited, Instant::now());
+    }
+
+    fn push_at(&mut self, line: String, limited: bool, now: Instant) {
+        if limited && !self.limiter.allow_at(now) {
             if self.dropped == 0 {
                 self.store(format!(
                     "[host] over {LOG_LINES_PER_SECOND} log lines per second; dropping lines"
@@ -85,11 +90,16 @@ impl Inner {
 impl PluginLog {
     /// A line from the plugin (`level` prefix), rate-limited.
     pub fn write(&self, level: &str, message: &str) {
+        self.write_at(level, message, Instant::now());
+    }
+
+    /// [`Self::write`] at `now` (the rate limit's clock; tests).
+    pub fn write_at(&self, level: &str, message: &str, now: Instant) {
         let line = clip(&format!("[{level}] {message}"));
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push(line, true);
+            .push_at(line, true, now);
     }
 
     /// A note from the host (trap messages, timeouts); never rate-limited.
@@ -143,8 +153,11 @@ mod tests {
     #[test]
     fn bounded_and_rate_limited() {
         let log = PluginLog::default();
+        // One instant for the whole burst: the bucket's second of
+        // capacity, whatever the machine's speed.
+        let now = Instant::now();
         for i in 0..500 {
-            log.write("info", &format!("line {i}"));
+            log.write_at("info", &format!("line {i}"), now);
         }
         let lines = log.lines();
         // The limit's worth of lines plus one note that lines are dropped.
@@ -157,5 +170,26 @@ mod tests {
         let long = "x".repeat(10_000);
         log.host(&long);
         assert!(log.lines().last().unwrap().len() <= MAX_LOG_LINE);
+    }
+
+    #[test]
+    fn the_bucket_refills_at_the_rate() {
+        let log = PluginLog::default();
+        let t0 = Instant::now();
+        for i in 0..200 {
+            log.write_at("info", &format!("a {i}"), t0);
+        }
+        // Half a second later: half the rate's worth more, then the note
+        // of how many were dropped.
+        let t1 = t0 + std::time::Duration::from_millis(500);
+        for i in 0..200 {
+            log.write_at("info", &format!("b {i}"), t1);
+        }
+        let lines = log.lines();
+        let a = lines.iter().filter(|l| l.contains("] a ")).count();
+        let b = lines.iter().filter(|l| l.contains("] b ")).count();
+        assert_eq!(a, LOG_LINES_PER_SECOND as usize);
+        assert_eq!(b, LOG_LINES_PER_SECOND as usize / 2);
+        assert!(lines.iter().any(|l| l.contains("100 log lines dropped")), "{lines:#?}");
     }
 }

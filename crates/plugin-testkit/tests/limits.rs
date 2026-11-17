@@ -115,13 +115,28 @@ fn ui_calls_are_rate_limited() {
 
 #[test]
 fn log_lines_are_rate_limited() {
+    use hermitty_plugin_host::limits::LOG_LINES_PER_SECOND;
     let mut kit = probe(|_| {});
+    // The limiter is a token bucket: one second of lines at once, then
+    // the rate. What it promises, on a machine of any speed or load, is
+    // at most `rate + rate * t` lines over `t` seconds; `t` here is at
+    // most the time the action took (measured around it), so the bound
+    // holds however slowly the host ran the 1000 writes.
+    let start = Instant::now();
     kit.run_action("log-flood", None);
+    let took = start.elapsed().as_secs_f64();
     kit.run_action("echo", None);
     let log = kit.log();
     let flood = log.iter().filter(|l| l.contains("flood ")).count();
-    assert!(flood <= 100, "{flood}");
-    assert!(log.iter().any(|l| l.contains("dropping lines")), "{log:#?}");
+    let rate = f64::from(LOG_LINES_PER_SECOND);
+    let bound = (rate + rate * took).ceil() as usize + 1;
+    assert!(flood <= bound, "{flood} lines in {took:.3} s");
+    // 1000 lines exceed the bound whenever the action took under 9 s:
+    // then lines were dropped, and the log says so.
+    if 1000.0 > rate + rate * took + 1.0 {
+        assert!(flood < 1000, "{flood}");
+        assert!(log.iter().any(|l| l.contains("dropping lines")), "{log:#?}");
+    }
 }
 
 #[test]

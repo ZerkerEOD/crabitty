@@ -79,6 +79,16 @@ fn temp(name: &str) -> TempDir {
 
 /// Activates `component` on a worker of a headless host.
 fn start(component: &Path, name: &str, mode: HostMode) -> Result<Running, Failure> {
+    start_as(component, name, mode, manifest())
+}
+
+/// [`start`] with the component's own manifest.
+fn start_as(
+    component: &Path,
+    name: &str,
+    mode: HostMode,
+    manifest: Manifest,
+) -> Result<Running, Failure> {
     let dir = temp(name);
     let (htx, hrx) = channel();
     let mut env = HostEnv::new(
@@ -96,7 +106,7 @@ fn start(component: &Path, name: &str, mode: HostMode) -> Result<Running, Failur
     );
     env.mode = mode;
     let env = Arc::new(env);
-    let m = Arc::new(manifest());
+    let m = Arc::new(manifest);
     let grants = Arc::new(GrantSet::compute(&m, TrustLevel::Bundled, &[]));
     let shared = Arc::new(PluginShared::new(
         m,
@@ -192,33 +202,30 @@ fn hook(r: &Running, call_id: u64) -> Option<Vec<u8>> {
     answer.expect("the hook call was answered")
 }
 
+/// A fixture's own manifest (the worker runs a hook call whether or not
+/// the manifest declares the hook; the host's routing checks that).
+fn own_manifest(path: &Path) -> Manifest {
+    let text = std::fs::read(path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+    Manifest::parse(&text).unwrap_or_else(|e| panic!("{path:?}: {e}"))
+}
+
 #[test]
 fn every_1_0_component_still_loads_and_a_hook_gets_no_decision() {
+    // Each component with the manifest it was written for, so its own
+    // `activate` accepts it: every one must link, instantiate and
+    // activate on `plugin-ext` (a refusal of any kind fails the test).
     let fixtures = root().join("plugin-testkit/fixtures");
-    for name in [
-        "hello",
-        "notes",
-        "probe",
-        "probe-without-links",
-        "conformance-rust",
+    let sdk = root().join("../sdk/rust");
+    for (name, manifest) in [
+        ("hello", sdk.join("template/plugin.toml")),
+        ("notes", sdk.join("examples/notes/plugin.toml")),
+        ("probe", fixtures.join("probe/plugin.toml")),
+        ("probe-without-links", fixtures.join("probe/plugin.toml")),
+        ("conformance-rust", fixtures.join("conformance.toml")),
     ] {
         let path = fixtures.join(format!("{name}.wasm"));
-        let r = match start(&path, name, HostMode::Gui) {
-            Ok(r) => r,
-            // The component linked, instantiated and ran its `activate`,
-            // which refused this test's manifest (an undeclared status
-            // item, a capability not granted): it loads. A component that
-            // does not link says "needs an interface" or "does not
-            // export".
-            Err(f)
-                if !f.message().contains("needs an interface")
-                    && !f.message().contains("does not export")
-                    && !f.message().contains("network access") =>
-            {
-                continue;
-            }
-            Err(f) => panic!("{name} does not load on plugin-ext: {}", f.message()),
-        };
+        let r = start_as(&path, name, HostMode::Gui, own_manifest(&manifest))
+            .unwrap_or_else(|f| panic!("{name} does not load on plugin-ext: {}", f.message()));
         // No `hooks-guest` export: fail open, at once.
         assert_eq!(hook(&r, 1), None, "{name}");
         let _ = r.tx.send(WorkerMsg::Stop { save_state: false });
