@@ -1083,6 +1083,25 @@ impl RelayService {
     }
 }
 
+#[test]
+fn a_hung_relay_cannot_hold_the_daemons_stop() {
+    let rig = Rig::new();
+    let d = rig.daemon("host");
+    enroll(&d);
+    *rig.relay.delay.lock().unwrap() = Duration::from_secs(60);
+    rig.advance(60_000);
+    d.svc.wake();
+    std::thread::sleep(Duration::from_millis(100));
+    let started = Instant::now();
+    d.svc.stop(true);
+    let took = started.elapsed();
+    let bound = super::BYE_TIMEOUT
+        + super::exchange::HELPER_SLACK
+        + Duration::from_secs(1)
+        + Duration::from_secs(2);
+    assert!(took < bound, "{took:?}");
+}
+
 // ---------------------------------------------------------------- the exchange
 
 mod exchange_tests {

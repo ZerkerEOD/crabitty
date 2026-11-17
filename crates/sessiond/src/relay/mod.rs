@@ -619,10 +619,14 @@ impl RelayService {
 
     /// Stops the relay threads. `clean`: the daemon stops cleanly (not a
     /// live upgrade), so the agent sends `bye` (unless
-    /// `relay.alert_on_clean_stop`), waiting at most [`BYE_TIMEOUT`] for
-    /// the relay; watcher threads are cancelled (a long poll in flight is
-    /// killed) and not waited for longer than that either.
+    /// `relay.alert_on_clean_stop`). The stop never waits long for a relay:
+    /// if the agent is still busy with an earlier exchange after
+    /// [`BYE_TIMEOUT`] and the helper's slack, every exchange in flight is
+    /// cancelled (its helper killed) and `bye` is given up (the relay will
+    /// alert, as for any unclean stop); watcher threads are cancelled the
+    /// same way.
     pub fn stop(&self, clean: bool) {
+        use std::sync::mpsc::TrySendError;
         if self.stopped.swap(true, Ordering::AcqRel) {
             return;
         }
@@ -630,12 +634,23 @@ impl RelayService {
         if let Some((tx, join)) = agent {
             let bye = clean && !self.core.opts.config.alert_on_clean_stop;
             let (rtx, rrx) = sync_channel(1);
-            if tx.send(agent::Cmd::Stop { bye, reply: rtx }).is_ok() {
-                let _ = rrx.recv_timeout(AGENT_TIMEOUT + BYE_TIMEOUT);
+            let sent = match tx.try_send(agent::Cmd::Stop { bye, reply: rtx }) {
+                Ok(()) => true,
+                Err(TrySendError::Full(cmd)) => {
+                    // A full queue: cancel what is queued so it drains.
+                    self.cancel.store(true, Ordering::Release);
+                    tx.send(cmd).is_ok()
+                }
+                Err(TrySendError::Disconnected(_)) => false,
+            };
+            if sent {
+                let patience = BYE_TIMEOUT + exchange::HELPER_SLACK + Duration::from_secs(1);
+                if rrx.recv_timeout(patience).is_err() {
+                    self.cancel.store(true, Ordering::Release);
+                    let _ = rrx.recv_timeout(Duration::from_secs(1));
+                }
             }
             drop(tx);
-            // The agent answered (or its relay is too slow): nothing it
-            // does now matters; it ends with the cancelled helpers.
             if join.is_finished() {
                 let _ = join.join();
             }
