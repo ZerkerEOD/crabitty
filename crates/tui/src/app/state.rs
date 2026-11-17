@@ -298,6 +298,7 @@ pub struct App {
     extra: Vec<u8>,
     detached: bool,
     redraw_requested: bool,
+    last_render: Instant,
 }
 
 /// One step of the client's output: what to write to the outer terminal.
@@ -351,6 +352,7 @@ impl App {
             extra: Vec::new(),
             detached: false,
             redraw_requested: false,
+            last_render: now,
         }
     }
 
@@ -1513,7 +1515,8 @@ impl App {
             self.link.report_area(area.0, area.1, area.2);
             self.reported = Some(area);
         }
-        // Presence (12.4).
+        // Presence (12.4): sent when what it says changes; the idle time
+        // is as of that moment.
         let presence = Presence {
             focused: self.focused,
             idle_ms: 0,
@@ -1521,9 +1524,14 @@ impl App {
             tray_expanded: self.tray_open,
         };
         if self.presence.as_ref() != Some(&presence) {
-            self.link.presence(presence.clone());
+            let idle = now.saturating_duration_since(self.last_input);
+            self.link.presence(Presence {
+                idle_ms: u64::try_from(idle.as_millis()).unwrap_or(u64::MAX),
+                ..presence.clone()
+            });
             self.presence = Some(presence);
         }
+        self.last_render = now;
         // The title: "<session>: <tab title>" (9.2), sanitised by the
         // encoder.
         let tab_labels = self.tab_labels();
@@ -1843,10 +1851,18 @@ impl App {
         self.cfg.theme.accent.fg
     }
 
-    /// When the next timed change is due (a message expiring).
+    /// When the next timed change is due: a message expiring, or the 1 Hz
+    /// clock of elapsed times while the tray band shows them (spec 9.8).
     #[must_use]
     pub fn deadline(&self) -> Option<Instant> {
-        self.message.as_ref().map(|(_, at)| *at + MESSAGE_TIME)
+        let msg = self.message.as_ref().map(|(_, at)| *at + MESSAGE_TIME);
+        let clock = self
+            .tray_shown()
+            .then(|| self.last_render + Duration::from_secs(1));
+        match (msg, clock) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// The focused pane's engine (tests).

@@ -107,6 +107,14 @@ pub struct Io {
 #[must_use]
 pub fn run(opts: RunOptions, connect: Connect) -> Exit {
     use std::io::IsTerminal;
+    if cfg!(windows) {
+        // Spec 20: Windows Terminal with VT input is to be supported; the
+        // console-mode switch needs Win32 calls this crate does not make yet.
+        let _ = (opts, connect);
+        return Exit::Failed(
+            "the in-terminal client is not available on Windows in this build; use --window".into(),
+        );
+    }
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Exit::Failed(
             "the terminal client needs a terminal on standard input and output".into(),
