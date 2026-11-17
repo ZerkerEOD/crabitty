@@ -52,6 +52,8 @@ use crate::sessions::{self, Session};
 use crate::sizing::{self, FocusReports};
 
 mod relay_glue;
+#[cfg(test)]
+pub(crate) use relay_glue::RELAY_WORKERS;
 mod services;
 
 pub use services::{DaemonPanes, channel_secret_service};
@@ -354,8 +356,9 @@ pub(crate) struct Actor {
     killing: bool,
     /// The last tray-preview pass (spec 5.7).
     last_preview: Instant,
-    /// A relay watcher's diagnostic (15.4), shown on the next attach.
-    relay_diagnostic: Option<String>,
+    /// The relay requests' workers and refusals, the watchers'
+    /// diagnostic (15).
+    pub(crate) relay: relay_glue::RelayGlue,
 }
 
 // ------------------------------------------------------------- conversions
@@ -413,7 +416,7 @@ impl Actor {
             last_scrollback: Instant::now(),
             killing: false,
             last_preview: Instant::now(),
-            relay_diagnostic: None,
+            relay: relay_glue::RelayGlue::default(),
         }
     }
 

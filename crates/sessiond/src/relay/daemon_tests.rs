@@ -338,6 +338,103 @@ fn a_reloaded_relay_url_that_names_another_relay_shows_in_the_status() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A relay port whose admin answers wait until released.
+struct Slow {
+    gate: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    asked: std::sync::atomic::AtomicUsize,
+}
+
+impl crate::msg::RelayPort for Slow {
+    fn watch_request(
+        &self,
+        _r: crate::msg::WatchRequest,
+    ) -> Result<crate::msg::WatchGranted, String> {
+        Err("no".into())
+    }
+    fn install(&self, _g: crate::msg::WatchGranted) -> Result<(), String> {
+        Err("no".into())
+    }
+    fn enroll(&self, _url: &str, _token: &str) -> Result<(), String> {
+        Err("no".into())
+    }
+    fn status(&self) -> crate::msg::RelayStatus {
+        crate::msg::RelayStatus::default()
+    }
+    fn answer(&self, _admin: bool, _c: ControlMsg) -> ControlMsg {
+        self.asked
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let _ = self.gate.lock().unwrap().recv_timeout(T);
+        ControlMsg::Done
+    }
+}
+
+#[test]
+fn admin_relay_requests_are_bounded_and_refusals_are_counted() {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    let (release, gate) = channel();
+    let slow = Arc::new(Slow {
+        gate: std::sync::Mutex::new(gate),
+        asked: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let td = TestDaemon::start_with(TestOptions {
+        scripted: true,
+        ports: crate::actor::Ports {
+            relay: Some(Arc::clone(&slow) as Arc<dyn crate::msg::RelayPort>),
+            ..crate::actor::Ports::default()
+        },
+        ..TestOptions::default()
+    })
+    .unwrap();
+    let c = td.connect();
+    let n = crate::actor::RELAY_WORKERS;
+    for _ in 0..n {
+        c.send(ControlMsg::IdentityRequest);
+    }
+    // One more than the bound is refused at once as busy.
+    crate::testing::eventually("every worker busy", || {
+        slow.asked.load(Ordering::Acquire) >= 1
+    });
+    c.send(ControlMsg::IdentityRequest);
+    let a = c.expect("busy", |m| matches!(m, ControlMsg::Error { .. }));
+    assert!(
+        matches!(
+            a,
+            ControlMsg::Error {
+                code: ErrorCode::Limited,
+                ..
+            }
+        ),
+        "{a:?}"
+    );
+    for _ in 0..n {
+        release.send(()).unwrap();
+    }
+    for _ in 0..n {
+        c.expect("Done", |m| matches!(m, ControlMsg::Done));
+    }
+    // The slots came back.
+    c.send(ControlMsg::IdentityRequest);
+    release.send(()).unwrap();
+    c.expect("Done", |m| matches!(m, ControlMsg::Done));
+    // A read-only peer is refused (the count and the log are
+    // `relay_glue`'s unit test).
+    let ro = td.connect_as(ClientKind::Test, features::OFFERED, Role::ReadOnly);
+    for _ in 0..3 {
+        ro.send(ControlMsg::IdentityRequest);
+        ro.expect("Forbidden", |m| {
+            matches!(
+                m,
+                ControlMsg::Error {
+                    code: ErrorCode::Forbidden,
+                    ..
+                }
+            )
+        });
+    }
+    td.stop();
+}
+
 #[test]
 fn a_reloaded_allow_http_private_replaces_the_helper_exchanges_only_when_it_changes() {
     use std::sync::Arc;
