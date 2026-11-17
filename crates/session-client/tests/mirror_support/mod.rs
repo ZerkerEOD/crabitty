@@ -344,7 +344,11 @@ impl Side for ScriptedDaemon {
 
     fn settled(&mut self) -> (SavedState, EngineParams, u64) {
         decode_images(&mut self.t);
-        (self.t.save_state(&FULL), self.t.engine_params(), self.head())
+        (
+            self.t.save_state(&FULL),
+            self.t.engine_params(),
+            self.head(),
+        )
     }
 }
 

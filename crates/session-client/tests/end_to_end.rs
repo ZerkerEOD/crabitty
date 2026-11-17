@@ -26,8 +26,11 @@ const PANE: PaneId = PaneId(100);
 const INSTANCE: Instance = Instance(1);
 const FEATURES: u64 = features::IMAGES | features::INPUT_ACKS;
 
+/// A blob's bytes and SHA-256.
+type Blob = (Vec<u8>, [u8; 32]);
+
 /// The daemon's snapshot of `dp` for the client, and its blobs.
-fn snapshot(dp: &Daemon, history_rows: Option<usize>) -> (Message, Vec<(Vec<u8>, [u8; 32])>) {
+fn snapshot(dp: &Daemon, history_rows: Option<usize>) -> (Message, Vec<Blob>) {
     let e = dp.encode(history_rows);
     let blobs = e
         .blobs
@@ -61,7 +64,7 @@ fn stream(d: &mut FakeDaemon, dp: &Daemon, from: u64) -> u64 {
 }
 
 /// Pushes blobs in chunks (spec 6.7).
-fn push_blobs(d: &mut FakeDaemon, blobs: &[(Vec<u8>, [u8; 32])]) {
+fn push_blobs(d: &mut FakeDaemon, blobs: &[Blob]) {
     for (bytes, hash) in blobs {
         for (i, c) in bytes.chunks(BLOB_CHUNK_MAX).enumerate() {
             d.send(Message::Bulk(BulkMsg::BlobChunk {
@@ -84,7 +87,10 @@ fn pane_added(link: &AttachedSession, seen: &mut Vec<SessionUpdate>) -> (CorePan
             }
             seen.push(u);
         }
-        assert!(Instant::now() < deadline, "no PaneAdded; updates: {seen:#?}");
+        assert!(
+            Instant::now() < deadline,
+            "no PaneAdded; updates: {seen:#?}"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -95,10 +101,7 @@ fn assert_equal(pane: &Pane, dp: &Daemon, what: &str) {
     let deadline = Instant::now() + T;
     let theirs = dp.state();
     loop {
-        let ready = !pane
-            .lock()
-            .images()
-            .any(|i| i.state == ImageState::Pending);
+        let ready = !pane.lock().images().any(|i| i.state == ImageState::Pending);
         if ready && pane.lock().save_state(&FULL) == theirs {
             return;
         }
@@ -228,9 +231,10 @@ fn the_window_pane_equals_the_daemon_through_reconnects_and_restarts() {
     assert_equal(&pane, &dp, "after a resumed reconnect");
     seen.extend(link.take_updates());
     assert!(
-        !seen
-            .iter()
-            .any(|u| matches!(u, SessionUpdate::PaneAdded { .. } | SessionUpdate::PaneGone { .. })),
+        !seen.iter().any(|u| matches!(
+            u,
+            SessionUpdate::PaneAdded { .. } | SessionUpdate::PaneGone { .. }
+        )),
         "a resume keeps the pane"
     );
 

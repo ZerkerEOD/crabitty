@@ -20,12 +20,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use hermitty_core::layout::{PaneId as CorePaneId, TabId as CoreTabId};
-use hermitty_core::{Pane, PaneSource, Waker};
 use hermitty_core::session::{
     ChannelId, ClientAnswer, ConnectionState, IntentId, LayoutView, Presence, SessionInfoView,
     SessionLink, SessionUpdate, ViewMode,
 };
 use hermitty_core::session_layout::{LayoutError, RevisionGate, SessionLayout};
+use hermitty_core::{Pane, PaneSource, Waker};
+use hermitty_session_proto::ids::Instance as WireInstance;
 use hermitty_session_proto::ids::{ClientId, Instance, PaneId, SessionId};
 use hermitty_session_proto::intent::{Intent, IntentOutcome, SizePolicy};
 use hermitty_session_proto::layout::LayoutDoc;
@@ -35,7 +36,6 @@ use hermitty_session_proto::msg::{
     SnapshotMode, StreamMsg, SubscribeMode,
 };
 use hermitty_session_proto::records::{Record, RecordReader};
-use hermitty_session_proto::ids::Instance as WireInstance;
 use hermitty_session_proto::{Limits, Message, ProtoError, features, text};
 use hermitty_session_transport::PeerKind;
 use hermitty_vt_core::config::EngineRole;

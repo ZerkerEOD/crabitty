@@ -99,8 +99,9 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
                 // mode (no prompts) and `broker` is unused.
                 let _ = broker;
                 attach(&cmd, &cfg, waker).map_err(|(code, m)| {
-                    *failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-                        Some(code);
+                    *failed
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(code);
                     m
                 })
             })
@@ -209,7 +210,9 @@ impl Port for ConnPort<'_> {
     }
 
     fn next_event(&mut self) -> Result<Option<String>, ClientError> {
-        Err(ClientError::Unsupported("events on an attaching connection"))
+        Err(ClientError::Unsupported(
+            "events on an attaching connection",
+        ))
     }
 }
 
@@ -218,10 +221,9 @@ impl Port for ConnPort<'_> {
 /// (as `ctl new -d` does).
 fn new_cwd(n: &hermitty_core::launch::NewSession) -> Result<Option<String>, String> {
     let cwd = match &n.cwd {
-        Some(d) if n.host.is_none() && d.is_relative() => Some(
-            std::env::current_dir()
-                .map_or_else(|_| d.clone(), |base| base.join(d)),
-        ),
+        Some(d) if n.host.is_none() && d.is_relative() => {
+            Some(std::env::current_dir().map_or_else(|_| d.clone(), |base| base.join(d)))
+        }
         other => other.clone(),
     };
     cwd.map(|d| {
@@ -250,8 +252,8 @@ fn attach(
                 exit_code::FAILURE,
                 "no home directory to find the session daemon in".to_owned(),
             ))?;
-            let e = tr::Endpoint::from_env_or(&dirs)
-                .map_err(|e| fail(&ClientError::Transport(e)))?;
+            let e =
+                tr::Endpoint::from_env_or(&dirs).map_err(|e| fail(&ClientError::Transport(e)))?;
             let exe = std::env::current_exe().map_err(|e| (exit_code::FAILURE, e.to_string()))?;
             let t = tr::connect_local(
                 &e,
@@ -304,7 +306,12 @@ fn attach(
                 .and_then(|v| hermitty_core::env::SessionEnv::parse(&v)),
             cwd: None,
         };
-        crate::ctl::run::attach_nesting(cmd, &mut ConnPort(&mut conn), endpoint.as_deref(), &mut con)
+        crate::ctl::run::attach_nesting(
+            cmd,
+            &mut ConnPort(&mut conn),
+            endpoint.as_deref(),
+            &mut con,
+        )
     };
     let said = String::from_utf8_lossy(&said).trim().to_owned();
     let target = checked.map_err(|code| (code, said.clone()))?;
@@ -931,7 +938,10 @@ mod tests {
         let mut u = b.take_updates();
         assert!(matches!(u.remove(0), Update::Notify { body, .. } if body == "nested"));
         assert_eq!(u.len(), 5, "events are not the client's");
-        assert!(matches!(&u[3], Update::Sessions(n) if *n == ["work"]), "dormant ones are not");
+        assert!(
+            matches!(&u[3], Update::Sessions(n) if *n == ["work"]),
+            "dormant ones are not"
+        );
         assert!(matches!(&u[4], Update::Ended(Some(3))));
         match &u[0] {
             Update::Layout {

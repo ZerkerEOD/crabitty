@@ -434,7 +434,13 @@ fn a_mirror_with_a_pane_drives_the_windows_pane() {
     loop {
         pane.wake_handled();
         pane.take_dirty();
-        let oldest = m.terminal().lock().unwrap().primary_grid().oldest_row_id().0;
+        let oldest = m
+            .terminal()
+            .lock()
+            .unwrap()
+            .primary_grid()
+            .oldest_row_id()
+            .0;
         let Some((epoch, before_row, max)) = m.want_history(oldest) else {
             break;
         };
@@ -454,7 +460,10 @@ fn a_mirror_with_a_pane_drives_the_windows_pane() {
     d.resize(24, 5, 8, 16);
     pump(&d, &mut m);
     assert!(pane.take_dirty(), "a resize redraws");
-    assert!(wakes.0.load(Ordering::SeqCst) > before, "and wakes the window");
+    assert!(
+        wakes.0.load(Ordering::SeqCst) > before,
+        "and wakes the window"
+    );
     assert_eq!(pane.lock().size(), d.t().size());
     assert_same(&mut d, &m);
 
@@ -462,12 +471,11 @@ fn a_mirror_with_a_pane_drives_the_windows_pane() {
     d.feed(&transmit(5, 6, 4, &rgba(6, 4, 9), 'T', true));
     pump(&d, &mut m);
     let deadline = Instant::now() + Duration::from_secs(20);
-    while pane
-        .lock()
-        .images()
-        .any(|i| i.state == ImageState::Pending)
-    {
-        assert!(Instant::now() < deadline, "the mirror's image was never decoded");
+    while pane.lock().images().any(|i| i.state == ImageState::Pending) {
+        assert!(
+            Instant::now() < deadline,
+            "the mirror's image was never decoded"
+        );
         std::thread::sleep(Duration::from_millis(2));
     }
     assert_same(&mut d, &m);

@@ -188,7 +188,10 @@ enum PromptFor {
     RenameSession,
     MonitorSilence(PaneId),
     Palette,
-    Job { pane: PaneId, background: bool },
+    Job {
+        pane: PaneId,
+        background: bool,
+    },
     /// The session picker: the daemon's sessions' names.
     Session(Vec<String>),
 }
@@ -994,7 +997,10 @@ impl App {
                         self.link.detach();
                         self.exit = Some(Exit::Switch(name.clone()));
                     }
-                    _ => self.say(format!("no single session matches {}", status::clip(t, 40)), now),
+                    _ => self.say(
+                        format!("no single session matches {}", status::clip(t, 40)),
+                        now,
+                    ),
                 }
             }
         }
