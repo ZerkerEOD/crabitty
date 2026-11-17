@@ -1,0 +1,496 @@
+# Attach protocol, version 1.0-draft: wire format
+
+Normative description of every byte of the attach protocol
+(`docs/specs/remote-sessions.md` section 6; this file is the "WIRE.md" of
+spec 6.14). The code that implements it is `src/codec*` (frames, kinds,
+bodies, caps), `src/records.rs` (record stream) and `src/snapshot*`
+(section container). Golden bytes: `tests/fixtures/messages/` (one file per
+kind), `tests/fixtures/nested-intents.bin` and `tests/fixtures/snapshots/`.
+While the protocol is frozen, changing any of them needs a protocol version
+change; until the owner freezes it (spec 6.3) it is `1.0-draft`.
+
+All multi-byte fixed-width integers are little-endian.
+
+## 1. Transport and frames
+
+The protocol runs over one reliable, ordered byte stream (spec 6.1). The
+stream is a sequence of frames, each an 8-byte header and a body:
+
+| Offset | Size | Field | Rule |
+|---|---|---|---|
+| 0 | 4 | `len` (u32 LE) | body bytes, `0..=max_frame` |
+| 4 | 1 | `lane` | 0 to 4 (section 2); anything else closes |
+| 5 | 1 | `kind` | message kind on that lane (section 4); unknown closes |
+| 6 | 1 | `flags` | bit 0 `MORE`, bit 1 `ZSTD`; other bits must be 0 |
+| 7 | 1 | reserved | must be 0 |
+
+- `max_frame` is 256 KiB (262 144) until the hello exchange settles it to
+  the minimum of both sides' values, each in 64 KiB to 1 MiB.
+- `MORE`: the message continues in the next frame **of the same lane**. The
+  frames of one message are contiguous within their lane and carry the same
+  `kind`; frames of other lanes may come between them. A continuation with a
+  different `kind` closes the connection.
+- `ZSTD`: the reassembled body is one zstd frame (RFC 8878). Set on the
+  first fragment only (on a continuation it closes the connection), and
+  only when feature `ZSTD` was negotiated (otherwise it closes).
+- A zero-length body is one frame with `len = 0`.
+- The bridge preamble magic (spec 4.2) read as a `len` exceeds 1 MiB, so it
+  can never be mistaken for a frame.
+
+### 1.1 Fragment sizes and send order (sender rules)
+
+| Lane | Name | Priority | Largest fragment |
+|---|---|---|---|
+| 0 | control | 1 (first) | `max_frame` |
+| 1 | input | 2 | `max_frame` |
+| 2 | stream | 3 | min(`max_frame`, 64 KiB) |
+| 4 | plugin | 4 | `max_frame` |
+| 3 | bulk | 5 (last) | min(`max_frame`, 16 KiB) |
+
+Before each frame a sender picks the highest-priority lane with data; the
+stream lane picks its next message round-robin over panes (by pane id,
+starting after the pane served last). A receiver does not depend on these
+rules.
+
+### 1.2 Compression
+
+A sender with `ZSTD` negotiated may compress a message body over 1024
+bytes. It sends the compressed form only when it is smaller and expands at
+most 256 times (the receiver's ratio cap); otherwise the body goes plain.
+This implementation compresses with `ruzstd` 0.9.1 at its "fastest" level
+(no checksum, 128 KiB window).
+
+A receiver decompresses with an output cap of `min(kind cap, 256 ×
+compressed length)` (section 5), accepts a window of at most
+`clamp(cap, 128 KiB, 8 MiB)`, refuses a second frame or trailing bytes, and
+closes the connection on any of these.
+
+## 2. Lanes
+
+| Value | Lane | Carries |
+|---|---|---|
+| 0 | control | handshake, keepalive, sessions, intents, layout, acks, requests, clipboard, notices, control-only requests |
+| 1 | input | `Input` |
+| 2 | stream | `Snapshot`, `Output`, `PaneGone` |
+| 3 | bulk | `HistoryPage`, `BlobChunk` |
+| 4 | plugin | plugin channels (feature `PLUGIN_CHANNELS`) |
+
+## 3. Bodies: postcard
+
+A message body is the postcard 1.x encoding of the message's fields **in the
+order listed in section 4** (the order of the fields in `src/msg.rs`; a
+struct never changes within a major version). There is no length or tag in
+the body besides those postcard writes for the fields themselves; the frame's
+`kind` names the message. A body must decode exactly: trailing bytes close
+the connection.
+
+Postcard encodings used (postcard wire format specification, version 1):
+
+| Type | Encoding |
+|---|---|
+| `bool` | one byte, 0 or 1 |
+| `u8` | one byte |
+| `u16`, `u32`, `u64` | unsigned LEB128 varint (7 bits per byte, low first, high bit = more) |
+| `i32` | zigzag (`(n << 1) ^ (n >> 31)`), then varint |
+| `[T; N]`, tuples | the N elements in order, no length |
+| `Vec<T>` | varint count, then the elements |
+| `Vec<u8>`, `String` | varint length, then the bytes (UTF-8 for `String`) |
+| `Option<T>` | byte 0 (`None`) or byte 1 then `T` |
+| struct | fields in order |
+| newtype struct (`PaneId(u64)`) | the inner value |
+| enum | varint variant index (section 6), then the variant's fields |
+
+Ids: `SessionId`, `TabId`, `PaneId`, `ClientId` are `u64`; `Instance`,
+`ChanId` are `u32`; `IntentId`, `DaemonEpoch` are `u64`; `ResumeToken` is
+`[u8; 16]`.
+
+## 4. Kinds and their bodies
+
+Kind 0 is unused on every lane. A kind is never reused for another message.
+The variant order in `src/msg.rs` is not part of the wire; this table is.
+Caps: H = hello (4 KiB), L = large control (1 MiB), C = control (64 KiB),
+others in section 5.
+
+### 4.1 Lane 0, control
+
+| Kind | Message | Cap | Body fields (in order) |
+|---|---|---|---|
+| 0x01 | `ClientHello` | H | `magic: [u8; 8]` (the brand's `SESSION_PROTO_MAGIC`), `versions: [u16; 2]`, `app_version: String` (≤ 64), `client_kind: ClientKind`, `features: u64`, `conformance_rev: u32`, `saved_state_versions: Vec<u32>` (≤ 8), `max_frame: u32` (64 KiB to 1 MiB), `resume: bool` |
+| 0x02 | `ServerHello` | H | `version: u16`, `app_version: String` (≤ 64), `daemon_epoch: u64`, `host_label: String` (≤ 255), `daemon_key_id: Option<[u8; 16]>`, `conformance_rev: u32`, `saved_state_version: u32`, `features: u64`, `max_frame: u32` (64 KiB to 1 MiB), `admin: bool`, `role_ceiling: Role`, `limits: LimitSummary` |
+| 0x03 | `Refused` | C | `reason: RefuseReason`, `daemon_versions: [u16; 2]`, `message: String` (≤ 4096) |
+| 0x04 | `Ping` | C | `nonce: u64` |
+| 0x05 | `Pong` | C | `nonce: u64` |
+| 0x06 | `Bye` | C | `reason: ByeReason` |
+| 0x07 | `Error` | C | `code: ErrorCode`, `message: String` (≤ 4096), `about: ErrorAbout` |
+| 0x08 | `Done` | C | (empty) |
+| 0x10 | `ListSessions` | C | `dormant: bool` |
+| 0x11 | `SessionList` | L | `sessions: Vec<SessionInfo>` |
+| 0x12 | `NewSession` | C | `name: Option<String>` (≤ 64), `launch: Launch`, `size: Option<Area>`, `attach: Option<AttachParams>` |
+| 0x13 | `Created` | C | `session: SessionId`, `name: String` (≤ 64) |
+| 0x14 | `Attach` | C | `target: SessionTarget`, `params: AttachParams` |
+| 0x15 | `Attached` | L | `session: SessionId`, `client_id: ClientId`, `layout: LayoutDoc`, `panes: Vec<PaneHeader>` (≤ 1024), `resumed: bool` |
+| 0x16 | `Detach` | C | (empty) |
+| 0x17 | `DetachClients` | C | `target: SessionTarget`, `all_but_me: bool` |
+| 0x18 | `KillSession` | C | `target: SessionTarget` |
+| 0x19 | `RenameSession` | C | `target: SessionTarget`, `name: String` (≤ 64) |
+| 0x1A | `KillServer` | C | `confirm: bool` |
+| 0x1B | `Resurrect` | C | `target: SessionTarget` |
+| 0x20 | `Intent` | C | `id: u64`, `rev: u64`, `intent: Intent` |
+| 0x21 | `IntentResult` | C | `id: u64`, `outcome: IntentOutcome` |
+| 0x22 | `LayoutUpdate` | L | `doc: LayoutDoc` |
+| 0x23 | `SessionSize` | C | `cols: u16`, `rows: u16`, `policy: SizePolicy` |
+| 0x24 | `ClientArea` | C | `cols: u16`, `rows: u16`, `cell_px: (u16, u16)` |
+| 0x25 | `Presence` | C | `Presence` |
+| 0x26 | `ViewMode` | C | `ViewMode` (feature `INDEPENDENT_VIEW`) |
+| 0x27 | `IndependentFocus` | C | `tab: TabId`, `pane: PaneId` (feature `INDEPENDENT_VIEW`) |
+| 0x30 | `Subscribe` | C | `panes: Vec<PaneId>` (≤ 1024), `mode: SubscribeMode` (`Screens` needs `SCREEN_MODE`) |
+| 0x31 | `Unsubscribe` | C | `panes: Vec<PaneId>` (≤ 1024) |
+| 0x32 | `PaneMeta` | C | `pane: PaneId`, `meta: PaneMetaDoc` |
+| 0x33 | `TrayPreview` | C | `pane: PaneId`, `lines: Vec<String>` (≤ 20 lines of ≤ 256 characters; feature `TRAY_PREVIEW`) |
+| 0x34 | `Ack` | C | `pane: PaneId`, `instance: Instance`, `seq: u64` |
+| 0x35 | `HistoryRequest` | C | `pane: PaneId`, `epoch: u64`, `before_row: u64`, `max_rows: u32` (≤ 2000) |
+| 0x36 | `ResyncRequest` | C | `pane: PaneId` |
+| 0x37 | `BlobRequest` | C | `hash: [u8; 32]` (feature `IMAGES`) |
+| 0x40 | `ClipboardWrite` | L | `pane: PaneId`, `kind: ClipboardKind`, `data: Vec<u8>` (≤ 1 MiB) |
+| 0x41 | `ClipboardRead` | C | `id: u64`, `pane: PaneId`, `kind: ClipboardKind` |
+| 0x42 | `ClipboardAnswer` | L | `id: u64`, `data: Option<Vec<u8>>` (≤ 1 MiB) |
+| 0x43 | `Notify` | C | `delivery: Notification` |
+| 0x44 | `ConfirmRequest` | C | `ConfirmPrompt` |
+| 0x45 | `ConfirmAnswer` | C | `id: u64`, `choice: ConfirmChoice` |
+| 0x46 | `ListProfiles` | C | (empty) |
+| 0x47 | `Profiles` | C | `profiles: Vec<ProfileInfo>` (≤ 256) |
+| 0x48 | `EventsSubscribe` | C | `filter: Vec<String>` (≤ 64 of ≤ 256; feature `EVENTS`) |
+| 0x49 | `EventNotice` | C | `json: String` (feature `EVENTS`) |
+| 0x4A | `WatchRequest` | C | `WatchRequest` (feature `RELAY_WATCH`) |
+| 0x4B | `WatchGranted` | C | `WatchGranted` (feature `RELAY_WATCH`) |
+| 0x50 | `HookCall` | L | `plugin: String` (≤ 255), `args: Vec<String>` (≤ 16 of ≤ 4096), `payload: Vec<u8>` (≤ 1 MiB), `pane: Option<PaneId>` |
+| 0x51 | `HookReply` | L | `reply: Option<Vec<u8>>` (≤ 1 MiB) |
+| 0x52 | `IdentityRequest` | C | (empty) |
+| 0x53 | `IdentityKey` | C | `key_id: [u8; 16]`, `public: Vec<u8>` (exactly 65) |
+| 0x54 | `WatchInstall` | C | `granted: WatchGranted` |
+| 0x55 | `Unwatch` | C | `handle: [u8; 16]` |
+| 0x56 | `UnwatchHost` | C | `host_id: String` (≤ 64) |
+| 0x57 | `RelayEnroll` | C | `url: String` (≤ 2048), `token: String` (≤ 1024) |
+| 0x58 | `RelayStatus` | C | (empty) |
+| 0x59 | `RelayStatusReply` | C | `RelayStatusReply` |
+| 0x5A | `NotifyTest` | C | `channel: String` (≤ 64) |
+| 0x5B | `SecretSet` | C | `name: String` (≤ 64), `value: Vec<u8>` (≤ 64 KiB) |
+| 0x5C | `SecretDelete` | C | `name: String` (≤ 64) |
+| 0x5D | `TmuxAdopt` | C | `target: Option<String>` (≤ 64) |
+| 0x5E | `VerifyLog` | C | (empty) |
+| 0x5F | `LogVerdict` | C | `LogVerdict` |
+| 0x60 | `SetSizePolicy` | C | `target: SessionTarget`, `policy: SizePolicy` |
+
+### 4.2 Lanes 1 to 4
+
+| Lane | Kind | Message | Body fields (in order) |
+|---|---|---|---|
+| 1 | 0x01 | `Input` | `pane: PaneId`, `input_seq: u32`, `bytes: Vec<u8>` (≤ 64 KiB) |
+| 2 | 0x01 | `Snapshot` | `pane: PaneId`, `instance: Instance`, `seq: u64`, `mode: SnapshotMode` (`Screens` needs `SCREEN_MODE`), `input_ack: u32`, `container: Vec<u8>` (section 8; ≤ 32 MiB) |
+| 2 | 0x02 | `Output` | `pane: PaneId`, `instance: Instance`, `seq: u64`, `input_ack: u32`, `records: Vec<u8>` (section 7; ≤ 1 MiB) |
+| 2 | 0x03 | `PaneGone` | `pane: PaneId`, `reason: GoneReason` |
+| 3 | 0x01 | `HistoryPage` | `pane: PaneId`, `epoch: u64`, `first_row: u64`, `stale: bool`, `container: Vec<u8>` (section 9; ≤ 8 MiB) |
+| 3 | 0x02 | `BlobChunk` | `hash: [u8; 32]`, `offset: u64`, `total: u64`, `bytes: Vec<u8>` (≤ 64 KiB; `offset + len ≤ total`; feature `IMAGES`) |
+| 4 | 0x01 | `ChannelOpen` | `chan: u32`, `plugin: String` (≤ 255), `name: String` (≤ 64) |
+| 4 | 0x02 | `ChannelOpened` | `chan: u32` |
+| 4 | 0x03 | `ChannelRefused` | `chan: u32`, `message: String` (≤ 4096) |
+| 4 | 0x04 | `ChannelData` | `chan: u32`, `bytes: Vec<u8>` (≤ 64 KiB) |
+| 4 | 0x05 | `ChannelClose` | `chan: u32`, `reason: ChannelCloseReason` |
+
+Every lane 4 message needs `PLUGIN_CHANNELS`.
+
+## 5. Receiver caps and actions (spec 6.13)
+
+Checked by `Decoder` in this order; "close" means the connection closes
+(the decoder stops: `Decoder::failed`), "refuse" means the message is
+dropped and the stream goes on.
+
+| Check | Limit (default) | Action |
+|---|---|---|
+| frame header (lane, flag bits, reserved byte) | — | close |
+| frame `len` | negotiated `max_frame` | close |
+| unknown kind on the lane | — | close |
+| fragment of another kind; `ZSTD` on a continuation; `ZSTD` without the feature | — | close |
+| reassembled body of a hello | 4096 | close |
+| reassembled body of a large control kind (L) | 1 MiB | close |
+| reassembled body of another control kind, and `PaneGone` | 64 KiB | close |
+| `Input` body | 64 KiB + 64 | close |
+| `Output` body | 1 MiB + 64 | close |
+| `BlobChunk` body | 64 KiB + 64 | close |
+| lane 4 body | 64 KiB + 1024 | close |
+| `Snapshot` body | 32 MiB + 64 | refuse (the receiver resyncs once, then closes) |
+| `HistoryPage` body | 8 MiB + 64 | refuse |
+| zstd output | the kind's cap above, and 256 × compressed size | close |
+| `LayoutUpdate` / `Attached`: a split tree deeper than `layout_depth`, checked on the bytes before decoding | 64 | refuse the document (the caller decides; `ProtoError::Layout`) |
+| postcard decodes exactly | — | close |
+| message of an unnegotiated feature | — | close |
+| field caps (the "≤" in section 4 and 6, including `max_frame` range, `Notification.urgency ≤ 2`, 65-byte keys, the hello magic) | as listed | close |
+
+Strings are refused over their cap; control and bidirectional-formatting
+characters in them are not refused but removed before display
+(`text::sanitize`). Layout documents are validated by the receiver
+(`LayoutDoc::validate`) and refused whole if invalid. Rates, timeouts,
+windows and the one-at-a-time rules of 6.13 are applied by the connection
+owners, not by the codec.
+
+## 6. Nested types
+
+Structs list their fields in order; enums list `index: Variant(fields)`.
+
+**Plain enums** (index = position):
+- `ClientKind`: 0 `Gui`, 1 `Tui`, 2 `Ctl`, 3 `Mobile`, 4 `Test`
+- `Role`: 0 `ReadWrite`, 1 `ReadOnly`
+- `ViewMode`: 0 `Follow`, 1 `Independent`
+- `Subscription`: 0 `All`, 1 `Visible`, 2 `None`
+- `ClipboardKind`: 0 `Clipboard`, 1 `Primary`
+- `RefuseReason`: 0 `Version`, 1 `SavedState`, 2 `Limit`, 3 `ShuttingDown`, 4 `Forbidden`
+- `ByeReason`: 0 `Detach`, 1 `Kicked`, 2 `SessionEnded`, 3 `ServerExit`, 4 `Upgrade`, 5 `Timeout`
+- `ErrorCode`: 0 `Protocol`, 1 `NotFound`, 2 `Exists`, 3 `Forbidden`, 4 `Limit`, 5 `Limited`, 6 `Invalid`, 7 `Unsupported`, 8 `Failed`, 9 `Timeout`
+- `SnapshotMode`: 0 `Bytes`, 1 `Screens`
+- `SubscribeMode`: 0 `Auto`, 1 `Screens`
+- `GoneReason`: 0 `Closed`, 1 `Parked`, 2 `Unsubscribed`, 3 `Failed`
+- `ConfirmChoice`: 0 `Accept`, 1 `AcceptAlways`, 2 `Decline`
+- `ChannelCloseReason`: 0 `Normal`, 1 `PluginGone`, 2 `Limit`, 3 `Detached`
+- `Axis`: 0 `Horizontal`, 1 `Vertical`
+- `Dir`: 0 `Left`, 1 `Right`, 2 `Up`, 3 `Down`
+- `ParkReason`: 0 `User`, 1 `CtrlZ`
+- `RestoreHow`: 0 `Replace`, 1 `Split`, 2 `Tab`
+- `JobStateDoc`: 0 `Running`, 1 `Stopped`, 2 `Done`
+
+**Enums with data:**
+- `SessionTarget`: 0 `MostRecent`, 1 `Name(String ≤ 64)`, 2 `Id(SessionId)`
+- `ErrorAbout`: 0 `Request`, 1 `Session(SessionId)`, 2 `Pane(PaneId)`, 3 `Channel(u32)`
+- `SizePolicy`: 0 `Smallest`, 1 `Active`, 2 `Largest`, 3 `Fixed { cols: u16, rows: u16 }`
+- `TaskSelector`: 0 `Last`, 1 `Position(u16)`, 2 `Pane(PaneId)`
+- `HeartbeatResult`: 0 `Never`, 1 `Ok { at_ms: u64 }`, 2 `Failed { at_ms: u64, message: String ≤ 1024 }`
+- `IntentOutcome`: 0 `Applied { rev: u64 }`, 1 `NeedsConfirm(String ≤ 4096)`, 2 `Stale`, 3 `Forbidden`, 4 `Limited`, 5 `Failed(String ≤ 4096)`
+- `Node`: 0 `Leaf(PaneId)`, 1 `Split { axis: Axis, ratio_bits: u32, first: Node, second: Node }` (pre-order)
+- `Progress`: 0 `None`, 1 `Normal(u8)`, 2 `Error(u8)`, 3 `Indeterminate`, 4 `Paused(u8)`
+- `TaskStateDoc`: 0 `Running`, 1 `Done { exit: Option<i32> }`, 2 `Idle`, 3 `Ended { code: Option<i32>, signal: Option<i32> }`
+- `Intent`:
+  0 `NewTab(Launch)`,
+  1 `CloseTab { tab, confirmed: bool }`,
+  2 `GotoTab { tab }`,
+  3 `MoveTab { tab, index: u16 }`,
+  4 `RenameTab { tab, name: Option<String ≤ 1024> }`,
+  5 `DuplicateTab { tab }`,
+  6 `Split { pane, axis: Axis, launch: Launch }`,
+  7 `ClosePane { pane, confirmed: bool }`,
+  8 `FocusPane { pane }`,
+  9 `FocusDirection { dir: Dir }`,
+  10 `CyclePane { forward: bool }`,
+  11 `ResizePane { dir: Dir }`,
+  12 `DragDivider { tab, path: Vec<bool> (≤ 64), pos: u16 }`,
+  13 `Equalize { tab }`,
+  14 `ToggleZoom { tab }`,
+  15 `Park { pane, reason: ParkReason }`,
+  16 `RestoreParked { selector: TaskSelector, how: RestoreHow }`,
+  17 `DismissParked { pane }`,
+  18 `UndoPark { pane }`,
+  19 `ToggleTraySeen`,
+  20 `Job { pane, number: u16, background: bool }`,
+  21 `RespawnPane { pane }`,
+  22 `RenameSession { name: String ≤ 64 }`,
+  23 `SetSizePolicy { policy: SizePolicy }`,
+  24 `SetMonitor { pane, activity: bool, silence_s: u32 }`
+  (`tab` is a `TabId`, `pane` a `PaneId`).
+
+**Structs:**
+- `Area`: `cols: u16`, `rows: u16`
+- `Presence`: `focused: bool`, `idle_ms: u64`, `visible_panes: Vec<PaneId>` (≤ 1024), `tray_expanded: bool`
+- `Launch`: `profile: Option<String ≤ 64>`, `cwd: Option<String ≤ 4096>`, `argv: Option<Vec<String ≤ 4096>>` (≤ 256 elements)
+- `AttachParams`: `role: Role`, `view: ViewMode`, `area: Area`, `cell_px: (u16, u16)`, `subscribe: Subscription`, `presence: Presence`, `resume_token: [u8; 16]`, `resume: Option<Resume>`
+- `Resume`: `daemon_epoch: u64`, `client: ClientId`, `panes: Vec<ResumePane>` (≤ 1024), `input_seq: u32`
+- `ResumePane`: `pane: PaneId`, `instance: Instance`, `applied_seq: u64`, `digest: u64`
+- `SessionInfo`: `id: SessionId`, `name: String ≤ 64`, `tabs: u32`, `panes: u32`, `cols: u16`, `rows: u16`, `policy: SizePolicy`, `clients: u32`, `created_ms: u64`, `last_attached_ms: Option<u64>`, `dormant: bool`, `tmux: bool`
+- `LimitSummary`: `sessions: u32`, `panes_per_session: u32`, `panes: u32`, `tabs_per_session: u32`, `clients_per_session: u32`, `clients: u32`, `output_ring: u64`, `snapshot_history_rows: u32`
+- `PaneHeader`: `pane: PaneId`, `instance: Instance`, `cols: u16`, `rows: u16`
+- `Notification`: `event_id: String ≤ 64`, `title: String ≤ 256`, `body: String ≤ 1024`, `urgency: u8 ≤ 2`, `session: Option<SessionId>`, `pane: Option<PaneId>`, `plugin: Option<String ≤ 255>`
+- `ConfirmPrompt`: `id: u64`, `plugin: String ≤ 255`, `title: String ≤ 256`, `detail: String ≤ 4096`, `accept: String ≤ 64`, `destructive: bool`, `always: bool`
+- `ProfileInfo`: `name: String ≤ 64`, `default: bool`, `persistent: bool`
+- `WatchRequest`: `device_key: Vec<u8>` (exactly 65), `watcher_label: String ≤ 64`
+- `WatchGranted`: `handle: [u8; 16]`, `k_notify: [u8; 32]`, `relay_url: String ≤ 2048`, `host_id: String ≤ 64`, `host_label: String ≤ 255`, `deadline_s: u32`
+- `RelayEnrollment`: `url: String ≤ 2048`, `key_id: String ≤ 64`, `interval_s: u32`, `deadline_s: u32`, `last: HeartbeatResult`, `watchers: u32`
+- `WatchInfo`: `handle: [u8; 16]`, `host_id: String ≤ 64`, `host_label: String ≤ 255`, `relay_origin: String ≤ 2048`, `unreachable: bool`, `last_poll_ms: Option<u64>`, `relay_down_since_ms: Option<u64>`
+- `RelayStatusReply`: `enrollment: Option<RelayEnrollment>`, `watching: Vec<WatchInfo>` (≤ 256)
+- `LogVerdict`: `ok: bool`, `records: u64`, `checkpoints: u64`, `signed_checkpoints: u64`, `first_bad: Option<u64>`, `message: String ≤ 4096`
+- `LayoutDoc`: `rev: u64`, `daemon_now_ms: u64`, `session: SessionId`, `name: String`, `cols: u16`, `rows: u16`, `policy: SizePolicy`, `tabs: Vec<TabDoc>`, `active_tab: TabId`, `tray: Vec<TrayDoc>`, `panes: Vec<PaneFacts>`
+- `TabDoc`: `id: TabId`, `name: Option<String>`, `root: Node`, `focused: PaneId`, `zoomed: Option<PaneId>`, `history: Vec<PaneId>`, `bell: bool`, `activity: bool`, `progress: Progress`
+- `TrayDoc`: `pane: PaneId`, `from_tab: TabId`, `parked_ms: u64`, `started_ms: u64`, `state: TaskStateDoc`, `bell: bool`, `activity: bool`, `unseen: bool`, `title: String`
+- `ExitDoc`: `code: Option<i32>`, `signal: Option<i32>`
+- `PaneFacts`: `pane: PaneId`, `instance: Instance`, `profile: Option<String>`, `program: String`, `integrated: bool`, `exited: Option<ExitDoc>`, `command_since_ms: Option<u64>`, `program_running: Option<bool>`, `monitor_activity: bool`, `monitor_silence_s: u32`
+- `PaneMetaDoc`: `hold_text: Option<String>`, `jobs: Vec<JobDoc>`
+- `JobDoc`: `number: u16`, `state: JobStateDoc`, `command: String`
+
+The layout document's own caps are `LayoutDoc::validate`'s (spec 6.13).
+
+## 7. Record stream (`Output.records`, spec 6.5)
+
+A sequence of whole records; `seq` is the byte offset of a record in the
+pane's stream, counting tag and length bytes.
+
+| Tag | Record | Then |
+|---|---|---|
+| 0 | `Data` | `len: u32` LE (1 to 65 536), then `len` bytes |
+| 1 | `Resized` | `cols, rows, cell_w, cell_h`: four `u16` LE |
+| 2 | `Digest` | `u64` LE |
+| 3 | `ImageUploadAborted` | nothing |
+
+An unknown tag, a `Data` length outside 1 to 65 536, or a truncated record
+closes the connection.
+
+## 8. Snapshot container (`Snapshot.container`, spec 6.5)
+
+Inside the container, integers are unsigned LEB128 varints ("var") unless
+noted; signed values ("zig") are zigzag-encoded (`(n << 1) ^ (n >> 63)`)
+varints. A varint must be minimal (no trailing zero groups) and fit its
+field's type. `bool` is a byte 0 or 1, `u8` a byte, `bytes` and `str` a
+var length and the bytes (`str` is UTF-8), `opt(T)` a byte 0 or 1 then `T`,
+`list(T)` a var count then the elements.
+
+```text
+container := "HMSS" 0x01 section*
+section   := id: u8, flags: u8 (bit 0 critical), len: var, body: len bytes
+```
+
+Sections appear in strictly increasing `id` order. An unknown section is
+skipped if bit 0 of its flags is clear and refuses the snapshot if set.
+Known sections are written with flags = 1; a reader ignores the flags of a
+section it knows. Each body must be consumed exactly.
+
+| Id | Section | Required | Body |
+|---|---|---|---|
+| 0x01 | header | yes | `version` var, `conformance_rev` var, `cols` var (1 to 4096), `rows` var (1 to 4096), `active_screen` u8 (0 primary, 1 alternate), `geometry_epoch` var (primary), `oldest_row_id` var (primary), `history_on_daemon` var |
+| 0x02 | executor | yes | below |
+| 0x03 | hyperlinks | yes | `list(link)`, `link := id: opt(str), uri: str`; link id `n` in rows and cursors is entry `n - 1` |
+| 0x04 | primary grid | yes | `grid` |
+| 0x05 | alternate grid | if allocated | `geometry_epoch` var, `oldest_row_id` var, `history_omitted` var, `grid` |
+| 0x06 | engine parameters | yes | below |
+| 0x20 | images | yes | below |
+| 0x21 | placements | yes | below |
+| 0x22 | upload in progress | if any | `control: bytes`, `bytes: bytes`, `carry: bytes`, `padded: bool`, `error: opt(str)` |
+| 0x23 to 0x2F | reserved (Sixel, iTerm2) | | |
+| 0x30 | stream binding | yes | `seq` var, `input_ack` var (u32) |
+
+The primary grid's `history_omitted` is `history_on_daemon` minus the
+history rows included.
+
+**Grid:**
+```text
+grid    := styles: list(style), active: var, history: var,
+           row × active (top to bottom), row × history (newest first)
+style   := fg: colour, bg: colour, underline_colour: colour,
+           attributes: u8 (bit 0 bold, 1 faint, 2 italic, 3 blink, 4 inverse,
+                           5 invisible, 6 strikethrough, 7 overline),
+           underline: u8 (0 none, 1 single, 2 double, 3 curly, 4 dotted, 5 dashed)
+colour  := 0 (default) | 1 index: u8 | 2 r: u8 g: u8 b: u8
+row     := flags: u8 (bit 0 wrapped, bits 1-2 line attribute: 0 single,
+                      1 double width, 2 double height top, 3 bottom; others 0),
+           cells: var (1 to 4096), run+ (covering exactly `cells`),
+           graphemes: list(col: var, tail: str),
+           links: list(start: var, end: var, link: var (≥ 1)),
+           marks: list(kind: u8 (0 A, 1 B, 2 C, 3 D), col: var, exit: opt(zig))
+run     := head: var (count << 1 | style changed), content: var,
+           [style: var, only if bit 0 of head; it differs from the previous run's]
+content := first code point (bits 0-20; 0 = none) | cell flags << 21
+           (bit 21 wide, 22 spacer, 23 wrap spacer, 24 grapheme, 25 hyperlink,
+            26 protected; bits above 31 must be 0)
+```
+The style of the first run of a row is compared with style id 0. A row is
+rebuilt and validated by vt-core's `Row::from_parts`; style and link
+indices are checked by `Terminal::restore_state`.
+
+**Executor (0x02):**
+```text
+cursor            := row: var, col: var, pending_wrap: bool, style,
+                     protected: bool, hyperlink: opt(var), charsets, origin: bool
+charsets          := g0..g3: u8 × 4 (0 ASCII, 1 DEC special graphics, 2 UK,
+                     3 DEC supplemental, 4 DEC technical), gl: u8, gr: u8,
+                     single_shift: opt(u8)
+modes             := list(kind: u8 (0 ANSI, 1 DEC), number: var, set: bool)
+
+cursor, saved cursors: opt(cursor) × 2 (primary, alternate), charsets,
+modes, saved modes: modes, margins: var × 4 (top, bottom, left, right),
+tab stops: list(var), cursor shape: u8 (0 block, 1 underline, 2 bar),
+cursor blink: bool, cursor shape chosen: bool, title: str, icon title: str,
+title stack: list(str, str), palette overrides: list(index: u8, r g b: u8 × 3),
+foreground, background, cursor colour overrides: opt(rgb) × 3,
+special colour overrides: opt(rgb) × 5, Kitty keyboard stacks: list(u8) × 2,
+modifyOtherKeys: u8, working directory: opt(host: opt(str), path: str),
+eight-bit replies: bool, ambiguous wide: bool,
+mouse tracking: u8 (0 off, 1 X10, 2 normal, 3 button, 4 any),
+mouse encoding: u8 (0 default, 1 UTF-8, 2 SGR, 3 urxvt, 4 SGR pixels),
+conformance level: var, protection: u8, DECSACE: bool,
+last print: opt(row: var, col: var, grapheme state: var),
+last char: opt(var, a Unicode scalar value), parser mode: u8 (0 ANSI, 1 VT52),
+parser tail: bytes, parser discarding: bool
+```
+
+**Engine parameters (0x06):** vt-core `Limits` in field order, each a var:
+`scrollback_rows`, `scrollback_max_bytes`, `osc_max_bytes`,
+`dcs_max_bytes`, `apc_max_bytes`, `title_max_bytes`, `title_stack_depth`,
+`kitty_keyboard_stack_depth`, `hyperlink_uri_max_bytes`,
+`hyperlink_id_max_bytes`, `hyperlinks_max`, `grapheme_max_codepoints`,
+`replies_max_bytes`, `events_max`, `clipboard_requests_max`,
+`cwd_max_bytes`, `notification_max_bytes`, then the image limits
+`max_payload_bytes`, `max_dimension`, `max_pixels`, `max_memory_bytes`,
+`max_images`, `max_placements`; then `c1: u8` (0 ignore, 1 execute),
+`hyperlink_schemes: list(str)`, `cell_pixels: var × 2`.
+
+**Images (0x20):**
+```text
+tick: var, seq: var,
+blobs: list(sha256: 32 bytes, len: var (≤ Limits::blob_bytes)),
+images: list(id: var, number: var, width: var, height: var,
+             last_use: var, charge: var, data)
+data := 0                                    failed
+      | 1 format: var, zlib: bool, blob: var  transmitted payload, by blob index
+      | 2 blob: var                           decoded RGBA, by blob index
+      | 3 format: var, zlib: bool, bytes      transmitted payload inline
+      | 4 bytes                               decoded RGBA inline
+      | 5 tag: var, payload: (0 RGBA | 1 format: var, zlib: bool), len: var
+                                              deferred (a re-encoded mirror)
+```
+On the wire images are sent by blob index (1, 2); a blob is the SHA-256
+of its bytes, and identical data shares one entry. Inline data (3, 4) is
+for persistence. A decoder turns 1 and 2 into `Deferred { tag: blob index,
+payload, len: blob length }`; the blobs travel as `BlobChunk`s.
+
+**Placements (0x21):** for the primary, then the alternate screen:
+`list(image: var, id: var, row: zig, col, cols, rows, clip_top, clip_bottom:
+var, dest: var × 4, cell: var × 2, src: var × 4, z: zig, seq: var)`.
+
+**Decoder caps:** the container ≤ `snapshot_bytes` (32 MiB; spec 6.13);
+every count ≤ the bytes left; at most `snapshot_bytes / 2` cells over both
+grids (16 Mi cells at the default, so a run-length container cannot expand
+past about 128 MiB of cells).
+
+## 9. History page container (`HistoryPage.container`, spec 6.6)
+
+The same container (`"HMSS" 0x01 section*`) with these sections:
+
+| Id | Section | Body |
+|---|---|---|
+| 0x03 | hyperlinks | as in section 8; the page's own numbering |
+| 0x40 | page | `geometry_epoch` var, `first_row` var (row id of the first row), `older_remaining` var |
+| 0x41 | rows | `styles: list(style)`, `rows: list(row)` oldest first (row as in section 8) |
+
+All three are required. Caps: the container ≤ `history_bytes` (8 MiB),
+rows ≤ `history_rows` (2000); over either the page is refused.
+
+## 10. Feature bits (spec 6.3)
+
+| Bit | Feature |
+|---|---|
+| 0 | `ZSTD` |
+| 1 | `IMAGES` |
+| 2 | `PLUGIN_CHANNELS` |
+| 3 | `SCREEN_MODE` |
+| 4 | `INPUT_ACKS` |
+| 5 | `TRAY_PREVIEW` |
+| 6 | `INDEPENDENT_VIEW` |
+| 7 | `TMUX_SESSIONS` |
+| 8 | `EVENTS` |
+| 9 | `RELAY_WATCH` |
+
+This build offers all ten (`features::OFFERED`).

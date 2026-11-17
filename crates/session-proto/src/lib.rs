@@ -40,7 +40,10 @@ mod codec;
 pub mod snapshot;
 
 #[cfg(feature = "codec")]
-pub use codec::{Decoder, Encoder};
+pub use codec::{
+    BLOB_CHUNK_MAX, Credits, Decoder, Encoder, check_message, compress_body, decompress_bounded,
+    kind_of, kind_table,
+};
 pub use limits::Limits;
 pub use msg::Message;
 
@@ -157,12 +160,12 @@ pub mod features {
     pub const RELAY_WATCH: u64 = 1 << 9;
     /// Every bit version 1 defines.
     pub const ALL_V1: u64 = (1 << 10) - 1;
-    /// What this build offers in its hello: every bit except [`ZSTD`]
-    /// while the linked ruzstd is 0.9.0, which has RUSTSEC-2026-0344 (a
-    /// decompression bomb; `deny.toml`, ADR 0130). Never negotiated, so no
-    /// peer may send a compressed body, and a `ZSTD`-flagged frame is a
-    /// protocol error. Becomes `ALL_V1` with ruzstd 0.9.1 or later.
-    pub const OFFERED: u64 = ALL_V1 & !ZSTD;
+    /// What this build offers in its hello: every version-1 bit. `ZSTD` is
+    /// offered again since the linked ruzstd is 0.9.1, which fixes
+    /// RUSTSEC-2026-0344 (a decompression bomb); decompression is bounded
+    /// in any case (`codec::decompress_bounded`: the kind's cap and 1:256,
+    /// checked before every append).
+    pub const OFFERED: u64 = ALL_V1;
 }
 
 /// The 8-byte frame header, little-endian (spec 6.2). Complete: parsing
