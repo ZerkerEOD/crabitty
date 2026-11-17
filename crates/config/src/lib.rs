@@ -14,7 +14,11 @@
 //! through the lossless editor in [`edit`] (Phase 3). Profile layers are
 //! resolved by [`profile`]. The Phase 5 tables (sessions, the daemon, the
 //! in-terminal client, notification rules, the relay, tmux) are in
-//! [`remote`], their value types in [`units`].
+//! [`remote`], their value types in [`units`]. The Phase 6 tables (the
+//! network listener, the broker link, service addresses, settings sync)
+//! are in [`services`]; which keys are synced, host-only, or may come from
+//! a managed document is in [`placement`]. The `Local` layer
+//! (`local.toml`, never synced) sits between the user file and profiles.
 
 #![forbid(unsafe_code)]
 
@@ -29,10 +33,12 @@ mod fuzz;
 mod keys;
 mod load;
 pub mod model;
+pub mod placement;
 pub mod plugin;
 pub mod profile;
 pub mod remote;
 mod scope;
+pub mod services;
 pub mod units;
 mod validate;
 mod watch;
@@ -43,8 +49,8 @@ pub use cache::{SNAPSHOT_MAGIC, SNAPSHOT_VERSION, decode_snapshot, encode_snapsh
 pub use color::{ColorValue, InvalidColor};
 pub use diff::{Change, Section, diff};
 pub use load::{
-    Diagnostic, Layer, Loaded, Rejected, Severity, Sources, load, load_with_theme, parse_str,
-    theme_colors,
+    Diagnostic, LOCAL_FILE_NAME, Layer, Loaded, Rejected, Severity, Sources, load, load_with_theme,
+    parse_str, theme_colors,
 };
 pub use model::{Action, Config, SCHEMA_VERSION};
 pub use scope::{ApplyScope, SETTINGS, Setting, scope_of};

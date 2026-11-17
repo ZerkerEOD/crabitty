@@ -122,6 +122,19 @@ fn delete_then_recreate() {
     assert_eq!(rig.next_applied().font.size, 17.0);
 }
 
+/// `local.toml` next to the user file is a layer of its own (Phase 6,
+/// supporter-services spec 11.5): saving it reloads, and it wins over the
+/// user file.
+#[test]
+fn local_file_reloads_over_the_user_file() {
+    let rig = Rig::new("local", Some("font.size = 12\n"));
+    std::fs::write(rig.dir.join("local.toml"), "font.size = 18\n").unwrap();
+    assert_eq!(rig.next_applied().font.size, 18.0);
+    atomic_write(&rig.dir.join("local.toml"), "window.padding = 3\n");
+    let c = rig.next_applied();
+    assert_eq!((c.font.size, c.window.padding), (12.0, 3));
+}
+
 #[test]
 fn file_created_after_start_is_seen() {
     let rig = Rig::new("create", None);

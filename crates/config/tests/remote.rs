@@ -131,6 +131,12 @@ fn every_key_of_the_spec_block_is_a_setting_with_the_default_value() {
             s.path,
             "session.host" | "notify.rule" | "notify.channel" | "notify.trigger"
         );
+        // Phase 6 keys in the Phase 5 tables (supporter-services spec 19;
+        // `tests/phase6.rs` checks them against that block).
+        let phase6 = s.path.starts_with("sessiond.listen.") || s.path == "notify.accept_managed";
+        if phase6 {
+            continue;
+        }
         if phase5 && !example {
             assert!(
                 leaves.iter().any(|l| l == s.path),

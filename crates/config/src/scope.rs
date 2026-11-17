@@ -162,6 +162,12 @@ pub const SETTINGS: &[Setting] = &[
     s("sessiond.limits.pending_connections", Restart),
     s("sessiond.limits.image_budget", Restart),
     s("sessiond.limits.event_rate", Restart),
+    // Phase 6 (supporter-services spec section 19): every new key is
+    // `live` (the listener rebinds, the broker link and the sync agent
+    // restart with the new values).
+    s("sessiond.listen.enabled", Live),
+    s("sessiond.listen.address", Live),
+    s("sessiond.listen.allow_public_bind", Live),
     s("client.prefix", Live),
     s("client.status", Live),
     s("client.direct_bindings", Live),
@@ -177,6 +183,7 @@ pub const SETTINGS: &[Setting] = &[
     s("notify.long_command", Live),
     s("notify.default_rules", Live),
     s("notify.log_text", Live),
+    s("notify.accept_managed", Live),
     s("notify.rule", Live),
     s("notify.channel", Live),
     s("notify.trigger", Live),
@@ -188,6 +195,12 @@ pub const SETTINGS: &[Setting] = &[
     s("tmux.path", Restart),
     s("tmux.adopt", Live),
     s("tmux.pause_after", Live),
+    s("broker.enabled", Live),
+    s("broker.allow_plain_private", Live),
+    s("services.sync", Live),
+    s("services.tunnel", Live),
+    s("sync.enabled", Live),
+    s("sync.interval", Live),
 ];
 
 /// The scope of a key path, or `None` for an unknown key.

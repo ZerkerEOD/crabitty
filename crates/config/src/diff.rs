@@ -51,7 +51,8 @@ pub enum Section {
     Jobs,
     /// `[session]` (Phase 5).
     Session,
-    /// `[sessiond]` and `[sessiond.limits]` (Phase 5).
+    /// `[sessiond]`, `[sessiond.limits]` (Phase 5) and `[sessiond.listen]`
+    /// (Phase 6).
     Sessiond,
     /// `[client]` (Phase 5, the in-terminal client).
     Client,
@@ -61,6 +62,12 @@ pub enum Section {
     Relay,
     /// `[tmux]` (Phase 5).
     Tmux,
+    /// `[broker]` (Phase 6).
+    Broker,
+    /// `[services]` (Phase 6).
+    Services,
+    /// `[sync]` (Phase 6).
+    Sync,
 }
 
 /// One changed key.
@@ -126,6 +133,9 @@ fn section_of(path: &str) -> Option<Section> {
         "notify" => Section::Notify,
         "relay" => Section::Relay,
         "tmux" => Section::Tmux,
+        "broker" => Section::Broker,
+        "services" => Section::Services,
+        "sync" => Section::Sync,
         _ => return None,
     })
 }
@@ -286,6 +296,16 @@ fn differs(path: &str, a: &Config, b: &Config) -> Option<bool> {
         "tmux.path" => field!(tmux.path),
         "tmux.adopt" => field!(tmux.adopt),
         "tmux.pause_after" => field!(tmux.pause_after),
+        "sessiond.listen.enabled" => field!(sessiond.listen.enabled),
+        "sessiond.listen.address" => field!(sessiond.listen.address),
+        "sessiond.listen.allow_public_bind" => field!(sessiond.listen.allow_public_bind),
+        "notify.accept_managed" => field!(notify.accept_managed),
+        "broker.enabled" => field!(broker.enabled),
+        "broker.allow_plain_private" => field!(broker.allow_plain_private),
+        "services.sync" => field!(services.sync),
+        "services.tunnel" => field!(services.tunnel),
+        "sync.enabled" => field!(sync.enabled),
+        "sync.interval" => field!(sync.interval),
         _ => return None,
     })
 }
