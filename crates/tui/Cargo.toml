@@ -18,5 +18,13 @@ hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
 # already in the graph through the core.
 hermitty-config = { version = "0.0.0", path = "../config" }
 
+# The client's own terminal (spec 9.1): raw mode and size through termios,
+# and a signal thread that restores the terminal on SIGTERM, SIGHUP and
+# SIGINT and follows SIGWINCH. Both are safe APIs: this crate stays
+# `#![forbid(unsafe_code)]`.
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["std", "termios", "process"] }
+signal-hook = { version = "0.4.4", default-features = false, features = ["iterator"] }
+
 [lints]
 workspace = true
