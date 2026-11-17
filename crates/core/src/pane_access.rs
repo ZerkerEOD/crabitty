@@ -201,17 +201,24 @@ impl PaneRegistry {
             t.close();
         }
         for (pane, old, new, record) in moved {
-            let (lines, recording, offset) = old.take_over();
-            if lines.is_some() {
+            let taken = old.take_over();
+            if taken.lines.is_some() || taken.core_lines.is_some() {
                 let t = new
                     .terminal
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                new.tap.set_lines(pane, lines, &t);
+                if taken.lines.is_some() {
+                    new.tap.set_lines(pane, taken.lines, &t);
+                }
+                if taken.core_lines.is_some() {
+                    new.tap.set_core_lines(pane, taken.core_lines, &t);
+                }
             }
-            if recording && let Some(r) = record {
+            if taken.recording
+                && let Some(r) = record
+            {
                 let sink = SizedRecord::wrap(r, new.terminal.clone());
-                new.tap.continue_record(pane, sink, offset);
+                new.tap.continue_record(pane, sink, taken.offset);
             }
         }
     }

@@ -869,7 +869,7 @@ impl TerminalWindow {
         }
     }
 
-    fn session_pane_added(&mut self, pane: PaneId, handle: Pane) {
+    pub(super) fn session_pane_added(&mut self, pane: PaneId, handle: Pane) {
         match self.panes.get_mut(&pane) {
             Some(st) => {
                 let old = std::mem::replace(&mut st.pane, handle);

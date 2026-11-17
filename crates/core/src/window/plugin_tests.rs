@@ -772,6 +772,45 @@ mod session {
         assert!(!PluginSession::from_info(&info).read_only);
     }
 
+    /// Both line subscribers of a pane (the plugin host's and the core's
+    /// triggers', `Pane::set_trigger_lines`) receive every line once, and
+    /// both move to the new engine when the mirror replaces it
+    /// (`Tap::take_over`); the old engine delivers nothing after.
+    #[test]
+    fn both_line_subscribers_follow_an_engine_replacement() {
+        let mut f = Fixture::new(Role::ReadWrite);
+        let access = f.access();
+        let plugin = Arc::new(BoundedOutput::new());
+        let core = Arc::new(BoundedOutput::new());
+        assert!(access.subscribe_output(f.pane, Some(plugin.clone())));
+        f.w.pane().set_trigger_lines(f.pane, Some(core.clone()));
+        f.input.feed(b"one\r\ntwo\r\n");
+        let texts = |o: &BoundedOutput| -> Vec<String> {
+            o.drain(16).0.into_iter().map(|(_, l)| l).collect()
+        };
+        assert_eq!(texts(&plugin), ["one", "two"]);
+        assert_eq!(texts(&core), ["one", "two"]);
+        // The link delivers a new mirror for the pane.
+        let mut engine =
+            crate::apply::engine_config(&Config::default(), hermitty_vt_core::Size::new(80, 24));
+        engine.role = EngineRole::Mirror;
+        let (pane, mut input) = Pane::from_source(
+            hermitty_vt_core::Terminal::new(engine),
+            Arc::new(RemoteSource {
+                sent: Arc::new(Mutex::new(Vec::new())),
+                read_only: false,
+            }),
+            Arc::new(NoWake),
+        );
+        f.w.session_pane_added(f.pane, pane);
+        f.wake();
+        input.feed(b"three\r\n");
+        assert_eq!(texts(&plugin), ["three"], "the plugin's lines moved");
+        assert_eq!(texts(&core), ["three"], "the triggers' lines moved");
+        f.input.feed(b"stale\r\n");
+        assert!(texts(&plugin).is_empty() && texts(&core).is_empty());
+    }
+
     #[test]
     fn plugins_read_follow_and_record_a_mirrored_pane() {
         let mut f = Fixture::new(Role::ReadWrite);
