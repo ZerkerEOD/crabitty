@@ -1003,4 +1003,155 @@ mod tests {
         assert_eq!(l.info().name, "tmux:odd_name");
         assert!(conn.with(|t| t.received.contains(&format!("switch-client -t '${s2}'"))));
     }
+
+    // ------------------------------------------------------------ live
+
+    /// A local `tmux -C` child as the link's transport (what `ssh` gives
+    /// in production, without the network).
+    struct ChildTransport {
+        out: std::process::ChildStdout,
+        stdin: std::sync::Arc<std::sync::Mutex<Option<std::process::ChildStdin>>>,
+        child: std::sync::Arc<std::sync::Mutex<std::process::Child>>,
+        peer: PeerInfo,
+    }
+
+    struct ChildWriter(std::sync::Arc<std::sync::Mutex<Option<std::process::ChildStdin>>>);
+
+    impl Write for ChildWriter {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            match self.0.lock().unwrap().as_mut() {
+                Some(w) => w.write(b),
+                None => Err(std::io::ErrorKind::BrokenPipe.into()),
+            }
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            match self.0.lock().unwrap().as_mut() {
+                Some(w) => w.flush(),
+                None => Ok(()),
+            }
+        }
+    }
+
+    impl Read for ChildTransport {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            self.out.read(b)
+        }
+    }
+
+    impl Write for ChildTransport {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            ChildWriter(self.stdin.clone()).write(b)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Transport for ChildTransport {
+        fn split_writer(&self) -> std::io::Result<Box<dyn Write + Send>> {
+            Ok(Box::new(ChildWriter(self.stdin.clone())))
+        }
+        fn shutdown(&self) {
+            self.shutdown_handle().shutdown();
+        }
+        fn shutdown_handle(&self) -> ShutdownHandle {
+            let (i, c) = (self.stdin.clone(), self.child.clone());
+            ShutdownHandle::new(move || {
+                i.lock().unwrap().take();
+                let mut c = c.lock().unwrap();
+                let _ = c.kill();
+                let _ = c.wait();
+            })
+        }
+        fn peer(&self) -> &PeerInfo {
+            &self.peer
+        }
+    }
+
+    /// Runs only with tmux 3.2 or later on `PATH` (none on the development
+    /// machine or the CI host today: it has never run). A private server
+    /// on a socket in a temporary directory, no configuration file.
+    #[test]
+    fn live_link_against_a_real_tmux() {
+        use std::process::{Command, Stdio};
+        let ok = Command::new("tmux")
+            .arg("-V")
+            .output()
+            .ok()
+            .and_then(|o| {
+                let v = String::from_utf8_lossy(&o.stdout).into_owned();
+                super::cc::TmuxVersion::parse(v.trim().strip_prefix("tmux ")?)
+            })
+            .is_some_and(super::cc::TmuxVersion::supported);
+        if !ok {
+            eprintln!("skipping: no tmux 3.2 or later on PATH (live tmux link test)");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("tmux-link-live-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("sock");
+        let tmux = |args: &[&str]| {
+            Command::new("tmux")
+                .arg("-S")
+                .arg(&sock)
+                .args(args)
+                .env_remove("TMUX")
+                .output()
+                .unwrap()
+        };
+        tmux(&[
+            "-f",
+            "/dev/null",
+            "new-session",
+            "-d",
+            "-s",
+            "live",
+            "-x",
+            "80",
+            "-y",
+            "24",
+        ]);
+        tmux(&["split-window", "-h", "-t", "live"]);
+        let (words, target) = remote_words(Some("live"));
+        let mut child = Command::new(&words[0])
+            .arg("-S")
+            .arg(&sock)
+            .args(&words[1..])
+            .env_remove("TMUX")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let out = child.stdout.take().unwrap();
+        let stdin = child.stdin.take();
+        let tr = ChildTransport {
+            out,
+            stdin: std::sync::Arc::new(std::sync::Mutex::new(stdin)),
+            child: std::sync::Arc::new(std::sync::Mutex::new(child)),
+            peer: PeerInfo {
+                kind: PeerKind::Ssh,
+                admin: true,
+                pid: None,
+                uid: None,
+                bridge_addr: None,
+                device: None,
+                role_ceiling: Role::ReadWrite,
+            },
+        };
+        let l = TmuxLink::over(Box::new(tr), target, None, TmuxLinkOptions::default()).unwrap();
+        let mut seen = Vec::new();
+        wait(&l, &mut seen, connected);
+        assert_eq!(l.info().name, "tmux:live");
+        let ps = panes(&seen);
+        assert_eq!(ps.len(), 2);
+        ps[0].write(b"echo live-$((40+2))\r".to_vec());
+        wait_any_screen(&ps, "live-42");
+        l.detach();
+        wait(&l, &mut seen, |s| {
+            s.iter().any(|u| matches!(u, SessionUpdate::Ended { .. }))
+        });
+        tmux(&["kill-server"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
