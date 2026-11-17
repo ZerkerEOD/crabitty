@@ -37,6 +37,33 @@ pub const FULL: SaveOptions = SaveOptions { history_rows: None };
 /// How long a step may take on a loaded CI host.
 pub const T: Duration = Duration::from_secs(30);
 
+/// `<ENV_PREFIX>_TEST_SKIP_LOG`: when set (the gate and
+/// `scripts/phase5/exit.sh` set it), every exit test that skips appends
+/// one line `<test>\t<reason>` to that file, so a skip is listed at the
+/// end of the run instead of passing silently.
+#[must_use]
+pub fn skip_log_variable() -> String {
+    format!("{}_TEST_SKIP_LOG", hermitty_brand::ENV_PREFIX)
+}
+
+/// Says why `test` skips (a line starting `skipping:` on standard error,
+/// which `scripts/phase5/exit.sh` reports as a skip) and records it in
+/// the skip log when one is set.
+pub fn skip(test: &str, why: &str) {
+    eprintln!("skipping: {test}: {why}");
+    if let Some(p) = std::env::var_os(skip_log_variable()) {
+        use std::io::Write as _;
+        let line = format!("{test}\t{}\n", why.replace(['\n', '\t'], " "));
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+        {
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
+}
+
 /// A waker that does nothing (the tests poll).
 pub struct NoWake;
 
