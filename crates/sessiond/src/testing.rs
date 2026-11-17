@@ -979,9 +979,10 @@ mod tests {
             intent(&a_conn, 5, Intent::RenameSession { name: "t".into() }),
             IntentOutcome::Applied { .. }
         ));
-        b_conn.expect("renamed document", |m| {
-            matches!(m, ControlMsg::LayoutUpdate { doc } if doc.name == "t")
-        });
+        b_conn.expect(
+            "renamed document",
+            |m| matches!(m, ControlMsg::LayoutUpdate { doc } if doc.name == "t"),
+        );
     }
 
     #[test]
