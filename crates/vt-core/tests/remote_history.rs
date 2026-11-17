@@ -340,3 +340,49 @@ fn local_caps_and_link_rules_clamp_a_page() {
     assert!(row.row().hyperlink_spans().is_empty());
     assert!(row.text().starts_with('r'));
 }
+
+/// An image placed on a row a snapshot left out (partial history) is kept
+/// by the mirror and is in place once the row is paged in: the paged
+/// mirror equals the engine it mirrors (spec 23.2; found by the
+/// integration's resume exit test, where placements far up the history
+/// were dropped by every snapshot restore).
+#[test]
+fn placements_on_rows_not_paged_in_yet_survive() {
+    let mut rng = Rng(0x1234_5678_9abc_def1);
+    let cfg = config(40, 8, 2000);
+    let mut daemon = Terminal::new(cfg.clone());
+    daemon.advance(&stream(&mut rng, 20));
+    // A 1×1 RGBA image, transmitted and placed (no reply: q=2).
+    daemon.advance(b"\x1b_Ga=T,f=32,s=1,v=1,i=5,q=2;AAAAAA==\x1b\\\r\n");
+    daemon.advance(&stream(&mut rng, 300));
+    let snap = daemon.save_state(&SaveOptions {
+        history_rows: Some(50),
+    });
+    let mut mirror = Terminal::restore_state(&snap, cfg.clone()).unwrap();
+    assert_eq!(
+        mirror.save_state(&SaveOptions::default()).images.placements[0].len(),
+        1,
+        "the placement above the included rows is kept"
+    );
+    // More output scrolls on both sides before the mirror pages.
+    let more = stream(&mut rng, 30);
+    daemon.advance(&more);
+    mirror.advance(&more);
+    page_all(&mut rng, &daemon, &mut mirror);
+    assert_eq!(save(&mirror), save(&daemon), "paged mirror");
+    assert_eq!(mirror.digest(), daemon.digest());
+    // A scrollback cap that drops the row drops the placement on both.
+    let small = config(40, 8, 60);
+    let mut daemon = Terminal::new(small.clone());
+    daemon.advance(b"\x1b_Ga=T,f=32,s=1,v=1,i=6,q=2;AAAAAA==\x1b\\\r\n");
+    daemon.advance(&stream(&mut rng, 40));
+    let snap = daemon.save_state(&SaveOptions {
+        history_rows: Some(5),
+    });
+    let mut mirror = Terminal::restore_state(&snap, small).unwrap();
+    let more = stream(&mut rng, 80);
+    daemon.advance(&more);
+    mirror.advance(&more);
+    assert!(daemon.save_state(&SaveOptions::default()).images.placements[0].is_empty());
+    assert!(mirror.save_state(&SaveOptions::default()).images.placements[0].is_empty());
+}

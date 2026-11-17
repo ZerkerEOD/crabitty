@@ -273,6 +273,12 @@ pub struct Grid {
     styles: StyleTable,
     /// Id of `history[0]` (or of active row 0 when history is empty).
     first_id: u64,
+    /// Scrollback rows older than `history` that the engine this grid
+    /// mirrors still holds (a snapshot's `history_omitted`, less the rows
+    /// paged in since). Image placements count them as scrollback, so a
+    /// placement on a row not paged in yet is kept, as on the saving side
+    /// (remote-sessions 6.6, 23.2).
+    pub(crate) omitted: u64,
     epoch: u64,
     full_damage: bool,
     damage: Vec<u64>,
@@ -295,6 +301,7 @@ impl Grid {
             max_history_bytes: limits.scrollback_max_bytes,
             styles: StyleTable::default(),
             first_id: 0,
+            omitted: 0,
             epoch: 0,
             full_damage: true,
             damage: vec![0; usize::from(size.rows).div_ceil(64)],
@@ -345,6 +352,25 @@ impl Grid {
     /// Number of scrollback rows.
     pub fn history_len(&self) -> usize {
         self.history.len()
+    }
+
+    /// Scrollback rows held here plus the older ones the mirrored engine
+    /// still holds ([`Grid::omitted`]): the scrollback image placements
+    /// live in.
+    pub(crate) fn logical_history_len(&self) -> usize {
+        self.history
+            .len()
+            .saturating_add(usize::try_from(self.omitted).unwrap_or(usize::MAX))
+    }
+
+    /// The mirrored engine dropped its oldest row when a row went to
+    /// scrollback while its scrollback was full: one omitted row fewer.
+    fn retire_omitted(&mut self) {
+        if self.omitted > 0
+            && self.history.len() as u64 + self.omitted >= u64::from(self.max_history_rows)
+        {
+            self.omitted -= 1;
+        }
     }
 
     /// Scrollback row `index`; 0 is the oldest.
@@ -445,6 +471,7 @@ impl Grid {
                 self.history.push_back(row);
                 self.history_bytes = bytes;
                 self.first_id += 1;
+                self.retire_omitted();
                 return;
             }
         }
@@ -455,6 +482,7 @@ impl Grid {
     /// Appends `row` to scrollback and evicts the oldest rows past the caps.
     /// Returns an evicted row's buffer for reuse, if any.
     fn push_history(&mut self, row: Row) -> Option<Row> {
+        self.retire_omitted();
         self.history_bytes += Self::history_row_cost(&row);
         self.history.push_back(row);
         self.enforce_history_caps()

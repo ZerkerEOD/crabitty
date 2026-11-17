@@ -673,7 +673,7 @@ impl TermState {
         let full_width = r.left == 0 && r.right + 1 >= cols;
         let full = full_width && r.top == 0 && bottom == rows - 1;
         let history = full_width && r.top == 0 && self.active == Screen::Primary;
-        let hist = self.grid().history_len();
+        let hist = self.grid().logical_history_len();
         self.graphics.scroll_up(
             slot,
             (r.top, bottom, r.left, r.right.min(cols - 1)),

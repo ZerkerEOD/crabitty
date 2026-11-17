@@ -145,6 +145,7 @@ impl Grid {
             max_history_bytes: max_bytes,
             styles,
             first_id,
+            omitted: 0,
             epoch: parts.epoch,
             full_damage: true,
             damage: vec![0; usize::from(size.rows).div_ceil(64)],
@@ -188,6 +189,7 @@ impl Grid {
             self.first_id -= 1;
             added += 1;
         }
+        self.omitted = self.omitted.saturating_sub(added as u64);
         added
     }
 
