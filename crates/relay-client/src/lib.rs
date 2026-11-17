@@ -4,6 +4,13 @@
 //! each other's samples (`tests/fixtures/relay_samples.json` here, the Go
 //! repository's `internal/relay/testdata/relay_samples.json` there).
 //!
+//! The hosted relay additions (`docs/specs/supporter-services.md` 10.1 to
+//! 10.4) are in [`hosted`] (grant enrolment and renewal, push
+//! registration and sending) and [`push`] (`K_push`, collapse ids, the
+//! sealed payload, trial decryption); their bytes are fixed in this
+//! crate's `WIRE.md`, with vectors for the Go relay in
+//! `tests/fixtures/push_vectors.json` and `hosted_samples.json`.
+//!
 //! No network code lives here: every exchange goes through [`Exchange`],
 //! which the daemon implements over the plugin tool's `net-fetch` helper
 //! with the relay address policy (WP-RELAYD), and tests implement with an
