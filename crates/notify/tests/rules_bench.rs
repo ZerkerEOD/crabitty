@@ -1,9 +1,9 @@
 //! Rules benchmark (docs/specs/remote-sessions.md 13.2, 22: one event
 //! against 256 rules in ≤ 50 µs on the reference machine). Ignored by
-//! default; run in a release build:
+//! default; run in a release build, from `crates/notify`:
 //!
 //! ```text
-//! cargo test --release -p hermitty-notify --test rules_bench -- --ignored --nocapture --test-threads=1
+//! cargo test --release --test rules_bench -- --ignored --nocapture --test-threads=1
 //! ```
 //!
 //! The figures are printed, not asserted: they depend on the machine and

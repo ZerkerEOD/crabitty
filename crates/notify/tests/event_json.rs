@@ -3,7 +3,7 @@
 //! checks, and sanitising of program-controlled fields.
 //!
 //! Fixtures live in `tests/fixtures/events/<type>.json`; regenerate them
-//! with `UPDATE_GOLDENS=1 cargo test -p hermitty-notify --test event_json`
+//! with `UPDATE_GOLDENS=1 cargo test --test event_json` (from `crates/notify`)
 //! and review the diff.
 
 use std::path::PathBuf;
