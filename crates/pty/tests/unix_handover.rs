@@ -323,7 +323,8 @@ fn exit_status_of_a_reparented_child_through_its_pidfd() {
     // its pid and exits at once: the child is reparented (to a subreaper or
     // init) while it runs.
     let out = std::process::Command::new("sh")
-        .args(["-c", "(sleep 0.5; exit 7) & echo $!"])
+        // The child must not hold the output pipe, or `output` waits for it.
+        .args(["-c", "(sleep 1; exit 7) </dev/null >/dev/null 2>&1 & echo $!"])
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
