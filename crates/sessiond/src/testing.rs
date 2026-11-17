@@ -57,6 +57,32 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// The variable naming the skip log (`scripts/phase5/gate-skips.sh`).
+#[must_use]
+pub fn skip_log_variable() -> String {
+    format!("{}_TEST_SKIP_LOG", hermitty_brand::ENV_PREFIX)
+}
+
+/// Says why `test` skips (a line starting `skipping:` on standard error,
+/// which `scripts/phase5/exit.sh` reports as a skip) and records
+/// `<test>\t<why>` in the skip log when `<ENV_PREFIX>_TEST_SKIP_LOG` names
+/// one, so the gate lists every skipped test at its end
+/// (`scripts/phase5/gate-skips.sh`).
+pub fn skip(test: &str, why: &str) {
+    eprintln!("skipping: {test}: {why}");
+    if let Some(p) = std::env::var_os(skip_log_variable()) {
+        use std::io::Write as _;
+        let line = format!("{test}\t{}\n", why.replace(['\n', '\t'], " "));
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+        {
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
+}
+
 /// Options of a test daemon.
 #[derive(Clone)]
 pub struct TestOptions {

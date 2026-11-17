@@ -187,14 +187,21 @@ fn node(tool: &Path, dir: &Path, name: &str, store: Arc<MemoryKeyStore>) -> Node
 
 #[test]
 fn against_the_go_relay() {
+    const TEST: &str = "relay::go_tests::against_the_go_relay";
     let Some(repo) = services_repo() else {
-        eprintln!("skipped: the services repository is not checked out beside this one");
+        crate::testing::skip(
+            TEST,
+            "the services repository is not checked out beside this one",
+        );
         return;
     };
     let Some(tool) = plugin_tool() else {
-        eprintln!(
-            "skipped: {} is not built beside the tests (`cargo build --bins`)",
-            hermitty_brand::PLUGIN_TOOL_BINARY_NAME
+        crate::testing::skip(
+            TEST,
+            &format!(
+                "{} is not built beside the tests (`cargo build --bins`)",
+                hermitty_brand::PLUGIN_TOOL_BINARY_NAME
+            ),
         );
         return;
     };
@@ -202,7 +209,7 @@ fn against_the_go_relay() {
     let bin = match build_relay(&repo, &tmp.0) {
         Ok(b) => b,
         Err(why) => {
-            eprintln!("skipped: {why}");
+            crate::testing::skip(TEST, &why);
             return;
         }
     };

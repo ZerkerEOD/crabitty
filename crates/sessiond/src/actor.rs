@@ -1384,8 +1384,14 @@ impl Actor {
         if let Some(c) = conn
             && !self.relay_admin(c)
         {
-            self.forbidden(c);
+            // Counted and logged as relay refusals are.
+            self.admin_refused(c, "tmux adopt");
             return;
+        }
+        if conn.is_some()
+            && let Some(line) = self.relay.end_run()
+        {
+            eprintln!("{}: {line}", hermitty_brand::SESSION_BINARY_NAME);
         }
         let fail = |me: &Self, code: ErrorCode, m: &str| {
             if let Some(c) = conn {

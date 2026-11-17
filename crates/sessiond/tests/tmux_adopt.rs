@@ -155,13 +155,16 @@ fn adopting_is_an_admin_request() {
     use hermitty_session_proto::features;
     use hermitty_session_proto::msg::{ClientKind, ErrorCode};
     let (d, tmux) = daemon();
+    // The refusal says what the request needs (an admin), not that the
+    // peer is read-only (it may not be).
     let forbidden = |m: &ControlMsg| {
         matches!(
             m,
             ControlMsg::Error {
                 code: ErrorCode::Forbidden,
+                message,
                 ..
-            }
+            } if message.starts_with("an admin request") && !message.contains("read-only client")
         )
     };
     // A peer that is not an admin, even with a read-write ceiling.

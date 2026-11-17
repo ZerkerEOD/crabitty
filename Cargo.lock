@@ -2172,6 +2172,9 @@ dependencies = [
 [[package]]
 name = "hermitty-tmux-cc"
 version = "0.0.0"
+dependencies = [
+ "hermitty-brand",
+]
 
 [[package]]
 name = "hermitty-tui"

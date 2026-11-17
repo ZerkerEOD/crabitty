@@ -30,7 +30,8 @@ pub(crate) struct RelayGlue {
     pub diagnostic: Option<String>,
     /// Admin requests being answered on workers.
     pub workers: Arc<AtomicUsize>,
-    /// Relay requests refused to non-admin peers, in all.
+    /// Admin requests (relay, `tmux adopt`) refused to peers that may not
+    /// make them, in all.
     pub refused: u64,
     /// The peer of the current run of refusals (logged once, at its
     /// first refusal) and how many the run has.
@@ -38,9 +39,10 @@ pub(crate) struct RelayGlue {
 }
 
 impl RelayGlue {
-    /// Counts one refusal of `who`'s; returns the lines to log: the first
-    /// refusal of a run (a new peer starts a new run, closing the last).
-    pub(crate) fn refuse(&mut self, who: String) -> Vec<String> {
+    /// Counts one refusal of `who`'s admin request `what` (`relay`, `tmux
+    /// adopt`); returns the lines to log: the first refusal of a run (a
+    /// new peer starts a new run, closing the last).
+    pub(crate) fn refuse(&mut self, who: String, what: &str) -> Vec<String> {
         self.refused += 1;
         if let Some((p, n)) = &mut self.run
             && *p == who
@@ -50,7 +52,7 @@ impl RelayGlue {
         }
         let mut out: Vec<String> = self.end_run().into_iter().collect();
         out.push(format!(
-            "an admin relay request of {who} was refused (not an admin with a read-write ceiling)"
+            "an admin {what} request of {who} was refused (not an admin with a read-write ceiling)"
         ));
         self.run = Some((who, 1));
         out
@@ -59,7 +61,7 @@ impl RelayGlue {
     /// Ends the run of refusals; its count when it had more than one.
     pub(crate) fn end_run(&mut self) -> Option<String> {
         match self.run.take() {
-            Some((p, n)) if n > 1 => Some(format!("{n} relay requests of {p} were refused")),
+            Some((p, n)) if n > 1 => Some(format!("{n} admin requests of {p} were refused")),
             _ => None,
         }
     }
@@ -119,13 +121,7 @@ impl Actor {
             return;
         }
         if !self.relay_admin(conn) {
-            self.relay_refused(conn);
-            self.error(
-                conn,
-                ErrorCode::Forbidden,
-                "an admin request",
-                ErrorAbout::Request,
-            );
+            self.admin_refused(conn, "relay");
             return;
         }
         if let Some(line) = self.relay.end_run() {
@@ -159,16 +155,23 @@ impl Actor {
         });
     }
 
-    /// Counts a refused relay request and logs what [`RelayGlue::refuse`]
-    /// says.
-    fn relay_refused(&mut self, conn: ConnId) {
+    /// Refuses an admin request `what` (6.4) of a peer that may not make
+    /// it: answers `Forbidden`, counts it and logs what
+    /// [`RelayGlue::refuse`] says.
+    pub(super) fn admin_refused(&mut self, conn: ConnId, what: &str) {
         let who = self
             .h
             .port(conn)
             .map_or_else(|| "an unknown peer".to_string(), |i| peer_text(&i));
-        for line in self.relay.refuse(who) {
-            eprintln!("{}: relay: {line}", hermitty_brand::SESSION_BINARY_NAME);
+        for line in self.relay.refuse(who, what) {
+            eprintln!("{}: {what}: {line}", hermitty_brand::SESSION_BINARY_NAME);
         }
+        self.error(
+            conn,
+            ErrorCode::Forbidden,
+            "an admin request (an admin peer with a read-write ceiling, not attached read-only)",
+            ErrorAbout::Request,
+        );
     }
 
     /// A message from the relay threads.
@@ -227,19 +230,22 @@ mod tests {
     #[test]
     fn the_first_refusal_of_a_run_is_logged_and_the_run_is_counted() {
         let mut g = RelayGlue::default();
-        let first = g.refuse("peer a".into());
+        let first = g.refuse("peer a".into(), "relay");
         assert_eq!(first.len(), 1);
         assert!(first[0].contains("peer a"), "{first:?}");
-        assert!(g.refuse("peer a".into()).is_empty());
-        assert!(g.refuse("peer a".into()).is_empty());
+        assert!(first[0].contains("admin relay request"), "{first:?}");
+        assert!(g.refuse("peer a".into(), "relay").is_empty());
+        // A refused `tmux adopt` belongs to the same run (one peer).
+        assert!(g.refuse("peer a".into(), "tmux adopt").is_empty());
         // Another peer closes the run (its count) and starts its own.
-        let other = g.refuse("peer b".into());
+        let other = g.refuse("peer b".into(), "tmux adopt");
         assert_eq!(other.len(), 2, "{other:?}");
-        assert!(other[0].contains("3 relay requests of peer a"), "{other:?}");
+        assert!(other[0].contains("3 admin requests of peer a"), "{other:?}");
         assert!(other[1].contains("peer b"), "{other:?}");
+        assert!(other[1].contains("admin tmux adopt request"), "{other:?}");
         assert_eq!(g.refused, 4);
         // An admin request ends the run; a single refusal needs no count.
         assert_eq!(g.end_run(), None);
-        assert_eq!(g.refuse("peer b".into()).len(), 1);
+        assert_eq!(g.refuse("peer b".into(), "relay").len(), 1);
     }
 }

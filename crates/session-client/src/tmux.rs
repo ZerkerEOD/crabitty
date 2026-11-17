@@ -1069,7 +1069,24 @@ mod tests {
             })
             .is_some_and(super::cc::TmuxVersion::supported);
         if !ok {
-            eprintln!("skipping: no tmux 3.2 or later on PATH (live tmux link test)");
+            // As `hermitty_sessiond::testing::skip` (this crate is below
+            // the daemon): a `skipping:` line and the gate's skip log.
+            let (test, why) = (
+                "tmux::tests::live_link_against_a_real_tmux",
+                "no tmux 3.2 or later on PATH (live tmux link test)",
+            );
+            eprintln!("skipping: {test}: {why}");
+            let var = format!("{}_TEST_SKIP_LOG", hermitty_brand::ENV_PREFIX);
+            if let Some(p) = std::env::var_os(var) {
+                use std::io::Write as _;
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(p)
+                {
+                    let _ = writeln!(f, "{test}\t{why}");
+                }
+            }
             return;
         }
         let dir = std::env::temp_dir().join(format!("tmux-link-live-{}", std::process::id()));

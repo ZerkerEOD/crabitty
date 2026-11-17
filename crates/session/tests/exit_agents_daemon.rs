@@ -163,9 +163,10 @@ impl Fixture {
         let tool = built_binary(hermitty_brand::PLUGIN_TOOL_BINARY_NAME);
         let agents = built_binary("agents");
         let (Some(tool), Some(agents)) = (tool, agents) else {
-            eprintln!(
-                "skipping: the plugin tool or the agents plugin's executable is not built \
-                 beside the tests (`cargo build --workspace --bins`, as `just test` does)"
+            hermitty_sessiond::testing::skip(
+                "exit_agents_daemon",
+                "the plugin tool or the agents plugin's executable is not built \
+                 beside the tests (`cargo build --workspace --bins`, as `just test` does)",
             );
             return None;
         };
@@ -311,7 +312,10 @@ impl Fixture {
                         continue;
                     }
                     if sandbox_unavailable(&message) {
-                        eprintln!("skipping: the service plugin cannot start here: {message}");
+                        hermitty_sessiond::testing::skip(
+                            "exit_agents_daemon",
+                            &format!("the service plugin cannot start here: {message}"),
+                        );
                         return None;
                     }
                     panic!("channel refused: {message}");
