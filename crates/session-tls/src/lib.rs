@@ -10,8 +10,8 @@
 //! `tests/rpk_spike.rs` (its signer adapter, SPKI encoding and verifiers
 //! are WP-TLS's starting point).
 //!
-//! Linked only by `hermitty-broker-client`, `hermitty-sessiond` and the
-//! session executable (`just session-guards`); never by the GUI.
+//! Linked only by the broker client, the session daemon and the session
+//! executable (`just session-guards`); never by the GUI.
 
 #![forbid(unsafe_code)]
 

@@ -49,6 +49,23 @@ pub mod tmux;
 // WP-UPGRADE (wave 4).
 pub mod upgrade;
 
+// Phase 6 (supporter-services spec 27.3); they meet only through the
+// ports of `msg` and the actor's dispatch (`actor::phase6`).
+// WP-DEVICES (wave 2).
+pub mod devices;
+// WP-LISTEN (wave 2).
+pub mod listen;
+// WP-BROKERD (wave 3).
+pub mod broker;
+// WP-DIAL (wave 3).
+pub mod dial;
+// WP-SERVICES (wave 3).
+pub mod push;
+pub mod services;
+// WP-SYNCD (wave 3).
+pub mod managed;
+pub mod sync;
+
 #[cfg(all(test, unix))]
 mod socket_tests;
 

@@ -15,15 +15,20 @@ use std::process::ExitCode;
 
 use hermitty_core::launch::{SessionCommand, exit_code, parse_session_command};
 
+mod devices;
 mod hidden;
 mod hook;
 mod ls;
+mod notify_push;
+mod pair;
 // `port` and `run` are crate-visible for the in-terminal client
 // (`client.rs`): `run::attach_nesting` is the nesting check of spec 8.3
 // before an attach, on a `port::Port`.
 pub(crate) mod port;
 mod relay;
 pub(crate) mod run;
+mod service;
+mod sync;
 #[cfg(test)]
 mod tests;
 
@@ -32,6 +37,14 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
         // Before any parsing: a hook fails open on anything (spec 16.3).
         Some("hook") => return hook::main(&args[1..]),
         Some("relay") => return relay::main(&args[1..]),
+        // Phase 6 (supporter-services spec 16; WP-CLI6).
+        Some("pair") => return pair::main(&args[1..]),
+        Some("devices") => return devices::main(&args[1..]),
+        Some("service") => return service::main(&args[1..]),
+        Some("sync") => return sync::main(&args[1..]),
+        Some("notify") if args.get(1).and_then(|a| a.to_str()) == Some("push") => {
+            return notify_push::main(&args[2..]);
+        }
         _ => {}
     }
     let cmd = match parse_session_command(args) {
