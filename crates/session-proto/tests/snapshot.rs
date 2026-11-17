@@ -4,9 +4,9 @@
 //! `tests/fixtures/snapshots/`, and the measured zstd ratio of the encoder
 //! (spec 6.2: "WP-PROTO measures").
 //!
-//! Until WP-VT lands, `restore_state` refuses `Deferred` images, so the
-//! image scenario restores only from an inline-image container; the
-//! wire form (blob references) is compared as data.
+//! The wire form (blob references) is compared as data and restored with
+//! `Deferred` images that the blobs then fill; history pages complete a
+//! partial snapshot.
 #![cfg(feature = "codec")]
 
 use std::path::{Path, PathBuf};
@@ -224,6 +224,83 @@ fn history_pages_round_trip_over_the_corpus() {
     if std::env::var_os("SESSION_PROTO_BLESS").is_some() {
         std::fs::write(dir("fuzz/seeds/history_page").join("basic"), &b).unwrap();
     }
+}
+
+/// The wire form (pixels as blob references) restores with `Deferred`
+/// images, and the blobs fill them back to the saving engine's state
+/// (spec 6.5; written in I1 once WP-VT accepted `Deferred`).
+#[test]
+fn deferred_images_restore_and_fill_from_their_blobs() {
+    let (_, bytes) = scenarios().into_iter().find(|(n, _)| *n == "images").unwrap();
+    let t = terminal(&bytes, 40, 10);
+    let s = t.save_state(&SaveOptions::default());
+    let e = snapshot::encode(&s, &t.engine_params(), &EncodeOptions::default()).unwrap();
+    assert!(!e.blobs.is_empty());
+    let d = snapshot::decode(&e.bytes, &Limits::default()).unwrap();
+    let (mut config, _) = Config::default().with_engine_params(&d.params);
+    config.limits.images.max_memory_bytes = 64 << 20;
+    let mut back = Terminal::restore_state(&d.state, config).unwrap();
+    // Before the pixels arrive the state still says `Deferred`.
+    assert_eq!(back.save_state(&SaveOptions::default()), d.state);
+    for (tag, (r, blob)) in e.blobs.iter().enumerate() {
+        assert_eq!(*r, snapshot::blob_ref(blob));
+        assert!(back.provide_image_pixels(tag as u64, blob.clone()) >= 1);
+    }
+    // Encoded payloads become decode jobs again, as after any restore.
+    let mut jobs = Vec::new();
+    back.take_image_decodes(&mut jobs);
+    let mut want = Terminal::restore_state(&s, back.config().clone()).unwrap();
+    let mut want_jobs = Vec::new();
+    want.take_image_decodes(&mut want_jobs);
+    assert_eq!(jobs.len(), want_jobs.len());
+    assert_eq!(
+        back.save_state(&SaveOptions::default()),
+        want.save_state(&SaveOptions::default())
+    );
+    // A blob of the wrong length marks its image failed, never panics.
+    let mut short = Terminal::restore_state(&d.state, back.config().clone()).unwrap();
+    assert!(short.provide_image_pixels(0, vec![0; 3]) >= 1);
+    // Unknown tags fill nothing.
+    assert_eq!(short.provide_image_pixels(u64::MAX, vec![0; 3]), 0);
+}
+
+/// A partial snapshot (newest history rows only) plus pages from
+/// `save_history_page`, each through the wire codec, rebuild the full
+/// scrollback (spec 6.6; written in I1 once WP-VT landed the pager).
+#[test]
+fn history_pages_complete_a_partial_snapshot() {
+    let (_, bytes) = &scenarios()[0];
+    let t = terminal(bytes, 40, 10);
+    let full = t.save_state(&SaveOptions::default());
+    assert!(full.primary.history.len() > 8, "{}", full.primary.history.len());
+    let partial = t.save_state(&SaveOptions {
+        history_rows: Some(3),
+    });
+    let e = snapshot::encode(&partial, &t.engine_params(), &EncodeOptions::default()).unwrap();
+    let d = snapshot::decode(&e.bytes, &Limits::default()).unwrap();
+    let (mut config, _) = Config::default().with_engine_params(&d.params);
+    config.limits.images.max_memory_bytes = 64 << 20;
+    let mut mirror = Terminal::restore_state(&d.state, config).unwrap();
+    let mut pages = 0;
+    loop {
+        let m = mirror.save_state(&SaveOptions::default());
+        let before = m.primary.oldest_row_id + m.primary.history_omitted;
+        let page = t.save_history_page(before, 4);
+        let wire = snapshot::encode_page(&page).unwrap();
+        let page = snapshot::decode_page(&wire, &Limits::default()).unwrap();
+        let added = mirror.prepend_history(&page).unwrap();
+        if added == 0 {
+            break;
+        }
+        assert!(added <= 4);
+        pages += 1;
+        assert!(pages < 100, "paging does not end");
+    }
+    assert!(pages >= 2);
+    let m = mirror.save_state(&SaveOptions::default());
+    assert_eq!(m.primary.history_omitted, 0);
+    assert_eq!(m.primary.history.len(), full.primary.history.len());
+    assert_eq!(m, full);
 }
 
 /// The encoder's ratio on terminal data (spec 6.2 asks WP-PROTO to measure
