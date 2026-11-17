@@ -735,7 +735,7 @@ impl Actor {
 
     /// Runs `f` on a worker thread and sends its answer to `conn` (requests
     /// that may block: the key store, the access log, a channel).
-    fn answer_later(
+    pub(super) fn answer_later(
         &self,
         conn: ConnId,
         name: &str,

@@ -236,7 +236,9 @@ impl TestDaemon {
                 epoch: crate::actor::random_epoch(),
                 app_version: env!("CARGO_PKG_VERSION").into(),
                 host_label: "test-host".into(),
-                key_id: None,
+                // As `run_daemon`: the identity's key id the relay state
+                // file records.
+                key_id: crate::relay::cached_key_id(&state.join(crate::persist::SESSIOND_DIR)),
                 limits: limits.summary(),
             },
         };
@@ -286,7 +288,13 @@ impl TestDaemon {
         let server = crate::actor::conn_server(&cfg, &startup_config, ports.plugins.clone());
         // As `run_daemon`: hot reload of the services' configuration.
         let watcher = if o.services {
-            crate::actor::watch_config(sources, startup_config.clone(), ports.events.clone(), &late)
+            crate::actor::watch_config(
+                sources,
+                startup_config.clone(),
+                ports.events.clone(),
+                ports.relay.clone(),
+                &late,
+            )
         } else {
             None
         };
@@ -393,6 +401,8 @@ impl TestDaemon {
             .take()
             .map_or(ShutdownReason::Signal, Running::stop);
         if let Some(s) = self.services.take() {
+            // As `run_daemon`: a clean stop says `bye` to the relay.
+            s.stop_relay(r != ShutdownReason::Upgrade);
             s.shutdown();
         }
         r

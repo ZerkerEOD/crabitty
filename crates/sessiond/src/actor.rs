@@ -51,6 +51,7 @@ use crate::panes::{PaneFactory, PaneHandle, PaneTable, WakeQueue};
 use crate::sessions::{self, Session};
 use crate::sizing::{self, FocusReports};
 
+mod relay_glue;
 mod services;
 
 pub use services::{DaemonPanes, channel_secret_service};
@@ -353,6 +354,8 @@ pub(crate) struct Actor {
     killing: bool,
     /// The last tray-preview pass (spec 5.7).
     last_preview: Instant,
+    /// A relay watcher's diagnostic (15.4), shown on the next attach.
+    relay_diagnostic: Option<String>,
 }
 
 // ------------------------------------------------------------- conversions
@@ -410,6 +413,7 @@ impl Actor {
             last_scrollback: Instant::now(),
             killing: false,
             last_preview: Instant::now(),
+            relay_diagnostic: None,
         }
     }
 
@@ -454,9 +458,9 @@ impl Actor {
             ActorMsg::ConnClosed(conn, why) => self.conn_closed(conn, &why),
             ActorMsg::Pane(p, ev) => self.pane_event(p, ev),
             ActorMsg::Events(m) => self.events_msg(m),
-            ActorMsg::Timer(_) | ActorMsg::Relay(_) => {
-                // RELAYD routes these (wave 3); the actor's own timers are
-                // deadlines it keeps itself.
+            ActorMsg::Relay(m) => self.relay_msg(m),
+            ActorMsg::Timer(_) => {
+                // The actor's own timers are deadlines it keeps itself.
             }
             ActorMsg::Plugin(m) => self.plugin_msg(m),
             ActorMsg::ConfigReloaded => self.config_reloaded(),
@@ -944,19 +948,14 @@ impl Actor {
                 "a hook call is answered by the connection",
                 ErrorAbout::Request,
             ),
-            // Relay enrolment and watches (wave 3).
-            ControlMsg::IdentityRequest
+            // Relay enrolment and watches (15.2).
+            m @ (ControlMsg::IdentityRequest
             | ControlMsg::WatchRequest(_)
             | ControlMsg::WatchInstall { .. }
             | ControlMsg::Unwatch { .. }
             | ControlMsg::UnwatchHost { .. }
             | ControlMsg::RelayEnroll { .. }
-            | ControlMsg::RelayStatus => self.error(
-                conn,
-                ErrorCode::Unsupported,
-                "the relay agent is not in this build of the daemon",
-                ErrorAbout::Request,
-            ),
+            | ControlMsg::RelayStatus) => self.relay_request(conn, m),
             // tmux adoption (wave 3).
             ControlMsg::TmuxAdopt { .. } => self.error(
                 conn,
@@ -1402,6 +1401,7 @@ impl Actor {
         self.schedule_resize(sid);
         self.update_focus(sid);
         self.facts(sid);
+        self.relay_banner(conn, sid);
         let action = if resumed_slot.is_some() {
             AccessAction::Resume
         } else {
@@ -2803,7 +2803,12 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         eprintln!("{}: config: {d}", hermitty_brand::SESSION_BINARY_NAME);
     }
     let key_store: Arc<dyn hermitty_crypto::KeyStore> = Arc::new(open_key_store(&o.dirs.state));
-    let cfg = actor_config(&startup.config, &o, random_epoch());
+    let mut cfg = actor_config(&startup.config, &o, random_epoch());
+    // The identity's key id from the relay state file (the `ServerHello`
+    // and the events' `host.id`): a file read, never the key store (a
+    // locked keyring would hold the start, 18.3).
+    cfg.info.key_id =
+        crate::relay::cached_key_id(&o.dirs.state.join(crate::persist::SESSIOND_DIR));
     let late = Arc::new(std::sync::OnceLock::new());
     let (ports, services) = daemon_ports(
         &o.dirs,
@@ -2814,7 +2819,13 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         &PortOptions::default(),
     )?;
     let server = conn_server(&cfg, &startup.config, ports.plugins.clone());
-    let watcher = watch_config(sources, startup.config.clone(), ports.events.clone(), &late);
+    let watcher = watch_config(
+        sources,
+        startup.config.clone(),
+        ports.events.clone(),
+        ports.relay.clone(),
+        &late,
+    );
     let factory = Box::new(crate::panes::ConfigFactory::new(startup));
     let running = start(cfg, ports, factory, Some(listener), Arc::new(server))
         .map_err(|e| crate::DaemonError::Failed(e.to_string()))?;
@@ -2822,6 +2833,9 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
     #[cfg(unix)]
     let signals = stop_on_signals(running.handle.clone());
     let reason = running.wait();
+    // `bye` on a clean stop (15.4); a live upgrade keeps heartbeating
+    // from the new daemon.
+    services.stop_relay(reason != ShutdownReason::Upgrade);
     drop(watcher);
     #[cfg(unix)]
     if let Some(s) = signals {
@@ -2880,13 +2894,24 @@ pub struct Services {
     events: Option<Arc<crate::events::Events>>,
     files: Option<Arc<crate::persist::FilePersist>>,
     plugins: Option<Arc<crate::plugins::DaemonPlugins>>,
+    relay: Option<Arc<crate::relay::RelayService>>,
 }
 
 impl Services {
-    /// Stops the plugin host, the bus (pending deliveries stay journalled)
-    /// and the writers (pending layouts written), logging what the writers
-    /// could not do.
+    /// Stops the relay agent and watchers; `clean` sends `bye` (15.4).
+    /// Idempotent: only the first call acts.
+    pub fn stop_relay(&self, clean: bool) {
+        if let Some(r) = &self.relay {
+            r.stop(clean);
+        }
+    }
+
+    /// Stops the relay threads (without `bye` unless [`Self::stop_relay`]
+    /// ran first), the plugin host, the bus (pending deliveries stay
+    /// journalled) and the writers (pending layouts written), logging what
+    /// the writers could not do.
     pub fn shutdown(&self) {
+        self.stop_relay(false);
         if let Some(p) = &self.plugins {
             p.shutdown();
         }
@@ -2910,19 +2935,24 @@ const RELOAD_SYNC: Duration = Duration::from_secs(2);
 /// configuration files; on every valid change the bus reloads `[notify]`
 /// and `[notifications]` (rules with invalid entries keep the previous
 /// set; the problems are logged), then the actor re-checks the trigger
-/// taps ([`ActorMsg::ConfigReloaded`]). Runs on the watcher's thread, so
-/// the actor never waits for the bus. Other keys take effect for new
-/// daemons only. `None` (logged) when the files cannot be watched.
+/// taps ([`ActorMsg::ConfigReloaded`]). The relay agent takes `[relay]`
+/// (`RelayPort::reconfigure`). Runs on the watcher's thread, so the actor
+/// never waits for the bus. Other keys take effect for new daemons only.
+/// `None` (logged) when the files cannot be watched.
 pub fn watch_config(
     sources: hermitty_config::Sources,
     current: hermitty_config::Config,
     events: Option<Arc<crate::events::Events>>,
+    relay: Option<Arc<dyn RelayPort>>,
     late: &Arc<std::sync::OnceLock<ActorHandle>>,
 ) -> Option<hermitty_config::Watcher> {
     let name = hermitty_brand::SESSION_BINARY_NAME;
     let late = Arc::clone(late);
     let on_event = Box::new(move |ev: hermitty_config::ReloadEvent| match ev {
         hermitty_config::ReloadEvent::Applied { config, .. } => {
+            if let Some(r) = &relay {
+                r.reconfigure(&config.relay);
+            }
             if let Some(e) = &events {
                 let outcome = e.reload(&config.notify, &config.notifications);
                 for d in &outcome.diagnostics {
@@ -3010,8 +3040,13 @@ pub fn daemon_ports(
     }
     let files = Arc::new(files);
     let sessiond_dir = dirs.state.join(crate::persist::SESSIOND_DIR);
-    let host = crate::events::host_ref(&sessiond_dir, None, &cfg.info.host_label, &sc.host_tags)
-        .map_err(crate::DaemonError::Failed)?;
+    let host = crate::events::host_ref(
+        &sessiond_dir,
+        cfg.info.key_id,
+        &cfg.info.host_label,
+        &sc.host_tags,
+    )
+    .map_err(crate::DaemonError::Failed)?;
     let helper = o.helper.clone().or_else(|| {
         std::env::current_exe()
             .ok()
@@ -3026,6 +3061,8 @@ pub fn daemon_ports(
             }
         })
     };
+    let relay_dir = sessiond_dir.clone();
+    let relay_tool = helper.clone();
     let mut events_cfg =
         crate::events::EventsConfig::new(sessiond_dir, host.clone(), config, helper);
     if let Some(t) = o.test_channels {
@@ -3036,6 +3073,33 @@ pub fn daemon_ports(
         Err(e) => {
             eprintln!("{name}: the event bus did not start: {e}");
             None
+        }
+    };
+    // The relay agent and watchers (15): never the key store or the
+    // network on this thread; a damaged state file leaves the relay off.
+    let relay = {
+        let mut ro = crate::relay::RelayOptions::new(
+            relay_dir,
+            key_store.clone(),
+            host.clone(),
+            config.relay.clone(),
+        );
+        ro.tool = relay_tool;
+        ro.bus = events.clone().map(|e| e as Arc<dyn Bus>);
+        ro.to_actor = {
+            let late = Arc::clone(late);
+            Arc::new(move |m| {
+                if let Some(h) = late.get() {
+                    h.post(ActorMsg::Relay(m));
+                }
+            })
+        };
+        match crate::relay::RelayService::start(ro) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                eprintln!("{name}: the relay agent did not start: {e}");
+                None
+            }
         }
     };
     let panes_view = Arc::new(DaemonPanes::new(&cfg.info.host_label));
@@ -3070,7 +3134,7 @@ pub fn daemon_ports(
         bus: events.clone().map(|e| e as Arc<dyn Bus>),
         persist: Some(files.clone() as Arc<dyn Persist>),
         plugins: Some(plugins.clone() as Arc<dyn PluginsPort>),
-        relay: None,
+        relay: relay.clone().map(|r| r as Arc<dyn RelayPort>),
         events: events.clone(),
         files: Some(files.clone()),
         dormant: scan.dormant,
@@ -3084,6 +3148,7 @@ pub fn daemon_ports(
             events,
             files: Some(files),
             plugins: Some(plugins),
+            relay,
         },
     ))
 }

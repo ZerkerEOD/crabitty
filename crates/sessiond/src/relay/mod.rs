@@ -37,6 +37,8 @@ mod watch;
 #[cfg(all(test, unix))]
 mod go_tests;
 #[cfg(all(test, unix))]
+mod daemon_tests;
+#[cfg(all(test, unix))]
 mod tests;
 
 use std::collections::HashMap;
@@ -49,7 +51,9 @@ use std::time::Duration;
 use hermitty_crypto::PublicKey;
 use hermitty_notify::HostRef;
 use hermitty_relay_client::encoding::hex_encode;
-use hermitty_relay_client::{Clock, EnrollToken, Intervals, NotifyKey, RelayUrl, Sequencer};
+use hermitty_relay_client::{
+    Clock, EnrollToken, Exchange, Intervals, NotifyKey, RelayUrl, Sequencer,
+};
 use hermitty_session_proto::msg::{
     ControlMsg, ErrorAbout, ErrorCode, RelayStatusReply, WatchGranted, WatchRequest,
 };
@@ -182,11 +186,34 @@ impl RelayOptions {
     /// The configured intervals in whole seconds (at least 1).
     #[must_use]
     pub fn intervals(&self) -> Intervals {
-        let s = |d: hermitty_config::units::Duration| d.as_millis().div_ceil(1000).max(1);
-        Intervals {
-            interval_s: s(self.config.interval),
-            deadline_s: s(self.config.deadline),
-        }
+        intervals_of(&self.config)
+    }
+}
+
+fn intervals_of(c: &hermitty_config::remote::Relay) -> Intervals {
+    let s = |d: hermitty_config::units::Duration| d.as_millis().div_ceil(1000).max(1);
+    Intervals {
+        interval_s: s(c.interval),
+        deadline_s: s(c.deadline),
+    }
+}
+
+/// An exchange pinned to one origin that takes the current [`Exchanges`]
+/// for every request, so a reloaded `relay.allow_http_private` applies to
+/// the agent and the watchers without restarting them.
+struct LivePinned {
+    exchanges: Arc<Mutex<Arc<dyn Exchanges>>>,
+    origin: RelayUrl,
+    timeout: Duration,
+}
+
+impl hermitty_relay_client::Exchange for LivePinned {
+    fn exchange(
+        &self,
+        r: hermitty_relay_client::HttpRequest,
+    ) -> Result<hermitty_relay_client::HttpResponse, hermitty_relay_client::ExchangeError> {
+        let ex = Arc::clone(&*lock(&self.exchanges));
+        ex.pinned(&self.origin, self.timeout).exchange(r)
     }
 }
 
@@ -228,17 +255,40 @@ impl Refusal {
 
 /// What the threads share.
 pub(crate) struct Core {
+    /// The options at start; `config` holds `[relay]` as last reloaded.
     pub opts: RelayOptions,
+    pub config: Mutex<hermitty_config::remote::Relay>,
     pub state: Arc<StateFile>,
     pub ids: identity::Identities,
     pub seqs: Arc<Sequencer>,
-    pub exchanges: Arc<dyn Exchanges>,
+    exchanges: Arc<Mutex<Arc<dyn Exchanges>>>,
     pub status: Mutex<RelayStatusReply>,
     /// A problem the status shows when nothing else does.
     pub problem: Mutex<Option<String>>,
+    /// The agent's last heartbeat result.
+    pub last_beat: Mutex<hermitty_session_proto::msg::HeartbeatResult>,
 }
 
 impl Core {
+    /// `[relay]` as last reloaded.
+    pub fn config(&self) -> hermitty_config::remote::Relay {
+        lock(&self.config).clone()
+    }
+
+    /// The configured intervals as last reloaded.
+    pub fn intervals(&self) -> Intervals {
+        intervals_of(&lock(&self.config))
+    }
+
+    /// An exchange pinned to `origin` under the current address policy.
+    pub fn pinned(&self, origin: &RelayUrl, timeout: Duration) -> Arc<dyn Exchange> {
+        Arc::new(LivePinned {
+            exchanges: Arc::clone(&self.exchanges),
+            origin: origin.clone(),
+            timeout,
+        })
+    }
+
     /// Writes a watch key to the key store.
     pub fn put_key(&self, name: &str, k: &NotifyKey) -> Result<(), String> {
         let store = self.ids.store().ok_or("this daemon has no key store")?;
@@ -285,6 +335,9 @@ impl Core {
 /// The relay agent and watchers of one daemon.
 pub struct RelayService {
     core: Arc<Core>,
+    /// The helper exchanges built at start (`None` when the options gave
+    /// their own): rebuilt when `relay.allow_http_private` is reloaded.
+    helper: Option<HelperExchanges>,
     agent: Mutex<Option<(SyncSender<agent::Cmd>, std::thread::JoinHandle<()>)>>,
     watchers: Mutex<HashMap<String, watch::Handle>>,
     cancel: Arc<AtomicBool>,
@@ -314,34 +367,37 @@ impl RelayService {
     pub fn start(opts: RelayOptions) -> Result<Arc<Self>, String> {
         let state = StateFile::open(&opts.sessiond_dir)?;
         let cancel = Arc::new(AtomicBool::new(false));
+        let helper = HelperExchanges {
+            tool: opts.tool.clone().unwrap_or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|e| Some(e.parent()?.join(hermitty_brand::PLUGIN_TOOL_BINARY_NAME)))
+                    .unwrap_or_else(|| PathBuf::from(hermitty_brand::PLUGIN_TOOL_BINARY_NAME))
+            }),
+            allow_http_private: opts.config.allow_http_private,
+            resolver: Arc::new(SystemResolver),
+            cancel: Arc::clone(&cancel),
+        };
         let exchanges: Arc<dyn Exchanges> = match &opts.exchanges {
             Some(e) => Arc::clone(e),
-            None => Arc::new(HelperExchanges {
-                tool: opts.tool.clone().unwrap_or_else(|| {
-                    std::env::current_exe()
-                        .ok()
-                        .and_then(|e| {
-                            Some(e.parent()?.join(hermitty_brand::PLUGIN_TOOL_BINARY_NAME))
-                        })
-                        .unwrap_or_else(|| PathBuf::from(hermitty_brand::PLUGIN_TOOL_BINARY_NAME))
-                }),
-                allow_http_private: opts.config.allow_http_private,
-                resolver: Arc::new(SystemResolver),
-                cancel: Arc::clone(&cancel),
-            }),
+            None => Arc::new(helper.clone()),
         };
+        let helper = opts.exchanges.is_none().then_some(helper);
         let core = Arc::new(Core {
             ids: identity::Identities::new(opts.key_store.clone(), Arc::clone(&state)),
             seqs: Arc::new(Sequencer::new(Box::new(state::StateSeqStore(Arc::clone(
                 &state,
             ))))),
-            exchanges,
+            exchanges: Arc::new(Mutex::new(exchanges)),
             status: Mutex::new(RelayStatusReply::default()),
             problem: Mutex::new(None),
+            last_beat: Mutex::new(hermitty_session_proto::msg::HeartbeatResult::Never),
+            config: Mutex::new(opts.config.clone()),
             state,
             opts,
         });
         let svc = Arc::new(Self {
+            helper,
             core: Arc::clone(&core),
             agent: Mutex::new(None),
             watchers: Mutex::new(HashMap::new()),
@@ -632,7 +688,7 @@ impl RelayService {
         }
         let agent = lock(&self.agent).take();
         if let Some((tx, join)) = agent {
-            let bye = clean && !self.core.opts.config.alert_on_clean_stop;
+            let bye = clean && !self.core.config().alert_on_clean_stop;
             let (rtx, rrx) = sync_channel(1);
             let sent = match tx.try_send(agent::Cmd::Stop { bye, reply: rtx }) {
                 Ok(()) => true,
@@ -666,6 +722,32 @@ impl RelayService {
                 std::thread::sleep(Duration::from_millis(5));
             }
             h.join_if_finished();
+        }
+    }
+
+    /// Takes a reloaded `[relay]` (hot reload, owner spec 5.4):
+    /// `allow_http_private` applies to the next exchange of the agent and
+    /// of every watcher; `alert_on_clean_stop` at the stop; `interval` and
+    /// `deadline` travel with the next heartbeat (the relay confirms
+    /// them); a changed `url` makes the agent check the recorded enrolment
+    /// against it again, as at start (a mismatch stops the heartbeats with
+    /// a status problem until the host enrols with that relay).
+    pub fn reconfigure(&self, c: &hermitty_config::remote::Relay) {
+        let old = std::mem::replace(&mut *lock(&self.core.config), c.clone());
+        if old == *c {
+            return;
+        }
+        if old.allow_http_private != c.allow_http_private
+            && let Some(h) = &self.helper
+        {
+            let mut h = h.clone();
+            h.allow_http_private = c.allow_http_private;
+            *lock(&self.core.exchanges) = Arc::new(h);
+        }
+        // The agent compares the configuration it last took on every
+        // turn of its loop; a full queue means it is turning anyway.
+        if let Some((tx, _)) = lock(&self.agent).as_ref() {
+            let _ = tx.try_send(agent::Cmd::Wake);
         }
     }
 
@@ -710,6 +792,18 @@ impl RelayPort for RelayService {
 
     fn status(&self) -> RelayStatus {
         lock(&self.core.status).clone()
+    }
+
+    fn answer(&self, admin: bool, c: ControlMsg) -> ControlMsg {
+        Self::answer(self, admin, c)
+    }
+
+    fn stop(&self, clean: bool) {
+        Self::stop(self, clean);
+    }
+
+    fn reconfigure(&self, relay: &hermitty_config::remote::Relay) {
+        Self::reconfigure(self, relay);
     }
 }
 

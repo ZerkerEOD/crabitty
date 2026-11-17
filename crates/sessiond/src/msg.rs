@@ -364,6 +364,27 @@ pub trait RelayPort: Send + Sync {
     fn enroll(&self, url: &str, token: &str) -> Result<(), String>;
     /// `relay status`.
     fn status(&self) -> RelayStatus;
+    /// Answers a relay control request of 6.4 (`IdentityRequest`,
+    /// `WatchRequest`, `WatchInstall`, `Unwatch`, `UnwatchHost`,
+    /// `RelayEnroll`, `RelayStatus`). Blocking: called on a request worker,
+    /// never on the actor. `admin`: an admin peer with a read-write
+    /// ceiling and no read-only attachment on that connection.
+    fn answer(&self, admin: bool, c: ControlMsg) -> ControlMsg {
+        let _ = (admin, c);
+        ControlMsg::Error {
+            code: hermitty_session_proto::msg::ErrorCode::Unsupported,
+            message: "the relay agent is not in this build of the daemon".into(),
+            about: hermitty_session_proto::msg::ErrorAbout::Request,
+        }
+    }
+    /// The daemon stops; `clean` (not a live upgrade) sends `bye`.
+    fn stop(&self, clean: bool) {
+        let _ = clean;
+    }
+    /// The configuration was reloaded: the new `[relay]` table.
+    fn reconfigure(&self, relay: &hermitty_config::remote::Relay) {
+        let _ = relay;
+    }
 }
 
 /// What a pane was started with, for resurrection (spec 5.10).
