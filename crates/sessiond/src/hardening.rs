@@ -286,8 +286,9 @@ mod tests {
         let fds = inherited_fds();
         assert!(fds.contains(&fd), "{fds:?} lacks {fd}");
         assert!(fds.iter().all(|&n| n > 2));
+        // (Not checked after `drop`: tests on other threads may reuse the
+        // number at once.)
         drop(f);
-        assert!(!inherited_fds().contains(&fd));
     }
 
     /// The process hardening, checked in a child process so the test
