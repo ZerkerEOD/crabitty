@@ -28,7 +28,7 @@ exceptions = [
   { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
 ]
 # Phase 5 (ADR 0130's ADR 0108 amendment), checked by the allow-list above
-# with no exception: ruzstd 0.9.0 (MIT); aws-lc-rs 1.19.0 (ISC AND
+# with no exception: ruzstd 0.9.1 (MIT); aws-lc-rs 1.19.0 (ISC AND
 # (Apache-2.0 OR ISC)); aws-lc-sys 0.47.0 (ISC AND (Apache-2.0 OR ISC) AND
 # Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND
 # (Apache-2.0 OR ISC OR MIT-0)), whose build dependencies cc, cmake,
