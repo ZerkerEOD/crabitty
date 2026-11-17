@@ -17,6 +17,9 @@ hermitty-core = { version = "0.0.0", path = "../core" }
 hermitty-pty = { version = "0.0.0", path = "../pty" }
 hermitty-session-proto = { version = "0.0.0", path = "../session-proto" }
 hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
+# tmux control mode for tmux sessions over ssh (spec 11.1); no
+# dependencies.
+hermitty-tmux-cc = { version = "0.0.0", path = "../tmux-cc" }
 hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
 # Blob cache keys (spec 6.7). MIT OR Apache-2.0.
 sha2.workspace = true

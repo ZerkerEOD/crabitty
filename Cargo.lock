@@ -2040,6 +2040,7 @@ dependencies = [
  "hermitty-pty",
  "hermitty-session-proto",
  "hermitty-session-transport",
+ "hermitty-tmux-cc",
  "hermitty-vt-core",
  "postcard",
  "sha2 0.10.9",

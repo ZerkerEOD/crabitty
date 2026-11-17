@@ -21,16 +21,6 @@
 //! Untrusted input (threat model B10): everything tmux sends goes through
 //! the strict control-mode parser and the engine's checks; text reaches
 //! the window only as engine cells and sanitised names.
-//!
-//! TEMPORARY SHIM: this crate does not depend on the control-mode crate
-//! (`crates/tmux-cc`) yet (its `Cargo.toml` is not WP-TMUXI's). Until the
-//! integration owner adds that path dependency, the
-//! control-mode modules are compiled in from their sources below (`cc`):
-//! `parser.rs` and `layout.rs` unchanged, `commands.rs` and `model.rs` as
-//! copies in `crates/sessiond/src/tmux/cc_shim/` that differ only by
-//! `crate::` written `super::` (a sessiond test keeps them identical).
-//! With the dependency, `mod cc { … }` becomes `use hermitty_tmux_cc as
-//! cc;` and the copies go.
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -52,41 +42,8 @@ use hermitty_session_transport::{SshOptions, SshTarget, Transport};
 use hermitty_vt_core::config::EngineRole;
 use hermitty_vt_core::{Config, Size, Terminal};
 
-// ---------------------------------------------------------------- TEMPORARY SHIM
-// The control-mode crate's modules, compiled from their sources until
-// this crate depends on `crates/tmux-cc` (see the module comment). They
-// sit side by side here because the two copies refer to each other as
-// `super::parser` and `super::layout`.
-#[doc(hidden)]
-#[allow(dead_code, missing_docs)]
-#[path = "../../tmux-cc/src/parser.rs"]
-pub mod parser;
-
-#[doc(hidden)]
-#[allow(dead_code, missing_docs)]
-#[path = "../../tmux-cc/src/layout.rs"]
-pub mod layout;
-
-#[doc(hidden)]
-#[allow(dead_code, missing_docs)]
-#[path = "../../sessiond/src/tmux/cc_shim/commands.rs"]
-pub mod commands;
-
-#[doc(hidden)]
-#[allow(dead_code, missing_docs)]
-#[path = "../../sessiond/src/tmux/cc_shim/model.rs"]
-pub mod model;
-
-/// The control-mode crate as the shared engine names it (`super::cc`).
-#[doc(hidden)]
-pub mod cc {
-    pub use super::{commands, layout, model, parser};
-    pub use commands::{Command, CommandError, Commands, TmuxVersion};
-    pub use layout::{Layout, LayoutParseError, TreeSpec, Unrepresentable, layout_to_tree};
-    pub use model::{Change, ServerModel};
-    pub use parser::{ControlParser, Expect, Limits, MAX_LINE, Notification, ParseError};
-}
-// ---------------------------------------------------------------- end of shim
+// The control-mode crate as the shared engine names it (`super::cc`).
+use hermitty_tmux_cc as cc;
 
 /// The tmux behaviour relied on but not verified (shared with the
 /// daemon).
