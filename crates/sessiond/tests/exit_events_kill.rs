@@ -56,16 +56,8 @@ impl Root {
     fn new() -> Self {
         use std::os::unix::fs::DirBuilderExt as _;
         let dir = private_root().expect("private root");
-        for sub in [
-            "home",
-            "config/hermitty-cfg",
-            "state",
-            "data",
-            "cache",
-            "run",
-            "s",
-        ] {
-            let sub = sub.replace("hermitty-cfg", hermitty_brand::DIR_NAME);
+        let config = format!("config/{}", hermitty_brand::DIR_NAME);
+        for sub in ["home", &config, "state", "data", "cache", "run", "s"] {
             std::fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
