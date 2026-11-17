@@ -1,0 +1,42 @@
+# cargo-fuzz project for hermitty-qr (docs/specs/supporter-services.md 23.4).
+#
+# Kept out of the repository workspace like crates/vt-core/fuzz: it declares
+# its own workspace, so the root `cargo` commands, `cargo deny` and `just ci`
+# never see libFuzzer. The target's body is `hermitty_qr::fuzz::qr_input`,
+# which the crate's stable replay test (`tests/fuzz_replay.rs`) also runs
+# over `seeds/` and `regressions/`.
+#
+#   cargo +nightly fuzz run qr_input --fuzz-dir crates/qr/fuzz -- \
+#       -max_total_time=600 crates/qr/fuzz/corpus/qr_input \
+#       crates/qr/fuzz/seeds/qr_input
+#
+# A crashing input is minimised (`cargo fuzz tmin`) and committed under
+# `regressions/<target>/`.
+
+[package]
+name = "hermitty-qr-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
+libfuzzer-sys = "0.4.13"
+hermitty-qr = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "qr_input"
+path = "fuzz_targets/qr_input.rs"
+test = false
+doc = false
+bench = false
