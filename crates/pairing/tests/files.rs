@@ -3,7 +3,7 @@
 //! owner where testable, FIFO, directory), linked, damaged and oversized
 //! files refused and left as they were; unsafe directories refused.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use hermitty_crypto::Identity;
 use hermitty_pairing::*;
@@ -243,7 +243,7 @@ fn planted_non_files_are_refused() {
 
 /// Makes a FIFO with the system's `mkfifo` (skipped when absent).
 #[cfg(unix)]
-fn mkfifo(p: &Path) {
+fn mkfifo(p: &std::path::Path) {
     let ok = std::process::Command::new("mkfifo")
         .arg(p)
         .status()
@@ -296,7 +296,7 @@ fn another_owners_file_is_refused() {
         return;
     }
     for cand in ["/etc/hostname", "/etc/passwd", "/etc/os-release"] {
-        let p = Path::new(cand);
+        let p = std::path::Path::new(cand);
         if let Ok(m) = std::fs::symlink_metadata(p)
             && m.is_file()
             && m.uid() != mine
