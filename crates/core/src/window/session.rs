@@ -319,6 +319,7 @@ impl TerminalWindow {
     pub fn attach_session(&mut self, host: &mut dyn Host, link: Box<dyn SessionLink>) {
         let waker = self.pane().waker().clone();
         self.session = Some(Box::new(SessionView::new(link, waker)));
+        self.sync_plugin_session();
         self.chrome_update(host);
         self.pane().waker().wake();
     }
@@ -387,9 +388,12 @@ impl TerminalWindow {
     /// Detaches a session window's link (the session lives on). Nothing
     /// for a local window.
     pub fn detach_session(&mut self) {
-        if let Some(s) = &self.session {
+        if let Some(s) = self.session.as_mut() {
             s.link.detach();
+            s.end.get_or_insert(SessionEnd::Detached { by_other: false });
         }
+        // Plugins stop seeing the session; its channels end.
+        self.sync_plugin_session();
     }
 
     // ------------------------------------------------------- geometry
@@ -592,9 +596,17 @@ impl TerminalWindow {
         let info = s.link.info();
         let mut redraw = info != s.info;
         s.info = info;
+        // Plugin channel traffic first, on every wake (the requests filed
+        // for this window go out through its link; the link's channel
+        // updates go to the plugin host); the rest is the window's.
+        let updates = match self.session.as_ref() {
+            Some(s) if s.end.is_none() => self.plugin_session_wake(&*s.link, updates),
+            _ => updates,
+        };
         for u in updates {
             redraw |= self.session_update(host, u, now);
         }
+        self.sync_plugin_session();
         // The state banner shows while no other banner does, and follows
         // the state; another banner (a refused action) takes precedence
         // until it expires.
@@ -620,6 +632,19 @@ impl TerminalWindow {
             self.chrome_update(host);
         }
         redraw
+    }
+
+    /// What plugins see of the session follows the link: its description
+    /// while attached, nothing once the link ended (its channels end).
+    fn sync_plugin_session(&mut self) {
+        let want = self
+            .session
+            .as_ref()
+            .filter(|s| s.end.is_none())
+            .map(|s| crate::plugins::PluginSession::from_info(&s.info));
+        if self.plugin_session() != want.as_ref() {
+            self.set_plugin_session(want);
+        }
     }
 
     fn session_update(&mut self, host: &mut dyn Host, u: SessionUpdate, now: Instant) -> bool {
@@ -730,8 +755,9 @@ impl TerminalWindow {
                 self.sessions_listed(host, None, Ok(list));
                 true
             }
-            // Displayed events and plugin channels: the plugin glue's
-            // (WP-GUIC); a window without it ignores them.
+            // Plugin channels went to the plugin host before (in
+            // `plugin_session_wake`); displayed events have no consumer in
+            // the window yet.
             SessionUpdate::Event(_)
             | SessionUpdate::ChannelOpened(_)
             | SessionUpdate::ChannelData { .. }

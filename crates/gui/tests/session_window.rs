@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use hermitty_config::{ActionRef, Config};
-use hermitty_core::instance::{SessionOpen, SessionOpener};
 use hermitty_core::render::{Image, Renderer, SoftBackend, SurfaceSize};
 use hermitty_core::session::{AttachTarget, Role, SessionConnector, ViewMode};
 use hermitty_core::{
@@ -99,20 +98,7 @@ impl Gui {
         );
         let connector = Connector::new(&config).with_endpoint(td.endpoint());
         let link = connector
-            .open(
-                SessionOpen {
-                    target,
-                    role: Role::ReadWrite,
-                    view: ViewMode::Follow,
-                    launch: hermitty_session_proto::intent::Launch {
-                        profile: None,
-                        cwd: None,
-                        argv: None,
-                    },
-                    numbered: false,
-                },
-                waker,
-            )
+            .attach(target, Role::ReadWrite, ViewMode::Follow, waker)
             .expect("attach starts");
         let mut window = TerminalWindow::new(config, pane, renderer);
         window.disable_discovery();
@@ -178,6 +164,7 @@ fn new_session(name: &str) -> AttachTarget {
     AttachTarget::Local {
         session: Some(name.into()),
         new: true,
+        launch: None,
     }
 }
 
@@ -314,6 +301,7 @@ fn attaching_a_missing_session_is_shown_as_a_refusal() {
         AttachTarget::Local {
             session: Some("nope".into()),
             new: false,
+            launch: None,
         },
     );
     gui.until("the refusal is shown", |w| {

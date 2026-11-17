@@ -15,7 +15,7 @@
 
 use std::sync::Arc;
 
-use hermitty_session_proto::intent::{Intent, IntentOutcome, SizePolicy};
+use hermitty_session_proto::intent::{Intent, IntentOutcome, Launch, SizePolicy};
 use hermitty_session_proto::layout::{PaneFacts, PaneMetaDoc};
 use hermitty_session_proto::msg::{
     ClipboardKind, ConfirmChoice, ConfirmPrompt, GoneReason, Notification,
@@ -272,6 +272,12 @@ pub trait SessionLink: Send {
     fn open_channel(&self, plugin: &str, name: &str) -> Result<ChannelId, String>;
     /// Sends on a plugin channel.
     fn channel_send(&self, c: ChannelId, bytes: Vec<u8>);
+    /// Closes a plugin channel this side opened or accepted (the GUI's
+    /// plugin closed it); the daemon's plugin is told. No
+    /// [`SessionUpdate::ChannelClosed`] follows for it.
+    fn close_channel(&self, c: ChannelId) {
+        let _ = c;
+    }
     /// Detaches; the session lives on. Idempotent.
     fn detach(&self);
 
@@ -301,19 +307,26 @@ pub trait SessionLink: Send {
 pub enum AttachTarget {
     /// The local daemon.
     Local {
-        /// Session name or prefix; `None`: the most recent.
+        /// Session name or prefix; `None`: the most recent. With `new`, a
+        /// name ending in `-` is a stem: the connector appends `1`, `2`,
+        /// ... until the daemon takes one (spec 10.2).
         session: Option<String>,
         /// Create it (with this name, if given).
         new: bool,
+        /// A new session's first pane (profile, directory, program);
+        /// `None`: the default profile.
+        launch: Option<Launch>,
     },
     /// A remote daemon over SSH stdio.
     Ssh {
         /// SSH alias (validated as in spec 7.2).
         alias: String,
-        /// Session name or prefix; `None`: the most recent.
+        /// Session name or prefix, as for `Local`.
         session: Option<String>,
         /// Create it.
         new: bool,
+        /// A new session's first pane, as for `Local`.
+        launch: Option<Launch>,
     },
     /// A tmux server through control mode (spec 11.1).
     Tmux {
