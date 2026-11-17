@@ -18,6 +18,10 @@ hermitty-crypto = { version = "0.0.0", path = "../crypto" }
 hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
 rustls.workspace = true
 
+# Per-run Ed25519 keys for the profile tests' raw rustls peers.
+[dev-dependencies]
+aws-lc-rs.workspace = true
+
 # Exit test 2's positive control only (spec 23.5): a transport that skips
 # TLS. Never enabled by a product graph (`just session-guards`).
 [features]
