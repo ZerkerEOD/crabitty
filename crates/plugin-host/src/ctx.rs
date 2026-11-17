@@ -1083,8 +1083,10 @@ impl net::Host for PluginCtx {
                 .capability_log
                 .record(&shared.id, "net", &u.origin());
         };
-        let res = crate::net::fetch(
+        let exception = lock(&shared.ext.net_exception).clone();
+        let res = crate::net::fetch_with(
             &patterns,
+            exception.as_deref(),
             req,
             services.net.as_ref(),
             services.resolver.as_ref(),
