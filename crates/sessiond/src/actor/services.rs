@@ -575,20 +575,8 @@ impl Actor {
             ..
         }) = ev
         {
-            let col = self.h.panes().get(p).and_then(|h| {
-                let pane = h.pane();
-                let t = pane.lock();
-                t.grid().row_by_id(*row).and_then(|r| {
-                    r.row()
-                        .prompt_marks()
-                        .iter()
-                        .rev()
-                        .find(|m| m.kind == PromptKind::CommandStart)
-                        .map(|m| m.col)
-                })
-            });
             if let Some(st) = self.panes.get_mut(&p) {
-                st.cmd_start = col.map(|c| (row.0, c));
+                st.cmd_start = Some(*row);
             }
         }
         if let Some(e) = &self.ports.events {
@@ -596,56 +584,16 @@ impl Actor {
         }
     }
 
-    /// The command line between the `B` mark and the `C` mark (at most 64
-    /// rows and the core's command-line cap), untrusted text.
+    /// The command line between the `B` mark and the `C` mark
+    /// (`core::pane_access::command_line`: at most 64 rows and the core's
+    /// command-line cap), sanitised: untrusted text.
     fn command_text(&self, p: PaneId, c_row: RowId) -> Option<String> {
-        use hermitty_vt_core::grid::PromptKind;
-        let (b_row, b_col) = self.panes.get(&p)?.cmd_start?;
-        if c_row.0 < b_row || c_row.0 - b_row > 64 {
-            return None;
-        }
+        let b_row = self.panes.get(&p)?.cmd_start?;
         let h = self.h.panes().get(p)?;
         let pane = h.pane();
         let t = pane.lock();
-        let g = t.grid();
-        let c_col = g
-            .row_by_id(c_row)?
-            .row()
-            .prompt_marks()
-            .iter()
-            .rev()
-            .find(|m| m.kind == PromptKind::OutputStart)
-            .map(|m| m.col)?;
-        let mut out = String::new();
-        for r in b_row..=c_row.0 {
-            let row = g.row_by_id(RowId(r))?;
-            let cells = row.row().cells();
-            let from = if r == b_row { usize::from(b_col) } else { 0 };
-            let to = if r == c_row.0 {
-                usize::from(c_col)
-            } else {
-                cells.len()
-            };
-            let seg: String = cells
-                .iter()
-                .take(to.min(cells.len()))
-                .skip(from)
-                .map(|c| c.ch().unwrap_or(' '))
-                .collect();
-            if r < c_row.0 && row.row().wrapped() {
-                out.push_str(&seg);
-            } else {
-                out.push_str(seg.trim_end_matches(' '));
-                if r < c_row.0 {
-                    out.push('\n');
-                }
-            }
-            if out.len() > hermitty_core::instance::MAX_COMMAND_LINE {
-                break;
-            }
-        }
-        let line = out.trim_end_matches(['\n', ' ']);
-        (!line.is_empty()).then(|| text::sanitize(line, hermitty_core::instance::MAX_COMMAND_LINE))
+        let line = hermitty_core::pane_access::command_line(&t, b_row, c_row)?;
+        (!line.is_empty()).then(|| text::sanitize(&line, hermitty_core::instance::MAX_COMMAND_LINE))
     }
 
     fn command_started(&self, p: PaneId, command: Option<String>) {

@@ -827,3 +827,47 @@ channels = ["t"]
         !h.has_lines(LineTap::Events)
     });
 }
+
+// ------------------------------------------------------------- command text
+
+#[test]
+fn a_finished_command_carries_its_command_line_when_a_rule_asks() {
+    let td = daemon(
+        r#"
+[notify]
+default_rules = false
+long_command = "1s"
+[[notify.channel]]
+name = "t"
+kind = "test"
+rate_limit = "10000/s"
+burst = 1000
+[[notify.rule]]
+name = "done"
+events = ["command.finished"]
+channels = ["t"]
+include_command = true
+"#,
+    );
+    let c = td.connect();
+    let (_, p) = session(&c, "cmd");
+    td.scripts().output(
+        p,
+        "\x1b]133;A\x07$ \x1b]133;B\x07make \u{4e2d}\u{6587} all\r\n\x1b]133;C\x07".as_bytes(),
+    );
+    std::thread::sleep(Duration::from_millis(1_200));
+    td.scripts().output(p, b"\x1b]133;D;0\x07");
+    eventually("command.finished on the test channel", || {
+        test_channel_lines(&td)
+            .iter()
+            .any(|l| l.contains("command.finished"))
+    });
+    let e = test_channel_lines(&td)
+        .iter()
+        .filter_map(|l| {
+            hermitty_notify::Event::from_json(l, &hermitty_notify::EventLimits::default()).ok()
+        })
+        .find(|e| e.kind == hermitty_notify::EventKind::CommandFinished)
+        .unwrap();
+    assert_eq!(e.data["command"], "make \u{4e2d}\u{6587} all", "{e:?}");
+}

@@ -314,8 +314,8 @@ struct PaneState {
     program: String,
     integrated: bool,
     title: String,
-    /// Where the command line began (OSC 133 `B`: row id and column).
-    cmd_start: Option<(u64, u16)>,
+    /// The row where the command line began (OSC 133 `B`).
+    cmd_start: Option<hermitty_vt_core::grid::RowId>,
 }
 
 struct ClipRead {
