@@ -1,0 +1,1377 @@
+//! The daemon of a Linux host, able to hand over to a new one (spec 4.2,
+//! 4.4): the start-up of `actor::run_daemon`, step for step, plus what a
+//! live upgrade needs around the actor:
+//!
+//! - panes from [`UpgradeFactory`] (gated, releasable; `pane.rs`);
+//! - the persistence port wrapped by [`CapturePersist`], which keeps every
+//!   session's latest layout document and launch facts in memory (the
+//!   files are debounced; the hand-over must not be);
+//! - the accept loop run here, not by `actor::start`, so the listener can
+//!   be dropped at the commit point and bound again if the new daemon fails;
+//!   it keeps every accepted transport's shutdown handle, so the clients
+//!   can be disconnected before the panes are quiesced (they resume against
+//!   whichever daemon serves next, 6.10);
+//! - the upgrade request endpoint ([`super::request_path`]): a Unix socket
+//!   beside the daemon's, in the same checked private directory, mode
+//!   0600, peers of our uid only. `sessiond --upgrade` connects to it.
+//!
+//! The old side's steps are [`upgrade`]; the new side's [`take_over`].
+//! The module comment of `super::wire` gives the message order and the
+//! commit point.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write};
+use std::os::fd::AsFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+use hermitty_session_proto::ids::{PaneId, SessionId};
+use hermitty_session_proto::layout::LayoutDoc;
+use hermitty_session_proto::msg::{
+    ClientKind, ControlMsg, Message, Role, SessionInfo, SessionTarget,
+};
+use hermitty_session_transport::{
+    Endpoint, Listener, ListenerStopper, PeerInfo, PeerKind, ShutdownHandle, TransportError,
+};
+
+use super::pane::{Adopted, Adoptions, Live, Registry, UpgradeFactory};
+use super::wire::{self, Channel, Msg};
+use crate::actor::{ActorHandle, ConnServer, Ports, Services};
+use crate::msg::{
+    AccessRecord, ActorMsg, CloseReason, ConnId, ConnInfo, ConnPort, LaunchFacts, Persist,
+    ShutdownReason, StreamCmd,
+};
+use crate::{DaemonError, DaemonOptions};
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn log(m: &str) {
+    eprintln!("{}: upgrade: {m}", hermitty_brand::SESSION_BINARY_NAME);
+}
+
+/// How long the old daemon waits for the new one's hello.
+const HELLO_WAIT: Duration = Duration::from_secs(20);
+/// How long the old daemon waits for `Ready` after the last pane.
+const READY_WAIT: Duration = Duration::from_secs(60);
+/// How long the new daemon waits for each frame before `Ready`, and the
+/// old one for `Bound`.
+const STEP_WAIT: Duration = Duration::from_secs(30);
+/// How long the new daemon waits for the old one's services to stop.
+const RELEASE_WAIT: Duration = Duration::from_secs(30);
+/// How long the old daemon waits for its connections to close.
+const DISCONNECT_WAIT: Duration = Duration::from_secs(3);
+/// How long a take-over waits for the endpoint's lock.
+const BIND_WAIT: Duration = Duration::from_secs(3);
+
+// ------------------------------------------------------------ test hooks
+
+/// Failure injection for tests (debug builds only): when the file named by
+/// `<ENV_PREFIX>_TEST_UPGRADE_FAIL_FILE` holds `step`, that step fails
+/// (both daemons read it; a test empties the file to let the next attempt
+/// through).
+fn fail_point(step: &str) -> Result<(), String> {
+    if !cfg!(debug_assertions) {
+        return Ok(());
+    }
+    let var = format!("{}_TEST_UPGRADE_FAIL_FILE", hermitty_brand::ENV_PREFIX);
+    let Some(p) = std::env::var_os(var) else {
+        return Ok(());
+    };
+    match std::fs::read_to_string(p) {
+        Ok(s) if s.trim() == step => Err(format!("injected failure at {step}")),
+        _ => Ok(()),
+    }
+}
+
+/// The conformance revision the old daemon reports for its engines: this
+/// build's, or (debug builds only, tests of a revision change, spec 4.4)
+/// `<ENV_PREFIX>_TEST_UPGRADE_REV`.
+fn reported_rev() -> u32 {
+    let own = hermitty_vt_core::CONFORMANCE_REV;
+    if !cfg!(debug_assertions) {
+        return own;
+    }
+    std::env::var(format!("{}_TEST_UPGRADE_REV", hermitty_brand::ENV_PREFIX))
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(own)
+}
+
+/// Debug builds: writes this process's open descriptors (`readlink` of
+/// `/proc/self/fd/*`) to the file `<ENV_PREFIX>_TEST_UPGRADE_FDS` names
+/// (the descriptor leak test; the daemon is not dumpable, so the test
+/// cannot read them itself).
+fn report_fds() {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let var = format!("{}_TEST_UPGRADE_FDS", hermitty_brand::ENV_PREFIX);
+    let Some(p) = std::env::var_os(var) else { return };
+    let mut out = String::new();
+    if let Ok(rd) = std::fs::read_dir("/proc/self/fd") {
+        let mut v: Vec<(i32, String)> = rd
+            .filter_map(|e| {
+                let e = e.ok()?;
+                let n: i32 = e.file_name().to_str()?.parse().ok()?;
+                let t = std::fs::read_link(e.path()).ok()?;
+                Some((n, t.to_string_lossy().into_owned()))
+            })
+            .collect();
+        v.sort();
+        for (n, t) in v {
+            out.push_str(&format!("{n} {t}\n"));
+        }
+    }
+    let _ = std::fs::write(p, out);
+}
+
+// ------------------------------------------------------- layout capture
+
+/// The persistence port with every session's latest layout kept in memory
+/// (the hand-over sends them, spec 4.4).
+pub struct CapturePersist {
+    inner: Option<Arc<dyn Persist>>,
+    latest: Mutex<BTreeMap<SessionId, (LayoutDoc, Vec<LaunchFacts>)>>,
+}
+
+impl CapturePersist {
+    fn new(inner: Option<Arc<dyn Persist>>) -> Self {
+        Self {
+            inner,
+            latest: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn get(&self, s: SessionId) -> Option<(LayoutDoc, Vec<LaunchFacts>)> {
+        lock(&self.latest).get(&s).cloned()
+    }
+}
+
+impl Persist for CapturePersist {
+    fn layout_changed(&self, s: SessionId, doc: &LayoutDoc, launch: &[LaunchFacts]) {
+        lock(&self.latest).insert(s, (doc.clone(), launch.to_vec()));
+        if let Some(p) = &self.inner {
+            p.layout_changed(s, doc, launch);
+        }
+    }
+    fn access(&self, r: AccessRecord) {
+        if let Some(p) = &self.inner {
+            p.access(r);
+        }
+    }
+    fn session_ended(&self, s: SessionId) {
+        lock(&self.latest).remove(&s);
+        if let Some(p) = &self.inner {
+            p.session_ended(s);
+        }
+    }
+    fn pane_closed(&self, s: SessionId, pane: PaneId) {
+        if let Some(p) = &self.inner {
+            p.pane_closed(s, pane);
+        }
+    }
+    fn flush(&self) {
+        if let Some(p) = &self.inner {
+            p.flush();
+        }
+    }
+}
+
+// --------------------------------------------- in-process control client
+
+struct LocalPort {
+    tx: Mutex<Sender<ControlMsg>>,
+}
+
+impl ConnPort for LocalPort {
+    fn send(&self, m: Message) -> bool {
+        match m {
+            Message::Control(c) => lock(&self.tx).send(c).is_ok(),
+            _ => true,
+        }
+    }
+    fn stream(&self, _: StreamCmd) {}
+    fn close(&self) {}
+}
+
+/// An in-process control connection of this daemon's own user (a
+/// read-write admin peer, as a local `ctl` command is).
+struct ControlConn {
+    id: ConnId,
+    h: ActorHandle,
+    rx: Receiver<ControlMsg>,
+}
+
+impl ControlConn {
+    fn open(h: &ActorHandle) -> Self {
+        let (tx, rx) = channel();
+        let id = h.next_conn_id();
+        h.register(
+            id,
+            ConnInfo {
+                port: Arc::new(LocalPort { tx: Mutex::new(tx) }),
+                kind: ClientKind::Ctl,
+                features: 0,
+                conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
+                saved_state_version: hermitty_vt_core::snapshot::SAVED_STATE_VERSION,
+                peer: PeerInfo {
+                    kind: PeerKind::Local,
+                    admin: true,
+                    pid: Some(std::process::id()),
+                    uid: crate::hardening::current_euid(),
+                    bridge_addr: None,
+                    device: None,
+                    role_ceiling: Role::ReadWrite,
+                },
+            },
+        );
+        Self {
+            id,
+            h: h.clone(),
+            rx,
+        }
+    }
+
+    /// Sends `c` and waits for the first control answer.
+    fn ask(&self, c: ControlMsg, wait: Duration) -> Option<ControlMsg> {
+        while self.rx.try_recv().is_ok() {}
+        self.h.post(ActorMsg::Control(self.id, c));
+        self.rx.recv_timeout(wait).ok()
+    }
+}
+
+impl Drop for ControlConn {
+    fn drop(&mut self) {
+        self.h.post(ActorMsg::ConnClosed(self.id, CloseReason::Closed));
+    }
+}
+
+// ------------------------------------------------------------ accept loop
+
+#[derive(Default)]
+struct AcceptShared {
+    /// Refuse new connections (an upgrade is disconnecting the clients).
+    refusing: AtomicBool,
+    /// Accepted transports' shutdown handles.
+    conns: Mutex<Vec<(ConnId, ShutdownHandle, Instant)>>,
+}
+
+struct Accept {
+    stopper: ListenerStopper,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Accept {
+    fn start(
+        mut l: Listener,
+        server: Arc<dyn ConnServer>,
+        h: ActorHandle,
+        shared: Arc<AcceptShared>,
+    ) -> std::io::Result<Self> {
+        let stopper = l.stopper();
+        let thread = std::thread::Builder::new()
+            .name("sessiond-accept".into())
+            .spawn(move || {
+                loop {
+                    match l.accept() {
+                        Ok(t) => {
+                            if h.stopping() || shared.refusing.load(Ordering::Acquire) {
+                                t.shutdown();
+                                continue;
+                            }
+                            let id = h.next_conn_id();
+                            {
+                                let mut c = lock(&shared.conns);
+                                // Forget closed connections (not registered
+                                // any more, and past any handshake).
+                                let reg = h.connections();
+                                c.retain(|(i, _, at)| {
+                                    reg.get(*i).is_some() || at.elapsed() < Duration::from_secs(60)
+                                });
+                                c.push((id, t.shutdown_handle(), Instant::now()));
+                            }
+                            server.serve(id, t, h.clone());
+                        }
+                        Err(TransportError::Io(e))
+                            if e.kind() == std::io::ErrorKind::ConnectionAborted =>
+                        {
+                            return;
+                        }
+                        Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                    }
+                }
+            })?;
+        Ok(Self {
+            stopper,
+            thread: Some(thread),
+        })
+    }
+
+    /// Stops accepting and drops the listener (the socket file goes, the
+    /// endpoint's lock is released).
+    fn stop(&mut self) {
+        self.stopper.stop();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for Accept {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn disconnect_all(shared: &AcceptShared) {
+    for (_, s, _) in lock(&shared.conns).drain(..) {
+        s.shutdown();
+    }
+}
+
+/// Binds the endpoint, retrying while another daemon still holds its lock
+/// (the old daemon releasing it at the commit point).
+fn bind(e: &Endpoint, wait: Duration) -> Result<Listener, DaemonError> {
+    let until = Instant::now() + wait;
+    loop {
+        match Listener::bind(e) {
+            Ok(l) => return Ok(l),
+            Err(TransportError::Io(io))
+                if io.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(TransportError::Io(io)) if io.kind() == std::io::ErrorKind::AddrInUse => {
+                return Err(DaemonError::AlreadyRunning);
+            }
+            Err(TransportError::Unsafe(p)) => return Err(DaemonError::UnsafePath(p)),
+            Err(other) => return Err(DaemonError::Transport(other)),
+        }
+    }
+}
+
+// -------------------------------------------------------- request endpoint
+
+/// First bytes of an upgrade request.
+pub const REQUEST_MAGIC: [u8; 8] = *b"HMTYUPR\0";
+
+struct RequestServer {
+    path: PathBuf,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl RequestServer {
+    fn start(
+        path: PathBuf,
+        serve: Arc<dyn Fn() -> Result<String, String> + Send + Sync>,
+    ) -> std::io::Result<Self> {
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+        // Only the endpoint's lock holder gets here, so a leftover socket
+        // is a crashed daemon's: removed (and only a socket).
+        if let Ok(m) = std::fs::symlink_metadata(&path) {
+            if !m.file_type().is_socket() {
+                return Err(std::io::Error::other(format!(
+                    "{} exists and is not a socket",
+                    path.display()
+                )));
+            }
+            std::fs::remove_file(&path)?;
+        }
+        let l = UnixListener::bind(&path)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let s = Arc::clone(&stop);
+        let me = rustix::process::geteuid().as_raw();
+        let thread = std::thread::Builder::new()
+            .name("sessiond-upgrade".into())
+            .spawn(move || {
+                for c in l.incoming() {
+                    if s.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let Ok(mut c) = c else { continue };
+                    // Our uid only (the directory is private as well).
+                    let ok = hermitty_pty::handover::peer_cred(&c).is_ok_and(|p| p.uid == me);
+                    if !ok {
+                        continue;
+                    }
+                    let _ = c.set_read_timeout(Some(Duration::from_secs(5)));
+                    let mut req = [0u8; 12];
+                    if c.read_exact(&mut req).is_err()
+                        || req[..8] != REQUEST_MAGIC
+                        || u32::from_le_bytes([req[8], req[9], req[10], req[11]]) != wire::VERSION
+                    {
+                        let _ = reply(&mut c, Err("not an upgrade request of this version".into()));
+                        continue;
+                    }
+                    let _ = reply(&mut c, serve());
+                }
+            })?;
+        Ok(Self {
+            path,
+            stop,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for RequestServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        // Wakes the accept.
+        let _ = UnixStream::connect(&self.path);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn reply(c: &mut UnixStream, r: Result<String, String>) -> std::io::Result<()> {
+    let (status, text) = match r {
+        Ok(t) => (0u8, t),
+        Err(t) => (1u8, t),
+    };
+    let mut b = vec![status];
+    b.extend_from_slice(&text.as_bytes()[..text.len().min(wire::MAX_TEXT)]);
+    c.write_all(&b)
+}
+
+/// The client side of an upgrade request: `Ok` with the daemon's answer
+/// once the new daemon holds the endpoint, `Err` with why not (the old
+/// daemon still serves).
+pub fn request(path: &Path, wait: Duration) -> Result<String, String> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let me = rustix::process::geteuid().as_raw();
+    let m = std::fs::symlink_metadata(path)
+        .map_err(|e| format!("no running daemon accepts upgrades ({}: {e})", path.display()))?;
+    if !m.file_type().is_socket() || m.uid() != me {
+        return Err(format!("{}: not our daemon's socket", path.display()));
+    }
+    let mut c = UnixStream::connect(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    match hermitty_pty::handover::peer_cred(&c) {
+        Ok(p) if p.uid == me => {}
+        _ => return Err("the upgrade endpoint is not our daemon's".into()),
+    }
+    let mut req = REQUEST_MAGIC.to_vec();
+    req.extend_from_slice(&wire::VERSION.to_le_bytes());
+    c.write_all(&req).map_err(|e| e.to_string())?;
+    c.set_read_timeout(Some(wait)).map_err(|e| e.to_string())?;
+    let mut b = Vec::new();
+    c.take(1 + wire::MAX_TEXT as u64)
+        .read_to_end(&mut b)
+        .map_err(|e| format!("no answer from the daemon: {e}"))?;
+    let Some((&status, text)) = b.split_first() else {
+        return Err("the daemon closed the request without an answer".into());
+    };
+    let text = String::from_utf8_lossy(text).into_owned();
+    if status == 0 { Ok(text) } else { Err(text) }
+}
+
+// ------------------------------------------------------------- the daemon
+
+/// What a running upgradable daemon holds besides the actor.
+struct Ctx {
+    o: DaemonOptions,
+    binary: Option<PathBuf>,
+    handle: ActorHandle,
+    registry: Arc<Registry>,
+    capture: Arc<CapturePersist>,
+    server: Arc<dyn ConnServer>,
+    accept_shared: Arc<AcceptShared>,
+    accept: Mutex<Option<Accept>>,
+    services: Arc<Services>,
+    /// One upgrade at a time.
+    busy: Mutex<()>,
+    /// After a successful hand-over: the channel on which the main thread
+    /// says `Released` once the services stopped.
+    released: Mutex<Option<Channel>>,
+}
+
+/// Run once the actor runs, before the endpoint is served (the take-over's
+/// import).
+type AfterStart = Box<dyn FnOnce(&ActorHandle) + Send>;
+
+/// How a daemon starts: fresh, or taking over.
+struct Start {
+    listener: Listener,
+    epoch: u64,
+    adopted: Adoptions,
+    dormant: Vec<crate::persist::DormantSession>,
+    takeover: bool,
+}
+
+/// The upgradable daemon's start-up (as `actor::run_daemon`, 4.2) and life.
+pub fn run(o: DaemonOptions, channel: Option<UnixStream>) -> Result<(), DaemonError> {
+    crate::hardening::check_not_root()?;
+    for s in crate::hardening::harden_process() {
+        if let Err(e) = s.result {
+            eprintln!(
+                "{}: hardening step {} failed: {e}",
+                hermitty_brand::SESSION_BINARY_NAME,
+                s.what
+            );
+        }
+    }
+    let binary = super::binary::own_executable();
+    let mut sources = hermitty_config::Sources::platform_default(o.config.clone());
+    sources.overrides = Vec::new();
+    match channel {
+        None => {
+            let listener = bind(&o.endpoint, Duration::ZERO)?;
+            // ---- everything below is after the bind ----
+            crate::hardening::check_daemon_dirs(&o.dirs.state)?;
+            let startup = hermitty_core::Startup::load_from(sources.clone(), None);
+            for d in &startup.diagnostics {
+                eprintln!("{}: config: {d}", hermitty_brand::SESSION_BINARY_NAME);
+            }
+            let start = Start {
+                listener,
+                epoch: crate::actor::random_epoch(),
+                adopted: Adoptions::default(),
+                dormant: Vec::new(),
+                takeover: false,
+            };
+            serve(o, binary, sources, startup, start, None)
+        }
+        Some(c) => take_over(o, binary, sources, Channel::new(c)),
+    }
+}
+
+fn serve(
+    o: DaemonOptions,
+    binary: Option<PathBuf>,
+    sources: hermitty_config::Sources,
+    startup: hermitty_core::Startup,
+    start: Start,
+    after_start: Option<AfterStart>,
+) -> Result<(), DaemonError> {
+    let key_store: Arc<dyn hermitty_crypto::KeyStore> =
+        Arc::new(crate::actor::open_key_store(&o.dirs.state));
+    let mut cfg = crate::actor::actor_config(&startup.config, &o, start.epoch);
+    cfg.info.key_id =
+        crate::relay::cached_key_id(&o.dirs.state.join(crate::persist::SESSIOND_DIR));
+    if start.takeover && cfg.resurrect == hermitty_config::remote::Resurrect::Never {
+        // The handed sessions come back through an explicit resurrection
+        // (spec 4.4); with "never" nothing else is dormant to revive.
+        cfg.resurrect = hermitty_config::remote::Resurrect::Ask;
+    }
+    let late = Arc::new(OnceLock::new());
+    let (mut ports, services): (Ports, Services) = crate::actor::daemon_ports(
+        &o.dirs,
+        &startup.config,
+        &cfg,
+        Some(key_store),
+        &late,
+        &crate::actor::PortOptions::default(),
+    )?;
+    let handed: BTreeSet<SessionId> = start
+        .dormant
+        .iter()
+        .map(crate::persist::DormantSession::id)
+        .collect();
+    ports.dormant.retain(|d| !handed.contains(&d.id()));
+    ports.dormant.extend(start.dormant);
+    let capture = Arc::new(CapturePersist::new(ports.persist.take()));
+    ports.persist = Some(Arc::clone(&capture) as Arc<dyn Persist>);
+    let server: Arc<dyn ConnServer> = Arc::new(crate::actor::conn_server(
+        &cfg,
+        &startup.config,
+        ports.plugins.clone(),
+    ));
+    let watcher = crate::actor::watch_config(
+        sources,
+        startup.config.clone(),
+        ports.events.clone(),
+        ports.relay.clone(),
+        &late,
+    );
+    let registry = Arc::new(Registry::default());
+    let factory = Box::new(UpgradeFactory::new(
+        startup,
+        Arc::clone(&registry),
+        Arc::clone(&start.adopted),
+    ));
+    let running = crate::actor::start(cfg, ports, factory, None, Arc::clone(&server))
+        .map_err(|e| DaemonError::Failed(e.to_string()))?;
+    let handle = running.handle.clone();
+    let _ = late.set(handle.clone());
+    if let Some(f) = after_start {
+        f(&handle);
+    }
+    // Panes the actor did not claim (their session did not come back).
+    for (k, a) in lock(&start.adopted).drain() {
+        log(&format!(
+            "session {} pane {}: not restored; its program is ended",
+            k.0.0, k.1.0
+        ));
+        a.terminate();
+    }
+    // Before any client connects: what this daemon holds by itself.
+    report_fds();
+    let accept_shared = Arc::new(AcceptShared::default());
+    let accept = Accept::start(
+        start.listener,
+        Arc::clone(&server),
+        handle.clone(),
+        Arc::clone(&accept_shared),
+    )
+    .map_err(|e| DaemonError::Failed(e.to_string()))?;
+    let signals = stop_on_signals(handle.clone());
+    let services = Arc::new(services);
+    let ctx = Arc::new(Ctx {
+        binary,
+        handle: handle.clone(),
+        registry,
+        capture,
+        server,
+        accept_shared,
+        accept: Mutex::new(Some(accept)),
+        services: Arc::clone(&services),
+        busy: Mutex::new(()),
+        released: Mutex::new(None),
+        o,
+    });
+    let request = {
+        let c = Arc::clone(&ctx);
+        let serve: Arc<dyn Fn() -> Result<String, String> + Send + Sync> =
+            Arc::new(move || upgrade(&c));
+        match RequestServer::start(super::request_path(&ctx.o.endpoint), serve) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                log(&format!("live upgrades are off: {e}"));
+                None
+            }
+        }
+    };
+    let reason = running.wait();
+    drop(request);
+    if reason != ShutdownReason::Upgrade {
+        // `bye` on a clean stop (15.4).
+        services.stop_relay(true);
+    }
+    drop(watcher);
+    if let Some(s) = signals {
+        s.close();
+    }
+    if let Some(mut a) = lock(&ctx.accept).take() {
+        a.stop();
+    }
+    services.shutdown();
+    if let Some(ch) = lock(&ctx.released).take() {
+        // The new daemon may start its own services now.
+        let _ = ch.send(&Msg::Released, &[]);
+    }
+    Ok(())
+}
+
+/// `SIGTERM`, `SIGHUP` and `SIGINT` stop the daemon (as
+/// `actor::run_daemon`'s, which is private there).
+fn stop_on_signals(h: ActorHandle) -> Option<signal_hook::iterator::Handle> {
+    use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGTERM};
+    let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT]).ok()?;
+    let handle = signals.handle();
+    std::thread::Builder::new()
+        .name("sessiond-signals".into())
+        .spawn(move || {
+            let mut stopping = false;
+            for sig in signals.forever() {
+                if stopping {
+                    let _ = signal_hook::low_level::emulate_default_handler(sig);
+                }
+                stopping = true;
+                h.post(ActorMsg::Shutdown(ShutdownReason::Signal));
+            }
+        })
+        .ok()?;
+    Some(handle)
+}
+
+// ------------------------------------------------------------- old side
+
+/// The panes of one hand-over, quiesced.
+struct Quiesced(Vec<(PaneId, Arc<Live>, super::pane::Quiet)>);
+
+impl Quiesced {
+    fn resume(&self) {
+        for (_, l, _) in &self.0 {
+            l.resume();
+        }
+    }
+}
+
+/// The old daemon's side of a live upgrade (spec 4.4), on the request
+/// thread. `Ok` once the new daemon holds the endpoint; on any failure the
+/// old daemon serves on, every pane reading again.
+fn upgrade(ctx: &Arc<Ctx>) -> Result<String, String> {
+    let Ok(_one) = ctx.busy.try_lock() else {
+        return Err("an upgrade is already in progress".into());
+    };
+    if ctx.handle.stopping() {
+        return Err("the daemon is stopping".into());
+    }
+    if ctx.o.foreground && std::env::var_os("INVOCATION_ID").is_some() {
+        return Err("the daemon runs as a systemd service, which would stop it and every \
+                    session when the old process exits: restart the service instead"
+            .into());
+    }
+    let binary = ctx
+        .binary
+        .clone()
+        .ok_or("the daemon's own executable is unknown")?;
+    fail_point("spawn")?;
+    let me = rustix::process::geteuid().as_raw();
+    let file = super::binary::verify(&binary, me)?;
+    let (ours, theirs) = UnixStream::pair().map_err(|e| e.to_string())?;
+    let mut cmd = std::process::Command::new(format!(
+        "/proc/self/fd/{}",
+        std::os::fd::AsRawFd::as_raw_fd(&file)
+    ));
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.arg0(&binary);
+    }
+    cmd.args(["daemon", "--detach", "--take-over"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .current_dir("/");
+    let theirs: std::os::fd::OwnedFd = theirs.into();
+    let mut child = hermitty_pty::handover::spawn_with_channel(&mut cmd, &theirs)
+        .map_err(|e| format!("cannot start {}: {e}", binary.display()))?;
+    drop(theirs);
+    drop(file);
+    let pid = child.id();
+    let ch = Channel::new(ours);
+    let r = hand_over(ctx, &ch, pid);
+    // The new daemon is our child until we exit: reap it whatever happens.
+    let reap = move || {
+        let _ = child.wait();
+    };
+    match r {
+        Ok(()) => {
+            let _ = std::thread::Builder::new()
+                .name("sessiond-reap".into())
+                .spawn(reap);
+            Ok(format!("the session daemon was handed over to process {pid}"))
+        }
+        Err(e) => {
+            log(&format!("failed, this daemon serves on: {e}"));
+            let _ = ch.send(&Msg::Failed(clip(&e)), &[]);
+            drop(ch);
+            // It exits on its own once the channel closes; it holds no pane
+            // it could end (an unclaimed PTY is released, never signalled).
+            let _ = std::thread::Builder::new()
+                .name("sessiond-reap".into())
+                .spawn(reap);
+            Err(e)
+        }
+    }
+}
+
+fn clip(s: &str) -> String {
+    let mut s = s.to_owned();
+    s.truncate(wire::MAX_TEXT);
+    while !s.is_char_boundary(s.len()) {
+        s.pop();
+    }
+    s
+}
+
+/// The hello must come from the child this daemon started, in this
+/// version.
+pub fn check_hello(m: &Msg, child: u32) -> Result<(), String> {
+    match m {
+        Msg::Hello(h) if h.version != wire::VERSION => Err(format!(
+            "the new daemon speaks hand-over version {}, this one {}",
+            h.version,
+            wire::VERSION
+        )),
+        Msg::Hello(h) if h.pid != child => Err("the hand-over peer is not the started daemon".into()),
+        Msg::Hello(_) => Ok(()),
+        Msg::Failed(e) => Err(format!("the new daemon refused: {e}")),
+        _ => Err("the new daemon did not say hello".into()),
+    }
+}
+
+fn hand_over(ctx: &Arc<Ctx>, ch: &Channel, child: u32) -> Result<(), String> {
+    let h = &ctx.handle;
+    ch.set_deadline(Some(HELLO_WAIT)).map_err(|e| e.to_string())?;
+    let (hello, _) = ch.recv().map_err(|e| e.to_string())?;
+    check_hello(&hello, child)?;
+    if let Msg::Hello(x) = &hello {
+        log(&format!(
+            "process {child} ({} {}) takes over",
+            hermitty_brand::SESSION_BINARY_NAME,
+            x.app_version
+        ));
+    }
+
+    // The sessions (from the actor) and their layouts (captured).
+    let infos = {
+        let c = ControlConn::open(h);
+        match c.ask(ControlMsg::ListSessions { dormant: false }, STEP_WAIT) {
+            Some(ControlMsg::SessionList { sessions }) => sessions,
+            _ => return Err("the actor did not list its sessions".into()),
+        }
+    };
+    let (sessions, tmux, panes) = collect(ctx, &infos)?;
+
+    // Clients go first (they resume against whichever daemon serves next),
+    // so no input arrives once the panes are quiet.
+    ctx.accept_shared.refusing.store(true, Ordering::Release);
+    let result = (|| {
+        disconnect_all(&ctx.accept_shared);
+        let until = Instant::now() + DISCONNECT_WAIT;
+        while !h.connections().is_empty() {
+            if Instant::now() >= until {
+                return Err("clients did not disconnect".to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let quiet = quiesce(ctx, &panes)?;
+        let r = send_all(ctx, ch, sessions, tmux, &panes, &quiet).and_then(|()| commit(ctx, ch));
+        match r {
+            Ok(()) => {
+                for (_, l, _) in &quiet.0 {
+                    l.handed();
+                }
+                Ok(())
+            }
+            Err(e) => {
+                quiet.resume();
+                Err(e)
+            }
+        }
+    })();
+    match result {
+        Ok(()) => {
+            // No `bye` and no gap: the new daemon heartbeats next (15.4).
+            ctx.services.stop_relay(false);
+            ch.set_deadline(None).ok();
+            *lock(&ctx.released) = Some(Channel::new(
+                ch.socket().try_clone().map_err(|e| e.to_string())?,
+            ));
+            h.post(ActorMsg::Shutdown(ShutdownReason::Upgrade));
+            Ok(())
+        }
+        Err(e) => {
+            ctx.accept_shared.refusing.store(false, Ordering::Release);
+            Err(e)
+        }
+    }
+}
+
+type PaneList = Vec<(SessionId, PaneId)>;
+
+/// Layout files, tmux names and panes of one hand-over.
+type Collected = (Vec<Vec<u8>>, Vec<String>, PaneList);
+
+fn collect(ctx: &Ctx, infos: &[SessionInfo]) -> Result<Collected, String> {
+    let now = crate::actor::now_ms();
+    let mut sessions = Vec::new();
+    let mut tmux = Vec::new();
+    let mut panes = Vec::new();
+    for i in infos {
+        if i.tmux {
+            // Re-adopted by name; tmux keeps it (11.1).
+            tmux.push(i.name.clone());
+            continue;
+        }
+        let Some((doc, launch)) = ctx.capture.get(i.id) else {
+            return Err(format!("session {} has no layout to hand over", i.id.0));
+        };
+        for f in &doc.panes {
+            panes.push((i.id, f.pane));
+        }
+        let saved = crate::persist::SavedSession::new(now, i.created_ms, doc, &launch);
+        sessions.push(saved.encode());
+    }
+    if panes.len() > wire::MAX_PANES as usize || sessions.len() > wire::MAX_SESSIONS {
+        return Err("too many panes or sessions for one hand-over".into());
+    }
+    Ok((sessions, tmux, panes))
+}
+
+fn quiesce(ctx: &Ctx, panes: &PaneList) -> Result<Quiesced, String> {
+    let mut q = Quiesced(Vec::new());
+    for &(_, p) in panes {
+        let Some(l) = ctx.registry.get(p) else { continue };
+        match l.quiesce() {
+            Ok(quiet) => q.0.push((p, l, quiet)),
+            Err(e) => {
+                l.resume();
+                q.resume();
+                return Err(e);
+            }
+        }
+    }
+    if let Err(e) = fail_point("quiesce") {
+        q.resume();
+        return Err(e);
+    }
+    Ok(q)
+}
+
+fn send_all(
+    ctx: &Ctx,
+    ch: &Channel,
+    sessions: Vec<Vec<u8>>,
+    tmux: Vec<String>,
+    panes: &PaneList,
+    quiet: &Quiesced,
+) -> Result<(), String> {
+    let h = &ctx.handle;
+    let rev = reported_rev();
+    let n = u32::try_from(panes.len()).map_err(|_| "too many panes")?;
+    ch.set_deadline(Some(STEP_WAIT)).map_err(|e| e.to_string())?;
+    ch.send(
+        &Msg::Manifest(wire::Manifest {
+            epoch: h.info().epoch,
+            conformance_rev: rev,
+            sessions: sessions
+                .into_iter()
+                .map(|saved| wire::SessionMsg { saved })
+                .collect(),
+            tmux,
+            panes: n,
+        }),
+        &[],
+    )
+    .map_err(|e| e.to_string())?;
+    for &(sid, p) in panes {
+        let handle = h.panes().get(p);
+        let q = quiet.0.iter().find(|(id, _, _)| *id == p);
+        let (state, params, seq) = match &handle {
+            Some(ph) => ph.snapshot(&hermitty_vt_core::snapshot::SaveOptions { history_rows: None }),
+            None => return Err(format!("pane {} is not in the pane table", p.0)),
+        };
+        let mut state = state;
+        state.conformance_rev = if rev == hermitty_vt_core::CONFORMANCE_REV {
+            state.conformance_rev
+        } else {
+            rev
+        };
+        let snap = hermitty_session_proto::snapshot::encode(
+            &state,
+            &params,
+            &hermitty_session_proto::snapshot::EncodeOptions {
+                history_rows: None,
+                inline_images: true,
+                seq,
+                input_ack: 0,
+            },
+        )
+        .map_err(|e| format!("pane {}: {e}", p.0))?;
+        let launch = handle
+            .as_ref()
+            .map(|ph| ph.pane().launch().clone())
+            .unwrap_or_default();
+        let size = match q {
+            Some((_, l, _)) => l.size(),
+            None => {
+                let (c, r) = handle.as_ref().map_or((80, 24), |ph| ph.size());
+                hermitty_pty::WinSize {
+                    cols: c,
+                    rows: r,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                }
+            }
+        };
+        let (live, pid, exited, pending) = match q {
+            Some((_, l, quiet)) => (
+                quiet.fds.is_some(),
+                if quiet.fds.is_some() { l.pid() } else { 0 },
+                quiet
+                    .fds
+                    .is_none()
+                    .then(|| quiet.exit.map_or((None, None), |s| (s.code, s.signal))),
+                quiet.pending.clone(),
+            ),
+            // A pane without a program (a failed start): its screen.
+            None => (false, 0, Some((None, None)), Vec::new()),
+        };
+        let msg = Msg::Pane(wire::PaneMsg {
+            session: sid.0,
+            pane: p.0,
+            size: [
+                size.cols.max(1),
+                size.rows.max(1),
+                size.pixel_width,
+                size.pixel_height,
+            ],
+            launch: wire::LaunchMsg {
+                profile: launch.profile.clone(),
+                integrated: launch.integrated,
+                integration_error: launch.integration_error.clone(),
+                warning: launch.warning.clone(),
+                program: launch.program.clone(),
+                jobs_token: launch.jobs_token.as_ref().map(|t| t.as_str().to_owned()),
+            },
+            pid,
+            live,
+            exited,
+            pending_input: pending,
+            snapshot: snap.bytes,
+        });
+        let fds: Vec<std::os::fd::BorrowedFd<'_>> = match q.and_then(|(_, _, quiet)| quiet.fds.as_ref()) {
+            Some(f) => vec![f.master.as_fd(), f.pidfd.as_fd()],
+            None => Vec::new(),
+        };
+        ch.send(&msg, &fds).map_err(|e| e.to_string())?;
+    }
+    ch.send(&Msg::End, &[]).map_err(|e| e.to_string())?;
+    ch.set_deadline(Some(READY_WAIT)).map_err(|e| e.to_string())?;
+    match ch.recv().map_err(|e| e.to_string())?.0 {
+        Msg::Ready => Ok(()),
+        Msg::Failed(e) => Err(format!("the new daemon failed: {e}")),
+        _ => Err("the new daemon broke the hand-over order".into()),
+    }
+}
+
+/// The commit point: the old daemon stops listening (the new one binds);
+/// if the new one cannot, this one binds again and serves on.
+fn commit(ctx: &Ctx, ch: &Channel) -> Result<(), String> {
+    let start_lock = start_lock(&ctx.o.endpoint)?;
+    if let Some(mut a) = lock(&ctx.accept).take() {
+        a.stop();
+    }
+    let rebind = |why: String| -> Result<(), String> {
+        match bind(&ctx.o.endpoint, BIND_WAIT) {
+            Ok(l) => match Accept::start(
+                l,
+                Arc::clone(&ctx.server),
+                ctx.handle.clone(),
+                Arc::clone(&ctx.accept_shared),
+            ) {
+                Ok(a) => {
+                    *lock(&ctx.accept) = Some(a);
+                    Err(why)
+                }
+                Err(e) => Err(format!("{why}; and listening again failed: {e}")),
+            },
+            Err(e) => Err(format!("{why}; and binding the endpoint again failed: {e}")),
+        }
+    };
+    if let Err(e) = ch.send(&Msg::Commit, &[start_lock.as_fd()]) {
+        return rebind(e.to_string());
+    }
+    ch.set_deadline(Some(STEP_WAIT)).map_err(|e| e.to_string())?;
+    let r = match ch.recv() {
+        Ok((Msg::Bound, _)) => Ok(()),
+        Ok((Msg::Failed(e), _)) => Err(format!("the new daemon could not take the endpoint: {e}")),
+        Ok(_) => Err("the new daemon broke the hand-over order".into()),
+        Err(e) => Err(e.to_string()),
+    };
+    drop(start_lock);
+    match r {
+        Ok(()) => Ok(()),
+        Err(why) => rebind(why),
+    }
+}
+
+/// The endpoint's start lock (spec 4.2 item 1), held across the commit so
+/// a client that finds no socket waits instead of starting a third daemon.
+fn start_lock(e: &Endpoint) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = e.path.with_extension("start.lock");
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let until = Instant::now() + BIND_WAIT;
+    loop {
+        match rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(f),
+            Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    }
+}
+
+// ------------------------------------------------------------- new side
+
+/// The pid of the process holding the endpoint's lock (`flock`, from
+/// `/proc/locks`); `None` when it cannot be told.
+pub(super) fn lock_holder(e: &Endpoint) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(e.path.with_extension("lock")).ok()?;
+    let locks = std::fs::read_to_string("/proc/locks").ok()?;
+    for l in locks.lines() {
+        // "1: FLOCK  ADVISORY  WRITE 1234 00:1a:5678 0 EOF"
+        let f: Vec<&str> = l.split_whitespace().collect();
+        if f.len() < 6 || f[1] != "FLOCK" {
+            continue;
+        }
+        let ino = f[5].rsplit(':').next()?.parse::<u64>().ok()?;
+        if ino == m.ino() {
+            return f[4].parse().ok();
+        }
+    }
+    None
+}
+
+/// Who may hand over to this process: the hand-over channel was made by
+/// our parent (`SO_PEERCRED` of a socketpair names its creator), of our
+/// uid, and our parent holds the endpoint's lock (it is the running
+/// daemon of this endpoint). Anything else is refused before a byte is
+/// read.
+fn check_peer(o: &DaemonOptions, ch: &Channel) -> Result<(), String> {
+    let parent = rustix::process::getppid()
+        .map(|p| p.as_raw_nonzero().get().unsigned_abs())
+        .ok_or("no parent process")?;
+    let me = rustix::process::geteuid().as_raw();
+    let peer = hermitty_pty::handover::peer_cred(ch.socket()).map_err(|e| e.to_string())?;
+    if peer.uid != me || peer.pid != parent {
+        return Err("the hand-over channel is not our parent's".into());
+    }
+    match lock_holder(&o.endpoint) {
+        Some(p) if p == parent => Ok(()),
+        Some(_) => Err("our parent is not the daemon of this endpoint".into()),
+        None => Err("no daemon holds this endpoint".into()),
+    }
+}
+
+fn take_over(
+    o: DaemonOptions,
+    binary: Option<PathBuf>,
+    sources: hermitty_config::Sources,
+    ch: Channel,
+) -> Result<(), DaemonError> {
+    let refuse = |m: String| DaemonError::Failed(format!("take-over refused: {m}"));
+    check_peer(&o, &ch).map_err(refuse)?;
+    crate::hardening::check_daemon_dirs(&o.dirs.state)?;
+    let startup = hermitty_core::Startup::load_from(sources.clone(), None);
+    let fail = |ch: &Channel, m: String| {
+        let _ = ch.send(&Msg::Failed(clip(&m)), &[]);
+        DaemonError::Failed(format!("take-over failed: {m}"))
+    };
+    fail_point("hello").map_err(|e| fail(&ch, e))?;
+    ch.set_deadline(Some(STEP_WAIT)).map_err(|e| fail(&ch, e.to_string()))?;
+    ch.send(
+        &Msg::Hello(wire::Hello {
+            magic: wire::MAGIC,
+            version: wire::VERSION,
+            pid: std::process::id(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
+            saved_state_version: hermitty_vt_core::snapshot::SAVED_STATE_VERSION,
+        }),
+        &[],
+    )
+    .map_err(|e| DaemonError::Failed(e.to_string()))?;
+    let received = receive(&ch, &startup).map_err(|e| fail(&ch, e))?;
+    let Received {
+        epoch,
+        dormant,
+        tmux,
+        adopted,
+        display,
+    } = received;
+    if display > 0 {
+        log(&format!(
+            "{display} pane(s) came from another engine revision: restored in display mode, \
+             parsing resumed"
+        ));
+    }
+    if let Err(e) = fail_point("ready") {
+        // `adopted` drops here: released, never signalled.
+        return Err(fail(&ch, e));
+    }
+    ch.send(&Msg::Ready, &[]).map_err(|e| DaemonError::Failed(e.to_string()))?;
+    // The commit (with the start lock), or the old daemon gave up.
+    ch.set_deadline(Some(READY_WAIT)).ok();
+    let start_lock = match ch.recv() {
+        Ok((Msg::Commit, mut fds)) => fds.pop(),
+        Ok((Msg::Failed(e), _)) => {
+            return Err(DaemonError::Failed(format!("the running daemon stopped the hand-over: {e}")));
+        }
+        Ok(_) => return Err(fail(&ch, "out of order".into())),
+        Err(e) => return Err(DaemonError::Failed(format!("hand-over: {e}"))),
+    };
+    if let Err(e) = fail_point("commit") {
+        // A crash right after the commit: the old daemon binds again.
+        return Err(DaemonError::Failed(e));
+    }
+    let listener = match fail_point("bind").map_err(DaemonError::Failed).and_then(|()| bind(&o.endpoint, BIND_WAIT)) {
+        Ok(l) => l,
+        Err(e) => return Err(fail(&ch, e.to_string())),
+    };
+    ch.send(&Msg::Bound, &[]).map_err(|e| DaemonError::Failed(e.to_string()))?;
+    // ---- from here this daemon owns the endpoint and the panes ----
+    ch.set_deadline(Some(RELEASE_WAIT)).ok();
+    match ch.recv() {
+        Ok((Msg::Released, _)) => {}
+        Ok(_) => log("the old daemon broke the hand-over order after the commit; going on"),
+        // Gone (exited): its services are stopped too.
+        Err(wire::WireError::Io(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {}
+        Err(e) => log(&format!("no word from the old daemon ({e}); going on")),
+    }
+    drop(ch);
+    let ids: Vec<SessionId> = dormant
+        .iter()
+        .map(crate::persist::DormantSession::id)
+        .collect();
+    let start = Start {
+        listener,
+        epoch,
+        adopted,
+        dormant,
+        takeover: true,
+    };
+    let after: AfterStart = Box::new(move |h: &ActorHandle| {
+        import(h, &ids, &tmux);
+        drop(start_lock);
+    });
+    serve(o, binary, sources, startup, start, Some(after))
+}
+
+/// Brings the handed sessions back through the actor (their saved layout,
+/// with the taken-over panes the factory hands out by id) and re-adopts
+/// the tmux sessions.
+fn import(h: &ActorHandle, ids: &[SessionId], tmux: &[String]) {
+    let c = ControlConn::open(h);
+    for &id in ids {
+        match c.ask(
+            ControlMsg::Resurrect {
+                target: SessionTarget::Id(id),
+            },
+            STEP_WAIT,
+        ) {
+            Some(ControlMsg::Created { .. }) => {}
+            other => log(&format!("session {}: not restored: {other:?}", id.0)),
+        }
+    }
+    for t in tmux {
+        // Answered once tmux attached (or with why not); not waited for
+        // long: tmux keeps the session either way.
+        let _ = c.ask(
+            ControlMsg::TmuxAdopt {
+                target: Some(t.clone()),
+            },
+            Duration::from_secs(2),
+        );
+    }
+}
+
+struct Received {
+    epoch: u64,
+    dormant: Vec<crate::persist::DormantSession>,
+    tmux: Vec<String>,
+    adopted: Adoptions,
+    display: usize,
+}
+
+fn receive(ch: &Channel, startup: &hermitty_core::Startup) -> Result<Received, String> {
+    let manifest = match ch.recv().map_err(|e| e.to_string())? {
+        (Msg::Manifest(m), _) => m,
+        (Msg::Failed(e), _) => return Err(format!("the running daemon stopped: {e}")),
+        _ => return Err("out of order: no manifest".into()),
+    };
+    fail_point("manifest")?;
+    let mut dormant = Vec::new();
+    let mut handed: BTreeSet<SessionId> = BTreeSet::new();
+    for s in &manifest.sessions {
+        let saved = crate::persist::SavedSession::decode(&s.saved, None)
+            .map_err(|e| format!("a handed session: {e}"))?;
+        handed.insert(saved.doc.session);
+        dormant.push(crate::persist::DormantSession {
+            saved,
+            scrollback: Vec::new(),
+        });
+    }
+    let adopted = Adoptions::default();
+    let mut display = 0;
+    let limits = hermitty_session_proto::Limits {
+        snapshot_bytes: wire::MAX_FRAME,
+        ..hermitty_session_proto::Limits::default()
+    };
+    for _ in 0..manifest.panes {
+        let (m, mut fds) = ch.recv().map_err(|e| e.to_string())?;
+        let Msg::Pane(mut p) = m else {
+            return Err("out of order: a pane was expected".into());
+        };
+        let sid = SessionId(p.session);
+        if !handed.contains(&sid) {
+            return Err("a pane of a session that was not handed over".into());
+        }
+        fail_point("pane")?;
+        let snap = hermitty_session_proto::snapshot::decode(&p.snapshot, &limits)
+            .map_err(|e| format!("pane {}: {e}", p.pane))?;
+        if !snap.blobs.is_empty() {
+            return Err(format!("pane {}: the snapshot refers to blobs", p.pane));
+        }
+        let config = super::pane::restore_config(
+            startup,
+            p.launch.profile.as_deref(),
+            (p.size[0], p.size[1]),
+            &snap.params,
+        );
+        let (terminal, via_display) = super::pane::restore_engine(&snap.state, config)
+            .map_err(|e| format!("pane {}: {e}", p.pane))?;
+        display += usize::from(via_display);
+        let pty = if p.live {
+            let pidfd = fds.pop().ok_or("no pidfd")?;
+            let master = fds.pop().ok_or("no master")?;
+            Some(
+                super::pane::adopt_pty(hermitty_pty::handover::PtyHandover {
+                    master,
+                    pidfd,
+                    pid: p.pid,
+                })
+                .map_err(|e| format!("pane {}: {e}", p.pane))?,
+            )
+        } else {
+            None
+        };
+        let launch = hermitty_core::PaneLaunch {
+            profile: p.launch.profile.take(),
+            integrated: p.launch.integrated,
+            integration_error: p.launch.integration_error.take(),
+            warning: p.launch.warning.take(),
+            program: std::mem::take(&mut p.launch.program),
+            jobs_token: p
+                .launch
+                .jobs_token
+                .as_deref()
+                .and_then(hermitty_core::jobs::JobsToken::from_text),
+        };
+        let a = Adopted {
+            pty,
+            terminal,
+            launch,
+            pending: std::mem::take(&mut p.pending_input),
+            exit: p.exited.map(|(code, signal)| hermitty_pty::ExitStatus { code, signal }),
+            size: hermitty_pty::WinSize {
+                cols: p.size[0],
+                rows: p.size[1],
+                pixel_width: p.size[2],
+                pixel_height: p.size[3],
+            },
+        };
+        lock(&adopted).insert((sid, PaneId(p.pane)), a);
+    }
+    match ch.recv().map_err(|e| e.to_string())?.0 {
+        Msg::End => {}
+        _ => return Err("out of order: no end".into()),
+    }
+    Ok(Received {
+        epoch: manifest.epoch,
+        dormant,
+        tmux: manifest.tmux,
+        adopted,
+        display,
+    })
+}

@@ -1,3 +1,145 @@
 //! Linux live upgrade (spec 4.4): descriptor and pidfd hand-over to a new daemon.
 //!
-//! Owner: WP-UPGRADE (spec 26.3). WP-0 skeleton: empty.
+//! Owner: WP-UPGRADE (spec 26.3).
+//!
+//! `sessiond --upgrade` asks the running daemon, over its upgrade request
+//! endpoint ([`request_path`]), to hand over. The running ("old") daemon
+//! starts its own executable again ([`binary`]: never a path from the
+//! request; checked, then run from the opened descriptor) as `daemon
+//! --detach --take-over`, with one end of a fresh socketpair as the new
+//! process's descriptor 3 and nothing else inherited. Over that private
+//! channel ([`wire`]):
+//!
+//! 1. the new daemon checks that the channel is its parent's and that its
+//!    parent holds the endpoint's lock, then says hello (pid, versions);
+//! 2. the old daemon disconnects its clients (they resume, 6.10), quiesces
+//!    every pane (`pane::Live::quiesce`: nothing more is read from any
+//!    PTY), and sends the manifest (daemon epoch, every session's layout
+//!    file, adopted tmux sessions by name) and per pane its full saved
+//!    state, its unwritten input, how it was started, and its PTY master
+//!    and pidfd (`SCM_RIGHTS`);
+//! 3. the new daemon restores every engine (same conformance revision:
+//!    exact; another: display mode, then `Terminal::resume_parsing`) and
+//!    adopts every PTY (`hermitty_pty::handover::adopt`), then says ready;
+//! 4. commit: the old daemon stops listening and passes the endpoint's
+//!    start lock; the new one binds the endpoint and says bound;
+//! 5. the old daemon releases its panes (never signalled again), stops the
+//!    relay without `bye` (`Services::stop_relay(false)`), stops its actor
+//!    (`ShutdownReason::Upgrade`) and services, says released and exits;
+//!    the new daemon then starts its services and actor with the old
+//!    epoch, revives the sessions with the taken-over panes, re-adopts the
+//!    tmux sessions, and serves.
+//!
+//! Any failure before step 4 completes (a deadline, a refused frame, the
+//! new process gone, `Failed`) leaves the old daemon serving: the panes
+//! read again, clients reconnect and resume, the new process exits holding
+//! nothing it could end (an unclaimed PTY is released, never signalled).
+//! No pane is ever read by two daemons: the old one stops reading before
+//! the state is taken and never reads again after the commit; the new one
+//! reads only after the commit.
+//!
+//! What is carried and what restarts: sessions, layouts, panes (process,
+//! PTY, screen, full history, unwritten input, job token), the daemon
+//! epoch. Restarted: adopted tmux sessions (re-adopted by name; tmux keeps
+//! them; their session and pane ids are new), plugins (the new daemon's
+//! host starts them afresh), the relay agent (no `bye`, so no gap if the
+//! new daemon heartbeats within the deadline, 15.4). Not carried: client
+//! slots and resume tokens (clients attach afresh with the same epoch and
+//! get snapshots), per-client focus, the background-jobs table (the
+//! shells' next reports refill it), output-ring history (new instances).
+//!
+//! Not supported (a clean error): platforms other than Linux, and a daemon
+//! started by the systemd user service (`Type=exec`: systemd would stop
+//! the unit, and every session in it, when the old process exits).
+
+pub mod wire;
+
+#[cfg(target_os = "linux")]
+pub mod binary;
+#[cfg(target_os = "linux")]
+pub mod pane;
+#[cfg(target_os = "linux")]
+mod run;
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
+
+use std::path::PathBuf;
+
+use crate::{DaemonError, DaemonOptions};
+
+/// The upgrade request endpoint beside a daemon endpoint: `<socket>` with
+/// the extension `upgrade` (`sessiond.upgrade` beside `sessiond.sock`), in
+/// the same checked private directory.
+#[must_use]
+pub fn request_path(e: &hermitty_session_transport::Endpoint) -> PathBuf {
+    e.path.with_extension("upgrade")
+}
+
+/// Runs the session daemon (Linux: able to hand over, module comment;
+/// elsewhere `actor::run_daemon`).
+pub fn run_daemon(o: DaemonOptions) -> Result<(), DaemonError> {
+    #[cfg(target_os = "linux")]
+    {
+        if o.take_over {
+            return Err(DaemonError::Failed(
+                "--take-over needs the hand-over channel".into(),
+            ));
+        }
+        run::run(o, None)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        if o.take_over {
+            return Err(DaemonError::Unsupported("live upgrade (Linux only)"));
+        }
+        crate::actor::run_daemon(o)
+    }
+}
+
+/// Takes over from the running daemon (`daemon --take-over`): `channel`
+/// is descriptor 3, claimed before anything else
+/// (`hermitty_pty::handover::claim_channel`). Linux only.
+#[cfg(unix)]
+pub fn run_take_over(
+    o: DaemonOptions,
+    channel: std::os::unix::net::UnixStream,
+) -> Result<(), DaemonError> {
+    #[cfg(target_os = "linux")]
+    {
+        run::run(o, Some(channel))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        drop((o, channel));
+        Err(DaemonError::Unsupported("live upgrade (Linux only)"))
+    }
+}
+
+/// Claims descriptor 3 as the hand-over channel of `daemon --take-over`
+/// (`hermitty_pty::handover::claim_channel`): call it first, before
+/// anything opens a file.
+#[cfg(unix)]
+pub fn claim_channel() -> std::io::Result<std::os::unix::net::UnixStream> {
+    hermitty_pty::handover::claim_channel()
+}
+
+/// `sessiond --upgrade`: asks the daemon of `endpoint` to hand over and
+/// waits for the outcome (`Ok`: the new daemon serves; `Err`: why not, the
+/// old daemon still serves).
+pub fn request_upgrade(e: &hermitty_session_transport::Endpoint) -> Result<String, String> {
+    #[cfg(target_os = "linux")]
+    {
+        run::request(&request_path(e), std::time::Duration::from_secs(300))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = e;
+        Err("live upgrade is supported on Linux only".into())
+    }
+}
+
+/// Fuzz body of `handover` (spec 23.4): the hand-over frame decoder.
+pub fn fuzz_handover(data: &[u8]) {
+    wire::fuzz(data);
+}
