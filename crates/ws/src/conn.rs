@@ -62,9 +62,12 @@ impl Dead {
 
 pub(crate) struct Conn {
     io: Box<dyn ReadWrite>,
-    /// Received bytes; `rbuf[start..]` is not decoded yet.
+    /// Received bytes in `rbuf[..end]`; `rbuf[start..end]` is not decoded
+    /// yet. `rbuf` only grows (to at most one frame and one read), so a
+    /// peer sending a byte at a time costs no reallocation or zeroing.
     rbuf: Vec<u8>,
     start: usize,
+    end: usize,
     /// The encoding buffer, reused.
     wbuf: Vec<u8>,
     sent_close: bool,
@@ -84,6 +87,7 @@ impl Conn {
     pub(crate) fn new(io: Box<dyn ReadWrite>, leftover: Vec<u8>) -> Self {
         Self {
             io,
+            end: leftover.len(),
             rbuf: leftover,
             start: 0,
             wbuf: Vec::new(),
@@ -128,7 +132,7 @@ impl Conn {
             if let Some(code) = self.recv_close {
                 return Ok(Event::Closed(code));
             }
-            match frame::decode(&self.rbuf[self.start..], cap) {
+            match frame::decode(&self.rbuf[self.start..self.end], cap) {
                 Err(e) => {
                     let code = Self::code_for(&e);
                     return Err(self.fail(code, e));
@@ -159,7 +163,7 @@ impl Conn {
     }
 
     fn at_eof(&mut self) -> Result<Event, WsError> {
-        if self.start < self.rbuf.len() {
+        if self.start < self.end {
             let e = WsError::Io(io::Error::new(
                 ErrorKind::UnexpectedEof,
                 "stream ended inside a WebSocket frame",
@@ -174,39 +178,45 @@ impl Conn {
     /// header and capped payload plus one read chunk.
     fn fill(&mut self, cap: usize) -> Result<(), WsError> {
         if self.start > 0 {
-            self.rbuf.drain(..self.start);
+            self.rbuf.copy_within(self.start..self.end, 0);
+            self.end -= self.start;
             self.start = 0;
         }
-        let have = self.rbuf.len();
+        let have = self.end;
         // `decode` answered `None`, so what is buffered is a prefix of one
         // frame of at most MAX_HEADER + cap bytes.
-        let want = (MAX_HEADER + cap).saturating_sub(have).clamp(1, READ_CHUNK);
-        self.rbuf.resize(have + want, 0);
+        let want = MAX_HEADER
+            .saturating_add(cap)
+            .saturating_sub(have)
+            .clamp(1, READ_CHUNK);
+        if self.rbuf.len() < have + want {
+            self.rbuf.resize(have + want, 0);
+        }
         let r = loop {
-            match self.io.read(&mut self.rbuf[have..]) {
+            match self.io.read(&mut self.rbuf[have..have + want]) {
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 r => break r,
             }
         };
         match r {
             Ok(n) => {
-                self.rbuf.truncate(have + n);
+                // A misbehaving reader's count is not trusted past its slice.
+                self.end = have + n.min(want);
                 if n == 0 {
                     self.eof = true;
                 }
                 Ok(())
             }
-            Err(e) => {
-                self.rbuf.truncate(have);
-                Err(WsError::Io(e))
-            }
+            Err(e) => Err(WsError::Io(e)),
         }
     }
 
     fn on_close(&mut self, payload: &[u8]) -> Result<Event, WsError> {
         let code = match payload {
             [] => CLOSE_NO_STATUS,
-            [_] => return Err(self.fail(CLOSE_PROTOCOL, WsError::Protocol("one-byte close payload"))),
+            [_] => {
+                return Err(self.fail(CLOSE_PROTOCOL, WsError::Protocol("one-byte close payload")));
+            }
             [a, b, reason @ ..] => {
                 let code = u16::from_be_bytes([*a, *b]);
                 if !close_code_valid(code) {
@@ -225,7 +235,11 @@ impl Conn {
         if !self.sent_close {
             // 5.5.1: answer with a close, echoing the status code.
             self.sent_close = true;
-            let echo: &[u8] = if code == CLOSE_NO_STATUS { &[] } else { &payload[..2] };
+            let echo: &[u8] = if code == CLOSE_NO_STATUS {
+                &[]
+            } else {
+                &payload[..2]
+            };
             // The peer is closing; a failure to answer changes nothing.
             let _ = self.send_frame(Opcode::Close, echo);
         }
@@ -277,7 +291,6 @@ impl Conn {
         self.sent_close = true;
         self.send_or_die(Opcode::Close, &code.to_be_bytes())
     }
-
 }
 
 impl Drop for Conn {

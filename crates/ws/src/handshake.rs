@@ -82,7 +82,10 @@ pub(crate) fn accept_for(key_b64: &str) -> String {
 }
 
 fn timeout() -> WsError {
-    WsError::Io(io::Error::new(ErrorKind::TimedOut, "WebSocket handshake deadline passed"))
+    WsError::Io(io::Error::new(
+        ErrorKind::TimedOut,
+        "WebSocket handshake deadline passed",
+    ))
 }
 
 /// RFC 7230 3.2.6 `tchar`.
@@ -119,7 +122,10 @@ fn request(
         if OWN_HEADERS.iter().any(|h| name.eq_ignore_ascii_case(h)) {
             return Err(WsError::Protocol("header set by the handshake itself"));
         }
-        if !value.bytes().all(|c| c == b'\t' || (b' '..=b'~').contains(&c)) {
+        if !value
+            .bytes()
+            .all(|c| c == b'\t' || (b' '..=b'~').contains(&c))
+        {
             return Err(WsError::Protocol("invalid header value"));
         }
         out.push_str(name);
@@ -278,7 +284,9 @@ fn check_response(head: &[u8], expected: &str) -> Result<(), WsError> {
             && !value.is_empty()
         {
             // 4.1 items 5 and 6: we asked for neither.
-            return Err(WsError::Protocol("server chose an extension or subprotocol"));
+            return Err(WsError::Protocol(
+                "server chose an extension or subprotocol",
+            ));
         }
     }
     if !upgrade {

@@ -69,7 +69,10 @@ impl Read for MockIo {
 
 impl Write for MockIo {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let mut w = self.written.lock().map_err(|_| io::Error::other("poisoned"))?;
+        let mut w = self
+            .written
+            .lock()
+            .map_err(|_| io::Error::other("poisoned"))?;
         if w.len() + buf.len() > 4 << 20 {
             return Err(io::Error::new(ErrorKind::BrokenPipe, "scripted peer full"));
         }

@@ -1,0 +1,3 @@
+HTTP/1.1 301 Moved
+Location: ws://127.0.0.1/
+

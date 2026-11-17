@@ -97,14 +97,16 @@ impl WsStream {
                 (Opcode::Binary, None) => 0,
                 (Opcode::Continuation, Some(n)) => n,
                 (Opcode::Text, _) => {
-                    return Err(self
-                        .conn
-                        .fail(CLOSE_PROTOCOL, WsError::Protocol("text message on a data socket")));
+                    return Err(self.conn.fail(
+                        CLOSE_PROTOCOL,
+                        WsError::Protocol("text message on a data socket"),
+                    ));
                 }
                 (Opcode::Continuation, None) => {
-                    return Err(self
-                        .conn
-                        .fail(CLOSE_PROTOCOL, WsError::Protocol("continuation without a message")));
+                    return Err(self.conn.fail(
+                        CLOSE_PROTOCOL,
+                        WsError::Protocol("continuation without a message"),
+                    ));
                 }
                 _ => {
                     return Err(self.conn.fail(
@@ -219,9 +221,10 @@ impl WsText {
                     ));
                 }
                 (Opcode::Continuation, None) => {
-                    return Err(self
-                        .conn
-                        .fail(CLOSE_PROTOCOL, WsError::Protocol("continuation without a message")));
+                    return Err(self.conn.fail(
+                        CLOSE_PROTOCOL,
+                        WsError::Protocol("continuation without a message"),
+                    ));
                 }
                 _ => {
                     return Err(self.conn.fail(
@@ -235,8 +238,10 @@ impl WsText {
                 continue;
             }
             return String::from_utf8(msg).map_err(|_| {
-                self.conn
-                    .fail(CLOSE_INVALID_DATA, WsError::Protocol("text message is not UTF-8"))
+                self.conn.fail(
+                    CLOSE_INVALID_DATA,
+                    WsError::Protocol("text message is not UTF-8"),
+                )
             });
         }
     }
