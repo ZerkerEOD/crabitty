@@ -24,6 +24,37 @@ fn main() -> ExitCode {
     #[cfg(windows)]
     let start = Instant::now();
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // Session commands (remote-sessions spec 8): bare words first.
+    if let Some(parsed) = launch::parse_session_command(&args) {
+        #[cfg(windows)]
+        attach_console();
+        let cmd = match parsed {
+            Ok(c) => c,
+            // A hook prints nothing of its own (spec 16.3); its words
+            // always parse, so this is never a hook.
+            Err(e) => {
+                eprintln!(
+                    "{}: {e}\n{}",
+                    hermitty_brand::BINARY_NAME,
+                    launch::session_usage()
+                );
+                return ExitCode::from(launch::exit_code::USAGE);
+            }
+        };
+        let Some(options) = hermitty_launch::session_window_options(&cmd) else {
+            return hermitty_launch::run_session_command(&cmd, &args);
+        };
+        // `--window`: a session window of the GUI (spec 8.3).
+        #[cfg(windows)]
+        {
+            return run_windows(options, start);
+        }
+        #[cfg(not(windows))]
+        {
+            let gui_args = hermitty_launch::session_gui_args(&options);
+            return launch_unix(&options, &gui_args);
+        }
+    }
     let invocation = match launch::parse_args(args.iter().cloned()) {
         Ok(i) => i,
         Err(e) => {
