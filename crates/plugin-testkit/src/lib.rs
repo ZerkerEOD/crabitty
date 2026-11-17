@@ -792,10 +792,12 @@ impl Testkit {
     }
 
     /// Waits until no call is running or queued. A first call activates
-    /// the plugin, which compiles its component: seconds on a loaded
-    /// machine. That wait is synchronised on the plugin's state, not
-    /// counted against [`WAIT`]: while a plugin is activating the harness
-    /// keeps waiting, up to [`ACTIVATION_WAIT`].
+    /// the plugin, which compiles its component, and a call of a thousand
+    /// host calls takes seconds of wall time on a loaded machine. The wait
+    /// is synchronised on the plugin's state rather than a wall-clock
+    /// guess: while a plugin is activating or active (its calls bounded
+    /// by the host's own deadlines) the harness keeps waiting, up to
+    /// [`ACTIVATION_WAIT`].
     pub fn wait_idle(&mut self) {
         let end = Instant::now() + ACTIVATION_WAIT;
         while !self.host.wait_idle(WAIT) {
@@ -806,9 +808,13 @@ impl Testkit {
                 .iter()
                 .map(|p| (p.id.clone(), p.state.clone()))
                 .collect();
-            let activating = states.iter().any(|(_, s)| *s == PluginState::Activating);
+            // Activating (compiling), or running a call that the host's
+            // own call deadline bounds in plugin time: still progressing.
+            let progressing = states
+                .iter()
+                .any(|(_, s)| matches!(s, PluginState::Activating | PluginState::Active));
             assert!(
-                activating && Instant::now() < end,
+                progressing && Instant::now() < end,
                 "the plugin host stayed busy: {states:?}"
             );
         }
