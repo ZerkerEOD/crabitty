@@ -223,7 +223,14 @@ fn image_eviction_does_not_depend_on_decode_timing() {
     // needs decoding, a fixed charge of 320 000 bytes. Four do not fit in
     // 1 MiB: the fourth evicts the first.
     for id in 1..=4u32 {
-        d.feed(&transmit(id, 200, 200, &rgba(200, 200, id as u8), 't', true));
+        d.feed(&transmit(
+            id,
+            200,
+            200,
+            &rgba(200, 200, id as u8),
+            't',
+            true,
+        ));
         d.feed(format!("\r\nimage {id}\r\n").as_bytes());
         // Records one by one for the eager mirror, decoding each time.
         let from = usize::try_from(eager.seq()).unwrap();

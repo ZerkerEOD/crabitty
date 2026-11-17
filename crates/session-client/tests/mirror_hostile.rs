@@ -52,7 +52,11 @@ fn an_oversize_or_malformed_snapshot_is_refused_then_resynced_once_then_closed()
     );
     assert_eq!(e.1, GateVerdict::Resync);
     let e = Mirror::open_container(b"HMSS\x01\xff", setup.clone(), &mut gate).unwrap_err();
-    assert_eq!(e.1, GateVerdict::Close, "the second refusal in a row closes");
+    assert_eq!(
+        e.1,
+        GateVerdict::Close,
+        "the second refusal in a row closes"
+    );
     let mut gate = SnapshotGate::default();
     let small = d.encode(Some(10)).bytes;
     let mut m = Mirror::open_container(&small, setup, &mut gate).unwrap();
@@ -76,7 +80,10 @@ fn an_oversize_or_malformed_snapshot_is_refused_then_resynced_once_then_closed()
     m.receive_snapshot(Instance(0), SnapshotMode::Bytes, &small)
         .unwrap();
     assert!(!m.awaiting_snapshot());
-    assert!(m.receive_snapshot(Instance(0), SnapshotMode::Bytes, b"junk").is_err());
+    assert!(
+        m.receive_snapshot(Instance(0), SnapshotMode::Bytes, b"junk")
+            .is_err()
+    );
     assert_eq!(m.take_requests(), [MirrorRequest::Resync]);
 }
 
@@ -127,16 +134,16 @@ fn malformed_records_change_nothing() {
         v
     };
     for bad in [
-        with(&[9]),                    // unknown tag
-        with(&[0, 0, 0, 0, 0]),        // empty Data
-        with(&over),                   // Data over 65 536 bytes
-        with(&[0, 5, 0, 0, 0, b'a']),  // truncated Data
-        with(&[1, 80, 0]),             // truncated Resized
-        with(&[2, 1, 2, 3]),           // truncated Digest
-        with(&resized(0, 24)),         // no columns
-        with(&resized(80, 0)),         // no rows
-        with(&resized(4097, 24)),      // beyond vt-core's maxima
-        with(&resized(80, u16::MAX)),  // beyond vt-core's maxima
+        with(&[9]),                   // unknown tag
+        with(&[0, 0, 0, 0, 0]),       // empty Data
+        with(&over),                  // Data over 65 536 bytes
+        with(&[0, 5, 0, 0, 0, b'a']), // truncated Data
+        with(&[1, 80, 0]),            // truncated Resized
+        with(&[2, 1, 2, 3]),          // truncated Digest
+        with(&resized(0, 24)),        // no columns
+        with(&resized(80, 0)),        // no rows
+        with(&resized(4097, 24)),     // beyond vt-core's maxima
+        with(&resized(80, u16::MAX)), // beyond vt-core's maxima
     ] {
         let e = m.apply_records(seq, &bad).unwrap_err();
         assert!(matches!(e, MirrorError::Protocol(_)), "{e:?}");
@@ -144,8 +151,14 @@ fn malformed_records_change_nothing() {
     }
     assert_eq!(m.terminal().lock().unwrap().save_state(&FULL), before);
     // Not at the applied position.
-    assert_eq!(m.apply_records(seq + 1, &good), Err(MirrorError::OutOfOrder));
-    assert_eq!(m.apply_records(seq - 1, &good), Err(MirrorError::OutOfOrder));
+    assert_eq!(
+        m.apply_records(seq + 1, &good),
+        Err(MirrorError::OutOfOrder)
+    );
+    assert_eq!(
+        m.apply_records(seq - 1, &good),
+        Err(MirrorError::OutOfOrder)
+    );
     // Over the Output cap of the mirror's limits.
     let mut capped = Mirror::open(
         d.snapshot(None).0,
@@ -169,7 +182,13 @@ fn malformed_records_change_nothing() {
 /// A mirror that asked for the page before its oldest row.
 fn paging(d: &Daemon) -> (Mirror, (u64, u64, u32)) {
     let (mut m, _) = mirror(d, Some(0));
-    let oldest = m.terminal().lock().unwrap().primary_grid().oldest_row_id().0;
+    let oldest = m
+        .terminal()
+        .lock()
+        .unwrap()
+        .primary_grid()
+        .oldest_row_id()
+        .0;
     let req = m.want_history(oldest).expect("a page is due");
     (m, req)
 }
@@ -237,7 +256,13 @@ fn a_page_longer_than_requested_is_refused() {
     s.state.primary.oldest_row_id += omitted - 3;
     s.state.primary.history_omitted = 3;
     let mut m = Mirror::open(s, MirrorSetup::new(Config::default())).unwrap();
-    let oldest = m.terminal().lock().unwrap().primary_grid().oldest_row_id().0;
+    let oldest = m
+        .terminal()
+        .lock()
+        .unwrap()
+        .primary_grid()
+        .oldest_row_id()
+        .0;
     let (epoch, before, max) = m.want_history(oldest).unwrap();
     assert_eq!(max, 3);
     let (e, f, too_many) = d.page(before, 10);
@@ -293,7 +318,11 @@ fn blobs_over_their_caps_or_with_wrong_bytes_leave_placeholders() {
     assert_eq!(m.provide_blob(&blobs[0].0.sha256, wrong), 0);
     assert_eq!(m.wanted_blobs().len(), 2);
     assert_eq!(m.provide_blob(&blobs[0].0.sha256, blobs[0].1.clone()), 1);
-    assert_eq!(m.provide_blob(&blobs[0].0.sha256, blobs[0].1.clone()), 0, "once");
+    assert_eq!(
+        m.provide_blob(&blobs[0].0.sha256, blobs[0].1.clone()),
+        0,
+        "once"
+    );
 
     // Through a connection's fetcher: a chunk that lies about the total is
     // refused and the image stays a placeholder.
@@ -327,7 +356,10 @@ fn a_mirror_survives_a_hostile_stream_and_still_equals_after_a_resync() {
     d.feed(b"x\r\n");
     let (mut m, _) = mirror(&d, None);
     assert!(m.apply_records(m.seq(), &[7]).is_err());
-    assert!(m.receive_snapshot(Instance(0), SnapshotMode::Bytes, b"junk").is_err());
+    assert!(
+        m.receive_snapshot(Instance(0), SnapshotMode::Bytes, b"junk")
+            .is_err()
+    );
     let (s, _) = d.snapshot(None);
     m.apply_snapshot(s).unwrap();
     d.feed(b"y\r\n");
