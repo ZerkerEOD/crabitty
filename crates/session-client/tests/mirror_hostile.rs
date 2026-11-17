@@ -198,7 +198,7 @@ fn oversize_unsolicited_and_mismatched_pages_are_refused() {
     let d = history_daemon(3000);
     let (mut m, (epoch, before, max)) = paging(&d);
     assert_eq!(max, PAGE_ROWS);
-    let cols = d.t.size().cols;
+    let cols = d.t().size().cols;
     let held = m.terminal().lock().unwrap().save_state(&FULL);
     let fake = |rows: usize| SavedHistoryPage {
         geometry_epoch: epoch,

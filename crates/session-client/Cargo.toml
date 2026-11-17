@@ -27,6 +27,8 @@ getrandom = "0.2.17"
 [dev-dependencies]
 # Hostile-daemon tests craft frames the encoder refuses to build.
 postcard.workspace = true
+# The mirror tests decode images with the process's decoder, as panes do.
+hermitty-image = { version = "0.0.0", path = "../image" }
 
 [lints]
 workspace = true
