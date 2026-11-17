@@ -745,12 +745,8 @@ impl Inner {
             }
             match st.engine.read(buf)? {
                 Some(n) => {
-                    if n > 0
-                        && st.meter.before(&shared.policy, n, false) == Verdict::Rekey
-                        && let Err(why) = st.engine.rekey()
-                    {
-                        st.broken = Some(why);
-                    }
+                    // Counted only: reads never refresh keys (policy.rs).
+                    st.meter.before(&shared.policy, n, false);
                     st.engine.drain(&mut st.outbox);
                     // The data is ours either way; a write failure shows on
                     // the next write.

@@ -116,9 +116,21 @@ impl Meter {
 
     /// The verdict before handing on `n` more plaintext bytes (sending:
     /// `outgoing`). Counts them unless the connection expired.
+    ///
+    /// Only a write refreshes keys, whichever direction crossed a threshold:
+    /// a key update then always travels just before our application data.
+    /// rustls refuses more than 32 key updates in a row without
+    /// application data in between (`TooManyKeyUpdateRequests`), so a
+    /// refresh made on the read path of an end that is only receiving
+    /// would end the connection. The other end's writes refresh the
+    /// direction it sends in (both ends are ours), and rustls answers a
+    /// refresh request only with its next application data.
     pub(crate) fn before(&mut self, p: &ConnPolicy, n: usize, outgoing: bool) -> Verdict {
         let now = p.clock.now();
-        let v = self.verdict(p, now);
+        let v = match self.verdict(p, now) {
+            Verdict::Rekey if !outgoing => Verdict::Go,
+            v => v,
+        };
         if v == Verdict::Rekey {
             self.rekeyed(now);
         }
@@ -183,18 +195,25 @@ mod tests {
         assert_eq!(m.before(&p, 1, true), Verdict::Rekey);
         assert_eq!(m.key_updates, 1);
         assert_eq!(m.before(&p, 99, false), Verdict::Go);
+        // 100 received: reads never refresh; the next write does.
+        assert_eq!(m.before(&p, 1, false), Verdict::Go);
+        assert_eq!(m.before(&p, 1, false), Verdict::Go);
+        assert_eq!(m.key_updates, 1);
+        assert_eq!(m.before(&p, 1, true), Verdict::Rekey);
+        assert_eq!(m.key_updates, 2);
+        *clock.0.lock().unwrap() = t0 + Duration::from_secs(61);
         assert_eq!(m.before(&p, 1, false), Verdict::Go);
         assert_eq!(m.before(&p, 1, true), Verdict::Rekey);
-        *clock.0.lock().unwrap() = t0 + Duration::from_secs(61);
-        assert_eq!(m.before(&p, 1, true), Verdict::Rekey);
         assert_eq!(m.before(&p, 1, true), Verdict::Go);
+        assert_eq!(m.key_updates, 3);
         assert_eq!(m.lifetime_left(&p), Duration::from_secs(539));
         *clock.0.lock().unwrap() = t0 + Duration::from_secs(600);
         assert!(m.expired(&p));
+        assert_eq!(m.before(&p, 1, false), Verdict::Expired);
         assert_eq!(m.before(&p, 1, true), Verdict::Expired);
         assert_eq!(m.lifetime_left(&p), Duration::ZERO);
         assert_eq!(m.total_sent, 104);
-        assert_eq!(m.total_received, 100);
+        assert_eq!(m.total_received, 102);
     }
 
     #[test]
