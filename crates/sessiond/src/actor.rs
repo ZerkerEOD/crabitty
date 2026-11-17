@@ -581,6 +581,13 @@ impl Actor {
                     _ => reply.send(None),
                 }
             }
+            ActorMsg::Import { ids, reply } => {
+                let failed = ids
+                    .into_iter()
+                    .filter_map(|id| self.resurrect_as(id, false).err().map(|m| (id, m)))
+                    .collect();
+                let _ = reply.send(failed);
+            }
             ActorMsg::Shutdown(r) => {
                 self.stop.get_or_insert(r);
             }
@@ -2524,7 +2531,13 @@ impl Actor {
         if !self.sessions.contains_key(&sid) {
             return;
         }
-        self.pane_event_to_services(p, &ev);
+        // A pane a live upgrade handed over after its program had exited
+        // reports that exit again: held again, but the bus heard it once
+        // (from the old daemon).
+        let handed_exit = matches!(ev, PaneEvent::Exited(_)) && self.factory.handed_exit(p);
+        if !handed_exit {
+            self.pane_event_to_services(p, &ev);
+        }
         match ev {
             PaneEvent::Engine(e) => self.engine_event(sid, p, e),
             PaneEvent::Exited(status) => self.pane_exited(sid, p, exit_doc(status)),
@@ -3264,9 +3277,6 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
                 s.what
             );
         }
-    }
-    if o.take_over {
-        return Err(crate::DaemonError::Unsupported("live upgrade (WP-UPGRADE)"));
     }
     let listener =
         hermitty_session_transport::Listener::bind(&o.endpoint).map_err(|e| match e {

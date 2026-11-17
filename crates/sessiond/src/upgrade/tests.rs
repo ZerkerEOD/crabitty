@@ -710,3 +710,135 @@ fn no_descriptor_leaks_into_the_new_daemon_or_a_pane() {
     }
     c.wait("the client resumed", Client::connected);
 }
+
+/// Under systemd a live upgrade runs only where the unit outlives its main
+/// process (`ExitType=cgroup`, which the shipped unit says in its
+/// environment); otherwise the refusal names the setting.
+#[test]
+fn a_systemd_unit_without_exit_type_cgroup_refuses_the_upgrade() {
+    use std::collections::HashMap;
+    use std::ffi::OsString;
+    let check = |foreground: bool, vars: &[(&str, String)]| {
+        let m: HashMap<String, OsString> = vars
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), OsString::from(v)))
+            .collect();
+        super::systemd_unit_allows_upgrade(foreground, &|k| m.get(k).cloned())
+    };
+    let me = std::process::id().to_string();
+    let other = (std::process::id() + 1).to_string();
+    let exit = super::unit_exit_type_var();
+    // Not under systemd, or started on demand inside some other unit.
+    assert!(check(true, &[]).is_ok());
+    assert!(check(false, &[("INVOCATION_ID", "x".into())]).is_ok());
+    assert!(
+        check(
+            false,
+            &[("INVOCATION_ID", "x".into()), ("SYSTEMD_EXEC_PID", other)]
+        )
+        .is_ok()
+    );
+    // The service's main process, default `ExitType=main`: refused, and
+    // the message names the unit setting.
+    for refused in [
+        check(true, &[("INVOCATION_ID", "x".into())]),
+        check(
+            false,
+            &[
+                ("INVOCATION_ID", "x".into()),
+                ("SYSTEMD_EXEC_PID", me.clone()),
+            ],
+        ),
+        check(
+            true,
+            &[
+                ("INVOCATION_ID", "x".into()),
+                (exit.as_str(), "main".into()),
+            ],
+        ),
+    ] {
+        let m = refused.unwrap_err();
+        assert!(m.contains("ExitType=cgroup") && m.contains(&exit), "{m}");
+    }
+    // The shipped unit.
+    assert!(
+        check(
+            true,
+            &[
+                ("INVOCATION_ID", "x".into()),
+                (exit.as_str(), "cgroup".into())
+            ]
+        )
+        .is_ok()
+    );
+}
+
+/// Lines of `<state>/sessiond/<name>` containing `needle`.
+fn state_lines(r: &Root, name: &str, needle: &str) -> usize {
+    let p = r
+        .dir
+        .join("state")
+        .join(hermitty_brand::DIR_NAME)
+        .join(crate::persist::SESSIOND_DIR)
+        .join(name);
+    std::fs::read_to_string(p)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.contains(needle))
+        .count()
+}
+
+/// Spec 4.4: the sessions never ended, so a take-over shows none of a
+/// resurrection's signs: no `session.created` event and no access-log
+/// `resurrect` record; `sessiond.resurrect = "never"` stays in force (the
+/// import is no resurrection); a pane held after its program exited is
+/// held again without a second `pane.exited`.
+#[test]
+fn a_take_over_raises_no_resurrection_signs() {
+    let Some(bin) = binary() else { return };
+    let mut r = Root::new(bin);
+    std::fs::write(
+        r.dir
+            .join("config")
+            .join(hermitty_brand::DIR_NAME)
+            .join("config.toml"),
+        "shell.program = \"/bin/sh\"\nshell_integration.enabled = false\n\
+         shell.on_exit = \"hold\"\nsessiond.resurrect = \"never\"\n\
+         [notify]\ndefault_rules = false\n",
+    )
+    .unwrap();
+    r.start();
+    let c = Client::attach(&r, true);
+    c.type_("exit 3\n");
+    let created = "\"type\":\"session.created\"";
+    let exited = "\"type\":\"pane.exited\"";
+    eventually("the exit is logged", || {
+        state_lines(&r, "events.log", exited) == 1
+    });
+    assert_eq!(state_lines(&r, "events.log", created), 1);
+    let answer = r
+        .upgrade()
+        .unwrap_or_else(|e| panic!("upgrade: {e}\nlog: {}", r.log()));
+    let new_pid = new_daemon_pid(&answer);
+    waited_old(&mut r);
+    assert_eq!(r.holder(), Some(new_pid));
+    // The session is back (attachable), its pane held.
+    let fresh = Client::attach(&r, false);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(
+        state_lines(&r, "events.log", created),
+        1,
+        "no session.created for a handed session"
+    );
+    assert_eq!(
+        state_lines(&r, "events.log", exited),
+        1,
+        "no second pane.exited for a held pane"
+    );
+    assert_eq!(
+        state_lines(&r, crate::access_log::LOG_NAME, "resurrect"),
+        0,
+        "no access-log resurrection"
+    );
+    drop((c, fresh));
+}

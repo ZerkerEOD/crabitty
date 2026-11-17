@@ -7,8 +7,8 @@ use std::net::IpAddr;
 
 use hermitty_notify::endpoint::*;
 use hermitty_plugin_api::Capability;
-use serde_json::Value;
 use hermitty_plugin_host::net::{Pattern, Url};
+use serde_json::Value;
 
 /// The table shared with the bundled plugins' tests.
 const TABLES: [&str; 2] = [

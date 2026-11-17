@@ -487,6 +487,14 @@ pub trait PaneFactory: Send {
     /// [`PaneLaunch`] says how it was started.
     fn spawn(&mut self, r: &SpawnRequest, waker: Arc<dyn Waker>) -> Result<Pane, String>;
 
+    /// Whether `pane` is a pane a live upgrade handed over after its
+    /// program had exited, asked once when its exit arrives (the old
+    /// daemon raised `pane.exited` already). Default: none.
+    fn handed_exit(&mut self, pane: PaneId) -> bool {
+        let _ = pane;
+        false
+    }
+
     /// The engine configuration for a pane of `profile` (for the message
     /// pane shown when a spawn fails).
     fn engine(&self, profile: Option<&str>, size: (u16, u16)) -> hermitty_vt_core::Config;

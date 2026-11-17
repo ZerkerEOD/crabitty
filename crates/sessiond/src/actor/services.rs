@@ -979,6 +979,16 @@ impl Actor {
     /// Commands are never re-run. The session keeps its ids (the daemon's
     /// counter is above them).
     pub(super) fn resurrect(&mut self, id: SessionId) -> Result<SessionId, String> {
+        self.resurrect_as(id, true)
+    }
+
+    /// [`Actor::resurrect`]; `announce` false for a live upgrade's import
+    /// (the session never ended: no `session.created`).
+    pub(super) fn resurrect_as(
+        &mut self,
+        id: SessionId,
+        announce: bool,
+    ) -> Result<SessionId, String> {
         let d = self
             .dormant
             .get(&id)
@@ -1067,7 +1077,9 @@ impl Actor {
         }
         self.persist_layout(id);
         self.publish_view();
-        self.raise_session_created(id, true);
+        if announce {
+            self.raise_session_created(id, true);
+        }
         Ok(id)
     }
 

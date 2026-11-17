@@ -606,6 +606,9 @@ pub struct UpgradeFactory {
     inner: crate::panes::ConfigFactory,
     registry: Arc<Registry>,
     adopted: Arc<Mutex<HashMap<(SessionId, PaneId), Adopted>>>,
+    /// Handed-over panes whose program had exited
+    /// ([`PaneFactory::handed_exit`]).
+    exited: Mutex<std::collections::HashSet<PaneId>>,
 }
 
 /// Panes waiting to be claimed by the actor's resurrection.
@@ -624,6 +627,7 @@ impl UpgradeFactory {
             startup,
             registry,
             adopted,
+            exited: Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -715,6 +719,7 @@ impl UpgradeFactory {
                     r.ring,
                 );
                 input.end_of_output();
+                lock(&self.exited).insert(r.pane);
                 input.post(PaneEvent::Exited(a.exit));
                 pane.set_launch(launch);
                 Ok(pane)
@@ -734,6 +739,10 @@ impl PaneFactory for UpgradeFactory {
 
     fn engine(&self, profile: Option<&str>, size: (u16, u16)) -> hermitty_vt_core::Config {
         self.inner.engine(profile, size)
+    }
+
+    fn handed_exit(&mut self, pane: PaneId) -> bool {
+        lock(&self.exited).remove(&pane)
     }
 
     fn profiles(&self) -> Vec<hermitty_session_proto::msg::ProfileInfo> {

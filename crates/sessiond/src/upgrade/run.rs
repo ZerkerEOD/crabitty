@@ -31,9 +31,7 @@ use std::time::{Duration, Instant};
 
 use hermitty_session_proto::ids::{PaneId, SessionId};
 use hermitty_session_proto::layout::LayoutDoc;
-use hermitty_session_proto::msg::{
-    ClientKind, ControlMsg, Message, Role, SessionInfo, SessionTarget,
-};
+use hermitty_session_proto::msg::{ClientKind, ControlMsg, Message, Role, SessionInfo};
 use hermitty_session_transport::{
     Endpoint, Listener, ListenerStopper, PeerInfo, PeerKind, ShutdownHandle, TransportError,
 };
@@ -512,7 +510,6 @@ struct Start {
     epoch: u64,
     adopted: Adoptions,
     dormant: Vec<crate::persist::DormantSession>,
-    takeover: bool,
 }
 
 /// The upgradable daemon's start-up (as `actor::run_daemon`, 4.2) and life.
@@ -544,7 +541,6 @@ pub fn run(o: DaemonOptions, channel: Option<UnixStream>) -> Result<(), DaemonEr
                 epoch: crate::actor::random_epoch(),
                 adopted: Adoptions::default(),
                 dormant: Vec::new(),
-                takeover: false,
             };
             serve(o, binary, sources, startup, start, None)
         }
@@ -564,11 +560,6 @@ fn serve(
         Arc::new(crate::actor::open_key_store(&o.dirs.state));
     let mut cfg = crate::actor::actor_config(&startup.config, &o, start.epoch);
     cfg.info.key_id = crate::relay::cached_key_id(&o.dirs.state.join(crate::persist::SESSIOND_DIR));
-    if start.takeover && cfg.resurrect == hermitty_config::remote::Resurrect::Never {
-        // The handed sessions come back through an explicit resurrection
-        // (spec 4.4); with "never" nothing else is dormant to revive.
-        cfg.resurrect = hermitty_config::remote::Resurrect::Ask;
-    }
     let late = Arc::new(OnceLock::new());
     let (mut ports, services): (Ports, Services) = crate::actor::daemon_ports(
         &o.dirs,
@@ -723,13 +714,7 @@ fn upgrade(ctx: &Arc<Ctx>) -> Result<String, String> {
     if ctx.handle.stopping() {
         return Err("the daemon is stopping".into());
     }
-    if ctx.o.foreground && std::env::var_os("INVOCATION_ID").is_some() {
-        return Err(
-            "the daemon runs as a systemd service, which would stop it and every \
-                    session when the old process exits: restart the service instead"
-                .into(),
-        );
-    }
+    super::systemd_unit_allows_upgrade(ctx.o.foreground, &|k| std::env::var_os(k))?;
     let binary = ctx
         .binary
         .clone()
@@ -1265,7 +1250,6 @@ fn take_over(
         epoch,
         adopted,
         dormant,
-        takeover: true,
     };
     let after: AfterStart = Box::new(move |h: &ActorHandle| {
         import(h, &ids, &tmux);
@@ -1278,18 +1262,22 @@ fn take_over(
 /// with the taken-over panes the factory hands out by id) and re-adopts
 /// the tmux sessions.
 fn import(h: &ActorHandle, ids: &[SessionId], tmux: &[String]) {
-    let c = ControlConn::open(h);
-    for &id in ids {
-        match c.ask(
-            ControlMsg::Resurrect {
-                target: SessionTarget::Id(id),
-            },
-            STEP_WAIT,
-        ) {
-            Some(ControlMsg::Created { .. }) => {}
-            other => log(&format!("session {}: not restored: {other:?}", id.0)),
+    // The actor's import (no `session.created`, no access-log record,
+    // whatever `sessiond.resurrect` says: the sessions never ended).
+    let (tx, rx) = std::sync::mpsc::channel();
+    h.post(ActorMsg::Import {
+        ids: ids.to_vec(),
+        reply: tx,
+    });
+    match rx.recv_timeout(STEP_WAIT) {
+        Ok(failed) => {
+            for (id, why) in failed {
+                log(&format!("session {}: not restored: {why}", id.0));
+            }
         }
+        Err(_) => log("the handed sessions were not restored in time"),
     }
+    let c = ControlConn::open(h);
     for t in tmux {
         // Answered once tmux attached (or with why not); not waited for
         // long: tmux keeps the session either way.

@@ -14,6 +14,7 @@ const TARGETS: &[(&str, Body)] = &[
         "persisted_layout",
         hermitty_sessiond::fuzz::persisted_layout,
     ),
+    ("handover", hermitty_sessiond::fuzz::handover),
 ];
 
 #[test]
