@@ -1945,6 +1945,7 @@ dependencies = [
  "hermitty-session-transport",
  "hermitty-sessiond",
  "hermitty-tui",
+ "hermitty-vt-core",
  "rustix",
 ]
 

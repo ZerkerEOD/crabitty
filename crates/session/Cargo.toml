@@ -27,5 +27,10 @@ hermitty-tui = { version = "0.0.0", path = "../tui" }
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["std"] }
 
+# The askpass end-to-end test's outer terminal (already in the graph
+# through the terminal client).
+[dev-dependencies]
+hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
+
 [lints]
 workspace = true
