@@ -144,7 +144,10 @@ mod tests {
             eprintln!("skipped: the private root's ancestors are not trusted here");
             return;
         }
-        assert!(verify(&exe(&root, 0o722), me()).is_err(), "group/other writable");
+        assert!(
+            verify(&exe(&root, 0o722), me()).is_err(),
+            "group/other writable"
+        );
         assert!(verify(&exe(&root, 0o600), me()).is_err(), "not executable");
         // A symbolic link as the last component.
         let link = root.join("link");

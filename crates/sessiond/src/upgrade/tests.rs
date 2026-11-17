@@ -101,7 +101,10 @@ impl Root {
             ("TERM".into(), "xterm-256color".into()),
             ("LANG".into(), "C.UTF-8".into()),
             ("SHELL".into(), "/bin/sh".into()),
-            (format!("{p}_SESSIOND_SOCKET"), self.socket.display().to_string()),
+            (
+                format!("{p}_SESSIOND_SOCKET"),
+                self.socket.display().to_string(),
+            ),
             (
                 format!("{p}_TEST_UPGRADE_FAIL_FILE"),
                 self.dir.join("fail").display().to_string(),
@@ -142,8 +145,7 @@ impl Root {
         self.old = Some(child);
         let e = self.endpoint();
         eventually("the daemon answers", || {
-            connect_local(&e, Autostart::Never).is_ok()
-                && super::request_path(&e).exists()
+            connect_local(&e, Autostart::Never).is_ok() && super::request_path(&e).exists()
         });
     }
 
@@ -168,7 +170,11 @@ impl Root {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        if out.status.success() { Ok(text) } else { Err(text) }
+        if out.status.success() {
+            Ok(text)
+        } else {
+            Err(text)
+        }
     }
 
     /// The process holding the endpoint.
@@ -201,13 +207,23 @@ fn eventually(what: &str, f: impl Fn() -> bool) {
 }
 
 fn alive(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .is_ok_and(|s| !s.rsplit(')').next().unwrap_or("").trim_start().starts_with('Z'))
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+        !s.rsplit(')')
+            .next()
+            .unwrap_or("")
+            .trim_start()
+            .starts_with('Z')
+    })
 }
 
 fn ppid(pid: u32) -> Option<u32> {
     let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    s.rsplit(')').next()?.split_whitespace().nth(1)?.parse().ok()
+    s.rsplit(')')
+        .next()?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
 }
 
 // ------------------------------------------------------------------- client
@@ -333,7 +349,10 @@ impl Client {
     }
 
     fn text(&self) -> String {
-        self.panes.values().next().map_or_else(String::new, |p| text(&p.lock()))
+        self.panes
+            .values()
+            .next()
+            .map_or_else(String::new, |p| text(&p.lock()))
     }
 
     fn type_(&self, s: &str) {
@@ -346,7 +365,9 @@ impl Client {
 
     /// Waits until the screen shows `needle` and returns the text.
     fn wait_text(&mut self, needle: &str) -> String {
-        self.wait(&format!("{needle:?} on the screen"), |c| c.text().contains(needle));
+        self.wait(&format!("{needle:?} on the screen"), |c| {
+            c.text().contains(needle)
+        });
         self.text()
     }
 
@@ -396,7 +417,9 @@ fn value(text: &str, key: &str) -> Option<u32> {
 /// The shell's pid, asked through the pane.
 fn shell_pid(c: &mut Client, tag: &str) -> u32 {
     c.type_(&format!("echo {tag}=$$\n"));
-    c.wait(&format!("{tag} printed"), |c| value(&c.text(), &format!("{tag}=")).is_some());
+    c.wait(&format!("{tag} printed"), |c| {
+        value(&c.text(), &format!("{tag}=")).is_some()
+    });
     value(&c.text(), &format!("{tag}=")).unwrap()
 }
 
@@ -417,7 +440,11 @@ fn waited_old(r: &mut Root) {
             assert!(s.success(), "the old daemon exited with {s}: {}", r.log());
             return;
         }
-        assert!(Instant::now() < until, "the old daemon did not exit: {}", r.log());
+        assert!(
+            Instant::now() < until,
+            "the old daemon did not exit: {}",
+            r.log()
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -448,11 +475,17 @@ fn a_take_over_keeps_the_shells_and_the_clients_resume() {
     }
     std::thread::sleep(Duration::from_millis(300));
 
-    let answer = r.upgrade().unwrap_or_else(|e| panic!("upgrade: {e}\nlog: {}", r.log()));
+    let answer = r
+        .upgrade()
+        .unwrap_or_else(|e| panic!("upgrade: {e}\nlog: {}", r.log()));
     let new_pid = new_daemon_pid(&answer);
     assert_ne!(new_pid, old_pid);
     waited_old(&mut r);
-    assert_eq!(r.holder(), Some(new_pid), "the new daemon holds the endpoint");
+    assert_eq!(
+        r.holder(),
+        Some(new_pid),
+        "the new daemon holds the endpoint"
+    );
 
     // Nothing typed was lost: all 65536 bytes reached `head`.
     c.wait("the client resumed", |c| {
@@ -469,7 +502,10 @@ fn a_take_over_keeps_the_shells_and_the_clients_resume() {
     let mut fresh = Client::attach(&r, false);
     fresh.wait_text("after-42");
     let theirs = fresh.full();
-    assert_eq!(mine, theirs, "the resumed mirror equals the daemon's engine");
+    assert_eq!(
+        mine, theirs,
+        "the resumed mirror equals the daemon's engine"
+    );
 }
 
 /// Spec 4.4: an engine of another conformance revision (the old daemon
@@ -487,7 +523,9 @@ fn a_take_over_across_engine_revisions_goes_through_display_mode() {
     let mut c = Client::attach(&r, true);
     c.type_("echo old-$((3*3))\n");
     c.wait_text("old-9");
-    let answer = r.upgrade().unwrap_or_else(|e| panic!("upgrade: {e}\nlog: {}", r.log()));
+    let answer = r
+        .upgrade()
+        .unwrap_or_else(|e| panic!("upgrade: {e}\nlog: {}", r.log()));
     let _ = new_daemon_pid(&answer);
     waited_old(&mut r);
     eventually("the new daemon says it used display mode", || {
@@ -524,7 +562,9 @@ fn a_failure_at_each_step_leaves_the_old_daemon_serving() {
         assert_eq!(shell_pid(&mut c, &tag), pid, "{step}: same shell");
     }
     std::fs::write(r.dir.join("fail"), "").unwrap();
-    let answer = r.upgrade().unwrap_or_else(|e| panic!("upgrade: {e}\nlog: {}", r.log()));
+    let answer = r
+        .upgrade()
+        .unwrap_or_else(|e| panic!("upgrade: {e}\nlog: {}", r.log()));
     let new_pid = new_daemon_pid(&answer);
     waited_old(&mut r);
     assert_eq!(r.holder(), Some(new_pid));
@@ -586,14 +626,20 @@ fn a_hostile_peer_on_the_hand_over_channel_is_refused() {
         .output()
         .unwrap();
     assert!(!out.status.success());
-    assert_eq!(r.holder(), Some(old_pid), "the running daemon was not disturbed");
+    assert_eq!(
+        r.holder(),
+        Some(old_pid),
+        "the running daemon was not disturbed"
+    );
     assert!(connect_local(&r.endpoint(), Autostart::Never).is_ok());
 }
 
 fn fd_kinds(list: &str) -> BTreeMap<String, usize> {
     let mut m = BTreeMap::new();
     for l in list.lines() {
-        let Some((_, t)) = l.split_once(' ') else { continue };
+        let Some((_, t)) = l.split_once(' ') else {
+            continue;
+        };
         if t.starts_with("/proc/") {
             // The listing's own directory.
             continue;
@@ -637,7 +683,9 @@ fn no_descriptor_leaks_into_the_new_daemon_or_a_pane() {
     let mut c = Client::attach(&r, true);
     let pid = shell_pid(&mut c, "pid");
     std::fs::remove_file(r.dir.join("fds")).unwrap();
-    let answer = r.upgrade().unwrap_or_else(|e| panic!("upgrade: {e}\nlog: {}", r.log()));
+    let answer = r
+        .upgrade()
+        .unwrap_or_else(|e| panic!("upgrade: {e}\nlog: {}", r.log()));
     let _ = new_daemon_pid(&answer);
     waited_old(&mut r);
     eventually("the new daemon reports its descriptors", || {
@@ -648,7 +696,11 @@ fn no_descriptor_leaks_into_the_new_daemon_or_a_pane() {
     *want.entry("ptmx".into()).or_default() += 3;
     *want.entry("pidfd".into()).or_default() += 1;
     *want.entry("anon_inode:[eventfd]".into()).or_default() += 2;
-    assert_eq!(fd_kinds(&after), want, "fresh:\n{fresh}\nafter the take-over:\n{after}");
+    assert_eq!(
+        fd_kinds(&after),
+        want,
+        "fresh:\n{fresh}\nafter the take-over:\n{after}"
+    );
     assert!(!after.contains("start.lock"), "{after}");
     // The shell: its terminal only.
     for e in std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap() {

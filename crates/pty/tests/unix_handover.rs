@@ -49,9 +49,14 @@ fn start_old_daemon() -> (UnixStream, std::process::Child) {
     let (ours, theirs) = UnixStream::pair().unwrap();
     let exe = std::env::current_exe().unwrap();
     let mut cmd = std::process::Command::new(exe);
-    cmd.args(["--exact", "old_daemon_helper", "--nocapture", "--test-threads=1"])
-        .env(HELPER, "1")
-        .stdin(std::process::Stdio::null());
+    cmd.args([
+        "--exact",
+        "old_daemon_helper",
+        "--nocapture",
+        "--test-threads=1",
+    ])
+    .env(HELPER, "1")
+    .stdin(std::process::Stdio::null());
     let theirs: std::os::fd::OwnedFd = theirs.into();
     let child = handover::spawn_with_channel(&mut cmd, &theirs).unwrap();
     (ours, child)
@@ -82,7 +87,11 @@ fn wait_gone(pid: u32) -> bool {
         let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
             return true;
         };
-        if stat.rsplit(')').next().is_some_and(|r| r.trim_start().starts_with('Z')) {
+        if stat
+            .rsplit(')')
+            .next()
+            .is_some_and(|r| r.trim_start().starts_with('Z'))
+        {
             return true;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -161,9 +170,14 @@ fn a_released_control_never_signals() {
     pty.control.terminate();
     drop(pty.control);
     std::thread::sleep(Duration::from_millis(200));
-    assert!(!wait_gone_quick(pid), "a released control signalled the child");
+    assert!(
+        !wait_gone_quick(pid),
+        "a released control signalled the child"
+    );
     // Clean up: kill it by pid (we are its parent; the Child reaps it).
-    let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
+    let _ = std::process::Command::new("kill")
+        .arg(pid.to_string())
+        .status();
     let mut child = pty.child;
     let _ = child.wait();
 }
@@ -172,7 +186,9 @@ fn wait_gone_quick(pid: u32) -> bool {
     let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
         return true;
     };
-    stat.rsplit(')').next().is_some_and(|r| r.trim_start().starts_with('Z'))
+    stat.rsplit(')')
+        .next()
+        .is_some_and(|r| r.trim_start().starts_with('Z'))
 }
 
 #[test]
@@ -278,7 +294,10 @@ fn descriptors_pass_and_the_peer_is_known() {
     assert_eq!(&buf[..n], b"hello");
     assert_eq!(fds.len(), 1);
     let flags = rustix::io::fcntl_getfd(&fds[0]).unwrap();
-    assert!(flags.contains(rustix::io::FdFlags::CLOEXEC), "received descriptors are close-on-exec");
+    assert!(
+        flags.contains(rustix::io::FdFlags::CLOEXEC),
+        "received descriptors are close-on-exec"
+    );
     let too_many: Vec<_> = (0..=handover::MAX_FDS).map(|_| f.as_fd()).collect();
     assert!(handover::send_fds(&a, b"x", &too_many).is_err());
 }
@@ -324,7 +343,10 @@ fn exit_status_of_a_reparented_child_through_its_pidfd() {
     // init) while it runs.
     let out = std::process::Command::new("sh")
         // The child must not hold the output pipe, or `output` waits for it.
-        .args(["-c", "(sleep 1; exit 7) </dev/null >/dev/null 2>&1 & echo $!"])
+        .args([
+            "-c",
+            "(sleep 1; exit 7) </dev/null >/dev/null 2>&1 & echo $!",
+        ])
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
@@ -335,7 +357,10 @@ fn exit_status_of_a_reparented_child_through_its_pidfd() {
     )
     .expect("pidfd_open of a process that is not our child");
     let k = kernel();
-    let mut p = [rustix::event::PollFd::new(&pidfd, rustix::event::PollFlags::IN)];
+    let mut p = [rustix::event::PollFd::new(
+        &pidfd,
+        rustix::event::PollFlags::IN,
+    )];
     let ten = rustix::event::Timespec {
         tv_sec: 10,
         tv_nsec: 0,

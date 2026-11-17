@@ -346,7 +346,11 @@ impl PtyWriter {
     /// ([`handover::Gated::Paused`]: nothing was written). With the master
     /// non-blocking ([`PtyReader::set_nonblocking`]), a program that does
     /// not read its input does not hold up a pause.
-    pub fn write_gated(&mut self, buf: &[u8], gate: &handover::Gate) -> io::Result<handover::Gated> {
+    pub fn write_gated(
+        &mut self,
+        buf: &[u8],
+        gate: &handover::Gate,
+    ) -> io::Result<handover::Gated> {
         sys::handover::write_gated(&self.inner, buf, gate)
     }
 }

@@ -139,10 +139,7 @@ impl Steps for Real {
     fn close_inherited(&mut self) {
         #[cfg(unix)]
         {
-            let keep = self
-                .channel
-                .as_ref()
-                .map(std::os::fd::AsRawFd::as_raw_fd);
+            let keep = self.channel.as_ref().map(std::os::fd::AsRawFd::as_raw_fd);
             for fd in hermitty_sessiond::hardening::inherited_fds() {
                 if Some(fd) == keep {
                     continue;
@@ -311,7 +308,10 @@ mod tests {
         let mut r = Record::default();
         let a = parse(&os(&["--detach", "--take-over"])).unwrap();
         assert_eq!(start(&a, &mut r), ExitCode::SUCCESS);
-        assert_eq!(r.0, ["detach", "channel", "close", "options", "run-take-over"]);
+        assert_eq!(
+            r.0,
+            ["detach", "channel", "close", "options", "run-take-over"]
+        );
     }
 
     #[test]

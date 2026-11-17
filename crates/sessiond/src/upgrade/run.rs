@@ -112,7 +112,9 @@ fn report_fds() {
         return;
     }
     let var = format!("{}_TEST_UPGRADE_FDS", hermitty_brand::ENV_PREFIX);
-    let Some(p) = std::env::var_os(var) else { return };
+    let Some(p) = std::env::var_os(var) else {
+        return;
+    };
     let mut out = String::new();
     if let Ok(rd) = std::fs::read_dir("/proc/self/fd") {
         let mut v: Vec<(i32, String)> = rd
@@ -248,7 +250,8 @@ impl ControlConn {
 
 impl Drop for ControlConn {
     fn drop(&mut self) {
-        self.h.post(ActorMsg::ConnClosed(self.id, CloseReason::Closed));
+        self.h
+            .post(ActorMsg::ConnClosed(self.id, CloseReason::Closed));
     }
 }
 
@@ -450,8 +453,12 @@ fn reply(c: &mut UnixStream, r: Result<String, String>) -> std::io::Result<()> {
 pub fn request(path: &Path, wait: Duration) -> Result<String, String> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let me = rustix::process::geteuid().as_raw();
-    let m = std::fs::symlink_metadata(path)
-        .map_err(|e| format!("no running daemon accepts upgrades ({}: {e})", path.display()))?;
+    let m = std::fs::symlink_metadata(path).map_err(|e| {
+        format!(
+            "no running daemon accepts upgrades ({}: {e})",
+            path.display()
+        )
+    })?;
     if !m.file_type().is_socket() || m.uid() != me {
         return Err(format!("{}: not our daemon's socket", path.display()));
     }
@@ -556,8 +563,7 @@ fn serve(
     let key_store: Arc<dyn hermitty_crypto::KeyStore> =
         Arc::new(crate::actor::open_key_store(&o.dirs.state));
     let mut cfg = crate::actor::actor_config(&startup.config, &o, start.epoch);
-    cfg.info.key_id =
-        crate::relay::cached_key_id(&o.dirs.state.join(crate::persist::SESSIOND_DIR));
+    cfg.info.key_id = crate::relay::cached_key_id(&o.dirs.state.join(crate::persist::SESSIOND_DIR));
     if start.takeover && cfg.resurrect == hermitty_config::remote::Resurrect::Never {
         // The handed sessions come back through an explicit resurrection
         // (spec 4.4); with "never" nothing else is dormant to revive.
@@ -718,9 +724,11 @@ fn upgrade(ctx: &Arc<Ctx>) -> Result<String, String> {
         return Err("the daemon is stopping".into());
     }
     if ctx.o.foreground && std::env::var_os("INVOCATION_ID").is_some() {
-        return Err("the daemon runs as a systemd service, which would stop it and every \
+        return Err(
+            "the daemon runs as a systemd service, which would stop it and every \
                     session when the old process exits: restart the service instead"
-            .into());
+                .into(),
+        );
     }
     let binary = ctx
         .binary
@@ -759,7 +767,9 @@ fn upgrade(ctx: &Arc<Ctx>) -> Result<String, String> {
             let _ = std::thread::Builder::new()
                 .name("sessiond-reap".into())
                 .spawn(reap);
-            Ok(format!("the session daemon was handed over to process {pid}"))
+            Ok(format!(
+                "the session daemon was handed over to process {pid}"
+            ))
         }
         Err(e) => {
             log(&format!("failed, this daemon serves on: {e}"));
@@ -793,7 +803,9 @@ pub fn check_hello(m: &Msg, child: u32) -> Result<(), String> {
             h.version,
             wire::VERSION
         )),
-        Msg::Hello(h) if h.pid != child => Err("the hand-over peer is not the started daemon".into()),
+        Msg::Hello(h) if h.pid != child => {
+            Err("the hand-over peer is not the started daemon".into())
+        }
         Msg::Hello(_) => Ok(()),
         Msg::Failed(e) => Err(format!("the new daemon refused: {e}")),
         _ => Err("the new daemon did not say hello".into()),
@@ -802,7 +814,8 @@ pub fn check_hello(m: &Msg, child: u32) -> Result<(), String> {
 
 fn hand_over(ctx: &Arc<Ctx>, ch: &Channel, child: u32) -> Result<(), String> {
     let h = &ctx.handle;
-    ch.set_deadline(Some(HELLO_WAIT)).map_err(|e| e.to_string())?;
+    ch.set_deadline(Some(HELLO_WAIT))
+        .map_err(|e| e.to_string())?;
     let (hello, _) = ch.recv().map_err(|e| e.to_string())?;
     check_hello(&hello, child)?;
     if let Msg::Hello(x) = &hello {
@@ -902,7 +915,9 @@ fn collect(ctx: &Ctx, infos: &[SessionInfo]) -> Result<Collected, String> {
 fn quiesce(ctx: &Ctx, panes: &PaneList) -> Result<Quiesced, String> {
     let mut q = Quiesced(Vec::new());
     for &(_, p) in panes {
-        let Some(l) = ctx.registry.get(p) else { continue };
+        let Some(l) = ctx.registry.get(p) else {
+            continue;
+        };
         match l.quiesce() {
             Ok(quiet) => q.0.push((p, l, quiet)),
             Err(e) => {
@@ -930,7 +945,8 @@ fn send_all(
     let h = &ctx.handle;
     let rev = reported_rev();
     let n = u32::try_from(panes.len()).map_err(|_| "too many panes")?;
-    ch.set_deadline(Some(STEP_WAIT)).map_err(|e| e.to_string())?;
+    ch.set_deadline(Some(STEP_WAIT))
+        .map_err(|e| e.to_string())?;
     ch.send(
         &Msg::Manifest(wire::Manifest {
             epoch: h.info().epoch,
@@ -941,7 +957,13 @@ fn send_all(
                 .collect(),
             tmux,
             panes: n,
-            max_instance: h.panes().all().iter().map(|p| p.instance().0).max().unwrap_or(0),
+            max_instance: h
+                .panes()
+                .all()
+                .iter()
+                .map(|p| p.instance().0)
+                .max()
+                .unwrap_or(0),
         }),
         &[],
     )
@@ -950,7 +972,9 @@ fn send_all(
         let handle = h.panes().get(p);
         let q = quiet.0.iter().find(|(id, _, _)| *id == p);
         let (state, params, seq) = match &handle {
-            Some(ph) => ph.snapshot(&hermitty_vt_core::snapshot::SaveOptions { history_rows: None }),
+            Some(ph) => {
+                ph.snapshot(&hermitty_vt_core::snapshot::SaveOptions { history_rows: None })
+            }
             None => return Err(format!("pane {} is not in the pane table", p.0)),
         };
         let mut state = state;
@@ -1022,14 +1046,16 @@ fn send_all(
             pending_input: pending,
             snapshot: snap.bytes,
         });
-        let fds: Vec<std::os::fd::BorrowedFd<'_>> = match q.and_then(|(_, _, quiet)| quiet.fds.as_ref()) {
-            Some(f) => vec![f.master.as_fd(), f.pidfd.as_fd()],
-            None => Vec::new(),
-        };
+        let fds: Vec<std::os::fd::BorrowedFd<'_>> =
+            match q.and_then(|(_, _, quiet)| quiet.fds.as_ref()) {
+                Some(f) => vec![f.master.as_fd(), f.pidfd.as_fd()],
+                None => Vec::new(),
+            };
         ch.send(&msg, &fds).map_err(|e| e.to_string())?;
     }
     ch.send(&Msg::End, &[]).map_err(|e| e.to_string())?;
-    ch.set_deadline(Some(READY_WAIT)).map_err(|e| e.to_string())?;
+    ch.set_deadline(Some(READY_WAIT))
+        .map_err(|e| e.to_string())?;
     match ch.recv().map_err(|e| e.to_string())?.0 {
         Msg::Ready => Ok(()),
         Msg::Failed(e) => Err(format!("the new daemon failed: {e}")),
@@ -1064,7 +1090,8 @@ fn commit(ctx: &Ctx, ch: &Channel) -> Result<(), String> {
     if let Err(e) = ch.send(&Msg::Commit, &[start_lock.as_fd()]) {
         return rebind(e.to_string());
     }
-    ch.set_deadline(Some(STEP_WAIT)).map_err(|e| e.to_string())?;
+    ch.set_deadline(Some(STEP_WAIT))
+        .map_err(|e| e.to_string())?;
     let r = match ch.recv() {
         Ok((Msg::Bound, _)) => Ok(()),
         Ok((Msg::Failed(e), _)) => Err(format!("the new daemon could not take the endpoint: {e}")),
@@ -1160,7 +1187,8 @@ fn take_over(
         DaemonError::Failed(format!("take-over failed: {m}"))
     };
     fail_point("hello").map_err(|e| fail(&ch, e))?;
-    ch.set_deadline(Some(STEP_WAIT)).map_err(|e| fail(&ch, e.to_string()))?;
+    ch.set_deadline(Some(STEP_WAIT))
+        .map_err(|e| fail(&ch, e.to_string()))?;
     ch.send(
         &Msg::Hello(wire::Hello {
             magic: wire::MAGIC,
@@ -1191,13 +1219,16 @@ fn take_over(
         // `adopted` drops here: released, never signalled.
         return Err(fail(&ch, e));
     }
-    ch.send(&Msg::Ready, &[]).map_err(|e| DaemonError::Failed(e.to_string()))?;
+    ch.send(&Msg::Ready, &[])
+        .map_err(|e| DaemonError::Failed(e.to_string()))?;
     // The commit (with the start lock), or the old daemon gave up.
     ch.set_deadline(Some(READY_WAIT)).ok();
     let start_lock = match ch.recv() {
         Ok((Msg::Commit, mut fds)) => fds.pop(),
         Ok((Msg::Failed(e), _)) => {
-            return Err(DaemonError::Failed(format!("the running daemon stopped the hand-over: {e}")));
+            return Err(DaemonError::Failed(format!(
+                "the running daemon stopped the hand-over: {e}"
+            )));
         }
         Ok(_) => return Err(fail(&ch, "out of order".into())),
         Err(e) => return Err(DaemonError::Failed(format!("hand-over: {e}"))),
@@ -1206,11 +1237,15 @@ fn take_over(
         // A crash right after the commit: the old daemon binds again.
         return Err(DaemonError::Failed(e));
     }
-    let listener = match fail_point("bind").map_err(DaemonError::Failed).and_then(|()| bind(&o.endpoint, BIND_WAIT)) {
+    let listener = match fail_point("bind")
+        .map_err(DaemonError::Failed)
+        .and_then(|()| bind(&o.endpoint, BIND_WAIT))
+    {
         Ok(l) => l,
         Err(e) => return Err(fail(&ch, e.to_string())),
     };
-    ch.send(&Msg::Bound, &[]).map_err(|e| DaemonError::Failed(e.to_string()))?;
+    ch.send(&Msg::Bound, &[])
+        .map_err(|e| DaemonError::Failed(e.to_string()))?;
     // ---- from here this daemon owns the endpoint and the panes ----
     ch.set_deadline(Some(RELEASE_WAIT)).ok();
     match ch.recv() {
@@ -1356,7 +1391,9 @@ fn receive(ch: &Channel, startup: &hermitty_core::Startup) -> Result<Received, S
             terminal,
             launch,
             pending: std::mem::take(&mut p.pending_input),
-            exit: p.exited.map(|(code, signal)| hermitty_pty::ExitStatus { code, signal }),
+            exit: p
+                .exited
+                .map(|(code, signal)| hermitty_pty::ExitStatus { code, signal }),
             size: hermitty_pty::WinSize {
                 cols: p.size[0],
                 rows: p.size[1],

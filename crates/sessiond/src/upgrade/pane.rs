@@ -111,7 +111,9 @@ pub struct Live {
 
 impl std::fmt::Debug for Live {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Live").field("pid", &self.pid).finish_non_exhaustive()
+        f.debug_struct("Live")
+            .field("pid", &self.pid)
+            .finish_non_exhaustive()
     }
 }
 
@@ -182,7 +184,11 @@ impl Live {
             if left.is_zero() {
                 return Err(format!("pane of pid {} did not stop writing", self.pid));
             }
-            input = self.input_cv.wait_timeout(input, left).map(|r| r.0).unwrap_or_else(|e| e.into_inner().0);
+            input = self
+                .input_cv
+                .wait_timeout(input, left)
+                .map(|r| r.0)
+                .unwrap_or_else(|e| e.into_inner().0);
         }
         let pending: Vec<u8> = input.queue.iter().flatten().copied().collect();
         drop(input);
@@ -337,12 +343,8 @@ fn start(
         lock(&live.input).queue.push_back(pending);
     }
     let source = Arc::new(HandoverSource(Arc::clone(&live)));
-    let (pane, mut input) = Pane::from_source_streamed(
-        terminal,
-        source as Arc<dyn PaneSource>,
-        waker,
-        ring,
-    );
+    let (pane, mut input) =
+        Pane::from_source_streamed(terminal, source as Arc<dyn PaneSource>, waker, ring);
     // Before the parser exists: the program's first output lands below.
     input.feed_prelude(prelude);
     let (to_parser, from_reader) = std::sync::mpsc::sync_channel::<ToParser>(READ_BUFFERS);
@@ -389,7 +391,9 @@ fn start(
                 }));
                 {
                     let eof = lock(&live.eof);
-                    let _ = live.eof_cv.wait_timeout_while(eof, EXIT_DRAIN, |done| !*done);
+                    let _ = live
+                        .eof_cv
+                        .wait_timeout_while(eof, EXIT_DRAIN, |done| !*done);
                 }
                 let _ = to_parser.send(ToParser::Exited(status));
             }),
@@ -605,7 +609,11 @@ pub type Adoptions = Arc<Mutex<HashMap<(SessionId, PaneId), Adopted>>>;
 impl UpgradeFactory {
     /// Over a loaded configuration.
     #[must_use]
-    pub fn new(startup: hermitty_core::Startup, registry: Arc<Registry>, adopted: Adoptions) -> Self {
+    pub fn new(
+        startup: hermitty_core::Startup,
+        registry: Arc<Registry>,
+        adopted: Adoptions,
+    ) -> Self {
         Self {
             inner: crate::panes::ConfigFactory::new(startup.clone()),
             startup,
@@ -664,7 +672,12 @@ impl UpgradeFactory {
         Ok(pane)
     }
 
-    fn spawn_adopted(&self, r: &SpawnRequest, mut a: Adopted, waker: Arc<dyn Waker>) -> Result<Pane, String> {
+    fn spawn_adopted(
+        &self,
+        r: &SpawnRequest,
+        mut a: Adopted,
+        waker: Arc<dyn Waker>,
+    ) -> Result<Pane, String> {
         let launch = std::mem::take(&mut a.launch);
         let terminal = std::mem::replace(
             &mut a.terminal,

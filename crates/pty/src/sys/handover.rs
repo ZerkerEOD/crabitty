@@ -528,10 +528,16 @@ pub fn send_fds(sock: &UnixStream, bytes: &[u8], fds: &[BorrowedFd<'_>]) -> io::
     use std::io::IoSlice;
     use std::mem::MaybeUninit;
     if fds.len() > MAX_FDS {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "too many descriptors"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "too many descriptors",
+        ));
     }
     if bytes.is_empty() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "nothing to send"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "nothing to send",
+        ));
     }
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_FDS))];
     let mut control = SendAncillaryBuffer::new(&mut space);
