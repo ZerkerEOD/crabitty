@@ -118,7 +118,9 @@ pub struct Presence {
 }
 
 /// The parameters of an attachment, shared by `Attach` and `NewSession`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// `Debug` never shows the resume token (it is the only proof a resume
+/// needs).
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AttachParams {
     /// Role asked for (a Phase 6 transport may lower it).
     pub role: Role,
@@ -136,6 +138,21 @@ pub struct AttachParams {
     pub resume_token: ResumeToken,
     /// Present when resuming a dropped attachment (spec 6.10).
     pub resume: Option<Resume>,
+}
+
+impl std::fmt::Debug for AttachParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AttachParams")
+            .field("role", &self.role)
+            .field("view", &self.view)
+            .field("area", &self.area)
+            .field("cell_px", &self.cell_px)
+            .field("subscribe", &self.subscribe)
+            .field("presence", &self.presence)
+            .field("resume_token", &"<redacted>")
+            .field("resume", &self.resume)
+            .finish()
+    }
 }
 
 /// A resume attempt (spec 6.10).
@@ -246,6 +263,10 @@ pub enum ByeReason {
     Upgrade,
     /// The peer stopped answering keepalives.
     Timeout,
+    /// The same client resumed its slot on another connection (spec
+    /// 6.10: a resume whose token matches a slot that is still bound takes
+    /// it over). The client must not reconnect on its own.
+    ResumedElsewhere,
 }
 
 /// An error code (`Error`).

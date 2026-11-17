@@ -593,6 +593,72 @@ fn a_dropped_client_resumes_with_records_within_the_grace() {
 }
 
 #[test]
+fn a_resume_takes_over_a_live_connection_with_records() {
+    // The old connection is still open (the daemon has noticed nothing):
+    // a client that reconnected quickly resumes its slot all the same.
+    let td = scripted(TestOptions::default());
+    let mut c = Client::connect(&td, false, true);
+    let params = attach_params(80, 24);
+    let token = params.resume_token;
+    let (sid, client, p) = new_session(&mut c, params);
+    td.scripts().output(p, b"before\r\n");
+    c.control(ControlMsg::ClientArea {
+        cols: 90,
+        rows: 24,
+        cell_px: (8, 16),
+    });
+    let mut m = Mirrors::default();
+    m.until(&mut c, "the resize", |m| {
+        same_as_daemon(&td, m, p) && m.panes[&p].t.size().cols == 90
+    });
+    td.scripts().output(p, b"meanwhile\r\n");
+    let mut c2 = Client::connect(&td, true, true);
+    let mine = m.panes.remove(&p).unwrap();
+    c2.control(ControlMsg::Attach {
+        target: SessionTarget::Id(sid),
+        params: resume_params(&c2, client, token, &mine, p),
+    });
+    let ControlMsg::Attached {
+        resumed, client_id, ..
+    } = c2.expect("Attached", |x| matches!(x, ControlMsg::Attached { .. }))
+    else {
+        unreachable!()
+    };
+    assert!(resumed);
+    assert_eq!(client_id, client);
+    let ControlMsg::Bye { reason } = c.expect("Bye", |x| matches!(x, ControlMsg::Bye { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        reason,
+        hermitty_session_proto::msg::ByeReason::ResumedElsewhere
+    );
+    let mut m2 = Mirrors::default();
+    m2.panes.insert(
+        p,
+        Mirror {
+            snapshots: 0,
+            ..mine
+        },
+    );
+    td.scripts().output(p, b"after\r\n");
+    m2.until(&mut c2, "the replay", |m| same_as_daemon(&td, m, p));
+    assert_eq!(m2.panes[&p].snapshots, 0, "records only, no snapshot");
+    // The old transport ends; the slot stays with the new one.
+    let end = Instant::now() + T;
+    while c.recv(end.saturating_duration_since(Instant::now())).is_some() {}
+    let t = td.connect();
+    t.send(ControlMsg::ListSessions { dormant: false });
+    let ControlMsg::SessionList { sessions } =
+        t.expect("SessionList", |m| matches!(m, ControlMsg::SessionList { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(sessions.iter().find(|s| s.id == sid).unwrap().clients, 1);
+}
+
+#[test]
 fn a_resume_after_the_ring_overwrote_the_position_gets_a_snapshot() {
     let limits = crate::limits::DaemonLimits {
         output_ring: 64 << 10,

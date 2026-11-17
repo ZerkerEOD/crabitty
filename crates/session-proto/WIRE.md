@@ -247,7 +247,7 @@ Structs list their fields in order; enums list `index: Variant(fields)`.
 - `Subscription`: 0 `All`, 1 `Visible`, 2 `None`
 - `ClipboardKind`: 0 `Clipboard`, 1 `Primary`
 - `RefuseReason`: 0 `Version`, 1 `SavedState`, 2 `Limit`, 3 `ShuttingDown`, 4 `Forbidden`
-- `ByeReason`: 0 `Detach`, 1 `Kicked`, 2 `SessionEnded`, 3 `ServerExit`, 4 `Upgrade`, 5 `Timeout`
+- `ByeReason`: 0 `Detach`, 1 `Kicked`, 2 `SessionEnded`, 3 `ServerExit`, 4 `Upgrade`, 5 `Timeout`, 6 `ResumedElsewhere`
 - `ErrorCode`: 0 `Protocol`, 1 `NotFound`, 2 `Exists`, 3 `Forbidden`, 4 `Limit`, 5 `Limited`, 6 `Invalid`, 7 `Unsupported`, 8 `Failed`, 9 `Timeout`
 - `SnapshotMode`: 0 `Bytes`, 1 `Screens`
 - `SubscribeMode`: 0 `Auto`, 1 `Screens`

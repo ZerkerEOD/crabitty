@@ -673,6 +673,23 @@ impl Actor {
         self.facts(sid);
     }
 
+    /// Unbinds `old` from its slot for a resume on another connection
+    /// (spec 6.10) and closes it with `Bye(ResumedElsewhere)`. The slot is
+    /// kept; the old connection's own close, whenever it arrives, finds it
+    /// attached to nothing and changes nothing.
+    fn take_over(&mut self, old: ConnId) {
+        let Some(id) = self.attached.remove(&old) else {
+            return;
+        };
+        self.set_route(old, None);
+        if let Some(slot) = self.clients.get_mut(&id) {
+            slot.conn = None;
+            slot.dropped_at = Some(Instant::now());
+            slot.streaming.clear();
+        }
+        self.bye(old, ByeReason::ResumedElsewhere);
+    }
+
     fn remove_client(&mut self, id: ClientId) {
         if let Some(slot) = self.clients.remove(&id) {
             if let Some(s) = self.sessions.get_mut(&slot.session) {
@@ -1633,14 +1650,26 @@ impl Actor {
         let Some(info) = self.conn_info(conn) else {
             return;
         };
+        // A resume (spec 6.10) names its slot by client id; the token is
+        // the only proof, compared in constant time and never logged. A
+        // slot still bound to another connection is taken over: a client
+        // that reconnects (over SSH, say) before the daemon noticed its
+        // old transport died resumes instead of attaching afresh. The old
+        // connection learns why and is closed.
+        let mut taken_from = None;
         let resumed_slot = params.resume.as_ref().and_then(|r| {
             let slot = self.clients.get(&r.client)?;
-            (r.daemon_epoch == self.cfg.info.epoch
+            let ok = r.daemon_epoch == self.cfg.info.epoch
                 && slot.session == sid
-                && slot.conn.is_none()
-                && slot.resume_token == params.resume_token)
-                .then_some(r.client)
+                && crate::clients::token_eq(&slot.resume_token, &params.resume_token);
+            if ok {
+                taken_from = slot.conn;
+            }
+            ok.then_some(r.client)
         });
+        if let Some(old) = taken_from {
+            self.take_over(old);
+        }
         if resumed_slot.is_none()
             && let Err(e) = self.cfg.limits.check_attach(self.connected_clients(sid))
         {
@@ -1673,6 +1702,9 @@ impl Actor {
                 if let Some(slot) = self.clients.get_mut(&id) {
                     slot.conn = Some(conn);
                     slot.dropped_at = None;
+                    // The new transport's ceiling holds for the resumed
+                    // slot too (a token never raises a role).
+                    slot.role = effective_role(slot.role, info.peer.role_ceiling);
                     slot.area = area;
                     slot.cell_px = params.cell_px;
                     slot.presence = presence;
