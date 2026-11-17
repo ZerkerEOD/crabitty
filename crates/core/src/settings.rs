@@ -893,10 +893,7 @@ pub const TITLES: &[(&str, &str)] = &[
     ),
     ("notify.accept_managed", "Accept rules from admin devices"),
     ("broker.enabled", "Use the hosted channel"),
-    (
-        "broker.allow_plain_private",
-        "Plain WebSocket on LAN",
-    ),
+    ("broker.allow_plain_private", "Plain WebSocket on LAN"),
     ("services.sync", "Sync service address"),
     ("services.tunnel", "Tunnel service address"),
     ("sync.enabled", "Sync settings"),
