@@ -86,6 +86,46 @@
     {
       "name": "ok without limits field",
       "json": "{\"t\":\"ok\"}"
+    },
+    {
+      "name": "duplicate member",
+      "json": "{\"t\":\"challenge\",\"nonce\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"time\":1,\"time\":2}"
+    },
+    {
+      "name": "duplicate type, the second escaped",
+      "json": "{\"t\":\"refused\",\"reason\":\"full\",\"\\u0074\":\"refused\"}"
+    },
+    {
+      "name": "duplicate limit name",
+      "json": "{\"t\":\"ok\",\"limits\":{\"example.limit\":1,\"example.limit\":2}}"
+    },
+    {
+      "name": "minus zero",
+      "json": "{\"t\":\"challenge\",\"nonce\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"time\":-0}"
+    },
+    {
+      "name": "exponent",
+      "json": "{\"t\":\"challenge\",\"nonce\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"time\":1e3}"
+    },
+    {
+      "name": "integer beyond 2^64 - 1",
+      "json": "{\"t\":\"challenge\",\"nonce\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"time\":18446744073709551616}"
+    },
+    {
+      "name": "boolean value",
+      "json": "{\"t\":\"refused\",\"reason\":true}"
+    },
+    {
+      "name": "nested object outside limits",
+      "json": "{\"t\":\"refused\",\"reason\":{\"a\":1}}"
+    },
+    {
+      "name": "limit not a string",
+      "json": "{\"t\":\"refused\",\"reason\":\"limit\",\"limit\":1}"
+    },
+    {
+      "name": "trailing data",
+      "json": "{\"t\":\"refused\",\"reason\":\"full\"} {}"
     }
   ]
 }
