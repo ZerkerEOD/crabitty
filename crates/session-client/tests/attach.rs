@@ -102,6 +102,7 @@ fn the_attach_carries_the_parameters_and_a_random_resume_token() {
             size: None,
         },
         params: support::params(Role::ReadOnly),
+        detach_others: false,
     };
     let link = c.attach(r, w).unwrap();
     let p = h.join().unwrap();

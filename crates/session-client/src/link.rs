@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use hermitty_core::Waker;
-use hermitty_core::layout::PaneId as CorePaneId;
+use hermitty_core::layout::{PaneId as CorePaneId, TabId as CoreTabId};
+use hermitty_core::{Pane, PaneSource, Waker};
 use hermitty_core::session::{
     ChannelId, ClientAnswer, ConnectionState, IntentId, LayoutView, Presence, SessionInfoView,
     SessionLink, SessionUpdate, ViewMode,
@@ -32,21 +32,24 @@ use hermitty_session_proto::layout::LayoutDoc;
 use hermitty_session_proto::msg::{
     AttachParams, BulkMsg, ByeReason, ChannelCloseReason, ControlMsg, ErrorCode, InputMsg,
     PaneHeader, PluginMsg, Presence as WirePresence, RefuseReason, Resume, ResumePane, Role,
-    SnapshotMode, StreamMsg,
+    SnapshotMode, StreamMsg, SubscribeMode,
 };
 use hermitty_session_proto::records::{Record, RecordReader};
-use hermitty_session_proto::{Limits, Message, ProtoError, features, snapshot, text};
+use hermitty_session_proto::ids::Instance as WireInstance;
+use hermitty_session_proto::{Limits, Message, ProtoError, features, text};
 use hermitty_session_transport::PeerKind;
+use hermitty_vt_core::config::EngineRole;
 
+use crate::blobs::BlobFetcher;
 use crate::guard::{Guard, LinkStats};
 use crate::ids::IdMap;
-use crate::inflight::{Chunk, Inflight};
-use crate::mirror::MirrorError;
+use crate::mirror::{GateVerdict, MirrorError, MirrorRequest, MirrorSetup, SnapshotGate};
 use crate::wire::{Chan, Ev, Net, ServerInfo, Wire};
-use crate::{ClientError, HelloOptions, Mirror, Options, mirror_glue};
+use crate::{ClientError, HelloOptions, Mirror, Options};
 
-/// An `Ack` at once after this many applied record bytes (spec 6.9).
-const ACK_BYTES: u64 = 64 << 10;
+/// `ListSessions` requests of the window waiting for their reply; more are
+/// answered locally with an empty list (our choice).
+const MAX_PENDING_LISTS: u32 = 4;
 
 /// What the window asked for.
 #[derive(Debug)]
@@ -67,6 +70,15 @@ enum Cmd {
     },
     ChannelSend(u32, Vec<u8>),
     Input(PaneId, Vec<u8>),
+    History {
+        pane: CorePaneId,
+        view_top: u64,
+    },
+    Focus {
+        tab: CoreTabId,
+        pane: CorePaneId,
+    },
+    List,
     Detach,
 }
 
@@ -153,6 +165,42 @@ impl InputSink {
         if !bytes.is_empty() {
             self.shared.cmd(Cmd::Input(self.pane, bytes));
         }
+    }
+}
+
+/// The remote `PaneSource` of a session pane (spec 10.1): input goes to the
+/// link's [`InputSink`]; the daemon decides sizes (`owns_geometry()` is
+/// `false`: sizes arrive as `Resized` records) and answers device queries
+/// (`EngineRole::Mirror`); closing a pane is an intent, so `terminate`
+/// does nothing.
+#[derive(Debug)]
+pub struct RemoteSource {
+    sink: InputSink,
+}
+
+impl RemoteSource {
+    /// A source writing to `sink`.
+    #[must_use]
+    pub fn new(sink: InputSink) -> Self {
+        Self { sink }
+    }
+}
+
+impl PaneSource for RemoteSource {
+    fn write(&self, bytes: Vec<u8>) {
+        self.sink.send(bytes);
+    }
+
+    fn resize(&self, _: hermitty_pty::WinSize) {}
+
+    fn terminate(&self) {}
+
+    fn engine_role(&self) -> EngineRole {
+        EngineRole::Mirror
+    }
+
+    fn owns_geometry(&self) -> bool {
+        false
     }
 }
 
@@ -308,7 +356,11 @@ impl AttachedSession {
             server: s.server,
             hello: s.hello,
             guard: Guard::new(limits.notify_per_min, s.opts.timing.prompt_expiry),
-            inflight: Inflight::new(limits.blob_outstanding, limits.blob_bytes),
+            fetcher: BlobFetcher::new(&limits),
+            history_sent: VecDeque::new(),
+            lists: 0,
+            last_exit: None,
+            exited: std::collections::BTreeSet::new(),
             opts: s.opts,
             limits,
             session: s.attached.session,
@@ -438,6 +490,21 @@ impl SessionLink for AttachedSession {
     fn detach(&self) {
         self.shared.cmd(Cmd::Detach);
     }
+
+    fn want_history(&self, pane: CorePaneId, view_top_row: u64) {
+        self.shared.cmd(Cmd::History {
+            pane,
+            view_top: view_top_row,
+        });
+    }
+
+    fn independent_focus(&self, tab: CoreTabId, pane: CorePaneId) {
+        self.shared.cmd(Cmd::Focus { tab, pane });
+    }
+
+    fn list_sessions(&self) {
+        self.shared.cmd(Cmd::List);
+    }
 }
 
 // ------------------------------------------------------------------ worker
@@ -456,13 +523,36 @@ enum Phase {
 struct PaneState {
     core: CorePaneId,
     instance: Instance,
-    /// Stream position applied; `None` while waiting for a snapshot.
-    applied: Option<u64>,
+    /// The mirror, from the pane's first accepted snapshot on. The window's
+    /// [`Pane`] shares its engine.
     mirror: Option<Mirror>,
-    ack_bytes: u64,
-    ack_due: Option<Instant>,
+    /// Refused first snapshots in a row (the mirror counts later ones).
+    gate: SnapshotGate,
+    /// A resync was asked for: records are ignored until a snapshot.
+    waiting: bool,
+    /// A resync is due but the per-pane rate held it back.
+    resync_due: bool,
     resyncs: VecDeque<Instant>,
-    screen: bool,
+    /// `Subscribe{Screens}` was sent for this pane on this connection.
+    screens_asked: bool,
+    /// Keep paging until the history is complete (a search, spec 9.6).
+    page_all: bool,
+}
+
+impl PaneState {
+    fn new(core: CorePaneId, instance: Instance) -> Self {
+        Self {
+            core,
+            instance,
+            mirror: None,
+            gate: SnapshotGate::default(),
+            waiting: false,
+            resync_due: false,
+            resyncs: VecDeque::new(),
+            screens_asked: false,
+            page_all: false,
+        }
+    }
 }
 
 struct Link {
@@ -486,7 +576,18 @@ struct Link {
     /// `INPUT_ACKS`).
     unacked: VecDeque<(u32, u64)>,
     guard: Guard,
-    inflight: Inflight,
+    /// Blob transfers of this connection (spec 6.7), fed with the mirrors'
+    /// wants; complete blobs go to the process's cache and every mirror.
+    /// The one reassembly path of the client.
+    fetcher: BlobFetcher,
+    /// History requests sent in the last second (spec 6.13: per client).
+    history_sent: VecDeque<Instant>,
+    /// `ListSessions` sent and not answered.
+    lists: u32,
+    /// The exit code of the session's pane that exited last (spec 8.4).
+    last_exit: Option<i32>,
+    /// Panes known to have exited (each exit counted once).
+    exited: std::collections::BTreeSet<PaneId>,
     /// Plugin channels: opened (true) or waiting for the daemon.
     chans: BTreeMap<u32, bool>,
     phase: Phase,
@@ -536,7 +637,7 @@ impl Link {
                     .min(w.last_sent + t.ping_after)
                     .min(w.last_recv + t.lost_after);
                 for p in self.panes.values() {
-                    if let Some(a) = p.ack_due {
+                    if let Some(a) = p.mirror.as_ref().and_then(Mirror::ack_deadline) {
                         d = d.min(a);
                     }
                 }
@@ -632,6 +733,14 @@ impl Link {
             }
             _ => self.violation(e),
         }
+    }
+
+    /// The session ended while attached: its exit code, then closed.
+    fn ended(&mut self) {
+        self.shared.update(SessionUpdate::Ended {
+            code: self.last_exit,
+        });
+        self.close("the session ended".into());
     }
 
     fn violation(&mut self, e: &ProtoError) {
@@ -767,6 +876,13 @@ impl Link {
                     }
                 }
                 C::EventNotice { json } => self.shared.update(SessionUpdate::Event(json)),
+                C::SessionList { mut sessions } if self.lists > 0 => {
+                    self.lists -= 1;
+                    for s in &mut sessions {
+                        s.name = text::sanitize(&s.name, text::NAME_MAX);
+                    }
+                    self.shared.update(SessionUpdate::Sessions(sessions));
+                }
                 C::Bye { reason } => self.bye(reason),
                 C::Error {
                     code,
@@ -856,13 +972,26 @@ impl Link {
         let present: std::collections::BTreeSet<PaneId> =
             doc.panes.iter().map(|f| f.pane).collect();
         self.panes.retain(|p, _| present.contains(p));
+        // The last pane to exit gives the session's exit code (spec 8.4).
+        for f in &doc.panes {
+            if let Some(e) = &f.exited
+                && self.exited.insert(f.pane)
+            {
+                self.last_exit = e
+                    .code
+                    .or_else(|| e.signal.map(|s| 128_i32.saturating_add(s)));
+            }
+        }
+        self.exited.retain(|p| present.contains(p));
+        let name = text::sanitize(&doc.name, text::NAME_MAX);
         {
             let mut st = self.shared.stats();
-            st.info.name = text::sanitize(&doc.name, text::NAME_MAX);
+            st.info.name.clone_from(&name);
             st.info.tmux = doc.name.starts_with("tmux:");
         }
         self.shared
             .update(SessionUpdate::Layout(Box::new(LayoutView {
+                name,
                 layout,
                 rev: doc.rev,
                 facts,
@@ -887,25 +1016,18 @@ impl Link {
             let Some(core) = self.core_pane(h.pane) else {
                 continue;
             };
-            let keep = resumed_link
-                && self
-                    .panes
-                    .get(&h.pane)
-                    .is_some_and(|p| p.instance == h.instance);
-            if !keep {
-                self.panes.insert(
-                    h.pane,
-                    PaneState {
-                        core,
-                        instance: h.instance,
-                        applied: None,
-                        mirror: None,
-                        ack_bytes: 0,
-                        ack_due: None,
-                        resyncs: VecDeque::new(),
-                        screen: false,
-                    },
-                );
+            match self.panes.get_mut(&h.pane) {
+                // A reattach in the same daemon life keeps the mirror (and
+                // the window's pane over it): the daemon resumes its stream
+                // or sends a snapshot that replaces the mirror's state.
+                Some(st) if resumed_link => {
+                    if st.instance != h.instance {
+                        st.waiting = true;
+                    }
+                }
+                _ => {
+                    self.panes.insert(h.pane, PaneState::new(core, h.instance));
+                }
             }
         }
         Ok(())
@@ -918,7 +1040,7 @@ impl Link {
             }
             ByeReason::Detach => self.close("detached".into()),
             ByeReason::Kicked => self.close("detached by another client".into()),
-            ByeReason::SessionEnded => self.close("the session ended".into()),
+            ByeReason::SessionEnded => self.ended(),
             ByeReason::ServerExit => self.close("the session daemon exited".into()),
         }
     }
@@ -948,7 +1070,7 @@ impl Link {
                 }
             }
             (_, A::Session(s)) if s == self.session && code == ErrorCode::NotFound => {
-                self.close("the session ended".into());
+                self.ended();
             }
             _ => self.stats(|s| s.note(|| format!("{code:?}: {message}"))),
         }
@@ -961,78 +1083,13 @@ impl Link {
             StreamMsg::Snapshot {
                 pane,
                 instance,
-                seq,
+                seq: _,
                 mode,
                 input_ack,
                 container,
             } => {
                 self.input_ack(input_ack);
-                let Some(core) = self.core_pane(pane) else {
-                    self.stats(|s| s.unknown_dropped += 1);
-                    return;
-                };
-                let decoded = match snapshot::decode(&container, &self.limits) {
-                    Ok(d) => d,
-                    Err(e) => {
-                        // Refused; resync once, then close (spec 6.13).
-                        self.snapshot_strikes += 1;
-                        self.stats(|s| {
-                            s.snapshots_refused += 1;
-                            s.note(|| e.to_string());
-                        });
-                        if self.snapshot_strikes > 1 {
-                            self.violation(&e);
-                        } else {
-                            self.resync(pane, now);
-                        }
-                        return;
-                    }
-                };
-                self.snapshot_strikes = 0;
-                let screen = mode == SnapshotMode::Screens;
-                let engine = self.opts.engine.clone();
-                let st = self.panes.entry(pane).or_insert_with(|| PaneState {
-                    core,
-                    instance,
-                    applied: None,
-                    mirror: None,
-                    ack_bytes: 0,
-                    ack_due: None,
-                    resyncs: VecDeque::new(),
-                    screen,
-                });
-                let fresh = st.instance != instance || st.mirror.is_none();
-                st.instance = instance;
-                st.applied = Some(seq);
-                st.ack_bytes = 0;
-                st.ack_due = None;
-                st.screen = screen;
-                let r = match (&mut st.mirror, fresh) {
-                    (Some(m), false) => m.apply_snapshot(decoded),
-                    _ => Mirror::new(decoded, engine).map(|m| {
-                        st.mirror = Some(m);
-                    }),
-                };
-                let made = fresh && st.mirror.is_some();
-                match r {
-                    Ok(()) => {}
-                    // WP-MIRROR's stub: the pane is followed without an
-                    // engine until the mirror exists.
-                    Err(MirrorError::Unsupported) => st.mirror = None,
-                    Err(MirrorError::Protocol(e)) => {
-                        st.mirror = None;
-                        self.violation(&e);
-                        return;
-                    }
-                    Err(_) => {
-                        st.mirror = None;
-                        self.resync(pane, now);
-                    }
-                }
-                if made {
-                    self.pane_added(pane);
-                }
-                self.update_screen_mode();
+                self.snapshot(pane, instance, mode, &container, now);
             }
             StreamMsg::Output {
                 pane,
@@ -1052,47 +1109,29 @@ impl Link {
                     self.stats(|s| s.unknown_dropped += 1);
                     return;
                 };
-                if st.instance != instance {
-                    // A previous incarnation's tail: ignored.
+                if st.instance != instance || st.waiting {
+                    // A previous incarnation's tail, or waiting for a
+                    // snapshot: ignored.
                     return;
                 }
-                let Some(applied) = st.applied else {
-                    return; // waiting for a snapshot
+                let Some(m) = st.mirror.as_mut() else {
+                    return; // waiting for the first snapshot
                 };
-                if applied != seq {
-                    st.applied = None;
-                    st.mirror = None;
-                    self.resync(pane, now);
-                    return;
-                }
-                let n = records.len() as u64;
-                let r = st.mirror.as_mut().map(|m| m.apply_records(seq, &records));
-                match r {
-                    None | Some(Ok(_) | Err(MirrorError::Unsupported)) => {}
-                    Some(Err(MirrorError::Protocol(e))) => {
+                match m.apply_output(instance, seq, &records) {
+                    Ok(_) | Err(MirrorError::Diverged) => {}
+                    Err(MirrorError::Protocol(e)) => {
                         self.violation(&e);
                         return;
                     }
-                    Some(Err(_)) => {
-                        // Diverged (digest mismatch) or out of order: a
-                        // fresh snapshot (spec 6.6).
-                        if let Some(st) = self.panes.get_mut(&pane) {
-                            st.applied = None;
-                        }
+                    // Not at the applied position (or refused): a fresh
+                    // snapshot (spec 6.6).
+                    Err(_) => {
                         self.resync(pane, now);
                         return;
                     }
                 }
-                let Some(st) = self.panes.get_mut(&pane) else {
-                    return;
-                };
-                st.applied = Some(seq + n);
-                st.ack_bytes += n;
-                if st.ack_bytes >= ACK_BYTES {
-                    self.ack(pane);
-                } else if st.ack_due.is_none() {
-                    st.ack_due = Some(now + self.opts.timing.ack_delay);
-                }
+                self.mirror_requests(pane, now);
+                self.acks(now);
             }
             StreamMsg::PaneGone { pane, reason } => {
                 if let Some(st) = self.panes.remove(&pane) {
@@ -1110,26 +1149,144 @@ impl Link {
         }
     }
 
-    fn pane_added(&mut self, pane: PaneId) {
-        let input = InputSink {
+    /// A `Snapshot`: the pane's first one opens its mirror and the window's
+    /// [`Pane`] over it (`PaneAdded`); later ones replace the mirror's
+    /// state. A refused snapshot asks for a resync once, the second in a
+    /// row closes (spec 6.13).
+    fn snapshot(
+        &mut self,
+        pane: PaneId,
+        instance: WireInstance,
+        mode: SnapshotMode,
+        container: &[u8],
+        now: Instant,
+    ) {
+        let Some(core) = self.core_pane(pane) else {
+            self.stats(|s| s.unknown_dropped += 1);
+            return;
+        };
+        let setup = MirrorSetup {
+            local: self.opts.engine.clone(),
+            instance,
+            mode,
+            limits: self.limits.clone(),
+        };
+        let sink = InputSink {
             shared: self.shared.clone(),
             pane,
         };
         let waker = self.shared.waker.clone();
+        let st = self
+            .panes
+            .entry(pane)
+            .or_insert_with(|| PaneState::new(core, instance));
+        st.waiting = false;
+        st.resync_due = false;
+        let mut added = None;
+        let refused = match &mut st.mirror {
+            Some(m) => match m.receive_snapshot(instance, mode, container) {
+                Ok(()) => None,
+                // The mirror asked for a resync or to close.
+                Err(e) => Some((e, None)),
+            },
+            None => match st.gate.decode(container, &setup.limits) {
+                Err((e, verdict)) => Some((e, Some(verdict))),
+                Ok(d) => match Mirror::open_with_pane(d, setup, |t| {
+                    Pane::from_source(t, Arc::new(RemoteSource::new(sink)), waker)
+                }) {
+                    Ok((m, p)) => {
+                        st.gate.accepted();
+                        st.mirror = Some(m);
+                        added = Some(Box::new(p));
+                        None
+                    }
+                    Err(e) => Some((e, Some(st.gate.refused()))),
+                },
+            },
+        };
+        st.instance = instance;
+        if let Some((e, verdict)) = refused {
+            self.stats(|s| {
+                s.snapshots_refused += 1;
+                s.note(|| e.to_string());
+            });
+            match verdict {
+                Some(GateVerdict::Close) => {
+                    self.violation(&ProtoError::Malformed("a second refused snapshot"));
+                    return;
+                }
+                Some(GateVerdict::Resync) => self.resync(pane, now),
+                None => {}
+            }
+        } else {
+            self.snapshot_strikes = 0;
+        }
+        if let Some(handle) = added {
+            self.shared
+                .update(SessionUpdate::PaneAdded { pane: core, handle });
+        }
+        self.want_blobs(pane, now);
+        self.mirror_requests(pane, now);
+        self.acks(now);
+        self.update_screen_mode();
+    }
+
+    /// Sends what a pane's mirror asks for (spec 6.5, 6.6, 6.13).
+    fn mirror_requests(&mut self, pane: PaneId, now: Instant) {
         let Some(st) = self.panes.get_mut(&pane) else {
             return;
         };
-        let core = st.core;
-        if let Some(m) = &mut st.mirror
-            && let Some(handle) = mirror_glue::take_pane(m, input, waker)
-        {
-            self.shared
-                .update(SessionUpdate::PaneAdded { pane: core, handle });
+        let Some(m) = st.mirror.as_mut() else {
+            return;
+        };
+        for r in m.take_requests() {
+            match r {
+                MirrorRequest::Resync => self.resync(pane, now),
+                MirrorRequest::ScreenMode => {
+                    let Some(st) = self.panes.get_mut(&pane) else {
+                        return;
+                    };
+                    if self.server.features & features::SCREEN_MODE == 0 {
+                        // The mirror shows the snapshot it has; without
+                        // screen mode nothing newer can be shown.
+                        self.stats(|s| s.note(|| "screen mode not offered".into()));
+                    } else if !st.screens_asked {
+                        st.screens_asked = true;
+                        self.control(ControlMsg::Subscribe {
+                            panes: vec![pane],
+                            mode: SubscribeMode::Screens,
+                        });
+                    }
+                }
+                MirrorRequest::Close => {
+                    self.violation(&ProtoError::Malformed("a second refused snapshot"));
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Registers the blobs a pane's mirror waits for with the fetcher,
+    /// after filling what the process's cache holds (spec 6.7).
+    fn want_blobs(&mut self, pane: PaneId, now: Instant) {
+        let Some(m) = self.panes.get_mut(&pane).and_then(|p| p.mirror.as_mut()) else {
+            return;
+        };
+        m.fill_from_cache(&self.opts.blobs);
+        if self.server.features & features::IMAGES == 0 {
+            return;
+        }
+        // The mirror lists only blobs within the engine's per-image caps.
+        for b in m.wanted_blobs() {
+            self.fetcher.want(b, u64::MAX, now);
         }
     }
 
     fn update_screen_mode(&mut self) {
-        let screen = self.panes.values().any(|p| p.screen);
+        let screen = self
+            .panes
+            .values()
+            .any(|p| p.mirror.as_ref().is_some_and(Mirror::is_screen_mode));
         if screen != self.screen_mode {
             self.screen_mode = screen;
             self.shared.state(ConnectionState::Connected {
@@ -1138,30 +1295,38 @@ impl Link {
         }
     }
 
-    fn ack(&mut self, pane: PaneId) {
-        let Some(st) = self.panes.get_mut(&pane) else {
+    /// Every `Ack` due (spec 6.9: 64 KiB applied, or 50 ms after applying;
+    /// in screen mode each snapshot shown).
+    fn acks(&mut self, now: Instant) {
+        if !self.live() {
             return;
-        };
-        let (Some(seq), instance) = (st.applied, st.instance) else {
-            return;
-        };
-        st.ack_bytes = 0;
-        st.ack_due = None;
-        self.control(ControlMsg::Ack {
-            pane,
-            instance,
-            seq,
-        });
+        }
+        let mut due = Vec::new();
+        for (p, st) in &mut self.panes {
+            if let Some(m) = &mut st.mirror
+                && let Some(seq) = m.ack_due(now)
+            {
+                due.push(ControlMsg::Ack {
+                    pane: *p,
+                    instance: m.instance(),
+                    seq,
+                });
+            }
+        }
+        for a in due {
+            self.control(a);
+        }
     }
 
-    /// `ResyncRequest`, at most `resync_per_s` per pane (spec 6.13).
+    /// `ResyncRequest`, at most `resync_per_s` per pane (spec 6.13); one
+    /// held back by the rate is sent by the timer.
     fn resync(&mut self, pane: PaneId, now: Instant) {
         let per_s = self.limits.resync_per_s as usize;
         let Some(st) = self.panes.get_mut(&pane) else {
             self.control(ControlMsg::ResyncRequest { pane });
             return;
         };
-        st.applied = None;
+        st.waiting = true;
         while st
             .resyncs
             .front()
@@ -1169,11 +1334,53 @@ impl Link {
         {
             st.resyncs.pop_front();
         }
-        if st.resyncs.len() >= per_s {
+        if st.resyncs.len() >= per_s || !matches!(self.phase, Phase::Live) {
+            st.resync_due = true;
             return;
         }
+        st.resync_due = false;
         st.resyncs.push_back(now);
         self.control(ControlMsg::ResyncRequest { pane });
+    }
+
+    /// The next `HistoryRequest` of a pane whose view's top row is
+    /// `view_top` (spec 6.6), within the client's request rate.
+    fn page(&mut self, pane: PaneId, view_top: u64, now: Instant) {
+        if !self.live() {
+            return;
+        }
+        while self
+            .history_sent
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(1))
+        {
+            self.history_sent.pop_front();
+        }
+        if self.history_sent.len() >= self.limits.history_per_s as usize {
+            return; // the timer asks again
+        }
+        let Some(st) = self.panes.get_mut(&pane) else {
+            return;
+        };
+        if st.waiting {
+            return;
+        }
+        let Some(m) = st.mirror.as_mut() else {
+            return;
+        };
+        if m.history_complete() {
+            st.page_all = false;
+        }
+        if let Some((epoch, before_row, max_rows)) = m.want_history(view_top) {
+            self.history_sent.push_back(now);
+            self.control(ControlMsg::HistoryRequest {
+                pane,
+                epoch,
+                before_row,
+                max_rows,
+            });
+        }
+        self.mirror_requests(pane, now);
     }
 
     fn input_ack(&mut self, ack: u32) {
@@ -1196,52 +1403,51 @@ impl Link {
     }
 
     fn bulk(&mut self, b: BulkMsg) {
+        let now = Instant::now();
         match b {
             BulkMsg::HistoryPage {
                 pane,
+                epoch,
+                first_row,
                 stale,
                 container,
-                ..
             } => {
-                if stale {
+                let Some(st) = self.panes.get_mut(&pane) else {
+                    self.stats(|s| s.unknown_dropped += 1);
                     return;
-                }
-                let page = match snapshot::decode_page(&container, &self.limits) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        self.stats(|s| {
-                            s.pages_refused += 1;
-                            s.note(|| e.to_string());
-                        });
-                        return;
-                    }
                 };
-                if let Some(m) = self.panes.get_mut(&pane).and_then(|p| p.mirror.as_mut())
-                    && m.page(&page).is_err()
-                {
+                let Some(m) = st.mirror.as_mut() else {
                     self.stats(|s| s.pages_refused += 1);
+                    return;
+                };
+                // Checked against the request in flight and the caps
+                // (spec 6.13: refused, nothing changes).
+                if let Err(e) = m.receive_page(epoch, first_row, stale, &container) {
+                    self.stats(|s| {
+                        s.pages_refused += 1;
+                        s.note(|| e.to_string());
+                    });
+                } else if st.page_all {
+                    self.page(pane, 0, now);
                 }
+                self.mirror_requests(pane, now);
             }
             BulkMsg::BlobChunk {
                 hash,
                 offset,
                 total,
                 bytes,
-            } => match self.inflight.chunk(hash, offset, total, &bytes) {
-                Chunk::More | Chunk::Ignored => {}
-                Chunk::Refused => self.stats(|s| s.blobs_refused += 1),
-                Chunk::Done(data) => {
-                    let data: Arc<[u8]> = data.into();
-                    if self.opts.blobs.put(&hash, data.clone()) {
-                        for p in self.panes.values_mut() {
-                            if let Some(m) = &mut p.mirror {
-                                m.provide_blob(&hash, data.to_vec());
-                            }
+            } => match self.fetcher.chunk(&hash, offset, total, &bytes) {
+                Ok(None) => {}
+                Ok(Some(blob)) => {
+                    self.opts.blobs.insert(&blob);
+                    for p in self.panes.values_mut() {
+                        if let Some(m) = &mut p.mirror {
+                            m.provide_verified(&blob);
                         }
-                    } else {
-                        self.stats(|s| s.blobs_refused += 1);
                     }
                 }
+                Err(_) => self.stats(|s| s.blobs_refused += 1),
             },
         }
     }
@@ -1468,6 +1674,40 @@ impl Link {
                     }));
                 }
             }
+            Cmd::History { pane, view_top } => {
+                let Some(w) = lock(&self.ids).wire_pane_of(pane) else {
+                    return;
+                };
+                if view_top == 0
+                    && let Some(st) = self.panes.get_mut(&w)
+                {
+                    st.page_all = true;
+                }
+                self.page(w, view_top, Instant::now());
+            }
+            Cmd::Focus { tab, pane } => {
+                if self.server.features & features::INDEPENDENT_VIEW == 0
+                    || self.params.view != ViewMode::Independent
+                    || !self.live()
+                {
+                    return;
+                }
+                let mapped = {
+                    let ids = lock(&self.ids);
+                    ids.wire_tab_of(tab).zip(ids.wire_pane_of(pane))
+                };
+                if let Some((tab, pane)) = mapped {
+                    self.control(ControlMsg::IndependentFocus { tab, pane });
+                }
+            }
+            Cmd::List => {
+                if self.live() && self.lists < MAX_PENDING_LISTS {
+                    self.lists += 1;
+                    self.control(ControlMsg::ListSessions { dormant: false });
+                } else {
+                    self.shared.update(SessionUpdate::Sessions(Vec::new()));
+                }
+            }
             Cmd::Detach => {
                 if let Some(w) = &mut self.wire {
                     w.control(ControlMsg::Detach);
@@ -1492,14 +1732,31 @@ impl Link {
                     self.nonce = self.nonce.wrapping_add(1);
                     w.control(ControlMsg::Ping { nonce: self.nonce });
                 }
-                let due: Vec<PaneId> = self
-                    .panes
-                    .iter()
-                    .filter(|(_, p)| p.ack_due.is_some_and(|d| d <= now))
-                    .map(|(k, _)| *k)
-                    .collect();
-                for p in due {
-                    self.ack(p);
+                self.acks(now);
+                // Resyncs the rate held back, history a search still
+                // wants, blobs not pushed in time (spec 6.6, 6.7, 6.13).
+                let (resync, page): (Vec<PaneId>, Vec<PaneId>) = (
+                    self.panes
+                        .iter()
+                        .filter(|(_, p)| p.resync_due)
+                        .map(|(k, _)| *k)
+                        .collect(),
+                    self.panes
+                        .iter()
+                        .filter(|(_, p)| p.page_all)
+                        .map(|(k, _)| *k)
+                        .collect(),
+                );
+                for p in resync {
+                    self.resync(p, now);
+                }
+                for p in page {
+                    self.page(p, 0, now);
+                }
+                if self.server.features & features::IMAGES != 0 {
+                    for hash in self.fetcher.requests(now) {
+                        self.control(ControlMsg::BlobRequest { hash });
+                    }
                 }
             }
             Phase::Reconnecting { next_at, .. } => {
@@ -1529,12 +1786,18 @@ impl Link {
         if let Some(mut w) = self.wire.take() {
             w.kill();
         }
-        self.inflight.clear();
+        // Transfers and requests of the lost connection are gone; the
+        // mirrors stay (spec 6.10).
+        self.fetcher = BlobFetcher::new(&self.limits);
+        self.history_sent.clear();
+        self.lists = 0;
         self.guard.reset_prompts();
         self.close_channels("the connection was lost");
         for p in self.panes.values_mut() {
-            p.ack_due = None;
-            p.ack_bytes = 0;
+            p.screens_asked = false;
+            if let Some(m) = &mut p.mirror {
+                m.connection_lost();
+            }
         }
         if let Some(e) = &self.opts.events {
             let alias = self.opts.dialer.as_ref().and_then(|d| d.alias());
@@ -1617,15 +1880,11 @@ impl Link {
                 self.violation_on(&mut wire, &e);
                 return;
             }
-            Err(ClientError::Refused(m))
-                if matches!(
-                    wire.refused,
-                    Some(
-                        RefuseReason::Version | RefuseReason::SavedState | RefuseReason::Forbidden
-                    )
-                ) =>
-            {
-                self.close(format!("the daemon refused: {m}"));
+            Err(ClientError::Refused {
+                reason: RefuseReason::Version | RefuseReason::SavedState | RefuseReason::Forbidden,
+                message,
+            }) => {
+                self.close(format!("the daemon refused: {message}"));
                 return;
             }
             Err(_) => {
@@ -1635,16 +1894,21 @@ impl Link {
         };
         let same_epoch = server.daemon_epoch == self.server.daemon_epoch;
         let resume = if same_epoch {
+            // Each byte-mode mirror names its position and digest; the
+            // daemon resumes its stream or sends a snapshot.
             let panes: Vec<ResumePane> = self
                 .panes
                 .iter()
                 .filter_map(|(p, st)| {
                     let m = st.mirror.as_ref()?;
+                    if st.waiting || m.awaiting_snapshot() || m.is_screen_mode() {
+                        return None;
+                    }
                     Some(ResumePane {
                         pane: *p,
-                        instance: st.instance,
-                        applied_seq: st.applied?,
-                        digest: mirror_glue::digest(m)?,
+                        instance: m.instance(),
+                        applied_seq: m.seq(),
+                        digest: m.digest(),
                     })
                 })
                 .take(self.limits.layout_panes)
@@ -1675,7 +1939,7 @@ impl Link {
                 code: ErrorCode::NotFound,
                 ..
             }) => {
-                self.close("the session ended".into());
+                self.ended();
                 return;
             }
             Err(ClientError::Daemon { message, .. }) => {
@@ -1714,6 +1978,12 @@ impl Link {
             .state(ConnectionState::Connected { screen_mode: false });
         if let Some(e) = &self.opts.events {
             e.restored(u64::try_from(lost_at.elapsed().as_millis()).unwrap_or(u64::MAX));
+        }
+        // Resumed panes get no snapshot: their wants go to the new fetcher.
+        let now = Instant::now();
+        let panes: Vec<PaneId> = self.panes.keys().copied().collect();
+        for p in panes {
+            self.want_blobs(p, now);
         }
         for m in stray {
             if self.done {

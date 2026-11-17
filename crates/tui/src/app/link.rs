@@ -397,6 +397,9 @@ pub enum Update {
     /// The session ended with the last pane's exit code (`Bye
     /// SessionEnded`), when the adapter knows it.
     Ended(Option<i32>),
+    /// The answer to [`ClientLink::list_sessions`]: the daemon's live
+    /// sessions' names (untrusted, sanitised by the link).
+    Sessions(Vec<String>),
 }
 
 impl std::fmt::Debug for Update {
@@ -415,6 +418,7 @@ impl std::fmt::Debug for Update {
             Self::Confirm { id, .. } => write!(f, "Confirm({id})"),
             Self::Connection(s) => write!(f, "Connection({s:?})"),
             Self::Ended(c) => write!(f, "Ended({c:?})"),
+            Self::Sessions(s) => write!(f, "Sessions({})", s.len()),
         }
     }
 }
@@ -437,6 +441,16 @@ pub trait ClientLink: Send {
     fn answer(&self, a: Answer);
     /// Detaches; the session lives on. Idempotent.
     fn detach(&self);
+    /// Copy mode's view of `pane` reached `view_top_row` (a row id of its
+    /// primary screen): fetch older history from the daemon when it is
+    /// near the oldest row held; `0` fetches all of it (a search; spec
+    /// 6.6, 9.6).
+    fn want_history(&self, pane: PaneId, view_top_row: u64) {
+        let _ = (pane, view_top_row);
+    }
+    /// Asks for the daemon's sessions ([`Update::Sessions`]; the session
+    /// picker, spec 9.4).
+    fn list_sessions(&self) {}
 }
 
 /// A mirrored pane: its engine and the path of input to its program.

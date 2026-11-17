@@ -91,7 +91,8 @@ fn every_refusal_reason_fails_the_open_with_its_text() {
             d.closed_by_client(T)
         });
         match c {
-            Err(ClientError::Refused(m)) => {
+            Err(ClientError::Refused { reason: r, message: m }) => {
+                assert_eq!(r, reason);
                 assert!(m.contains(want), "{m}");
                 assert!(m.ends_with("go away"), "{m}");
             }

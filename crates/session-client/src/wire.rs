@@ -283,11 +283,10 @@ impl Wire {
             }) => {
                 self.kill();
                 self.refused = Some(reason);
-                return Err(ClientError::Refused(refusal_text(
+                return Err(ClientError::Refused {
                     reason,
-                    daemon_versions,
-                    &message,
-                )));
+                    message: refusal_text(reason, daemon_versions, &message),
+                });
             }
             _ => Err(ProtoError::Malformed("a message before the hello")),
         };

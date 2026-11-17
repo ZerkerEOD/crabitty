@@ -369,6 +369,21 @@ impl PaneInput {
         self.images.set_stall(stall);
     }
 
+    /// The engine changed outside [`feed`](Self::feed) (a mirror applied a
+    /// resize, a snapshot, a history page or image data; remote-sessions
+    /// spec 6.5 to 6.7): hands newly runnable image decodes to the decoder,
+    /// marks the pane dirty and wakes the UI thread so the next frame draws
+    /// the change.
+    pub fn engine_changed(&mut self) {
+        {
+            let mut t = lock(&self.terminal);
+            let _ = self.images.after_advance(&mut t);
+        }
+        self.images.dispatch();
+        self.shared.dirty.store(true, Ordering::Release);
+        self.wake();
+    }
+
     /// Reports that the source ended: no more bytes will come.
     pub fn end_of_output(&mut self) {
         *lock(&self.shared.eof) = true;

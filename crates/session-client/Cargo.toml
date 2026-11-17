@@ -12,6 +12,9 @@ publish.workspace = true
 [dependencies]
 hermitty-brand = { version = "0.0.0", path = "../brand" }
 hermitty-core = { version = "0.0.0", path = "../core" }
+# `WinSize`, in the signature of the remote `PaneSource` (already in the
+# graph through the core).
+hermitty-pty = { version = "0.0.0", path = "../pty" }
 hermitty-session-proto = { version = "0.0.0", path = "../session-proto" }
 hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
 hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
