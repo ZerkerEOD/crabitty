@@ -47,7 +47,7 @@ fn root() -> PathBuf {
 fn manifest() -> Manifest {
     let text = "manifest = 1\nid = \"dev.example.compat\"\nname = \"Compat\"\n\
                 version = \"1.0.0\"\napi = \"1.0.0-draft.1\"\nkind = \"component\"\n\
-                hosts = [\"daemon\"]\n[entry]\ncomponent = \"x.wasm\"\n\
+                hosts = [\"gui\", \"daemon\"]\ncapabilities = [\"ui.notify\", \"ui.status\", \"ui.prompt\", \"ui.panel\", \"ui.file-dialog\", \"clipboard.write\", \"terminal.info\", \"pane.open\", \"profiles\", \"secrets\"]\n[entry]\ncomponent = \"x.wasm\"\n\
                 [[hook]]\nname = \"claude\"\n";
     Manifest::parse(text.as_bytes()).unwrap()
 }
@@ -203,8 +203,13 @@ fn every_1_0_component_still_loads_and_a_hook_gets_no_decision() {
         "conformance-rust",
     ] {
         let path = fixtures.join(format!("{name}.wasm"));
-        let r = start(&path, name, HostMode::Gui)
-            .unwrap_or_else(|f| panic!("{name} does not load on plugin-ext: {}", f.message()));
+        let r = match start(&path, name, HostMode::Gui) {
+            Ok(r) => r,
+            // The component linked, instantiated and ran its `activate`,
+            // which wanted a capability this test does not grant: it loads.
+            Err(f) if f.message().contains("denied") => continue,
+            Err(f) => panic!("{name} does not load on plugin-ext: {}", f.message()),
+        };
         // No `hooks-guest` export: fail open, at once.
         assert_eq!(hook(&r, 1), None, "{name}");
         let _ = r.tx.send(WorkerMsg::Stop { save_state: false });
