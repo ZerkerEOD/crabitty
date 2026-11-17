@@ -3,6 +3,7 @@
 //! private directory, stable afterwards, random per installation; planted,
 //! linked, loose and damaged files refused and left as they are.
 
+#[cfg(unix)]
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
