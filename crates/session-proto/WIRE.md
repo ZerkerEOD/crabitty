@@ -5,7 +5,8 @@ Normative description of every byte of the attach protocol
 spec 6.14). The code that implements it is `src/codec*` (frames, kinds,
 bodies, caps), `src/records.rs` (record stream) and `src/snapshot*`
 (section container). Golden bytes: `tests/fixtures/messages/` (one file per
-kind), `tests/fixtures/nested-intents.bin` and `tests/fixtures/snapshots/`.
+kind), `tests/fixtures/nested-intents.bin`, `tests/fixtures/nested-phase6.bin`
+(every variant of the Phase 6 enums of section 6) and `tests/fixtures/snapshots/`.
 While the protocol is frozen, changing any of them needs a protocol version
 change; until the owner freezes it (spec 6.3) it is `1.0-draft`.
 
@@ -100,6 +101,19 @@ Postcard encodings used (postcard wire format specification, version 1):
 | newtype struct (`PaneId(u64)`) | the inner value |
 | enum | varint variant index (section 6), then the variant's fields |
 
+Varints are written in their shortest form. A receiver (postcard 1.x)
+also accepts a varint with redundant continuation bytes (`80 00` for 0) and
+decodes it to the same value, so two byte strings can decode to one message;
+nothing signs or hashes message bytes (every signature in a message is over
+fields the receiver rebuilds), and a re-encoded message is always minimal.
+A varint whose value does not fit its type is refused.
+
+The enum variant index of the message itself is not in the body: the frame's
+`kind` replaces it (section 4). The implementation maps kinds to its own
+variant indices by name and adds or strips postcard's index (a varint of one
+or two bytes) internally, so a lane can carry up to 255 kinds whatever the
+order or number of variants in `src/msg.rs`.
+
 Ids: `SessionId`, `TabId`, `PaneId`, `ClientId` are `u64`; `Instance`,
 `ChanId` are `u32`; `IntentId`, `DaemonEpoch` are `u64`; `ResumeToken` is
 `[u8; 16]`.
@@ -187,7 +201,8 @@ Caps: H = hello (4 KiB), L = large control (1 MiB), K = hook (1 MiB + 16 ×
 behind its feature bit of section 10; no version-1 struct changes). Keys
 are 65-byte SEC1 points, signatures 64 bytes `r ‖ s` and tickets 106 bytes
 (supporter-services 8.4), each refused at any other length; names ≤ 64,
-URLs ≤ 2048, addresses and endpoints ≤ 255.
+URLs ≤ 2048, addresses and endpoints ≤ 255. Free control kinds, never to be
+reused by accident: 0x63 to 0x6F, 0x8D to 0x8F, 0x97 to 0x9F, 0xA7 to 0xFF.
 
 | Kind | Message | Cap | Body fields (in order) |
 |---|---|---|---|
@@ -235,6 +250,63 @@ URLs ≤ 2048, addresses and endpoints ≤ 255.
 | 0xA5 | `ManagedApply` | L | `doc: String` (≤ 1 MiB) (`SYNC`) |
 | 0xA6 | `ManagedApplied` | C | `missing_secrets: Vec<String>` (≤ 64 of ≤ 64) (`SYNC`) |
 
+`ManagedApply` is a large control kind: its whole body, the document's
+length varint included, is at most 1 MiB, so the longest document that
+travels is 1 048 573 bytes (1 MiB − 3), as for `ClipboardWrite`. The field
+cap of 1 MiB is what `check_message` applies to a document built locally.
+
+The codec checks the fields' shapes and caps and the feature bit only. Who
+may send each kind and what answers it (supporter-services 6.4, 6.6; the
+daemon enforces it from `PeerInfo`, the codec is direction-blind):
+
+| Kind | Sent by | Answered with |
+|---|---|---|
+| `PairRequest` | an unpaired TLS or broker peer (the only kind it may send after its hello, within 10 s) | `Paired` or `Error` (and close) |
+| `Paired` | daemon | — |
+| `InviteCreate` | admin | `Invitation` or `Error` |
+| `Invitation` | daemon | — |
+| `InviteCancel` | admin | `Done` |
+| `JoinDeposit` | admin | `Done` |
+| `DeviceAdd` | admin | `Done` |
+| `DeviceProof` | a local admin peer only | `Proof` |
+| `Proof` | daemon | — |
+| `DevicesList` | any peer (non-admins get their own entry only) | `Devices` |
+| `Devices` | daemon | — |
+| `DeviceSet`, `DeviceRevoke` | admin | `Done` (`DeviceRevoke` after the closes of supporter-services 4.4) |
+| `EnrollNonce` | a local or SSH peer | `Nonce` |
+| `Nonce` | daemon | — |
+| `EnrollOverSsh` | a local or SSH peer | `Paired` |
+| `RotateDeviceKey` | a paired device, for its own key | `Done` |
+| `DaemonRotation` | daemon, unprompted | `RotationAck` from the client |
+| `RotationAck` | client | — |
+| `WatchPaired` | a paired device, for itself | `WatchPairedGranted` |
+| `WatchPairedGranted` | daemon | — |
+| `PushTarget` | a paired device, for itself | `Done` |
+| `NotifyEpoch` | daemon, unprompted | — |
+| `TicketRenew` | a paired device, for itself | `TicketIssued`, or `Error{Unsupported}` without a broker registration |
+| `TicketIssued` | daemon | — |
+| `IdentityRequest2` | admin | `IdentityKey` (0x53) |
+| `Dial` | a local peer only | `Dialed` (then the connection is a byte splice) or `Error` |
+| `Dialed` | daemon | — |
+| `DaemonInfo` | any peer | `DaemonInfoReply` (`listen`, `broker`, `counters` only for admins, else `None`) |
+| `DaemonInfoReply` | daemon | — |
+| `ServiceSet` | an admin on a local or SSH peer only | `Done` |
+| `ServiceClear` | admin | `Done` |
+| `ServiceStatus` | admin | `ServiceStatusReply` |
+| `ServiceStatusReply` | daemon | — |
+| `GrantDeposit` | admin (any path) | `Done` |
+| `GrantNeeds` | admin | `GrantNeedsReply` |
+| `GrantNeedsReply` | daemon | — |
+| `SyncStatus` | admin | `SyncStatusReply` |
+| `SyncStatusReply` | daemon | — |
+| `JoinFetch` | the device that paired with that invitation, on the same connection | `JoinWrap` (once) or `Error` |
+| `JoinWrap` | daemon | — |
+| `ManagedApply` | admin | `ManagedApplied`, or `Error` with diagnostics |
+| `ManagedApplied` | daemon | — |
+
+"Admin" is a local or SSH peer or an admin device (supporter-services 4.3).
+A kind received from the wrong side is a protocol error for its receiver.
+
 ### 4.2 Lanes 1 to 4
 
 | Lane | Kind | Message | Body fields (in order) |
@@ -279,7 +351,7 @@ dropped and the stream goes on.
 | `LayoutUpdate` / `Attached`: a split tree deeper than `layout_depth`, checked on the bytes before decoding | 64 | refuse the document (the caller decides; `ProtoError::Layout`) |
 | postcard decodes exactly | — | close |
 | message of an unnegotiated feature | — | close |
-| field caps (the "≤" in section 4 and 6, including `max_frame` range, `Notification.urgency ≤ 2`, 65-byte keys, the hello magic) | as listed | close |
+| field caps (the "≤" in section 4 and 6, including `max_frame` range, `Notification.urgency ≤ 2`, 65-byte keys, the hello magic; Phase 6: the exact lengths of keys (65), signatures (64) and tickets (106), `InviteCreate.ttl_s` in 30 to 600) | as listed | close |
 
 Strings are refused over their cap; control and bidirectional-formatting
 characters in them are not refused but removed before display
