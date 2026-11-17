@@ -42,6 +42,7 @@ use hermitty_session_transport::{Transport, TransportError};
 
 pub mod blobs;
 mod dial;
+pub mod fuzz;
 mod guard;
 pub mod history;
 mod ids;
