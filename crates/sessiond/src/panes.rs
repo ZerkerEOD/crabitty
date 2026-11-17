@@ -27,7 +27,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock};
 
 use hermitty_core::env::SessionEnv;
 use hermitty_core::stream::{RingConfig, StreamTap};
-use hermitty_core::{LaunchOptions, Pane, PaneLaunch, PaneOptions, Startup, Waker};
+use hermitty_core::{
+    LaunchOptions, Pane, PaneInputHandle, PaneLaunch, PaneOptions, Startup, Waker,
+};
 use hermitty_pty::WinSize;
 use hermitty_session_proto::ids::{Instance, PaneId, SessionId};
 use hermitty_session_proto::intent::Launch;
@@ -67,21 +69,14 @@ struct Cell {
 
 /// [`InputSink`] over the core pane's input path (`Pane::input_handle`):
 /// writes and the queued count, without the pane's lock.
-struct CoreInput<W, Q> {
-    write: W,
-    queued: Q,
-}
+struct CoreInput(PaneInputHandle);
 
-impl<W, Q> InputSink for CoreInput<W, Q>
-where
-    W: Fn(Vec<u8>) + Send + Sync,
-    Q: Fn() -> usize + Send + Sync,
-{
+impl InputSink for CoreInput {
     fn write(&self, bytes: Vec<u8>) {
-        (self.write)(bytes);
+        self.0.write(bytes);
     }
     fn queued(&self) -> usize {
-        (self.queued)()
+        self.0.queued()
     }
 }
 
@@ -106,13 +101,7 @@ impl PaneHandle {
         let stream = pane.stream().cloned();
         let instance = next_instance();
         let source = CorePane::of(&pane, instance).map(|c| Arc::new(c) as Arc<dyn StreamPane>);
-        let input: Arc<dyn InputSink> = {
-            let (w, q) = (pane.input_handle(), pane.input_handle());
-            Arc::new(CoreInput {
-                write: move |b: Vec<u8>| w.write(b),
-                queued: move || q.queued(),
-            })
-        };
+        let input: Arc<dyn InputSink> = Arc::new(CoreInput(pane.input_handle()));
         let pid = pane.process_id();
         Self(Arc::new(Cell {
             id,

@@ -93,8 +93,8 @@ pub use input::{
 };
 pub use launch::{ExitAfter, Invocation, LaunchOptions};
 pub use pane::{
-    EXIT_DRAIN, MAX_QUEUED_REPLY_BYTES, Pane, PaneEvent, PaneInput, PaneLaunch, PaneOptions,
-    PaneSource, READ_CHUNK, TerminalGuard,
+    EXIT_DRAIN, MAX_QUEUED_REPLY_BYTES, Pane, PaneEvent, PaneInput, PaneInputHandle, PaneLaunch,
+    PaneOptions, PaneSource, READ_CHUNK, TerminalGuard,
 };
 pub use startup::Startup;
 
