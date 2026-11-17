@@ -58,6 +58,7 @@ fn command(args: &[OsString]) -> Result<SessionCommand, String> {
     match &cmd {
         SessionCommand::Attach(a) if !a.window => Ok(cmd),
         SessionCommand::New(n) if !n.detached && !n.window => Ok(cmd),
+        SessionCommand::TmuxAttach { window: false, .. } => Ok(cmd),
         _ => Err(format!(
             "`{}` is not a command of the terminal client",
             cmd.name()
@@ -253,6 +254,9 @@ fn attach(
     use hermitty_session_client::{AttachKind, AttachRequest, Connection, HelloOptions, Timing};
     use hermitty_session_transport as tr;
     let fail = |e: &ClientError| (exit_for(e), message_for(e));
+    if let SessionCommand::TmuxAttach { host, session, .. } = cmd {
+        return attach_tmux(host.as_deref(), session.as_deref(), cfg, broker, waker);
+    }
     let host = cmd.host();
     let host_cfg = host.and_then(|h| cfg.session.host.get(h));
     let hello = HelloOptions {
@@ -403,6 +407,69 @@ fn attach(
     Ok(Box::new(bridge))
 }
 
+/// Why a tmux server of this host is not attached directly (spec 11.1,
+/// 11.3): the session daemon adopts it, and its session is attached.
+pub(crate) fn local_tmux_refusal() -> String {
+    format!(
+        "tmux on this host is attached through the session daemon: run `{0} tmux adopt [-t SESSION]`, \
+         then `{0} attach SESSION`; `-H HOST` attaches a remote tmux server",
+        hermitty_brand::BINARY_NAME
+    )
+}
+
+/// `tmux attach -H HOST [-t SESSION]`: the remote tmux server in control
+/// mode over SSH (spec 11.1), as a session link
+/// (`session_client::tmux::TmuxLink`) behind the client's link seam. A
+/// tmux server of this host is refused ([`local_tmux_refusal`]).
+fn attach_tmux(
+    host: Option<&str>,
+    session: Option<&str>,
+    cfg: &hermitty_config::Config,
+    broker: &hermitty_tui::app::prompt::PromptBroker,
+    waker: Arc<dyn Waker>,
+) -> Result<Box<dyn ClientLink>, (u8, String)> {
+    let Some(alias) = host else {
+        return Err((exit_code::USAGE, local_tmux_refusal()));
+    };
+    hermitty_session_transport::validate_alias(alias)
+        .map_err(|e| (exit_code::USAGE, format!("not an SSH alias: {e:?}")))?;
+    let askpass = ssh_askpass(broker);
+    let (env, tool) = match &askpass {
+        Some(a) => (Some(a.env.clone()), a.tool.clone()),
+        None => (None, std::path::PathBuf::new()),
+    };
+    let target = hermitty_session_transport::SshTarget {
+        alias: alias.to_owned(),
+        remote_command: None,
+        askpass: env,
+        tool,
+        extra: Vec::new(),
+    };
+    let read_only = cfg.session.host.get(alias).is_some_and(|h| h.read_only);
+    let (cols, rows) = term::size().unwrap_or((80, 24));
+    let options = hermitty_session_client::tmux::TmuxLinkOptions {
+        role: if read_only {
+            Role::ReadOnly
+        } else {
+            Role::ReadWrite
+        },
+        view: ViewMode::Follow,
+        waker,
+        engine: hermitty_core::apply::engine_config(
+            cfg,
+            hermitty_vt_core::Size::new(cols, rows.saturating_sub(1).max(1)),
+        ),
+        ..Default::default()
+    };
+    let link = hermitty_session_client::tmux::attach_tmux_with(&target, session, options)
+        .map_err(|m| (exit_code::FAILURE, m))?;
+    let mut bridge = Bridge::new(link);
+    // The askpass endpoint lives as long as the link (`ssh` may ask again
+    // while it authenticates).
+    bridge.keep = askpass.map(|a| Box::new(a) as Box<dyn std::any::Any + Send>);
+    Ok(Box::new(bridge))
+}
+
 // ---------------------------------------------------------------- adapter
 
 /// An attached session as the client's link.
@@ -410,6 +477,8 @@ struct Bridge {
     link: Box<dyn SessionLink>,
     /// Updates of this process to show before the link's first ones.
     early: Mutex<Vec<Update>>,
+    /// Kept alive with the link (a tmux link's askpass endpoint).
+    keep: Option<Box<dyn std::any::Any + Send>>,
 }
 
 impl Bridge {
@@ -417,6 +486,7 @@ impl Bridge {
         Self {
             link,
             early: Mutex::new(Vec::new()),
+            keep: None,
         }
     }
 
@@ -755,6 +825,33 @@ mod tests {
         ] {
             assert!(command(&os(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn tmux_attach_runs_in_the_client_and_a_local_server_is_refused() {
+        assert!(matches!(
+            command(&os(&["tmux", "attach", "-H", "box", "-t", "work"])),
+            Ok(SessionCommand::TmuxAttach { window: false, .. })
+        ));
+        assert!(command(&os(&["tmux", "attach", "--window"])).is_err());
+        struct NoWake;
+        impl Waker for NoWake {
+            fn wake(&self) {}
+        }
+        let (broker, _rx) = hermitty_tui::app::prompt::prompt_channel(Arc::new(NoWake));
+        let cfg = hermitty_config::Config::default();
+        let Err((code, m)) = attach_tmux(None, Some("work"), &cfg, &broker, Arc::new(NoWake))
+        else {
+            panic!("a local tmux server is refused");
+        };
+        assert_eq!(code, exit_code::USAGE);
+        assert!(m.contains("tmux adopt"), "{m}");
+        // A bad alias is refused before any `ssh` runs.
+        let Err((code, _)) = attach_tmux(Some("-oProxy=x"), None, &cfg, &broker, Arc::new(NoWake))
+        else {
+            panic!("a bad alias is refused");
+        };
+        assert_eq!(code, exit_code::USAGE);
     }
 
     #[test]

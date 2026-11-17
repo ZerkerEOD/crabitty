@@ -416,7 +416,12 @@ impl Connector {
         session: Option<&str>,
     ) -> Result<Box<dyn SessionLink>, String> {
         let Some(alias) = alias else {
-            return Err("tmux sessions of this host: attach with a host alias".into());
+            // No direct local transport (spec 11.1, 11.3): the session
+            // daemon adopts a local tmux server.
+            return Err(format!(
+                "tmux on this host is attached through the session daemon: run `{0} tmux adopt [-t SESSION]` and attach that session; a host alias attaches a remote tmux server",
+                hermitty_brand::BINARY_NAME
+            ));
         };
         hermitty_session_transport::validate_alias(alias)
             .map_err(|e| format!("not an SSH alias: {e:?}"))?;
