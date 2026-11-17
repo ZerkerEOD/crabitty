@@ -6,7 +6,7 @@
 use hermitty_tmux_cc::layout::{Cell, CellKind, MAX_LAYOUT_DEPTH, MAX_LAYOUT_PANES};
 use hermitty_tmux_cc::{Layout, LayoutParseError, TreeSpec, Unrepresentable, layout_to_tree};
 
-/// Lays a tree out in cells exactly as `hermitty-core`'s
+/// Lays a tree out in cells exactly as the core crate's
 /// `SplitTree::layout` does with `LayoutParams { divider: 1, cell: (1, 1),
 /// .. }` (spec 5.3; `crates/core/src/layout.rs`, `split_rects` and
 /// `first_extent`): the first child gets `round(ratio * (len - 1))` cells,
