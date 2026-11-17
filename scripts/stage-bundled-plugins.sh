@@ -19,6 +19,23 @@ dest="${2:-$bin_dir/plugins}"
 for manifest in "$root"/plugins/*/plugin.toml; do
     id="$(sed -n 's/^id *= *"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)"
     entry="$(sed -n '/^\[entry\]/,/^\[/s/^linux *= *"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)"
+    # A component plugin has no executable: its committed .wasm is taken from
+    # its plugin directory.
+    component="$(sed -n '/^\[entry\]/,/^\[/s/^component *= *"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)"
+    if [[ -n "$id" && -z "$entry" && -n "$component" ]]; then
+        wasm="$(dirname "$manifest")/$component"
+        if [[ ! -f "$wasm" ]]; then
+            echo "$wasm is missing: run that plugin's build.sh" >&2
+            exit 1
+        fi
+        out="$dest/$id"
+        rm -rf "$out"
+        mkdir -p "$out/$(dirname "$component")"
+        cp "$manifest" "$out/plugin.toml"
+        ln "$wasm" "$out/$component" 2>/dev/null || cp "$wasm" "$out/$component"
+        echo "staged $id in $out"
+        continue
+    fi
     if [[ -z "$id" || -z "$entry" ]]; then
         echo "$manifest: no id or Linux entry" >&2
         exit 1
