@@ -52,6 +52,9 @@ pub mod upgrade;
 #[cfg(all(test, unix))]
 mod socket_tests;
 
+#[cfg(all(test, unix))]
+mod services_tests;
+
 pub use msg::{DaemonError, DaemonOptions};
 
 /// Runs the daemon until it exits (idle, `kill-server`, a signal):

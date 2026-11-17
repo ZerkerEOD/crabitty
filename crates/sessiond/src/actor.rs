@@ -2757,7 +2757,7 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         &cfg,
         Some(key_store),
         &late,
-        None,
+        &PortOptions::default(),
     )?;
     let server = conn_server(&cfg, &startup.config, ports.plugins.clone());
     let factory = Box::new(crate::panes::ConfigFactory::new(startup));
@@ -2803,20 +2803,28 @@ impl Services {
     }
 }
 
+/// Choices of [`daemon_ports`] tests make.
+#[derive(Clone, Debug, Default)]
+pub struct PortOptions {
+    /// The plugin tool for desktop notifications without a client
+    /// (`None`: the one beside this executable).
+    pub helper: Option<PathBuf>,
+    /// The `test` channel kind (`None`: from the environment, spec 14.1).
+    pub test_channels: Option<bool>,
+}
+
 /// Builds the daemon's services after the endpoint is bound (spec 4.2):
 /// the layout files and access log with the dormant sessions they hold
 /// (5.10, 16.5), the event bus (12 to 14) and the headless plugin host
 /// (16), joined to each other and, through `late` (set once the actor
-/// runs), to the actor. `helper`: the plugin tool for desktop
-/// notifications without a client (`None`: the one beside this
-/// executable).
+/// runs), to the actor.
 pub fn daemon_ports(
     dirs: &hermitty_config::dirs::AppDirs,
     config: &hermitty_config::Config,
     cfg: &ActorConfig,
     key_store: Option<Arc<dyn hermitty_crypto::KeyStore>>,
     late: &Arc<std::sync::OnceLock<ActorHandle>>,
-    helper: Option<PathBuf>,
+    o: &PortOptions,
 ) -> Result<(Ports, Services), crate::DaemonError> {
     let name = hermitty_brand::SESSION_BINARY_NAME;
     let sc = &config.sessiond;
@@ -2834,7 +2842,7 @@ pub fn daemon_ports(
     let files = Arc::new(files);
     let sessiond_dir = dirs.state.join(crate::persist::SESSIOND_DIR);
     let host = crate::events::host_ref(&sessiond_dir, None, &cfg.info.host_label, &sc.host_tags);
-    let helper = helper.or_else(|| {
+    let helper = o.helper.clone().or_else(|| {
         std::env::current_exe()
             .ok()
             .and_then(|e| Some(e.parent()?.join(hermitty_brand::PLUGIN_TOOL_BINARY_NAME)))
@@ -2848,10 +2856,12 @@ pub fn daemon_ports(
             }
         })
     };
-    let events = match crate::events::Events::start(
-        crate::events::EventsConfig::new(sessiond_dir, host.clone(), config, helper),
-        to_actor,
-    ) {
+    let mut events_cfg =
+        crate::events::EventsConfig::new(sessiond_dir, host.clone(), config, helper);
+    if let Some(t) = o.test_channels {
+        events_cfg.test_channels = t;
+    }
+    let events = match crate::events::Events::start(events_cfg, to_actor) {
         Ok(e) => Some(e),
         Err(e) => {
             eprintln!("{name}: the event bus did not start: {e}");
