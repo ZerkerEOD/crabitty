@@ -27,12 +27,17 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock};
 
 use hermitty_core::env::SessionEnv;
 use hermitty_core::stream::{RingConfig, StreamTap};
-use hermitty_core::{LaunchOptions, Pane, PaneLaunch, PaneOptions, Startup, Waker};
+use hermitty_core::{
+    LaunchOptions, Pane, PaneInputHandle, PaneLaunch, PaneOptions, Startup, Waker,
+};
 use hermitty_pty::WinSize;
 use hermitty_session_proto::ids::{Instance, PaneId, SessionId};
 use hermitty_session_proto::intent::Launch;
 use hermitty_vt_core::EngineParams;
 use hermitty_vt_core::snapshot::{SaveOptions, SavedState};
+
+use hermitty_core::layout::PaneId as CorePaneId;
+use hermitty_core::plugins::{OutputSink, RecordSink};
 
 use crate::msg::ActorMsg;
 use crate::stream::{CorePane, InputSink, StreamPane};
@@ -63,25 +68,54 @@ struct Cell {
     output: AtomicBool,
     preview: AtomicBool,
     on_output: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    taps: Mutex<Taps>,
+}
+
+/// Who subscribed a pane's completed lines: the event bus (triggers,
+/// spec 13.3) and the plugin host (`output` events, spec 16.1) share the
+/// core's one line tap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineTap {
+    /// The bus's trigger engine (`Events::line_sink`).
+    Events,
+    /// The plugin host (`PaneAccess::subscribe_output`).
+    Plugins,
+}
+
+/// The output taps a pane's subscribers asked for.
+#[derive(Default)]
+struct Taps {
+    events: Option<Arc<dyn OutputSink>>,
+    plugins: Option<Arc<dyn OutputSink>>,
+    record: Option<Arc<dyn RecordSink>>,
+}
+
+/// Completed lines to every subscriber of a pane.
+struct Fanout(Vec<Arc<dyn OutputSink>>);
+
+impl OutputSink for Fanout {
+    fn lines(&self, pane: CorePaneId, lines: &[String]) {
+        for s in &self.0 {
+            s.lines(pane, lines);
+        }
+    }
+    fn lost(&self, pane: CorePaneId, count: u64) {
+        for s in &self.0 {
+            s.lost(pane, count);
+        }
+    }
 }
 
 /// [`InputSink`] over the core pane's input path (`Pane::input_handle`):
 /// writes and the queued count, without the pane's lock.
-struct CoreInput<W, Q> {
-    write: W,
-    queued: Q,
-}
+struct CoreInput(PaneInputHandle);
 
-impl<W, Q> InputSink for CoreInput<W, Q>
-where
-    W: Fn(Vec<u8>) + Send + Sync,
-    Q: Fn() -> usize + Send + Sync,
-{
+impl InputSink for CoreInput {
     fn write(&self, bytes: Vec<u8>) {
-        (self.write)(bytes);
+        self.0.write(bytes);
     }
     fn queued(&self) -> usize {
-        (self.queued)()
+        self.0.queued()
     }
 }
 
@@ -106,13 +140,7 @@ impl PaneHandle {
         let stream = pane.stream().cloned();
         let instance = next_instance();
         let source = CorePane::of(&pane, instance).map(|c| Arc::new(c) as Arc<dyn StreamPane>);
-        let input: Arc<dyn InputSink> = {
-            let (w, q) = (pane.input_handle(), pane.input_handle());
-            Arc::new(CoreInput {
-                write: move |b: Vec<u8>| w.write(b),
-                queued: move || q.queued(),
-            })
-        };
+        let input: Arc<dyn InputSink> = Arc::new(CoreInput(pane.input_handle()));
         let pid = pane.process_id();
         Self(Arc::new(Cell {
             id,
@@ -126,6 +154,7 @@ impl PaneHandle {
             output: AtomicBool::new(false),
             preview: AtomicBool::new(true),
             on_output: OnceLock::new(),
+            taps: Mutex::new(Taps::default()),
         }))
     }
 
@@ -224,7 +253,65 @@ impl PaneHandle {
             *s = size;
         }
         self.pane().resize_recorded(size);
+        let record = lock(&self.0.taps).record.clone();
+        if let Some(r) = record {
+            r.resized(self.core_id(), size.rows, size.cols);
+        }
         true
+    }
+
+    fn core_id(&self) -> CorePaneId {
+        CorePaneId(self.0.id.0)
+    }
+
+    /// Starts (or with `None` stops) completed-line delivery to one
+    /// subscriber; the core's line tap carries every subscriber's sink
+    /// (lines start at the cursor's row when the set changes).
+    pub fn set_lines(&self, who: LineTap, sink: Option<Arc<dyn OutputSink>>) {
+        let mut taps = lock(&self.0.taps);
+        let slot = match who {
+            LineTap::Events => &mut taps.events,
+            LineTap::Plugins => &mut taps.plugins,
+        };
+        let same = match (&*slot, &sink) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        *slot = sink;
+        let all: Vec<Arc<dyn OutputSink>> = taps
+            .events
+            .iter()
+            .chain(taps.plugins.iter())
+            .cloned()
+            .collect();
+        let combined: Option<Arc<dyn OutputSink>> = match all.len() {
+            0 => None,
+            1 => all.into_iter().next(),
+            _ => Some(Arc::new(Fanout(all))),
+        };
+        self.pane().set_output_lines(self.core_id(), combined);
+    }
+
+    /// Whether `who` receives this pane's completed lines.
+    #[must_use]
+    pub fn has_lines(&self, who: LineTap) -> bool {
+        let taps = lock(&self.0.taps);
+        match who {
+            LineTap::Events => taps.events.is_some(),
+            LineTap::Plugins => taps.plugins.is_some(),
+        }
+    }
+
+    /// Starts (or with `None` stops) raw output recording (a plugin's
+    /// recording, plugins spec 9.5); the sink also learns every resize.
+    pub fn set_record(&self, sink: Option<Arc<dyn RecordSink>>) {
+        let mut taps = lock(&self.0.taps);
+        taps.record.clone_from(&sink);
+        self.pane().set_record_output(self.core_id(), sink);
     }
 
     /// Whether a program other than the shell runs in the foreground.
@@ -339,6 +426,9 @@ pub struct SpawnRequest {
     pub session_env: SessionEnv,
     /// The output ring.
     pub ring: RingConfig,
+    /// Output parsed and recorded before the program's own (a resurrected
+    /// pane's saved scrollback, spec 5.10; empty for a new pane).
+    pub prelude: Vec<u8>,
 }
 
 impl SpawnRequest {
@@ -369,6 +459,14 @@ pub trait PaneFactory: Send {
     /// The profiles of the daemon's host (`ListProfiles`).
     fn profiles(&self) -> Vec<hermitty_session_proto::msg::ProfileInfo> {
         Vec::new()
+    }
+
+    /// A profile's `monitor` table (spec 12.2, 21): activity monitoring
+    /// and the silence period in seconds (0 off) for the panes it opens.
+    /// Default: none.
+    fn monitor(&self, profile: Option<&str>) -> (bool, u32) {
+        let _ = profile;
+        (false, 0)
     }
 }
 
@@ -404,6 +502,14 @@ impl ConfigFactory {
 }
 
 impl PaneFactory for ConfigFactory {
+    fn monitor(&self, profile: Option<&str>) -> (bool, u32) {
+        profile
+            .and_then(|p| self.startup.config.profile.get(p))
+            .map_or((false, 0), |p| {
+                (p.monitor.activity, p.monitor.silence.min(86_400))
+            })
+    }
+
     fn spawn(&mut self, r: &SpawnRequest, waker: Arc<dyn Waker>) -> Result<Pane, String> {
         let launch = Self::launch_options(r);
         let (profile, config, warning) = self.startup.launch_config(&launch);
@@ -416,7 +522,7 @@ impl PaneFactory for ConfigFactory {
             hermitty_vt_core::Size::new(size.cols, size.rows),
         );
         let ring = r.ring;
-        let mut pane = Pane::spawn_streamed(
+        let mut pane = Pane::spawn_streamed_with_prelude(
             PaneOptions {
                 command: pc.command,
                 size,
@@ -424,6 +530,7 @@ impl PaneFactory for ConfigFactory {
             },
             waker,
             ring,
+            &r.prelude,
         )
         .map_err(|e| e.to_string())?;
         pane.set_launch(PaneLaunch {
@@ -643,6 +750,7 @@ mod tests {
                 epoch: 3,
             },
             ring: RingConfig::default(),
+            prelude: Vec::new(),
         };
         let w = r.win_size();
         assert_eq!(

@@ -71,6 +71,7 @@ mod plugin_runtime;
 pub mod plugin_ui;
 pub mod plugins;
 pub mod profile;
+pub mod restore;
 pub mod search;
 pub mod selection;
 pub mod session;
@@ -93,8 +94,8 @@ pub use input::{
 };
 pub use launch::{ExitAfter, Invocation, LaunchOptions};
 pub use pane::{
-    EXIT_DRAIN, MAX_QUEUED_REPLY_BYTES, Pane, PaneEvent, PaneInput, PaneLaunch, PaneOptions,
-    PaneSource, READ_CHUNK, TerminalGuard,
+    EXIT_DRAIN, MAX_QUEUED_REPLY_BYTES, Pane, PaneEvent, PaneInput, PaneInputHandle, PaneLaunch,
+    PaneOptions, PaneSource, READ_CHUNK, TerminalGuard,
 };
 pub use startup::Startup;
 

@@ -6,3 +6,4 @@
 .worktrees/
 .claude/
 sdk/rust/template/target
+crates/session/tests/fixtures/hook-plugin/target

@@ -111,6 +111,11 @@ impl Actor {
         match self.apply_layout(sid, intent) {
             Ok(fx) => {
                 let new = self.carry_out(sid, fx);
+                if let Intent::SetMonitor { pane, .. } = intent {
+                    // The bus raises `activity`/`silence` from its copy
+                    // of the pane's facts (spec 12.2).
+                    self.bus_pane(*pane);
+                }
                 self.applied(conn, id, sid, new);
             }
             Err(e) => self.intent_result(conn, id, e.outcome()),
@@ -129,6 +134,7 @@ impl Actor {
         if let Some(s) = self.sessions.get_mut(&sid) {
             s.name = name.to_owned();
         }
+        self.session_services_changed(sid);
         Ok(())
     }
 

@@ -189,7 +189,7 @@ impl PaneAccess for PaneRegistry {
 /// [`MAX_COMMAND_LINE`](crate::instance::MAX_COMMAND_LINE) bytes. `None`
 /// when a mark or row is missing (evicted, a resize renumbered rows) or
 /// the span is over 64 rows.
-pub(crate) fn command_line(t: &Terminal, b: RowId, c: RowId) -> Option<String> {
+pub fn command_line(t: &Terminal, b: RowId, c: RowId) -> Option<String> {
     use hermitty_vt_core::grid::PromptKind;
     const MAX_ROWS: u64 = 64;
     let max = crate::instance::MAX_COMMAND_LINE;

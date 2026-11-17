@@ -198,6 +198,14 @@ pub enum SessionUpdate {
         /// Exit code.
         code: Option<i32>,
     },
+    /// The daemon detached this client (`Bye{Detach}` after its own
+    /// detach, or `Bye{Kicked}`: `detach -s`, another client's
+    /// `attach -d`); spec 8.4: `attach` exits 0 on detach. Followed by
+    /// [`SessionUpdate::Connection`] with `Closed`.
+    Detached {
+        /// Another client or a control command detached it (`Kicked`).
+        by_other: bool,
+    },
     /// The answer to [`SessionLink::list_sessions`]: the daemon's sessions
     /// (names sanitised).
     Sessions(Vec<SessionInfo>),

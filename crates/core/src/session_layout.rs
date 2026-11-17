@@ -748,6 +748,20 @@ impl SessionLayout {
         }
     }
 
+    /// Sets a pane's monitors (spec 12.2) outside an intent: the owner
+    /// applies a profile's `monitor` table to a pane it started. `false`
+    /// when the pane is unknown.
+    pub fn set_monitor(&mut self, pane: PaneId, activity: bool, silence_s: u32) -> bool {
+        match self.panes.get_mut(&pane) {
+            Some(r) => {
+                r.monitor_activity = activity;
+                r.monitor_silence_s = silence_s;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// A pane's shell jobs table (daemon side).
     #[must_use]
     pub fn jobs(&self, pane: PaneId) -> Option<&PaneJobs> {

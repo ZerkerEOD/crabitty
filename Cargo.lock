@@ -1752,6 +1752,7 @@ dependencies = [
  "hermitty-plugin-api",
  "hermitty-plugin-package",
  "hermitty-plugin-rpc",
+ "hermitty-session-transport",
  "rustix",
  "semver",
  "serde_json",
@@ -1939,12 +1940,19 @@ dependencies = [
  "hermitty-brand",
  "hermitty-config",
  "hermitty-core",
+ "hermitty-plugin-api",
+ "hermitty-plugin-host",
+ "hermitty-plugin-package",
  "hermitty-session-client",
  "hermitty-session-proto",
  "hermitty-session-transport",
  "hermitty-sessiond",
  "hermitty-tui",
+ "hermitty-vt-core",
+ "regex",
  "rustix",
+ "serde_json",
+ "wasmtime 48.0.8",
 ]
 
 [[package]]
@@ -1979,6 +1987,7 @@ dependencies = [
 name = "hermitty-session-transport"
 version = "0.0.0"
 dependencies = [
+ "getrandom 0.2.17",
  "hermitty-brand",
  "hermitty-config",
  "hermitty-ipc",
@@ -1998,9 +2007,11 @@ dependencies = [
  "hermitty-crypto",
  "hermitty-keychain",
  "hermitty-notify",
+ "hermitty-plugin-api",
  "hermitty-plugin-host",
  "hermitty-pty",
  "hermitty-relay-client",
+ "hermitty-session-client",
  "hermitty-session-proto",
  "hermitty-session-transport",
  "hermitty-tmux-cc",
@@ -2009,6 +2020,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "signal-hook",
 ]
 
 [[package]]

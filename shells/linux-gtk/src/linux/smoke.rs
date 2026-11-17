@@ -418,6 +418,7 @@ fn structural_pane(
 /// until one matches; the line says how many it took.
 pub(crate) async fn check_frame(shell: &Rc<Shell>, plan: &Plan, lines: &Lines, name: &str) {
     let mut last = None;
+    let mut error = None;
     for attempt in 1..=8 {
         match readback(&shell.area) {
             Ok(rb) => {
@@ -428,14 +429,18 @@ pub(crate) async fn check_frame(shell: &Rc<Shell>, plan: &Plan, lines: &Lines, n
                     break;
                 }
             }
-            Err(e) => {
-                say(lines, &format!("frame_{name}_error"), e);
-                return;
-            }
+            // Transient: right after a layout change (parking a pane
+            // reallocates the area) the area may not have drawn since, and
+            // its paintable has no render node until the next frame. Under
+            // a loaded host that frame can take longer than one attempt.
+            Err(e) => error = Some(e),
         }
         sleep(150).await;
     }
     let Some((rb, judged, bad, notes, attempts)) = last else {
+        if let Some(e) = error {
+            say(lines, &format!("frame_{name}_error"), e);
+        }
         return;
     };
     say(

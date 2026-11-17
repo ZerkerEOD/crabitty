@@ -314,8 +314,8 @@ struct PaneState {
     program: String,
     integrated: bool,
     title: String,
-    /// Where the command line began (OSC 133 `B`: row id and column).
-    cmd_start: Option<(u64, u16)>,
+    /// The row where the command line began (OSC 133 `B`).
+    cmd_start: Option<hermitty_vt_core::grid::RowId>,
 }
 
 struct ClipRead {
@@ -459,6 +459,7 @@ impl Actor {
                 // deadlines it keeps itself.
             }
             ActorMsg::Plugin(m) => self.plugin_msg(m),
+            ActorMsg::ConfigReloaded => self.config_reloaded(),
             ActorMsg::Hook(call, reply) => {
                 // A hook may decide for a program (spec 16.3): never from a
                 // peer whose ceiling is read-only (spec 7.3).
@@ -820,7 +821,7 @@ impl Actor {
                     Err(_) => self.resolve_or_error(conn, &target),
                 };
                 if let Some(sid) = sid {
-                    self.attach(conn, sid, params);
+                    self.attach(conn, sid, params, false);
                 }
             }
             ControlMsg::Detach => {
@@ -1117,7 +1118,7 @@ impl Actor {
         self.raise_session_created(sid, false);
         self.access(Some(conn), AccessAction::New, Some(sid), None);
         match attach {
-            Some(p) => self.attach(conn, sid, p),
+            Some(p) => self.attach(conn, sid, p, true),
             None => {
                 self.send(conn, ControlMsg::Created { session: sid, name });
             }
@@ -1141,6 +1142,7 @@ impl Actor {
         {
             s.name = name.to_owned();
             self.publish(sid);
+            self.session_services_changed(sid);
         }
         Ok(())
     }
@@ -1279,7 +1281,10 @@ impl Actor {
 
     // -------------------------------------------------------- attaching
 
-    fn attach(&mut self, conn: ConnId, sid: SessionId, params: AttachParams) {
+    /// Attaches `conn` to `sid`; `created`: the session was just made for
+    /// this client (`NewSession` with `attach`), which is no reattach
+    /// (spec 12.2: `client.reattached` is for an existing session).
+    fn attach(&mut self, conn: ConnId, sid: SessionId, params: AttachParams, created: bool) {
         if self.attached.contains_key(&conn) {
             self.error(
                 conn,
@@ -1400,7 +1405,7 @@ impl Actor {
         let action = if resumed_slot.is_some() {
             AccessAction::Resume
         } else {
-            if let Some(slot) = self.clients.get(&id) {
+            if let Some(slot) = self.clients.get(&id).filter(|_| !created) {
                 self.raise_reattached(sid, slot);
             }
             AccessAction::Attach
@@ -1609,6 +1614,7 @@ impl Actor {
             return;
         };
         let gained = p.focused && !s.presence.focused;
+        let tray_opened = p.tray_expanded && !s.presence.tray_expanded;
         let visible_changed = s.presence.visible_panes != p.visible_panes;
         if gained {
             s.last_active = stamp;
@@ -1624,6 +1630,12 @@ impl Actor {
         }
         self.update_focus(sid);
         self.facts(sid);
+        if tray_opened {
+            // A tray expanded after the previews were last sent (to
+            // another client, or before any output): this client gets the
+            // current lines now, not only after the next output.
+            self.tray_previews_for(sid, conn);
+        }
     }
 
     fn view_mode(&mut self, conn: ConnId, v: ViewMode) {
@@ -1945,6 +1957,23 @@ impl Actor {
         size: (u16, u16),
         replace: bool,
     ) -> Result<(), String> {
+        self.spawn_with(sid, pane, launch, inherit, size, replace, Vec::new())
+    }
+
+    /// [`spawn`](Self::spawn) whose engine first parses and records
+    /// `prelude`, before any output of the program (a resurrected pane's
+    /// saved scrollback, spec 5.10).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn spawn_with(
+        &mut self,
+        sid: SessionId,
+        pane: CorePane,
+        launch: &Launch,
+        inherit: Option<CorePane>,
+        size: (u16, u16),
+        replace: bool,
+        prelude: Vec<u8>,
+    ) -> Result<(), String> {
         let w = wire_pane(pane);
         let cwd = launch.cwd.as_ref().map(PathBuf::from).or_else(|| {
             let from = wire_pane(inherit?);
@@ -1969,6 +1998,7 @@ impl Actor {
             ring: RingConfig {
                 bytes: usize::try_from(self.cfg.limits.output_ring).unwrap_or(usize::MAX),
             },
+            prelude,
         };
         let waker = self.wake.waker(w);
         let mut st = PaneState {
@@ -1982,7 +2012,17 @@ impl Actor {
                 let l = p.launch().clone();
                 st.program = l.program.clone();
                 st.integrated = l.integrated;
+                let (activity, silence) = self.factory.monitor(l.profile.as_deref());
                 if let Some(s) = self.sessions.get_mut(&sid) {
+                    // The profile's monitors, unless the pane has its own
+                    // (a respawned or resurrected pane keeps them).
+                    let unset = s
+                        .layout
+                        .pane_record(pane)
+                        .is_some_and(|r| !r.monitor_activity && r.monitor_silence_s == 0);
+                    if unset && (activity || silence > 0) {
+                        s.layout.set_monitor(pane, activity, silence);
+                    }
                     s.layout.set_profile(pane, l.profile.clone());
                     s.layout.set_jobs(
                         pane,
@@ -2758,7 +2798,7 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
     crate::hardening::check_daemon_dirs(&o.dirs.state)?;
     let mut sources = hermitty_config::Sources::platform_default(o.config.clone());
     sources.overrides = Vec::new();
-    let startup = hermitty_core::Startup::load_from(sources, None);
+    let startup = hermitty_core::Startup::load_from(sources.clone(), None);
     for d in &startup.diagnostics {
         eprintln!("{}: config: {d}", hermitty_brand::SESSION_BINARY_NAME);
     }
@@ -2774,11 +2814,19 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         &PortOptions::default(),
     )?;
     let server = conn_server(&cfg, &startup.config, ports.plugins.clone());
+    let watcher = watch_config(sources, startup.config.clone(), ports.events.clone(), &late);
     let factory = Box::new(crate::panes::ConfigFactory::new(startup));
     let running = start(cfg, ports, factory, Some(listener), Arc::new(server))
         .map_err(|e| crate::DaemonError::Failed(e.to_string()))?;
     let _ = late.set(running.handle.clone());
+    #[cfg(unix)]
+    let signals = stop_on_signals(running.handle.clone());
     let reason = running.wait();
+    drop(watcher);
+    #[cfg(unix)]
+    if let Some(s) = signals {
+        s.close();
+    }
     services.shutdown();
     match reason {
         ShutdownReason::KillServer
@@ -2786,6 +2834,43 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         | ShutdownReason::Signal
         | ShutdownReason::Upgrade => Ok(()),
     }
+}
+
+/// `SIGTERM` (the user unit stopping), `SIGHUP` and `SIGINT` stop the
+/// daemon as [`ShutdownReason::Signal`] (spec 4.3, 5.10): the actor ends
+/// the panes, the writers flush and the sessions stay dormant. Without
+/// this the default action killed the daemon before any of that. A second
+/// signal while stopping takes the default action, so a stuck stop can
+/// still be ended.
+#[cfg(unix)]
+fn stop_on_signals(h: ActorHandle) -> Option<signal_hook::iterator::Handle> {
+    use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGTERM};
+    let name = hermitty_brand::SESSION_BINARY_NAME;
+    let mut signals = match signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT]) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{name}: cannot handle signals: {e}");
+            return None;
+        }
+    };
+    let handle = signals.handle();
+    let spawned = std::thread::Builder::new()
+        .name("sessiond-signals".into())
+        .spawn(move || {
+            let mut stopping = false;
+            for sig in signals.forever() {
+                if stopping {
+                    let _ = signal_hook::low_level::emulate_default_handler(sig);
+                }
+                stopping = true;
+                h.post(ActorMsg::Shutdown(ShutdownReason::Signal));
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("{name}: cannot handle signals: {e}");
+        return None;
+    }
+    Some(handle)
 }
 
 /// The services a daemon runs beside the actor, for stopping them after
@@ -2817,14 +2902,84 @@ impl Services {
     }
 }
 
+/// How long a reload waits for the bus to install the new rules before
+/// the actor re-checks the trigger taps.
+const RELOAD_SYNC: Duration = Duration::from_secs(2);
+
+/// Hot reload (owner spec 5.4, remote-sessions spec 13.2): watches the
+/// configuration files; on every valid change the bus reloads `[notify]`
+/// and `[notifications]` (rules with invalid entries keep the previous
+/// set; the problems are logged), then the actor re-checks the trigger
+/// taps ([`ActorMsg::ConfigReloaded`]). Runs on the watcher's thread, so
+/// the actor never waits for the bus. Other keys take effect for new
+/// daemons only. `None` (logged) when the files cannot be watched.
+pub fn watch_config(
+    sources: hermitty_config::Sources,
+    current: hermitty_config::Config,
+    events: Option<Arc<crate::events::Events>>,
+    late: &Arc<std::sync::OnceLock<ActorHandle>>,
+) -> Option<hermitty_config::Watcher> {
+    let name = hermitty_brand::SESSION_BINARY_NAME;
+    let late = Arc::clone(late);
+    let on_event = Box::new(move |ev: hermitty_config::ReloadEvent| match ev {
+        hermitty_config::ReloadEvent::Applied { config, .. } => {
+            if let Some(e) = &events {
+                let outcome = e.reload(&config.notify, &config.notifications);
+                for d in &outcome.diagnostics {
+                    eprintln!(
+                        "{name}: config: [notify] {}: {}",
+                        d.item.as_deref().unwrap_or("-"),
+                        d.message
+                    );
+                }
+                if !outcome.applied {
+                    eprintln!(
+                        "{name}: config: {} invalid [notify] entries: the previous rules stay in use",
+                        outcome.rejected
+                    );
+                }
+                let _ = e.sync(RELOAD_SYNC);
+            }
+            if let Some(h) = late.get() {
+                h.post(ActorMsg::ConfigReloaded);
+            }
+        }
+        hermitty_config::ReloadEvent::Rejected { diagnostics } => {
+            for d in &diagnostics {
+                eprintln!("{name}: config (not reloaded): {d}");
+            }
+        }
+    });
+    match hermitty_config::Watcher::spawn(sources, current, on_event) {
+        Ok(w) => Some(w),
+        Err(e) => {
+            eprintln!("{name}: config changes need a restart: {e}");
+            None
+        }
+    }
+}
+
 /// Choices of [`daemon_ports`] tests make.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct PortOptions {
     /// The plugin tool for desktop notifications without a client
     /// (`None`: the one beside this executable).
     pub helper: Option<PathBuf>,
     /// The `test` channel kind (`None`: from the environment, spec 14.1).
     pub test_channels: Option<bool>,
+    /// Compiles plugin components ahead of time (`None`: the plugin tool
+    /// beside this executable, as in the daemon; tests compile in process).
+    pub plugin_compiler: Option<Arc<dyn hermitty_plugin_host::seams::Compiler>>,
+}
+
+impl std::fmt::Debug for PortOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PortOptions")
+            .field("helper", &self.helper)
+            .field("test_channels", &self.test_channels)
+            .field("plugin_compiler", &self.plugin_compiler.is_some())
+            .finish()
+    }
 }
 
 /// Builds the daemon's services after the endpoint is bound (spec 4.2):
@@ -2855,7 +3010,8 @@ pub fn daemon_ports(
     }
     let files = Arc::new(files);
     let sessiond_dir = dirs.state.join(crate::persist::SESSIOND_DIR);
-    let host = crate::events::host_ref(&sessiond_dir, None, &cfg.info.host_label, &sc.host_tags);
+    let host = crate::events::host_ref(&sessiond_dir, None, &cfg.info.host_label, &sc.host_tags)
+        .map_err(crate::DaemonError::Failed)?;
     let helper = o.helper.clone().or_else(|| {
         std::env::current_exe()
             .ok()
@@ -2885,10 +3041,16 @@ pub fn daemon_ports(
     let panes_view = Arc::new(DaemonPanes::new(&cfg.info.host_label));
     let plugins = Arc::new(crate::plugins::DaemonPlugins::new(
         crate::plugins::DaemonPluginsOptions {
-            factory: Arc::new(hermitty_plugin_host::platform::PlatformFactory::daemon(
-                dirs.clone(),
-                &dirs.state,
-            )),
+            factory: Arc::new({
+                let f = hermitty_plugin_host::platform::PlatformFactory::daemon(
+                    dirs.clone(),
+                    &dirs.state,
+                );
+                match &o.plugin_compiler {
+                    Some(c) => f.with_compiler(c.clone()),
+                    None => f,
+                }
+            }),
             config: hermitty_core::plugins::PluginsConfig::of(config),
             panes: panes_view.clone(),
             commands: Arc::new(hermitty_core::events::CommandLog::new()),

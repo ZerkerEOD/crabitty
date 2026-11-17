@@ -699,3 +699,134 @@ fn garbage_before_the_hello_closes_silently_and_the_daemon_serves_on() {
         matches!(m, ControlMsg::SessionList { .. })
     });
 }
+
+// ------------------------------------------------------------- restored scrollback
+
+/// Every row of `t` (history and screen), oldest first, with the style of
+/// its first non-blank cell.
+fn rows_with_style(t: &hermitty_vt_core::Terminal) -> Vec<(String, hermitty_vt_core::grid::Style)> {
+    let g = t.grid();
+    let bottom = g.active_row_id(t.size().rows - 1).0;
+    (g.oldest_row_id().0..=bottom)
+        .filter_map(|id| g.row_by_id(hermitty_vt_core::grid::RowId(id)))
+        .map(|r| {
+            let style = r
+                .cells()
+                .find(|c| !c.cell().is_empty())
+                .map(|c| *c.style())
+                .unwrap_or_default();
+            (r.text().trim_end().to_owned(), style)
+        })
+        .collect()
+}
+
+/// The restored rows keep their renditions, in order above what the new
+/// shell printed.
+fn assert_restored(t: &hermitty_vt_core::Terminal, what: &str) {
+    use hermitty_vt_core::grid::Color;
+    let rows = rows_with_style(t);
+    let at = |needle: &str| {
+        rows.iter()
+            .position(|(text, _)| text.contains(needle))
+            .unwrap_or_else(|| panic!("{what}: no row {needle:?} in {rows:?}"))
+    };
+    let (red, blue, sep, prompt) = (
+        at("red line"),
+        at("bold on blue"),
+        at("restored scrollback, saved"),
+        at("NEWPROMPT"),
+    );
+    assert!(red < blue && blue < sep && sep < prompt, "{what}: {rows:?}");
+    assert_eq!(rows[red].1.fg, Color::Palette(1), "{what}");
+    assert!(rows[blue].1.attributes.bold, "{what}");
+    assert_eq!(rows[blue].1.bg, Color::Palette(4), "{what}");
+    assert!(rows[sep].1.attributes.faint, "{what}");
+    assert_eq!(
+        rows[prompt].1,
+        hermitty_vt_core::grid::Style::DEFAULT,
+        "{what}"
+    );
+}
+
+#[test]
+fn restored_scrollback_keeps_colours_above_the_new_prompt_and_is_streamed() {
+    let root = crate::testing::private_root().unwrap();
+    let opts = TestOptions {
+        scripted: true,
+        services: true,
+        config_toml: "sessiond.persist_scrollback = true\nsessiond.resurrect = \"ask\"\n".into(),
+        root: Some(root.clone()),
+        ..TestOptions::default()
+    };
+    let p = {
+        let td = TestDaemon::start_with(opts.clone()).unwrap();
+        let mut c = Client::connect(&td, false, true);
+        c.control(ControlMsg::NewSession {
+            name: Some("colours".into()),
+            launch: Launch::default(),
+            size: None,
+            attach: Some(attach_params(80, 24)),
+        });
+        let ControlMsg::Attached { panes, .. } =
+            c.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }))
+        else {
+            unreachable!()
+        };
+        let p = panes[0].pane;
+        td.scripts().output(
+            p,
+            b"\x1b[31mred line\x1b[m\r\n\x1b[1;44mbold on blue\x1b[m\r\nOLDPROMPT$ ",
+        );
+        eventually("the output", || {
+            td.handle().panes().get(p).is_some_and(|h| {
+                let pane = h.pane();
+                let t = pane.lock();
+                t.grid()
+                    .active_row(1)
+                    .is_some_and(|r| r.text().contains("bold on blue"))
+            })
+        });
+        // Stopped as by a signal: the session and its scrollback stay.
+        td.stop();
+        p
+    };
+    let td = TestDaemon::start_with(opts).unwrap();
+    let mut c = Client::connect(&td, false, true);
+    c.control(ControlMsg::Resurrect {
+        target: SessionTarget::Name("colours".into()),
+    });
+    c.expect("Created", |m| matches!(m, ControlMsg::Created { .. }));
+    // The new shell prints at once.
+    td.scripts().output(p, b"NEWPROMPT$ ");
+    let h = td.handle().panes().get(p).unwrap();
+    {
+        let pane = h.pane();
+        let t = pane.lock();
+        assert_restored(&t, "the daemon's engine");
+    }
+    // Every byte is in the ring from its start: a replay of the records
+    // onto a fresh engine of the spawn size gives the same rows (what a
+    // byte-mode mirror applies).
+    let size = td.scripts().request(p).size;
+    let mut replay = Terminal::new(hermitty_vt_core::Config {
+        size: hermitty_vt_core::Size::new(size.0, size.1),
+        ..hermitty_vt_core::Config::default()
+    });
+    let ring = h.stream().unwrap();
+    assert_eq!(ring.oldest(), 0);
+    apply(&mut replay, &ring.read_from(0, usize::MAX).unwrap());
+    assert_restored(&replay, "a replay of the ring");
+    // A client attaching later mirrors the same rows over the socket.
+    let mut late = Client::connect(&td, false, true);
+    late.control(ControlMsg::Attach {
+        target: SessionTarget::Name("colours".into()),
+        params: attach_params(80, 24),
+    });
+    let mut m = Mirrors::default();
+    m.until(&mut late, "the attaching client's mirror", |m| {
+        same_as_daemon(&td, m, p)
+    });
+    assert_restored(&m.panes[&p].t, "the attaching client's mirror");
+    drop(td);
+    let _ = std::fs::remove_dir_all(&root);
+}

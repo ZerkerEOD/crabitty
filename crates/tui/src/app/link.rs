@@ -397,6 +397,13 @@ pub enum Update {
     /// The session ended with the last pane's exit code (`Bye
     /// SessionEnded`), when the adapter knows it.
     Ended(Option<i32>),
+    /// The daemon detached this client (its own detach, `detach -s`,
+    /// another client's `attach -d`): the client exits as on its own
+    /// detach (spec 8.4: status 0).
+    Detached {
+        /// Another client or a control command detached this one.
+        by_other: bool,
+    },
     /// The answer to [`ClientLink::list_sessions`]: the daemon's live
     /// sessions' names (untrusted, sanitised by the link).
     Sessions(Vec<String>),
@@ -418,6 +425,7 @@ impl std::fmt::Debug for Update {
             Self::Confirm { id, .. } => write!(f, "Confirm({id})"),
             Self::Connection(s) => write!(f, "Connection({s:?})"),
             Self::Ended(c) => write!(f, "Ended({c:?})"),
+            Self::Detached { by_other } => write!(f, "Detached(by_other: {by_other})"),
             Self::Sessions(s) => write!(f, "Sessions({})", s.len()),
         }
     }
@@ -451,6 +459,12 @@ pub trait ClientLink: Send {
     /// Asks for the daemon's sessions ([`Update::Sessions`]; the session
     /// picker, spec 9.4).
     fn list_sessions(&self) {}
+    /// Independent view only: this client's own active tab and focus, so
+    /// the daemon routes its input and visibility by them (spec 5.5); the
+    /// session's own focus does not change.
+    fn independent_focus(&self, tab: TabId, pane: PaneId) {
+        let _ = (tab, pane);
+    }
 }
 
 /// A mirrored pane: its engine and the path of input to its program.

@@ -189,10 +189,13 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
                     &format!("session {} is running, not dormant", shown(&s.name)),
                 )));
             }
-            expect_done(p.control(ControlMsg::Resurrect {
+            // The daemon names the revived session (`Created`, spec 6.4).
+            match p.control(ControlMsg::Resurrect {
                 target: SessionTarget::Id(s.id),
-            })?)?;
-            Ok(exit_code::SUCCESS)
+            })? {
+                ControlMsg::Created { .. } => Ok(exit_code::SUCCESS),
+                other => Err(unexpected(other)),
+            }
         }
         SessionCommand::ResizePolicy {
             target,

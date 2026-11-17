@@ -234,3 +234,69 @@ fn a_daemon_that_closes_during_the_hello_is_a_transport_error() {
     });
     assert!(matches!(c, Err(ClientError::Transport(_))), "{c:?}");
 }
+
+/// A dialer whose transport has a prompt open until `answered` (an SSH
+/// askpass prompt, spec 7.2).
+struct Prompting {
+    transport: std::sync::Mutex<Option<Box<dyn hermitty_session_transport::Transport>>>,
+    answered: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl hermitty_session_client::Dialer for Prompting {
+    fn dial(
+        &self,
+    ) -> Result<
+        Box<dyn hermitty_session_transport::Transport>,
+        hermitty_session_transport::TransportError,
+    > {
+        self.transport
+            .lock()
+            .unwrap()
+            .take()
+            .ok_or(hermitty_session_transport::TransportError::NotRunning)
+    }
+    fn awaiting_user(&self) -> bool {
+        !self.answered.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// The hello timer does not expire while the user answers a prompt of the
+/// transport: the daemon's hello arrives long after the timeout, once
+/// the prompt is answered, and the connect succeeds; with the prompt
+/// answered, the timer runs again.
+#[test]
+fn the_hello_timer_waits_for_a_prompt_of_the_transport() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (t, mut d) = pair();
+    let answered = Arc::new(AtomicBool::new(false));
+    let dialer = Arc::new(Prompting {
+        transport: std::sync::Mutex::new(Some(t)),
+        answered: answered.clone(),
+    });
+    let a = answered.clone();
+    let h = std::thread::spawn(move || {
+        // `ssh` asks; the user takes four hello timeouts to answer.
+        std::thread::sleep(timing().hello * 4);
+        // The hello follows the answer (`ssh` authenticates first); the
+        // flag drops only once the daemon has answered.
+        d.accept(features::ZSTD);
+        a.store(true, Ordering::SeqCst);
+        d
+    });
+    let c = Connection::dial(dialer, support::hello(), timing());
+    assert!(c.is_ok(), "{:?}", c.err());
+    let _d = h.join().unwrap();
+
+    // Answered and still no hello: the timeout applies again.
+    let (t, d) = pair();
+    let dialer = Arc::new(Prompting {
+        transport: std::sync::Mutex::new(Some(t)),
+        answered: Arc::new(AtomicBool::new(true)),
+    });
+    let started = std::time::Instant::now();
+    let c = Connection::dial(dialer, support::hello(), timing());
+    assert!(matches!(c, Err(ClientError::Timeout)), "{:?}", c.err());
+    assert!(started.elapsed() < timing().hello * 3);
+    drop(d);
+}

@@ -728,7 +728,7 @@ pub(super) fn restore(
     }
     let max_cp = limits.grapheme_max_codepoints;
     let pg = &saved.primary;
-    let primary = Grid::from_parts(
+    let mut primary = Grid::from_parts(
         &GridParts {
             kind: Screen::Primary,
             size,
@@ -803,12 +803,15 @@ pub(super) fn restore(
             .collect()
     });
 
+    // Rows the saving side holds but did not include: placements on them
+    // stay (a mirror pages those rows in later).
+    primary.omitted = pg.history_omitted;
     let graphics = super::graphics_save::restore_images(
         &saved.images,
         &limits.images,
         version == SAVED_STATE_VERSION,
         [
-            primary.history_len(),
+            primary.logical_history_len(),
             alternate.as_ref().map_or(0, Grid::history_len),
         ],
         size.rows,

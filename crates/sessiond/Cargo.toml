@@ -38,6 +38,15 @@ getrandom = "0.2.17"
 # wrappers (spec 4.3).
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["fs", "process", "std", "system", "thread"] }
+# `SIGTERM`, `SIGHUP` and `SIGINT` stop the daemon cleanly (spec 4.3,
+# 5.10); the version the terminal client already uses.
+signal-hook = { version = "0.4.4", default-features = false, features = ["iterator"] }
+
+# The exit tests (spec 23.5) join the real daemon with the real client.
+[dev-dependencies]
+hermitty-session-client = { version = "0.0.0", path = "../session-client" }
+# The hook backstop is checked against the manifest's longest hook timeout.
+hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
 
 [lints]
 workspace = true

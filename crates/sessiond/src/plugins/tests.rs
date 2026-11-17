@@ -641,3 +641,20 @@ fn the_fuzz_body_survives_its_seeds() {
         fuzz_hook_payload(seed);
     }
 }
+
+/// The connection's backstop never cuts a hook the manifest may declare
+/// (timeouts up to 600 s; a permission hook holds for minutes): the plugin
+/// host answers at the declared timeout, the connection waits longer.
+#[test]
+fn the_hook_backstop_outlasts_every_declarable_timeout() {
+    assert_eq!(
+        crate::conn::MAX_HOOK_TIMEOUT_S,
+        u64::from(hermitty_plugin_api::manifest::MAX_HOOK_TIMEOUT_S)
+    );
+    assert!(
+        crate::conn::HOOK_REPLY_DEADLINE
+            > std::time::Duration::from_secs(u64::from(
+                hermitty_plugin_api::manifest::MAX_HOOK_TIMEOUT_S
+            ))
+    );
+}

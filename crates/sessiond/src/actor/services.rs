@@ -12,7 +12,9 @@ use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
 
 use hermitty_core::layout::{PaneId as CorePane, TabId as CoreTab, WindowId};
-use hermitty_core::plugins::{PaneAccess, PaneAccessError, PaneSnapshot, SessionSnapshot};
+use hermitty_core::plugins::{
+    OutputSink, PaneAccess, PaneAccessError, PaneSnapshot, RecordSink, SessionSnapshot,
+};
 use hermitty_core::session_layout::Effect;
 use hermitty_notify::{Event, SessionRef};
 use hermitty_session_proto::ids::{PaneId, SessionId};
@@ -32,7 +34,7 @@ use crate::events::{
     client_reattached, session_created, session_exited,
 };
 use crate::msg::{ConnId, EventsMsg};
-use crate::panes::PaneTable;
+use crate::panes::{LineTap, PaneTable};
 use crate::persist::{DormantSession, attach_resurrects, explicit_resurrect_allowed};
 
 /// The key-store service of channel secrets (`notify secret set`, spec
@@ -206,6 +208,26 @@ impl PaneAccess for DaemonPanes {
     fn host_label(&self) -> Option<String> {
         Some(self.host_label.clone())
     }
+
+    fn subscribe_output(&self, pane: CorePane, sink: Option<Arc<dyn OutputSink>>) -> bool {
+        match self.handle(pane) {
+            Some(h) => {
+                h.set_lines(LineTap::Plugins, sink);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn record_output(&self, pane: CorePane, sink: Option<Arc<dyn RecordSink>>) -> bool {
+        match self.handle(pane) {
+            Some(h) => {
+                h.set_record(sink);
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 // ------------------------------------------------------------- the plugin host's clients
@@ -319,7 +341,10 @@ impl Actor {
             max = doc.panes.iter().map(|p| p.pane.0).fold(max, u64::max);
             self.dormant.insert(d.id(), d);
         }
-        reserve_ids_above(max);
+        // Spec 3.4, 5.10: new sessions, tabs and panes never reuse a
+        // dormant session's ids. Ids far above the counter (a file this
+        // daemon's counter did not write) are not chased.
+        let _ = hermitty_core::layout::reserve_ids_above(max);
     }
 
     pub(super) fn session_ref(&self, sid: SessionId) -> Option<SessionRef> {
@@ -384,7 +409,7 @@ impl Actor {
 
     /// Tells the bus what it knows about a pane (title, directory, tab,
     /// parked).
-    pub(super) fn bus_pane(&self, p: PaneId) {
+    pub(crate) fn bus_pane(&self, p: PaneId) {
         let Some(events) = &self.ports.events else {
             return;
         };
@@ -394,6 +419,10 @@ impl Actor {
             return;
         };
         let cp = core_pane(p);
+        let (monitor_activity, monitor_silence_s) = s
+            .layout
+            .pane_record(cp)
+            .map_or((false, 0), |r| (r.monitor_activity, r.monitor_silence_s));
         let tab = s.layout.tab_of(cp).and_then(|t| {
             let tab = s.layout.tab(t)?;
             Some((
@@ -409,8 +438,8 @@ impl Actor {
             title: st.title.clone(),
             cwd: st.cwd.as_ref().map(|c| c.to_string_lossy().into_owned()),
             parked: s.layout.tray_card(cp).is_some(),
-            monitor_activity: false,
-            monitor_silence_s: 0,
+            monitor_activity,
+            monitor_silence_s,
         });
     }
 
@@ -465,6 +494,48 @@ impl Actor {
             h.set_on_output(Box::new(move || clock.touch()));
         }
         self.bus_pane(p);
+        self.sync_line_tap(p);
+    }
+
+    /// Subscribes the bus to a pane's completed lines when a trigger
+    /// applies to its session, and unsubscribes it otherwise (spec 13.3;
+    /// at start, after a rename and after a `[notify]` reload).
+    pub(super) fn sync_line_tap(&self, p: PaneId) {
+        let Some(events) = &self.ports.events else {
+            return;
+        };
+        let Some(h) = self.h.panes().get(p) else {
+            return;
+        };
+        let wants = self
+            .panes
+            .get(&p)
+            .and_then(|st| st.session)
+            .and_then(|sid| self.sessions.get(&sid))
+            .is_some_and(|s| events.wants_lines(&s.name));
+        h.set_lines(LineTap::Events, wants.then(|| events.line_sink()));
+    }
+
+    /// The configuration was reloaded (the bus has its new `[notify]`):
+    /// every pane's trigger tap is checked again (spec 13.3).
+    pub(super) fn config_reloaded(&mut self) {
+        let panes: Vec<PaneId> = self.panes.keys().copied().collect();
+        for p in panes {
+            self.sync_line_tap(p);
+        }
+    }
+
+    /// A session's facts the services keep changed (its name): the bus
+    /// learns each pane again and the trigger taps are checked.
+    pub(crate) fn session_services_changed(&self, sid: SessionId) {
+        let Some(s) = self.sessions.get(&sid) else {
+            return;
+        };
+        for p in s.layout.pane_ids() {
+            let w = wire_pane(p);
+            self.bus_pane(w);
+            self.sync_line_tap(w);
+        }
     }
 
     pub(super) fn pane_gone_from_bus(&self, p: PaneId) {
@@ -503,78 +574,25 @@ impl Actor {
             row,
             ..
         }) = ev
+            && let Some(st) = self.panes.get_mut(&p)
         {
-            let col = self.h.panes().get(p).and_then(|h| {
-                let pane = h.pane();
-                let t = pane.lock();
-                t.grid().row_by_id(*row).and_then(|r| {
-                    r.row()
-                        .prompt_marks()
-                        .iter()
-                        .rev()
-                        .find(|m| m.kind == PromptKind::CommandStart)
-                        .map(|m| m.col)
-                })
-            });
-            if let Some(st) = self.panes.get_mut(&p) {
-                st.cmd_start = col.map(|c| (row.0, c));
-            }
+            st.cmd_start = Some(*row);
         }
         if let Some(e) = &self.ports.events {
             e.pane_event(p, ev);
         }
     }
 
-    /// The command line between the `B` mark and the `C` mark (at most 64
-    /// rows and the core's command-line cap), untrusted text.
+    /// The command line between the `B` mark and the `C` mark
+    /// (`core::pane_access::command_line`: at most 64 rows and the core's
+    /// command-line cap), sanitised: untrusted text.
     fn command_text(&self, p: PaneId, c_row: RowId) -> Option<String> {
-        use hermitty_vt_core::grid::PromptKind;
-        let (b_row, b_col) = self.panes.get(&p)?.cmd_start?;
-        if c_row.0 < b_row || c_row.0 - b_row > 64 {
-            return None;
-        }
+        let b_row = self.panes.get(&p)?.cmd_start?;
         let h = self.h.panes().get(p)?;
         let pane = h.pane();
         let t = pane.lock();
-        let g = t.grid();
-        let c_col = g
-            .row_by_id(c_row)?
-            .row()
-            .prompt_marks()
-            .iter()
-            .rev()
-            .find(|m| m.kind == PromptKind::OutputStart)
-            .map(|m| m.col)?;
-        let mut out = String::new();
-        for r in b_row..=c_row.0 {
-            let row = g.row_by_id(RowId(r))?;
-            let cells = row.row().cells();
-            let from = if r == b_row { usize::from(b_col) } else { 0 };
-            let to = if r == c_row.0 {
-                usize::from(c_col)
-            } else {
-                cells.len()
-            };
-            let seg: String = cells
-                .iter()
-                .take(to.min(cells.len()))
-                .skip(from)
-                .map(|c| c.ch().unwrap_or(' '))
-                .collect();
-            if r < c_row.0 && row.row().wrapped() {
-                out.push_str(&seg);
-            } else {
-                out.push_str(seg.trim_end_matches(' '));
-                if r < c_row.0 {
-                    out.push('\n');
-                }
-            }
-            if out.len() > hermitty_core::instance::MAX_COMMAND_LINE {
-                break;
-            }
-        }
-        let line = out.trim_end_matches(['\n', ' ']);
-        (!line.is_empty()).then(|| text::sanitize(line, hermitty_core::instance::MAX_COMMAND_LINE))
+        let line = hermitty_core::pane_access::command_line(&t, b_row, c_row)?;
+        (!line.is_empty()).then(|| text::sanitize(&line, hermitty_core::instance::MAX_COMMAND_LINE))
     }
 
     fn command_started(&self, p: PaneId, command: Option<String>) {
@@ -630,9 +648,10 @@ impl Actor {
         }
     }
 
-    /// Shows a desktop notification on a GUI client (spec 14.4): the
-    /// session's most recently active one, else any GUI connected. `false`
-    /// when there is none.
+    /// Shows a desktop notification (spec 14.4): on the session's most
+    /// recently active GUI client, else any GUI connected, and on every
+    /// in-terminal client attached to the session. `false` when nobody
+    /// showed it.
     pub(super) fn desktop(&mut self, session: Option<SessionId>, delivery: Notification) -> bool {
         let gui = |a: &Self, c: ConnId| {
             a.h.port(c)
@@ -659,8 +678,34 @@ impl Actor {
                         .map_or(0, |s| s.last_active)
                 })
         });
-        let Some(conn) = target else { return false };
-        self.send(conn, ControlMsg::Notify { delivery })
+        // In-terminal clients of the session show it in their status line
+        // (and as an OSC notification when configured), each of them.
+        let kind_of = |a: &Self, c: ConnId| a.h.port(c).map(|i| i.kind);
+        let terminals: Vec<ConnId> = session
+            .and_then(|sid| self.sessions.get(&sid))
+            .map(|s| {
+                s.clients
+                    .iter()
+                    .filter_map(|c| self.clients.get(c)?.conn)
+                    .filter(|c| {
+                        kind_of(self, *c) == Some(hermitty_session_proto::msg::ClientKind::Tui)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut shown = false;
+        for c in terminals {
+            shown |= self.send(
+                c,
+                ControlMsg::Notify {
+                    delivery: delivery.clone(),
+                },
+            );
+        }
+        match target {
+            Some(conn) => self.send(conn, ControlMsg::Notify { delivery }) || shown,
+            None => shown,
+        }
     }
 
     pub(super) fn events_subscribe(&mut self, conn: ConnId, filter: &[String]) {
@@ -1005,23 +1050,17 @@ impl Actor {
                 argv: None,
             };
             let at = sizes.get(&cp).copied().unwrap_or((size.cols, size.rows));
-            // A pane that cannot start shows why (held), as at any spawn.
-            let _ = self.spawn(id, cp, &launch, None, at, true);
             let saved = rp.scrollback.then(|| {
                 store
                     .as_ref()
                     .and_then(|f| f.store().load_scrollback(id, rp.pane).ok().flatten())
             });
+            // Parsed and recorded before the new shell's first output, so
+            // it stays above the prompt and every mirror (and a client
+            // attaching later) shows the same rows (spec 5.10, 6.5).
             let prefix = restored_prefix(saved.flatten().as_ref(), rp.banner.as_deref(), now_ms());
-            if !prefix.is_empty()
-                && let Some(h) = self.h.panes().get(rp.pane)
-            {
-                // Before any client streams the pane: a snapshot taken
-                // later reflects it exactly (spec 6.5).
-                let pane = h.pane();
-                let mut t = pane.lock();
-                t.advance(&prefix);
-            }
+            // A pane that cannot start shows why (held), as at any spawn.
+            let _ = self.spawn_with(id, cp, &launch, None, at, true, prefix);
         }
         if let Some(f) = &self.ports.files {
             f.set_created(id, d.saved.created_ms);
@@ -1092,6 +1131,27 @@ impl Actor {
         }
     }
 
+    /// The current preview lines of every parked pane of session `sid`,
+    /// to one client whose tray just expanded.
+    pub(super) fn tray_previews_for(&self, sid: SessionId, conn: ConnId) {
+        let rows = usize::from(hermitty_core::park::PREVIEW_ROWS_RANGE.1);
+        let Some(s) = self.sessions.get(&sid) else {
+            return;
+        };
+        for card in s.layout.tray() {
+            let p = wire_pane(card.pane());
+            let Some(h) = self.h.panes().get(p) else {
+                continue;
+            };
+            let lines = {
+                let pane = h.pane();
+                let t = pane.lock();
+                hermitty_core::park::preview_lines(&t, rows)
+            };
+            self.send(conn, ControlMsg::TrayPreview { pane: p, lines });
+        }
+    }
+
     // --------------------------------------------------------- plugins
 
     pub(super) fn plugin_requests(&mut self) {
@@ -1119,25 +1179,11 @@ impl Actor {
     }
 }
 
-/// Advances the process-wide id counter past `max` (spec 3.4, 5.10: new
-/// sessions, tabs and panes never reuse a dormant session's ids). Bounded:
-/// ids from a file far above the counter are not chased (the counter is
-/// 64-bit; such a file was not written by this daemon's counter).
-fn reserve_ids_above(max: u64) {
-    const CHASE_MAX: u64 = 1 << 24;
-    let mut n = 0;
-    while n < CHASE_MAX {
-        if WindowId::next().0 > max {
-            return;
-        }
-        n += 1;
-    }
-}
-
-/// The text written above a resurrected pane's prompt: the saved
-/// scrollback's rows as plain text (oldest first, at most
-/// [`RESTORED_ROWS_MAX`]), a dim separator line, and the "was running"
-/// banner. Control characters never pass (the rows are untrusted).
+/// The output written above a resurrected pane's prompt: the saved
+/// scrollback's rows with their colours and attributes (oldest first, at
+/// most [`RESTORED_ROWS_MAX`]; `core::restore::styled_rows`), a dim
+/// separator line, and the "was running" banner. Control characters never
+/// pass (the rows are untrusted): only text and SGR.
 fn restored_prefix(
     saved: Option<&crate::persist::SavedScrollback>,
     banner: Option<&str>,
@@ -1147,30 +1193,7 @@ fn restored_prefix(
     if let Some(s) = saved
         && let Ok(t) = Terminal::restore_state(&s.snapshot.state, Default::default())
     {
-        let g = t.grid();
-        let bottom = g.active_row_id(t.size().rows.saturating_sub(1)).0;
-        let first = g
-            .oldest_row_id()
-            .0
-            .max(bottom.saturating_sub(RESTORED_ROWS_MAX as u64 - 1));
-        let mut rows: Vec<String> = (first..=bottom)
-            .filter_map(|r| g.row_by_id(RowId(r)))
-            .map(|r| {
-                r.text()
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .collect::<String>()
-                    .trim_end()
-                    .to_owned()
-            })
-            .collect();
-        while rows.last().is_some_and(String::is_empty) {
-            rows.pop();
-        }
-        for r in rows {
-            out.extend_from_slice(r.as_bytes());
-            out.extend_from_slice(b"\r\n");
-        }
+        out = hermitty_core::restore::styled_rows(&t, RESTORED_ROWS_MAX);
         let age_min = now_ms.saturating_sub(s.saved_ms) / 60_000;
         out.extend_from_slice(
             format!("\x1b[2m--- restored scrollback, saved {age_min} min ago ---\x1b[m\r\n")

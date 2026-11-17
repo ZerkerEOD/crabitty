@@ -22,6 +22,9 @@ pub(crate) enum Cap {
     Hello,
     /// The 1 MiB control kinds.
     LargeControl,
+    /// `HookCall` and `HookReply`: a payload of up to 1 MiB plus the other
+    /// fields ([`crate::Limits::hook_message_bytes`]).
+    Hook,
     /// Every other control kind (and `PaneGone`): 64 KiB.
     Control,
     /// `Input`.
@@ -51,6 +54,7 @@ impl Cap {
         match self {
             Self::Hello => l.hello_bytes,
             Self::LargeControl => l.large_control_bytes,
+            Self::Hook => l.hook_message_bytes(),
             Self::Control => l.control_bytes,
             Self::Input => l.input_bytes + OVERHEAD,
             Self::Snapshot => l.snapshot_bytes + OVERHEAD,
@@ -119,8 +123,8 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0x49, "EventNotice", Cap::Control),
     (0x4A, "WatchRequest", Cap::Control),
     (0x4B, "WatchGranted", Cap::Control),
-    (0x50, "HookCall", Cap::LargeControl),
-    (0x51, "HookReply", Cap::LargeControl),
+    (0x50, "HookCall", Cap::Hook),
+    (0x51, "HookReply", Cap::Hook),
     (0x52, "IdentityRequest", Cap::Control),
     (0x53, "IdentityKey", Cap::Control),
     (0x54, "WatchInstall", Cap::Control),
@@ -388,11 +392,11 @@ mod tests {
                 "SessionList",
                 "ClipboardWrite",
                 "ClipboardAnswer",
-                "HookCall",
-                "HookReply",
             ]
             .contains(name);
             assert_eq!(*cap == Cap::LargeControl, large, "{name}");
+            let hook = ["HookCall", "HookReply"].contains(name);
+            assert_eq!(*cap == Cap::Hook, hook, "{name}");
         }
     }
 }

@@ -17,6 +17,7 @@
 mod check;
 mod kinds;
 mod scan;
+
 mod zstd;
 
 use std::collections::{BTreeMap, VecDeque};

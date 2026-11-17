@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use hermitty_config::remote::StatusPosition;
 use hermitty_core::keybind::Chord;
 use hermitty_core::layout::{Axis, PaneId, SplitPath, TabId};
-use hermitty_core::session::{ConnectionState, IntentId, Presence, Role, SessionInfoView};
+use hermitty_core::session::{
+    ConnectionState, IntentId, Presence, Role, SessionInfoView, ViewMode,
+};
 use hermitty_core::session_layout::{CELL_PARAMS, ClientView, client_view, task_elapsed};
 use hermitty_vt_core::Terminal;
 use hermitty_vt_core::input::{
@@ -295,6 +297,8 @@ pub struct App {
     presence: Option<Presence>,
     exit: Option<Exit>,
     any_motion: bool,
+    /// An independent view's own tab and focused pane (spec 5.5).
+    indep: Option<(TabId, PaneId)>,
     focused: bool,
     last_input: Instant,
     geo: Geometry,
@@ -349,6 +353,7 @@ impl App {
             presence: None,
             exit: None,
             any_motion: false,
+            indep: None,
             focused: true,
             last_input: now,
             geo: Geometry::default(),
@@ -447,6 +452,9 @@ impl App {
     }
 
     fn send(&mut self, c: Cmd) {
+        if self.independent_nav(&c) {
+            return;
+        }
         let confirmable = matches!(
             c,
             Cmd::ClosePane {
@@ -460,6 +468,78 @@ impl App {
         let id = self.link.send(c.clone());
         if confirmable {
             self.pending.insert(id, c);
+        }
+    }
+
+    /// In an independent view (spec 5.5) navigation is this client's own:
+    /// the tab and focus change here and are reported with
+    /// `independent_focus`, never as session intents (the daemon refuses
+    /// those for an independent client). `false`: not a navigation, or a
+    /// following view.
+    fn independent_nav(&mut self, c: &Cmd) -> bool {
+        if self.info.view != ViewMode::Independent {
+            return false;
+        }
+        let session = self.session_size.unwrap_or(self.size);
+        let Some(l) = self.layout.as_mut() else {
+            return matches!(
+                c,
+                Cmd::GotoTab { .. }
+                    | Cmd::FocusPane { .. }
+                    | Cmd::CyclePane { .. }
+                    | Cmd::FocusDirection { .. }
+            );
+        };
+        match c {
+            Cmd::GotoTab { tab } => match l.tabs.iter().position(|t| t.id == *tab) {
+                Some(i) => l.active = i,
+                None => return true,
+            },
+            Cmd::FocusPane { pane } => match l.tabs.iter().position(|t| t.tree.contains(*pane)) {
+                Some(i) => {
+                    l.active = i;
+                    let _ = l.tabs[i].tree.focus(*pane);
+                }
+                None => return true,
+            },
+            Cmd::CyclePane { forward } => {
+                if let Some(t) = l.tabs.get_mut(l.active) {
+                    t.tree.focus_cycle(*forward);
+                }
+            }
+            Cmd::FocusDirection { dir } => {
+                if let Some(t) = l.tabs.get_mut(l.active) {
+                    let bounds = [0, 0, u32::from(session.0), u32::from(session.1)];
+                    let geo = t.tree.layout(bounds, &CELL_PARAMS);
+                    let _ = t.tree.focus_direction(*dir, &geo);
+                }
+            }
+            _ => return false,
+        }
+        if let Some(t) = l.active_tab() {
+            let (tab, pane) = (t.id, t.tree.focused());
+            self.indep = Some((tab, pane));
+            self.link.independent_focus(tab, pane);
+        }
+        true
+    }
+
+    /// Keeps an independent view's own tab and focus across the session's
+    /// layout updates (while they still exist).
+    fn keep_independent_focus(&mut self) {
+        if self.info.view != ViewMode::Independent {
+            self.indep = None;
+            return;
+        }
+        let (Some((tab, pane)), Some(l)) = (self.indep, self.layout.as_mut()) else {
+            return;
+        };
+        match l.tabs.iter().position(|t| t.id == tab) {
+            Some(i) => {
+                l.active = i;
+                let _ = l.tabs[i].tree.focus(pane);
+            }
+            None => self.indep = None,
         }
     }
 
@@ -508,6 +588,7 @@ impl App {
                     self.copy = None;
                 }
                 self.layout = Some(layout);
+                self.keep_independent_focus();
             }
             Update::PaneAdded { pane, handle } => {
                 self.panes.insert(pane, handle);
@@ -617,6 +698,10 @@ impl App {
                     });
                 }
                 self.info.state = state;
+            }
+            Update::Detached { .. } => {
+                // The link closes next; that close is a detach (exit 0).
+                self.detached = true;
             }
             Update::Ended(code) => {
                 if self.exit.is_none() || matches!(self.exit, Some(Exit::Closed(_))) {

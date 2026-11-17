@@ -274,8 +274,12 @@ fn hostile_image_states_are_refused() {
     );
 }
 
+/// Rows a partial snapshot left out still exist on the saving side (a
+/// mirror pages them in later, remote-sessions 6.6): a placement on them is
+/// kept at its row, as the saving side keeps it (changed in I2c: it used to
+/// be dropped, so a paged mirror never equalled its daemon).
 #[test]
-fn partial_history_drops_placements_it_cannot_show() {
+fn partial_history_keeps_placements_on_rows_left_out() {
     let mut t = Terminal::new(config());
     t.advance(cmd("a=T,i=1,f=24,s=1,v=1,q=2", "AAAA").as_bytes());
     t.advance(b"\n\n\n\n\n\n\n\n\n\n");
@@ -284,5 +288,6 @@ fn partial_history_drops_placements_it_cannot_show() {
         history_rows: Some(2),
     });
     let r = Terminal::restore_state(&s, config()).unwrap();
-    assert!(placements(&r).is_empty());
+    assert_eq!(placements(&r).len(), 1);
+    assert_eq!(placements(&r)[0].row, -6);
 }

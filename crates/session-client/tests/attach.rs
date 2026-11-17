@@ -656,6 +656,34 @@ fn bye_reasons_close_the_link_with_a_text() {
     }
 }
 
+/// I2c regression: a client the daemon detaches (`detach -s`, another
+/// client's `attach -d`) is told it was detached before the link closes,
+/// so `attach` exits 0 (spec 8.4) rather than as a failed link.
+#[test]
+fn a_daemon_detach_is_reported_before_the_close() {
+    for (r, want) in [
+        (ByeReason::Kicked, Some(true)),
+        (ByeReason::Detach, Some(false)),
+        (ByeReason::SessionEnded, None),
+        (ByeReason::ServerExit, None),
+    ] {
+        let (link, mut d, _w) = attach(0, doc(1, 1), Role::ReadWrite);
+        d.control(ControlMsg::Bye { reason: r });
+        let mut seen = Vec::new();
+        wait_for(&link, &mut seen, T, |u| {
+            matches!(u, SessionUpdate::Connection(ConnectionState::Closed(_)))
+        });
+        let detached: Vec<bool> = seen
+            .iter()
+            .filter_map(|u| match u {
+                SessionUpdate::Detached { by_other } => Some(*by_other),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(detached, want.into_iter().collect::<Vec<_>>(), "{r:?}");
+    }
+}
+
 #[test]
 fn dropping_the_link_detaches() {
     let (link, mut d, _w) = attach(0, doc(1, 1), Role::ReadWrite);

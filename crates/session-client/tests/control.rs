@@ -81,6 +81,12 @@ fn every_request_gets_its_own_reply() {
                 session: SessionId(9),
                 name: "0".into(),
             },
+            // The daemon names the revived session (I2c: it was taken
+            // for the reply of another request).
+            ControlMsg::Resurrect { .. } => ControlMsg::Created {
+                session: SessionId(3),
+                name: "work".into(),
+            },
             ControlMsg::IdentityRequest => ControlMsg::IdentityKey {
                 key_id: [1; 16],
                 public: vec![4; 65],
@@ -134,6 +140,13 @@ fn every_request_gets_its_own_reply() {
         .unwrap(),
         ControlMsg::Created { .. }
     ));
+    assert_eq!(
+        c.control(ControlMsg::Resurrect { target: t() }).unwrap(),
+        ControlMsg::Created {
+            session: SessionId(3),
+            name: "work".into()
+        }
+    );
     assert!(matches!(
         c.control(ControlMsg::IdentityRequest).unwrap(),
         ControlMsg::IdentityKey { .. }
@@ -169,7 +182,7 @@ fn every_request_gets_its_own_reply() {
         ControlMsg::Done
     );
     drop(c);
-    assert_eq!(h.join().unwrap().len(), 10);
+    assert_eq!(h.join().unwrap().len(), 11);
 }
 
 #[test]

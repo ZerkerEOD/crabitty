@@ -61,15 +61,26 @@ fn run(args: &[OsString]) -> Option<Vec<u8>> {
         .name("hook".into())
         .spawn(move || {
             let r = (|| {
-                let mut c = hermitty_session_client::Connection::open(
+                // The request waits as long as the command does (the
+                // client's default request timer is 60 s, shorter than a
+                // hook's longest declared timeout).
+                let timing = hermitty_session_client::Timing {
+                    request: WAIT,
+                    ..hermitty_session_client::Timing::default()
+                };
+                let mut c = hermitty_session_client::Connection::open_with(
                     transport,
                     hermitty_session_client::HelloOptions {
                         client_kind: ClientKind::Ctl,
                         features: 0,
-                        max_frame: (MAX_BYTES as u32) * 2,
+                        // Frames, not messages: a 1 MiB payload is sent in
+                        // fragments; the message caps of `HookCall` and
+                        // `HookReply` hold a 1 MiB payload or reply.
+                        max_frame: hermitty_session_proto::MAX_MAX_FRAME,
                         app_version: env!("CARGO_PKG_VERSION").into(),
                         resume: false,
                     },
+                    timing,
                 )
                 .ok()?;
                 c.control(request).ok()
@@ -156,6 +167,13 @@ fn reply(m: ControlMsg) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    /// The command and its request wait longer than the longest hook
+    /// timeout a manifest may declare (600 s), so a long hold is not cut.
+    #[test]
+    fn the_wait_outlasts_the_longest_hook_timeout() {
+        assert!(super::WAIT > std::time::Duration::from_secs(600));
+    }
+
     use super::*;
 
     fn os(v: &[&str]) -> Vec<OsString> {

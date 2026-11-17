@@ -572,64 +572,57 @@ pub fn client_detached(
 /// of the daemon's key id in hex when it has an identity, else a random id
 /// persisted as `<state_dir>/host-id`; the label is `sessiond.host_label`
 /// or the host name; the tags are `sessiond.host_tags`.
-#[must_use]
+///
+/// # Errors
+/// No random source for a new id, or the id could not be stored.
 pub fn host_ref(
     state_dir: &std::path::Path,
     key_id: Option<[u8; 16]>,
     label: &str,
     tags: &[String],
-) -> HostRef {
+) -> Result<HostRef, String> {
     let id = match key_id {
         Some(k) => hex(&k[..8]),
-        None => persisted_host_id(state_dir),
+        None => persisted_host_id(state_dir)?,
     };
     let label = if label.is_empty() {
         host_name()
     } else {
         label.to_string()
     };
-    HostRef {
+    Ok(HostRef {
         id,
         label: sanitize(&label, 255),
         tags: tags.to_vec(),
-    }
+    })
 }
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn persisted_host_id(state_dir: &std::path::Path) -> String {
-    let p = state_dir.join("host-id");
-    if let Ok(m) = std::fs::symlink_metadata(&p)
-        && m.is_file()
-        && m.len() == 16
-        && let Ok(s) = std::fs::read_to_string(&p)
-        && s.bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+/// The persisted host id: read like every other state file (no symbolic
+/// link followed, ours, mode 0600, at most 16 bytes); missing or invalid,
+/// a new random one is written atomically (a new file renamed over the
+/// name, so never through a planted link). No random source: an error,
+/// never a predictable id.
+fn persisted_host_id(state_dir: &std::path::Path) -> Result<String, String> {
+    const NAME: &str = "host-id";
+    let p = state_dir.join(NAME);
+    if std::fs::symlink_metadata(&p).is_ok()
+        && let Ok(b) = crate::persist::read_private(&p, 16)
+        && b.len() == 16
+        && b.iter()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
     {
-        return s;
+        return Ok(String::from_utf8_lossy(&b).into_owned());
     }
     let mut r = [0u8; 8];
-    if getrandom::getrandom(&mut r).is_err() {
-        r = super::log::now_ms().to_le_bytes();
-    }
+    getrandom::getrandom(&mut r).map_err(|e| format!("no random source for the host id: {e}"))?;
     let id = hex(&r);
-    let _ = std::fs::create_dir_all(state_dir);
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
-    }
-    if !std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink())
-        && let Ok(mut f) = o.open(&p)
-    {
-        use std::io::Write;
-        let _ = f.write_all(id.as_bytes());
-    }
-    id
+    std::fs::create_dir_all(state_dir).map_err(|e| format!("{}: {e}", state_dir.display()))?;
+    crate::persist::write_atomic(state_dir, NAME, id.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(id)
 }
 
 fn host_name() -> String {

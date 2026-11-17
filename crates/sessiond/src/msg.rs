@@ -235,6 +235,10 @@ pub enum ActorMsg {
     Relay(RelayMsg),
     /// A hook call to route (the reader answers on `HookReplyTx`).
     Hook(HookCall, HookReplyTx),
+    /// The configuration was reloaded and the services took their part
+    /// (the bus its `[notify]` rules, spec 13.2): the actor re-checks what
+    /// depends on them (trigger taps, 13.3).
+    ConfigReloaded,
     /// Stop.
     Shutdown(ShutdownReason),
 }

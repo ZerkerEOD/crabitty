@@ -24,6 +24,9 @@
 //!   error carrying [`TransportError::Ssh`] ([`ssh_failure`]).
 //! - **Bridge** ([`run_bridge`]): the session executable's `stdio`
 //!   subcommand; [`preamble`] is its fixed 64-byte header.
+//! - **Askpass** ([`askpass`]): the per-run (or per-attachment) endpoint
+//!   `ssh`'s askpass helper reaches; an [`askpass::AskpassServer`] is an
+//!   [`AskpassEnv`].
 
 #![forbid(unsafe_code)]
 
@@ -34,6 +37,7 @@ use std::sync::Arc;
 use hermitty_config::dirs::AppDirs;
 pub use hermitty_session_proto::msg::Role;
 
+pub mod askpass;
 mod bridge;
 mod local;
 pub mod preamble;
@@ -335,12 +339,23 @@ pub enum Autostart {
 }
 
 /// The askpass environment for one `ssh` run (ADR 0105 as amended): the
-/// GUI and the in-terminal client wrap the plugin host's per-run askpass
-/// server and hand it in, so this crate links no plugin host.
+/// GUI and the in-terminal client hand in an askpass endpoint
+/// ([`askpass::AskpassServer`] implements this trait).
 pub trait AskpassEnv: Send + Sync {
     /// Variables to set for `ssh` (`SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE`,
     /// the per-run socket variable).
     fn env(&self) -> Vec<(OsString, OsString)>;
+}
+
+/// The endpoint's socket and token variables ([`ssh_env`] adds
+/// `SSH_ASKPASS` and `SSH_ASKPASS_REQUIRE=force`).
+impl AskpassEnv for askpass::AskpassServer {
+    fn env(&self) -> Vec<(OsString, OsString)> {
+        askpass::AskpassServer::env(self)
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect()
+    }
 }
 
 /// An SSH destination (spec 7.2).
@@ -460,24 +475,34 @@ pub fn classify_ssh_stderr(stderr: &str, exit: Option<i32>) -> SshFailure {
     ssh::classify(stderr, exit)
 }
 
-/// Why an alias was refused (spec 7.2's rule).
+/// Why an alias was refused (spec 7.2's rule, a whitelist; see
+/// [`validate_alias`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BadAlias {
     /// Empty or over 255 bytes.
     Length,
     /// Starts with `-`.
     LeadingDash,
-    /// Whitespace, a control character, a quote, `#`, `=`, `\` or a
-    /// pattern character (`*`, `?`, `!`, `,`).
+    /// A character outside `[A-Za-z0-9._-]` in the user or host part (a
+    /// second `@` included), or outside the word rule of a remote command.
     Character(char),
+    /// The user or host part starts with this character instead of an
+    /// ASCII letter or digit.
+    First(char),
+    /// An empty user or host part around `@` (`@host`, `user@`).
+    EmptyPart,
+    /// A host starting with `[` that is not exactly `[<IPv6 address>]`.
+    Ipv6,
     /// Not checked by this build (WP-0 skeleton; no longer returned).
     Unchecked,
 }
 
-/// Validates an SSH alias (spec 7.2; the SSH manager's
-/// `alias::validate`): 1 to 255 bytes, no leading `-`, no whitespace,
-/// control characters, quotes (`"`, `'`), `#`, `=`, `\` or pattern
-/// characters (`*`, `?`, `!`, `,`).
+/// Validates an SSH alias (spec 7.2; the SSH manager's `alias::validate`
+/// applies the same rule): 1 to 255 bytes of `[user@]host`, each part
+/// `[A-Za-z0-9][A-Za-z0-9._-]*`, or a host `[<IPv6 address>]`. Everything
+/// else (shell syntax, `%`, `+`, `:` outside brackets, whitespace,
+/// control and non-ASCII characters) is refused, because `ssh` may pass
+/// the host to a local shell through `%h` (CVE-2023-51385 class).
 pub fn validate_alias(a: &str) -> Result<(), BadAlias> {
     ssh::validate_alias(a)
 }

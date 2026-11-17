@@ -447,7 +447,13 @@ fn rename_resize_policy_and_resurrect() {
     );
     // resurrect starts the daemon (dormant sessions outlive it) and only
     // takes dormant sessions.
+    // The daemon answers `Created` (I2c: the command expected `Done` and
+    // failed against the real daemon).
     let f = Fake::with(sessions());
+    f.reply(ControlMsg::Created {
+        session: SessionId(4),
+        name: "old".into(),
+    });
     assert_eq!(run(&["resurrect", "-t", "old"], &f).code, 0);
     assert_eq!(f.connects(), [(None, None, true)]);
     assert_eq!(

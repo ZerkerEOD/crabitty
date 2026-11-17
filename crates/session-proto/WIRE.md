@@ -108,8 +108,8 @@ Ids: `SessionId`, `TabId`, `PaneId`, `ClientId` are `u64`; `Instance`,
 
 Kind 0 is unused on every lane. A kind is never reused for another message.
 The variant order in `src/msg.rs` is not part of the wire; this table is.
-Caps: H = hello (4 KiB), L = large control (1 MiB), C = control (64 KiB),
-others in section 5.
+Caps: H = hello (4 KiB), L = large control (1 MiB), K = hook (1 MiB + 16 ×
+4 KiB + 1 KiB = 1 115 136 bytes), C = control (64 KiB), others in section 5.
 
 ### 4.1 Lane 0, control
 
@@ -163,8 +163,8 @@ others in section 5.
 | 0x49 | `EventNotice` | C | `json: String` (feature `EVENTS`) |
 | 0x4A | `WatchRequest` | C | `WatchRequest` (feature `RELAY_WATCH`) |
 | 0x4B | `WatchGranted` | C | `WatchGranted` (feature `RELAY_WATCH`) |
-| 0x50 | `HookCall` | L | `plugin: String` (≤ 255), `args: Vec<String>` (≤ 16 of ≤ 4096), `payload: Vec<u8>` (≤ 1 MiB), `pane: Option<PaneId>` |
-| 0x51 | `HookReply` | L | `reply: Option<Vec<u8>>` (≤ 1 MiB) |
+| 0x50 | `HookCall` | K | `plugin: String` (≤ 255), `args: Vec<String>` (≤ 16 of ≤ 4096), `payload: Vec<u8>` (≤ 1 MiB), `pane: Option<PaneId>` |
+| 0x51 | `HookReply` | K | `reply: Option<Vec<u8>>` (≤ 1 MiB) |
 | 0x52 | `IdentityRequest` | C | (empty) |
 | 0x53 | `IdentityKey` | C | `key_id: [u8; 16]`, `public: Vec<u8>` (exactly 65) |
 | 0x54 | `WatchInstall` | C | `granted: WatchGranted` |
@@ -213,6 +213,7 @@ dropped and the stream goes on.
 | fragment of another kind; `ZSTD` on a continuation; `ZSTD` without the feature | — | close |
 | reassembled body of a hello | 4096 | close |
 | reassembled body of a large control kind (L) | 1 MiB | close |
+| reassembled body of `HookCall`, `HookReply` (K) | 1 MiB + 16 × 4 KiB + 1 KiB (a 1 MiB payload or reply with every other field at its cap) | close |
 | reassembled body of another control kind, and `PaneGone` | 64 KiB | close |
 | `Input` body | 64 KiB + 64 | close |
 | `Output` body | 1 MiB + 64 | close |

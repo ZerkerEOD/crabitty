@@ -88,6 +88,14 @@ impl Router {
         if i64::from(d.attempt) < fail_first {
             return Err(failed(true, "scripted failure (`fail_first`)"));
         }
+        // A failure after the line was written: the delivery happened but
+        // the outbox does not learn it (a crash between delivery and
+        // settlement, spec 23.5 test 4).
+        let fail_after_write = options
+            .as_ref()
+            .and_then(|o| o.get("fail_after_write"))
+            .and_then(|v| v.as_integer())
+            .unwrap_or(0);
         let path = match opt_path {
             Some(p) if p.is_absolute() => p,
             Some(_) => return Err(failed(false, "`options.path` must be absolute")),
@@ -113,7 +121,14 @@ impl Router {
         line.push('\n');
         o.open(&path)
             .and_then(|mut f| f.write_all(line.as_bytes()))
-            .map_err(|e| failed(true, format!("writing the test channel's file: {e}")))
+            .map_err(|e| failed(true, format!("writing the test channel's file: {e}")))?;
+        if i64::from(d.attempt) < fail_after_write {
+            return Err(failed(
+                true,
+                "scripted failure after writing (`fail_after_write`)",
+            ));
+        }
+        Ok(())
     }
 }
 

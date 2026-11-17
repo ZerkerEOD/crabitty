@@ -203,11 +203,15 @@ impl Wire {
     /// The hello exchange (spec 6.3): sends `ClientHello`, waits for the
     /// `ServerHello` (or `Refused`) within `hello_timeout`, checks it and
     /// switches the decoder and encoder to the negotiated parameters.
+    /// While `hold` says the user is answering a prompt of the transport
+    /// (an SSH askpass prompt, spec 7.2), the timeout starts again instead
+    /// of expiring.
     pub(crate) fn handshake(
         &mut self,
         chan: &Chan,
         h: &HelloOptions,
         hello_timeout: Duration,
+        hold: &dyn Fn() -> bool,
     ) -> Result<ServerInfo, ClientError> {
         let offered = h.features & features::OFFERED;
         let max_frame = h.max_frame.clamp(MIN_MAX_FRAME, MAX_MAX_FRAME);
@@ -222,12 +226,14 @@ impl Wire {
             max_frame,
             resume: h.resume,
         });
-        let deadline = Instant::now() + hello_timeout;
-        let m = match self.next_message(chan, deadline) {
-            Ok(m) => m,
-            Err(e) => {
-                self.kill();
-                return Err(e);
+        let m = loop {
+            match self.next_message(chan, Instant::now() + hello_timeout) {
+                Ok(m) => break m,
+                Err(ClientError::Timeout) if hold() => {}
+                Err(e) => {
+                    self.kill();
+                    return Err(e);
+                }
             }
         };
         let r = match m {

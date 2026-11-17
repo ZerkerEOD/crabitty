@@ -19,7 +19,6 @@
 //! link the protocol crates.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
@@ -230,46 +229,40 @@ fn new_cwd(n: &hermitty_core::launch::NewSession) -> Result<Option<String>, Stri
     .transpose()
 }
 
-/// Connects, checks nesting and the target, and attaches. `Err` carries
-/// the exit status of spec 8.4 and the message.
-/// ASKPASS SEAM (spec 7.2; I2b). The askpass environment for `ssh` and
-/// the helper it runs, with prompts shown through `broker` (before the
-/// alternate screen on the plain terminal, during it in the status line).
-///
-/// The per-run endpoint (`AskpassServer`) lives in the plugin host, which
-/// this executable does not link: the plugin host brings wasmtime, and
-/// `just plugin-guards` refuses wasmtime in the session executable. Until
-/// the endpoint moves to a crate this executable links (the integration
-/// report names the move), this returns `None` and SSH runs in batch mode:
-/// a host that needs a passphrase or a host-key answer cannot be attached
-/// from the terminal client.
-///
-/// Joined, it is: start `AskpassServer::start(<runtime dir>, "ssh", ui)`
-/// with a `ui` whose `ask` maps the request to
-/// `hermitty_tui::app::prompt::AskRequest{text, kind}` and calls
-/// `broker.ask(..)`; return an `AskpassEnv` whose `env()` is the server's
-/// two variables plus `SSH_ASKPASS=<helper>` and
-/// `SSH_ASKPASS_REQUIRE=force`; keep the server alive in the `Bridge` for
-/// reconnects.
+/// The askpass of `ssh` (spec 7.2): an endpoint under the runtime
+/// directory whose prompts go to `broker` (before the alternate screen on
+/// the plain terminal, during it in the status line), and this executable
+/// as the helper. `None` (no runtime directory, Windows, the endpoint
+/// cannot be opened): `ssh` runs in batch mode.
 fn ssh_askpass(
     broker: &hermitty_tui::app::prompt::PromptBroker,
-) -> Option<(Arc<dyn hermitty_session_transport::AskpassEnv>, PathBuf)> {
-    let _ = broker;
-    None
+) -> Option<crate::askpass::SshAskpass> {
+    let runtime = hermitty_config::dirs::AppDirs::from_env()?.runtime?;
+    let helper = std::env::current_exe().ok()?;
+    crate::askpass::start(broker, &runtime, helper).ok()
 }
 
+/// Connects, checks nesting and the target, and attaches. `Err` carries
+/// the exit status of spec 8.4 and the message.
 fn attach(
     cmd: &SessionCommand,
     cfg: &hermitty_config::Config,
     broker: &hermitty_tui::app::prompt::PromptBroker,
     waker: Arc<dyn Waker>,
 ) -> Result<Box<dyn ClientLink>, (u8, String)> {
-    use hermitty_session_client::{AttachKind, AttachRequest, Connection, HelloOptions};
+    use hermitty_session_client::{AttachKind, AttachRequest, Connection, HelloOptions, Timing};
     use hermitty_session_transport as tr;
     let fail = |e: &ClientError| (exit_for(e), message_for(e));
     let host = cmd.host();
     let host_cfg = host.and_then(|h| cfg.session.host.get(h));
-    let (transport, endpoint) = match host {
+    let hello = HelloOptions {
+        client_kind: ClientKind::Tui,
+        features: hermitty_session_proto::features::OFFERED,
+        max_frame: hermitty_session_proto::DEFAULT_MAX_FRAME,
+        app_version: env!("CARGO_PKG_VERSION").into(),
+        resume: false,
+    };
+    let (mut conn, endpoint) = match host {
         None => {
             let dirs = hermitty_config::dirs::AppDirs::from_env().ok_or((
                 exit_code::FAILURE,
@@ -285,32 +278,27 @@ fn attach(
                 },
             )
             .map_err(|e| fail(&ClientError::Transport(e)))?;
-            (t, Some(e.path))
+            (
+                Connection::open(t, hello).map_err(|e| fail(&e))?,
+                Some(e.path),
+            )
         }
         Some(alias) => {
-            let askpass = ssh_askpass(broker);
-            let target = tr::SshTarget {
-                alias: alias.to_owned(),
-                remote_command: host_cfg.and_then(|h| h.remote_command.clone()),
-                askpass: askpass.as_ref().map(|(a, _)| a.clone()),
-                tool: askpass.as_ref().map(|(_, t)| t.clone()).unwrap_or_default(),
-                extra: Vec::new(),
-            };
-            let t = tr::connect_ssh(&target).map_err(|e| fail(&ClientError::Transport(e)))?;
-            (t, None)
+            // With an askpass `ssh` runs without batch mode; the endpoint
+            // lives in the dialer, so it outlives this connect and serves
+            // every reconnect's prompts too, and the hello timer waits
+            // while the user answers.
+            let dialer = crate::askpass::SshDialer::new(
+                alias.to_owned(),
+                host_cfg.and_then(|h| h.remote_command.clone()),
+                ssh_askpass(broker),
+                tr::SshOptions::default(),
+            );
+            let conn = Connection::dial(Arc::new(dialer), hello, Timing::default())
+                .map_err(|e| fail(&e))?;
+            (conn, None)
         }
     };
-    let mut conn = Connection::open(
-        transport,
-        HelloOptions {
-            client_kind: ClientKind::Tui,
-            features: hermitty_session_proto::features::OFFERED,
-            max_frame: hermitty_session_proto::DEFAULT_MAX_FRAME,
-            app_version: env!("CARGO_PKG_VERSION").into(),
-            resume: false,
-        },
-    )
-    .map_err(|e| fail(&e))?;
     // Spec 8.2 and 8.3: the target resolves (exit 3 when it does not), and
     // inside a session pane attaching to the same session is refused and
     // to another one warned about.
@@ -641,6 +629,7 @@ fn update(u: SessionUpdate) -> Option<Update> {
         },
         SessionUpdate::Connection(s) => Update::Connection(s),
         SessionUpdate::Ended { code } => Update::Ended(code),
+        SessionUpdate::Detached { by_other } => Update::Detached { by_other },
         SessionUpdate::Sessions(list) => Update::Sessions(
             list.into_iter()
                 .filter(|s| !s.dormant)
@@ -688,6 +677,10 @@ impl ClientLink for Bridge {
 
     fn list_sessions(&self) {
         self.link.list_sessions();
+    }
+
+    fn independent_focus(&self, tab: hermitty_core::layout::TabId, pane: PaneId) {
+        self.link.independent_focus(tab, pane);
     }
 
     fn answer(&self, a: Answer) {

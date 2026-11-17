@@ -406,6 +406,39 @@ impl AttachedSession {
             pane: w,
         })
     }
+
+    /// The wire id of a pane of this process (`None`: not this session's).
+    #[must_use]
+    pub fn wire_pane(&self, pane: CorePaneId) -> Option<PaneId> {
+        lock(&self.ids).wire_pane_of(pane)
+    }
+
+    /// `view`'s layout written back as a wire document with this
+    /// attachment's id map (the header fields `rev`, `daemon_now_ms`,
+    /// session, name, size and policy are left as `to_doc` leaves them):
+    /// what the client believes, comparable with the daemon's document.
+    #[must_use]
+    pub fn wire_doc(&self, view: &LayoutView) -> LayoutDoc {
+        let ids = lock(&self.ids);
+        view.layout.to_doc(&*ids, &|p| {
+            view.facts
+                .iter()
+                .find(|(q, _)| *q == p)
+                .map(|(_, f)| f.clone())
+                .unwrap_or_else(|| hermitty_session_proto::layout::PaneFacts {
+                    pane: PaneId(0),
+                    instance: Instance(0),
+                    profile: None,
+                    program: String::new(),
+                    integrated: false,
+                    exited: None,
+                    command_since_ms: None,
+                    program_running: None,
+                    monitor_activity: false,
+                    monitor_silence_s: 0,
+                })
+        })
+    }
 }
 
 impl Drop for AttachedSession {
@@ -1038,8 +1071,16 @@ impl Link {
             ByeReason::Upgrade | ByeReason::Timeout => {
                 self.lost(&format!("the daemon closed the connection ({reason:?})"));
             }
-            ByeReason::Detach => self.close("detached".into()),
-            ByeReason::Kicked => self.close("detached by another client".into()),
+            ByeReason::Detach => {
+                self.shared
+                    .update(SessionUpdate::Detached { by_other: false });
+                self.close("detached".into());
+            }
+            ByeReason::Kicked => {
+                self.shared
+                    .update(SessionUpdate::Detached { by_other: true });
+                self.close("detached by another client".into());
+            }
             ByeReason::SessionEnded => self.ended(),
             ByeReason::ServerExit => self.close("the session daemon exited".into()),
         }
@@ -1083,13 +1124,13 @@ impl Link {
             StreamMsg::Snapshot {
                 pane,
                 instance,
-                seq: _,
+                seq,
                 mode,
                 input_ack,
                 container,
             } => {
                 self.input_ack(input_ack);
-                self.snapshot(pane, instance, mode, &container, now);
+                self.snapshot(pane, instance, seq, mode, &container, now);
             }
             StreamMsg::Output {
                 pane,
@@ -1157,6 +1198,7 @@ impl Link {
         &mut self,
         pane: PaneId,
         instance: WireInstance,
+        seq: u64,
         mode: SnapshotMode,
         container: &[u8],
         now: Instant,
@@ -1183,14 +1225,22 @@ impl Link {
         st.waiting = false;
         st.resync_due = false;
         let mut added = None;
+        // The message's position must be the container's (spec 6.5): a
+        // snapshot that disagrees with itself is refused like a broken one.
+        let mismatch = || MirrorError::Protocol(ProtoError::Malformed("snapshot seq"));
         let refused = match &mut st.mirror {
             Some(m) => match m.receive_snapshot(instance, mode, container) {
-                Ok(()) => None,
+                Ok(()) if m.seq() != seq => Some((mismatch(), Some(st.gate.refused()))),
+                Ok(()) => {
+                    st.gate.accepted();
+                    None
+                }
                 // The mirror asked for a resync or to close.
                 Err(e) => Some((e, None)),
             },
             None => match st.gate.decode(container, &setup.limits) {
                 Err((e, verdict)) => Some((e, Some(verdict))),
+                Ok(d) if d.seq != seq => Some((mismatch(), Some(st.gate.refused()))),
                 Ok(d) => match Mirror::open_with_pane(d, setup, |t| {
                     Pane::from_source(t, Arc::new(RemoteSource::new(sink)), waker)
                 }) {
@@ -1885,7 +1935,8 @@ impl Link {
         };
         let mut hello = self.hello.clone();
         hello.resume = true;
-        let server = match wire.handshake(&self.chan, &hello, self.opts.timing.hello) {
+        let hold = || d.awaiting_user();
+        let server = match wire.handshake(&self.chan, &hello, self.opts.timing.hello, &hold) {
             Ok(s) => s,
             Err(ClientError::Protocol(e)) => {
                 self.violation_on(&mut wire, &e);

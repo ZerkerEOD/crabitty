@@ -27,7 +27,7 @@
 //! routed past the actor, pane streams within credits, keepalives and the
 //! hostile-peer caps, exactly as in the daemon.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -86,6 +86,11 @@ pub struct TestOptions {
     /// Reuse this root (config, state, socket) instead of a fresh one; it
     /// is left in place when the daemon stops (a restart test).
     pub root: Option<PathBuf>,
+    /// With [`services`](Self::services): compiles plugin components
+    /// ahead of time instead of the plugin tool beside the executable
+    /// (a test builds no workspace binaries; it compiles in process).
+    /// Install plugins under `<root>/data/plugins` before starting.
+    pub plugin_compiler: Option<Arc<dyn hermitty_plugin_host::seams::Compiler>>,
 }
 
 impl Default for TestOptions {
@@ -101,6 +106,7 @@ impl Default for TestOptions {
             ports: Ports::default(),
             services: false,
             root: None,
+            plugin_compiler: None,
         }
     }
 }
@@ -128,6 +134,8 @@ pub struct TestDaemon {
     services: Option<crate::actor::Services>,
     ports: Ports,
     keep_root: bool,
+    /// The configuration watcher (with `services`).
+    watcher: Option<hermitty_config::Watcher>,
 }
 
 /// A fresh private directory for a test daemon (mode 0700, short enough
@@ -193,7 +201,7 @@ impl TestDaemon {
             user: Some(config_path),
             ..hermitty_config::Sources::default()
         };
-        let startup = hermitty_core::Startup::load_from(sources, None);
+        let startup = hermitty_core::Startup::load_from(sources.clone(), None);
         if !startup.load_ok {
             return Err(DaemonError::Failed(format!(
                 "test config: {:?}",
@@ -255,6 +263,7 @@ impl TestDaemon {
                 &crate::actor::PortOptions {
                     helper: None,
                     test_channels: Some(true),
+                    plugin_compiler: o.plugin_compiler.clone(),
                 },
             )?;
             (p, Some(s))
@@ -265,11 +274,22 @@ impl TestDaemon {
         let factory: Box<dyn PaneFactory> = if o.scripted {
             Box::new(ScriptFactory {
                 panes: scripts.clone(),
+                monitors: startup_config
+                    .profile
+                    .iter()
+                    .map(|(n, p)| (n.clone(), (p.monitor.activity, p.monitor.silence)))
+                    .collect(),
             })
         } else {
             Box::new(crate::panes::ConfigFactory::new(startup))
         };
         let server = crate::actor::conn_server(&cfg, &startup_config, ports.plugins.clone());
+        // As `run_daemon`: hot reload of the services' configuration.
+        let watcher = if o.services {
+            crate::actor::watch_config(sources, startup_config.clone(), ports.events.clone(), &late)
+        } else {
+            None
+        };
         let running = crate::actor::start(cfg, ports, factory, listener, Arc::new(server))
             .map_err(|e| DaemonError::Failed(e.to_string()))?;
         let handle = running.handle.clone();
@@ -283,6 +303,7 @@ impl TestDaemon {
             services,
             ports: kept,
             keep_root,
+            watcher,
         })
     }
 
@@ -366,6 +387,7 @@ impl TestDaemon {
     /// Stops the daemon (as a signal does) and waits for it and its
     /// services.
     pub fn stop(mut self) -> ShutdownReason {
+        drop(self.watcher.take());
         let r = self
             .running
             .take()
@@ -392,6 +414,7 @@ impl TestDaemon {
 
 impl Drop for TestDaemon {
     fn drop(&mut self) {
+        drop(self.watcher.take());
         if let Some(r) = self.running.take() {
             r.stop();
         }
@@ -685,21 +708,30 @@ impl ScriptPanes {
 /// The factory of scripted panes.
 struct ScriptFactory {
     panes: ScriptPanes,
+    /// The configuration's profile `monitor` tables.
+    monitors: BTreeMap<String, (bool, u32)>,
 }
 
 impl PaneFactory for ScriptFactory {
+    fn monitor(&self, profile: Option<&str>) -> (bool, u32) {
+        profile
+            .and_then(|p| self.monitors.get(p).copied())
+            .unwrap_or((false, 0))
+    }
+
     fn spawn(&mut self, r: &SpawnRequest, waker: Arc<dyn Waker>) -> Result<Pane, String> {
         if let Some(why) = lock(&self.panes.fail_next).take() {
             return Err(why);
         }
         let source = Arc::new(ScriptSource::default());
         let engine = self.engine(r.launch.profile.as_deref(), r.size);
-        let (mut pane, input) = Pane::from_source_streamed(
+        let (mut pane, mut input) = Pane::from_source_streamed(
             hermitty_vt_core::Terminal::new(engine),
             source.clone(),
             waker,
             r.ring,
         );
+        input.feed_prelude(&r.prelude);
         pane.set_launch(PaneLaunch {
             profile: r.launch.profile.clone(),
             program: "script".into(),

@@ -84,6 +84,17 @@ pub struct Limits {
     pub preview_line_chars: usize,
 }
 
+impl Limits {
+    /// The reassembled-body cap of `HookCall` and `HookReply`: the payload
+    /// cap (1 MiB, spec 16.3) plus every argument at its cap plus 1 KiB for
+    /// the plugin id (at most 255 bytes) and the length prefixes, so a
+    /// payload or reply of exactly 1 MiB fits.
+    #[must_use]
+    pub fn hook_message_bytes(&self) -> usize {
+        self.hook_payload_bytes + self.hook_args * self.hook_arg_bytes + 1024
+    }
+}
+
 impl Default for Limits {
     fn default() -> Self {
         Self {
