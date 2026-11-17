@@ -16,14 +16,13 @@
 //!
 //! # The tree
 //!
-//! A tab's tree is a [`TabTree`]: the same rules as
-//! [`crate::layout::SplitTree`] (the local window's tree, ADR 0126), with a
-//! constructor from parts and a focus-history accessor, which a layout
-//! document needs and `SplitTree` does not offer (its fields are private
-//! and `layout.rs` is outside this package). The tests of this module run
-//! random operation sequences on both and require identical trees, focus,
-//! zoom and rectangles after every step, so the two cannot drift apart
-//! unnoticed.
+//! A tab's tree is the local window's [`SplitTree`] itself (one
+//! implementation, spec 5.1; ADR 0126), built from a received document with
+//! [`SplitTree::from_parts`]. The tests of this module run random intent
+//! sequences on a session layout and the same operations on a bare
+//! `SplitTree` and require identical trees, focus, zoom and rectangles
+//! after every step, so the intent mapping (minimum sizes, depth cap,
+//! parking) cannot drift from the local window's behaviour.
 //!
 //! # Equality
 //!
@@ -50,8 +49,8 @@ use hermitty_session_proto::text;
 
 use crate::jobs::PaneJobs;
 use crate::layout::{
-    Axis, Direction, Layout, LayoutError as TreeError, LayoutParams, MIN_CELLS, Node, PaneId, Rect,
-    SplitPath, TabId,
+    Axis, Direction, LayoutError as TreeError, LayoutParams, MIN_CELLS, Node, PaneId, Rect,
+    SplitPath, SplitTree, TabId,
 };
 use crate::park::{MAX_PARKED, TaskState, TrayError};
 
@@ -310,722 +309,6 @@ pub const ACTIVITY_GRACE_MS: u64 = 2_000;
 /// window).
 const NAMED_IN_CONFIRM: usize = 3;
 
-fn forward(d: Direction) -> bool {
-    matches!(d, Direction::Right | Direction::Down)
-}
-
-/// `(start, length)` of `r` along `axis`.
-fn along(r: Rect, axis: Axis) -> (u32, u32) {
-    match axis {
-        Axis::Horizontal => (r[0], r[2]),
-        Axis::Vertical => (r[1], r[3]),
-    }
-}
-
-/// `r` with its extent along `axis` replaced.
-fn with_along(r: Rect, axis: Axis, start: u32, len: u32) -> Rect {
-    match axis {
-        Axis::Horizontal => [start, r[1], len, r[3]],
-        Axis::Vertical => [r[0], start, r[2], len],
-    }
-}
-
-fn cell_along(params: &LayoutParams, axis: Axis) -> u32 {
-    match axis {
-        Axis::Horizontal => params.cell.0.max(1),
-        Axis::Vertical => params.cell.1.max(1),
-    }
-}
-
-/// The smallest extent of `node` along `axis`.
-fn min_extent(node: &Node, axis: Axis, params: &LayoutParams) -> u32 {
-    match node {
-        Node::Leaf(_) => {
-            let cells = match axis {
-                Axis::Horizontal => params.min_cells.0,
-                Axis::Vertical => params.min_cells.1,
-            };
-            cells.saturating_mul(cell_along(params, axis))
-        }
-        Node::Split {
-            axis: a,
-            first,
-            second,
-            ..
-        } => {
-            let m1 = min_extent(first, axis, params);
-            let m2 = min_extent(second, axis, params);
-            if *a == axis {
-                m1.saturating_add(params.divider).saturating_add(m2)
-            } else {
-                m1.max(m2)
-            }
-        }
-    }
-}
-
-/// How a split node's rectangle is shared: `(first, divider, second)`.
-fn split_rects(
-    rect: Rect,
-    axis: Axis,
-    ratio: f32,
-    first: &Node,
-    second: &Node,
-    params: &LayoutParams,
-) -> (Rect, Rect, Rect) {
-    let (start, len) = along(rect, axis);
-    let divider = params.divider.min(len);
-    let avail = len - divider;
-    let first_len = first_extent(avail, axis, ratio, first, second, params);
-    let second_len = avail - first_len;
-    (
-        with_along(rect, axis, start, first_len),
-        with_along(rect, axis, start + first_len, divider),
-        with_along(rect, axis, start + first_len + divider, second_len),
-    )
-}
-
-/// The first child's extent: the ratio snapped to whole cells, then
-/// clamped so both children keep their minimum when there is room.
-fn first_extent(
-    avail: u32,
-    axis: Axis,
-    ratio: f32,
-    first: &Node,
-    second: &Node,
-    params: &LayoutParams,
-) -> u32 {
-    let cell = cell_along(params, axis);
-    let want = f64::from(ratio.clamp(0.0, 1.0)) * f64::from(avail);
-    let snapped = ((want / f64::from(cell)).round() * f64::from(cell)) as u32;
-    clamp_first(snapped, avail, axis, first, second, params)
-}
-
-fn clamp_first(
-    len: u32,
-    avail: u32,
-    axis: Axis,
-    first: &Node,
-    second: &Node,
-    params: &LayoutParams,
-) -> u32 {
-    let m1 = min_extent(first, axis, params);
-    let m2 = min_extent(second, axis, params);
-    len.max(m1).min(avail.saturating_sub(m2)).min(avail)
-}
-
-/// A ratio in `(0, 1)` for a first child of `first_len` out of `avail`.
-fn ratio_for(first_len: u32, avail: u32) -> f32 {
-    if avail == 0 {
-        return 0.5;
-    }
-    (f64::from(first_len) / f64::from(avail)).clamp(0.001, 0.999) as f32
-}
-
-fn layout_node(
-    node: &Node,
-    rect: Rect,
-    params: &LayoutParams,
-    path: &mut Vec<bool>,
-    out: &mut Layout,
-) {
-    match node {
-        Node::Leaf(p) => out.panes.push((*p, rect)),
-        Node::Split {
-            axis,
-            ratio,
-            first,
-            second,
-        } => {
-            let (a, d, b) = split_rects(rect, *axis, *ratio, first, second, params);
-            path.push(false);
-            layout_node(first, a, params, path, out);
-            path.pop();
-            out.dividers.push((SplitPath(path.clone()), d));
-            path.push(true);
-            layout_node(second, b, params, path, out);
-            path.pop();
-        }
-    }
-}
-
-fn leaves(n: &Node, out: &mut Vec<PaneId>) {
-    match n {
-        Node::Leaf(p) => out.push(*p),
-        Node::Split { first, second, .. } => {
-            leaves(first, out);
-            leaves(second, out);
-        }
-    }
-}
-
-fn first_leaf(n: &Node) -> PaneId {
-    match n {
-        Node::Leaf(p) => *p,
-        Node::Split { first, .. } => first_leaf(first),
-    }
-}
-
-fn depth_of(n: &Node) -> usize {
-    match n {
-        Node::Leaf(_) => 1,
-        Node::Split { first, second, .. } => 1 + depth_of(first).max(depth_of(second)),
-    }
-}
-
-/// The path to the leaf `pane`.
-fn path_to(n: &Node, pane: PaneId, path: &mut Vec<bool>) -> bool {
-    match n {
-        Node::Leaf(p) => *p == pane,
-        Node::Split { first, second, .. } => {
-            path.push(false);
-            if path_to(first, pane, path) {
-                return true;
-            }
-            path.pop();
-            path.push(true);
-            if path_to(second, pane, path) {
-                return true;
-            }
-            path.pop();
-            false
-        }
-    }
-}
-
-fn node_at<'a>(mut n: &'a Node, path: &[bool]) -> Option<&'a Node> {
-    for &second in path {
-        match n {
-            Node::Split {
-                first, second: s, ..
-            } => n = if second { s } else { first },
-            Node::Leaf(_) => return None,
-        }
-    }
-    Some(n)
-}
-
-fn node_at_mut<'a>(mut n: &'a mut Node, path: &[bool]) -> Option<&'a mut Node> {
-    for &second in path {
-        match n {
-            Node::Split {
-                first, second: s, ..
-            } => n = if second { s } else { first },
-            Node::Leaf(_) => return None,
-        }
-    }
-    Some(n)
-}
-
-/// The rectangle of the node at `path` when the root fills `bounds`.
-fn rect_at(root: &Node, path: &[bool], bounds: Rect, params: &LayoutParams) -> Option<Rect> {
-    let mut n = root;
-    let mut rect = bounds;
-    for &go_second in path {
-        match n {
-            Node::Split {
-                axis,
-                ratio,
-                first,
-                second,
-            } => {
-                let (a, _, b) = split_rects(rect, *axis, *ratio, first, second, params);
-                if go_second {
-                    n = second;
-                    rect = b;
-                } else {
-                    n = first;
-                    rect = a;
-                }
-            }
-            Node::Leaf(_) => return None,
-        }
-    }
-    Some(rect)
-}
-
-/// Units along `axis` for an even share.
-fn units(n: &Node, axis: Axis) -> u32 {
-    match n {
-        Node::Leaf(_) => 1,
-        Node::Split {
-            axis: a,
-            first,
-            second,
-            ..
-        } => {
-            let (u1, u2) = (units(first, axis), units(second, axis));
-            if *a == axis { u1 + u2 } else { u1.max(u2) }
-        }
-    }
-}
-
-fn equalize_node(n: &mut Node) {
-    if let Node::Split {
-        axis,
-        ratio,
-        first,
-        second,
-    } = n
-    {
-        let (u1, u2) = (units(first, *axis), units(second, *axis));
-        *ratio = u1 as f32 / (u1 + u2) as f32;
-        equalize_node(first);
-        equalize_node(second);
-    }
-}
-
-fn ratios_ok(n: &Node) -> bool {
-    match n {
-        Node::Leaf(_) => true,
-        Node::Split {
-            ratio,
-            first,
-            second,
-            ..
-        } => *ratio > 0.0 && *ratio < 1.0 && ratios_ok(first) && ratios_ok(second),
-    }
-}
-
-// ----------------------------------------------------------------- the tree
-
-/// One tab's panes: a binary split tree, its focused pane, its zoomed pane
-/// and its focus history (most recent first). The rules are those of
-/// [`crate::layout::SplitTree`] (daily-driver spec 3.2, 3.3): splitting,
-/// removing and moving focus end a zoom; removing focuses the most
-/// recently focused remaining pane, else the sibling's first leaf;
-/// directional focus picks the nearest edge, then the largest overlap,
-/// then the most recently focused, then the top or left pane.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TabTree {
-    root: Node,
-    focused: PaneId,
-    zoomed: Option<PaneId>,
-    history: Vec<PaneId>,
-}
-
-impl TabTree {
-    /// A tab with one pane.
-    #[must_use]
-    pub fn single(pane: PaneId) -> Self {
-        Self {
-            root: Node::Leaf(pane),
-            focused: pane,
-            zoomed: None,
-            history: vec![pane],
-        }
-    }
-
-    /// A tree from its parts (a received document), refused unless
-    /// [`check`](Self::check) accepts it.
-    pub fn from_parts(
-        root: Node,
-        focused: PaneId,
-        zoomed: Option<PaneId>,
-        history: Vec<PaneId>,
-    ) -> Result<Self, String> {
-        let t = Self {
-            root,
-            focused,
-            zoomed,
-            history,
-        };
-        t.check()?;
-        Ok(t)
-    }
-
-    /// The root node.
-    #[must_use]
-    pub fn root(&self) -> &Node {
-        &self.root
-    }
-
-    /// The focused pane.
-    #[must_use]
-    pub fn focused(&self) -> PaneId {
-        self.focused
-    }
-
-    /// The zoomed pane.
-    #[must_use]
-    pub fn zoomed(&self) -> Option<PaneId> {
-        self.zoomed
-    }
-
-    /// Focus history, most recent first.
-    #[must_use]
-    pub fn history(&self) -> &[PaneId] {
-        &self.history
-    }
-
-    /// Every pane, in tree order (left/top first).
-    #[must_use]
-    pub fn panes(&self) -> Vec<PaneId> {
-        let mut out = Vec::new();
-        leaves(&self.root, &mut out);
-        out
-    }
-
-    /// Whether `pane` is a leaf of this tree.
-    #[must_use]
-    pub fn contains(&self, pane: PaneId) -> bool {
-        path_to(&self.root, pane, &mut Vec::new())
-    }
-
-    /// Number of panes.
-    #[must_use]
-    pub fn pane_count(&self) -> usize {
-        self.panes().len()
-    }
-
-    /// Whether the tree holds exactly one pane.
-    #[must_use]
-    pub fn is_single(&self) -> bool {
-        matches!(self.root, Node::Leaf(_))
-    }
-
-    /// Levels of the tree (a lone leaf is 1), as `LayoutDoc::validate`
-    /// counts them.
-    #[must_use]
-    pub fn depth(&self) -> usize {
-        depth_of(&self.root)
-    }
-
-    /// The split axis of the inner node at `path`, if it is one.
-    #[must_use]
-    pub fn axis_at(&self, path: &SplitPath) -> Option<Axis> {
-        match node_at(&self.root, &path.0)? {
-            Node::Split { axis, .. } => Some(*axis),
-            Node::Leaf(_) => None,
-        }
-    }
-
-    /// Checks the invariants: no pane twice, focus and zoom on leaves,
-    /// history of distinct leaves, every ratio in `(0, 1)`.
-    pub fn check(&self) -> Result<(), String> {
-        let panes = self.panes();
-        let set: BTreeSet<PaneId> = panes.iter().copied().collect();
-        if set.len() != panes.len() {
-            return Err(format!("duplicate pane in {panes:?}"));
-        }
-        if !set.contains(&self.focused) {
-            return Err(format!("focused {:?} not in {panes:?}", self.focused));
-        }
-        if let Some(z) = self.zoomed
-            && !set.contains(&z)
-        {
-            return Err(format!("zoomed {z:?} not in {panes:?}"));
-        }
-        let hist: BTreeSet<PaneId> = self.history.iter().copied().collect();
-        if hist.len() != self.history.len() || !hist.is_subset(&set) {
-            return Err(format!("bad history {:?}", self.history));
-        }
-        if !ratios_ok(&self.root) {
-            return Err("ratio outside (0, 1)".into());
-        }
-        Ok(())
-    }
-
-    /// Splits `at` and puts `new` right of or below it; `new` becomes
-    /// focused; zoom ends. Each half must keep the minimum size inside
-    /// `bounds`.
-    pub fn split(
-        &mut self,
-        at: PaneId,
-        axis: Axis,
-        new: PaneId,
-        bounds: Rect,
-        params: &LayoutParams,
-    ) -> Result<(), TreeError> {
-        if self.contains(new) {
-            return Err(TreeError::NoSuchPane(new));
-        }
-        let mut path = Vec::new();
-        if !path_to(&self.root, at, &mut path) {
-            return Err(TreeError::NoSuchPane(at));
-        }
-        let rect = rect_at(&self.root, &path, bounds, params).ok_or(TreeError::NoSuchPane(at))?;
-        let (_, len) = along(rect, axis);
-        let leaf_min = min_extent(&Node::Leaf(at), axis, params);
-        if len < leaf_min.saturating_mul(2).saturating_add(params.divider) {
-            return Err(TreeError::TooSmall);
-        }
-        let node = node_at_mut(&mut self.root, &path).ok_or(TreeError::NoSuchPane(at))?;
-        *node = Node::Split {
-            axis,
-            ratio: 0.5,
-            first: Box::new(Node::Leaf(at)),
-            second: Box::new(Node::Leaf(new)),
-        };
-        self.zoomed = None;
-        self.set_focus(new);
-        Ok(())
-    }
-
-    /// Removes `pane`; its sibling takes the parent's place; focus moves to
-    /// the most recently focused remaining pane, else the sibling's first
-    /// leaf. Zoom ends.
-    pub fn remove(&mut self, pane: PaneId) -> Result<(), TreeError> {
-        if self.root == Node::Leaf(pane) {
-            return Err(TreeError::LastPane);
-        }
-        let mut path = Vec::new();
-        if !path_to(&self.root, pane, &mut path) {
-            return Err(TreeError::NoSuchPane(pane));
-        }
-        let leaf_side = path.pop().ok_or(TreeError::LastPane)?;
-        let parent = node_at_mut(&mut self.root, &path).ok_or(TreeError::NoSuchPane(pane))?;
-        let sibling = match std::mem::replace(parent, Node::Leaf(pane)) {
-            Node::Split { first, second, .. } => {
-                if leaf_side {
-                    *first
-                } else {
-                    *second
-                }
-            }
-            leaf @ Node::Leaf(_) => leaf,
-        };
-        let sibling_first = first_leaf(&sibling);
-        *parent = sibling;
-        self.history.retain(|p| *p != pane);
-        self.zoomed = None;
-        if self.focused == pane {
-            let next = self.history.first().copied().unwrap_or(sibling_first);
-            self.set_focus(next);
-        }
-        Ok(())
-    }
-
-    /// Puts `new` in the leaf of `old` (parking and restoring): shape,
-    /// ratios, focus, zoom and history slot stay.
-    pub fn replace(&mut self, old: PaneId, new: PaneId) -> Result<(), TreeError> {
-        if self.contains(new) {
-            return Err(TreeError::NoSuchPane(new));
-        }
-        let mut path = Vec::new();
-        if !path_to(&self.root, old, &mut path) {
-            return Err(TreeError::NoSuchPane(old));
-        }
-        let leaf = node_at_mut(&mut self.root, &path).ok_or(TreeError::NoSuchPane(old))?;
-        *leaf = Node::Leaf(new);
-        for p in &mut self.history {
-            if *p == old {
-                *p = new;
-            }
-        }
-        if self.focused == old {
-            self.focused = new;
-        }
-        if self.zoomed == Some(old) {
-            self.zoomed = Some(new);
-        }
-        Ok(())
-    }
-
-    fn set_focus(&mut self, pane: PaneId) {
-        self.focused = pane;
-        self.history.retain(|p| *p != pane);
-        self.history.insert(0, pane);
-    }
-
-    /// Moves focus to the nearest pane in `dir` (see the type's rules).
-    /// `layout` must be the unzoomed layout; a move ends the zoom. `None`
-    /// at an edge (no wrap).
-    pub fn focus_direction(&mut self, dir: Direction, layout: &Layout) -> Option<PaneId> {
-        let f = layout.rect_of(self.focused)?;
-        let span = |r: Rect, axis: Axis| {
-            let (s, l) = along(r, axis);
-            (i64::from(s), i64::from(s) + i64::from(l))
-        };
-        let (axis, perp) = match dir.axis() {
-            Axis::Horizontal => (Axis::Horizontal, Axis::Vertical),
-            Axis::Vertical => (Axis::Vertical, Axis::Horizontal),
-        };
-        let (f0, f1) = span(f, axis);
-        let (p0, p1) = span(f, perp);
-        let rank = |p: PaneId| {
-            self.history
-                .iter()
-                .position(|h| *h == p)
-                .unwrap_or(usize::MAX)
-        };
-        let best = layout
-            .panes
-            .iter()
-            .filter(|(p, _)| *p != self.focused)
-            .filter_map(|(p, r)| {
-                let (c0, c1) = span(*r, axis);
-                let distance = if forward(dir) { c0 - f1 } else { f0 - c1 };
-                if distance < 0 {
-                    return None;
-                }
-                let (q0, q1) = span(*r, perp);
-                let overlap = q1.min(p1) - q0.max(p0);
-                (overlap > 0).then_some((distance, -overlap, rank(*p), q0, *p))
-            })
-            .min()?;
-        let target = best.4;
-        self.zoomed = None;
-        self.set_focus(target);
-        Some(target)
-    }
-
-    /// Focuses `pane`; focusing another pane ends a zoom.
-    pub fn focus(&mut self, pane: PaneId) -> Result<(), TreeError> {
-        if !self.contains(pane) {
-            return Err(TreeError::NoSuchPane(pane));
-        }
-        if pane != self.focused {
-            self.zoomed = None;
-        }
-        self.set_focus(pane);
-        Ok(())
-    }
-
-    /// Focuses the next or previous pane in tree order, wrapping.
-    pub fn focus_cycle(&mut self, forward: bool) -> PaneId {
-        let panes = self.panes();
-        let i = panes.iter().position(|p| *p == self.focused).unwrap_or(0);
-        let n = panes.len();
-        let next = if forward {
-            panes[(i + 1) % n]
-        } else {
-            panes[(i + n - 1) % n]
-        };
-        if next != self.focused {
-            self.zoomed = None;
-        }
-        self.set_focus(next);
-        next
-    }
-
-    /// Moves a divider of the focused pane by `cells` cells towards `dir`
-    /// (`resize_pane:DIR`).
-    pub fn resize(
-        &mut self,
-        dir: Direction,
-        cells: i32,
-        bounds: Rect,
-        params: &LayoutParams,
-    ) -> Result<(), TreeError> {
-        let mut path = Vec::new();
-        if !path_to(&self.root, self.focused, &mut path) {
-            return Err(TreeError::NoSuchPane(self.focused));
-        }
-        let axis = dir.axis();
-        let find = |want_first: bool| {
-            (0..path.len()).rev().find(|&depth| {
-                let in_second = path[depth];
-                matches!(node_at(&self.root, &path[..depth]),
-                    Some(Node::Split { axis: a, .. }) if *a == axis)
-                    && in_second != want_first
-            })
-        };
-        let Some(depth) = find(forward(dir)).or_else(|| find(!forward(dir))) else {
-            return Ok(());
-        };
-        let delta = if forward(dir) {
-            i64::from(cells)
-        } else {
-            -i64::from(cells)
-        };
-        let node_path = path[..depth].to_vec();
-        self.move_divider(&node_path, bounds, params, |cur, cell| {
-            i64::from(cur) + delta * i64::from(cell)
-        });
-        Ok(())
-    }
-
-    fn move_divider(
-        &mut self,
-        path: &[bool],
-        bounds: Rect,
-        params: &LayoutParams,
-        f: impl FnOnce(u32, u32) -> i64,
-    ) {
-        let Some(rect) = rect_at(&self.root, path, bounds, params) else {
-            return;
-        };
-        let Some(Node::Split {
-            axis,
-            ratio,
-            first,
-            second,
-        }) = node_at_mut(&mut self.root, path)
-        else {
-            return;
-        };
-        let (_, len) = along(rect, *axis);
-        let avail = len - params.divider.min(len);
-        let cur = first_extent(avail, *axis, *ratio, first, second, params);
-        let cell = cell_along(params, *axis);
-        let want = f(cur, cell).clamp(0, i64::from(avail)) as u32;
-        let new = clamp_first(want, avail, *axis, first, second, params);
-        if avail > 0 {
-            *ratio = ratio_for(new, avail);
-        }
-    }
-
-    /// Sets the split at `path` from a divider drag to position `pos`
-    /// along its axis (the divider's leading edge, snapped to cells). An
-    /// unknown path changes nothing.
-    pub fn drag_divider(
-        &mut self,
-        path: &SplitPath,
-        pos: u32,
-        bounds: Rect,
-        params: &LayoutParams,
-    ) -> Result<(), TreeError> {
-        let Some(rect) = rect_at(&self.root, &path.0, bounds, params) else {
-            return Ok(());
-        };
-        let Some(axis) = self.axis_at(path) else {
-            return Ok(());
-        };
-        let (start, _) = along(rect, axis);
-        self.move_divider(&path.0, bounds, params, |_, cell| {
-            let first = i64::from(pos) - i64::from(start);
-            let cell = i64::from(cell.max(1));
-            ((first + cell / 2).div_euclid(cell)) * cell
-        });
-        Ok(())
-    }
-
-    /// Every split back to an even share.
-    pub fn equalize(&mut self) {
-        equalize_node(&mut self.root);
-    }
-
-    /// Zooms the focused pane, or ends the zoom.
-    pub fn toggle_zoom(&mut self) {
-        self.zoomed = match self.zoomed {
-            Some(_) => None,
-            None if matches!(self.root, Node::Leaf(_)) => None,
-            None => Some(self.focused),
-        };
-    }
-
-    /// Pane and divider rectangles: the zoomed pane alone when zoomed.
-    #[must_use]
-    pub fn layout(&self, bounds: Rect, params: &LayoutParams) -> Layout {
-        match self.zoomed {
-            Some(z) => Layout {
-                panes: vec![(z, bounds)],
-                dividers: Vec::new(),
-            },
-            None => self.layout_all(bounds, params),
-        }
-    }
-
-    /// Every pane and divider, ignoring the zoom.
-    #[must_use]
-    pub fn layout_all(&self, bounds: Rect, params: &LayoutParams) -> Layout {
-        let mut out = Layout::default();
-        layout_node(&self.root, bounds, params, &mut Vec::new(), &mut out);
-        out
-    }
-}
-
 // ------------------------------------------------------------ the model
 
 /// One tab of a [`SessionLayout`].
@@ -1033,7 +316,7 @@ impl TabTree {
 pub struct LayoutTab {
     id: TabId,
     name: Option<String>,
-    tree: TabTree,
+    tree: SplitTree,
     bell: bool,
     activity: bool,
     progress: Progress,
@@ -1054,7 +337,7 @@ impl PartialEq for LayoutTab {
 }
 
 impl LayoutTab {
-    fn new(id: TabId, tree: TabTree) -> Self {
+    fn new(id: TabId, tree: SplitTree) -> Self {
         Self {
             id,
             name: None,
@@ -1080,7 +363,7 @@ impl LayoutTab {
 
     /// Its split tree.
     #[must_use]
-    pub fn tree(&self) -> &TabTree {
+    pub fn tree(&self) -> &SplitTree {
         &self.tree
     }
 
@@ -1291,7 +574,7 @@ impl SessionLayout {
         let mut panes = BTreeMap::new();
         panes.insert(pane, PaneRecord::default());
         Self {
-            tabs: vec![LayoutTab::new(tab, TabTree::single(pane))],
+            tabs: vec![LayoutTab::new(tab, SplitTree::single(pane))],
             active: 0,
             tray: Vec::new(),
             panes,
@@ -1375,7 +658,7 @@ impl SessionLayout {
     /// The session's focused pane: the active tab's.
     #[must_use]
     pub fn focused_pane(&self) -> Option<PaneId> {
-        self.tabs.get(self.active).map(|t| t.tree.focused)
+        self.tabs.get(self.active).map(|t| t.tree.focused())
     }
 
     /// The parked tasks, oldest first.
@@ -1684,7 +967,7 @@ impl SessionLayout {
         let mut out = Vec::new();
         for t in &self.tabs {
             for (p, r) in t.tree.layout_all(bounds, &CELL_PARAMS).panes {
-                let size = if t.tree.zoomed == Some(p) {
+                let size = if t.tree.zoomed() == Some(p) {
                     full
                 } else {
                     let c = CellRect::from_rect(r);
@@ -1812,7 +1095,7 @@ impl SessionLayout {
             }
             Intent::DuplicateTab { tab } => {
                 let i = self.tab_index(core_tab(*tab))?;
-                let src = self.tabs[i].tree.focused;
+                let src = self.tabs[i].tree.focused();
                 let launch = Launch {
                     profile: self.panes.get(&src).and_then(|r| r.profile.clone()),
                     cwd: None,
@@ -2057,7 +1340,7 @@ impl SessionLayout {
             },
         );
         let index = self.insert_tab(
-            LayoutTab::new(TabId::next(), TabTree::single(pane)),
+            LayoutTab::new(TabId::next(), SplitTree::single(pane)),
             ctx.now_ms,
         );
         fx.push(Effect::Spawn {
@@ -2421,12 +1704,12 @@ impl SessionLayout {
         let parked = self.resolve(sel)?;
         match how {
             RestoreHow::Replace => {
-                let place = self.tabs[self.active].tree.focused;
+                let place = self.tabs[self.active].tree.focused();
                 let close = self.rules.restore_close_idle && self.idle_shell(place, ctx);
                 self.swap_in(parked, place, close, ctx, fx);
             }
             RestoreHow::Split => {
-                let at = self.tabs[self.active].tree.focused;
+                let at = self.tabs[self.active].tree.focused();
                 let mut probe = self.tabs[self.active].tree.clone();
                 match probe.split(at, Axis::Horizontal, parked, ctx.bounds(), &CELL_PARAMS) {
                     Ok(()) => {}
@@ -2445,7 +1728,7 @@ impl SessionLayout {
                 self.room_for(1, 0)?;
                 self.tray.retain(|c| c.pane != parked);
                 self.insert_tab(
-                    LayoutTab::new(TabId::next(), TabTree::single(parked)),
+                    LayoutTab::new(TabId::next(), SplitTree::single(parked)),
                     ctx.now_ms,
                 );
             }
@@ -2500,10 +1783,10 @@ impl SessionLayout {
             .map(|t| TabDoc {
                 id: wire::TabId(ids.wire_tab(t.id)),
                 name: t.name.clone(),
-                root: node_to_doc(&t.tree.root, ids),
-                focused: wp(t.tree.focused),
-                zoomed: t.tree.zoomed.map(wp),
-                history: t.tree.history.iter().rev().map(|p| wp(*p)).collect(),
+                root: node_to_doc(t.tree.root(), ids),
+                focused: wp(t.tree.focused()),
+                zoomed: t.tree.zoomed().map(wp),
+                history: t.tree.history().iter().rev().map(|p| wp(*p)).collect(),
                 bell: t.bell,
                 activity: t.activity,
                 progress: t.progress,
@@ -2568,8 +1851,8 @@ impl SessionLayout {
             let focused = ids.pane(t.focused.0);
             let zoomed = t.zoomed.map(|z| ids.pane(z.0));
             let history = t.history.iter().rev().map(|h| ids.pane(h.0)).collect();
-            let tree =
-                TabTree::from_parts(root, focused, zoomed, history).map_err(|_| bad("tab tree"))?;
+            let tree = SplitTree::from_parts(root, focused, zoomed, history)
+                .map_err(|_| bad("tab tree"))?;
             tabs.push(LayoutTab {
                 id,
                 name: t.name.clone(),
