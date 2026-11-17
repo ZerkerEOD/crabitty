@@ -69,6 +69,10 @@ fn main() -> ExitCode {
         hermitty_plugin_host::platform::PlatformFactory::new()
             .with_clipboard(std::sync::Arc::new(GtkClipboard)),
     ));
+    // Session windows (remote-sessions spec 3.1, 10): the connector over
+    // `session-client`. Installing it connects to nothing; its
+    // configuration loads on first use, off the UI thread.
+    hermitty_gui::install(&options);
     let code = hermitty_shell_gtk::run_with_instance(options, listener);
     trace::finish();
     code

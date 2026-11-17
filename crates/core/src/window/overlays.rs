@@ -136,6 +136,13 @@ impl TerminalWindow {
     /// `open_palette[:mode]`.
     pub(super) fn open_palette(&mut self, host: &mut dyn Host, mode: PaletteMode) {
         self.close_palette(host, false);
+        if matches!(
+            mode,
+            PaletteMode::Sessions | PaletteMode::SessionHosts | PaletteMode::SessionNew
+        ) {
+            self.open_sessions_palette(host, mode);
+            return;
+        }
         let mut palette = Palette::new(mode);
         let tabs = match mode {
             PaletteMode::Parked => self.parked_entries(),
@@ -174,6 +181,10 @@ impl TerminalWindow {
         if let Some(p) = self.palette.take() {
             if p.previewing && !keep_preview {
                 self.restore_colors();
+            }
+            // An SSH prompt closed without an answer: cancelled.
+            if let Some(id) = p.palette.askpass_id() {
+                crate::instance::askpass_answer(id, None);
             }
             // A plugin prompt closed without an answer.
             if let Some((plugin, prompt)) = p.palette.plugin_prompt_id() {
@@ -226,6 +237,27 @@ impl TerminalWindow {
                 self.palette = None;
                 host.request_redraw();
                 self.plugin_ui_event(&plugin, crate::plugins::UiEvent::Text(prompt, text));
+            }
+            PaletteOutcome::Picked { plugin, prompt, id }
+                if plugin == crate::palette::CORE_PICK =>
+            {
+                self.palette = None;
+                host.request_redraw();
+                self.session_picked(host, prompt, &id);
+            }
+            PaletteOutcome::Text(TextPrompt::Askpass { id, .. }, text) => {
+                // Answered: never logged or kept (remote-sessions 7.2).
+                self.palette = None;
+                host.request_redraw();
+                crate::instance::askpass_answer(id, Some(text));
+            }
+            PaletteOutcome::Text(
+                p @ (TextPrompt::SessionHost | TextPrompt::SessionName { .. }),
+                text,
+            ) => {
+                self.palette = None;
+                host.request_redraw();
+                self.session_prompt_answered(host, p, &text);
             }
             PaletteOutcome::Picked { plugin, prompt, id } => {
                 self.palette = None;

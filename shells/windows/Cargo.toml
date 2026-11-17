@@ -57,6 +57,14 @@ hermitty-text = { version = "0.0.0", path = "../../crates/text" }
 # executable links the runtime).
 hermitty-plugin-host = { version = "0.0.0", path = "../../crates/plugin-host" }
 hermitty-plugin-package = { version = "0.0.0", path = "../../crates/plugin-package" }
+# Session windows (remote-sessions spec 3.1, 10): the GUI's session
+# connector over `session-client` (`crates/gui/src/connector.rs`, compiled
+# here too: the launcher links this crate, so it cannot depend on the GUI
+# crate). No cryptography or TLS (`just session-guards`).
+hermitty-session-client = { version = "0.0.0", path = "../../crates/session-client" }
+hermitty-session-proto = { version = "0.0.0", path = "../../crates/session-proto" }
+hermitty-session-transport = { version = "0.0.0", path = "../../crates/session-transport" }
+hermitty-vt-core = { version = "0.0.0", path = "../../crates/vt-core" }
 hermitty-render-wgpu = { version = "0.0.0", path = "../../crates/render-wgpu" }
 windows = { workspace = true, features = [
   "Data_Xml_Dom",

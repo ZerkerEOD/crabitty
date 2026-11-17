@@ -21,16 +21,30 @@ use hermitty_text::FontSystem;
 
 pub(crate) type ExitStatus = hermitty_core::ExitStatus;
 
-/// Loads the configuration and spawns the pane, as early as possible.
-pub(crate) fn load_and_spawn(options: &LaunchOptions, waker: Arc<dyn Waker>) -> (Startup, Pane) {
+/// Loads the configuration and spawns the pane, as early as possible. A
+/// session window (`--session`, a persistent profile; remote-sessions
+/// 8.3, 10.2) spawns nothing: its pane is a placeholder and the request
+/// is returned for `TerminalWindow::open_session_window`.
+pub(crate) fn load_and_spawn(
+    options: &LaunchOptions,
+    waker: Arc<dyn Waker>,
+) -> (
+    Startup,
+    Pane,
+    Option<hermitty_core::instance::WindowRequest>,
+) {
     let startup = Startup::load(options);
+    if let Some(r) = hermitty_core::instance::launch_session(options, &startup.config) {
+        let pane = TerminalWindow::session_placeholder(&startup.config, "", waker);
+        return (startup, pane, Some(r));
+    }
     // The Win32 shell sets no variables in its own environment for the
     // child to lose (the GTK shell does; spec 10.1).
     let pane = match startup.spawn_pane(options, &[], Arc::clone(&waker)) {
         Ok(p) => p,
         Err(e) => failed_pane(&startup, options, &e, waker),
     };
-    (startup, pane)
+    (startup, pane, None)
 }
 
 /// The window state for the real client area.

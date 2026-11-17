@@ -257,7 +257,10 @@ impl App {
             return;
         }
         let waker = self.waker.clone();
-        match listener.serve(env!("CARGO_PKG_VERSION"), move || {
+        // `OpenSession` (IPC version 2: `attach --window`, remote-sessions
+        // 8.3) is queued for `serve_requests`.
+        let options = hermitty_ipc::ServeOptions { sessions: true };
+        match listener.serve_with(env!("CARGO_PKG_VERSION"), options, move || {
             hermitty_core::Waker::wake(&*waker)
         }) {
             Ok(server) => {
@@ -292,9 +295,23 @@ impl App {
 
     fn serve_requests(self: &Rc<Self>) {
         let mut incoming = Vec::new();
+        let mut sessions = Vec::new();
         if let Some(server) = self.server.borrow().as_ref() {
             while let Some(inc) = server.try_next() {
                 incoming.push(inc);
+            }
+            while let Some(inc) = server.try_next_session() {
+                sessions.push(inc);
+            }
+        }
+        for inc in sessions {
+            trace::mark_instant("ipc_request_received", inc.received, &[]);
+            let request = hermitty_core::instance::session_request(&inc.request);
+            // Reply first (100 ms budget); the connector attaches on its
+            // own thread and the window shows the outcome.
+            inc.reply(Response::Done);
+            if let Err(e) = self.open_window(&request) {
+                eprintln!("{}: cannot open a window: {e}", hermitty_brand::BINARY_NAME);
             }
         }
         for inc in incoming {
@@ -389,6 +406,7 @@ impl App {
             command: request.command.clone(),
             working_directory: request.working_directory.clone(),
             profile: request.profile.clone(),
+            session: request.session.clone(),
             ..LaunchOptions::default()
         };
         // The configuration in force (reloads, `-o` and the session's
@@ -397,6 +415,7 @@ impl App {
         let startup = self.instance.borrow().startup_for(request)?;
         let waker: Arc<dyn hermitty_core::Waker> = self.waker.clone();
         let prepared = bridge::prepare_from(startup, &options, &self.injected, waker);
+        let session = prepared.session.clone();
         let display = gdk::Display::default().ok_or("no display")?;
         let (term, size) = bridge::build(prepared, &display).map_err(|e| e.to_string())?;
         let shell = self.add_window(
@@ -406,6 +425,10 @@ impl App {
             Hooks::default(),
             Stages::default(),
         );
+        if let Some(request) = &session {
+            // A session window (remote-sessions 10.1, 10.2).
+            shell.with_term(|t, host| t.open_session_window(host, request));
+        }
         shell.mark_mapped_on_map();
         shell.present_with(request.activation_token.as_deref());
         Ok(shell)

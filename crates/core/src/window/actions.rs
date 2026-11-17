@@ -59,6 +59,25 @@ pub(super) fn wire_axis(a: Axis) -> pi::Axis {
     }
 }
 
+/// A new pane's launch as a session intent carries it: profile, directory
+/// and argument vector (never a shell line).
+fn session_launch_of(req: &PaneRequest) -> pi::Launch {
+    pi::Launch {
+        profile: req.profile.clone(),
+        cwd: req
+            .working_directory
+            .as_ref()
+            .and_then(|p| p.to_str())
+            .map(str::to_owned),
+        argv: (!req.command.is_empty()).then(|| {
+            req.command
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        }),
+    }
+}
+
 fn home_dir() -> Option<PathBuf> {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(var)
@@ -81,6 +100,11 @@ impl TerminalWindow {
         if let Some(a) = action.builtin_phase2() {
             self.action(host, a);
             return Ok(());
+        }
+        // A session window sends layout actions to its daemon
+        // (remote-sessions 5.6, 10.1).
+        if let Some(r) = self.session_perform(host, action.id(), &arg) {
+            return r;
         }
         let now = Instant::now();
         match (action.id(), arg) {
@@ -185,6 +209,9 @@ impl TerminalWindow {
             }
             ("new_window", ActionArg::Profile(p)) => {
                 host.request_window(WindowRequest {
+                    // A persistent profile's window is a session window
+                    // (remote-sessions 10.2).
+                    session: crate::instance::persistent_session(&self.config, p.as_deref()),
                     profile: p,
                     working_directory: self
                         .inherited_cwd(self.config.tabs.working_directory, false),
@@ -418,6 +445,15 @@ impl TerminalWindow {
             Some(Pending::PluginPaste { pane, text }) if yes => {
                 self.plugin_write(host, pane, &text, true);
             }
+            Some(Pending::KillSession) if yes => self.kill_session(),
+            Some(Pending::Askpass(id)) => {
+                crate::instance::askpass_answer(id, yes.then(String::new));
+            }
+            Some(
+                p @ (Pending::SessionIntent(_)
+                | Pending::SessionConfirm(_)
+                | Pending::SessionClipboard { .. }),
+            ) => self.answer_session(p, yes),
             _ => {}
         }
     }
@@ -462,6 +498,12 @@ impl TerminalWindow {
     /// `false` when a confirmation is pending (the window then closes
     /// through [`Host::close`] if the user agrees).
     pub fn close_requested(&mut self, host: &mut dyn Host) -> bool {
+        if self.is_session() {
+            // Closing a session window detaches, without a question
+            // (remote-sessions 10.1).
+            self.detach_session();
+            return true;
+        }
         if !self.needs_confirmation(CloseTarget::Window) {
             return true;
         }
@@ -616,6 +658,17 @@ impl TerminalWindow {
         duplicate: bool,
     ) -> Result<(), ActionError> {
         let (profile, config) = self.profile_config(profile.as_deref())?;
+        // A tab of a persistent profile opens in a new session window: local
+        // and session tabs do not mix (remote-sessions 5.1, 10.2).
+        if let Some(session) = crate::instance::persistent_session(&self.config, profile.as_deref())
+        {
+            host.request_window(WindowRequest {
+                profile,
+                session: Some(session),
+                ..WindowRequest::default()
+            });
+            return Ok(());
+        }
         let wsl = is_wsl(profile.as_deref(), &config);
         let mode = if duplicate {
             NewWorkingDirectory::Inherit
@@ -637,6 +690,13 @@ impl TerminalWindow {
         host: &mut dyn Host,
         req: PaneRequest,
     ) -> Result<TabId, ActionError> {
+        if self.is_session() {
+            // The daemon starts the pane (remote-sessions 5.6): nothing is
+            // spawned here.
+            let launch = session_launch_of(&req);
+            self.session_intent(Intent::NewTab(launch), Instant::now());
+            return Ok(self.active_tab());
+        }
         let pane = match self.spawn(&req) {
             Ok(p) => p,
             Err(e) => {
@@ -724,6 +784,23 @@ impl TerminalWindow {
         cwd: Option<PathBuf>,
     ) -> Result<Option<PaneId>, ActionError> {
         let (profile, config) = self.profile_config(profile.as_deref())?;
+        if self.is_session() {
+            // The daemon starts the pane (remote-sessions 5.6).
+            let req = PaneRequest {
+                working_directory: cwd,
+                profile,
+                config,
+                command,
+                size: self.new_tab_size(),
+            };
+            let split = Intent::Split {
+                pane: wp(self.focused_pane()),
+                axis: wire_axis(axis),
+                launch: session_launch_of(&req),
+            };
+            self.session_intent(split, Instant::now());
+            return Ok(None);
+        }
         let bounds = self.content_bounds();
         let params = self.layout_params();
         let at = self.focused_pane();
@@ -867,6 +944,9 @@ impl TerminalWindow {
 
     /// Closes `target`, asking first when `tabs.confirm_close` says so.
     pub(super) fn request_close(&mut self, host: &mut dyn Host, target: CloseTarget) {
+        if self.session_close(host, target) {
+            return;
+        }
         if self.needs_confirmation(target) {
             self.ask_close(host, target);
         } else {

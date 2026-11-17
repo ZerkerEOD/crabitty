@@ -807,7 +807,12 @@ impl ActionRegistry {
     ) -> Vec<Entry> {
         let mut out: Vec<Entry> = match mode {
             PaletteMode::Actions => self.entries(),
-            PaletteMode::Tabs | PaletteMode::Parked | PaletteMode::Jobs => tabs.to_vec(),
+            PaletteMode::Tabs
+            | PaletteMode::Parked
+            | PaletteMode::Jobs
+            | PaletteMode::Sessions
+            | PaletteMode::SessionHosts
+            | PaletteMode::SessionNew => tabs.to_vec(),
             PaletteMode::Profiles => self.dynamic_with_id("new_tab"),
             PaletteMode::Themes => self.dynamic_with_id("set_theme"),
         };

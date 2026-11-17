@@ -1096,6 +1096,7 @@ impl TerminalWindow {
             Some((id, ReadPurpose::Osc52(req))) => {
                 self.answer_read(id, req, text.as_deref().map(str::as_bytes))
             }
+            Some((_, ReadPurpose::Session(req))) => self.answer_session_read(req, text),
             None => {}
         }
     }

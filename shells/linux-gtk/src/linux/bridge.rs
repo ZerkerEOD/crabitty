@@ -29,6 +29,10 @@ pub(crate) struct Prepared {
     pub(crate) pane: Pane,
     /// Why the program could not start (the pane then shows the error).
     pub(crate) spawn_error: Option<CoreError>,
+    /// A session window (remote-sessions spec 8.3, 10.2): the pane is a
+    /// placeholder until the window is bound with
+    /// `TerminalWindow::open_session_window`.
+    pub(crate) session: Option<hermitty_core::instance::WindowRequest>,
 }
 
 /// Loads the config and spawns the pane (before `gtk::init`). A spawn
@@ -49,11 +53,22 @@ pub(crate) fn prepare_from(
     injected: &[OsString],
     waker: Arc<dyn Waker>,
 ) -> Prepared {
+    // A session window spawns nothing locally (remote-sessions 10.1).
+    if let Some(session) = hermitty_core::instance::launch_session(options, &startup.config) {
+        let pane = TerminalWindow::session_placeholder(&startup.config, "", waker);
+        return Prepared {
+            startup,
+            pane,
+            spawn_error: None,
+            session: Some(session),
+        };
+    }
     match startup.spawn_pane(options, injected, waker.clone()) {
         Ok(pane) => Prepared {
             startup,
             pane,
             spawn_error: None,
+            session: None,
         },
         Err(e) => {
             eprintln!("{}: {e}", hermitty_brand::BINARY_NAME);
@@ -62,6 +77,7 @@ pub(crate) fn prepare_from(
                 startup,
                 pane,
                 spawn_error: Some(e),
+                session: None,
             }
         }
     }
@@ -91,6 +107,15 @@ pub(crate) fn build(
     display: &gdk::Display,
 ) -> Result<(TerminalWindow, (i32, i32)), CoreError> {
     let Prepared { startup, pane, .. } = prepared;
+    build_from(startup, pane, display)
+}
+
+/// [`build`] from its parts.
+fn build_from(
+    startup: Startup,
+    pane: Pane,
+    display: &gdk::Display,
+) -> Result<(TerminalWindow, (i32, i32)), CoreError> {
     let scale = Scale(initial_scale(display) as f32);
     let fonts = startup.load_fonts(scale)?;
     let decorated = startup.config.window.decorations == hermitty_config::model::Decorations::Auto;

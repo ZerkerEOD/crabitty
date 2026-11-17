@@ -1,0 +1,700 @@
+//! The GUI's session connector (`docs/specs/remote-sessions.md` 3.1, 7.2,
+//! 10.1): connects to the local daemon (its socket, started on demand) or
+//! to a remote one over `ssh`, and attaches with `session-client`.
+//!
+//! [`SessionConnector::attach`] must return at once, but connecting and
+//! attaching block (a socket, `ssh` with its prompts, the hello). So the
+//! returned link is a [`PendingLink`]: it reports `Connecting` until a
+//! thread has attached, buffers the window's area, presence and view for
+//! the real link, and then forwards everything to the `AttachedSession`
+//! (which reconnects by itself, spec 6.10, 6.11). A failure becomes
+//! `Connection(Closed(why))`.
+//!
+//! SSH prompts (spec 7.2): one askpass endpoint
+//! (`session_transport::askpass::AskpassServer`) per attachment serves
+//! every `ssh` run of it, reconnects included; its prompts go to the
+//! core's broker (`hermitty_core::instance::askpass_ask`), which shows them
+//! in a window, and the dialer holds the hello timer while one is open and
+//! for [`AFTER_ANSWER`] after. The helper `ssh` runs is the session
+//! executable (its helper mode). Without a runtime directory, a helper or
+//! on Windows, `ssh` runs in batch mode (keys and known hosts only).
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use hermitty_config::Config;
+use hermitty_core::Waker;
+use hermitty_core::instance::{AskpassKind, SessionOpen, SessionOpener};
+use hermitty_core::layout::{PaneId, TabId};
+use hermitty_core::session::{
+    AttachTarget, ChannelId, ClientAnswer, ConnectionState, IntentId, Presence, Role,
+    SessionConnector, SessionInfo, SessionInfoView, SessionLink, SessionUpdate, ViewMode,
+};
+use hermitty_session_client::{
+    AttachKind, AttachRequest, BlobCache, ClientError, Connection, Dialer, HelloOptions, Timing,
+};
+use hermitty_session_proto::intent::{Intent, IntentOutcome};
+use hermitty_session_proto::msg::{Area, AttachParams, ClientKind, SessionTarget, Subscription};
+use hermitty_session_transport::askpass::{AskKind, AskRequest, AskpassServer, AskpassUi};
+use hermitty_session_transport::{
+    AskpassEnv, Autostart, Endpoint, SshOptions, SshTarget, Transport, TransportError,
+};
+
+/// Most prompts one attachment's askpass endpoint serves.
+pub const MAX_PROMPTS: usize = 4096;
+
+/// How long after a prompt closed the hello timer is still held (spec
+/// 7.2): `ssh` finishes authenticating and the remote bridge starts.
+pub const AFTER_ANSWER: Duration = Duration::from_secs(5);
+
+/// The area a new attachment announces before the window reported its
+/// own.
+const FIRST_AREA: Area = Area { cols: 80, rows: 24 };
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The session executable next to this executable, else in
+/// `<prefix>/lib/<DIR_NAME>/` (spec 3.1).
+fn session_binary() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let name = format!(
+        "{}{}",
+        hermitty_brand::SESSION_BINARY_NAME,
+        std::env::consts::EXE_SUFFIX
+    );
+    let dir = exe.parent()?;
+    let next = dir.join(&name);
+    if next.is_file() {
+        return Some(next);
+    }
+    let lib = dir
+        .parent()?
+        .join("lib")
+        .join(hermitty_brand::DIR_NAME)
+        .join(&name);
+    lib.is_file().then_some(lib)
+}
+
+// ------------------------------------------------------------- askpass
+
+/// Whether one of an endpoint's prompts is open, and when the last closed.
+#[derive(Debug, Default)]
+struct Prompts {
+    open: AtomicUsize,
+    closed: Mutex<Option<Instant>>,
+}
+
+impl Prompts {
+    fn awaiting(&self) -> bool {
+        self.open.load(Ordering::SeqCst) > 0
+            || lock(&self.closed).is_some_and(|t| t.elapsed() < AFTER_ANSWER)
+    }
+}
+
+/// `ssh`'s prompts through the core's broker (a window shows them).
+struct BrokerUi {
+    prompts: Arc<Prompts>,
+}
+
+impl AskpassUi for BrokerUi {
+    fn ask(&self, r: &AskRequest) -> Option<String> {
+        self.prompts.open.fetch_add(1, Ordering::SeqCst);
+        let kind = match r.kind {
+            // A host-key question is answered by typing yes, no or the
+            // fingerprint: shown, never auto-accepted (ADR 0105).
+            AskKind::Text => AskpassKind::Text {
+                secret: !r.is_host_key(),
+            },
+            AskKind::Confirm => AskpassKind::Confirm,
+            AskKind::Notice => AskpassKind::Notice,
+        };
+        let answer = hermitty_core::instance::askpass_ask(&r.text, kind);
+        *lock(&self.prompts.closed) = Some(Instant::now());
+        self.prompts.open.fetch_sub(1, Ordering::SeqCst);
+        answer
+    }
+}
+
+/// Dials the local daemon (spec 7.1), starting it when `autostart`.
+struct LocalDialer {
+    endpoint: Endpoint,
+    autostart: Option<PathBuf>,
+}
+
+impl Dialer for LocalDialer {
+    fn dial(&self) -> Result<Box<dyn Transport>, TransportError> {
+        let start = match &self.autostart {
+            Some(b) => Autostart::Spawn {
+                session_binary: b.clone(),
+            },
+            None => Autostart::Never,
+        };
+        hermitty_session_transport::connect_local(&self.endpoint, start)
+    }
+}
+
+/// Dials a remote daemon over `ssh` (spec 7.2), for the first connect and
+/// every reconnect; holds the askpass endpoint.
+struct SshDialer {
+    target: SshTarget,
+    options: SshOptions,
+    prompts: Option<Arc<Prompts>>,
+}
+
+impl Dialer for SshDialer {
+    fn dial(&self) -> Result<Box<dyn Transport>, TransportError> {
+        hermitty_session_transport::connect_ssh_with(&self.target, &self.options)
+    }
+    fn alias(&self) -> Option<String> {
+        Some(self.target.alias.clone())
+    }
+    fn awaiting_user(&self) -> bool {
+        self.prompts.as_ref().is_some_and(|p| p.awaiting())
+    }
+}
+
+// ----------------------------------------------------------- connector
+
+/// The GUI's [`SessionConnector`].
+pub struct Connector {
+    /// The configuration (engine policies for the mirrors, `[session]`):
+    /// given, or loaded once on first use from `launch`, off the UI thread
+    /// (nothing of it before the first frame).
+    config: Arc<std::sync::OnceLock<Config>>,
+    /// Where the configuration comes from (`--config`, `-o`).
+    launch: Option<hermitty_core::LaunchOptions>,
+    /// One blob cache per process (spec 6.7).
+    blobs: Arc<BlobCache>,
+    /// The local daemon's endpoint (`None`: from the environment).
+    endpoint: Option<Endpoint>,
+    /// The session executable: the local daemon's autostart and `ssh`'s
+    /// askpass helper.
+    session_binary: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for Connector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connector")
+            .field("endpoint", &self.endpoint)
+            .field("session_binary", &self.session_binary)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Installs a [`Connector`] as the core's session connector; its
+/// configuration is loaded as `launch` loads it, on first use.
+pub fn install(launch: &hermitty_core::LaunchOptions) {
+    hermitty_core::instance::set_session_connector(Some(Arc::new(Connector::lazy(launch))));
+}
+
+impl Connector {
+    /// A connector with the GUI's configuration.
+    pub fn new(config: &Config) -> Self {
+        let cell = std::sync::OnceLock::new();
+        let _ = cell.set(config.clone());
+        Self {
+            config: Arc::new(cell),
+            launch: None,
+            blobs: BlobCache::shared(),
+            endpoint: None,
+            session_binary: session_binary(),
+        }
+    }
+
+    /// A connector whose configuration loads on first use as `launch`
+    /// loads it.
+    pub fn lazy(launch: &hermitty_core::LaunchOptions) -> Self {
+        Self {
+            config: Arc::new(std::sync::OnceLock::new()),
+            launch: Some(hermitty_core::LaunchOptions {
+                config: launch.config.clone(),
+                overrides: launch.overrides.clone(),
+                ..hermitty_core::LaunchOptions::default()
+            }),
+            blobs: BlobCache::shared(),
+            endpoint: None,
+            session_binary: session_binary(),
+        }
+    }
+
+    fn config(&self) -> &Config {
+        self.config.get_or_init(|| match &self.launch {
+            Some(l) => hermitty_core::Startup::load(l).config,
+            None => Config::default(),
+        })
+    }
+
+    /// The local daemon at `endpoint`, never started by the connector
+    /// (tests against a `TestDaemon`).
+    #[must_use]
+    pub fn with_endpoint(mut self, endpoint: Endpoint) -> Self {
+        self.endpoint = Some(endpoint);
+        self.session_binary = None;
+        self
+    }
+
+    fn local_endpoint(&self) -> Result<Endpoint, String> {
+        if let Some(e) = &self.endpoint {
+            return Ok(e.clone());
+        }
+        let dirs = hermitty_config::dirs::AppDirs::from_env()
+            .ok_or("no home directory to find the session daemon in")?;
+        Endpoint::from_env_or(&dirs).map_err(|e| e.to_string())
+    }
+
+    /// The dialer for a host (`None`: the local daemon; `start`: start it
+    /// when it does not run).
+    fn dialer(&self, alias: Option<&str>, start: bool) -> Result<Arc<dyn Dialer>, String> {
+        let Some(alias) = alias else {
+            return Ok(Arc::new(LocalDialer {
+                endpoint: self.local_endpoint()?,
+                autostart: if start {
+                    self.session_binary.clone()
+                } else {
+                    None
+                },
+            }));
+        };
+        hermitty_session_transport::validate_alias(alias)
+            .map_err(|e| format!("not an SSH alias: {e:?}"))?;
+        let remote_command = self
+            .config()
+            .session
+            .host
+            .get(alias)
+            .and_then(|h| h.remote_command.clone());
+        let (askpass, tool, prompts) = match self.askpass() {
+            Some((env, tool, p)) => (Some(env), tool, Some(p)),
+            None => (None, PathBuf::new(), None),
+        };
+        Ok(Arc::new(SshDialer {
+            target: SshTarget {
+                alias: alias.to_owned(),
+                remote_command,
+                askpass,
+                tool,
+                extra: Vec::new(),
+            },
+            options: SshOptions::default(),
+            prompts,
+        }))
+    }
+
+    /// An askpass endpoint for one attachment: under the runtime
+    /// directory, the session executable as the helper. `None` (no runtime
+    /// directory or helper, Windows): `ssh` runs in batch mode.
+    #[allow(clippy::type_complexity)]
+    fn askpass(&self) -> Option<(Arc<dyn AskpassEnv>, PathBuf, Arc<Prompts>)> {
+        let runtime = hermitty_config::dirs::AppDirs::from_env()?.runtime?;
+        let tool = self.session_binary.clone().or_else(session_binary)?;
+        let prompts = Arc::new(Prompts::default());
+        let server = AskpassServer::start_with_limit(
+            &runtime,
+            "ssh",
+            Arc::new(BrokerUi {
+                prompts: prompts.clone(),
+            }),
+            MAX_PROMPTS,
+        )
+        .ok()?;
+        Some((Arc::new(server), tool, prompts))
+    }
+
+    fn hello(&self) -> HelloOptions {
+        HelloOptions::new(ClientKind::Gui, env!("CARGO_PKG_VERSION"))
+    }
+
+    fn connection(&self, alias: Option<&str>, start: bool) -> Result<Connection, String> {
+        let dialer = self.dialer(alias, start)?;
+        let mut conn =
+            Connection::dial(dialer, self.hello(), Timing::default()).map_err(|e| text(&e))?;
+        let size = hermitty_vt_core::Size::new(80, 24);
+        conn.set_engine_config(hermitty_core::apply::engine_config(self.config(), size));
+        conn.set_blob_cache(self.blobs.clone());
+        Ok(conn)
+    }
+
+    /// Connects and attaches (on the pending link's thread).
+    fn connect(
+        &self,
+        o: &SessionOpen,
+        area: Option<(u16, u16, (u16, u16))>,
+        waker: Arc<dyn Waker>,
+    ) -> Result<Box<dyn SessionLink>, String> {
+        let (alias, session, new) = match &o.target {
+            AttachTarget::Local { session, new } => (None, session.clone(), *new),
+            AttachTarget::Ssh {
+                alias,
+                session,
+                new,
+            } => (Some(alias.clone()), session.clone(), *new),
+            AttachTarget::Tmux { alias, session } => {
+                return self.tmux(alias.as_deref(), session.as_deref());
+            }
+        };
+        let mut conn = self.connection(alias.as_deref(), true)?;
+        let name = match (&session, o.numbered && new) {
+            (Some(stem), true) => {
+                let taken: Vec<String> = conn
+                    .list(true)
+                    .map_err(|e| text(&e))?
+                    .into_iter()
+                    .map(|s| s.name)
+                    .collect();
+                (1..=999)
+                    .map(|i| format!("{stem}-{i}"))
+                    .find(|n| !taken.contains(n))
+            }
+            _ => session.clone(),
+        };
+        let (cols, rows, cell_px) = area.unwrap_or((FIRST_AREA.cols, FIRST_AREA.rows, (0, 0)));
+        let kind = if new {
+            AttachKind::New {
+                name,
+                launch: o.launch.clone(),
+                size: Some(Area { cols, rows }),
+            }
+        } else {
+            AttachKind::Existing(name.map_or(SessionTarget::MostRecent, SessionTarget::Name))
+        };
+        let params = AttachParams {
+            role: o.role,
+            view: o.view,
+            area: Area { cols, rows },
+            cell_px,
+            subscribe: match self.config().session.subscribe {
+                hermitty_config::remote::Subscribe::All => Subscription::All,
+                hermitty_config::remote::Subscribe::Visible => Subscription::Visible,
+            },
+            presence: hermitty_session_proto::msg::Presence {
+                focused: true,
+                ..Default::default()
+            },
+            // Replaced by a random token (spec 3.4).
+            resume_token: [0; 16],
+            resume: None,
+        };
+        let session = conn
+            .attach(
+                AttachRequest {
+                    kind,
+                    params,
+                    detach_others: false,
+                },
+                waker,
+            )
+            .map_err(|e| text(&e))?;
+        Ok(Box::new(session))
+    }
+
+    /// A tmux server through control mode (spec 11.1; WP-TMUXI).
+    fn tmux(
+        &self,
+        alias: Option<&str>,
+        session: Option<&str>,
+    ) -> Result<Box<dyn SessionLink>, String> {
+        let Some(alias) = alias else {
+            return Err("tmux sessions of this host: attach with a host alias".into());
+        };
+        hermitty_session_transport::validate_alias(alias)
+            .map_err(|e| format!("not an SSH alias: {e:?}"))?;
+        let (askpass, tool) = match self.askpass() {
+            Some((env, tool, _)) => (Some(env), tool),
+            None => (None, PathBuf::new()),
+        };
+        let target = SshTarget {
+            alias: alias.to_owned(),
+            remote_command: None,
+            askpass,
+            tool,
+            extra: Vec::new(),
+        };
+        hermitty_session_client::tmux::attach_tmux(&target, session)
+    }
+}
+
+/// A client error as the window shows it.
+fn text(e: &ClientError) -> String {
+    match e {
+        ClientError::Transport(TransportError::NotRunning) => {
+            "the session daemon is not running".into()
+        }
+        other => other.to_string(),
+    }
+}
+
+impl SessionConnector for Connector {
+    fn list(&self, host: Option<&str>) -> Result<Vec<SessionInfo>, String> {
+        let mut conn = self.connection(host, false)?;
+        conn.list(true).map_err(|e| text(&e))
+    }
+
+    fn attach(
+        &self,
+        t: AttachTarget,
+        role: Role,
+        view: ViewMode,
+        waker: Arc<dyn Waker>,
+    ) -> Result<Box<dyn SessionLink>, String> {
+        self.open(
+            SessionOpen {
+                target: t,
+                role,
+                view,
+                launch: hermitty_session_proto::intent::Launch {
+                    profile: None,
+                    cwd: None,
+                    argv: None,
+                },
+                numbered: false,
+            },
+            waker,
+        )
+    }
+}
+
+impl SessionOpener for Connector {
+    fn open(&self, o: SessionOpen, waker: Arc<dyn Waker>) -> Result<Box<dyn SessionLink>, String> {
+        // What needs no network is refused at once (spec 7.2's alias rule).
+        let alias = match &o.target {
+            AttachTarget::Local { .. } => None,
+            AttachTarget::Ssh { alias, .. } => Some(alias.as_str()),
+            AttachTarget::Tmux { alias, .. } => alias.as_deref(),
+        };
+        if let Some(a) = alias {
+            hermitty_session_transport::validate_alias(a)
+                .map_err(|e| format!("not an SSH alias: {e:?}"))?;
+        }
+        hermitty_core::instance::set_askpass_waker(waker.clone());
+        let name = match &o.target {
+            AttachTarget::Local { session, .. }
+            | AttachTarget::Ssh { session, .. }
+            | AttachTarget::Tmux { session, .. } => session.clone().unwrap_or_default(),
+        };
+        let pending = PendingLink::new(SessionInfoView {
+            name,
+            host: alias.unwrap_or("").to_owned(),
+            alias: alias.map(str::to_owned),
+            role: o.role,
+            view: o.view,
+            state: ConnectionState::Connecting,
+            tmux: matches!(o.target, AttachTarget::Tmux { .. }),
+        });
+        let shared = pending.shared.clone();
+        let me = Connector {
+            config: self.config.clone(),
+            launch: self.launch.clone(),
+            blobs: self.blobs.clone(),
+            endpoint: self.endpoint.clone(),
+            session_binary: self.session_binary.clone(),
+        };
+        std::thread::Builder::new()
+            .name("session-connect".into())
+            .spawn(move || {
+                let area = lock(&shared).area;
+                let r = me.connect(&o, area, waker.clone());
+                PendingLink::connected(&shared, r);
+                waker.wake();
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Box::new(pending))
+    }
+}
+
+// --------------------------------------------------------- pending link
+
+#[derive(Default)]
+struct PendingState {
+    link: Option<Box<dyn SessionLink>>,
+    updates: Vec<SessionUpdate>,
+    info: Option<SessionInfoView>,
+    area: Option<(u16, u16, (u16, u16))>,
+    presence: Option<Presence>,
+    view: Option<ViewMode>,
+    detached: bool,
+    next_id: u64,
+}
+
+/// A link that connects on a thread (see the module documentation).
+pub struct PendingLink {
+    shared: Arc<Mutex<PendingState>>,
+}
+
+impl std::fmt::Debug for PendingLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingLink").finish_non_exhaustive()
+    }
+}
+
+impl PendingLink {
+    fn new(info: SessionInfoView) -> Self {
+        let st = PendingState {
+            updates: vec![SessionUpdate::Connection(ConnectionState::Connecting)],
+            info: Some(info),
+            next_id: 1 << 62,
+            ..PendingState::default()
+        };
+        Self {
+            shared: Arc::new(Mutex::new(st)),
+        }
+    }
+
+    /// The thread's outcome: the real link takes over (with the area,
+    /// presence and view the window gave meanwhile), or the failure is a
+    /// closed connection.
+    fn connected(shared: &Mutex<PendingState>, r: Result<Box<dyn SessionLink>, String>) {
+        let mut st = lock(shared);
+        match r {
+            Ok(link) if st.detached => link.detach(),
+            Ok(link) => {
+                if let Some((c, r, px)) = st.area {
+                    link.report_area(c, r, px);
+                }
+                if let Some(p) = st.presence.clone() {
+                    link.presence(p);
+                }
+                if let Some(v) = st.view {
+                    link.set_view(v);
+                }
+                st.link = Some(link);
+            }
+            Err(why) => {
+                let why = hermitty_core::notify::sanitize(&why, 256);
+                if let Some(i) = st.info.as_mut() {
+                    i.state = ConnectionState::Closed(why.clone());
+                }
+                st.updates
+                    .push(SessionUpdate::Connection(ConnectionState::Closed(why)));
+            }
+        }
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut PendingState) -> R) -> R {
+        f(&mut lock(&self.shared))
+    }
+}
+
+impl SessionLink for PendingLink {
+    fn info(&self) -> SessionInfoView {
+        self.with(|s| match &s.link {
+            Some(l) => l.info(),
+            None => s.info.clone().unwrap_or(SessionInfoView {
+                name: String::new(),
+                host: String::new(),
+                alias: None,
+                role: Role::ReadWrite,
+                view: ViewMode::Follow,
+                state: ConnectionState::Connecting,
+                tmux: false,
+            }),
+        })
+    }
+
+    fn send_intent(&self, i: Intent) -> IntentId {
+        self.with(|s| match &s.link {
+            Some(l) => l.send_intent(i),
+            None => {
+                s.next_id += 1;
+                let id = IntentId(s.next_id);
+                s.updates.push(SessionUpdate::IntentResult {
+                    id,
+                    outcome: IntentOutcome::Failed("not connected yet".into()),
+                });
+                id
+            }
+        })
+    }
+
+    fn take_updates(&self) -> Vec<SessionUpdate> {
+        self.with(|s| {
+            let mut out = std::mem::take(&mut s.updates);
+            if let Some(l) = &s.link {
+                out.extend(l.take_updates());
+            }
+            out
+        })
+    }
+
+    fn report_area(&self, cols: u16, rows: u16, cell_px: (u16, u16)) {
+        self.with(|s| {
+            s.area = Some((cols, rows, cell_px));
+            if let Some(l) = &s.link {
+                l.report_area(cols, rows, cell_px);
+            }
+        });
+    }
+
+    fn presence(&self, p: Presence) {
+        self.with(|s| match &s.link {
+            Some(l) => l.presence(p),
+            None => s.presence = Some(p),
+        });
+    }
+
+    fn answer(&self, a: ClientAnswer) {
+        self.with(|s| {
+            if let Some(l) = &s.link {
+                l.answer(a);
+            }
+        });
+    }
+
+    fn set_view(&self, v: ViewMode) {
+        self.with(|s| match &s.link {
+            Some(l) => l.set_view(v),
+            None => s.view = Some(v),
+        });
+    }
+
+    fn open_channel(&self, plugin: &str, name: &str) -> Result<ChannelId, String> {
+        self.with(|s| match &s.link {
+            Some(l) => l.open_channel(plugin, name),
+            None => Err("not connected yet".into()),
+        })
+    }
+
+    fn channel_send(&self, c: ChannelId, bytes: Vec<u8>) {
+        self.with(|s| {
+            if let Some(l) = &s.link {
+                l.channel_send(c, bytes);
+            }
+        });
+    }
+
+    fn detach(&self) {
+        self.with(|s| {
+            s.detached = true;
+            if let Some(l) = s.link.take() {
+                l.detach();
+            }
+        });
+    }
+
+    fn want_history(&self, pane: PaneId, view_top_row: u64) {
+        self.with(|s| {
+            if let Some(l) = &s.link {
+                l.want_history(pane, view_top_row);
+            }
+        });
+    }
+
+    fn independent_focus(&self, tab: TabId, pane: PaneId) {
+        self.with(|s| {
+            if let Some(l) = &s.link {
+                l.independent_focus(tab, pane);
+            }
+        });
+    }
+
+    fn list_sessions(&self) {
+        self.with(|s| {
+            if let Some(l) = &s.link {
+                l.list_sessions();
+            }
+        });
+    }
+}

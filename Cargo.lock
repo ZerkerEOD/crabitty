@@ -1658,11 +1658,19 @@ version = "0.0.0"
 dependencies = [
  "hermitty",
  "hermitty-brand",
+ "hermitty-config",
  "hermitty-core",
  "hermitty-ipc",
  "hermitty-plugin-host",
  "hermitty-plugin-package",
+ "hermitty-pty",
+ "hermitty-session-client",
+ "hermitty-session-proto",
+ "hermitty-session-transport",
+ "hermitty-sessiond",
  "hermitty-shell-gtk",
+ "hermitty-text",
+ "hermitty-vt-core",
 ]
 
 [[package]]
@@ -2087,6 +2095,9 @@ dependencies = [
  "hermitty-plugin-ui",
  "hermitty-pty",
  "hermitty-render-wgpu",
+ "hermitty-session-client",
+ "hermitty-session-proto",
+ "hermitty-session-transport",
  "hermitty-text",
  "hermitty-vt-core",
  "windows",

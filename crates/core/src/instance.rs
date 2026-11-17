@@ -88,6 +88,11 @@ pub struct WindowRequest {
     /// launching process (`XDG_ACTIVATION_TOKEN`, `DESKTOP_STARTUP_ID`),
     /// passed to the new window so the compositor lets it take focus.
     pub activation_token: Option<String>,
+    /// Open a session window instead of a local one
+    /// (`docs/specs/remote-sessions.md` 8.3, 10.1, 10.2). For a new
+    /// session `profile`, `command` and `working_directory` describe its
+    /// first pane.
+    pub session: Option<crate::launch::SessionWindow>,
 }
 
 impl WindowRequest {
@@ -315,15 +320,20 @@ impl Instance {
         {
             return Err("the working directory is not an existing absolute directory".into());
         }
-        let as_tab = request
-            .as_tab
-            .unwrap_or(config.instance.open == InstanceOpen::Tab);
+        // A persistent profile opens a session window, never a tab of a
+        // local one (remote-sessions 5.1, 10.2).
+        let session = persistent_session(config, request.profile.as_deref());
+        let as_tab = session.is_none()
+            && request
+                .as_tab
+                .unwrap_or(config.instance.open == InstanceOpen::Tab);
         let req = WindowRequest {
             profile: request.profile.clone(),
             command: request.command.clone(),
             working_directory: request.working_directory.clone(),
             as_tab,
             activation_token: request.activation_token.clone(),
+            session,
         };
         Ok(match self.most_recent() {
             Some(target) if as_tab => OpenTarget::Tab(target, req),
@@ -592,6 +602,9 @@ pub(crate) struct ProcessUi {
     pub(crate) detecting: bool,
     /// A shell-integration failure was shown (once per process).
     pub(crate) integration_reported: bool,
+    /// The reattach banner's check ran (once per process; remote-sessions
+    /// spec 10.2).
+    pub(crate) reattach_checked: bool,
     /// Profiles contributed by enabled plugins (plugins spec 9.4).
     pub(crate) plugin_profiles: Arc<Vec<Detected>>,
 }
@@ -790,6 +803,12 @@ impl ProcessState {
     /// per process).
     pub(crate) fn report_integration_once(&self) -> bool {
         !self.with(|u| std::mem::replace(&mut u.integration_reported, true))
+    }
+
+    /// Whether the reattach banner's check still has to run (true once per
+    /// process; remote-sessions spec 10.2).
+    pub(crate) fn reattach_check_once(&self) -> bool {
+        !self.with(|u| std::mem::replace(&mut u.reattach_checked, true))
     }
 
     /// Lists the themes of `sources` on a thread (spec 9: bundled and
@@ -1413,4 +1432,312 @@ mod tests {
         i.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+// ------------------------------------------------------------- sessions
+
+/// A session window to open, as the core hands it to the GUI executable's
+/// connector (`docs/specs/remote-sessions.md` 3.1, 10.1, 10.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionOpen {
+    /// What to attach to.
+    pub target: crate::session::AttachTarget,
+    /// Role of the attachment.
+    pub role: crate::session::Role,
+    /// Follow or independent.
+    pub view: crate::session::ViewMode,
+    /// A new session's first pane (profile, directory, program).
+    pub launch: hermitty_session_proto::intent::Launch,
+    /// A new session named after its profile and a counter (spec 10.2):
+    /// the target's name is the stem, and the connector appends `-1`,
+    /// `-2`, ... until the daemon takes one.
+    pub numbered: bool,
+}
+
+/// The connector as the core uses it: [`SessionConnector`] plus the
+/// launch of a new session's first pane, which `AttachTarget` cannot carry.
+///
+/// Temporary shim (WP-GUIB): `session::AttachTarget::{Local, Ssh}` have no
+/// `Launch`; once they do, [`SessionOpener::open`] is `attach` and this
+/// trait goes. The default ignores the launch and the numbering.
+///
+/// [`SessionConnector`]: crate::session::SessionConnector
+pub trait SessionOpener: crate::session::SessionConnector {
+    /// Attaches as [`SessionConnector::attach`](crate::session::SessionConnector::attach),
+    /// with the new session's launch and naming.
+    fn open(
+        &self,
+        o: SessionOpen,
+        waker: Arc<dyn Waker>,
+    ) -> Result<Box<dyn crate::session::SessionLink>, String> {
+        self.attach(o.target, o.role, o.view, waker)
+    }
+}
+
+static CONNECTOR: Mutex<Option<Arc<dyn SessionOpener>>> = Mutex::new(None);
+
+/// Installs the GUI executable's session connector (`crates/gui` on Linux,
+/// `shells/windows` on Windows; spec 3.1). Without one, session windows,
+/// the session picker and persistent profiles report that sessions are
+/// not available.
+pub fn set_session_connector(c: Option<Arc<dyn SessionOpener>>) {
+    *lock(&CONNECTOR) = c;
+}
+
+/// The installed session connector.
+pub fn session_connector() -> Option<Arc<dyn SessionOpener>> {
+    lock(&CONNECTOR).clone()
+}
+
+/// What attaching for `w` means (spec 8.1, 8.3).
+pub fn session_target(w: &crate::launch::SessionWindow) -> crate::session::AttachTarget {
+    use crate::session::AttachTarget;
+    if w.tmux {
+        return AttachTarget::Tmux {
+            alias: w.host.clone(),
+            session: w.session.clone(),
+        };
+    }
+    match &w.host {
+        Some(alias) => AttachTarget::Ssh {
+            alias: alias.clone(),
+            session: w.session.clone(),
+            new: w.new,
+        },
+        None => AttachTarget::Local {
+            session: w.session.clone(),
+            new: w.new,
+        },
+    }
+}
+
+/// The launch of a new session's first pane from a window request.
+pub fn session_launch(request: &WindowRequest) -> hermitty_session_proto::intent::Launch {
+    hermitty_session_proto::intent::Launch {
+        profile: request.profile.clone(),
+        cwd: request
+            .working_directory
+            .as_ref()
+            .and_then(|p| p.to_str())
+            .map(str::to_owned),
+        argv: (!request.command.is_empty()).then(|| {
+            request
+                .command
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        }),
+    }
+}
+
+/// Attaches for a session window request through the installed
+/// connector; returns at once with a link in the `Connecting` state.
+///
+/// # Errors
+/// No connector is installed, or the target is refused before any
+/// connection (a bad alias).
+pub fn open_session(
+    request: &WindowRequest,
+    waker: Arc<dyn Waker>,
+) -> Result<Box<dyn crate::session::SessionLink>, String> {
+    let Some(w) = &request.session else {
+        return Err("not a session window request".into());
+    };
+    let c = session_connector().ok_or("sessions are not available in this build")?;
+    c.open(session_open(w, request), waker)
+}
+
+/// The connector's request for a session window request.
+pub fn session_open(w: &crate::launch::SessionWindow, request: &WindowRequest) -> SessionOpen {
+    let numbered = w.new && w.session.as_deref().is_some_and(|s| s.ends_with('-'));
+    let mut target = session_target(w);
+    if numbered
+        && let crate::session::AttachTarget::Local { session, .. }
+        | crate::session::AttachTarget::Ssh { session, .. } = &mut target
+        && let Some(s) = session.as_mut()
+    {
+        s.pop();
+    }
+    SessionOpen {
+        target,
+        role: if w.read_only {
+            crate::session::Role::ReadOnly
+        } else {
+            crate::session::Role::ReadWrite
+        },
+        view: if w.independent {
+            crate::session::ViewMode::Independent
+        } else {
+            crate::session::ViewMode::Follow
+        },
+        launch: session_launch(request),
+        numbered,
+    }
+}
+
+/// The session window a new window of `profile` opens instead of a local
+/// one (spec 10.2): `persistent = true` on the profile, or
+/// `[sessiond] default_persistent`. The session is new, on the local
+/// daemon, named after the profile and a counter (the trailing `-` asks
+/// [`open_session`] to number it).
+pub fn persistent_session(
+    config: &Config,
+    profile: Option<&str>,
+) -> Option<crate::launch::SessionWindow> {
+    let name = profile.or(config.default_profile.as_deref());
+    let persistent = name
+        .and_then(|n| config.profile.get(n))
+        .is_some_and(|p| p.persistent)
+        || config.sessiond.default_persistent;
+    if !persistent {
+        return None;
+    }
+    let mut stem: String = name
+        .unwrap_or("session")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(48)
+        .collect();
+    stem = stem.trim_matches('-').to_owned();
+    if stem.is_empty() || stem.starts_with('.') {
+        stem = "session".into();
+    }
+    stem.push('-');
+    Some(crate::launch::SessionWindow {
+        host: None,
+        session: Some(stem),
+        new: true,
+        ..crate::launch::SessionWindow::default()
+    })
+}
+
+// ------------------------------------------------------------- askpass
+
+/// What an SSH prompt asks (`session_transport::askpass::AskKind`, spec
+/// 7.2), as the window shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AskpassKind {
+    /// A passphrase, password or PIN (`secret`), or a host-key question
+    /// (`secret == false`: the answer is shown while typed).
+    Text {
+        /// Hide what is typed.
+        secret: bool,
+    },
+    /// A yes/no question.
+    Confirm,
+    /// A notice (touch your security key).
+    Notice,
+}
+
+/// One SSH prompt waiting for the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskpassPrompt {
+    /// Prompt id.
+    pub id: u64,
+    /// What `ssh` asks (untrusted; control characters removed).
+    pub text: String,
+    /// Kind.
+    pub kind: AskpassKind,
+}
+
+#[derive(Default)]
+struct AskpassQueue {
+    next: u64,
+    waiting: VecDeque<AskpassPrompt>,
+    answers: std::collections::HashMap<u64, Sender<Option<String>>>,
+    waker: Option<Arc<dyn Waker>>,
+}
+
+static ASKPASS: Mutex<Option<AskpassQueue>> = Mutex::new(None);
+
+/// How long a prompt waits for the user before it counts as cancelled.
+pub const ASKPASS_TIMEOUT: Duration = Duration::from_secs(300);
+
+fn askpass_with<R>(f: impl FnOnce(&mut AskpassQueue) -> R) -> R {
+    f(lock(&ASKPASS).get_or_insert_with(AskpassQueue::default))
+}
+
+/// The waker that tells the windows a prompt waits (the GUI executable's
+/// connector sets it with each attachment).
+pub fn set_askpass_waker(w: Arc<dyn Waker>) {
+    askpass_with(|q| q.waker = Some(w));
+}
+
+/// Asks the user through the next window that wakes (spec 7.2: the GUI's
+/// SSH prompts); blocks the caller (the askpass endpoint's thread) until
+/// the user answers, cancels, or [`ASKPASS_TIMEOUT`] passes (`None`).
+/// The answer goes back to `ssh` only; nothing here logs it.
+pub fn askpass_ask(text: &str, kind: AskpassKind) -> Option<String> {
+    let (tx, rx) = mpsc::channel();
+    let waker = askpass_with(|q| {
+        q.next += 1;
+        let id = q.next;
+        q.waiting.push_back(AskpassPrompt {
+            id,
+            text: crate::notify::sanitize(text, 1024),
+            kind,
+        });
+        q.answers.insert(id, tx);
+        q.waker.clone()
+    });
+    if let Some(w) = waker {
+        w.wake();
+    }
+    rx.recv_timeout(ASKPASS_TIMEOUT).ok().flatten()
+}
+
+/// The next prompt a window should show.
+pub(crate) fn askpass_next() -> Option<AskpassPrompt> {
+    askpass_with(|q| q.waiting.pop_front())
+}
+
+/// Answers prompt `id` (`None`: cancelled).
+pub(crate) fn askpass_answer(id: u64, answer: Option<String>) {
+    if let Some(tx) = askpass_with(|q| q.answers.remove(&id)) {
+        let _ = tx.send(answer);
+    }
+}
+
+/// The window request of an `OpenSession` from another launch (IPC
+/// version 2; spec 8.3: `attach --window`, `new --window`).
+pub fn session_request(o: &hermitty_ipc::OpenSessionWindow) -> WindowRequest {
+    WindowRequest {
+        profile: o.profile.clone(),
+        command: o.command.clone(),
+        working_directory: o.working_directory.clone(),
+        as_tab: false,
+        activation_token: o.activation_token.clone(),
+        session: Some(crate::launch::SessionWindow {
+            host: o.host.clone(),
+            session: o.session.clone(),
+            new: o.new,
+            tmux: o.tmux,
+            read_only: o.read_only,
+            independent: o.independent,
+        }),
+    }
+}
+
+/// The session window a launch opens instead of a local one: its
+/// `--session` options (spec 8.3), else a persistent profile's session
+/// (spec 10.2) under `config`.
+pub fn launch_session(launch: &LaunchOptions, config: &Config) -> Option<WindowRequest> {
+    let session = launch
+        .session
+        .clone()
+        .or_else(|| persistent_session(config, launch.profile.as_deref()))?;
+    Some(WindowRequest {
+        profile: launch.profile.clone(),
+        command: launch.command.clone(),
+        working_directory: launch.working_directory.clone(),
+        as_tab: false,
+        activation_token: None,
+        session: Some(session),
+    })
 }
