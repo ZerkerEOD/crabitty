@@ -17,9 +17,12 @@ use hermitty_core::launch::{SessionCommand, exit_code, parse_session_command};
 
 mod hook;
 mod ls;
-mod port;
+// `port` and `run` are crate-visible for the in-terminal client
+// (`client.rs`): `run::attach_nesting` is the nesting check of spec 8.3
+// before an attach, on a `port::Port`.
+pub(crate) mod port;
 mod relay;
-mod run;
+pub(crate) mod run;
 #[cfg(test)]
 mod tests;
 
