@@ -49,6 +49,8 @@ struct Agent {
     /// When to try loading the identity of a recorded enrolment again.
     retry_at: Option<u64>,
     resealed: bool,
+    /// `[relay]` as this thread last took it (hot reload).
+    seen: hermitty_config::remote::Relay,
 }
 
 pub(crate) fn spawn(
@@ -59,11 +61,13 @@ pub(crate) fn spawn(
         .name("sessiond-relay-agent".into())
         .spawn(move || {
             let now = core.opts.clock.mono_ms();
+            let seen = core.config();
             let mut a = Agent {
                 core,
                 agent: None,
                 retry_at: Some(now),
                 resealed: false,
+                seen,
             };
             a.run(&rx);
         })
@@ -90,11 +94,17 @@ fn heartbeat_result(b: &BeatResult) -> HeartbeatResult {
 fn refresh_with(core: &Core, last: Option<HeartbeatResult>) {
     let st = core.state.get();
     let problem = lock(&core.problem).clone();
+    // The last heartbeat itself, kept apart from what the status shows: a
+    // problem shown in its place must not hide a later, different one.
+    let last = {
+        let mut beat = lock(&core.last_beat);
+        if let Some(l) = last {
+            *beat = l;
+        }
+        beat.clone()
+    };
     let mut status = lock(&core.status);
     status.enrollment = st.enrollment.map(|e| {
-        let last = last
-            .or_else(|| status.enrollment.as_ref().map(|x| x.last.clone()))
-            .unwrap_or(HeartbeatResult::Never);
         let last = match (&last, problem) {
             (HeartbeatResult::Never, Some(p)) => HeartbeatResult::Failed {
                 at_ms: core.opts.clock.wall_ms(),
@@ -140,7 +150,34 @@ impl Agent {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
+            self.take_config();
             self.due_work();
+        }
+    }
+
+    /// A reloaded `[relay]`: a new `url` drops the running agent (no
+    /// `bye`: the host may come back to that relay) and resumes the
+    /// recorded enrolment at once, which checks it against the new URL;
+    /// new intervals go to the relay with the next heartbeat.
+    fn take_config(&mut self) {
+        let c = self.core.config();
+        if c == self.seen {
+            return;
+        }
+        let old = std::mem::replace(&mut self.seen, c);
+        if old.url != self.seen.url {
+            self.agent = None;
+            self.resealed = false;
+            self.retry_at = Some(self.core.opts.clock.mono_ms());
+            return;
+        }
+        if (old.interval, old.deadline) != (self.seen.interval, self.seen.deadline)
+            && let Some((a, _)) = self.agent.as_mut()
+        {
+            let iv = self.core.intervals();
+            if let Err(e) = a.set_intervals(iv) {
+                self.set_problem(Some(format!("relay.interval and relay.deadline: {e}")));
+            }
         }
     }
 
@@ -193,7 +230,7 @@ impl Agent {
         let Ok(url) = RelayUrl::parse(&e.url) else {
             return;
         };
-        let configured = &self.core.opts.config.url;
+        let configured = &self.core.config().url;
         if !configured.is_empty()
             && RelayUrl::parse(configured)
                 .map(|c| c.origin().to_string())
@@ -235,13 +272,13 @@ impl Agent {
         id: Arc<hermitty_crypto::Identity>,
         enrolled: bool,
     ) -> Result<(RelayAgent, Arc<dyn Exchange>), String> {
-        let ex = self.core.exchanges.pinned(&url, AGENT_TIMEOUT);
+        let ex = self.core.pinned(&url, AGENT_TIMEOUT);
         let a = RelayAgent::new(
             url,
             id,
             Arc::clone(&self.core.seqs),
             Arc::clone(&self.core.opts.clock),
-            self.core.opts.intervals(),
+            self.core.intervals(),
             enrolled,
         )
         .map_err(|e| e.to_string())?;
@@ -270,7 +307,7 @@ impl Agent {
     }
 
     fn enroll(&mut self, url: RelayUrl, token: &EnrollToken) -> Result<(), Refusal> {
-        let configured = &self.core.opts.config.url;
+        let configured = &self.core.config().url;
         if !configured.is_empty()
             && RelayUrl::parse(configured)
                 .map(|c| c.origin().to_string())
@@ -533,7 +570,7 @@ impl Agent {
         if !bye || !agent.is_enrolled() {
             return Ok(());
         }
-        let ex = self.core.exchanges.pinned(agent.relay(), BYE_TIMEOUT);
+        let ex = self.core.pinned(agent.relay(), BYE_TIMEOUT);
         agent.bye(&*ex).map_err(|e| {
             log(&format!("bye not delivered: {e}"));
             relay_refusal("bye", &e)

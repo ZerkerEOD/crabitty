@@ -254,14 +254,12 @@ fn against_the_go_relay() {
             .answer(true, ControlMsg::WatchInstall { granted: g }),
         ControlMsg::Done
     );
-    let polls = helper_passes_queries(&tool, &relay.url);
-    if !polls {
-        eprintln!(
-            "watcher half reduced: the net-fetch helper refuses request-targets with a query \
-             (plugin-registry Url), so inbox polls cannot reach the relay; checking the relay's \
-             own transitions instead"
-        );
-    }
+    // The helper sends the inbox's request-targets (with their query)
+    // unchanged: the watcher's half runs for real.
+    assert!(
+        helper_passes_queries(&tool, &relay.url),
+        "the net-fetch helper refuses a request-target with a query"
+    );
     let relay_log = || std::fs::read_to_string(tmp.0.join("relay.log")).unwrap_or_default();
     let fired = |kind: &str| {
         relay_log()
@@ -275,52 +273,42 @@ fn against_the_go_relay() {
     // The host stops without `bye` (as when its network dies).
     host.svc.stop(false);
     drop(host);
-    let end = Instant::now() + Duration::from_secs(3 + 1 + 10);
-    loop {
-        let seen = if polls {
-            !watcher.bus.of(EventKind::HostUnreachable).is_empty()
-        } else {
-            fired("unreachable") == 1
-        };
-        if seen {
-            break;
-        }
-        assert!(
-            Instant::now() < end,
-            "no host.unreachable; watcher status {:?}\nrelay log:\n{}",
-            crate::msg::RelayPort::status(&*watcher.svc),
-            relay_log()
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    if polls {
-        let e = &watcher.bus.of(EventKind::HostUnreachable)[0];
-        assert_eq!(
-            (e.host.id.as_str(), e.host.label.as_str()),
-            ("1111111111111111", "host")
-        );
-    }
-    // It comes back: its next life heartbeats from the stored state.
+    wait_for(
+        "the watcher's host.unreachable",
+        Duration::from_secs(3 + 1 + 10),
+        || !watcher.bus.of(EventKind::HostUnreachable).is_empty(),
+    );
+    assert_eq!(fired("unreachable"), 1, "{}", relay_log());
+    let e = &watcher.bus.of(EventKind::HostUnreachable)[0];
+    assert_eq!(
+        (e.host.id.as_str(), e.host.label.as_str()),
+        ("1111111111111111", "host")
+    );
+    // The watcher's status shows it too.
+    assert!(
+        crate::msg::RelayPort::status(&*watcher.svc)
+            .watching
+            .iter()
+            .any(|w| w.unreachable && w.host_id == "1111111111111111"),
+        "{:?}",
+        crate::msg::RelayPort::status(&*watcher.svc)
+    );
+    // It comes back: its next life heartbeats from the stored state and
+    // the watcher raises `host.recovered`.
     let host = node(&tool, &tmp.0, "host", Arc::clone(&host_store));
-    wait_for("the recovery", Duration::from_secs(15), || {
-        if polls {
-            !watcher.bus.of(EventKind::HostRecovered).is_empty()
-        } else {
-            matches!(
-                crate::msg::RelayPort::status(&*host.svc)
-                    .enrollment
-                    .map(|e| e.last),
-                Some(HeartbeatResult::Ok { .. })
-            )
-        }
-    });
+    wait_for(
+        "the watcher's host.recovered",
+        Duration::from_secs(15),
+        || !watcher.bus.of(EventKind::HostRecovered).is_empty(),
+    );
+    let e = &watcher.bus.of(EventKind::HostRecovered)[0];
+    assert_eq!(e.host.id.as_str(), "1111111111111111");
     // A clean stop sends `bye`: no alert after the deadline.
     host.svc.stop(true);
     std::thread::sleep(Duration::from_secs(3 + 3));
     assert_eq!(fired("unreachable"), 1, "{}", relay_log());
-    if polls {
-        assert_eq!(watcher.bus.of(EventKind::HostUnreachable).len(), 1);
-    }
+    assert_eq!(watcher.bus.of(EventKind::HostUnreachable).len(), 1);
+    assert_eq!(watcher.bus.of(EventKind::HostRecovered).len(), 1);
     let _ = (&host.store, &host.host, &host.dir);
     watcher.svc.stop(true);
     drop(relay);

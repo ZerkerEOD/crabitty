@@ -447,6 +447,14 @@ impl Engine {
         self.by_id.get(&pane.0).copied()
     }
 
+    /// The process id of a shown pane's first process (`pane_pid` from the
+    /// last pane listing; `None` until listed or when tmux gave none).
+    #[must_use]
+    pub fn process_id(&self, pane: PaneId) -> Option<u32> {
+        let t = self.by_id.get(&pane.0)?;
+        self.model.pane(*t)?.pid
+    }
+
     /// Our id of a shown tmux pane.
     #[must_use]
     pub fn pane_of_tmux(&self, tmux: u32) -> Option<PaneId> {
@@ -954,14 +962,17 @@ impl Engine {
             }
             Pending::Capture { pane, gap } => {
                 if error {
-                    // Expect::Lines makes an early %error a desync the
-                    // parser refuses; a %error after exactly the expected
-                    // count still reaches here.
-                    // The pane shows live output from here on rather than
-                    // asking again (a pane that never captures would loop).
+                    // The capture failed (fenced: whatever its length), most
+                    // likely because the pane closed after the listing:
+                    // only this pane is affected. List again so a closed
+                    // pane leaves the document (`PaneGone`); one that is
+                    // still there shows live output from here on rather
+                    // than asking again (a pane that never captures would
+                    // loop).
                     if let Some(s) = self.panes.get_mut(&pane) {
                         s.capturing = false;
                         s.seeded = true;
+                        self.relist_wanted = true;
                     }
                     return;
                 }
@@ -1169,13 +1180,24 @@ impl Engine {
         let start = -i32::try_from(history).unwrap_or(0);
         let end = i32::from(rows) - 1;
         let alternate = false;
-        match self.commands.capture_pane(pane, start, end, alternate) {
-            Ok(c) => {
+        // A fresh random fence per capture: no pane can print it, so a
+        // capture that fails early (the pane closed) is told from pane
+        // text forging its terminator (`Expect::Fenced`).
+        let mut fence = [0u8; 16];
+        if getrandom::getrandom(&mut fence).is_err() {
+            return self.fail("no random source for the capture fence".into());
+        }
+        match self
+            .commands
+            .capture_pane_fenced(pane, start, end, alternate, fence)
+        {
+            Ok((c, f)) => {
                 if let Some(s) = self.panes.get_mut(&pane) {
                     s.capturing = true;
                     s.gap = false;
                 }
                 self.send(c, Pending::Capture { pane, gap });
+                self.send(f, Pending::Quiet);
             }
             Err(_) => {
                 if let Some(s) = self.panes.get_mut(&pane) {
@@ -1306,7 +1328,11 @@ impl Engine {
                 }
             }
         }
-        // Panes that appeared.
+        // Panes that appeared: announced only with a document that passes
+        // validation, so a layout tmux sends that cannot be shown (too many
+        // panes, tabs or levels) never makes panes (and their grids).
+        let mut added: Vec<Event> = Vec::new();
+        let mut new_panes: Vec<u32> = Vec::new();
         for (p, (cols, rows)) in &shown {
             if !self.panes.contains_key(p) {
                 let id = PaneId(CorePane::next().0);
@@ -1323,7 +1349,8 @@ impl Engine {
                     },
                 );
                 self.by_id.insert(id.0, *p);
-                self.events.push(Event::PaneAdded {
+                new_panes.push(*p);
+                added.push(Event::PaneAdded {
                     pane: id,
                     tmux: *p,
                     cols: *cols,
@@ -1434,6 +1461,7 @@ impl Engine {
             };
             match doc.validate(&Limits::default()) {
                 Ok(()) => {
+                    self.events.append(&mut added);
                     let changed = self.doc.as_ref().is_none_or(|d| {
                         let mut a = d.clone();
                         a.rev = doc.rev;
@@ -1447,6 +1475,11 @@ impl Engine {
                     }
                 }
                 Err(e) => {
+                    for p in new_panes {
+                        if let Some(s) = self.panes.remove(&p) {
+                            self.by_id.remove(&s.id.0);
+                        }
+                    }
                     self.events.push(Event::Notice(clip(
                         &format!("tmux's layout cannot be shown: {e}"),
                         NOTICE_MAX,
@@ -1455,6 +1488,7 @@ impl Engine {
                 }
             }
         }
+        self.events.append(&mut added);
         for p in gone {
             if let Some(s) = self.panes.remove(&p) {
                 self.by_id.remove(&s.id.0);

@@ -735,7 +735,7 @@ impl Actor {
 
     /// Runs `f` on a worker thread and sends its answer to `conn` (requests
     /// that may block: the key store, the access log, a channel).
-    fn answer_later(
+    pub(super) fn answer_later(
         &self,
         conn: ConnId,
         name: &str,
@@ -1268,20 +1268,42 @@ impl hermitty_notify::ChannelSink for PluginChannels {
             }
             (None, _) => None,
         };
+        let options_json = serde_json::to_string(&spec.options).unwrap_or_else(|_| "{}".into());
+        // The channel's own endpoint (spec 14.1, owner question 32): its
+        // `allow_private` host, and the grant for exactly that endpoint
+        // during this call.
+        let endpoint = crate::events::endpoint::DeliveryEndpoint::for_channel(
+            &d.kind,
+            &options_json,
+            spec.allow_private,
+        );
+        // SEAM(I3b): `NotifyDelivery` has no field for the per-call grant
+        // yet. When it gains `endpoint_grant: Option<String>` (the
+        // capability string, `net:https://host:port/*` or
+        // `net.connect:host:port`), pass
+        // `endpoint.grant.as_ref().map(Endpoint::capability)` here. Until
+        // then a channel whose endpoint the manifest does not list is
+        // refused by the broker (`denied`).
+        let redact_secret = secret.clone();
         let r = kinds.deliver(hermitty_core::plugins::NotifyDelivery {
             event_id: d.event.id.clone(),
             channel: d.channel.clone(),
             kind: d.kind.clone(),
-            options_json: serde_json::to_string(&spec.options).unwrap_or_else(|_| "{}".into()),
+            options_json,
             secret,
             text: d.render(),
             envelope_json: d.envelope(),
             attempt: d.attempt,
-            allow_private_host: None,
+            allow_private_host: endpoint.allow_private_host,
         });
         match r {
             Ok(_) => Ok(()),
-            Err(f) => Err(fail(f.retryable, f.message)),
+            // The plugin's message reaches the event log and `notify
+            // test`: no URL path or query (tokens), never the secret.
+            Err(f) => Err(fail(
+                f.retryable,
+                crate::events::endpoint::redact_message(&f.message, redact_secret.as_deref()),
+            )),
         }
     }
 }

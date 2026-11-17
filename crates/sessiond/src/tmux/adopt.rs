@@ -12,21 +12,22 @@
 //! actor [`AdoptEvent`]s through a sink. Client input reaches tmux as
 //! `send-keys -H` only (fact 10), never as text in a command.
 //!
-//! Integration (spec 26.3: the actor and `msg.rs` are not this package's):
-//! the actor answers `TmuxAdopt` with [`Adoption::start`], keeps the
+//! In the actor (`actor.rs`, `ActorMsg::Tmux`): it answers `TmuxAdopt`
+//! (and `[tmux] adopt` at start) with [`Adoption::start`], keeps the
 //! adoption with the session, routes the session's intents to
 //! [`Adoption::intent`] instead of `SessionLayout::apply`, sends its size
 //! with [`Adoption::resize`], and applies the events (insert pane handles,
 //! replace the layout from the document with `IdentityIds`, publish, end
-//! the session on [`AdoptEvent::Ended`]). The ready-to-apply diff is in
-//! the package report.
+//! the session on [`AdoptEvent::Ended`]), and answers `TmuxPane`
+//! (`hook-env`) with [`Adoption::pane_of_tmux`].
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, channel, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -204,6 +205,18 @@ pub fn spawn_tmux(tmux: &Path, socket: Option<&Path>) -> Result<TmuxIo, String> 
 /// Starts a `tmux -C` client for an adoption (tests hand in the fake).
 pub type Spawner = Arc<dyn Fn() -> Result<TmuxIo, String> + Send + Sync>;
 
+/// Lists the tmux server's session names for `[tmux] adopt` at start
+/// (tests hand in the fake's names).
+pub type Lister = Arc<dyn Fn() -> Result<Vec<String>, String> + Send + Sync>;
+
+/// How long `list-sessions` may take at daemon start before it is killed
+/// (a wedged tmux server must not hold the daemon's start).
+pub const LIST_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Output read from `list-sessions` at most (4096 names of 64 bytes and
+/// their newlines; the rest is ignored).
+const LIST_MAX_BYTES: u64 = 4096 * 65;
+
 /// The daemon's `[tmux]` settings as the actor uses them (spec 21).
 #[derive(Clone, Default)]
 pub struct TmuxSettings {
@@ -219,6 +232,8 @@ pub struct TmuxSettings {
     pub adopt: Vec<String>,
     /// Replaces [`spawn_tmux`] (tests).
     pub spawn: Option<Spawner>,
+    /// Replaces running `tmux list-sessions` (tests).
+    pub list: Option<Lister>,
 }
 
 impl std::fmt::Debug for TmuxSettings {
@@ -248,6 +263,7 @@ impl TmuxSettings {
                 .clamp(1, 3600),
             adopt: t.adopt.clone(),
             spawn: None,
+            list: None,
         }
     }
 
@@ -268,22 +284,57 @@ impl TmuxSettings {
     /// shell), for `[tmux] adopt` at start. An absent server is no
     /// sessions.
     pub fn list_sessions(&self) -> Result<Vec<String>, String> {
+        if let Some(l) = &self.list {
+            return l();
+        }
         let path = self.path.as_deref().ok_or("tmux was not found")?;
         let mut c = Command::new(path);
         if let Some(s) = &self.socket {
             c.arg("-S").arg(s);
         }
-        let out = c
+        let mut child = c
             .args(["list-sessions", "-F", "#{session_name}"])
             .env_remove("TMUX")
             .stdin(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .output()
+            .spawn()
             .map_err(|e| format!("cannot run tmux: {e}"))?;
-        if !out.status.success() {
+        let stdout = child.stdout.take().ok_or("tmux has no output pipe")?;
+        // Read on a thread, bounded in bytes and time: a tmux that does
+        // not answer in `LIST_TIMEOUT` is killed (its pipe then closes and
+        // the reader ends).
+        let deadline = std::time::Instant::now() + LIST_TIMEOUT;
+        let (tx, rx) = channel();
+        std::thread::Builder::new()
+            .name("sessiond-tmux-list".into())
+            .spawn(move || {
+                let mut out = Vec::new();
+                let _ = stdout.take(LIST_MAX_BYTES).read_to_end(&mut out);
+                let _ = tx.send(out);
+            })
+            .map_err(|e| format!("cannot start the tmux listing: {e}"))?;
+        let out = rx.recv_timeout(LIST_TIMEOUT).ok();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) if out.is_some() => break Some(st),
+                Ok(None) if out.is_some() && std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+            }
+        };
+        let Some(out) = out else {
+            return Err("tmux did not list its sessions in time".into());
+        };
+        if !status.is_some_and(|s| s.success()) {
             return Ok(Vec::new());
         }
-        Ok(parse_session_names(&out.stdout))
+        Ok(parse_session_names(&out))
     }
 }
 
@@ -400,10 +451,14 @@ enum Msg {
 }
 
 /// A daemon pane's source: input goes to tmux as `send-keys -H` through
-/// the adoption's worker; tmux decides sizes; closing is an intent.
+/// the adoption's worker; tmux decides sizes; closing is an intent. Its
+/// process id is tmux's `pane_pid` (the tmux server runs on this host), so
+/// hooks from the pane can be verified (spec 16.3, 17.6).
 pub struct TmuxSource {
     pane: PaneId,
-    tx: Mutex<Sender<Msg>>,
+    tx: Mutex<SyncSender<Msg>>,
+    /// `pane_pid` from the last listing; 0 while unknown.
+    pid: Arc<AtomicU32>,
 }
 
 impl std::fmt::Debug for TmuxSource {
@@ -416,8 +471,13 @@ impl std::fmt::Debug for TmuxSource {
 
 impl PaneSource for TmuxSource {
     fn write(&self, bytes: Vec<u8>) {
-        if !bytes.is_empty() {
-            let _ = lock(&self.tx).send(Msg::Input(self.pane, bytes));
+        // Never blocks the caller: input past a full queue is dropped (a
+        // tmux that stopped reading cannot hold the daemon's memory).
+        if !bytes.is_empty()
+            && let Err(TrySendError::Full(_)) =
+                lock(&self.tx).try_send(Msg::Input(self.pane, bytes))
+        {
+            log_full("input");
         }
     }
 
@@ -432,6 +492,10 @@ impl PaneSource for TmuxSource {
     fn owns_geometry(&self) -> bool {
         false
     }
+
+    fn process_id(&self) -> Option<u32> {
+        Some(self.pid.load(Ordering::Acquire)).filter(|&p| p > 1)
+    }
 }
 
 #[derive(Default)]
@@ -443,7 +507,7 @@ struct Shared {
 /// One adopted tmux session.
 pub struct Adoption {
     session: SessionId,
-    tx: Sender<Msg>,
+    tx: SyncSender<Msg>,
     shared: Arc<Mutex<Shared>>,
     stop: Arc<dyn Fn() + Send + Sync>,
 }
@@ -458,15 +522,37 @@ impl std::fmt::Debug for Adoption {
 
 impl Drop for Adoption {
     fn drop(&mut self) {
-        let _ = self.tx.send(Msg::Detach);
+        // A full queue: end the tmux client instead (the worker then ends
+        // on the reader's end of file).
+        if let Err(TrySendError::Full(_)) = self.tx.try_send(Msg::Detach) {
+            (self.stop)();
+        }
     }
+}
+
+/// Messages queued for an adoption's worker: tmux's output (the reader
+/// waits when it is full, so tmux is read no faster than it is handled)
+/// and the daemon's requests (refused or dropped when it is full, never
+/// waited for).
+pub const QUEUE: usize = 1024;
+
+/// Logs the first drop of a daemon's life (a flood would repeat it).
+fn log_full(what: &str) {
+    static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    eprintln!(
+        "{}: tmux: the adoption's queue is full; {what} dropped",
+        hermitty_brand::SESSION_BINARY_NAME
+    );
 }
 
 impl Adoption {
     /// Starts adopting over `io` (a `tmux -C attach` from [`spawn_tmux`],
     /// or the fake in tests). Events go to `sink` from the worker thread.
     pub fn start(o: AdoptOptions, io: TmuxIo, sink: Arc<dyn AdoptSink>) -> Result<Self, String> {
-        let (tx, rx) = channel::<Msg>();
+        let (tx, rx) = sync_channel::<Msg>(QUEUE);
         let shared = Arc::new(Mutex::new(Shared::default()));
         let TmuxIo {
             mut reader,
@@ -546,19 +632,28 @@ impl Adoption {
 
     /// Maps an intent of the session to tmux commands; the outcome comes
     /// back as [`AdoptEvent::IntentDone`] with `id`.
-    pub fn intent(&self, id: u64, i: Intent) {
-        let _ = self.tx.send(Msg::Intent(id, i));
+    /// `false` when the queue is full (the intent was not taken).
+    #[must_use]
+    pub fn intent(&self, id: u64, i: Intent) -> bool {
+        !matches!(
+            self.tx.try_send(Msg::Intent(id, i)),
+            Err(TrySendError::Full(_))
+        )
     }
 
     /// The session's size (the size policy's result): `refresh-client -C`.
     pub fn resize(&self, cols: u16, rows: u16) {
-        let _ = self.tx.send(Msg::Resize(cols, rows));
+        if let Err(TrySendError::Full(_)) = self.tx.try_send(Msg::Resize(cols, rows)) {
+            log_full("a resize");
+        }
     }
 
     /// Detaches from tmux (the tmux session goes on); the adoption then
     /// reports [`AdoptEvent::Ended`].
     pub fn detach(&self) {
-        let _ = self.tx.send(Msg::Detach);
+        if let Err(TrySendError::Full(_)) = self.tx.try_send(Msg::Detach) {
+            (self.stop)();
+        }
     }
 
     /// Ends the tmux client process at once.
@@ -583,9 +678,9 @@ struct Worker {
     session: SessionId,
     engine: Engine,
     writer: Box<dyn Write + Send>,
-    panes: BTreeMap<u64, (PaneHandle, PaneInput)>,
+    panes: BTreeMap<u64, (PaneHandle, PaneInput, Arc<AtomicU32>)>,
     sink: Arc<dyn AdoptSink>,
-    tx: Sender<Msg>,
+    tx: SyncSender<Msg>,
     config: Config,
     ring: RingConfig,
     shared: Arc<Mutex<Shared>>,
@@ -641,12 +736,21 @@ impl Worker {
                     return;
                 }
             }
+            self.update_pids();
+        }
+    }
+
+    /// Each pane's process id from the engine's last pane listing.
+    fn update_pids(&self) {
+        for (id, (_, _, pid)) in &self.panes {
+            let v = self.engine.process_id(PaneId(*id)).unwrap_or(0);
+            pid.store(v, Ordering::Release);
         }
     }
 
     fn finish(&mut self, reason: String) {
         (self.stop)();
-        for (_, (_, mut input)) in std::mem::take(&mut self.panes) {
+        for (_, (_, mut input, _)) in std::mem::take(&mut self.panes) {
             input.end_of_output();
         }
         self.sink.event(self.session, AdoptEvent::Ended { reason });
@@ -674,9 +778,11 @@ impl Worker {
                 let mut cfg = self.config.clone();
                 cfg.role = EngineRole::Mirror;
                 cfg.size = Size::new(cols.max(1), rows.max(1));
+                let pid = Arc::new(AtomicU32::new(self.engine.process_id(pane).unwrap_or(0)));
                 let source = Arc::new(TmuxSource {
                     pane,
                     tx: Mutex::new(self.tx.clone()),
+                    pid: Arc::clone(&pid),
                 });
                 let (p, input) = Pane::from_source_streamed(
                     Terminal::new(cfg),
@@ -690,19 +796,20 @@ impl Worker {
                     pixel_width: 0,
                     pixel_height: 0,
                 };
-                let handle = PaneHandle::new(pane, p, size);
-                self.panes.insert(pane.0, (handle.clone(), input));
+                let handle = PaneHandle::with_live_pid(pane, p, size, Arc::clone(&pid));
+                self.panes.insert(pane.0, (handle.clone(), input, pid));
                 lock(&self.shared).panes.insert(tmux, pane);
                 self.sink.event(s, AdoptEvent::PaneAdded { pane, handle });
             }
             Event::PaneResized { pane, cols, rows } => {
-                if let Some((h, _)) = self.panes.get(&pane.0) {
+                if let Some((h, ..)) = self.panes.get(&pane.0) {
                     h.resize(cols, rows, (0, 0));
                 }
             }
             Event::PaneGone { pane } => {
-                if let Some((_, mut input)) = self.panes.remove(&pane.0) {
+                if let Some((_, mut input, pid)) = self.panes.remove(&pane.0) {
                     input.end_of_output();
+                    pid.store(0, Ordering::Release);
                 }
                 lock(&self.shared).panes.retain(|_, p| *p != pane);
                 self.sink.event(s, AdoptEvent::PaneGone { pane });
@@ -710,7 +817,7 @@ impl Worker {
             Event::Seed { pane, bytes }
             | Event::Gap { pane, bytes }
             | Event::Output { pane, bytes } => {
-                if let Some((_, input)) = self.panes.get_mut(&pane.0) {
+                if let Some((_, input, _)) = self.panes.get_mut(&pane.0) {
                     input.feed(&bytes);
                 }
             }

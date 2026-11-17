@@ -223,7 +223,7 @@ fn run(core: &Arc<Core>, relay: RelayUrl, rx: &Receiver<Cmd>) {
     let origin = relay.origin().to_string();
     let poll_timeout = Duration::from_secs(core.opts.poll_wait_s + 10);
     let ex: Arc<dyn Exchange> = Arc::new(Noted {
-        inner: core.exchanges.pinned(&relay, poll_timeout),
+        inner: core.pinned(&relay, poll_timeout),
         origin: origin.clone(),
         failing: std::sync::atomic::AtomicBool::new(false),
     });

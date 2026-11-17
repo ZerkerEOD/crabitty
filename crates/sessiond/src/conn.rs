@@ -169,6 +169,11 @@ pub type ChannelPort = Arc<dyn Fn(ChannelMsg) + Send + Sync>;
 /// A log line sink (the daemon's log; tests collect lines).
 pub type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// The clock the per-client request rates read (intents, history, blob
+/// and resync requests; spec 6.13): `Instant::now` in the daemon, a held
+/// instant in tests so a burst is judged without the bucket refilling.
+pub type RateClock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
 /// Pending (pre-handshake) connections, daemon-wide (spec 4.5: 16 by
 /// default). Cloned into every [`ConnConfig`].
 #[derive(Clone, Debug)]
@@ -240,6 +245,8 @@ pub struct ConnConfig {
     pub registry: Connections,
     /// Timeouts.
     pub timeouts: Timeouts,
+    /// The clock of the per-client request rates.
+    pub rate_clock: RateClock,
 }
 
 impl std::fmt::Debug for ConnConfig {
@@ -265,6 +272,7 @@ impl ConnConfig {
             pending: None,
             registry,
             timeouts: Timeouts::default(),
+            rate_clock: Arc::new(Instant::now),
         }
     }
 }
@@ -471,6 +479,7 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::SecretSet { .. }
             | ControlMsg::SecretDelete { .. }
             | ControlMsg::TmuxAdopt { .. }
+            | ControlMsg::TmuxPane { .. }
             | ControlMsg::VerifyLog
             | ControlMsg::SetSizePolicy { .. } => true,
             ControlMsg::ClientHello { .. }
@@ -495,6 +504,7 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::HookReply { .. }
             | ControlMsg::IdentityKey { .. }
             | ControlMsg::RelayStatusReply(_)
+            | ControlMsg::TmuxPaneIs { .. }
             | ControlMsg::LogVerdict(_) => false,
         },
         Message::Input(_) => true,
@@ -983,6 +993,7 @@ impl crate::actor::ConnServer for StreamServer {
             registry: h.connections().clone(),
             timeouts: self.timeouts,
             actor: Arc::new(h),
+            rate_clock: Arc::new(Instant::now),
         };
         if let Err(e) = spawn(conn, t, cfg) {
             (self.log)(&format!("connection {}: not served: {e}", conn.0));
@@ -1325,7 +1336,7 @@ impl Reader {
         if !client_may_send(&m) {
             return Err(protocol("a message a client may not send"));
         }
-        let now = Instant::now();
+        let now = (self.cfg.rate_clock)();
         let id = self.shared.id;
         match m {
             Message::Input(InputMsg::Input {
@@ -2629,8 +2640,10 @@ mod tests {
             kind: hello_kind(),
             flags: 0,
         };
+        // The daemon refuses on the header alone and may close before the
+        // body is written: a failed body write is part of the outcome.
         r.c.s.write_all(&h.to_bytes()).unwrap();
-        r.c.s.write_all(&[0u8; 5000]).unwrap();
+        let _ = r.c.s.write_all(&[0u8; 5000]);
         assert!(
             r.c.rest()
                 .iter()
@@ -2887,7 +2900,9 @@ mod tests {
 
     #[test]
     fn intents_over_50_a_second_are_answered_limited() {
-        let mut r = rig();
+        // A held clock: the burst is judged without the bucket refilling.
+        let t0 = Instant::now();
+        let mut r = rig_with(features::OFFERED, |c| c.rate_clock = Arc::new(move || t0));
         for id in 0..60 {
             r.c.control(ControlMsg::Intent {
                 id,
@@ -2905,20 +2920,23 @@ mod tests {
                 m => panic!("{m:?}"),
             }
         }
+        // The last answer is for the last intent: every forwarded one is
+        // queued for the actor by now.
         let mut forwarded = 0;
-        while let Ok(m) = r.actor.recv_timeout(Duration::from_millis(200)) {
+        while let Ok(m) = r.actor.try_recv() {
             if let ActorMsg::Control(_, ControlMsg::Intent { .. }) = m {
                 forwarded += 1;
             }
         }
-        // The bucket refills while the test runs, so a few more may pass.
-        assert!((50..=52).contains(&forwarded), "{forwarded}");
-        assert!(r.h.stats().rate_limited >= 8);
+        assert_eq!(forwarded, 50);
+        assert_eq!(r.h.stats().rate_limited, 10);
     }
 
+    /// Reads until `n` errors with `code` arrived (or the deadline: a hang
+    /// guard only).
     fn count_errors(c: &mut Client, code: ErrorCode, n: usize) -> usize {
         let mut seen = 0;
-        while let Some(m) = c.recv(Duration::from_millis(300)) {
+        while let Some(m) = c.recv(T) {
             if let Message::Control(ControlMsg::Error { code: got, .. }) = m
                 && got == code
             {
@@ -2933,7 +2951,9 @@ mod tests {
 
     #[test]
     fn history_blob_and_resync_rates() {
-        let mut r = rig();
+        // A held clock: each burst is judged without the buckets refilling.
+        let t0 = Instant::now();
+        let mut r = rig_with(features::OFFERED, |c| c.rate_clock = Arc::new(move || t0));
         let pane = TestPane::new(1 << 20);
         r.h.subscribe(Subscription {
             pane: PaneId(1),
@@ -2949,15 +2969,15 @@ mod tests {
                 max_rows: 10,
             });
         }
-        assert!(count_errors(&mut r.c, ErrorCode::Limited, 5) >= 4);
+        assert_eq!(count_errors(&mut r.c, ErrorCode::Limited, 5), 5);
         for _ in 0..60 {
             r.c.control(ControlMsg::BlobRequest { hash: [7; 32] });
         }
-        assert!(count_errors(&mut r.c, ErrorCode::Limited, 10) >= 8);
+        assert_eq!(count_errors(&mut r.c, ErrorCode::Limited, 10), 10);
         for _ in 0..7 {
             r.c.control(ControlMsg::ResyncRequest { pane: PaneId(1) });
         }
-        assert!(count_errors(&mut r.c, ErrorCode::Limited, 2) >= 1);
+        assert_eq!(count_errors(&mut r.c, ErrorCode::Limited, 2), 2);
     }
 
     // ------------------------------------------------------------ outbound caps
@@ -3223,24 +3243,33 @@ mod tests {
             mode: SubscribeMode::Auto,
             resume: None,
         });
-        // The client reads nothing while 12 MiB of output arrive.
-        let t0 = Instant::now();
+        // The subscription's snapshot is taken at the empty head before any
+        // output arrives, so everything fed below is backlog for this
+        // client. (Feeding first would let a descheduled writer take its
+        // first snapshot after the feed, leaving nothing to skip.)
+        let Message::Stream(StreamMsg::Snapshot { seq, .. }) =
+            r.c.until(|m| matches!(m, Message::Stream(StreamMsg::Snapshot { .. })))
+        else {
+            panic!()
+        };
+        assert_eq!(seq, 0);
+        // The client reads nothing more while 12 MiB of output arrive. The
+        // pane never waits for it: a wake is a non-blocking send of at most
+        // one queued command, so this loop ends whatever the client does.
         let chunk = vec![b'q'; 64 << 10];
         for _ in 0..192 {
             pane.feed(&chunk);
             r.h.wake();
         }
-        assert!(
-            t0.elapsed() < Duration::from_secs(5),
-            "the pane never waits"
-        );
+        assert_eq!(pane.head() >> 20, 12, "the pane never waited");
         // Now it reads and acks everything: it is skipped to a snapshot
-        // at a recent head instead of receiving the backlog.
-        let mut snapshots = 0;
+        // at a recent head instead of receiving the backlog. The deadline
+        // only bounds a hang; the loop ends at the second snapshot.
+        let mut snapshots = 1;
         let mut output = 0u64;
         let end = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < end && snapshots < 2 {
-            match r.c.recv(Duration::from_millis(500)) {
+        while snapshots < 2 {
+            match r.c.recv(end.saturating_duration_since(Instant::now())) {
                 Some(Message::Stream(StreamMsg::Snapshot { .. })) => snapshots += 1,
                 Some(Message::Stream(StreamMsg::Output {
                     seq,
@@ -3269,8 +3298,13 @@ mod tests {
         let r = rig_with(features::OFFERED & !features::ZSTD, |_| {});
         let mut c = r.c;
         let pane = TestPane::new(4 << 20);
-        for i in 0..3000 {
-            pane.feed(format!("history row {i:05} {}\r\n", "x".repeat(70)).as_bytes());
+        // Rows of varied text, so a page of them is far larger than the
+        // socket buffer (a run of one character packs small).
+        for i in 0..3000usize {
+            let text: String = (0..70)
+                .map(|j| char::from(b'a' + ((i * 7 + j * 13) % 26) as u8))
+                .collect();
+            pane.feed(format!("history row {i:05} {text}\r\n").as_bytes());
         }
         r.h.subscribe(Subscription {
             pane: PaneId(1),
@@ -3279,7 +3313,8 @@ mod tests {
             resume: None,
         });
         let epoch = pane.history_page(u64::MAX, 0).geometry_epoch;
-        for _ in 0..8 {
+        const PAGES: usize = 8;
+        for _ in 0..PAGES {
             c.control(ControlMsg::HistoryRequest {
                 pane: PaneId(1),
                 epoch,
@@ -3287,22 +3322,33 @@ mod tests {
                 max_rows: 2000,
             });
         }
-        std::thread::sleep(Duration::from_millis(50));
+        // `Done` is queued only once the scheduler has history pages in its
+        // bulk lane. The client reads nothing until then, so at most the
+        // socket buffer and one write batch of them can be out before the
+        // scheduler takes `Done`: it has to overtake the rest.
+        assert!(wait_for(|| r.h.stats().stream.pages > 0));
         r.h.send(Message::Control(ControlMsg::Done));
-        // Read raw frames: no bulk fragment over 16 KiB, no stream
-        // fragment over 64 KiB, and the control `Done` is not stuck
-        // behind the bulk pages.
+        // Read raw frames until every page and `Done` are in (the deadline
+        // only bounds a hang): no bulk fragment over 16 KiB, no stream
+        // fragment over 64 KiB, and the control `Done` is not stuck behind
+        // the bulk pages.
         let mut raw = Vec::new();
         let mut buf = [0u8; 65536];
         let mut frames: Vec<(Lane, usize, u8)> = Vec::new();
         let end = Instant::now() + T;
         let mut bulk_last = 0usize;
+        let mut bulk_bytes = 0usize;
+        let mut pages = 0usize;
         let mut done_at = None;
-        while Instant::now() < end {
-            c.s.set_read_timeout(Some(Duration::from_millis(300)))
-                .unwrap();
+        let done_kind = kind_of(&Message::Control(ControlMsg::Done)).1;
+        while pages < PAGES || done_at.is_none() {
+            let left = end.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "{pages} pages, done {done_at:?}");
+            c.s.set_read_timeout(Some(left)).unwrap();
             match c.s.read(&mut buf) {
-                Ok(0) | Err(_) => break,
+                Ok(0) => panic!("end of file"),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(e) => panic!("{e}"),
                 Ok(n) => raw.extend_from_slice(&buf[..n]),
             }
             while raw.len() >= 8 {
@@ -3311,12 +3357,15 @@ mod tests {
                 if raw.len() < 8 + len {
                     break;
                 }
-                let done_kind = kind_of(&Message::Control(ControlMsg::Done)).1;
                 if h.lane == Lane::Control && h.kind == done_kind {
                     done_at = Some(frames.len());
                 }
                 if h.lane == Lane::Bulk {
                     bulk_last = frames.len();
+                    bulk_bytes += len;
+                    if h.flags & hermitty_session_proto::FLAG_MORE == 0 {
+                        pages += 1;
+                    }
                 }
                 frames.push((h.lane, len, h.flags));
                 raw.drain(..8 + len);
@@ -3329,6 +3378,8 @@ mod tests {
                 _ => {}
             }
         }
+        // The pages are far more than a socket buffer and a write batch.
+        assert!(bulk_bytes > 4 * WRITE_BATCH, "{bulk_bytes}");
         let done_at = done_at.expect("Done arrived");
         assert!(done_at < bulk_last, "control overtakes the bulk lane");
         assert!(frames.iter().filter(|f| f.0 == Lane::Bulk).count() > 4);

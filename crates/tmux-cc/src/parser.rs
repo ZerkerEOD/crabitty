@@ -16,6 +16,15 @@
 //! block only on a `%end`/`%error` whose three arguments equal the pending
 //! `%begin`'s, and for replies whose body length the caller fixed
 //! ([`Expect::Lines`]) only at exactly that line (ADR 0107).
+//!
+//! A capture of a pane that closed after it was listed fails with a short
+//! `%error` block, which [`Expect::Lines`] cannot tell from forged pane
+//! text. [`Expect::Fenced`] captures are followed by a fence command whose
+//! one-line reply is a random value no pane can know: the capture's reply
+//! ends at the last matching terminator before the fence's reply (pane
+//! text comes before tmux's own terminator; nothing tmux writes between a
+//! reply and the next one is a terminator line), so a failed capture fails
+//! that capture only.
 
 use std::collections::VecDeque;
 
@@ -65,6 +74,29 @@ pub enum Expect {
     /// (`%error` earlier) therefore desynchronises the stream and is
     /// refused rather than trusted.
     Lines(usize),
+    /// A capture sent with a fence right after it
+    /// ([`crate::Commands::capture_pane_fenced`]): its reply ends at the last
+    /// terminator matching its `%begin` before the fence's reply
+    /// (`%begin G2`, the fence's hex, `%end G2`). A successful reply must
+    /// have exactly `lines` body lines; a failed one (`%error`: the pane
+    /// went away) any number up to the limits.
+    Fenced {
+        /// Body lines of a successful reply.
+        lines: usize,
+        /// The fence value (printed as 32 lowercase hex digits).
+        fence: [u8; 16],
+    },
+}
+
+/// The line a fence's reply carries: `fence` as 32 lowercase hex digits.
+#[must_use]
+pub fn fence_line(fence: &[u8; 16]) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::with_capacity(32);
+    for b in fence {
+        let _ = write!(s, "{b:02x}");
+    }
+    s
 }
 
 /// One control-mode notification or command reply.
@@ -249,7 +281,13 @@ struct Block {
     expect: Expect,
     lines: Vec<Vec<u8>>,
     bytes: usize,
+    /// [`Expect::Fenced`]: the fence's line, compared as bytes.
+    fence: Option<Vec<u8>>,
 }
+
+/// Lines a fenced capture may collect beyond its body: tmux's
+/// notifications between the capture's reply and the fence's.
+const FENCE_SLACK_LINES: usize = 4096;
 
 /// The strict control-mode parser.
 #[derive(Debug, Default)]
@@ -358,9 +396,15 @@ impl ControlParser {
         if line.len() > self.limits.line {
             return Err(ParseError::Malformed("line too long"));
         }
+        if let Some(block) = &mut self.block
+            && block.fence.is_some()
+        {
+            return self.fenced_line(line, out);
+        }
         if let Some(block) = &mut self.block {
             let terminator = terminator(&line);
             let at_end = match block.expect {
+                Expect::Fenced { .. } => unreachable!("fenced blocks are handled above"),
                 Expect::Any => terminator.is_some_and(|(_, g)| g == block.guard),
                 Expect::Lines(n) => {
                     if block.lines.len() == n {
@@ -402,16 +446,21 @@ impl ControlParser {
                 .and_then(guard)
                 .ok_or(ParseError::Malformed("bad %begin"))?;
             let expect = self.pending.pop_front().unwrap_or_default();
-            if let Expect::Lines(n) = expect
+            if let Expect::Lines(n) | Expect::Fenced { lines: n, .. } = expect
                 && n > self.limits.block_lines
             {
                 return Err(ParseError::Malformed("expected reply too large"));
             }
+            let fence = match expect {
+                Expect::Fenced { fence, .. } => Some(fence_line(&fence).into_bytes()),
+                _ => None,
+            };
             self.block = Some(Block {
                 guard,
                 expect,
                 lines: Vec::new(),
                 bytes: 0,
+                fence,
             });
             return Ok(());
         }
@@ -427,6 +476,77 @@ impl ControlParser {
             self.ignored += 1;
         }
         out.push(n);
+        Ok(())
+    }
+}
+
+impl ControlParser {
+    /// One line of an open fenced capture: collected until the fence's
+    /// reply closes it, then split into the capture's reply and the lines
+    /// tmux wrote after it.
+    fn fenced_line(
+        &mut self,
+        line: Vec<u8>,
+        out: &mut Vec<Notification>,
+    ) -> Result<(), ParseError> {
+        let Some(block) = &mut self.block else {
+            unreachable!("a fenced block is open")
+        };
+        let Expect::Fenced { lines: want, .. } = block.expect else {
+            unreachable!("a fenced block expects a fence")
+        };
+        // The fence's reply: `%begin G2`, the fence, then this `%end G2`.
+        let n = block.lines.len();
+        let closes = n >= 2
+            && terminator(&line).is_some_and(|(error, g)| {
+                !error
+                    && g != block.guard
+                    && block.fence.as_deref() == Some(block.lines[n - 1].as_slice())
+                    && block.lines[n - 2].strip_prefix(b"%begin ").and_then(guard) == Some(g)
+            });
+        if !closes {
+            if block.lines.len() >= self.limits.block_lines.saturating_add(FENCE_SLACK_LINES)
+                || block.bytes + line.len() > self.limits.block_bytes
+            {
+                return Err(ParseError::Malformed("reply too large"));
+            }
+            block.bytes += line.len();
+            block.lines.push(line);
+            return Ok(());
+        }
+        let Some(mut b) = self.block.take() else {
+            unreachable!("block is open")
+        };
+        let fence_begin = b.lines.len() - 2;
+        let mut fence_reply = b.lines.split_off(fence_begin);
+        fence_reply.push(line);
+        // tmux's own terminator is the last one with the capture's guard:
+        // pane text inside the body comes before it.
+        let Some(end) = b
+            .lines
+            .iter()
+            .rposition(|l| terminator(l).is_some_and(|(_, g)| g == b.guard))
+        else {
+            return Err(ParseError::Malformed("capture reply without its end"));
+        };
+        let after = b.lines.split_off(end + 1);
+        let Some(last) = b.lines.pop() else {
+            unreachable!("end is a line")
+        };
+        let error = terminator(&last).is_some_and(|(e, _)| e);
+        if !error && b.lines.len() != want {
+            return Err(ParseError::Malformed("capture reply of another length"));
+        }
+        out.push(Notification::Reply {
+            number: b.guard.1,
+            error,
+            lines: b.lines,
+        });
+        // What tmux wrote between the two replies, then the fence's reply,
+        // as if they had just arrived.
+        for l in after.into_iter().chain(fence_reply) {
+            self.line(l, out)?;
+        }
         Ok(())
     }
 }

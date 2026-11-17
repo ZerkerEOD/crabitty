@@ -247,23 +247,11 @@ fn notify_test_verify_log_and_secrets_are_answered() {
             }
         )
     });
-    // Wave 3 and 4 requests are a clean error.
-    for m in [
-        ControlMsg::RelayStatus,
-        ControlMsg::IdentityRequest,
-        ControlMsg::TmuxAdopt { target: None },
-    ] {
-        c.send(m);
-        c.expect("Unsupported", |m| {
-            matches!(
-                m,
-                ControlMsg::Error {
-                    code: ErrorCode::Unsupported,
-                    ..
-                }
-            )
-        });
-    }
+    // The relay agent answers (relay::daemon_tests has the rest).
+    c.send(ControlMsg::RelayStatus);
+    c.expect("RelayStatusReply", |m| {
+        matches!(m, ControlMsg::RelayStatusReply(_))
+    });
 }
 
 #[test]

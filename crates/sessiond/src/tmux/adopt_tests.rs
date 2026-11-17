@@ -84,6 +84,7 @@ fn start() -> (FakeConn, Arc<Sink>, Adoption, u32) {
     let _ = t.add_session("other", 80, 24);
     let (_, _, p) = t.add_session("work", 80, 24);
     t.panes.get_mut(&p).unwrap().lines = vec!["hello from tmux".into()];
+    t.panes.get_mut(&p).unwrap().pid = Some(4242);
     // `tmux -C attach` without -t attaches to some session; the engine
     // then switches to the named one by id.
     t.attach(None);
@@ -141,6 +142,21 @@ fn adopted_panes_show_the_capture_then_live_output() {
 }
 
 #[test]
+fn an_adopted_pane_carries_its_tmux_process_id() {
+    // `pane_pid` from the pane listing, so hooks from the pane can be
+    // verified by process ancestry (spec 16.3, 17.6).
+    let (_conn, sink, _a, _p) = start();
+    let hs = sink.handles();
+    let (_, h) = &hs[0];
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while h.pid().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(h.pid(), Some(4242));
+    assert_eq!(h.pane().process_id(), Some(4242));
+}
+
+#[test]
 fn client_input_goes_out_as_hex_and_queries_never_do() {
     let (conn, sink, _a, p) = start();
     let (_, h) = sink.handles().remove(0);
@@ -170,7 +186,7 @@ fn client_input_goes_out_as_hex_and_queries_never_do() {
 fn intents_split_the_tmux_window_and_add_a_pane() {
     let (conn, sink, a, _) = start();
     let (pane, _) = sink.handles().remove(0);
-    a.intent(
+    let _ = a.intent(
         9,
         Intent::Split {
             pane,
@@ -202,9 +218,18 @@ fn intents_split_the_tmux_window_and_add_a_pane() {
     let hs = sink.handles();
     assert_eq!(hs[0].1.size(), (40, 24));
     assert_eq!(hs[1].1.size(), (39, 24));
-    // An unsupported intent: refused with the reason, nothing sent.
+    // An unsupported intent: refused with the reason, nothing sent. The
+    // split's last follow-up (the new pane's capture) is sent after its
+    // `PaneAdded`; it must be in before counting.
+    assert!(conn.wait_for(Duration::from_secs(10), |t| {
+        t.received
+            .iter()
+            .filter(|l| l.starts_with("capture-pane "))
+            .count()
+            == 2
+    }));
     let before = conn.with(|t| t.received.len());
-    a.intent(10, Intent::ToggleTraySeen);
+    let _ = a.intent(10, Intent::ToggleTraySeen);
     sink.wait("the refusal", |e| {
         e.iter().any(|x| {
             matches!(

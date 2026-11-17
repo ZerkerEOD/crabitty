@@ -74,11 +74,22 @@ impl Console<'_> {
 
 /// Runs a control command; returns the exit status (spec 8.4).
 pub(crate) fn run(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> u8 {
-    match run_inner(cmd, c, con) {
+    finish(run_inner(cmd, c, con), con)
+}
+
+fn finish(r: Result<u8, Fail>, con: &mut Console<'_>) -> u8 {
+    match r {
         Ok(code) => code,
         Err(Fail::Client(e)) => con.client(&e),
         Err(Fail::Code(code)) => code,
     }
+}
+
+/// `hook-env` with `TMUX_PANE` given (tests).
+#[cfg(test)]
+pub(crate) fn run_hook_env(c: &dyn Connector, con: &mut Console<'_>, tmux: Option<u32>) -> u8 {
+    let r = hook_env(c, con, tmux);
+    finish(r, con)
 }
 
 enum Fail {
@@ -293,10 +304,12 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
             expect_done(p.control(msg)?)?;
             Ok(exit_code::SUCCESS)
         }
-        SessionCommand::HookEnv => Err(Fail::Code(con.fail(
-            exit_code::FAILURE,
-            "hook-env is not implemented yet (it needs the daemon's tmux adoption, spec 17.6)",
-        ))),
+        SessionCommand::HookEnv => {
+            let tmux = std::env::var("TMUX_PANE")
+                .ok()
+                .and_then(|v| hermitty_sessiond::tmux::adopt::tmux_pane_from_env(&v));
+            hook_env(c, con, tmux)
+        }
         SessionCommand::Attach(_) | SessionCommand::New(_) | SessionCommand::TmuxAttach { .. } => {
             Err(Fail::Code(con.fail(
                 exit_code::USAGE,
@@ -308,6 +321,51 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
         | SessionCommand::Hook(_)
         | SessionCommand::Sessiond(SessiondOp::Stdio) => Err(Fail::Code(exit_code::USAGE)),
     }
+}
+
+/// `hook-env` (spec 17.6): inside a pane of a tmux session the local
+/// daemon adopted, prints shell assignments of `<P>_SESSION` and
+/// `<P>_PANE` naming the daemon pane that shows it. `tmux`: this
+/// process's `TMUX_PANE`, parsed.
+fn hook_env(c: &dyn Connector, con: &mut Console<'_>, tmux: Option<u32>) -> Result<u8, Fail> {
+    let Some(tmux) = tmux else {
+        return Err(Fail::Code(con.fail(
+            exit_code::FAILURE,
+            "hook-env runs inside a tmux pane (TMUX_PANE is not set or not a pane id)",
+        )));
+    };
+    let Some(socket) = c.local_endpoint() else {
+        return Err(Fail::Code(con.fail(
+            exit_code::FAILURE,
+            "cannot find the session daemon's endpoint",
+        )));
+    };
+    let mut p = c.connect(None, None, false)?;
+    let reply = p.control(ControlMsg::TmuxPane { pane: tmux })?;
+    let ControlMsg::TmuxPaneIs {
+        session: Some(session),
+        pane: Some(pane),
+    } = reply
+    else {
+        if matches!(reply, ControlMsg::TmuxPaneIs { .. }) {
+            return Err(Fail::Code(con.fail(
+                exit_code::FAILURE,
+                "this tmux pane is not in a tmux session the session daemon adopted",
+            )));
+        }
+        return Err(unexpected(reply));
+    };
+    let env = SessionEnv {
+        socket,
+        session: session.0,
+        epoch: p.daemon_epoch(),
+    };
+    let _ = write!(
+        con.out,
+        "{}",
+        hermitty_sessiond::tmux::adopt::hook_env_lines(&env, pane)
+    );
+    Ok(exit_code::SUCCESS)
 }
 
 fn kill_server(

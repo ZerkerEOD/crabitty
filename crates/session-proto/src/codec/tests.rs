@@ -727,3 +727,19 @@ fn credits_follow_the_windows() {
     assert_eq!(c.outstanding(), 0);
     assert_eq!(c.room(b), 100);
 }
+
+#[test]
+fn a_tmux_pane_answer_names_both_or_neither() {
+    let l = Limits::default();
+    let ok = |session, pane| {
+        check::message(
+            &Message::Control(ControlMsg::TmuxPaneIs { session, pane }),
+            &l,
+        )
+        .is_ok()
+    };
+    assert!(ok(None, None));
+    assert!(ok(Some(SessionId(1)), Some(PaneId(2))));
+    assert!(!ok(Some(SessionId(1)), None));
+    assert!(!ok(None, Some(PaneId(2))));
+}

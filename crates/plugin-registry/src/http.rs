@@ -414,9 +414,14 @@ impl HttpsTransport {
         &self.options
     }
 
-    /// Checks a URL against the transport's scheme rules.
+    /// Checks a URL against the transport's scheme rules. A query is
+    /// allowed here (the relay inbox's request-targets carry one,
+    /// remote-sessions 15.3.1) and checked by [`split_query`]; the
+    /// returned [`Url`] is the URL without it. Registry fetches stay
+    /// query-free (`Transport::fetch`).
     pub fn check_url(&self, url: &str) -> Result<Url, TransportError> {
-        let u = Url::parse(url).map_err(|e| TransportError::new(ErrorKind::InvalidUrl, e.0))?;
+        let (base, _) = split_query(url)?;
+        let u = Url::parse(base).map_err(|e| TransportError::new(ErrorKind::InvalidUrl, e.0))?;
         match u.scheme() {
             Scheme::Https => Ok(u),
             Scheme::Http
@@ -446,7 +451,13 @@ impl HttpsTransport {
         }
         let method = http::Method::from_bytes(req.method.as_bytes())
             .map_err(|_| TransportError::new(ErrorKind::InvalidUrl, "bad method"))?;
-        let mut b = http::Request::builder().method(method).uri(url.to_string());
+        // The checked URL plus the checked query, unchanged: signatures
+        // cover the exact request-target.
+        let target = match split_query(&req.url)?.1 {
+            Some(q) => format!("{url}?{q}"),
+            None => url.to_string(),
+        };
+        let mut b = http::Request::builder().method(method).uri(target);
         for (k, v) in &req.headers {
             if forbidden_header(k) {
                 return Err(TransportError::new(
@@ -526,7 +537,9 @@ impl HttpsTransport {
         let mut hops = 0;
         loop {
             let from = self.check_url(&req.url)?;
-            seen.insert(from.to_string());
+            // The full URL, query included: `/a?x` redirecting to `/a` is
+            // not a loop. Redirect targets never carry a query (`resolve`).
+            seen.insert(req.url.clone());
             let resp = self.send(&req)?;
             let Some(location) = resp.redirect_location() else {
                 return Ok(resp);
@@ -572,6 +585,33 @@ impl HttpsTransport {
     }
 }
 
+/// Longest query accepted after `?`.
+pub const MAX_QUERY: usize = 1024;
+
+/// Splits `url` at its first `?` and checks the query: printable ASCII
+/// (no space, no control), no `#` (no fragment), no backslash, not empty
+/// and at most [`MAX_QUERY`] bytes. The part before it is left to
+/// [`Url::parse`], which refuses any `?`, `#` or backslash of its own.
+pub(crate) fn split_query(url: &str) -> Result<(&str, Option<&str>), TransportError> {
+    let Some((base, q)) = url.split_once('?') else {
+        return Ok((url, None));
+    };
+    let bad = |m: &str| Err(TransportError::new(ErrorKind::InvalidUrl, m.to_owned()));
+    if q.is_empty() {
+        return bad("empty query");
+    }
+    if q.len() > MAX_QUERY {
+        return bad("query too long");
+    }
+    if !q
+        .bytes()
+        .all(|b| b.is_ascii_graphic() && b != b'#' && b != b'\\')
+    {
+        return bad("query with a space, control, non-ASCII character, `#` or backslash");
+    }
+    Ok((base, Some(q)))
+}
+
 impl Transport for HttpsTransport {
     fn get(&self, url: &str, limit: usize) -> Result<Vec<u8>, String> {
         match self.fetch(url, limit, &Validators::default()) {
@@ -589,6 +629,8 @@ impl Transport for HttpsTransport {
         limit: usize,
         validators: &Validators,
     ) -> Result<Fetched, TransportError> {
+        // Registry URLs stay as narrow as `Url::parse`: no query.
+        Url::parse(url).map_err(|e| TransportError::new(ErrorKind::InvalidUrl, e.0))?;
         let mut req = HttpRequest::get(url);
         req.max_body = Some(limit as u64);
         if let Some(e) = &validators.etag {
@@ -665,6 +707,38 @@ mod tests {
         });
         assert!(lo.check_url("http://127.0.0.1:1/").is_ok());
         assert!(lo.check_url("http://example.org/").is_err());
+        // A checked query is allowed; the rest of the URL stays as strict.
+        assert!(
+            t.check_url("https://example.org/v1/inbox?after=3&wait=25")
+                .is_ok()
+        );
+        assert!(
+            lo.check_url("http://127.0.0.1:1/v1/inbox?through=9")
+                .is_ok()
+        );
+        for bad in [
+            "https://example.org/x?",
+            "https://example.org/x?a#b",
+            "https://example.org/x#b",
+            "https://example.org/x?a\\b",
+            "https://example.org/x?a b",
+            "https://example.org/x?a\u{7f}",
+            "https://example.org/x?\u{e9}",
+            "https://example.org/x?a\nb",
+            "https://u@example.org/x?a=1",
+            "https://example.org/../x?a=1",
+            "https://example.org\\x?a=1",
+        ] {
+            assert_eq!(
+                t.check_url(bad).unwrap_err().kind,
+                ErrorKind::InvalidUrl,
+                "{bad:?}"
+            );
+        }
+        let long = format!("https://example.org/x?{}", "a".repeat(MAX_QUERY + 1));
+        assert!(t.check_url(&long).is_err());
+        let max = format!("https://example.org/x?{}", "a".repeat(MAX_QUERY));
+        assert!(t.check_url(&max).is_ok());
         let mut r = HttpRequest::get("https://example.org/");
         r.headers
             .push(("Transfer-Encoding".into(), "chunked".into()));

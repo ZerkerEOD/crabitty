@@ -203,12 +203,21 @@ fn read_token(
         }
         None => {
             if con.interactive {
-                let _ = write!(con.err, "Enrolment token: ");
+                let _ = write!(con.err, "Enrolment token (not shown): ");
                 let _ = con.err.flush();
-                let mut line = String::new();
-                let mut r = std::io::BufReader::new((&mut *con.stdin).take(TOKEN_STDIN_MAX));
-                r.read_line(&mut line).map_err(|e| e.to_string())?;
-                buf = line.into_bytes();
+                // Typed on a terminal: no echo while it is read (the guard
+                // restores the terminal on every way out of this block).
+                #[cfg(unix)]
+                let stdin = std::io::stdin();
+                #[cfg(unix)]
+                let _hidden = {
+                    use std::os::fd::AsFd as _;
+                    super::hidden::NoEcho::on(stdin.as_fd())
+                };
+                let max = usize::try_from(TOKEN_STDIN_MAX).unwrap_or(usize::MAX);
+                let r = super::hidden::read_line(&mut *con.stdin, max);
+                let _ = writeln!(con.err);
+                buf = r?;
             } else {
                 (&mut *con.stdin)
                     .take(TOKEN_STDIN_MAX)
@@ -524,15 +533,6 @@ fn unwatch(c: &dyn Connector, con: &mut Console<'_>, host: &str) -> u8 {
         }
     }
     exit_code::SUCCESS
-}
-
-/// TEMPORARY SHIM for the integration owner: this file's skeleton was the
-/// last caller of `crate::not_implemented` (`main.rs`, not this package's
-/// file); this keeps it used until that function is removed or marked.
-/// Delete both together.
-#[allow(dead_code)]
-fn keep_not_implemented_used() -> ExitCode {
-    crate::not_implemented("relay commands")
 }
 
 #[cfg(test)]

@@ -64,6 +64,9 @@ struct Cell {
     source: Option<Arc<dyn StreamPane>>,
     input: Arc<dyn InputSink>,
     pid: Option<u32>,
+    /// A process id learnt after the start (an adopted tmux pane's
+    /// `pane_pid`); 0 while unknown.
+    live_pid: Option<Arc<AtomicU32>>,
     size: Mutex<WinSize>,
     output: AtomicBool,
     preview: AtomicBool,
@@ -137,6 +140,18 @@ impl PaneHandle {
     /// Wraps a started pane of `size` (its instance is new).
     #[must_use]
     pub fn new(id: PaneId, pane: Pane, size: WinSize) -> Self {
+        Self::build(id, pane, size, None)
+    }
+
+    /// As [`PaneHandle::new`], for a pane whose process id is learnt later
+    /// and may change (an adopted tmux pane, spec 11.1): [`PaneHandle::pid`]
+    /// reads `pid` (0: unknown).
+    #[must_use]
+    pub fn with_live_pid(id: PaneId, pane: Pane, size: WinSize, pid: Arc<AtomicU32>) -> Self {
+        Self::build(id, pane, size, Some(pid))
+    }
+
+    fn build(id: PaneId, pane: Pane, size: WinSize, live_pid: Option<Arc<AtomicU32>>) -> Self {
         let stream = pane.stream().cloned();
         let instance = next_instance();
         let source = CorePane::of(&pane, instance).map(|c| Arc::new(c) as Arc<dyn StreamPane>);
@@ -150,6 +165,7 @@ impl PaneHandle {
             source,
             input,
             pid,
+            live_pid,
             size: Mutex::new(size),
             output: AtomicBool::new(false),
             preview: AtomicBool::new(true),
@@ -176,7 +192,10 @@ impl PaneHandle {
     /// message panes).
     #[must_use]
     pub fn pid(&self) -> Option<u32> {
-        self.0.pid
+        match &self.0.live_pid {
+            Some(p) => Some(p.load(Ordering::Acquire)).filter(|&v| v > 1),
+            None => self.0.pid,
+        }
     }
 
     /// Called by the event pump whenever the pane produced output (the

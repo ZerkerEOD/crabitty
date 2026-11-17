@@ -30,7 +30,7 @@ fn golden_lines() {
         ),
         (
             c.list_panes(3).line,
-            "list-panes -s -t '$3' -F '#{pane_id} #{window_id} #{pane_active} #{pane_width} #{pane_height} #{pane_in_mode} #{alternate_on} #{cursor_x} #{cursor_y} #{history_size}'\n",
+            "list-panes -s -t '$3' -F '#{pane_id} #{window_id} #{pane_active} #{pane_width} #{pane_height} #{pane_in_mode} #{alternate_on} #{cursor_x} #{cursor_y} #{history_size} #{pane_pid}'\n",
         ),
         (
             c.capture_pane(7, -100, 23, false).unwrap().line,
@@ -111,6 +111,22 @@ fn capture_expects_exact_line_count() {
     assert_eq!(c.capture_pane(1, 5, 4, false), Err(CommandError::Range));
     assert_eq!(c.query_version().expect, Expect::Lines(1));
     assert_eq!(c.split_window(1, true).expect, Expect::Any);
+}
+
+#[test]
+fn a_fenced_capture_is_followed_by_its_fence() {
+    let mut fence = [0u8; 16];
+    fence[0] = 0x0f;
+    fence[15] = 0xa0;
+    let (c, f) = c34().capture_pane_fenced(7, -2, 23, false, fence).unwrap();
+    assert_eq!(c.line, "capture-pane -p -e -t '%7' -S -2 -E 23\n");
+    assert_eq!(c.expect, Expect::Fenced { lines: 26, fence });
+    assert_eq!(
+        f.line,
+        "display-message -p '0f0000000000000000000000000000a0'\n"
+    );
+    assert_eq!(f.expect, Expect::Lines(1));
+    assert!(c34().capture_pane_fenced(7, 5, 4, false, fence).is_err());
 }
 
 #[test]

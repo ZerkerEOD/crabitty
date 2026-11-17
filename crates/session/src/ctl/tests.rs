@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use hermitty_core::env::SessionEnv;
 use hermitty_core::launch::{SessionCommand, exit_code, parse_session_command};
 use hermitty_session_client::ClientError;
-use hermitty_session_proto::ids::SessionId;
+use hermitty_session_proto::ids::{PaneId, SessionId};
 use hermitty_session_proto::intent::{Launch, SizePolicy};
 use hermitty_session_proto::msg::{
     ControlMsg, ErrorAbout, ErrorCode, LogVerdict, SessionInfo, SessionTarget,
@@ -85,6 +85,10 @@ impl Port for FakePort {
     fn next_event(&mut self) -> Result<Option<String>, ClientError> {
         Ok(self.0.lock().unwrap().events.pop_front())
     }
+
+    fn daemon_epoch(&self) -> u64 {
+        99
+    }
 }
 
 impl Connector for Fake {
@@ -118,6 +122,8 @@ struct Term {
     answer: bool,
     stdin: Vec<u8>,
     inside: Option<SessionEnv>,
+    /// Runs `hook-env` with this `TMUX_PANE` instead of the command.
+    tmux_pane: Option<Option<u32>>,
 }
 
 struct Ran {
@@ -152,7 +158,10 @@ fn run_with(args: &[&str], fake: &Fake, term: Term) -> Ran {
         inside: term.inside,
         cwd: Some(PathBuf::from("/home/u/src")),
     };
-    let code = run::run(&cmd, fake, &mut con);
+    let code = match term.tmux_pane {
+        Some(tmux) => run::run_hook_env(fake, &mut con, tmux),
+        None => run::run(&cmd, fake, &mut con),
+    };
     Ran {
         code,
         out: String::from_utf8(out).unwrap(),
@@ -811,7 +820,7 @@ fn events_tail_subscribes_and_prints_each_event() {
 }
 
 #[test]
-fn client_commands_and_unimplemented_ones() {
+fn client_commands_are_not_control_commands() {
     for args in [&["attach"][..], &["new"], &["tmux", "attach"]] {
         assert_eq!(
             run(args, &Fake::default()).code,
@@ -819,9 +828,46 @@ fn client_commands_and_unimplemented_ones() {
             "{args:?}"
         );
     }
-    let r = run(&["hook-env"], &Fake::default());
+}
+
+#[test]
+fn hook_env_prints_the_daemon_pane_of_an_adopted_tmux_pane() {
+    let in_tmux = |pane| Term {
+        tmux_pane: Some(pane),
+        ..Term::default()
+    };
+    // Outside tmux: nothing is asked.
+    let f = Fake::default();
+    let r = run_with(&["hook-env"], &f, in_tmux(None));
     assert_eq!(r.code, exit_code::FAILURE);
-    assert!(r.err.contains("not implemented"));
+    assert!(r.err.contains("TMUX_PANE"), "{}", r.err);
+    assert!(f.connects().is_empty());
+    // An adopted pane: the assignments, quoted, with the daemon's epoch.
+    let f = Fake::default();
+    f.reply(ControlMsg::TmuxPaneIs {
+        session: Some(SessionId(4)),
+        pane: Some(PaneId(9)),
+    });
+    let r = run_with(&["hook-env"], &f, in_tmux(Some(17)));
+    assert_eq!(r.code, exit_code::SUCCESS, "{}", r.err);
+    assert_eq!(f.sent(), [ControlMsg::TmuxPane { pane: 17 }]);
+    assert_eq!(f.connects(), [(None, None, false)]);
+    let s = hermitty_core::env::session_variable();
+    let p = hermitty_core::env::pane_variable();
+    assert_eq!(
+        r.out,
+        format!("{s}='/run/user/1000/app/sessiond.sock,4,99'; export {s}\n{p}='9'; export {p}\n")
+    );
+    // A tmux pane no adopted session shows.
+    let f = Fake::default();
+    f.reply(ControlMsg::TmuxPaneIs {
+        session: None,
+        pane: None,
+    });
+    let r = run_with(&["hook-env"], &f, in_tmux(Some(3)));
+    assert_eq!(r.code, exit_code::FAILURE);
+    assert!(r.out.is_empty());
+    assert!(r.err.contains("not in a tmux session"), "{}", r.err);
 }
 
 #[test]

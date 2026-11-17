@@ -98,8 +98,11 @@ pub const REFRESH_CLIENT_SIZE: Fact = Fact {
 /// with SGR attributes when `-e` is given.
 pub const CAPTURE_LINE_COUNT: Fact = Fact {
     number: 8,
-    claim: "capture-pane -p -S S -E E returns exactly E-S+1 lines, history first",
-    relied_on: "engine::Engine::capture (Expect::Lines from tmux_cc::Commands::capture_pane)",
+    claim: "capture-pane -p -S S -E E returns exactly E-S+1 lines, history first; on a \
+            pane that is gone it fails with a short %error block; display-message -p with a \
+            literal hex word prints that word as one line",
+    relied_on: "engine::Engine::capture (Expect::Fenced from \
+                tmux_cc::Commands::capture_pane_fenced)",
 };
 
 /// F9: arguments in single quotes reach tmux's command parser as one

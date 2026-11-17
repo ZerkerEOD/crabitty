@@ -66,6 +66,10 @@ pub struct PaneInfo {
     pub history: u32,
     /// Cursor `(x, y)`, from `list-panes`.
     pub cursor: (u16, u16),
+    /// The pane's first process (`pane_pid`), from `list-panes`; `None`
+    /// when empty, not a number, or 0 or 1 (never a pane's own program:
+    /// an ancestry check against it would admit every process).
+    pub pid: Option<u32>,
 }
 
 /// What changed after a notification; the caller acts on it.
@@ -483,7 +487,7 @@ impl ServerModel {
     pub fn load_panes(&mut self, lines: &[Vec<u8>]) -> Result<(), ListError> {
         for l in lines.iter().take(MAX_ENTRIES) {
             let f: Vec<&[u8]> = l.split(|&b| b == b' ').collect();
-            if f.len() != 10 {
+            if f.len() != 11 {
                 return Err(ListError("pane line"));
             }
             let id = sigil_id(f[0], b'%').ok_or(ListError("pane id"))?;
@@ -496,6 +500,8 @@ impl ServerModel {
             let cx = side(f[7]).ok_or(ListError("cursor x"))?;
             let cy = side(f[8]).ok_or(ListError("cursor y"))?;
             let history = number(f[9]).ok_or(ListError("history"))?;
+            // Optional: a pane whose process is gone may print nothing.
+            let pid = number(f[10]).filter(|&p| p > 1);
             if !self.panes.contains_key(&id) && self.panes.len() >= MAX_ENTRIES {
                 continue;
             }
@@ -510,6 +516,7 @@ impl ServerModel {
             p.alternate = alternate;
             p.cursor = (cx, cy);
             p.history = history;
+            p.pid = pid;
             if active && let Some(w) = self.windows.get_mut(&window) {
                 w.active_pane = Some(id);
             }
@@ -536,6 +543,7 @@ fn new_pane(id: u32, window: Option<u32>, cols: u16, rows: u16) -> PaneInfo {
         alternate: false,
         history: 0,
         cursor: (0, 0),
+        pid: None,
     }
 }
 

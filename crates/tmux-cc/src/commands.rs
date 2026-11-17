@@ -30,9 +30,12 @@ pub const WINDOWS_FORMAT: &str = "#{session_id} #{window_id} #{window_index} #{w
 #{window_zoomed_flag} #{window_layout} #{window_name}";
 
 /// `list-panes` format: pane id, window id, active flag, width, height, in a
-/// mode, alternate screen on, cursor x, cursor y, history size.
+/// mode, alternate screen on, cursor x, cursor y, history size, and the
+/// process id of the pane's first process (`pane_pid`, tmux manual,
+/// FORMATS; may be empty).
 pub const PANES_FORMAT: &str = "#{pane_id} #{window_id} #{pane_active} #{pane_width} \
-#{pane_height} #{pane_in_mode} #{alternate_on} #{cursor_x} #{cursor_y} #{history_size}";
+#{pane_height} #{pane_in_mode} #{alternate_on} #{cursor_x} #{cursor_y} #{history_size} \
+#{pane_pid}";
 
 /// A tmux version as `#{version}` prints it (`3.2a`, `3.4`, `next-3.6`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -261,6 +264,34 @@ impl Commands {
             line: format!("capture-pane -p -e -t '%{pane}' -S {start} -E {end}{a}\n"),
             expect: Expect::Lines(n),
         })
+    }
+
+    /// [`Commands::capture_pane`] followed by its fence,
+    /// `display-message -p '<hex>'` (send both, in this order, at once):
+    /// the capture's reply is read with [`Expect::Fenced`], so a pane that
+    /// closed after it was listed fails this capture only. `fence` must be
+    /// random and fresh (no pane may know it).
+    pub fn capture_pane_fenced(
+        &self,
+        pane: u32,
+        start: i32,
+        end: i32,
+        alternate: bool,
+        fence: [u8; 16],
+    ) -> Result<(Command, Command), CommandError> {
+        let mut c = self.capture_pane(pane, start, end, alternate)?;
+        let Expect::Lines(lines) = c.expect else {
+            unreachable!("a capture has a fixed length")
+        };
+        c.expect = Expect::Fenced { lines, fence };
+        let f = Command {
+            line: format!(
+                "display-message -p '{}'\n",
+                crate::parser::fence_line(&fence)
+            ),
+            expect: Expect::Lines(1),
+        };
+        Ok((c, f))
     }
 
     /// `send-keys -t %P -H XX …`: input bytes as hex, split into lines of at

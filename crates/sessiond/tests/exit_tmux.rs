@@ -290,7 +290,7 @@ fn exit_tmux_adopts_a_split_and_zoomed_window() {
     });
     // And back through an intent.
     let tab = sink.last_doc().tabs[0].id;
-    a.intent(1, Intent::ToggleZoom { tab });
+    let _ = a.intent(1, Intent::ToggleZoom { tab });
     sink.wait("the unzoom", |e| {
         e.iter().any(|x| {
             matches!(
@@ -312,7 +312,7 @@ fn exit_tmux_intents_become_tmux_commands() {
     let (sink, a) = adopt(&s, "intents");
     let doc = sink.last_doc();
     let pane = doc.tabs[0].focused;
-    a.intent(
+    let _ = a.intent(
         1,
         Intent::Split {
             pane,
@@ -328,13 +328,13 @@ fn exit_tmux_intents_become_tmux_commands() {
     });
     assert_eq!(s.pane_sizes("intents").len(), 2);
     assert_sizes_match(&sink.last_doc(), &a, &s.pane_sizes("intents"));
-    a.intent(2, Intent::NewTab(Launch::default()));
+    let _ = a.intent(2, Intent::NewTab(Launch::default()));
     sink.wait("the new window", |e| {
         e.iter()
             .any(|x| matches!(x, AdoptEvent::Layout(d) if d.tabs.len() == 2))
     });
     let tab = sink.last_doc().tabs[1].id;
-    a.intent(
+    let _ = a.intent(
         3,
         Intent::RenameTab {
             tab,
@@ -351,7 +351,7 @@ fn exit_tmux_intents_become_tmux_commands() {
             .lines()
             .any(|l| l == "logs here")
     );
-    a.intent(
+    let _ = a.intent(
         4,
         Intent::CloseTab {
             tab,

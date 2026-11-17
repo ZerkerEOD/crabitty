@@ -140,6 +140,8 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0x5E, "VerifyLog", Cap::Control),
     (0x5F, "LogVerdict", Cap::Control),
     (0x60, "SetSizePolicy", Cap::Control),
+    (0x61, "TmuxPane", Cap::Control),
+    (0x62, "TmuxPaneIs", Cap::Control),
 ];
 
 /// Lane 1.

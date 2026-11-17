@@ -180,6 +180,8 @@ Caps: H = hello (4 KiB), L = large control (1 MiB), K = hook (1 MiB + 16 ×
 | 0x5E | `VerifyLog` | C | (empty) |
 | 0x5F | `LogVerdict` | C | `LogVerdict` |
 | 0x60 | `SetSizePolicy` | C | `target: SessionTarget`, `policy: SizePolicy` |
+| 0x61 | `TmuxPane` | C | `pane: u32` (the tmux pane number of `TMUX_PANE`) |
+| 0x62 | `TmuxPaneIs` | C | `session: Option<SessionId>`, `pane: Option<PaneId>` (both `None` or both set) |
 
 ### 4.2 Lanes 1 to 4
 

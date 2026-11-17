@@ -51,6 +51,9 @@ use crate::panes::{PaneFactory, PaneHandle, PaneTable, WakeQueue};
 use crate::sessions::{self, Session};
 use crate::sizing::{self, FocusReports};
 
+mod relay_glue;
+#[cfg(test)]
+pub(crate) use relay_glue::RELAY_WORKERS;
 mod services;
 
 pub use services::{DaemonPanes, channel_secret_service};
@@ -137,6 +140,8 @@ pub struct ActorConfig {
     pub info: DaemonInfo,
     /// `sessiond.resurrect` (spec 5.10).
     pub resurrect: hermitty_config::remote::Resurrect,
+    /// `[tmux]` (spec 11.1, 21): adoption of local tmux sessions.
+    pub tmux: crate::tmux::adopt::TmuxSettings,
 }
 
 /// One attached connection's input route (spec 3.3: the reader checks
@@ -353,6 +358,31 @@ pub(crate) struct Actor {
     killing: bool,
     /// The last tray-preview pass (spec 5.7).
     last_preview: Instant,
+    /// The relay requests' workers and refusals, the watchers'
+    /// diagnostic (15).
+    pub(crate) relay: relay_glue::RelayGlue,
+    /// Adopted tmux sessions (spec 11.1), with the tmux name asked for.
+    tmux: BTreeMap<SessionId, (crate::tmux::adopt::Adoption, String)>,
+    /// Adoptions that are not attached yet, with the connection to answer.
+    tmux_waiting: BTreeMap<SessionId, Option<ConnId>>,
+    /// Intents handed to an adoption: our id to the client's.
+    tmux_intents: HashMap<u64, (ConnId, hermitty_session_proto::ids::IntentId, SessionId)>,
+    next_tmux_intent: u64,
+}
+
+/// An adoption's events into the actor's queue; its panes wake the pump.
+struct TmuxSink {
+    h: ActorHandle,
+    wake: Arc<WakeQueue>,
+}
+
+impl crate::tmux::adopt::AdoptSink for TmuxSink {
+    fn event(&self, s: SessionId, e: crate::tmux::adopt::AdoptEvent) {
+        let _ = self.h.post(ActorMsg::Tmux(s, e));
+    }
+    fn waker(&self, p: PaneId) -> Arc<dyn hermitty_core::Waker> {
+        self.wake.waker(p)
+    }
 }
 
 // ------------------------------------------------------------- conversions
@@ -410,12 +440,18 @@ impl Actor {
             last_scrollback: Instant::now(),
             killing: false,
             last_preview: Instant::now(),
+            relay: relay_glue::RelayGlue::default(),
+            tmux: BTreeMap::new(),
+            tmux_waiting: BTreeMap::new(),
+            tmux_intents: HashMap::new(),
+            next_tmux_intent: 1,
         }
     }
 
     /// Runs until a `Shutdown` or idle exit; ends every pane on the way
     /// out (as `kill-server`).
     pub(crate) fn run(&mut self, rx: &Receiver<ActorMsg>) -> ShutdownReason {
+        self.adopt_configured();
         loop {
             let now = Instant::now();
             let wait = self.next_deadline(now).map_or(self.cfg.tick, |d| {
@@ -454,12 +490,13 @@ impl Actor {
             ActorMsg::ConnClosed(conn, why) => self.conn_closed(conn, &why),
             ActorMsg::Pane(p, ev) => self.pane_event(p, ev),
             ActorMsg::Events(m) => self.events_msg(m),
-            ActorMsg::Timer(_) | ActorMsg::Relay(_) => {
-                // RELAYD routes these (wave 3); the actor's own timers are
-                // deadlines it keeps itself.
+            ActorMsg::Relay(m) => self.relay_msg(m),
+            ActorMsg::Timer(_) => {
+                // The actor's own timers are deadlines it keeps itself.
             }
             ActorMsg::Plugin(m) => self.plugin_msg(m),
             ActorMsg::ConfigReloaded => self.config_reloaded(),
+            ActorMsg::Tmux(sid, e) => self.tmux_event(sid, e),
             ActorMsg::Hook(call, reply) => {
                 // A hook may decide for a program (spec 16.3): never from a
                 // peer whose ceiling is read-only (spec 7.3).
@@ -798,7 +835,11 @@ impl Actor {
                 let mut sessions: Vec<_> = self
                     .sessions
                     .values()
-                    .map(|s| s.info(self.connected_clients(s.id)))
+                    .map(|s| {
+                        let mut i = s.info(self.connected_clients(s.id));
+                        i.tmux = self.tmux.contains_key(&s.id);
+                        i
+                    })
                     .collect();
                 if dormant {
                     sessions.extend(self.dormant_infos());
@@ -944,26 +985,17 @@ impl Actor {
                 "a hook call is answered by the connection",
                 ErrorAbout::Request,
             ),
-            // Relay enrolment and watches (wave 3).
-            ControlMsg::IdentityRequest
+            // Relay enrolment and watches (15.2).
+            m @ (ControlMsg::IdentityRequest
             | ControlMsg::WatchRequest(_)
             | ControlMsg::WatchInstall { .. }
             | ControlMsg::Unwatch { .. }
             | ControlMsg::UnwatchHost { .. }
             | ControlMsg::RelayEnroll { .. }
-            | ControlMsg::RelayStatus => self.error(
-                conn,
-                ErrorCode::Unsupported,
-                "the relay agent is not in this build of the daemon",
-                ErrorAbout::Request,
-            ),
-            // tmux adoption (wave 3).
-            ControlMsg::TmuxAdopt { .. } => self.error(
-                conn,
-                ErrorCode::Unsupported,
-                "tmux adoption is not in this build of the daemon",
-                ErrorAbout::Request,
-            ),
+            | ControlMsg::RelayStatus) => self.relay_request(conn, m),
+            // tmux adoption (spec 11.1).
+            ControlMsg::TmuxAdopt { target } => self.tmux_adopt(Some(conn), target),
+            ControlMsg::TmuxPane { pane } => self.tmux_pane(conn, pane),
             // Stream-lane requests are WP-STREAM's; they never need the
             // actor.
             ControlMsg::Ack { .. }
@@ -1209,6 +1241,11 @@ impl Actor {
         let Some(s) = self.sessions.remove(&sid) else {
             return;
         };
+        // Ending an adopted session detaches from tmux; the tmux session
+        // goes on (spec 11.1).
+        if let Some((a, _)) = self.tmux.remove(&sid) {
+            a.detach();
+        }
         for p in s.layout.pane_ids() {
             self.drop_pane(wire_pane(p));
         }
@@ -1224,6 +1261,305 @@ impl Actor {
         self.focus.remove(&sid);
         self.resize_due.remove(&sid);
         self.publish_view();
+    }
+
+    // ------------------------------------------------------------ tmux (spec 11.1)
+
+    /// `[tmux] adopt` at start: the named sessions that exist, or all.
+    fn adopt_configured(&mut self) {
+        if self.cfg.tmux.adopt.is_empty() {
+            return;
+        }
+        let Ok(names) = self.cfg.tmux.list_sessions() else {
+            return;
+        };
+        for n in crate::tmux::adopt::adopt_targets(&self.cfg.tmux.adopt, &names) {
+            self.tmux_adopt(None, Some(n));
+        }
+    }
+
+    /// `TmuxAdopt`: starts an adoption; `Done` once it is attached (or an
+    /// error when it ends first).
+    fn tmux_adopt(&mut self, conn: Option<ConnId>, target: Option<String>) {
+        use crate::tmux::adopt::{AdoptOptions, Adoption};
+        if let Some(c) = conn
+            && !self.may_manage(c)
+        {
+            self.forbidden(c);
+            return;
+        }
+        let fail = |me: &Self, code: ErrorCode, m: &str| {
+            if let Some(c) = conn {
+                me.error(c, code, m, ErrorAbout::Request);
+            }
+        };
+        let Some(name) =
+            target.filter(|n| hermitty_config::remote::tmux_name_error(n).is_none() && n != "*")
+        else {
+            return fail(
+                self,
+                ErrorCode::Invalid,
+                "name the tmux session to adopt (-t NAME)",
+            );
+        };
+        if self.tmux.values().any(|(_, n)| *n == name) {
+            return fail(
+                self,
+                ErrorCode::Exists,
+                "that tmux session is already adopted",
+            );
+        }
+        if let Err(e) = self.cfg.limits.check_new_session(
+            self.sessions.len() + self.tmux_waiting.len(),
+            self.h.panes().len(),
+        ) {
+            return fail(self, ErrorCode::Limit, &e.to_string());
+        }
+        let io = match self.cfg.tmux.open() {
+            Ok(io) => io,
+            Err(m) => return fail(self, ErrorCode::Failed, &m),
+        };
+        let sid = SessionId(WindowId::next().0);
+        let sink = Arc::new(TmuxSink {
+            h: self.h.clone(),
+            wake: Arc::clone(&self.wake),
+        });
+        let size = sizing::DEFAULT_SIZE;
+        let o = AdoptOptions {
+            tmux_session: name.clone(),
+            session: sid,
+            pause_after_s: self.cfg.tmux.pause_after_s.max(1),
+            engine: self.factory.engine(None, (size.cols, size.rows)),
+            ring: RingConfig {
+                bytes: usize::try_from(self.cfg.limits.output_ring).unwrap_or(usize::MAX),
+            },
+            size: None,
+        };
+        match Adoption::start(o, io, sink) {
+            Ok(a) => {
+                self.tmux.insert(sid, (a, name));
+                self.tmux_waiting.insert(sid, conn);
+            }
+            Err(m) => fail(self, ErrorCode::Failed, &m),
+        }
+    }
+
+    /// An intent of an adopted session goes to tmux (spec 11.2); `true`
+    /// when `sid` is one.
+    pub(crate) fn tmux_intent(
+        &mut self,
+        conn: ConnId,
+        id: hermitty_session_proto::ids::IntentId,
+        sid: SessionId,
+        intent: &Intent,
+    ) -> bool {
+        let Some((a, _)) = self.tmux.get(&sid) else {
+            return false;
+        };
+        let n = self.next_tmux_intent;
+        self.next_tmux_intent += 1;
+        if a.intent(n, intent.clone()) {
+            self.tmux_intents.insert(n, (conn, id, sid));
+        } else {
+            self.send(
+                conn,
+                ControlMsg::IntentResult {
+                    id,
+                    outcome: hermitty_session_proto::intent::IntentOutcome::Failed(
+                        "tmux is busy; try again".into(),
+                    ),
+                },
+            );
+        }
+        true
+    }
+
+    /// `TmuxPane` (`hook-env`, spec 17.6): the daemon pane that shows tmux
+    /// pane `%pane`. Answered for any authenticated peer, read-only ones
+    /// included: it only maps a tmux pane number to ids every client
+    /// already sees in `ListSessions` and `Attached`, and changes nothing.
+    fn tmux_pane(&self, conn: ConnId, pane: u32) {
+        // `TMUX_PANE` names a pane of whichever tmux server the caller runs
+        // under, and another server numbers its panes the same way: the
+        // answer names a pane only when the caller runs inside it (its
+        // parent chain reaches that tmux pane's process, `pane_pid`, as
+        // hook verification checks, 16.3). Elsewhere (no `/proc`) it never
+        // names one.
+        let caller = self.h.port(conn).and_then(|i| i.peer.pid);
+        let found = self.tmux.iter().find_map(|(sid, (a, _))| {
+            let p = a.pane_of_tmux(pane)?;
+            // Only a pane the actor has taken in (its `PaneAdded` applied).
+            self.panes.contains_key(&p).then_some((*sid, p))
+        });
+        let found = found.filter(|(_, p)| {
+            let shell = self.h.panes().get(*p).and_then(|h| h.pid());
+            match (caller, shell) {
+                (Some(c), Some(s)) => {
+                    crate::plugins::verify::descends_from(&crate::plugins::verify::ProcFs, c, s)
+                }
+                _ => false,
+            }
+        });
+        self.send(
+            conn,
+            ControlMsg::TmuxPaneIs {
+                session: found.map(|f| f.0),
+                pane: found.map(|f| f.1),
+            },
+        );
+    }
+
+    fn tmux_event(&mut self, sid: SessionId, e: crate::tmux::adopt::AdoptEvent) {
+        use crate::tmux::adopt::AdoptEvent as E;
+        if !self.tmux.contains_key(&sid) {
+            return;
+        }
+        match e {
+            E::PaneAdded { pane, handle } => {
+                // tmux decides how many panes the session has; the daemon's
+                // limits (spec 4.3) still hold: past them the adoption ends.
+                let in_session = self
+                    .panes
+                    .values()
+                    .filter(|p| p.session == Some(sid))
+                    .count();
+                if let Err(e) = self
+                    .cfg
+                    .limits
+                    .check_new_panes(in_session, self.h.panes().len(), 1)
+                {
+                    handle.terminate();
+                    let reason = format!("the tmux session is too large to adopt: {e}");
+                    return self.tmux_event(sid, E::Ended { reason });
+                }
+                self.h.panes().insert(handle);
+                self.panes.insert(
+                    pane,
+                    PaneState {
+                        session: Some(sid),
+                        program: "tmux".into(),
+                        ..PaneState::default()
+                    },
+                );
+                self.pane_started(pane);
+                self.wake.kick(pane);
+            }
+            E::Layout(doc) => {
+                let Ok(mut layout) =
+                    SessionLayout::from_doc(&doc, &mut hermitty_core::session_layout::IdentityIds)
+                else {
+                    return;
+                };
+                layout.set_rules(self.cfg.limits.layout_rules(self.cfg.rules));
+                let new: Vec<PaneId> = layout
+                    .pane_ids()
+                    .into_iter()
+                    .map(wire_pane)
+                    .filter(|p| {
+                        self.sessions
+                            .get(&sid)
+                            .is_none_or(|s| !s.layout.pane_ids().contains(&core_pane(*p)))
+                    })
+                    .collect();
+                if let Some(s) = self.sessions.get_mut(&sid) {
+                    s.layout = layout;
+                    s.size.cols = doc.cols;
+                    s.size.rows = doc.rows;
+                } else {
+                    let tmux_name = self
+                        .tmux
+                        .get(&sid)
+                        .map(|(_, n)| n.clone())
+                        .unwrap_or_default();
+                    let name = crate::tmux::adopt::unique_session_name(&tmux_name, &|n| {
+                        self.sessions.values().any(|s| s.name == n)
+                    });
+                    self.recent += 1;
+                    let mut size = sizing::DEFAULT_SIZE;
+                    size.cols = doc.cols;
+                    size.rows = doc.rows;
+                    self.sessions.insert(
+                        sid,
+                        Session {
+                            id: sid,
+                            name,
+                            created_ms: now_ms(),
+                            last_attached_ms: None,
+                            recent: self.recent,
+                            layout,
+                            policy: self.cfg.policy,
+                            size,
+                            rev: 0,
+                            clients: BTreeSet::new(),
+                        },
+                    );
+                    self.idle_since = None;
+                    self.raise_session_created(sid, false);
+                }
+                self.after_change(sid, &new);
+            }
+            E::PaneGone { pane } => {
+                self.drop_pane(pane);
+                self.sync_session_streams(sid);
+            }
+            E::Hold { pane, text } => {
+                if let Some(st) = self.panes.get_mut(&pane) {
+                    st.hold = text;
+                }
+                self.send_pane_meta(pane);
+            }
+            E::IntentDone { id, outcome } => {
+                if let Some((conn, iid, _)) = self.tmux_intents.remove(&id) {
+                    self.send(conn, ControlMsg::IntentResult { id: iid, outcome });
+                }
+            }
+            E::Notice(_) => {}
+            E::Ready => {
+                if let Some(Some(c)) = self.tmux_waiting.remove(&sid) {
+                    self.send(c, ControlMsg::Done);
+                }
+            }
+            E::Ended { reason } => {
+                // Dropping the adoption detaches from tmux (if it is not
+                // over already).
+                self.tmux.remove(&sid);
+                if let Some(Some(c)) = self.tmux_waiting.remove(&sid) {
+                    self.error(c, ErrorCode::Failed, &reason, ErrorAbout::Request);
+                }
+                // Intents tmux will never answer now.
+                let open: Vec<u64> = self
+                    .tmux_intents
+                    .iter()
+                    .filter(|(_, (.., s))| *s == sid)
+                    .map(|(n, _)| *n)
+                    .collect();
+                for n in open {
+                    if let Some((conn, iid, _)) = self.tmux_intents.remove(&n) {
+                        self.send(
+                            conn,
+                            ControlMsg::IntentResult {
+                                id: iid,
+                                outcome: hermitty_session_proto::intent::IntentOutcome::Failed(
+                                    "the tmux session ended".into(),
+                                ),
+                            },
+                        );
+                    }
+                }
+                self.end_session(sid, ByeReason::SessionEnded);
+                // Panes added before the first layout belong to no session
+                // layout: end them too.
+                let orphans: Vec<PaneId> = self
+                    .panes
+                    .iter()
+                    .filter(|(_, st)| st.session == Some(sid))
+                    .map(|(p, _)| *p)
+                    .collect();
+                for p in orphans {
+                    self.drop_pane(p);
+                }
+            }
+        }
     }
 
     fn drop_pane(&mut self, p: PaneId) {
@@ -1402,6 +1738,7 @@ impl Actor {
         self.schedule_resize(sid);
         self.update_focus(sid);
         self.facts(sid);
+        self.relay_banner(conn, sid);
         let action = if resumed_slot.is_some() {
             AccessAction::Resume
         } else {
@@ -1764,6 +2101,13 @@ impl Actor {
             .filter_map(|c| self.clients.get(c))
             .collect();
         let new = sizing::compute(s.policy, slots, s.size);
+        // tmux decides an adopted session's sizes: ask it for the size
+        // the policy chose; the next layout carries what tmux did
+        // (spec 11.2).
+        if let Some((a, _)) = self.tmux.get(&sid) {
+            a.resize(new.cols, new.rows);
+            return;
+        }
         if new == s.size {
             return;
         }
@@ -1923,6 +2267,10 @@ impl Actor {
     }
 
     fn persist_layout(&self, sid: SessionId) {
+        // An adopted tmux session lives in tmux: never resurrected here.
+        if self.tmux.contains_key(&sid) {
+            return;
+        }
         let Some(p) = &self.ports.persist else { return };
         let Some(doc) = self.doc(sid) else { return };
         let launch: Vec<LaunchFacts> = self
@@ -2803,7 +3151,11 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         eprintln!("{}: config: {d}", hermitty_brand::SESSION_BINARY_NAME);
     }
     let key_store: Arc<dyn hermitty_crypto::KeyStore> = Arc::new(open_key_store(&o.dirs.state));
-    let cfg = actor_config(&startup.config, &o, random_epoch());
+    let mut cfg = actor_config(&startup.config, &o, random_epoch());
+    // The identity's key id from the relay state file (the `ServerHello`
+    // and the events' `host.id`): a file read, never the key store (a
+    // locked keyring would hold the start, 18.3).
+    cfg.info.key_id = crate::relay::cached_key_id(&o.dirs.state.join(crate::persist::SESSIOND_DIR));
     let late = Arc::new(std::sync::OnceLock::new());
     let (ports, services) = daemon_ports(
         &o.dirs,
@@ -2814,7 +3166,13 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         &PortOptions::default(),
     )?;
     let server = conn_server(&cfg, &startup.config, ports.plugins.clone());
-    let watcher = watch_config(sources, startup.config.clone(), ports.events.clone(), &late);
+    let watcher = watch_config(
+        sources,
+        startup.config.clone(),
+        ports.events.clone(),
+        ports.relay.clone(),
+        &late,
+    );
     let factory = Box::new(crate::panes::ConfigFactory::new(startup));
     let running = start(cfg, ports, factory, Some(listener), Arc::new(server))
         .map_err(|e| crate::DaemonError::Failed(e.to_string()))?;
@@ -2822,6 +3180,9 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
     #[cfg(unix)]
     let signals = stop_on_signals(running.handle.clone());
     let reason = running.wait();
+    // `bye` on a clean stop (15.4); a live upgrade keeps heartbeating
+    // from the new daemon.
+    services.stop_relay(reason != ShutdownReason::Upgrade);
     drop(watcher);
     #[cfg(unix)]
     if let Some(s) = signals {
@@ -2880,13 +3241,24 @@ pub struct Services {
     events: Option<Arc<crate::events::Events>>,
     files: Option<Arc<crate::persist::FilePersist>>,
     plugins: Option<Arc<crate::plugins::DaemonPlugins>>,
+    relay: Option<Arc<crate::relay::RelayService>>,
 }
 
 impl Services {
-    /// Stops the plugin host, the bus (pending deliveries stay journalled)
-    /// and the writers (pending layouts written), logging what the writers
-    /// could not do.
+    /// Stops the relay agent and watchers; `clean` sends `bye` (15.4).
+    /// Idempotent: only the first call acts.
+    pub fn stop_relay(&self, clean: bool) {
+        if let Some(r) = &self.relay {
+            r.stop(clean);
+        }
+    }
+
+    /// Stops the relay threads (without `bye` unless [`Self::stop_relay`]
+    /// ran first), the plugin host, the bus (pending deliveries stay
+    /// journalled) and the writers (pending layouts written), logging what
+    /// the writers could not do.
     pub fn shutdown(&self) {
+        self.stop_relay(false);
         if let Some(p) = &self.plugins {
             p.shutdown();
         }
@@ -2910,19 +3282,24 @@ const RELOAD_SYNC: Duration = Duration::from_secs(2);
 /// configuration files; on every valid change the bus reloads `[notify]`
 /// and `[notifications]` (rules with invalid entries keep the previous
 /// set; the problems are logged), then the actor re-checks the trigger
-/// taps ([`ActorMsg::ConfigReloaded`]). Runs on the watcher's thread, so
-/// the actor never waits for the bus. Other keys take effect for new
-/// daemons only. `None` (logged) when the files cannot be watched.
+/// taps ([`ActorMsg::ConfigReloaded`]). The relay agent takes `[relay]`
+/// (`RelayPort::reconfigure`). Runs on the watcher's thread, so the actor
+/// never waits for the bus. Other keys take effect for new daemons only.
+/// `None` (logged) when the files cannot be watched.
 pub fn watch_config(
     sources: hermitty_config::Sources,
     current: hermitty_config::Config,
     events: Option<Arc<crate::events::Events>>,
+    relay: Option<Arc<dyn RelayPort>>,
     late: &Arc<std::sync::OnceLock<ActorHandle>>,
 ) -> Option<hermitty_config::Watcher> {
     let name = hermitty_brand::SESSION_BINARY_NAME;
     let late = Arc::clone(late);
     let on_event = Box::new(move |ev: hermitty_config::ReloadEvent| match ev {
         hermitty_config::ReloadEvent::Applied { config, .. } => {
+            if let Some(r) = &relay {
+                r.reconfigure(&config.relay);
+            }
             if let Some(e) = &events {
                 let outcome = e.reload(&config.notify, &config.notifications);
                 for d in &outcome.diagnostics {
@@ -2970,6 +3347,12 @@ pub struct PortOptions {
     /// Compiles plugin components ahead of time (`None`: the plugin tool
     /// beside this executable, as in the daemon; tests compile in process).
     pub plugin_compiler: Option<Arc<dyn hermitty_plugin_host::seams::Compiler>>,
+    /// The plugin tool for plugins (compiler, service sandbox launcher;
+    /// `None`: the one beside this executable).
+    pub plugin_tool: Option<PathBuf>,
+    /// `~` of service plugins (`None`: `HOME`); with it brokered programs
+    /// get no agent socket and a runtime directory below it.
+    pub plugin_service_home: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for PortOptions {
@@ -2978,6 +3361,8 @@ impl std::fmt::Debug for PortOptions {
             .field("helper", &self.helper)
             .field("test_channels", &self.test_channels)
             .field("plugin_compiler", &self.plugin_compiler.is_some())
+            .field("plugin_tool", &self.plugin_tool)
+            .field("plugin_service_home", &self.plugin_service_home)
             .finish()
     }
 }
@@ -3010,8 +3395,13 @@ pub fn daemon_ports(
     }
     let files = Arc::new(files);
     let sessiond_dir = dirs.state.join(crate::persist::SESSIOND_DIR);
-    let host = crate::events::host_ref(&sessiond_dir, None, &cfg.info.host_label, &sc.host_tags)
-        .map_err(crate::DaemonError::Failed)?;
+    let host = crate::events::host_ref(
+        &sessiond_dir,
+        cfg.info.key_id,
+        &cfg.info.host_label,
+        &sc.host_tags,
+    )
+    .map_err(crate::DaemonError::Failed)?;
     let helper = o.helper.clone().or_else(|| {
         std::env::current_exe()
             .ok()
@@ -3026,6 +3416,8 @@ pub fn daemon_ports(
             }
         })
     };
+    let relay_dir = sessiond_dir.clone();
+    let relay_tool = helper.clone();
     let mut events_cfg =
         crate::events::EventsConfig::new(sessiond_dir, host.clone(), config, helper);
     if let Some(t) = o.test_channels {
@@ -3038,19 +3430,56 @@ pub fn daemon_ports(
             None
         }
     };
+    // The relay agent and watchers (15): never the key store or the
+    // network on this thread; a damaged state file leaves the relay off.
+    let relay = {
+        let mut ro = crate::relay::RelayOptions::new(
+            relay_dir,
+            key_store.clone(),
+            host.clone(),
+            config.relay.clone(),
+        );
+        ro.tool = relay_tool;
+        ro.bus = events.clone().map(|e| e as Arc<dyn Bus>);
+        ro.to_actor = {
+            let late = Arc::clone(late);
+            Arc::new(move |m| {
+                if let Some(h) = late.get() {
+                    h.post(ActorMsg::Relay(m));
+                }
+            })
+        };
+        match crate::relay::RelayService::start(ro) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                eprintln!("{name}: the relay agent did not start: {e}");
+                None
+            }
+        }
+    };
     let panes_view = Arc::new(DaemonPanes::new(&cfg.info.host_label));
     let plugins = Arc::new(crate::plugins::DaemonPlugins::new(
         crate::plugins::DaemonPluginsOptions {
-            factory: Arc::new({
-                let f = hermitty_plugin_host::platform::PlatformFactory::daemon(
+            factory: {
+                let mut f = hermitty_plugin_host::platform::PlatformFactory::daemon(
                     dirs.clone(),
                     &dirs.state,
                 );
-                match &o.plugin_compiler {
-                    Some(c) => f.with_compiler(c.clone()),
-                    None => f,
+                if let Some(c) = &o.plugin_compiler {
+                    f = f.with_compiler(c.clone());
                 }
-            }),
+                if let Some(t) = &o.plugin_tool {
+                    f = f.with_tool(t.clone());
+                }
+                match &o.plugin_service_home {
+                    Some(home) => Arc::new(crate::plugins::PrivateHomeFactory {
+                        inner: f,
+                        layout: hermitty_plugin_package::store::Layout::from_dirs(dirs.clone()),
+                        home: home.clone(),
+                    }),
+                    None => Arc::new(f),
+                }
+            },
             config: hermitty_core::plugins::PluginsConfig::of(config),
             panes: panes_view.clone(),
             commands: Arc::new(hermitty_core::events::CommandLog::new()),
@@ -3070,7 +3499,7 @@ pub fn daemon_ports(
         bus: events.clone().map(|e| e as Arc<dyn Bus>),
         persist: Some(files.clone() as Arc<dyn Persist>),
         plugins: Some(plugins.clone() as Arc<dyn PluginsPort>),
-        relay: None,
+        relay: relay.clone().map(|r| r as Arc<dyn RelayPort>),
         events: events.clone(),
         files: Some(files.clone()),
         dormant: scan.dormant,
@@ -3084,6 +3513,7 @@ pub fn daemon_ports(
             events,
             files: Some(files),
             plugins: Some(plugins),
+            relay,
         },
     ))
 }
@@ -3170,6 +3600,10 @@ pub fn actor_config(
         rules: LayoutRules::default(),
         on_exit: c.shell.on_exit,
         resurrect: c.sessiond.resurrect,
+        tmux: crate::tmux::adopt::TmuxSettings::from_config(
+            &c.tmux,
+            std::env::var_os("PATH").as_deref(),
+        ),
         socket: o.endpoint.path.clone(),
         info: DaemonInfo {
             epoch,
