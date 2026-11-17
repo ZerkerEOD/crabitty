@@ -1,0 +1,186 @@
+//! The `tool` backend (`docs/specs/remote-sessions.md` 18.3, item 1): the
+//! Secret Service reached through the plugin tool's `secret` subcommand,
+//! one process per operation, speaking [`crate::tool_wire`]. The daemon
+//! links no GIO; the tool does.
+//!
+//! - The request goes on the helper's standard input and the answer comes
+//!   on its standard output (at most a response header and 64 KiB); the
+//!   value never appears on a command line. Standard error is ignored.
+//! - Status `unavailable` (no session bus, no Secret Service, a locked
+//!   collection), a tool that cannot be started, and a tool that does not
+//!   answer within [`TIMEOUT`] are [`KeychainError::Unavailable`], so the
+//!   headless chain moves on; a malformed answer or status `failed` is
+//!   [`KeychainError::Failed`], which the chain does not pass over.
+//! - The format has no `purge`; [`ToolStore::purge`] answers
+//!   `Unavailable` (the chain then purges the other backends only).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use zeroize::Zeroizing;
+
+use crate::helper::{RunError, run};
+use crate::tool_wire::{
+    NAME_MAX, SecretRequest, SecretResponse, SecretStatus, VALUE_MAX, decode_response,
+    encode_request,
+};
+use crate::{Keychain, KeychainError, check};
+
+/// The subcommand of the plugin tool.
+pub const SUBCOMMAND: &str = "secret";
+/// Longest wait for one operation (the keyring's own unlock prompt waits
+/// up to two minutes; the helper answers `unavailable` for a locked
+/// collection, so this bounds a hung helper).
+pub const TIMEOUT: Duration = Duration::from_secs(135);
+/// Largest answer: magic, status, length and a value at the cap.
+const ANSWER_MAX: usize = 4 + 1 + 4 + VALUE_MAX;
+
+/// The Secret Service through `<tool> secret`.
+#[derive(Clone, Debug)]
+pub struct ToolStore {
+    tool: PathBuf,
+    timeout: Duration,
+}
+
+impl ToolStore {
+    /// Through the plugin tool at `tool`.
+    pub fn new(tool: &Path) -> Self {
+        Self {
+            tool: tool.to_path_buf(),
+            timeout: TIMEOUT,
+        }
+    }
+
+    /// With another deadline (tests).
+    #[must_use]
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    fn call(&self, req: &SecretRequest) -> Result<SecretResponse, KeychainError> {
+        let input = Zeroizing::new(encode_request(req));
+        let out = match run(
+            Command::new(&self.tool).arg(SUBCOMMAND),
+            &input,
+            ANSWER_MAX,
+            self.timeout,
+        ) {
+            Ok(o) => o,
+            Err(RunError::Spawn(e)) => {
+                return Err(KeychainError::Unavailable(format!(
+                    "the secret helper {} cannot be started ({e})",
+                    self.tool.display()
+                )));
+            }
+            Err(RunError::TimedOut) => {
+                return Err(KeychainError::Unavailable(
+                    "the secret helper did not answer in time".into(),
+                ));
+            }
+            Err(RunError::TooLarge) => {
+                return Err(KeychainError::Failed(
+                    "the secret helper's answer is too large".into(),
+                ));
+            }
+        };
+        let resp = decode_response(&out.stdout).map_err(|e| {
+            KeychainError::Failed(format!(
+                "the secret helper's answer is malformed ({e}; exit {})",
+                out.status
+            ))
+        })?;
+        match resp.status {
+            SecretStatus::Unavailable => Err(KeychainError::Unavailable(
+                if resp.value_or_message.is_empty() {
+                    "the Secret Service is not reachable or is locked".into()
+                } else {
+                    resp.value_or_message
+                },
+            )),
+            SecretStatus::Failed => {
+                Err(KeychainError::Failed(if resp.value_or_message.is_empty() {
+                    "the secret helper failed".into()
+                } else {
+                    resp.value_or_message
+                }))
+            }
+            _ => Ok(resp),
+        }
+    }
+
+    /// Whether the Secret Service is reachable and unlocked (`probe`).
+    pub fn probe(&self) -> Result<(), KeychainError> {
+        match self.call(&SecretRequest::Probe)?.status {
+            SecretStatus::Ok => Ok(()),
+            _ => Err(KeychainError::Failed(
+                "the secret helper answered a probe with an unexpected status".into(),
+            )),
+        }
+    }
+}
+
+fn names(service: &str, name: &str) -> Result<(), KeychainError> {
+    check(service, Some(name))?;
+    if service.len() > NAME_MAX || name.len() > NAME_MAX {
+        return Err(KeychainError::Invalid(format!(
+            "services and names are at most {NAME_MAX} bytes"
+        )));
+    }
+    Ok(())
+}
+
+impl Keychain for ToolStore {
+    fn get(&self, service: &str, name: &str) -> Result<Option<String>, KeychainError> {
+        names(service, name)?;
+        let r = self.call(&SecretRequest::Get {
+            service: service.into(),
+            name: name.into(),
+        })?;
+        match r.status {
+            SecretStatus::Ok => Ok(Some(r.value_or_message)),
+            _ => Ok(None),
+        }
+    }
+
+    fn set(&self, service: &str, name: &str, value: &str) -> Result<(), KeychainError> {
+        names(service, name)?;
+        if value.len() > VALUE_MAX {
+            return Err(KeychainError::Invalid(format!(
+                "values are at most {VALUE_MAX} bytes"
+            )));
+        }
+        let req = SecretRequest::Set {
+            service: service.into(),
+            name: name.into(),
+            value: value.into(),
+        };
+        let r = self.call(&req);
+        if let SecretRequest::Set { value, .. } = req {
+            drop(Zeroizing::new(value));
+        }
+        match r?.status {
+            SecretStatus::Ok => Ok(()),
+            _ => Err(KeychainError::Failed(
+                "the secret helper did not store the value".into(),
+            )),
+        }
+    }
+
+    fn delete(&self, service: &str, name: &str) -> Result<(), KeychainError> {
+        names(service, name)?;
+        self.call(&SecretRequest::Delete {
+            service: service.into(),
+            name: name.into(),
+        })
+        .map(|_| ())
+    }
+
+    fn purge(&self, service: &str) -> Result<usize, KeychainError> {
+        check(service, None)?;
+        Err(KeychainError::Unavailable(
+            "the secret helper has no purge operation".into(),
+        ))
+    }
+}
