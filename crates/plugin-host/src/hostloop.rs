@@ -57,6 +57,19 @@ pub const MAX_PENDING: usize = 64;
 pub const IDLE_BAND_DELAY: Duration = Duration::from_secs(5);
 /// How often the index, grants and development directories are checked.
 pub const STAMP_CHECK: Duration = Duration::from_secs(5);
+/// The same in the session daemon's headless host (remote-sessions spec 22:
+/// an idle daemon wakes at most once a second in total); a `+plugin
+/// install` reaches a running daemon within a minute.
+pub const HEADLESS_STAMP_CHECK: Duration = Duration::from_secs(60);
+
+/// The stamp check interval of a host in `mode`.
+fn stamp_check(mode: crate::bridge::HostMode) -> Duration {
+    if mode.is_headless() {
+        HEADLESS_STAMP_CHECK
+    } else {
+        STAMP_CHECK
+    }
+}
 /// How often idle plugins are looked for.
 pub const UNLOAD_CHECK: Duration = Duration::from_secs(60);
 /// A compile that takes longer than this shows "Starting <plugin>…" in
@@ -502,7 +515,7 @@ impl HostLoop {
             idle_band_at: None,
             ui_idle: false,
             next_unload_check: Instant::now() + UNLOAD_CHECK,
-            next_stamp_check: Instant::now() + STAMP_CHECK,
+            next_stamp_check: Instant::now() + stamp_check(cfg.env.mode),
             index_stamp: FileStamp::of(&cfg.env.layout.index_file()).unwrap_or_default(),
             grants_stamp: FileStamp::of(&grants_file(&cfg.env)).unwrap_or_default(),
             muxes: HashMap::new(),
@@ -1976,7 +1989,7 @@ impl HostLoop {
             self.poll_commands();
         }
         if now >= self.next_stamp_check {
-            self.next_stamp_check = now + STAMP_CHECK;
+            self.next_stamp_check = now + stamp_check(self.env.mode);
             self.check_stamps();
         }
         self.remote_tick(now);
@@ -2260,4 +2273,20 @@ fn dev_stamps(dir: &std::path::Path, m: &Manifest) -> (FileStamp, FileStamp) {
             .and_then(|p| FileStamp::of(&p).ok())
             .unwrap_or_default(),
     )
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    use super::*;
+
+    /// An idle daemon's host checks its stamps once a minute (spec 22's
+    /// wake-up budget); the GUI's keeps 5 s.
+    #[test]
+    fn the_daemons_host_checks_stamps_less_often() {
+        assert_eq!(stamp_check(crate::bridge::HostMode::Gui), STAMP_CHECK);
+        assert_eq!(
+            stamp_check(crate::bridge::HostMode::Headless),
+            HEADLESS_STAMP_CHECK
+        );
+    }
 }
