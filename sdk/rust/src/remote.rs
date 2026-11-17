@@ -145,6 +145,23 @@ pub mod notify {
         }
     }
 
+    impl DeliveryError {
+        /// A failure the core retries with backoff.
+        pub fn retry(message: impl Into<String>) -> Self {
+            Self {
+                retryable: true,
+                message: message.into(),
+            }
+        }
+        /// A failure that retrying cannot fix (bad options, rejected).
+        pub fn fatal(message: impl Into<String>) -> Self {
+            Self {
+                retryable: false,
+                message: message.into(),
+            }
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::Delivery;
@@ -164,23 +181,6 @@ pub mod notify {
             let s = format!("{d:?} {d:#?}");
             assert!(!s.contains("tk_SECRET_123"), "{s}");
             assert!(s.contains("phone") && s.contains("<redacted>"), "{s}");
-        }
-    }
-
-    impl DeliveryError {
-        /// A failure the core retries with backoff.
-        pub fn retry(message: impl Into<String>) -> Self {
-            Self {
-                retryable: true,
-                message: message.into(),
-            }
-        }
-        /// A failure that retrying cannot fix (bad options, rejected).
-        pub fn fatal(message: impl Into<String>) -> Self {
-            Self {
-                retryable: false,
-                message: message.into(),
-            }
         }
     }
 }
