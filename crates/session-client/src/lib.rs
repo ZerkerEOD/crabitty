@@ -345,7 +345,9 @@ impl Connection {
         };
         let need = Message::Control(c.clone()).required_feature();
         if need & !self.server.features != 0 {
-            return Err(ClientError::Unsupported("the daemon did not negotiate this feature"));
+            return Err(ClientError::Unsupported(
+                "the daemon did not negotiate this feature",
+            ));
         }
         self.wire.control(c);
         let deadline = Instant::now() + self.opts.timing.request;
@@ -360,10 +362,12 @@ impl Connection {
             }
             if let ControlMsg::Bye { reason } = m {
                 self.wire.kill();
-                return Err(ClientError::Transport(TransportError::Io(std::io::Error::new(
-                    std::io::ErrorKind::ConnectionAborted,
-                    format!("the daemon closed the connection ({reason:?})"),
-                ))));
+                return Err(ClientError::Transport(TransportError::Io(
+                    std::io::Error::new(
+                        std::io::ErrorKind::ConnectionAborted,
+                        format!("the daemon closed the connection ({reason:?})"),
+                    ),
+                )));
             }
             if expect(&m) {
                 return Ok(m);
@@ -382,7 +386,9 @@ impl Connection {
     /// unsubscribes.
     pub fn subscribe_events(&mut self, filter: Vec<String>) -> Result<(), ClientError> {
         if self.server.features & features::EVENTS == 0 {
-            return Err(ClientError::Unsupported("the daemon did not negotiate events"));
+            return Err(ClientError::Unsupported(
+                "the daemon did not negotiate events",
+            ));
         }
         let m = ControlMsg::EventsSubscribe { filter };
         hermitty_session_proto::check_message(
@@ -440,7 +446,9 @@ impl Connection {
         if params.view == hermitty_session_proto::msg::ViewMode::Independent
             && self.server.features & features::INDEPENDENT_VIEW == 0
         {
-            return Err(ClientError::Unsupported("the daemon did not negotiate independent view"));
+            return Err(ClientError::Unsupported(
+                "the daemon did not negotiate independent view",
+            ));
         }
         let m = match r.kind {
             AttachKind::Existing(target) => ControlMsg::Attach {

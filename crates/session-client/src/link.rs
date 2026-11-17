@@ -52,11 +52,19 @@ const ACK_BYTES: u64 = 64 << 10;
 #[derive(Debug)]
 enum Cmd {
     Intent(u64, Intent),
-    Area { cols: u16, rows: u16, cell_px: (u16, u16) },
+    Area {
+        cols: u16,
+        rows: u16,
+        cell_px: (u16, u16),
+    },
     Presence(Presence),
     Answer(ClientAnswer),
     View(ViewMode),
-    Open { chan: u32, plugin: String, name: String },
+    Open {
+        chan: u32,
+        plugin: String,
+        name: String,
+    },
     ChannelSend(u32, Vec<u8>),
     Input(PaneId, Vec<u8>),
     Detach,
@@ -133,7 +141,9 @@ pub struct InputSink {
 
 impl std::fmt::Debug for InputSink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("InputSink").field("pane", &self.pane).finish()
+        f.debug_struct("InputSink")
+            .field("pane", &self.pane)
+            .finish()
     }
 }
 
@@ -322,7 +332,9 @@ impl AttachedSession {
         std::thread::Builder::new()
             .name("session-client-link".into())
             .spawn(move || link.run(s.stray))
-            .map_err(|e| ClientError::Transport(hermitty_session_transport::TransportError::Io(e)))?;
+            .map_err(|e| {
+                ClientError::Transport(hermitty_session_transport::TransportError::Io(e))
+            })?;
         Ok(Self { shared, ids })
     }
 
@@ -517,7 +529,9 @@ impl Link {
         let mut d = now + Duration::from_secs(1);
         match (&self.phase, &self.wire) {
             (Phase::Live, Some(w)) => {
-                d = d.min(w.last_sent + t.ping_after).min(w.last_recv + t.lost_after);
+                d = d
+                    .min(w.last_sent + t.ping_after)
+                    .min(w.last_recv + t.lost_after);
                 for p in self.panes.values() {
                     if let Some(a) = p.ack_due {
                         d = d.min(a);
@@ -625,8 +639,10 @@ impl Link {
             w.close();
         }
         self.close_channels("the session link closed");
-        self.shared
-            .state(ConnectionState::Closed(text::sanitize(&why, text::MESSAGE_MAX)));
+        self.shared.state(ConnectionState::Closed(text::sanitize(
+            &why,
+            text::MESSAGE_MAX,
+        )));
     }
 
     fn close_channels(&mut self, why: &str) {
@@ -693,9 +709,10 @@ impl Link {
                 }
                 C::ClipboardWrite { pane, kind, data } => match self.core_pane(pane) {
                     // The window applies its OSC 52 policy (spec 5.8).
-                    Some(pane) => self
-                        .shared
-                        .update(SessionUpdate::ClipboardWrite { pane, kind, data }),
+                    Some(pane) => {
+                        self.shared
+                            .update(SessionUpdate::ClipboardWrite { pane, kind, data })
+                    }
                     None => self.stats(|s| s.unknown_dropped += 1),
                 },
                 C::ClipboardRead { id, pane, kind } => {
@@ -723,9 +740,7 @@ impl Link {
                     if self.guard.notify(now) {
                         delivery.title = text::sanitize(&delivery.title, 256);
                         delivery.body = text::sanitize(&delivery.body, 1024);
-                        delivery.plugin = delivery
-                            .plugin
-                            .map(|p| text::sanitize(&p, 255));
+                        delivery.plugin = delivery.plugin.map(|p| text::sanitize(&p, 255));
                         self.shared.update(SessionUpdate::Notify(delivery));
                     } else {
                         self.stats(|s| s.notify_dropped += 1);
@@ -899,7 +914,12 @@ impl Link {
         }
     }
 
-    fn error(&mut self, code: ErrorCode, message: &str, about: hermitty_session_proto::msg::ErrorAbout) {
+    fn error(
+        &mut self,
+        code: ErrorCode,
+        message: &str,
+        about: hermitty_session_proto::msg::ErrorAbout,
+    ) {
         use hermitty_session_proto::msg::ErrorAbout as A;
         let message = text::sanitize(message, text::MESSAGE_MAX);
         match (code, about) {
@@ -908,7 +928,10 @@ impl Link {
             }
             (_, A::Channel(c)) => {
                 if self.chans.remove(&c).is_some() {
-                    self.shared.stats().channels -= 1;
+                    {
+                        let mut st = self.shared.stats();
+                        st.channels = st.channels.saturating_sub(1);
+                    }
                     self.shared.update(SessionUpdate::ChannelClosed {
                         chan: ChannelId(c),
                         reason: message,
@@ -1051,7 +1074,9 @@ impl Link {
                         return;
                     }
                 }
-                let Some(st) = self.panes.get_mut(&pane) else { return };
+                let Some(st) = self.panes.get_mut(&pane) else {
+                    return;
+                };
                 st.applied = Some(seq + n);
                 st.ack_bytes += n;
                 if st.ack_bytes >= ACK_BYTES {
@@ -1067,7 +1092,8 @@ impl Link {
                         reason,
                     });
                 } else if let Some(core) = self.core_pane(pane) {
-                    self.shared.update(SessionUpdate::PaneGone { pane: core, reason });
+                    self.shared
+                        .update(SessionUpdate::PaneGone { pane: core, reason });
                 } else {
                     self.stats(|s| s.unknown_dropped += 1);
                 }
@@ -1081,7 +1107,9 @@ impl Link {
             pane,
         };
         let waker = self.shared.waker.clone();
-        let Some(st) = self.panes.get_mut(&pane) else { return };
+        let Some(st) = self.panes.get_mut(&pane) else {
+            return;
+        };
         let core = st.core;
         if let Some(m) = &mut st.mirror
             && let Some(handle) = mirror_glue::take_pane(m, input, waker)
@@ -1095,12 +1123,16 @@ impl Link {
         let screen = self.panes.values().any(|p| p.screen);
         if screen != self.screen_mode {
             self.screen_mode = screen;
-            self.shared.state(ConnectionState::Connected { screen_mode: screen });
+            self.shared.state(ConnectionState::Connected {
+                screen_mode: screen,
+            });
         }
     }
 
     fn ack(&mut self, pane: PaneId) {
-        let Some(st) = self.panes.get_mut(&pane) else { return };
+        let Some(st) = self.panes.get_mut(&pane) else {
+            return;
+        };
         let (Some(seq), instance) = (st.applied, st.instance) else {
             return;
         };
@@ -1217,7 +1249,10 @@ impl Link {
             },
             PluginMsg::ChannelRefused { chan, message } => {
                 if self.chans.remove(&chan).is_some() {
-                    self.shared.stats().channels -= 1;
+                    {
+                        let mut st = self.shared.stats();
+                        st.channels = st.channels.saturating_sub(1);
+                    }
                     self.shared.update(SessionUpdate::ChannelClosed {
                         chan: ChannelId(chan),
                         reason: text::sanitize(&message, text::MESSAGE_MAX),
@@ -1238,7 +1273,10 @@ impl Link {
             }
             PluginMsg::ChannelClose { chan, reason } => {
                 if self.chans.remove(&chan).is_some() {
-                    self.shared.stats().channels -= 1;
+                    {
+                        let mut st = self.shared.stats();
+                        st.channels = st.channels.saturating_sub(1);
+                    }
                     let reason = match reason {
                         ChannelCloseReason::Normal => "closed",
                         ChannelCloseReason::PluginGone => "the plugin stopped",
@@ -1378,9 +1416,16 @@ impl Link {
             Cmd::Open { chan, plugin, name } => {
                 if self.live() {
                     self.chans.insert(chan, false);
-                    self.send(Message::Plugin(PluginMsg::ChannelOpen { chan, plugin, name }));
+                    self.send(Message::Plugin(PluginMsg::ChannelOpen {
+                        chan,
+                        plugin,
+                        name,
+                    }));
                 } else {
-                    self.shared.stats().channels -= 1;
+                    {
+                        let mut st = self.shared.stats();
+                        st.channels = st.channels.saturating_sub(1);
+                    }
                     self.shared.update(SessionUpdate::ChannelClosed {
                         chan: ChannelId(chan),
                         reason: "not connected".into(),
@@ -1431,10 +1476,7 @@ impl Link {
                 let t = self.opts.timing.clone();
                 let Some(w) = &mut self.wire else { return };
                 if now.duration_since(w.last_recv) >= t.lost_after {
-                    self.lost(&format!(
-                        "no frames for {} s",
-                        t.lost_after.as_secs_f32()
-                    ));
+                    self.lost(&format!("no frames for {} s", t.lost_after.as_secs_f32()));
                     return;
                 }
                 if now.duration_since(w.last_sent) >= t.ping_after {
@@ -1569,7 +1611,9 @@ impl Link {
             Err(ClientError::Refused(m))
                 if matches!(
                     wire.refused,
-                    Some(RefuseReason::Version | RefuseReason::SavedState | RefuseReason::Forbidden)
+                    Some(
+                        RefuseReason::Version | RefuseReason::SavedState | RefuseReason::Forbidden
+                    )
                 ) =>
             {
                 self.close(format!("the daemon refused: {m}"));

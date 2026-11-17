@@ -16,8 +16,8 @@ use hermitty_session_proto::msg::{
     ControlMsg, ErrorAbout, ErrorCode, LimitSummary, RefuseReason, Role,
 };
 use hermitty_session_proto::{
-    DEFAULT_MAX_FRAME, Decoder, Encoder, Limits, MAX_MAX_FRAME, MIN_MAX_FRAME, Message,
-    ProtoError, features, text,
+    DEFAULT_MAX_FRAME, Decoder, Encoder, Limits, MAX_MAX_FRAME, MIN_MAX_FRAME, Message, ProtoError,
+    features, text,
 };
 use hermitty_session_transport::{PeerInfo, ShutdownHandle, Transport, TransportError};
 
@@ -242,13 +242,19 @@ impl Wire {
                 limits,
             }) => {
                 if version != hermitty_session_proto::PROTO_VERSION.0 {
-                    Err(ProtoError::Malformed("hello: a version the client did not offer"))
+                    Err(ProtoError::Malformed(
+                        "hello: a version the client did not offer",
+                    ))
                 } else if f & !offered != 0 {
-                    Err(ProtoError::Malformed("hello: features the client did not offer"))
+                    Err(ProtoError::Malformed(
+                        "hello: features the client did not offer",
+                    ))
                 } else if mf > max_frame {
                     Err(ProtoError::Malformed("hello: max_frame over the client's"))
                 } else if !SAVED_STATE_VERSIONS.contains(&saved_state_version) {
-                    Err(ProtoError::Malformed("hello: a saved-state version not offered"))
+                    Err(ProtoError::Malformed(
+                        "hello: a saved-state version not offered",
+                    ))
                 } else {
                     Ok(ServerInfo {
                         version,
@@ -362,13 +368,19 @@ fn refusal_text(reason: RefuseReason, versions: [u16; 2], message: &str) -> Stri
             "no common protocol version (the daemon speaks {} to {})",
             versions[0], versions[1]
         ),
-        RefuseReason::SavedState => "the daemon's saved-state version is newer: update the client".into(),
+        RefuseReason::SavedState => {
+            "the daemon's saved-state version is newer: update the client".into()
+        }
         RefuseReason::Limit => "a daemon limit was reached".into(),
         RefuseReason::ShuttingDown => "the daemon is shutting down".into(),
         RefuseReason::Forbidden => "not allowed on this transport".into(),
     };
     let m = text::sanitize(message, text::MESSAGE_MAX);
-    if m.is_empty() { why } else { format!("{why}: {m}") }
+    if m.is_empty() {
+        why
+    } else {
+        format!("{why}: {m}")
+    }
 }
 
 pub(crate) fn eof() -> std::io::Error {
@@ -431,9 +443,9 @@ fn write_loop(mut w: Box<dyn Write + Send>, rx: &Receiver<WOut>, sd: &ShutdownHa
     let mut closing = false;
     let mut frame = Vec::new();
     let apply = |o: WOut,
-                     enc: &mut Encoder,
-                     pending_cfg: &mut Option<(u32, bool)>,
-                     closing: &mut bool| match o {
+                 enc: &mut Encoder,
+                 pending_cfg: &mut Option<(u32, bool)>,
+                 closing: &mut bool| match o {
         // A message over a cap is a bug of this crate; it is dropped
         // rather than sent to a daemon that would close the connection.
         WOut::Msg(m) => {
@@ -461,7 +473,9 @@ fn write_loop(mut w: Box<dyn Write + Send>, rx: &Receiver<WOut>, sd: &ShutdownHa
             apply(o, &mut enc, &mut pending_cfg, &mut closing);
         }
         frame.clear();
-        if enc.next_frame(&mut frame).is_some() && w.write_all(&frame).and_then(|()| w.flush()).is_err() {
+        if enc.next_frame(&mut frame).is_some()
+            && w.write_all(&frame).and_then(|()| w.flush()).is_err()
+        {
             sd.shutdown();
             return;
         }
