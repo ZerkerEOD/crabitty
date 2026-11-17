@@ -1056,7 +1056,7 @@ mod tests {
                 .into_iter()
                 .map(|(_, u)| u)
                 .collect::<Vec<_>>(),
-            [link.clone()]
+            [link.as_str()]
         );
         for confirm in [LinkConfirm::Never, LinkConfirm::NonWeb, LinkConfirm::Always] {
             let OpenDecision::Ask(text) = decide(&link, &link, confirm) else {

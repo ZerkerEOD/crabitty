@@ -973,8 +973,42 @@ mod session {
                 },
             ],
         );
-        assert_eq!(f.host.log(), ["close 7"]);
+        assert_eq!(f.host.log(), ["close 7 PluginGone"]);
         assert_eq!(access.channel_messages_dropped(), 6);
+    }
+
+    /// The daemon's reason for closing a channel reaches the GUI plugin
+    /// (its `closed` handler), as `session_client`'s link words it.
+    #[test]
+    fn the_daemons_close_reason_reaches_the_plugin() {
+        let f = Fixture::new(Role::ReadWrite);
+        let link = Link::default();
+        let cases = [
+            ("the plugin stopped", true, "PluginGone"),
+            ("a channel limit was exceeded", true, "Limit"),
+            ("detached", true, "Detached"),
+            ("the connection was lost", true, "Detached"),
+            ("closed", true, "Normal"),
+            ("no such plugin", false, "Refused"),
+        ];
+        for (i, (reason, accept, want)) in cases.into_iter().enumerate() {
+            let chan = 20 + i as u64;
+            let link_chan = ChannelId(i as u32 + 1);
+            f.open_remote(chan, f.session());
+            f.w.plugin_session_wake(&link, Vec::new());
+            if accept {
+                f.w.plugin_session_wake(&link, vec![SessionUpdate::ChannelOpened(link_chan)]);
+            }
+            f.host.clear();
+            f.w.plugin_session_wake(
+                &link,
+                vec![SessionUpdate::ChannelClosed {
+                    chan: link_chan,
+                    reason: reason.into(),
+                }],
+            );
+            assert_eq!(f.host.log(), [format!("close {chan} {want}")], "{reason}");
+        }
     }
 
     #[test]
