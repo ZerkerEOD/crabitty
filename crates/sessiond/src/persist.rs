@@ -86,8 +86,8 @@ pub const SCAN_MAX: usize = 4096;
 /// Scrollback saves waiting for the writer; more are dropped (the next
 /// period saves again).
 const SNAP_QUEUE: usize = 64;
-/// Access-log records waiting for the writer; more are dropped and counted
-/// in the next checkpoint.
+/// Access-log records waiting for the writer; more are dropped and a `gap`
+/// record counts them.
 const ACCESS_QUEUE: usize = 1024;
 /// The access-log thread's tick (daily checkpoints, rotation, retention).
 const ACCESS_TICK: Duration = Duration::from_secs(600);
@@ -1264,7 +1264,7 @@ impl Errors {
 /// The daemon's [`Persist`]: layout files debounced on a writer thread,
 /// scrollback saves on the same thread, access-log records on their own
 /// thread. Neither thread wakes while there is nothing to write (the
-/// access log's ticks aside, every [`ACCESS_TICK`]). Dropping it writes
+/// access log's ticks aside, every 10 minutes). Dropping it writes
 /// what is pending and stops both threads (the clean-exit write of spec
 /// 5.10).
 pub struct FilePersist {
@@ -1414,8 +1414,8 @@ impl FilePersist {
     /// Queues a pane's saved state (every [`SCROLLBACK_INTERVAL`] and at
     /// clean exit, from the daemon's timer; encoding and compression happen
     /// on the writer thread). Ignored unless `persist_scrollback` is on;
-    /// dropped when [`SNAP_QUEUE`] saves are already waiting (the next
-    /// period saves again).
+    /// dropped when 64 saves are already waiting (the next period saves
+    /// again).
     pub fn save_scrollback(
         &self,
         s: SessionId,
@@ -1454,8 +1454,8 @@ impl FilePersist {
         self.errors.take()
     }
 
-    /// Stops both threads after writing everything pending and a closing
-    /// access-log checkpoint; idempotent (also run on drop).
+    /// Stops both threads after writing everything pending; idempotent
+    /// (also run on drop).
     pub fn shutdown(&self) {
         lock(&self.jobs).take();
         if let Some(h) = lock(&self.writer).take() {
