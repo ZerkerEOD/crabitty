@@ -4,7 +4,7 @@
 //! paths are relative, `/`-separated, without `.`, `..`, empty or hidden
 //! components.
 
-use crate::bindings::hermitty::plugin::storage as wit;
+use crate::generated::hermitty::plugin::storage as wit;
 use crate::error::{Result, r};
 
 /// A key's value.

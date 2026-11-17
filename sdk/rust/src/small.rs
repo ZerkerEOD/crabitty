@@ -5,7 +5,7 @@
 /// Capability: none. At most 100 lines per second; lines over 4 KiB are
 /// cut. Standard output and error also end up there.
 pub mod log {
-    use crate::bindings::hermitty::plugin::log as wit;
+    use crate::generated::hermitty::plugin::log as wit;
     pub use crate::types::LogLevel;
 
     /// Writes one line.
@@ -38,7 +38,7 @@ pub mod log {
 /// `files`). A handle is valid for this session and plugin only.
 /// Capability: `ui.file-dialog`.
 pub mod files {
-    use crate::bindings::hermitty::plugin::files as wit;
+    use crate::generated::hermitty::plugin::files as wit;
     use crate::error::{Result, r};
 
     /// Reads the whole file (at most 64 MiB).
@@ -55,7 +55,7 @@ pub mod files {
 /// `secrets`). Capability: `secrets`. Names 1 to 128 bytes, values at most
 /// 8 KiB. Never keep secrets in [`crate::storage`].
 pub mod secrets {
-    use crate::bindings::hermitty::plugin::secrets as wit;
+    use crate::generated::hermitty::plugin::secrets as wit;
     use crate::error::{Result, r};
 
     /// A secret, if it exists.
@@ -76,7 +76,7 @@ pub mod secrets {
 /// manifest declares `net:<pattern>` and the user granted it. Components
 /// never get sockets.
 pub mod net {
-    use crate::bindings::hermitty::plugin::net as wit;
+    use crate::generated::hermitty::plugin::net as wit;
     use crate::error::{Result, r};
     use crate::types::KeyValue;
 
@@ -141,7 +141,7 @@ pub mod net {
 
 /// The clipboard (WIT interface `clipboard`).
 pub mod clipboard {
-    use crate::bindings::hermitty::plugin::clipboard as wit;
+    use crate::generated::hermitty::plugin::clipboard as wit;
     use crate::error::{Result, r};
 
     /// Puts text on the clipboard (at most 1 MiB).
@@ -160,7 +160,7 @@ pub mod clipboard {
 /// [`crate::Plugin::on_timer`]. Plugins never start threads. Capability:
 /// none; at most 16 timers, at least 100 ms.
 pub mod timers {
-    use crate::bindings::hermitty::plugin::timers as wit;
+    use crate::generated::hermitty::plugin::timers as wit;
     use crate::error::{Result, r};
 
     /// A one-shot timer.
@@ -179,7 +179,7 @@ pub mod timers {
 
 /// Dynamic palette entries (WIT interface `palette`). Capability: none.
 pub mod palette {
-    use crate::bindings::hermitty::plugin::palette as wit;
+    use crate::generated::hermitty::plugin::palette as wit;
     use crate::error::{Result, r};
 
     pub use wit::Entry;

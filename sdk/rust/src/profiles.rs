@@ -2,7 +2,7 @@
 //! the new-tab menu and the palette as `<plugin name>: <name>`, addressed
 //! `<plugin-id>/<name>`.
 
-use crate::bindings::hermitty::plugin::profiles as wit;
+use crate::generated::hermitty::plugin::profiles as wit;
 use crate::error::{Result, r};
 
 pub use wit::Profile;

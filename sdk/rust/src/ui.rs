@@ -15,7 +15,7 @@
 //!     .show()?;
 //! ```
 
-use crate::bindings::hermitty::plugin::ui as wit;
+use crate::generated::hermitty::plugin::ui as wit;
 use crate::error::{Result, r};
 use crate::types::WindowId;
 

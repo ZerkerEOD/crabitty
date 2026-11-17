@@ -2,7 +2,7 @@
 //! `terminal`, spec 6.4). Everything from a pane (titles, directories,
 //! text) is program-supplied and untrusted.
 
-use crate::bindings::hermitty::plugin::terminal as wit;
+use crate::generated::hermitty::plugin::terminal as wit;
 use crate::error::{Result, r};
 use crate::types::{PaneId, WindowId};
 
