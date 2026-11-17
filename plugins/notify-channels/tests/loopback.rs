@@ -453,8 +453,7 @@ fn discord_executes_the_webhook_in_a_code_block() {
 
 // ---------------------------------------------------------------- Slack
 
-const SLACK_HOOK: &str =
-    "https://hooks.slack.com/services/T00000000/B00000000/placeholder";
+const SLACK_HOOK: &str = "https://hooks.slack.com/services/T00000000/B00000000/placeholder";
 
 /// Slack incoming webhooks: POST the JSON `text`; `ok`, or 4xx with a code.
 fn slack_fake() -> Fake {
