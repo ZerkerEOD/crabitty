@@ -324,12 +324,14 @@ fn a_plugin_reads_subscribes_writes_and_records_a_session_pane() {
     gui.until("attached", |g| g.window.session_size().is_some());
     eventually("a pane", || !td.scripts().started().is_empty());
     let first = td.scripts().started()[0];
-    // Plugins list the session and its pane.
+    // Plugins list the session with the daemon's pane (not the window's
+    // first placeholder, which the layout replaces).
     gui.until("plugins see the session", |g| {
+        let focused = g.window.focused_pane();
         g.panes()
             .sessions()
             .first()
-            .is_some_and(|s| s.name == "plugged" && !s.panes.is_empty())
+            .is_some_and(|s| s.name == "plugged" && s.panes.contains(&focused))
     });
     let pane = gui.window.focused_pane();
     assert!(gui.panes().is_session_pane(pane));
@@ -408,11 +410,16 @@ fn a_read_only_attachment_refuses_plugin_input() {
     eventually("a pane", || !td.scripts().started().is_empty());
     let first = td.scripts().started()[0];
     let mut gui = Gui::open(&td, "watched", Role::ReadOnly);
-    gui.until("attached read-only", |g| {
-        g.window.session_size().is_some() && g.window.plugin_session().is_some_and(|s| s.read_only)
+    gui.until("attached read-only, the daemon's pane listed", |g| {
+        let focused = g.window.focused_pane();
+        g.window.plugin_session().is_some_and(|s| s.read_only)
+            && g.panes()
+                .sessions()
+                .first()
+                .is_some_and(|s| s.panes.contains(&focused))
     });
     let pane = gui.window.focused_pane();
-    gui.until("the pane is published", |g| g.panes().is_session_pane(pane));
+    assert!(gui.panes().is_session_pane(pane));
     // The host learns before it asks the core (`pty.write` answers
     // `denied` to the plugin), and the window refuses what gets through.
     assert!(!gui.panes().writable(pane));
