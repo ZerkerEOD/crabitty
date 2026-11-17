@@ -1,0 +1,114 @@
+# Notifications
+
+Each daemon watches its own panes and raises **events** (a command finished, a bell, a program's
+notification, a pane exited, activity or silence, a host became unreachable, …). **Rules** decide
+which events go to which **channels**: your desktop, a log, or a service such as ntfy, Slack or
+e-mail. Rules and channels live in the configuration of the host whose daemon raises the event.
+
+Without any `[notify]` configuration the built-in rules send finished long commands, bells,
+program notifications and exits of parked panes to the desktop, as before.
+
+## Rules
+
+```toml
+[notify]
+long_command = "10s"          # a command counts as long after this
+default_rules = true
+
+[[notify.rule]]
+name = "failed deploys"
+events = ["command.finished"]
+when.all = [{ exit_code_ne = 0 }, { session_name = "deploy*" }]
+when.none = [{ time_window = { from = "22:00", to = "07:00" } }]
+channels = ["phone"]
+cooldown = "5m"
+include_command = false        # the command text is sent only when true
+stop = false                   # true: later rules do not see this event
+```
+
+`events` takes patterns such as `command.*`, `host.unreachable` or `plugin:<id>/*`. Conditions
+(in `when.any`, `when.all`, `when.none`, at most 32 in all):
+
+| Condition | Value |
+|---|---|
+| `session_focused`, `pane_visible`, `client_attached`, `app_running`, `parked` | true or false |
+| `idle_minutes_gte` | minutes |
+| `host_tag`, `host_label`, `session_name`, `origin` | glob |
+| `time_window` | `{ from = "HH:MM", to = "HH:MM", days = ["mon", …], tz = "local" or "UTC" }` |
+| `exit_code_eq`, `exit_code_ne`, `exit_code_in` | number(s) |
+| `duration_gte` | duration |
+| `data` | `{ key = "…", equals = "…" }` |
+
+Triggers raise `output.matched` when a completed output line matches:
+
+```toml
+[[notify.trigger]]
+name = "deploy-done"
+regex = 'Deployment (succeeded|failed)'
+panes = { session_name = "deploy*" }
+cooldown = "1m"
+```
+
+Watch events live with `hermitty events tail` (`--json`, `--type PATTERN`, `-H HOST`).
+
+## Channels
+
+```toml
+[[notify.channel]]
+name = "phone"
+kind = "ntfy"
+options = { topic = "my-alerts", server = "https://ntfy.example.org" }
+secret = "ntfy-token"          # the name of a stored secret, never the secret itself
+rate_limit = "30/h"
+burst = 10
+template = "short"             # short | full | json
+allow_private = false
+```
+
+| Kind | Options (`*` required) | Secret |
+|---|---|---|
+| `desktop` | — (built in) | — |
+| `log` | — (built in: the daemon's event log) | — |
+| `ntfy` | `topic`*, `server`, `priority` | access token, optional |
+| `gotify` | `server`*, `priority` | application token |
+| `pushover` | `user`*, `priority`, `device` | application token |
+| `matrix` | `homeserver`*, `room`* | access token |
+| `discord` | — | the webhook URL |
+| `slack` | — | the webhook URL |
+| `telegram` | `chat_id`* | bot token |
+| `webhook` | `url`* | signing secret |
+| `email` | `host`*, `port`, `tls` (`starttls` or `implicit`), `from`*, `to`*, `username`, `helo` | password |
+
+The service kinds come from the bundled notification plugins. Their request formats were written
+from each service's documentation and have not been tried against the real services yet; the
+e-mail channel has not been tried against a real SMTP server and is not available on Windows.
+
+Test a channel without rules: `hermitty notify test phone`.
+
+## Secrets
+
+Store a channel's secret on the host whose daemon delivers, from standard input (never as an
+argument, and never typed on the terminal):
+
+```sh
+pass show ntfy | hermitty notify secret set ntfy-token
+hermitty notify secret delete ntfy-token
+```
+
+They go to the keyring (Secret Service) when one is available and unlocked, else
+`systemd-creds`, else 0600 files under `<state>/secrets/` (Windows: Credential Manager). A
+keyring that runs but is locked gives the daemon no secrets until it is unlocked.
+
+## Endpoints and private addresses
+
+A channel's plugin may connect, for that one delivery, to exactly the endpoint you configured
+for the channel (scheme, host and port). Addresses on your LAN, loopback or plain `http` are
+refused unless the channel has `allow_private = true`; set it for self-hosted ntfy, Gotify, a
+local webhook or a LAN mail server. Errors in logs never contain URL paths, queries or secrets.
+
+## Desktop notifications
+
+The `desktop` channel shows the notification in an attached GUI (or in every in-terminal client
+with `client.desktop_notifications = true`); when no client takes it, the daemon shows it
+through the desktop's notification service itself, under the `[notifications]` policy and rate
+limits. A notification older than 60 s is dropped.
