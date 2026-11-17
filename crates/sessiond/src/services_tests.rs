@@ -6,16 +6,12 @@
 
 use std::time::Duration;
 
+use hermitty_session_proto::features;
 use hermitty_session_proto::ids::{PaneId, SessionId};
 use hermitty_session_proto::intent::Launch;
-use hermitty_session_proto::msg::{
-    ClientKind, ControlMsg, ErrorCode, Role, SessionTarget,
-};
-use hermitty_session_proto::features;
+use hermitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, Role, SessionTarget};
 
-use crate::testing::{
-    TestConn, TestDaemon, TestOptions, attach_params, eventually, private_root,
-};
+use crate::testing::{TestConn, TestDaemon, TestOptions, attach_params, eventually, private_root};
 
 const ALL_TO_TEST: &str = r#"
 [notify]
@@ -81,9 +77,10 @@ fn daemon_events_reach_channels_and_tail_subscribers() {
     let c = td.connect();
     let (_, p) = session(&c, "work");
     // `session.created` (raised by the actor) to the subscriber.
-    let ControlMsg::EventNotice { json } = tail.expect("a notice", |m| {
-        matches!(m, ControlMsg::EventNotice { json } if json.contains("session.created"))
-    }) else {
+    let ControlMsg::EventNotice { json } = tail.expect(
+        "a notice",
+        |m| matches!(m, ControlMsg::EventNotice { json } if json.contains("session.created")),
+    ) else {
         unreachable!()
     };
     assert!(json.contains("\"work\""), "{json}");
@@ -94,17 +91,27 @@ fn daemon_events_reach_channels_and_tail_subscribers() {
         l.iter().any(|x| x.contains("session.created")) && l.iter().any(|x| x.contains("\"bell\""))
     });
     // The subscriber's filter keeps the bell out.
-    assert!(tail.drain(Duration::from_millis(200)).iter().all(|e| !matches!(
-        e,
-        crate::testing::TestEvent::Msg(hermitty_session_proto::Message::Control(
-            ControlMsg::EventNotice { json }
-        )) if json.contains("\"bell\"")
-    )));
+    assert!(
+        tail.drain(Duration::from_millis(200))
+            .iter()
+            .all(|e| !matches!(
+                e,
+                crate::testing::TestEvent::Msg(hermitty_session_proto::Message::Control(
+                    ControlMsg::EventNotice { json }
+                )) if json.contains("\"bell\"")
+            ))
+    );
     // A read-only peer may not tail every session's events.
     let ro = td.connect_as(ClientKind::Ctl, features::OFFERED, Role::ReadOnly);
     ro.send(ControlMsg::EventsSubscribe { filter: vec![] });
     ro.expect("Forbidden", |m| {
-        matches!(m, ControlMsg::Error { code: ErrorCode::Forbidden, .. })
+        matches!(
+            m,
+            ControlMsg::Error {
+                code: ErrorCode::Forbidden,
+                ..
+            }
+        )
     });
 }
 
@@ -142,12 +149,19 @@ fn notify_test_verify_log_and_secrets_are_answered() {
         channel: "nope".into(),
     });
     c.expect("Failed", |m| {
-        matches!(m, ControlMsg::Error { code: ErrorCode::Failed, .. })
+        matches!(
+            m,
+            ControlMsg::Error {
+                code: ErrorCode::Failed,
+                ..
+            }
+        )
     });
     // The access log of what happened so far verifies.
     let _ = session(&c, "audited");
     c.send(ControlMsg::VerifyLog);
-    let ControlMsg::LogVerdict(v) = c.expect("LogVerdict", |m| matches!(m, ControlMsg::LogVerdict(_)))
+    let ControlMsg::LogVerdict(v) =
+        c.expect("LogVerdict", |m| matches!(m, ControlMsg::LogVerdict(_)))
     else {
         unreachable!()
     };
@@ -181,7 +195,13 @@ fn notify_test_verify_log_and_secrets_are_answered() {
         value: vec![1],
     });
     c.expect("Invalid", |m| {
-        matches!(m, ControlMsg::Error { code: ErrorCode::Invalid, .. })
+        matches!(
+            m,
+            ControlMsg::Error {
+                code: ErrorCode::Invalid,
+                ..
+            }
+        )
     });
     // A read-only peer may not write secrets.
     let ro = td.connect_as(ClientKind::Ctl, features::OFFERED, Role::ReadOnly);
@@ -190,7 +210,13 @@ fn notify_test_verify_log_and_secrets_are_answered() {
         value: vec![1],
     });
     ro.expect("Forbidden", |m| {
-        matches!(m, ControlMsg::Error { code: ErrorCode::Forbidden, .. })
+        matches!(
+            m,
+            ControlMsg::Error {
+                code: ErrorCode::Forbidden,
+                ..
+            }
+        )
     });
     // Wave 3 and 4 requests are a clean error.
     for m in [
@@ -200,7 +226,13 @@ fn notify_test_verify_log_and_secrets_are_answered() {
     ] {
         c.send(m);
         c.expect("Unsupported", |m| {
-            matches!(m, ControlMsg::Error { code: ErrorCode::Unsupported, .. })
+            matches!(
+                m,
+                ControlMsg::Error {
+                    code: ErrorCode::Unsupported,
+                    ..
+                }
+            )
         });
     }
 }
@@ -236,13 +268,15 @@ fn a_session_is_dormant_after_a_restart_and_resurrects_with_its_scrollback() {
     let td = TestDaemon::start_with(opts.clone()).unwrap();
     let c = td.connect();
     c.send(ControlMsg::ListSessions { dormant: true });
-    let ControlMsg::SessionList { sessions } =
-        c.expect("SessionList", |m| matches!(m, ControlMsg::SessionList { .. }))
-    else {
+    let ControlMsg::SessionList { sessions } = c.expect("SessionList", |m| {
+        matches!(m, ControlMsg::SessionList { .. })
+    }) else {
         unreachable!()
     };
     assert!(
-        sessions.iter().any(|s| s.id == sid && s.dormant && s.name == "keep"),
+        sessions
+            .iter()
+            .any(|s| s.id == sid && s.dormant && s.name == "keep"),
         "{sessions:?}"
     );
     // `resurrect = "ask"`: an attach does not revive it, `resurrect` does.
@@ -251,13 +285,20 @@ fn a_session_is_dormant_after_a_restart_and_resurrects_with_its_scrollback() {
         params: attach_params(80, 24),
     });
     c.expect("NotFound", |m| {
-        matches!(m, ControlMsg::Error { code: ErrorCode::NotFound, .. })
+        matches!(
+            m,
+            ControlMsg::Error {
+                code: ErrorCode::NotFound,
+                ..
+            }
+        )
     });
     c.send(ControlMsg::Resurrect {
         target: SessionTarget::Name("keep".into()),
     });
-    let ControlMsg::Created { session: revived, .. } =
-        c.expect("Created", |m| matches!(m, ControlMsg::Created { .. }))
+    let ControlMsg::Created {
+        session: revived, ..
+    } = c.expect("Created", |m| matches!(m, ControlMsg::Created { .. }))
     else {
         unreachable!()
     };
@@ -272,8 +313,14 @@ fn a_session_is_dormant_after_a_restart_and_resurrects_with_its_scrollback() {
             .filter_map(|r| Some(t.grid().active_row(r)?.text()))
             .collect()
     };
-    assert!(text.iter().any(|l| l.contains("remember this line")), "{text:?}");
-    assert!(text.iter().any(|l| l.contains("restored scrollback")), "{text:?}");
+    assert!(
+        text.iter().any(|l| l.contains("remember this line")),
+        "{text:?}"
+    );
+    assert!(
+        text.iter().any(|l| l.contains("restored scrollback")),
+        "{text:?}"
+    );
     // New ids never reuse a dormant one.
     let (other, q) = session(&c, "new");
     assert!(other.0 > sid.0 && q.0 > p.0);
@@ -304,9 +351,9 @@ fn a_killed_session_leaves_no_dormant_copy() {
     let td = TestDaemon::start_with(opts).unwrap();
     let c = td.connect();
     c.send(ControlMsg::ListSessions { dormant: true });
-    let ControlMsg::SessionList { sessions } =
-        c.expect("SessionList", |m| matches!(m, ControlMsg::SessionList { .. }))
-    else {
+    let ControlMsg::SessionList { sessions } = c.expect("SessionList", |m| {
+        matches!(m, ControlMsg::SessionList { .. })
+    }) else {
         unreachable!()
     };
     assert!(sessions.is_empty(), "{sessions:?}");
@@ -336,10 +383,72 @@ fn hooks_without_a_plugin_fail_open_and_stray_confirm_answers_are_ignored() {
         rx.recv_timeout(Duration::from_secs(40)),
         Ok(None) | Err(_)
     ));
+    // A read-only peer's hook call never reaches a plugin.
+    let ro = td.connect_as(ClientKind::Ctl, features::OFFERED, Role::ReadOnly);
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    td.handle().post(crate::msg::ActorMsg::Hook(
+        crate::msg::HookCall {
+            conn: ro.id,
+            plugin: "dev.example.none".into(),
+            args: vec![],
+            payload: Vec::new(),
+            pane: None,
+            verified: false,
+            pid: None,
+        },
+        crate::msg::HookReplyTx(tx),
+    ));
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(None));
     c.send(ControlMsg::ConfirmAnswer {
         id: 99,
         choice: hermitty_session_proto::msg::ConfirmChoice::Accept,
     });
     c.send(ControlMsg::Ping { nonce: 5 });
     c.expect("Pong", |m| matches!(m, ControlMsg::Pong { nonce: 5 }));
+}
+
+#[test]
+fn parked_panes_send_tray_previews_while_a_tray_is_expanded() {
+    let td = TestDaemon::scripted().unwrap();
+    let c = td.connect();
+    let (_, p) = session(&c, "tray");
+    td.scripts()
+        .output(p, b"building step 1\r\nbuilding step 2\r\n");
+    c.send(ControlMsg::Intent {
+        id: 1,
+        rev: 0,
+        intent: hermitty_session_proto::intent::Intent::Park {
+            pane: p,
+            reason: hermitty_session_proto::intent::ParkReason::User,
+        },
+    });
+    // Collapsed: nothing is computed.
+    assert!(
+        c.drain(Duration::from_millis(400))
+            .iter()
+            .all(|e| !matches!(
+                e,
+                crate::testing::TestEvent::Msg(hermitty_session_proto::Message::Control(
+                    ControlMsg::TrayPreview { .. }
+                ))
+            ))
+    );
+    c.send(ControlMsg::Presence(
+        hermitty_session_proto::msg::Presence {
+            focused: true,
+            tray_expanded: true,
+            ..Default::default()
+        },
+    ));
+    let ControlMsg::TrayPreview { pane, lines } = c.expect("TrayPreview", |m| {
+        matches!(m, ControlMsg::TrayPreview { .. })
+    }) else {
+        unreachable!()
+    };
+    assert_eq!(pane, p);
+    assert!(
+        lines.iter().any(|l| l.contains("building step 2")),
+        "{lines:?}"
+    );
+    assert!(lines.len() <= 20);
 }

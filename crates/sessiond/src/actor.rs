@@ -40,8 +40,7 @@ use hermitty_session_transport::PeerInfo;
 use hermitty_vt_core::Event;
 
 use crate::clients::{
-    ClientSlot, DaemonInfo, INTENTS_PER_SEC, RESUME_GRACE, RateLimiter, clamp_area,
-    effective_role,
+    ClientSlot, DaemonInfo, INTENTS_PER_SEC, RESUME_GRACE, RateLimiter, clamp_area, effective_role,
 };
 use crate::limits::DaemonLimits;
 use crate::msg::{
@@ -352,6 +351,8 @@ pub(crate) struct Actor {
     last_scrollback: Instant,
     /// A `kill-session` is ending its session (the exit reason).
     killing: bool,
+    /// The last tray-preview pass (spec 5.7).
+    last_preview: Instant,
 }
 
 // ------------------------------------------------------------- conversions
@@ -408,6 +409,7 @@ impl Actor {
             event_subs: HashMap::new(),
             last_scrollback: Instant::now(),
             killing: false,
+            last_preview: Instant::now(),
         }
     }
 
@@ -457,10 +459,19 @@ impl Actor {
                 // deadlines it keeps itself.
             }
             ActorMsg::Plugin(m) => self.plugin_msg(m),
-            ActorMsg::Hook(call, reply) => match &self.ports.plugins {
-                Some(p) => p.hook(call, reply),
-                None => reply.send(None),
-            },
+            ActorMsg::Hook(call, reply) => {
+                // A hook may decide for a program (spec 16.3): never from a
+                // peer whose ceiling is read-only (spec 7.3).
+                let may = self
+                    .h
+                    .port(call.conn)
+                    .is_some_and(|i| i.peer.role_ceiling == Role::ReadWrite)
+                    && self.attachment_role(call.conn) != Some(Role::ReadOnly);
+                match (&self.ports.plugins, may) {
+                    (Some(p), true) => p.hook(call, reply),
+                    _ => reply.send(None),
+                }
+            }
             ActorMsg::Shutdown(r) => {
                 self.stop.get_or_insert(r);
             }
@@ -1189,8 +1200,7 @@ impl Actor {
         self.raise_session_exited(sid, why);
         // A daemon stopping for another reason than kill-server keeps its
         // sessions' files: they are dormant at the next start (5.10).
-        let gone_for_good =
-            why != Why::ServerExit || self.stop == Some(ShutdownReason::KillServer);
+        let gone_for_good = why != Why::ServerExit || self.stop == Some(ShutdownReason::KillServer);
         if gone_for_good && let Some(p) = &self.ports.persist {
             p.session_ended(sid);
         }
@@ -2481,6 +2491,10 @@ impl Actor {
         }
         for sid in marked {
             self.publish(sid);
+        }
+        if now.duration_since(self.last_preview) >= hermitty_core::park::PREVIEW_INTERVAL {
+            self.last_preview = now;
+            self.tray_previews();
         }
         if now.duration_since(self.last_scrollback) >= crate::persist::SCROLLBACK_INTERVAL {
             self.last_scrollback = now;

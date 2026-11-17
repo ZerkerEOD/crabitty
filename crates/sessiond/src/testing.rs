@@ -45,9 +45,9 @@ use hermitty_session_transport::{Endpoint, PeerInfo, PeerKind};
 use crate::DaemonError;
 use crate::actor::{ActorConfig, ActorHandle, InputRefusal, Ports, Running};
 use crate::clients::DaemonInfo;
-use crate::msg::{ConnInfo, ConnPort, StreamCmd};
 use crate::limits::DaemonLimits;
 use crate::msg::{ActorMsg, CloseReason, ConnId, ShutdownReason};
+use crate::msg::{ConnInfo, ConnPort, StreamCmd};
 use crate::panes::{PaneFactory, SpawnRequest};
 
 /// How long the helpers wait for an answer by default.

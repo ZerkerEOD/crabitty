@@ -12,9 +12,7 @@ use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
 
 use hermitty_core::layout::{PaneId as CorePane, TabId as CoreTab, WindowId};
-use hermitty_core::plugins::{
-    PaneAccess, PaneAccessError, PaneSnapshot, SessionSnapshot,
-};
+use hermitty_core::plugins::{PaneAccess, PaneAccessError, PaneSnapshot, SessionSnapshot};
 use hermitty_core::session_layout::Effect;
 use hermitty_notify::{Event, SessionRef};
 use hermitty_session_proto::ids::{PaneId, SessionId};
@@ -364,7 +362,14 @@ impl Actor {
             .and_then(|c| self.h.port(c))
             .map_or(hermitty_session_transport::PeerKind::Local, |i| i.peer.kind);
         if let (Some(h), Some(s)) = (self.host(), self.session_ref(sid)) {
-            self.raise(client_reattached(&h, &s, slot.kind, slot.role, via, now_ms()));
+            self.raise(client_reattached(
+                &h,
+                &s,
+                slot.kind,
+                slot.role,
+                via,
+                now_ms(),
+            ));
         }
         if let Some(p) = &self.ports.host {
             p.session_activity(sid.0);
@@ -569,8 +574,7 @@ impl Actor {
             }
         }
         let line = out.trim_end_matches(['\n', ' ']);
-        (!line.is_empty())
-            .then(|| text::sanitize(line, hermitty_core::instance::MAX_COMMAND_LINE))
+        (!line.is_empty()).then(|| text::sanitize(line, hermitty_core::instance::MAX_COMMAND_LINE))
     }
 
     fn command_started(&self, p: PaneId, command: Option<String>) {
@@ -615,7 +619,8 @@ impl Actor {
                 let to: Vec<ConnId> = self
                     .event_subs
                     .iter()
-                    .filter(|(_, f)| f.matches(&kind))
+                    // No pattern: every event (`events tail` without a filter).
+                    .filter(|(_, f)| f.is_empty() || f.matches(&kind))
                     .map(|(c, _)| *c)
                     .collect();
                 for c in to {
@@ -853,7 +858,11 @@ impl Actor {
 
     /// `attach` to a dormant session: resurrected first with
     /// `resurrect = "shells"`, else the error says how (spec 5.10).
-    pub(super) fn attach_dormant(&mut self, conn: ConnId, target: &SessionTarget) -> Option<SessionId> {
+    pub(super) fn attach_dormant(
+        &mut self,
+        conn: ConnId,
+        target: &SessionTarget,
+    ) -> Option<SessionId> {
         let id = self.dormant_target(target)?;
         if !attach_resurrects(self.cfg.resurrect) {
             self.error(
@@ -925,13 +934,19 @@ impl Actor {
     /// Commands are never re-run. The session keeps its ids (the daemon's
     /// counter is above them).
     pub(super) fn resurrect(&mut self, id: SessionId) -> Result<SessionId, String> {
-        let d = self.dormant.get(&id).cloned().ok_or("no such dormant session")?;
+        let d = self
+            .dormant
+            .get(&id)
+            .cloned()
+            .ok_or("no such dormant session")?;
         if self.sessions.contains_key(&id) {
             return Err("a session with this id is running".into());
         }
         let name = d.saved.doc.name.clone();
         if self.sessions.values().any(|s| s.name == name) {
-            return Err(format!("a running session is named {name:?}: rename it first"));
+            return Err(format!(
+                "a running session is named {name:?}: rename it first"
+            ));
         }
         self.cfg
             .limits
@@ -1024,10 +1039,55 @@ impl Actor {
         for (p, st) in &self.panes {
             let Some(sid) = st.session else { continue };
             if let Some(h) = self.h.panes().get(*p) {
-                let (state, params, _) = h.snapshot(&hermitty_vt_core::snapshot::SaveOptions {
-                    history_rows: None,
-                });
+                let (state, params, _) =
+                    h.snapshot(&hermitty_vt_core::snapshot::SaveOptions { history_rows: None });
                 f.save_scrollback(sid, *p, state, params);
+            }
+        }
+    }
+
+    /// Tray previews (spec 5.7): for sessions where a client has its tray
+    /// band expanded, each parked pane with new output gets its preview
+    /// lines (computed under the pane's lock, at most every 250 ms) sent
+    /// to those clients.
+    pub(super) fn tray_previews(&self) {
+        let rows = usize::from(hermitty_core::park::PREVIEW_ROWS_RANGE.1);
+        for s in self.sessions.values() {
+            if s.layout.tray().is_empty() {
+                continue;
+            }
+            let to: Vec<ConnId> = s
+                .clients
+                .iter()
+                .filter_map(|c| self.clients.get(c))
+                .filter(|c| c.presence.tray_expanded)
+                .filter_map(|c| c.conn)
+                .collect();
+            if to.is_empty() {
+                continue;
+            }
+            for card in s.layout.tray() {
+                let p = wire_pane(card.pane());
+                let Some(h) = self.h.panes().get(p) else {
+                    continue;
+                };
+                if !h.take_preview() {
+                    continue;
+                }
+                let lines = {
+                    let pane = h.pane();
+                    let t = pane.lock();
+                    hermitty_core::park::preview_lines(&t, rows)
+                };
+                for c in &to {
+                    self.send(
+                        *c,
+                        ControlMsg::TrayPreview {
+                            pane: p,
+                            lines: lines.clone(),
+                        },
+                    );
+                }
             }
         }
     }
@@ -1152,13 +1212,14 @@ pub struct PluginChannels {
 }
 
 impl hermitty_notify::ChannelSink for PluginChannels {
-    fn deliver(
-        &self,
-        d: &hermitty_notify::Delivery,
-    ) -> Result<(), hermitty_notify::DeliveryError> {
-        let fail = |retryable, message: String| hermitty_notify::DeliveryError { retryable, message };
+    fn deliver(&self, d: &hermitty_notify::Delivery) -> Result<(), hermitty_notify::DeliveryError> {
+        let fail =
+            |retryable, message: String| hermitty_notify::DeliveryError { retryable, message };
         let Some(kinds) = self.plugins.notify_kinds() else {
-            return Err(fail(false, format!("no plugin provides the channel kind `{}`", d.kind)));
+            return Err(fail(
+                false,
+                format!("no plugin provides the channel kind `{}`", d.kind),
+            ));
         };
         let spec = self
             .events
@@ -1167,15 +1228,21 @@ impl hermitty_notify::ChannelSink for PluginChannels {
             .ok_or_else(|| fail(false, format!("the channel `{}` is gone", d.channel)))?;
         let secret = match (&spec.secret, &self.key_store) {
             (Some(name), Some(store)) => match store.get(&channel_secret_service(), name) {
-                Ok(Some(v)) => Some(String::from_utf8(v).map_err(|_| {
-                    fail(false, format!("the secret `{name}` is not text"))
-                })?),
+                Ok(Some(v)) => Some(
+                    String::from_utf8(v)
+                        .map_err(|_| fail(false, format!("the secret `{name}` is not text")))?,
+                ),
                 Ok(None) => {
-                    return Err(fail(false, format!("no secret named `{name}` (notify secret set)")));
+                    return Err(fail(
+                        false,
+                        format!("no secret named `{name}` (notify secret set)"),
+                    ));
                 }
                 Err(e) => return Err(fail(true, format!("the key store failed: {e}"))),
             },
-            (Some(_), None) => return Err(fail(false, "no key store for the channel's secret".into())),
+            (Some(_), None) => {
+                return Err(fail(false, "no key store for the channel's secret".into()));
+            }
             (None, _) => None,
         };
         let r = kinds.deliver(hermitty_core::plugins::NotifyDelivery {

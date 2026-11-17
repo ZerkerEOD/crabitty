@@ -972,12 +972,7 @@ impl StreamServer {
 }
 
 impl crate::actor::ConnServer for StreamServer {
-    fn serve(
-        &self,
-        conn: ConnId,
-        t: Box<dyn Transport>,
-        h: crate::actor::ActorHandle,
-    ) {
+    fn serve(&self, conn: ConnId, t: Box<dyn Transport>, h: crate::actor::ActorHandle) {
         let cfg = ConnConfig {
             limits: self.limits.clone(),
             server: Self::server_info(h.info()),
@@ -1058,7 +1053,20 @@ pub fn spawn(
             .name(format!("conn-{}-sched", id.0))
             .spawn(move || {
                 let _exit = exit_tx;
-                Scheduler::new(shared, writer, rx, &cfg).run();
+                let mine = shared.clone();
+                // A panic here ends this connection only (spec 4.3's
+                // isolation, applied to connections): the transport is shut,
+                // so the reader ends and reports the close.
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    Scheduler::new(shared, writer, rx, &cfg).run();
+                }));
+                if r.is_err() {
+                    (mine.log)(&format!(
+                        "connection {}: internal error in the scheduler",
+                        mine.id.0
+                    ));
+                    mine.shut(CloseReason::Io("internal error".into()));
+                }
             })
     };
     let sched = match sched {
@@ -1074,8 +1082,28 @@ pub fn spawn(
         std::thread::Builder::new()
             .name(format!("conn-{}-read", id.0))
             .spawn(move || {
-                let mut r = Reader::new(shared, cfg, guard);
-                r.run(transport, sched, exit_rx);
+                let mine = shared.clone();
+                let (registry, actor) = (cfg.registry.clone(), cfg.actor.clone());
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut r = Reader::new(shared, cfg, guard);
+                    r.run(transport, sched, exit_rx);
+                }));
+                if r.is_err() {
+                    // This connection ends; the daemon and every other
+                    // connection go on (the transport closed as it dropped).
+                    (mine.log)(&format!(
+                        "connection {}: internal error in the reader",
+                        mine.id.0
+                    ));
+                    mine.shut(CloseReason::Io("internal error".into()));
+                    lock(&registry.0).remove(&mine.id);
+                    if mine.accepted.load(Ordering::Acquire) {
+                        actor.post(ActorMsg::ConnClosed(
+                            mine.id,
+                            CloseReason::Io("internal error".into()),
+                        ));
+                    }
+                }
             })
     };
     if let Err(e) = reader {

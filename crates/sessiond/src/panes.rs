@@ -61,6 +61,7 @@ struct Cell {
     pid: Option<u32>,
     size: Mutex<WinSize>,
     output: AtomicBool,
+    preview: AtomicBool,
     on_output: OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
@@ -123,6 +124,7 @@ impl PaneHandle {
             pid,
             size: Mutex::new(size),
             output: AtomicBool::new(false),
+            preview: AtomicBool::new(true),
             on_output: OnceLock::new(),
         }))
     }
@@ -247,6 +249,12 @@ impl PaneHandle {
     /// (activity markers).
     pub fn take_output(&self) -> bool {
         self.0.output.swap(false, Ordering::AcqRel)
+    }
+
+    /// Clears and returns whether output arrived since the last tray
+    /// preview (spec 5.7; true for a new pane).
+    pub fn take_preview(&self) -> bool {
+        self.0.preview.swap(false, Ordering::AcqRel)
     }
 }
 
@@ -589,6 +597,7 @@ pub fn spawn_pump(
                     if output {
                         any_output = true;
                         h.0.output.store(true, Ordering::Release);
+                        h.0.preview.store(true, Ordering::Release);
                         if let Some(f) = h.0.on_output.get() {
                             f();
                         }

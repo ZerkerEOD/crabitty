@@ -14,10 +14,12 @@ use std::time::{Duration, Instant};
 use hermitty_session_proto::ids::{ClientId, Instance, PaneId, SessionId};
 use hermitty_session_proto::intent::Launch;
 use hermitty_session_proto::msg::{
-    AttachParams, BulkMsg, ClientKind, ControlMsg, Resume, ResumePane, SessionTarget,
-    SnapshotMode, StreamMsg,
+    AttachParams, BulkMsg, ClientKind, ControlMsg, Resume, ResumePane, SessionTarget, SnapshotMode,
+    StreamMsg,
 };
-use hermitty_session_proto::{Decoder, Encoder, Limits, MAX_MAX_FRAME, Message, features, snapshot};
+use hermitty_session_proto::{
+    Decoder, Encoder, Limits, MAX_MAX_FRAME, Message, features, snapshot,
+};
 use hermitty_session_transport::{Autostart, ShutdownHandle};
 use hermitty_vt_core::Terminal;
 
@@ -325,17 +327,22 @@ fn a_real_pane_streams_exactly_over_the_socket_through_output_and_resizes() {
     let (_, _, p) = new_session(&mut c, attach_params(80, 24));
     // Output before the snapshot is taken may race the attach: either
     // way the mirror must end equal.
-    td.scripts()
-        .output(p, b"first line\r\n\x1b[31mred\x1b[0m and \x1b[1mbold\x1b[m\r\n");
+    td.scripts().output(
+        p,
+        b"first line\r\n\x1b[31mred\x1b[0m and \x1b[1mbold\x1b[m\r\n",
+    );
     let mut m = Mirrors::default();
     m.until(&mut c, "the first snapshot and output", |m| {
         same_as_daemon(&td, m, p)
     });
     for i in 0..200 {
-        td.scripts()
-            .output(p, format!("line {i} \x1b[3{}mcolour\x1b[m\r\n", i % 8).as_bytes());
+        td.scripts().output(
+            p,
+            format!("line {i} \x1b[3{}mcolour\x1b[m\r\n", i % 8).as_bytes(),
+        );
     }
-    td.scripts().output(p, b"\x1b[2J\x1b[Hcleared \x1b[?1049halt\x1b[?1049l");
+    td.scripts()
+        .output(p, b"\x1b[2J\x1b[Hcleared \x1b[?1049halt\x1b[?1049l");
     m.until(&mut c, "records of a burst", |m| same_as_daemon(&td, m, p));
     // The client's area changes: the session resizes the pane, recorded.
     c.control(ControlMsg::ClientArea {
@@ -344,7 +351,10 @@ fn a_real_pane_streams_exactly_over_the_socket_through_output_and_resizes() {
         cell_px: (9, 18),
     });
     eventually("the pane resized", || {
-        td.handle().panes().get(p).is_some_and(|h| h.size().0 == 100)
+        td.handle()
+            .panes()
+            .get(p)
+            .is_some_and(|h| h.size().0 == 100)
     });
     td.scripts().output(p, b" after the resize\r\n");
     m.until(&mut c, "the resize records", |m| same_as_daemon(&td, m, p));
@@ -373,7 +383,9 @@ fn a_client_that_stops_reading_never_blocks_the_pane_or_the_daemon() {
     // Another client is served meanwhile.
     let mut other = Client::connect(&td, false, true);
     other.control(ControlMsg::ListSessions { dormant: false });
-    other.expect("SessionList", |m| matches!(m, ControlMsg::SessionList { .. }));
+    other.expect("SessionList", |m| {
+        matches!(m, ControlMsg::SessionList { .. })
+    });
     // Reading again: the client was skipped to a fresh snapshot and ends
     // equal to the daemon.
     c.reading.store(true, Ordering::Release);
@@ -397,8 +409,10 @@ fn an_image_in_a_snapshot_is_pushed_as_a_blob() {
     let (sid, _, p) = new_session(&mut c, attach_params(80, 24));
     // An image placed before a second client attaches: its snapshot
     // refers to it, and the blob is pushed on the bulk lane unasked.
-    td.scripts()
-        .output(p, b"\x1b_Ga=T,i=1,f=32,s=1,v=1;AQID/w==\x1b\\after image\r\n");
+    td.scripts().output(
+        p,
+        b"\x1b_Ga=T,i=1,f=32,s=1,v=1;AQID/w==\x1b\\after image\r\n",
+    );
     let mut m = Mirrors::default();
     m.until(&mut c, "the first client's records", |m| {
         same_as_daemon(&td, m, p)
@@ -411,15 +425,21 @@ fn an_image_in_a_snapshot_is_pushed_as_a_blob() {
     let mut m2 = Mirrors::default();
     m2.until(&mut c2, "a snapshot with its blob", |m| {
         !m.refs.is_empty()
-            && m.refs
-                .iter()
-                .all(|r| m.blobs.get(&r.sha256).is_some_and(|b| b.1.len() as u64 == r.len))
+            && m.refs.iter().all(|r| {
+                m.blobs
+                    .get(&r.sha256)
+                    .is_some_and(|b| b.1.len() as u64 == r.len)
+            })
     });
     let refs = m2.refs.clone();
     for (i, r) in refs.iter().enumerate() {
         let (total, bytes) = m2.blobs[&r.sha256].clone();
         assert_eq!(total, r.len);
-        assert_eq!(snapshot::blob_ref(&bytes).sha256, r.sha256, "the blob's hash");
+        assert_eq!(
+            snapshot::blob_ref(&bytes).sha256,
+            r.sha256,
+            "the blob's hash"
+        );
         // The mirror fills the image the snapshot deferred (tag = index).
         let filled = m2
             .panes
@@ -442,7 +462,8 @@ fn history_pages_come_on_the_bulk_lane() {
     let mut c = Client::connect(&td, false, true);
     let (_, _, p) = new_session(&mut c, attach_params(80, 24));
     for i in 0..300 {
-        td.scripts().output(p, format!("history line {i}\r\n").as_bytes());
+        td.scripts()
+            .output(p, format!("history line {i}\r\n").as_bytes());
     }
     let mut m = Mirrors::default();
     m.until(&mut c, "the stream", |m| same_as_daemon(&td, m, p));
@@ -480,7 +501,13 @@ fn history_pages_come_on_the_bulk_lane() {
     );
 }
 
-fn resume_params(c: &Client, client: ClientId, token: [u8; 16], mine: &Mirror, p: PaneId) -> AttachParams {
+fn resume_params(
+    c: &Client,
+    client: ClientId,
+    token: [u8; 16],
+    mine: &Mirror,
+    p: PaneId,
+) -> AttachParams {
     AttachParams {
         resume_token: token,
         resume: Some(Resume {
@@ -607,17 +634,23 @@ fn read_only_input_never_reaches_the_pane_over_the_socket() {
         },
     });
     ro.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }));
-    ro.send(&Message::Input(hermitty_session_proto::msg::InputMsg::Input {
-        pane: p,
-        input_seq: 1,
-        bytes: b"rm -rf ~\r".to_vec(),
-    }));
-    rw.send(&Message::Input(hermitty_session_proto::msg::InputMsg::Input {
-        pane: p,
-        input_seq: 1,
-        bytes: b"ok\r".to_vec(),
-    }));
-    eventually("the read-write input", || td.scripts().written(p).ends_with(b"ok\r"));
+    ro.send(&Message::Input(
+        hermitty_session_proto::msg::InputMsg::Input {
+            pane: p,
+            input_seq: 1,
+            bytes: b"rm -rf ~\r".to_vec(),
+        },
+    ));
+    rw.send(&Message::Input(
+        hermitty_session_proto::msg::InputMsg::Input {
+            pane: p,
+            input_seq: 1,
+            bytes: b"ok\r".to_vec(),
+        },
+    ));
+    eventually("the read-write input", || {
+        td.scripts().written(p).ends_with(b"ok\r")
+    });
     std::thread::sleep(Duration::from_millis(100));
     let written = td.scripts().written(p);
     assert!(
