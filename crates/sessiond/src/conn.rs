@@ -2629,8 +2629,10 @@ mod tests {
             kind: hello_kind(),
             flags: 0,
         };
+        // The daemon refuses on the header alone and may close before the
+        // body is written: a failed body write is part of the outcome.
         r.c.s.write_all(&h.to_bytes()).unwrap();
-        r.c.s.write_all(&[0u8; 5000]).unwrap();
+        let _ = r.c.s.write_all(&[0u8; 5000]);
         assert!(
             r.c.rest()
                 .iter()
