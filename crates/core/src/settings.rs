@@ -24,6 +24,16 @@
 //! a range of at most 1 and 0.5 otherwise; `version` is shown read-only;
 //! `shell.env` is read-only in Phase 3 (spec 12.3); the search scorer is
 //! the palette's rule (spec 6.4) over path, title and description.
+//!
+//! Phase 5 (`docs/specs/remote-sessions.md` section 21: every key reachable
+//! from the settings screen): the new tables get pages of their own
+//! ([`PAGE_TITLES`]); durations and sizes are text fields (`"15s"`,
+//! `"4MiB"`, checked when written); `[client.caps]` keys are choices of
+//! `auto`, `true` and `false`; `client.prefix_keys` is shown like the key
+//! bindings, and `session.host` and the `[notify]` rule, channel and
+//! trigger arrays are read-only with "Open config file"
+//! ([`SettingRow::read_only_reason`]). Daemon keys say when the daemon
+//! applies them ([`SettingRow::scope_hint`]).
 
 use hermitty_config::edit::{self, Edit, Table, Value};
 use hermitty_config::{ApplyScope, Config, SETTINGS, Sources};
@@ -182,9 +192,12 @@ pub struct SettingRow {
 impl SettingRow {
     /// The hint shown for keys that do not apply at once.
     pub fn scope_hint(&self) -> Option<&'static str> {
+        let daemon = self.path.starts_with("sessiond.") || self.path == "tmux.path";
         match self.scope {
             ApplyScope::Live => None,
+            ApplyScope::NewSurface if daemon => Some("Applies to new panes"),
             ApplyScope::NewSurface => Some("Applies to new tabs and windows"),
+            ApplyScope::Restart if daemon => Some("Applies after the session daemon restarts"),
             ApplyScope::Restart => Some("Applies after a restart"),
         }
     }
@@ -221,6 +234,9 @@ impl SettingRow {
     /// `version`. Both shells show it next to an "Open config file"
     /// button, which always works.
     pub fn read_only_reason(&self) -> Option<&'static str> {
+        if let Some(reason) = file_only_reason(self.path) {
+            return Some(reason);
+        }
         match (&self.widget, &self.current) {
             (Widget::Keybinds, _) => {
                 Some("Key bindings are edited in the config file in this version.")
@@ -238,6 +254,28 @@ impl SettingRow {
             _ => None,
         }
     }
+}
+
+/// Keys of Phase 5 that the screen shows read-only, with why: tables and
+/// arrays of tables that need an editor of their own.
+fn file_only_reason(path: &str) -> Option<&'static str> {
+    Some(match path {
+        "session.host" => "SSH hosts are edited in the config file in this version.",
+        "client.prefix_keys" => "Prefix keys are edited in the config file in this version.",
+        "notify.rule" => {
+            "Notification rules are edited in the config file in this version; problems \
+             found when loading them are reported."
+        }
+        "notify.channel" => {
+            "Notification channels are edited in the config file in this version; problems \
+             found when loading them are reported."
+        }
+        "notify.trigger" => {
+            "Output triggers are edited in the config file in this version; problems found \
+             when loading them are reported."
+        }
+        _ => return None,
+    })
 }
 
 /// A page of the settings window.
@@ -505,8 +543,14 @@ impl SettingsModel {
                 let description = describe(&info.description, s.path);
                 let title = title_for(s.path);
                 let help = description.clone();
-                let editable = s.path != "version" && info.kind != ValueKind::StringMap;
-                let widget = if s.path == "version" {
+                // `client.prefix_keys` is shown like `keybinds` (an editor
+                // planned, the file for now); the host tables and the raw
+                // `[notify]` arrays have no control at all.
+                let file_only =
+                    file_only_reason(s.path).is_some() && s.path != "client.prefix_keys";
+                let editable =
+                    s.path != "version" && info.kind != ValueKind::StringMap && !file_only;
+                let widget = if s.path == "version" || file_only {
                     Widget::Unsupported
                 } else {
                     widget_for(&info.kind)
@@ -606,7 +650,20 @@ fn page_of(path: &'static str) -> &'static str {
     }
 }
 
+/// Page titles where the section name reads badly (Phase 5).
+pub const PAGE_TITLES: &[(&str, &str)] = &[
+    ("session", "Sessions"),
+    ("sessiond", "Session daemon"),
+    ("client", "Terminal client"),
+    ("notify", "Notification rules"),
+    ("relay", "Relay"),
+    ("tmux", "tmux"),
+];
+
 fn page_title(id: &str) -> String {
+    if let Some((_, t)) = PAGE_TITLES.iter().find(|(p, _)| *p == id) {
+        return (*t).to_owned();
+    }
     let words = id.replace('_', " ");
     let mut c = words.chars();
     match c.next() {
@@ -671,7 +728,7 @@ fn clean(text: &str) -> String {
     }
     out.push_str(rest);
     let mut s = out;
-    for marker in ["Phase 3.", "Phase 4."] {
+    for marker in ["Phase 3.", "Phase 4.", "Phase 5."] {
         s = s.replace(&format!(" {marker}"), "").replace(marker, "");
     }
     s.trim().to_owned()
@@ -754,6 +811,70 @@ pub const TITLES: &[(&str, &str)] = &[
     ("jobs.enabled", "Report shell jobs"),
     ("jobs.notify", "Notify when a job finishes"),
     ("keybinds", "Key bindings"),
+    // Phase 5.
+    ("colors.letterbox", "Letterbox"),
+    ("session.lost_after", "Connection lost after"),
+    (
+        "session.snapshot_history_rows",
+        "Scrollback rows sent on attach",
+    ),
+    ("session.subscribe", "Panes that stream output"),
+    ("session.reattach_banner", "Offer to reattach sessions"),
+    ("session.host", "SSH hosts"),
+    ("sessiond.size_policy", "Size with several clients"),
+    ("sessiond.exit_when_idle", "Exit when idle for"),
+    ("sessiond.output_ring", "Output kept per pane"),
+    ("sessiond.persist_scrollback", "Save scrollback to disk"),
+    ("sessiond.resurrect", "After a daemon restart"),
+    ("sessiond.dormant_days", "Days to keep saved sessions"),
+    ("sessiond.default_persistent", "Persistent new windows"),
+    ("sessiond.host_label", "Host label"),
+    ("sessiond.host_tags", "Host tags"),
+    ("sessiond.plugins", "Plugins in the daemon"),
+    ("sessiond.limits.sessions", "Most sessions"),
+    (
+        "sessiond.limits.panes_per_session",
+        "Most panes per session",
+    ),
+    ("sessiond.limits.panes", "Most panes"),
+    ("sessiond.limits.tabs_per_session", "Most tabs per session"),
+    (
+        "sessiond.limits.clients_per_session",
+        "Most clients per session",
+    ),
+    ("sessiond.limits.clients", "Most clients"),
+    (
+        "sessiond.limits.pending_connections",
+        "Most pending connections",
+    ),
+    ("sessiond.limits.image_budget", "Image memory"),
+    ("sessiond.limits.event_rate", "Events per second"),
+    ("client.prefix", "Prefix key"),
+    ("client.status", "Status line"),
+    ("client.direct_bindings", "Key bindings without the prefix"),
+    ("client.copy_on_select", "Terminal copy on select"),
+    ("client.bell", "Bell in the terminal client"),
+    ("client.desktop_notifications", "Terminal notifications"),
+    ("client.prefix_keys", "Prefix keys"),
+    ("client.caps.truecolor", "Direct colour (24-bit)"),
+    ("client.caps.kitty_keyboard", "Kitty keyboard protocol"),
+    ("client.caps.kitty_graphics", "Kitty graphics"),
+    ("client.caps.hyperlinks", "Terminal hyperlinks"),
+    ("client.caps.osc52", "Clipboard through the terminal"),
+    ("notify.long_command", "Long command time"),
+    ("notify.default_rules", "Built-in rules"),
+    ("notify.log_text", "Log event text"),
+    ("notify.rule", "Rules"),
+    ("notify.channel", "Channels"),
+    ("notify.trigger", "Output triggers"),
+    ("relay.url", "Relay address"),
+    ("relay.interval", "Heartbeat interval"),
+    ("relay.deadline", "Alert after silence of"),
+    ("relay.alert_on_clean_stop", "Alert on a clean stop"),
+    ("relay.allow_http_private", "Plain HTTP on private networks"),
+    ("tmux.path", "Path to tmux"),
+    ("tmux.adopt", "Adopted tmux sessions"),
+    ("tmux.pause_after", "Pause output after"),
 ];
 
 /// The short title of a key: [`TITLES`], else its last component
@@ -876,7 +997,7 @@ fn schema_rows() -> Vec<(String, SchemaInfo)> {
             let num = |k: &str| def.get(k).and_then(|v| v.as_f64());
             let kind = if path == "theme" {
                 ValueKind::Theme
-            } else if path == "keybinds" {
+            } else if path == "keybinds" || path == "client.prefix_keys" {
                 ValueKind::KeyChordMap
             } else if path == "profile" {
                 ValueKind::Profiles
@@ -1100,6 +1221,189 @@ mod tests {
         for (p, _) in TITLES {
             assert!(SETTINGS.iter().any(|s| s.path == *p), "{p}");
         }
+    }
+
+    /// Remote-sessions spec 21: every key of the new tables is reachable
+    /// from the settings screen: a row on a page of its own, found by
+    /// searching for its key, with help text, and either a control or the
+    /// reason it is edited in the file.
+    #[test]
+    fn every_phase5_key_is_reachable() {
+        let m = SettingsModel::build(&Config::default());
+        let pages = m.pages();
+        let phase5: Vec<&str> = SETTINGS
+            .iter()
+            .map(|s| s.path)
+            .filter(|p| {
+                [
+                    "session.",
+                    "sessiond.",
+                    "client.",
+                    "notify.",
+                    "relay.",
+                    "tmux.",
+                ]
+                .iter()
+                .any(|s| p.starts_with(s))
+                    || *p == "colors.letterbox"
+            })
+            .collect();
+        assert_eq!(phase5.len(), 51, "{phase5:?}");
+        for path in phase5 {
+            let row = m.row(path).unwrap_or_else(|| panic!("{path}: no row"));
+            let page = pages
+                .iter()
+                .find(|p| p.id == row.page)
+                .unwrap_or_else(|| panic!("{path}: no page"));
+            assert!(!page.title.is_empty() && page.title != "Sessiond", "{path}");
+            assert!(
+                m.search(path).iter().take(3).any(|r| r.path == path),
+                "{path}: not among the first search hits for its key"
+            );
+            assert!(
+                m.search(&row.title).iter().any(|r| r.path == path),
+                "{path}: not found by its title"
+            );
+            assert_ne!(row.help, path, "{path}: no description");
+            assert!(!row.help.contains("Phase 5"), "{path}: {}", row.help);
+            assert!(!row.title.contains('_'), "{path}: {}", row.title);
+            assert!(
+                row.editable || row.read_only_reason().is_some(),
+                "{path}: neither editable nor explained"
+            );
+            assert_eq!(row.current, row.default, "{path}");
+        }
+        let titles: Vec<String> = pages.iter().map(|p| p.title.clone()).collect();
+        for want in [
+            "Sessions",
+            "Session daemon",
+            "Terminal client",
+            "Notification rules",
+            "Relay",
+            "tmux",
+        ] {
+            assert!(titles.iter().any(|t| t == want), "{want} in {titles:?}");
+        }
+    }
+
+    #[test]
+    fn phase5_widgets() {
+        let m = SettingsModel::build(&Config::default());
+        let row = |p: &str| m.row(p).unwrap();
+        // Capabilities: a choice that writes the strings the config accepts.
+        let caps = row("client.caps.osc52");
+        assert_eq!(
+            caps.widget,
+            Widget::Choice(vec!["auto".into(), "true".into(), "false".into()])
+        );
+        assert_eq!(caps.current, Some(Value::String("true".into())));
+        assert_eq!(
+            row("client.caps.truecolor").current,
+            Some(Value::String("auto".into()))
+        );
+        // Durations and sizes are text.
+        assert_eq!(row("session.lost_after").widget, Widget::Text);
+        assert_eq!(
+            row("session.lost_after").current,
+            Some(Value::String("15s".into()))
+        );
+        assert_eq!(
+            row("sessiond.output_ring").current,
+            Some(Value::String("4MiB".into()))
+        );
+        // Bounded integers are spin buttons with the hard maxima.
+        assert_eq!(
+            row("sessiond.limits.panes").widget,
+            Widget::Number {
+                min: 1.0,
+                max: 4096.0,
+                integer: true
+            }
+        );
+        // Enums.
+        assert_eq!(
+            row("sessiond.size_policy").widget,
+            Widget::Choice(vec!["smallest".into(), "active".into(), "largest".into()])
+        );
+        // Lists stay editable as text lists.
+        assert_eq!(row("tmux.adopt").widget, Widget::TextList);
+        assert!(row("tmux.adopt").editable);
+        // Read-only with a reason.
+        for p in [
+            "session.host",
+            "notify.rule",
+            "notify.channel",
+            "notify.trigger",
+        ] {
+            assert_eq!(row(p).widget, Widget::Unsupported, "{p}");
+            assert!(!row(p).editable, "{p}");
+            assert!(
+                row(p)
+                    .read_only_reason()
+                    .is_some_and(|r| r.contains("config file")),
+                "{p}"
+            );
+        }
+        let keys = row("client.prefix_keys");
+        assert_eq!(keys.widget, Widget::Keybinds);
+        assert!(
+            keys.read_only_reason()
+                .is_some_and(|r| r.contains("Prefix keys"))
+        );
+        // The colour is optional (derived when unset).
+        assert_eq!(
+            row("colors.letterbox").widget,
+            Widget::Color { optional: true }
+        );
+        // Scope hints name the daemon.
+        assert_eq!(
+            row("sessiond.limits.sessions").scope_hint(),
+            Some("Applies after the session daemon restarts")
+        );
+        assert_eq!(
+            row("sessiond.output_ring").scope_hint(),
+            Some("Applies to new panes")
+        );
+        assert_eq!(row("session.lost_after").scope_hint(), None);
+        assert_eq!(
+            row("window.columns").scope_hint(),
+            Some("Applies to new tabs and windows")
+        );
+    }
+
+    #[test]
+    fn phase5_rows_write_values_the_config_accepts() {
+        let m = SettingsModel::build(&Config::default());
+        let file = "font.size = 12\n";
+        for (path, value) in [
+            ("client.caps.osc52", Value::String("false".into())),
+            ("client.caps.truecolor", Value::String("true".into())),
+            ("session.lost_after", Value::String("30s".into())),
+            ("sessiond.output_ring", Value::String("8MiB".into())),
+            ("sessiond.limits.sessions", Value::Integer(32)),
+            ("sessiond.size_policy", Value::String("largest".into())),
+            (
+                "tmux.adopt",
+                Value::Array(vec![Value::String("main".into())]),
+            ),
+            ("relay.url", Value::String("https://relay.example".into())),
+            ("colors.letterbox", Value::String("#202020".into())),
+        ] {
+            let row = m.row(path).unwrap();
+            let out = edit::apply_edits(file, &[row.set(value)])
+                .unwrap_or_else(|e| panic!("{path}: {e}"));
+            let c = hermitty_config::parse_str(&out, hermitty_config::Layer::User)
+                .unwrap_or_else(|r| panic!("{path}: {:?}", r.diagnostics))
+                .config;
+            assert_ne!(c, Config::default(), "{path}");
+            let back = edit::apply_edits(&out, &[row.reset()]).unwrap();
+            assert_eq!(back, file, "{path}");
+        }
+        // A value out of range is refused by the editor.
+        let row = m.row("sessiond.limits.sessions").unwrap();
+        assert!(edit::apply_edits(file, &[row.set(Value::Integer(5000))]).is_err());
+        let row = m.row("session.lost_after").unwrap();
+        assert!(edit::apply_edits(file, &[row.set(Value::String("soon".into()))]).is_err());
     }
 
     #[test]

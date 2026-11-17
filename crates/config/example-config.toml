@@ -51,6 +51,10 @@ theme = "hermit-crimson"
 # and overrides only itself: title, hidden, program, args, login,
 # working_directory, env (added to [shell] env), term, theme, font_family,
 # font_size, opacity, cursor_shape, scrollback_lines, shell_integration.
+# Two keys belong to the profile itself: persistent = true makes its new
+# windows sessions of the local session daemon (they survive closing the
+# application), and monitor = { activity = true, silence = 300 } watches
+# its panes for output after a quiet spell and for 300 seconds of silence.
 # [profile.work]
 # program = "/usr/bin/zsh"
 # working_directory = "/home/me/work"
@@ -108,6 +112,9 @@ bold_is_bright = false
 # search_match_foreground = "#ededed"
 # search_current_background = "#e5243b"
 # search_current_foreground = "#000000"
+# Area of a session window beyond the session's size; unset mixes the
+# background 8 % towards the foreground.
+# letterbox = "#141414"
 
 [cursor]
 # The shape used until the program chooses one: "block", "bar" or
@@ -303,3 +310,160 @@ call_timeout_ms = 1000
 # installed are kept; a value of the wrong type falls back to the default.
 # [plugin."com.example.failures"]
 # label = "Failed"
+
+# ---------------------------------------------------------------- sessions
+# Durations are a whole number and a unit: "500ms", "15s", "2m", "1h".
+# Sizes are a whole number and a unit: "512KiB", "4MiB", "1GiB".
+
+[session]
+# Client side: session windows and the in-terminal client.
+# With nothing received from the daemon for this long, the connection
+# counts as lost and reconnecting starts, "5s" to "300s". (live)
+lost_after = "15s"
+# Scrollback rows sent with each pane when attaching, 0 to 10000; older
+# rows are fetched when you scroll to them. (live)
+snapshot_history_rows = 1000
+# Which panes stream their output: "all" or "visible". (live, next attach)
+subscribe = "all"
+# Offer to reattach the local daemon's detached sessions at start. (live)
+reattach_banner = true
+# Per SSH host alias (live), at most 256: the program run there (an
+# absolute path, a path under ~/ or a bare name; letters, digits and
+# . _ / ~ + - only; unset uses the application's command name), and
+# whether to attach read-only.
+# host = {}
+# [session.host."prod1"]
+# remote_command = "~/.local/bin/hermitty"
+# read_only = false
+
+[sessiond]
+# The session daemon, read by the daemon on its own host.
+# How a session shown by several clients is sized: "smallest", "active"
+# (the client that last typed or gained focus) or "largest". (live, new
+# sessions)
+size_policy = "smallest"
+# Exit after this long with no sessions and no clients; "0s" never exits.
+# "0s" to "24h". (live)
+exit_when_idle = "60s"
+# Output kept per pane for reconnecting clients, "64KiB" to "64MiB".
+# (new panes)
+output_ring = "4MiB"
+# Save each pane's screen and scrollback to disk, unencrypted. (live)
+persist_scrollback = false
+# After a daemon restart: "shells" brings saved sessions back with fresh
+# shells, "ask" only lists them, "never" discards them. (restart)
+resurrect = "shells"
+# Days a saved session stays available after a restart, 0 to 365. (live)
+dormant_days = 7
+# New windows are sessions of the local daemon. (live)
+default_persistent = false
+# The name shown for this host, at most 255 bytes; empty uses the host
+# name. (live)
+host_label = ""
+# Tags for notification rules (host_tag), at most 32. (live)
+host_tags = []
+# Run plugins in the daemon. (live)
+plugins = true
+
+[sessiond.limits]
+# Daemon-wide limits, each with a hard maximum. A new item past a limit is
+# refused; nothing existing is evicted. (restart)
+sessions = 64                # 1 to 1024
+panes_per_session = 256      # 1 to 1024
+panes = 1024                 # 1 to 4096, whole daemon
+tabs_per_session = 128       # 1 to 512
+clients_per_session = 16     # 1 to 64
+clients = 64                 # 1 to 256, whole daemon
+pending_connections = 16     # 1 to 64
+image_budget = "1GiB"        # "16MiB" to "4GiB", decoded images
+event_rate = 100             # 1 to 1000 events per second into the bus
+
+[client]
+# The in-terminal client (attaching from inside another terminal).
+# The prefix key: a chord, or "none" to turn it off. Pressing it twice
+# sends it to the program. (live)
+prefix = "ctrl+b"
+# Status line: "top", "bottom" or "off". (live)
+status = "bottom"
+# [keybinds] chords also work without the prefix when the outer terminal
+# speaks the Kitty keyboard protocol. (live)
+direct_bindings = true
+# Copy to the clipboard when a selection ends. (live)
+copy_on_select = true
+# A bell in a pane: "forward" rings the outer terminal, "ignore". (live)
+bell = "forward"
+# Desktop notifications through the outer terminal when no window is
+# attached. (live)
+desktop_notifications = false
+# Keys after the prefix (live), merged over the built-in ones; "none"
+# removes one. Built in: d detach, c new_tab, n/p next_tab/previous_tab,
+# 1-9 goto_tab:1-9 and 0 goto_tab:10, % split_right, " split_down, arrows
+# focus_pane, o next_pane, ctrl+arrows resize_pane, z toggle_zoom,
+# x close_pane, & close_tab, , rename_tab, $ rename_session, b park_pane,
+# j toggle_tray, J restore_parked, M monitor_activity, S monitor_silence,
+# g job_foreground, [ copy_mode, / search, s session_picker,
+# : open_palette, r redraw, ? key_help.
+# prefix_keys = { "y" = "detach" }
+
+[client.caps]
+# Outer-terminal capabilities: "auto" detects, true or false forces. (live)
+truecolor = "auto"
+kitty_keyboard = "auto"
+kitty_graphics = "auto"
+hyperlinks = "auto"
+# No terminal reports OSC 52 clipboard support; "auto" counts as true.
+osc52 = true
+
+[notify]
+# A command that ran at least this long raises "command finished"; "0s"
+# turns it off. "0s" to "24h". (live)
+long_command = "10s"
+# Built-in rules that keep the [notifications] behaviour until you write
+# your own. (live)
+default_rules = true
+# Write event text into the event log. (live)
+log_text = false
+# Rules (at most 256), channels (64) and triggers (32) are arrays of
+# tables, checked when loaded (live):
+# rule = []
+# channel = []
+# trigger = []
+# [[notify.rule]]
+# name = "Slack when away"
+# events = ["command.finished", "session.exited"]
+# when.any = [{ session_focused = false }, { idle_minutes_gte = 10 }]
+# channels = ["slack-ops"]
+# cooldown = "2m"
+# [[notify.channel]]
+# name = "slack-ops"
+# kind = "slack"
+# secret = "slack-ops-webhook"
+# [[notify.trigger]]
+# name = "deploy-done"
+# regex = 'Deployment (succeeded|failed)'
+
+[relay]
+# The self-hosted relay that alerts watchers when this host goes silent.
+# Its address (https://...; http:// only to this machine, or to private
+# addresses with allow_http_private). Empty: not enrolled. (live)
+url = ""
+# How often this host reports that it is alive, "1s" to "1h"; a relay
+# accepts less than "10s" only in its test mode. (live)
+interval = "60s"
+# Watchers are alerted after no report for this long: at least twice the
+# interval, at most "24h". (live)
+deadline = "180s"
+# Alert even when the daemon stops cleanly. (live)
+alert_on_clean_stop = false
+# Allow plain http to private addresses (the token and heartbeats then
+# cross the network unencrypted). (live)
+allow_http_private = false
+
+[tmux]
+# The tmux program, resolved to an absolute path when the daemon starts.
+# (restart)
+path = "tmux"
+# tmux sessions the daemon adopts: names, or ["*"] for all. (live)
+adopt = []
+# tmux pauses a pane this far behind, "1s" to "1h". (live)
+pause_after = "5s"

@@ -15,13 +15,22 @@
 //! `[shell_integration]`, `[notifications]`, `[links]`, `[instance]`,
 //! `[selection]`, new `[window]`, `[colors]` and `[clipboard]` keys, and
 //! [`ActionRef`] values in `[keybinds]` (every Phase 2 value keeps its
-//! meaning). Phase 4 adds `[plugins]`.
+//! meaning). Phase 4 adds `[plugins]`. Phase 5
+//! (`docs/specs/remote-sessions.md` section 21) adds `[session]`,
+//! `[sessiond]`, `[client]`, `[notify]`, `[relay]` and `[tmux]` (the types
+//! live in [`crate::remote`]), `colors.letterbox`, and the profile keys
+//! `persistent` and `monitor`.
 
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub use crate::remote::{
+    Bell, Client, ClientAction, ClientCaps, Notify, ProfileMonitor, RawTables, Relay, Resurrect,
+    Session, SessionHost, Sessiond, SessiondLimits, SizePolicy, StatusPosition, Subscribe, Tmux,
+};
+pub use crate::units::{ByteSize, Cap, Duration};
 use crate::{ActionRef, ColorValue};
 
 /// The schema version this build reads and writes.
@@ -96,6 +105,19 @@ pub struct Config {
     /// `"ctrl+alt+1" = "new_tab:Ubuntu"`. Merged over the built-in defaults;
     /// `"none"` removes a default binding.
     pub keybinds: BTreeMap<String, ActionRef>,
+    /// Attaching to sessions: session windows and the in-terminal client.
+    /// Phase 5.
+    pub session: Session,
+    /// The session daemon on this host. Phase 5.
+    pub sessiond: Sessiond,
+    /// The in-terminal client. Phase 5.
+    pub client: Client,
+    /// Events and notification rules. Phase 5.
+    pub notify: Notify,
+    /// The self-hosted relay (alerts when this host goes silent). Phase 5.
+    pub relay: Relay,
+    /// tmux control mode. Phase 5.
+    pub tmux: Tmux,
 }
 
 impl Default for Config {
@@ -127,6 +149,12 @@ impl Default for Config {
             plugins: Plugins::default(),
             plugin: BTreeMap::new(),
             keybinds: BTreeMap::new(),
+            session: Session::default(),
+            sessiond: Sessiond::default(),
+            client: Client::default(),
+            notify: Notify::default(),
+            relay: Relay::default(),
+            tmux: Tmux::default(),
         }
     }
 }
@@ -222,6 +250,9 @@ pub struct Colors {
     pub search_current_background: Option<ColorValue>,
     /// Current search match text. Unset keeps each cell's colour. Phase 3.
     pub search_current_foreground: Option<ColorValue>,
+    /// Area of a session window beyond the session's size. Unset: the
+    /// background mixed 8 % towards the foreground. Phase 5.
+    pub letterbox: Option<ColorValue>,
 }
 
 /// The default colours are the default theme, `hermit-crimson`, as the
@@ -267,6 +298,7 @@ impl Default for Colors {
             search_match_foreground: Some(c(0xed, 0xed, 0xed)),
             search_current_background: Some(c(0xe5, 0x24, 0x3b)),
             search_current_foreground: Some(c(0x00, 0x00, 0x00)),
+            letterbox: None,
         }
     }
 }
@@ -685,6 +717,12 @@ pub struct Profile {
     pub scrollback_lines: Option<u32>,
     /// `shell_integration.enabled`.
     pub shell_integration: Option<bool>,
+    /// New windows of this profile are sessions of the local daemon, which
+    /// survive the application closing. Phase 5.
+    pub persistent: bool,
+    /// Activity and silence monitoring for the panes this profile opens,
+    /// `{ activity = true, silence = 300 }`. Phase 5.
+    pub monitor: ProfileMonitor,
 }
 
 /// `[profile_detection]`.

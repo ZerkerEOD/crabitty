@@ -42,6 +42,41 @@ pub(crate) enum Kind {
     Profiles,
     /// `plugin`: a table of plugin setting tables (plugins spec 9.3).
     PluginTables,
+    /// A duration string (`"15s"`) in `min_ms..=max_ms` milliseconds.
+    Duration {
+        min_ms: u64,
+        max_ms: u64,
+    },
+    /// A size string (`"4MiB"`) in `min..=max` bytes.
+    Size {
+        min: u64,
+        max: u64,
+    },
+    /// `"auto"`, `true` or `false` (`[client.caps]`).
+    Cap,
+    /// `client.prefix`: a key chord or `"none"`.
+    Prefix,
+    /// `sessiond.host_label`.
+    HostLabel,
+    /// `sessiond.host_tags`.
+    HostTags,
+    /// `session.host`: SSH aliases to host tables.
+    Hosts,
+    /// `client.prefix_keys`: key chords to client actions.
+    PrefixKeys,
+    /// An array of tables kept raw (`[[notify.rule]]`), at most
+    /// `max_items`.
+    RawArray {
+        max_items: usize,
+    },
+    /// `relay.url`.
+    RelayUrl,
+    /// `tmux.path`.
+    Program,
+    /// `tmux.adopt`.
+    Adopt,
+    /// A profile's `monitor` table.
+    Monitor,
 }
 
 impl Kind {
@@ -61,6 +96,16 @@ impl Kind {
             Self::Theme => "a theme name or { dark = \"...\", light = \"...\" }".into(),
             Self::Profiles => "a table of profile tables".into(),
             Self::PluginTables => "a table of plugin setting tables".into(),
+            Self::Duration { .. } => "a duration string like \"15s\"".into(),
+            Self::Size { .. } => "a size string like \"4MiB\"".into(),
+            Self::Cap => "\"auto\", true or false".into(),
+            Self::Prefix => "a key chord like \"ctrl+b\", or \"none\"".into(),
+            Self::HostLabel | Self::RelayUrl | Self::Program => "a string".into(),
+            Self::HostTags | Self::Adopt => "an array of strings".into(),
+            Self::Hosts => "a table of SSH host tables".into(),
+            Self::PrefixKeys => "a table of keys to actions".into(),
+            Self::RawArray { .. } => "an array of tables".into(),
+            Self::Monitor => "a table like { activity = true, silence = 300 }".into(),
         }
     }
 }
@@ -102,6 +147,19 @@ pub(crate) const MAX_CHORD_BYTES: usize = 128;
 pub(crate) const MAX_PALETTE: usize = 256;
 
 use Kind::{Bool, Color, ColorList, EnvMap, Float, Int, Keybinds, Str, StrList};
+
+const SEC: u64 = 1000;
+const KIB: u64 = 1024;
+const MIB: u64 = 1024 * KIB;
+const GIB: u64 = 1024 * MIB;
+
+/// `min..=max` seconds.
+const fn secs(min: u64, max: u64) -> Kind {
+    Kind::Duration {
+        min_ms: min * SEC,
+        max_ms: max * SEC,
+    }
+}
 
 /// Every key, in [`SETTINGS`](crate::SETTINGS) order.
 pub(crate) const KINDS: &[(&str, Kind)] = &[
@@ -155,6 +213,7 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("colors.search_match_foreground", Color),
     ("colors.search_current_background", Color),
     ("colors.search_current_foreground", Color),
+    ("colors.letterbox", Color),
     ("cursor.shape", Kind::Enum(&["block", "bar", "underline"])),
     ("cursor.blink", Bool),
     (
@@ -286,6 +345,106 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ),
     ("plugin", Kind::PluginTables),
     ("keybinds", Keybinds),
+    // Phase 5 (remote-sessions spec section 21; bounds are ours where the
+    // spec gives none, hard maxima from section 4.5).
+    ("session.lost_after", secs(5, 300)),
+    (
+        "session.snapshot_history_rows",
+        Int {
+            min: 0,
+            max: 10_000,
+        },
+    ),
+    ("session.subscribe", Kind::Enum(&["all", "visible"])),
+    ("session.reattach_banner", Bool),
+    ("session.host", Kind::Hosts),
+    (
+        "sessiond.size_policy",
+        Kind::Enum(&["smallest", "active", "largest"]),
+    ),
+    ("sessiond.exit_when_idle", secs(0, 86_400)),
+    (
+        "sessiond.output_ring",
+        Kind::Size {
+            min: 64 * KIB,
+            max: 64 * MIB,
+        },
+    ),
+    ("sessiond.persist_scrollback", Bool),
+    (
+        "sessiond.resurrect",
+        Kind::Enum(&["shells", "ask", "never"]),
+    ),
+    ("sessiond.dormant_days", Int { min: 0, max: 365 }),
+    ("sessiond.default_persistent", Bool),
+    ("sessiond.host_label", Kind::HostLabel),
+    ("sessiond.host_tags", Kind::HostTags),
+    ("sessiond.plugins", Bool),
+    ("sessiond.limits.sessions", Int { min: 1, max: 1024 }),
+    (
+        "sessiond.limits.panes_per_session",
+        Int { min: 1, max: 1024 },
+    ),
+    ("sessiond.limits.panes", Int { min: 1, max: 4096 }),
+    ("sessiond.limits.tabs_per_session", Int { min: 1, max: 512 }),
+    (
+        "sessiond.limits.clients_per_session",
+        Int { min: 1, max: 64 },
+    ),
+    ("sessiond.limits.clients", Int { min: 1, max: 256 }),
+    (
+        "sessiond.limits.pending_connections",
+        Int { min: 1, max: 64 },
+    ),
+    (
+        "sessiond.limits.image_budget",
+        Kind::Size {
+            min: 16 * MIB,
+            max: 4 * GIB,
+        },
+    ),
+    ("sessiond.limits.event_rate", Int { min: 1, max: 1000 }),
+    ("client.prefix", Kind::Prefix),
+    ("client.status", Kind::Enum(&["top", "bottom", "off"])),
+    ("client.direct_bindings", Bool),
+    ("client.copy_on_select", Bool),
+    ("client.bell", Kind::Enum(&["forward", "ignore"])),
+    ("client.desktop_notifications", Bool),
+    ("client.prefix_keys", Kind::PrefixKeys),
+    ("client.caps.truecolor", Kind::Cap),
+    ("client.caps.kitty_keyboard", Kind::Cap),
+    ("client.caps.kitty_graphics", Kind::Cap),
+    ("client.caps.hyperlinks", Kind::Cap),
+    ("client.caps.osc52", Kind::Cap),
+    ("notify.long_command", secs(0, 86_400)),
+    ("notify.default_rules", Bool),
+    ("notify.log_text", Bool),
+    (
+        "notify.rule",
+        Kind::RawArray {
+            max_items: crate::remote::MAX_RULES,
+        },
+    ),
+    (
+        "notify.channel",
+        Kind::RawArray {
+            max_items: crate::remote::MAX_CHANNELS,
+        },
+    ),
+    (
+        "notify.trigger",
+        Kind::RawArray {
+            max_items: crate::remote::MAX_TRIGGERS,
+        },
+    ),
+    ("relay.url", Kind::RelayUrl),
+    ("relay.interval", secs(1, 3600)),
+    ("relay.deadline", secs(2, 86_400)),
+    ("relay.alert_on_clean_stop", Bool),
+    ("relay.allow_http_private", Bool),
+    ("tmux.path", Kind::Program),
+    ("tmux.adopt", Kind::Adopt),
+    ("tmux.pause_after", secs(1, 3600)),
 ];
 
 /// The kind of a leaf key.
@@ -305,6 +464,22 @@ pub(crate) fn int_range(path: &str) -> (i64, i64) {
     match kind_of(path) {
         Some(Int { min, max }) => (min, max),
         _ => (i64::MIN, i64::MAX),
+    }
+}
+
+/// The `min..=max` milliseconds of a duration key.
+pub(crate) fn duration_range(path: &str) -> (u64, u64) {
+    match kind_of(path) {
+        Some(Kind::Duration { min_ms, max_ms }) => (min_ms, max_ms),
+        _ => (0, u64::MAX),
+    }
+}
+
+/// The `min..=max` bytes of a size key.
+pub(crate) fn size_range(path: &str) -> (u64, u64) {
+    match kind_of(path) {
+        Some(Kind::Size { min, max }) => (min, max),
+        _ => (0, u64::MAX),
     }
 }
 
@@ -426,6 +601,26 @@ mod tests {
                 }
                 ColorList { max_len } => {
                     assert_eq!(n["maxItems"].as_u64(), Some(*max_len as u64), "{path}");
+                }
+                Kind::RawArray { max_items } => {
+                    assert_eq!(n["maxItems"].as_u64(), Some(*max_items as u64), "{path}");
+                }
+                Kind::Duration { .. } => {
+                    assert_eq!(
+                        n["pattern"].as_str(),
+                        Some("^[0-9]{1,12}(ms|s|m|h)$"),
+                        "{path}"
+                    );
+                }
+                Kind::Size { .. } => {
+                    assert_eq!(
+                        n["pattern"].as_str(),
+                        Some("^[0-9]{1,12}(B|KiB|MiB|GiB)$"),
+                        "{path}"
+                    );
+                }
+                Kind::Cap => {
+                    assert_eq!(enum_values(root, n), ["auto", "true", "false"], "{path}");
                 }
                 Kind::Enum(names) => {
                     assert_eq!(enum_values(root, n), *names, "{path}");

@@ -376,11 +376,477 @@ fn check(
         }
         (Kind::Profiles, DeValue::Table(t)) => profiles(text, path, t, sink),
         (Kind::PluginTables, DeValue::Table(t)) => Some(plugin_tables(text, path, t, sink)),
+        (Kind::Duration { min_ms, max_ms }, DeValue::String(s)) => {
+            use crate::units::Duration;
+            match Duration::parse(s) {
+                Ok(d) if (min_ms..=max_ms).contains(&d.as_millis()) => {
+                    Some(V::String(s.to_string()))
+                }
+                Ok(d) => {
+                    let (lo, hi) = (Duration::from_millis(min_ms), Duration::from_millis(max_ms));
+                    sink.error(
+                        text,
+                        at(v),
+                        format!("`{path}` must be between \"{lo}\" and \"{hi}\", found \"{d}\""),
+                    );
+                    None
+                }
+                Err(e) => {
+                    sink.error(text, at(v), format!("`{path}`: {e}"));
+                    None
+                }
+            }
+        }
+        (Kind::Size { min, max }, DeValue::String(s)) => {
+            use crate::units::ByteSize;
+            match ByteSize::parse(s) {
+                Ok(b) if (min..=max).contains(&b.as_bytes()) => Some(V::String(s.to_string())),
+                Ok(b) => {
+                    let (lo, hi) = (ByteSize::from_bytes(min), ByteSize::from_bytes(max));
+                    sink.error(
+                        text,
+                        at(v),
+                        format!("`{path}` must be between \"{lo}\" and \"{hi}\", found \"{b}\""),
+                    );
+                    None
+                }
+                Err(e) => {
+                    sink.error(text, at(v), format!("`{path}`: {e}"));
+                    None
+                }
+            }
+        }
+        (Kind::Cap, DeValue::Boolean(b)) => Some(V::Boolean(*b)),
+        (Kind::Cap, DeValue::String(s)) => {
+            if crate::units::Cap::from_str_value(s).is_some() {
+                Some(V::String(s.to_string()))
+            } else {
+                sink.error(
+                    text,
+                    at(v),
+                    format!(
+                        "`{path}` must be \"auto\", true or false, found \"{}\"",
+                        clip(s)
+                    ),
+                );
+                None
+            }
+        }
+        (Kind::Prefix, DeValue::String(s)) => {
+            checked_string(text, path, v, crate::remote::prefix_error(s), sink)
+        }
+        (Kind::HostLabel, DeValue::String(s)) => {
+            checked_string(text, path, v, crate::remote::host_label_error(s), sink)
+        }
+        (Kind::RelayUrl, DeValue::String(s)) => {
+            checked_string(text, path, v, crate::remote::relay_url_error(s), sink)
+        }
+        (Kind::Program, DeValue::String(s)) => {
+            checked_string(text, path, v, crate::remote::program_path_error(s), sink)
+        }
+        (Kind::HostTags, DeValue::Array(items)) => string_list(
+            text,
+            path,
+            v,
+            items,
+            crate::remote::MAX_HOST_TAGS,
+            crate::remote::host_tag_error,
+            sink,
+        ),
+        (Kind::Adopt, DeValue::Array(items)) => {
+            let list = string_list(
+                text,
+                path,
+                v,
+                items,
+                crate::remote::MAX_ADOPT,
+                crate::remote::tmux_name_error,
+                sink,
+            )?;
+            let names: Vec<String> = list
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|x| x.as_str().map(str::to_owned))
+                .collect();
+            match crate::remote::adopt_error(&names) {
+                Some(e) => {
+                    sink.error(text, at(v), format!("`{path}`: {e}"));
+                    None
+                }
+                None => Some(list),
+            }
+        }
+        (Kind::Hosts, DeValue::Table(t)) => hosts(text, path, v, t, sink),
+        (Kind::PrefixKeys, DeValue::Table(t)) => prefix_keys(text, path, v, t, sink),
+        (Kind::RawArray { max_items }, DeValue::Array(items)) => {
+            raw_array(text, path, v, items, max_items, sink)
+        }
+        (Kind::Monitor, DeValue::Table(t)) => monitor(text, path, t, sink),
         _ => {
             mismatch(text, path, kind, v, sink);
             None
         }
     }
+}
+
+// ---------------------------------------------------------------- Phase 5
+
+/// The string at `v`, unless a check of the `remote` module found a
+/// `problem` with it.
+fn checked_string(
+    text: &str,
+    path: &str,
+    v: &Spanned<DeValue<'_>>,
+    problem: Option<String>,
+    sink: &mut Sink<'_>,
+) -> Option<toml::Value> {
+    if let Some(e) = problem {
+        sink.error(text, at(v), format!("`{path}`: {e}"));
+        return None;
+    }
+    string(text, path, v, sink).map(toml::Value::String)
+}
+
+/// An array of at most `max` strings, each passing `check`.
+fn string_list(
+    text: &str,
+    path: &str,
+    v: &Spanned<DeValue<'_>>,
+    items: &toml::de::DeArray<'_>,
+    max: usize,
+    check: fn(&str) -> Option<String>,
+    sink: &mut Sink<'_>,
+) -> Option<toml::Value> {
+    if items.len() > max {
+        sink.error(
+            text,
+            at(v),
+            format!(
+                "`{path}` has {} entries; at most {max} are allowed",
+                items.len()
+            ),
+        );
+        return None;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for item in items.iter() {
+        match item.get_ref() {
+            DeValue::String(s) => match check(s) {
+                None => out.push(toml::Value::String(s.to_string())),
+                Some(e) => {
+                    sink.error(text, at(item), format!("`{path}`: {e}"));
+                    ok = false;
+                }
+            },
+            _ => {
+                mismatch(text, path, Kind::StrList, item, sink);
+                ok = false;
+            }
+        }
+    }
+    ok.then_some(toml::Value::Array(out))
+}
+
+/// `session.host`: `[session.host."<alias>"]` tables.
+fn hosts(
+    text: &str,
+    path: &str,
+    v: &Spanned<DeValue<'_>>,
+    table: &DeTable<'_>,
+    sink: &mut Sink<'_>,
+) -> Option<toml::Value> {
+    use crate::remote::{MAX_HOSTS, remote_command_error, ssh_alias_error};
+    if table.len() > MAX_HOSTS {
+        sink.error(
+            text,
+            at(v),
+            format!(
+                "`{path}` has {} hosts; at most {MAX_HOSTS} are allowed",
+                table.len()
+            ),
+        );
+        return None;
+    }
+    let mut out = toml::Table::new();
+    let mut ok = true;
+    for (alias, value) in table {
+        let a: &str = alias.get_ref();
+        if let Some(e) = ssh_alias_error(a) {
+            sink.error(
+                text,
+                at(alias),
+                format!("`{path}.\"{}\"`: {e}", clip(&a.escape_debug().to_string())),
+            );
+            ok = false;
+            continue;
+        }
+        let prefix = format!("{path}.\"{a}\"");
+        let DeValue::Table(keys_in) = value.get_ref() else {
+            sink.error(
+                text,
+                at(value),
+                format!(
+                    "`{prefix}` must be a table, found {}",
+                    type_name(value.get_ref())
+                ),
+            );
+            ok = false;
+            continue;
+        };
+        let mut h = toml::Table::new();
+        for (key, x) in keys_in {
+            let k: &str = key.get_ref();
+            let key_path = format!("{prefix}.{}", clip(k));
+            match (k, x.get_ref()) {
+                ("remote_command", DeValue::String(s)) => {
+                    match checked_string(text, &key_path, x, remote_command_error(s), sink) {
+                        Some(c) => {
+                            h.insert(k.to_owned(), c);
+                        }
+                        None => ok = false,
+                    }
+                }
+                ("read_only", DeValue::Boolean(b)) => {
+                    h.insert(k.to_owned(), toml::Value::Boolean(*b));
+                }
+                ("remote_command", _) => {
+                    mismatch(text, &key_path, Kind::Str, x, sink);
+                    ok = false;
+                }
+                ("read_only", _) => {
+                    mismatch(text, &key_path, Kind::Bool, x, sink);
+                    ok = false;
+                }
+                _ if sink.is_full() => sink.warning(text, at(key), String::new()),
+                _ => sink.warning(
+                    text,
+                    at(key),
+                    format!("unknown key `{key_path}` is ignored"),
+                ),
+            }
+        }
+        out.insert(a.to_owned(), toml::Value::Table(h));
+    }
+    ok.then_some(toml::Value::Table(out))
+}
+
+/// `client.prefix_keys`: key chords to client actions.
+fn prefix_keys(
+    text: &str,
+    path: &str,
+    v: &Spanned<DeValue<'_>>,
+    table: &DeTable<'_>,
+    sink: &mut Sink<'_>,
+) -> Option<toml::Value> {
+    use crate::remote::{CLIENT_ACTION_IDS, ClientAction, MAX_PREFIX_KEYS, chord_error};
+    if table.len() > MAX_PREFIX_KEYS {
+        sink.error(
+            text,
+            at(v),
+            format!(
+                "`{path}` has {} keys; at most {MAX_PREFIX_KEYS} are allowed",
+                table.len()
+            ),
+        );
+        return None;
+    }
+    let mut out = toml::Table::new();
+    let mut ok = true;
+    for (key, action) in table {
+        let k: &str = key.get_ref();
+        if let Some(e) = chord_error(k) {
+            sink.error(
+                text,
+                at(key),
+                format!("`{path}`: \"{}\": {e}", clip(&k.escape_debug().to_string())),
+            );
+            ok = false;
+            continue;
+        }
+        match action.get_ref() {
+            DeValue::String(a) if ClientAction::parse(a).is_ok() => {
+                out.insert(k.to_owned(), toml::Value::String(a.to_string()));
+            }
+            other => {
+                let found = match other {
+                    DeValue::String(a) => format!("\"{}\"", clip(a)),
+                    other => type_name(other).to_owned(),
+                };
+                sink.error(
+                    text,
+                    at(action),
+                    format!(
+                        "`{path}.{}`: expected an action ({}, {}, or a plugin's namespaced id, \
+                         optionally followed by `:argument`), found {found}",
+                        clip(k),
+                        keys::quoted_list(CLIENT_ACTION_IDS),
+                        keys::quoted_list(crate::BUILTIN_ACTION_IDS)
+                    ),
+                );
+                ok = false;
+            }
+        }
+    }
+    ok.then_some(toml::Value::Table(out))
+}
+
+/// `notify.rule`, `notify.channel` and `notify.trigger`: arrays of tables
+/// kept raw, checked for shape and size (remote-sessions spec 21).
+fn raw_array(
+    text: &str,
+    path: &str,
+    v: &Spanned<DeValue<'_>>,
+    items: &toml::de::DeArray<'_>,
+    max_items: usize,
+    sink: &mut Sink<'_>,
+) -> Option<toml::Value> {
+    if items.len() > max_items {
+        sink.error(
+            text,
+            at(v),
+            format!(
+                "`{path}` has {} entries; at most {max_items} are allowed",
+                items.len()
+            ),
+        );
+        return None;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    let mut ok = true;
+    for item in items.iter() {
+        let DeValue::Table(t) = item.get_ref() else {
+            sink.error(
+                text,
+                at(item),
+                format!(
+                    "`{path}` entries must be tables, found {}",
+                    type_name(item.get_ref())
+                ),
+            );
+            ok = false;
+            continue;
+        };
+        let mut nodes = 0;
+        match raw_table(t, 1, &mut nodes) {
+            Ok(table) => out.push(toml::Value::Table(table)),
+            Err((offset, e)) => {
+                sink.error(text, Located::Offset(offset), format!("`{path}`: {e}"));
+                ok = false;
+            }
+        }
+    }
+    ok.then_some(toml::Value::Array(out))
+}
+
+/// A problem in a raw table: its byte offset and message.
+type RawError = (usize, String);
+
+/// One raw table at `depth` (the entry itself is 1), as plain TOML, within
+/// the bounds of [`crate::remote::RawTables`]. Recursion stops at
+/// [`crate::remote::RAW_MAX_DEPTH`].
+fn raw_table(t: &DeTable<'_>, depth: usize, nodes: &mut usize) -> Result<toml::Table, RawError> {
+    use crate::remote::RAW_MAX_STRING_BYTES;
+    let mut out = toml::Table::new();
+    for (k, v) in t {
+        let key: &str = k.get_ref();
+        if key.len() > RAW_MAX_STRING_BYTES || key.contains('\0') {
+            return Err((k.span().start, "a key is too long or contains NUL".into()));
+        }
+        out.insert(key.to_owned(), raw_value(v, depth, nodes)?);
+    }
+    Ok(out)
+}
+
+fn raw_value(
+    v: &Spanned<DeValue<'_>>,
+    depth: usize,
+    nodes: &mut usize,
+) -> Result<toml::Value, RawError> {
+    use crate::remote::{RAW_MAX_DEPTH, RAW_MAX_NODES, nesting, raw_string_error};
+    use toml::Value as V;
+    let here = v.span().start;
+    *nodes += 1;
+    if *nodes > RAW_MAX_NODES {
+        return Err((
+            here,
+            format!("an entry holds at most {RAW_MAX_NODES} values"),
+        ));
+    }
+    Ok(match v.get_ref() {
+        DeValue::String(s) => match raw_string_error(s) {
+            Some(e) => return Err((here, e)),
+            None => V::String(s.to_string()),
+        },
+        DeValue::Integer(i) => match integer(i) {
+            Some(n) => V::Integer(n),
+            None => return Err((here, format!("integer {i} is out of range"))),
+        },
+        DeValue::Float(f) => match f.as_str().parse::<f64>() {
+            Ok(x) if x.is_finite() => V::Float(x),
+            _ => return Err((here, "a number must be finite".into())),
+        },
+        DeValue::Boolean(b) => V::Boolean(*b),
+        DeValue::Datetime(d) => V::Datetime(*d),
+        DeValue::Array(items) => {
+            if depth >= RAW_MAX_DEPTH {
+                return Err((here, nesting()));
+            }
+            let mut out = Vec::with_capacity(items.len().min(RAW_MAX_NODES));
+            for item in items.iter() {
+                out.push(raw_value(item, depth + 1, nodes)?);
+            }
+            V::Array(out)
+        }
+        DeValue::Table(t) => {
+            if depth >= RAW_MAX_DEPTH {
+                return Err((here, nesting()));
+            }
+            V::Table(raw_table(t, depth + 1, nodes)?)
+        }
+    })
+}
+
+/// A profile's `monitor = { activity, silence }`.
+fn monitor(
+    text: &str,
+    path: &str,
+    table: &DeTable<'_>,
+    sink: &mut Sink<'_>,
+) -> Option<toml::Value> {
+    let mut out = toml::Table::new();
+    let mut ok = true;
+    for (key, x) in table {
+        let k: &str = key.get_ref();
+        let key_path = format!("{path}.{}", clip(k));
+        let kind = match k {
+            "activity" => Kind::Bool,
+            "silence" => Kind::Int {
+                min: 0,
+                max: 86_400,
+            },
+            _ => {
+                if sink.is_full() {
+                    sink.warning(text, at(key), String::new());
+                } else {
+                    sink.warning(
+                        text,
+                        at(key),
+                        format!("unknown key `{key_path}` is ignored"),
+                    );
+                }
+                continue;
+            }
+        };
+        match check(text, &key_path, kind, x, sink) {
+            Some(c) => {
+                out.insert(k.to_owned(), c);
+            }
+            None => ok = false,
+        }
+    }
+    ok.then_some(toml::Value::Table(out))
 }
 
 // ---------------------------------------------------------------- profiles
@@ -403,6 +869,8 @@ pub(crate) const PROFILE_KEYS: &[(&str, Option<&str>)] = &[
     ("cursor_shape", Some("cursor.shape")),
     ("scrollback_lines", Some("scrollback.lines")),
     ("shell_integration", Some("shell_integration.enabled")),
+    ("persistent", None),
+    ("monitor", None),
 ];
 
 /// Longest profile name, in bytes (spec 8.2).
@@ -432,7 +900,8 @@ pub(crate) fn profile_name_error(name: &str) -> Option<String> {
 fn profile_kind(key: &str) -> Option<Kind> {
     let (_, target) = PROFILE_KEYS.iter().find(|(k, _)| *k == key)?;
     match target {
-        None if key == "hidden" => Some(Kind::Bool),
+        None if key == "hidden" || key == "persistent" => Some(Kind::Bool),
+        None if key == "monitor" => Some(Kind::Monitor),
         None => Some(Kind::Str),
         Some(t) => keys::kind_of(t),
     }
@@ -682,6 +1151,9 @@ fn validate_profile(name: &str, p: &crate::model::Profile) -> Result<(), String>
     {
         return Err("a profile's `env` has an invalid variable name".into());
     }
+    if let Some(e) = crate::remote::monitor_error(&p.monitor) {
+        return Err(e);
+    }
     Ok(())
 }
 
@@ -787,7 +1259,7 @@ pub fn validate(config: &Config) -> Result<(), String> {
         }
         t.check()?;
     }
-    Ok(())
+    crate::remote::validate(c)
 }
 
 #[cfg(test)]

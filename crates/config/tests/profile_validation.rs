@@ -41,6 +41,8 @@ opacity = 0.9
 cursor_shape = "bar"
 scrollback_lines = 50000
 shell_integration = false
+persistent = true
+monitor = { activity = true, silence = 300 }
 
 [profile."WSL: Ubuntu"]
 theme = "hermit-crimson"
@@ -69,6 +71,11 @@ theme = "hermit-crimson"
         cursor_shape: Some(CursorShape::Bar),
         scrollback_lines: Some(50_000),
         shell_integration: Some(false),
+        persistent: true,
+        monitor: hermitty_config::remote::ProfileMonitor {
+            activity: true,
+            silence: 300,
+        },
     };
     assert_eq!(*p, want);
     assert_eq!(

@@ -74,6 +74,23 @@ const TOKENS: &[&str] = &[
     "env",
     "A=B",
     "\0",
+    // Phase 5 tables.
+    "[[notify.rule]]",
+    "[[notify.channel]]",
+    "[notify.channel.options]",
+    "[session.host.\"prod\"]",
+    "[client.prefix_keys]",
+    "[client.caps]",
+    "[sessiond.limits]",
+    "[relay]",
+    "when.any",
+    "remote_command",
+    "\"15s\"",
+    "\"4MiB\"",
+    "\"auto\"",
+    "\"detach\"",
+    "interval",
+    "deadline",
 ];
 
 fn check_bytes(bytes: &[u8]) {
@@ -152,8 +169,31 @@ fn hostile_shapes_never_panic() {
     let many_keys: String = (0..30_000).map(|i| format!("k{i} = {i}\n")).collect();
     let long_line = format!("font.family = [{}]", vec!["\"x\""; 100_000].join(","));
     let long_chord = format!("keybinds = {{ \"{}\" = \"copy\" }}", "a".repeat(10_000));
+    // Inside the raw arrays of `[notify]` (kept as TOML, Phase 5).
+    let rule_deep_array = format!(
+        "[[notify.rule]]\nx = {}{}",
+        "[".repeat(100_000),
+        "]".repeat(100_000)
+    );
+    let rule_deep_keys = format!("[[notify.rule]]\n{} = 1", vec!["a"; 50_000].join("."));
+    let rule_many: String = (0..20_000)
+        .map(|i| format!("[[notify.rule]]\nk = {i}\n"))
+        .collect();
+    let hosts: String = (0..20_000)
+        .map(|i| format!("[session.host.h{i}]\n"))
+        .collect();
     for text in [
-        deep_array, deep_table, deep_keys, long_key, many_keys, long_line, long_chord,
+        deep_array,
+        deep_table,
+        deep_keys,
+        long_key,
+        many_keys,
+        long_line,
+        long_chord,
+        rule_deep_array,
+        rule_deep_keys,
+        rule_many,
+        hosts,
     ] {
         check_bytes(text.as_bytes());
     }

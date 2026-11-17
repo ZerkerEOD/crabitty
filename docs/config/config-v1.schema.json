@@ -99,6 +99,212 @@
         }
       ]
     },
+    "Bell": {
+      "description": "`client.bell`.",
+      "oneOf": [
+        {
+          "const": "forward",
+          "description": "Ring the outer terminal's bell.",
+          "type": "string"
+        },
+        {
+          "const": "ignore",
+          "description": "Do nothing.",
+          "type": "string"
+        }
+      ]
+    },
+    "ByteSize": {
+      "description": "A size: a whole number and a unit, B, KiB, MiB or GiB (\"512KiB\", \"4MiB\", \"1GiB\").",
+      "pattern": "^[0-9]{1,12}(B|KiB|MiB|GiB)$",
+      "type": "string"
+    },
+    "Capability": {
+      "description": "\"auto\" detects the capability; true forces it on, false off.",
+      "oneOf": [
+        {
+          "const": "auto",
+          "description": "Detect it from the outer terminal."
+        },
+        {
+          "const": "true",
+          "description": "Forced on."
+        },
+        {
+          "const": "false",
+          "description": "Forced off."
+        },
+        {
+          "description": "Forced on (true) or off (false).",
+          "type": "boolean"
+        }
+      ]
+    },
+    "Client": {
+      "description": "`[client]`: the in-terminal client (attaching from inside another\nterminal). Phase 5.",
+      "properties": {
+        "bell": {
+          "$ref": "#/$defs/Bell",
+          "default": "forward",
+          "description": "A bell in a pane: \"forward\" rings the outer terminal, \"ignore\" does\nnothing."
+        },
+        "caps": {
+          "$ref": "#/$defs/ClientCaps",
+          "default": {
+            "hyperlinks": "auto",
+            "kitty_graphics": "auto",
+            "kitty_keyboard": "auto",
+            "osc52": "true",
+            "truecolor": "auto"
+          },
+          "description": "Outer-terminal capabilities: \"auto\" detects, true or false forces."
+        },
+        "copy_on_select": {
+          "default": true,
+          "description": "Copy to the clipboard when a selection ends.",
+          "type": "boolean"
+        },
+        "desktop_notifications": {
+          "default": false,
+          "description": "Show desktop notifications through the outer terminal when no\nwindow of the application is attached.",
+          "type": "boolean"
+        },
+        "direct_bindings": {
+          "default": true,
+          "description": "Your `[keybinds]` chords also work without the prefix when the outer\nterminal reports keys precisely (Kitty keyboard protocol).",
+          "type": "boolean"
+        },
+        "prefix": {
+          "default": "ctrl+b",
+          "description": "The prefix key: after it, one key picks an action from\n`prefix_keys`. A key chord such as \"ctrl+b\", or \"none\" to turn the\nprefix off. Pressing it twice sends it to the program.",
+          "type": "string"
+        },
+        "prefix_keys": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ClientAction"
+          },
+          "default": {},
+          "description": "Keys after the prefix to actions, for example `\"d\" = \"detach\"`;\nmerged over the built-in table, `\"none\"` removes a key. At most 256.",
+          "type": "object"
+        },
+        "status": {
+          "$ref": "#/$defs/StatusPosition",
+          "default": "bottom",
+          "description": "Where the status line is: \"top\", \"bottom\" or \"off\"."
+        }
+      },
+      "type": "object"
+    },
+    "ClientAction": {
+      "description": "An action id, optionally followed by `:argument`: a built-in id (see `x-builtin-actions` and `x-client-actions`) or a namespaced plugin id.",
+      "maxLength": 256,
+      "pattern": "^(?:[a-z][a-z0-9_]*|[a-z0-9_-]+(?:\\.[a-z0-9_-]+)+)(?::[^\\u0000-\\u001f\\u007f]{1,200})?$",
+      "type": "string",
+      "x-builtin-actions": [
+        "none",
+        "copy",
+        "paste",
+        "paste_selection",
+        "increase_font_size",
+        "decrease_font_size",
+        "reset_font_size",
+        "scroll_line_up",
+        "scroll_line_down",
+        "scroll_page_up",
+        "scroll_page_down",
+        "scroll_to_top",
+        "scroll_to_bottom",
+        "new_tab",
+        "close_tab",
+        "next_tab",
+        "previous_tab",
+        "goto_tab",
+        "move_tab_left",
+        "move_tab_right",
+        "rename_tab",
+        "duplicate_tab",
+        "close_other_tabs",
+        "move_tab_to_new_window",
+        "split_right",
+        "split_down",
+        "close_pane",
+        "focus_pane",
+        "next_pane",
+        "previous_pane",
+        "resize_pane",
+        "toggle_zoom",
+        "equalize_panes",
+        "new_window",
+        "close_window",
+        "toggle_fullscreen",
+        "search",
+        "search_next",
+        "search_previous",
+        "scroll_to_previous_prompt",
+        "scroll_to_next_prompt",
+        "select_command_output",
+        "copy_command_output",
+        "select_all",
+        "clear_scrollback",
+        "open_palette",
+        "open_settings",
+        "open_config_file",
+        "reload_config",
+        "set_theme",
+        "import_theme",
+        "install_terminfo",
+        "show_about",
+        "park_pane",
+        "restore_parked",
+        "restore_parked_split",
+        "restore_parked_tab",
+        "dismiss_parked",
+        "toggle_tray",
+        "job_foreground",
+        "job_background"
+      ],
+      "x-client-actions": [
+        "detach",
+        "rename_session",
+        "session_picker",
+        "copy_mode",
+        "redraw",
+        "key_help",
+        "monitor_activity",
+        "monitor_silence"
+      ]
+    },
+    "ClientCaps": {
+      "description": "`[client.caps]`: force outer-terminal capabilities on or off.",
+      "properties": {
+        "hyperlinks": {
+          "$ref": "#/$defs/Capability",
+          "default": "auto",
+          "description": "Hyperlinks (OSC 8)."
+        },
+        "kitty_graphics": {
+          "$ref": "#/$defs/Capability",
+          "default": "auto",
+          "description": "Kitty graphics (inline images)."
+        },
+        "kitty_keyboard": {
+          "$ref": "#/$defs/Capability",
+          "default": "auto",
+          "description": "The Kitty keyboard protocol."
+        },
+        "osc52": {
+          "$ref": "#/$defs/Capability",
+          "default": "true",
+          "description": "Copying to the clipboard through the outer terminal (OSC 52). No\nterminal reports it, so \"auto\" counts as on."
+        },
+        "truecolor": {
+          "$ref": "#/$defs/Capability",
+          "default": "auto",
+          "description": "Direct (24-bit) colour."
+        }
+      },
+      "type": "object"
+    },
     "Clipboard": {
       "description": "`[clipboard]`.",
       "properties": {
@@ -200,6 +406,18 @@
           "$ref": "#/$defs/Color",
           "default": "#ededed",
           "description": "Default foreground."
+        },
+        "letterbox": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Color"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Area of a session window beyond the session's size. Unset: the\nbackground mixed 8 % towards the foreground. Phase 5."
         },
         "palette": {
           "default": [
@@ -421,6 +639,11 @@
           "type": "string"
         }
       ]
+    },
+    "Duration": {
+      "description": "A duration: a whole number and a unit, ms, s, m or h (\"500ms\", \"15s\", \"2m\", \"1h\").",
+      "pattern": "^[0-9]{1,12}(ms|s|m|h)$",
+      "type": "string"
     },
     "Font": {
       "description": "`[font]`.",
@@ -708,6 +931,54 @@
       },
       "type": "object"
     },
+    "Notify": {
+      "description": "`[notify]`: events and notification rules. Phase 5.",
+      "properties": {
+        "channel": {
+          "default": [],
+          "description": "Notification channels (`[[notify.channel]]`), at most 64.",
+          "items": {
+            "type": "object"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "default_rules": {
+          "default": true,
+          "description": "Built-in rules that keep the earlier behaviour: a finished command\nor a bell while you look elsewhere, and notifications from programs,\ngo to the desktop (following `[notifications]`).",
+          "type": "boolean"
+        },
+        "log_text": {
+          "default": false,
+          "description": "Write event text (titles, matched output) into the event log; off,\nthe log holds only the event types and times.",
+          "type": "boolean"
+        },
+        "long_command": {
+          "$ref": "#/$defs/Duration",
+          "default": "10s",
+          "description": "A command that ran at least this long raises \"command finished\"\n(needs shell integration); \"0s\" turns it off. \"0s\" to \"24h\"."
+        },
+        "rule": {
+          "default": [],
+          "description": "Notification rules (`[[notify.rule]]`), at most 256. Checked when\nloaded; problems are listed on this page.",
+          "items": {
+            "type": "object"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
+        "trigger": {
+          "default": [],
+          "description": "Output triggers (`[[notify.trigger]]`), at most 32.",
+          "items": {
+            "type": "object"
+          },
+          "maxItems": 32,
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "NotifyWhen": {
       "description": "`notifications.when`.",
       "oneOf": [
@@ -964,6 +1235,14 @@
             "null"
           ]
         },
+        "monitor": {
+          "$ref": "#/$defs/ProfileMonitor",
+          "default": {
+            "activity": false,
+            "silence": 0
+          },
+          "description": "Activity and silence monitoring for the panes this profile opens,\n`{ activity = true, silence = 300 }`. Phase 5."
+        },
         "opacity": {
           "default": null,
           "description": "`window.opacity`, 0.05..=1.",
@@ -974,6 +1253,11 @@
             "number",
             "null"
           ]
+        },
+        "persistent": {
+          "default": false,
+          "description": "New windows of this profile are sessions of the local daemon, which\nsurvive the application closing. Phase 5.",
+          "type": "boolean"
         },
         "program": {
           "default": null,
@@ -1060,6 +1344,56 @@
       },
       "type": "object"
     },
+    "ProfileMonitor": {
+      "description": "A profile's `monitor`: activity and silence monitoring for the panes it\nopens. Phase 5.",
+      "properties": {
+        "activity": {
+          "default": false,
+          "description": "Raise an \"activity\" event when a quiet pane prints again.",
+          "type": "boolean"
+        },
+        "silence": {
+          "default": 0,
+          "description": "Raise a \"silence\" event when a pane prints nothing for this many\nseconds, 0 to 86400; 0 turns it off.",
+          "format": "uint32",
+          "maximum": 86400,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "Relay": {
+      "description": "`[relay]`: the self-hosted relay that alerts you when this host goes\nsilent (dead-man's switch). Phase 5.",
+      "properties": {
+        "alert_on_clean_stop": {
+          "default": false,
+          "description": "Alert watchers even when the daemon stops cleanly (planned\nreboots).",
+          "type": "boolean"
+        },
+        "allow_http_private": {
+          "default": false,
+          "description": "Allow plain `http` to private and link-local addresses (a LAN relay\nwithout a trusted certificate). Risk: the enrolment token and\nheartbeats cross the network unencrypted.",
+          "type": "boolean"
+        },
+        "deadline": {
+          "$ref": "#/$defs/Duration",
+          "default": "180s",
+          "description": "Watchers are alerted after no report for this long; at least twice\n`interval`, at most \"24h\"."
+        },
+        "interval": {
+          "$ref": "#/$defs/Duration",
+          "default": "60s",
+          "description": "How often this host reports that it is alive, \"1s\" to \"1h\" (a relay\naccepts less than \"10s\" only in its test mode)."
+        },
+        "url": {
+          "default": "",
+          "description": "The relay's address (`https://...`; `http://` only to this machine,\nor to private addresses with `allow_http_private`). Empty: not\nenrolled, and no request is ever made to a relay.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "RestoreReplaces": {
       "description": "`parking.restore_replaces`: what happens to the focused pane when a\nparked pane is restored into its place.",
       "oneOf": [
@@ -1071,6 +1405,26 @@
         {
           "const": "park",
           "description": "Always park it (the two panes swap places).",
+          "type": "string"
+        }
+      ]
+    },
+    "Resurrect": {
+      "description": "`sessiond.resurrect`.",
+      "oneOf": [
+        {
+          "const": "shells",
+          "description": "Bring saved sessions back when attached, with fresh shells in place\nof other programs.",
+          "type": "string"
+        },
+        {
+          "const": "ask",
+          "description": "List saved sessions; bring one back only on request.",
+          "type": "string"
+        },
+        {
+          "const": "never",
+          "description": "Discard saved sessions.",
           "type": "string"
         }
       ]
@@ -1149,6 +1503,214 @@
       },
       "type": "object"
     },
+    "Session": {
+      "description": "`[session]`: how session windows and the in-terminal client attach to\ndaemon sessions (client side). Phase 5.",
+      "properties": {
+        "host": {
+          "additionalProperties": {
+            "$ref": "#/$defs/SessionHost"
+          },
+          "default": {},
+          "description": "Per SSH host alias (`[session.host.\"<alias>\"]`): how to reach and use\nsessions on that host. At most 256 hosts.",
+          "type": "object"
+        },
+        "lost_after": {
+          "$ref": "#/$defs/Duration",
+          "default": "15s",
+          "description": "With nothing received from the daemon for this long, the connection\ncounts as lost: input is paused, a banner shows and reconnecting\nstarts. \"5s\" to \"300s\"."
+        },
+        "reattach_banner": {
+          "default": true,
+          "description": "Offer to reattach the local daemon's detached sessions when the\napplication starts.",
+          "type": "boolean"
+        },
+        "snapshot_history_rows": {
+          "default": 1000,
+          "description": "Scrollback rows sent with each pane when attaching, 0 to 10000;\nolder rows are fetched when you scroll to them.",
+          "format": "uint32",
+          "maximum": 10000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subscribe": {
+          "$ref": "#/$defs/Subscribe",
+          "default": "all",
+          "description": "Which panes stream their output: \"all\" panes of the session, or only\nthe \"visible\" ones (others are refreshed when shown). Applies at the\nnext attach."
+        }
+      },
+      "type": "object"
+    },
+    "SessionHost": {
+      "description": "`[session.host.\"<alias>\"]`.",
+      "properties": {
+        "read_only": {
+          "default": false,
+          "description": "Attach to this host's sessions read-only (watch, never type).",
+          "type": "boolean"
+        },
+        "remote_command": {
+          "default": null,
+          "description": "The program run on the host (`<program> sessiond --stdio`): an\nabsolute path, a path under `~/`, or a bare name found on the\nremote login shell's PATH; letters, digits and `. _ / ~ + -` only.\nUnset: the application's own command name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Sessiond": {
+      "description": "`[sessiond]`: the session daemon, read by the daemon on its own host.\nPhase 5.",
+      "properties": {
+        "default_persistent": {
+          "default": false,
+          "description": "New windows are sessions of the local daemon, so they survive the\napplication closing (a profile can also set `persistent`).",
+          "type": "boolean"
+        },
+        "dormant_days": {
+          "default": 7,
+          "description": "Days a saved session stays available after a daemon restart, 0 to\n365.",
+          "format": "uint32",
+          "maximum": 365,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "exit_when_idle": {
+          "$ref": "#/$defs/Duration",
+          "default": "60s",
+          "description": "The daemon exits after having no sessions and no clients for this\nlong; \"0s\" never exits. \"0s\" to \"24h\"."
+        },
+        "host_label": {
+          "default": "",
+          "description": "The name this host shows to clients and in notifications, at most\n255 bytes; empty uses the host name.",
+          "type": "string"
+        },
+        "host_tags": {
+          "default": [],
+          "description": "Tags for notification rules (`host_tag`), at most 32 of 1 to 64\nbytes without spaces.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "limits": {
+          "$ref": "#/$defs/SessiondLimits",
+          "default": {
+            "clients": 64,
+            "clients_per_session": 16,
+            "event_rate": 100,
+            "image_budget": "1GiB",
+            "panes": 1024,
+            "panes_per_session": 256,
+            "pending_connections": 16,
+            "sessions": 64,
+            "tabs_per_session": 128
+          },
+          "description": "Daemon-wide limits; each has a hard maximum. Applies after the\ndaemon restarts."
+        },
+        "output_ring": {
+          "$ref": "#/$defs/ByteSize",
+          "default": "4MiB",
+          "description": "Output kept per pane for clients that reconnect, \"64KiB\" to \"64MiB\".\nApplies to new panes."
+        },
+        "persist_scrollback": {
+          "default": false,
+          "description": "Save each pane's screen and scrollback to disk (unencrypted) so a\nresurrected session shows them.",
+          "type": "boolean"
+        },
+        "plugins": {
+          "default": true,
+          "description": "Run plugins in the daemon (agents, notification channels, audit\nlog).",
+          "type": "boolean"
+        },
+        "resurrect": {
+          "$ref": "#/$defs/Resurrect",
+          "default": "shells",
+          "description": "After a daemon restart: \"shells\" brings saved sessions back with\nfresh shells when attached, \"ask\" only lists them, \"never\" discards\nthem. Applies after the daemon restarts."
+        },
+        "size_policy": {
+          "$ref": "#/$defs/SizePolicy",
+          "default": "smallest",
+          "description": "How a session is sized when several clients show it: \"smallest\"\nfits every client, \"active\" follows the client that last typed or\ngained focus, \"largest\" fits the biggest one. Applies to new\nsessions."
+        }
+      },
+      "type": "object"
+    },
+    "SessiondLimits": {
+      "description": "`[sessiond.limits]`: daemon-wide limits. A new item past a limit is\nrefused with a reason; existing ones are never evicted.",
+      "properties": {
+        "clients": {
+          "default": 64,
+          "description": "Most clients connected to the daemon, 1 to 256.",
+          "format": "uint32",
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "clients_per_session": {
+          "default": 16,
+          "description": "Most clients attached to one session, 1 to 64.",
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "event_rate": {
+          "default": 100,
+          "description": "Events per second into the notification bus (more are coalesced),\n1 to 1000.",
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "image_budget": {
+          "$ref": "#/$defs/ByteSize",
+          "default": "1GiB",
+          "description": "Memory for decoded images in the whole daemon, \"16MiB\" to \"4GiB\"."
+        },
+        "panes": {
+          "default": 1024,
+          "description": "Most panes in the whole daemon, 1 to 4096.",
+          "format": "uint32",
+          "maximum": 4096,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "panes_per_session": {
+          "default": 256,
+          "description": "Most panes in one session (tabs and parked), 1 to 1024.",
+          "format": "uint32",
+          "maximum": 1024,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "pending_connections": {
+          "default": 16,
+          "description": "Most connections still in their handshake, 1 to 64.",
+          "format": "uint32",
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "sessions": {
+          "default": 64,
+          "description": "Most sessions, 1 to 1024.",
+          "format": "uint32",
+          "maximum": 1024,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "tabs_per_session": {
+          "default": 128,
+          "description": "Most tabs in one session, 1 to 512.",
+          "format": "uint32",
+          "maximum": 512,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "Shell": {
       "description": "`[shell]`.",
       "properties": {
@@ -1216,6 +1778,26 @@
       },
       "type": "object"
     },
+    "SizePolicy": {
+      "description": "`sessiond.size_policy`.",
+      "oneOf": [
+        {
+          "const": "smallest",
+          "description": "The smallest attached client: every client sees every cell.",
+          "type": "string"
+        },
+        {
+          "const": "active",
+          "description": "The client that most recently typed or gained focus.",
+          "type": "string"
+        },
+        {
+          "const": "largest",
+          "description": "The largest attached client; smaller ones show a viewport.",
+          "type": "string"
+        }
+      ]
+    },
     "Splits": {
       "description": "`[splits]`.",
       "properties": {
@@ -1247,6 +1829,41 @@
         }
       },
       "type": "object"
+    },
+    "StatusPosition": {
+      "description": "`client.status`.",
+      "oneOf": [
+        {
+          "const": "top",
+          "description": "The first row.",
+          "type": "string"
+        },
+        {
+          "const": "bottom",
+          "description": "The last row.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "No status line (banners still appear while they matter).",
+          "type": "string"
+        }
+      ]
+    },
+    "Subscribe": {
+      "description": "`session.subscribe`.",
+      "oneOf": [
+        {
+          "const": "all",
+          "description": "Every pane of the session streams its output.",
+          "type": "string"
+        },
+        {
+          "const": "visible",
+          "description": "Only panes that are shown stream; others are refreshed when shown.",
+          "type": "string"
+        }
+      ]
     },
     "TabBarMode": {
       "description": "`tabs.show`.",
@@ -1321,6 +1938,30 @@
       ],
       "description": "`theme`: one name, or a pair that follows the system preference.\n\nIn TOML (human-readable formats) it is untagged: a string or a table.\nThe startup snapshot uses postcard, which cannot drive an untagged enum,\nso non-human-readable formats get the externally tagged form."
     },
+    "Tmux": {
+      "description": "`[tmux]`: tmux control mode on the daemon's host. Phase 5.",
+      "properties": {
+        "adopt": {
+          "default": [],
+          "description": "tmux sessions the daemon adopts (shows as its own sessions): their\nnames, or `[\"*\"]` for all. At most 64.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "path": {
+          "default": "tmux",
+          "description": "The tmux program: a bare name looked up on PATH, or a path. Resolved\nto an absolute path when the daemon starts.",
+          "type": "string"
+        },
+        "pause_after": {
+          "$ref": "#/$defs/Duration",
+          "default": "5s",
+          "description": "tmux pauses a pane whose output is this far behind and resumes it\nwith a fresh capture, \"1s\" to \"1h\" (whole seconds)."
+        }
+      },
+      "type": "object"
+    },
     "Window": {
       "description": "`[window]`.",
       "properties": {
@@ -1378,6 +2019,26 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "The whole configuration.",
   "properties": {
+    "client": {
+      "$ref": "#/$defs/Client",
+      "default": {
+        "bell": "forward",
+        "caps": {
+          "hyperlinks": "auto",
+          "kitty_graphics": "auto",
+          "kitty_keyboard": "auto",
+          "osc52": "true",
+          "truecolor": "auto"
+        },
+        "copy_on_select": true,
+        "desktop_notifications": false,
+        "direct_bindings": true,
+        "prefix": "ctrl+b",
+        "prefix_keys": {},
+        "status": "bottom"
+      },
+      "description": "The in-terminal client. Phase 5."
+    },
     "clipboard": {
       "$ref": "#/$defs/Clipboard",
       "default": {
@@ -1399,6 +2060,7 @@
         "cursor_text": "#000000",
         "divider": "#222222",
         "foreground": "#ededed",
+        "letterbox": null,
         "palette": [
           "#1c1c1c",
           "#d7263d",
@@ -1511,6 +2173,18 @@
       },
       "description": "Local desktop notifications. Phase 3."
     },
+    "notify": {
+      "$ref": "#/$defs/Notify",
+      "default": {
+        "channel": [],
+        "default_rules": true,
+        "log_text": false,
+        "long_command": "10s",
+        "rule": [],
+        "trigger": []
+      },
+      "description": "Events and notification rules. Phase 5."
+    },
     "parking": {
       "$ref": "#/$defs/Parking",
       "default": {
@@ -1559,6 +2233,17 @@
       },
       "description": "Detected shells offered as profiles. Phase 3."
     },
+    "relay": {
+      "$ref": "#/$defs/Relay",
+      "default": {
+        "alert_on_clean_stop": false,
+        "allow_http_private": false,
+        "deadline": "180s",
+        "interval": "60s",
+        "url": ""
+      },
+      "description": "The self-hosted relay (alerts when this host goes silent). Phase 5."
+    },
     "scrollback": {
       "$ref": "#/$defs/Scrollback",
       "default": {
@@ -1582,6 +2267,44 @@
         "word_separators": "'\"`()[]{}<>|;,"
       },
       "description": "Selection. Phase 3."
+    },
+    "session": {
+      "$ref": "#/$defs/Session",
+      "default": {
+        "host": {},
+        "lost_after": "15s",
+        "reattach_banner": true,
+        "snapshot_history_rows": 1000,
+        "subscribe": "all"
+      },
+      "description": "Attaching to sessions: session windows and the in-terminal client.\nPhase 5."
+    },
+    "sessiond": {
+      "$ref": "#/$defs/Sessiond",
+      "default": {
+        "default_persistent": false,
+        "dormant_days": 7,
+        "exit_when_idle": "60s",
+        "host_label": "",
+        "host_tags": [],
+        "limits": {
+          "clients": 64,
+          "clients_per_session": 16,
+          "event_rate": 100,
+          "image_budget": "1GiB",
+          "panes": 1024,
+          "panes_per_session": 256,
+          "pending_connections": 16,
+          "sessions": 64,
+          "tabs_per_session": 128
+        },
+        "output_ring": "4MiB",
+        "persist_scrollback": false,
+        "plugins": true,
+        "resurrect": "shells",
+        "size_policy": "smallest"
+      },
+      "description": "The session daemon on this host. Phase 5."
     },
     "shell": {
       "$ref": "#/$defs/Shell",
@@ -1627,6 +2350,15 @@
       "$ref": "#/$defs/ThemeSetting",
       "default": "hermit-crimson",
       "description": "Colour theme: a theme name, or `{ dark = \"...\", light = \"...\" }` to\nfollow the system's light or dark preference. Explicit `[colors]`\nkeys override the theme. Phase 3."
+    },
+    "tmux": {
+      "$ref": "#/$defs/Tmux",
+      "default": {
+        "adopt": [],
+        "path": "tmux",
+        "pause_after": "5s"
+      },
+      "description": "tmux control mode. Phase 5."
     },
     "version": {
       "default": 1,
