@@ -3,7 +3,7 @@
 //! when a component has them. The components are the committed ones: the
 //! test kit's 1.0 fixtures (built by the Phase 4 SDKs) and the Rust SDK's
 //! 1.1 template (`crates/plugin-api/tests/fixtures/sdk-1.1-template.wasm`).
-//! Each instance runs on a real worker of the headless host, so a hook call
+//! Each instance runs on a real plugin worker, so a hook call
 //! goes through the same path as in the session daemon.
 
 use std::path::{Path, PathBuf};
