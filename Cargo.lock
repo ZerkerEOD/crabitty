@@ -2001,6 +2001,7 @@ dependencies = [
  "hermitty-plugin-host",
  "hermitty-pty",
  "hermitty-relay-client",
+ "hermitty-session-client",
  "hermitty-session-proto",
  "hermitty-session-transport",
  "hermitty-tmux-cc",
