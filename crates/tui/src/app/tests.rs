@@ -1024,3 +1024,51 @@ fn hostile_pane_output_and_metadata_never_pass_through() {
     assert!(!title.chars().any(char::is_control), "{title:?}");
     assert_eq!(h.outer.active_screen(), Screen::Primary);
 }
+
+// ------------------------------------------------------- independent view
+
+#[test]
+fn an_independent_view_navigates_on_its_own() {
+    let mut h = H::session();
+    let mut i = fake::info("work");
+    i.view = hermitty_core::session::ViewMode::Independent;
+    h.s().info = Some(i);
+    h.poll();
+    let before = h.sent().len();
+    // Next tab, back, cycle panes, a direction: no session intent; the
+    // daemon learns the client's own tab and focus.
+    h.type_bytes(b"\x02n");
+    h.type_bytes(b"\x02p");
+    h.type_bytes(b"\x02o");
+    h.type_bytes(b"\x02\x1b[C");
+    assert_eq!(
+        h.sent().len(),
+        before,
+        "navigation sent intents: {:?}",
+        h.sent()
+    );
+    let got = h.s().independent.clone();
+    assert_eq!(
+        got,
+        vec![
+            (TabId(2), PaneId(3)),
+            (TabId(1), PaneId(2)),
+            (TabId(1), PaneId(1)),
+            (TabId(1), PaneId(2)),
+        ]
+    );
+    // A new layout from the daemon (its own active tab is tab 1) keeps
+    // this client's view on tab 2.
+    h.type_bytes(b"\x02n");
+    h.push(fake::layout(
+        "work",
+        vec![fake::split_tab(1, 1, 2, 80, 23), fake::tab(2, 3)],
+        0,
+    ));
+    h.poll();
+    h.type_bytes(b"\x02o");
+    assert_eq!(h.s().independent.last(), Some(&(TabId(2), PaneId(3))));
+    // Other intents still go to the session.
+    h.type_bytes(b"\x02c");
+    assert_eq!(h.last_sent(), Some(Cmd::NewTab));
+}

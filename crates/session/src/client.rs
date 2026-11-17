@@ -690,6 +690,10 @@ impl ClientLink for Bridge {
         self.link.list_sessions();
     }
 
+    fn independent_focus(&self, tab: hermitty_core::layout::TabId, pane: PaneId) {
+        self.link.independent_focus(tab, pane);
+    }
+
     fn answer(&self, a: Answer) {
         self.link.answer(match a {
             Answer::Clipboard { id, data } => ClientAnswer::Clipboard { id, data },

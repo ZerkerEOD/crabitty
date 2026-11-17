@@ -30,6 +30,8 @@ pub struct Script {
     pub history: Vec<(PaneId, u64)>,
     /// `list_sessions` calls.
     pub lists: usize,
+    /// `independent_focus` calls.
+    pub independent: Vec<(TabId, PaneId)>,
     next: u64,
 }
 
@@ -88,6 +90,9 @@ impl ClientLink for FakeLink {
     }
     fn list_sessions(&self) {
         guard(&self.0).lists += 1;
+    }
+    fn independent_focus(&self, tab: TabId, pane: PaneId) {
+        guard(&self.0).independent.push((tab, pane));
     }
 }
 

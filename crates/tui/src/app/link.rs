@@ -451,6 +451,12 @@ pub trait ClientLink: Send {
     /// Asks for the daemon's sessions ([`Update::Sessions`]; the session
     /// picker, spec 9.4).
     fn list_sessions(&self) {}
+    /// Independent view only: this client's own active tab and focus, so
+    /// the daemon routes its input and visibility by them (spec 5.5); the
+    /// session's own focus does not change.
+    fn independent_focus(&self, tab: TabId, pane: PaneId) {
+        let _ = (tab, pane);
+    }
 }
 
 /// A mirrored pane: its engine and the path of input to its program.
