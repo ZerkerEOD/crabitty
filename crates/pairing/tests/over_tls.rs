@@ -1,5 +1,5 @@
 //! The pairing proofs (spec 7.3; the short form of 7.6) over a real TLS
-//! handshake of the 5.1 profile (`hermitty-session-tls`), as integration
+//! handshake of the 5.1 profile (the `session-tls` crate), as integration
 //! pass J1 asks (27.4): the device computes the proof from its end's
 //! `pair v1` exporter, sends it through the TLS connection, and the daemon
 //! checks it with its own end's exporter and the client key the handshake
