@@ -2121,6 +2121,7 @@ dependencies = [
 name = "hermitty-session-tls"
 version = "0.0.0"
 dependencies = [
+ "aws-lc-rs",
  "hermitty-brand",
  "hermitty-crypto",
  "hermitty-session-transport",
