@@ -40,18 +40,9 @@ brand-check:
 # and the Phase 5 parsers' (session protocol, TUI, tmux control mode, notify,
 # relay client, daemon, agents plugin; remote-sessions spec 23.4) (their
 # cargo-fuzz projects keep their own workspaces; the replays are stable tests
-# of the crates).
+# of the crates). CI runs the same script.
 fuzz-regressions:
-    cargo test --manifest-path crates/vt-core/fuzz/harness/Cargo.toml
-    cargo test -p hermitty-plugin-package --test archive_hostile -- fuzz_corpus_replays
-    cargo test -p hermitty-plugin-rpc --test wire_mutation -- fuzz_seeds_and_regressions_replay
-    cargo test -p hermitty-plugin-api --test manifest_fuzz_replay -- fuzz_seeds_and_regressions_replay
-    cargo test -p hermitty-plugin-tool --test plain_http_fuzz_replay
-    cargo test -p hermitty-ipc --test hostile_bytes -- committed_seeds_and_regressions_replay
-    cargo test -p hermitty-plugin-audit-log --test record_mutation -- --exact fuzz_seeds_and_regressions_replay
-    cargo test -p hermitty-plugin-ssh-manager --test hostile -- --exact fuzz_seeds_and_regressions_replay
-    cargo test -p hermitty-session-proto -p hermitty-tui -p hermitty-tmux-cc -p hermitty-notify \
-        -p hermitty-relay-client -p hermitty-sessiond -p hermitty-plugin-agents --test fuzz_replay
+    scripts/fuzz-regressions.sh
 
 # Plugins (docs/specs/plugins.md 13.1; ADR 0127, amending the ADR 0101
 # guard): the oracle's wasmtime and the conformance rig stay in the rig; the

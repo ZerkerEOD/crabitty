@@ -63,15 +63,10 @@ jobs:
         if: ${{ !cancelled() }}
       - run: cargo test --workspace --all-features --no-fail-fast
         if: ${{ !cancelled() }}
+      # The same script as `just fuzz-regressions`.
       - name: fuzz seeds and regressions replay (stable toolchain)
         if: ${{ !cancelled() }}
-        run: |
-          cargo test --manifest-path crates/vt-core/fuzz/harness/Cargo.toml
-          cargo test -p hermitty-plugin-package --test archive_hostile -- fuzz_corpus_replays
-          cargo test -p hermitty-plugin-rpc --test wire_mutation -- fuzz_seeds_and_regressions_replay
-          cargo test -p hermitty-plugin-api --test manifest_fuzz_replay -- fuzz_seeds_and_regressions_replay
-          cargo test -p hermitty-session-proto -p hermitty-tui -p hermitty-tmux-cc -p hermitty-notify \
-            -p hermitty-relay-client -p hermitty-sessiond --test fuzz_replay
+        run: scripts/fuzz-regressions.sh
       # Remote sessions (docs/specs/remote-sessions.md 3.1, 3.2, 23.6): each
       # executable's own graph; the same script as `just session-guards`.
       - name: session crates stay where they belong
