@@ -1,0 +1,542 @@
+//! The relay-agent thread (spec 3.3, 15.2, 15.4): every request of the
+//! daemon key, one at a time. Heartbeats are sent when
+//! [`RelayAgent::next_due_ms`] says, read from the injected clock; enrolment,
+//! grants and unwatches come in as commands between heartbeats; a clean
+//! stop sends `bye`.
+
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
+use std::time::Duration;
+
+use hermitty_crypto::PublicKey;
+use hermitty_relay_client::encoding::{b64_encode, hex_encode};
+use hermitty_relay_client::{
+    BeatResult, EnrollToken, Exchange, Notice, NoticeHost, NoticeKind, NotifyKey, RelayAgent,
+    RelayError, RelayUrl, seal_notice,
+};
+use hermitty_session_proto::msg::{ErrorCode, HeartbeatResult, RelayEnrollment, WatchGranted};
+
+use super::state::{Enrollment, Grant, MAX_GRANTS};
+use super::{AGENT_TIMEOUT, BYE_TIMEOUT, Core, KEY_RETRY_MS, Refusal, lock, log};
+use crate::msg::RelayMsg;
+
+/// What the agent thread is asked to do.
+pub(crate) enum Cmd {
+    Enroll {
+        url: RelayUrl,
+        token: EnrollToken,
+        reply: SyncSender<Result<(), Refusal>>,
+    },
+    Grant {
+        device: PublicKey,
+        label: String,
+        reply: SyncSender<Result<WatchGranted, Refusal>>,
+    },
+    Unwatch {
+        handle: [u8; 16],
+        reply: SyncSender<Result<(), Refusal>>,
+    },
+    Wake,
+    Stop {
+        bye: bool,
+        reply: SyncSender<Result<(), Refusal>>,
+    },
+}
+
+struct Agent {
+    core: Arc<Core>,
+    agent: Option<(RelayAgent, Arc<dyn Exchange>)>,
+    /// When to try loading the identity of a recorded enrolment again.
+    retry_at: Option<u64>,
+    resealed: bool,
+}
+
+pub(crate) fn spawn(
+    core: Arc<Core>,
+    rx: Receiver<Cmd>,
+) -> Result<std::thread::JoinHandle<()>, String> {
+    std::thread::Builder::new()
+        .name("sessiond-relay-agent".into())
+        .spawn(move || {
+            let now = core.opts.clock.mono_ms();
+            let mut a = Agent {
+                core,
+                agent: None,
+                retry_at: Some(now),
+                resealed: false,
+            };
+            a.run(&rx);
+        })
+        .map_err(|e| format!("no thread for the relay agent: {e}"))
+}
+
+/// The status snapshot's enrolment, from the state file and the live
+/// agent's last heartbeat.
+pub(crate) fn refresh_status(core: &Core) {
+    refresh_with(core, None);
+}
+
+fn heartbeat_result(b: &BeatResult) -> HeartbeatResult {
+    match b {
+        BeatResult::Never => HeartbeatResult::Never,
+        BeatResult::Ok { at_ms } => HeartbeatResult::Ok { at_ms: *at_ms },
+        BeatResult::Failed { at_ms, error } => HeartbeatResult::Failed {
+            at_ms: *at_ms,
+            message: hermitty_session_proto::text::sanitize(&error.to_string(), 1024),
+        },
+    }
+}
+
+fn refresh_with(core: &Core, last: Option<HeartbeatResult>) {
+    let st = core.state.get();
+    let problem = lock(&core.problem).clone();
+    let mut status = lock(&core.status);
+    status.enrollment = st.enrollment.map(|e| {
+        let last = last
+            .or_else(|| status.enrollment.as_ref().map(|x| x.last.clone()))
+            .unwrap_or(HeartbeatResult::Never);
+        let last = match (&last, problem) {
+            (HeartbeatResult::Never, Some(p)) => HeartbeatResult::Failed {
+                at_ms: core.opts.clock.wall_ms(),
+                message: hermitty_session_proto::text::sanitize(&p, 1024),
+            },
+            _ => last,
+        };
+        RelayEnrollment {
+            url: e.url,
+            key_id: e.key_id,
+            interval_s: u32::try_from(e.interval_s).unwrap_or(u32::MAX),
+            deadline_s: u32::try_from(e.deadline_s).unwrap_or(u32::MAX),
+            last,
+            watchers: u32::try_from(st.grants.len()).unwrap_or(u32::MAX),
+        }
+    });
+}
+
+fn relay_refusal(what: &str, e: &RelayError) -> Refusal {
+    let code = match e {
+        RelayError::Exchange(hermitty_relay_client::ExchangeError::Timeout) => ErrorCode::Timeout,
+        RelayError::Busy => ErrorCode::Limited,
+        RelayError::Invalid(_) => ErrorCode::Invalid,
+        _ => ErrorCode::Failed,
+    };
+    Refusal::new(code, format!("{what}: {e}"))
+}
+
+impl Agent {
+    fn run(&mut self, rx: &Receiver<Cmd>) {
+        loop {
+            let now = self.core.opts.clock.mono_ms();
+            let due = self.next_due();
+            let wait_ms = due.map_or(u64::MAX, |d| d.saturating_sub(now));
+            let max = u64::try_from(self.core.opts.max_wait.as_millis()).unwrap_or(u64::MAX);
+            match rx.recv_timeout(Duration::from_millis(wait_ms.min(max))) {
+                Ok(Cmd::Stop { bye, reply }) => {
+                    let r = self.stop(bye);
+                    let _ = reply.send(r);
+                    return;
+                }
+                Ok(cmd) => self.command(cmd),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            self.due_work();
+        }
+    }
+
+    fn next_due(&self) -> Option<u64> {
+        match &self.agent {
+            Some((a, _)) => a.next_due_ms(),
+            None => self.retry_at,
+        }
+    }
+
+    /// The heartbeat when due; the recorded enrolment's identity when it
+    /// is not loaded yet; the one-time re-seal after a label change.
+    fn due_work(&mut self) {
+        let now = self.core.opts.clock.mono_ms();
+        if self.agent.is_none() {
+            if self.retry_at.is_some_and(|t| now >= t) {
+                self.resume_enrollment();
+            }
+            return;
+        }
+        if !self.resealed {
+            self.resealed = true;
+            self.reseal();
+        }
+        let Some((a, ex)) = self.agent.as_mut() else {
+            return;
+        };
+        if let Some(r) = a.tick(&**ex) {
+            if let Err(e) = &r {
+                log(&format!("heartbeat failed: {e}"));
+            }
+            let last = heartbeat_result(a.last());
+            refresh_with(&self.core, Some(last.clone()));
+            self.core.to_actor(RelayMsg::Heartbeat(last));
+        }
+    }
+
+    fn set_problem(&self, p: Option<String>) {
+        *lock(&self.core.problem) = p;
+        refresh_status(&self.core);
+    }
+
+    /// The agent for the enrolment recorded in the state file, once its
+    /// identity loads (retried while the key store cannot give it).
+    fn resume_enrollment(&mut self) {
+        self.retry_at = None;
+        let Some(e) = self.core.state.get().enrollment else {
+            return;
+        };
+        let Ok(url) = RelayUrl::parse(&e.url) else {
+            return;
+        };
+        let configured = &self.core.opts.config.url;
+        if !configured.is_empty()
+            && RelayUrl::parse(configured)
+                .map(|c| c.origin().to_string())
+                .ok()
+                != Some(url.origin().to_string())
+        {
+            self.set_problem(Some(format!(
+                "relay.url names another relay than the enrolled {}: no heartbeats until this host enrols with it",
+                url.origin()
+            )));
+            return;
+        }
+        let id = match self.core.ids.get(false) {
+            Ok(id) => id,
+            Err(m) => {
+                self.set_problem(Some(format!("no heartbeats: {m}")));
+                self.retry_at = Some(self.core.opts.clock.mono_ms() + KEY_RETRY_MS);
+                return;
+            }
+        };
+        if id.key_id().hex() != e.key_id {
+            self.set_problem(Some(
+                "the identity in the key store is not the enrolled key: enrol again".into(),
+            ));
+            return;
+        }
+        match self.make_agent(url, id, true) {
+            Ok(a) => {
+                self.agent = Some(a);
+                self.set_problem(None);
+            }
+            Err(m) => self.set_problem(Some(m)),
+        }
+    }
+
+    fn make_agent(
+        &self,
+        url: RelayUrl,
+        id: Arc<hermitty_crypto::Identity>,
+        enrolled: bool,
+    ) -> Result<(RelayAgent, Arc<dyn Exchange>), String> {
+        let ex = self.core.exchanges.pinned(&url, AGENT_TIMEOUT);
+        let a = RelayAgent::new(
+            url,
+            id,
+            Arc::clone(&self.core.seqs),
+            Arc::clone(&self.core.opts.clock),
+            self.core.opts.intervals(),
+            enrolled,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok((a, ex))
+    }
+
+    fn command(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Enroll { url, token, reply } => {
+                let r = self.enroll(url, &token);
+                drop(token);
+                let _ = reply.send(r);
+            }
+            Cmd::Grant {
+                device,
+                label,
+                reply,
+            } => {
+                let _ = reply.send(self.grant(&device, label));
+            }
+            Cmd::Unwatch { handle, reply } => {
+                let _ = reply.send(self.unwatch(&handle));
+            }
+            Cmd::Wake | Cmd::Stop { .. } => {}
+        }
+    }
+
+    fn enroll(&mut self, url: RelayUrl, token: &EnrollToken) -> Result<(), Refusal> {
+        let configured = &self.core.opts.config.url;
+        if !configured.is_empty()
+            && RelayUrl::parse(configured)
+                .map(|c| c.origin().to_string())
+                .ok()
+                != Some(url.origin().to_string())
+        {
+            return Err(Refusal::new(
+                ErrorCode::Invalid,
+                format!(
+                    "relay.url in the configuration names another relay than {}",
+                    url.origin()
+                ),
+            ));
+        }
+        let st = self.core.state.get();
+        if let Some(e) = &st.enrollment
+            && e.url != url.origin()
+            && !st.grants.is_empty()
+        {
+            return Err(Refusal::new(
+                ErrorCode::Invalid,
+                format!(
+                    "this host has watches through {}: remove them (relay unwatch on each watcher) before enrolling with another relay",
+                    e.url
+                ),
+            ));
+        }
+        let id = self.core.ids.get(true).map_err(Refusal::failed)?;
+        let (mut agent, ex) = self
+            .make_agent(url.clone(), id, false)
+            .map_err(Refusal::failed)?;
+        let answer = agent
+            .enroll(&*ex, token)
+            .map_err(|e| relay_refusal("enrolment refused", &e))?;
+        let iv = agent.intervals();
+        let key_id = hex_encode(&answer.daemon);
+        self.core
+            .state
+            .update(|s| {
+                s.enrollment = Some(Enrollment {
+                    url: url.origin().to_string(),
+                    key_id,
+                    interval_s: iv.interval_s,
+                    deadline_s: iv.deadline_s,
+                });
+            })
+            .map_err(|e| Refusal::failed(format!("the relay state could not be written: {e}")))?;
+        // The previous relay (another origin) learns that this daemon left
+        // it cleanly, so it raises no alarm.
+        if let Some((mut old, old_ex)) = self.agent.take()
+            && old.relay().origin() != url.origin()
+            && old.is_enrolled()
+        {
+            let _ = old.bye(&*old_ex);
+        }
+        let skew = agent.clock_skew_ms(&answer);
+        self.agent = Some((agent, ex));
+        self.resealed = true;
+        self.retry_at = None;
+        self.set_problem(None);
+        refresh_with(&self.core, Some(HeartbeatResult::Never));
+        if skew.unsigned_abs() > u128::from(hermitty_relay_client::CLOCK_WINDOW_MS) {
+            return Err(Refusal::failed(format!(
+                "enrolled with {}, but this clock and the relay's differ by {} s: every heartbeat is refused until they agree",
+                url.origin(),
+                skew.unsigned_abs() / 1000
+            )));
+        }
+        Ok(())
+    }
+
+    fn seal_pair(
+        &self,
+        key: &NotifyKey,
+        handle: &[u8; 16],
+        label: &str,
+        tags: &[String],
+    ) -> Result<(Vec<u8>, Vec<u8>), Refusal> {
+        let host = NoticeHost {
+            id: self.core.opts.host.id.clone(),
+            label: label.to_string(),
+            tags: tags.to_vec(),
+        };
+        let at = self.core.opts.clock.wall_ms();
+        let seal = |kind| {
+            seal_notice(
+                key,
+                handle,
+                &Notice {
+                    kind,
+                    host: host.clone(),
+                    prepared_at: at,
+                },
+            )
+            .map_err(|e| Refusal::new(ErrorCode::Invalid, e.to_string()))
+        };
+        Ok((seal(NoticeKind::Unreachable)?, seal(NoticeKind::Recovered)?))
+    }
+
+    fn host_label(&self) -> String {
+        hermitty_session_proto::text::sanitize(&self.core.opts.host.label, super::HOST_LABEL_MAX)
+    }
+
+    fn grant(
+        &mut self,
+        device: &PublicKey,
+        watcher_label: String,
+    ) -> Result<WatchGranted, Refusal> {
+        if self.agent.is_none() {
+            return Err(Refusal::new(
+                ErrorCode::Invalid,
+                "this host is not enrolled with a relay (relay enroll URL)",
+            ));
+        }
+        let st = self.core.state.get();
+        let device_b64 = b64_encode(&device.sec1());
+        let existing = st.grants.iter().find(|g| g.device == device_b64);
+        if existing.is_none() && st.grants.len() >= MAX_GRANTS {
+            return Err(Refusal::new(
+                ErrorCode::Limit,
+                format!("at most {MAX_GRANTS} watches per host"),
+            ));
+        }
+        // One watch per watcher: asking again replaces it under the same
+        // handle with a new key.
+        let handle: [u8; 16] = match existing
+            .and_then(|g| hermitty_relay_client::encoding::hex_decode::<16>(&g.handle))
+        {
+            Some(h) => h,
+            None => hermitty_crypto::random::<16>()
+                .map_err(|e| Refusal::failed(format!("no random source: {e}")))?,
+        };
+        let k = hermitty_crypto::zeroize::Zeroizing::new(
+            hermitty_crypto::random::<32>()
+                .map_err(|e| Refusal::failed(format!("no random source: {e}")))?,
+        );
+        let key = NotifyKey::from_bytes(*k);
+        let label = self.host_label();
+        let tags = self.core.opts.host.tags.clone();
+        let at = self.core.opts.clock.wall_ms();
+        let (u, r) = self.seal_pair(&key, &handle, &label, &tags)?;
+        let hex = hex_encode(&handle);
+        let name = format!("grant-{hex}");
+        let existing = existing.is_some();
+        self.core.put_key(&name, &key).map_err(Refusal::failed)?;
+        let Some((agent, ex)) = self.agent.as_mut() else {
+            return Err(Refusal::failed("the relay agent stopped"));
+        };
+        if let Err(e) = agent.put_watch(&**ex, &handle, device, &u, &r) {
+            if !existing {
+                self.core.delete_key(&name);
+            }
+            return Err(relay_refusal("the relay refused the watch", &e));
+        }
+        let relay_url = agent.relay().origin().to_string();
+        let deadline_s = u32::try_from(agent.intervals().deadline_s).unwrap_or(u32::MAX);
+        let grant = Grant {
+            handle: hex.clone(),
+            device: device_b64,
+            watcher_label,
+            label: label.clone(),
+            tags,
+            created_ms: at,
+        };
+        self.core
+            .state
+            .update(|s| {
+                s.grants.retain(|g| g.handle != hex);
+                s.grants.push(grant);
+            })
+            .map_err(|e| Refusal::failed(format!("the relay state could not be written: {e}")))?;
+        refresh_status(&self.core);
+        Ok(WatchGranted {
+            handle,
+            k_notify: *key.bytes(),
+            relay_url,
+            host_id: self.core.opts.host.id.clone(),
+            host_label: label,
+            deadline_s,
+        })
+    }
+
+    fn unwatch(&mut self, handle: &[u8; 16]) -> Result<(), Refusal> {
+        let hex = hex_encode(handle);
+        if !self.core.state.get().grants.iter().any(|g| g.handle == hex) {
+            return Err(Refusal::new(
+                ErrorCode::NotFound,
+                "no watch with that handle was granted here",
+            ));
+        }
+        if let Some((agent, ex)) = self.agent.as_mut() {
+            agent
+                .delete_watch(&**ex, handle)
+                .map_err(|e| relay_refusal("the relay did not remove the watch", &e))?;
+        }
+        self.core
+            .state
+            .update(|s| s.grants.retain(|g| g.handle != hex))
+            .map_err(|e| Refusal::failed(format!("the relay state could not be written: {e}")))?;
+        self.core.delete_key(&format!("grant-{hex}"));
+        refresh_status(&self.core);
+        Ok(())
+    }
+
+    /// Re-seals the granted watches whose label or tags changed since
+    /// they were sealed (spec 15.3: a re-seal only then), once per start.
+    fn reseal(&mut self) {
+        let label = self.host_label();
+        let tags = self.core.opts.host.tags.clone();
+        let stale: Vec<Grant> = self
+            .core
+            .state
+            .get()
+            .grants
+            .into_iter()
+            .filter(|g| g.label != label || g.tags != tags)
+            .collect();
+        for g in stale {
+            let (Some(handle), Some(device)) = (
+                hermitty_relay_client::encoding::hex_decode::<16>(&g.handle),
+                hermitty_relay_client::encoding::b64_decode(&g.device)
+                    .and_then(|b| PublicKey::from_sec1(&b).ok()),
+            ) else {
+                continue;
+            };
+            let key = match self.core.get_key(&format!("grant-{}", g.handle)) {
+                Ok(k) => k,
+                Err(e) => {
+                    log(&format!("cannot re-seal a watch: {e}"));
+                    continue;
+                }
+            };
+            let Ok((u, r)) = self.seal_pair(&key, &handle, &label, &tags) else {
+                continue;
+            };
+            let Some((agent, ex)) = self.agent.as_mut() else {
+                return;
+            };
+            match agent.put_watch(&**ex, &handle, &device, &u, &r) {
+                Ok(()) => {
+                    let (l, t) = (label.clone(), tags.clone());
+                    let _ = self.core.state.update(|s| {
+                        for x in &mut s.grants {
+                            if x.handle == g.handle {
+                                x.label.clone_from(&l);
+                                x.tags.clone_from(&t);
+                            }
+                        }
+                    });
+                }
+                Err(e) => log(&format!("cannot re-seal a watch: {e}")),
+            }
+        }
+    }
+
+    fn stop(&mut self, bye: bool) -> Result<(), Refusal> {
+        let Some((mut agent, _)) = self.agent.take() else {
+            return Ok(());
+        };
+        if !bye || !agent.is_enrolled() {
+            return Ok(());
+        }
+        let ex = self.core.exchanges.pinned(agent.relay(), BYE_TIMEOUT);
+        agent.bye(&*ex).map_err(|e| {
+            log(&format!("bye not delivered: {e}"));
+            relay_refusal("bye", &e)
+        })
+    }
+}
