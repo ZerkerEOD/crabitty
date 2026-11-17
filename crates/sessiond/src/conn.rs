@@ -3223,24 +3223,33 @@ mod tests {
             mode: SubscribeMode::Auto,
             resume: None,
         });
-        // The client reads nothing while 12 MiB of output arrive.
-        let t0 = Instant::now();
+        // The subscription's snapshot is taken at the empty head before any
+        // output arrives, so everything fed below is backlog for this
+        // client. (Feeding first would let a descheduled writer take its
+        // first snapshot after the feed, leaving nothing to skip.)
+        let Message::Stream(StreamMsg::Snapshot { seq, .. }) =
+            r.c.until(|m| matches!(m, Message::Stream(StreamMsg::Snapshot { .. })))
+        else {
+            panic!()
+        };
+        assert_eq!(seq, 0);
+        // The client reads nothing more while 12 MiB of output arrive. The
+        // pane never waits for it: a wake is a non-blocking send of at most
+        // one queued command, so this loop ends whatever the client does.
         let chunk = vec![b'q'; 64 << 10];
         for _ in 0..192 {
             pane.feed(&chunk);
             r.h.wake();
         }
-        assert!(
-            t0.elapsed() < Duration::from_secs(5),
-            "the pane never waits"
-        );
+        assert_eq!(pane.head() >> 20, 12, "the pane never waited");
         // Now it reads and acks everything: it is skipped to a snapshot
-        // at a recent head instead of receiving the backlog.
-        let mut snapshots = 0;
+        // at a recent head instead of receiving the backlog. The deadline
+        // only bounds a hang; the loop ends at the second snapshot.
+        let mut snapshots = 1;
         let mut output = 0u64;
         let end = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < end && snapshots < 2 {
-            match r.c.recv(Duration::from_millis(500)) {
+        while snapshots < 2 {
+            match r.c.recv(end.saturating_duration_since(Instant::now())) {
                 Some(Message::Stream(StreamMsg::Snapshot { .. })) => snapshots += 1,
                 Some(Message::Stream(StreamMsg::Output {
                     seq,
@@ -3269,8 +3278,13 @@ mod tests {
         let r = rig_with(features::OFFERED & !features::ZSTD, |_| {});
         let mut c = r.c;
         let pane = TestPane::new(4 << 20);
-        for i in 0..3000 {
-            pane.feed(format!("history row {i:05} {}\r\n", "x".repeat(70)).as_bytes());
+        // Rows of varied text, so a page of them is far larger than the
+        // socket buffer (a run of one character packs small).
+        for i in 0..3000usize {
+            let text: String = (0..70)
+                .map(|j| char::from(b'a' + ((i * 7 + j * 13) % 26) as u8))
+                .collect();
+            pane.feed(format!("history row {i:05} {text}\r\n").as_bytes());
         }
         r.h.subscribe(Subscription {
             pane: PaneId(1),
@@ -3279,7 +3293,8 @@ mod tests {
             resume: None,
         });
         let epoch = pane.history_page(u64::MAX, 0).geometry_epoch;
-        for _ in 0..8 {
+        const PAGES: usize = 8;
+        for _ in 0..PAGES {
             c.control(ControlMsg::HistoryRequest {
                 pane: PaneId(1),
                 epoch,
@@ -3287,22 +3302,33 @@ mod tests {
                 max_rows: 2000,
             });
         }
-        std::thread::sleep(Duration::from_millis(50));
+        // `Done` is queued only once the scheduler has history pages in its
+        // bulk lane. The client reads nothing until then, so at most the
+        // socket buffer and one write batch of them can be out before the
+        // scheduler takes `Done`: it has to overtake the rest.
+        assert!(wait_for(|| r.h.stats().stream.pages > 0));
         r.h.send(Message::Control(ControlMsg::Done));
-        // Read raw frames: no bulk fragment over 16 KiB, no stream
-        // fragment over 64 KiB, and the control `Done` is not stuck
-        // behind the bulk pages.
+        // Read raw frames until every page and `Done` are in (the deadline
+        // only bounds a hang): no bulk fragment over 16 KiB, no stream
+        // fragment over 64 KiB, and the control `Done` is not stuck behind
+        // the bulk pages.
         let mut raw = Vec::new();
         let mut buf = [0u8; 65536];
         let mut frames: Vec<(Lane, usize, u8)> = Vec::new();
         let end = Instant::now() + T;
         let mut bulk_last = 0usize;
+        let mut bulk_bytes = 0usize;
+        let mut pages = 0usize;
         let mut done_at = None;
-        while Instant::now() < end {
-            c.s.set_read_timeout(Some(Duration::from_millis(300)))
-                .unwrap();
+        let done_kind = kind_of(&Message::Control(ControlMsg::Done)).1;
+        while pages < PAGES || done_at.is_none() {
+            let left = end.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "{pages} pages, done {done_at:?}");
+            c.s.set_read_timeout(Some(left)).unwrap();
             match c.s.read(&mut buf) {
-                Ok(0) | Err(_) => break,
+                Ok(0) => panic!("end of file"),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(e) => panic!("{e}"),
                 Ok(n) => raw.extend_from_slice(&buf[..n]),
             }
             while raw.len() >= 8 {
@@ -3311,12 +3337,15 @@ mod tests {
                 if raw.len() < 8 + len {
                     break;
                 }
-                let done_kind = kind_of(&Message::Control(ControlMsg::Done)).1;
                 if h.lane == Lane::Control && h.kind == done_kind {
                     done_at = Some(frames.len());
                 }
                 if h.lane == Lane::Bulk {
                     bulk_last = frames.len();
+                    bulk_bytes += len;
+                    if h.flags & hermitty_session_proto::FLAG_MORE == 0 {
+                        pages += 1;
+                    }
                 }
                 frames.push((h.lane, len, h.flags));
                 raw.drain(..8 + len);
@@ -3329,6 +3358,8 @@ mod tests {
                 _ => {}
             }
         }
+        // The pages are far more than a socket buffer and a write batch.
+        assert!(bulk_bytes > 4 * WRITE_BATCH, "{bulk_bytes}");
         let done_at = done_at.expect("Done arrived");
         assert!(done_at < bulk_last, "control overtakes the bulk lane");
         assert!(frames.iter().filter(|f| f.0 == Lane::Bulk).count() > 4);
