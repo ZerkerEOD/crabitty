@@ -453,6 +453,37 @@ fn parked_panes_send_tray_previews_while_a_tray_is_expanded() {
     assert!(lines.len() <= 20);
 }
 
+/// The client that creates a session is not a reattach; a later attach is
+/// (spec 12.2; found by the I2c events exit test).
+#[test]
+fn creating_a_session_raises_no_reattach() {
+    let td = daemon(ALL_TO_TEST);
+    let a = td.connect();
+    let _ = session(&a, "fresh");
+    eventually("session.created", || {
+        test_channel_lines(&td)
+            .iter()
+            .any(|l| l.contains("session.created"))
+    });
+    let b = td.connect();
+    b.send(ControlMsg::Attach {
+        target: SessionTarget::Name("fresh".into()),
+        params: attach_params(80, 24),
+    });
+    b.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }));
+    eventually("client.reattached", || {
+        test_channel_lines(&td)
+            .iter()
+            .any(|l| l.contains("client.reattached"))
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let n = test_channel_lines(&td)
+        .iter()
+        .filter(|l| l.contains("client.reattached"))
+        .count();
+    assert_eq!(n, 1, "{:#?}", test_channel_lines(&td));
+}
+
 /// A client whose tray expands after another client already received the
 /// previews (and with no new output since) gets them at once (I2c).
 #[test]

@@ -820,7 +820,7 @@ impl Actor {
                     Err(_) => self.resolve_or_error(conn, &target),
                 };
                 if let Some(sid) = sid {
-                    self.attach(conn, sid, params);
+                    self.attach(conn, sid, params, false);
                 }
             }
             ControlMsg::Detach => {
@@ -1117,7 +1117,7 @@ impl Actor {
         self.raise_session_created(sid, false);
         self.access(Some(conn), AccessAction::New, Some(sid), None);
         match attach {
-            Some(p) => self.attach(conn, sid, p),
+            Some(p) => self.attach(conn, sid, p, true),
             None => {
                 self.send(conn, ControlMsg::Created { session: sid, name });
             }
@@ -1279,7 +1279,10 @@ impl Actor {
 
     // -------------------------------------------------------- attaching
 
-    fn attach(&mut self, conn: ConnId, sid: SessionId, params: AttachParams) {
+    /// Attaches `conn` to `sid`; `created`: the session was just made for
+    /// this client (`NewSession` with `attach`), which is no reattach
+    /// (spec 12.2: `client.reattached` is for an existing session).
+    fn attach(&mut self, conn: ConnId, sid: SessionId, params: AttachParams, created: bool) {
         if self.attached.contains_key(&conn) {
             self.error(
                 conn,
@@ -1400,7 +1403,7 @@ impl Actor {
         let action = if resumed_slot.is_some() {
             AccessAction::Resume
         } else {
-            if let Some(slot) = self.clients.get(&id) {
+            if let Some(slot) = self.clients.get(&id).filter(|_| !created) {
                 self.raise_reattached(sid, slot);
             }
             AccessAction::Attach
