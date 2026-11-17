@@ -276,3 +276,54 @@ fn the_window_pane_equals_the_daemon_through_reconnects_and_restarts() {
     ));
     assert_eq!(link.stats().blobs_refused, 0);
 }
+
+/// A snapshot whose message `seq` is not its container's is refused like
+/// a broken one: no pane, a resync, and a second one closes (spec 6.5,
+/// 6.13; I2c regression).
+#[test]
+fn a_snapshot_disagreeing_with_its_container_is_refused() {
+    let mut dp = Daemon::new(80, 24);
+    lines(&mut dp, 0, 10);
+    let (link, mut d, _w) = attach_with(FEATURES, doc(1, 1), Role::ReadWrite, timing(), |_| {});
+    let lying = |dp: &Daemon| {
+        let (m, _) = snapshot(dp, None);
+        let Message::Stream(StreamMsg::Snapshot {
+            pane,
+            instance,
+            seq,
+            mode,
+            input_ack,
+            container,
+        }) = m
+        else {
+            unreachable!()
+        };
+        Message::Stream(StreamMsg::Snapshot {
+            pane,
+            instance,
+            seq: seq + 7,
+            mode,
+            input_ack,
+            container,
+        })
+    };
+    d.send(lying(&dp));
+    assert_eq!(
+        d.recv_control(T, |c| matches!(c, ControlMsg::ResyncRequest { .. })),
+        Some(ControlMsg::ResyncRequest { pane: PANE })
+    );
+    assert!(
+        !link
+            .take_updates()
+            .iter()
+            .any(|u| matches!(u, SessionUpdate::PaneAdded { .. })),
+        "a pane from a lying snapshot"
+    );
+    // The truthful one is accepted.
+    let (good, _) = snapshot(&dp, None);
+    d.send(good);
+    let mut seen = Vec::new();
+    let (_core, pane) = pane_added(&link, &mut seen);
+    assert_equal(&pane, &dp, "after the truthful snapshot");
+    assert_eq!(link.stats().snapshots_refused, 1);
+}
