@@ -165,9 +165,9 @@ pub fn parse_endpoint(s: &str) -> Result<SocketAddr, &'static str> {
     if s.contains('%') {
         return Err("an endpoint has no IPv6 zone");
     }
-    let a: SocketAddr = s
-        .parse()
-        .map_err(|_| "an endpoint is an IP address and a port, like 192.168.1.5:7443 or [fd00::5]:7443")?;
+    let a: SocketAddr = s.parse().map_err(
+        |_| "an endpoint is an IP address and a port, like 192.168.1.5:7443 or [fd00::5]:7443",
+    )?;
     if a.port() == 0 {
         return Err("an endpoint needs a port from 1 to 65535");
     }
