@@ -14,6 +14,8 @@ hermitty-crypto = { version = "0.0.0", path = "../crypto" }
 # `BrokerState` (plain data only).
 hermitty-session-proto = { version = "0.0.0", path = "../session-proto", default-features = false }
 hermitty-session-tls = { version = "0.0.0", path = "../session-tls" }
+# `ShutdownHandle` of the data sockets' `Duplex` (spec 5.2, J1).
+hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
 hermitty-ws = { version = "0.0.0", path = "../ws" }
 base64.workspace = true
 # The outer `wss` connection (8.7): rustls with aws-lc-rs, verified against
@@ -24,9 +26,16 @@ rustls-native-certs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
-# tests/tls_over_ws.rs: `PeerKind` for the inner TLS over a split WebSocket.
 [dev-dependencies]
-hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
+# The test CA of the outer `wss` tests (spec 3.6: dev-dependency only),
+# without its C crypto backends: certificates are signed with aws-lc-rs
+# keys generated per run.
+rcgen = { version = "0.14.10", default-features = false, features = ["pem"] }
+# The test CA's keys and the fake broker's TLS server key (the provider
+# the product links; ADR 0113: one provider).
+aws-lc-rs.workspace = true
+# Tunnel grants minted for the Go broker's grant-checking runs.
+hermitty-grant = { version = "0.0.0", path = "../grant" }
 
 [lints]
 workspace = true
