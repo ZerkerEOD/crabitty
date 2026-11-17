@@ -422,6 +422,9 @@ pub struct SpawnRequest {
     pub session_env: SessionEnv,
     /// The output ring.
     pub ring: RingConfig,
+    /// Output parsed and recorded before the program's own (a resurrected
+    /// pane's saved scrollback, spec 5.10; empty for a new pane).
+    pub prelude: Vec<u8>,
 }
 
 impl SpawnRequest {
@@ -499,7 +502,7 @@ impl PaneFactory for ConfigFactory {
             hermitty_vt_core::Size::new(size.cols, size.rows),
         );
         let ring = r.ring;
-        let mut pane = Pane::spawn_streamed(
+        let mut pane = Pane::spawn_streamed_with_prelude(
             PaneOptions {
                 command: pc.command,
                 size,
@@ -507,6 +510,7 @@ impl PaneFactory for ConfigFactory {
             },
             waker,
             ring,
+            &r.prelude,
         )
         .map_err(|e| e.to_string())?;
         pane.set_launch(PaneLaunch {
@@ -726,6 +730,7 @@ mod tests {
                 epoch: 3,
             },
             ring: RingConfig::default(),
+            prelude: Vec::new(),
         };
         let w = r.win_size();
         assert_eq!(

@@ -71,6 +71,7 @@ mod plugin_runtime;
 pub mod plugin_ui;
 pub mod plugins;
 pub mod profile;
+pub mod restore;
 pub mod search;
 pub mod selection;
 pub mod session;

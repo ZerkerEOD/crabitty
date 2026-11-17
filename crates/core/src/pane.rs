@@ -352,6 +352,21 @@ impl PaneInput {
         }
     }
 
+    /// Feeds output that is not the program's, before the program's own
+    /// (a resurrected pane's saved scrollback, remote-sessions spec 5.10;
+    /// [`crate::restore::styled_rows`]): parsed and, on a streamed pane,
+    /// recorded exactly as [`feed`](Self::feed) does, so every mirror and
+    /// every later snapshot shows it, but it does not count as the
+    /// program's first output ([`Pane::had_output`] stays as it was).
+    /// The bytes should hold no queries: replies go to the program.
+    pub fn feed_prelude(&mut self, bytes: &[u8]) {
+        let had = self.shared.had_output.load(Ordering::Acquire);
+        let seen = std::mem::replace(&mut self.seen_output, true);
+        self.feed(bytes);
+        self.seen_output = seen;
+        self.shared.had_output.store(had, Ordering::Release);
+    }
+
     /// Whether parsing panicked and the pane failed (see
     /// [`feed`](Self::feed)).
     pub fn failed(&self) -> bool {
@@ -592,13 +607,14 @@ impl Pane {
     /// Called as early as possible during startup, in parallel with
     /// toolkit initialisation (renderer spec section 12).
     pub fn spawn_local(options: PaneOptions, waker: Arc<dyn Waker>) -> Result<Self, CoreError> {
-        Self::spawn_pty(options, waker, None)
+        Self::spawn_pty(options, waker, None, &[])
     }
 
     fn spawn_pty(
         options: PaneOptions,
         waker: Arc<dyn Waker>,
         stream: Option<Arc<crate::stream::StreamTap>>,
+        prelude: &[u8],
     ) -> Result<Self, CoreError> {
         let mut engine = options.engine;
         engine.size = hermitty_vt_core::Size::new(options.size.cols, options.size.rows);
@@ -641,6 +657,9 @@ impl Pane {
             },
             stream,
         );
+        // Before the parser thread exists: whatever the program prints
+        // first lands below the prelude.
+        input.feed_prelude(prelude);
 
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
             std::thread::Builder::new()
@@ -915,10 +934,25 @@ impl Pane {
         waker: Arc<dyn Waker>,
         ring: crate::stream::RingConfig,
     ) -> Result<Self, CoreError> {
+        Self::spawn_streamed_with_prelude(options, waker, ring, &[])
+    }
+
+    /// [`Pane::spawn_streamed`] whose engine first parses `prelude` (a
+    /// resurrected pane's saved scrollback, remote-sessions spec 5.10):
+    /// recorded in the ring before any byte of the program, so the
+    /// program's first output always lands below it and a client that
+    /// attaches later sees the same (see [`PaneInput::feed_prelude`]).
+    pub fn spawn_streamed_with_prelude(
+        options: PaneOptions,
+        waker: Arc<dyn Waker>,
+        ring: crate::stream::RingConfig,
+        prelude: &[u8],
+    ) -> Result<Self, CoreError> {
         Self::spawn_pty(
             options,
             waker,
             Some(Arc::new(crate::stream::StreamTap::new(ring))),
+            prelude,
         )
     }
 
@@ -1814,5 +1848,74 @@ mod tests {
         assert!(local.stream().is_none());
         assert_eq!(local.snapshot(&FULL).2, 0);
         local.terminate();
+    }
+
+    #[test]
+    fn a_prelude_is_recorded_before_the_programs_first_output() {
+        // The program prints at once; the prelude still comes first, in
+        // the engine and in the ring, and is not the program's output.
+        let mut prelude = b"\x1b[0;31mrestored\x1b[m\r\n".to_vec();
+        prelude.extend_from_slice(b"\x1b[0;2m--- separator ---\x1b[m\r\n");
+        let pane = Pane::spawn_streamed_with_prelude(
+            PaneOptions {
+                command: hermitty_pty::Command {
+                    program: "/bin/sh".into(),
+                    args: vec!["-c".into(), "printf first-out; sleep 1".into()],
+                    inherit_env: true,
+                    ..Default::default()
+                },
+                size: win(30, 5, 0, 0),
+                engine: Default::default(),
+            },
+            Arc::new(CountingWaker::default()),
+            RingConfig::default(),
+            &prelude,
+        )
+        .expect("spawn");
+        let stream = pane.stream().unwrap().clone();
+        let mut seen = false;
+        for _ in 0..1000 {
+            if pane.had_output() {
+                seen = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(seen, "the program's output arrived");
+        {
+            let t = pane.lock();
+            let row = |r: u16| t.grid().active_row(r).unwrap().text();
+            assert_eq!(row(0).trim_end(), "restored");
+            assert_eq!(row(1).trim_end(), "--- separator ---");
+            assert!(row(2).starts_with("first-out"), "{:?}", row(2));
+            let red = t.grid().active_row(0).unwrap().cell(0).unwrap();
+            assert_eq!(red.style().fg, hermitty_vt_core::grid::Color::Palette(1));
+        }
+        let data: Vec<u8> = split(&stream.read_from(0, usize::MAX).unwrap())
+            .into_iter()
+            .filter(|r| r.1 == TAG_DATA)
+            .flat_map(|r| r.2)
+            .collect();
+        assert!(
+            data.starts_with(&prelude),
+            "{:?}",
+            String::from_utf8_lossy(&data)
+        );
+        pane.terminate();
+    }
+
+    #[test]
+    fn a_prelude_is_not_the_programs_output() {
+        let (pane, mut input) = Pane::from_source_streamed(
+            Terminal::new(Default::default()),
+            Arc::new(Sink::default()),
+            Arc::new(CountingWaker::default()),
+            RingConfig::default(),
+        );
+        input.feed_prelude(b"saved\r\n");
+        assert!(!pane.had_output());
+        assert!(pane.stream().unwrap().head() > 0);
+        input.feed(b"x");
+        assert!(pane.had_output());
     }
 }

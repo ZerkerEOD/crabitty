@@ -1063,23 +1063,17 @@ impl Actor {
                 argv: None,
             };
             let at = sizes.get(&cp).copied().unwrap_or((size.cols, size.rows));
-            // A pane that cannot start shows why (held), as at any spawn.
-            let _ = self.spawn(id, cp, &launch, None, at, true);
             let saved = rp.scrollback.then(|| {
                 store
                     .as_ref()
                     .and_then(|f| f.store().load_scrollback(id, rp.pane).ok().flatten())
             });
+            // Parsed and recorded before the new shell's first output, so
+            // it stays above the prompt and every mirror (and a client
+            // attaching later) shows the same rows (spec 5.10, 6.5).
             let prefix = restored_prefix(saved.flatten().as_ref(), rp.banner.as_deref(), now_ms());
-            if !prefix.is_empty()
-                && let Some(h) = self.h.panes().get(rp.pane)
-            {
-                // Before any client streams the pane: a snapshot taken
-                // later reflects it exactly (spec 6.5).
-                let pane = h.pane();
-                let mut t = pane.lock();
-                t.advance(&prefix);
-            }
+            // A pane that cannot start shows why (held), as at any spawn.
+            let _ = self.spawn_with(id, cp, &launch, None, at, true, prefix);
         }
         if let Some(f) = &self.ports.files {
             f.set_created(id, d.saved.created_ms);
@@ -1198,10 +1192,11 @@ impl Actor {
     }
 }
 
-/// The text written above a resurrected pane's prompt: the saved
-/// scrollback's rows as plain text (oldest first, at most
-/// [`RESTORED_ROWS_MAX`]), a dim separator line, and the "was running"
-/// banner. Control characters never pass (the rows are untrusted).
+/// The output written above a resurrected pane's prompt: the saved
+/// scrollback's rows with their colours and attributes (oldest first, at
+/// most [`RESTORED_ROWS_MAX`]; `core::restore::styled_rows`), a dim
+/// separator line, and the "was running" banner. Control characters never
+/// pass (the rows are untrusted): only text and SGR.
 fn restored_prefix(
     saved: Option<&crate::persist::SavedScrollback>,
     banner: Option<&str>,
@@ -1211,30 +1206,7 @@ fn restored_prefix(
     if let Some(s) = saved
         && let Ok(t) = Terminal::restore_state(&s.snapshot.state, Default::default())
     {
-        let g = t.grid();
-        let bottom = g.active_row_id(t.size().rows.saturating_sub(1)).0;
-        let first = g
-            .oldest_row_id()
-            .0
-            .max(bottom.saturating_sub(RESTORED_ROWS_MAX as u64 - 1));
-        let mut rows: Vec<String> = (first..=bottom)
-            .filter_map(|r| g.row_by_id(RowId(r)))
-            .map(|r| {
-                r.text()
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .collect::<String>()
-                    .trim_end()
-                    .to_owned()
-            })
-            .collect();
-        while rows.last().is_some_and(String::is_empty) {
-            rows.pop();
-        }
-        for r in rows {
-            out.extend_from_slice(r.as_bytes());
-            out.extend_from_slice(b"\r\n");
-        }
+        out = hermitty_core::restore::styled_rows(&t, RESTORED_ROWS_MAX);
         let age_min = now_ms.saturating_sub(s.saved_ms) / 60_000;
         out.extend_from_slice(
             format!("\x1b[2m--- restored scrollback, saved {age_min} min ago ---\x1b[m\r\n")

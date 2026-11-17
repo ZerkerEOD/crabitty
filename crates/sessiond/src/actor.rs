@@ -1956,6 +1956,23 @@ impl Actor {
         size: (u16, u16),
         replace: bool,
     ) -> Result<(), String> {
+        self.spawn_with(sid, pane, launch, inherit, size, replace, Vec::new())
+    }
+
+    /// [`spawn`](Self::spawn) whose engine first parses and records
+    /// `prelude`, before any output of the program (a resurrected pane's
+    /// saved scrollback, spec 5.10).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn spawn_with(
+        &mut self,
+        sid: SessionId,
+        pane: CorePane,
+        launch: &Launch,
+        inherit: Option<CorePane>,
+        size: (u16, u16),
+        replace: bool,
+        prelude: Vec<u8>,
+    ) -> Result<(), String> {
         let w = wire_pane(pane);
         let cwd = launch.cwd.as_ref().map(PathBuf::from).or_else(|| {
             let from = wire_pane(inherit?);
@@ -1980,6 +1997,7 @@ impl Actor {
             ring: RingConfig {
                 bytes: usize::try_from(self.cfg.limits.output_ring).unwrap_or(usize::MAX),
             },
+            prelude,
         };
         let waker = self.wake.waker(w);
         let mut st = PaneState {

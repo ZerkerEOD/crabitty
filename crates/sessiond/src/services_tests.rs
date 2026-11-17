@@ -669,3 +669,4 @@ fn a_plugin_records_a_daemon_panes_output_and_resizes() {
     assert_eq!(rec.bytes.lock().unwrap().len(), 17);
     assert!(!view.record_output(hermitty_core::layout::PaneId(9_999_999), None));
 }
+

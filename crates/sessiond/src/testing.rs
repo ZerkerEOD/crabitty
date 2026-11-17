@@ -694,12 +694,13 @@ impl PaneFactory for ScriptFactory {
         }
         let source = Arc::new(ScriptSource::default());
         let engine = self.engine(r.launch.profile.as_deref(), r.size);
-        let (mut pane, input) = Pane::from_source_streamed(
+        let (mut pane, mut input) = Pane::from_source_streamed(
             hermitty_vt_core::Terminal::new(engine),
             source.clone(),
             waker,
             r.ring,
         );
+        input.feed_prelude(&r.prelude);
         pane.set_launch(PaneLaunch {
             profile: r.launch.profile.clone(),
             program: "script".into(),
