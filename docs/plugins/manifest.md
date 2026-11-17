@@ -198,7 +198,18 @@ required = true
 
 A GUI plugin that talks to a daemon plugin declares the channel with the serving plugin:
 `[[channel]] name = "agents", plugin = "dev.example.agents"`; only such channels can be opened
-with `channels.open`. Hooks fail open on every error: a missing, late or failed answer is "no
+with `channels.open`.
+
+Rules the host checks (a manifest that breaks one does not load):
+- `hosts` names `"gui"`, `"daemon"` or both, none twice.
+- `[[hook]]` needs `"daemon"` in `hosts`; `timeout_s` is 1 to 600.
+- A served `[[channel]]` (no `plugin`) needs `"daemon"` in `hosts`; an opened one (with
+  `plugin`) needs `"gui"` and may not set `readonly`. `schema` is 1 to 65535 (default 1): the
+  version of your message format, for the other side's information.
+- `[[channel_kind]]` may be declared by a component or a service plugin, in either host. An
+  option with `choices` must have `type = "choice"`, and a `"choice"` option must list them.
+- `onHook:`, `onChannel:` and `onNotifyKind:` must name a declared hook, served channel and
+  channel kind; `onEvent:<pattern>` must be covered by one of your `events.read` capabilities. Hooks fail open on every error: a missing, late or failed answer is "no
 decision" for the calling program; a call from a process the daemon could not place below the
 named pane's shell arrives with `verified = false` and must never be held.
 
