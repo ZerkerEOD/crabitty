@@ -2014,6 +2014,7 @@ dependencies = [
  "hermitty-brand",
  "hermitty-config",
  "hermitty-core",
+ "hermitty-plugin-agents",
  "hermitty-plugin-api",
  "hermitty-plugin-host",
  "hermitty-plugin-package",

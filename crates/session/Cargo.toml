@@ -45,6 +45,9 @@ wasmtime = { version = "=48.0.8", default-features = false, features = ["runtime
 # schema, signals to the daemon.
 regex = "1.13.1"
 serde_json = { workspace = true }
+# `tests/exit_agents_daemon.rs`: the agents plugin's channel schema (its
+# executable is the one `cargo build --workspace --bins` builds).
+hermitty-plugin-agents = { version = "0.0.0", path = "../../plugins/agents" }
 
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { workspace = true, features = ["std", "process", "pty"] }
