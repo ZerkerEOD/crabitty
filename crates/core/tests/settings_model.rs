@@ -409,6 +409,10 @@ fn sample(path: &str, kind: &ValueKind) -> Vec<Value> {
         "relay.interval" => &["1s", "90s"],
         "relay.deadline" => &["120s", "86400s"],
         "tmux.pause_after" => &["1s", "3600s"],
+        // Phase 6 (supporter-services spec 19).
+        "sessiond.listen.address" => &["127.0.0.1:7443", "[fd00::5]:7443"],
+        "services.sync" | "services.tunnel" => &["https://s.example", "http://127.0.0.1:9000/x"],
+        "sync.interval" => &["60s", "86400s"],
         _ => &[],
     };
     if !own.is_empty() {

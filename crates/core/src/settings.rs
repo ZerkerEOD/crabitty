@@ -34,6 +34,11 @@
 //! trigger arrays are read-only with "Open config file"
 //! ([`SettingRow::read_only_reason`]). Daemon keys say when the daemon
 //! applies them ([`SettingRow::scope_hint`]).
+//!
+//! Phase 6 (`docs/specs/supporter-services.md` section 19: every new key
+//! reachable from the settings screen): `[sessiond.listen]` joins the
+//! session daemon's page and `notify.accept_managed` the notification
+//! rules; `[broker]`, `[services]` and `[sync]` get pages of their own.
 
 use hermitty_config::edit::{self, Edit, Table, Value};
 use hermitty_config::{ApplyScope, Config, SETTINGS, Sources};
@@ -650,7 +655,7 @@ fn page_of(path: &'static str) -> &'static str {
     }
 }
 
-/// Page titles where the section name reads badly (Phase 5).
+/// Page titles where the section name reads badly (Phase 5 and 6).
 pub const PAGE_TITLES: &[(&str, &str)] = &[
     ("session", "Sessions"),
     ("sessiond", "Session daemon"),
@@ -658,6 +663,10 @@ pub const PAGE_TITLES: &[(&str, &str)] = &[
     ("notify", "Notification rules"),
     ("relay", "Relay"),
     ("tmux", "tmux"),
+    // Phase 6.
+    ("broker", "Hosted channel"),
+    ("services", "Services"),
+    ("sync", "Settings sync"),
 ];
 
 fn page_title(id: &str) -> String {
@@ -875,6 +884,23 @@ pub const TITLES: &[(&str, &str)] = &[
     ("tmux.path", "Path to tmux"),
     ("tmux.adopt", "Adopted tmux sessions"),
     ("tmux.pause_after", "Pause output after"),
+    // Phase 6.
+    ("sessiond.listen.enabled", "Network listener"),
+    ("sessiond.listen.address", "Listen address"),
+    (
+        "sessiond.listen.allow_public_bind",
+        "Allow public addresses",
+    ),
+    ("notify.accept_managed", "Accept rules from admin devices"),
+    ("broker.enabled", "Use the hosted channel"),
+    (
+        "broker.allow_plain_private",
+        "Plain WebSocket on private networks",
+    ),
+    ("services.sync", "Sync service address"),
+    ("services.tunnel", "Tunnel service address"),
+    ("sync.enabled", "Sync settings"),
+    ("sync.interval", "Check for changes every"),
 ];
 
 /// The short title of a key: [`TITLES`], else its last component
@@ -1247,6 +1273,8 @@ mod tests {
                 .any(|s| p.starts_with(s))
                     || *p == "colors.letterbox"
             })
+            // Phase 6 keys in these tables: `every_phase6_key_is_reachable`.
+            .filter(|p| !p.starts_with("sessiond.listen.") && *p != "notify.accept_managed")
             .collect();
         assert_eq!(phase5.len(), 51, "{phase5:?}");
         for path in phase5 {
@@ -1284,6 +1312,123 @@ mod tests {
         ] {
             assert!(titles.iter().any(|t| t == want), "{want} in {titles:?}");
         }
+    }
+
+    /// Supporter-services spec 19: every new key is reachable from the
+    /// settings screen, as the Phase 5 keys are.
+    #[test]
+    fn every_phase6_key_is_reachable() {
+        let m = SettingsModel::build(&Config::default());
+        let pages = m.pages();
+        let phase6 = [
+            "sessiond.listen.enabled",
+            "sessiond.listen.address",
+            "sessiond.listen.allow_public_bind",
+            "notify.accept_managed",
+            "broker.enabled",
+            "broker.allow_plain_private",
+            "services.sync",
+            "services.tunnel",
+            "sync.enabled",
+            "sync.interval",
+        ];
+        let listed: Vec<&str> = SETTINGS
+            .iter()
+            .map(|s| s.path)
+            .filter(|p| {
+                ["sessiond.listen.", "broker.", "services.", "sync."]
+                    .iter()
+                    .any(|s| p.starts_with(s))
+                    || *p == "notify.accept_managed"
+            })
+            .collect();
+        assert_eq!(listed, phase6);
+        for path in phase6 {
+            let row = m.row(path).unwrap_or_else(|| panic!("{path}: no row"));
+            let page = pages
+                .iter()
+                .find(|p| p.id == row.page)
+                .unwrap_or_else(|| panic!("{path}: no page"));
+            assert!(!page.title.is_empty(), "{path}");
+            assert!(
+                m.search(path).iter().take(3).any(|r| r.path == path),
+                "{path}: not among the first search hits for its key"
+            );
+            assert!(
+                m.search(&row.title).iter().any(|r| r.path == path),
+                "{path}: not found by its title"
+            );
+            assert_ne!(row.help, path, "{path}: no description");
+            assert!(!row.help.contains("Phase"), "{path}: {}", row.help);
+            assert!(!row.title.contains('_'), "{path}: {}", row.title);
+            assert!(row.editable, "{path}: not editable");
+            assert_eq!(row.scope, ApplyScope::Live, "{path}");
+            assert_eq!(row.current, row.default, "{path}");
+        }
+        let titles: Vec<String> = pages.iter().map(|p| p.title.clone()).collect();
+        for want in ["Hosted channel", "Services", "Settings sync"] {
+            assert!(titles.iter().any(|t| t == want), "{want} in {titles:?}");
+        }
+        let row = |p: &str| m.row(p).unwrap();
+        assert_eq!(
+            row("sessiond.listen.allow_public_bind").widget,
+            Widget::Choice(vec!["".into(), "i-understand".into()])
+        );
+        assert_eq!(row("sync.interval").widget, Widget::Text);
+        assert_eq!(
+            row("sync.interval").current,
+            Some(Value::String("600s".into()))
+        );
+        assert_eq!(row("services.sync").widget, Widget::Text);
+        assert_eq!(row("broker.enabled").widget, Widget::Toggle);
+        // Every row writes a value the config accepts, and resets.
+        let file = "font.size = 12\n";
+        for (path, value) in [
+            ("sessiond.listen.enabled", Value::Boolean(true)),
+            (
+                "sessiond.listen.address",
+                Value::String("10.0.0.2:7443".into()),
+            ),
+            (
+                "sessiond.listen.allow_public_bind",
+                Value::String("i-understand".into()),
+            ),
+            ("notify.accept_managed", Value::Boolean(false)),
+            ("broker.enabled", Value::Boolean(true)),
+            ("broker.allow_plain_private", Value::Boolean(true)),
+            (
+                "services.sync",
+                Value::String("https://sync.example".into()),
+            ),
+            (
+                "services.tunnel",
+                Value::String("https://tunnel.example".into()),
+            ),
+            ("sync.enabled", Value::Boolean(true)),
+            ("sync.interval", Value::String("1h".into())),
+        ] {
+            let row = m.row(path).unwrap();
+            let out = edit::apply_edits(file, &[row.set(value)])
+                .unwrap_or_else(|e| panic!("{path}: {e}"));
+            let c = hermitty_config::parse_str(&out, hermitty_config::Layer::User)
+                .unwrap_or_else(|r| panic!("{path}: {:?}", r.diagnostics))
+                .config;
+            assert_ne!(c, Config::default(), "{path}");
+            assert_eq!(
+                edit::apply_edits(&out, &[row.reset()]).unwrap(),
+                file,
+                "{path}"
+            );
+        }
+        // A credential in a service address is refused by the editor.
+        let row = m.row("services.tunnel").unwrap();
+        assert!(
+            edit::apply_edits(
+                file,
+                &[row.set(Value::String("https://TESTKEY-x@t".into()))]
+            )
+            .is_err()
+        );
     }
 
     #[test]

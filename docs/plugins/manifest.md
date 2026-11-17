@@ -88,6 +88,7 @@ memory_mb = 32
 | `[entry]` | table | yes | `component = "x.wasm"` (component tier) or `linux = "bin/x"` and `windows = "bin/x.exe"` (service tier). Relative paths inside the package, without `.`, `..`, hidden, drive or backslash components. |
 | `[limits]` | table | no | `memory_mb`, `call_timeout_ms`: can only lower the user's configured limits (64 MiB and 1000 ms by default). |
 | `hosts` | list of strings | no | API 1.1. Where the plugin runs: `"gui"` (the default: the application window), `"daemon"` (the session daemon, headless: no user interface; hooks and served channels exist only there), or both. A plugin is unavailable in a host its `hosts` does not name. On one machine the daemon's instance has its own data directory and keychain namespace. |
+| `sync` | list of strings | no | Files in the plugin's data directory that settings sync carries to the user's other devices (encrypted on the device), for example `["hosts.toml"]`. At most 8 relative paths of at most 128 bytes in at most 4 components; each component 1 to 64 of letters, digits, `.`, `_`, `-`, not starting or ending with `.`; no `..`, absolute, drive, backslash, hidden or Windows device names (`con`, `nul.toml`); no path listed twice (compared without case). Each file is at most 1 MiB. Never list a file that holds a secret: secrets belong in the keychain. |
 
 ### Activation events
 

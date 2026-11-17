@@ -7,6 +7,7 @@ cargo test --manifest-path crates/vt-core/fuzz/harness/Cargo.toml
 cargo test -p hermitty-plugin-package --test archive_hostile -- fuzz_corpus_replays
 cargo test -p hermitty-plugin-rpc --test wire_mutation -- fuzz_seeds_and_regressions_replay
 cargo test -p hermitty-plugin-api --test manifest_fuzz_replay -- fuzz_seeds_and_regressions_replay
+cargo test -p hermitty-config --test config_fuzz_replay -- fuzz_seeds_and_regressions_replay
 cargo test -p hermitty-plugin-tool --test plain_http_fuzz_replay
 cargo test -p hermitty-ipc --test hostile_bytes -- committed_seeds_and_regressions_replay
 cargo test -p hermitty-plugin-audit-log --test record_mutation -- --exact fuzz_seeds_and_regressions_replay
