@@ -47,6 +47,16 @@ impl Terminal {
         self.display_only
     }
 
+    /// Ends display mode: from now on [`Terminal::advance`] parses bytes
+    /// with this build's rules (remote-sessions 4.4, live upgrade across
+    /// conformance revisions: the restored screen and parser tail are the
+    /// old engine's, later output is parsed by the new one). Does nothing
+    /// on a terminal that is not display-only. A screen-mode mirror never
+    /// calls it.
+    pub fn resume_parsing(&mut self) {
+        self.display_only = false;
+    }
+
     /// Saves in layout `version` for an older client (remote-sessions 4.4,
     /// 6.5); `None` for a version this build cannot write.
     ///
