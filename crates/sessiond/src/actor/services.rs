@@ -12,7 +12,9 @@ use std::sync::{Arc, RwLock};
 use std::time::SystemTime;
 
 use hermitty_core::layout::{PaneId as CorePane, TabId as CoreTab, WindowId};
-use hermitty_core::plugins::{PaneAccess, PaneAccessError, PaneSnapshot, SessionSnapshot};
+use hermitty_core::plugins::{
+    OutputSink, PaneAccess, PaneAccessError, PaneSnapshot, RecordSink, SessionSnapshot,
+};
 use hermitty_core::session_layout::Effect;
 use hermitty_notify::{Event, SessionRef};
 use hermitty_session_proto::ids::{PaneId, SessionId};
@@ -32,7 +34,7 @@ use crate::events::{
     client_reattached, session_created, session_exited,
 };
 use crate::msg::{ConnId, EventsMsg};
-use crate::panes::PaneTable;
+use crate::panes::{LineTap, PaneTable};
 use crate::persist::{DormantSession, attach_resurrects, explicit_resurrect_allowed};
 
 /// The key-store service of channel secrets (`notify secret set`, spec
@@ -205,6 +207,26 @@ impl PaneAccess for DaemonPanes {
 
     fn host_label(&self) -> Option<String> {
         Some(self.host_label.clone())
+    }
+
+    fn subscribe_output(&self, pane: CorePane, sink: Option<Arc<dyn OutputSink>>) -> bool {
+        match self.handle(pane) {
+            Some(h) => {
+                h.set_lines(LineTap::Plugins, sink);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn record_output(&self, pane: CorePane, sink: Option<Arc<dyn RecordSink>>) -> bool {
+        match self.handle(pane) {
+            Some(h) => {
+                h.set_record(sink);
+                true
+            }
+            None => false,
+        }
     }
 }
 
@@ -384,7 +406,7 @@ impl Actor {
 
     /// Tells the bus what it knows about a pane (title, directory, tab,
     /// parked).
-    pub(super) fn bus_pane(&self, p: PaneId) {
+    pub(crate) fn bus_pane(&self, p: PaneId) {
         let Some(events) = &self.ports.events else {
             return;
         };
@@ -465,6 +487,39 @@ impl Actor {
             h.set_on_output(Box::new(move || clock.touch()));
         }
         self.bus_pane(p);
+        self.sync_line_tap(p);
+    }
+
+    /// Subscribes the bus to a pane's completed lines when a trigger
+    /// applies to its session, and unsubscribes it otherwise (spec 13.3;
+    /// at start, after a rename and after a `[notify]` reload).
+    pub(super) fn sync_line_tap(&self, p: PaneId) {
+        let Some(events) = &self.ports.events else {
+            return;
+        };
+        let Some(h) = self.h.panes().get(p) else {
+            return;
+        };
+        let wants = self
+            .panes
+            .get(&p)
+            .and_then(|st| st.session)
+            .and_then(|sid| self.sessions.get(&sid))
+            .is_some_and(|s| events.wants_lines(&s.name));
+        h.set_lines(LineTap::Events, wants.then(|| events.line_sink()));
+    }
+
+    /// A session's facts the services keep changed (its name): the bus
+    /// learns each pane again and the trigger taps are checked.
+    pub(crate) fn session_services_changed(&self, sid: SessionId) {
+        let Some(s) = self.sessions.get(&sid) else {
+            return;
+        };
+        for p in s.layout.pane_ids() {
+            let w = wire_pane(p);
+            self.bus_pane(w);
+            self.sync_line_tap(w);
+        }
     }
 
     pub(super) fn pane_gone_from_bus(&self, p: PaneId) {

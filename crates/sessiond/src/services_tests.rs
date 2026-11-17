@@ -523,3 +523,149 @@ fn a_late_tray_gets_the_previews_without_new_output() {
     assert_eq!(pane, p);
     assert!(lines.iter().any(|l| l.contains("step 2")), "{lines:?}");
 }
+
+// ------------------------------------------------------------- output taps
+
+const TRIGGER_TO_TEST: &str = r#"
+[notify]
+default_rules = false
+[[notify.channel]]
+name = "t"
+kind = "test"
+rate_limit = "10000/s"
+burst = 1000
+[[notify.rule]]
+name = "m"
+events = ["output.matched"]
+channels = ["t"]
+[[notify.trigger]]
+name = "deploy-done"
+regex = 'Deployment (succeeded|failed)'
+panes = { session_name = "dep*" }
+"#;
+
+/// Lines and recorded bytes a plugin would receive.
+#[derive(Default)]
+struct Collected {
+    lines: std::sync::Mutex<Vec<String>>,
+    bytes: std::sync::Mutex<Vec<u8>>,
+    resized: std::sync::Mutex<Vec<(u16, u16)>>,
+    ended: std::sync::Mutex<Vec<u64>>,
+}
+
+impl hermitty_core::plugins::OutputSink for Collected {
+    fn lines(&self, _: hermitty_core::layout::PaneId, lines: &[String]) {
+        self.lines.lock().unwrap().extend(lines.iter().cloned());
+    }
+}
+
+impl hermitty_core::plugins::RecordSink for Collected {
+    fn bytes(&self, _: hermitty_core::layout::PaneId, _: u64, data: &[u8]) {
+        self.bytes.lock().unwrap().extend_from_slice(data);
+    }
+    fn ended(&self, _: hermitty_core::layout::PaneId, total: u64) {
+        self.ended.lock().unwrap().push(total);
+    }
+    fn resized(&self, _: hermitty_core::layout::PaneId, rows: u16, cols: u16) {
+        self.resized.lock().unwrap().push((cols, rows));
+    }
+}
+
+fn matched_lines(td: &TestDaemon) -> Vec<String> {
+    test_channel_lines(td)
+        .into_iter()
+        .filter(|l| l.contains("output.matched"))
+        .collect()
+}
+
+#[test]
+fn a_trigger_matches_a_completed_line_of_a_daemon_pane() {
+    use hermitty_core::plugins::PaneAccess as _;
+    let td = daemon(TRIGGER_TO_TEST);
+    let c = td.connect();
+    let (_, p) = session(&c, "deploy");
+    let (_, other) = session(&td.connect(), "other");
+    // Only panes of sessions a trigger applies to are tapped (13.3).
+    let h = td.handle().panes().get(p).unwrap();
+    assert!(h.has_lines(crate::panes::LineTap::Events));
+    let ho = td.handle().panes().get(other).unwrap();
+    assert!(!ho.has_lines(crate::panes::LineTap::Events));
+    // A plugin subscribed to the same pane gets the lines as well.
+    let plugin = std::sync::Arc::new(Collected::default());
+    let view = td.ports().panes_view.clone().unwrap();
+    assert!(view.subscribe_output(
+        hermitty_core::layout::PaneId(p.0),
+        Some(plugin.clone() as std::sync::Arc<dyn hermitty_core::plugins::OutputSink>)
+    ));
+    td.scripts()
+        .output(p, b"\x1b[32mDeployment succeeded\x1b[m\r\n$ ");
+    td.scripts().output(other, b"Deployment failed\r\n$ ");
+    eventually("output.matched on the test channel", || {
+        !matched_lines(&td).is_empty()
+    });
+    eventually("the plugin's line", || {
+        plugin
+            .lines
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l == "Deployment succeeded")
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let m = matched_lines(&td);
+    assert_eq!(m.len(), 1, "{m:?}");
+    assert!(
+        m[0].contains("deploy-done") && m[0].contains("Deployment succeeded"),
+        "{m:?}"
+    );
+    // The plugin unsubscribes: the trigger keeps its tap.
+    assert!(view.subscribe_output(hermitty_core::layout::PaneId(p.0), None));
+    assert!(h.has_lines(crate::panes::LineTap::Events));
+    assert!(!h.has_lines(crate::panes::LineTap::Plugins));
+    // Renamed out of the trigger's filter: the tap goes.
+    c.send(ControlMsg::RenameSession {
+        target: SessionTarget::Name("deploy".into()),
+        name: "elsewhere".into(),
+    });
+    eventually("untapped after the rename", || {
+        !h.has_lines(crate::panes::LineTap::Events)
+    });
+    // A gone pane cannot be subscribed.
+    assert!(!view.subscribe_output(hermitty_core::layout::PaneId(9_999_999), None));
+}
+
+#[test]
+fn a_plugin_records_a_daemon_panes_output_and_resizes() {
+    use hermitty_core::plugins::PaneAccess as _;
+    let td = daemon("");
+    let c = td.connect();
+    let (_, p) = session(&c, "rec");
+    let view = td.ports().panes_view.clone().unwrap();
+    let rec = std::sync::Arc::new(Collected::default());
+    let cp = hermitty_core::layout::PaneId(p.0);
+    assert!(view.record_output(
+        cp,
+        Some(rec.clone() as std::sync::Arc<dyn hermitty_core::plugins::RecordSink>)
+    ));
+    td.scripts().output(p, b"\x1b[1mbold\x1b[m out\r\n");
+    eventually("the recorded bytes", || {
+        rec.bytes.lock().unwrap().as_slice() == b"\x1b[1mbold\x1b[m out\r\n"
+    });
+    // The client's area grows: the session and its one pane resize.
+    c.send(ControlMsg::ClientArea {
+        cols: 100,
+        rows: 30,
+        cell_px: (8, 16),
+    });
+    let h = td.handle().panes().get(p).unwrap();
+    eventually("the recording learnt the resize", || {
+        let size = h.size();
+        size.0 >= 100 && rec.resized.lock().unwrap().last() == Some(&size)
+    });
+    assert!(view.record_output(cp, None));
+    assert_eq!(*rec.ended.lock().unwrap(), vec![17]);
+    td.scripts().output(p, b"after\r\n");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(rec.bytes.lock().unwrap().len(), 17);
+    assert!(!view.record_output(hermitty_core::layout::PaneId(9_999_999), None));
+}

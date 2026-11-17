@@ -42,6 +42,8 @@ use hermitty_vt_core::config::EngineRole;
 
 use hermitty_session_proto::records::Record;
 
+use crate::layout::PaneId;
+use crate::plugins::{OutputSink, RecordSink};
 use crate::{CoreError, Waker};
 
 /// Bytes read and parsed per lock (renderer spec section 4.2).
@@ -1074,6 +1076,25 @@ impl Pane {
         self.launch.integrated
     }
 
+    /// Starts (or with `None` stops) completed-line delivery of this pane
+    /// to `sink`, under the id `id` (plugins spec 6.5; the session
+    /// daemon's `output.matched` triggers, remote-sessions spec 13.3).
+    /// Lines start at the cursor's row now; earlier output is never
+    /// replayed. One sink at a time: a new one replaces the old.
+    pub fn set_output_lines(&self, id: PaneId, sink: Option<Arc<dyn OutputSink>>) {
+        let t = lock(&self.terminal);
+        self.shared.tap.set_lines(id, sink, &t);
+    }
+
+    /// Starts (or with `None` stops) raw output recording of this pane to
+    /// `sink`, under the id `id` (the audit seam, plugins spec 6.5 and
+    /// 9.5): every chunk of program output before parsing, with its
+    /// running offset. A previous recording ends first
+    /// ([`RecordSink::ended`]).
+    pub fn set_record_output(&self, id: PaneId, sink: Option<Arc<dyn RecordSink>>) {
+        self.shared.tap.set_record(id, sink);
+    }
+
     /// The plugin output taps (lines and recording) of this pane.
     pub(crate) fn tap(&self) -> &Arc<crate::tap::Tap> {
         &self.shared.tap
@@ -1134,6 +1155,50 @@ mod tests {
         assert_eq!(t.join().unwrap(), 0);
         assert_eq!(&*lock(&sink.0), b"ls\r");
         assert_eq!(pane.input_handle().queued(), pane.queued_input_bytes());
+    }
+
+    #[derive(Default)]
+    struct Taps {
+        lines: Mutex<Vec<(PaneId, String)>>,
+        bytes: Mutex<Vec<u8>>,
+        ended: Mutex<Vec<u64>>,
+    }
+    impl OutputSink for Taps {
+        fn lines(&self, pane: PaneId, lines: &[String]) {
+            lock(&self.lines).extend(lines.iter().map(|l| (pane, l.clone())));
+        }
+    }
+    impl RecordSink for Taps {
+        fn bytes(&self, _: PaneId, offset: u64, data: &[u8]) {
+            assert_eq!(offset, lock(&self.bytes).len() as u64);
+            lock(&self.bytes).extend_from_slice(data);
+        }
+        fn ended(&self, _: PaneId, total: u64) {
+            lock(&self.ended).push(total);
+        }
+    }
+
+    #[test]
+    fn output_lines_and_recording_are_switched_on_the_pane() {
+        let (pane, mut input) = Pane::from_source(
+            Terminal::new(Default::default()),
+            Arc::new(Sink::default()),
+            Arc::new(CountingWaker::default()),
+        );
+        input.feed(b"before\r\n");
+        let taps = Arc::new(Taps::default());
+        let id = PaneId(7);
+        pane.set_output_lines(id, Some(taps.clone()));
+        pane.set_record_output(id, Some(taps.clone()));
+        input.feed(b"\x1b[31mred\x1b[m line\r\npartial");
+        assert_eq!(*lock(&taps.lines), vec![(id, "red line".to_owned())]);
+        assert_eq!(&*lock(&taps.bytes), b"\x1b[31mred\x1b[m line\r\npartial");
+        pane.set_output_lines(id, None);
+        pane.set_record_output(id, None);
+        assert_eq!(*lock(&taps.ended), vec![25]);
+        input.feed(b"\r\nmore\r\n");
+        assert_eq!(lock(&taps.lines).len(), 1);
+        assert_eq!(lock(&taps.bytes).len(), 25);
     }
 
     #[test]

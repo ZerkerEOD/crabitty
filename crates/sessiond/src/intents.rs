@@ -129,6 +129,7 @@ impl Actor {
         if let Some(s) = self.sessions.get_mut(&sid) {
             s.name = name.to_owned();
         }
+        self.session_services_changed(sid);
         Ok(())
     }
 

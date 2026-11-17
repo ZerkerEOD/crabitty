@@ -1141,6 +1141,7 @@ impl Actor {
         {
             s.name = name.to_owned();
             self.publish(sid);
+            self.session_services_changed(sid);
         }
         Ok(())
     }

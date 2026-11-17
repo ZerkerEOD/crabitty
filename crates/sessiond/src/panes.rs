@@ -36,6 +36,9 @@ use hermitty_session_proto::intent::Launch;
 use hermitty_vt_core::EngineParams;
 use hermitty_vt_core::snapshot::{SaveOptions, SavedState};
 
+use hermitty_core::layout::PaneId as CorePaneId;
+use hermitty_core::plugins::{OutputSink, RecordSink};
+
 use crate::msg::ActorMsg;
 use crate::stream::{CorePane, InputSink, StreamPane};
 
@@ -65,6 +68,42 @@ struct Cell {
     output: AtomicBool,
     preview: AtomicBool,
     on_output: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    taps: Mutex<Taps>,
+}
+
+/// Who subscribed a pane's completed lines: the event bus (triggers,
+/// spec 13.3) and the plugin host (`output` events, spec 16.1) share the
+/// core's one line tap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineTap {
+    /// The bus's trigger engine (`Events::line_sink`).
+    Events,
+    /// The plugin host (`PaneAccess::subscribe_output`).
+    Plugins,
+}
+
+/// The output taps a pane's subscribers asked for.
+#[derive(Default)]
+struct Taps {
+    events: Option<Arc<dyn OutputSink>>,
+    plugins: Option<Arc<dyn OutputSink>>,
+    record: Option<Arc<dyn RecordSink>>,
+}
+
+/// Completed lines to every subscriber of a pane.
+struct Fanout(Vec<Arc<dyn OutputSink>>);
+
+impl OutputSink for Fanout {
+    fn lines(&self, pane: CorePaneId, lines: &[String]) {
+        for s in &self.0 {
+            s.lines(pane, lines);
+        }
+    }
+    fn lost(&self, pane: CorePaneId, count: u64) {
+        for s in &self.0 {
+            s.lost(pane, count);
+        }
+    }
 }
 
 /// [`InputSink`] over the core pane's input path (`Pane::input_handle`):
@@ -115,6 +154,7 @@ impl PaneHandle {
             output: AtomicBool::new(false),
             preview: AtomicBool::new(true),
             on_output: OnceLock::new(),
+            taps: Mutex::new(Taps::default()),
         }))
     }
 
@@ -213,7 +253,61 @@ impl PaneHandle {
             *s = size;
         }
         self.pane().resize_recorded(size);
+        let record = lock(&self.0.taps).record.clone();
+        if let Some(r) = record {
+            r.resized(self.core_id(), size.rows, size.cols);
+        }
         true
+    }
+
+    fn core_id(&self) -> CorePaneId {
+        CorePaneId(self.0.id.0)
+    }
+
+    /// Starts (or with `None` stops) completed-line delivery to one
+    /// subscriber; the core's line tap carries every subscriber's sink
+    /// (lines start at the cursor's row when the set changes).
+    pub fn set_lines(&self, who: LineTap, sink: Option<Arc<dyn OutputSink>>) {
+        let mut taps = lock(&self.0.taps);
+        let slot = match who {
+            LineTap::Events => &mut taps.events,
+            LineTap::Plugins => &mut taps.plugins,
+        };
+        let same = match (&*slot, &sink) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        *slot = sink;
+        let all: Vec<Arc<dyn OutputSink>> =
+            taps.events.iter().chain(taps.plugins.iter()).cloned().collect();
+        let combined: Option<Arc<dyn OutputSink>> = match all.len() {
+            0 => None,
+            1 => all.into_iter().next(),
+            _ => Some(Arc::new(Fanout(all))),
+        };
+        self.pane().set_output_lines(self.core_id(), combined);
+    }
+
+    /// Whether `who` receives this pane's completed lines.
+    #[must_use]
+    pub fn has_lines(&self, who: LineTap) -> bool {
+        let taps = lock(&self.0.taps);
+        match who {
+            LineTap::Events => taps.events.is_some(),
+            LineTap::Plugins => taps.plugins.is_some(),
+        }
+    }
+
+    /// Starts (or with `None` stops) raw output recording (a plugin's
+    /// recording, plugins spec 9.5); the sink also learns every resize.
+    pub fn set_record(&self, sink: Option<Arc<dyn RecordSink>>) {
+        let mut taps = lock(&self.0.taps);
+        taps.record.clone_from(&sink);
+        self.pane().set_record_output(self.core_id(), sink);
     }
 
     /// Whether a program other than the shell runs in the foreground.
