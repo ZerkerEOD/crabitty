@@ -69,6 +69,7 @@ pub struct Step {
 /// 0` on Linux, `RLIMIT_CORE 0`) and `umask 077`. Returns what was done.
 #[must_use]
 pub fn harden_process() -> Vec<Step> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut out = Vec::new();
     #[cfg(target_os = "linux")]
     out.push(Step {

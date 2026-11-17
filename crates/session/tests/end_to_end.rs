@@ -289,6 +289,7 @@ fn resurrect_after_a_daemon_restart() {
 // ------------------------------------------------------------ private sshd
 
 /// A tool's absolute path, if present.
+#[cfg(unix)]
 fn tool(name: &str) -> Option<std::path::PathBuf> {
     ["/usr/bin", "/usr/sbin", "/bin", "/sbin"]
         .iter()
@@ -300,6 +301,7 @@ fn tool(name: &str) -> Option<std::path::PathBuf> {
 /// this user) runs only inside a CI container, or with `<P>_TEST_SSHD=1`:
 /// the real `ssh` client also looks at the account's home (from the
 /// password database, not `HOME`), which must never be the owner's.
+#[cfg(unix)]
 fn sshd_allowed() -> bool {
     let opted =
         std::env::var(format!("{}_TEST_SSHD", hermitty_brand::ENV_PREFIX)).is_ok_and(|v| v == "1");
@@ -308,8 +310,10 @@ fn sshd_allowed() -> bool {
         || std::path::Path::new("/run/.containerenv").exists()
 }
 
+#[cfg(unix)]
 struct Sshd(std::process::Child);
 
+#[cfg(unix)]
 impl Drop for Sshd {
     fn drop(&mut self) {
         let _ = self.0.kill();

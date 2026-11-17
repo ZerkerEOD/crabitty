@@ -203,6 +203,7 @@ pub fn private_root() -> std::io::Result<PathBuf> {
         N.fetch_add(1, Ordering::Relaxed),
         u32::from_le_bytes(b)
     ));
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut d = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {

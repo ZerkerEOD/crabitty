@@ -1658,6 +1658,7 @@ mod tests {
     impl TempState {
         pub(crate) fn new() -> Self {
             let p = std::env::temp_dir().join(format!("sessiond-test-{:016x}", random_u64()));
+            #[cfg_attr(not(unix), allow(unused_mut))]
             let mut b = std::fs::DirBuilder::new();
             #[cfg(unix)]
             {
@@ -2418,6 +2419,10 @@ mod tests {
     /// ours, private and a regular file: a planted symbolic link (even to
     /// a valid file), a file open to the group or others, a directory, a
     /// FIFO and a file over [`SNAP_FILE_MAX`] are refused, never parsed.
+    /// Unix only, like `planted_files_are_refused`: it plants with Unix
+    /// modes, a FIFO and a symbolic link (which Windows creates only with a
+    /// privilege), and the mode and owner checks it proves are Unix ones.
+    #[cfg(unix)]
     #[test]
     fn planted_linked_or_loose_scrollback_files_are_refused() {
         use std::os::unix::fs::PermissionsExt as _;

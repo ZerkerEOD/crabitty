@@ -52,7 +52,8 @@ use crate::sessions::{self, Session};
 use crate::sizing::{self, FocusReports};
 
 mod relay_glue;
-#[cfg(test)]
+// Only the relay daemon tests (Unix) read it.
+#[cfg(all(test, unix))]
 pub(crate) use relay_glue::RELAY_WORKERS;
 pub(crate) mod services;
 

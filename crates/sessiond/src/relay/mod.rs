@@ -751,8 +751,8 @@ impl RelayService {
         }
     }
 
-    /// The seq store's view (tests).
-    #[cfg(test)]
+    /// The seq store's view (tests; the relay tests are Unix only).
+    #[cfg(all(test, unix))]
     pub(crate) fn core(&self) -> &Arc<Core> {
         &self.core
     }
