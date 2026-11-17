@@ -1,6 +1,6 @@
 //! `client`: the in-terminal client (spec 9; owner: WP-TUIC).
 //!
-//! `hermitty-session client [attach|new] [OPTIONS] [-- ARGV…]`, run by the
+//! `<session binary> client [attach|new] [OPTIONS] [-- ARGV…]`, run by the
 //! launcher's `attach` and `new` (spec 8.1). The process the user started
 //! is the **guardian** (`hermitty_tui::app::term::guard`): it re-runs this
 //! command as its child on the same terminal and restores the terminal if
