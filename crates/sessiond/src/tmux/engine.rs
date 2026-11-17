@@ -962,14 +962,17 @@ impl Engine {
             }
             Pending::Capture { pane, gap } => {
                 if error {
-                    // Expect::Lines makes an early %error a desync the
-                    // parser refuses; a %error after exactly the expected
-                    // count still reaches here.
-                    // The pane shows live output from here on rather than
-                    // asking again (a pane that never captures would loop).
+                    // The capture failed (fenced: whatever its length), most
+                    // likely because the pane closed after the listing:
+                    // only this pane is affected. List again so a closed
+                    // pane leaves the document (`PaneGone`); one that is
+                    // still there shows live output from here on rather
+                    // than asking again (a pane that never captures would
+                    // loop).
                     if let Some(s) = self.panes.get_mut(&pane) {
                         s.capturing = false;
                         s.seeded = true;
+                        self.relist_wanted = true;
                     }
                     return;
                 }
@@ -1177,13 +1180,24 @@ impl Engine {
         let start = -i32::try_from(history).unwrap_or(0);
         let end = i32::from(rows) - 1;
         let alternate = false;
-        match self.commands.capture_pane(pane, start, end, alternate) {
-            Ok(c) => {
+        // A fresh random fence per capture: no pane can print it, so a
+        // capture that fails early (the pane closed) is told from pane
+        // text forging its terminator (`Expect::Fenced`).
+        let mut fence = [0u8; 16];
+        if getrandom::getrandom(&mut fence).is_err() {
+            return self.fail("no random source for the capture fence".into());
+        }
+        match self
+            .commands
+            .capture_pane_fenced(pane, start, end, alternate, fence)
+        {
+            Ok((c, f)) => {
                 if let Some(s) = self.panes.get_mut(&pane) {
                     s.capturing = true;
                     s.gap = false;
                 }
                 self.send(c, Pending::Capture { pane, gap });
+                self.send(f, Pending::Quiet);
             }
             Err(_) => {
                 if let Some(s) = self.panes.get_mut(&pane) {

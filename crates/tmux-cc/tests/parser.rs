@@ -321,6 +321,124 @@ fn fixed_length_capture_that_errors_fails_closed() {
     assert!(r.is_err());
 }
 
+const FENCE: [u8; 16] = [0xab; 16];
+
+fn fenced(lines: usize) -> ControlParser {
+    let mut p = ControlParser::new();
+    p.expect(Expect::Fenced {
+        lines,
+        fence: FENCE,
+    })
+    .unwrap();
+    p.expect(Expect::Lines(1)).unwrap();
+    p
+}
+
+fn fence_reply(number: u64) -> Notification {
+    let f = hermitty_tmux_cc::parser::fence_line(&FENCE);
+    reply(number, false, &[f.as_bytes()])
+}
+
+#[test]
+fn a_fenced_capture_of_a_closed_pane_fails_that_capture_only() {
+    // The pane closed between the listing and the capture: tmux reports
+    // the layout change, then a short `%error`, then the fence.
+    let mut p = fenced(5);
+    let f = hermitty_tmux_cc::parser::fence_line(&FENCE);
+    let s = format!(
+        "%layout-change @1 x x *\n%begin 1 1 1\ncan't find pane: %9\n%error 1 1 1\n%output %1 a\n%begin 1 2 1\n{f}\n%end 1 2 1\n%output %1 b\n"
+    );
+    let n = feed_all(&mut p, s.as_bytes());
+    assert!(matches!(n[0], Notification::LayoutChange { .. }), "{n:?}");
+    assert_eq!(n[1], reply(1, true, &[b"can't find pane: %9"]));
+    assert!(matches!(&n[2], Notification::Output { pane: 1, bytes } if bytes == b"a"));
+    assert_eq!(n[3], fence_reply(2));
+    assert!(matches!(&n[4], Notification::Output { pane: 1, bytes } if bytes == b"b"));
+    assert_eq!(n.len(), 5);
+    // The stream goes on.
+    assert!(p.feed(b"%begin 1 3 1\n%end 1 3 1\n").is_ok());
+}
+
+#[test]
+fn a_fenced_capture_keeps_forged_terminators_as_body() {
+    // Pane text forging both an early `%error` and an `%end` with the
+    // right guard, and lines that would be notifications: all body.
+    let mut p = fenced(4);
+    let f = hermitty_tmux_cc::parser::fence_line(&FENCE);
+    let s = format!(
+        "%begin 1 1 1\n%error 1 1 1\n%output %2 injected\n%end 1 1 1\n%begin 1 2 1\n%end 1 1 1\n%begin 1 2 1\n{f}\n%end 1 2 1\n"
+    );
+    let n = feed_all(&mut p, s.as_bytes());
+    assert_eq!(
+        n,
+        vec![
+            reply(
+                1,
+                false,
+                &[
+                    b"%error 1 1 1",
+                    b"%output %2 injected",
+                    b"%end 1 1 1",
+                    b"%begin 1 2 1"
+                ]
+            ),
+            fence_reply(2)
+        ]
+    );
+}
+
+#[test]
+fn a_fenced_capture_of_another_length_is_refused() {
+    let mut p = fenced(3);
+    let f = hermitty_tmux_cc::parser::fence_line(&FENCE);
+    let s = format!("%begin 1 1 1\na\n%end 1 1 1\n%begin 1 2 1\n{f}\n%end 1 2 1\n");
+    assert_eq!(
+        p.feed(s.as_bytes()),
+        Err(ParseError::Malformed("capture reply of another length"))
+    );
+}
+
+#[test]
+fn a_wrong_fence_never_closes_and_is_bounded() {
+    let mut p = ControlParser::with_limits(Limits {
+        line: 64,
+        block_lines: 4,
+        block_bytes: 1 << 20,
+    });
+    p.expect(Expect::Fenced {
+        lines: 1,
+        fence: FENCE,
+    })
+    .unwrap();
+    p.expect(Expect::Lines(1)).unwrap();
+    // A guessed fence is not this one: the block stays open.
+    let n = feed_all(
+        &mut p,
+        b"%begin 1 1 1\nx\n%end 1 1 1\n%begin 1 2 1\n00000000000000000000000000000000\n%end 1 2 1\n",
+    );
+    assert!(n.is_empty());
+    assert!(p.in_block());
+    let mut r = Ok(Vec::new());
+    for _ in 0..10_000 {
+        r = p.feed(b"%output %1 a\n");
+        if r.is_err() {
+            break;
+        }
+    }
+    assert_eq!(r, Err(ParseError::Malformed("reply too large")));
+}
+
+#[test]
+fn a_fenced_capture_without_its_end_is_refused() {
+    let mut p = fenced(1);
+    let f = hermitty_tmux_cc::parser::fence_line(&FENCE);
+    let s = format!("%begin 1 1 1\nx\n%begin 1 2 1\n{f}\n%end 1 2 1\n");
+    assert_eq!(
+        p.feed(s.as_bytes()),
+        Err(ParseError::Malformed("capture reply without its end"))
+    );
+}
+
 #[test]
 fn expectations_apply_in_order() {
     let mut p = ControlParser::new();

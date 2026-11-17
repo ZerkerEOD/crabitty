@@ -114,6 +114,22 @@ fn capture_expects_exact_line_count() {
 }
 
 #[test]
+fn a_fenced_capture_is_followed_by_its_fence() {
+    let mut fence = [0u8; 16];
+    fence[0] = 0x0f;
+    fence[15] = 0xa0;
+    let (c, f) = c34().capture_pane_fenced(7, -2, 23, false, fence).unwrap();
+    assert_eq!(c.line, "capture-pane -p -e -t '%7' -S -2 -E 23\n");
+    assert_eq!(c.expect, Expect::Fenced { lines: 26, fence });
+    assert_eq!(
+        f.line,
+        "display-message -p '0f0000000000000000000000000000a0'\n"
+    );
+    assert_eq!(f.expect, Expect::Lines(1));
+    assert!(c34().capture_pane_fenced(7, 5, 4, false, fence).is_err());
+}
+
+#[test]
 fn input_is_hex_and_chunked() {
     let c = c34();
     let cmds = c.send_keys(3, b"ls -la; rm -rf ~ '\n\x1b[A\x00\xff");

@@ -266,6 +266,34 @@ impl Commands {
         })
     }
 
+    /// [`Commands::capture_pane`] followed by its fence,
+    /// `display-message -p '<hex>'` (send both, in this order, at once):
+    /// the capture's reply is read with [`Expect::Fenced`], so a pane that
+    /// closed after it was listed fails this capture only. `fence` must be
+    /// random and fresh (no pane may know it).
+    pub fn capture_pane_fenced(
+        &self,
+        pane: u32,
+        start: i32,
+        end: i32,
+        alternate: bool,
+        fence: [u8; 16],
+    ) -> Result<(Command, Command), CommandError> {
+        let mut c = self.capture_pane(pane, start, end, alternate)?;
+        let Expect::Lines(lines) = c.expect else {
+            unreachable!("a capture has a fixed length")
+        };
+        c.expect = Expect::Fenced { lines, fence };
+        let f = Command {
+            line: format!(
+                "display-message -p '{}'\n",
+                crate::parser::fence_line(&fence)
+            ),
+            expect: Expect::Lines(1),
+        };
+        Ok((c, f))
+    }
+
     /// `send-keys -t %P -H XX …`: input bytes as hex, split into lines of at
     /// most [`SEND_KEYS_CHUNK`] bytes. Empty input gives no command.
     pub fn send_keys(&self, pane: u32, bytes: &[u8]) -> Vec<Command> {

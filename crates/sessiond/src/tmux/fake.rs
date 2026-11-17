@@ -109,6 +109,10 @@ pub struct FakeTmux {
     /// Every captured line is replaced by the capture block's own
     /// terminator (pane text forging the end of the reply, ADR 0107).
     pub forge_terminators: bool,
+    /// Panes that close just before their next `capture-pane` runs (the
+    /// race between a pane listing and its capture): tmux reports the
+    /// layout change, then the capture fails.
+    pub vanish_on_capture: BTreeSet<u32>,
     /// Panes paused by flow control.
     pub paused: BTreeSet<u32>,
     /// `pause-after` value set.
@@ -206,6 +210,7 @@ impl FakeTmux {
             echo: true,
             startup_block: true,
             forge_terminators: false,
+            vanish_on_capture: BTreeSet::new(),
             paused: BTreeSet::new(),
             pause_after: None,
             client_sizes: Vec::new(),
@@ -628,6 +633,9 @@ impl FakeTmux {
                 let Some(p) = target.as_deref().and_then(|t| sigil(t, '%')) else {
                     return err(self, "can't find pane");
                 };
+                if self.vanish_on_capture.remove(&p) {
+                    self.close_pane(p);
+                }
                 let (Some(start), Some(end)) = (
                     Self::flag_value(&w, "-S").and_then(|v| v.parse::<i64>().ok()),
                     Self::flag_value(&w, "-E").and_then(|v| v.parse::<i64>().ok()),
@@ -760,32 +768,11 @@ impl FakeTmux {
                 let Some(p) = target.as_deref().and_then(|t| sigil(t, '%')) else {
                     return err(self, "can't find pane");
                 };
-                let Some(win) = self.window_of(p) else {
+                if self.window_of(p).is_none() {
                     return err(self, "can't find pane");
-                };
-                self.block(&[], false);
-                self.panes.remove(&p);
-                let removed = {
-                    let wi = self.windows.get_mut(&win).expect("window");
-                    if wi.layout == FakeCell::Pane(p) {
-                        true
-                    } else {
-                        Self::remove(&mut wi.layout, p);
-                        let mut ps = Vec::new();
-                        Self::cell_panes(&wi.layout, &mut ps);
-                        if wi.active == p {
-                            wi.active = ps[0];
-                        }
-                        false
-                    }
-                };
-                if removed {
-                    self.close_window(win);
-                } else {
-                    self.layout_note(win);
-                    let a = self.windows[&win].active;
-                    self.note(&format!("%window-pane-changed @{win} %{a}"));
                 }
+                self.block(&[], false);
+                self.close_pane(p);
             }
             "select-pane" => {
                 let Some(p) = target.as_deref().and_then(|t| sigil(t, '%')) else {
@@ -921,6 +908,36 @@ impl FakeTmux {
                 let m = format!("unknown command: {other}");
                 err(self, &m);
             }
+        }
+    }
+
+    /// Removes pane `p` with its notifications (its window's layout, or
+    /// the window when it was the last pane).
+    fn close_pane(&mut self, p: u32) {
+        let Some(win) = self.window_of(p) else {
+            return;
+        };
+        self.panes.remove(&p);
+        let removed = {
+            let wi = self.windows.get_mut(&win).expect("window");
+            if wi.layout == FakeCell::Pane(p) {
+                true
+            } else {
+                Self::remove(&mut wi.layout, p);
+                let mut ps = Vec::new();
+                Self::cell_panes(&wi.layout, &mut ps);
+                if wi.active == p {
+                    wi.active = ps[0];
+                }
+                false
+            }
+        };
+        if removed {
+            self.close_window(win);
+        } else {
+            self.layout_note(win);
+            let a = self.windows[&win].active;
+            self.note(&format!("%window-pane-changed @{win} %{a}"));
         }
     }
 

@@ -18,8 +18,15 @@ pub fn control(data: &[u8]) {
         block_lines: 256,
         block_bytes: 64 << 10,
     });
-    // Odd heads queue a fixed-length expectation, as for a capture.
-    if head & 1 == 1 {
+    // Odd heads queue a fixed-length expectation, as for a capture; with
+    // bit 1 also set, a fenced one (fence of zero bytes) and its fence.
+    if head & 3 == 3 {
+        let _ = p.expect(Expect::Fenced {
+            lines: usize::from(head >> 4),
+            fence: [0; 16],
+        });
+        let _ = p.expect(Expect::Lines(1));
+    } else if head & 1 == 1 {
         let _ = p.expect(Expect::Lines(usize::from(head >> 4)));
     }
     let mut model = crate::ServerModel::new();

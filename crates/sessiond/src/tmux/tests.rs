@@ -830,30 +830,63 @@ fn fact_08_a_short_capture_fails_the_engine() {
     let mut e = Engine::new(Options::new(Target::Attached, SessionId(1)));
     t.attach(Some("main"));
     // Answer everything up to the captures normally.
-    let mut captured = false;
+    let mut captured = None;
     for _ in 0..10 {
         let o = t.take_out();
         e.feed(&o);
         let c = e.take_commands();
         if c.starts_with(b"capture-pane") {
-            captured = true;
+            captured = Some(String::from_utf8(c).unwrap());
             break;
         }
         t.input(&c);
     }
-    assert!(captured);
-    // A server answering with one line and its terminator: the terminator
-    // and what follows are body until the expected count, and then a
-    // terminator must come; it does not, so the stream is refused.
+    let c = captured.expect("captures");
+    // Each capture is followed by its fence, a fresh random value.
+    let fence = c
+        .lines()
+        .find_map(|l| l.strip_prefix("display-message -p '"))
+        .and_then(|l| l.strip_suffix('\''))
+        .expect("a fence");
+    assert_eq!(fence.len(), 32);
+    assert!(fence.bytes().all(|b| b.is_ascii_hexdigit()));
+    // A server answering the capture with one line and a success: until
+    // the fence's reply it is undecided, then refused (a capture that
+    // succeeded has exactly the asked line count).
     e.feed(b"%begin 1 500 1\none\n%end 1 500 1\n");
     assert!(!e.is_over());
-    for _ in 0..40 {
-        e.feed(b"%output %1 x\n");
-    }
+    e.feed(format!("%begin 1 501 1\n{fence}\n%end 1 501 1\n").as_bytes());
     assert!(e.is_over());
     assert!(
-        matches!(e.take_events().last(), Some(Event::Failed(m)) if m.contains("longer than expected"))
+        matches!(e.take_events().last(), Some(Event::Failed(m)) if m.contains("another length"))
     );
+}
+
+#[test]
+fn fact_08_a_pane_that_closes_before_its_capture_fails_alone() {
+    // The race between the pane listing and the capture: tmux reports the
+    // layout change, then `%error` for the capture. Only that pane goes;
+    // the session stays live and the others are seeded.
+    let mut t = two_windows();
+    let gone = *t.panes.keys().next().unwrap();
+    t.vanish_on_capture.insert(gone);
+    let (mut e, ev) = attached(&mut t, Target::Attached);
+    assert!(e.is_live(), "{ev:?}");
+    assert!(!ev.iter().any(|x| matches!(x, Event::Failed(_))));
+    let seeds = ev
+        .iter()
+        .filter(|x| matches!(x, Event::Seed { .. }))
+        .count();
+    assert_eq!(seeds, 2);
+    assert!(ev.iter().any(|x| matches!(x, Event::PaneGone { .. })));
+    let doc = last_doc(&ev);
+    assert_eq!(doc.panes.len(), 2);
+    assert_eq!(e.pane_of_tmux(gone), None);
+    // The link goes on: output of another pane applies.
+    let other = *t.panes.keys().next().unwrap();
+    t.print(other, b"still here");
+    let ev = pump(&mut e, &mut t);
+    assert!(ev.iter().any(|x| matches!(x, Event::Output { .. })));
 }
 
 #[test]
