@@ -32,6 +32,14 @@ all = { level = "warn", priority = -1 }
 # use the crate's pre-assembled objects (ADR 0130, "aws-lc-sys and Windows").
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys", "alloc", "prebuilt-nasm"] }
 ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
+# Phase 6 (docs/specs/supporter-services.md 3.6; ADR 0131 and its ADR 0108
+# amendment). TLS 1.3 only (no `tls12`), no `logging`, aws-lc-rs as the
+# only provider; `prefer-post-quantum` for X25519MLKEM768. Linked only by
+# session-tls, broker-client, sessiond and the session executable
+# (`just session-guards`).
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "prefer-post-quantum"] }
+rustls-native-certs = "0.8.5"
+base64 = "0.22.1"
 serde_json = "1.0.154"
 sha2 = "0.10.9"
 bytemuck = { version = "1.25.2", features = ["derive"] }

@@ -1,0 +1,28 @@
+[package]
+name = "hermitty-broker-client"
+description = "The broker protocol's client side (supporter-services spec 8): the daemon's control and data sockets, the client's connect, tickets, outer wss with system roots and the address policy; fixtures shared with the Go broker."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-crypto = { version = "0.0.0", path = "../crypto" }
+# `BrokerState` (plain data only).
+hermitty-session-proto = { version = "0.0.0", path = "../session-proto", default-features = false }
+hermitty-session-tls = { version = "0.0.0", path = "../session-tls" }
+hermitty-ws = { version = "0.0.0", path = "../ws" }
+base64.workspace = true
+# The outer `wss` connection (8.7): rustls with aws-lc-rs, verified against
+# the system's roots through rustls-native-certs 0.8.5 (Apache-2.0 OR ISC
+# OR MIT; ADR 0131's ADR 0108 amendment records its platform crates).
+rustls.workspace = true
+rustls-native-certs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

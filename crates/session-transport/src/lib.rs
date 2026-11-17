@@ -40,10 +40,12 @@ pub use hermitty_session_proto::msg::Role;
 pub mod askpass;
 mod bridge;
 mod local;
+mod net;
 pub mod preamble;
 mod ssh;
 
 pub use local::detach;
+pub use net::{NetEndpoint, check_bind};
 pub use ssh::{
     SshOptions, connect_ssh_with, remote_words, ssh_args, ssh_env, ssh_failure,
     validate_remote_command,

@@ -29,6 +29,7 @@ pub mod encoding;
 #[doc(hidden)]
 pub mod fuzz;
 pub mod notice;
+pub mod push;
 pub mod seq;
 pub mod watcher;
 
@@ -41,6 +42,7 @@ pub use answers::{
 };
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use notice::{Notice, NoticeHost, NotifyKey, open_notice, seal_notice};
+pub use push::{PushPayload, k_push, open_push, seal_push};
 pub use seq::{MemorySeqStore, Role, SeqStore, Sequencer, Ticket};
 pub use watcher::{HeldWatch, WatchView, Watcher, WatcherEvent};
 

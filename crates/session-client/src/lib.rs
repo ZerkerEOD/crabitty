@@ -41,6 +41,7 @@ use hermitty_session_proto::{Message, features, text};
 use hermitty_session_transport::{Transport, TransportError};
 
 pub mod blobs;
+mod dial;
 mod guard;
 pub mod history;
 mod ids;
@@ -50,6 +51,7 @@ pub mod tmux;
 mod wire;
 
 pub use blobs::{BlobCache, BlobFetcher, VerifiedBlob};
+pub use dial::DialDialer;
 pub use guard::LinkStats;
 pub use history::HistoryPager;
 pub use ids::IdMap;

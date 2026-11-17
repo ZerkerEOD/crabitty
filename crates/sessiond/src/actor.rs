@@ -51,6 +51,7 @@ use crate::panes::{PaneFactory, PaneHandle, PaneTable, WakeQueue};
 use crate::sessions::{self, Session};
 use crate::sizing::{self, FocusReports};
 
+mod phase6;
 mod relay_glue;
 // Only the relay daemon tests (Unix) read it.
 #[cfg(all(test, unix))]
@@ -102,6 +103,22 @@ pub struct Ports {
     pub panes_view: Option<Arc<DaemonPanes>>,
     /// The key store (channel secrets, the access log's identity).
     pub key_store: Option<Arc<dyn hermitty_crypto::KeyStore>>,
+    // Phase 6 (supporter-services spec 27.2.1): `None` answers the kinds
+    // `Error{Unsupported}` (`phase6`).
+    /// The device registry and pairing (WP-DEVICES).
+    pub devices: Option<Arc<dyn crate::msg::DevicesPort>>,
+    /// The grant agent and service URLs (WP-SERVICES).
+    pub services: Option<Arc<dyn crate::msg::ServicesPort>>,
+    /// The sync agent (WP-SYNCD).
+    pub sync: Option<Arc<dyn crate::msg::SyncPort>>,
+    /// Dialling for local clients (WP-DIAL).
+    pub dial: Option<Arc<dyn crate::msg::DialPort>>,
+    /// The broker link (WP-BROKERD).
+    pub broker: Option<Arc<dyn crate::msg::BrokerPort>>,
+    /// The `push` channel kind (WP-SERVICES).
+    pub push: Option<Arc<dyn crate::msg::PushPort>>,
+    /// Managed notification rules (WP-SYNCD).
+    pub managed: Option<Arc<dyn crate::msg::ManagedPort>>,
 }
 
 impl std::fmt::Debug for Ports {
@@ -115,6 +132,13 @@ impl std::fmt::Debug for Ports {
             .field("files", &self.files.is_some())
             .field("dormant", &self.dormant.len())
             .field("host", &self.host.is_some())
+            .field("devices", &self.devices.is_some())
+            .field("services", &self.services.is_some())
+            .field("sync", &self.sync.is_some())
+            .field("dial", &self.dial.is_some())
+            .field("broker", &self.broker.is_some())
+            .field("push", &self.push.is_some())
+            .field("managed", &self.managed.is_some())
             .finish()
     }
 }
@@ -384,6 +408,8 @@ pub(crate) struct Actor {
     /// The relay requests' workers and refusals, the watchers'
     /// diagnostic (15).
     pub(crate) relay: relay_glue::RelayGlue,
+    /// Phase 6 request workers (`phase6`).
+    pub(crate) phase6: phase6::Phase6Glue,
     /// Adopted tmux sessions (spec 11.1), with the tmux name asked for.
     tmux: BTreeMap<SessionId, (crate::tmux::adopt::Adoption, String)>,
     /// Adoptions that are not attached yet, with the connection to answer.
@@ -464,6 +490,7 @@ impl Actor {
             killing: false,
             last_preview: Instant::now(),
             relay: relay_glue::RelayGlue::default(),
+            phase6: phase6::Phase6Glue::default(),
             tmux: BTreeMap::new(),
             tmux_waiting: BTreeMap::new(),
             tmux_intents: HashMap::new(),
@@ -475,6 +502,7 @@ impl Actor {
     /// out (as `kill-server`).
     pub(crate) fn run(&mut self, rx: &Receiver<ActorMsg>) -> ShutdownReason {
         self.adopt_configured();
+        self.wire_phase6();
         loop {
             // Event-driven (spec 22 idle budget): a message, or the
             // nearest deadline; `tick` is only a backstop.
@@ -589,6 +617,7 @@ impl Actor {
                     .collect();
                 let _ = reply.send(failed);
             }
+            ActorMsg::DeviceRevoked { key_id, done } => self.device_revoked(key_id, &done),
             ActorMsg::Shutdown(r) => {
                 self.stop.get_or_insert(r);
             }
@@ -698,6 +727,9 @@ impl Actor {
                     conformance_rev: hello.conformance_rev,
                     saved_state_version: hello.saved_state_version,
                     peer: peer.clone(),
+                    // Phase 6: the TLS connection layer (WP-LISTEN,
+                    // WP-BROKERD) registers its exporter itself.
+                    exporter: None,
                 },
             );
         }
@@ -1099,6 +1131,9 @@ impl Actor {
             | ControlMsg::HistoryRequest { .. }
             | ControlMsg::ResyncRequest { .. }
             | ControlMsg::BlobRequest { .. } => {}
+            // Phase 6 (supporter-services spec 6.4): the ports of
+            // `crate::msg`, after the transport and role rules.
+            m if m.phase6_feature() != 0 => self.phase6_request(conn, m),
             // Daemon-to-client kinds sent by a client: a protocol error.
             _ => {
                 self.error(
@@ -3073,6 +3108,7 @@ impl Actor {
         if let Some(p) = &self.ports.persist {
             p.flush();
         }
+        self.stop_phase6();
     }
 }
 
@@ -3661,6 +3697,15 @@ pub fn daemon_ports(
         host: Some(plugins.clone()),
         panes_view: Some(panes_view),
         key_store,
+        // Phase 6: each package's port joins here at its integration pass
+        // (spec 27.4).
+        devices: None,
+        services: None,
+        sync: None,
+        dial: None,
+        broker: None,
+        push: None,
+        managed: None,
     };
     Ok((
         ports,

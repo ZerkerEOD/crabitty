@@ -252,6 +252,15 @@ pub enum ActorMsg {
         /// `(session, why not)` for each one that failed.
         reply: std::sync::mpsc::Sender<Vec<(SessionId, String)>>,
     },
+    /// Phase 6 (supporter-services spec 4.4): the device registry removed
+    /// this device; the actor closes every connection authenticated by it,
+    /// then answers on `done` (before the `DeviceRevoke` is answered).
+    DeviceRevoked {
+        /// The device key's id.
+        key_id: KeyId,
+        /// Answered once the connections are closed.
+        done: SyncSender<()>,
+    },
     /// Stop.
     Shutdown(ShutdownReason),
 }
@@ -319,6 +328,9 @@ pub struct ConnInfo {
     pub saved_state_version: u32,
     /// The peer (after the bridge preamble, if any).
     pub peer: PeerInfo,
+    /// The TLS exporter of a `Tls` or `Broker` connection (supporter-
+    /// services spec 5.1, 7.7, 10.2); `None` for local and SSH peers.
+    pub exporter: Option<std::sync::Arc<dyn ExporterSource>>,
 }
 
 impl std::fmt::Debug for ConnInfo {
@@ -327,6 +339,7 @@ impl std::fmt::Debug for ConnInfo {
             .field("kind", &self.kind)
             .field("features", &self.features)
             .field("peer", &self.peer)
+            .field("exporter", &self.exporter.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -533,3 +546,114 @@ impl std::fmt::Display for DaemonError {
 }
 
 impl std::error::Error for DaemonError {}
+
+// ------------------------------------------------ Phase 6 ports
+//
+// The daemon packages of Phase 6 (supporter-services spec 27.2.1, 27.3)
+// meet only through these traits and the actor's dispatch
+// (`crate::actor::phase6`). Complete as traits (WP-0); each is optional in
+// `crate::actor::Ports`, and a kind whose port is absent answers
+// `Error{Unsupported}`.
+
+pub use hermitty_crypto::{KeyId, PublicKey};
+pub use hermitty_session_proto::msg::{BrokerState, DialTarget};
+
+/// A connection's TLS exporter (RFC 8446 7.5): label `PROTOCOL_CONTEXT ‖
+/// " " ‖ label_suffix`, 32 bytes; `None` when the connection has no TLS
+/// session or the export failed.
+pub trait ExporterSource: Send + Sync {
+    /// The exporter value.
+    fn exporter(&self, label_suffix: &str, context: Option<&[u8]>) -> Option<[u8; 32]>;
+}
+
+/// The device registry, pairing, roles and rotation (WP-DEVICES;
+/// `crate::devices`). Answers the `DEVICES` kinds the actor routes to it,
+/// `JoinDeposit` and `JoinFetch` (the join wrap travels with the
+/// invitation), `DaemonInfo` and `IdentityRequest2`.
+pub trait DevicesPort: Send + Sync {
+    /// After every handshake (5.1): the device's attach ceiling and whether
+    /// it is an admin; `None` for an unknown, revoked or expired key.
+    fn lookup(&self, key: &PublicKey) -> Option<(Role, bool)>;
+    /// Answers one request of `peer` on `conn`. Blocking: called on a
+    /// request worker, never on the actor.
+    fn answer(
+        &self,
+        peer: &PeerInfo,
+        conn: ConnId,
+        c: ControlMsg,
+        tls: Option<&dyn ExporterSource>,
+    ) -> ControlMsg;
+    /// Registers what runs when a device is revoked (4.4): the actor
+    /// closes its connections before the revocation is answered.
+    fn on_revoke(&self, f: Box<dyn Fn(KeyId) + Send + Sync>);
+}
+
+/// The grant agent, service URLs, deposits, paired-device watches and push
+/// targets (WP-SERVICES; `crate::services`).
+pub trait ServicesPort: Send + Sync {
+    /// Answers `ServiceSet`, `ServiceClear`, `ServiceStatus`,
+    /// `GrantDeposit`, `GrantNeeds`, `WatchPaired` and `PushTarget`.
+    /// Blocking: on a request worker.
+    fn answer(&self, peer: &PeerInfo, c: ControlMsg) -> ControlMsg;
+    /// The deposited or requested tunnel grant, for the broker link.
+    fn tunnel_grant(&self) -> Option<hermitty_grant::Grant>;
+    /// The configuration was reloaded.
+    fn reconfigure(&self, cfg: &hermitty_config::Config);
+    /// The daemon stops.
+    fn stop(&self);
+}
+
+/// The sync agent (WP-SYNCD; `crate::sync`).
+pub trait SyncPort: Send + Sync {
+    /// Answers `SyncStatus`. Blocking: on a request worker.
+    fn answer(&self, peer: &PeerInfo, c: ControlMsg) -> ControlMsg;
+    /// The configuration or a synced file changed.
+    fn config_changed(&self);
+    /// The daemon stops.
+    fn stop(&self);
+}
+
+/// Dialling network targets for local clients (WP-DIAL; `crate::dial`).
+/// Takes the local connection over: after `Dialed` it is a byte splice
+/// (6.5).
+pub trait DialPort: Send + Sync {
+    /// Dials `target` for `peer` and splices it with `local`.
+    fn dial(
+        &self,
+        peer: &PeerInfo,
+        target: DialTarget,
+        local: Box<dyn hermitty_session_transport::Transport>,
+    );
+}
+
+/// The daemon's broker link (WP-BROKERD; `crate::broker`).
+pub trait BrokerPort: Send + Sync {
+    /// The link's state (`DaemonInfo`, `doctor`).
+    fn state(&self) -> BrokerState;
+    /// A fresh ticket for a paired device and the broker URL it is for
+    /// (without credential), for `TicketRenew` (8.4); `None` without a
+    /// registration.
+    fn ticket(&self, device: &KeyId) -> Option<(hermitty_broker_client::Ticket, String)>;
+    /// Sends ticket ids to the broker's deny list (8.5).
+    fn deny(&self, tids: Vec<[u8; 16]>);
+    /// The configuration was reloaded.
+    fn reconfigure(&self, cfg: &hermitty_config::Config);
+    /// The daemon stops.
+    fn stop(&self);
+}
+
+/// The `push` channel kind (10.3; WP-SERVICES; `crate::push`).
+pub trait PushPort: Send + Sync {
+    /// Seals and sends one delivery to every paired device with an
+    /// enabled push target.
+    fn deliver(&self, d: &hermitty_notify::Delivery) -> Result<(), hermitty_notify::DeliveryError>;
+}
+
+/// Managed notification rules (12; WP-SYNCD; `crate::managed`).
+pub trait ManagedPort: Send + Sync {
+    /// Validates and stores a document (empty removes the rules): the
+    /// channel secrets the host is missing, or the diagnostics.
+    fn apply(&self, doc: &str) -> Result<Vec<String>, Vec<hermitty_notify::Diagnostic>>;
+    /// The stored document, parsed.
+    fn current(&self) -> Option<toml::Table>;
+}

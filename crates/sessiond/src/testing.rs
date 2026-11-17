@@ -132,6 +132,16 @@ pub struct TestOptions {
     /// `[tmux]` for adoption (spec 11.1); tests set a spawner serving the
     /// scripted fake (`tmux::fake`).
     pub tmux: crate::tmux::adopt::TmuxSettings,
+    /// Phase 6 (supporter-services spec 23.3): a loopback TLS endpoint
+    /// (`127.0.0.1:0` picks a port). Named `tls_listen` because `listen`
+    /// is the private socket's switch (spec 27.2.1 amended).
+    pub tls_listen: Option<std::net::SocketAddr>,
+    /// Phase 6: a broker to register with (a local Go broker in tests).
+    pub broker_url: Option<String>,
+    /// Phase 6: a pre-filled device registry.
+    pub devices: Vec<hermitty_pairing::DeviceEntry>,
+    /// Phase 6: the device identity the local daemon holds (13.2).
+    pub device_key: Option<Arc<dyn hermitty_crypto::KeySigner>>,
 }
 
 impl Default for TestOptions {
@@ -154,7 +164,45 @@ impl Default for TestOptions {
             plugin_bundled: None,
             plugin_compiler: None,
             tmux: crate::tmux::adopt::TmuxSettings::default(),
+            tls_listen: None,
+            broker_url: None,
+            devices: Vec::new(),
+            device_key: None,
         }
+    }
+}
+
+/// A scripted device (supporter-services spec 23.3: `client_kind = Mobile`
+/// or `Gui`) with its own key store and device identity, to pair, dial,
+/// attach, register pushes and run sync against a [`TestDaemon`]. WP-0
+/// gives it its identity and key store; WP-DEVICES and the later packages
+/// add the operations.
+pub struct TestDevice {
+    /// The client kind it says in its hellos.
+    pub kind: hermitty_session_proto::msg::ClientKind,
+    /// Its device identity.
+    pub key: Arc<hermitty_crypto::Identity>,
+    /// Its own key store.
+    pub store: Arc<hermitty_crypto::MemoryKeyStore>,
+}
+
+impl TestDevice {
+    /// A device with a fresh identity and an empty key store.
+    pub fn new(kind: hermitty_session_proto::msg::ClientKind) -> Result<Self, String> {
+        Ok(Self {
+            kind,
+            key: Arc::new(hermitty_crypto::Identity::generate().map_err(|e| e.to_string())?),
+            store: Arc::new(hermitty_crypto::MemoryKeyStore::default()),
+        })
+    }
+}
+
+impl std::fmt::Debug for TestDevice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TestDevice")
+            .field("kind", &self.kind)
+            .field("key_id", &self.key.key_id().hex())
+            .finish_non_exhaustive()
     }
 }
 
@@ -473,6 +521,7 @@ impl TestDaemon {
                     device: None,
                     role_ceiling: ceiling,
                 },
+                exporter: None,
             },
         );
         TestConn {

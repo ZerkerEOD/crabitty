@@ -382,9 +382,9 @@ pub const MAX_HOOK_TIMEOUT_S: u32 = 600;
 pub const MAX_REMOTE_DECLS: usize = 16;
 /// Most options of one `[[channel_kind]]`.
 pub const MAX_CHANNEL_OPTIONS: usize = 32;
-/// Channel kinds built into the core (remote-sessions spec 14.1); a plugin
-/// cannot declare them.
-pub const BUILTIN_CHANNEL_KINDS: &[&str] = &["desktop", "log", "test"];
+/// Channel kinds built into the core (remote-sessions spec 14.1; `push`
+/// since supporter-services spec 10.3); a plugin cannot declare them.
+pub const BUILTIN_CHANNEL_KINDS: &[&str] = &["desktop", "log", "test", "push"];
 
 fn default_hook_timeout() -> u32 {
     DEFAULT_HOOK_TIMEOUT_S

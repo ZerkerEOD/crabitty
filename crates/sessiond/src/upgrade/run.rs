@@ -229,6 +229,7 @@ impl ControlConn {
                     device: None,
                     role_ceiling: Role::ReadWrite,
                 },
+                exporter: None,
             },
         );
         Self {

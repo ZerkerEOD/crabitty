@@ -1,0 +1,15 @@
+[package]
+name = "hermitty-qr"
+description = "A QR code encoder (byte mode, error-correction level M, versions 1 to 25) written from the public descriptions of ISO/IEC 18004, rendering to a module matrix and to terminal half blocks; no I/O, no cryptography (supporter-services spec 7.8)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# No dependencies: the GUI may link this crate (spec 3.5).
+[dependencies]
+
+[lints]
+workspace = true

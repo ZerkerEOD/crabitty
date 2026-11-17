@@ -483,6 +483,51 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::TmuxPane { .. }
             | ControlMsg::VerifyLog
             | ControlMsg::SetSizePolicy { .. } => true,
+            // Phase 6 requests (supporter-services spec 6.4); the actor
+            // applies their transport and role rules (`actor::phase6`).
+            ControlMsg::PairRequest { .. }
+            | ControlMsg::InviteCreate { .. }
+            | ControlMsg::InviteCancel { .. }
+            | ControlMsg::JoinDeposit { .. }
+            | ControlMsg::DeviceAdd { .. }
+            | ControlMsg::DeviceProof { .. }
+            | ControlMsg::DevicesList
+            | ControlMsg::DeviceSet { .. }
+            | ControlMsg::DeviceRevoke { .. }
+            | ControlMsg::EnrollNonce
+            | ControlMsg::EnrollOverSsh { .. }
+            | ControlMsg::RotateDeviceKey { .. }
+            | ControlMsg::RotationAck { .. }
+            | ControlMsg::WatchPaired { .. }
+            | ControlMsg::PushTarget { .. }
+            | ControlMsg::TicketRenew
+            | ControlMsg::IdentityRequest2 { .. }
+            | ControlMsg::Dial { .. }
+            | ControlMsg::DaemonInfo
+            | ControlMsg::ServiceSet { .. }
+            | ControlMsg::ServiceClear { .. }
+            | ControlMsg::ServiceStatus { .. }
+            | ControlMsg::GrantDeposit { .. }
+            | ControlMsg::GrantNeeds
+            | ControlMsg::SyncStatus
+            | ControlMsg::JoinFetch { .. }
+            | ControlMsg::ManagedApply { .. } => true,
+            ControlMsg::Paired { .. }
+            | ControlMsg::Invitation { .. }
+            | ControlMsg::Proof { .. }
+            | ControlMsg::Devices { .. }
+            | ControlMsg::Nonce { .. }
+            | ControlMsg::DaemonRotation { .. }
+            | ControlMsg::WatchPairedGranted { .. }
+            | ControlMsg::NotifyEpoch { .. }
+            | ControlMsg::TicketIssued { .. }
+            | ControlMsg::Dialed { .. }
+            | ControlMsg::DaemonInfoReply { .. }
+            | ControlMsg::ServiceStatusReply { .. }
+            | ControlMsg::GrantNeedsReply { .. }
+            | ControlMsg::SyncStatusReply(_)
+            | ControlMsg::JoinWrap { .. }
+            | ControlMsg::ManagedApplied { .. } => false,
             ControlMsg::ClientHello { .. }
             | ControlMsg::ServerHello { .. }
             | ControlMsg::Refused { .. }

@@ -37,6 +37,17 @@ postcard.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 getrandom = "0.2.17"
+# Phase 6 (supporter-services spec 3.2, 27.2.1): the crates the daemon's
+# new modules and ports use (WP-0 adds them once, so the wave-2 and wave-3
+# packages never edit this file for them).
+hermitty-broker-client = { version = "0.0.0", path = "../broker-client" }
+hermitty-grant = { version = "0.0.0", path = "../grant" }
+hermitty-pairing = { version = "0.0.0", path = "../pairing" }
+hermitty-session-tls = { version = "0.0.0", path = "../session-tls" }
+hermitty-sync = { version = "0.0.0", path = "../sync" }
+hermitty-ws = { version = "0.0.0", path = "../ws" }
+# `ManagedPort::current` (spec 12); already in the graph.
+toml.workspace = true
 
 # Hardening calls (prctl, setrlimit, umask, setsid, getuid) through safe
 # wrappers (spec 4.3).
@@ -48,8 +59,6 @@ signal-hook = { version = "0.4.4", default-features = false, features = ["iterat
 
 # The exit tests (spec 23.5) join the real daemon with the real client.
 [dev-dependencies]
-# Rule sets built from TOML in tests (already in the graph).
-toml.workspace = true
 hermitty-session-client = { version = "0.0.0", path = "../session-client" }
 # The hook backstop is checked against the manifest's longest hook timeout.
 hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }

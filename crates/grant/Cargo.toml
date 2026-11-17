@@ -1,0 +1,21 @@
+[package]
+name = "hermitty-grant"
+description = "Grants (supporter-services spec 9): the grant format (parse, expiry, subject; verification for fixtures and self-tests only), the grant request client over the relay client's exchange seam, service URL parsing with credential redaction, and install ids."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-crypto = { version = "0.0.0", path = "../crypto" }
+# `Exchange`, the request seam the grant client uses (spec 9.6).
+hermitty-relay-client = { version = "0.0.0", path = "../relay-client" }
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

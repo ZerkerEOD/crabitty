@@ -1,0 +1,19 @@
+[package]
+name = "hermitty-sync"
+description = "The settings-sync client (supporter-services spec 11): blob naming, sealing, the manifest, conflict rules, the synced file set and the HTTP client over the relay client's exchange seam; the server conformance suite lives in conformance/."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hermitty-crypto = { version = "0.0.0", path = "../crypto" }
+# `ServiceUrl` and `Grant` (spec 9).
+hermitty-grant = { version = "0.0.0", path = "../grant" }
+# `Exchange` and `Sequencer` (the Phase 5 signed-request format, 11.4).
+hermitty-relay-client = { version = "0.0.0", path = "../relay-client" }
+
+[lints]
+workspace = true

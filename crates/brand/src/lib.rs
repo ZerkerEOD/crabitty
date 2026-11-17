@@ -88,6 +88,33 @@ pub const RELAY_BINARY_NAME: &str = "hermitty-relay";
 /// spec 4.2 item 2).
 pub const SESSIOND_UNIT_NAME: &str = "hermitty-sessiond.service";
 
+/// Phase 6 (`docs/specs/supporter-services.md` 3.4): the hosted-channel
+/// broker's executable (Go, `hermitty-services`; mirrored there).
+pub const BROKER_BINARY_NAME: &str = "hermitty-broker";
+
+/// Phase 6: the settings-sync server's executable (Go, mirrored).
+pub const SYNC_BINARY_NAME: &str = "hermitty-sync";
+
+/// Phase 6: the ALPN protocol of the attach protocol over TLS
+/// (`<PROTOCOL_CONTEXT>/1`, spec 5.1).
+pub const TLS_ALPN: &str = "hermitty/1";
+
+/// Phase 6: the constant SNI every TLS client sends (`<DIR_NAME>.invalid`;
+/// names are not authenticated and the broker sees SNI, ADR 0113).
+pub const TLS_SNI: &str = "hermitty.invalid";
+
+/// Phase 6: the scheme of pairing and join URIs (`<BINARY_NAME>-pair`,
+/// spec 7.2).
+pub const PAIR_URI_SCHEME: &str = "hermitty-pair";
+
+/// Phase 6: the context of grant signatures (`<PROTOCOL_CONTEXT> grant
+/// v1`, spec 9.2). Part of the grant contract shared with the services.
+pub const GRANT_CONTEXT: &str = "hermitty grant v1";
+
+/// Phase 6: the application name in entitlement requests (`DIR_NAME`,
+/// spec 14.2).
+pub const ENTITLEMENT_APP: &str = "hermitty";
+
 /// Credit line shown in the About dialog and on the mobile first-open splash.
 pub const CREDIT_LINE: &str = "Brought to you by Aaron Sullivan (ZerkerEOD)";
 
@@ -125,5 +152,44 @@ mod tests {
         assert_eq!(SESSION_PROTO_MAGIC[7], 0);
         assert_eq!(BRIDGE_PREAMBLE_MAGIC[7], 0);
         assert_ne!(SESSION_PROTO_MAGIC, BRIDGE_PREAMBLE_MAGIC);
+    }
+
+    #[test]
+    fn phase6_names_derive_from_the_base_names() {
+        assert_eq!(BROKER_BINARY_NAME, format!("{BINARY_NAME}-broker"));
+        assert_eq!(SYNC_BINARY_NAME, format!("{BINARY_NAME}-sync"));
+        assert_eq!(TLS_ALPN, format!("{PROTOCOL_CONTEXT}/1"));
+        assert_eq!(TLS_SNI, format!("{DIR_NAME}.invalid"));
+        assert_eq!(PAIR_URI_SCHEME, format!("{BINARY_NAME}-pair"));
+        assert_eq!(GRANT_CONTEXT, format!("{PROTOCOL_CONTEXT} grant v1"));
+        assert_eq!(ENTITLEMENT_APP, DIR_NAME);
+    }
+
+    /// The Go services mirror these constants in `internal/brand`; their
+    /// test reads this fixture (`../hermitty/crates/brand/tests/fixtures/
+    /// brand.txt`), so the two repositories cannot drift (spec 3.4).
+    #[test]
+    fn the_shared_brand_fixture_matches() {
+        let fixture = include_str!("../tests/fixtures/brand.txt");
+        let got: Vec<String> = [
+            ("PROTOCOL_CONTEXT", PROTOCOL_CONTEXT),
+            ("PROTOCOL_HEADER_PREFIX", PROTOCOL_HEADER_PREFIX),
+            ("RELAY_BINARY_NAME", RELAY_BINARY_NAME),
+            ("BROKER_BINARY_NAME", BROKER_BINARY_NAME),
+            ("SYNC_BINARY_NAME", SYNC_BINARY_NAME),
+            ("TLS_ALPN", TLS_ALPN),
+            ("TLS_SNI", TLS_SNI),
+            ("PAIR_URI_SCHEME", PAIR_URI_SCHEME),
+            ("GRANT_CONTEXT", GRANT_CONTEXT),
+            ("ENTITLEMENT_APP", ENTITLEMENT_APP),
+        ]
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+        let want: Vec<&str> = fixture
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        assert_eq!(got, want);
     }
 }
