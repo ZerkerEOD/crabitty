@@ -1372,6 +1372,30 @@ mod tests {
         assert_eq!(Settings::parse(&[]).launcher, hermitty_brand::BINARY_NAME);
     }
 
+    /// `~` is not expanded (the sandboxed plugin does not know the home
+    /// directory's path, and guessing it from a client's `cwd` would let
+    /// the client choose it): `~`, `~/x` and `~user/x` globs are dropped,
+    /// so they allow nothing, and the manifest says so.
+    #[test]
+    fn tilde_globs_allow_nothing() {
+        let s = Settings::parse(&[(
+            "workspaces".into(),
+            "[\"~\", \"~/work\", \"~root/x\", \"/srv/*\"]".into(),
+        )]);
+        assert_eq!(s.workspaces, vec!["/srv/*".to_owned()]);
+        assert!(!within("~/work", "/home/u/work"));
+        let manifest: toml::Table =
+            toml::from_str(include_str!("../plugin.toml")).expect("manifest parses");
+        let ws = manifest["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["key"].as_str() == Some("workspaces"))
+            .expect("the workspaces setting");
+        let text = ws["description"].as_str().unwrap();
+        assert!(text.contains("`~` is not expanded"), "{text}");
+    }
+
     #[test]
     fn workspaces() {
         assert!(within("/home/u/work", "/home/u/work"));
