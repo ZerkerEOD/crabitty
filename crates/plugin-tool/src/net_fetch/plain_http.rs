@@ -97,7 +97,9 @@ pub fn parse_response(raw: &[u8], max_body: usize) -> Result<Response, ParseErro
         if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
             return Err(failed("bad content length"));
         }
-        let n: usize = n.parse().map_err(|_| too_large("response body over the limit"))?;
+        let n: usize = n
+            .parse()
+            .map_err(|_| too_large("response body over the limit"))?;
         if n > max_body {
             return Err(too_large("response body over the limit"));
         }

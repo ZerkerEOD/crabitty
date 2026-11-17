@@ -107,10 +107,7 @@ fn seeds_parse_as_expected() {
         }
         let max = usize::from(u16::from_le_bytes([data[0], data[1]]));
         let r = parse(&data[2..], max);
-        let ok = matches!(
-            name,
-            "length" | "chunked" | "to-close" | "no-content"
-        );
+        let ok = matches!(name, "length" | "chunked" | "to-close" | "no-content");
         assert_eq!(r.is_ok(), ok, "{name}: {r:?}");
     }
     let r = parse(&seeds()[2].1[2..], 1024).unwrap();
