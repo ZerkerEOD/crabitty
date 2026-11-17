@@ -1,0 +1,8 @@
+{
+  "daemon_rotation": null,
+  "denied_tickets": [],
+  "devices": [],
+  "invitations_burned": [],
+  "routing_id": null,
+  "v": 1
+}

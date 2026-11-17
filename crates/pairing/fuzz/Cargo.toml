@@ -1,0 +1,63 @@
+# cargo-fuzz project for the pairing crate (docs/specs/supporter-services.md
+# 23.4).
+#
+# Kept out of the repository workspace like the other fuzz projects: it
+# declares its own workspace, so the root `cargo` commands, `cargo deny`
+# and `just ci` never see libFuzzer. Each target's body is
+# `<crate>::fuzz::<target>`, which the crate's stable replay test
+# (`tests/fuzz_replay.rs`) also runs over `seeds/` and `regressions/`.
+#
+#   cd crates/pairing/fuzz && cargo +nightly fuzz run pair_uri -- \
+#       -max_total_time=600 corpus/pair_uri seeds/pair_uri
+#
+# A crashing input is minimised (`cargo fuzz tmin`) and committed under
+# `regressions/<target>/`.
+
+[package]
+name = "hermitty-pairing-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
+libfuzzer-sys = "0.4.13"
+hermitty-pairing = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "pair_uri"
+path = "fuzz_targets/pair_uri.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "short_code"
+path = "fuzz_targets/short_code.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "registry_file"
+path = "fuzz_targets/registry_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "join_wrap"
+path = "fuzz_targets/join_wrap.rs"
+test = false
+doc = false
+bench = false

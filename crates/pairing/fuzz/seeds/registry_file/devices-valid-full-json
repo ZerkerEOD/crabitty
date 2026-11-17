@@ -1,0 +1,55 @@
+{
+  "daemon_rotation": {
+    "announced_ms": 1763300000000,
+    "next_key_id": "c9ba0c08501a9909885f206de5b83128"
+  },
+  "denied_tickets": [
+    {
+      "exp_ms": 1763400000000,
+      "tid": "1e252c333a41484f565d646b72798087"
+    }
+  ],
+  "devices": [
+    {
+      "added_by": "local",
+      "added_ms": 1763300000000,
+      "epoch_started_ms": 1763300000000,
+      "expires_ms": null,
+      "install_id": "a2a9b0b7bec5ccd3dae1e8eff6fd040b",
+      "key": "BJqnZ_wsoDgjohZb7G1Au4Yaf1pK-vAaYmizAjoRpPeLtFXORgrfSs4QOD-0IWNsPmIQwxeUQLorY-7EpBZcwyA",
+      "key_id": "3d44edb8de7fee18677bc6baeaf5c135",
+      "last_seen_ms": null,
+      "name": "laptop",
+      "next_key": null,
+      "notify_epoch": 1,
+      "platform": "linux",
+      "push": null,
+      "role": "read-write"
+    },
+    {
+      "added_by": "3d44edb8de7fee18677bc6baeaf5c135",
+      "added_ms": 1763300000000,
+      "epoch_started_ms": 1763300000000,
+      "expires_ms": 1763400000000,
+      "install_id": "a2a9b0b7bec5ccd3dae1e8eff6fd040b",
+      "key": "BBvmuaLBpa74CZj_JaWhnr6pL_sYhqR0Ci0pUGil4TJGoi_RFDVKrfRiJBhwz8mAsGeZoeA50O9bkizCb3fR3xw",
+      "key_id": "c54ac16f7647e546352cf8c5758eb9c4",
+      "last_seen_ms": 1763300500000,
+      "name": "phone",
+      "next_key": "BDy-AjXewlsZvG_foypTcG0Q8dhh3qd_a1hAusiFMDHeJzaHujFTe669aSfxs5eCtr4HrA1rx3ly4q0YL2fi4-c",
+      "notify_epoch": 1,
+      "platform": "android",
+      "push": {
+        "enabled": true,
+        "push_id": "c1c8cfd6dde4ebf2f900070e151c232a",
+        "relay_url": "https://relay.example"
+      },
+      "role": "admin"
+    }
+  ],
+  "invitations_burned": [
+    "e0e7eef5fc030a11181f262d343b4249"
+  ],
+  "routing_id": "ff060d141b222930373e454c535a6168",
+  "v": 1
+}
