@@ -59,6 +59,25 @@ pub(super) fn wire_axis(a: Axis) -> pi::Axis {
     }
 }
 
+/// A new pane's launch as a session intent carries it: profile, directory
+/// and argument vector (never a shell line).
+fn session_launch_of(req: &PaneRequest) -> pi::Launch {
+    pi::Launch {
+        profile: req.profile.clone(),
+        cwd: req
+            .working_directory
+            .as_ref()
+            .and_then(|p| p.to_str())
+            .map(str::to_owned),
+        argv: (!req.command.is_empty()).then(|| {
+            req.command
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        }),
+    }
+}
+
 fn home_dir() -> Option<PathBuf> {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(var)
@@ -671,6 +690,13 @@ impl TerminalWindow {
         host: &mut dyn Host,
         req: PaneRequest,
     ) -> Result<TabId, ActionError> {
+        if self.is_session() {
+            // The daemon starts the pane (remote-sessions 5.6): nothing is
+            // spawned here.
+            let launch = session_launch_of(&req);
+            self.session_intent(Intent::NewTab(launch), Instant::now());
+            return Ok(self.active_tab());
+        }
         let pane = match self.spawn(&req) {
             Ok(p) => p,
             Err(e) => {
@@ -758,6 +784,23 @@ impl TerminalWindow {
         cwd: Option<PathBuf>,
     ) -> Result<Option<PaneId>, ActionError> {
         let (profile, config) = self.profile_config(profile.as_deref())?;
+        if self.is_session() {
+            // The daemon starts the pane (remote-sessions 5.6).
+            let req = PaneRequest {
+                working_directory: cwd,
+                profile,
+                config,
+                command,
+                size: self.new_tab_size(),
+            };
+            let split = Intent::Split {
+                pane: wp(self.focused_pane()),
+                axis: wire_axis(axis),
+                launch: session_launch_of(&req),
+            };
+            self.session_intent(split, Instant::now());
+            return Ok(None);
+        }
         let bounds = self.content_bounds();
         let params = self.layout_params();
         let at = self.focused_pane();

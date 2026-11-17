@@ -319,6 +319,16 @@ impl TerminalWindow {
         reason: ParkReason,
     ) -> Result<Option<PaneId>, ActionError> {
         let id = self.focused_pane();
+        if self.is_session() {
+            // The daemon parks and starts the replacement (remote-sessions
+            // 5.7); the tray follows its next document.
+            let park = Intent::Park {
+                pane: wp(id),
+                reason,
+            };
+            self.session_intent(park, Instant::now());
+            return Ok(None);
+        }
         if self.tray.is_full() {
             self.show_banner(TrayError::Full.to_string(), BannerKind::Warning);
             host.request_redraw();
