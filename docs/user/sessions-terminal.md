@@ -32,7 +32,7 @@ Session names are 1 to 64 characters of letters, digits, `.`, `_` and `-`.
 `hermitty ls --json` prints `{"v":1,"sessions":[…]}`; the fields are described by
 `crates/session/src/ctl/ls-schema.json`.
 
-`detach -a` is not built yet: use the detach key in the client, or `detach -s NAME`.
+`detach -a` is not built: it is refused. Use the detach key in the client, or `detach -s NAME`.
 
 ### Exit codes
 

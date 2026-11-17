@@ -31,7 +31,7 @@ Documentation=man:systemd.service(5)
 
 [Service]
 Type=exec
-ExecStart=/usr/bin/hermitty-session daemon --foreground
+ExecStart=/usr/lib/hermitty/hermitty-session daemon --foreground
 ExitType=cgroup
 Environment=HERMITTY_SESSIOND_EXIT_TYPE=cgroup
 Restart=no
@@ -43,9 +43,12 @@ WantedBy=default.target
 To install it yourself:
 
 1. Copy it to `~/.config/systemd/user/hermitty-sessiond.service`.
-2. Change `ExecStart` to where `hermitty-session` is on your system. The launcher looks for it
-   next to `hermitty`, else in `<prefix>/lib/hermitty/` (for example
-   `/usr/lib/hermitty/hermitty-session`, or `~/.local/bin/hermitty-session` for a user install).
+2. `ExecStart` names where a default install (prefix `/usr`) puts `hermitty-session`:
+   `/usr/lib/hermitty/`, where the launcher looks for it. If yours is elsewhere, change
+   `ExecStart` to that path. The launcher looks next to `hermitty`, else in
+   `<prefix>/lib/hermitty/` (for example `~/.local/bin/hermitty-session` for a user install
+   beside the launcher). A package that installs the session executable elsewhere edits
+   `ExecStart` the same way.
 3. Run `systemctl --user daemon-reload`.
 
 From then on the client starts the unit when it needs the daemon. `systemctl --user enable
