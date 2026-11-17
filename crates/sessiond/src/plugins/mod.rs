@@ -1,9 +1,815 @@
-//! The headless plugin host in the daemon (spec 16): lazy start, `hosts` filtering, hook ingress with pane verification, channel routing, prompts to clients; implements `msg::PluginsPort`.
+//! The headless plugin host in the daemon (remote-sessions spec 16):
+//! lazy start, hook ingress with pane verification, channel routing with
+//! roles, prompts routed to clients, plugin events onto the bus; implements
+//! [`msg::PluginsPort`](crate::msg::PluginsPort).
 //!
-//! Owner: WP-PHOST (spec 26.3). WP-0 skeleton: only the fuzz body.
+//! Owner: WP-PHOST (spec 26.3).
+//!
+//! The daemon's graph links the plugin host (`hermitty-plugin-host` with
+//! `default-features = false`, spec 3.2) at its composition point, which
+//! hands this module a [`BridgeFactory`] (the host's
+//! `PlatformFactory::new().headless().with_secrets(..)`); this module itself
+//! speaks only the core's [`PluginBridge`] seam. The host is created and
+//! started on the first hook call, channel open, notification kind or bus
+//! event (spec 16.1); a daemon used only for sessions never starts it, and
+//! the host builds no engine until a component activates.
+//!
+//! Every outward effect goes through [`DaemonClients`], which the actor
+//! implements: the actor calls [`DaemonPlugins::serve`] when the host's
+//! waker posts `PluginMsg::RequestsReady`.
 
-/// Fuzz body of `hook_payload` (spec 23.4). WP-0 skeleton: nothing yet.
+pub mod verify;
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
+
+use hermitty_core::Waker;
+use hermitty_core::layout::PaneId;
+use hermitty_core::plugins::{
+    BridgeFactory, BridgeStart, BusEvent, ChannelEnd, ChannelOpen, CommandStart, HookReplier,
+    HookRequest, NotifyKinds, PaneAccess, PluginBridge, PluginRequest, PluginsConfig,
+    RemoteRequest, UiEvent,
+};
+use hermitty_session_proto::ids::ChanId;
+use hermitty_session_proto::msg::{
+    ChannelCloseReason, ConfirmChoice, ConfirmPrompt, ControlMsg, Message,
+    PluginMsg as ProtoPluginMsg, Role,
+};
+
+use crate::msg::{ChannelMsg, ConnId, HookCall, HookReplyTx, PluginsPort};
+
+/// Hook calls per second per daemon (spec 16.3).
+pub const HOOKS_PER_SECOND: u32 = 100;
+/// Largest hook payload and reply (spec 16.3).
+pub const MAX_HOOK_BYTES: usize = 1 << 20;
+/// Most hook arguments (spec 6.13) and their size.
+pub const MAX_HOOK_ARGS: usize = 16;
+/// Largest hook argument.
+pub const MAX_HOOK_ARG: usize = 4 << 10;
+/// Channels one client may have open (spec 6.12).
+pub const MAX_CLIENT_CHANNELS: usize = 16;
+/// Largest channel message (spec 6.12).
+pub const MAX_CHANNEL_MESSAGE: usize = 64 << 10;
+/// Longest plugin id.
+pub const MAX_PLUGIN_ID: usize = 255;
+
+/// What the plugins need from the daemon's actor (implemented by it; all
+/// calls are made from [`DaemonPlugins::serve`] on the actor's thread, so
+/// none may block).
+pub trait DaemonClients {
+    /// The most recently active read-write client attached to the daemon,
+    /// for first-use grants and plugin confirmations (spec 16.4).
+    fn prompt_target(&self) -> Option<ConnId>;
+    /// Sends a message to a connection (control or plugin lane).
+    fn send(&self, conn: ConnId, m: Message);
+    /// `ui.notify` of a daemon plugin: a desktop-channel delivery
+    /// attributed to the plugin (spec 14.4, 16.1).
+    fn notify(&self, plugin: &str, title: &str, body: &str, urgency: u8);
+    /// Opens a tab in a session (`open-in-session`, or `terminal.open`
+    /// naming a session as its window): the new pane, or why not.
+    fn open_pane(
+        &self,
+        session: Option<u64>,
+        profile: Option<String>,
+        argv: Option<Vec<String>>,
+        cwd: Option<String>,
+    ) -> Result<u64, String>;
+    /// Types or pastes into a pane (`pty.write`, already checked).
+    fn send_text(&self, pane: u64, text: &str, paste: bool);
+    /// Raises a plugin's event on the bus (`events2.emit`).
+    fn raise(&self, e: hermitty_notify::Event);
+    /// One line for the daemon's log (a plugin problem; never content).
+    fn log(&self, line: &str);
+}
+
+/// How the daemon's plugins are built.
+pub struct DaemonPluginsOptions {
+    /// Creates the headless host.
+    pub factory: Arc<dyn BridgeFactory>,
+    /// `[plugins]` and `[plugin."<id>"]` of the daemon's config.
+    pub config: PluginsConfig,
+    /// The daemon's panes for plugins (`PaneAccess` over its sessions;
+    /// `sessions`, `pane_pid` and `host_label` filled).
+    pub panes: Arc<dyn PaneAccess>,
+    /// The daemon's command log (the audit seam, spec 16.5).
+    pub commands: Arc<hermitty_core::events::CommandLog>,
+    /// Posts `ActorMsg::Plugin(PluginMsg::RequestsReady)`.
+    pub waker: Arc<dyn Waker>,
+    /// The host reference of plugin-raised events (id and label).
+    pub host: hermitty_notify::HostRef,
+}
+
+impl std::fmt::Debug for DaemonPluginsOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DaemonPluginsOptions").finish_non_exhaustive()
+    }
+}
+
+/// A channel as the daemon routes it: the host sees a daemon-wide id, a
+/// client its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Route {
+    conn: ConnId,
+    chan: ChanId,
+    role: Role,
+}
+
+#[derive(Debug, Default)]
+struct Channels {
+    by_id: HashMap<u64, Route>,
+    by_client: HashMap<(ConnId, ChanId), u64>,
+    next: u64,
+}
+
+impl Channels {
+    fn count(&self, conn: ConnId) -> usize {
+        self.by_client.keys().filter(|(c, _)| *c == conn).count()
+    }
+
+    fn remove(&mut self, id: u64) -> Option<Route> {
+        let r = self.by_id.remove(&id)?;
+        self.by_client.remove(&(r.conn, r.chan));
+        Some(r)
+    }
+}
+
+/// A token bucket of `rate` per second.
+#[derive(Debug)]
+struct Rate {
+    rate: f64,
+    tokens: f64,
+    last: Instant,
+}
+
+impl Rate {
+    fn new(rate: u32) -> Self {
+        Self {
+            rate: f64::from(rate),
+            tokens: f64::from(rate),
+            last: Instant::now(),
+        }
+    }
+
+    fn allow(&mut self) -> bool {
+        let now = Instant::now();
+        let dt = now.saturating_duration_since(self.last).as_secs_f64();
+        self.tokens = (self.tokens + dt * self.rate).min(self.rate);
+        self.last = now;
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// A confirmation waiting for a client's answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Asked {
+    plugin: String,
+    conn: ConnId,
+}
+
+/// The daemon's plugins.
+pub struct DaemonPlugins {
+    options: DaemonPluginsOptions,
+    bridge: Mutex<Option<Box<dyn PluginBridge>>>,
+    start_failed: Mutex<Option<String>>,
+    hook_rate: Mutex<Rate>,
+    channels: Mutex<Channels>,
+    /// Messages for clients produced outside `serve` (refusals at open).
+    outbox: Mutex<Vec<(ConnId, Message)>>,
+    asked: Mutex<HashMap<u64, Asked>>,
+    denied_prompts: AtomicU64,
+    dropped_channel_messages: AtomicU64,
+    tree: Box<dyn verify::ProcTree + Send + Sync>,
+}
+
+impl std::fmt::Debug for DaemonPlugins {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DaemonPlugins")
+            .field("started", &self.is_started())
+            .finish_non_exhaustive()
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl DaemonPlugins {
+    /// Nothing started yet.
+    pub fn new(options: DaemonPluginsOptions) -> Self {
+        Self::with_tree(options, Box::new(verify::ProcFs))
+    }
+
+    /// With another process tree (tests).
+    pub fn with_tree(
+        options: DaemonPluginsOptions,
+        tree: Box<dyn verify::ProcTree + Send + Sync>,
+    ) -> Self {
+        Self {
+            options,
+            bridge: Mutex::new(None),
+            start_failed: Mutex::new(None),
+            hook_rate: Mutex::new(Rate::new(HOOKS_PER_SECOND)),
+            channels: Mutex::new(Channels::default()),
+            outbox: Mutex::new(Vec::new()),
+            asked: Mutex::new(HashMap::new()),
+            denied_prompts: AtomicU64::new(0),
+            dropped_channel_messages: AtomicU64::new(0),
+            tree,
+        }
+    }
+
+    /// Whether the host runs.
+    pub fn is_started(&self) -> bool {
+        lock(&self.bridge).is_some()
+    }
+
+    /// Confirmations denied because no read-write client was attached
+    /// (spec 16.4: shown on the next attach).
+    pub fn denied_prompts(&self) -> u64 {
+        self.denied_prompts.load(Ordering::Relaxed)
+    }
+
+    /// Channel messages of read-only clients dropped (spec 6.12).
+    pub fn dropped_channel_messages(&self) -> u64 {
+        self.dropped_channel_messages.load(Ordering::Relaxed)
+    }
+
+    /// The host, started at the first need. `None` when it cannot start
+    /// (plugins disabled, an error: logged once by `serve`).
+    fn host(&self) -> MutexGuard<'_, Option<Box<dyn PluginBridge>>> {
+        let mut b = lock(&self.bridge);
+        if b.is_none() && lock(&self.start_failed).is_none() {
+            let mut host = self.options.factory.create(&self.options.config);
+            let start = BridgeStart {
+                waker: self.options.waker.clone(),
+                panes: self.options.panes.clone(),
+                commands: self.options.commands.clone(),
+            };
+            match host.start(start) {
+                Ok(()) => {
+                    host.configure(&self.options.config);
+                    *b = Some(host);
+                }
+                Err(e) => {
+                    *lock(&self.start_failed) = Some(e.to_string());
+                    self.options.waker.wake();
+                }
+            }
+        }
+        b
+    }
+
+    /// Hook pane verification (spec 16.3): the caller's parent chain
+    /// reaches the named pane's shell.
+    pub fn verify(&self, pane: Option<hermitty_session_proto::ids::PaneId>, pid: Option<u32>) -> bool {
+        let (Some(pane), Some(pid)) = (pane, pid) else {
+            return false;
+        };
+        let Some(shell) = self.options.panes.pane_pid(PaneId(pane.0)) else {
+            return false;
+        };
+        verify::descends_from(self.tree.as_ref(), pid, shell)
+    }
+
+    /// A session was created or a client attached (`onSession`).
+    pub fn session_activity(&self, session: u64) {
+        if let Some(h) = self.host().as_mut() {
+            h.session_activity(session);
+        }
+    }
+
+    /// A command started in a daemon pane (OSC 133 C): `command-started`.
+    /// Only forwarded when the host runs (it never starts for this).
+    pub fn command_started(&self, start: CommandStart) {
+        if let Some(h) = lock(&self.bridge).as_mut() {
+            h.command_started(start);
+        }
+    }
+
+    /// The notification channel kinds plugins provide (starts the host:
+    /// a rule needs a plugin channel kind, spec 16.1).
+    pub fn notify_kinds(&self) -> Option<Arc<dyn NotifyKinds>> {
+        self.host().as_ref().and_then(|h| h.notify_kinds())
+    }
+
+    /// A connection closed: its channels close (`detached` for the
+    /// plugin) and its open questions are withdrawn.
+    pub fn conn_closed(&self, conn: ConnId) {
+        let ids: Vec<u64> = {
+            let mut c = lock(&self.channels);
+            let ids: Vec<u64> = c
+                .by_id
+                .iter()
+                .filter(|(_, r)| r.conn == conn)
+                .map(|(id, _)| *id)
+                .collect();
+            for id in &ids {
+                c.remove(*id);
+            }
+            ids
+        };
+        if let Some(h) = lock(&self.bridge).as_mut() {
+            for id in ids {
+                h.channel_close(id);
+            }
+        }
+        let gone: Vec<(u64, String)> = {
+            let mut a = lock(&self.asked);
+            let ids: Vec<u64> = a
+                .iter()
+                .filter(|(_, x)| x.conn == conn)
+                .map(|(id, _)| *id)
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| a.remove(&id).map(|x| (id, x.plugin)))
+                .collect()
+        };
+        if let Some(h) = lock(&self.bridge).as_mut() {
+            for (id, plugin) in gone {
+                h.ui_event(&plugin, UiEvent::Confirmed(id, false));
+            }
+        }
+    }
+
+    /// A client answered a confirmation (`ConfirmAnswer`). Only the client
+    /// that was asked, and only while it is read-write, may answer; any
+    /// other answer is ignored.
+    pub fn confirm_answer(&self, conn: ConnId, role: Role, id: u64, choice: ConfirmChoice) {
+        let asked = {
+            let mut a = lock(&self.asked);
+            match a.get(&id) {
+                Some(x) if x.conn == conn => a.remove(&id),
+                _ => None,
+            }
+        };
+        let Some(asked) = asked else { return };
+        let yes = role == Role::ReadWrite
+            && matches!(choice, ConfirmChoice::Accept | ConfirmChoice::AcceptAlways);
+        if let Some(h) = lock(&self.bridge).as_mut() {
+            h.ui_event(&asked.plugin, UiEvent::Confirmed(id, yes));
+        }
+    }
+
+    /// Serves what the host asked for (call on `RequestsReady`).
+    pub fn serve(&self, clients: &dyn DaemonClients) {
+        if let Some(why) = lock(&self.start_failed).take() {
+            clients.log(&format!("plugins could not start: {why}"));
+            // Remembered as failed: no second start this run.
+            *lock(&self.start_failed) = Some(String::new());
+        }
+        for (conn, m) in std::mem::take(&mut *lock(&self.outbox)) {
+            clients.send(conn, m);
+        }
+        let (requests, remote) = match lock(&self.bridge).as_mut() {
+            Some(h) => (h.take_requests(), h.take_remote_requests()),
+            None => return,
+        };
+        let mut answers: Vec<(String, UiEvent)> = Vec::new();
+        let mut opened: Vec<(String, u64, Result<hermitty_core::layout::PaneId, String>)> =
+            Vec::new();
+        for r in requests {
+            match r {
+                PluginRequest::Confirm {
+                    plugin,
+                    prompt,
+                    request,
+                    ..
+                } => match clients.prompt_target() {
+                    Some(conn) => {
+                        lock(&self.asked).insert(
+                            prompt,
+                            Asked {
+                                plugin: plugin.clone(),
+                                conn,
+                            },
+                        );
+                        clients.send(
+                            conn,
+                            Message::Control(ControlMsg::ConfirmRequest(ConfirmPrompt {
+                                id: prompt,
+                                plugin,
+                                title: clip(&request.title, 256),
+                                detail: clip(&request.detail, 4096),
+                                accept: clip(&request.accept, 64),
+                                destructive: request.destructive,
+                                always: false,
+                            })),
+                        );
+                    }
+                    None => {
+                        // Spec 16.4: denied for this call and counted.
+                        self.denied_prompts.fetch_add(1, Ordering::Relaxed);
+                        answers.push((plugin, UiEvent::Confirmed(prompt, false)));
+                    }
+                },
+                PluginRequest::TextPrompt { plugin, prompt, .. }
+                | PluginRequest::Pick { plugin, prompt, .. }
+                | PluginRequest::ChooseFile { plugin, prompt, .. } => {
+                    // No user interface in the daemon (spec 16.1).
+                    answers.push((plugin, UiEvent::Cancelled(prompt)));
+                }
+                PluginRequest::Notify {
+                    plugin,
+                    title,
+                    body,
+                    urgency,
+                } => clients.notify(&plugin, &title, &body, urgency),
+                PluginRequest::OpenPane {
+                    plugin,
+                    token,
+                    profile,
+                    argv,
+                    cwd,
+                    window,
+                    ..
+                } => {
+                    let r = clients
+                        .open_pane(window.map(|w| w.0), profile, argv, cwd)
+                        .map(hermitty_core::layout::PaneId);
+                    opened.push((plugin, token, r));
+                }
+                PluginRequest::SendText { pane, text, paste } => {
+                    clients.send_text(pane.0, &text, paste);
+                }
+                PluginRequest::Problem { plugin, message } => {
+                    clients.log(&format!(
+                        "plugin {}: {}",
+                        clip(&plugin, 255),
+                        clip(&message, 512)
+                    ));
+                }
+                PluginRequest::ContributionsChanged
+                | PluginRequest::ClosePrompt { .. }
+                | PluginRequest::ShowPanel(_)
+                | PluginRequest::ClosePanel { .. }
+                | PluginRequest::Focus(_)
+                | PluginRequest::SetClipboard(_) => {}
+            }
+        }
+        for r in remote {
+            self.remote_request(clients, r);
+        }
+        if let Some(h) = lock(&self.bridge).as_mut() {
+            for (plugin, e) in answers {
+                h.ui_event(&plugin, e);
+            }
+            for (plugin, token, r) in opened {
+                h.pane_opened(&plugin, token, r);
+            }
+        }
+    }
+
+    fn remote_request(&self, clients: &dyn DaemonClients, r: RemoteRequest) {
+        match r {
+            RemoteRequest::ChannelOpened { chan } => {
+                if let Some(route) = lock(&self.channels).by_id.get(&chan).copied() {
+                    clients.send(
+                        route.conn,
+                        Message::Plugin(ProtoPluginMsg::ChannelOpened { chan: route.chan }),
+                    );
+                }
+            }
+            RemoteRequest::ChannelData { chan, bytes } => {
+                if bytes.len() > MAX_CHANNEL_MESSAGE {
+                    return;
+                }
+                if let Some(route) = lock(&self.channels).by_id.get(&chan).copied() {
+                    clients.send(
+                        route.conn,
+                        Message::Plugin(ProtoPluginMsg::ChannelData {
+                            chan: route.chan,
+                            bytes,
+                        }),
+                    );
+                }
+            }
+            RemoteRequest::ChannelClosed { chan, reason } => {
+                let Some(route) = lock(&self.channels).remove(chan) else {
+                    return;
+                };
+                let m = match reason {
+                    ChannelEnd::Refused => ProtoPluginMsg::ChannelRefused {
+                        chan: route.chan,
+                        message: "the plugin refused the channel".into(),
+                    },
+                    other => ProtoPluginMsg::ChannelClose {
+                        chan: route.chan,
+                        reason: match other {
+                            ChannelEnd::PluginGone => ChannelCloseReason::PluginGone,
+                            ChannelEnd::Limit => ChannelCloseReason::Limit,
+                            ChannelEnd::Detached => ChannelCloseReason::Detached,
+                            _ => ChannelCloseReason::Normal,
+                        },
+                    },
+                };
+                clients.send(route.conn, Message::Plugin(m));
+            }
+            RemoteRequest::Emit {
+                plugin,
+                id,
+                event_type,
+                data_json,
+                time_ms,
+            } => {
+                if let Some(e) = plugin_event(&self.options.host, &plugin, &id, &event_type, &data_json, time_ms) {
+                    clients.raise(e);
+                }
+            }
+            // GUI side only.
+            RemoteRequest::OpenRemoteChannel { .. } => {}
+        }
+    }
+
+    fn refuse(&self, conn: ConnId, chan: ChanId, message: &str) {
+        lock(&self.outbox).push((
+            conn,
+            Message::Plugin(ProtoPluginMsg::ChannelRefused {
+                chan,
+                message: message.into(),
+            }),
+        ));
+        self.options.waker.wake();
+    }
+
+    /// Stops the host (daemon shutdown).
+    pub fn shutdown(&self) {
+        if let Some(mut h) = lock(&self.bridge).take() {
+            h.shutdown();
+        }
+    }
+}
+
+fn clip(s: &str, max: usize) -> String {
+    hermitty_core::plugins::clip_to(s, max)
+}
+
+/// The bus event of an `events2.emit` (spec 12.1): type
+/// `plugin:<id>/<name>`, origin `plugin:<id>`, `data` the plugin's JSON
+/// object with every field marked untrusted. `None` when anything does not
+/// fit (the host checked it already; checked again here).
+pub fn plugin_event(
+    host: &hermitty_notify::HostRef,
+    plugin: &str,
+    id: &str,
+    event_type: &str,
+    data_json: &str,
+    time_ms: u64,
+) -> Option<hermitty_notify::Event> {
+    let name = event_type
+        .strip_prefix("plugin:")?
+        .strip_prefix(plugin)?
+        .strip_prefix('/')?;
+    if data_json.len() > 4096 {
+        return None;
+    }
+    let serde_json::Value::Object(data) = serde_json::from_str(data_json).ok()? else {
+        return None;
+    };
+    let mut e = hermitty_notify::Event::new(
+        hermitty_notify::EventKind::Plugin {
+            id: plugin.to_owned(),
+            name: name.to_owned(),
+        },
+        hermitty_notify::Origin::Plugin(plugin.to_owned()),
+        host.clone(),
+        time_ms,
+    );
+    if id.len() == 26 && id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        e.id = id.to_owned();
+    }
+    e.data = data;
+    e.untrusted = e.untrusted_paths();
+    Some(e)
+}
+
+/// A bus event as plugins receive it.
+pub fn bus_event(e: &hermitty_notify::Event) -> BusEvent {
+    BusEvent {
+        id: e.id.clone(),
+        event_type: e.kind.as_type(),
+        time_ms: e.time_ms,
+        origin: e.origin.to_string(),
+        envelope_json: e.to_json(),
+    }
+}
+
+impl PluginsPort for DaemonPlugins {
+    /// Hook ingress (spec 16.3). Fail open on every path: a refusal drops
+    /// `reply` without an answer, which is "no decision".
+    fn hook(&self, c: HookCall, reply: HookReplyTx) {
+        if !lock(&self.hook_rate).allow() {
+            return;
+        }
+        let Some((hook, rest)) = c.args.split_first() else {
+            return;
+        };
+        if c.plugin.is_empty()
+            || c.plugin.len() > MAX_PLUGIN_ID
+            || c.args.len() > MAX_HOOK_ARGS
+            || c.args.iter().any(|a| a.len() > MAX_HOOK_ARG)
+            || c.payload.len() > MAX_HOOK_BYTES
+        {
+            return;
+        }
+        // The reader's flag is not trusted: verification is done here.
+        let verified = self.verify(c.pane, c.pid);
+        let call = HookRequest {
+            plugin: c.plugin,
+            hook: hook.clone(),
+            args: rest.to_vec(),
+            payload: c.payload,
+            pane: c.pane.map(|p| PaneId(p.0)),
+            verified,
+        };
+        let replier = HookReplier::new(move |r: Option<Vec<u8>>| {
+            reply.send(r.filter(|b| b.len() <= MAX_HOOK_BYTES));
+        });
+        match self.host().as_mut() {
+            Some(h) => h.hook(call, replier),
+            None => replier.send(None),
+        }
+    }
+
+    /// Channel routing (spec 6.12): ids are per connection on the wire and
+    /// daemon-wide in the host; a client writes only to its own channels;
+    /// a read-only client's messages are dropped and counted here and again
+    /// in the host.
+    fn channel(&self, m: ChannelMsg) {
+        match m {
+            ChannelMsg::Open {
+                conn,
+                client,
+                role,
+                chan,
+                plugin,
+                name,
+            } => {
+                let id = {
+                    let mut c = lock(&self.channels);
+                    if c.by_client.contains_key(&(conn, chan)) {
+                        drop(c);
+                        return self.refuse(conn, chan, "the channel id is in use");
+                    }
+                    if c.count(conn) >= MAX_CLIENT_CHANNELS {
+                        drop(c);
+                        return self.refuse(conn, chan, "at most 16 channels per client");
+                    }
+                    c.next += 1;
+                    let id = c.next;
+                    c.by_id.insert(id, Route { conn, chan, role });
+                    c.by_client.insert((conn, chan), id);
+                    id
+                };
+                let r = match self.host().as_mut() {
+                    Some(h) => h.channel_open(ChannelOpen {
+                        chan: id,
+                        client: client.0,
+                        read_only: role != Role::ReadWrite,
+                        plugin,
+                        name,
+                    }),
+                    None => Err("plugins are not running".into()),
+                };
+                if let Err(why) = r {
+                    lock(&self.channels).remove(id);
+                    self.refuse(conn, chan, &clip(&why, 4096));
+                }
+            }
+            ChannelMsg::Data { conn, chan, bytes } => {
+                let route = lock(&self.channels).by_client.get(&(conn, chan)).copied();
+                let Some(id) = route else { return };
+                let role = lock(&self.channels).by_id.get(&id).map(|r| r.role);
+                if role != Some(Role::ReadWrite) {
+                    self.dropped_channel_messages.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+                if bytes.len() > MAX_CHANNEL_MESSAGE {
+                    return;
+                }
+                if let Some(h) = lock(&self.bridge).as_mut() {
+                    h.channel_data(id, bytes);
+                }
+            }
+            ChannelMsg::Close { conn, chan } => {
+                let id = {
+                    let mut c = lock(&self.channels);
+                    match c.by_client.get(&(conn, chan)).copied() {
+                        Some(id) => {
+                            c.remove(id);
+                            Some(id)
+                        }
+                        None => None,
+                    }
+                };
+                if let (Some(id), Some(h)) = (id, lock(&self.bridge).as_mut()) {
+                    h.channel_close(id);
+                }
+            }
+        }
+    }
+
+    /// Bus events for `events2` subscriptions and `onEvent`/`onSession`
+    /// activation (they start the host: an activation event, spec 16.1).
+    fn bus_events(&self, e: &[hermitty_notify::Event]) {
+        if e.is_empty() {
+            return;
+        }
+        let list: Vec<BusEvent> = e.iter().map(bus_event).collect();
+        let sessions: Vec<u64> = e
+            .iter()
+            .filter(|x| x.kind == hermitty_notify::EventKind::SessionCreated)
+            .filter_map(|x| x.session.as_ref().map(|s| s.id))
+            .collect();
+        if let Some(h) = self.host().as_mut() {
+            for s in sessions {
+                h.session_activity(s);
+            }
+            h.bus_events(&list);
+        }
+    }
+}
+
+/// Fuzz body of `hook_payload` (spec 23.4): the untrusted inputs of hook
+/// ingress. The first byte cuts a `/proc/<pid>/stat` line (the parent
+/// walk's parser) from the rest; the rest is a hook call (plugin id, hook
+/// name and arguments separated by NUL, the payload after a second NUL
+/// NUL) run through the ingress checks with no host, and an emitted event
+/// (name and JSON data) built as the bus receives it. Never panics.
 #[doc(hidden)]
 pub fn fuzz_hook_payload(data: &[u8]) {
-    let _ = data;
+    let cut = usize::from(data.first().copied().unwrap_or(0)).min(data.len());
+    let (stat, rest) = data.split_at(cut);
+    let _ = verify::parse_stat_ppid(stat);
+    let (head, payload) = match rest.windows(2).position(|w| w == [0, 0]) {
+        Some(i) => (&rest[..i], rest[i + 2..].to_vec()),
+        None => (rest, Vec::new()),
+    };
+    let mut words: Vec<String> = head
+        .split(|&x| x == 0)
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect();
+    let plugin = if words.is_empty() { String::new() } else { words.remove(0) };
+    let plugins = DaemonPlugins::new(DaemonPluginsOptions {
+        factory: Arc::new(NoHost),
+        config: PluginsConfig::default(),
+        panes: Arc::new(hermitty_core::plugins::NoPanes),
+        commands: Arc::new(hermitty_core::events::CommandLog::new()),
+        waker: Arc::new(NoWake),
+        host: hermitty_notify::HostRef::default(),
+    });
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    plugins.hook(
+        HookCall {
+            conn: ConnId(1),
+            plugin: plugin.clone(),
+            args: words.clone(),
+            payload: payload.clone(),
+            pane: Some(hermitty_session_proto::ids::PaneId(1)),
+            verified: true,
+            pid: Some(1),
+        },
+        HookReplyTx(tx),
+    );
+    // Fail open: never an answer without a plugin.
+    assert!(!matches!(rx.try_recv(), Ok(Some(_))));
+    let name = words.first().map_or("", String::as_str);
+    let json = String::from_utf8_lossy(&payload);
+    if let Some(e) = plugin_event(
+        &hermitty_notify::HostRef::default(),
+        "dev.example.x",
+        "01J00000000000000000000000",
+        &format!("plugin:dev.example.x/{name}"),
+        &json,
+        0,
+    ) {
+        let _ = e.to_json();
+        let _ = bus_event(&e);
+    }
 }
+
+/// A factory whose host never starts (the fuzz body and tests).
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct NoHost;
+
+impl BridgeFactory for NoHost {
+    fn create(&self, _config: &PluginsConfig) -> Box<dyn PluginBridge> {
+        Box::new(hermitty_core::plugins::NullBridge::default())
+    }
+}
+
+struct NoWake;
+
+impl Waker for NoWake {
+    fn wake(&self) {}
+}
+
+#[cfg(test)]
+mod tests;
