@@ -802,8 +802,12 @@ impl Worker {
                 self.sink.event(s, AdoptEvent::PaneAdded { pane, handle });
             }
             Event::PaneResized { pane, cols, rows } => {
-                if let Some((h, ..)) = self.panes.get(&pane.0) {
-                    h.resize(cols, rows, (0, 0));
+                if let Some((h, input, _)) = self.panes.get_mut(&pane.0)
+                    && h.resize(cols, rows, (0, 0))
+                {
+                    // The `Resized` records are in the ring: wake the pump
+                    // (the connection schedulers do not poll rings).
+                    input.engine_changed();
                 }
             }
             Event::PaneGone { pane } => {

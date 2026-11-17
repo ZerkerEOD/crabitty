@@ -267,6 +267,11 @@ impl Root {
         }
     }
 
+    /// The process id of the daemon this root started.
+    pub fn daemon_pid(&self) -> Option<u32> {
+        self.daemon.as_ref().map(Child::id)
+    }
+
     /// The daemon's standard error so far.
     pub fn daemon_log(&self) -> String {
         std::fs::read_to_string(self.dir.join("daemon.log")).unwrap_or_default()

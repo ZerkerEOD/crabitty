@@ -70,6 +70,8 @@ struct Cell {
     size: Mutex<WinSize>,
     output: AtomicBool,
     preview: AtomicBool,
+    /// Output since the last scrollback save (true for a new pane).
+    unsaved: AtomicBool,
     on_output: OnceLock<Box<dyn Fn() + Send + Sync>>,
     taps: Mutex<Taps>,
 }
@@ -169,6 +171,7 @@ impl PaneHandle {
             size: Mutex::new(size),
             output: AtomicBool::new(false),
             preview: AtomicBool::new(true),
+            unsaved: AtomicBool::new(true),
             on_output: OnceLock::new(),
             taps: Mutex::new(Taps::default()),
         }))
@@ -361,6 +364,19 @@ impl PaneHandle {
     /// preview (spec 5.7; true for a new pane).
     pub fn take_preview(&self) -> bool {
         self.0.preview.swap(false, Ordering::AcqRel)
+    }
+
+    /// Whether a tray preview is owed (output since the last one), without
+    /// clearing it.
+    #[must_use]
+    pub fn preview_pending(&self) -> bool {
+        self.0.preview.load(Ordering::Acquire)
+    }
+
+    /// Clears and returns whether output arrived since the last scrollback
+    /// save (true for a new pane).
+    pub fn take_unsaved(&self) -> bool {
+        self.0.unsaved.swap(false, Ordering::AcqRel)
     }
 }
 
@@ -724,6 +740,7 @@ pub fn spawn_pump(
                         any_output = true;
                         h.0.output.store(true, Ordering::Release);
                         h.0.preview.store(true, Ordering::Release);
+                        h.0.unsaved.store(true, Ordering::Release);
                         if let Some(f) = h.0.on_output.get() {
                             f();
                         }

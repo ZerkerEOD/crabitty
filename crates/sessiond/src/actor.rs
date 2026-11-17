@@ -169,16 +169,28 @@ struct StampedInput {
     inner: Arc<dyn crate::stream::InputSink>,
     last: Arc<AtomicU64>,
     stamps: Arc<AtomicU64>,
+    nudge: ActorHandle,
 }
 
 impl crate::stream::InputSink for StampedInput {
     fn write(&self, bytes: Vec<u8>) {
         let stamp = self.stamps.fetch_add(1, Ordering::Relaxed) + 1;
-        self.last.store(stamp, Ordering::Relaxed);
+        let mine = self.last.swap(stamp, Ordering::Relaxed);
         self.inner.write(bytes);
+        // Another connection typed since this one did (or this is its
+        // first input): the `active` size policy may pick another client.
+        if mine + 1 != stamp {
+            self.nudge.nudge();
+        }
     }
     fn queued(&self) -> usize {
         self.inner.queued()
+    }
+}
+
+fn nudge(flag: &AtomicBool, tx: &Sender<ActorMsg>) {
+    if !flag.swap(true, Ordering::AcqRel) {
+        let _ = tx.send(ActorMsg::Timer(crate::msg::TimerId(0)));
     }
 }
 
@@ -203,6 +215,8 @@ struct Shared {
     next_conn: AtomicU64,
     stamps: Arc<AtomicU64>,
     stopping: AtomicBool,
+    /// A [`ActorHandle::nudge`] is queued or its work not done yet.
+    nudged: Arc<AtomicBool>,
 }
 
 /// The way into the actor from other threads. Cloning is cheap.
@@ -246,6 +260,14 @@ impl ActorHandle {
     /// Posts a message to the actor; `false` when it is gone.
     pub fn post(&self, m: ActorMsg) -> bool {
         self.0.tx.send(m).is_ok()
+    }
+
+    /// Asks the actor to look at its timers (pane output arrived: activity
+    /// markers and tray previews; input from another client: the `active`
+    /// size policy). The actor does not poll (spec 22 idle budget); one
+    /// nudge is outstanding at most, until the actor did the output work.
+    pub fn nudge(&self) {
+        nudge(&self.0.nudged, &self.0.tx);
     }
 
     /// The pane table (rings, snapshots, input).
@@ -453,6 +475,8 @@ impl Actor {
     pub(crate) fn run(&mut self, rx: &Receiver<ActorMsg>) -> ShutdownReason {
         self.adopt_configured();
         loop {
+            // Event-driven (spec 22 idle budget): a message, or the
+            // nearest deadline; `tick` is only a backstop.
             let now = Instant::now();
             let wait = self.next_deadline(now).map_or(self.cfg.tick, |d| {
                 d.saturating_duration_since(now).min(self.cfg.tick)
@@ -479,8 +503,55 @@ impl Actor {
         }
     }
 
+    /// The nearest deadline of [`Actor::timers`]: debounced resizes,
+    /// resume graces, clipboard-read timeouts, the output work (activity
+    /// markers, tray previews) when output arrived or a preview is owed,
+    /// the scrollback save when it is on, and the idle exit.
     fn next_deadline(&self, _now: Instant) -> Option<Instant> {
-        self.resize_due.values().min().copied()
+        let mut d: Vec<Instant> = self.resize_due.values().copied().collect();
+        d.extend(
+            self.clients
+                .values()
+                .filter_map(|c| c.dropped_at.map(|t| t + RESUME_GRACE)),
+        );
+        d.extend(
+            self.clip_reads
+                .values()
+                .map(|r| r.since + CLIPBOARD_READ_TIMEOUT),
+        );
+        if self.h.0.nudged.load(Ordering::Acquire) || self.preview_owed() {
+            d.push(self.last_preview + hermitty_core::park::PREVIEW_INTERVAL);
+        }
+        if self
+            .ports
+            .files
+            .as_ref()
+            .is_some_and(|f| f.persists_scrollback())
+        {
+            d.push(self.last_scrollback + crate::persist::SCROLLBACK_INTERVAL);
+        }
+        if let (Some(after), Some(since)) = (self.cfg.exit_when_idle, self.idle_since) {
+            d.push(since + after);
+        }
+        d.into_iter().min()
+    }
+
+    /// A parked pane's preview is owed to a client with its tray band
+    /// expanded (spec 5.7).
+    fn preview_owed(&self) -> bool {
+        self.sessions.values().any(|s| {
+            !s.layout.tray().is_empty()
+                && s.clients
+                    .iter()
+                    .filter_map(|c| self.clients.get(c))
+                    .any(|c| c.presence.tray_expanded)
+                && s.layout.tray().iter().any(|card| {
+                    self.h
+                        .panes()
+                        .get(wire_pane(card.pane()))
+                        .is_some_and(|h| h.preview_pending())
+                })
+        })
     }
 
     pub(crate) fn handle(&mut self, m: ActorMsg) {
@@ -746,6 +817,7 @@ impl Actor {
                                 inner: h.input_sink(),
                                 last: Arc::clone(&r.last_input),
                                 stamps: Arc::clone(&self.h.0.stamps),
+                                nudge: self.h.clone(),
                             });
                             Some((*p, sink))
                         })
@@ -2158,6 +2230,9 @@ impl Actor {
                 h.resize(cols, rows, new.cell_px);
             }
         }
+        // The `Resized` records are in the rings: the schedulers do not
+        // poll them.
+        self.h.connections().wake_all();
         self.broadcast(
             sid,
             &ControlMsg::SessionSize {
@@ -2663,6 +2738,7 @@ impl Actor {
                         pixel_height: rows.saturating_mul(cell.1),
                     };
                     h.pane().resize_recorded(size);
+                    self.h.connections().wake_all();
                 }
             }
             Event::ClipboardWrite { targets, data } => {
@@ -2901,22 +2977,24 @@ impl Actor {
                 self.answer_engine_read(r.pane, r.engine_id, None);
             }
         }
-        // Activity markers.
-        let mut marked = BTreeSet::new();
-        for (p, st) in &self.panes {
-            let Some(sid) = st.session else { continue };
-            if self.h.panes().get(*p).is_some_and(|h| h.take_output())
-                && let Some(s) = self.sessions.get_mut(&sid)
-                && s.layout.note_activity(core_pane(*p), now_ms())
-            {
-                marked.insert(sid);
-            }
-        }
-        for sid in marked {
-            self.publish(sid);
-        }
+        // The output work (activity markers, tray previews), at most every
+        // PREVIEW_INTERVAL; the pump nudges again on the next output.
         if now.duration_since(self.last_preview) >= hermitty_core::park::PREVIEW_INTERVAL {
             self.last_preview = now;
+            self.h.0.nudged.store(false, Ordering::Release);
+            let mut marked = BTreeSet::new();
+            for (p, st) in &self.panes {
+                let Some(sid) = st.session else { continue };
+                if self.h.panes().get(*p).is_some_and(|h| h.take_output())
+                    && let Some(s) = self.sessions.get_mut(&sid)
+                    && s.layout.note_activity(core_pane(*p), now_ms())
+                {
+                    marked.insert(sid);
+                }
+            }
+            for sid in marked {
+                self.publish(sid);
+            }
             self.tray_previews();
         }
         if now.duration_since(self.last_scrollback) >= crate::persist::SCROLLBACK_INTERVAL {
@@ -3071,15 +3149,20 @@ pub fn start(
         next_conn: AtomicU64::new(1),
         stamps: Arc::new(AtomicU64::new(0)),
         stopping: AtomicBool::new(false),
+        nudged: Arc::new(AtomicBool::new(false)),
     });
     let handle = ActorHandle(shared);
     let wake = Arc::new(WakeQueue::default());
     let registry = handle.connections().clone();
+    let (nudged, nudge_tx) = (Arc::clone(&handle.0.nudged), tx.clone());
     let pump = crate::panes::spawn_pump(
         Arc::clone(&wake),
         Arc::clone(&table),
         tx,
-        Arc::new(move || registry.wake_all()),
+        Arc::new(move || {
+            registry.wake_all();
+            nudge(&nudged, &nudge_tx);
+        }),
     )?;
     let actor_handle = handle.clone();
     let actor_wake = Arc::clone(&wake);

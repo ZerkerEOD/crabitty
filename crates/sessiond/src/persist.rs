@@ -1411,6 +1411,13 @@ impl FilePersist {
         }
     }
 
+    /// Whether pane state is saved (`sessiond.persist_scrollback`): the
+    /// actor takes no snapshot for nothing.
+    #[must_use]
+    pub fn persists_scrollback(&self) -> bool {
+        self.persist_scrollback.load(Ordering::SeqCst)
+    }
+
     /// Queues a pane's saved state (every [`SCROLLBACK_INTERVAL`] and at
     /// clean exit, from the daemon's timer; encoding and compression happen
     /// on the writer thread). Ignored unless `persist_scrollback` is on;

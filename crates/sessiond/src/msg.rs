@@ -485,7 +485,8 @@ pub struct DaemonOptions {
     pub foreground: bool,
     /// Take over from a running daemon (`--take-over`, spec 4.4).
     pub take_over: bool,
-    /// How long the actor waits between timer checks at most (tests may
+    /// How long the actor waits between timer checks at most: a backstop,
+    /// as it wakes on messages and on its nearest deadline (tests may
     /// shorten it).
     pub tick: Duration,
 }

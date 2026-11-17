@@ -208,6 +208,9 @@ impl Live {
         self.write_gate.resume();
         *lock(&self.reader_parked) = false;
         self.reader_cv.notify_all();
+        // Under the lock: the writer may be between its gate check and its
+        // wait.
+        drop(lock(&self.input));
         self.input_cv.notify_all();
     }
 
@@ -513,11 +516,13 @@ fn writer_loop(live: &Live, mut writer: PtyWriter) {
                     input.busy = true;
                     break b;
                 }
+                // Every change the writer waits for (input, the gate
+                // opening, the stop) notifies under the lock: no poll
+                // (spec 22 idle budget).
                 input = live
                     .input_cv
-                    .wait_timeout(input, Duration::from_millis(200))
-                    .map(|r| r.0)
-                    .unwrap_or_else(|e| e.into_inner().0);
+                    .wait(input)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         };
         let mut at = 0;

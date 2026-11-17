@@ -117,7 +117,9 @@ impl Default for TestOptions {
             limits: None,
             policy: None,
             exit_when_idle: None,
-            tick: Duration::from_millis(20),
+            // Long, so a timer that needs the tick (not an event or its
+            // deadline) shows up as a slow test (spec 22 idle budget).
+            tick: Duration::from_secs(5),
             ports: Ports::default(),
             services: false,
             root: None,

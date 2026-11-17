@@ -1075,9 +1075,13 @@ impl Actor {
     /// a clean exit).
     pub(super) fn save_scrollback(&self) {
         let Some(f) = &self.ports.files else { return };
+        if !f.persists_scrollback() {
+            return;
+        }
         for (p, st) in &self.panes {
             let Some(sid) = st.session else { continue };
-            if let Some(h) = self.h.panes().get(*p) {
+            // An unchanged pane's saved state is still right.
+            if let Some(h) = self.h.panes().get(*p).filter(|h| h.take_unsaved()) {
                 let (state, params, _) =
                     h.snapshot(&hermitty_vt_core::snapshot::SaveOptions { history_rows: None });
                 f.save_scrollback(sid, *p, state, params);

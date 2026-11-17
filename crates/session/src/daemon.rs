@@ -169,7 +169,9 @@ impl Steps for Real {
             config: None,
             foreground: !a.detach,
             take_over: a.take_over,
-            tick: Duration::from_millis(250),
+            // A backstop only: the actor wakes on messages and on its
+            // nearest deadline (spec 22 idle budget).
+            tick: Duration::from_secs(60),
         })
     }
 
