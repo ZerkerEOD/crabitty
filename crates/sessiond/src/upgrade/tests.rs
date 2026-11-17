@@ -8,7 +8,7 @@
 //! inside them comes from their logs, `/proc/locks` (who holds the
 //! endpoint) and the debug-build descriptor report.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -754,12 +754,41 @@ fn no_descriptor_leaks_into_the_new_daemon_or_a_pane() {
         "fresh:\n{fresh}\nafter the take-over:\n{after}"
     );
     assert!(!after.contains("start.lock"), "{after}");
-    // The shell: its terminal only.
+    // The shell: its terminal only. That is its pane's `/dev/pts/N` and,
+    // where the shell opens it for job control (dash does, so `/bin/sh` on
+    // Debian and Ubuntu), `/dev/tty`, which names the controlling terminal
+    // of the process that opened it; so the shell's controlling terminal
+    // must be that same pane terminal.
+    let mut pts = BTreeSet::new();
+    let mut dev_tty = false;
     for e in std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap() {
         let t = std::fs::read_link(e.unwrap().path()).unwrap();
-        let t = t.to_string_lossy();
-        assert!(t.starts_with("/dev/pts/"), "the shell holds {t}");
+        let t = t.to_string_lossy().into_owned();
+        if t == "/dev/tty" {
+            dev_tty = true;
+        } else {
+            assert!(t.starts_with("/dev/pts/"), "the shell holds {t}");
+            pts.insert(t);
+        }
     }
+    assert_eq!(pts.len(), 1, "the shell holds one pane terminal: {pts:?}");
+    let pane_tty = pts.first().unwrap();
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    // `pid (comm) state ppid pgrp session tty_nr ...`; comm may hold spaces.
+    let tty_nr: u64 = stat
+        .rsplit_once(')')
+        .and_then(|(_, rest)| rest.split_whitespace().nth(4))
+        .and_then(|f| f.parse().ok())
+        .unwrap_or_else(|| panic!("no tty_nr in {stat}"));
+    let rdev = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(pane_tty).unwrap().rdev()
+    };
+    // Both use the kernel's encoding of small device numbers.
+    assert_eq!(
+        tty_nr, rdev,
+        "the shell's controlling terminal is its pane terminal {pane_tty} (holds /dev/tty: {dev_tty})"
+    );
     c.wait("the client resumed", Client::connected);
     drop(c);
     r.finish();
