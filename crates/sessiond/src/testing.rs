@@ -86,6 +86,18 @@ pub struct TestOptions {
     /// Reuse this root (config, state, socket) instead of a fresh one; it
     /// is left in place when the daemon stops (a restart test).
     pub root: Option<PathBuf>,
+    /// With [`services`](Self::services): the plugin tool (sandbox
+    /// launcher of service plugins, compiler) instead of the one beside
+    /// the executable, which a test binary does not have; see
+    /// [`built_binary`].
+    pub plugin_tool: Option<PathBuf>,
+    /// With [`services`](Self::services): `~` of service plugins (never
+    /// the user's home in a test); brokered programs get no agent socket.
+    pub plugin_service_home: Option<PathBuf>,
+    /// With [`services`](Self::services): the bundled plugin directory
+    /// (`<dir>/<plugin id>/plugin.toml`, as the staging script lays it
+    /// out beside the executables).
+    pub plugin_bundled: Option<PathBuf>,
     /// With [`services`](Self::services): compiles plugin components
     /// ahead of time instead of the plugin tool beside the executable
     /// (a test builds no workspace binaries; it compiles in process).
@@ -109,6 +121,9 @@ impl Default for TestOptions {
             ports: Ports::default(),
             services: false,
             root: None,
+            plugin_tool: None,
+            plugin_service_home: None,
+            plugin_bundled: None,
             plugin_compiler: None,
             tmux: crate::tmux::adopt::TmuxSettings::default(),
         }
@@ -256,7 +271,7 @@ impl TestDaemon {
                 state: state.clone(),
                 cache: root.join("cache"),
                 config: root.clone(),
-                bundled: None,
+                bundled: o.plugin_bundled.clone(),
                 runtime: None,
             };
             let key_store: Arc<dyn hermitty_crypto::KeyStore> =
@@ -271,6 +286,8 @@ impl TestDaemon {
                     helper: None,
                     test_channels: Some(true),
                     plugin_compiler: o.plugin_compiler.clone(),
+                    plugin_tool: o.plugin_tool.clone(),
+                    plugin_service_home: o.plugin_service_home.clone(),
                 },
             )?;
             (p, Some(s))
@@ -789,6 +806,28 @@ pub fn eventually(what: &str, f: impl Fn() -> bool) {
 #[must_use]
 pub fn gone(p: &Path) -> bool {
     !p.exists()
+}
+
+/// A workspace executable cargo built (`name` without the platform's
+/// suffix), for tests of another package (`CARGO_BIN_EXE_*` names only the
+/// test's own package): the directory `<ENV_PREFIX>_TEST_BIN_DIR` names,
+/// else the profile directory this test runs from (`target/<profile>/`,
+/// above `deps/`), where `cargo build --workspace --bins` (`just test`)
+/// puts them. `None` when it is not built: the test skips with a message.
+#[must_use]
+pub fn built_binary(name: &str) -> Option<PathBuf> {
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let var = format!("{}_TEST_BIN_DIR", hermitty_brand::ENV_PREFIX);
+    if let Some(d) = std::env::var_os(var) {
+        let p = PathBuf::from(d).join(&file);
+        return p.is_file().then_some(p);
+    }
+    let exe = std::env::current_exe().ok()?;
+    exe.ancestors()
+        .skip(1)
+        .take(3)
+        .map(|d| d.join(&file))
+        .find(|p| p.is_file())
 }
 
 /// Attach parameters of a read-write, following client of this area that

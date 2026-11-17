@@ -2084,6 +2084,7 @@ dependencies = [
  "hermitty-notify",
  "hermitty-plugin-api",
  "hermitty-plugin-host",
+ "hermitty-plugin-package",
  "hermitty-pty",
  "hermitty-relay-client",
  "hermitty-session-client",

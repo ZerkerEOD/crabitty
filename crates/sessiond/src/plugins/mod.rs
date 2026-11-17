@@ -20,6 +20,9 @@
 
 pub mod verify;
 
+mod private_home;
+pub use private_home::PrivateHomeFactory;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};

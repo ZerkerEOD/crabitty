@@ -3321,6 +3321,12 @@ pub struct PortOptions {
     /// Compiles plugin components ahead of time (`None`: the plugin tool
     /// beside this executable, as in the daemon; tests compile in process).
     pub plugin_compiler: Option<Arc<dyn hermitty_plugin_host::seams::Compiler>>,
+    /// The plugin tool for plugins (compiler, service sandbox launcher;
+    /// `None`: the one beside this executable).
+    pub plugin_tool: Option<PathBuf>,
+    /// `~` of service plugins (`None`: `HOME`); with it brokered programs
+    /// get no agent socket and a runtime directory below it.
+    pub plugin_service_home: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for PortOptions {
@@ -3329,6 +3335,8 @@ impl std::fmt::Debug for PortOptions {
             .field("helper", &self.helper)
             .field("test_channels", &self.test_channels)
             .field("plugin_compiler", &self.plugin_compiler.is_some())
+            .field("plugin_tool", &self.plugin_tool)
+            .field("plugin_service_home", &self.plugin_service_home)
             .finish()
     }
 }
@@ -3426,16 +3434,26 @@ pub fn daemon_ports(
     let panes_view = Arc::new(DaemonPanes::new(&cfg.info.host_label));
     let plugins = Arc::new(crate::plugins::DaemonPlugins::new(
         crate::plugins::DaemonPluginsOptions {
-            factory: Arc::new({
-                let f = hermitty_plugin_host::platform::PlatformFactory::daemon(
+            factory: {
+                let mut f = hermitty_plugin_host::platform::PlatformFactory::daemon(
                     dirs.clone(),
                     &dirs.state,
                 );
-                match &o.plugin_compiler {
-                    Some(c) => f.with_compiler(c.clone()),
-                    None => f,
+                if let Some(c) = &o.plugin_compiler {
+                    f = f.with_compiler(c.clone());
                 }
-            }),
+                if let Some(t) = &o.plugin_tool {
+                    f = f.with_tool(t.clone());
+                }
+                match &o.plugin_service_home {
+                    Some(home) => Arc::new(crate::plugins::PrivateHomeFactory {
+                        inner: f,
+                        layout: hermitty_plugin_package::store::Layout::from_dirs(dirs.clone()),
+                        home: home.clone(),
+                    }),
+                    None => Arc::new(f),
+                }
+            },
             config: hermitty_core::plugins::PluginsConfig::of(config),
             panes: panes_view.clone(),
             commands: Arc::new(hermitty_core::events::CommandLog::new()),
