@@ -575,7 +575,7 @@ impl NotifyKinds for FakeKinds {
 }
 
 #[test]
-fn plugin_kinds_deliver_without_endpoint_exceptions_and_never_log_their_text() {
+fn plugin_kinds_deliver_with_the_daemons_endpoint_rules_and_log_redacted_text() {
     let state = state_dir("kinds");
     let c = config(
         r#"
@@ -602,10 +602,13 @@ channels = ["phone"]
     settle(&b);
     let calls = fake.calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 1);
-    // SEAM(GUIN, endpoint): no private-address exception and no grant
-    // until the daemon's endpoint rules are shared.
-    assert_eq!(calls[0].allow_private_host, None);
-    assert_eq!(calls[0].endpoint_grant, None);
+    // The daemon's endpoint rules (`hermitty_notify::endpoint`): the
+    // channel's `allow_private` host and the grant for its own endpoint.
+    assert_eq!(calls[0].allow_private_host.as_deref(), Some("10.0.0.5"));
+    assert_eq!(
+        calls[0].endpoint_grant.as_deref(),
+        Some("net:http://10.0.0.5:8080/*")
+    );
     assert_eq!(calls[0].channel, "phone");
     assert_eq!(calls[0].attempt, 1);
     // The failure's log line is written by the worker after the kind's
