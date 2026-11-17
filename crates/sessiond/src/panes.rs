@@ -1,3 +1,560 @@
 //! Daemon panes: streamed `core::Pane`s, pane events, failure isolation (spec 4.3), the pane environment (spec 5.11).
 //!
-//! Owner: WP-DAEMON (spec 26.3). WP-0 skeleton: empty.
+//! Owner: WP-DAEMON (spec 26.3).
+//!
+//! - Every pane is a [`hermitty_core::Pane`] started through the core's
+//!   streamed-pane API ([`hermitty_core::Pane::spawn_streamed`]), so every
+//!   engine change is a record in its ring. Nothing here changes an engine
+//!   except through the recorded methods (`resize_recorded`,
+//!   `append_digest`); focus reports and clipboard answers only read the
+//!   engine or produce reply bytes for the program.
+//! - A [`PaneHandle`] is the shared handle the actor, the event pump and
+//!   the connection threads (WP-STREAM: rings, snapshots, input) use. The
+//!   [`PaneTable`] maps pane ids to handles; it is what input routing reads
+//!   without asking the actor.
+//! - The pump thread turns a pane's wake-ups into `ActorMsg::Pane` events
+//!   (the core delivers events by polling `Pane::try_event` after a wake).
+//! - Failure isolation (spec 4.3): the core's pane threads catch a panic
+//!   in the engine and post `PaneEvent::Failed`; the actor then marks the
+//!   pane failed, ends its process and keeps every other pane running.
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
+
+use hermitty_core::env::SessionEnv;
+use hermitty_core::stream::{RingConfig, StreamTap};
+use hermitty_core::{LaunchOptions, Pane, PaneLaunch, PaneOptions, Startup, Waker};
+use hermitty_pty::WinSize;
+use hermitty_session_proto::ids::{Instance, PaneId, SessionId};
+use hermitty_session_proto::intent::Launch;
+use hermitty_vt_core::snapshot::{SaveOptions, SavedState};
+use hermitty_vt_core::EngineParams;
+
+use crate::msg::ActorMsg;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Instances never repeat within a daemon's life (a respawned pane gets a
+/// new one, spec 6.4).
+static NEXT_INSTANCE: AtomicU32 = AtomicU32::new(1);
+
+/// A new pane instance.
+#[must_use]
+pub fn next_instance() -> Instance {
+    Instance(NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed))
+}
+
+struct Cell {
+    id: PaneId,
+    instance: Instance,
+    pane: Mutex<Pane>,
+    stream: Option<Arc<StreamTap>>,
+    size: Mutex<WinSize>,
+    output: AtomicBool,
+}
+
+/// A daemon pane, shared by the actor, the event pump and the connection
+/// threads. Cloning is cheap.
+#[derive(Clone)]
+pub struct PaneHandle(Arc<Cell>);
+
+impl std::fmt::Debug for PaneHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PaneHandle")
+            .field("id", &self.0.id)
+            .field("instance", &self.0.instance)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PaneHandle {
+    /// Wraps a started pane of `size` (its instance is new).
+    #[must_use]
+    pub fn new(id: PaneId, pane: Pane, size: WinSize) -> Self {
+        let stream = pane.stream().cloned();
+        Self(Arc::new(Cell {
+            id,
+            instance: next_instance(),
+            pane: Mutex::new(pane),
+            stream,
+            size: Mutex::new(size),
+            output: AtomicBool::new(false),
+        }))
+    }
+
+    /// Pane id.
+    #[must_use]
+    pub fn id(&self) -> PaneId {
+        self.0.id
+    }
+
+    /// Instance.
+    #[must_use]
+    pub fn instance(&self) -> Instance {
+        self.0.instance
+    }
+
+    /// The record ring (every daemon pane has one; panes built for tests
+    /// without one return `None`).
+    #[must_use]
+    pub fn stream(&self) -> Option<&Arc<StreamTap>> {
+        self.0.stream.as_ref()
+    }
+
+    /// The pane itself, locked (keep it short: input from every client
+    /// passes here).
+    pub fn pane(&self) -> MutexGuard<'_, Pane> {
+        lock(&self.0.pane)
+    }
+
+    /// Queues input for the program (client input, engine replies, the
+    /// fixed job commands; never program output, threat model item 21).
+    pub fn write(&self, bytes: Vec<u8>) {
+        self.pane().write(bytes);
+    }
+
+    /// The engine's state, parameters and stream position under one lock
+    /// hold (spec 6.5).
+    #[must_use]
+    pub fn snapshot(&self, o: &SaveOptions) -> (SavedState, EngineParams, u64) {
+        self.pane().snapshot(o)
+    }
+
+    /// Appends a `Digest` record (spec 6.6).
+    pub fn append_digest(&self) {
+        self.pane().append_digest();
+    }
+
+    /// The grid size in cells.
+    #[must_use]
+    pub fn size(&self) -> (u16, u16) {
+        let s = lock(&self.0.size);
+        (s.cols, s.rows)
+    }
+
+    /// Resizes with `Resized` and `Digest` records (spec 6.5); nothing
+    /// when unchanged. `cell_px` is the cell size in pixels, `(0, 0)`
+    /// unknown.
+    pub fn resize(&self, cols: u16, rows: u16, cell_px: (u16, u16)) -> bool {
+        let size = WinSize {
+            cols: cols.max(1),
+            rows: rows.max(1),
+            pixel_width: cols.max(1).saturating_mul(cell_px.0),
+            pixel_height: rows.max(1).saturating_mul(cell_px.1),
+        };
+        {
+            let mut s = lock(&self.0.size);
+            if *s == size {
+                return false;
+            }
+            *s = size;
+        }
+        self.pane().resize_recorded(size);
+        true
+    }
+
+    /// Whether a program other than the shell runs in the foreground.
+    #[must_use]
+    pub fn program_running(&self) -> Option<bool> {
+        self.pane().program_running()
+    }
+
+    /// The program's working directory.
+    #[must_use]
+    pub fn process_cwd(&self) -> Option<PathBuf> {
+        self.pane().process_cwd()
+    }
+
+    /// Ends the pane's program (SIGHUP to its process group, then the
+    /// Phase 2 terminate rule).
+    pub fn terminate(&self) {
+        self.pane().terminate();
+    }
+
+    /// Clears and returns whether output arrived since the last call
+    /// (activity markers).
+    pub fn take_output(&self) -> bool {
+        self.0.output.swap(false, Ordering::AcqRel)
+    }
+}
+
+/// Pane ids to handles, shared with the connection threads.
+#[derive(Debug, Default)]
+pub struct PaneTable {
+    map: RwLock<HashMap<PaneId, PaneHandle>>,
+}
+
+impl PaneTable {
+    /// The handle of a pane.
+    #[must_use]
+    pub fn get(&self, id: PaneId) -> Option<PaneHandle> {
+        self.map
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&id)
+            .cloned()
+    }
+
+    /// Adds or replaces a pane.
+    pub fn insert(&self, h: PaneHandle) {
+        self.map
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(h.id(), h);
+    }
+
+    /// Removes a pane.
+    pub fn remove(&self, id: PaneId) -> Option<PaneHandle> {
+        self.map
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id)
+    }
+
+    /// How many panes there are.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.map
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+
+    /// No panes.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Every handle.
+    #[must_use]
+    pub fn all(&self) -> Vec<PaneHandle> {
+        self.map
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect()
+    }
+}
+
+// ------------------------------------------------------------------ spawning
+
+/// What the actor asks a [`PaneFactory`] to start.
+#[derive(Clone, Debug)]
+pub struct SpawnRequest {
+    /// The new pane's id.
+    pub pane: PaneId,
+    /// Its session.
+    pub session: SessionId,
+    /// Profile, directory and argv asked for.
+    pub launch: Launch,
+    /// The directory to start in (the launch's, else inherited).
+    pub cwd: Option<PathBuf>,
+    /// Grid size.
+    pub size: (u16, u16),
+    /// Cell size in pixels, `(0, 0)` unknown.
+    pub cell_px: (u16, u16),
+    /// `<P>_SESSION` (spec 5.11).
+    pub session_env: SessionEnv,
+    /// The output ring.
+    pub ring: RingConfig,
+}
+
+impl SpawnRequest {
+    /// The PTY size of the request.
+    #[must_use]
+    pub fn win_size(&self) -> WinSize {
+        let (cols, rows) = (self.size.0.max(1), self.size.1.max(1));
+        WinSize {
+            cols,
+            rows,
+            pixel_width: cols.saturating_mul(self.cell_px.0),
+            pixel_height: rows.saturating_mul(self.cell_px.1),
+        }
+    }
+}
+
+/// Starts panes. The daemon's own factory is [`ConfigFactory`]; tests use
+/// scripted panes (`testing::ScriptFactory`).
+pub trait PaneFactory: Send {
+    /// Starts a streamed pane for `r` that wakes `waker`; its
+    /// [`PaneLaunch`] says how it was started.
+    fn spawn(&mut self, r: &SpawnRequest, waker: Arc<dyn Waker>) -> Result<Pane, String>;
+
+    /// The engine configuration for a pane of `profile` (for the message
+    /// pane shown when a spawn fails).
+    fn engine(&self, profile: Option<&str>, size: (u16, u16)) -> hermitty_vt_core::Config;
+
+    /// The profiles of the daemon's host (`ListProfiles`).
+    fn profiles(&self) -> Vec<hermitty_session_proto::msg::ProfileInfo> {
+        Vec::new()
+    }
+}
+
+/// The daemon's factory: the configuration's profiles, shell integration
+/// and environment (spec 5.11), started with
+/// [`Pane::spawn_streamed`].
+pub struct ConfigFactory {
+    startup: Startup,
+}
+
+impl ConfigFactory {
+    /// Over a loaded configuration.
+    #[must_use]
+    pub fn new(startup: Startup) -> Self {
+        Self { startup }
+    }
+
+    fn launch_options(r: &SpawnRequest) -> LaunchOptions {
+        LaunchOptions {
+            profile: r.launch.profile.clone(),
+            working_directory: r.cwd.clone(),
+            command: r
+                .launch
+                .argv
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .map(OsString::from)
+                .collect(),
+            ..LaunchOptions::default()
+        }
+    }
+}
+
+impl PaneFactory for ConfigFactory {
+    fn spawn(&mut self, r: &SpawnRequest, waker: Arc<dyn Waker>) -> Result<Pane, String> {
+        let launch = Self::launch_options(r);
+        let (profile, config, warning) = self.startup.launch_config(&launch);
+        let mut pc = hermitty_core::env::pane_command(&config, &launch, &[]);
+        hermitty_core::env::add_session_env(&mut pc.command, &r.session_env, r.pane.0);
+        let program = PaneLaunch::program_name(&pc.command.program);
+        let size = r.win_size();
+        let engine = hermitty_core::apply::engine_config(
+            &config,
+            hermitty_vt_core::Size::new(size.cols, size.rows),
+        );
+        let ring = r.ring;
+        let mut pane = Pane::spawn_streamed(
+            PaneOptions {
+                command: pc.command,
+                size,
+                engine,
+            },
+            waker,
+            ring,
+        )
+        .map_err(|e| e.to_string())?;
+        pane.set_launch(PaneLaunch {
+            profile,
+            integrated: pc.integrated,
+            integration_error: pc.error.map(|e| e.to_string()),
+            warning,
+            program,
+            jobs_token: pc.jobs_token,
+        });
+        Ok(pane)
+    }
+
+    fn engine(&self, profile: Option<&str>, size: (u16, u16)) -> hermitty_vt_core::Config {
+        let launch = LaunchOptions {
+            profile: profile.map(str::to_owned),
+            ..LaunchOptions::default()
+        };
+        let (_, config, _) = self.startup.launch_config(&launch);
+        hermitty_core::apply::engine_config(&config, hermitty_vt_core::Size::new(size.0, size.1))
+    }
+
+    fn profiles(&self) -> Vec<hermitty_session_proto::msg::ProfileInfo> {
+        let c = &self.startup.config;
+        c.profile
+            .iter()
+            .take(256)
+            .map(|(name, p)| hermitty_session_proto::msg::ProfileInfo {
+                name: hermitty_session_proto::text::sanitize(
+                    name,
+                    hermitty_session_proto::text::NAME_MAX,
+                ),
+                default: c.default_profile.as_deref() == Some(name.as_str()),
+                persistent: p.persistent,
+            })
+            .collect()
+    }
+}
+
+/// A pane that runs nothing and shows why its program could not start (as
+/// the local window's failed spawn, renderer spec 8.5), with a ring so it
+/// streams like any other pane. The caller marks it exited.
+#[must_use]
+pub fn message_pane(
+    text: &str,
+    engine: hermitty_vt_core::Config,
+    waker: Arc<dyn Waker>,
+    ring: RingConfig,
+) -> Pane {
+    struct Dead;
+    impl hermitty_core::PaneSource for Dead {
+        fn write(&self, _: Vec<u8>) {}
+        fn resize(&self, _: WinSize) {}
+        fn terminate(&self) {}
+        fn engine_role(&self) -> hermitty_vt_core::config::EngineRole {
+            hermitty_vt_core::config::EngineRole::Owner
+        }
+    }
+    let clean: String = text
+        .chars()
+        .map(|c| if c == '\n' { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .collect();
+    let (pane, mut input) = Pane::from_source_streamed(
+        hermitty_vt_core::Terminal::new(engine),
+        Arc::new(Dead),
+        waker,
+        ring,
+    );
+    input.feed(format!("\x1b[1;31m{clean}\x1b[m\r\n").as_bytes());
+    input.end_of_output();
+    pane
+}
+
+// ---------------------------------------------------------------- event pump
+
+#[derive(Default)]
+struct Queue {
+    ids: Vec<PaneId>,
+    stop: bool,
+}
+
+/// Collects pane wake-ups for the pump thread.
+#[derive(Default)]
+pub struct WakeQueue {
+    q: Mutex<Queue>,
+    cv: Condvar,
+}
+
+impl std::fmt::Debug for WakeQueue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WakeQueue")
+    }
+}
+
+impl WakeQueue {
+    /// Queues a pane for the pump.
+    pub fn kick(&self, id: PaneId) {
+        let mut q = lock(&self.q);
+        if !q.ids.contains(&id) {
+            q.ids.push(id);
+        }
+        self.cv.notify_one();
+    }
+
+    /// Stops the pump.
+    pub fn stop(&self) {
+        lock(&self.q).stop = true;
+        self.cv.notify_all();
+    }
+
+    /// A waker for `id`.
+    #[must_use]
+    pub fn waker(self: &Arc<Self>, id: PaneId) -> Arc<dyn Waker> {
+        Arc::new(PaneWaker {
+            id,
+            q: Arc::clone(self),
+        })
+    }
+}
+
+struct PaneWaker {
+    id: PaneId,
+    q: Arc<WakeQueue>,
+}
+
+impl Waker for PaneWaker {
+    fn wake(&self) {
+        self.q.kick(self.id);
+    }
+}
+
+/// Runs the pump until [`WakeQueue::stop`]: for every woken pane, re-arms
+/// its wake-up, notes output, and forwards its events to the actor in
+/// order.
+pub fn spawn_pump(
+    q: Arc<WakeQueue>,
+    table: Arc<PaneTable>,
+    tx: Sender<ActorMsg>,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("sessiond-pump".into())
+        .spawn(move || {
+            loop {
+                let ids = {
+                    let mut g = lock(&q.q);
+                    while g.ids.is_empty() && !g.stop {
+                        g = q.cv.wait(g).unwrap_or_else(std::sync::PoisonError::into_inner);
+                    }
+                    if g.stop {
+                        return;
+                    }
+                    std::mem::take(&mut g.ids)
+                };
+                for id in ids {
+                    let Some(h) = table.get(id) else { continue };
+                    let mut events = Vec::new();
+                    {
+                        let p = h.pane();
+                        p.wake_handled();
+                        if p.take_dirty() {
+                            h.0.output.store(true, Ordering::Release);
+                        }
+                        while let Some(ev) = p.try_event() {
+                            events.push(ev);
+                        }
+                    }
+                    for ev in events {
+                        if tx.send(ActorMsg::Pane(id, ev)).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instances_are_unique() {
+        let a = next_instance();
+        let b = next_instance();
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn spawn_request_size_and_pixels() {
+        let r = SpawnRequest {
+            pane: PaneId(1),
+            session: SessionId(2),
+            launch: Launch::default(),
+            cwd: None,
+            size: (0, 10),
+            cell_px: (9, 18),
+            session_env: SessionEnv {
+                socket: "/s".into(),
+                session: 2,
+                epoch: 3,
+            },
+            ring: RingConfig::default(),
+        };
+        let w = r.win_size();
+        assert_eq!((w.cols, w.rows, w.pixel_width, w.pixel_height), (1, 10, 9, 180));
+    }
+}

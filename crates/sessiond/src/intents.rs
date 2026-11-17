@@ -1,3 +1,340 @@
 //! Applying layout intents with `core::session_layout` and carrying out their effects (spec 5.6): spawns, ends, resizes, job typing, broadcasts.
 //!
-//! Owner: WP-DAEMON (spec 26.3). WP-0 skeleton: empty.
+//! Owner: WP-DAEMON (spec 26.3).
+//!
+//! Order for one intent from a client: refusals first (not attached,
+//! read-only: `Forbidden`; over 50 per second: `Limited`; an independent
+//! client's navigation, which stays local: `Forbidden`; a daemon-wide pane
+//! limit: `Failed` with the reason), then `SessionLayout::apply`, then
+//! `IntentResult { Applied { rev } }`, the new `LayoutUpdate` at that
+//! revision, `PaneMeta` for new panes, and stream changes. The layout
+//! refuses per-session limits itself (its rules carry them).
+
+use std::time::Instant;
+
+use hermitty_core::jobs::TypingFacts;
+use hermitty_core::layout::PaneId as CorePane;
+use hermitty_core::session_layout::{Effect, IntentCtx, IntentError};
+use hermitty_session_proto::ids::{IntentId, PaneId, SessionId};
+use hermitty_session_proto::intent::{Intent, IntentOutcome, RestoreHow};
+use hermitty_session_proto::msg::{ControlMsg, ErrorAbout, ErrorCode, ViewMode};
+use hermitty_vt_core::Screen;
+
+use crate::actor::{Actor, wire_pane};
+use crate::clients::StreamCmd;
+use crate::msg::ConnId;
+
+/// Navigation an independent client keeps to itself (spec 5.5): its tab
+/// switches and focus moves never change the session.
+#[must_use]
+pub fn is_navigation(i: &Intent) -> bool {
+    matches!(
+        i,
+        Intent::GotoTab { .. }
+            | Intent::FocusPane { .. }
+            | Intent::FocusDirection { .. }
+            | Intent::CyclePane { .. }
+    )
+}
+
+/// The most panes an intent can add (for the daemon-wide limit, spec 4.5;
+/// checked before applying, so nothing is ever evicted).
+#[must_use]
+pub fn new_panes_upper_bound(i: &Intent, panes_in_tab: &dyn Fn(u64) -> usize) -> usize {
+    match i {
+        Intent::NewTab(_) | Intent::Split { .. } | Intent::Park { .. } => 1,
+        Intent::DuplicateTab { tab } => panes_in_tab(tab.0),
+        Intent::RestoreParked {
+            how: RestoreHow::Replace | RestoreHow::Split | RestoreHow::Tab,
+            ..
+        } => 0,
+        _ => 0,
+    }
+}
+
+impl Actor {
+    fn intent_result(&self, conn: ConnId, id: IntentId, outcome: IntentOutcome) {
+        self.send(conn, ControlMsg::IntentResult { id, outcome });
+    }
+
+    /// An intent from a client (spec 5.6).
+    pub(crate) fn intent(&mut self, conn: ConnId, id: IntentId, rev: u64, intent: &Intent) {
+        let _ = rev; // Ids decide staleness; last writer wins (spec 5.6).
+        let Some(cid) = self.attached_client(conn) else {
+            self.error(
+                conn,
+                ErrorCode::Invalid,
+                "intents need an attached session",
+                ErrorAbout::Request,
+            );
+            return;
+        };
+        let now = Instant::now();
+        let Some(slot) = self.clients.get_mut(&cid) else {
+            return;
+        };
+        if !slot.read_write() {
+            self.intent_result(conn, id, IntentOutcome::Forbidden);
+            return;
+        }
+        if !slot.intents.allow(now) {
+            self.intent_result(conn, id, IntentOutcome::Limited);
+            return;
+        }
+        if slot.view == ViewMode::Independent && is_navigation(intent) {
+            self.intent_result(conn, id, IntentOutcome::Forbidden);
+            return;
+        }
+        let sid = slot.session;
+        match intent {
+            Intent::RenameSession { name } => {
+                let r = self.rename_for_intent(sid, name);
+                match r {
+                    Ok(()) => self.applied(conn, id, sid, Vec::new()),
+                    Err(m) => self.intent_result(conn, id, IntentOutcome::Failed(m)),
+                }
+                return;
+            }
+            Intent::SetSizePolicy { policy } => {
+                match self.set_policy(sid, *policy) {
+                    Ok(()) => self.applied(conn, id, sid, Vec::new()),
+                    Err(m) => self.intent_result(conn, id, IntentOutcome::Failed(m)),
+                }
+                return;
+            }
+            _ => {}
+        }
+        if let Err(m) = self.check_pane_limit(sid, intent) {
+            self.intent_result(conn, id, IntentOutcome::Failed(m));
+            return;
+        }
+        match self.apply_layout(sid, intent) {
+            Ok(fx) => {
+                let new = self.carry_out(sid, fx);
+                self.applied(conn, id, sid, new);
+            }
+            Err(e) => self.intent_result(conn, id, e.outcome()),
+        }
+    }
+
+    fn rename_for_intent(&mut self, sid: SessionId, name: &str) -> Result<(), String> {
+        crate::sessions::validate_name(name)?;
+        if self.sessions.values().any(|s| s.name == name && s.id != sid) {
+            return Err(format!("a session named {name:?} exists"));
+        }
+        if let Some(s) = self.sessions.get_mut(&sid) {
+            s.name = name.to_owned();
+        }
+        Ok(())
+    }
+
+    /// `Applied` at the next revision, then the document, the new panes'
+    /// metadata, streams and focus.
+    fn applied(&mut self, conn: ConnId, id: IntentId, sid: SessionId, new: Vec<PaneId>) {
+        let rev = self.sessions.get(&sid).map_or(0, |s| s.rev + 1);
+        self.intent_result(conn, id, IntentOutcome::Applied { rev });
+        self.after_change(sid, &new);
+    }
+
+    fn after_change(&mut self, sid: SessionId, new: &[PaneId]) {
+        self.publish(sid);
+        if !self.sessions.contains_key(&sid) {
+            return;
+        }
+        for p in new {
+            self.send_pane_meta(*p);
+        }
+        self.sync_session_streams(sid);
+        self.update_focus(sid);
+    }
+
+    /// Applies an intent the daemon itself decided (a pane whose program
+    /// exited closes, spec 5.6): no result is sent.
+    pub(crate) fn apply_internal(&mut self, sid: SessionId, intent: &Intent) {
+        if let Ok(fx) = self.apply_layout(sid, intent) {
+            let new = self.carry_out(sid, fx);
+            self.after_change(sid, &new);
+        }
+    }
+
+    fn check_pane_limit(&self, sid: SessionId, intent: &Intent) -> Result<(), String> {
+        let Some(s) = self.sessions.get(&sid) else {
+            return Err("no such session".into());
+        };
+        let add = new_panes_upper_bound(intent, &|tab| {
+            s.layout
+                .tab(hermitty_core::layout::TabId(tab))
+                .map_or(0, |t| t.tree().panes().len())
+        });
+        self.cfg_limits()
+            .check_new_panes(s.layout.pane_ids().len(), self.pane_count(), add)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Runs `SessionLayout::apply` with the daemon's facts (spec 5.6:
+    /// `program_running` and the jobs typing facts, evaluated here).
+    pub(crate) fn apply_layout(
+        &mut self,
+        sid: SessionId,
+        intent: &Intent,
+    ) -> Result<Vec<Effect>, IntentError> {
+        let Some(s) = self.sessions.get_mut(&sid) else {
+            return Err(IntentError::Stale);
+        };
+        let (cols, rows) = (s.size.cols, s.size.rows);
+        // The layout is taken out while the context borrows the actor.
+        let mut layout = std::mem::take(&mut s.layout);
+        let running = |p: CorePane| self.program_running_of(wire_pane(p));
+        let facts = |p: CorePane| self.typing_facts(wire_pane(p));
+        let ctx = IntentCtx {
+            cols,
+            rows,
+            now_ms: crate::actor::now_ms(),
+            program_running: &running,
+            jobs: &facts,
+        };
+        let r = layout.apply(intent, &ctx);
+        if let Some(s) = self.sessions.get_mut(&sid) {
+            s.layout = layout;
+        }
+        r
+    }
+
+    /// Carries out effects in order; returns the panes started.
+    pub(crate) fn carry_out(&mut self, sid: SessionId, fx: Vec<Effect>) -> Vec<PaneId> {
+        let mut new = Vec::new();
+        let cell = self.sessions.get(&sid).map_or((0, 0), |s| s.size.cell_px);
+        for e in fx {
+            match e {
+                Effect::Spawn { pane, spec, .. } => {
+                    let _ = self.spawn(
+                        sid,
+                        pane,
+                        &spec.launch,
+                        spec.inherit_cwd_from,
+                        spec.size,
+                        true,
+                    );
+                    new.push(wire_pane(pane));
+                }
+                Effect::End { pane } => self.end_pane(wire_pane(pane)),
+                Effect::Resize { pane, cols, rows } => {
+                    if let Some(h) = self.pane_handle(wire_pane(pane)) {
+                        h.resize(cols, rows, cell);
+                    }
+                }
+                Effect::FocusChanged { .. } => {}
+                Effect::TypeJob { pane, bytes } => {
+                    if let Some(h) = self.pane_handle(wire_pane(pane)) {
+                        h.write(bytes);
+                    }
+                }
+                Effect::Respawn { pane } => {
+                    self.respawn(sid, pane);
+                    new.push(wire_pane(pane));
+                }
+            }
+        }
+        new
+    }
+
+    fn respawn(&mut self, sid: SessionId, pane: CorePane) {
+        let w = wire_pane(pane);
+        let launch = self.pane_launch(w);
+        let size = self.pane_handle(w).map_or((80, 24), |h| h.size());
+        self.end_pane(w);
+        let _ = self.spawn(sid, pane, &launch, None, size, true);
+        // Clients streaming the old instance get the new one.
+        let ids: Vec<_> = self
+            .sessions
+            .get(&sid)
+            .map(|s| s.clients.iter().copied().collect())
+            .unwrap_or_default();
+        for id in ids {
+            let Some(slot) = self.clients.get(&id) else {
+                continue;
+            };
+            if let (Some(conn), true) = (slot.conn, slot.streaming.contains(&w))
+                && let Some(h) = self.pane_handle(w)
+            {
+                self.stream(
+                    conn,
+                    StreamCmd::Start {
+                        pane: h,
+                        mode: hermitty_session_proto::msg::SubscribeMode::Auto,
+                        resume: None,
+                    },
+                );
+            }
+        }
+    }
+
+    fn typing_facts(&self, p: PaneId) -> Option<TypingFacts> {
+        let exited = self.pane_exited_now(p);
+        let h = self.pane_handle(p)?;
+        let pane = h.pane();
+        let t = pane.lock();
+        let c = t.cursor();
+        Some(TypingFacts {
+            cursor: (t.grid().active_row_id(c.row).0, c.col),
+            alternate_screen: t.active_screen() != Screen::Primary,
+            exited,
+        })
+    }
+
+    fn program_running_of(&self, p: PaneId) -> Option<bool> {
+        if self.pane_exited_now(p) {
+            return Some(false);
+        }
+        self.pane_handle(p)?.program_running()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hermitty_session_proto::ids::{PaneId as WP, TabId as WT};
+    use hermitty_session_proto::intent::{Axis, Launch, ParkReason, TaskSelector};
+
+    #[test]
+    fn navigation_and_pane_bounds() {
+        assert!(is_navigation(&Intent::GotoTab { tab: WT(1) }));
+        assert!(is_navigation(&Intent::CyclePane { forward: true }));
+        assert!(!is_navigation(&Intent::ToggleZoom { tab: WT(1) }));
+        let three = |_: u64| 3;
+        assert_eq!(new_panes_upper_bound(&Intent::NewTab(Launch::default()), &three), 1);
+        assert_eq!(
+            new_panes_upper_bound(
+                &Intent::Split {
+                    pane: WP(1),
+                    axis: Axis::Vertical,
+                    launch: Launch::default()
+                },
+                &three
+            ),
+            1
+        );
+        assert_eq!(new_panes_upper_bound(&Intent::DuplicateTab { tab: WT(1) }, &three), 3);
+        assert_eq!(
+            new_panes_upper_bound(
+                &Intent::Park {
+                    pane: WP(1),
+                    reason: ParkReason::User
+                },
+                &three
+            ),
+            1
+        );
+        assert_eq!(
+            new_panes_upper_bound(
+                &Intent::RestoreParked {
+                    selector: TaskSelector::Last,
+                    how: RestoreHow::Tab
+                },
+                &three
+            ),
+            0
+        );
+        assert_eq!(new_panes_upper_bound(&Intent::ToggleTraySeen, &three), 0);
+    }
+}
