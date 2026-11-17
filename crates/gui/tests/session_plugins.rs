@@ -397,13 +397,16 @@ fn a_plugin_reads_subscribes_writes_and_records_a_session_pane() {
 
     // A split halves the pane: the recording reports the new size in
     // order with the next output.
+    // (The size before the split is taken before it runs: the daemon's
+    // resize may land before the split's layout reaches the window.)
+    let before = td.scripts().sizes(first).last().copied();
     gui.run("split_right");
     gui.until("the split arrives", |g| {
         g.window.tab_panes(g.window.active_tab()).len() == 2
     });
-    let before = td.scripts().sizes(first).len();
     eventually("the daemon resized the pane", || {
-        td.scripts().sizes(first).len() > before || before > 1
+        let now = td.scripts().sizes(first).last().copied();
+        now.is_some() && now != before
     });
     td.scripts().output(first, b"after the split\r\n");
     eventually("the recording saw the resize, then the bytes", || {
