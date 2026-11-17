@@ -128,6 +128,8 @@ pub struct TestDaemon {
     services: Option<crate::actor::Services>,
     ports: Ports,
     keep_root: bool,
+    /// The configuration watcher (with `services`).
+    watcher: Option<hermitty_config::Watcher>,
 }
 
 /// A fresh private directory for a test daemon (mode 0700, short enough
@@ -193,7 +195,7 @@ impl TestDaemon {
             user: Some(config_path),
             ..hermitty_config::Sources::default()
         };
-        let startup = hermitty_core::Startup::load_from(sources, None);
+        let startup = hermitty_core::Startup::load_from(sources.clone(), None);
         if !startup.load_ok {
             return Err(DaemonError::Failed(format!(
                 "test config: {:?}",
@@ -275,6 +277,17 @@ impl TestDaemon {
             Box::new(crate::panes::ConfigFactory::new(startup))
         };
         let server = crate::actor::conn_server(&cfg, &startup_config, ports.plugins.clone());
+        // As `run_daemon`: hot reload of the services' configuration.
+        let watcher = if o.services {
+            crate::actor::watch_config(
+                sources,
+                startup_config.clone(),
+                ports.events.clone(),
+                &late,
+            )
+        } else {
+            None
+        };
         let running = crate::actor::start(cfg, ports, factory, listener, Arc::new(server))
             .map_err(|e| DaemonError::Failed(e.to_string()))?;
         let handle = running.handle.clone();
@@ -288,6 +301,7 @@ impl TestDaemon {
             services,
             ports: kept,
             keep_root,
+            watcher,
         })
     }
 
@@ -371,6 +385,7 @@ impl TestDaemon {
     /// Stops the daemon (as a signal does) and waits for it and its
     /// services.
     pub fn stop(mut self) -> ShutdownReason {
+        drop(self.watcher.take());
         let r = self
             .running
             .take()
@@ -397,6 +412,7 @@ impl TestDaemon {
 
 impl Drop for TestDaemon {
     fn drop(&mut self) {
+        drop(self.watcher.take());
         if let Some(r) = self.running.take() {
             r.stop();
         }

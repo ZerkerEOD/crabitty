@@ -459,6 +459,7 @@ impl Actor {
                 // deadlines it keeps itself.
             }
             ActorMsg::Plugin(m) => self.plugin_msg(m),
+            ActorMsg::ConfigReloaded => self.config_reloaded(),
             ActorMsg::Hook(call, reply) => {
                 // A hook may decide for a program (spec 16.3): never from a
                 // peer whose ceiling is read-only (spec 7.3).
@@ -2797,7 +2798,7 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
     crate::hardening::check_daemon_dirs(&o.dirs.state)?;
     let mut sources = hermitty_config::Sources::platform_default(o.config.clone());
     sources.overrides = Vec::new();
-    let startup = hermitty_core::Startup::load_from(sources, None);
+    let startup = hermitty_core::Startup::load_from(sources.clone(), None);
     for d in &startup.diagnostics {
         eprintln!("{}: config: {d}", hermitty_brand::SESSION_BINARY_NAME);
     }
@@ -2813,11 +2814,13 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
         &PortOptions::default(),
     )?;
     let server = conn_server(&cfg, &startup.config, ports.plugins.clone());
+    let watcher = watch_config(sources, startup.config.clone(), ports.events.clone(), &late);
     let factory = Box::new(crate::panes::ConfigFactory::new(startup));
     let running = start(cfg, ports, factory, Some(listener), Arc::new(server))
         .map_err(|e| crate::DaemonError::Failed(e.to_string()))?;
     let _ = late.set(running.handle.clone());
     let reason = running.wait();
+    drop(watcher);
     services.shutdown();
     match reason {
         ShutdownReason::KillServer
@@ -2852,6 +2855,63 @@ impl Services {
             for e in f.take_errors() {
                 eprintln!("{}: persistence: {e}", hermitty_brand::SESSION_BINARY_NAME);
             }
+        }
+    }
+}
+
+/// How long a reload waits for the bus to install the new rules before
+/// the actor re-checks the trigger taps.
+const RELOAD_SYNC: Duration = Duration::from_secs(2);
+
+/// Hot reload (owner spec 5.4, remote-sessions spec 13.2): watches the
+/// configuration files; on every valid change the bus reloads `[notify]`
+/// and `[notifications]` (rules with invalid entries keep the previous
+/// set; the problems are logged), then the actor re-checks the trigger
+/// taps ([`ActorMsg::ConfigReloaded`]). Runs on the watcher's thread, so
+/// the actor never waits for the bus. Other keys take effect for new
+/// daemons only. `None` (logged) when the files cannot be watched.
+pub fn watch_config(
+    sources: hermitty_config::Sources,
+    current: hermitty_config::Config,
+    events: Option<Arc<crate::events::Events>>,
+    late: &Arc<std::sync::OnceLock<ActorHandle>>,
+) -> Option<hermitty_config::Watcher> {
+    let name = hermitty_brand::SESSION_BINARY_NAME;
+    let late = Arc::clone(late);
+    let on_event = Box::new(move |ev: hermitty_config::ReloadEvent| match ev {
+        hermitty_config::ReloadEvent::Applied { config, .. } => {
+            if let Some(e) = &events {
+                let outcome = e.reload(&config.notify, &config.notifications);
+                for d in &outcome.diagnostics {
+                    eprintln!(
+                        "{name}: config: [notify] {}: {}",
+                        d.item.as_deref().unwrap_or("-"),
+                        d.message
+                    );
+                }
+                if !outcome.applied {
+                    eprintln!(
+                        "{name}: config: {} invalid [notify] entries: the previous rules stay in use",
+                        outcome.rejected
+                    );
+                }
+                let _ = e.sync(RELOAD_SYNC);
+            }
+            if let Some(h) = late.get() {
+                h.post(ActorMsg::ConfigReloaded);
+            }
+        }
+        hermitty_config::ReloadEvent::Rejected { diagnostics } => {
+            for d in &diagnostics {
+                eprintln!("{name}: config (not reloaded): {d}");
+            }
+        }
+    });
+    match hermitty_config::Watcher::spawn(sources, current, on_event) {
+        Ok(w) => Some(w),
+        Err(e) => {
+            eprintln!("{name}: config changes need a restart: {e}");
+            None
         }
     }
 }

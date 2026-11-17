@@ -516,6 +516,15 @@ impl Actor {
         h.set_lines(LineTap::Events, wants.then(|| events.line_sink()));
     }
 
+    /// The configuration was reloaded (the bus has its new `[notify]`):
+    /// every pane's trigger tap is checked again (spec 13.3).
+    pub(super) fn config_reloaded(&mut self) {
+        let panes: Vec<PaneId> = self.panes.keys().copied().collect();
+        for p in panes {
+            self.sync_line_tap(p);
+        }
+    }
+
     /// A session's facts the services keep changed (its name): the bus
     /// learns each pane again and the trigger taps are checked.
     pub(crate) fn session_services_changed(&self, sid: SessionId) {

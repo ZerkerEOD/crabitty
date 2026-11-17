@@ -779,3 +779,51 @@ fn monitors_of_a_profile_and_of_the_intent_raise_activity_and_silence() {
     );
 }
 
+// ------------------------------------------------------------- hot reload
+
+#[test]
+fn a_notify_reload_installs_triggers_and_retaps_panes() {
+    use crate::panes::LineTap;
+    let rule = r#"
+[notify]
+default_rules = false
+[[notify.channel]]
+name = "t"
+kind = "test"
+rate_limit = "10000/s"
+burst = 1000
+[[notify.rule]]
+name = "m"
+events = ["output.matched"]
+channels = ["t"]
+"#;
+    let td = daemon(rule);
+    let c = td.connect();
+    let (_, p) = session(&c, "deploy");
+    let h = td.handle().panes().get(p).unwrap();
+    assert!(!h.has_lines(LineTap::Events), "no trigger, no tap");
+    let path = td.root.join("config.toml");
+    let base = std::fs::read_to_string(&path).unwrap();
+    let trigger = "[[notify.trigger]]\nname = \"deploy-done\"\nregex = 'Deployment (succeeded|failed)'\n";
+    std::fs::write(&path, format!("{base}{trigger}")).unwrap();
+    eventually("the pane tapped after the reload", || {
+        h.has_lines(LineTap::Events)
+    });
+    td.scripts().output(p, b"Deployment failed\r\n$ ");
+    eventually("output.matched after the reload", || {
+        !matched_lines(&td).is_empty()
+    });
+    // A rule set with an invalid entry keeps the previous one (13.2).
+    std::fs::write(
+        &path,
+        format!("{base}{trigger}[[notify.trigger]]\nname = \"bad\"\nregex = '('\n"),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(h.has_lines(LineTap::Events));
+    // Without the trigger the pane is untapped again.
+    std::fs::write(&path, &base).unwrap();
+    eventually("the tap gone after the reload", || {
+        !h.has_lines(LineTap::Events)
+    });
+}
