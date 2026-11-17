@@ -16,8 +16,12 @@
 //! periodically, and calls [`client_handshake`]. The answer is a
 //! [`WsStream`] (binary messages as a byte stream, for the data sockets
 //! and the inner TLS) that [`WsStream::into_text`] turns into a [`WsText`]
-//! (the control socket). Neither is split into halves: one owner reads and
-//! writes, as rustls needs anyway.
+//! (the control socket). One owner reads and writes a [`WsStream`];
+//! [`WsStream::into_halves`] (over a TCP socket) or
+//! [`WsStream::into_halves_with`] (over any stream the caller can split)
+//! turns it into a [`WsReader`] and a [`WsWriter`] for two threads, with a
+//! [`WsShutdown`] that ends both: the full-duplex byte stream the inner TLS
+//! of the broker path runs over (`hermitty_session_tls::Duplex`).
 
 #![forbid(unsafe_code)]
 
@@ -31,7 +35,7 @@ pub mod fuzz;
 mod handshake;
 mod stream;
 
-pub use stream::{WsStream, WsText};
+pub use stream::{SplitIo, WsReader, WsShutdown, WsStream, WsText, WsWriter};
 
 /// The largest message on a data socket (spec 8.2).
 pub const MAX_MESSAGE: usize = 64 << 10;
@@ -41,10 +45,11 @@ pub const MAX_CONTROL_MESSAGE: usize = 4 << 10;
 pub const MAX_RESPONSE_HEAD: usize = 8 << 10;
 
 /// A byte stream the WebSocket runs over (a TCP socket, or the outer
-/// `wss` TLS stream). Complete.
-pub trait ReadWrite: Read + Write + Send {}
+/// `wss` TLS stream). `Any` so [`WsStream::into_halves`] can find a
+/// [`std::net::TcpStream`] underneath (amended at J1).
+pub trait ReadWrite: Read + Write + Send + std::any::Any {}
 
-impl<T: Read + Write + Send> ReadWrite for T {}
+impl<T: Read + Write + Send + std::any::Any> ReadWrite for T {}
 
 /// Why a WebSocket operation failed.
 #[derive(Debug)]

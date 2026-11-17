@@ -109,11 +109,44 @@ The receive buffer holds at most one frame's header and capped payload plus
 one 16 KiB read; the only allocation sized by the peer is a frame's payload,
 made once all of it has arrived and only if it is within the cap.
 
+## Split halves (full duplex; added at J1)
+
+`WsStream::into_halves` (the underlying stream is a `TcpStream`: two clones
+of the socket and a third for the shutdown) and `WsStream::into_halves_with`
+(the caller divides any other stream, for example the outer `wss` TLS) give a
+`WsReader`, a `WsWriter` and a `WsShutdown`, so the inner TLS
+(`hermitty_session_tls::Duplex { reader, writer, shutdown }`) can read and
+write on two threads at once. On the wire nothing changes:
+
+- The sending side (the write half of the stream and the "close sent" state)
+  is shared behind one lock held for exactly one whole frame, so frames never
+  interleave; a frame that fails half-written ends the connection for both
+  halves.
+- The reader answers a ping without waiting for the writer: it leaves the
+  pong in a slot (a newer ping replaces an unsent answer, 5.5.3) and sends it
+  itself only when the sending side is free; whoever holds the sending side
+  sends a waiting pong before and again right after letting go. A writer that
+  never pauses therefore sends the pong between two of its frames.
+- The reader answers the peer's close (echoing the code) through the shared
+  side; the writer's next write then fails with `BrokenPipe`. The writer's
+  `close(code)` sends a close; the peer's answer ends the reader's stream
+  (`Ok(0)` for 1000, 1001 or none, `Closed(code)` otherwise).
+- A protocol failure the reader meets (close 1002, 1007 or 1009 sent) or a
+  write failure ends both halves: each answers the same error from then on.
+- `WsShutdown::shutdown` shuts the socket down in both directions (a blocked
+  read returns the end of the stream, a blocked write fails) and sends no
+  close frame. Dropping both halves sends a close with 1000 if no close was
+  sent or received and nothing failed (best effort).
+- Bytes and a half-received message buffered before the split go to the
+  reader.
+
+`ws_frames` covers the reader half (selector bit 7, byte-stream view).
+
 ## Fuzzing
 
 `fuzz/` holds the cargo-fuzz targets `ws_frames` (bytes a server sends after
 the handshake, through the decoder and both socket views) and `ws_handshake`
 (a whole server answer, head and first frames, with the fixed key
 `fuzz::FUZZ_KEY`). The first input byte selects the decode cap, the text view,
-read stalls and the read size. `tests/fuzz_replay.rs` replays `fuzz/seeds/`
+read stalls, the read size and (`ws_frames`) the split halves. `tests/fuzz_replay.rs` replays `fuzz/seeds/`
 and `fuzz/regressions/` on stable.
