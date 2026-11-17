@@ -24,6 +24,8 @@ pub struct Script {
     pub presence: Vec<Presence>,
     pub detached: bool,
     pub info: Option<SessionInfoView>,
+    /// The next `take_updates` panics (the exit-path tests).
+    pub panic_on_take: bool,
     next: u64,
 }
 
@@ -58,7 +60,12 @@ impl ClientLink for FakeLink {
         id
     }
     fn take_updates(&self) -> Vec<Update> {
-        std::mem::take(&mut guard(&self.0).updates)
+        let mut s = guard(&self.0);
+        if s.panic_on_take {
+            drop(s);
+            panic!("scripted panic in the client");
+        }
+        std::mem::take(&mut s.updates)
     }
     fn report_area(&self, cols: u16, rows: u16, cell_px: (u16, u16)) {
         guard(&self.0).areas.push((cols, rows, cell_px));
