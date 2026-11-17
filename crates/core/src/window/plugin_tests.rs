@@ -415,3 +415,643 @@ fn status_updates_wait_for_their_interval() {
     assert_eq!(w.plugin_status()[0].text, "2");
     w.shutdown();
 }
+
+// ------------------------------------------------------------ session windows
+//
+// Remote-sessions spec 10.1, 6.12, 16.5. A session window's panes are
+// mirrors: `Pane::from_source` over the link's remote source (input to the
+// link, `EngineRole::Mirror`, no geometry of its own), fed by the link's
+// thread exactly as `session_client::mirror::Mirror` feeds a pane:
+// `PaneInput::feed` for `Data` records, an engine resize and
+// `PaneInput::engine_changed` for `Resized`. These tests build that pane
+// by hand (the core cannot link `session-client`, which links the core) and
+// drive the window with a scripted `SessionLink`.
+
+mod session {
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+
+    use hermitty_config::{ActionRef, Config};
+    use hermitty_render::{Renderer, SurfaceSize};
+    use hermitty_session_proto::msg::{Role, ViewMode};
+    use hermitty_text::{FontConfig, FontSystem, Hinting, Scale};
+    use hermitty_vt_core::config::EngineRole;
+
+    use super::{NoWake, Rec};
+    use crate::action::ActionError;
+    use crate::layout::PaneId;
+    use crate::plugins::{
+        BoundedOutput, BridgeError, BridgeStart, ChannelEnd, ChannelOpen, Contributions, CoreEvent,
+        Invocation, PaneAccess, PluginBridge, PluginRequest, RecordSink, RemoteRequest, UiEvent,
+    };
+    use crate::session::{
+        ChannelId, ClientAnswer, ConnectionState, IntentId, Presence, SessionInfoView, SessionLink,
+        SessionUpdate,
+    };
+    use crate::window::TerminalWindow;
+    use crate::window::plugins::{MAX_CHANNEL_MESSAGE, PluginSession};
+    use crate::{Pane, PaneInput, PaneSource};
+
+    const AGENTS: &str = "dev.example.agents";
+    const UI: &str = "dev.example.agents-ui";
+
+    /// The link's remote source as `session_client::RemoteSource` behaves:
+    /// input goes to the link (here: recorded), dropped on a read-only
+    /// attachment; the daemon answers queries and decides sizes.
+    struct RemoteSource {
+        sent: Arc<Mutex<Vec<u8>>>,
+        read_only: bool,
+    }
+
+    impl PaneSource for RemoteSource {
+        fn write(&self, bytes: Vec<u8>) {
+            if !self.read_only {
+                self.sent.lock().unwrap().extend(bytes);
+            }
+        }
+        fn resize(&self, _: hermitty_pty::WinSize) {}
+        fn terminate(&self) {}
+        fn engine_role(&self) -> EngineRole {
+            EngineRole::Mirror
+        }
+        fn owns_geometry(&self) -> bool {
+            false
+        }
+    }
+
+    /// The plugin host: requests and remote requests to hand out, and every
+    /// channel and pane call it gets.
+    #[derive(Clone, Default)]
+    struct Host {
+        requests: Arc<Mutex<Vec<PluginRequest>>>,
+        remote: Arc<Mutex<Vec<RemoteRequest>>>,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Host {
+        fn log(&self) -> Vec<String> {
+            self.log.lock().unwrap().clone()
+        }
+        fn clear(&self) {
+            self.log.lock().unwrap().clear();
+        }
+        fn remote(&self, r: RemoteRequest) {
+            self.remote.lock().unwrap().push(r);
+        }
+        fn request(&self, r: PluginRequest) {
+            self.requests.lock().unwrap().push(r);
+        }
+    }
+
+    impl PluginBridge for Host {
+        fn start(&mut self, _: BridgeStart) -> Result<(), BridgeError> {
+            Ok(())
+        }
+        fn contributions(&self) -> Arc<Contributions> {
+            Arc::new(Contributions::default())
+        }
+        fn run_action(&mut self, _: &ActionRef, _: Invocation) -> Result<(), ActionError> {
+            Ok(())
+        }
+        fn ui_event(&mut self, _: &str, _: UiEvent) {}
+        fn core_event(&mut self, _: CoreEvent) {}
+        fn set_enabled(&mut self, _: &str, _: bool) {}
+        fn take_requests(&mut self) -> Vec<PluginRequest> {
+            std::mem::take(&mut *self.requests.lock().unwrap())
+        }
+        fn shutdown(&mut self) {}
+        fn pane_opened(&mut self, plugin: &str, token: u64, result: Result<PaneId, String>) {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("pane_opened {plugin} {token} {}", result.is_ok()));
+        }
+        fn channel_open(&mut self, open: ChannelOpen) -> Result<(), String> {
+            self.log.lock().unwrap().push(format!(
+                "open {} {}/{} read_only={} client={}",
+                open.chan, open.plugin, open.name, open.read_only, open.client
+            ));
+            Ok(())
+        }
+        fn channel_data(&mut self, chan: u64, bytes: Vec<u8>) {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("data {chan} {}", String::from_utf8_lossy(&bytes)));
+        }
+        fn channel_close(&mut self, chan: u64) {
+            self.log.lock().unwrap().push(format!("close {chan}"));
+        }
+        fn take_remote_requests(&mut self) -> Vec<RemoteRequest> {
+            std::mem::take(&mut *self.remote.lock().unwrap())
+        }
+    }
+
+    /// A scripted session link: what the window asked of it.
+    #[derive(Default)]
+    struct Link {
+        role: Role,
+        opened: Mutex<Vec<(String, String)>>,
+        sent: Mutex<Vec<(u32, Vec<u8>)>>,
+        refuse_opens: bool,
+        next: Mutex<u32>,
+        updates: Mutex<VecDeque<SessionUpdate>>,
+    }
+
+    impl SessionLink for Link {
+        fn info(&self) -> SessionInfoView {
+            SessionInfoView {
+                name: "work".into(),
+                host: "build-box".into(),
+                alias: Some("me@build-box".into()),
+                role: self.role,
+                view: ViewMode::Follow,
+                state: ConnectionState::Connected { screen_mode: false },
+                tmux: false,
+            }
+        }
+        fn send_intent(&self, _: hermitty_session_proto::intent::Intent) -> IntentId {
+            IntentId(0)
+        }
+        fn take_updates(&self) -> Vec<SessionUpdate> {
+            self.updates.lock().unwrap().drain(..).collect()
+        }
+        fn report_area(&self, _: u16, _: u16, _: (u16, u16)) {}
+        fn presence(&self, _: Presence) {}
+        fn answer(&self, _: ClientAnswer) {}
+        fn set_view(&self, _: ViewMode) {}
+        fn open_channel(&self, plugin: &str, name: &str) -> Result<ChannelId, String> {
+            if self.refuse_opens {
+                return Err("too many plugin channels".into());
+            }
+            self.opened
+                .lock()
+                .unwrap()
+                .push((plugin.to_owned(), name.to_owned()));
+            let mut n = self.next.lock().unwrap();
+            *n += 1;
+            Ok(ChannelId(*n))
+        }
+        fn channel_send(&self, c: ChannelId, bytes: Vec<u8>) {
+            self.sent.lock().unwrap().push((c.0, bytes));
+        }
+        fn detach(&self) {}
+    }
+
+    struct Fixture {
+        w: TerminalWindow,
+        host: Host,
+        input: PaneInput,
+        typed: Arc<Mutex<Vec<u8>>>,
+        pane: PaneId,
+        rec: Rec,
+    }
+
+    impl Fixture {
+        /// A window over one mirrored pane, attached `role`.
+        fn new(role: Role) -> Self {
+            let config = Config::default();
+            let fc = FontConfig {
+                families: vec!["TestMono".into()],
+                size_pt: 12.0,
+                hinting: Hinting::None,
+                ..FontConfig::default()
+            };
+            let fonts = FontSystem::new(
+                &fc,
+                Scale(1.0),
+                Some(&hermitty_text::test_fonts::mono_record()),
+            )
+            .expect("test font loads");
+            let surface = SurfaceSize {
+                width: 800,
+                height: 400,
+                scale: Scale(1.0),
+            };
+            let size = hermitty_vt_core::Size::new(80, 24);
+            let mut engine = crate::apply::engine_config(&config, size);
+            engine.role = EngineRole::Mirror;
+            let typed = Arc::new(Mutex::new(Vec::new()));
+            let source = Arc::new(RemoteSource {
+                sent: typed.clone(),
+                read_only: role == Role::ReadOnly,
+            });
+            let (pane, input) = Pane::from_source(
+                hermitty_vt_core::Terminal::new(engine),
+                source,
+                Arc::new(NoWake),
+            );
+            let renderer = Renderer::new(fonts, crate::apply::render_options(&config), surface);
+            let mut w = TerminalWindow::new(config, pane, renderer);
+            w.disable_discovery();
+            let host = Host::default();
+            w.process_state().set_plugin_bridge(Box::new(host.clone()));
+            let pane = w.focused_pane();
+            let link = Link {
+                role,
+                ..Link::default()
+            };
+            w.set_plugin_session(Some(PluginSession::from_info(&link.info())));
+            let mut f = Self {
+                w,
+                host,
+                input,
+                typed,
+                pane,
+                rec: Rec::default(),
+            };
+            f.wake();
+            f
+        }
+
+        fn wake(&mut self) {
+            self.w.on_wake(&mut self.rec, Instant::now());
+        }
+
+        fn access(&self) -> Arc<crate::pane_access::PaneRegistry> {
+            self.w.process_state().plugin_panes()
+        }
+
+        fn session(&self) -> u64 {
+            self.w.id.0
+        }
+
+        fn open_remote(&self, chan: u64, session: u64) {
+            self.host.remote(RemoteRequest::OpenRemoteChannel {
+                chan,
+                opener: UI.into(),
+                session,
+                plugin: AGENTS.into(),
+                name: "agents".into(),
+            });
+        }
+
+        fn data(&self, chan: u64, bytes: &[u8]) {
+            self.host.remote(RemoteRequest::ChannelData {
+                chan,
+                bytes: bytes.to_vec(),
+            });
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            self.w.shutdown();
+        }
+    }
+
+    /// A recording sink that keeps what it got, in order.
+    #[derive(Default)]
+    struct Recording(Mutex<Vec<String>>);
+
+    impl RecordSink for Recording {
+        fn bytes(&self, _: PaneId, offset: u64, data: &[u8]) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("{offset}:{}", String::from_utf8_lossy(data)));
+        }
+        fn ended(&self, _: PaneId, total: u64) {
+            self.0.lock().unwrap().push(format!("end {total}"));
+        }
+        fn resized(&self, _: PaneId, rows: u16, cols: u16) {
+            self.0.lock().unwrap().push(format!("size {cols}x{rows}"));
+        }
+    }
+
+    #[test]
+    fn session_panes_are_listed_with_their_session_and_host() {
+        let mut f = Fixture::new(Role::ReadWrite);
+        let access = f.access();
+        let sessions = access.sessions();
+        assert_eq!(sessions.len(), 1);
+        let s = &sessions[0];
+        assert_eq!(
+            (s.id, s.name.as_str(), s.host.as_str(), s.panes.as_slice()),
+            (f.session(), "work", "build-box", [f.pane].as_slice())
+        );
+        // The pane is listed like a local one, in its window.
+        let panes = access.panes();
+        assert_eq!(panes.len(), 1);
+        assert_eq!((panes[0].pane, panes[0].window), (f.pane, f.w.id));
+        assert!(access.is_session_pane(f.pane));
+        // pane-info2 as the plugin host derives it: the session holding the
+        // pane, and its host; no process id for a remote program.
+        let owner = sessions.iter().find(|s| s.panes.contains(&f.pane)).unwrap();
+        assert_eq!(owner.host, "build-box");
+        assert_eq!(access.pane_pid(f.pane), None);
+        // The daemon's instance records it: no capture hooks here.
+        assert!(!f.w.plugin_capture_hooks());
+        // Detached: no session, and the pane counts as local again.
+        f.w.set_plugin_session(None);
+        f.wake();
+        assert!(access.sessions().is_empty());
+        assert!(!access.is_session_pane(f.pane));
+        assert!(f.w.plugin_capture_hooks());
+    }
+
+    #[test]
+    fn the_session_falls_back_to_the_alias_and_follows_the_role() {
+        let link = Link {
+            role: Role::ReadOnly,
+            ..Link::default()
+        };
+        let mut info = link.info();
+        info.host.clear();
+        let s = PluginSession::from_info(&info);
+        assert_eq!(s.host, "me@build-box");
+        assert!(s.read_only);
+        info.role = Role::ReadWrite;
+        assert!(!PluginSession::from_info(&info).read_only);
+    }
+
+    #[test]
+    fn plugins_read_follow_and_record_a_mirrored_pane() {
+        let mut f = Fixture::new(Role::ReadWrite);
+        let access = f.access();
+        // Output the link applied before anyone listened is read from the
+        // mirror's engine.
+        f.input.feed(b"first\r\nsecond\r\n");
+        // (The three rows ending 21 above the 24-row screen's last: its top.)
+        let rows = access.read_rows(f.pane, 21, 3, 1 << 20).unwrap();
+        assert_eq!(rows, ["first", "second", ""]);
+        // Completed lines and raw bytes from the link's feed.
+        let lines = Arc::new(BoundedOutput::new());
+        assert!(access.subscribe_output(f.pane, Some(lines.clone())));
+        let rec = Arc::new(Recording::default());
+        assert!(access.record_output(f.pane, Some(rec.clone())));
+        f.input.feed(b"third\r\n");
+        let (got, lost) = lines.drain(10);
+        assert_eq!(got, [(f.pane, "third".to_owned())]);
+        assert_eq!(lost, 0);
+        // A `Resized` record as the mirror applies it: the engine resized
+        // under its lock, then `engine_changed`. The recording reports the
+        // new size before the first bytes parsed at it.
+        {
+            let mut t = f.w.pane().lock();
+            t.resize(hermitty_vt_core::Size::new(100, 30));
+        }
+        f.input.engine_changed();
+        f.input.feed(b"wide");
+        assert!(access.record_output(f.pane, None));
+        assert_eq!(
+            *rec.0.lock().unwrap(),
+            ["0:third\r\n", "size 100x30", "7:wide", "end 11"]
+        );
+        // A pane that is gone cannot be read or tapped.
+        assert!(!access.record_output(PaneId(u64::MAX), Some(rec.clone())));
+    }
+
+    #[test]
+    fn plugin_text_goes_to_the_link_and_is_refused_on_a_read_only_attachment() {
+        let mut f = Fixture::new(Role::ReadWrite);
+        f.host.request(PluginRequest::SendText {
+            pane: f.pane,
+            text: "make\r".into(),
+            paste: false,
+        });
+        f.wake();
+        assert_eq!(*f.typed.lock().unwrap(), b"make\r");
+        assert!(f.w.plugin_wrote_to(f.pane, Instant::now()));
+        assert_eq!(f.w.plugin_writes_refused(), 0);
+
+        let mut f = Fixture::new(Role::ReadOnly);
+        for paste in [false, true] {
+            f.host.request(PluginRequest::SendText {
+                pane: f.pane,
+                text: "rm -rf ~\r".into(),
+                paste,
+            });
+        }
+        f.host.request(PluginRequest::OpenPane {
+            plugin: UI.into(),
+            token: 4,
+            profile: None,
+            argv: Some(vec!["sh".into()]),
+            cwd: None,
+            window: Some(f.w.id),
+            placement: 1,
+        });
+        f.wake();
+        assert!(
+            f.typed.lock().unwrap().is_empty(),
+            "nothing reached the link"
+        );
+        assert!(!f.w.plugin_wrote_to(f.pane, Instant::now()));
+        assert_eq!(f.w.plugin_writes_refused(), 2);
+        assert!(f.rec.confirms.is_empty(), "no paste question either");
+        assert_eq!(f.host.log(), [format!("pane_opened {UI} 4 false")]);
+        // A confirmed paste that arrives after the attachment became
+        // read-only is refused too.
+        f.w.plugin_write(&mut f.rec, f.pane, "late", true);
+        assert_eq!(f.w.plugin_writes_refused(), 3);
+        assert!(f.typed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn gui_plugin_channels_go_through_the_session_link() {
+        let mut f = Fixture::new(Role::ReadWrite);
+        let link = Link::default();
+        let access = f.access();
+        // Opened by a GUI plugin: filed for this window by its wake, opened
+        // through its link; a message before the daemon accepted it is
+        // dropped.
+        f.open_remote(7, f.session());
+        f.wake();
+        f.data(7, b"early");
+        let rest = f.w.plugin_session_wake(&link, Vec::new());
+        assert!(rest.is_empty());
+        assert_eq!(
+            *link.opened.lock().unwrap(),
+            [(AGENTS.to_owned(), "agents".to_owned())]
+        );
+        assert!(link.sent.lock().unwrap().is_empty());
+        assert_eq!(access.channel_messages_dropped(), 1);
+        // The daemon accepts; its data reaches the host; other updates are
+        // the window's.
+        let rest = f.w.plugin_session_wake(
+            &link,
+            vec![
+                SessionUpdate::ChannelOpened(ChannelId(1)),
+                SessionUpdate::ChannelData {
+                    chan: ChannelId(1),
+                    bytes: b"status".to_vec(),
+                },
+                SessionUpdate::Event("{}".into()),
+            ],
+        );
+        assert!(matches!(rest.as_slice(), [SessionUpdate::Event(e)] if e == "{}"));
+        assert_eq!(
+            f.host.log(),
+            [
+                format!("open 7 {AGENTS}/agents read_only=false client=0"),
+                "data 7 status".to_owned()
+            ]
+        );
+        // The plugin's messages go out on the link's channel, within the
+        // message cap.
+        f.data(7, b"ping");
+        f.data(7, &vec![b'x'; MAX_CHANNEL_MESSAGE + 1]);
+        f.w.plugin_session_wake(&link, Vec::new());
+        assert_eq!(*link.sent.lock().unwrap(), [(1, b"ping".to_vec())]);
+        assert_eq!(access.channel_messages_dropped(), 2);
+        // The daemon's data for channels nobody opened is dropped.
+        f.host.clear();
+        f.w.plugin_session_wake(
+            &link,
+            vec![
+                SessionUpdate::ChannelData {
+                    chan: ChannelId(9),
+                    bytes: b"forged".to_vec(),
+                },
+                SessionUpdate::ChannelOpened(ChannelId(9)),
+                SessionUpdate::ChannelData {
+                    chan: ChannelId(1),
+                    bytes: vec![b'y'; MAX_CHANNEL_MESSAGE + 1],
+                },
+            ],
+        );
+        assert!(f.host.log().is_empty());
+        assert_eq!(access.channel_messages_dropped(), 5);
+        // The daemon closes it: the host is told, later data is dropped.
+        f.w.plugin_session_wake(
+            &link,
+            vec![
+                SessionUpdate::ChannelClosed {
+                    chan: ChannelId(1),
+                    reason: "the plugin stopped".into(),
+                },
+                SessionUpdate::ChannelData {
+                    chan: ChannelId(1),
+                    bytes: b"after".to_vec(),
+                },
+            ],
+        );
+        assert_eq!(f.host.log(), ["close 7"]);
+        assert_eq!(access.channel_messages_dropped(), 6);
+    }
+
+    #[test]
+    fn channels_naming_no_session_or_refused_by_the_link_close_at_once() {
+        let mut f = Fixture::new(Role::ReadWrite);
+        // A session id that is no session window is refused when drained.
+        f.open_remote(3, f.session() + 1000);
+        f.wake();
+        assert_eq!(f.host.log(), ["close 3"]);
+        // The link refuses (its channel limit): closed too.
+        let link = Link {
+            refuse_opens: true,
+            ..Link::default()
+        };
+        f.host.clear();
+        f.open_remote(4, f.session());
+        f.w.plugin_session_wake(&link, Vec::new());
+        assert_eq!(f.host.log(), ["close 4"]);
+        // A plugin's message for the refused channel goes nowhere.
+        f.data(4, b"x");
+        f.w.plugin_session_wake(&link, Vec::new());
+        assert!(link.sent.lock().unwrap().is_empty());
+        // A window that shows no session opens nothing.
+        f.w.set_plugin_session(None);
+        f.host.clear();
+        f.open_remote(5, f.session());
+        let ok = Link::default();
+        f.w.plugin_session_wake(&ok, Vec::new());
+        assert!(ok.opened.lock().unwrap().is_empty());
+        assert_eq!(f.host.log(), ["close 5"]);
+    }
+
+    #[test]
+    fn a_read_only_attachment_observes_channels_but_never_writes_to_them() {
+        let f = Fixture::new(Role::ReadOnly);
+        let link = Link {
+            role: Role::ReadOnly,
+            ..Link::default()
+        };
+        // Opening is the daemon's decision (`readonly = "observe"`).
+        f.open_remote(7, f.session());
+        f.w.plugin_session_wake(&link, Vec::new());
+        assert_eq!(link.opened.lock().unwrap().len(), 1);
+        f.w.plugin_session_wake(
+            &link,
+            vec![
+                SessionUpdate::ChannelOpened(ChannelId(1)),
+                SessionUpdate::ChannelData {
+                    chan: ChannelId(1),
+                    bytes: b"status".to_vec(),
+                },
+            ],
+        );
+        assert_eq!(
+            f.host.log(),
+            [
+                format!("open 7 {AGENTS}/agents read_only=true client=0"),
+                "data 7 status".to_owned()
+            ]
+        );
+        // The plugin's messages are dropped here, before the link.
+        f.data(7, b"allow");
+        f.w.plugin_session_wake(&link, Vec::new());
+        assert!(link.sent.lock().unwrap().is_empty());
+        assert_eq!(f.access().channel_messages_dropped(), 1);
+    }
+
+    #[test]
+    fn channels_end_with_the_session_and_the_window() {
+        let mut f = Fixture::new(Role::ReadWrite);
+        let link = Link::default();
+        f.open_remote(7, f.session());
+        f.w.plugin_session_wake(&link, vec![]);
+        f.w.plugin_session_wake(&link, vec![SessionUpdate::ChannelOpened(ChannelId(1))]);
+        f.host.clear();
+        // Detached: the host hears the channel closed; the plugin's closing
+        // it afterwards is a no-op, and late daemon data is dropped.
+        f.w.set_plugin_session(None);
+        assert_eq!(f.host.log(), ["close 7"]);
+        f.host.remote(RemoteRequest::ChannelClosed {
+            chan: 7,
+            reason: ChannelEnd::Normal,
+        });
+        f.w.plugin_session_wake(
+            &link,
+            vec![SessionUpdate::ChannelData {
+                chan: ChannelId(1),
+                bytes: b"late".to_vec(),
+            }],
+        );
+        assert_eq!(f.host.log(), ["close 7"]);
+        // Attached again; the window closes with a channel open.
+        f.w.set_plugin_session(Some(PluginSession::from_info(&link.info())));
+        f.open_remote(8, f.session());
+        f.w.plugin_session_wake(&link, vec![]);
+        f.host.clear();
+        f.w.shutdown();
+        assert_eq!(f.host.log(), ["close 8"]);
+        assert!(f.access().sessions().is_empty());
+    }
+
+    #[test]
+    fn a_plugin_closing_its_channel_stops_its_traffic() {
+        let f = Fixture::new(Role::ReadWrite);
+        let link = Link::default();
+        f.open_remote(7, f.session());
+        f.w.plugin_session_wake(&link, vec![]);
+        f.w.plugin_session_wake(&link, vec![SessionUpdate::ChannelOpened(ChannelId(1))]);
+        f.host.clear();
+        f.host.remote(RemoteRequest::ChannelClosed {
+            chan: 7,
+            reason: ChannelEnd::Normal,
+        });
+        f.data(7, b"after close");
+        f.w.plugin_session_wake(
+            &link,
+            vec![SessionUpdate::ChannelData {
+                chan: ChannelId(1),
+                bytes: b"from daemon".to_vec(),
+            }],
+        );
+        assert!(link.sent.lock().unwrap().is_empty());
+        assert!(f.host.log().is_empty());
+    }
+}

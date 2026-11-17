@@ -17,6 +17,8 @@
 //! - [`alias`]: host-alias validation and `ssh -- <alias>`.
 //! - [`platform`]: Windows paths and WSL environments (ADR 0104).
 //! - [`ui`]: the WIT UI, profile, palette and pane types and calls.
+//! - [`sessions`]: "Attach sessions": a host's session list and the
+//!   command that opens one in a session window (remote-sessions spec 10.1).
 //! - [`app`]: the behaviour; [`service`]: the RPC loop; [`host`]: the
 //!   host as the plugin sees it; [`fake`]: an in-memory host for tests.
 //! - [`diff`]: the review diff; [`glob`]: pattern matching; [`fuzz`]:
@@ -42,4 +44,5 @@ pub mod known_hosts;
 pub mod meta;
 pub mod platform;
 pub mod service;
+pub mod sessions;
 pub mod ui;

@@ -20,6 +20,9 @@ hermitty-plugin-rpc = { version = "0.0.0", path = "../../crates/plugin-rpc" }
 # fingerprints (SHA256:...). Already in the graph (plugin host, package,
 # registry); MIT OR Apache-2.0.
 sha2 = "0.11.1"
+# The remote daemon's `ls --json` session list (remote-sessions spec 8.2),
+# read as untrusted input. Already in the graph; MIT OR Apache-2.0.
+serde_json.workspace = true
 
 [dev-dependencies]
 # The end-to-end tests launch this plugin through the real supervisor,

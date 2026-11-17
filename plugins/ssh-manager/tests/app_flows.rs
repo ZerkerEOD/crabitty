@@ -245,6 +245,150 @@ fn connecting_opens_a_pane_running_the_users_ssh() {
     assert!(runs.borrow().is_empty());
 }
 
+/// "Attach sessions" (remote-sessions spec 10.1): a host's sessions are
+/// listed through the user's ssh in batch mode, what the host sends is
+/// untrusted, and the chosen one opens through the launcher's
+/// `attach --window`.
+#[test]
+fn attach_sessions_lists_a_host_and_opens_the_chosen_session() {
+    let launcher = hermitty_brand::BINARY_NAME;
+    let mut g = granted();
+    g.push(format!("pane.open:ssh,{launcher}"));
+    let refs: Vec<&str> = g.iter().map(String::as_str).collect();
+    let mut h = FakeHost::new(&refs);
+    h.file("~/.ssh/config", MAIN);
+    h.dirs.push("~/.ssh/config.d".into());
+    let runs: Runs = Rc::default();
+    let r = runs.clone();
+    h.runner = Box::new(move |c: &Command| {
+        r.borrow_mut().push(c.clone());
+        let args: Vec<&str> = c.args.iter().map(String::as_str).collect();
+        let out = |code: i32, stdout: &str, stderr: &str| Output {
+            code: Some(code),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+            timed_out: false,
+        };
+        Ok(match args.as_slice() {
+            [.., "--", "web1", _, "ls", "--json"] => out(
+                0,
+                "motd line\n{\"v\":1,\"sessions\":[\
+                 {\"id\":1,\"name\":\"work\",\"tabs\":2,\"panes\":3,\"clients\":1},\
+                 {\"id\":2,\"name\":\"--window\",\"tabs\":1},\
+                 {\"id\":3,\"name\":\"a;id\",\"tabs\":1}]}\n",
+                "",
+            ),
+            [.., "--", "db", _, "ls", "--json"] => out(4, "", ""),
+            [.., "--", "web2", _, "ls", "--json"] => {
+                out(255, "", "deploy@10.0.0.1: Permission denied (publickey).\n")
+            }
+            _ => script(c),
+        })
+    });
+    let mut a = App::new(&g, MemStore::default());
+    a.activate(&mut h).unwrap();
+    // A row action of the host list.
+    a.show_hosts(&mut h).unwrap();
+    let (_, _, actions, _) = list(&h);
+    assert!(actions.iter().any(|b| b.id == "attach"), "{actions:?}");
+
+    a.run_action(&mut h, "attach", Some("web1"), Some(3))
+        .unwrap();
+    let ran = runs.borrow().last().cloned().unwrap();
+    assert_eq!(ran.program, "ssh");
+    assert_eq!(
+        ran.args,
+        [
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=10",
+            "--",
+            "web1",
+            launcher,
+            "ls",
+            "--json"
+        ]
+    );
+    let (id, p) = last_prompt(&h);
+    let Prompt::Pick(items) = p else {
+        panic!("pick")
+    };
+    // Names that are no session names (an option, shell syntax) are left
+    // out; a new session is always offered.
+    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, ["s:work", "new"]);
+    assert_eq!(
+        items[0].detail.as_deref(),
+        Some("2 tabs, 3 panes, 1 attached")
+    );
+    a.on_ui(&mut h, UiEvent::Picked(id, "s:work".into()))
+        .unwrap();
+    let (req,): (OpenRequest,) = last(&h, "terminal.open");
+    assert_eq!(
+        req.argv.unwrap(),
+        [launcher, "attach", "-H", "web1", "-t", "work", "--window"]
+    );
+    assert_eq!(req.placement, Placement::NewTab);
+    assert_eq!(req.window, Some(3));
+    let opened = h.calls.iter().filter(|(n, _)| n == "terminal.open").count();
+
+    // A pick answer the plugin did not offer opens nothing.
+    a.run_action(&mut h, "attach", Some("web1"), None).unwrap();
+    let (id, _) = last_prompt(&h);
+    assert!(a.on_ui(&mut h, UiEvent::Picked(id, "s:-t".into())).is_err());
+    assert_eq!(
+        h.calls.iter().filter(|(n, _)| n == "terminal.open").count(),
+        opened
+    );
+
+    // No daemon there yet: the most recent and a new one, with the reason.
+    a.run_action(&mut h, "attach", Some("db"), None).unwrap();
+    let (id, Prompt::Pick(items)) = last_prompt(&h) else {
+        panic!("pick")
+    };
+    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, ["recent", "new"]);
+    assert!(
+        items[1]
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("no session daemon")
+    );
+    a.on_ui(&mut h, UiEvent::Picked(id, "new".into())).unwrap();
+    let (req,): (OpenRequest,) = last(&h, "terminal.open");
+    assert_eq!(req.argv.unwrap(), [launcher, "new", "-H", "db", "--window"]);
+
+    // Not listable without a prompt: the classifier's reason.
+    a.run_action(&mut h, "attach", Some("web2"), None).unwrap();
+    let (_, Prompt::Pick(items)) = last_prompt(&h) else {
+        panic!("pick")
+    };
+    assert!(
+        items[0].detail.as_deref().unwrap().contains("refused"),
+        "{:?}",
+        items[0].detail
+    );
+
+    // Option injection through the alias is refused before anything runs;
+    // so is a host without the launcher grant.
+    let before = runs.borrow().len();
+    assert!(
+        a.run_action(&mut h, "attach", Some("-oProxyCommand=x"), None)
+            .is_err()
+    );
+    let mut plain = app();
+    plain.activate(&mut h).unwrap();
+    assert!(
+        plain
+            .run_action(&mut h, "attach", Some("web1"), None)
+            .unwrap_err()
+            .contains("not granted")
+    );
+    assert_eq!(runs.borrow().len(), before);
+}
+
 #[test]
 fn the_list_stays_within_the_panel_limits() {
     let mut big = Vec::new();

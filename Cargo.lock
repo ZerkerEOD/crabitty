@@ -1829,6 +1829,7 @@ dependencies = [
  "hermitty-plugin-package",
  "hermitty-plugin-rpc",
  "hermitty-plugin-testkit",
+ "serde_json",
  "sha2 0.11.1",
 ]
 
