@@ -23,17 +23,13 @@ use super::Exit;
 use super::link::ClientLink;
 use super::prompt::{AskKind, AskTicket, EditOutcome, LineEdit, PromptBroker, prompt_channel};
 use super::state::{App, AppConfig};
-use super::term::Restorer;
+use super::term::{ResizeHook, Restorer};
 use crate::caps::CapsOverrides;
 use crate::input::{InputDecoder, OuterInput};
 use crate::probe::{Probe, ProbeContext, ProbeState};
 
 /// Shortest time between two frames (60 per second).
 pub const FRAME_INTERVAL: Duration = Duration::from_millis(16);
-
-/// How often the outer size is read (no `SIGWINCH` handler: see
-/// [`super::term`]).
-pub const SIZE_POLL: Duration = Duration::from_secs(1);
 
 /// Connects; runs on its own thread. The broker asks the user (askpass);
 /// the waker wakes the event loop when the link has updates.
@@ -47,7 +43,8 @@ pub struct RunOptions {
     pub config: hermitty_config::Config,
     /// A line shown before attaching (the nesting warning).
     pub warning: Option<String>,
-    /// This process is a guardian's child: watch the guardian.
+    /// This process is a guardian's child: watch the guardian
+    /// ([`super::term::watch_guardian`]).
     pub guarded: bool,
 }
 
@@ -72,7 +69,13 @@ enum Ev {
     Input(Vec<u8>),
     InputClosed,
     Wake,
+    /// The outer terminal changed size (`SIGWINCH`).
+    Resized,
     Connected(Result<Box<dyn ClientLink>, String>),
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 struct LoopWaker {
@@ -83,11 +86,7 @@ struct LoopWaker {
 impl Waker for LoopWaker {
     fn wake(&self) {
         if !self.pending.swap(true, Ordering::AcqRel) {
-            let _ = self
-                .tx
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .send(Ev::Wake);
+            let _ = lock(&self.tx).send(Ev::Wake);
         }
     }
 }
@@ -98,6 +97,9 @@ pub struct Io {
     pub restorer: Restorer,
     /// Reads the outer size.
     pub size: Box<dyn Fn() -> Option<(u16, u16)> + Send>,
+    /// Registers what to call when the outer size changes (the loop then
+    /// reads it again); no polling (spec 9.8).
+    pub on_resize: Box<dyn FnOnce(ResizeHook) + Send>,
     /// The bytes the outer terminal sends.
     pub input: Box<dyn Read + Send>,
 }
@@ -125,12 +127,13 @@ pub fn run(opts: RunOptions, connect: Connect) -> Exit {
         Err(e) => return Exit::Failed(format!("cannot set up the terminal: {e}")),
     };
     if opts.guarded {
-        restorer.watch_guardian();
+        super::term::watch_guardian();
     }
     run_on(
         Io {
             restorer,
             size: Box::new(super::term::size),
+            on_resize: Box::new(super::term::on_resize),
             input: Box::new(std::io::stdin()),
         },
         opts,
@@ -145,8 +148,15 @@ pub fn run_on(io: Io, opts: RunOptions, connect: Connect) -> Exit {
     let Io {
         restorer,
         size,
+        on_resize,
         mut input,
     } = io;
+    {
+        let tx = Mutex::new(tx.clone());
+        on_resize(Box::new(move || {
+            let _ = lock(&tx).send(Ev::Resized);
+        }));
+    }
     {
         let tx = tx.clone();
         let _ = std::thread::Builder::new()
@@ -273,6 +283,8 @@ impl Loop {
                     }
                     typeahead.extend_from_slice(&b);
                 }
+                // The size is read when the screen is entered.
+                Some(Ev::Resized) => {}
                 Some(Ev::Connected(Ok(link))) => break link,
                 Some(Ev::Connected(Err(e))) => return self.finish(None, Exit::Failed(e)),
                 Some(Ev::InputClosed) | None => {
@@ -299,19 +311,20 @@ impl Loop {
         self.restorer.write(&out);
         let mut last_frame = now;
         let mut dirty = false;
-        let mut next_size = now + SIZE_POLL;
         loop {
             if app.exit().is_some() {
                 break;
             }
-            let mut deadline = next_size;
+            let mut deadline = None::<Instant>;
             for d in [decoder.deadline(), app.deadline()].into_iter().flatten() {
-                deadline = deadline.min(d);
+                deadline = Some(deadline.map_or(d, |x| x.min(d)));
             }
             if dirty {
-                deadline = deadline.min(last_frame + FRAME_INTERVAL);
+                let f = last_frame + FRAME_INTERVAL;
+                deadline = Some(deadline.map_or(f, |x| x.min(f)));
             }
-            let ev = self.next(Some(deadline));
+            let mut resized = false;
+            let ev = self.next(deadline);
             let now = Instant::now();
             match ev {
                 Some(Ev::Input(b)) => {
@@ -331,6 +344,7 @@ impl Loop {
                     app.shutdown();
                     return self.finish(Some(&mut app), Exit::Failed("the terminal closed".into()));
                 }
+                Some(Ev::Resized) => resized = true,
                 Some(Ev::Connected(_)) => {}
                 None => {
                     for e in decoder.timeout(now) {
@@ -342,14 +356,12 @@ impl Loop {
                     }
                 }
             }
-            if now >= next_size || app.take_redraw_request() {
-                if let Some((c, r)) = size_of()
-                    && (c, r) != app.size()
-                {
-                    app.resize(c, r);
-                    dirty = true;
-                }
-                next_size = now + SIZE_POLL;
+            if (app.take_redraw_request() || resized)
+                && let Some((c, r)) = size_of()
+                && (c, r) != app.size()
+            {
+                app.resize(c, r);
+                dirty = true;
             }
             if dirty && now >= last_frame + FRAME_INTERVAL && app.exit().is_none() {
                 let mut out = Vec::new();
