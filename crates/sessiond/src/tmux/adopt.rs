@@ -12,14 +12,14 @@
 //! actor [`AdoptEvent`]s through a sink. Client input reaches tmux as
 //! `send-keys -H` only (fact 10), never as text in a command.
 //!
-//! Integration (spec 26.3: the actor and `msg.rs` are not this package's):
-//! the actor answers `TmuxAdopt` with [`Adoption::start`], keeps the
+//! In the actor (`actor.rs`, `ActorMsg::Tmux`): it answers `TmuxAdopt`
+//! (and `[tmux] adopt` at start) with [`Adoption::start`], keeps the
 //! adoption with the session, routes the session's intents to
 //! [`Adoption::intent`] instead of `SessionLayout::apply`, sends its size
 //! with [`Adoption::resize`], and applies the events (insert pane handles,
 //! replace the layout from the document with `IdentityIds`, publish, end
-//! the session on [`AdoptEvent::Ended`]). The ready-to-apply diff is in
-//! the package report.
+//! the session on [`AdoptEvent::Ended`]), and answers `TmuxPane`
+//! (`hook-env`) with [`Adoption::pane_of_tmux`].
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
