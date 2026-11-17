@@ -141,8 +141,8 @@ pub(crate) fn run_with_instance(
     // SEAM(GUIN, windows): the local event bus (remote-sessions spec 12.3)
     // is `crates/gui/src/events`, compiled here through `#[path]` like the
     // connector once this crate's `Cargo.toml` gains its dependencies
-    // (`hermitty-notify`, `serde_json`, `toml`, `getrandom`,
-    // `hermitty-keychain`; the WP-GUIN report has the change). Then:
+    // (the notify and keychain crates, `serde_json`, `toml`, `getrandom`;
+    // the WP-GUIN report has the change). Then:
     // `let events = events::install(Some(secrets));
     //  connector::set_transport_events(Some(events));`
     // Until then Windows windows raise no local events and the Phase 3
