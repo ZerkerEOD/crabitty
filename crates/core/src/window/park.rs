@@ -10,17 +10,22 @@ use hermitty_config::ActionRef;
 use hermitty_config::model::{ConfirmClose, RestoreReplaces};
 use hermitty_pty::{ExitStatus, WinSize};
 use hermitty_render::{ChromeItem, ChromeText, RectKind, TextAlign};
+use hermitty_session_proto::intent::{
+    Intent, ParkReason, RestoreHow, TaskSelector as WireSelector,
+};
 use hermitty_vt_core::Screen;
 use hermitty_vt_core::grid::PromptKind;
 use hermitty_vt_core::input::{Key, KeyEvent, Modifiers, MouseButton, MouseTracking};
 
-use super::{BannerKind, CloseTarget, Pending, Tab, TerminalWindow};
+use super::actions::intent_text;
+use super::model::{spawned, wp};
+use super::{BannerKind, CloseTarget, Pending, TerminalWindow};
 use crate::action::{ActionError, Category, Entry};
 use crate::chrome::{ChromeColors, px};
 use crate::input::{MouseInput, MouseInputKind};
 use crate::instance::PaneRequest;
 use crate::jobs::{JobState, TypingFacts};
-use crate::layout::{Axis, LayoutError, PaneId, Rect, SplitTree, TabId};
+use crate::layout::{Axis, LayoutError, PaneId, Rect, TabId};
 use crate::notify::Trigger;
 use crate::palette::PaletteMode;
 use crate::park::{
@@ -209,6 +214,54 @@ impl TerminalWindow {
         )
     }
 
+    // ------------------------------------------------------------ model
+
+    /// The tray as shown follows the model's tray (`model`): membership,
+    /// order, state, markers and titles come from it; previews, times and
+    /// the expanded flag are the window's. A card new to the window starts
+    /// its times at `now`.
+    pub(super) fn sync_tray(&mut self, now: Instant) {
+        let mut old: Vec<ParkedTask> = self
+            .tray
+            .panes()
+            .into_iter()
+            .filter_map(|p| self.tray.remove(p))
+            .collect();
+        for c in self.model.tray() {
+            let mut t = match old.iter().position(|t| t.pane == c.pane()) {
+                Some(i) => old.swap_remove(i),
+                None => ParkedTask::new(c.pane(), c.from_tab(), now, c.task_state()),
+            };
+            t.from_tab = c.from_tab();
+            t.state = c.task_state();
+            t.bell = c.bell();
+            t.activity = c.activity();
+            t.unseen = c.unseen();
+            c.title().clone_into(&mut t.title);
+            // The model holds at most as many tasks as the tray.
+            let _ = self.tray.push(t);
+        }
+    }
+
+    /// Gives the model's card of a newly parked pane the window's facts
+    /// (state, title: background-tasks 4.1, 4.3) and the shown task its
+    /// start time.
+    fn adopt_task(&mut self, task: &ParkedTask, now: Instant) {
+        let id = task.pane;
+        self.model
+            .set_task_state(id, task.state, Some(task.started));
+        self.model.set_task_title(id, &task.title);
+        self.sync_tray(now);
+        if let Some(t) = self.tray.get_mut(id) {
+            t.started = task.started;
+        }
+    }
+
+    /// The user looked at the tray: every card's markers clear.
+    fn mark_tray_seen(&mut self) {
+        let _ = self.apply_intent(&Intent::ToggleTraySeen, Instant::now());
+    }
+
     // -------------------------------------------------------- parking
 
     /// A parked task's title (spec 4.1): the running command line, else
@@ -256,6 +309,15 @@ impl TerminalWindow {
         &mut self,
         host: &mut dyn Host,
     ) -> Result<Option<PaneId>, ActionError> {
+        self.park_with(host, ParkReason::User)
+    }
+
+    /// [`park_focused`](Self::park_focused) for `reason`.
+    fn park_with(
+        &mut self,
+        host: &mut dyn Host,
+        reason: ParkReason,
+    ) -> Result<Option<PaneId>, ActionError> {
         let id = self.focused_pane();
         if self.tray.is_full() {
             self.show_banner(TrayError::Full.to_string(), BannerKind::Warning);
@@ -283,8 +345,10 @@ impl TerminalWindow {
             g.surface.width,
             g.surface.height.saturating_sub(strip + band),
         ];
-        let rect = self.tabs[self.active]
-            .tree
+        let rect = self
+            .model
+            .active_tab()
+            .tree()
             .layout(bounds, &self.layout_params())
             .rect_of(id)
             .unwrap_or(bounds);
@@ -311,20 +375,29 @@ impl TerminalWindow {
             }
         };
         let now = Instant::now();
-        let new = PaneId::next();
-        self.insert_pane(new, pane, &req);
         let tab = self.active_tab();
         let task = self.new_task(id, tab, now);
-        if self.tabs[self.active].tree.replace(id, new).is_err() {
-            if let Some(st) = self.panes.remove(&new) {
-                st.pane.terminate();
+        // The replacement takes the parked pane's leaf (`model`).
+        let park = Intent::Park {
+            pane: wp(id),
+            reason,
+        };
+        let new = match self.apply_intent(&park, now) {
+            Ok(fx) => spawned(&fx),
+            Err(e) => {
+                pane.terminate();
+                self.show_banner(intent_text(&e), BannerKind::Warning);
+                host.request_redraw();
+                return Ok(None);
             }
+        };
+        let Some(new) = new else {
             return Err(ActionError::Unavailable(
                 "the focused pane cannot be parked",
             ));
-        }
-        // Cannot fail: fullness was checked above.
-        let _ = self.tray.push(task);
+        };
+        self.insert_pane(new, pane, &req);
+        self.adopt_task(&task, now);
         self.leave_view(id);
         if self.focused {
             self.send_focus(id, false);
@@ -386,10 +459,11 @@ impl TerminalWindow {
                 self.swap_in(host, parked, place, close);
             }
             RestoreTarget::Split => {
+                // The minimum size is the window's, in pixels (`model`).
                 let bounds = self.content_bounds_for(self.tray.len() - 1);
                 let params = self.layout_params();
                 let at = self.focused_pane();
-                let mut probe = self.tabs[self.active].tree.clone();
+                let mut probe = self.model.active_tab().tree().clone();
                 match probe.split(at, Axis::Horizontal, parked, bounds, &params) {
                     Ok(()) => {}
                     Err(LayoutError::TooSmall) => {
@@ -401,29 +475,33 @@ impl TerminalWindow {
                         return Err(ActionError::Unavailable("the focused pane cannot split"));
                     }
                 }
-                self.tray.remove(parked);
-                self.tabs[self.active].tree = probe;
+                let restore = Intent::RestoreParked {
+                    selector: WireSelector::Pane(wp(parked)),
+                    how: RestoreHow::Split,
+                };
+                if let Err(e) = self.apply_intent(&restore, Instant::now()) {
+                    self.show_banner(intent_text(&e), BannerKind::Warning);
+                    host.request_redraw();
+                    return Ok(());
+                }
                 self.focus_changed(host, at, parked);
             }
             RestoreTarget::Tab => {
-                self.tray.remove(parked);
-                let tab = Tab {
-                    id: TabId::next(),
-                    name: None,
-                    tree: SplitTree::single(parked),
-                    bell: false,
-                    activity: false,
-                    hidden_since: None,
+                let now = Instant::now();
+                let old = self.focused_pane();
+                let old_tab = self.active_tab();
+                // The model places and selects the tab
+                // (`tabs.new_tab_position`).
+                let restore = Intent::RestoreParked {
+                    selector: WireSelector::Pane(wp(parked)),
+                    how: RestoreHow::Tab,
                 };
-                let at = match self.config.tabs.new_tab_position {
-                    hermitty_config::model::NewTabPosition::End => self.tabs.len(),
-                    hermitty_config::model::NewTabPosition::AfterCurrent => self.active + 1,
-                };
-                self.tabs.insert(at, tab);
-                if at <= self.active {
-                    self.active += 1;
+                if let Err(e) = self.apply_intent(&restore, now) {
+                    self.show_banner(intent_text(&e), BannerKind::Warning);
+                    host.request_redraw();
+                    return Ok(());
                 }
-                self.select_tab(host, at);
+                self.tab_shown(host, old, old_tab, now);
             }
         }
         if let Some(st) = self.panes.get_mut(&parked) {
@@ -459,31 +537,46 @@ impl TerminalWindow {
         })
     }
 
-    /// `parked` takes `place`'s leaf in the selected tab; `place` is closed
-    /// (`close`) or parked.
+    /// `parked` takes the place of `place`, the selected tab's focused
+    /// pane; `place` is closed (`close`) or parked.
     fn swap_in(&mut self, host: &mut dyn Host, parked: PaneId, place: PaneId, close: bool) {
-        let tab = self.active_tab();
         let now = Instant::now();
-        let Some(task) = self.tray.remove(parked) else {
-            return;
-        };
-        if self.tabs[self.active].tree.replace(place, parked).is_err() {
-            let _ = self.tray.push(task);
+        if !self.model.is_parked(parked) || place != self.focused_pane() {
             return;
         }
-        self.leave_view(place);
+        // Whether `place` is an idle shell is the window's decision
+        // (`Model::force_idle`).
         if close {
+            self.model.force_idle(place);
+        }
+        let restore = Intent::RestoreParked {
+            selector: WireSelector::Pane(wp(parked)),
+            how: RestoreHow::Replace,
+        };
+        if self.apply_intent_with(&restore, now, close).is_err() {
+            self.model.clear_idle(place);
+            return;
+        }
+        self.swapped(host, parked, place, now);
+    }
+
+    /// After the model put `parked` in `place`'s leaf: `place` was ended
+    /// (it is no longer in the model) or parked in its turn.
+    fn swapped(&mut self, host: &mut dyn Host, parked: PaneId, place: PaneId, now: Instant) {
+        self.leave_view(place);
+        if self.model.is_parked(place) {
+            self.model.clear_idle(place);
+            let tab = self.active_tab();
+            let t = self.new_task(place, tab, now);
+            self.adopt_task(&t, now);
+            if self.focused {
+                self.send_focus(place, false);
+            }
+        } else {
             if let Some(st) = self.panes.remove(&place) {
                 st.pane.terminate();
             }
             self.forget_pane(place);
-        } else {
-            let t = self.new_task(place, tab, now);
-            // Room: one task just left.
-            let _ = self.tray.push(t);
-            if self.focused {
-                self.send_focus(place, false);
-            }
         }
         if self.focused {
             self.send_focus(parked, true);
@@ -503,15 +596,25 @@ impl TerminalWindow {
         host: &mut dyn Host,
         closing: PaneId,
     ) -> bool {
-        let Ok(parked) = self.tray.resolve(TaskSelector::Last) else {
+        if self.tray.resolve(TaskSelector::Last).is_err() {
             return false;
+        }
+        let shown = self.tray.clone();
+        let now = Instant::now();
+        // The model restores its most recently parked task in the place.
+        let close = Intent::ClosePane {
+            pane: wp(closing),
+            confirmed: true,
         };
-        let title = self
-            .tray
+        if self.apply_intent(&close, now).is_err() || self.model.is_parked(closing) {
+            return false;
+        }
+        let parked = self.focused_pane();
+        let title = shown
             .get(parked)
             .map(|t| t.title.clone())
             .unwrap_or_default();
-        self.swap_in(host, parked, closing, true);
+        self.swapped(host, parked, closing, now);
         self.show_banner(
             format!("The last pane closed; restored the parked task \"{title}\""),
             BannerKind::Warning,
@@ -563,7 +666,8 @@ impl TerminalWindow {
 
     /// Ends a parked pane now.
     pub(super) fn dismiss_now(&mut self, host: &mut dyn Host, id: PaneId) {
-        if self.tray.remove(id).is_none() {
+        let dismiss = Intent::DismissParked { pane: wp(id) };
+        if !self.model.is_parked(id) || self.apply_intent(&dismiss, Instant::now()).is_err() {
             return;
         }
         if let Some(st) = self.panes.remove(&id) {
@@ -641,17 +745,27 @@ impl TerminalWindow {
         let rows = usize::from(self.preview_rows());
         let mut redraw = false;
         let mut next: Option<Instant> = None;
+        // Output marks the card (`model`) and makes the preview stale.
+        let mut marked = false;
+        for id in self.tray.panes() {
+            if !self.panes.get(&id).is_some_and(|st| st.pane.take_dirty()) {
+                continue;
+            }
+            if let Some(t) = self.tray.get_mut(id) {
+                t.preview_stale = true;
+            }
+            if self.model.note_activity(id) {
+                marked = true;
+                redraw |= shows;
+            }
+        }
+        if marked {
+            self.sync_tray(now);
+        }
         for task in self.tray.tasks_mut() {
             let Some(st) = self.panes.get(&task.pane) else {
                 continue;
             };
-            if st.pane.take_dirty() {
-                task.preview_stale = true;
-                if !task.activity {
-                    task.activity = true;
-                    redraw |= shows;
-                }
-            }
             if !previews || !task.preview_stale {
                 continue;
             }
@@ -702,18 +816,24 @@ impl TerminalWindow {
         now: Instant,
     ) -> bool {
         let title = self.task_title(id);
-        let Some(task) = self.tray.get_mut(id) else {
+        let Some(running) = self.tray.get(id).map(|t| t.state.is_running()) else {
             return false;
         };
         match kind {
             PromptKind::OutputStart => {
-                task.state = TaskState::Running;
-                task.started = now;
-                task.title = title;
+                self.model.set_task_state(id, TaskState::Running, Some(now));
+                self.model.set_task_title(id, &title);
+                self.sync_tray(now);
+                if let Some(t) = self.tray.get_mut(id) {
+                    t.started = now;
+                }
                 true
             }
-            PromptKind::CommandEnd if task.state.is_running() => {
-                task.state = TaskState::Done { exit: exit_code };
+            PromptKind::CommandEnd if running => {
+                // The model marks a finished task unseen.
+                let done = TaskState::Done { exit: exit_code };
+                self.model.set_task_state(id, done, None);
+                self.sync_tray(now);
                 self.parked_notice(host, id, now);
                 true
             }
@@ -734,20 +854,21 @@ impl TerminalWindow {
             st.exited = Some(status);
             st.exit_banner = Some(super::events::exit_text(status));
         }
+        // The model marks an ended task unseen.
+        self.model.set_task_state(id, ended(status), None);
+        self.sync_tray(now);
         if let Some(task) = self.tray.get_mut(id) {
-            task.state = ended(status);
             task.preview_stale = true;
         }
         self.parked_notice(host, id, now);
     }
 
-    /// A parked task stopped running: unseen card, banner, notification
-    /// (spec 4.3).
+    /// A parked task stopped running (the model marked its card unseen):
+    /// banner, notification (spec 4.3).
     fn parked_notice(&mut self, host: &mut dyn Host, id: PaneId, now: Instant) {
-        let Some(task) = self.tray.get_mut(id) else {
+        let Some(task) = self.tray.get(id) else {
             return;
         };
-        task.unseen = true;
         if !self.config.parking.notify {
             return;
         }
@@ -798,14 +919,18 @@ impl TerminalWindow {
     /// line is known.
     pub(super) fn parked_title_changed(&mut self, id: PaneId) -> bool {
         let title = self.task_title(id);
-        match self.tray.get_mut(id) {
-            Some(t) if t.state.is_running() || t.state == TaskState::Idle => {
-                let changed = t.title != title;
-                t.title = title;
-                changed
-            }
-            _ => false,
+        let shown = self
+            .tray
+            .get(id)
+            .is_some_and(|t| t.state.is_running() || t.state == TaskState::Idle);
+        if !shown {
+            return false;
         }
+        let changed = self.model.set_task_title(id, &title);
+        if changed {
+            self.sync_tray(Instant::now());
+        }
+        changed
     }
 
     // ---------------------------------------------------------- Ctrl+Z
@@ -845,7 +970,7 @@ impl TerminalWindow {
                 host.request_redraw();
                 false
             }
-            CtrlZ::Park => match self.park_focused(host) {
+            CtrlZ::Park => match self.park_with(host, ParkReason::CtrlZ) {
                 Ok(Some(new)) => {
                     self.tray_ui.ctrl_z = Some((now, id, new));
                     true
@@ -854,10 +979,26 @@ impl TerminalWindow {
             },
             CtrlZ::Undo => {
                 if let Some((_, parked, repl)) = self.tray_ui.ctrl_z.take() {
-                    self.swap_in(host, parked, repl, true);
+                    self.undo_park(host, parked, repl, now);
                 }
                 false
             }
+        }
+    }
+
+    /// The second Ctrl+Z (spec 8): the parked pane comes back and its
+    /// replacement closes, with the daemon's `UndoPark`. The model's undo
+    /// slot does not survive the temporary document round trip
+    /// (`model`); then the same swap is made as a restore that closes the
+    /// replacement.
+    fn undo_park(&mut self, host: &mut dyn Host, parked: PaneId, repl: PaneId, now: Instant) {
+        if self
+            .apply_intent(&Intent::UndoPark { pane: wp(parked) }, now)
+            .is_ok()
+        {
+            self.swapped(host, parked, repl, now);
+        } else {
+            self.swap_in(host, parked, repl, true);
         }
     }
 
@@ -900,7 +1041,7 @@ impl TerminalWindow {
             }
             MouseInputKind::Press(MouseButton::Middle) => {
                 if let TrayHit::Card(id) | TrayHit::Close(id) = hit {
-                    self.tray.mark_seen();
+                    self.mark_tray_seen();
                     let _ = self.dismiss_parked(host, TaskSelector::Id(id.0));
                 }
             }
@@ -923,7 +1064,7 @@ impl TerminalWindow {
     }
 
     fn tray_click(&mut self, host: &mut dyn Host, hit: TrayHit) {
-        self.tray.mark_seen();
+        self.mark_tray_seen();
         let r = match hit {
             TrayHit::Toggle => {
                 self.toggle_tray(host);
@@ -1175,10 +1316,12 @@ impl TerminalWindow {
     /// expands and the task counts as seen; the layout does not change
     /// (spec 4.3).
     pub(super) fn parked_activated(&mut self, host: &mut dyn Host, id: PaneId) -> bool {
-        let Some(t) = self.tray.get_mut(id) else {
+        if !self.model.is_parked(id) {
             return false;
-        };
-        t.unseen = false;
+        }
+        if self.model.mark_card_seen(id) {
+            self.sync_tray(Instant::now());
+        }
         self.tray.expanded = true;
         host.request_redraw();
         true
