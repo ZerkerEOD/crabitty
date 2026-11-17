@@ -300,15 +300,15 @@ impl TerminalWindow {
     fn publish_panes(&mut self) {
         let focused = self.focused_pane();
         let mut snaps = Vec::with_capacity(self.panes.len());
-        for tab in &self.tabs {
-            for id in tab.tree.panes() {
+        for tab in self.model.tabs() {
+            for id in tab.tree().panes() {
                 let Some(st) = self.panes.get(&id) else {
                     continue;
                 };
                 let size = st.pane.lock().size();
                 snaps.push(PaneSnapshot {
                     pane: id,
-                    tab: tab.id,
+                    tab: tab.id(),
                     window: self.id,
                     title: if st.title.is_empty() {
                         st.program.clone()
@@ -551,7 +551,7 @@ impl TerminalWindow {
         let Some(i) = self.tab_index_of_pane(pane) else {
             return false;
         };
-        let tab = self.tabs[i].id;
+        let tab = self.model.tabs()[i].id();
         let title_tab = self.tab_title(tab).unwrap_or_default();
         let visibility = Visibility {
             window_focused: self.focused,
@@ -632,7 +632,7 @@ impl TerminalWindow {
                 let (profile, config) = self
                     .profile_config(profile.as_deref())
                     .map_err(|e| e.to_string())?;
-                let before = self.tabs.len();
+                let before = self.model.len();
                 let req = crate::instance::PaneRequest {
                     profile,
                     config,
@@ -641,7 +641,7 @@ impl TerminalWindow {
                     size: self.new_tab_size(),
                 };
                 let tab = self.open_tab(host, req).map_err(|e| e.to_string())?;
-                if self.tabs.len() == before {
+                if self.model.len() == before {
                     return Err("the pane could not open".into());
                 }
                 self.tab_panes(tab)

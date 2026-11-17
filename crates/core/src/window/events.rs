@@ -148,10 +148,17 @@ impl TerminalWindow {
     fn track_activity(&mut self, now: Instant) -> bool {
         let mut changed = false;
         let strip = self.strip_height_now() > 0;
-        for (i, tab) in self.tabs.iter_mut().enumerate() {
-            if i == self.active {
-                if let Some(z) = tab.tree.zoomed() {
-                    for p in tab.tree.panes() {
+        let active = self.model.active();
+        let tabs: Vec<_> = self
+            .model
+            .tabs()
+            .iter()
+            .map(|t| (t.id(), t.tree().panes(), t.tree().zoomed()))
+            .collect();
+        for (i, (tab, panes, zoomed)) in tabs.into_iter().enumerate() {
+            if i == active {
+                if let Some(z) = zoomed {
+                    for p in panes {
                         if p != z
                             && let Some(st) = self.panes.get(&p)
                         {
@@ -161,13 +168,14 @@ impl TerminalWindow {
                 }
                 continue;
             }
-            let past_grace = tab
-                .hidden_since
+            // The grace is the window's own (`model`).
+            let past_grace = self
+                .model
+                .hidden_since(tab)
                 .is_none_or(|h| now.saturating_duration_since(h) >= ACTIVITY_GRACE);
-            for p in tab.tree.panes() {
+            for p in panes {
                 let dirty = self.panes.get(&p).is_some_and(|s| s.pane.take_dirty());
-                if dirty && past_grace && !tab.activity {
-                    tab.activity = true;
+                if dirty && past_grace && self.model.note_activity(p) {
                     changed = true;
                 }
             }
@@ -179,12 +187,12 @@ impl TerminalWindow {
     fn pane_event(&mut self, host: &mut dyn Host, id: PaneId, ev: PaneEvent, now: Instant) -> bool {
         match ev {
             PaneEvent::Engine(e) => self.engine_event(host, id, e, now),
-            PaneEvent::Exited(status) if self.tray.contains(id) => {
+            PaneEvent::Exited(status) if self.model.is_parked(id) => {
                 // Held while parked (background-tasks spec 4.3).
                 self.parked_exited(host, id, status, now);
                 true
             }
-            PaneEvent::Failed(msg) if self.tray.contains(id) => {
+            PaneEvent::Failed(msg) if self.model.is_parked(id) => {
                 if let Some(st) = self.panes.get_mut(&id) {
                     st.exit_banner = Some(strip_controls(&msg));
                 }
@@ -226,8 +234,8 @@ impl TerminalWindow {
     }
 
     pub(super) fn is_visible(&self, id: PaneId) -> bool {
-        let tab = &self.tabs[self.active];
-        tab.tree.contains(id) && tab.tree.zoomed().is_none_or(|z| z == id)
+        let tree = self.model.active_tab().tree();
+        tree.contains(id) && tree.zoomed().is_none_or(|z| z == id)
     }
 
     fn engine_event(&mut self, host: &mut dyn Host, id: PaneId, e: Event, now: Instant) -> bool {
@@ -241,19 +249,16 @@ impl TerminalWindow {
                 host.bell();
                 self.plugin_core_event(crate::plugins::CoreEvent::Bell(id));
                 let mut changed = false;
-                if let Some(t) = self.tray.get_mut(id)
-                    && !t.bell
-                {
-                    t.bell = true;
-                    changed = true;
-                }
-                // The tab's marker, until the tab is selected (spec 3.7).
-                if let Some(i) = self.tab_index_of_pane(id)
-                    && i != self.active
-                    && !self.tabs[i].bell
-                {
-                    self.tabs[i].bell = true;
-                    changed = strip;
+                // The card's marker, or the tab's until the tab is selected
+                // (spec 3.7; `model`).
+                let parked = self.model.is_parked(id);
+                if self.model.note_bell(id) {
+                    if parked {
+                        self.sync_tray(now);
+                        changed = true;
+                    } else {
+                        changed = strip;
+                    }
                 }
                 if self.config.notifications.bell {
                     changed |= self.notify_trigger(host, id, Trigger::Bell, now);
@@ -264,7 +269,7 @@ impl TerminalWindow {
                 let title = strip_controls(st.pane.lock().title());
                 if title != st.title {
                     st.title = title;
-                    if self.tray.contains(id) {
+                    if self.model.is_parked(id) {
                         return self.parked_title_changed(id);
                     }
                     self.update_title(host);
@@ -348,7 +353,7 @@ impl TerminalWindow {
             } => {
                 let trigger = st.clock.mark(kind, exit_code, now);
                 self.prompt_mark(id, kind, row, exit_code, now);
-                if self.tray.contains(id) {
+                if self.model.is_parked(id) {
                     // The parked task's own notice covers a long command
                     // (background-tasks spec 4.3).
                     return self.parked_prompt_mark(host, id, kind, exit_code, now);
@@ -367,8 +372,7 @@ impl TerminalWindow {
                     ProgressState::Indeterminate => Some(TabProgress::Indeterminate),
                 };
                 let before = self.progress;
-                let tab = &self.tabs[self.active];
-                let now_p = self.tab_progress(tab);
+                let now_p = self.tab_progress(self.model.active_tab().tree());
                 if now_p != before {
                     self.progress = now_p;
                     host.set_progress(now_p);
@@ -406,7 +410,7 @@ impl TerminalWindow {
     ) {
         let tab = self
             .tab_index_of_pane(id)
-            .map(|i| self.tabs[i].id)
+            .map(|i| self.model.tabs()[i].id())
             .or_else(|| self.tray.get(id).map(|t| t.from_tab));
         let Some(tab) = tab else {
             return;

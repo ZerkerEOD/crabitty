@@ -117,12 +117,13 @@ impl TerminalWindow {
 
     /// One `goto_tab:N` entry per tab, for the tabs mode.
     fn tab_entries(&self) -> Vec<Entry> {
-        self.tabs
+        self.model
+            .tabs()
             .iter()
             .enumerate()
             .filter_map(|(i, t)| {
                 let action = ActionRef::parse(&format!("goto_tab:{}", i + 1)).ok()?;
-                let title = self.tab_title(t.id).unwrap_or_default();
+                let title = self.tab_title(t.id()).unwrap_or_default();
                 Some(Entry::new(
                     action,
                     format!("{}: {title}", i + 1),

@@ -22,6 +22,9 @@
 mod actions;
 mod events;
 mod input;
+mod model;
+#[cfg(test)]
+mod model_tests;
 mod overlays;
 mod park;
 mod plugin_glue;
@@ -308,19 +311,6 @@ impl PaneState {
     }
 }
 
-/// A tab: a split tree and its markers.
-#[derive(Clone, Debug)]
-struct Tab {
-    id: TabId,
-    /// The user's name for it (`rename_tab`).
-    name: Option<String>,
-    tree: SplitTree,
-    bell: bool,
-    activity: bool,
-    /// When it was last hidden (activity grace).
-    hidden_since: Option<Instant>,
-}
-
 /// What a close confirmation is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CloseTarget {
@@ -390,8 +380,9 @@ struct LinkState {
 ///   native window.
 pub struct TerminalWindow {
     id: WindowId,
-    tabs: Vec<Tab>,
-    active: usize,
+    /// Tabs, split trees, focus, zoom, markers and parked panes: the
+    /// layout model shared with session windows (`model`).
+    model: model::Model,
     panes: HashMap<PaneId, PaneState>,
     renderer: Renderer,
     config: Config,
@@ -448,8 +439,10 @@ pub struct TerminalWindow {
     /// The plugin host as this window sees it (`plugins`).
     plugin: plugins::WindowPlugins,
     plugin_ui: plugin_glue::PluginUiState,
-    /// Parked panes (`docs/specs/background-tasks.md`): part of the
-    /// window's layout model, next to `tabs`.
+    /// The parked panes as the window shows them
+    /// (`docs/specs/background-tasks.md`): order, state and markers follow
+    /// the model's tray (`park::sync_tray`); previews, times and the
+    /// expanded flag are the window's own.
     tray: crate::park::Tray,
     /// Pointer and timer state of the tray band.
     tray_ui: park::TrayUi,
@@ -459,7 +452,7 @@ impl std::fmt::Debug for TerminalWindow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TerminalWindow")
             .field("id", &self.id)
-            .field("tabs", &self.tabs.len())
+            .field("tabs", &self.model.len())
             .field("panes", &self.panes.len())
             .field("geometry", &self.renderer.geometry())
             .finish_non_exhaustive()
@@ -478,15 +471,8 @@ impl TerminalWindow {
         let id = PaneId::next();
         let mut panes = HashMap::new();
         panes.insert(id, PaneState::new(pane));
-        let tab = Tab {
-            id: TabId::next(),
-            name: None,
-            tree: SplitTree::single(id),
-            bell: false,
-            activity: false,
-            hidden_since: None,
-        };
-        let mut w = Self::assemble(config, vec![tab], panes, renderer);
+        let model = model::Model::new(id, TabId::next());
+        let mut w = Self::assemble(config, model, panes, renderer);
         w.adopt_first_pane(id);
         w
     }
@@ -509,6 +495,7 @@ impl TerminalWindow {
             st.profile_title = title;
             st.wsl = crate::profile::is_wsl(launch.profile.as_deref(), &config);
         }
+        self.model.set_profile(id, launch.profile.clone());
         self.report_launch(&launch);
     }
 
@@ -548,10 +535,14 @@ impl TerminalWindow {
 
     fn assemble(
         config: Config,
-        tabs: Vec<Tab>,
+        mut model: model::Model,
         panes: HashMap<PaneId, PaneState>,
         mut renderer: Renderer,
     ) -> Self {
+        model.set_rules(
+            config.tabs.new_tab_position == hermitty_config::model::NewTabPosition::AfterCurrent,
+            true,
+        );
         let mut registry = ActionRegistry::new();
         registry.set_dynamic(services::profile_entries(&config, &[]));
         // No plugin host yet: bindings to plugin actions are inert until
@@ -561,8 +552,7 @@ impl TerminalWindow {
         renderer.set_highlight_colors(apply::highlight_colors(&config));
         let mut w = Self {
             id: WindowId::next(),
-            tabs,
-            active: 0,
+            model,
             panes,
             renderer,
             keymap,
@@ -856,32 +846,43 @@ impl TerminalWindow {
 
     /// Tabs in strip order.
     pub fn tabs(&self) -> Vec<TabId> {
-        self.tabs.iter().map(|t| t.id).collect()
+        self.model.tabs().iter().map(|t| t.id()).collect()
     }
 
     /// The selected tab.
     pub fn active_tab(&self) -> TabId {
-        self.tabs[self.active].id
+        self.model.active_tab().id()
     }
 
     /// The panes of `tab` in tree order.
     pub fn tab_panes(&self, tab: TabId) -> Vec<PaneId> {
-        self.tab(tab).map(|t| t.tree.panes()).unwrap_or_default()
+        self.tab(tab).map(|t| t.tree().panes()).unwrap_or_default()
     }
 
     /// The split tree of `tab`.
     pub fn tab_tree(&self, tab: TabId) -> Option<&SplitTree> {
-        self.tab(tab).map(|t| &t.tree)
+        self.tab(tab).map(|t| t.tree())
+    }
+
+    /// The window's layout model: tabs, split trees, focus, zoom, markers
+    /// and the parked panes, as a session window's layout is
+    /// (`docs/specs/remote-sessions.md` 5.1).
+    pub fn session_layout(&self) -> &crate::session_layout::SessionLayout {
+        self.model.layout()
     }
 
     /// The focused pane of the selected tab (keyboard input goes there).
     pub fn focused_pane(&self) -> PaneId {
-        self.tabs[self.active].tree.focused()
+        self.model.focused()
     }
 
-    /// Every pane of the window.
+    /// Every pane of the window's tabs (parked panes are not included).
     pub fn pane_ids(&self) -> Vec<PaneId> {
-        self.tabs.iter().flat_map(|t| t.tree.panes()).collect()
+        self.model
+            .tabs()
+            .iter()
+            .flat_map(|t| t.tree().panes())
+            .collect()
     }
 
     /// A pane by id.
@@ -915,12 +916,12 @@ impl TerminalWindow {
     /// file name, else `Tab N` (its position; a spawner that did not name
     /// its program). Never empty for a tab of this window.
     pub fn tab_title(&self, tab: TabId) -> Option<String> {
-        let index = self.tabs.iter().position(|t| t.id == tab)?;
-        let t = &self.tabs[index];
-        if let Some(n) = t.name.as_ref().filter(|n| !n.trim().is_empty()) {
-            return Some(n.clone());
+        let index = self.model.index_of(tab)?;
+        let t = &self.model.tabs()[index];
+        if let Some(n) = t.name().filter(|n| !n.trim().is_empty()) {
+            return Some(n.to_owned());
         }
-        let st = self.panes.get(&t.tree.focused());
+        let st = self.panes.get(&t.tree().focused());
         let title = st.map(|st| st.title.trim()).filter(|s| !s.is_empty());
         let profile = st
             .and_then(|st| st.profile_title.as_deref())
@@ -942,9 +943,9 @@ impl TerminalWindow {
                 .contains_key(&id)
                 .then(|| self.renderer.geometry());
         }
-        let tab = self.tabs.iter().find(|t| t.tree.contains(id))?;
+        let tab = self.model.tabs().iter().find(|t| t.tree().contains(id))?;
         let rect = tab
-            .tree
+            .tree()
             .layout(self.content_bounds(), &self.layout_params())
             .rect_of(id)?;
         Some(self.geometry_in(rect))
@@ -953,8 +954,9 @@ impl TerminalWindow {
     /// The selected tab's layout (pane and divider rectangles, surface
     /// coordinates).
     pub fn layout(&self) -> Layout {
-        self.tabs[self.active]
-            .tree
+        self.model
+            .active_tab()
+            .tree()
             .layout(self.content_bounds(), &self.layout_params())
     }
 
@@ -964,20 +966,21 @@ impl TerminalWindow {
     pub fn chrome_model(&self) -> ChromeModel {
         ChromeModel {
             tabs: self
-                .tabs
+                .model
+                .tabs()
                 .iter()
                 .map(|t| TabChrome {
-                    id: t.id,
-                    title: self.tab_title(t.id).unwrap_or_default(),
-                    bell: t.bell,
-                    activity: t.activity,
-                    progress: self.tab_progress(t),
-                    panes: u16::try_from(t.tree.pane_count()).unwrap_or(u16::MAX),
-                    zoomed: t.tree.zoomed().is_some(),
+                    id: t.id(),
+                    title: self.tab_title(t.id()).unwrap_or_default(),
+                    bell: t.bell(),
+                    activity: t.activity(),
+                    progress: self.tab_progress(t.tree()),
+                    panes: u16::try_from(t.tree().pane_count()).unwrap_or(u16::MAX),
+                    zoomed: t.tree().zoomed().is_some(),
                 })
                 .collect(),
-            active: self.active,
-            visible: self.strip_visible(self.tabs.len()),
+            active: self.model.active(),
+            visible: self.strip_visible(self.model.len()),
             caption: self.caption,
             maximized: self.maximized,
             focused: self.focused,
@@ -1061,11 +1064,13 @@ impl TerminalWindow {
         }
     }
 
-    fn tab_progress(&self, t: &Tab) -> Option<TabProgress> {
-        let focused = self.panes.get(&t.tree.focused()).and_then(|s| s.progress);
+    /// A tab's progress: its focused pane's, else any of its panes'
+    /// (the window reads it from its panes; the model's tab progress is
+    /// the daemon's).
+    fn tab_progress(&self, tree: &SplitTree) -> Option<TabProgress> {
+        let focused = self.panes.get(&tree.focused()).and_then(|s| s.progress);
         focused.or_else(|| {
-            t.tree
-                .panes()
+            tree.panes()
                 .iter()
                 .find_map(|p| self.panes.get(p).and_then(|s| s.progress))
         })
@@ -1097,14 +1102,14 @@ impl TerminalWindow {
     }
 
     fn strip_height_now(&self) -> u32 {
-        self.strip_height_for(self.tabs.len())
+        self.strip_height_for(self.model.len())
     }
 
     /// One tab of one pane, no strip and no tray band: the Phase 2 single
     /// view.
     fn single_view(&self) -> bool {
-        self.tabs.len() == 1
-            && self.tabs[0].tree.is_single()
+        self.model.len() == 1
+            && self.model.tabs()[0].tree().is_single()
             && self.strip_height_now() == 0
             && self.tray_height_now() == 0
     }
@@ -1118,7 +1123,7 @@ impl TerminalWindow {
             host.chrome_changed();
         }
         self.update_title(host);
-        let progress = self.tab_progress(&self.tabs[self.active]);
+        let progress = self.tab_progress(self.model.active_tab().tree());
         if progress != self.progress {
             self.progress = progress;
             host.set_progress(progress);
@@ -1140,12 +1145,12 @@ impl TerminalWindow {
         &self.panes[&id]
     }
 
-    fn tab(&self, id: TabId) -> Option<&Tab> {
-        self.tabs.iter().find(|t| t.id == id)
+    fn tab(&self, id: TabId) -> Option<&crate::session_layout::LayoutTab> {
+        self.model.tab(id)
     }
 
     fn tab_index_of_pane(&self, id: PaneId) -> Option<usize> {
-        self.tabs.iter().position(|t| t.tree.contains(id))
+        self.model.index_of_pane(id)
     }
 
     /// The area below the strip and above the tray band, physical pixels.
@@ -1244,6 +1249,38 @@ impl TerminalWindow {
             t.take_replies(&mut replies);
         }
         st.pane.write(replies);
+    }
+
+    // -------------------------------------------------------------- model
+
+    /// Applies a layout intent to the model (`model`), as the session
+    /// daemon would, with the configuration's tab position rule; the tray
+    /// as shown follows. The caller carries out the effects.
+    fn apply_intent(
+        &mut self,
+        i: &hermitty_session_proto::intent::Intent,
+        now: Instant,
+    ) -> Result<Vec<crate::session_layout::Effect>, crate::session_layout::IntentError> {
+        self.apply_intent_with(i, now, true)
+    }
+
+    /// [`apply_intent`](Self::apply_intent) with the restore rule decided
+    /// by the window (`restore_close`: restoring in place closes an idle
+    /// shell).
+    fn apply_intent_with(
+        &mut self,
+        i: &hermitty_session_proto::intent::Intent,
+        now: Instant,
+        restore_close: bool,
+    ) -> Result<Vec<crate::session_layout::Effect>, crate::session_layout::IntentError> {
+        let after_current = self.config.tabs.new_tab_position
+            == hermitty_config::model::NewTabPosition::AfterCurrent;
+        self.model.set_rules(after_current, restore_close);
+        let r = self.model.apply(i, &self.panes, now);
+        if r.is_ok() {
+            self.sync_tray(now);
+        }
+        r
     }
 
     // ------------------------------------------------------------- banner
