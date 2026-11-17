@@ -1,25 +1,42 @@
 //! A QR code encoder (`docs/specs/supporter-services.md` 7.8): byte mode,
 //! error-correction level M, versions 1 to 25, the smallest version that
 //! holds the input, the mask chosen by the standard's penalty rules.
-//! Written from the public descriptions of ISO/IEC 18004.
+//! Written from the public descriptions of ISO/IEC 18004 (its tables of
+//! capacities, error-correction blocks and alignment pattern positions,
+//! the format and version information BCH codes, the placement rules and
+//! the mask penalty rules).
 //!
-//! # Ownership (spec 27)
-//! WP-0 wrote [`QrMatrix`] and [`render_half_blocks`]; [`encode`] is a
-//! stub answering [`QrError::NotBuilt`] until WP-QR implements it (the
-//! tables live in `tables`, the placement in `matrix`, the mask choice in
-//! `mask`).
+//! # Layout
+//! `tables` holds the level M tables, `rs` the Reed-Solomon codewords,
+//! `matrix` the function patterns, format and version information and the
+//! codeword placement, `mask` the masks and the penalty rules, `encode`
+//! the segment, blocks and mask choice. [`read`] is a reader for this
+//! crate's own symbols (self-checks, tests, screenshot tests); [`fuzz`]
+//! holds the fuzz target's body.
+//!
+//! # Verification
+//! `tests/golden.rs` compares twelve symbols with matrices recorded from
+//! the system's `qrencode` (`tests/golden/COMMANDS.txt` has the command
+//! lines and the `zbarimg` decode of this crate's output).
 //!
 //! Pure Rust without cryptography: the GUI may link this crate (spec 3.5).
 
 #![forbid(unsafe_code)]
 
 mod encode;
+pub mod fuzz;
 mod mask;
 mod matrix;
+pub mod read;
+mod rs;
 mod tables;
 
 /// The largest version this encoder produces.
 pub const MAX_VERSION: u8 = 25;
+
+/// The most bytes [`encode`] accepts: the byte-mode capacity of version 25
+/// at level M.
+pub const MAX_BYTES: usize = 997;
 
 /// A square matrix of modules, `true` dark.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,17 +73,15 @@ impl QrMatrix {
 /// Why encoding failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QrError {
-    /// The input does not fit version 25 at level M.
+    /// The input does not fit version 25 at level M (more than
+    /// [`MAX_BYTES`] bytes).
     TooLong,
-    /// Not built yet (the WP-0 skeleton; WP-QR).
-    NotBuilt,
 }
 
 impl std::fmt::Display for QrError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::TooLong => f.write_str("too long for a version 25 QR code at level M"),
-            Self::NotBuilt => f.write_str("the QR encoder is not built yet"),
         }
     }
 }
@@ -74,9 +89,23 @@ impl std::fmt::Display for QrError {
 impl std::error::Error for QrError {}
 
 /// Encodes `data` in byte mode at level M, in the smallest version of 1 to
-/// 25 that holds it (7.8). Stub (WP-QR).
+/// 25 that holds it, with the mask of the lowest penalty (the lower mask
+/// number on a tie) (7.8).
+///
+/// # Errors
+/// [`QrError::TooLong`] above [`MAX_BYTES`] bytes.
 pub fn encode(data: &[u8]) -> Result<QrMatrix, QrError> {
     encode::encode(data)
+}
+
+/// As [`encode`] with the mask pattern `mask` (0 to 7; higher bits are
+/// ignored) instead of the chosen one. For tests and tools that need
+/// every mask; product code calls [`encode`].
+///
+/// # Errors
+/// [`QrError::TooLong`] above [`MAX_BYTES`] bytes.
+pub fn encode_with_mask(data: &[u8], mask: u8) -> Result<QrMatrix, QrError> {
+    encode::encode_with_mask(data, mask)
 }
 
 /// The terminal form (7.8): two modules per character cell with upper and
@@ -127,7 +156,12 @@ mod tests {
     }
 
     #[test]
-    fn the_stub_says_so() {
-        assert_eq!(encode(b"x"), Err(QrError::NotBuilt));
+    fn too_long_above_the_capacity() {
+        assert!(encode(&[b'a'; MAX_BYTES]).is_ok());
+        assert_eq!(encode(&[b'a'; MAX_BYTES + 1]), Err(QrError::TooLong));
+        assert_eq!(
+            QrError::TooLong.to_string(),
+            "too long for a version 25 QR code at level M"
+        );
     }
 }
