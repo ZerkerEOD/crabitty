@@ -4,7 +4,7 @@
 //!
 //! - [`engine`]: one tmux session as a pure state machine (tmux bytes in,
 //!   command lines and events out). Shared with the GUI's link in
-//!   `hermitty-session-client` (`src/tmux.rs` includes this file), so both
+//!   `crates/session-client` (`src/tmux.rs` includes this file), so both
 //!   placements of spec 11.1 map tmux the same way.
 //! - [`facts`]: the twelve behaviours of tmux this relies on that were
 //!   never checked against a real tmux (spec 11.2), each in one named place

@@ -22,9 +22,9 @@
 //! the strict control-mode parser and the engine's checks; text reaches
 //! the window only as engine cells and sanitised names.
 //!
-//! TEMPORARY SHIM: this crate does not depend on `hermitty-tmux-cc` yet
-//! (its `Cargo.toml` is not WP-TMUXI's). Until the integration owner adds
-//! `hermitty-tmux-cc = { version = "0.0.0", path = "../tmux-cc" }`, the
+//! TEMPORARY SHIM: this crate does not depend on the control-mode crate
+//! (`crates/tmux-cc`) yet (its `Cargo.toml` is not WP-TMUXI's). Until the
+//! integration owner adds that path dependency, the
 //! control-mode modules are compiled in from their sources below (`cc`):
 //! `parser.rs` and `layout.rs` unchanged, `commands.rs` and `model.rs` as
 //! copies in `crates/sessiond/src/tmux/cc_shim/` that differ only by
@@ -54,7 +54,7 @@ use hermitty_vt_core::{Config, Size, Terminal};
 
 // ---------------------------------------------------------------- TEMPORARY SHIM
 // The control-mode crate's modules, compiled from their sources until
-// this crate depends on `hermitty-tmux-cc` (see the module comment). They
+// this crate depends on `crates/tmux-cc` (see the module comment). They
 // sit side by side here because the two copies refer to each other as
 // `super::parser` and `super::layout`.
 #[doc(hidden)]

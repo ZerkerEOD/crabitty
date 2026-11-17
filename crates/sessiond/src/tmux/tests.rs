@@ -693,8 +693,8 @@ fn query_output_from_a_pane_produces_no_input() {
 
 #[test]
 fn the_session_client_shim_copies_equal_the_control_mode_crate() {
-    // TEMPORARY: `hermitty-session-client` compiles these two modules from
-    // copies until it depends on `hermitty-tmux-cc` (see its `tmux.rs`).
+    // TEMPORARY: `crates/session-client` compiles these two modules from
+    // copies until it depends on `crates/tmux-cc` (see its `tmux.rs`).
     let pairs = [
         (
             include_str!("../../../tmux-cc/src/commands.rs"),
