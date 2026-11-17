@@ -530,6 +530,18 @@ impl std::fmt::Debug for MemoryKeyStore {
     }
 }
 
+impl MemoryKeyStore {
+    /// Whether any stored value contains `needle` (tests: a secret that
+    /// must be stored nowhere).
+    #[must_use]
+    pub fn any_value_contains(&self, needle: &[u8]) -> bool {
+        let g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        !needle.is_empty()
+            && g.iter()
+                .any(|(_, v)| v.windows(needle.len()).any(|w| w == needle))
+    }
+}
+
 impl KeyStore for MemoryKeyStore {
     fn get(&self, service: &str, name: &str) -> Result<Option<Vec<u8>>, CryptoError> {
         let g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
