@@ -40,6 +40,13 @@ hermitty-plugin-host = { version = "0.0.0", path = "../plugin-host", default-fea
 hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
 hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
 wasmtime = { version = "=48.0.8", default-features = false, features = ["runtime", "component-model", "std", "cranelift"] }
+# The end-to-end tests (`tests/end_to_end.rs`): `ls --json` against its
+# schema, signals to the daemon.
+regex = "1.13.1"
+serde_json = { workspace = true }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true, features = ["std", "process"] }
 
 [lints]
 workspace = true

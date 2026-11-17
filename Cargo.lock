@@ -1949,7 +1949,9 @@ dependencies = [
  "hermitty-sessiond",
  "hermitty-tui",
  "hermitty-vt-core",
+ "regex",
  "rustix",
+ "serde_json",
  "wasmtime 48.0.8",
 ]
 
