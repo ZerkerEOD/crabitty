@@ -153,6 +153,23 @@ impl GrantSet {
         }
     }
 
+    /// Whether a granted capability (or one allowed at first use) admits
+    /// `pred` (scoped capabilities of API 1.1: `events.read:<patterns>`,
+    /// `net.connect:<targets>`).
+    pub fn holds(&self, pred: impl Fn(&Capability) -> bool) -> bool {
+        self.find(pred)
+    }
+
+    /// `events.read`: a granted pattern covers `pattern`.
+    pub fn admits_events(&self, pattern: &str) -> bool {
+        self.find(|c| c.admits_events(pattern))
+    }
+
+    /// `net.connect`: a grant names exactly `host:port`.
+    pub fn admits_connect(&self, host: &str, port: u16) -> bool {
+        self.find(|c| c.admits_connect(host, port))
+    }
+
     /// Every granted `net:` pattern.
     pub fn net_patterns(&self) -> Vec<String> {
         let mut out = Vec::new();

@@ -258,7 +258,14 @@ impl Runtime {
     /// Creates the engine. Refuses before the first frame (spec 4.1) and
     /// records the `plugin_runtime_ready` trace mark.
     pub fn new() -> Result<Self, RuntimeError> {
-        if !hermitty_core::trace::first_frame_presented() {
+        Self::for_mode(crate::bridge::HostMode::Gui)
+    }
+
+    /// Creates the engine for a host of `mode`: the GUI's waits for the
+    /// first frame; the session daemon's has no such gate (remote-sessions
+    /// spec 16.1) and is created at its first component activation.
+    pub fn for_mode(mode: crate::bridge::HostMode) -> Result<Self, RuntimeError> {
+        if mode == crate::bridge::HostMode::Gui && !hermitty_core::trace::first_frame_presented() {
             return Err(RuntimeError::BeforeFirstFrame);
         }
         let engine = wasmtime::Engine::new(&engine_config())

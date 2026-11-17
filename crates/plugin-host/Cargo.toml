@@ -8,6 +8,12 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# GIO's D-Bus client for the Secret Service in the default secret store
+# (the GUI). Off in the session daemon's graph (`just session-guards`).
+default = ["gio"]
+gio = ["hermitty-keychain/gio"]
+
 [dependencies]
 hermitty-brand = { version = "0.0.0", path = "../brand" }
 hermitty-config = { version = "0.0.0", path = "../config" }
@@ -16,8 +22,11 @@ hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
 hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
 hermitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
 # The OS keychain behind `secrets` (spec 6.8): Secret Service through GIO
-# on Linux, Credential Manager on Windows; connected at the first call.
-hermitty-keychain = { version = "0.0.0", path = "../keychain" }
+# on Linux (feature `gio`, forwarded below), Credential Manager on Windows;
+# connected at the first call. The session daemon builds the host without
+# `gio` and hands it a secret store of the headless order (remote-sessions
+# spec 3.2, 16.1, 18.3).
+hermitty-keychain = { version = "0.0.0", path = "../keychain", default-features = false }
 # The WASI shim's `wasi:random` (spec 6.2): the operating system's random
 # source. MIT OR Apache-2.0; this version is already in the lock file.
 getrandom = "0.2.17"
@@ -27,6 +36,8 @@ semver = "1.0.28"
 sha2 = "0.11.1"
 # Reads `grants.toml` (spec 7.2) with the package crate's types.
 toml.workspace = true
+# `events2.emit` data must be a JSON object (remote-sessions spec 16.2).
+serde_json.workspace = true
 # The component runtime: LTS line (ADR 0102), runtime only. No compiler
 # (`cranelift`, `winch`), no `async` (no fibers, no C build step for
 # Windows), no `profiling` (keeps ittapi out, ADR 0108), no wasmtime-wasi
