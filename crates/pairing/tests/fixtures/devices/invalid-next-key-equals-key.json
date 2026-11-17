@@ -1,7 +1,7 @@
 {
   "daemon_rotation": {
     "announced_ms": 1763300000000,
-    "next_key_id": "c9ba0c08501a9909885f206de5b83128"
+    "next_key_id": "507f81ac4d29a681373378f124f95c2f"
   },
   "denied_tickets": [
     {
@@ -16,8 +16,8 @@
       "epoch_started_ms": 1763300000000,
       "expires_ms": null,
       "install_id": "a2a9b0b7bec5ccd3dae1e8eff6fd040b",
-      "key": "BJqnZ_wsoDgjohZb7G1Au4Yaf1pK-vAaYmizAjoRpPeLtFXORgrfSs4QOD-0IWNsPmIQwxeUQLorY-7EpBZcwyA",
-      "key_id": "3d44edb8de7fee18677bc6baeaf5c135",
+      "key": "BCSF5hl9O8ZDoGqPL_vZc0zHXtNDOoL_BJg5_pUjh2uFf5EZ4GYzeoRX-SS0C1wIzXgfqWDYXkGpX-G-qh7OvFs",
+      "key_id": "9ed6fd4b8dbc99de446e8fbc4243a3bc",
       "last_seen_ms": null,
       "name": "laptop",
       "next_key": null,
@@ -27,16 +27,16 @@
       "role": "read-write"
     },
     {
-      "added_by": "3d44edb8de7fee18677bc6baeaf5c135",
+      "added_by": "9ed6fd4b8dbc99de446e8fbc4243a3bc",
       "added_ms": 1763300000000,
       "epoch_started_ms": 1763300000000,
       "expires_ms": 1763400000000,
       "install_id": "a2a9b0b7bec5ccd3dae1e8eff6fd040b",
-      "key": "BBvmuaLBpa74CZj_JaWhnr6pL_sYhqR0Ci0pUGil4TJGoi_RFDVKrfRiJBhwz8mAsGeZoeA50O9bkizCb3fR3xw",
-      "key_id": "c54ac16f7647e546352cf8c5758eb9c4",
+      "key": "BJJ5chJeQWzu5KdZZTxmcOIIlrjB1Gc6bWoYAZhzanocn3l5wD1FF-CfLS-bD3JJsgwxcmY8n70L6fK_ypzFGdE",
+      "key_id": "6451171aec74cd5993c7805cfc86bc25",
       "last_seen_ms": 1763300500000,
       "name": "phone",
-      "next_key": "BBvmuaLBpa74CZj_JaWhnr6pL_sYhqR0Ci0pUGil4TJGoi_RFDVKrfRiJBhwz8mAsGeZoeA50O9bkizCb3fR3xw",
+      "next_key": "BJJ5chJeQWzu5KdZZTxmcOIIlrjB1Gc6bWoYAZhzanocn3l5wD1FF-CfLS-bD3JJsgwxcmY8n70L6fK_ypzFGdE",
       "notify_epoch": 1,
       "platform": "android",
       "push": {

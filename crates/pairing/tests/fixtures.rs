@@ -206,11 +206,29 @@ fn key(v: &Value) -> PublicKey {
 fn proofs_and_statements() {
     let f = load("proofs.json");
     let proofs = f["pair_proofs"].as_array().unwrap();
-    assert_eq!(
-        proofs.len(),
-        2,
-        "the 32-byte and the short-code 16-byte secret"
-    );
+    assert_eq!(proofs.len(), 1);
+    for v in f["short_proofs"].as_array().unwrap() {
+        let inv = arr::<16>(&v["invitation_inv_id"]);
+        let secret = arr::<32>(&v["invitation_secret"]);
+        let req = arr::<16>(&v["request_inv_id"]);
+        let dev = key(&v["device"]);
+        let exp = arr::<32>(&v["exporter"]);
+        let proof = arr::<32>(&v["proof"]);
+        // The code carries inv_id[0..4] and secret[0..16].
+        let (prefix, s16) = short_code_decode(s(&v["code"])).unwrap();
+        assert_eq!((prefix, s16), short_form(&inv, &secret));
+        assert_eq!(s16.to_vec(), unhex(s(&v["proof_secret"])));
+        assert_eq!(short_inv_id(prefix), req);
+        assert_eq!(&req[4..], &[0; 12]);
+        assert_eq!(pair_proof_short(&s16, prefix, &dev, &exp), proof);
+        assert!(pair_proof_short_verify(
+            &inv, &secret, &req, &dev, &exp, &proof
+        ));
+        assert!(!pair_proof_verify(&secret, &inv, &dev, &exp, &proof));
+        assert!(!pair_proof_short_verify(
+            &inv, &secret, &inv, &dev, &exp, &proof
+        ));
+    }
     for v in proofs {
         let secret = unhex(s(&v["secret"]));
         let inv = arr::<16>(&v["inv_id"]);

@@ -82,10 +82,22 @@ Crockford Base32 (Douglas Crockford, "Base 32", crockford.com/base32): symbols
 
 | Item | Bytes |
 |---|---|
-| pairing proof | `HMAC-SHA256(secret, CTX("pair v1") ‖ 0x00 ‖ inv_id (16) ‖ device SEC1 (65) ‖ exporter("pair v1", 32))`; `secret` is 32 bytes (URI) or 16 (short code); compared in constant time (`pair_proof_verify`) |
+| pairing proof | `HMAC-SHA256(secret, CTX("pair v1") ‖ 0x00 ‖ inv_id (16) ‖ device SEC1 (65) ‖ exporter("pair v1", 32))`; `secret` is the 32-byte invitation secret (URI), or its first 16 bytes in the short form below; compared in constant time (`pair_proof_verify`) |
 | SSH enrolment | ECDSA P-256 by the device key over `CTX("enroll ssh v1") ‖ 0x00 ‖ nonce (32) ‖ daemon key id (16) ‖ device SEC1 (65)` |
 | device rotation | by the **new** key over `CTX("rotate-device v1") ‖ 0x00 ‖ daemon key id (16) ‖ old key id (16) ‖ new SEC1 (65) ‖ exporter("rotate v1", 32)` |
 | daemon rotation | by the old **and** the next key over `CTX("rotate-daemon v1") ‖ 0x00 ‖ old key id (16) ‖ next key id (16)`; `daemon_rotation_verify` refuses equal keys |
+
+**Short form** (7.6, as decided at wave 1): an invitation `(inv_id, secret)` is shown as the
+short code of `inv_id[0..4] ‖ secret[0..16]` (`short_form`). The device sends
+`PairRequest.inv_id = inv_id[0..4] ‖ 12 zero bytes` (`short_inv_id`) and proves with
+`pair_proof(secret[0..16], that inv_id, …)` (`pair_proof_short`). The daemon matches its at
+most 4 open invitations by the prefix and checks, for each candidate,
+`pair_proof_short_verify` (the request's id equals the short id of the candidate's prefix
+and the proof verifies under `secret[0..16]`, both in constant time). The full form is
+unchanged; a full-form proof never verifies as a short one or the other way round (fixtures
+`short_proofs`).
+
+Proofs and ids are compared only through `hmac_verify` and `ct_eq`, never `==`.
 
 Signatures are the fixed 64-byte `r ‖ s` form; a wire field of another length fails the
 check. Key ids are `SHA-256(SEC1)[0..16]`.

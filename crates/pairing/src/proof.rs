@@ -45,6 +45,68 @@ pub fn pair_proof_verify(
     hmac_verify(secret, &pair_message(inv_id, device, exporter), proof)
 }
 
+/// The invitation id of the short form (7.6, as amended): the 4-byte
+/// prefix the short code carries, then twelve zero bytes. It is what the
+/// device sends in `PairRequest.inv_id` and what the short-form proof
+/// covers; the daemon matches its open invitations by the prefix.
+#[must_use]
+pub fn short_inv_id(prefix: [u8; 4]) -> [u8; 16] {
+    let mut id = [0u8; 16];
+    id[..4].copy_from_slice(&prefix);
+    id
+}
+
+/// Whether a request's `inv_id` has the short form's shape (non-zero
+/// bytes only in the first four).
+#[must_use]
+pub fn is_short_inv_id(inv_id: &[u8; 16]) -> bool {
+    inv_id[4..].iter().all(|&b| b == 0)
+}
+
+/// What a short code carries of an invitation (7.6, as amended):
+/// `(inv_id[0..4], secret[0..16])`. Pass it to `short_code_encode`.
+#[must_use]
+pub fn short_form(inv_id: &[u8; 16], secret: &[u8; 32]) -> ([u8; 4], [u8; 16]) {
+    let mut p = [0u8; 4];
+    p.copy_from_slice(&inv_id[..4]);
+    let mut s = [0u8; 16];
+    s.copy_from_slice(&secret[..16]);
+    (p, s)
+}
+
+/// The short-form proof (7.3 with 7.6, as amended): [`pair_proof`] with
+/// the 16-byte secret from the code and [`short_inv_id`] of its prefix.
+#[must_use]
+pub fn pair_proof_short(
+    secret16: &[u8; 16],
+    prefix: [u8; 4],
+    device: &PublicKey,
+    exporter: &[u8; 32],
+) -> [u8; 32] {
+    pair_proof(secret16, &short_inv_id(prefix), device, exporter)
+}
+
+/// The daemon's check of a short-form request against one open
+/// invitation `(inv_id, secret)`: the request's `inv_id` must be
+/// [`short_inv_id`] of the invitation's prefix, and the proof is checked in
+/// constant time under `secret[0..16]`.
+#[must_use]
+pub fn pair_proof_short_verify(
+    invitation_id: &[u8; 16],
+    invitation_secret: &[u8; 32],
+    request_inv_id: &[u8; 16],
+    device: &PublicKey,
+    exporter: &[u8; 32],
+    proof: &[u8; 32],
+) -> bool {
+    let (prefix, s16) = short_form(invitation_id, invitation_secret);
+    let s16 = hermitty_crypto::zeroize::Zeroizing::new(s16);
+    let want = short_inv_id(prefix);
+    let id_ok = hermitty_crypto::ct_eq(request_inv_id, &want);
+    let mac_ok = hmac_verify(&*s16, &pair_message(&want, device, exporter), proof);
+    id_ok & mac_ok
+}
+
 /// A fixed-form signature from a wire field: exactly 64 bytes.
 fn sig64(sig: &[u8]) -> Option<&[u8; SIGNATURE_LEN]> {
     sig.try_into().ok()
@@ -168,6 +230,51 @@ mod tests {
         bad[0] ^= 1;
         assert!(!pair_proof_verify(&[9; 32], &[1; 16], &dev, &[2; 32], &bad));
         assert!(!pair_proof_verify(&[9; 32], &[1; 16], &dev, &[3; 32], &p));
+    }
+
+    #[test]
+    fn short_form_proofs() {
+        let dev = Identity::generate().unwrap().public();
+        let inv: [u8; 16] = std::array::from_fn(|i| i as u8 + 1);
+        let secret: [u8; 32] = std::array::from_fn(|i| 0x80 | i as u8);
+        let (prefix, s16) = short_form(&inv, &secret);
+        assert_eq!(prefix, [1, 2, 3, 4]);
+        assert_eq!(
+            short_inv_id(prefix),
+            [1, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert!(is_short_inv_id(&short_inv_id(prefix)) && !is_short_inv_id(&inv));
+        let p = pair_proof_short(&s16, prefix, &dev, &[7; 32]);
+        assert_eq!(
+            p,
+            pair_proof(&secret[..16], &short_inv_id(prefix), &dev, &[7; 32])
+        );
+        let req = short_inv_id(prefix);
+        assert!(pair_proof_short_verify(
+            &inv, &secret, &req, &dev, &[7; 32], &p
+        ));
+        // The full form's id, another prefix, another exporter, the full
+        // secret: all refused.
+        assert!(!pair_proof_short_verify(
+            &inv, &secret, &inv, &dev, &[7; 32], &p
+        ));
+        assert!(!pair_proof_short_verify(
+            &inv,
+            &secret,
+            &short_inv_id([1, 2, 3, 5]),
+            &dev,
+            &[7; 32],
+            &p
+        ));
+        assert!(!pair_proof_short_verify(
+            &inv, &secret, &req, &dev, &[8; 32], &p
+        ));
+        let full = pair_proof(&secret, &req, &dev, &[7; 32]);
+        assert!(!pair_proof_short_verify(
+            &inv, &secret, &req, &dev, &[7; 32], &full
+        ));
+        // The full form is unchanged and does not accept the short proof.
+        assert!(!pair_proof_verify(&secret, &inv, &dev, &[7; 32], &p));
     }
 
     #[test]

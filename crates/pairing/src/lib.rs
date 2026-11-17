@@ -47,8 +47,9 @@ pub use code::{
 pub use file::FILE_MAX;
 pub use join::{JOIN_WRAP_LEN, join_unwrap, join_wrap};
 pub use proof::{
-    daemon_rotation_verify, enroll_ssh_message, enroll_ssh_verify, pair_proof, pair_proof_verify,
-    rotate_daemon_message, rotate_device_message, rotate_device_verify,
+    daemon_rotation_verify, enroll_ssh_message, enroll_ssh_verify, is_short_inv_id, pair_proof,
+    pair_proof_short, pair_proof_short_verify, pair_proof_verify, rotate_daemon_message,
+    rotate_device_message, rotate_device_verify, short_form, short_inv_id,
 };
 pub use registry::{
     BURNED_MAX, DENIED_MAX, DaemonRotation, DeviceEntry, KnownDaemon, KnownDaemons, MAX_DEVICES,

@@ -476,7 +476,6 @@ fn proofs() {
     let inv: [u8; 16] = pattern(10);
     let exporter: [u8; 32] = pattern(11);
     let s32: [u8; 32] = pattern(12);
-    let s16: [u8; 16] = pattern(13);
     let pair = |secret: &[u8]| {
         json!({
             "secret": hex(secret),
@@ -484,6 +483,24 @@ fn proofs() {
             "device": hex(&dev_pub.sec1()),
             "exporter": hex(&exporter),
             "proof": hex(&pair_proof(secret, &inv, &dev_pub, &exporter)),
+        })
+    };
+
+    // The short form (7.6, as amended): the code carries inv_id[0..4] and
+    // secret[0..16]; the request and the proof use the prefix followed by
+    // twelve zero bytes.
+    let short = |secret: &[u8; 32]| {
+        let (prefix, s16) = short_form(&inv, secret);
+        let req = short_inv_id(prefix);
+        json!({
+            "invitation_inv_id": hex(&inv),
+            "invitation_secret": hex(secret),
+            "code": short_code_encode(prefix, &s16),
+            "request_inv_id": hex(&req),
+            "proof_secret": hex(&s16),
+            "device": hex(&dev_pub.sec1()),
+            "exporter": hex(&exporter),
+            "proof": hex(&pair_proof_short(&s16, prefix, &dev_pub, &exporter)),
         })
     };
 
@@ -502,8 +519,9 @@ fn proofs() {
     write(
         "proofs.json",
         &json!({
-            "about": "Pairing proofs (Phase 6 spec 7.3, 7.6) and the signed statements of 7.4 and 7.7. `message_after_context` is the signed message after `PROTOCOL_CONTEXT ‖ \" \" ‖ suffix` (prepended by the test; it starts with the 0x00 separator). Keys are throw-away P-256 keys (SEC1 hex); signatures are fixed-form r ‖ s.",
-            "pair_proofs": [pair(&s32), pair(&s16)],
+            "about": "Pairing proofs (Phase 6 spec 7.3; `short_proofs`: the short form of 7.6 as amended, inv_id = prefix ‖ 12 zero bytes and secret[0..16]) and the signed statements of 7.4 and 7.7. `message_after_context` is the signed message after `PROTOCOL_CONTEXT ‖ \" \" ‖ suffix` (prepended by the test; it starts with the 0x00 separator). Keys are throw-away P-256 keys (SEC1 hex); signatures are fixed-form r ‖ s.",
+            "pair_proofs": [pair(&s32)],
+            "short_proofs": [short(&s32)],
             "enroll_ssh": {
                 "suffix": context::sig::ENROLL_SSH,
                 "nonce": hex(&nonce),

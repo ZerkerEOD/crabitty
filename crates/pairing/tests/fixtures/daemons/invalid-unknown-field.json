@@ -9,10 +9,10 @@
         "100.64.0.7:7420",
         "box.lan:7420"
       ],
-      "key": "BJqnZ_wsoDgjohZb7G1Au4Yaf1pK-vAaYmizAjoRpPeLtFXORgrfSs4QOD-0IWNsPmIQwxeUQLorY-7EpBZcwyA",
-      "key_id": "3d44edb8de7fee18677bc6baeaf5c135",
+      "key": "BCSF5hl9O8ZDoGqPL_vZc0zHXtNDOoL_BJg5_pUjh2uFf5EZ4GYzeoRX-SS0C1wIzXgfqWDYXkGpX-G-qh7OvFs",
+      "key_id": "9ed6fd4b8dbc99de446e8fbc4243a3bc",
       "name": "build box",
-      "next_key": "BDy-AjXewlsZvG_foypTcG0Q8dhh3qd_a1hAusiFMDHeJzaHujFTe669aSfxs5eCtr4HrA1rx3ly4q0YL2fi4-c",
+      "next_key": "BC796MSJ6TgR4IlzwzCE2VEj3KXVcPjqqpq9ZwT6cCCXXTFk4NpWn4X-y_uLiEvA3uFar4xD9Ppmwyoa0guQHxM",
       "notify_epoch": 2,
       "role": "read-write",
       "ticket": "x"
@@ -20,8 +20,8 @@
     {
       "broker": null,
       "endpoints": [],
-      "key": "BBvmuaLBpa74CZj_JaWhnr6pL_sYhqR0Ci0pUGil4TJGoi_RFDVKrfRiJBhwz8mAsGeZoeA50O9bkizCb3fR3xw",
-      "key_id": "c54ac16f7647e546352cf8c5758eb9c4",
+      "key": "BJJ5chJeQWzu5KdZZTxmcOIIlrjB1Gc6bWoYAZhzanocn3l5wD1FF-CfLS-bD3JJsgwxcmY8n70L6fK_ypzFGdE",
+      "key_id": "6451171aec74cd5993c7805cfc86bc25",
       "name": "Büro",
       "next_key": null,
       "notify_epoch": 1,
