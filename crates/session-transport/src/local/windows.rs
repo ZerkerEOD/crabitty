@@ -20,7 +20,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::{Halves, START_WAIT};
-use crate::{Autostart, Endpoint, PeerInfo, PeerKind, Transport, TransportError};
+use crate::{Autostart, Endpoint, PeerInfo, PeerKind, ShutdownHandle, Transport, TransportError};
 
 /// How long one connect waits while every pipe instance is busy.
 const BUSY_WAIT: Duration = Duration::from_secs(2);
@@ -136,6 +136,11 @@ impl Transport for PipeTransport {
         self.conn.shutdown();
     }
 
+    fn shutdown_handle(&self) -> ShutdownHandle {
+        let shut = self.conn.shutdown_handle();
+        ShutdownHandle::new(move || shut.shutdown())
+    }
+
     fn peer(&self) -> &PeerInfo {
         &self.peer
     }
@@ -173,7 +178,7 @@ pub(crate) fn connect_halves(path: &Path, start: &Autostart) -> Result<Halves, T
     Ok(Halves {
         reader: Box::new(conn),
         writer: Box::new(writer),
-        shutdown: Box::new(move || shut.shutdown()),
+        shutdown: ShutdownHandle::new(move || shut.shutdown()),
     })
 }
 

@@ -190,13 +190,68 @@ impl PeerInfo {
     }
 }
 
+impl PeerInfo {
+    /// The peer as the daemon records it after a valid bridge preamble on
+    /// a connection that [`Listener::accept`] returned (spec 4.2 item 3,
+    /// 7.2): `kind` [`PeerKind::Ssh`], `bridge_addr` the preamble's address
+    /// (`None` when empty); `pid` (the bridge process), `uid`, `admin`,
+    /// `device` and `role_ceiling` unchanged. `accept` itself never reads
+    /// a byte, so it always answers [`PeerKind::Local`]; the connection
+    /// reader (WP-STREAM) calls this once it has parsed the preamble. The
+    /// address is same-uid input: for the access log only, never a
+    /// decision input.
+    #[must_use]
+    pub fn via_bridge(&self, p: &preamble::Preamble) -> Self {
+        Self {
+            kind: PeerKind::Ssh,
+            bridge_addr: (!p.addr.is_empty()).then(|| p.addr.clone()),
+            ..self.clone()
+        }
+    }
+}
+
+/// Ends a [`Transport`] from any thread (spec 26.2): the same as
+/// [`Transport::shutdown`] on the transport it came from. A reader or
+/// writer blocked in that transport (or in a writer from
+/// [`Transport::split_writer`]) returns promptly: reads with end of file,
+/// writes with an error. Idempotent; using it after the transport was
+/// dropped is harmless. Cloneable, `Send` and `Sync`.
+#[derive(Clone)]
+pub struct ShutdownHandle(Arc<dyn Fn() + Send + Sync>);
+
+impl ShutdownHandle {
+    /// A handle that runs `f`, which must be idempotent (for transports
+    /// outside this crate: Phase 6, test doubles).
+    pub fn new(f: impl Fn() + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+
+    /// Shuts the transport down.
+    pub fn shutdown(&self) {
+        (self.0)();
+    }
+}
+
+impl std::fmt::Debug for ShutdownHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ShutdownHandle")
+    }
+}
+
 /// A connected transport.
 pub trait Transport: std::io::Read + std::io::Write + Send {
     /// A writer that can be moved to another thread (the scheduler) while
     /// this value keeps reading.
     fn split_writer(&self) -> std::io::Result<Box<dyn std::io::Write + Send>>;
-    /// Shuts both directions down; pending reads return. Idempotent.
+    /// Shuts both directions down: pending and later reads return end of
+    /// file, pending and later writes fail. Idempotent. The SSH transport
+    /// also kills and reaps its `ssh` child.
     fn shutdown(&self);
+    /// A handle that does [`Transport::shutdown`] from another thread, for
+    /// when the transport itself has moved into a reader thread that is
+    /// blocked in `read` (the daemon's connection reader, the client's
+    /// reader).
+    fn shutdown_handle(&self) -> ShutdownHandle;
     /// The peer.
     fn peer(&self) -> &PeerInfo;
 }
@@ -300,8 +355,9 @@ pub struct SshTarget {
     pub askpass: Option<Arc<dyn AskpassEnv>>,
     /// The plugin tool's absolute path (`SSH_ASKPASS`).
     pub tool: PathBuf,
-    /// Remote words after the command (`tmux -C attach` for spec 11.1);
-    /// empty for `sessiond --stdio`.
+    /// Empty: the remote command is `<remote_command or BINARY_NAME>
+    /// sessiond --stdio`. Otherwise exactly these remote words replace it
+    /// (`tmux -C attach …` for spec 11.1; [`remote_words`] checks them).
     pub extra: Vec<String>,
 }
 

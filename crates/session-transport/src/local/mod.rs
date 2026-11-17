@@ -31,7 +31,7 @@ pub(crate) use other::*;
 pub(crate) struct Halves {
     pub(crate) reader: Box<dyn Read + Send>,
     pub(crate) writer: Box<dyn Write + Send>,
-    pub(crate) shutdown: Box<dyn Fn() + Send + Sync>,
+    pub(crate) shutdown: crate::ShutdownHandle,
 }
 
 /// The file name of the socket (`sessiond.sock`).
