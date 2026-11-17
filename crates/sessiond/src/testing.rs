@@ -203,6 +203,7 @@ impl TestDaemon {
             tick: o.tick,
             rules: hermitty_core::session_layout::LayoutRules::default(),
             on_exit: startup.config.shell.on_exit,
+            resurrect: startup.config.sessiond.resurrect,
             socket: socket.clone(),
             info: DaemonInfo {
                 epoch: crate::actor::random_epoch(),

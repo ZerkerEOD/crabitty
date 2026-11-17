@@ -1,0 +1,1197 @@
+//! The actor's side of the services joined at integration (I2): the event
+//! bus (spec 12 to 14), layout files, dormant sessions and resurrection
+//! (5.10, 18), the headless plugin host (16), and the control requests
+//! they answer. Kept apart from the actor's own session logic; everything
+//! here runs on the actor's thread except the workers it starts for
+//! requests that may block (the key store, the access-log check, a test
+//! notification), which answer the connection directly.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
+use std::time::SystemTime;
+
+use hermitty_core::layout::{PaneId as CorePane, TabId as CoreTab, WindowId};
+use hermitty_core::plugins::{
+    PaneAccess, PaneAccessError, PaneSnapshot, SessionSnapshot,
+};
+use hermitty_core::session_layout::Effect;
+use hermitty_notify::{Event, SessionRef};
+use hermitty_session_proto::ids::{PaneId, SessionId};
+use hermitty_session_proto::intent::{Intent, Launch};
+use hermitty_session_proto::msg::{
+    ConfirmChoice, ControlMsg, ErrorAbout, ErrorCode, Message, Notification, Role, SessionInfo,
+    SessionTarget,
+};
+use hermitty_session_proto::text;
+use hermitty_vt_core::Terminal;
+use hermitty_vt_core::grid::RowId;
+
+use super::{Actor, core_pane, lock, now_ms, wire_pane};
+use crate::clients::ClientSlot;
+use crate::events::{
+    DetachReason, PaneInfo, PaneSignal, SessionExitReason, TailFilter, client_detached,
+    client_reattached, session_created, session_exited,
+};
+use crate::msg::{ConnId, EventsMsg};
+use crate::panes::PaneTable;
+use crate::persist::{DormantSession, attach_resurrects, explicit_resurrect_allowed};
+
+/// The key-store service of channel secrets (`notify secret set`, spec
+/// 18.3; the channel's `secret` names an entry of it).
+#[must_use]
+pub fn channel_secret_service() -> String {
+    format!("{}.notify-channels", hermitty_brand::APP_ID)
+}
+
+/// Longest channel-secret name, and largest value.
+pub const SECRET_NAME_MAX: usize = 255;
+/// Largest channel-secret value.
+pub const SECRET_VALUE_MAX: usize = 64 << 10;
+
+/// Rows of a saved scrollback written above a resurrected pane's prompt at
+/// most.
+pub const RESTORED_ROWS_MAX: usize = 10_000;
+
+// ------------------------------------------------------------- PaneAccess
+
+/// The panes and sessions plugins see, as last published.
+type View = (Arc<Vec<PaneSnapshot>>, Arc<Vec<SessionSnapshot>>);
+
+/// What plugins may know about the daemon's panes (`PaneAccess`, spec
+/// 16.1): a view the actor publishes on every layout change, and reads of
+/// rows under the pane's engine lock in bounded batches.
+#[derive(Default)]
+pub struct DaemonPanes {
+    table: RwLock<Option<Arc<PaneTable>>>,
+    view: RwLock<View>,
+    host_label: String,
+}
+
+impl std::fmt::Debug for DaemonPanes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DaemonPanes").finish_non_exhaustive()
+    }
+}
+
+impl DaemonPanes {
+    /// Empty, for a daemon whose host label is `host_label`.
+    #[must_use]
+    pub fn new(host_label: &str) -> Self {
+        Self {
+            host_label: host_label.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    fn set_table(&self, t: Arc<PaneTable>) {
+        *self
+            .table
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(t);
+    }
+
+    fn publish(&self, panes: Vec<PaneSnapshot>, sessions: Vec<SessionSnapshot>) {
+        *self
+            .view
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            (Arc::new(panes), Arc::new(sessions));
+    }
+
+    fn handle(&self, pane: CorePane) -> Option<crate::panes::PaneHandle> {
+        self.table
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()?
+            .get(wire_pane(pane))
+    }
+}
+
+/// Most rows and bytes of one `read_rows` (as the core's own access).
+const READ_ROWS_MAX: u32 = 1000;
+const READ_BYTES_MAX: usize = 1 << 20;
+/// Rows read per engine-lock hold.
+const READ_BATCH: u64 = 64;
+
+fn clip(s: &str, max: usize) -> String {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_owned()
+}
+
+impl PaneAccess for DaemonPanes {
+    fn panes(&self) -> Vec<PaneSnapshot> {
+        let v = self
+            .view
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0
+            .clone();
+        v.as_ref().clone()
+    }
+
+    fn read_rows(
+        &self,
+        pane: CorePane,
+        start: u32,
+        count: u32,
+        max_bytes: usize,
+    ) -> Result<Vec<String>, PaneAccessError> {
+        if count > READ_ROWS_MAX {
+            return Err(PaneAccessError::TooLarge);
+        }
+        let h = self.handle(pane).ok_or(PaneAccessError::Gone)?;
+        let terminal = Arc::clone(h.pane().terminal());
+        let max_bytes = max_bytes.min(READ_BYTES_MAX);
+        let (first, last, epoch) = {
+            let t = lock(&terminal);
+            let g = t.grid();
+            let bottom = g.active_row_id(t.size().rows.saturating_sub(1)).0;
+            let last = bottom.saturating_sub(u64::from(start));
+            let first = (last + 1)
+                .saturating_sub(u64::from(count))
+                .max(g.oldest_row_id().0);
+            (first, last, g.geometry_epoch())
+        };
+        let mut out = Vec::new();
+        if count == 0 || last < first {
+            return Ok(out);
+        }
+        let (mut row, mut bytes, mut line) = (first, 0usize, String::new());
+        'batches: while row <= last {
+            let t = lock(&terminal);
+            let g = t.grid();
+            if g.geometry_epoch() != epoch {
+                break;
+            }
+            let end = (row + READ_BATCH - 1).min(last);
+            while row <= end {
+                let Some(r) = g.row_by_id(RowId(row)) else {
+                    break 'batches;
+                };
+                line.push_str(&r.text());
+                row += 1;
+                if r.wrapped() && row <= last {
+                    continue;
+                }
+                let text = line.trim_end_matches(' ');
+                let clipped = clip(text, max_bytes.saturating_sub(bytes));
+                bytes += clipped.len();
+                let full = clipped.len() < text.len();
+                out.push(clipped);
+                line.clear();
+                if full || bytes >= max_bytes {
+                    break 'batches;
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn sessions(&self) -> Vec<SessionSnapshot> {
+        let v = self
+            .view
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .1
+            .clone();
+        v.as_ref().clone()
+    }
+
+    fn pane_pid(&self, pane: CorePane) -> Option<u32> {
+        self.handle(pane)?.pid()
+    }
+
+    fn host_label(&self) -> Option<String> {
+        Some(self.host_label.clone())
+    }
+}
+
+// ------------------------------------------------------------- the plugin host's clients
+
+/// The actor as the plugin host's [`crate::plugins::DaemonClients`]:
+/// borrowed mutably for one `serve` (calls are sequential, never nested).
+struct Clients<'a>(RefCell<&'a mut Actor>);
+
+impl crate::plugins::DaemonClients for Clients<'_> {
+    fn prompt_target(&self) -> Option<ConnId> {
+        let a = self.0.borrow();
+        a.clients
+            .values()
+            .filter(|c| c.connected() && c.read_write())
+            .max_by_key(|c| c.last_active)
+            .and_then(|c| c.conn)
+    }
+
+    fn send(&self, conn: ConnId, m: Message) {
+        self.0.borrow().send_msg(conn, m);
+    }
+
+    fn notify(&self, plugin: &str, title: &str, body: &str, urgency: u8) {
+        let delivery = Notification {
+            event_id: hermitty_notify::new_ulid(now_ms()),
+            title: text::sanitize(title, text::TITLE_MAX),
+            body: text::sanitize(body, text::MESSAGE_MAX),
+            urgency,
+            session: None,
+            pane: None,
+            plugin: Some(plugin.to_owned()),
+        };
+        if !self.0.borrow_mut().desktop(None, delivery) {
+            self.log(&format!(
+                "a notification of plugin {plugin} was not shown: no client is connected"
+            ));
+        }
+    }
+
+    fn open_pane(
+        &self,
+        session: Option<u64>,
+        profile: Option<String>,
+        argv: Option<Vec<String>>,
+        cwd: Option<String>,
+    ) -> Result<u64, String> {
+        let mut a = self.0.borrow_mut();
+        let sid = match session {
+            Some(s) => SessionId(s),
+            None => a
+                .sessions
+                .values()
+                .max_by_key(|s| s.recent)
+                .map(|s| s.id)
+                .ok_or("no session to open a tab in")?,
+        };
+        if !a.sessions.contains_key(&sid) {
+            return Err("no such session".into());
+        }
+        let intent = Intent::NewTab(Launch { profile, cwd, argv });
+        a.check_pane_limit(sid, &intent)?;
+        let fx = a.apply_layout(sid, &intent).map_err(|e| format!("{e:?}"))?;
+        let new = a.carry_out(sid, fx);
+        a.after_change(sid, &new);
+        new.first()
+            .map(|p| p.0)
+            .ok_or_else(|| "the tab could not be opened".into())
+    }
+
+    fn send_text(&self, pane: u64, text: &str, paste: bool) {
+        let a = self.0.borrow();
+        let Some(h) = a.pane_handle(PaneId(pane)) else {
+            return;
+        };
+        let mut bytes = Vec::with_capacity(text.len() + 12);
+        if paste {
+            // The engine's own paste encoding (bracketed when the program
+            // asked for it, control characters made safe).
+            h.pane().lock().encode_paste(text, &mut bytes);
+        } else {
+            bytes.extend_from_slice(text.as_bytes());
+        }
+        h.write(bytes);
+    }
+
+    fn raise(&self, e: Event) {
+        self.0.borrow().raise(e);
+    }
+
+    fn log(&self, line: &str) {
+        eprintln!("{}: {line}", hermitty_brand::SESSION_BINARY_NAME);
+    }
+}
+
+// ------------------------------------------------------------- the actor
+
+impl Actor {
+    /// Wires what the services need at start: the pane table for plugins,
+    /// dormant sessions, ids above every dormant one (a reused id would
+    /// overwrite a dormant session's files, spec 5.10).
+    pub(super) fn start_services(&mut self) {
+        if let Some(v) = &self.ports.panes_view {
+            v.set_table(Arc::clone(self.h.panes()));
+        }
+        let dormant = std::mem::take(&mut self.ports.dormant);
+        let mut max = 0u64;
+        for d in dormant {
+            let doc = &d.saved.doc;
+            max = max.max(doc.session.0);
+            max = doc.tabs.iter().map(|t| t.id.0).fold(max, u64::max);
+            max = doc.panes.iter().map(|p| p.pane.0).fold(max, u64::max);
+            self.dormant.insert(d.id(), d);
+        }
+        reserve_ids_above(max);
+    }
+
+    pub(super) fn session_ref(&self, sid: SessionId) -> Option<SessionRef> {
+        let s = self.sessions.get(&sid)?;
+        Some(SessionRef {
+            id: sid.0,
+            name: s.name.clone(),
+        })
+    }
+
+    /// Raises an event on the bus (rate-limited there).
+    pub(super) fn raise(&self, e: Event) {
+        if let Some(b) = &self.ports.bus {
+            b.raise(e);
+        }
+    }
+
+    fn host(&self) -> Option<hermitty_notify::HostRef> {
+        self.ports.events.as_ref().map(|e| e.host().clone())
+    }
+
+    pub(super) fn raise_session_created(&self, sid: SessionId, resurrected: bool) {
+        if let (Some(h), Some(s)) = (self.host(), self.session_ref(sid)) {
+            self.raise(session_created(&h, &s, resurrected, now_ms()));
+        }
+        if let Some(p) = &self.ports.host {
+            p.session_activity(sid.0);
+        }
+    }
+
+    pub(super) fn raise_session_exited(&self, sid: SessionId, why: SessionExitReason) {
+        if let (Some(h), Some(s)) = (self.host(), self.session_ref(sid)) {
+            self.raise(session_exited(&h, &s, why, now_ms()));
+        }
+    }
+
+    pub(super) fn raise_reattached(&self, sid: SessionId, slot: &ClientSlot) {
+        let via = slot
+            .conn
+            .and_then(|c| self.h.port(c))
+            .map_or(hermitty_session_transport::PeerKind::Local, |i| i.peer.kind);
+        if let (Some(h), Some(s)) = (self.host(), self.session_ref(sid)) {
+            self.raise(client_reattached(&h, &s, slot.kind, slot.role, via, now_ms()));
+        }
+        if let Some(p) = &self.ports.host {
+            p.session_activity(sid.0);
+        }
+    }
+
+    pub(super) fn raise_detached(&self, sid: SessionId, slot: &ClientSlot, why: DetachReason) {
+        if let (Some(h), Some(s)) = (self.host(), self.session_ref(sid)) {
+            self.raise(client_detached(&h, &s, slot.kind, why, now_ms()));
+        }
+    }
+
+    /// Tells the bus what it knows about a pane (title, directory, tab,
+    /// parked).
+    pub(super) fn bus_pane(&self, p: PaneId) {
+        let Some(events) = &self.ports.events else {
+            return;
+        };
+        let Some(st) = self.panes.get(&p) else { return };
+        let Some(sid) = st.session else { return };
+        let Some(s) = self.sessions.get(&sid) else {
+            return;
+        };
+        let cp = core_pane(p);
+        let tab = s.layout.tab_of(cp).and_then(|t| {
+            let tab = s.layout.tab(t)?;
+            Some((
+                hermitty_session_proto::ids::TabId(t.0),
+                tab.name().unwrap_or_default().to_owned(),
+            ))
+        });
+        events.set_pane(PaneInfo {
+            pane: p,
+            session: sid,
+            session_name: s.name.clone(),
+            tab,
+            title: st.title.clone(),
+            cwd: st.cwd.as_ref().map(|c| c.to_string_lossy().into_owned()),
+            parked: s.layout.tray_card(cp).is_some(),
+            monitor_activity: false,
+            monitor_silence_s: 0,
+        });
+    }
+
+    /// The view plugins read (`PaneAccess::panes`, `sessions`).
+    pub(super) fn publish_view(&self) {
+        let Some(v) = &self.ports.panes_view else {
+            return;
+        };
+        let mut panes = Vec::new();
+        let mut sessions = Vec::new();
+        for s in self.sessions.values() {
+            let focused = s.layout.focused_pane();
+            for t in s.layout.tabs() {
+                for p in t.tree().panes() {
+                    let w = wire_pane(p);
+                    let st = self.panes.get(&w);
+                    let size = self.h.panes().get(w).map_or((0, 0), |h| h.size());
+                    panes.push(PaneSnapshot {
+                        pane: p,
+                        tab: t.id(),
+                        window: WindowId(s.id.0),
+                        title: st.map(|s| s.title.clone()).unwrap_or_default(),
+                        cwd: st
+                            .and_then(|s| s.cwd.as_ref())
+                            .map(|c| c.to_string_lossy().into_owned()),
+                        foreground: None,
+                        profile: st.and_then(|s| s.launch.profile.clone()),
+                        rows: size.1,
+                        cols: size.0,
+                        focused: focused == Some(p),
+                        integrated: st.is_some_and(|s| s.integrated),
+                    });
+                }
+            }
+            sessions.push(SessionSnapshot {
+                id: s.id.0,
+                name: s.name.clone(),
+                host: self.cfg.info.host_label.clone(),
+                created_ms: s.created_ms,
+                panes: s.layout.pane_ids(),
+                clients: u32::try_from(self.connected_clients(s.id)).unwrap_or(u32::MAX),
+            });
+        }
+        v.publish(panes, sessions);
+    }
+
+    /// A pane started: the bus learns it and its output clock is touched
+    /// by the event pump on output (spec 12.2's monitors).
+    pub(super) fn pane_started(&self, p: PaneId) {
+        if let (Some(events), Some(h)) = (&self.ports.events, self.h.panes().get(p)) {
+            let clock = events.output_clock(p);
+            h.set_on_output(Box::new(move || clock.touch()));
+        }
+        self.bus_pane(p);
+    }
+
+    pub(super) fn pane_gone_from_bus(&self, p: PaneId) {
+        if let Some(e) = &self.ports.events {
+            e.pane_gone(p);
+        }
+    }
+
+    /// A pane event for the bus; OSC 133 `C` carries the command line read
+    /// here (for rules with `include_command`) and goes to the plugins.
+    pub(super) fn pane_event_to_services(&mut self, p: PaneId, ev: &hermitty_core::PaneEvent) {
+        use hermitty_vt_core::Event as V;
+        use hermitty_vt_core::grid::PromptKind;
+        if let hermitty_core::PaneEvent::Engine(V::PromptMark {
+            kind: PromptKind::OutputStart,
+            row,
+            exit_code,
+        }) = ev
+        {
+            let command = self.command_text(p, *row);
+            if let Some(e) = &self.ports.events {
+                e.signal(
+                    p,
+                    PaneSignal::PromptMark {
+                        kind: PromptKind::OutputStart,
+                        exit_code: *exit_code,
+                        command: command.clone(),
+                    },
+                );
+            }
+            self.command_started(p, command);
+            return;
+        }
+        if let hermitty_core::PaneEvent::Engine(V::PromptMark {
+            kind: PromptKind::CommandStart,
+            row,
+            ..
+        }) = ev
+        {
+            let col = self.h.panes().get(p).and_then(|h| {
+                let pane = h.pane();
+                let t = pane.lock();
+                t.grid().row_by_id(*row).and_then(|r| {
+                    r.row()
+                        .prompt_marks()
+                        .iter()
+                        .rev()
+                        .find(|m| m.kind == PromptKind::CommandStart)
+                        .map(|m| m.col)
+                })
+            });
+            if let Some(st) = self.panes.get_mut(&p) {
+                st.cmd_start = col.map(|c| (row.0, c));
+            }
+        }
+        if let Some(e) = &self.ports.events {
+            e.pane_event(p, ev);
+        }
+    }
+
+    /// The command line between the `B` mark and the `C` mark (at most 64
+    /// rows and the core's command-line cap), untrusted text.
+    fn command_text(&self, p: PaneId, c_row: RowId) -> Option<String> {
+        use hermitty_vt_core::grid::PromptKind;
+        let (b_row, b_col) = self.panes.get(&p)?.cmd_start?;
+        if c_row.0 < b_row || c_row.0 - b_row > 64 {
+            return None;
+        }
+        let h = self.h.panes().get(p)?;
+        let pane = h.pane();
+        let t = pane.lock();
+        let g = t.grid();
+        let c_col = g
+            .row_by_id(c_row)?
+            .row()
+            .prompt_marks()
+            .iter()
+            .rev()
+            .find(|m| m.kind == PromptKind::OutputStart)
+            .map(|m| m.col)?;
+        let mut out = String::new();
+        for r in b_row..=c_row.0 {
+            let row = g.row_by_id(RowId(r))?;
+            let cells = row.row().cells();
+            let from = if r == b_row { usize::from(b_col) } else { 0 };
+            let to = if r == c_row.0 {
+                usize::from(c_col)
+            } else {
+                cells.len()
+            };
+            let seg: String = cells
+                .iter()
+                .take(to.min(cells.len()))
+                .skip(from)
+                .map(|c| c.ch().unwrap_or(' '))
+                .collect();
+            if r < c_row.0 && row.row().wrapped() {
+                out.push_str(&seg);
+            } else {
+                out.push_str(seg.trim_end_matches(' '));
+                if r < c_row.0 {
+                    out.push('\n');
+                }
+            }
+            if out.len() > hermitty_core::instance::MAX_COMMAND_LINE {
+                break;
+            }
+        }
+        let line = out.trim_end_matches(['\n', ' ']);
+        (!line.is_empty())
+            .then(|| text::sanitize(line, hermitty_core::instance::MAX_COMMAND_LINE))
+    }
+
+    fn command_started(&self, p: PaneId, command: Option<String>) {
+        let Some(host) = &self.ports.host else { return };
+        let Some(sid) = self.panes.get(&p).and_then(|s| s.session) else {
+            return;
+        };
+        let Some(tab) = self
+            .sessions
+            .get(&sid)
+            .and_then(|s| s.layout.tab_of(core_pane(p)))
+        else {
+            return;
+        };
+        host.command_started(hermitty_core::plugins::CommandStart {
+            window: WindowId(sid.0),
+            tab: CoreTab(tab.0),
+            pane: core_pane(p),
+            command_line: command,
+            cwd: self
+                .panes
+                .get(&p)
+                .and_then(|s| s.cwd.as_ref())
+                .map(|c| c.to_string_lossy().into_owned()),
+            started_at: SystemTime::now(),
+        });
+    }
+
+    // --------------------------------------------------------- bus messages
+
+    pub(super) fn events_msg(&mut self, m: EventsMsg) {
+        match m {
+            EventsMsg::Desktop {
+                session,
+                delivery,
+                taken,
+            } => {
+                let ok = self.desktop(session, delivery);
+                taken.answer(ok);
+            }
+            EventsMsg::Notice { kind, json, .. } => {
+                let to: Vec<ConnId> = self
+                    .event_subs
+                    .iter()
+                    .filter(|(_, f)| f.matches(&kind))
+                    .map(|(c, _)| *c)
+                    .collect();
+                for c in to {
+                    self.send(c, ControlMsg::EventNotice { json: json.clone() });
+                }
+            }
+        }
+    }
+
+    /// Shows a desktop notification on a GUI client (spec 14.4): the
+    /// session's most recently active one, else any GUI connected. `false`
+    /// when there is none.
+    pub(super) fn desktop(&mut self, session: Option<SessionId>, delivery: Notification) -> bool {
+        let gui = |a: &Self, c: ConnId| {
+            a.h.port(c)
+                .is_some_and(|i| i.kind == hermitty_session_proto::msg::ClientKind::Gui)
+        };
+        let in_session = session.and_then(|sid| {
+            let s = self.sessions.get(&sid)?;
+            s.clients
+                .iter()
+                .filter_map(|c| self.clients.get(c))
+                .filter(|c| c.conn.is_some_and(|conn| gui(self, conn)))
+                .max_by_key(|c| c.last_active)
+                .and_then(|c| c.conn)
+        });
+        let target = in_session.or_else(|| {
+            self.accepted
+                .iter()
+                .copied()
+                .filter(|c| gui(self, *c))
+                .max_by_key(|c| {
+                    self.attached
+                        .get(c)
+                        .and_then(|id| self.clients.get(id))
+                        .map_or(0, |s| s.last_active)
+                })
+        });
+        let Some(conn) = target else { return false };
+        self.send(conn, ControlMsg::Notify { delivery })
+    }
+
+    pub(super) fn events_subscribe(&mut self, conn: ConnId, filter: &[String]) {
+        if self.ports.events.is_none() {
+            self.error(
+                conn,
+                ErrorCode::Unsupported,
+                "this daemon runs no event bus",
+                ErrorAbout::Request,
+            );
+            return;
+        }
+        if !self.may_manage(conn) {
+            self.forbidden(conn);
+            return;
+        }
+        match TailFilter::new(filter) {
+            Ok(f) => {
+                self.event_subs.insert(conn, f);
+                self.send(conn, ControlMsg::Done);
+            }
+            Err(e) => self.error(conn, ErrorCode::Invalid, &e, ErrorAbout::Request),
+        }
+    }
+
+    // --------------------------------------------------------- workers
+
+    /// Runs `f` on a worker thread and sends its answer to `conn` (requests
+    /// that may block: the key store, the access log, a channel).
+    fn answer_later(
+        &self,
+        conn: ConnId,
+        name: &str,
+        f: impl FnOnce() -> ControlMsg + Send + 'static,
+    ) {
+        let Some(info) = self.h.port(conn) else {
+            return;
+        };
+        let spawned = std::thread::Builder::new()
+            .name(format!("sessiond-{name}"))
+            .spawn(move || {
+                let m = f();
+                info.port.send(Message::Control(m));
+            });
+        if spawned.is_err() {
+            self.error(
+                conn,
+                ErrorCode::Failed,
+                "no thread for the request",
+                ErrorAbout::Request,
+            );
+        }
+    }
+
+    fn failed(m: impl Into<String>) -> ControlMsg {
+        ControlMsg::Error {
+            code: ErrorCode::Failed,
+            message: text::sanitize(&m.into(), text::MESSAGE_MAX),
+            about: ErrorAbout::Request,
+        }
+    }
+
+    pub(super) fn verify_log_request(&self, conn: ConnId) {
+        let Some(files) = self.ports.files.clone() else {
+            self.error(
+                conn,
+                ErrorCode::Unsupported,
+                "this daemon keeps no access log",
+                ErrorAbout::Request,
+            );
+            return;
+        };
+        let store = self.ports.key_store.clone();
+        self.answer_later(conn, "verify-log", move || {
+            let dir = files.access_log_dir().to_path_buf();
+            let v = match store {
+                Some(s) => crate::access_log::verify_log_with_store(&dir, s.as_ref()),
+                None => crate::access_log::verify_log(&dir, None),
+            };
+            ControlMsg::LogVerdict(v)
+        });
+    }
+
+    pub(super) fn notify_test(&self, conn: ConnId, channel: String) {
+        if !self.may_manage(conn) {
+            self.forbidden(conn);
+            return;
+        }
+        let Some(events) = self.ports.events.clone() else {
+            self.error(
+                conn,
+                ErrorCode::Unsupported,
+                "this daemon runs no event bus",
+                ErrorAbout::Request,
+            );
+            return;
+        };
+        self.answer_later(conn, "notify-test", move || {
+            match events.test_channel(&channel) {
+                Ok(()) => ControlMsg::Done,
+                Err(e) => Self::failed(e),
+            }
+        });
+    }
+
+    /// `notify secret set|delete` (spec 18.3): an admin operation; the
+    /// value is never logged.
+    pub(super) fn secret(&self, conn: ConnId, name: String, value: Option<Vec<u8>>) {
+        let admin = self
+            .h
+            .port(conn)
+            .is_some_and(|i| i.peer.admin && i.peer.role_ceiling == Role::ReadWrite);
+        if !admin || self.attachment_role(conn) == Some(Role::ReadOnly) {
+            self.forbidden(conn);
+            return;
+        }
+        let ok_name = !name.is_empty()
+            && name.len() <= SECRET_NAME_MAX
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+        if !ok_name {
+            self.error(
+                conn,
+                ErrorCode::Invalid,
+                "a secret name is 1 to 255 letters, digits, '-', '_' or '.'",
+                ErrorAbout::Request,
+            );
+            return;
+        }
+        if value.as_ref().is_some_and(|v| v.len() > SECRET_VALUE_MAX) {
+            self.error(
+                conn,
+                ErrorCode::Invalid,
+                "a secret is at most 64 KiB",
+                ErrorAbout::Request,
+            );
+            return;
+        }
+        let Some(store) = self.ports.key_store.clone() else {
+            self.error(
+                conn,
+                ErrorCode::Unsupported,
+                "this daemon has no key store",
+                ErrorAbout::Request,
+            );
+            return;
+        };
+        self.answer_later(conn, "secret", move || {
+            let service = channel_secret_service();
+            let r = match value {
+                Some(v) => {
+                    let v = hermitty_crypto::zeroize::Zeroizing::new(v);
+                    store.put(&service, &name, &v)
+                }
+                None => store.delete(&service, &name),
+            };
+            match r {
+                Ok(()) => ControlMsg::Done,
+                Err(e) => Self::failed(format!("the key store refused: {e}")),
+            }
+        });
+    }
+
+    // --------------------------------------------------------- dormant sessions
+
+    pub(super) fn dormant_infos(&self) -> Vec<SessionInfo> {
+        self.dormant.values().map(DormantSession::info).collect()
+    }
+
+    /// A dormant session named by `target` (only when no live one is).
+    pub(super) fn dormant_target(&self, target: &SessionTarget) -> Option<SessionId> {
+        match target {
+            SessionTarget::Id(id) => self.dormant.contains_key(id).then_some(*id),
+            SessionTarget::Name(n) => self
+                .dormant
+                .values()
+                .find(|d| d.saved.doc.name == *n)
+                .or_else(|| {
+                    let mut m = self
+                        .dormant
+                        .values()
+                        .filter(|d| d.saved.doc.name.starts_with(n.as_str()));
+                    let first = m.next()?;
+                    m.next().is_none().then_some(first)
+                })
+                .map(DormantSession::id),
+            SessionTarget::MostRecent => self
+                .dormant
+                .values()
+                .max_by_key(|d| d.saved.saved_ms)
+                .map(DormantSession::id),
+        }
+    }
+
+    /// `attach` to a dormant session: resurrected first with
+    /// `resurrect = "shells"`, else the error says how (spec 5.10).
+    pub(super) fn attach_dormant(&mut self, conn: ConnId, target: &SessionTarget) -> Option<SessionId> {
+        let id = self.dormant_target(target)?;
+        if !attach_resurrects(self.cfg.resurrect) {
+            self.error(
+                conn,
+                ErrorCode::NotFound,
+                "the session is dormant: resurrect it first (resurrect -t NAME)",
+                ErrorAbout::Session(id),
+            );
+            return None;
+        }
+        if !self.may_manage(conn) {
+            self.forbidden(conn);
+            return None;
+        }
+        match self.resurrect(id) {
+            Ok(sid) => Some(sid),
+            Err(m) => {
+                self.error(conn, ErrorCode::Failed, &m, ErrorAbout::Session(id));
+                None
+            }
+        }
+    }
+
+    pub(super) fn resurrect_request(&mut self, conn: ConnId, target: &SessionTarget) {
+        if !self.may_manage(conn) {
+            self.forbidden(conn);
+            return;
+        }
+        if !explicit_resurrect_allowed(self.cfg.resurrect) {
+            self.error(
+                conn,
+                ErrorCode::Forbidden,
+                "resurrection is off (sessiond.resurrect = \"never\")",
+                ErrorAbout::Request,
+            );
+            return;
+        }
+        let Some(id) = self.dormant_target(target) else {
+            self.error(
+                conn,
+                ErrorCode::NotFound,
+                "no such dormant session",
+                ErrorAbout::Request,
+            );
+            return;
+        };
+        match self.resurrect(id) {
+            Ok(sid) => {
+                let name = self
+                    .sessions
+                    .get(&sid)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default();
+                self.access(
+                    Some(conn),
+                    crate::msg::AccessAction::New,
+                    Some(sid),
+                    Some("resurrect".into()),
+                );
+                self.send(conn, ControlMsg::Created { session: sid, name });
+            }
+            Err(m) => self.error(conn, ErrorCode::Failed, &m, ErrorAbout::Session(id)),
+        }
+    }
+
+    /// Resurrects a dormant session (spec 5.10): its saved layout, a fresh
+    /// shell of each pane's profile in its directory, "was running" banners
+    /// and the saved scrollback above the new prompt with a separator.
+    /// Commands are never re-run. The session keeps its ids (the daemon's
+    /// counter is above them).
+    pub(super) fn resurrect(&mut self, id: SessionId) -> Result<SessionId, String> {
+        let d = self.dormant.get(&id).cloned().ok_or("no such dormant session")?;
+        if self.sessions.contains_key(&id) {
+            return Err("a session with this id is running".into());
+        }
+        let name = d.saved.doc.name.clone();
+        if self.sessions.values().any(|s| s.name == name) {
+            return Err(format!("a running session is named {name:?}: rename it first"));
+        }
+        self.cfg
+            .limits
+            .check_new_session(self.sessions.len(), self.h.panes().len())
+            .map_err(|e| e.to_string())?;
+        let plan = crate::persist::plan_resurrection(&d, &crate::persist::default_is_shell)
+            .map_err(|e| format!("the saved session cannot be used: {e}"))?;
+        let n = plan.panes.len();
+        self.cfg
+            .limits
+            .check_new_panes(0, self.h.panes().len(), n)
+            .map_err(|e| e.to_string())?;
+        let doc = &d.saved.doc;
+        let mut layout = plan.layout;
+        layout.set_rules(self.cfg.limits.layout_rules(self.cfg.rules));
+        let mut size = crate::sizing::DEFAULT_SIZE;
+        size.cols = doc.cols.clamp(1, 4096);
+        size.rows = doc.rows.clamp(1, 4096);
+        let sizes: BTreeMap<CorePane, (u16, u16)> = layout
+            .resize_all(size.cols, size.rows)
+            .into_iter()
+            .filter_map(|fx| match fx {
+                Effect::Resize { pane, cols, rows } => Some((pane, (cols, rows))),
+                _ => None,
+            })
+            .collect();
+        self.recent += 1;
+        self.sessions.insert(
+            id,
+            crate::sessions::Session {
+                id,
+                name,
+                created_ms: d.saved.created_ms,
+                last_attached_ms: None,
+                recent: self.recent,
+                layout,
+                policy: doc.policy,
+                size,
+                rev: 1,
+                clients: std::collections::BTreeSet::new(),
+            },
+        );
+        self.dormant.remove(&id);
+        self.idle_since = None;
+        let store = self.ports.files.clone();
+        for rp in &plan.panes {
+            let cp = core_pane(rp.pane);
+            let cwd = rp
+                .cwd
+                .as_ref()
+                .filter(|c| c.is_absolute() && c.is_dir())
+                .map(|c| c.to_string_lossy().into_owned());
+            let launch = Launch {
+                profile: rp.profile.clone(),
+                cwd,
+                argv: None,
+            };
+            let at = sizes.get(&cp).copied().unwrap_or((size.cols, size.rows));
+            // A pane that cannot start shows why (held), as at any spawn.
+            let _ = self.spawn(id, cp, &launch, None, at, true);
+            let saved = rp.scrollback.then(|| {
+                store
+                    .as_ref()
+                    .and_then(|f| f.store().load_scrollback(id, rp.pane).ok().flatten())
+            });
+            let prefix = restored_prefix(saved.flatten().as_ref(), rp.banner.as_deref(), now_ms());
+            if !prefix.is_empty()
+                && let Some(h) = self.h.panes().get(rp.pane)
+            {
+                // Before any client streams the pane: a snapshot taken
+                // later reflects it exactly (spec 6.5).
+                let pane = h.pane();
+                let mut t = pane.lock();
+                t.advance(&prefix);
+            }
+        }
+        if let Some(f) = &self.ports.files {
+            f.set_created(id, d.saved.created_ms);
+        }
+        self.persist_layout(id);
+        self.publish_view();
+        self.raise_session_created(id, true);
+        Ok(id)
+    }
+
+    /// Saves every pane's state for `persist_scrollback` (every 60 s and at
+    /// a clean exit).
+    pub(super) fn save_scrollback(&self) {
+        let Some(f) = &self.ports.files else { return };
+        for (p, st) in &self.panes {
+            let Some(sid) = st.session else { continue };
+            if let Some(h) = self.h.panes().get(*p) {
+                let (state, params, _) = h.snapshot(&hermitty_vt_core::snapshot::SaveOptions {
+                    history_rows: None,
+                });
+                f.save_scrollback(sid, *p, state, params);
+            }
+        }
+    }
+
+    // --------------------------------------------------------- plugins
+
+    pub(super) fn plugin_requests(&mut self) {
+        let Some(host) = self.ports.host.clone() else {
+            return;
+        };
+        let clients = Clients(RefCell::new(self));
+        host.serve(&clients);
+    }
+
+    pub(super) fn confirm_answer(&self, conn: ConnId, id: u64, choice: ConfirmChoice) {
+        let Some(host) = &self.ports.host else { return };
+        let role = self
+            .attachment_role(conn)
+            .or_else(|| self.h.port(conn).map(|i| i.peer.role_ceiling))
+            .unwrap_or(Role::ReadOnly);
+        host.confirm_answer(conn, role, id, choice);
+    }
+
+    pub(super) fn conn_gone_from_services(&mut self, conn: ConnId) {
+        self.event_subs.remove(&conn);
+        if let Some(host) = &self.ports.host {
+            host.conn_closed(conn);
+        }
+    }
+}
+
+/// Advances the process-wide id counter past `max` (spec 3.4, 5.10: new
+/// sessions, tabs and panes never reuse a dormant session's ids). Bounded:
+/// ids from a file far above the counter are not chased (the counter is
+/// 64-bit; such a file was not written by this daemon's counter).
+fn reserve_ids_above(max: u64) {
+    const CHASE_MAX: u64 = 1 << 24;
+    let mut n = 0;
+    while n < CHASE_MAX {
+        if WindowId::next().0 > max {
+            return;
+        }
+        n += 1;
+    }
+}
+
+/// The text written above a resurrected pane's prompt: the saved
+/// scrollback's rows as plain text (oldest first, at most
+/// [`RESTORED_ROWS_MAX`]), a dim separator line, and the "was running"
+/// banner. Control characters never pass (the rows are untrusted).
+fn restored_prefix(
+    saved: Option<&crate::persist::SavedScrollback>,
+    banner: Option<&str>,
+    now_ms: u64,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    if let Some(s) = saved
+        && let Ok(t) = Terminal::restore_state(&s.snapshot.state, Default::default())
+    {
+        let g = t.grid();
+        let bottom = g.active_row_id(t.size().rows.saturating_sub(1)).0;
+        let first = g
+            .oldest_row_id()
+            .0
+            .max(bottom.saturating_sub(RESTORED_ROWS_MAX as u64 - 1));
+        let mut rows: Vec<String> = (first..=bottom)
+            .filter_map(|r| g.row_by_id(RowId(r)))
+            .map(|r| {
+                r.text()
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect();
+        while rows.last().is_some_and(String::is_empty) {
+            rows.pop();
+        }
+        for r in rows {
+            out.extend_from_slice(r.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        let age_min = now_ms.saturating_sub(s.saved_ms) / 60_000;
+        out.extend_from_slice(
+            format!("\x1b[2m--- restored scrollback, saved {age_min} min ago ---\x1b[m\r\n")
+                .as_bytes(),
+        );
+    }
+    if let Some(b) = banner {
+        let clean: String = b.chars().filter(|c| !c.is_control()).collect();
+        out.extend_from_slice(format!("\x1b[2m{clean}\x1b[m\r\n").as_bytes());
+    }
+    out
+}
+
+// ------------------------------------------------------------- glue objects
+
+/// Posts `ActorMsg::Plugin(RequestsReady)` (the plugin host's waker).
+pub struct PluginWaker(pub Arc<std::sync::OnceLock<super::ActorHandle>>);
+
+impl hermitty_core::Waker for PluginWaker {
+    fn wake(&self) {
+        if let Some(h) = self.0.get() {
+            h.post(crate::msg::ActorMsg::Plugin(
+                crate::msg::PluginMsg::RequestsReady,
+            ));
+        }
+    }
+}
+
+/// The bus's sink for plugin channel kinds (spec 14.1): the channel's
+/// options and secret resolved here, the delivery made by the plugin that
+/// declared the kind (the host starts for it, spec 16.1).
+pub struct PluginChannels {
+    /// The plugin host.
+    pub plugins: Arc<crate::plugins::DaemonPlugins>,
+    /// The bus (weak: the bus holds this sink).
+    pub events: std::sync::Weak<crate::events::Events>,
+    /// Channel secrets.
+    pub key_store: Option<Arc<dyn hermitty_crypto::KeyStore>>,
+}
+
+impl hermitty_notify::ChannelSink for PluginChannels {
+    fn deliver(
+        &self,
+        d: &hermitty_notify::Delivery,
+    ) -> Result<(), hermitty_notify::DeliveryError> {
+        let fail = |retryable, message: String| hermitty_notify::DeliveryError { retryable, message };
+        let Some(kinds) = self.plugins.notify_kinds() else {
+            return Err(fail(false, format!("no plugin provides the channel kind `{}`", d.kind)));
+        };
+        let spec = self
+            .events
+            .upgrade()
+            .and_then(|e| e.channel(&d.channel))
+            .ok_or_else(|| fail(false, format!("the channel `{}` is gone", d.channel)))?;
+        let secret = match (&spec.secret, &self.key_store) {
+            (Some(name), Some(store)) => match store.get(&channel_secret_service(), name) {
+                Ok(Some(v)) => Some(String::from_utf8(v).map_err(|_| {
+                    fail(false, format!("the secret `{name}` is not text"))
+                })?),
+                Ok(None) => {
+                    return Err(fail(false, format!("no secret named `{name}` (notify secret set)")));
+                }
+                Err(e) => return Err(fail(true, format!("the key store failed: {e}"))),
+            },
+            (Some(_), None) => return Err(fail(false, "no key store for the channel's secret".into())),
+            (None, _) => None,
+        };
+        let r = kinds.deliver(hermitty_core::plugins::NotifyDelivery {
+            event_id: d.event.id.clone(),
+            channel: d.channel.clone(),
+            kind: d.kind.clone(),
+            options_json: serde_json::to_string(&spec.options).unwrap_or_else(|_| "{}".into()),
+            secret,
+            text: d.render(),
+            envelope_json: d.envelope(),
+            attempt: d.attempt,
+            allow_private_host: None,
+        });
+        match r {
+            Ok(_) => Ok(()),
+            Err(f) => Err(fail(f.retryable, f.message)),
+        }
+    }
+}

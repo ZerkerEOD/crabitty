@@ -9,9 +9,8 @@ repository.workspace = true
 publish.workspace = true
 
 # The daemon's graph has no gtk4, gio or wgpu (`just session-guards`).
-# `hermitty-keychain` and `hermitty-plugin-host` join this list only with
-# `default-features = false` (spec 3.2): WP-CRYPTO makes the keychain's
-# `gio` optional, WP-PHOST adds the plugin host (wave 2).
+# `hermitty-keychain` and `hermitty-plugin-host` are in it only with
+# `default-features = false` (spec 3.2).
 [dependencies]
 hermitty-brand = { version = "0.0.0", path = "../brand" }
 hermitty-config = { version = "0.0.0", path = "../config" }
@@ -21,6 +20,9 @@ hermitty-crypto = { version = "0.0.0", path = "../crypto" }
 # plugin tool's `secret` helper (spec 3.2, 18.3).
 hermitty-keychain = { version = "0.0.0", path = "../keychain", default-features = false }
 hermitty-notify = { version = "0.0.0", path = "../notify" }
+# The headless plugin host (spec 16.1), without `gio`: its secrets go
+# through the headless chain (spec 3.2, 18.3).
+hermitty-plugin-host = { version = "0.0.0", path = "../plugin-host", default-features = false }
 hermitty-pty = { version = "0.0.0", path = "../pty" }
 hermitty-relay-client = { version = "0.0.0", path = "../relay-client" }
 hermitty-session-proto = { version = "0.0.0", path = "../session-proto" }

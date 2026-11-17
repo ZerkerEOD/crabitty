@@ -106,6 +106,8 @@ pub struct ClientSlot {
     pub intents: RateLimiter,
     /// When the transport dropped (resume grace).
     pub dropped_at: Option<Instant>,
+    /// The client's kind (from its hello; events name it).
+    pub kind: hermitty_session_proto::msg::ClientKind,
 }
 
 impl ClientSlot {

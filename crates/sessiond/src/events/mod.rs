@@ -406,6 +406,16 @@ impl Events {
         outcome
     }
 
+    /// The configured channel named `name` (`[[notify.channel]]`).
+    #[must_use]
+    pub fn channel(&self, name: &str) -> Option<hermitty_notify::ChannelSpec> {
+        self.rules
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .channel(name)
+            .cloned()
+    }
+
     /// `notify test CHANNEL` (spec 8.1): one test notification through a
     /// configured channel, now, past the rules, cooldowns and the outbox
     /// (so an error is reported to the caller). Blocks for the channel's

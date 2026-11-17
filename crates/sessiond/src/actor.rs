@@ -52,6 +52,10 @@ use crate::panes::{PaneFactory, PaneHandle, PaneTable, WakeQueue};
 use crate::sessions::{self, Session};
 use crate::sizing::{self, FocusReports};
 
+mod services;
+
+pub use services::{DaemonPanes, channel_secret_service};
+
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -80,6 +84,21 @@ pub struct Ports {
     pub plugins: Option<Arc<dyn PluginsPort>>,
     /// The relay agent and watchers (WP-RELAYD).
     pub relay: Option<Arc<dyn RelayPort>>,
+    /// The event bus itself (panes, monitors, the desktop channel, `notify
+    /// test`); `bus` is the same object as a trait.
+    pub events: Option<Arc<crate::events::Events>>,
+    /// The layout files, scrollback and access log; `persist` is the same
+    /// object as a trait.
+    pub files: Option<Arc<crate::persist::FilePersist>>,
+    /// Dormant sessions found at start (spec 5.10).
+    pub dormant: Vec<crate::persist::DormantSession>,
+    /// The headless plugin host itself (requests, prompts, activity);
+    /// `plugins` is the same object as a trait.
+    pub host: Option<Arc<crate::plugins::DaemonPlugins>>,
+    /// The view of the daemon's panes the plugin host reads.
+    pub panes_view: Option<Arc<DaemonPanes>>,
+    /// The key store (channel secrets, the access log's identity).
+    pub key_store: Option<Arc<dyn hermitty_crypto::KeyStore>>,
 }
 
 impl std::fmt::Debug for Ports {
@@ -89,6 +108,10 @@ impl std::fmt::Debug for Ports {
             .field("persist", &self.persist.is_some())
             .field("plugins", &self.plugins.is_some())
             .field("relay", &self.relay.is_some())
+            .field("events", &self.events.is_some())
+            .field("files", &self.files.is_some())
+            .field("dormant", &self.dormant.len())
+            .field("host", &self.host.is_some())
             .finish()
     }
 }
@@ -113,6 +136,8 @@ pub struct ActorConfig {
     pub socket: PathBuf,
     /// What the daemon says in `ServerHello`.
     pub info: DaemonInfo,
+    /// `sessiond.resurrect` (spec 5.10).
+    pub resurrect: hermitty_config::remote::Resurrect,
 }
 
 /// One attached connection's input route (spec 3.3: the reader checks
@@ -290,6 +315,8 @@ struct PaneState {
     program: String,
     integrated: bool,
     title: String,
+    /// Where the command line began (OSC 133 `B`: row id and column).
+    cmd_start: Option<(u64, u16)>,
 }
 
 struct ClipRead {
@@ -317,6 +344,14 @@ pub(crate) struct Actor {
     clip_reads: HashMap<u64, ClipRead>,
     next_clip: u64,
     stop: Option<ShutdownReason>,
+    /// Dormant sessions (spec 5.10).
+    dormant: BTreeMap<SessionId, crate::persist::DormantSession>,
+    /// `events tail` subscribers.
+    event_subs: HashMap<ConnId, crate::events::TailFilter>,
+    /// The last scrollback save (`persist_scrollback`).
+    last_scrollback: Instant,
+    /// A `kill-session` is ending its session (the exit reason).
+    killing: bool,
 }
 
 // ------------------------------------------------------------- conversions
@@ -369,6 +404,10 @@ impl Actor {
             clip_reads: HashMap::new(),
             next_clip: 1,
             stop: None,
+            dormant: BTreeMap::new(),
+            event_subs: HashMap::new(),
+            last_scrollback: Instant::now(),
+            killing: false,
         }
     }
 
@@ -412,9 +451,10 @@ impl Actor {
             ActorMsg::Control(conn, c) => self.control(conn, c),
             ActorMsg::ConnClosed(conn, why) => self.conn_closed(conn, &why),
             ActorMsg::Pane(p, ev) => self.pane_event(p, ev),
-            ActorMsg::Timer(_) | ActorMsg::Events(_) | ActorMsg::Relay(_) => {
-                // EVENTS and RELAYD route these (wave 2 and 3); the actor's
-                // own timers are deadlines it keeps itself.
+            ActorMsg::Events(m) => self.events_msg(m),
+            ActorMsg::Timer(_) | ActorMsg::Relay(_) => {
+                // RELAYD routes these (wave 3); the actor's own timers are
+                // deadlines it keeps itself.
             }
             ActorMsg::Plugin(m) => self.plugin_msg(m),
             ActorMsg::Hook(call, reply) => match &self.ports.plugins {
@@ -428,8 +468,16 @@ impl Actor {
     }
 
     fn plugin_msg(&mut self, m: crate::msg::PluginMsg) {
-        if let crate::msg::PluginMsg::ToClient { conn, msg } = m {
-            self.send_msg(conn, Message::Plugin(msg));
+        match m {
+            crate::msg::PluginMsg::ToClient { conn, msg } => {
+                self.send_msg(conn, Message::Plugin(msg));
+            }
+            crate::msg::PluginMsg::RequestsReady => self.plugin_requests(),
+            crate::msg::PluginMsg::HostStopped(why) => eprintln!(
+                "{}: the plugin host stopped: {}",
+                hermitty_brand::SESSION_BINARY_NAME,
+                text::sanitize(&why, text::MESSAGE_MAX)
+            ),
         }
     }
 
@@ -544,8 +592,9 @@ impl Actor {
 
     fn conn_closed(&mut self, conn: ConnId, why: &CloseReason) {
         self.accepted.remove(&conn);
-        lock(&self.h.0.conns).remove(&conn);
+        self.conn_gone_from_services(conn);
         self.set_route(conn, None);
+        lock(&self.h.0.conns).remove(&conn);
         let Some(id) = self.attached.remove(&conn) else {
             return;
         };
@@ -558,6 +607,9 @@ impl Actor {
         };
         let sid = slot.session;
         if detach {
+            if let Some(slot) = self.clients.get(&id) {
+                self.raise_detached(sid, slot, crate::events::DetachReason::Detach);
+            }
             self.remove_client(id);
             self.access(None, AccessAction::Detach, Some(sid), None);
         } else {
@@ -731,12 +783,14 @@ impl Actor {
                 self.conn_closed(conn, &CloseReason::Bye(reason));
             }
             ControlMsg::ListSessions { dormant } => {
-                let _ = dormant; // Dormant sessions: WP-PERSIST.
-                let sessions = self
+                let mut sessions: Vec<_> = self
                     .sessions
                     .values()
                     .map(|s| s.info(self.connected_clients(s.id)))
                     .collect();
+                if dormant {
+                    sessions.extend(self.dormant_infos());
+                }
                 self.send(conn, ControlMsg::SessionList { sessions });
             }
             ControlMsg::NewSession {
@@ -746,13 +800,24 @@ impl Actor {
                 attach,
             } => self.new_session(conn, name, launch, size, attach),
             ControlMsg::Attach { target, params } => {
-                if let Some(sid) = self.resolve_or_error(conn, &target) {
+                let sid = match self.resolve(&target) {
+                    Ok(sid) => Some(sid),
+                    // A dormant session is resurrected first (spec 5.10).
+                    Err(_) if self.dormant_target(&target).is_some() => {
+                        self.attach_dormant(conn, &target)
+                    }
+                    Err(_) => self.resolve_or_error(conn, &target),
+                };
+                if let Some(sid) = sid {
                     self.attach(conn, sid, params);
                 }
             }
             ControlMsg::Detach => {
                 if let Some(id) = self.attached.get(&conn).copied() {
                     let sid = self.clients.get(&id).map(|s| s.session);
+                    if let (Some(sid), Some(slot)) = (sid, self.clients.get(&id)) {
+                        self.raise_detached(sid, slot, crate::events::DetachReason::Detach);
+                    }
                     self.remove_client(id);
                     self.access(Some(conn), AccessAction::Detach, sid, None);
                     if let Some(sid) = sid {
@@ -784,7 +849,9 @@ impl Actor {
                 };
                 self.access(Some(conn), AccessAction::Kill, Some(sid), None);
                 self.send(conn, ControlMsg::Done);
+                self.killing = true;
                 self.end_session(sid, ByeReason::SessionEnded);
+                self.killing = false;
             }
             ControlMsg::RenameSession { target, name } => {
                 if !self.may_manage(conn) {
@@ -820,12 +887,7 @@ impl Actor {
                 self.send(conn, ControlMsg::Done);
                 self.stop.get_or_insert(ShutdownReason::KillServer);
             }
-            ControlMsg::Resurrect { .. } => self.error(
-                conn,
-                ErrorCode::Unsupported,
-                "dormant sessions are not available in this build",
-                ErrorAbout::Request,
-            ),
+            ControlMsg::Resurrect { target } => self.resurrect_request(conn, &target),
             ControlMsg::SetSizePolicy { target, policy } => {
                 if !self.may_manage(conn) {
                     self.forbidden(conn);
@@ -857,26 +919,37 @@ impl Actor {
             ControlMsg::Subscribe { panes, mode } => self.subscribe(conn, &panes, mode),
             ControlMsg::Unsubscribe { panes } => self.unsubscribe(conn, &panes),
             ControlMsg::ClipboardAnswer { id, data } => self.clipboard_answer(conn, id, data),
-            ControlMsg::ConfirmAnswer { .. } => {
-                // Prompts are WP-PHOST's (spec 16.4); routed at integration.
-            }
-            ControlMsg::HookCall { .. }
-            | ControlMsg::IdentityRequest
+            ControlMsg::ConfirmAnswer { id, choice } => self.confirm_answer(conn, id, choice),
+            ControlMsg::EventsSubscribe { filter } => self.events_subscribe(conn, &filter),
+            ControlMsg::VerifyLog => self.verify_log_request(conn),
+            ControlMsg::NotifyTest { channel } => self.notify_test(conn, channel),
+            ControlMsg::SecretSet { name, value } => self.secret(conn, name, Some(value)),
+            ControlMsg::SecretDelete { name } => self.secret(conn, name, None),
+            // The connection reader routes hook calls itself (spec 16.3).
+            ControlMsg::HookCall { .. } => self.error(
+                conn,
+                ErrorCode::Invalid,
+                "a hook call is answered by the connection",
+                ErrorAbout::Request,
+            ),
+            // Relay enrolment and watches (wave 3).
+            ControlMsg::IdentityRequest
             | ControlMsg::WatchRequest(_)
             | ControlMsg::WatchInstall { .. }
             | ControlMsg::Unwatch { .. }
             | ControlMsg::UnwatchHost { .. }
             | ControlMsg::RelayEnroll { .. }
-            | ControlMsg::RelayStatus
-            | ControlMsg::NotifyTest { .. }
-            | ControlMsg::SecretSet { .. }
-            | ControlMsg::SecretDelete { .. }
-            | ControlMsg::TmuxAdopt { .. }
-            | ControlMsg::VerifyLog
-            | ControlMsg::EventsSubscribe { .. } => self.error(
+            | ControlMsg::RelayStatus => self.error(
                 conn,
                 ErrorCode::Unsupported,
-                "not available in this build of the daemon",
+                "the relay agent is not in this build of the daemon",
+                ErrorAbout::Request,
+            ),
+            // tmux adoption (wave 3).
+            ControlMsg::TmuxAdopt { .. } => self.error(
+                conn,
+                ErrorCode::Unsupported,
+                "tmux adoption is not in this build of the daemon",
                 ErrorAbout::Request,
             ),
             // Stream-lane requests are WP-STREAM's; they never need the
@@ -1029,6 +1102,8 @@ impl Actor {
             s.rev = 1;
         }
         self.persist_layout(sid);
+        self.publish_view();
+        self.raise_session_created(sid, false);
         self.access(Some(conn), AccessAction::New, Some(sid), None);
         match attach {
             Some(p) => self.attach(conn, sid, p),
@@ -1087,6 +1162,9 @@ impl Actor {
             if conn.is_some() && conn == except {
                 continue;
             }
+            if let Some(slot) = self.clients.get(&id) {
+                self.raise_detached(sid, slot, crate::events::DetachReason::Kicked);
+            }
             self.remove_client(id);
             if let Some(c) = conn {
                 self.bye(c, ByeReason::Kicked);
@@ -1099,6 +1177,23 @@ impl Actor {
 
     /// Ends a session: its panes' programs, its clients' attachments.
     pub(crate) fn end_session(&mut self, sid: SessionId, reason: ByeReason) {
+        use crate::events::SessionExitReason as Why;
+        if !self.sessions.contains_key(&sid) {
+            return;
+        }
+        let why = match reason {
+            ByeReason::ServerExit | ByeReason::Upgrade => Why::ServerExit,
+            _ if self.killing => Why::Killed,
+            _ => Why::Exited,
+        };
+        self.raise_session_exited(sid, why);
+        // A daemon stopping for another reason than kill-server keeps its
+        // sessions' files: they are dormant at the next start (5.10).
+        let gone_for_good =
+            why != Why::ServerExit || self.stop == Some(ShutdownReason::KillServer);
+        if gone_for_good && let Some(p) = &self.ports.persist {
+            p.session_ended(sid);
+        }
         let Some(s) = self.sessions.remove(&sid) else {
             return;
         };
@@ -1116,11 +1211,21 @@ impl Actor {
         }
         self.focus.remove(&sid);
         self.resize_due.remove(&sid);
+        self.publish_view();
     }
 
     fn drop_pane(&mut self, p: PaneId) {
         if let Some(h) = self.h.panes().remove(p) {
             h.terminate();
+        }
+        self.pane_gone_from_bus(p);
+        if self.stop.is_none()
+            && let (Some(per), Some(sid)) = (
+                &self.ports.persist,
+                self.panes.get(&p).and_then(|s| s.session),
+            )
+        {
+            per.pane_closed(sid, p);
         }
         if let Some(sid) = self.panes.remove(&p).and_then(|s| s.session)
             && let Some(f) = self.focus.get_mut(&sid)
@@ -1245,6 +1350,7 @@ impl Actor {
                         streaming: BTreeSet::new(),
                         intents: RateLimiter::new(INTENTS_PER_SEC),
                         dropped_at: None,
+                        kind: info.kind,
                     },
                 );
                 id
@@ -1284,6 +1390,9 @@ impl Actor {
         let action = if resumed_slot.is_some() {
             AccessAction::Resume
         } else {
+            if let Some(slot) = self.clients.get(&id) {
+                self.raise_reattached(sid, slot);
+            }
             AccessAction::Attach
         };
         self.access(Some(conn), action, Some(sid), None);
@@ -1785,6 +1894,10 @@ impl Actor {
         }
         self.persist_layout(sid);
         self.refresh_routes(sid);
+        for p in self.session_panes(sid) {
+            self.bus_pane(p);
+        }
+        self.publish_view();
     }
 
     fn persist_layout(&self, sid: SessionId) {
@@ -1890,6 +2003,7 @@ impl Actor {
         let handle = PaneHandle::new(w, pane_obj, req.win_size());
         self.h.panes().insert(handle);
         self.panes.insert(w, st);
+        self.pane_started(w);
         // Events or output that arrived before the pane was in the table.
         self.wake.kick(w);
         Ok(())
@@ -1902,6 +2016,7 @@ impl Actor {
         if !self.sessions.contains_key(&sid) {
             return;
         }
+        self.pane_event_to_services(p, &ev);
         match ev {
             PaneEvent::Engine(e) => self.engine_event(sid, p, e),
             PaneEvent::Exited(status) => self.pane_exited(sid, p, exit_doc(status)),
@@ -2063,6 +2178,7 @@ impl Actor {
                 if let Some(st) = self.panes.get_mut(&p) {
                     st.title = text::sanitize(&title, text::TITLE_MAX);
                 }
+                self.bus_pane(p);
                 let changed = self
                     .sessions
                     .get_mut(&sid)
@@ -2083,6 +2199,7 @@ impl Actor {
                 });
                 if let (Some(st), Some(c)) = (self.panes.get_mut(&p), cwd) {
                     st.cwd = Some(c);
+                    self.bus_pane(p);
                 }
             }
             Event::PromptMark {
@@ -2326,6 +2443,9 @@ impl Actor {
             .collect();
         for id in expired {
             let sid = self.clients.get(&id).map(|c| c.session);
+            if let (Some(sid), Some(slot)) = (sid, self.clients.get(&id)) {
+                self.raise_detached(sid, slot, crate::events::DetachReason::Lost);
+            }
             self.remove_client(id);
             if let Some(sid) = sid {
                 self.access(
@@ -2362,6 +2482,10 @@ impl Actor {
         for sid in marked {
             self.publish(sid);
         }
+        if now.duration_since(self.last_scrollback) >= crate::persist::SCROLLBACK_INTERVAL {
+            self.last_scrollback = now;
+            self.save_scrollback();
+        }
         self.idle(now);
     }
 
@@ -2395,6 +2519,10 @@ impl Actor {
             ShutdownReason::Upgrade => ByeReason::Upgrade,
             _ => ByeReason::ServerExit,
         };
+        if *reason != ShutdownReason::KillServer {
+            // Their last state, for the dormant sessions of the next start.
+            self.save_scrollback();
+        }
         let conns: Vec<ConnId> = self.accepted.iter().copied().collect();
         for c in conns {
             self.bye(c, bye);
@@ -2406,6 +2534,9 @@ impl Actor {
         for h in self.h.panes().all() {
             h.terminate();
             self.h.panes().remove(h.id());
+        }
+        if let Some(p) = &self.ports.persist {
+            p.flush();
         }
     }
 }
@@ -2520,6 +2651,7 @@ pub fn start(
         .spawn(move || {
             let panes = Arc::clone(actor_handle.panes());
             let mut a = Actor::new(actor_handle, cfg, ports, factory, actor_wake);
+            a.start_services();
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| a.run(&rx))) {
                 Ok(r) => r,
                 Err(_) => {
@@ -2616,25 +2748,158 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
     for d in &startup.diagnostics {
         eprintln!("{}: config: {d}", hermitty_brand::SESSION_BINARY_NAME);
     }
-    let key_store = open_key_store(&o.dirs.state);
-    let _ = key_store; // Handed to PERSIST, RELAYD and EVENTS at integration.
+    let key_store: Arc<dyn hermitty_crypto::KeyStore> = Arc::new(open_key_store(&o.dirs.state));
     let cfg = actor_config(&startup.config, &o, random_epoch());
-    let server = conn_server(&cfg, &startup.config, None);
+    let late = Arc::new(std::sync::OnceLock::new());
+    let (ports, services) = daemon_ports(
+        &o.dirs,
+        &startup.config,
+        &cfg,
+        Some(key_store),
+        &late,
+        None,
+    )?;
+    let server = conn_server(&cfg, &startup.config, ports.plugins.clone());
     let factory = Box::new(crate::panes::ConfigFactory::new(startup));
-    let running = start(
-        cfg,
-        Ports::default(),
-        factory,
-        Some(listener),
-        Arc::new(server),
-    )
-    .map_err(|e| crate::DaemonError::Failed(e.to_string()))?;
-    match running.wait() {
+    let running = start(cfg, ports, factory, Some(listener), Arc::new(server))
+        .map_err(|e| crate::DaemonError::Failed(e.to_string()))?;
+    let _ = late.set(running.handle.clone());
+    let reason = running.wait();
+    services.shutdown();
+    match reason {
         ShutdownReason::KillServer
         | ShutdownReason::Idle
         | ShutdownReason::Signal
         | ShutdownReason::Upgrade => Ok(()),
     }
+}
+
+/// The services a daemon runs beside the actor, for stopping them after
+/// it.
+#[derive(Debug, Default)]
+pub struct Services {
+    events: Option<Arc<crate::events::Events>>,
+    files: Option<Arc<crate::persist::FilePersist>>,
+    plugins: Option<Arc<crate::plugins::DaemonPlugins>>,
+}
+
+impl Services {
+    /// Stops the plugin host, the bus (pending deliveries stay journalled)
+    /// and the writers (pending layouts written), logging what the writers
+    /// could not do.
+    pub fn shutdown(&self) {
+        if let Some(p) = &self.plugins {
+            p.shutdown();
+        }
+        if let Some(e) = &self.events {
+            e.shutdown();
+        }
+        if let Some(f) = &self.files {
+            f.shutdown();
+            for e in f.take_errors() {
+                eprintln!("{}: persistence: {e}", hermitty_brand::SESSION_BINARY_NAME);
+            }
+        }
+    }
+}
+
+/// Builds the daemon's services after the endpoint is bound (spec 4.2):
+/// the layout files and access log with the dormant sessions they hold
+/// (5.10, 16.5), the event bus (12 to 14) and the headless plugin host
+/// (16), joined to each other and, through `late` (set once the actor
+/// runs), to the actor. `helper`: the plugin tool for desktop
+/// notifications without a client (`None`: the one beside this
+/// executable).
+pub fn daemon_ports(
+    dirs: &hermitty_config::dirs::AppDirs,
+    config: &hermitty_config::Config,
+    cfg: &ActorConfig,
+    key_store: Option<Arc<dyn hermitty_crypto::KeyStore>>,
+    late: &Arc<std::sync::OnceLock<ActorHandle>>,
+    helper: Option<PathBuf>,
+) -> Result<(Ports, Services), crate::DaemonError> {
+    let name = hermitty_brand::SESSION_BINARY_NAME;
+    let sc = &config.sessiond;
+    let (files, scan) = crate::persist::FilePersist::open(crate::persist::PersistOptions {
+        state_dir: dirs.state.clone(),
+        persist_scrollback: sc.persist_scrollback,
+        resurrect: sc.resurrect,
+        dormant_days: sc.dormant_days,
+        key_store: key_store.clone(),
+    })
+    .map_err(|e| crate::DaemonError::Failed(format!("persistence: {e}")))?;
+    for (p, why) in &scan.refused {
+        eprintln!("{name}: refused {}: {why}", p.display());
+    }
+    let files = Arc::new(files);
+    let sessiond_dir = dirs.state.join(crate::persist::SESSIOND_DIR);
+    let host = crate::events::host_ref(&sessiond_dir, None, &cfg.info.host_label, &sc.host_tags);
+    let helper = helper.or_else(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|e| Some(e.parent()?.join(hermitty_brand::PLUGIN_TOOL_BINARY_NAME)))
+            .filter(|p| p.is_file())
+    });
+    let to_actor: Arc<dyn Fn(crate::msg::EventsMsg) + Send + Sync> = {
+        let late = Arc::clone(late);
+        Arc::new(move |m| {
+            if let Some(h) = late.get() {
+                h.post(ActorMsg::Events(m));
+            }
+        })
+    };
+    let events = match crate::events::Events::start(
+        crate::events::EventsConfig::new(sessiond_dir, host.clone(), config, helper),
+        to_actor,
+    ) {
+        Ok(e) => Some(e),
+        Err(e) => {
+            eprintln!("{name}: the event bus did not start: {e}");
+            None
+        }
+    };
+    let panes_view = Arc::new(DaemonPanes::new(&cfg.info.host_label));
+    let plugins = Arc::new(crate::plugins::DaemonPlugins::new(
+        crate::plugins::DaemonPluginsOptions {
+            factory: Arc::new(hermitty_plugin_host::platform::PlatformFactory::daemon(
+                dirs.clone(),
+                &dirs.state,
+            )),
+            config: hermitty_core::plugins::PluginsConfig::of(config),
+            panes: panes_view.clone(),
+            commands: Arc::new(hermitty_core::events::CommandLog::new()),
+            waker: Arc::new(services::PluginWaker(Arc::clone(late))),
+            host,
+        },
+    ));
+    if let Some(e) = &events {
+        e.set_plugins(plugins.clone());
+        e.set_plugin_channels(Arc::new(services::PluginChannels {
+            plugins: Arc::clone(&plugins),
+            events: Arc::downgrade(e),
+            key_store: key_store.clone(),
+        }));
+    }
+    let ports = Ports {
+        bus: events.clone().map(|e| e as Arc<dyn Bus>),
+        persist: Some(files.clone() as Arc<dyn Persist>),
+        plugins: Some(plugins.clone() as Arc<dyn PluginsPort>),
+        relay: None,
+        events: events.clone(),
+        files: Some(files.clone()),
+        dormant: scan.dormant,
+        host: Some(plugins.clone()),
+        panes_view: Some(panes_view),
+        key_store,
+    };
+    Ok((
+        ports,
+        Services {
+            events,
+            files: Some(files),
+            plugins: Some(plugins),
+        },
+    ))
 }
 
 /// The connection server of a daemon with these settings: pending
@@ -2718,6 +2983,7 @@ pub fn actor_config(
         tick: o.tick,
         rules: LayoutRules::default(),
         on_exit: c.shell.on_exit,
+        resurrect: c.sessiond.resurrect,
         socket: o.endpoint.path.clone(),
         info: DaemonInfo {
             epoch,

@@ -140,7 +140,7 @@ impl Actor {
         self.after_change(sid, &new);
     }
 
-    fn after_change(&mut self, sid: SessionId, new: &[PaneId]) {
+    pub(crate) fn after_change(&mut self, sid: SessionId, new: &[PaneId]) {
         self.publish(sid);
         if !self.sessions.contains_key(&sid) {
             return;
@@ -161,7 +161,7 @@ impl Actor {
         }
     }
 
-    fn check_pane_limit(&self, sid: SessionId, intent: &Intent) -> Result<(), String> {
+    pub(crate) fn check_pane_limit(&self, sid: SessionId, intent: &Intent) -> Result<(), String> {
         let Some(s) = self.sessions.get(&sid) else {
             return Err("no such session".into());
         };
