@@ -21,41 +21,28 @@
 //!   milliseconds, which the window does not use, so a local window keeps
 //!   exactly its Phase 3 rule;
 //! - geometry: the window lays out in pixels (`splits.divider_width`, the
-//!   cell size), the session layout in cells. Intents whose outcome depends
-//!   on geometry (`Split` and `RestoreParked { how: Split }`'s minimum
-//!   size, `FocusDirection`) are decided by the window on a copy of the
-//!   tree in pixels and then sent in a form that does not depend on it
+//!   cell size), the session layout in cells. `ResizePane` and
+//!   `DragDivider` are applied in the window's pixels with
+//!   [`Model::apply_in`]. `Split`, `RestoreParked { how: Split }` and
+//!   `FocusDirection` are decided by the window on a copy of the tree in
+//!   pixels and then sent in a form that does not depend on it
 //!   (`FocusPane` for the found pane; `Split` against an unbounded area,
-//!   which always yields the probed tree). `ResizePane` and `DragDivider`
-//!   cannot be expressed that way; see the temporary shim below.
-//!
-//! # Temporary shim (until `SessionLayout` gains the API named in the
-//! # WP-GUIA report)
-//!
-//! [`Model::set_tree`], [`Model::mark_card_seen`] and [`Model::from_tab`]
-//! go through a layout document round trip (`to_doc` then `from_doc` with
-//! the identity id mapping), the only public way to replace a tab's tree,
-//! clear one card's unseen marker or start a layout from an existing tree.
-//! What a round trip drops is restored or not used by local windows: the
-//! rules are set again, the jobs tables are not used (they live in the
-//! window's pane state), the Ctrl+Z undo slot is replaced by an equivalent
-//! restore (see `ctrl_z` in `park.rs`), and the activity grace is the
-//! window's own.
+//!   which always yields the probed tree);
+//! - whether a shell is idle (prompt reported, no live jobs): the window
+//!   keeps those facts in its pane state and tells the layout with
+//!   [`Model::set_restore_idle`] before a restore in place.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use hermitty_session_proto::ids as wire;
 use hermitty_session_proto::intent::{Intent, Launch};
-use hermitty_session_proto::layout::{
-    ExitDoc, LayoutDoc, Node as DocNode, PaneFacts, Progress, TabDoc,
-};
 
 use super::PaneState;
-use crate::jobs::{JobsToken, PaneJobs, TypingFacts};
-use crate::layout::{Axis, Node, PaneId, SplitTree, TabId};
+use crate::jobs::TypingFacts;
+use crate::layout::{Direction, LayoutParams, PaneId, Rect, SplitTree, TabId};
 use crate::session_layout::{
-    Effect, IdentityIds, IntentCtx, IntentError, LayoutRules, LayoutTab, SessionLayout, TrayCard,
+    Effect, IntentCtx, IntentError, LayoutRules, LayoutTab, SessionLayout, TrayCard,
 };
 
 /// Session size handed to the layout's intents: geometry is the window's
@@ -71,6 +58,17 @@ pub(super) fn wp(p: PaneId) -> wire::PaneId {
 /// The wire form of a tab id.
 pub(super) fn wt(t: TabId) -> wire::TabId {
     wire::TabId(t.0)
+}
+
+/// The wire form of a direction.
+pub(super) fn wdir(d: Direction) -> hermitty_session_proto::intent::Dir {
+    use hermitty_session_proto::intent::Dir;
+    match d {
+        Direction::Left => Dir::Left,
+        Direction::Right => Dir::Right,
+        Direction::Up => Dir::Up,
+        Direction::Down => Dir::Down,
+    }
 }
 
 /// A launch that names nothing: the window starts panes itself from its
@@ -124,26 +122,14 @@ impl Model {
     }
 
     /// One tab `tab` (named `name`) holding `tree` (a tab moved in from
-    /// another window). Shim: see the module documentation.
+    /// another window); `None` when the tree is beyond the layout's limits
+    /// (the caller keeps its focused pane instead).
     pub(super) fn from_tab(tab: TabId, name: Option<String>, tree: &SplitTree) -> Option<Self> {
-        let mut panes = Vec::new();
-        for p in tree.panes() {
-            panes.push(facts_of(p));
+        if tree.pane_count() > LayoutRules::default().max_panes {
+            return None;
         }
-        let doc = LayoutDoc {
-            rev: 0,
-            daemon_now_ms: 0,
-            session: wire::SessionId(0),
-            name: DOC_NAME.into(),
-            cols: DOC_SIZE,
-            rows: DOC_SIZE,
-            policy: Default::default(),
-            tabs: vec![tab_doc(tab, name, tree, false, false, Progress::None)],
-            active_tab: wt(tab),
-            tray: Vec::new(),
-            panes,
-        };
-        let layout = SessionLayout::from_doc(&doc, &mut IdentityIds).ok()?;
+        let layout = SessionLayout::from_tab(tab, name, tree.clone());
+        layout.check().ok()?;
         Some(Self {
             layout,
             hidden_since: HashMap::new(),
@@ -260,6 +246,30 @@ impl Model {
         panes: &HashMap<PaneId, PaneState>,
         now: Instant,
     ) -> Result<Vec<Effect>, IntentError> {
+        self.apply_with(i, panes, now, None)
+    }
+
+    /// [`apply`](Self::apply) with the geometry the window lays out in
+    /// (`bounds` and `params` in pixels): `ResizePane` moves a divider by
+    /// one cell of the window's font, `DragDivider` takes a pixel position.
+    pub(super) fn apply_in(
+        &mut self,
+        i: &Intent,
+        panes: &HashMap<PaneId, PaneState>,
+        now: Instant,
+        bounds: Rect,
+        params: &LayoutParams,
+    ) -> Result<Vec<Effect>, IntentError> {
+        self.apply_with(i, panes, now, Some((bounds, params)))
+    }
+
+    fn apply_with(
+        &mut self,
+        i: &Intent,
+        panes: &HashMap<PaneId, PaneState>,
+        now: Instant,
+        geometry: Option<(Rect, &LayoutParams)>,
+    ) -> Result<Vec<Effect>, IntentError> {
         let running = |p: PaneId| {
             panes
                 .get(&p)
@@ -280,7 +290,10 @@ impl Model {
             program_running: &running,
             jobs: &jobs,
         };
-        let fx = self.layout.apply(i, &ctx)?;
+        let fx = match geometry {
+            Some((bounds, params)) => self.layout.apply_in(i, &ctx, bounds, params)?,
+            None => self.layout.apply(i, &ctx)?,
+        };
         let live: Vec<TabId> = self.layout.tabs().iter().map(LayoutTab::id).collect();
         self.hidden_since.retain(|t, _| live.contains(t));
         Ok(fx)
@@ -323,26 +336,12 @@ impl Model {
         self.layout.set_task_title(pane, title)
     }
 
-    /// Makes the layout's restore rule close `place` (an idle shell, as the
-    /// window decided with facts the intent context does not carry:
-    /// background-tasks 5). Shim: the layout decides idleness from its jobs
-    /// table, which local windows do not keep there.
-    pub(super) fn force_idle(&mut self, place: PaneId) {
-        if let Some(j) = self.layout.jobs_mut(place) {
-            *j = PaneJobs {
-                token: JobsToken::from_text(&"0".repeat(32)),
-                at_prompt: true,
-                ..PaneJobs::default()
-            };
-        }
-    }
-
-    /// Forgets what [`force_idle`](Self::force_idle) set (when `place`
-    /// stayed, parked).
-    pub(super) fn clear_idle(&mut self, place: PaneId) {
-        if let Some(j) = self.layout.jobs_mut(place) {
-            *j = PaneJobs::default();
-        }
+    /// Tells the next intent whether `place` is an idle shell, as the
+    /// window decided with facts the intent context does not carry
+    /// (background-tasks 5): a restore in place then closes it instead of
+    /// parking it. Used by the next [`apply`](Self::apply) only.
+    pub(super) fn set_restore_idle(&mut self, place: PaneId, idle: bool) {
+        self.layout.set_restore_idle(place, idle);
     }
 
     /// Replaces the layout with an earlier copy of itself (an intent whose
@@ -351,48 +350,44 @@ impl Model {
         *self = saved;
     }
 
-    // -------------------------------------------------------------- shim
-
-    /// Replaces tab `tab`'s tree (a divider resize or drag decided in
-    /// pixels). Shim: see the module documentation. Returns whether it was
-    /// replaced.
-    pub(super) fn set_tree(&mut self, tab: TabId, tree: &SplitTree) -> bool {
-        self.edit_doc(|doc| {
-            let Some(t) = doc.tabs.iter_mut().find(|t| t.id == wt(tab)) else {
-                return false;
-            };
-            *t = tab_doc(tab, t.name.clone(), tree, t.bell, t.activity, t.progress);
-            true
-        })
-    }
-
     /// Clears one parked task's unseen marker (a desktop notification about
-    /// it was clicked; background-tasks 4.3). Shim: see the module
-    /// documentation.
+    /// it was clicked; background-tasks 4.3).
     pub(super) fn mark_card_seen(&mut self, pane: PaneId) -> bool {
-        self.edit_doc(|doc| {
-            let Some(c) = doc.tray.iter_mut().find(|c| c.pane == wp(pane)) else {
-                return false;
-            };
-            if !c.unseen {
-                return false;
-            }
-            c.unseen = false;
-            true
-        })
+        self.layout.mark_card_seen(pane)
     }
 
-    /// Edits the layout through its document; `f` returns whether it
-    /// changed anything. The rules are kept; a refused document changes
-    /// nothing.
-    fn edit_doc(&mut self, f: impl FnOnce(&mut LayoutDoc) -> bool) -> bool {
-        let mut doc = self.layout.to_doc(&IdentityIds, &|p| facts_of(p));
-        doc.name = DOC_NAME.into();
-        doc.cols = DOC_SIZE;
-        doc.rows = DOC_SIZE;
-        if !f(&mut doc) {
+    /// Replaces tab `tab`'s tree. A test helper only: the window moves
+    /// dividers with `ResizePane` and `DragDivider` in its own geometry
+    /// ([`apply_in`](Self::apply_in)), which keeps the Ctrl+Z undo slot;
+    /// this goes through a layout document, which does not.
+    #[cfg(test)]
+    pub(super) fn set_tree(&mut self, tab: TabId, tree: &SplitTree) -> bool {
+        use crate::session_layout::IdentityIds;
+        let facts = |p: PaneId| hermitty_session_proto::layout::PaneFacts {
+            pane: wp(p),
+            instance: wire::Instance(0),
+            profile: None,
+            program: String::new(),
+            integrated: false,
+            exited: None,
+            command_since_ms: None,
+            program_running: None,
+            monitor_activity: false,
+            monitor_silence_s: 0,
+        };
+        let mut doc = self.layout.to_doc(&IdentityIds, &facts);
+        doc.name = "local".into();
+        doc.cols = 80;
+        doc.rows = 80;
+        let one = SessionLayout::from_tab(tab, None, tree.clone()).to_doc(&IdentityIds, &facts);
+        let Some(t) = doc.tabs.iter_mut().find(|t| t.id == wt(tab)) else {
             return false;
-        }
+        };
+        let new = &one.tabs[0];
+        t.root = new.root.clone();
+        t.focused = new.focused;
+        t.zoomed = new.zoomed;
+        t.history.clone_from(&new.history);
         match SessionLayout::from_doc(&doc, &mut IdentityIds) {
             Ok(mut l) => {
                 l.set_rules(self.layout.rules());
@@ -404,71 +399,8 @@ impl Model {
     }
 }
 
-/// Name and size of the documents of the shim (any valid values).
-const DOC_NAME: &str = "local";
-const DOC_SIZE: u16 = 80;
-
 fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
-}
-
-/// Placeholder facts for a document of the shim (the layout keeps the
-/// profile and monitors itself; nothing else is read back).
-fn facts_of(p: PaneId) -> PaneFacts {
-    PaneFacts {
-        pane: wp(p),
-        instance: wire::Instance(0),
-        profile: None,
-        program: String::new(),
-        integrated: false,
-        exited: None::<ExitDoc>,
-        command_since_ms: None,
-        program_running: None,
-        monitor_activity: false,
-        monitor_silence_s: 0,
-    }
-}
-
-fn tab_doc(
-    tab: TabId,
-    name: Option<String>,
-    tree: &SplitTree,
-    bell: bool,
-    activity: bool,
-    progress: Progress,
-) -> TabDoc {
-    TabDoc {
-        id: wt(tab),
-        name,
-        root: node_doc(tree.root()),
-        focused: wp(tree.focused()),
-        zoomed: tree.zoomed().map(wp),
-        // Most recent last in documents (spec 5.1).
-        history: tree.history().iter().rev().map(|p| wp(*p)).collect(),
-        bell,
-        activity,
-        progress,
-    }
-}
-
-fn node_doc(n: &Node) -> DocNode {
-    match n {
-        Node::Leaf(p) => DocNode::Leaf(wp(*p)),
-        Node::Split {
-            axis,
-            ratio,
-            first,
-            second,
-        } => DocNode::Split {
-            axis: match axis {
-                Axis::Horizontal => hermitty_session_proto::intent::Axis::Horizontal,
-                Axis::Vertical => hermitty_session_proto::intent::Axis::Vertical,
-            },
-            ratio_bits: ratio.to_bits(),
-            first: Box::new(node_doc(first)),
-            second: Box::new(node_doc(second)),
-        },
-    }
 }
 
 #[cfg(test)]
