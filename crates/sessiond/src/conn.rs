@@ -169,6 +169,11 @@ pub type ChannelPort = Arc<dyn Fn(ChannelMsg) + Send + Sync>;
 /// A log line sink (the daemon's log; tests collect lines).
 pub type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
 
+/// The clock the per-client request rates read (intents, history, blob
+/// and resync requests; spec 6.13): `Instant::now` in the daemon, a held
+/// instant in tests so a burst is judged without the bucket refilling.
+pub type RateClock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
 /// Pending (pre-handshake) connections, daemon-wide (spec 4.5: 16 by
 /// default). Cloned into every [`ConnConfig`].
 #[derive(Clone, Debug)]
@@ -240,6 +245,8 @@ pub struct ConnConfig {
     pub registry: Connections,
     /// Timeouts.
     pub timeouts: Timeouts,
+    /// The clock of the per-client request rates.
+    pub rate_clock: RateClock,
 }
 
 impl std::fmt::Debug for ConnConfig {
@@ -265,6 +272,7 @@ impl ConnConfig {
             pending: None,
             registry,
             timeouts: Timeouts::default(),
+            rate_clock: Arc::new(Instant::now),
         }
     }
 }
@@ -983,6 +991,7 @@ impl crate::actor::ConnServer for StreamServer {
             registry: h.connections().clone(),
             timeouts: self.timeouts,
             actor: Arc::new(h),
+            rate_clock: Arc::new(Instant::now),
         };
         if let Err(e) = spawn(conn, t, cfg) {
             (self.log)(&format!("connection {}: not served: {e}", conn.0));
@@ -1325,7 +1334,7 @@ impl Reader {
         if !client_may_send(&m) {
             return Err(protocol("a message a client may not send"));
         }
-        let now = Instant::now();
+        let now = (self.cfg.rate_clock)();
         let id = self.shared.id;
         match m {
             Message::Input(InputMsg::Input {
@@ -2889,7 +2898,9 @@ mod tests {
 
     #[test]
     fn intents_over_50_a_second_are_answered_limited() {
-        let mut r = rig();
+        // A held clock: the burst is judged without the bucket refilling.
+        let t0 = Instant::now();
+        let mut r = rig_with(features::OFFERED, |c| c.rate_clock = Arc::new(move || t0));
         for id in 0..60 {
             r.c.control(ControlMsg::Intent {
                 id,
@@ -2907,20 +2918,23 @@ mod tests {
                 m => panic!("{m:?}"),
             }
         }
+        // The last answer is for the last intent: every forwarded one is
+        // queued for the actor by now.
         let mut forwarded = 0;
-        while let Ok(m) = r.actor.recv_timeout(Duration::from_millis(200)) {
+        while let Ok(m) = r.actor.try_recv() {
             if let ActorMsg::Control(_, ControlMsg::Intent { .. }) = m {
                 forwarded += 1;
             }
         }
-        // The bucket refills while the test runs, so a few more may pass.
-        assert!((50..=52).contains(&forwarded), "{forwarded}");
-        assert!(r.h.stats().rate_limited >= 8);
+        assert_eq!(forwarded, 50);
+        assert_eq!(r.h.stats().rate_limited, 10);
     }
 
+    /// Reads until `n` errors with `code` arrived (or the deadline: a hang
+    /// guard only).
     fn count_errors(c: &mut Client, code: ErrorCode, n: usize) -> usize {
         let mut seen = 0;
-        while let Some(m) = c.recv(Duration::from_millis(300)) {
+        while let Some(m) = c.recv(T) {
             if let Message::Control(ControlMsg::Error { code: got, .. }) = m
                 && got == code
             {
@@ -2935,7 +2949,9 @@ mod tests {
 
     #[test]
     fn history_blob_and_resync_rates() {
-        let mut r = rig();
+        // A held clock: each burst is judged without the buckets refilling.
+        let t0 = Instant::now();
+        let mut r = rig_with(features::OFFERED, |c| c.rate_clock = Arc::new(move || t0));
         let pane = TestPane::new(1 << 20);
         r.h.subscribe(Subscription {
             pane: PaneId(1),
@@ -2951,15 +2967,15 @@ mod tests {
                 max_rows: 10,
             });
         }
-        assert!(count_errors(&mut r.c, ErrorCode::Limited, 5) >= 4);
+        assert_eq!(count_errors(&mut r.c, ErrorCode::Limited, 5), 5);
         for _ in 0..60 {
             r.c.control(ControlMsg::BlobRequest { hash: [7; 32] });
         }
-        assert!(count_errors(&mut r.c, ErrorCode::Limited, 10) >= 8);
+        assert_eq!(count_errors(&mut r.c, ErrorCode::Limited, 10), 10);
         for _ in 0..7 {
             r.c.control(ControlMsg::ResyncRequest { pane: PaneId(1) });
         }
-        assert!(count_errors(&mut r.c, ErrorCode::Limited, 2) >= 1);
+        assert_eq!(count_errors(&mut r.c, ErrorCode::Limited, 2), 2);
     }
 
     // ------------------------------------------------------------ outbound caps
