@@ -81,6 +81,10 @@ pub(super) struct WindowPlugins {
     pub(super) known: bool,
     /// The pane snapshot last published.
     published: Option<Vec<PaneSnapshot>>,
+    /// A pane's engine was replaced (a session pane's mirror arrived or
+    /// ended): the registry's handles are republished even when nothing
+    /// plugins see changed.
+    handles_stale: bool,
     /// Plugin default chords skipped because something else binds them.
     pub(super) skipped_chords: Vec<(String, ActionRef)>,
     /// Panes a plugin wrote to, and when (the indicator).
@@ -378,9 +382,10 @@ impl TerminalWindow {
             }
         }
         self.publish_session();
-        if self.plugin.published.as_ref() == Some(&snaps) {
+        if self.plugin.published.as_ref() == Some(&snaps) && !self.plugin.handles_stale {
             return;
         }
+        self.plugin.handles_stale = false;
         let old = self.plugin.published.take().unwrap_or_default();
         let handles: Vec<(PaneId, PaneHandle)> = snaps
             .iter()
@@ -474,6 +479,12 @@ impl TerminalWindow {
     /// attachment.
     fn plugin_read_only(&self) -> bool {
         self.plugin.session.as_ref().is_some_and(|s| s.read_only)
+    }
+
+    /// A pane's engine was replaced: plugins' handles to it (rows,
+    /// output, recording) follow on the next wake.
+    pub(super) fn plugin_handles_stale(&mut self) {
+        self.plugin.handles_stale = true;
     }
 
     /// Plugin writes this window refused (read-only attachment).

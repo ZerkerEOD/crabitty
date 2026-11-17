@@ -886,6 +886,9 @@ impl TerminalWindow {
             s.history_asked.remove(&pane);
         }
         self.renderer.retain_views(&[]);
+        // Plugins read, subscribe to and record the mirror, not the
+        // placeholder it replaced.
+        self.plugin_handles_stale();
     }
 
     fn session_pane_gone(&mut self, pane: PaneId, reason: GoneReason) {
@@ -901,6 +904,7 @@ impl TerminalWindow {
             st.selection = None;
             st.scroll_top = None;
         }
+        self.plugin_handles_stale();
     }
 
     /// An intent's answer: a confirmation asked, a refusal shown.

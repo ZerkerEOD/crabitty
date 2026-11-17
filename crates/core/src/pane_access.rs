@@ -82,6 +82,10 @@ struct Inner {
     handles: HashMap<PaneId, (WindowId, PaneHandle)>,
     /// Session windows: what plugins see of their sessions.
     sessions: HashMap<WindowId, SessionEntry>,
+    /// Recordings plugins asked for, by pane (the sink before its size
+    /// wrapper), so a recording follows the pane when its engine is
+    /// replaced.
+    records: HashMap<PaneId, Arc<dyn RecordSink>>,
     /// Windows' wakers (a window is woken for remote requests filed for it).
     wakers: HashMap<WindowId, Arc<dyn Waker>>,
     remote: Remote,
@@ -161,8 +165,18 @@ impl PaneRegistry {
         snapshot: Vec<PaneSnapshot>,
         handles: Vec<(PaneId, PaneHandle)>,
     ) {
+        // Subscriptions of a pane whose engine was replaced move to the
+        // new one (a session pane's mirror replacing its placeholder).
+        let mut moved = Vec::new();
         let gone: Vec<Arc<Tap>> = {
             let mut i = self.lock();
+            for (p, h) in &handles {
+                if let Some((_, old)) = i.handles.get(p)
+                    && !Arc::ptr_eq(&old.tap, &h.tap)
+                {
+                    moved.push((*p, old.tap.clone(), h.clone(), i.records.get(p).cloned()));
+                }
+            }
             let keep: std::collections::HashSet<PaneId> = handles.iter().map(|(p, _)| *p).collect();
             let gone_ids: Vec<PaneId> = i
                 .handles
@@ -178,10 +192,27 @@ impl PaneRegistry {
                 i.handles.insert(p, (window, h));
             }
             i.windows.insert(window, Arc::new(snapshot));
+            for p in &gone_ids {
+                i.records.remove(p);
+            }
             gone
         };
         for t in gone {
             t.close();
+        }
+        for (pane, old, new, record) in moved {
+            let (lines, recording, offset) = old.take_over();
+            if lines.is_some() {
+                let t = new
+                    .terminal
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                new.tap.set_lines(pane, lines, &t);
+            }
+            if recording && let Some(r) = record {
+                let sink = SizedRecord::wrap(r, new.terminal.clone());
+                new.tap.continue_record(pane, sink, offset);
+            }
         }
     }
 
@@ -465,6 +496,13 @@ impl PaneAccess for PaneRegistry {
     fn record_output(&self, pane: PaneId, sink: Option<Arc<dyn RecordSink>>) -> bool {
         match self.handle(pane) {
             Some(h) => {
+                {
+                    let mut i = self.lock();
+                    match &sink {
+                        Some(s) => i.records.insert(pane, s.clone()),
+                        None => i.records.remove(&pane),
+                    };
+                }
                 let sink = sink.map(|s| SizedRecord::wrap(s, h.terminal.clone()));
                 h.tap.set_record(pane, sink);
                 true
