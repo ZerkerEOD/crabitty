@@ -353,7 +353,10 @@ enum Pending {
     /// A daemon plugin's or grant's question (`ConfirmRequest`).
     SessionConfirm(u64),
     /// A session pane's clipboard read (spec 5.8).
-    SessionClipboard { id: u64, kind: ClipboardKind },
+    SessionClipboard {
+        id: u64,
+        kind: ClipboardKind,
+    },
     /// Kill the session (spec 10.1).
     KillSession,
 }
@@ -1139,14 +1142,8 @@ impl TerminalWindow {
         } else {
             self.config.tabs.show
         };
-        crate::chrome::strip_height(
-            show,
-            self.caption,
-            self.fullscreen,
-            tabs,
-            g.surface.scale.0,
-        )
-        .min(g.surface.height.saturating_sub(1))
+        crate::chrome::strip_height(show, self.caption, self.fullscreen, tabs, g.surface.scale.0)
+            .min(g.surface.height.saturating_sub(1))
     }
 
     fn strip_height_now(&self) -> u32 {

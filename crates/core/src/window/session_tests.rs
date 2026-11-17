@@ -427,7 +427,10 @@ fn closing_the_window_detaches_without_a_question() {
 fn tab_moves_out_are_refused() {
     let (mut w, mut host, _, _, _) = attached();
     let e = w
-        .perform(&mut host, &ActionRef::parse("move_tab_to_new_window").unwrap())
+        .perform(
+            &mut host,
+            &ActionRef::parse("move_tab_to_new_window").unwrap(),
+        )
         .unwrap_err();
     assert!(e.to_string().contains("session"), "{e}");
 }
@@ -472,7 +475,10 @@ fn an_independent_view_navigates_locally() {
     run(&mut w, &mut host, "next_pane");
     assert!(link.intents().is_empty(), "navigation stays local");
     assert_eq!(w.focused_pane(), a);
-    assert_eq!(link.with(|s| s.independent.clone()), vec![(w.active_tab(), a)]);
+    assert_eq!(
+        link.with(|s| s.independent.clone()),
+        vec![(w.active_tab(), a)]
+    );
     // A later document (focus on `b` for the following clients) keeps the
     // window's own focus.
     link.push(layout_update(l, 2));

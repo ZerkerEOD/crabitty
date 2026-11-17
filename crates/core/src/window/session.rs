@@ -211,9 +211,12 @@ impl SessionView {
             }
             (None, ConnectionState::Connecting) => ("connecting".to_owned(), Tone::Warning),
             (None, ConnectionState::Prompting) => ("ssh prompt".to_owned(), Tone::Warning),
-            (None, ConnectionState::Reconnecting {
-                next_attempt_ms, ..
-            }) => (
+            (
+                None,
+                ConnectionState::Reconnecting {
+                    next_attempt_ms, ..
+                },
+            ) => (
                 format!("reconnecting {} s", next_attempt_ms.div_ceil(1000)),
                 Tone::Warning,
             ),
@@ -1230,7 +1233,11 @@ impl TerminalWindow {
     /// A session window asks to close one pane or tab: the daemon decides
     /// whether a program runs and answers `NeedsConfirm` (spec 5.6).
     /// Returns `false` for a local window.
-    pub(super) fn session_close(&mut self, host: &mut dyn Host, target: super::CloseTarget) -> bool {
+    pub(super) fn session_close(
+        &mut self,
+        host: &mut dyn Host,
+        target: super::CloseTarget,
+    ) -> bool {
         if self.session.is_none() {
             return false;
         }
