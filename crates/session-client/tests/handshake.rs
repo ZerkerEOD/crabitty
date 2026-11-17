@@ -278,8 +278,10 @@ fn the_hello_timer_waits_for_a_prompt_of_the_transport() {
     let h = std::thread::spawn(move || {
         // `ssh` asks; the user takes four hello timeouts to answer.
         std::thread::sleep(timing().hello * 4);
-        a.store(true, Ordering::SeqCst);
+        // The hello follows the answer (`ssh` authenticates first); the
+        // flag drops only once the daemon has answered.
         d.accept(features::ZSTD);
+        a.store(true, Ordering::SeqCst);
         d
     });
     let c = Connection::dial(dialer, support::hello(), timing());

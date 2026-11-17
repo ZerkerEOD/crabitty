@@ -34,7 +34,17 @@ use hermitty_tui::app::term::Restorer;
 use hermitty_tui::app::{Exit, RunOptions};
 use hermitty_vt_core::{Config, Size, Terminal};
 
-const HELPER: &str = env!("CARGO_BIN_EXE_hermitty-session");
+/// This package's executable: cargo builds it next to the test's `deps`
+/// directory before running integration tests.
+fn helper() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let dir = exe.parent().and_then(Path::parent).unwrap();
+    dir.join(format!(
+        "{}{}",
+        hermitty_brand::SESSION_BINARY_NAME,
+        std::env::consts::EXE_SUFFIX
+    ))
+}
 const PASSPHRASE_PROMPT: &str = "Enter passphrase for key '/x':";
 const HOST_KEY_PROMPT: &str = "The authenticity of host 'box (192.0.2.7)' can't be established.\nED25519 key fingerprint is SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG.\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ";
 const WAIT: Duration = Duration::from_secs(20);
@@ -213,8 +223,7 @@ impl Client {
         let out = Sink::default();
         let (dialed_tx, dialed) = mpsc::channel();
         let connect: Connect = Box::new(move |broker, _waker| {
-            let a = askpass::start(&broker, &runtime, PathBuf::from(HELPER))
-                .map_err(|e| e.to_string())?;
+            let a = askpass::start(&broker, &runtime, helper()).map_err(|e| e.to_string())?;
             let dialer = Arc::new(askpass::SshDialer::new(
                 "box".into(),
                 None,
@@ -224,12 +233,13 @@ impl Client {
                     config_file: None,
                 },
             ));
-            // The connect's hello waits for the prompt (spec 6.3, 7.2).
+            let mut t = dialer.dial().map_err(|e| e.to_string())?;
+            ready(t.as_mut())?;
+            // The connect's hello would still be held just after the
+            // prompt closed (spec 6.3, 7.2).
             if !dialer.awaiting_user() {
                 return Err("the hello timer was not held after a prompt".into());
             }
-            let mut t = dialer.dial().map_err(|e| e.to_string())?;
-            ready(t.as_mut())?;
             let _ = dialed_tx.send((dialer, t));
             Ok(Box::new(Empty) as Box<dyn ClientLink>)
         });
@@ -443,7 +453,7 @@ fn the_helper_fails_closed() {
     let (sock_var, token_var) = env_names();
     let good_token = "ab".repeat(32);
     let run = |env: &[(&str, &str)]| {
-        let mut cmd = Command::new(HELPER);
+        let mut cmd = Command::new(helper());
         cmd.arg(PASSPHRASE_PROMPT)
             .env_remove(&sock_var)
             .env_remove(&token_var)
