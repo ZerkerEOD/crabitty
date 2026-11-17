@@ -25,9 +25,7 @@ use rustix::fs::FlockOperation;
 use rustix::io::Errno;
 
 use super::{Halves, START_WAIT, socket_file_name};
-use crate::{
-    Autostart, Endpoint, PeerInfo, PeerKind, ShutdownHandle, Transport, TransportError,
-};
+use crate::{Autostart, Endpoint, PeerInfo, PeerKind, ShutdownHandle, Transport, TransportError};
 
 /// How long a starter waits for another starter's `sessiond.start.lock`.
 const START_LOCK_WAIT: Duration = Duration::from_secs(5);

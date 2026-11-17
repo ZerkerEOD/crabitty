@@ -20,9 +20,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::{Halves, START_WAIT};
-use crate::{
-    Autostart, Endpoint, PeerInfo, PeerKind, ShutdownHandle, Transport, TransportError,
-};
+use crate::{Autostart, Endpoint, PeerInfo, PeerKind, ShutdownHandle, Transport, TransportError};
 
 /// How long one connect waits while every pipe instance is busy.
 const BUSY_WAIT: Duration = Duration::from_secs(2);

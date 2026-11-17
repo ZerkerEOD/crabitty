@@ -16,8 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::{
-    BadAlias, PeerInfo, PeerKind, ShutdownHandle, SshFailure, SshTarget, Transport,
-    TransportError,
+    BadAlias, PeerInfo, PeerKind, ShutdownHandle, SshFailure, SshTarget, Transport, TransportError,
 };
 
 /// Longest alias (spec 7.2).
