@@ -668,6 +668,60 @@ fn copy_mode_selects_copies_and_searches() {
 }
 
 #[test]
+fn copy_mode_and_search_ask_the_daemon_for_history() {
+    let mut h = H::session();
+    for i in 0..40 {
+        h.panes[&2].feed(format!("row {i}\r\n").as_bytes());
+    }
+    h.type_bytes(b"\x02[");
+    h.type_bytes(b"k");
+    {
+        let s = h.s();
+        let (pane, top) = *s.history.last().expect("copy mode asks");
+        assert_eq!(pane, PaneId(2));
+        assert!(top > 0, "the view's top row while scrolling");
+    }
+    // A search wants all of the history (spec 9.6).
+    h.type_bytes(b"/row");
+    assert_eq!(h.s().history.last(), Some(&(PaneId(2), 0)));
+    h.type_bytes(b"\x1b");
+    h.type_bytes(b"q");
+    let n = h.s().history.len();
+    h.type_bytes(b"x");
+    assert_eq!(h.s().history.len(), n, "nothing asked outside copy mode");
+}
+
+#[test]
+fn the_session_picker_switches_sessions() {
+    let mut h = H::session();
+    h.type_bytes(b"\x02s");
+    assert_eq!(h.s().lists, 1);
+    h.push(Update::Sessions(vec![
+        "work".into(),
+        "play".into(),
+        "plan".into(),
+    ]));
+    h.poll();
+    h.frame();
+    assert!(
+        h.row(23).contains("session (play, plan)"),
+        "{:?}",
+        h.row(23)
+    );
+    // Ambiguous, then unique.
+    h.type_bytes(b"pl\r");
+    h.frame();
+    assert!(h.app.exit().is_none());
+    h.type_bytes(b"\x02s");
+    h.push(Update::Sessions(vec!["work".into(), "play".into()]));
+    h.poll();
+    h.frame();
+    h.type_bytes(b"pla\r");
+    assert_eq!(h.app.exit(), Some(&Exit::Switch("play".into())));
+    assert!(h.s().detached);
+}
+
+#[test]
 fn copy_without_osc52_says_clipboard_unavailable() {
     let mut h = H::with(
         AppConfig::default(),
