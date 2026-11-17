@@ -23,9 +23,9 @@ use hermitty_tmux_cc as cc;
 
 pub mod adopt;
 pub mod engine;
+pub mod facts;
 #[doc(hidden)]
 pub mod fake;
-pub mod facts;
 
 #[cfg(test)]
 mod tests;

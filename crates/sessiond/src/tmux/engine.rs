@@ -37,7 +37,9 @@ use hermitty_session_proto::text;
 
 use super::cc::commands::{Direction, NamedLayout, PaneOutput, valid_name};
 use super::cc::model::Change;
-use super::cc::{Command, Commands, ControlParser, Notification, ServerModel, TmuxVersion, TreeSpec};
+use super::cc::{
+    Command, Commands, ControlParser, Notification, ServerModel, TmuxVersion, TreeSpec,
+};
 use super::facts;
 
 /// History lines captured at most per pane when it is first shown.
@@ -57,7 +59,8 @@ pub const GAP_MARKER: &str = "-- output skipped while tmux paused this pane --";
 
 /// The text shown for a pane in a tmux mode (copy mode, choose-tree, …):
 /// tmux draws those screens itself and never sends them (ADR 0107).
-pub const MODE_TEXT: &str = "tmux mode active: this pane shows a tmux screen that is not visible here";
+pub const MODE_TEXT: &str =
+    "tmux mode active: this pane shows a tmux screen that is not visible here";
 
 /// Longest notice text (tmux messages, layout problems).
 pub const NOTICE_MAX: usize = 256;
@@ -215,8 +218,13 @@ enum Pending {
     Switch,
     Windows,
     Panes,
-    Capture { pane: u32, gap: bool },
-    Intent { id: u64 },
+    Capture {
+        pane: u32,
+        gap: bool,
+    },
+    Intent {
+        id: u64,
+    },
     /// Input, sizes, flow control, the first half of two-command intents:
     /// a failure is counted, not reported.
     Quiet,
@@ -494,7 +502,8 @@ impl Engine {
         }
         self.phase = Phase::Over;
         self.out.clear();
-        self.events.push(Event::Failed(clip(&why, text::MESSAGE_MAX)));
+        self.events
+            .push(Event::Failed(clip(&why, text::MESSAGE_MAX)));
     }
 
     fn end(&mut self, reason: Option<String>) {
@@ -553,10 +562,7 @@ impl Engine {
     }
 
     fn tmux_window_of_tab(&self, tab: TabId) -> Option<u32> {
-        self.tabs
-            .iter()
-            .find(|(_, t)| **t == tab)
-            .map(|(w, _)| *w)
+        self.tabs.iter().find(|(_, t)| **t == tab).map(|(w, _)| *w)
     }
 
     fn current_layout(&self) -> Option<SessionLayout> {
@@ -653,13 +659,11 @@ impl Engine {
                             ),
                         );
                     }
-                    None => {
-                        windows
-                            .iter()
-                            .filter_map(|(_, i)| *i)
-                            .max()
-                            .map_or(0, |m| m.saturating_add(1))
-                    }
+                    None => windows
+                        .iter()
+                        .filter_map(|(_, i)| *i)
+                        .max()
+                        .map_or(0, |m| m.saturating_add(1)),
                 };
                 c.move_window(w, session, target)
             }
@@ -717,12 +721,10 @@ impl Engine {
                 }
                 self.commands.select_pane(p)
             }
-            Intent::FocusDirection { .. } | Intent::CyclePane { .. } => {
-                match self.focus_after(i) {
-                    Some(p) => c.select_pane(p),
-                    None => return self.done(id, IntentOutcome::Applied { rev: self.rev }),
-                }
-            }
+            Intent::FocusDirection { .. } | Intent::CyclePane { .. } => match self.focus_after(i) {
+                Some(p) => c.select_pane(p),
+                None => return self.done(id, IntentOutcome::Applied { rev: self.rev }),
+            },
             Intent::ResizePane { dir } => {
                 let Some(p) = self.focused_tmux_pane(None) else {
                     return stale(self);
@@ -1213,7 +1215,9 @@ impl Engine {
             b.extend_from_slice(l);
         }
         b.extend_from_slice(b"\x1b[0m");
-        b.extend_from_slice(format!("\x1b[{};{}H", u32::from(cy) + 1, u32::from(cx) + 1).as_bytes());
+        b.extend_from_slice(
+            format!("\x1b[{};{}H", u32::from(cy) + 1, u32::from(cx) + 1).as_bytes(),
+        );
         s.seeded = true;
         self.events.push(if gap {
             Event::Gap { pane: id, bytes: b }

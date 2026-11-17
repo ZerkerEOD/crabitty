@@ -309,7 +309,9 @@ pub struct TmuxSource {
 
 impl std::fmt::Debug for TmuxSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TmuxSource").field("pane", &self.pane).finish()
+        f.debug_struct("TmuxSource")
+            .field("pane", &self.pane)
+            .finish()
     }
 }
 
@@ -525,7 +527,13 @@ impl Worker {
                 }
             }
             let out = self.engine.take_commands();
-            if !out.is_empty() && self.writer.write_all(&out).and_then(|()| self.writer.flush()).is_err() {
+            if !out.is_empty()
+                && self
+                    .writer
+                    .write_all(&out)
+                    .and_then(|()| self.writer.flush())
+                    .is_err()
+            {
                 self.finish("cannot write to tmux".into());
                 return;
             }

@@ -306,7 +306,8 @@ impl FakeTmux {
         if self.paused.contains(&pane) || self.exited {
             return;
         }
-        self.out.extend_from_slice(format!("%output %{pane} ").as_bytes());
+        self.out
+            .extend_from_slice(format!("%output %{pane} ").as_bytes());
         self.out.extend_from_slice(&escape_raw(bytes));
         self.out.push(b'\n');
     }
@@ -484,7 +485,9 @@ impl FakeTmux {
     fn cell_panes(cell: &FakeCell, out: &mut Vec<u32>) {
         match cell {
             FakeCell::Pane(p) => out.push(*p),
-            FakeCell::Row(k) | FakeCell::Column(k) => k.iter().for_each(|c| Self::cell_panes(c, out)),
+            FakeCell::Row(k) | FakeCell::Column(k) => {
+                k.iter().for_each(|c| Self::cell_panes(c, out))
+            }
         }
     }
 
@@ -533,7 +536,9 @@ impl FakeTmux {
             "window_id" => w.map(|w| format!("@{w}")).unwrap_or_default(),
             "window_index" => win.map(|w| w.index.to_string()).unwrap_or_default(),
             "window_active" => flag(win.is_some_and(|w| {
-                self.sessions.get(&w.session).is_some_and(|s| s.current == w.id)
+                self.sessions
+                    .get(&w.session)
+                    .is_some_and(|s| s.current == w.id)
             })),
             "window_zoomed_flag" => flag(win.is_some_and(|w| w.zoomed)),
             "window_layout" => w.map(|w| self.layout(w)).unwrap_or_default(),
@@ -865,7 +870,11 @@ impl FakeTmux {
                 let (Some(src), Some((s, index))) = (src, dst) else {
                     return err(self, "bad move");
                 };
-                if self.windows.values().any(|x| x.session == s && x.index == index) {
+                if self
+                    .windows
+                    .values()
+                    .any(|x| x.session == s && x.index == index)
+                {
                     return err(self, "index in use");
                 }
                 let Some(wi) = self.windows.get_mut(&src) else {
@@ -965,7 +974,9 @@ pub struct FakeReader(Arc<Shared>);
 pub struct FakeWriter(Arc<Shared>);
 
 fn lock(s: &Shared) -> MutexGuard<'_, (FakeTmux, bool)> {
-    s.tmux.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    s.tmux
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl FakeConn {

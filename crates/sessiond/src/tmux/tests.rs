@@ -97,7 +97,10 @@ fn attach_lists_captures_and_shows_every_window() {
     let mut t = two_windows();
     let (e, ev) = attached(&mut t, Target::Attached);
     assert!(e.is_live());
-    assert!(matches!(ev.iter().find(|x| matches!(x, Event::Ready { .. })), Some(Event::Ready { .. })));
+    assert!(matches!(
+        ev.iter().find(|x| matches!(x, Event::Ready { .. })),
+        Some(Event::Ready { .. })
+    ));
     let doc = last_doc(&ev);
     doc.validate(&Limits::default()).unwrap();
     assert_eq!(doc.name, "tmux:main");
@@ -106,8 +109,14 @@ fn attach_lists_captures_and_shows_every_window() {
     assert_eq!(doc.tabs[0].name.as_deref(), Some("main"));
     assert_eq!(doc.tabs[1].name.as_deref(), Some("shell"));
     // Every pane was added, seeded once, before any output applies.
-    let added = ev.iter().filter(|x| matches!(x, Event::PaneAdded { .. })).count();
-    let seeds = ev.iter().filter(|x| matches!(x, Event::Seed { .. })).count();
+    let added = ev
+        .iter()
+        .filter(|x| matches!(x, Event::PaneAdded { .. }))
+        .count();
+    let seeds = ev
+        .iter()
+        .filter(|x| matches!(x, Event::Seed { .. }))
+        .count();
     assert_eq!((added, seeds), (3, 3));
     // The commands, in order: version, flow control, lists, captures.
     assert_eq!(t.received[0], "display-message -p '#{version}'");
@@ -145,7 +154,8 @@ fn the_document_reproduces_tmux_pane_sizes() {
 fn seeds_carry_history_then_screen_then_the_cursor() {
     let mut t = two_windows();
     let (_, ev) = attached(&mut t, Target::Attached);
-    let Some(Event::Seed { bytes, .. }) = ev.iter().find(|x| matches!(x, Event::Seed { .. })) else {
+    let Some(Event::Seed { bytes, .. }) = ev.iter().find(|x| matches!(x, Event::Seed { .. }))
+    else {
         panic!("no seed");
     };
     let s = String::from_utf8_lossy(bytes);
@@ -198,7 +208,10 @@ fn intents_become_id_based_commands() {
             },
             format!("split-window -t '%{tp0}' -v"),
         ),
-        (Intent::GotoTab { tab: tab1 }, format!("select-window -t '@{w1}'")),
+        (
+            Intent::GotoTab { tab: tab1 },
+            format!("select-window -t '@{w1}'"),
+        ),
         (
             Intent::RenameTab {
                 tab: tab0,
@@ -206,7 +219,10 @@ fn intents_become_id_based_commands() {
             },
             format!("rename-window -t '@{w0}' -- 'build logs'"),
         ),
-        (Intent::NewTab(Launch::default()), "new-window -t '$0'".into()),
+        (
+            Intent::NewTab(Launch::default()),
+            "new-window -t '$0'".into(),
+        ),
     ];
     for (n, (i, line)) in cases.into_iter().enumerate() {
         t.received.clear();
@@ -233,7 +249,14 @@ fn zoom_close_and_focus_follow_tmux() {
     let ev = pump(&mut e, &mut t);
     let d = last_doc(&ev);
     assert_eq!(d.tabs[0].zoomed, Some(d.tabs[0].focused));
-    assert!(ev.iter().any(|x| matches!(x, Event::PaneResized { cols: 80, rows: 24, .. })));
+    assert!(ev.iter().any(|x| matches!(
+        x,
+        Event::PaneResized {
+            cols: 80,
+            rows: 24,
+            ..
+        }
+    )));
     // Focus another pane.
     let other = d.tabs[0]
         .root
@@ -248,14 +271,29 @@ fn zoom_close_and_focus_follow_tmux() {
     assert!(t.received.contains(&format!("select-pane -t '%{tp}'")));
     assert_eq!(last_doc(&ev).tabs[0].focused, other);
     // Closing asks first, then kills by id.
-    e.intent(3, &Intent::ClosePane { pane: other, confirmed: false });
+    e.intent(
+        3,
+        &Intent::ClosePane {
+            pane: other,
+            confirmed: false,
+        },
+    );
     let ev = pump(&mut e, &mut t);
-    assert!(matches!(intent_result(&ev, 3), IntentOutcome::NeedsConfirm(_)));
+    assert!(matches!(
+        intent_result(&ev, 3),
+        IntentOutcome::NeedsConfirm(_)
+    ));
     t.received.clear();
-    e.intent(4, &Intent::ClosePane { pane: other, confirmed: true });
+    e.intent(
+        4,
+        &Intent::ClosePane {
+            pane: other,
+            confirmed: true,
+        },
+    );
     let ev = pump(&mut e, &mut t);
     assert_eq!(t.received, vec![format!("kill-pane -t '%{tp}'")]);
-    assert!(ev.iter().any(|x| *x == Event::PaneGone { pane: other }));
+    assert!(ev.contains(&Event::PaneGone { pane: other }));
     assert_eq!(last_doc(&ev).panes.len(), 2);
 }
 
@@ -277,9 +315,16 @@ fn focus_moves_use_our_geometry() {
     t.received.clear();
     e.intent(2, &Intent::ResizePane { dir: Dir::Right });
     let ev = pump(&mut e, &mut t);
-    assert!(t.received[0].starts_with("resize-pane -t '%"), "{:?}", t.received);
+    assert!(
+        t.received[0].starts_with("resize-pane -t '%"),
+        "{:?}",
+        t.received
+    );
     assert!(t.received[0].ends_with(" -R 2"));
-    assert!(matches!(intent_result(&ev, 2), IntentOutcome::Applied { .. }));
+    assert!(matches!(
+        intent_result(&ev, 2),
+        IntentOutcome::Applied { .. }
+    ));
 }
 
 #[test]
@@ -316,16 +361,27 @@ fn unsupported_intents_are_refused_with_a_reason_and_send_nothing() {
         assert!(!reason.is_empty());
         e.intent(n as u64, i);
         let ev = pump(&mut e, &mut t);
-        assert_eq!(intent_result(&ev, n as u64), IntentOutcome::Failed(reason.into()));
+        assert_eq!(
+            intent_result(&ev, n as u64),
+            IntentOutcome::Failed(reason.into())
+        );
     }
     assert!(t.received.is_empty(), "{:?}", t.received);
     // Equalize only maps to tmux's even layouts.
     e.intent(100, &Intent::Equalize { tab });
     let ev = pump(&mut e, &mut t);
-    assert!(matches!(intent_result(&ev, 100), IntentOutcome::Applied { .. }));
+    assert!(matches!(
+        intent_result(&ev, 100),
+        IntentOutcome::Applied { .. }
+    ));
     assert!(t.received[0].ends_with("even-horizontal"));
     // Stale ids.
-    e.intent(101, &Intent::GotoTab { tab: TabId(u64::MAX) });
+    e.intent(
+        101,
+        &Intent::GotoTab {
+            tab: TabId(u64::MAX),
+        },
+    );
     let ev = pump(&mut e, &mut t);
     assert_eq!(intent_result(&ev, 101), IntentOutcome::Stale);
 }
@@ -336,9 +392,17 @@ fn names_are_validated_and_never_interpolated() {
     let (mut e, ev) = attached(&mut t, Target::Attached);
     let tab = last_doc(&ev).tabs[0].id;
     t.received.clear();
-    for (n, bad) in ["it's", "a;kill-server", "$HOME", "#{pane_pid}", "-t", "x\ny", ""]
-        .iter()
-        .enumerate()
+    for (n, bad) in [
+        "it's",
+        "a;kill-server",
+        "$HOME",
+        "#{pane_pid}",
+        "-t",
+        "x\ny",
+        "",
+    ]
+    .iter()
+    .enumerate()
     {
         e.intent(
             n as u64,
@@ -348,7 +412,10 @@ fn names_are_validated_and_never_interpolated() {
             },
         );
         let ev = pump(&mut e, &mut t);
-        assert!(matches!(intent_result(&ev, n as u64), IntentOutcome::Failed(_)), "{bad:?}");
+        assert!(
+            matches!(intent_result(&ev, n as u64), IntentOutcome::Failed(_)),
+            "{bad:?}"
+        );
     }
     assert!(t.received.is_empty(), "{:?}", t.received);
 }
@@ -397,7 +464,10 @@ fn paused_panes_resume_and_get_a_gap_marker() {
     t.pause(p);
     t.print(p, b"lost");
     let ev = pump(&mut e, &mut t);
-    assert!(t.received.contains(&format!("refresh-client -A '%{p}:continue'")));
+    assert!(
+        t.received
+            .contains(&format!("refresh-client -A '%{p}:continue'"))
+    );
     let gap = ev.iter().find_map(|x| match x {
         Event::Gap { bytes, .. } => Some(String::from_utf8_lossy(bytes).into_owned()),
         _ => None,
@@ -405,7 +475,11 @@ fn paused_panes_resume_and_get_a_gap_marker() {
     let gap = gap.expect("a gap recapture");
     assert!(gap.contains(GAP_MARKER));
     // The recapture is the screen only (no history again).
-    assert!(t.received.iter().any(|l| l.starts_with(&format!("capture-pane -p -e -t '%{p}' -S 0 "))));
+    assert!(
+        t.received
+            .iter()
+            .any(|l| l.starts_with(&format!("capture-pane -p -e -t '%{p}' -S 0 ")))
+    );
 }
 
 #[test]
@@ -464,7 +538,9 @@ fn session_names_follow_the_session_name_rule() {
         assert!(hermitty_session_proto::text::is_session_name(ours));
     }
     let long = "a".repeat(200);
-    assert!(hermitty_session_proto::text::is_session_name(&engine::session_name(&long)));
+    assert!(hermitty_session_proto::text::is_session_name(
+        &engine::session_name(&long)
+    ));
 }
 
 // ---------------------------------------------------------------- hostile servers
@@ -516,7 +592,10 @@ fn forged_terminators_in_captured_text_stay_text() {
         })
         .unwrap();
     assert!(seed.contains("injected") && seed.contains("%exit"));
-    assert!(!ev.iter().any(|x| matches!(x, Event::Output { .. } | Event::Ended { .. })));
+    assert!(
+        !ev.iter()
+            .any(|x| matches!(x, Event::Output { .. } | Event::Ended { .. }))
+    );
 }
 
 #[test]
@@ -550,7 +629,10 @@ fn names_from_tmux_lose_control_characters() {
     let ev = pump(&mut e, &mut t);
     let d = last_doc(&ev);
     let name = d.tabs[0].name.clone().unwrap();
-    assert!(!name.chars().any(hermitty_session_proto::text::is_forbidden), "{name:?}");
+    assert!(
+        !name.chars().any(hermitty_session_proto::text::is_forbidden),
+        "{name:?}"
+    );
     assert!(name.contains("evil"));
     d.validate(&Limits::default()).unwrap();
     // Nothing tmux named is ever sent back.
@@ -570,9 +652,15 @@ fn unusable_layouts_are_left_out_with_a_notice() {
     let (mut e, _) = attached(&mut t, Target::Attached);
     let w = *t.windows.keys().nth(1).unwrap();
     // Children that do not tile their parent.
-    t.inject(format!("%layout-change @{w} abcd,80x24,0,0{{10x24,0,0,40,10x24,50,0,41}} x *\n").as_bytes());
+    t.inject(
+        format!("%layout-change @{w} abcd,80x24,0,0{{10x24,0,0,40,10x24,50,0,41}} x *\n")
+            .as_bytes(),
+    );
     let ev = pump(&mut e, &mut t);
-    assert!(ev.iter().any(|x| matches!(x, Event::Notice(m) if m.contains("cannot show"))));
+    assert!(
+        ev.iter()
+            .any(|x| matches!(x, Event::Notice(m) if m.contains("cannot show")))
+    );
     // The window is left out until tmux's own listing shows a usable
     // layout again (the fake still has the real one).
     let first = ev
@@ -601,6 +689,25 @@ fn query_output_from_a_pane_produces_no_input() {
     t.print(p, b"\x1b[c\x1b[6n\x1b]52;c;?\x07\x1b[21t");
     let _ = pump(&mut e, &mut t);
     assert!(t.received.is_empty(), "{:?}", t.received);
+}
+
+#[test]
+fn the_session_client_shim_copies_equal_the_control_mode_crate() {
+    // TEMPORARY: `hermitty-session-client` compiles these two modules from
+    // copies until it depends on `hermitty-tmux-cc` (see its `tmux.rs`).
+    let pairs = [
+        (
+            include_str!("../../../tmux-cc/src/commands.rs"),
+            include_str!("cc_shim/commands.rs"),
+        ),
+        (
+            include_str!("../../../tmux-cc/src/model.rs"),
+            include_str!("cc_shim/model.rs"),
+        ),
+    ];
+    for (original, copy) in pairs {
+        assert_eq!(original.replace("crate::", "super::"), copy);
+    }
 }
 
 // ---------------------------------------------------------------- the twelve facts
@@ -763,7 +870,9 @@ fn fact_08_a_short_capture_fails_the_engine() {
         e.feed(b"%output %1 x\n");
     }
     assert!(e.is_over());
-    assert!(matches!(e.take_events().last(), Some(Event::Failed(m)) if m.contains("longer than expected")));
+    assert!(
+        matches!(e.take_events().last(), Some(Event::Failed(m)) if m.contains("longer than expected"))
+    );
 }
 
 #[test]
@@ -772,7 +881,13 @@ fn fact_09_ids_and_names_are_single_quoted_words() {
     let (mut e, ev) = attached(&mut t, Target::Attached);
     let tab = last_doc(&ev).tabs[0].id;
     t.received.clear();
-    e.intent(1, &Intent::RenameTab { tab, name: Some("a b c".into()) });
+    e.intent(
+        1,
+        &Intent::RenameTab {
+            tab,
+            name: Some("a b c".into()),
+        },
+    );
     let _ = pump(&mut e, &mut t);
     assert!(t.received[0].ends_with("-- 'a b c'"));
     let w = *t.windows.keys().next().unwrap();
@@ -806,7 +921,9 @@ fn fact_12_the_version_is_read_from_one_line() {
     let mut t = two_windows();
     t.version = "next-3.6".into();
     let (e, ev) = attached(&mut t, Target::Attached);
-    assert!(ev.iter().any(|x| matches!(x, Event::Ready { version } if version.major == 3 && version.minor == 6)));
+    assert!(ev.iter().any(
+        |x| matches!(x, Event::Ready { version } if version.major == 3 && version.minor == 6)
+    ));
     assert!(e.is_live());
     let mut t = two_windows();
     t.version = "openbsd-7.4".into();

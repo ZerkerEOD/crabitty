@@ -109,7 +109,9 @@ fn start() -> (FakeConn, Arc<Sink>, Adoption, u32) {
         sink.clone(),
     )
     .unwrap();
-    sink.wait("ready", |e| e.iter().any(|x| matches!(x, AdoptEvent::Ready)));
+    sink.wait("ready", |e| {
+        e.iter().any(|x| matches!(x, AdoptEvent::Ready))
+    });
     (conn, sink, a, p)
 }
 
@@ -126,7 +128,9 @@ fn adopted_panes_show_the_capture_then_live_output() {
     wait_text(h, "live ");
     // The document arrived after the pane, with the session's id.
     let ev = sink.0.lock().unwrap();
-    let added = ev.iter().position(|x| matches!(x, AdoptEvent::PaneAdded { .. }));
+    let added = ev
+        .iter()
+        .position(|x| matches!(x, AdoptEvent::PaneAdded { .. }));
     let layout = ev.iter().position(|x| matches!(x, AdoptEvent::Layout(_)));
     assert!(added < layout);
     let Some(AdoptEvent::Layout(d)) = layout.map(|i| &ev[i]) else {
@@ -142,10 +146,9 @@ fn client_input_goes_out_as_hex_and_queries_never_do() {
     let (_, h) = sink.handles().remove(0);
     // Input as the connection reader delivers it.
     h.write(b"ls -l\r".to_vec());
-    assert!(conn.wait_for(Duration::from_secs(10), |t| t
-        .keys
-        .iter()
-        .any(|k| k.1 == b"ls -l\r")));
+    assert!(conn.wait_for(Duration::from_secs(10), |t| {
+        t.keys.iter().any(|k| k.1 == b"ls -l\r")
+    }));
     // A pane printing queries (device attributes, cursor position, OSC 52
     // read, window report) must not make our engine answer into tmux:
     // tmux answers its programs itself (engine role Mirror).
@@ -156,7 +159,11 @@ fn client_input_goes_out_as_hex_and_queries_never_do() {
     });
     wait_text(&h, "after");
     std::thread::sleep(Duration::from_millis(50));
-    assert!(conn.with(|t| t.keys.is_empty()), "{:?}", conn.with(|t| t.keys.clone()));
+    assert!(
+        conn.with(|t| t.keys.is_empty()),
+        "{:?}",
+        conn.with(|t| t.keys.clone())
+    );
 }
 
 #[test]
@@ -186,7 +193,11 @@ fn intents_split_the_tmux_window_and_add_a_pane() {
             .count()
             == 2
     });
-    assert!(conn.with(|t| t.received.iter().any(|l| l.starts_with("split-window -t '%") && l.ends_with(" -h"))));
+    assert!(conn.with(|t| {
+        t.received
+            .iter()
+            .any(|l| l.starts_with("split-window -t '%") && l.ends_with(" -h"))
+    }));
     // The first pane was resized to its half (tmux decides sizes).
     let hs = sink.handles();
     assert_eq!(hs[0].1.size(), (40, 24));
@@ -195,8 +206,15 @@ fn intents_split_the_tmux_window_and_add_a_pane() {
     let before = conn.with(|t| t.received.len());
     a.intent(10, Intent::ToggleTraySeen);
     sink.wait("the refusal", |e| {
-        e.iter()
-            .any(|x| matches!(x, AdoptEvent::IntentDone { id: 10, outcome: IntentOutcome::Failed(_) }))
+        e.iter().any(|x| {
+            matches!(
+                x,
+                AdoptEvent::IntentDone {
+                    id: 10,
+                    outcome: IntentOutcome::Failed(_)
+                }
+            )
+        })
     });
     assert_eq!(conn.with(|t| t.received.len()), before);
 }
@@ -215,7 +233,9 @@ fn the_end_of_tmux_ends_the_adoption() {
 fn a_closed_pipe_ends_the_adoption() {
     let (conn, sink, _a, _) = start();
     conn.close();
-    sink.wait("the end", |e| e.iter().any(|x| matches!(x, AdoptEvent::Ended { .. })));
+    sink.wait("the end", |e| {
+        e.iter().any(|x| matches!(x, AdoptEvent::Ended { .. }))
+    });
 }
 
 #[test]
@@ -257,8 +277,9 @@ fn a_session_that_does_not_exist_ends_at_once() {
     )
     .unwrap();
     sink.wait("the end", |e| {
-        e.iter()
-            .any(|x| matches!(x, AdoptEvent::Ended { reason } if reason.contains("no tmux session")))
+        e.iter().any(
+            |x| matches!(x, AdoptEvent::Ended { reason } if reason.contains("no tmux session")),
+        )
     });
 }
 
@@ -288,7 +309,10 @@ fn adopted_session_names_are_unique_and_valid() {
 fn the_tmux_command_line_carries_no_session_name() {
     assert_eq!(tmux_args(None), vec!["-C", "attach"]);
     let sock = std::path::Path::new("/tmp/x y/sock");
-    assert_eq!(tmux_args(Some(sock)), vec!["-S", "/tmp/x y/sock", "-C", "attach"]);
+    assert_eq!(
+        tmux_args(Some(sock)),
+        vec!["-S", "/tmp/x y/sock", "-C", "attach"]
+    );
 }
 
 #[test]
