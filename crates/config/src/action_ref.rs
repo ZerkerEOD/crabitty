@@ -83,6 +83,10 @@ pub const BUILTIN_ACTION_IDS: &[&str] = &[
     "toggle_tray",
     "job_foreground",
     "job_background",
+    // Session windows (docs/specs/remote-sessions.md 10.1).
+    "session_detach",
+    "session_kill",
+    "session_follow",
 ];
 
 /// Why a string is not an action reference.

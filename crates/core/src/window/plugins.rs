@@ -49,47 +49,14 @@ use crate::plugins::{
     ChannelOpen, Contributions, CoreEvent, Invocation, MenuPlace, PaneSnapshot, PluginRequest,
     RemoteRequest, SessionSnapshot, UiEvent,
 };
-use crate::session::{Role, SessionInfoView, SessionLink, SessionUpdate};
+use crate::session::{SessionLink, SessionUpdate};
 use crate::{ClipboardKind, ConfirmRequest, Host, MenuItem, PromptId};
 
 /// Largest plugin channel message passed on (remote-sessions spec 6.12:
 /// 64 KiB); larger ones are dropped and counted.
 pub const MAX_CHANNEL_MESSAGE: usize = 64 * 1024;
 
-/// What plugins see of a session window's session (set by the window's
-/// owner with [`TerminalWindow::set_plugin_session`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PluginSession {
-    /// Session name (untrusted: the daemon's).
-    pub name: String,
-    /// The host's label (the daemon's), or the SSH alias.
-    pub host: String,
-    /// The attachment is read-only.
-    pub read_only: bool,
-    /// Creation time, ms since the Unix epoch (0: unknown).
-    pub created_ms: u64,
-    /// Clients attached (0: unknown).
-    pub clients: u32,
-}
-
-impl PluginSession {
-    /// From the link's [`SessionInfoView`] (creation time and client count
-    /// unknown; fill them from a `SessionInfo` when the window has one).
-    pub fn from_info(info: &SessionInfoView) -> Self {
-        let host = if info.host.is_empty() {
-            info.alias.clone().unwrap_or_default()
-        } else {
-            info.host.clone()
-        };
-        Self {
-            name: info.name.clone(),
-            host,
-            read_only: info.role != Role::ReadWrite,
-            created_ms: 0,
-            clients: 0,
-        }
-    }
-}
+pub use crate::plugins::PluginSession;
 
 /// Most text one `SendText` request writes (spec 6.4: 64 KiB).
 pub const MAX_PLUGIN_TEXT: usize = 64 * 1024;
@@ -114,6 +81,10 @@ pub(super) struct WindowPlugins {
     pub(super) known: bool,
     /// The pane snapshot last published.
     published: Option<Vec<PaneSnapshot>>,
+    /// A pane's engine was replaced (a session pane's mirror arrived or
+    /// ended): the registry's handles are republished even when nothing
+    /// plugins see changed.
+    handles_stale: bool,
     /// Plugin default chords skipped because something else binds them.
     pub(super) skipped_chords: Vec<(String, ActionRef)>,
     /// Panes a plugin wrote to, and when (the indicator).
@@ -411,9 +382,10 @@ impl TerminalWindow {
             }
         }
         self.publish_session();
-        if self.plugin.published.as_ref() == Some(&snaps) {
+        if self.plugin.published.as_ref() == Some(&snaps) && !self.plugin.handles_stale {
             return;
         }
+        self.plugin.handles_stale = false;
         let old = self.plugin.published.take().unwrap_or_default();
         let handles: Vec<(PaneId, PaneHandle)> = snaps
             .iter()
@@ -507,6 +479,12 @@ impl TerminalWindow {
     /// attachment.
     fn plugin_read_only(&self) -> bool {
         self.plugin.session.as_ref().is_some_and(|s| s.read_only)
+    }
+
+    /// A pane's engine was replaced: plugins' handles to it (rows,
+    /// output, recording) follow on the next wake.
+    pub(super) fn plugin_handles_stale(&mut self) {
+        self.plugin.handles_stale = true;
     }
 
     /// Plugin writes this window refused (read-only attachment).
@@ -631,9 +609,10 @@ impl TerminalWindow {
                     }
                 }
                 RemoteRequest::ChannelClosed { chan, .. } => {
-                    // The plugin closed it. The link has no call to close
-                    // one channel: the daemon's side stays open until the
-                    // link ends, and its messages are dropped here.
+                    // The plugin closed it: the daemon's side is told.
+                    if let Some(c) = reg.chan_route(chan).and_then(|r| r.link) {
+                        link.close_channel(c);
+                    }
                     reg.remove_chan(chan);
                 }
                 RemoteRequest::ChannelOpened { .. } | RemoteRequest::Emit { .. } => {}
@@ -662,7 +641,9 @@ impl TerminalWindow {
                         .with_plugin_bridge(|b| b.channel_open(open))
                         .is_some_and(|r| r.is_ok());
                     if !accepted {
+                        // No plugin took it: the daemon's side ends too.
                         reg.remove_chan(chan);
+                        link.close_channel(c);
                     }
                 }
                 SessionUpdate::ChannelData { chan: c, bytes } => {

@@ -295,6 +295,14 @@ pub struct Service {
     requested: std::collections::BTreeSet<u64>,
     /// The host has no `terminal2` (an API 1.0 host): stop asking.
     no_terminal2: bool,
+    /// This instance runs in the GUI (its `ui` calls work); `None` until
+    /// known. In the session daemon every pane is a session pane, and this
+    /// instance records them.
+    gui: Option<bool>,
+    /// GUI only: which panes are session panes (`pane-info2.session`),
+    /// asked once per pane. The daemon's instance of this plugin records
+    /// those (remote-sessions spec 16.5): this one skips them completely.
+    session_panes: BTreeMap<u64, bool>,
 }
 
 impl std::fmt::Debug for Service {
@@ -328,7 +336,72 @@ impl Service {
             log_cfg: None,
             requested: std::collections::BTreeSet::new(),
             no_terminal2: false,
+            gui: None,
+            session_panes: BTreeMap::new(),
         }
+    }
+
+    /// Whether this instance runs in the GUI: the session daemon answers
+    /// every `ui` call `unsupported` (remote-sessions spec 16.1).
+    fn in_gui<H: Host>(&mut self, host: &mut H) -> bool {
+        if let Some(g) = self.gui {
+            return g;
+        }
+        let r = call_result::<(), H>(host, "ui.set-status", &wit::set_status("state", None));
+        let g = !matches!(&r, Err(e) if e.starts_with("unsupported"));
+        self.gui = Some(g);
+        g
+    }
+
+    /// GUI only: whether `pane` belongs to a session window (its commands
+    /// and recordings are the daemon's instance's). A pane the host cannot
+    /// describe counts as local: when in doubt, it is logged.
+    fn session_pane<H: Host>(&mut self, host: &mut H, pane: u64) -> bool {
+        if !self.in_gui(host) {
+            return false;
+        }
+        if let Some(s) = self.session_panes.get(&pane) {
+            return *s;
+        }
+        let s = call_result::<hermitty_plugin_rpc::remote::PaneDetails, H>(
+            host,
+            hermitty_plugin_rpc::remote::names::SESSIONS_PANE_INFO2,
+            &(pane,).to_bytes(),
+        )
+        .is_ok_and(|d| d.session.is_some());
+        self.session_panes.insert(pane, s);
+        s
+    }
+
+    /// The batch without the events of session panes (GUI only).
+    fn local_events<H: Host>(&mut self, host: &mut H, batch: Vec<Event>) -> Vec<Event> {
+        if !self.in_gui(host) {
+            return batch;
+        }
+        let mut out = Vec::with_capacity(batch.len());
+        for e in batch {
+            let pane = match &e {
+                Event::PaneOpened(p) => Some(p.id),
+                Event::PaneClosed(p)
+                | Event::PaneFocused(p)
+                | Event::TitleChanged(p, _)
+                | Event::CwdChanged(p, _)
+                | Event::Output(p, _)
+                | Event::Bell(p)
+                | Event::Recorded(p, _, _)
+                | Event::RecordingChanged(p, _, _, _) => Some(*p),
+                Event::CommandFinished(c) => Some(c.pane),
+                Event::SettingsChanged | Event::AppearanceChanged(_) | Event::Lost(..) => None,
+            };
+            let skip = pane.is_some_and(|p| self.session_pane(host, p));
+            if let Event::PaneClosed(p) = &e {
+                self.session_panes.remove(p);
+            }
+            if !skip {
+                out.push(e);
+            }
+        }
+        out
     }
 
     /// Asks the host to record the panes switched on (the action, a
@@ -540,6 +613,9 @@ impl Service {
             );
         }
         self.save_anchor(host);
+        // Which host this is, asked once (the probe clears the status
+        // segment the next line sets).
+        self.in_gui(host);
         self.status(host);
         Ok(())
     }
@@ -901,6 +977,12 @@ impl Service {
                 let Some(pane) = ctx.pane else {
                     return Err("run it from a pane".into());
                 };
+                if self.session_pane(host, pane) {
+                    return Err(
+                        "this pane is a session's: the session daemon's audit log records it"
+                            .into(),
+                    );
+                }
                 if let Some(rec) = &mut self.rec {
                     let on = rec.toggle_recording(pane);
                     let msg = if on {
@@ -1005,6 +1087,11 @@ impl Service {
             },
             "guest.on-events" => match Vec::<Event>::from_bytes(args) {
                 Ok(batch) => {
+                    let batch = if self.rec.is_some() {
+                        self.local_events(host, batch)
+                    } else {
+                        batch
+                    };
                     if let Some(rec) = &mut self.rec {
                         let out = rec.on_events(&batch);
                         if out.settings_changed {

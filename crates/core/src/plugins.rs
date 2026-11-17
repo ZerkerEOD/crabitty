@@ -1155,6 +1155,14 @@ pub trait PaneAccess: Send + Sync {
     fn host_label(&self) -> Option<String> {
         None
     }
+
+    /// Whether plugins may write to `pane` (`pty.write`): not to a pane of
+    /// a read-only session attachment (remote-sessions spec 7.3, 10.1).
+    /// Default: every pane.
+    fn writable(&self, pane: PaneId) -> bool {
+        let _ = pane;
+        true
+    }
 }
 
 /// Raw output of a recorded pane (the audit seam). Every method has a
@@ -1322,6 +1330,41 @@ impl PluginBridge for NullBridge {
         Vec::new()
     }
     fn shutdown(&mut self) {}
+}
+
+/// What plugins see of a session window's session (set by the window's
+/// owner with `TerminalWindow::set_plugin_session`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginSession {
+    /// Session name (untrusted: the daemon's).
+    pub name: String,
+    /// The host's label (the daemon's), or the SSH alias.
+    pub host: String,
+    /// The attachment is read-only.
+    pub read_only: bool,
+    /// Creation time, ms since the Unix epoch (0: unknown).
+    pub created_ms: u64,
+    /// Clients attached (0: unknown).
+    pub clients: u32,
+}
+
+impl PluginSession {
+    /// From the link's [`SessionInfoView`] (creation time and client count
+    /// unknown; fill them from a `SessionInfo` when the window has one).
+    pub fn from_info(info: &crate::session::SessionInfoView) -> Self {
+        let host = if info.host.is_empty() {
+            info.alias.clone().unwrap_or_default()
+        } else {
+            info.host.clone()
+        };
+        Self {
+            name: info.name.clone(),
+            host,
+            read_only: info.role != crate::session::Role::ReadWrite,
+            created_ms: 0,
+            clients: 0,
+        }
+    }
 }
 
 #[cfg(test)]

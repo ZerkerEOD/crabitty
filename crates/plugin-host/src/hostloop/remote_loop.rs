@@ -33,15 +33,54 @@ use crate::worker::{Call, Reply};
 
 /// The manifests of the usable plugins, published by the host thread for
 /// checks made on other threads (channel opens, notification kinds).
+///
+/// Until the host thread has read its index and published once, nothing
+/// here is known: a lazily started host must not refuse its first caller
+/// ([`Published::is_ready`], [`Published::wait_ready`]).
 #[derive(Debug, Default)]
 pub struct Published {
     manifests: Mutex<Arc<HashMap<String, Arc<Manifest>>>>,
+    ready: Mutex<bool>,
+    ready_cv: std::sync::Condvar,
 }
+
+/// How long a caller waits for a lazily started host's first publication.
+pub const FIRST_PUBLICATION: Duration = Duration::from_secs(10);
 
 impl Published {
     /// The manifest of a usable plugin.
     pub fn manifest(&self, id: &str) -> Option<Arc<Manifest>> {
         lock(&self.manifests).get(id).cloned()
+    }
+
+    /// Whether the host thread has published at least once.
+    pub fn is_ready(&self) -> bool {
+        *lock(&self.ready)
+    }
+
+    /// Waits up to `timeout` for the first publication; whether it came.
+    pub fn wait_ready(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut ready = lock(&self.ready);
+        while !*ready {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            ready = self
+                .ready_cv
+                .wait_timeout(ready, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+        true
+    }
+
+    /// Replaces the manifests and marks the publication made.
+    fn set(&self, m: HashMap<String, Arc<Manifest>>) {
+        *lock(&self.manifests) = Arc::new(m);
+        *lock(&self.ready) = true;
+        self.ready_cv.notify_all();
     }
 
     /// Every declared notification channel kind: (kind, plugin).
@@ -210,6 +249,8 @@ const NOTIFY_SLACK: Duration = Duration::from_secs(5);
 
 impl NotifyKinds for HostNotify {
     fn kinds(&self) -> Vec<(String, String)> {
+        // A lazily started host: its first answer waits for the index.
+        self.published.wait_ready(FIRST_PUBLICATION);
         self.published.kinds()
     }
 
@@ -283,7 +324,7 @@ impl HostLoop {
             .filter(|s| s.usable())
             .map(|s| (s.id().to_owned(), s.manifest.clone()))
             .collect();
-        *lock(&self.remote.published.manifests) = Arc::new(m);
+        self.remote.published.set(m);
     }
 
     /// Activates an idle plugin for an API 1.1 event; `true` when an
@@ -528,11 +569,18 @@ impl HostLoop {
         let Some(sh) = self.slots[i].shared.clone() else {
             return;
         };
-        let was_open = lock(&sh.ext.channels).remove(&chan).is_some_and(|c| c.open);
-        if was_open {
+        let removed = lock(&sh.ext.channels).remove(&chan);
+        // An open channel closed; one this plugin opened that never opened
+        // was refused (the plugin is waiting for its answer).
+        let reason = match removed {
+            Some(c) if c.open => Some(rr::CloseReason::Normal),
+            Some(c) if c.opened_here => Some(rr::CloseReason::Refused),
+            _ => None,
+        };
+        if let Some(reason) = reason {
             self.call(
                 &owner,
-                Call::Channel(rr::ChannelEvent::Closed(chan, rr::CloseReason::Normal)),
+                Call::Channel(rr::ChannelEvent::Closed(chan, reason)),
                 None,
             );
         }
@@ -1138,6 +1186,58 @@ mod tests {
                 .pending
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_gui_opened_channel_refused_before_it_opened_tells_its_plugin() {
+        use crate::worker::WorkerMsg;
+        let (mut h, _rx) = host(HostMode::Gui, Arc::default());
+        h.add_entry(entry(manifest(
+            "dev.example.ui",
+            "\"gui\"",
+            &[],
+            "[[channel]]\nname = \"agents\"\nplugin = \"dev.example.d\"\n",
+        )));
+        h.check_availability();
+        let sh = instance(&mut h, "dev.example.ui");
+        let (tx, rx) = crate::worker::channel();
+        let i = h.slot_idx("dev.example.ui").unwrap();
+        h.slots[i].worker = Some(tx);
+        let pending = |open: bool| ChanState {
+            name: "agents".into(),
+            client: 0,
+            read_only: false,
+            opened_here: true,
+            open,
+        };
+        // Refused (or the session went away) before `opened`.
+        lock(&sh.ext.channels).insert(9, pending(false));
+        h.channel_closed(9);
+        let got = rx.try_recv().expect("the plugin is told");
+        assert!(
+            matches!(
+                got,
+                WorkerMsg::Call(Call::Channel(rr::ChannelEvent::Closed(
+                    9,
+                    rr::CloseReason::Refused
+                )))
+            ),
+            "{got:?}"
+        );
+        assert!(lock(&sh.ext.channels).get(&9).is_none());
+        // An open one closes normally.
+        lock(&sh.ext.channels).insert(10, pending(true));
+        h.channel_closed(10);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(WorkerMsg::Call(Call::Channel(rr::ChannelEvent::Closed(
+                10,
+                rr::CloseReason::Normal
+            ))))
+        ));
+        // Unknown: nothing.
+        h.channel_closed(11);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

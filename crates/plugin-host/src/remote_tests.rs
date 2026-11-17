@@ -95,12 +95,17 @@ struct Fixture {
 }
 
 fn fixture(mode: HostMode, extra: &str, caps: &[&str]) -> Fixture {
+    fixture_over(mode, extra, caps, Arc::new(Panes))
+}
+
+/// [`fixture`] over another pane registry.
+fn fixture_over(mode: HostMode, extra: &str, caps: &[&str], panes: Arc<dyn PaneAccess>) -> Fixture {
     let m = Arc::new(manifest(extra, caps));
     let (tx, rx) = channel();
     let dir = std::env::temp_dir().join("plugin-remote-tests-nonexistent");
     let mut env = HostEnv::new(
         Arc::new(RequestQueue::default()),
-        Arc::new(Panes),
+        panes,
         HostServices::default(),
         tx,
         Layout {
@@ -318,6 +323,53 @@ fn close_all_answers_pending_hooks_with_no_decision() {
 }
 
 // ------------------------------------------------------------ channels
+
+/// [`Panes`] whose pane 7 belongs to a read-only session attachment.
+struct ReadOnlyPanes;
+
+impl PaneAccess for ReadOnlyPanes {
+    fn panes(&self) -> Vec<PaneSnapshot> {
+        Panes.panes()
+    }
+    fn read_rows(
+        &self,
+        p: PaneId,
+        s: u32,
+        c: u32,
+        m: usize,
+    ) -> Result<Vec<String>, PaneAccessError> {
+        Panes.read_rows(p, s, c, m)
+    }
+    fn writable(&self, pane: PaneId) -> bool {
+        pane != PaneId(7)
+    }
+}
+
+#[test]
+fn pty_write_to_a_read_only_session_is_denied_to_the_plugin() {
+    use crate::bindings::plugin::hermitty::plugin::terminal::{self, Host as _};
+    let mut f = fixture_over(
+        HostMode::Gui,
+        "",
+        &["terminal.info", "pty.write:any"],
+        Arc::new(ReadOnlyPanes),
+    );
+    let r = f
+        .ctx
+        .send_text(7, "rm -rf ~\r".into(), terminal::SendMode::Typed);
+    assert!(
+        matches!(&r, Err(Error::Denied(why)) if why.contains("read-only")),
+        "{r:?}"
+    );
+    // Nothing reached the core.
+    assert!(f.env.requests.take().is_empty());
+    // A writable pane takes it.
+    let mut f = fixture(HostMode::Gui, "", &["terminal.info", "pty.write:any"]);
+    assert_r!(
+        f.ctx.send_text(7, "ls\r".into(), terminal::SendMode::Typed),
+        "Ok(())"
+    );
+}
 
 fn chan(read_only: bool) -> ChanState {
     ChanState {

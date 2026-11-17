@@ -280,6 +280,25 @@ fn outcome_text(o: &IntentOutcome) -> Option<String> {
     }
 }
 
+/// A parked pane's preview from the daemon's `TrayPreview` lines
+/// (untrusted): the last `rows` non-blank lines, without control
+/// characters, each cut as the local tray cuts its own.
+pub(super) fn preview_of(lines: &[String], rows: usize) -> Vec<String> {
+    let clean: Vec<String> = lines
+        .iter()
+        .map(|l| {
+            l.trim_end()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(crate::park::PREVIEW_LINE_MAX_CHARS)
+                .collect::<String>()
+        })
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let skip = clean.len().saturating_sub(rows);
+    clean.into_iter().skip(skip).collect()
+}
+
 /// `colors.letterbox`, else the background mixed 8 % towards the
 /// foreground (spec 5.3).
 fn letterbox_color(c: &hermitty_config::model::Colors) -> [u8; 4] {
@@ -319,6 +338,7 @@ impl TerminalWindow {
     pub fn attach_session(&mut self, host: &mut dyn Host, link: Box<dyn SessionLink>) {
         let waker = self.pane().waker().clone();
         self.session = Some(Box::new(SessionView::new(link, waker)));
+        self.sync_plugin_session();
         self.chrome_update(host);
         self.pane().waker().wake();
     }
@@ -387,9 +407,13 @@ impl TerminalWindow {
     /// Detaches a session window's link (the session lives on). Nothing
     /// for a local window.
     pub fn detach_session(&mut self) {
-        if let Some(s) = &self.session {
+        if let Some(s) = self.session.as_mut() {
             s.link.detach();
+            s.end
+                .get_or_insert(SessionEnd::Detached { by_other: false });
         }
+        // Plugins stop seeing the session; its channels end.
+        self.sync_plugin_session();
     }
 
     // ------------------------------------------------------- geometry
@@ -592,9 +616,17 @@ impl TerminalWindow {
         let info = s.link.info();
         let mut redraw = info != s.info;
         s.info = info;
+        // Plugin channel traffic first, on every wake (the requests filed
+        // for this window go out through its link; the link's channel
+        // updates go to the plugin host); the rest is the window's.
+        let updates = match self.session.as_ref() {
+            Some(s) if s.end.is_none() => self.plugin_session_wake(&*s.link, updates),
+            _ => updates,
+        };
         for u in updates {
             redraw |= self.session_update(host, u, now);
         }
+        self.sync_plugin_session();
         // The state banner shows while no other banner does, and follows
         // the state; another banner (a refused action) takes precedence
         // until it expires.
@@ -620,6 +652,19 @@ impl TerminalWindow {
             self.chrome_update(host);
         }
         redraw
+    }
+
+    /// What plugins see of the session follows the link: its description
+    /// while attached, nothing once the link ended (its channels end).
+    fn sync_plugin_session(&mut self) {
+        let want = self
+            .session
+            .as_ref()
+            .filter(|s| s.end.is_none())
+            .map(|s| crate::plugins::PluginSession::from_info(&s.info));
+        if self.plugin_session() != want.as_ref() {
+            self.set_plugin_session(want);
+        }
     }
 
     fn session_update(&mut self, host: &mut dyn Host, u: SessionUpdate, now: Instant) -> bool {
@@ -654,7 +699,10 @@ impl TerminalWindow {
                 true
             }
             SessionUpdate::TrayPreview { pane, lines } => {
+                // Drawn by the tray (`tray_wake`), at most a few lines of
+                // bounded length kept per pane.
                 if let Some(s) = self.session.as_mut() {
+                    let lines = preview_of(&lines, 32);
                     s.previews.insert(pane, lines);
                 }
                 !self.tray.is_empty()
@@ -730,8 +778,9 @@ impl TerminalWindow {
                 self.sessions_listed(host, None, Ok(list));
                 true
             }
-            // Displayed events and plugin channels: the plugin glue's
-            // (WP-GUIC); a window without it ignores them.
+            // Plugin channels went to the plugin host before (in
+            // `plugin_session_wake`); displayed events have no consumer in
+            // the window yet.
             SessionUpdate::Event(_)
             | SessionUpdate::ChannelOpened(_)
             | SessionUpdate::ChannelData { .. }
@@ -837,6 +886,9 @@ impl TerminalWindow {
             s.history_asked.remove(&pane);
         }
         self.renderer.retain_views(&[]);
+        // Plugins read, subscribe to and record the mirror, not the
+        // placeholder it replaced.
+        self.plugin_handles_stale();
     }
 
     fn session_pane_gone(&mut self, pane: PaneId, reason: GoneReason) {
@@ -852,6 +904,7 @@ impl TerminalWindow {
             st.selection = None;
             st.scroll_top = None;
         }
+        self.plugin_handles_stale();
     }
 
     /// An intent's answer: a confirmation asked, a refusal shown.
@@ -1084,6 +1137,32 @@ impl TerminalWindow {
             cwd: None,
             argv: None,
         };
+        match id {
+            "session_detach" => {
+                self.detach_session();
+                host.close(None);
+                return Some(Ok(()));
+            }
+            "session_kill" => {
+                if self.session.as_ref().is_some_and(|s| s.read_only()) {
+                    return Some(Err(ActionError::Unavailable(
+                        "this window is attached read-only",
+                    )));
+                }
+                self.ask_kill_session(host);
+                return Some(Ok(()));
+            }
+            "session_follow" => {
+                let v = match self.session.as_ref().map(|s| s.info.view) {
+                    Some(ViewMode::Independent) => ViewMode::Follow,
+                    _ => ViewMode::Independent,
+                };
+                self.set_session_view(v);
+                host.request_redraw();
+                return Some(Ok(()));
+            }
+            _ => {}
+        }
         let pane = wp(self.focused_pane());
         let tab = wt(self.active_tab());
         let intent = match (id, arg) {

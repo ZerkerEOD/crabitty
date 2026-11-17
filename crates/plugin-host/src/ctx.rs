@@ -351,6 +351,13 @@ impl terminal::Host for PluginCtx {
             return Err(Error::Invalid("at most 64 KiB per call".into()));
         }
         self.snapshot(pane)?;
+        if !self.shared.env.panes.writable(PaneId(pane)) {
+            // A read-only session attachment takes no input from anyone
+            // (remote-sessions spec 7.3); the plugin is told, not the core.
+            return Err(Error::Denied(
+                "pty.write: the pane's session is attached read-only".into(),
+            ));
+        }
         self.rate()?;
         self.used_high("pty.write", &pane.to_string());
         self.request(PluginRequest::SendText {
@@ -1064,6 +1071,7 @@ impl net::Host for PluginCtx {
         if patterns.is_empty() {
             return Err(Error::Denied("net".into()));
         }
+        let url_text = request.url.clone();
         let req = crate::net::FetchRequest {
             method: request.method,
             url: request.url,
@@ -1105,11 +1113,18 @@ impl net::Host for PluginCtx {
                     .collect(),
                 body: r.body,
             }),
-            Err(crate::net::NetError::Denied(m)) => Err(Error::Denied(m)),
-            Err(crate::net::NetError::Invalid(m)) => Err(Error::Invalid(m)),
-            Err(crate::net::NetError::Limited) => Err(Error::Limited),
-            Err(crate::net::NetError::Unsupported(m)) => Err(Error::Unsupported(m)),
-            Err(crate::net::NetError::Failed(m)) => Err(Error::Other(m)),
+            // Messages name the origin, never the path or query (a token
+            // can be in either).
+            Err(e) => {
+                let s = |m: String| crate::net::scrub_url(&m, &url_text);
+                Err(match e {
+                    crate::net::NetError::Denied(m) => Error::Denied(s(m)),
+                    crate::net::NetError::Invalid(m) => Error::Invalid(s(m)),
+                    crate::net::NetError::Limited => Error::Limited,
+                    crate::net::NetError::Unsupported(m) => Error::Unsupported(s(m)),
+                    crate::net::NetError::Failed(m) => Error::Other(s(m)),
+                })
+            }
         }
     }
 }

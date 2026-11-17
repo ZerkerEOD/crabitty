@@ -427,6 +427,29 @@ pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
         K::Job,
         &[],
     ),
+    // Session windows (docs/specs/remote-sessions.md 10.1); unavailable
+    // in a local window.
+    a(
+        "session_detach",
+        "Detach This Window from Its Session",
+        C::Window,
+        K::None,
+        &[],
+    ),
+    a(
+        "session_kill",
+        "Kill This Session…",
+        C::Window,
+        K::None,
+        &[],
+    ),
+    a(
+        "session_follow",
+        "Follow or Unfollow the Session's View",
+        C::Window,
+        K::None,
+        &[],
+    ),
 ];
 
 /// The spec of a built-in id.

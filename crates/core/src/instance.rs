@@ -1436,61 +1436,28 @@ mod tests {
 
 // ------------------------------------------------------------- sessions
 
-/// A session window to open, as the core hands it to the GUI executable's
-/// connector (`docs/specs/remote-sessions.md` 3.1, 10.1, 10.2).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionOpen {
-    /// What to attach to.
-    pub target: crate::session::AttachTarget,
-    /// Role of the attachment.
-    pub role: crate::session::Role,
-    /// Follow or independent.
-    pub view: crate::session::ViewMode,
-    /// A new session's first pane (profile, directory, program).
-    pub launch: hermitty_session_proto::intent::Launch,
-    /// A new session named after its profile and a counter (spec 10.2):
-    /// the target's name is the stem, and the connector appends `-1`,
-    /// `-2`, ... until the daemon takes one.
-    pub numbered: bool,
-}
-
-/// The connector as the core uses it: [`SessionConnector`] plus the
-/// launch of a new session's first pane, which `AttachTarget` cannot carry.
-///
-/// Temporary shim (WP-GUIB): `session::AttachTarget::{Local, Ssh}` have no
-/// `Launch`; once they do, [`SessionOpener::open`] is `attach` and this
-/// trait goes. The default ignores the launch and the numbering.
-///
-/// [`SessionConnector`]: crate::session::SessionConnector
-pub trait SessionOpener: crate::session::SessionConnector {
-    /// Attaches as [`SessionConnector::attach`](crate::session::SessionConnector::attach),
-    /// with the new session's launch and naming.
-    fn open(
-        &self,
-        o: SessionOpen,
-        waker: Arc<dyn Waker>,
-    ) -> Result<Box<dyn crate::session::SessionLink>, String> {
-        self.attach(o.target, o.role, o.view, waker)
-    }
-}
-
-static CONNECTOR: Mutex<Option<Arc<dyn SessionOpener>>> = Mutex::new(None);
+static CONNECTOR: Mutex<Option<Arc<dyn crate::session::SessionConnector>>> = Mutex::new(None);
 
 /// Installs the GUI executable's session connector (`crates/gui` on Linux,
 /// `shells/windows` on Windows; spec 3.1). Without one, session windows,
 /// the session picker and persistent profiles report that sessions are
 /// not available.
-pub fn set_session_connector(c: Option<Arc<dyn SessionOpener>>) {
+pub fn set_session_connector(c: Option<Arc<dyn crate::session::SessionConnector>>) {
     *lock(&CONNECTOR) = c;
 }
 
 /// The installed session connector.
-pub fn session_connector() -> Option<Arc<dyn SessionOpener>> {
+pub fn session_connector() -> Option<Arc<dyn crate::session::SessionConnector>> {
     lock(&CONNECTOR).clone()
 }
 
-/// What attaching for `w` means (spec 8.1, 8.3).
-pub fn session_target(w: &crate::launch::SessionWindow) -> crate::session::AttachTarget {
+/// What attaching for `w` means (spec 8.1, 8.3); a new session's first
+/// pane is `launch`. A new session named with a trailing `-` is numbered
+/// by the connector (spec 10.2; see [`AttachTarget`](crate::session::AttachTarget)).
+pub fn session_target(
+    w: &crate::launch::SessionWindow,
+    launch: Option<hermitty_session_proto::intent::Launch>,
+) -> crate::session::AttachTarget {
     use crate::session::AttachTarget;
     if w.tmux {
         return AttachTarget::Tmux {
@@ -1498,15 +1465,18 @@ pub fn session_target(w: &crate::launch::SessionWindow) -> crate::session::Attac
             session: w.session.clone(),
         };
     }
+    let launch = launch.filter(|_| w.new);
     match &w.host {
         Some(alias) => AttachTarget::Ssh {
             alias: alias.clone(),
             session: w.session.clone(),
             new: w.new,
+            launch,
         },
         None => AttachTarget::Local {
             session: w.session.clone(),
             new: w.new,
+            launch,
         },
     }
 }
@@ -1544,35 +1514,22 @@ pub fn open_session(
         return Err("not a session window request".into());
     };
     let c = session_connector().ok_or("sessions are not available in this build")?;
-    c.open(session_open(w, request), waker)
-}
-
-/// The connector's request for a session window request.
-pub fn session_open(w: &crate::launch::SessionWindow, request: &WindowRequest) -> SessionOpen {
-    let numbered = w.new && w.session.as_deref().is_some_and(|s| s.ends_with('-'));
-    let mut target = session_target(w);
-    if numbered
-        && let crate::session::AttachTarget::Local { session, .. }
-        | crate::session::AttachTarget::Ssh { session, .. } = &mut target
-        && let Some(s) = session.as_mut()
-    {
-        s.pop();
-    }
-    SessionOpen {
-        target,
-        role: if w.read_only {
-            crate::session::Role::ReadOnly
-        } else {
-            crate::session::Role::ReadWrite
-        },
-        view: if w.independent {
-            crate::session::ViewMode::Independent
-        } else {
-            crate::session::ViewMode::Follow
-        },
-        launch: session_launch(request),
-        numbered,
-    }
+    let role = if w.read_only {
+        crate::session::Role::ReadOnly
+    } else {
+        crate::session::Role::ReadWrite
+    };
+    let view = if w.independent {
+        crate::session::ViewMode::Independent
+    } else {
+        crate::session::ViewMode::Follow
+    };
+    c.attach(
+        session_target(w, Some(session_launch(request))),
+        role,
+        view,
+        waker,
+    )
 }
 
 /// The session window a new window of `profile` opens instead of a local

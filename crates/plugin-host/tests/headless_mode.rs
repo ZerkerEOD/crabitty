@@ -110,3 +110,89 @@ fn the_headless_host_has_no_first_frame_gate_and_fails_open() {
     // After shutdown, hooks still fail open.
     assert_eq!(hook_answer(&mut h, "dev.example.none"), None);
 }
+
+/// A bundled daemon plugin serving channel `agents` and notification
+/// kind `probe` (the test kit's probe component under this manifest).
+fn bundle(dir: &TempDir) -> std::path::PathBuf {
+    let bundled = dir.0.join("bundled");
+    let p = bundled.join("dev.example.cold");
+    std::fs::create_dir_all(&p).unwrap();
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../plugin-testkit/fixtures/probe.wasm"),
+        p.join("probe.wasm"),
+    )
+    .unwrap();
+    std::fs::write(
+        p.join("plugin.toml"),
+        "manifest = 1\nid = \"dev.example.cold\"\nname = \"Cold\"\nversion = \"1.0.0\"\n\
+         api = \"1.0.0-draft.1\"\nkind = \"component\"\nhosts = [\"daemon\"]\n\
+         capabilities = []\n[entry]\ncomponent = \"probe.wasm\"\n\
+         [[channel]]\nname = \"agents\"\n\
+         [[channel_kind]]\nid = \"probe\"\ntitle = \"Probe\"\n",
+    )
+    .unwrap();
+    bundled
+}
+
+/// The first channel open and the first notification-kind request on a
+/// lazily started headless host (the session daemon starts its host on
+/// first use): the host thread may not have read its index yet, and its
+/// plugins must not be refused as unknown. (Hook calls and notification
+/// deliveries go through the host thread, which reads its index first.)
+#[test]
+fn the_first_calls_on_a_cold_headless_host_are_not_refused_for_its_plugins() {
+    for first in ["channel", "kinds"] {
+        let dir = TempDir(std::env::temp_dir().join(format!(
+            "plugin-headless-cold-{first}-{}",
+            std::process::id()
+        )));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let bundled = bundle(&dir);
+        let mut h = PluginHost::new(
+            HostOptions::new(
+                Layout {
+                    data: dir.0.join("data"),
+                    state: dir.0.join("state"),
+                    cache: dir.0.join("cache"),
+                    config: dir.0.join("config"),
+                    bundled: Some(bundled),
+                },
+                hermitty_config::model::Plugins::default(),
+            )
+            .headless(),
+        );
+        assert_eq!(h.start(start()), Ok(()));
+        if first == "channel" {
+            let r = h.channel_open(ChannelOpen {
+                chan: 1,
+                client: 1,
+                read_only: false,
+                plugin: "dev.example.cold".into(),
+                name: "agents".into(),
+            });
+            assert_eq!(r, Ok(()), "the first open on a cold host");
+            // Once published, the bridge's own checks apply: an undeclared
+            // channel of the same plugin is refused as such, which shows
+            // the plugin is known. (A hook round trip: the host thread
+            // has published by the time it answers.)
+            assert_eq!(hook_answer(&mut h, "dev.example.none"), None);
+            let r = h.channel_open(ChannelOpen {
+                chan: 2,
+                client: 1,
+                read_only: false,
+                plugin: "dev.example.cold".into(),
+                name: "nope".into(),
+            });
+            assert_eq!(r, Err("the plugin serves no such channel".into()));
+        } else {
+            let kinds = h.notify_kinds().expect("a running host").kinds();
+            assert_eq!(
+                kinds,
+                vec![("probe".to_owned(), "dev.example.cold".to_owned())],
+                "the first kinds request on a cold host"
+            );
+        }
+        h.shutdown();
+    }
+}

@@ -44,6 +44,8 @@ hermitty-ipc = { version = "0.0.0", path = "../ipc" }
 # `TestDaemon` (test-only: the daemon and its cryptography never reach the
 # GUI's normal graph), the test fonts and the software renderer.
 hermitty-sessiond = { version = "0.0.0", path = "../sessiond" }
+# The daemon plugin port of tests/session_plugins.rs names its event type.
+hermitty-notify = { version = "0.0.0", path = "../notify" }
 hermitty-text = { version = "0.0.0", path = "../text", features = ["test-fonts"] }
 hermitty-pty = { version = "0.0.0", path = "../pty" }
 

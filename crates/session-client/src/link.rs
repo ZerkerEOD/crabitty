@@ -69,6 +69,7 @@ enum Cmd {
         name: String,
     },
     ChannelSend(u32, Vec<u8>),
+    ChannelClose(u32),
     Input(PaneId, Vec<u8>),
     History {
         pane: CorePaneId,
@@ -518,6 +519,10 @@ impl SessionLink for AttachedSession {
 
     fn channel_send(&self, c: ChannelId, bytes: Vec<u8>) {
         self.shared.cmd(Cmd::ChannelSend(c.0, bytes));
+    }
+
+    fn close_channel(&self, c: ChannelId) {
+        self.shared.cmd(Cmd::ChannelClose(c.0));
     }
 
     fn detach(&self) {
@@ -1714,6 +1719,24 @@ impl Link {
                     && bytes.len() <= self.limits.channel_message_bytes
                 {
                     self.send(Message::Plugin(PluginMsg::ChannelData { chan, bytes }));
+                } else {
+                    self.stats(|s| s.unknown_dropped += 1);
+                }
+            }
+            Cmd::ChannelClose(chan) => {
+                // The GUI's plugin closed it: the daemon's plugin is told;
+                // nothing comes back to the window.
+                if self.chans.remove(&chan).is_some() {
+                    {
+                        let mut st = self.shared.stats();
+                        st.channels = st.channels.saturating_sub(1);
+                    }
+                    if self.live() {
+                        self.send(Message::Plugin(PluginMsg::ChannelClose {
+                            chan,
+                            reason: ChannelCloseReason::Normal,
+                        }));
+                    }
                 } else {
                     self.stats(|s| s.unknown_dropped += 1);
                 }

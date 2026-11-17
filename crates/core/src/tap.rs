@@ -98,6 +98,28 @@ impl Tap {
         i.record = sink;
     }
 
+    /// The pane's engine is being replaced (a session pane's mirror
+    /// arrived, or ended): takes this tap's line sink and whether it
+    /// records, and the recording's offset, without ending the recording.
+    /// This tap delivers nothing afterwards.
+    pub(crate) fn take_over(&self) -> (Option<Arc<dyn OutputSink>>, bool, u64) {
+        let mut i = lock(&self.inner);
+        self.lines_on.store(false, Ordering::Release);
+        self.record_on.store(false, Ordering::Release);
+        let recording = i.record.take().is_some();
+        (i.lines.take(), recording, i.offset)
+    }
+
+    /// Continues a recording handed over from the pane's previous engine
+    /// ([`Tap::take_over`]) at `offset`.
+    pub(crate) fn continue_record(&self, pane: PaneId, sink: Arc<dyn RecordSink>, offset: u64) {
+        let mut i = lock(&self.inner);
+        i.pane = Some(pane);
+        i.offset = offset;
+        i.record = Some(sink);
+        self.record_on.store(true, Ordering::Release);
+    }
+
     /// The pane is gone: every tap ends.
     pub(crate) fn close(&self) {
         let mut i = lock(&self.inner);

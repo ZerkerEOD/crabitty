@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Lays out the bundled plugins beside built binaries (docs/specs/plugins.md
-# 12.3): for every `plugins/<name>/plugin.toml` of this repository,
+# 12.3): for every `plugins/<name>/plugin.toml` of this repository (or
+# `plugins/<name>/pkg/plugin.toml`, where a component plugin keeps its
+# package apart from its sources),
 #
 #   <dest>/<plugin id>/plugin.toml
 #   <dest>/<plugin id>/<the manifest's Linux entry, e.g. bin/ssh-manager>
@@ -16,7 +18,8 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 bin_dir="${1:?usage: $0 BIN_DIR [DEST]}"
 dest="${2:-$bin_dir/plugins}"
-for manifest in "$root"/plugins/*/plugin.toml; do
+for manifest in "$root"/plugins/*/plugin.toml "$root"/plugins/*/pkg/plugin.toml; do
+    [[ -f "$manifest" ]] || continue
     id="$(sed -n 's/^id *= *"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)"
     entry="$(sed -n '/^\[entry\]/,/^\[/s/^linux *= *"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)"
     # A component plugin has no executable: its committed .wasm is taken from

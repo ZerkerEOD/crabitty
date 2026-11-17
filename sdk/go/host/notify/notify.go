@@ -49,3 +49,31 @@ func Retry(message string) *Error { return &Error{Retryable: true, Message: mess
 
 // Fatal is a failure that retrying cannot fix.
 func Fatal(message string) *Error { return &Error{Message: message} }
+
+// String leaves the secret and the text out, so printing a Delivery (%v,
+// %+v, %s) never leaks the channel's token.
+func (d Delivery) String() string {
+	secret := "none"
+	if d.Secret != nil {
+		secret = "<redacted>"
+	}
+	return "Delivery{EventID:" + d.EventID + " Channel:" + d.Channel + " Kind:" + d.Kind +
+		" Secret:" + secret + " Attempt:" + uitoa(d.Attempt) + "}"
+}
+
+// GoString is String, for %#v.
+func (d Delivery) GoString() string { return "notify." + d.String() }
+
+func uitoa(n uint32) string {
+	if n == 0 {
+		return "0"
+	}
+	var b [10]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(b[i:])
+}

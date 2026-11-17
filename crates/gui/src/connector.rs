@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use hermitty_config::Config;
 use hermitty_core::Waker;
-use hermitty_core::instance::{AskpassKind, SessionOpen, SessionOpener};
+use hermitty_core::instance::AskpassKind;
 use hermitty_core::layout::{PaneId, TabId};
 use hermitty_core::session::{
     AttachTarget, ChannelId, ClientAnswer, ConnectionState, IntentId, Presence, Role,
@@ -158,6 +158,13 @@ impl Dialer for SshDialer {
 }
 
 // ----------------------------------------------------------- connector
+
+/// One attachment the connecting thread carries out.
+struct Open {
+    target: AttachTarget,
+    role: Role,
+    view: ViewMode,
+}
 
 /// The GUI's [`SessionConnector`].
 pub struct Connector {
@@ -321,23 +328,34 @@ impl Connector {
     /// Connects and attaches (on the pending link's thread).
     fn connect(
         &self,
-        o: &SessionOpen,
+        o: &Open,
         area: Option<(u16, u16, (u16, u16))>,
         waker: Arc<dyn Waker>,
     ) -> Result<Box<dyn SessionLink>, String> {
-        let (alias, session, new) = match &o.target {
-            AttachTarget::Local { session, new } => (None, session.clone(), *new),
+        let (alias, session, new, launch) = match &o.target {
+            AttachTarget::Local {
+                session,
+                new,
+                launch,
+            } => (None, session.clone(), *new, launch.clone()),
             AttachTarget::Ssh {
                 alias,
                 session,
                 new,
-            } => (Some(alias.clone()), session.clone(), *new),
+                launch,
+            } => (Some(alias.clone()), session.clone(), *new, launch.clone()),
             AttachTarget::Tmux { alias, session } => {
                 return self.tmux(alias.as_deref(), session.as_deref());
             }
         };
         let mut conn = self.connection(alias.as_deref(), true)?;
-        let name = match (&session, o.numbered && new) {
+        // A new session's name ending in `-` is a stem to number (spec
+        // 10.2).
+        let stem = session
+            .as_deref()
+            .filter(|s| new && s.len() > 1 && s.ends_with('-'))
+            .map(|s| s[..s.len() - 1].to_owned());
+        let name = match (&stem, new) {
             (Some(stem), true) => {
                 let taken: Vec<String> = conn
                     .list(true)
@@ -355,7 +373,7 @@ impl Connector {
         let kind = if new {
             AttachKind::New {
                 name,
-                launch: o.launch.clone(),
+                launch: launch.unwrap_or_default(),
                 size: Some(Area { cols, rows }),
             }
         } else {
@@ -398,7 +416,12 @@ impl Connector {
         session: Option<&str>,
     ) -> Result<Box<dyn SessionLink>, String> {
         let Some(alias) = alias else {
-            return Err("tmux sessions of this host: attach with a host alias".into());
+            // No direct local transport (spec 11.1, 11.3): the session
+            // daemon adopts a local tmux server.
+            return Err(format!(
+                "tmux on this host is attached through the session daemon: run `{0} tmux adopt [-t SESSION]` and attach that session; a host alias attaches a remote tmux server",
+                hermitty_brand::BINARY_NAME
+            ));
         };
         hermitty_session_transport::validate_alias(alias)
             .map_err(|e| format!("not an SSH alias: {e:?}"))?;
@@ -435,30 +458,12 @@ impl SessionConnector for Connector {
 
     fn attach(
         &self,
-        t: AttachTarget,
+        target: AttachTarget,
         role: Role,
         view: ViewMode,
         waker: Arc<dyn Waker>,
     ) -> Result<Box<dyn SessionLink>, String> {
-        self.open(
-            SessionOpen {
-                target: t,
-                role,
-                view,
-                launch: hermitty_session_proto::intent::Launch {
-                    profile: None,
-                    cwd: None,
-                    argv: None,
-                },
-                numbered: false,
-            },
-            waker,
-        )
-    }
-}
-
-impl SessionOpener for Connector {
-    fn open(&self, o: SessionOpen, waker: Arc<dyn Waker>) -> Result<Box<dyn SessionLink>, String> {
+        let o = Open { target, role, view };
         // What needs no network is refused at once (spec 7.2's alias rule).
         let alias = match &o.target {
             AttachTarget::Local { .. } => None,
@@ -661,6 +666,14 @@ impl SessionLink for PendingLink {
         self.with(|s| {
             if let Some(l) = &s.link {
                 l.channel_send(c, bytes);
+            }
+        });
+    }
+
+    fn close_channel(&self, c: ChannelId) {
+        self.with(|s| {
+            if let Some(l) = &s.link {
+                l.close_channel(c);
             }
         });
     }

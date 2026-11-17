@@ -742,3 +742,206 @@ fn an_output_start_mark_tells_the_plugins_a_command_started() {
     assert_eq!(got[0].tab, w.active_tab());
     assert_eq!(got[0].command_line.as_deref(), Some("make test"));
 }
+
+#[test]
+fn a_parked_session_panes_preview_is_the_daemons() {
+    let link = FakeLink::default();
+    let (mut w, mut host) = window(&link);
+    let (mut l, _a, b) = split_layout();
+    ctx_apply(
+        &mut l,
+        &Intent::Park {
+            pane: hermitty_session_proto::ids::PaneId(b.0),
+            reason: hermitty_session_proto::intent::ParkReason::User,
+        },
+    );
+    link.push(layout_update(l, 2));
+    link.push(SessionUpdate::Size {
+        cols: 80,
+        rows: 24,
+        policy: SizePolicy::Smallest,
+    });
+    // Untrusted lines: control characters go, blank lines go, at most the
+    // tray's preview rows are kept (the last ones).
+    let mut lines: Vec<String> = (0..40).map(|i| format!("tick {i}")).collect();
+    lines.push("\x1b[31mred\x07".into());
+    lines.push("   ".into());
+    link.push(SessionUpdate::TrayPreview { pane: b, lines });
+    w.on_wake(&mut host, Instant::now());
+    let task = w
+        .tray()
+        .tasks()
+        .iter()
+        .find(|t| t.pane == b)
+        .expect("b is parked")
+        .clone();
+    assert!(!task.preview.is_empty());
+    assert_eq!(task.preview.last().map(String::as_str), Some("[31mred"));
+    assert!(task.preview.len() <= 8, "{:?}", task.preview);
+    assert!(
+        task.preview
+            .iter()
+            .all(|l| !l.chars().any(char::is_control))
+    );
+    // A newer preview replaces it on the next wake.
+    link.push(SessionUpdate::TrayPreview {
+        pane: b,
+        lines: vec!["done".into()],
+    });
+    w.on_wake(&mut host, Instant::now());
+    let task = w
+        .tray()
+        .tasks()
+        .iter()
+        .find(|t| t.pane == b)
+        .unwrap()
+        .clone();
+    assert_eq!(task.preview, vec!["done".to_owned()]);
+}
+
+#[test]
+fn plugins_see_the_session_while_attached_and_not_after() {
+    let (mut w, mut host, link, _, _) = attached();
+    let s = w.plugin_session().cloned().expect("listed for plugins");
+    assert_eq!((s.name.as_str(), s.host.as_str()), ("work", "box"));
+    assert!(!s.read_only);
+    assert!(
+        !w.plugin_capture_hooks(),
+        "session panes feed no capture hooks"
+    );
+    // The link's information changes: plugins follow it.
+    link.with(|st| {
+        st.info = Some(info(
+            Role::ReadOnly,
+            ViewMode::Follow,
+            ConnectionState::Connected { screen_mode: false },
+        ));
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert!(w.plugin_session().is_some_and(|s| s.read_only));
+    // The session ends: no longer listed.
+    link.push(SessionUpdate::Ended { code: Some(0) });
+    w.on_wake(&mut host, Instant::now());
+    assert!(w.plugin_session().is_none());
+}
+
+#[test]
+fn detaching_ends_what_plugins_see_of_the_session() {
+    let (mut w, mut host, link, _, _) = attached();
+    assert!(w.plugin_session().is_some());
+    run(&mut w, &mut host, "session_detach");
+    assert!(link.with(|s| s.detached));
+    assert!(host.closed);
+    assert!(w.plugin_session().is_none());
+    // Nothing brings it back.
+    w.on_wake(&mut host, Instant::now());
+    assert!(w.plugin_session().is_none());
+}
+
+#[test]
+fn session_actions_are_bindable_and_need_a_session() {
+    let (mut w, mut host, link, _, _) = attached();
+    run(&mut w, &mut host, "session_follow");
+    assert_eq!(link.with(|s| s.views.clone()), vec![ViewMode::Independent]);
+    run(&mut w, &mut host, "session_follow");
+    assert_eq!(
+        link.with(|s| s.views.clone()),
+        vec![ViewMode::Independent, ViewMode::Follow]
+    );
+    run(&mut w, &mut host, "session_kill");
+    assert!(
+        host.confirms
+            .last()
+            .is_some_and(|(_, r)| r.title.contains("Kill this session")),
+        "asked first"
+    );
+    // A local window refuses them.
+    let c = Config::default();
+    let mut local = local_window(c);
+    let mut h = TestHost::default();
+    for a in ["session_detach", "session_kill", "session_follow"] {
+        let r = local.perform(&mut h, &ActionRef::parse(a).unwrap());
+        assert!(
+            matches!(r, Err(crate::action::ActionError::Unavailable(_))),
+            "{a}: {r:?}"
+        );
+    }
+}
+
+fn local_window(c: Config) -> TerminalWindow {
+    #[derive(Debug)]
+    struct Sink;
+    impl crate::PaneSource for Sink {
+        fn write(&self, _: Vec<u8>) {}
+        fn resize(&self, _: crate::WinSize) {}
+        fn terminate(&self) {}
+        fn engine_role(&self) -> hermitty_vt_core::config::EngineRole {
+            hermitty_vt_core::config::EngineRole::Owner
+        }
+    }
+    let engine = crate::apply::engine_config(&c, hermitty_vt_core::Size::new(80, 24));
+    let (pane, _input) = Pane::from_source(
+        hermitty_vt_core::Terminal::new(engine),
+        Arc::new(Sink),
+        Arc::new(NoWake),
+    );
+    let fc = FontConfig {
+        families: vec!["TestMono".into()],
+        size_pt: 12.0,
+        hinting: Hinting::None,
+        ..FontConfig::default()
+    };
+    let fonts = FontSystem::new(
+        &fc,
+        Scale(1.0),
+        Some(&hermitty_text::test_fonts::mono_record()),
+    )
+    .unwrap();
+    let surface = SurfaceSize {
+        width: 800,
+        height: 600,
+        scale: Scale(1.0),
+    };
+    let renderer = Renderer::new(fonts, crate::apply::render_options(&c), surface);
+    let mut w = TerminalWindow::new(c, pane, renderer);
+    w.disable_discovery();
+    w
+}
+
+#[test]
+fn a_session_panes_commands_feed_no_local_capture_hook() {
+    #[derive(Debug)]
+    struct Sink;
+    impl crate::PaneSource for Sink {
+        fn write(&self, _: Vec<u8>) {}
+        fn resize(&self, _: crate::WinSize) {}
+        fn terminate(&self) {}
+        fn engine_role(&self) -> hermitty_vt_core::config::EngineRole {
+            hermitty_vt_core::config::EngineRole::Mirror
+        }
+        fn owns_geometry(&self) -> bool {
+            false
+        }
+    }
+    let (mut w, mut host, link, _a, b) = attached();
+    let log = StartLog::default();
+    w.process_state().set_plugin_bridge(Box::new(log.clone()));
+    let c = Config::default();
+    let engine = crate::apply::engine_config(&c, hermitty_vt_core::Size::new(80, 24));
+    let (mirror, mut input) = Pane::from_source(
+        hermitty_vt_core::Terminal::new(engine),
+        Arc::new(Sink),
+        Arc::new(NoWake),
+    );
+    link.push(SessionUpdate::PaneAdded {
+        pane: b,
+        handle: Box::new(mirror),
+    });
+    w.on_wake(&mut host, Instant::now());
+    w.command_log().attach();
+    input.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07make test\x1b]133;C\x07\r\nok\r\n\x1b]133;D;0\x07");
+    w.on_wake(&mut host, Instant::now());
+    assert!(log.0.lock().unwrap().is_empty(), "no command-started");
+    let events = w.command_log().drain();
+    assert!(events.is_empty(), "nothing in the local command log");
+}

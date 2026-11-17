@@ -429,6 +429,10 @@ impl TerminalWindow {
             return;
         };
         let window = self.id;
+        // A session window's commands are the daemon's to log (remote
+        // sessions spec 16.5): neither the command log nor
+        // `command-started` here.
+        let capture = self.plugin_capture_hooks();
         let Some(st) = self.panes.get_mut(&id) else {
             return;
         };
@@ -487,6 +491,9 @@ impl TerminalWindow {
             }
             PromptKind::CommandEnd => {
                 let p = std::mem::take(&mut st.prompt);
+                if !capture {
+                    return;
+                }
                 self.commands.push(CommandRecord {
                     window,
                     tab,
@@ -502,7 +509,7 @@ impl TerminalWindow {
                 });
             }
         }
-        if let Some(start) = started {
+        if let Some(start) = started.filter(|_| capture) {
             self.process
                 .with_plugin_bridge(|b| b.command_started(start));
         }
