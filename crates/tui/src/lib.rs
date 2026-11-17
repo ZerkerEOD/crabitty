@@ -41,6 +41,9 @@ pub struct PaneView<'a> {
     pub pane: PaneId,
     /// Where, in outer-screen cells (already offset by the viewport).
     pub rect: CellRect,
+    /// The first column and row of the pane's own grid that `rect` shows:
+    /// `(0, 0)` unless the viewport clips the pane on its left or top.
+    pub origin: (u16, u16),
     /// The mirror's engine (locked by the caller for the frame).
     pub terminal: &'a Terminal,
     /// Rows scrolled back from the bottom (copy mode); 0 shows the active

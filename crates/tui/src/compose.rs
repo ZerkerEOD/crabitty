@@ -27,7 +27,7 @@ use crate::encode::{
     CellWidth, Frame, LINK_SCHEMES, OuterCell, OuterColor, OuterStyle, attr, index_at, rgb_at,
     sanitize_char, sanitize_uri, write_frame,
 };
-use crate::image::{OuterImages, visible_part};
+use crate::image::{OuterImages, visible_part_at};
 use crate::{CellRect, CursorSpot, OuterCaps, PaneView, StatusSegment, TuiScene};
 
 /// Colours of the client's own chrome.
@@ -303,6 +303,12 @@ impl Compositor {
         if rect.cols == 0 || rect.rows == 0 {
             return;
         }
+        // The grid cell shown at the rectangle's top left: the pane's own
+        // origin plus what the screen clipped off.
+        let (ox, oy) = (
+            p.origin.0.saturating_add(rect.x - p.rect.x),
+            p.origin.1.saturating_add(rect.y - p.rect.y),
+        );
         let term = p.terminal;
         let grid = term.grid();
         let hist = grid.history_len();
@@ -317,7 +323,8 @@ impl Compositor {
             }
         });
         for r in 0..rect.rows {
-            let row = shown_row(term, r, scroll, hist);
+            let gr = oy.saturating_add(r);
+            let row = shown_row(term, gr, scroll, hist);
             let y = rect.y + r;
             let Some(row) = row else {
                 fill(
@@ -333,12 +340,14 @@ impl Compositor {
                 );
                 continue;
             };
-            let n = rect.cols.min(row.cols());
+            let n = rect.cols.min(row.cols().saturating_sub(ox));
             let mut c = 0u16;
             while c < rect.cols {
                 let x = rect.x + c;
+                // The grid column shown at `c`.
+                let gc = ox.saturating_add(c);
                 let selected = sel.is_some_and(|(r0, c0, r1, c1)| {
-                    (r > r0 || (r == r0 && c >= c0)) && (r < r1 || (r == r1 && c <= c1))
+                    (gr > r0 || (gr == r0 && gc >= c0)) && (gr < r1 || (gr == r1 && gc <= c1))
                 });
                 if c >= n {
                     let mut s = OuterStyle::DEFAULT;
@@ -351,7 +360,7 @@ impl Compositor {
                     c += 1;
                     continue;
                 }
-                let Some(cr) = row.cell(c) else { break };
+                let Some(cr) = row.cell(gc) else { break };
                 let mut style = conv.style(cr.style(), caps);
                 if reverse ^ selected {
                     style.attrs ^= attr::INVERSE;
@@ -376,7 +385,7 @@ impl Compositor {
                 let lone_mark = hermitty_vt_core::unicode::width(ch, false) == 0;
                 let ch = if lone_mark { '\u{fffd}' } else { ch };
                 let tail = if flags.contains(CellFlags::GRAPHEME) && !lone_mark {
-                    row.row().grapheme_tail(c).and_then(|t| {
+                    row.row().grapheme_tail(gc).and_then(|t| {
                         let s: String = t.chars().filter(|c| !c.is_control()).take(32).collect();
                         (!s.is_empty()).then(|| s.into_boxed_str())
                     })
@@ -428,7 +437,7 @@ impl Compositor {
             }
         }
         if term.has_image_placements() {
-            self.placements(f, p, rect, scroll, caps);
+            self.placements(f, p, rect, scroll, (ox, oy), caps);
         }
     }
 
@@ -438,18 +447,19 @@ impl Compositor {
         p: &PaneView<'_>,
         rect: CellRect,
         scroll: usize,
+        origin: (u16, u16),
         caps: &OuterCaps,
     ) {
         let term = p.terminal;
         let mut list: Vec<_> = term.image_placements().collect();
         list.sort_by_key(|pl| (pl.z, pl.image_id, pl.seq));
         for pl in list {
-            let Some(vis) = visible_part(&pl, rect, scroll) else {
+            let Some(vis) = visible_part_at(&pl, rect, scroll, origin) else {
                 continue;
             };
             let shown = caps.kitty_graphics
                 && !p.placeholders
-                && self.images.want(p.pane, term, &pl, rect, scroll);
+                && self.images.want(p.pane, term, &pl, rect, scroll, origin);
             if shown {
                 continue;
             }

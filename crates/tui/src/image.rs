@@ -74,25 +74,42 @@ pub struct Visible {
 /// bottom; `None` when nothing of it shows.
 #[must_use]
 pub fn visible_part(p: &PlacementView, rect: CellRect, scroll: usize) -> Option<Visible> {
+    visible_part_at(p, rect, scroll, (0, 0))
+}
+
+/// [`visible_part`] of a pane whose `rect` shows its grid from column and
+/// row `origin` (a pane clipped on its left or top by the viewport):
+/// `col` and `row` of the result are relative to `rect`.
+#[must_use]
+pub fn visible_part_at(
+    p: &PlacementView,
+    rect: CellRect,
+    scroll: usize,
+    origin: (u16, u16),
+) -> Option<Visible> {
     if p.cols == 0 || p.rows == 0 {
         return None;
     }
-    let shift = i64::try_from(scroll).unwrap_or(i64::MAX);
+    let shift = i64::try_from(scroll)
+        .unwrap_or(i64::MAX)
+        .saturating_sub(i64::from(origin.1));
     let (top, bottom) = p.visible_rows();
     let top = top.saturating_add(shift).max(0);
     let bottom = bottom.saturating_add(shift).min(i64::from(rect.rows));
-    let left = i64::from(p.col);
-    let right = (left + i64::from(p.cols)).min(i64::from(rect.cols));
+    let anchor_col = i64::from(p.col) - i64::from(origin.0);
+    let left = anchor_col.max(0);
+    let right = (anchor_col + i64::from(p.cols)).min(i64::from(rect.cols));
     if top >= bottom || left >= right {
         return None;
     }
     let anchor_row = p.row.saturating_add(shift);
     let skip_r = (top - anchor_row).max(0) as u64;
+    let skip_c = (left - anchor_col) as u64;
     let vis_r = (bottom - top) as u64;
     let vis_c = (right - left) as u64;
     let [sx, sy, sw, sh] = p.src;
     let (cols, rows) = (u64::from(p.cols), u64::from(p.rows));
-    let x = u64::from(sx);
+    let x = u64::from(sx) + skip_c * u64::from(sw) / cols;
     let y = u64::from(sy) + skip_r * u64::from(sh) / rows;
     let w = vis_c * u64::from(sw) / cols;
     let h = vis_r * u64::from(sh) / rows;
@@ -197,8 +214,9 @@ impl OuterImages {
         p: &PlacementView,
         rect: CellRect,
         scroll: usize,
+        origin: (u16, u16),
     ) -> bool {
-        let Some(vis) = visible_part(p, rect, scroll) else {
+        let Some(vis) = visible_part_at(p, rect, scroll, origin) else {
             return true;
         };
         let Some(px) = term.image_pixels(p.image) else {

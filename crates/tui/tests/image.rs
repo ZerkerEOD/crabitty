@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use hermitty_tui::PaneId;
 use hermitty_tui::caps::{ColorDepth, OuterCaps};
 use hermitty_tui::fuzz::check_output;
-use hermitty_tui::image::visible_part;
+use hermitty_tui::image::{visible_part, visible_part_at};
 use hermitty_tui::{Compositor, PaneView, StatusLine, TuiScene};
 use hermitty_vt_core::Terminal;
 use hermitty_vt_core::graphics::{ImageFormat, OwnedPixels};
@@ -89,6 +89,7 @@ fn scene(t: &Terminal, placeholders: bool, scroll: usize) -> TuiScene<'_> {
         panes: vec![PaneView {
             pane: PaneId(1),
             rect: rect(1, 1, 20, 8),
+            origin: (0, 0),
             terminal: t,
             scroll,
             focused: true,
@@ -184,6 +185,30 @@ fn crop_to_the_pane() {
 }
 
 #[test]
+fn crop_a_pane_clipped_on_the_left_and_top() {
+    let t = image_pane(8, 8, 4, 4, true);
+    let p = t.image_placements().next().unwrap();
+    let whole = rect(0, 0, 20, 8);
+    let v0 = visible_part(&p, whole, 0).unwrap();
+    assert_eq!(visible_part_at(&p, whole, 0, (0, 0)), Some(v0));
+    // The view starts one column and one row into the image: both are
+    // cut from the left and top, in cells and in source pixels.
+    let at = (v0.col + 1, v0.row + 1);
+    let v = visible_part_at(&p, whole, 0, at).unwrap();
+    assert_eq!((v.col, v.row), (0, 0));
+    assert_eq!((v.cols, v.rows), (v0.cols - 1, v0.rows - 1));
+    assert!(v.src[0] > v0.src[0] && v.src[1] > v0.src[1]);
+    assert!(v.src[2] < v0.src[2] && v.src[3] < v0.src[3]);
+    let right = |v: &hermitty_tui::image::Visible| v.src[0] + v.src[2];
+    let bottom = |v: &hermitty_tui::image::Visible| v.src[1] + v.src[3];
+    assert!(right(&v0).abs_diff(right(&v)) <= 1);
+    assert!(bottom(&v0).abs_diff(bottom(&v)) <= 1);
+    // A view past the image shows none of it.
+    let past = (v0.col + v0.cols, 0);
+    assert!(visible_part_at(&p, whole, 0, past).is_none());
+}
+
+#[test]
 fn placeholder_without_kitty_graphics_or_before_decoding() {
     for (caps, decoded, placeholders) in [
         (OuterCaps::default(), true, false),
@@ -227,6 +252,7 @@ fn upload_cap_defers_images() {
     let mk = |x: u16| PaneView {
         pane: PaneId(u64::from(x / 7) + 1),
         rect: rect(x, 0, 6, 8),
+        origin: (0, 0),
         terminal: [&a, &b, &c][usize::from(x / 7)],
         scroll: 0,
         focused: false,

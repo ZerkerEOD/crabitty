@@ -1652,11 +1652,12 @@ impl App {
                 cols: x1 - x0,
                 rows: y1 - y0,
             };
-            locked.push((*pane, rect, lock(p.terminal())));
+            let origin = (x0 - r.x, y0 - r.y);
+            locked.push((*pane, rect, origin, lock(p.terminal())));
         }
         let mut cursor = None;
         let mut views = Vec::new();
-        for (pane, rect, t) in &locked {
+        for (pane, rect, origin, t) in &locked {
             let copy = self.copy.as_ref().filter(|c| c.pane == *pane);
             let scroll = copy.map_or(0, |c| c.scroll(t));
             if Some(*pane) == focused && self.overlay.is_none() {
@@ -1679,6 +1680,7 @@ impl App {
             views.push(PaneView {
                 pane: *pane,
                 rect: *rect,
+                origin: *origin,
                 terminal: t,
                 scroll,
                 focused: Some(*pane) == focused,
