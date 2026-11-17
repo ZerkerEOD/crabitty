@@ -1,0 +1,34 @@
+[package]
+name = "hermitty-plugin-notify-channels"
+description = "Bundled notification channel kinds (remote-sessions spec 14.2): ntfy, Gotify, Pushover, Matrix, Discord, Slack, Telegram and a signed generic webhook, as a component plugin exporting `notify-channel`. The request shapes, escaping and signatures are a library tested on the host against loopback fakes; the component glue sends them through the host's `net.fetch` broker."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# A component is a cdylib (built with `build.sh`: cargo build --release
+# --target wasm32-wasip2); the rlib is what the host-side tests link.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Every dependency below was already in the workspace's lock file (ADR 0108:
+# no new crate, no new licence).
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../../crates/brand" }
+# The component's bindings and `export!` (Apache-2.0 WITH LLVM-exception OR
+# Apache-2.0 OR MIT runtime).
+hermitty-plugin-sdk = { version = "0.0.0", path = "../../sdk/rust" }
+# Options in, request bodies out. MIT OR Apache-2.0.
+serde_json = "1.0.154"
+# HMAC-SHA256 of the webhook signature (written here over SHA-256, RFC
+# 2104) and Matrix transaction ids. MIT OR Apache-2.0.
+sha2 = "0.11.1"
+
+[dev-dependencies]
+# The shipped manifest parses with the host's own parser.
+hermitty-plugin-api = { version = "0.0.0", path = "../../crates/plugin-api" }
+
+[lints]
+workspace = true

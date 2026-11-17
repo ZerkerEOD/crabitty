@@ -1,0 +1,131 @@
+manifest = 1
+id = "io.zerkersec.notify-channels"
+name = "Notification Channels"
+version = "0.1.0"
+api = "1.0.0-draft.1"
+kind = "component"
+# Rules run in the session daemon (its sessions) and in the GUI (local
+# panes); both deliver through their own instance (remote-sessions 14.1).
+hosts = ["gui", "daemon"]
+description = "Notification channels for rules: ntfy, Gotify, Pushover, Matrix, Discord, Slack, Telegram and a signed webhook. Requests go through the host's network broker."
+publisher = "Hermitty"
+license = "Apache-2.0"
+activation = [
+  "onNotifyKind:ntfy",
+  "onNotifyKind:gotify",
+  "onNotifyKind:pushover",
+  "onNotifyKind:matrix",
+  "onNotifyKind:discord",
+  "onNotifyKind:slack",
+  "onNotifyKind:telegram",
+  "onNotifyKind:webhook",
+]
+# The public services' fixed endpoints. Self-hosted servers (ntfy, Gotify,
+# Matrix homeservers) and generic webhooks are configured per channel and
+# need a grant for that host; the broker refuses private addresses unless
+# the channel sets `allow_private` (spec 14.1).
+capabilities = [
+  "net:https://ntfy.sh/*,https://api.pushover.net/1/messages.json,https://matrix-client.matrix.org/_matrix/client/*,https://discord.com/api/*,https://discordapp.com/api/*,https://canary.discord.com/api/*,https://ptb.discord.com/api/*,https://hooks.slack.com/services/*,https://api.telegram.org/bot*",
+]
+
+[entry]
+component = "notify_channels.wasm"
+
+[[channel_kind]]
+id = "ntfy"
+title = "ntfy"
+[[channel_kind.options]]
+key = "topic"
+type = "string"
+title = "Topic"
+description = "Letters, digits, _ and -, at most 64. Anyone who knows a public topic can read it."
+required = true
+[[channel_kind.options]]
+key = "server"
+type = "string"
+title = "Server"
+description = "Base URL of the ntfy server; default https://ntfy.sh. The channel's secret, if any, is an access token."
+[[channel_kind.options]]
+key = "priority"
+type = "integer"
+title = "Priority"
+description = "1 (min) to 5 (max); the server's default is 3."
+
+[[channel_kind]]
+id = "gotify"
+title = "Gotify"
+[[channel_kind.options]]
+key = "server"
+type = "string"
+title = "Server"
+description = "Base URL of the Gotify server. The channel's secret is the application token."
+required = true
+[[channel_kind.options]]
+key = "priority"
+type = "integer"
+title = "Priority"
+description = "0 to 10."
+
+[[channel_kind]]
+id = "pushover"
+title = "Pushover"
+[[channel_kind.options]]
+key = "user"
+type = "string"
+title = "User or group key"
+description = "The 30-character key. The channel's secret is the application's API token."
+required = true
+[[channel_kind.options]]
+key = "priority"
+type = "integer"
+title = "Priority"
+description = "-2 (lowest) to 1 (high). Emergency priority is not offered."
+[[channel_kind.options]]
+key = "device"
+type = "string"
+title = "Device"
+description = "Send to this device of the user only."
+
+[[channel_kind]]
+id = "matrix"
+title = "Matrix"
+[[channel_kind.options]]
+key = "homeserver"
+type = "string"
+title = "Homeserver"
+description = "Base URL of the client-server API, such as https://matrix-client.matrix.org. The channel's secret is the bot account's access token."
+required = true
+[[channel_kind.options]]
+key = "room"
+type = "string"
+title = "Room id"
+description = "A room id such as !abc:example.org (not an alias); the account must have joined it."
+required = true
+
+[[channel_kind]]
+id = "discord"
+title = "Discord"
+
+[[channel_kind]]
+id = "slack"
+title = "Slack"
+
+[[channel_kind]]
+id = "telegram"
+title = "Telegram"
+[[channel_kind.options]]
+key = "chat_id"
+type = "string"
+title = "Chat"
+description = "The chat id (an integer) or @channelusername. The channel's secret is the bot token."
+required = true
+
+[[channel_kind]]
+id = "webhook"
+title = "Webhook (signed)"
+[[channel_kind.options]]
+key = "url"
+type = "string"
+title = "URL"
+description = "Receives the event as JSON, signed with the channel's secret (at least 16 bytes)."
+required = true

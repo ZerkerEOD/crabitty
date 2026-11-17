@@ -1763,6 +1763,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hermitty-plugin-notify-channels"
+version = "0.0.0"
+dependencies = [
+ "hermitty-brand",
+ "hermitty-plugin-api",
+ "hermitty-plugin-sdk",
+ "serde_json",
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "hermitty-plugin-package"
 version = "0.0.0"
 dependencies = [
