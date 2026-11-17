@@ -43,6 +43,30 @@ pub struct SshOptions {
     pub config_file: Option<PathBuf>,
 }
 
+/// The alias rule (spec 7.2), a whitelist. An alias reaches `ssh` as one
+/// argv word after `--`, but `ssh` may hand it to a local shell through
+/// `%h` in a user's `ProxyCommand` or `LocalCommand`; clients older than
+/// OpenSSH 9.6 do no checking of their own (CVE-2023-51385 class), so only
+/// characters that are inert in a POSIX shell, in `cmd.exe` and in
+/// `ssh_config` token expansion are accepted:
+///
+/// - 1 to 255 bytes; `[user@]host`.
+/// - `host` and `user`: ASCII letters, digits, `.`, `_` and `-`, the first
+///   character a letter or digit (no option injection through a leading
+///   `-`; `.` and `_` are not needed first by real names).
+/// - `@` at most once, never first or last: `user@host` is commonly typed
+///   as a destination; each part follows the rule above (OpenSSH 9.6
+///   added its own user and host name checks in the same spirit).
+/// - `:` only inside a bracketed IPv6 literal `[...]` that
+///   `std::net::Ipv6Addr` parses exactly (the whole host part); a port
+///   suffix (`[::1]:22`) is not a destination `ssh` takes.
+/// - No `%`: it is the `ssh_config` token character, and zone ids
+///   (`fe80::1%eth0`) are rare enough to go through an `ssh_config` entry.
+/// - No `+`, quotes, whitespace, control or non-ASCII characters, shell or
+///   glob syntax: nothing a real host name needs.
+///
+/// The SSH manager's `plugins/ssh-manager/src/alias.rs` applies the same
+/// rule.
 pub(crate) fn validate_alias(a: &str) -> Result<(), BadAlias> {
     if a.is_empty() || a.len() > MAX_ALIAS {
         return Err(BadAlias::Length);
@@ -50,12 +74,32 @@ pub(crate) fn validate_alias(a: &str) -> Result<(), BadAlias> {
     if a.starts_with('-') {
         return Err(BadAlias::LeadingDash);
     }
-    match a
-        .chars()
-        .find(|&c| c.is_whitespace() || c.is_control() || "\"'#=*?!,\\".contains(c))
-    {
-        Some(c) => Err(BadAlias::Character(c)),
-        None => Ok(()),
+    let (user, host) = match a.split_once('@') {
+        Some((u, h)) => (Some(u), h),
+        None => (None, a),
+    };
+    if let Some(u) = user {
+        alias_word(u)?;
+    }
+    if let Some(inner) = host.strip_prefix('[') {
+        let ok = inner
+            .strip_suffix(']')
+            .is_some_and(|v| v.parse::<std::net::Ipv6Addr>().is_ok());
+        return if ok { Ok(()) } else { Err(BadAlias::Ipv6) };
+    }
+    alias_word(host)
+}
+
+/// One part of an alias (user or host): `[A-Za-z0-9][A-Za-z0-9._-]*`.
+fn alias_word(w: &str) -> Result<(), BadAlias> {
+    let mut chars = w.chars();
+    match chars.next() {
+        None => Err(BadAlias::EmptyPart),
+        Some(c) if !c.is_ascii_alphanumeric() => Err(BadAlias::First(c)),
+        Some(_) => match chars.find(|&c| !(c.is_ascii_alphanumeric() || "._-".contains(c))) {
+            Some(c) => Err(BadAlias::Character(c)),
+            None => Ok(()),
+        },
     }
 }
 
@@ -733,43 +777,116 @@ mod tests {
         assert!(ssh_env(&t, false).unwrap().is_empty());
     }
 
-    /// The SSH manager's alias rule, exactly.
+    /// The alias cases, `(alias, accepted)`. Keep this table identical to
+    /// the copies in `plugins/ssh-manager/src/alias.rs` and
+    /// `crates/config/src/remote.rs` (same rule).
+    const ALIAS_CASES: &[(&str, bool)] = &[
+        ("host", true),
+        ("my-host.example.org", true),
+        ("host_1", true),
+        ("1host", true),
+        ("a", true),
+        ("10.0.0.1", true),
+        ("user@host", true),
+        ("[::1]", true),
+        ("[fe80::1]", true),
+        ("user@[2001:db8::1]", true),
+        ("", false),
+        ("a;id", false),
+        ("a|b", false),
+        ("a&b", false),
+        ("$(id)", false),
+        ("a`id`", false),
+        ("`id`", false),
+        ("a b", false),
+        ("a\tb", false),
+        ("a\nb", false),
+        ("-oProxyCommand=x", false),
+        ("-F/dev/null", false),
+        ("a'b", false),
+        ("a\"b", false),
+        ("a\\b", false),
+        ("a/b", false),
+        ("*", false),
+        ("a*", false),
+        ("?", false),
+        ("a?", false),
+        ("~", false),
+        ("~a", false),
+        ("%h", false),
+        ("a%", false),
+        ("a%h", false),
+        ("fe80::1%eth0", false),
+        ("[fe80::1%eth0]", false),
+        ("a+b", false),
+        ("a#b", false),
+        ("a=b", false),
+        ("a,b", false),
+        ("!a", false),
+        ("a<b", false),
+        ("a>b", false),
+        ("a(b)", false),
+        ("a{b}", false),
+        ("h\u{e4}", false),
+        ("\u{e4}", false),
+        ("a\u{ff1b}id", false),
+        ("a\u{a0}b", false),
+        ("a\0b", false),
+        ("a\u{1b}b", false),
+        ("a\u{7f}", false),
+        ("a\rb", false),
+        ("::1", false),
+        ("a:b", false),
+        ("[::1", false),
+        ("[zz::1]", false),
+        ("[::1]x", false),
+        ("[::1]:22", false),
+        ("[]", false),
+        ("[host]", false),
+        ("[1.2.3.4]", false),
+        ("@host", false),
+        ("user@", false),
+        ("@", false),
+        ("a@b@c", false),
+        ("-user@host", false),
+        ("user@-host", false),
+        (".host", false),
+        ("_host", false),
+        ("-host", false),
+        ("user@.host", false),
+        ("_user@host", false),
+    ];
+
+    /// The alias rule (spec 7.2), a whitelist; the same table as the SSH
+    /// manager's.
     #[test]
     fn alias_rule() {
-        for ok in [
-            "prod-db",
-            "a",
-            "user@host",
-            "10.0.0.1",
-            "[::1]:22",
-            "host_1.example",
-            &"a".repeat(255),
-        ] {
-            assert_eq!(validate_alias(ok), Ok(()), "{ok}");
+        for &(alias, ok) in ALIAS_CASES {
+            assert_eq!(validate_alias(alias).is_ok(), ok, "{alias:?}");
         }
-        assert_eq!(validate_alias(""), Err(BadAlias::Length));
+        assert_eq!(validate_alias(&"a".repeat(255)), Ok(()));
         assert_eq!(validate_alias(&"a".repeat(256)), Err(BadAlias::Length));
+        assert_eq!(validate_alias(""), Err(BadAlias::Length));
         assert_eq!(
             validate_alias("-oProxyCommand=touch /tmp/x"),
             Err(BadAlias::LeadingDash)
         );
-        for (bad, c) in [
-            ("a b", ' '),
-            ("a\tb", '\t'),
-            ("a\nb", '\n'),
-            ("a\u{7f}", '\u{7f}'),
-            ("a\u{a0}b", '\u{a0}'),
-            ("\"x\"", '"'),
-            ("x'", '\''),
-            ("a#b", '#'),
-            ("a=b", '='),
-            ("a\\b", '\\'),
-            ("*", '*'),
-            ("a?", '?'),
-            ("!a", '!'),
-            ("a,b", ','),
+        for (bad, why) in [
+            ("a;id", BadAlias::Character(';')),
+            ("a b", BadAlias::Character(' ')),
+            ("a%", BadAlias::Character('%')),
+            ("a\u{ff1b}id", BadAlias::Character('\u{ff1b}')),
+            ("a@b@c", BadAlias::Character('@')),
+            ("$(id)", BadAlias::First('$')),
+            (".host", BadAlias::First('.')),
+            ("user@-host", BadAlias::First('-')),
+            ("@host", BadAlias::EmptyPart),
+            ("user@", BadAlias::EmptyPart),
+            ("[::1", BadAlias::Ipv6),
+            ("[zz::1]", BadAlias::Ipv6),
+            ("[::1]x", BadAlias::Ipv6),
         ] {
-            assert_eq!(validate_alias(bad), Err(BadAlias::Character(c)), "{bad:?}");
+            assert_eq!(validate_alias(bad), Err(why), "{bad:?}");
         }
     }
 
@@ -787,11 +904,17 @@ mod tests {
                 Err(TransportError::BadAlias(_))
             ));
         }
-        // Allowed by the rule: shell characters in an alias are one argv
-        // word after `--` (no local shell is involved).
-        let a = strings(ssh_args(&target("a;b$(id)`x`"), &SshOptions::default(), false).unwrap());
+        // Refused although `ssh` gets it as one argv word after `--`:
+        // `%h` in a user's ProxyCommand may hand it to a local shell.
+        assert!(matches!(
+            ssh_args(&target("a;b$(id)`x`"), &SshOptions::default(), false),
+            Err(TransportError::BadAlias(_))
+        ));
+        let a = strings(
+            ssh_args(&target("user@[2001:db8::1]"), &SshOptions::default(), false).unwrap(),
+        );
         let dd = a.iter().position(|s| s == "--").unwrap();
-        assert_eq!(a[dd + 1], "a;b$(id)`x`");
+        assert_eq!(a[dd + 1], "user@[2001:db8::1]");
         for cmd in [
             "x;id",
             "x && id",

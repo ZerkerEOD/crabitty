@@ -460,24 +460,34 @@ pub fn classify_ssh_stderr(stderr: &str, exit: Option<i32>) -> SshFailure {
     ssh::classify(stderr, exit)
 }
 
-/// Why an alias was refused (spec 7.2's rule).
+/// Why an alias was refused (spec 7.2's rule, a whitelist; see
+/// [`validate_alias`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BadAlias {
     /// Empty or over 255 bytes.
     Length,
     /// Starts with `-`.
     LeadingDash,
-    /// Whitespace, a control character, a quote, `#`, `=`, `\` or a
-    /// pattern character (`*`, `?`, `!`, `,`).
+    /// A character outside `[A-Za-z0-9._-]` in the user or host part (a
+    /// second `@` included), or outside the word rule of a remote command.
     Character(char),
+    /// The user or host part starts with this character instead of an
+    /// ASCII letter or digit.
+    First(char),
+    /// An empty user or host part around `@` (`@host`, `user@`).
+    EmptyPart,
+    /// A host starting with `[` that is not exactly `[<IPv6 address>]`.
+    Ipv6,
     /// Not checked by this build (WP-0 skeleton; no longer returned).
     Unchecked,
 }
 
-/// Validates an SSH alias (spec 7.2; the SSH manager's
-/// `alias::validate`): 1 to 255 bytes, no leading `-`, no whitespace,
-/// control characters, quotes (`"`, `'`), `#`, `=`, `\` or pattern
-/// characters (`*`, `?`, `!`, `,`).
+/// Validates an SSH alias (spec 7.2; the SSH manager's `alias::validate`
+/// applies the same rule): 1 to 255 bytes of `[user@]host`, each part
+/// `[A-Za-z0-9][A-Za-z0-9._-]*`, or a host `[<IPv6 address>]`. Everything
+/// else (shell syntax, `%`, `+`, `:` outside brackets, whitespace,
+/// control and non-ASCII characters) is refused, because `ssh` may pass
+/// the host to a local shell through `%h` (CVE-2023-51385 class).
 pub fn validate_alias(a: &str) -> Result<(), BadAlias> {
     ssh::validate_alias(a)
 }
