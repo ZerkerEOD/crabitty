@@ -23,8 +23,25 @@ use hermitty_plugin_host::net_helper::{HelperErrorKind, HelperRequest, HelperRes
 use hermitty_plugin_registry::http::{PlainHttp, ProxyMode};
 use hermitty_plugin_registry::{ErrorKind, HttpOptions, HttpRequest, HttpsTransport};
 
-/// Largest response head (status line and headers) of a plain exchange.
-const MAX_HEAD: usize = 64 << 10;
+mod plain_http;
+
+use plain_http::{MAX_HEAD, ParseError};
+
+/// Parses a complete plain response into the helper's answer.
+fn plain_response(
+    raw: &[u8],
+    max_body: usize,
+) -> Result<HelperResponse, (HelperErrorKind, String)> {
+    match plain_http::parse_response(raw, max_body) {
+        Ok(r) => Ok(HelperResponse::Ok {
+            status: r.status,
+            headers: r.headers,
+            body: r.body,
+        }),
+        Err(ParseError::TooLarge(m)) => Err((HelperErrorKind::TooLarge, m)),
+        Err(ParseError::Failed(m)) => Err((HelperErrorKind::Failed, m)),
+    }
+}
 
 fn exchange(req: &HelperRequest) -> HelperResponse {
     if req.addrs.is_empty() {
@@ -136,112 +153,6 @@ fn plain_request(req: &HelperRequest, url: &Url) -> Result<Vec<u8>, String> {
     let mut b = out.into_bytes();
     b.extend_from_slice(&req.body);
     Ok(b)
-}
-
-/// Parses a complete plain response (read to the end of the connection).
-fn plain_response(
-    raw: &[u8],
-    max_body: usize,
-) -> Result<HelperResponse, (HelperErrorKind, String)> {
-    let failed = |m: &str| (HelperErrorKind::Failed, m.to_owned());
-    let end = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| failed("no response head"))?;
-    if end > MAX_HEAD {
-        return Err((
-            HelperErrorKind::TooLarge,
-            "response head over 64 KiB".into(),
-        ));
-    }
-    let head = std::str::from_utf8(&raw[..end]).map_err(|_| failed("response head not UTF-8"))?;
-    let mut lines = head.split("\r\n");
-    let status_line = lines.next().unwrap_or("");
-    let mut parts = status_line.splitn(3, ' ');
-    let version = parts.next().unwrap_or("");
-    if !version.starts_with("HTTP/1.") {
-        return Err(failed("not an HTTP/1 response"));
-    }
-    let status: u16 = parts
-        .next()
-        .and_then(|s| (s.len() == 3).then(|| s.parse().ok()).flatten())
-        .filter(|s| (100..=599).contains(s))
-        .ok_or_else(|| failed("bad status"))?;
-    let mut headers = Vec::new();
-    for l in lines {
-        let (k, v) = l.split_once(':').ok_or_else(|| failed("bad header line"))?;
-        if headers.len() >= 256 {
-            return Err(failed("too many headers"));
-        }
-        headers.push((k.trim().to_owned(), v.trim().to_owned()));
-    }
-    let header = |name: &str| {
-        headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
-    };
-    let rest = &raw[end + 4..];
-    let body = if header("transfer-encoding").is_some_and(|v| v.eq_ignore_ascii_case("chunked")) {
-        dechunk(rest, max_body)?
-    } else if let Some(n) = header("content-length") {
-        let n: usize = n.parse().map_err(|_| failed("bad content length"))?;
-        if n > max_body {
-            return Err((
-                HelperErrorKind::TooLarge,
-                "response body over the limit".into(),
-            ));
-        }
-        rest.get(..n)
-            .ok_or_else(|| failed("truncated body"))?
-            .to_vec()
-    } else {
-        if rest.len() > max_body {
-            return Err((
-                HelperErrorKind::TooLarge,
-                "response body over the limit".into(),
-            ));
-        }
-        rest.to_vec()
-    };
-    Ok(HelperResponse::Ok {
-        status,
-        headers,
-        body,
-    })
-}
-
-fn dechunk(mut b: &[u8], max_body: usize) -> Result<Vec<u8>, (HelperErrorKind, String)> {
-    let failed = |m: &str| (HelperErrorKind::Failed, m.to_owned());
-    let mut out = Vec::new();
-    loop {
-        let eol = b
-            .windows(2)
-            .position(|w| w == b"\r\n")
-            .ok_or_else(|| failed("bad chunk"))?;
-        let size_text = std::str::from_utf8(&b[..eol]).map_err(|_| failed("bad chunk"))?;
-        let size_text = size_text.split(';').next().unwrap_or("").trim();
-        if size_text.is_empty() || size_text.len() > 8 {
-            return Err(failed("bad chunk size"));
-        }
-        let size = usize::from_str_radix(size_text, 16).map_err(|_| failed("bad chunk size"))?;
-        b = &b[eol + 2..];
-        if size == 0 {
-            return Ok(out);
-        }
-        if out.len() + size > max_body {
-            return Err((
-                HelperErrorKind::TooLarge,
-                "response body over the limit".into(),
-            ));
-        }
-        let data = b.get(..size).ok_or_else(|| failed("truncated chunk"))?;
-        out.extend_from_slice(data);
-        b = b.get(size..).ok_or_else(|| failed("truncated chunk"))?;
-        b = b
-            .strip_prefix(b"\r\n")
-            .ok_or_else(|| failed("bad chunk end"))?;
-    }
 }
 
 /// Plain `http` to private and link-local addresses (spec 15.4).
@@ -514,6 +425,18 @@ mod tests {
             .is_err()
         );
         assert!(plain_response(b"HTTP/1.1 200 OK\r\nno colon\r\n\r\n", 100).is_err());
+        // A bare CR inside a header line, a name that is not a token, a
+        // signed length or chunk size are refused.
+        assert!(plain_response(b"HTTP/1.1 200 OK\r\nX: a\rEvil: 1\r\n\r\n", 100).is_err());
+        assert!(plain_response(b"HTTP/1.1 200 OK\r\nBad Name: 1\r\n\r\n", 100).is_err());
+        assert!(plain_response(b"HTTP/1.1 200 OK\r\nContent-Length: +1\r\n\r\na", 100).is_err());
+        assert!(
+            plain_response(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+1\r\na\r\n0\r\n\r\n",
+                100
+            )
+            .is_err()
+        );
         let ok = plain_response(b"HTTP/1.1 204 No Content\r\n\r\n", 100).unwrap();
         assert!(matches!(ok, HelperResponse::Ok { status: 204, .. }));
         // Header injection in a request is refused.
