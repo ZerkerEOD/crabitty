@@ -411,8 +411,8 @@ fn attach(
 /// 11.3): the session daemon adopts it, and its session is attached.
 pub(crate) fn local_tmux_refusal() -> String {
     format!(
-        "tmux on this host is attached through the session daemon: run `{0} tmux adopt [-t SESSION]`, \
-         then `{0} attach SESSION`; `-H HOST` attaches a remote tmux server",
+        "tmux on this host is attached through the session daemon: run `{0} tmux adopt -t NAME`, \
+         then `{0} attach -t tmux:NAME`; `-H HOST` attaches a remote tmux server",
         hermitty_brand::BINARY_NAME
     )
 }
@@ -846,7 +846,15 @@ mod tests {
             panic!("a local tmux server is refused");
         };
         assert_eq!(code, exit_code::USAGE);
-        assert!(m.contains("tmux adopt"), "{m}");
+        // The commands it suggests are ones that work (`attach SESSION`
+        // without `-t` and the `tmux:` prefix did not).
+        let bin = hermitty_brand::BINARY_NAME;
+        assert!(m.contains(&format!("`{bin} tmux adopt -t NAME`")), "{m}");
+        assert!(m.contains(&format!("`{bin} attach -t tmux:NAME`")), "{m}");
+        assert!(
+            command(&os(&["tmux", "adopt", "-t", "NAME"])).is_ok()
+                && command(&os(&["attach", "-t", "tmux:NAME"])).is_ok()
+        );
         // A bad alias is refused before any `ssh` runs.
         let Err((code, _)) = attach_tmux(Some("-oProxy=x"), None, &cfg, &broker, Arc::new(NoWake))
         else {
