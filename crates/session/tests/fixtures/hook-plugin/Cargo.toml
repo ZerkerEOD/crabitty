@@ -1,0 +1,24 @@
+[package]
+name = "hook-plugin"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# The daemon-side test plugin of `tests/hook_end_to_end.rs`. Built by
+# `build.sh` (cargo build --release --target wasm32-wasip2); the committed
+# `hook.wasm` is what the tests install, so the gate never builds WebAssembly.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+hermitty-plugin-sdk = { path = "../../../../../sdk/rust" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
+
+# Not part of the repository's workspace: it builds for wasm32-wasip2.
+[workspace]

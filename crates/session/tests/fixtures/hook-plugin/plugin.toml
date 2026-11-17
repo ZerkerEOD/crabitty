@@ -1,0 +1,19 @@
+manifest = 1
+id = "dev.example.hooktest"
+name = "Hook test"
+version = "0.1.0"
+api = "1.0.0-draft.1"
+kind = "component"
+description = "Answers the echo hook and raises an event for each call (session daemon tests)."
+publisher = "Example"
+license = "Apache-2.0"
+hosts = ["daemon"]
+activation = ["onHook:echo"]
+capabilities = ["events.emit"]
+
+[entry]
+component = "hook.wasm"
+
+[[hook]]
+name = "echo"
+timeout_s = 120
