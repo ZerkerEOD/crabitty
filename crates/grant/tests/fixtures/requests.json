@@ -1,0 +1,147 @@
+{
+  "about": "Grant service request bodies (supporter-services spec 9.3; WIRE.md of the grant crate), POST /v1/grant (grant) and POST /v1/deny (deny). valid = exactly the bytes the client sends for these subjects (the handler accepts them); invalid = the handler answers 400 bad_request. Subject keys are P-256 keys generated for the fixtures and thrown away.",
+  "grant": [
+    {
+      "name": "one device, no name",
+      "body": "{\"v\":1,\"subjects\":[{\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"class\":\"device\",\"platform\":\"linux\",\"install_id\":\"00112233445566778899aabbccddeeff\"}]}",
+      "valid": true
+    },
+    {
+      "name": "device and daemon, a name with a non-ASCII character and a quote",
+      "body": "{\"v\":1,\"subjects\":[{\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"class\":\"device\",\"platform\":\"windows\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"name\":\"Ana's laptop é\\\"\"},{\"key\":\"BAn3WIToPwTFGh4iSVl8OkZj9NYvB1l00N5YcAYo9Ek37Vs4CnEP6JTcK75NF-oHOpogC55gNbImJREi90K0LyE\",\"class\":\"daemon\",\"platform\":\"macos\",\"install_id\":\"ffeeddccbbaa99887766554433221100\"}]}",
+      "valid": true
+    },
+    {
+      "name": "platform ios",
+      "body": "{\"v\":1,\"subjects\":[{\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"class\":\"device\",\"platform\":\"ios\",\"install_id\":\"00112233445566778899aabbccddeeff\"}]}",
+      "valid": true
+    },
+    {
+      "name": "platform android",
+      "body": "{\"v\":1,\"subjects\":[{\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"class\":\"device\",\"platform\":\"android\",\"install_id\":\"00112233445566778899aabbccddeeff\"}]}",
+      "valid": true
+    },
+    {
+      "name": "no subjects",
+      "body": "{\"subjects\":[],\"v\":1}",
+      "valid": false
+    },
+    {
+      "name": "17 subjects",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"},{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"}],\"v\":1}",
+      "valid": false
+    },
+    {
+      "name": "a subject twice",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"},{\"class\":\"daemon\",\"install_id\":\"ffeeddccbbaa99887766554433221100\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"}],\"v\":1}",
+      "valid": false
+    },
+    {
+      "name": "version 2",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"}],\"v\":2}",
+      "valid": false
+    },
+    {
+      "name": "unknown field",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"}],\"v\":1,\"x\":1}",
+      "valid": false
+    },
+    {
+      "name": "class phone",
+      "body": "{\"subjects\":[{\"class\":\"phone\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"}],\"v\":1}",
+      "valid": false
+    },
+    {
+      "name": "platform other",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"other\"}],\"v\":1}",
+      "valid": false
+    },
+    {
+      "name": "platform uppercase",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"Linux\"}],\"v\":1}",
+      "valid": false
+    },
+    {
+      "name": "install id uppercase",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899AABBCCDDEEFF\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"}],\"v\":1}",
+      "valid": false
+    },
+    {
+      "name": "install id 30 digits",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddee\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"platform\":\"linux\"}],\"v\":1}",
+      "valid": false
+    },
+    {
+      "name": "name over 64 bytes",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"name\":\"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\",\"platform\":\"linux\"}],\"v\":1}",
+      "valid": false
+    },
+    {
+      "name": "name with a control character",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"name\":\"a\\nb\",\"platform\":\"linux\"}],\"v\":1}",
+      "valid": false
+    },
+    {
+      "name": "name with a bidirectional override",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"name\":\"a‮b\",\"platform\":\"linux\"}],\"v\":1}",
+      "valid": false
+    },
+    {
+      "name": "name empty",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4\",\"name\":\"\",\"platform\":\"linux\"}],\"v\":1}",
+      "valid": false
+    },
+    {
+      "name": "key compressed",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"Aic13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhp\",\"platform\":\"linux\"}],\"v\":1}",
+      "valid": false
+    },
+    {
+      "name": "key not on the curve",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"platform\":\"linux\"}],\"v\":1}",
+      "valid": false
+    },
+    {
+      "name": "key padded",
+      "body": "{\"subjects\":[{\"class\":\"device\",\"install_id\":\"00112233445566778899aabbccddeeff\",\"key\":\"BCc13fVsAlEe-7ePwygC6WG4U-wQjoS3h0VYh2voCIhpo_78XbV2xm4oT1wIjjXmBBQQtmhDSlHF2OjiFnM3Aa4=\",\"platform\":\"linux\"}],\"v\":1}",
+      "valid": false
+    }
+  ],
+  "deny": [
+    {
+      "name": "two subjects",
+      "body": "{\"subs\":[\"01010101010101010101010101010101\",\"abababababababababababababababab\"]}",
+      "valid": true
+    },
+    {
+      "name": "64 subjects",
+      "body": "{\"subs\":[\"00000000000000000000000000000000\",\"01010101010101010101010101010101\",\"02020202020202020202020202020202\",\"03030303030303030303030303030303\",\"04040404040404040404040404040404\",\"05050505050505050505050505050505\",\"06060606060606060606060606060606\",\"07070707070707070707070707070707\",\"08080808080808080808080808080808\",\"09090909090909090909090909090909\",\"0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a\",\"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b\",\"0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c\",\"0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d\",\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e\",\"0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f\",\"10101010101010101010101010101010\",\"11111111111111111111111111111111\",\"12121212121212121212121212121212\",\"13131313131313131313131313131313\",\"14141414141414141414141414141414\",\"15151515151515151515151515151515\",\"16161616161616161616161616161616\",\"17171717171717171717171717171717\",\"18181818181818181818181818181818\",\"19191919191919191919191919191919\",\"1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a\",\"1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b\",\"1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c\",\"1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d\",\"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e\",\"1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f\",\"20202020202020202020202020202020\",\"21212121212121212121212121212121\",\"22222222222222222222222222222222\",\"23232323232323232323232323232323\",\"24242424242424242424242424242424\",\"25252525252525252525252525252525\",\"26262626262626262626262626262626\",\"27272727272727272727272727272727\",\"28282828282828282828282828282828\",\"29292929292929292929292929292929\",\"2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a\",\"2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b\",\"2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c\",\"2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d\",\"2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e\",\"2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f\",\"30303030303030303030303030303030\",\"31313131313131313131313131313131\",\"32323232323232323232323232323232\",\"33333333333333333333333333333333\",\"34343434343434343434343434343434\",\"35353535353535353535353535353535\",\"36363636363636363636363636363636\",\"37373737373737373737373737373737\",\"38383838383838383838383838383838\",\"39393939393939393939393939393939\",\"3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a\",\"3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b\",\"3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c\",\"3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d\",\"3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e\",\"3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f\"]}",
+      "valid": true
+    },
+    {
+      "name": "no subjects",
+      "body": "{\"subs\":[]}",
+      "valid": false
+    },
+    {
+      "name": "65 subjects",
+      "body": "{\"subs\":[\"00000000000000000000000000000000\",\"01010101010101010101010101010101\",\"02020202020202020202020202020202\",\"03030303030303030303030303030303\",\"04040404040404040404040404040404\",\"05050505050505050505050505050505\",\"06060606060606060606060606060606\",\"07070707070707070707070707070707\",\"08080808080808080808080808080808\",\"09090909090909090909090909090909\",\"0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a\",\"0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b\",\"0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c\",\"0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d\",\"0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e\",\"0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f\",\"10101010101010101010101010101010\",\"11111111111111111111111111111111\",\"12121212121212121212121212121212\",\"13131313131313131313131313131313\",\"14141414141414141414141414141414\",\"15151515151515151515151515151515\",\"16161616161616161616161616161616\",\"17171717171717171717171717171717\",\"18181818181818181818181818181818\",\"19191919191919191919191919191919\",\"1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a\",\"1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b\",\"1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c\",\"1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d\",\"1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e\",\"1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f\",\"20202020202020202020202020202020\",\"21212121212121212121212121212121\",\"22222222222222222222222222222222\",\"23232323232323232323232323232323\",\"24242424242424242424242424242424\",\"25252525252525252525252525252525\",\"26262626262626262626262626262626\",\"27272727272727272727272727272727\",\"28282828282828282828282828282828\",\"29292929292929292929292929292929\",\"2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a\",\"2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b\",\"2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c\",\"2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d\",\"2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e\",\"2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f\",\"30303030303030303030303030303030\",\"31313131313131313131313131313131\",\"32323232323232323232323232323232\",\"33333333333333333333333333333333\",\"34343434343434343434343434343434\",\"35353535353535353535353535353535\",\"36363636363636363636363636363636\",\"37373737373737373737373737373737\",\"38383838383838383838383838383838\",\"39393939393939393939393939393939\",\"3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a\",\"3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b\",\"3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c\",\"3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d\",\"3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e\",\"3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f\",\"40404040404040404040404040404040\"]}",
+      "valid": false
+    },
+    {
+      "name": "uppercase hex",
+      "body": "{\"subs\":[\"ABABABABABABABABABABABABABABABAB\"]}",
+      "valid": false
+    },
+    {
+      "name": "unknown field",
+      "body": "{\"subs\":[\"01010101010101010101010101010101\"],\"x\":1}",
+      "valid": false
+    },
+    {
+      "name": "not a list",
+      "body": "{\"subs\":\"01010101010101010101010101010101\"}",
+      "valid": false
+    }
+  ]
+}
