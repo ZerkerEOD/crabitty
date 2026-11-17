@@ -1,0 +1,6 @@
+notify = [
+  "/old",
+  "hook",
+  "io.example.agents",
+  "codex",
+]

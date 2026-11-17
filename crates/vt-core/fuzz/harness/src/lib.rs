@@ -15,12 +15,14 @@
 pub mod check;
 pub mod graphics;
 pub mod grid_ops;
+pub mod history_prepend;
 pub mod input;
 pub mod osc;
 pub mod parser;
 pub mod reader;
 pub mod reflow;
 pub mod restore;
+pub mod restore_display;
 pub mod split;
 pub mod terminal;
 
@@ -39,6 +41,8 @@ pub const TARGETS: &[(&str, Target)] = &[
     ("restore", restore::run),
     ("input", input::run),
     ("graphics", graphics::run),
+    ("history_prepend", history_prepend::run),
+    ("restore_display", restore_display::run),
 ];
 
 /// Runs the named target; `false` if no such target.

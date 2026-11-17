@@ -87,6 +87,7 @@ memory_mb = 32
 | `load_after` | list of ids | no | Order only: load after these if they are installed. |
 | `[entry]` | table | yes | `component = "x.wasm"` (component tier) or `linux = "bin/x"` and `windows = "bin/x.exe"` (service tier). Relative paths inside the package, without `.`, `..`, hidden, drive or backslash components. |
 | `[limits]` | table | no | `memory_mb`, `call_timeout_ms`: can only lower the user's configured limits (64 MiB and 1000 ms by default). |
+| `hosts` | list of strings | no | API 1.1. Where the plugin runs: `"gui"` (the default: the application window), `"daemon"` (the session daemon, headless: no user interface; hooks and served channels exist only there), or both. A plugin is unavailable in a host its `hosts` does not name. On one machine the daemon's instance has its own data directory and keychain namespace. |
 
 ### Activation events
 
@@ -97,6 +98,11 @@ memory_mb = 32
 | `onView:<panel>` | the user opens that declared panel from a menu |
 | `onUri:<scheme>` | a link with that scheme is opened and nothing built in handles it; the link reaches the plugin's `on_uri` (Rust `Plugin::on_uri`, Go `Handlers.OnURI`; the default refuses it). `http`, `https`, `mailto`, `file` and `ftp` cannot be registered |
 | `onEvent:commands`, `onEvent:panes`, `onEvent:bell` | the first event of that kind happens |
+| `onEvent:<pattern>` (API 1.1) | a bus event whose type matches the pattern is raised (`command.*`, `plugin:dev.example.x/*`); needs an `events.read` grant covering the pattern |
+| `onHook:<name>` (API 1.1, daemon) | a program runs that declared hook |
+| `onChannel:<name>` (API 1.1, daemon) | a client opens that served channel |
+| `onNotifyKind:<kind>` (API 1.1) | a notification is delivered to a channel of that declared kind |
+| `onSession` (API 1.1, daemon) | a session is created or attached |
 
 Prefer `onCommand` (on demand). `onStartupFinished` costs start-up work for every user, every
 session; use it only for plugins whose status item or profiles must be there from the start, and
@@ -162,6 +168,63 @@ mismatch is written to the plugin's log).
 
 `name` and `file` (a theme file in the terminal's theme format, inside the package). Themes appear in
 the theme list without activating the plugin.
+
+## API 1.1 declarations (remote sessions)
+
+At most 16 entries of each. Names are `[a-z0-9_-]`, 1 to 32 bytes.
+
+```toml
+hosts = ["daemon"]
+
+[[hook]]                 # `<launcher> hook <plugin-id> claude ...` reaches hooks-guest.on-hook
+name = "claude"
+timeout_s = 600          # 1 to 600, default 30; then the program gets no decision
+
+[[channel]]              # served in the daemon to clients (channels-guest)
+name = "agents"
+schema = 1
+readonly = "observe"     # "deny" (default): read-only clients cannot open it;
+                         # "observe": they receive, and what they send is dropped
+
+[[channel_kind]]         # a notification channel kind (notify-channel)
+id = "ntfy"              # not desktop, log or test
+title = "ntfy"
+[[channel_kind.options]] # at most 32; your validate is the authority
+key = "topic"
+type = "string"
+title = "Topic"
+required = true
+```
+
+A GUI plugin that talks to a daemon plugin declares the channel with the serving plugin:
+`[[channel]] name = "agents", plugin = "dev.example.agents"`; only such channels can be opened
+with `channels.open`.
+
+How channels behave: you may send on a channel from inside your `opened` handler. A channel
+the daemon refuses (no such plugin or channel, a read-only client on a channel that is not
+`observe`, a limit) reaches the plugin that opened it as `closed` with reason `refused`, also
+when it was refused before `opened`. Closing a channel with `channels.close` tells the other
+side. When the session window detaches or closes, its session ends, or the client's connection
+to the daemon is lost, its open channels close on both sides with reason `detached`. A close
+that comes from the daemon's side reaches a GUI plugin with reason `normal`.
+
+Rules the host checks (a manifest that breaks one does not load):
+- `hosts` names `"gui"`, `"daemon"` or both, none twice.
+- `[[hook]]` needs `"daemon"` in `hosts`; `timeout_s` is 1 to 600.
+- A served `[[channel]]` (no `plugin`) needs `"daemon"` in `hosts`; an opened one (with
+  `plugin`) needs `"gui"` and may not set `readonly`. `schema` is 1 to 65535 (default 1): the
+  version of your message format, for the other side's information.
+- `[[channel_kind]]` may be declared by a component or a service plugin, in either host. An
+  option with `choices` must have `type = "choice"`, and a `"choice"` option must list them.
+  During each `deliver` call in the session daemon, your plugin may also reach the channel's
+  own endpoint, even when your `net:` capabilities do not list it: the origin of the first of
+  the options `server`, `homeserver`, `url` that is a non-empty `http(s)` URL (every path), or
+  for the kind `email` the options `host` and `port` (`net.connect`). Nothing else is added; a
+  private address or plain `http` needs the channel's `allow_private`.
+- `onHook:`, `onChannel:` and `onNotifyKind:` must name a declared hook, served channel and
+  channel kind; `onEvent:<pattern>` must be covered by one of your `events.read` capabilities. Hooks fail open on every error: a missing, late or failed answer is "no
+decision" for the calling program; a call from a process the daemon could not place below the
+named pane's shell arrives with `verified = false` and must never be held.
 
 ## Profiles
 

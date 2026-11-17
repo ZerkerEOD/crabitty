@@ -18,10 +18,24 @@
 //! `-o`, `--startup-trace` and `--exit-after` bypass it
 //! ([`LaunchOptions::bypasses_instance`]). `+` subcommands (spec 9.4,
 //! 14.1) run in the launching process and never reach an instance.
+//!
+//! **Session commands** (remote-sessions spec 8): a first argument that is
+//! one of the bare words of spec 8.1 (`new`, `attach`, `ls`, … and their
+//! aliases) is a [`SessionCommand`], parsed by [`parse_session_command`]
+//! before [`parse_args`]. The launcher links no session code: it checks the
+//! command line, then `exec`s the session executable with
+//! [`session_argv`] (`--window` commands instead go to the GUI as a
+//! [`SessionWindow`]). The session executable parses the same words again
+//! with the same function, so both sides agree on the grammar.
 
 use std::ffi::OsString;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use hermitty_session_proto::ids::SessionId;
+use hermitty_session_proto::intent::SizePolicy;
+use hermitty_session_proto::msg::SessionInfo;
+use hermitty_session_proto::text::is_session_name;
 
 use crate::trace::TraceSink;
 
@@ -57,6 +71,59 @@ pub struct LaunchOptions {
     pub tab: bool,
     /// `--new-instance`: never join or become the single instance.
     pub new_instance: bool,
+    /// `--session` and its `--session-*` modifiers: open a session window
+    /// instead of a local one (remote-sessions spec 8.3, `attach --window`
+    /// and `new --window`). For a new session, `profile`,
+    /// `working_directory` and `command` describe its first pane.
+    pub session: Option<SessionWindow>,
+}
+
+/// A session window to open (remote-sessions spec 8.3): what `--window`
+/// asks the GUI for, through the instance (`OpenSession`, IPC version 2)
+/// or on the GUI's command line ([`SessionWindow::gui_args`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionWindow {
+    /// `-H HOST`: an SSH alias (spec 7.2's rule); `None`: the local daemon.
+    pub host: Option<String>,
+    /// `-t NAME` / `-s NAME`: the session (exact name or unique prefix);
+    /// `None`: the most recent one, or a name the daemon picks for a new
+    /// session.
+    pub session: Option<String>,
+    /// Create the session (`new --window`).
+    pub new: bool,
+    /// A tmux server through control mode (`tmux attach --window`, spec
+    /// 11.1); `session` is then a tmux session name.
+    pub tmux: bool,
+    /// `-r`: attach read-only.
+    pub read_only: bool,
+    /// `--independent`: the window keeps its own focus and active tab.
+    pub independent: bool,
+}
+
+impl SessionWindow {
+    /// The GUI command-line options carrying this request (the inverse of
+    /// [`parse_args`]'s `--session*` options).
+    #[must_use]
+    pub fn gui_args(&self) -> Vec<OsString> {
+        let mut a: Vec<OsString> = vec!["--session".into()];
+        if let Some(h) = &self.host {
+            a.extend(["--session-host".into(), h.into()]);
+        }
+        if let Some(s) = &self.session {
+            a.extend(["--session-name".into(), s.into()]);
+        }
+        for (on, flag) in [
+            (self.new, "--session-new"),
+            (self.tmux, "--session-tmux"),
+            (self.read_only, "--session-read-only"),
+            (self.independent, "--session-independent"),
+        ] {
+            if on {
+                a.push(flag.into());
+            }
+        }
+        a
+    }
 }
 
 impl LaunchOptions {
@@ -124,11 +191,40 @@ pub fn usage() -> String {
         "usage: {0} [--config PATH] [-o KEY=VALUE]... [--working-directory DIR]\n\
          \x20      [--profile NAME] [--tab] [--new-instance]\n\
          \x20      [--startup-trace[=PATH]] [--exit-after first-frame|first-content]\n\
+         \x20      [--session [--session-host HOST] [--session-name NAME] [--session-new]\n\
+         \x20       [--session-tmux] [--session-read-only] [--session-independent]]\n\
          \x20      [-e PROGRAM [ARGS...]]\n\
          \x20      {0} +import-theme FILE [--name NAME] [--force]\n\
          \x20      {0} +terminfo\n\
          \x20      {0} +plugin COMMAND [ARGS...]  ({0} +plugin help)\n\
-         \x20      {0} --version | --help\n",
+         \x20      {0} --version | --help\n\
+         {1}",
+        hermitty_brand::BINARY_NAME,
+        session_usage()
+    )
+}
+
+/// Usage text of the session commands (remote-sessions spec 8.1).
+pub fn session_usage() -> String {
+    format!(
+        "session commands (aliases in brackets):\n\
+         \x20      {0} new [-s NAME] [-d] [-c DIR] [--profile P] [-H HOST] [--window] [-r] [--nested] [-- ARGV...]  [new-session]\n\
+         \x20      {0} attach [-t NAME] [-H HOST] [-r] [-d] [--independent] [--window] [--nested]  [a, at, attach-session]\n\
+         \x20      {0} ls [-H HOST] [--json] [-a | --all]  [list-sessions]\n\
+         \x20      {0} kill -t NAME [-H HOST] [-y]  [kill-session]\n\
+         \x20      {0} kill-server [-H HOST] [-y]\n\
+         \x20      {0} rename -t NAME NEW  [rename-session]\n\
+         \x20      {0} detach [-s NAME]  [detach-client]\n\
+         \x20      {0} resurrect -t NAME\n\
+         \x20      {0} resize-policy -t NAME smallest|active|largest|fixed:COLSxROWS [-H HOST]\n\
+         \x20      {0} sessiond --stdio | --status | --stop [-y] | --upgrade | --verify-log\n\
+         \x20      {0} tmux attach [-H HOST] [-t SESSION] [--window] | tmux adopt -t SESSION\n\
+         \x20      {0} events tail [--json] [-H HOST] [--type PATTERN]...\n\
+         \x20      {0} notify test CHANNEL [-H HOST] | notify secret set|delete NAME [-H HOST]\n\
+         \x20      {0} relay enroll URL | status | watch -H HOST | unwatch -H HOST\n\
+         \x20      {0} hook PLUGIN-ID [ARGS...] | hook-env\n\
+         exit status: 0 success, 1 failure, 2 usage, 3 no such session, 4 daemon not running,\n\
+         5 version mismatch, 6 transport failure\n",
         hermitty_brand::BINARY_NAME
     )
 }
@@ -193,6 +289,23 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation
             }
             "--tab" => opts.tab = true,
             "--new-instance" => opts.new_instance = true,
+            "--session" => {
+                opts.session.get_or_insert_default();
+            }
+            "--session-host" => {
+                let v = utf8(value(s)?, s)?;
+                check_host(&v)?;
+                opts.session.get_or_insert_default().host = Some(v);
+            }
+            "--session-name" => {
+                let v = utf8(value(s)?, s)?;
+                check_target(s, &v)?;
+                opts.session.get_or_insert_default().session = Some(v);
+            }
+            "--session-new" => opts.session.get_or_insert_default().new = true,
+            "--session-tmux" => opts.session.get_or_insert_default().tmux = true,
+            "--session-read-only" => opts.session.get_or_insert_default().read_only = true,
+            "--session-independent" => opts.session.get_or_insert_default().independent = true,
             "--startup-trace" => opts.startup_trace = Some(TraceSink::Stderr),
             "--exit-after" => {
                 let v = value("--exit-after")?;
@@ -213,6 +326,14 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation
                 None => return Err(ArgsError(format!("unknown argument {s:?}"))),
             },
         }
+    }
+    if let Some(w) = &opts.session
+        && w.tmux
+        && w.new
+    {
+        return Err(ArgsError(
+            "--session-tmux and --session-new exclude each other".into(),
+        ));
     }
     Ok(Invocation::Run(opts))
 }
@@ -246,6 +367,1076 @@ fn parse_import_theme(args: impl Iterator<Item = OsString>) -> Result<Invocation
     }
     let file = file.ok_or_else(|| ArgsError("+import-theme needs a FILE".into()))?;
     Ok(Invocation::ImportTheme(ImportTheme { file, name, force }))
+}
+
+// ======================================================================
+// Session commands (remote-sessions spec 8)
+// ======================================================================
+
+/// Exit statuses of the session commands (remote-sessions spec 8.4).
+pub mod exit_code {
+    /// Success (`attach`: detached).
+    pub const SUCCESS: u8 = 0;
+    /// Failure, with a message on standard error.
+    pub const FAILURE: u8 = 1;
+    /// Usage error.
+    pub const USAGE: u8 = 2;
+    /// No such session.
+    pub const NO_SESSION: u8 = 3;
+    /// The daemon is not running (`ls`, `kill`, which never start it).
+    pub const NOT_RUNNING: u8 = 4;
+    /// Version mismatch between client and daemon.
+    pub const VERSION: u8 = 5;
+    /// Transport failure (the SSH exit status is kept in the message).
+    pub const TRANSPORT: u8 = 6;
+}
+
+/// `new` (spec 8.1).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewSession {
+    /// `-s NAME` (spec 8.2's rule); `None`: the daemon picks a number.
+    pub name: Option<String>,
+    /// `-d`: create only, do not attach.
+    pub detached: bool,
+    /// `-c DIR`: the first pane's directory (sent as given; the daemon's
+    /// host resolves it).
+    pub cwd: Option<PathBuf>,
+    /// `--profile P`.
+    pub profile: Option<String>,
+    /// `-H HOST`.
+    pub host: Option<String>,
+    /// `--window`: open a GUI window instead of the in-terminal client.
+    pub window: bool,
+    /// `-r`: attach read-only.
+    pub read_only: bool,
+    /// `--nested`: no nesting check (spec 8.3).
+    pub nested: bool,
+    /// `-- ARGV...`: the first pane's program instead of the profile's.
+    pub command: Vec<OsString>,
+}
+
+/// `attach` (spec 8.1).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AttachSession {
+    /// `-t NAME`; `None`: the most recently used session.
+    pub target: Option<String>,
+    /// `-H HOST`.
+    pub host: Option<String>,
+    /// `-r`.
+    pub read_only: bool,
+    /// `-d`: detach the session's other clients.
+    pub detach_others: bool,
+    /// `--independent`.
+    pub independent: bool,
+    /// `--window`.
+    pub window: bool,
+    /// `--nested`.
+    pub nested: bool,
+}
+
+/// `detach [-s NAME]` (`-a` is refused: not built).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DetachScope {
+    /// No option: the clients of the session this pane belongs to.
+    Current,
+    /// `-s NAME`: every client of that session.
+    Session(String),
+}
+
+/// `sessiond …` (spec 4.2, 4.4, 16.5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessiondOp {
+    /// `--stdio`: the SSH bridge.
+    Stdio,
+    /// `--status`.
+    Status,
+    /// `--stop [-y]`: end every session and stop the daemon.
+    Stop {
+        /// `-y`: no confirmation.
+        yes: bool,
+    },
+    /// `--upgrade` (Linux live upgrade, spec 4.4).
+    Upgrade,
+    /// `--verify-log`.
+    VerifyLog,
+}
+
+/// `relay …` (spec 15.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RelayOp {
+    /// `relay enroll URL [--token-file FILE]` (without a file the token
+    /// is read from standard input, not echoed on a terminal).
+    Enroll {
+        /// The relay's URL.
+        url: String,
+        /// `--token-file FILE`: the token is the file's first line that is
+        /// not blank or a `#` comment.
+        token_file: Option<String>,
+    },
+    /// `relay status`.
+    Status,
+    /// `relay watch -H HOST`.
+    Watch {
+        /// The watched host's SSH alias.
+        host: String,
+    },
+    /// `relay unwatch -H HOST`.
+    Unwatch {
+        /// The host's SSH alias.
+        host: String,
+    },
+}
+
+/// One session command of spec 8.1.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionCommand {
+    /// `new`.
+    New(NewSession),
+    /// `attach`.
+    Attach(AttachSession),
+    /// `ls [-H HOST] [--json] [--all]`.
+    Ls {
+        /// `-H HOST`.
+        host: Option<String>,
+        /// `--json` (`{"v":1,"sessions":[…]}`, spec 8.2).
+        json: bool,
+        /// `--all`: dormant sessions too.
+        all: bool,
+    },
+    /// `kill -t NAME [-H HOST] [-y]`.
+    Kill {
+        /// The session.
+        target: String,
+        /// `-H HOST`.
+        host: Option<String>,
+        /// `-y`: no confirmation.
+        yes: bool,
+    },
+    /// `kill-server [-H HOST] [-y]`.
+    KillServer {
+        /// `-H HOST`.
+        host: Option<String>,
+        /// `-y`.
+        yes: bool,
+    },
+    /// `rename -t NAME NEW`.
+    Rename {
+        /// The session.
+        target: String,
+        /// Its new name (spec 8.2's rule).
+        name: String,
+    },
+    /// `detach`.
+    Detach(DetachScope),
+    /// `resurrect -t NAME`.
+    Resurrect {
+        /// The dormant session.
+        target: String,
+    },
+    /// `resize-policy -t NAME POLICY [-H HOST]`.
+    ResizePolicy {
+        /// The session.
+        target: String,
+        /// The policy.
+        policy: SizePolicy,
+        /// `-H HOST`.
+        host: Option<String>,
+    },
+    /// `sessiond …`.
+    Sessiond(SessiondOp),
+    /// `tmux attach [-H HOST] [-t SESSION] [--window]`.
+    TmuxAttach {
+        /// `-H HOST`; `None`: the local tmux server.
+        host: Option<String>,
+        /// `-t SESSION` (a tmux session name).
+        session: Option<String>,
+        /// `--window`.
+        window: bool,
+    },
+    /// `tmux adopt -t SESSION` (the parser refuses it without `-t`; `None` never comes from it).
+    TmuxAdopt {
+        /// `-t SESSION`; `None`: the most recent tmux session.
+        session: Option<String>,
+    },
+    /// `events tail [--json] [-H HOST] [--type PATTERN]...`.
+    EventsTail {
+        /// `--json`: one 12.1 envelope per line.
+        json: bool,
+        /// `-H HOST`.
+        host: Option<String>,
+        /// `--type PATTERN` (repeatable; rule patterns of 13.1).
+        types: Vec<String>,
+    },
+    /// `notify test CHANNEL [-H HOST]`.
+    NotifyTest {
+        /// The channel's name.
+        channel: String,
+        /// `-H HOST`.
+        host: Option<String>,
+    },
+    /// `notify secret set|delete NAME [-H HOST]` (the value from standard
+    /// input, never the command line).
+    NotifySecret {
+        /// `set` (else `delete`).
+        set: bool,
+        /// The secret's name.
+        name: String,
+        /// `-H HOST`.
+        host: Option<String>,
+    },
+    /// `relay …`.
+    Relay(RelayOp),
+    /// `hook PLUGIN-ID [ARGS...]`: passed on unparsed (hooks fail open:
+    /// whatever the words, the hook command prints nothing of its own).
+    Hook(Vec<OsString>),
+    /// `hook-env`.
+    HookEnv,
+}
+
+/// Which subcommand of the session executable runs a [`SessionCommand`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionExec {
+    /// `client`: the in-terminal client (spec 9).
+    Client,
+    /// `ctl`: control commands.
+    Ctl,
+    /// `stdio`: the SSH bridge (spec 4.2 item 3).
+    Stdio,
+}
+
+impl SessionExec {
+    /// The subcommand word.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Client => "client",
+            Self::Ctl => "ctl",
+            Self::Stdio => "stdio",
+        }
+    }
+}
+
+/// Canonical command words and their aliases (spec 8.1).
+const COMMANDS: &[(&str, &[&str])] = &[
+    ("new", &["new-session"]),
+    ("attach", &["a", "at", "attach-session"]),
+    ("ls", &["list-sessions"]),
+    ("kill", &["kill-session"]),
+    ("kill-server", &[]),
+    ("rename", &["rename-session"]),
+    ("detach", &["detach-client"]),
+    ("resurrect", &[]),
+    ("resize-policy", &[]),
+    ("sessiond", &[]),
+    ("tmux", &[]),
+    ("events", &[]),
+    ("notify", &[]),
+    ("relay", &[]),
+    ("hook", &[]),
+    ("hook-env", &[]),
+];
+
+/// The canonical command for a first word (a canonical word or an alias),
+/// or `None` when `word` is not a session command.
+#[must_use]
+pub fn session_command_word(word: &str) -> Option<&'static str> {
+    COMMANDS
+        .iter()
+        .find(|(c, aliases)| *c == word || aliases.contains(&word))
+        .map(|(c, _)| *c)
+}
+
+/// Every word [`parse_session_command`] recognises first: the canonical
+/// commands and their aliases.
+pub fn session_command_words() -> impl Iterator<Item = &'static str> {
+    COMMANDS
+        .iter()
+        .flat_map(|(c, a)| std::iter::once(*c).chain(a.iter().copied()))
+}
+
+fn utf8(v: OsString, flag: &str) -> Result<String, ArgsError> {
+    v.into_string()
+        .map_err(|v| ArgsError(format!("{flag}: not UTF-8: {v:?}")))
+}
+
+fn check_host(h: &str) -> Result<(), ArgsError> {
+    match hermitty_config::remote::ssh_alias_error(h) {
+        Some(e) => Err(ArgsError(format!("-H {h:?}: {e}"))),
+        None => Ok(()),
+    }
+}
+
+/// A `-t` target or `-s` name: a session name or a prefix of one (spec
+/// 8.2), so `[A-Za-z0-9._-]` and the `tmux:` form.
+fn check_target(flag: &str, t: &str) -> Result<(), ArgsError> {
+    if is_session_name(t) {
+        Ok(())
+    } else {
+        Err(ArgsError(format!(
+            "{flag} {t:?}: a session name is 1 to 64 characters of letters, digits, `.`, `_` and `-`"
+        )))
+    }
+}
+
+/// A name a command sends as text (a channel or secret name): 1 to 64
+/// bytes without control characters.
+fn check_plain(what: &str, v: &str) -> Result<(), ArgsError> {
+    if v.is_empty()
+        || v.len() > hermitty_session_proto::text::NAME_MAX
+        || v.chars().any(char::is_control)
+    {
+        Err(ArgsError(format!(
+            "{what} {v:?}: 1 to 64 bytes without control characters"
+        )))
+    } else {
+        Ok(())
+    }
+}
+
+/// The words of one command after its first word.
+struct Words<'a> {
+    cmd: &'static str,
+    it: std::slice::Iter<'a, OsString>,
+}
+
+impl Words<'_> {
+    /// The next word as text (`None` at the end).
+    fn next(&mut self) -> Option<Result<String, ArgsError>> {
+        let w = self.it.next()?;
+        Some(
+            w.to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| ArgsError(format!("{}: unexpected argument {w:?}", self.cmd))),
+        )
+    }
+
+    /// The value of `flag`.
+    fn value(&mut self, flag: &str) -> Result<String, ArgsError> {
+        let w = self
+            .it
+            .next()
+            .ok_or_else(|| ArgsError(format!("{} {flag} needs a value", self.cmd)))?;
+        utf8(w.clone(), flag)
+    }
+
+    fn host(&mut self) -> Result<Option<String>, ArgsError> {
+        let h = self.value("-H")?;
+        check_host(&h)?;
+        Ok(Some(h))
+    }
+
+    fn target(&mut self, flag: &str) -> Result<String, ArgsError> {
+        let t = self.value(flag)?;
+        check_target(flag, &t)?;
+        Ok(t)
+    }
+
+    fn unknown(&self, w: &str) -> ArgsError {
+        ArgsError(format!("{}: unknown argument {w:?}", self.cmd))
+    }
+
+    /// The remaining words, unparsed.
+    fn rest(&mut self) -> Vec<OsString> {
+        self.it.by_ref().cloned().collect()
+    }
+}
+
+/// Parses a session command (spec 8.1) from the launcher's arguments
+/// (without the program name). `None` when the first argument is not one
+/// of the bare words of spec 8.1 (the arguments are then a window launch
+/// for [`parse_args`]).
+#[must_use]
+pub fn parse_session_command(args: &[OsString]) -> Option<Result<SessionCommand, ArgsError>> {
+    let cmd = session_command_word(args.first()?.to_str()?)?;
+    let mut w = Words {
+        cmd,
+        it: args[1..].iter(),
+    };
+    Some(parse_words(cmd, &mut w))
+}
+
+fn parse_words(cmd: &'static str, w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
+    match cmd {
+        "new" => parse_new(w),
+        "attach" => parse_attach(w),
+        "ls" => {
+            let (mut host, mut json, mut all) = (None, false, false);
+            while let Some(a) = w.next() {
+                match a?.as_str() {
+                    "-H" => host = w.host()?,
+                    "--json" => json = true,
+                    "--all" | "-a" => all = true,
+                    o => return Err(w.unknown(o)),
+                }
+            }
+            Ok(SessionCommand::Ls { host, json, all })
+        }
+        "kill" => {
+            let (mut target, mut host, mut yes) = (None, None, false);
+            while let Some(a) = w.next() {
+                match a?.as_str() {
+                    "-t" => target = Some(w.target("-t")?),
+                    "-H" => host = w.host()?,
+                    "-y" => yes = true,
+                    o => return Err(w.unknown(o)),
+                }
+            }
+            let target = target.ok_or_else(|| ArgsError("kill needs -t NAME".into()))?;
+            Ok(SessionCommand::Kill { target, host, yes })
+        }
+        "kill-server" => {
+            let (mut host, mut yes) = (None, false);
+            while let Some(a) = w.next() {
+                match a?.as_str() {
+                    "-H" => host = w.host()?,
+                    "-y" => yes = true,
+                    o => return Err(w.unknown(o)),
+                }
+            }
+            Ok(SessionCommand::KillServer { host, yes })
+        }
+        "rename" => {
+            let (mut target, mut name) = (None, None);
+            while let Some(a) = w.next() {
+                match a?.as_str() {
+                    "-t" => target = Some(w.target("-t")?),
+                    o if !o.starts_with('-') && name.is_none() => {
+                        if !is_session_name(o) || o.starts_with("tmux:") {
+                            return Err(ArgsError(format!(
+                                "rename: {o:?} is not a session name (1 to 64 characters of letters, digits, `.`, `_` and `-`)"
+                            )));
+                        }
+                        name = Some(o.to_owned());
+                    }
+                    o => return Err(w.unknown(o)),
+                }
+            }
+            match (target, name) {
+                (Some(target), Some(name)) => Ok(SessionCommand::Rename { target, name }),
+                _ => Err(ArgsError("rename needs -t NAME and the new name".into())),
+            }
+        }
+        "detach" => {
+            let mut scope = DetachScope::Current;
+            while let Some(a) = w.next() {
+                let next = match a?.as_str() {
+                    "-s" => DetachScope::Session(w.target("-s")?),
+                    "-a" => {
+                        return Err(ArgsError(
+                            "detach -a is not built: a control command cannot name the \
+                             client showing this pane; use the detach key in that client, \
+                             or detach -s NAME"
+                                .into(),
+                        ));
+                    }
+                    o => return Err(w.unknown(o)),
+                };
+                if scope != DetachScope::Current {
+                    return Err(ArgsError("detach: -s is given once".into()));
+                }
+                scope = next;
+            }
+            Ok(SessionCommand::Detach(scope))
+        }
+        "resurrect" => {
+            let mut target = None;
+            while let Some(a) = w.next() {
+                match a?.as_str() {
+                    "-t" => target = Some(w.target("-t")?),
+                    o => return Err(w.unknown(o)),
+                }
+            }
+            let target = target.ok_or_else(|| ArgsError("resurrect needs -t NAME".into()))?;
+            Ok(SessionCommand::Resurrect { target })
+        }
+        "resize-policy" => {
+            let (mut target, mut policy, mut host) = (None, None, None);
+            while let Some(a) = w.next() {
+                match a?.as_str() {
+                    "-t" => target = Some(w.target("-t")?),
+                    "-H" => host = w.host()?,
+                    o if !o.starts_with('-') && policy.is_none() => {
+                        policy = Some(SizePolicy::parse(o).ok_or_else(|| {
+                            ArgsError(format!(
+                                "resize-policy: {o:?} is not smallest, active, largest or fixed:COLSxROWS"
+                            ))
+                        })?);
+                    }
+                    o => return Err(w.unknown(o)),
+                }
+            }
+            match (target, policy) {
+                (Some(target), Some(policy)) => Ok(SessionCommand::ResizePolicy {
+                    target,
+                    policy,
+                    host,
+                }),
+                _ => Err(ArgsError("resize-policy needs -t NAME and a policy".into())),
+            }
+        }
+        "sessiond" => {
+            let (mut op, mut yes) = (None, false);
+            while let Some(a) = w.next() {
+                let next = match a?.as_str() {
+                    "--stdio" => SessiondOp::Stdio,
+                    "--status" => SessiondOp::Status,
+                    "--stop" => SessiondOp::Stop { yes: false },
+                    "--upgrade" => SessiondOp::Upgrade,
+                    "--verify-log" => SessiondOp::VerifyLog,
+                    "-y" => {
+                        yes = true;
+                        continue;
+                    }
+                    o => return Err(w.unknown(o)),
+                };
+                if op.replace(next).is_some() {
+                    return Err(ArgsError(
+                        "sessiond takes one of --stdio, --status, --stop, --upgrade, --verify-log"
+                            .into(),
+                    ));
+                }
+            }
+            match op {
+                Some(SessiondOp::Stop { .. }) => {
+                    Ok(SessionCommand::Sessiond(SessiondOp::Stop { yes }))
+                }
+                Some(_) if yes => Err(ArgsError("sessiond: -y goes with --stop only".into())),
+                Some(op) => Ok(SessionCommand::Sessiond(op)),
+                None => Err(ArgsError(
+                    "sessiond needs --stdio, --status, --stop, --upgrade or --verify-log".into(),
+                )),
+            }
+        }
+        "tmux" => parse_tmux(w),
+        "events" => {
+            match w.next().transpose()?.as_deref() {
+                Some("tail") => {}
+                _ => return Err(ArgsError("events: the subcommand is `tail`".into())),
+            }
+            let (mut json, mut host, mut types) = (false, None, Vec::new());
+            while let Some(a) = w.next() {
+                match a?.as_str() {
+                    "--json" => json = true,
+                    "-H" => host = w.host()?,
+                    "--type" => {
+                        let t = w.value("--type")?;
+                        if t.is_empty() || t.len() > 256 || t.chars().any(char::is_control) {
+                            return Err(ArgsError(format!(
+                                "--type {t:?}: 1 to 256 bytes without control characters"
+                            )));
+                        }
+                        if types.len() == 64 {
+                            return Err(ArgsError(
+                                "events tail: at most 64 --type patterns".into(),
+                            ));
+                        }
+                        types.push(t);
+                    }
+                    o => return Err(w.unknown(o)),
+                }
+            }
+            Ok(SessionCommand::EventsTail { json, host, types })
+        }
+        "notify" => parse_notify(w),
+        "relay" => parse_relay(w),
+        "hook" => Ok(SessionCommand::Hook(w.rest())),
+        "hook-env" => match w.next() {
+            None => Ok(SessionCommand::HookEnv),
+            Some(a) => Err(w.unknown(&a?)),
+        },
+        _ => Err(ArgsError(format!("unknown session command {cmd:?}"))),
+    }
+}
+
+fn parse_new(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
+    let mut n = NewSession::default();
+    while let Some(a) = w.next() {
+        match a?.as_str() {
+            "-s" => {
+                let name = w.value("-s")?;
+                if !is_session_name(&name) || name.starts_with("tmux:") {
+                    return Err(ArgsError(format!(
+                        "-s {name:?}: a session name is 1 to 64 characters of letters, digits, `.`, `_` and `-`"
+                    )));
+                }
+                n.name = Some(name);
+            }
+            "-d" => n.detached = true,
+            "-c" => {
+                let d = w.value("-c")?;
+                if d.is_empty()
+                    || d.len() > hermitty_session_proto::text::PATH_MAX
+                    || d.contains('\0')
+                {
+                    return Err(ArgsError(format!("-c {d:?}: not a usable directory")));
+                }
+                n.cwd = Some(d.into());
+            }
+            "--profile" => {
+                let p = w.value("--profile")?;
+                check_plain("--profile", &p)?;
+                n.profile = Some(p);
+            }
+            "-H" => n.host = w.host()?,
+            "--window" => n.window = true,
+            "-r" => n.read_only = true,
+            "--nested" => n.nested = true,
+            "--" => {
+                n.command = w.rest();
+                if n.command.is_empty() {
+                    return Err(ArgsError("new: `--` needs a program".into()));
+                }
+                let max = hermitty_session_proto::text::ARGV_MAX;
+                let arg_max = hermitty_session_proto::text::ARG_MAX;
+                if n.command.len() > max {
+                    return Err(ArgsError(format!("new: at most {max} program arguments")));
+                }
+                for a in &n.command {
+                    let Some(s) = a.to_str() else {
+                        return Err(ArgsError(format!("new: argument {a:?} is not UTF-8")));
+                    };
+                    if s.len() > arg_max || s.contains('\0') {
+                        return Err(ArgsError(format!(
+                            "new: an argument is at most {arg_max} bytes, without NUL"
+                        )));
+                    }
+                }
+            }
+            o => return Err(w.unknown(o)),
+        }
+    }
+    if n.detached && n.window {
+        return Err(ArgsError("new: -d and --window exclude each other".into()));
+    }
+    if n.detached && n.read_only {
+        return Err(ArgsError("new: -r needs an attach (not -d)".into()));
+    }
+    Ok(SessionCommand::New(n))
+}
+
+fn parse_attach(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
+    let mut a = AttachSession::default();
+    while let Some(word) = w.next() {
+        match word?.as_str() {
+            "-t" => a.target = Some(w.target("-t")?),
+            "-H" => a.host = w.host()?,
+            "-r" => a.read_only = true,
+            "-d" => a.detach_others = true,
+            "--independent" => a.independent = true,
+            "--window" => a.window = true,
+            "--nested" => a.nested = true,
+            o => return Err(w.unknown(o)),
+        }
+    }
+    Ok(SessionCommand::Attach(a))
+}
+
+fn parse_tmux(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
+    let sub = w.next().transpose()?;
+    let tmux_name = |w: &mut Words<'_>| -> Result<String, ArgsError> {
+        let s = w.value("-t")?;
+        match hermitty_config::remote::tmux_name_error(&s) {
+            Some(e) if s != "*" => Err(ArgsError(format!("-t {s:?}: {e}"))),
+            _ if s == "*" => Err(ArgsError("-t: `*` is not a tmux session name".into())),
+            _ => Ok(s),
+        }
+    };
+    match sub.as_deref() {
+        Some("attach" | "a" | "at" | "attach-session") => {
+            let (mut host, mut session, mut window) = (None, None, false);
+            while let Some(a) = w.next() {
+                match a?.as_str() {
+                    "-H" => host = w.host()?,
+                    "-t" => session = Some(tmux_name(w)?),
+                    "--window" => window = true,
+                    o => return Err(w.unknown(o)),
+                }
+            }
+            Ok(SessionCommand::TmuxAttach {
+                host,
+                session,
+                window,
+            })
+        }
+        Some("adopt") => {
+            let mut session = None;
+            while let Some(a) = w.next() {
+                match a?.as_str() {
+                    "-t" => session = Some(tmux_name(w)?),
+                    o => return Err(w.unknown(o)),
+                }
+            }
+            if session.is_none() {
+                // The daemon refuses it the same way.
+                return Err(ArgsError("name the tmux session to adopt (-t NAME)".into()));
+            }
+            Ok(SessionCommand::TmuxAdopt { session })
+        }
+        _ => Err(ArgsError(
+            "tmux: the subcommand is `attach` or `adopt`".into(),
+        )),
+    }
+}
+
+fn parse_notify(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
+    let sub = w.next().transpose()?;
+    let set = match sub.as_deref() {
+        Some("test") => None,
+        Some("secret") => match w.next().transpose()?.as_deref() {
+            Some("set") => Some(true),
+            Some("delete") => Some(false),
+            _ => return Err(ArgsError("notify secret: `set` or `delete`".into())),
+        },
+        _ => {
+            return Err(ArgsError(
+                "notify: the subcommand is `test` or `secret`".into(),
+            ));
+        }
+    };
+    let (mut name, mut host) = (None, None);
+    while let Some(a) = w.next() {
+        match a?.as_str() {
+            "-H" => host = w.host()?,
+            o if !o.starts_with('-') && name.is_none() => {
+                check_plain(if set.is_some() { "secret" } else { "channel" }, o)?;
+                name = Some(o.to_owned());
+            }
+            o => return Err(w.unknown(o)),
+        }
+    }
+    match (set, name) {
+        (None, Some(channel)) => Ok(SessionCommand::NotifyTest { channel, host }),
+        (Some(set), Some(name)) => Ok(SessionCommand::NotifySecret { set, name, host }),
+        (None, None) => Err(ArgsError("notify test needs a CHANNEL".into())),
+        (Some(_), None) => Err(ArgsError("notify secret needs a NAME".into())),
+    }
+}
+
+fn parse_relay(w: &mut Words<'_>) -> Result<SessionCommand, ArgsError> {
+    let sub = w.next().transpose()?;
+    let op =
+        match sub.as_deref() {
+            Some("enroll") => {
+                let mut url = None;
+                let mut token_file = None;
+                while let Some(a) = w.next() {
+                    let a = a?;
+                    match a.as_str() {
+                        "--token-file" => {
+                            let f = w.next().transpose()?.filter(|f| !f.is_empty()).ok_or_else(
+                                || ArgsError("relay enroll: --token-file needs a file".into()),
+                            )?;
+                            if token_file.replace(f).is_some() {
+                                return Err(ArgsError(
+                                    "relay enroll: --token-file given twice".into(),
+                                ));
+                            }
+                        }
+                        o if o.starts_with('-') => return Err(w.unknown(o)),
+                        _ if url.is_some() => {
+                            return Err(ArgsError("relay enroll takes one URL".into()));
+                        }
+                        _ => url = Some(a),
+                    }
+                }
+                let url = url
+                    .filter(|u| !u.is_empty())
+                    .ok_or_else(|| ArgsError("relay enroll needs a URL".into()))?;
+                if let Some(e) = hermitty_config::remote::relay_url_error(&url) {
+                    return Err(ArgsError(format!("relay enroll: {e}")));
+                }
+                RelayOp::Enroll { url, token_file }
+            }
+            Some("status") => RelayOp::Status,
+            Some(s @ ("watch" | "unwatch")) => {
+                let watch = s == "watch";
+                let mut host = None;
+                while let Some(a) = w.next() {
+                    match a?.as_str() {
+                        "-H" => host = w.host()?,
+                        o => return Err(w.unknown(o)),
+                    }
+                }
+                let host = host.ok_or_else(|| ArgsError(format!("relay {s} needs -H HOST")))?;
+                if watch {
+                    RelayOp::Watch { host }
+                } else {
+                    RelayOp::Unwatch { host }
+                }
+            }
+            _ => {
+                return Err(ArgsError(
+                    "relay: the subcommand is enroll, status, watch or unwatch".into(),
+                ));
+            }
+        };
+    if let Some(a) = w.next() {
+        return Err(w.unknown(&a?));
+    }
+    Ok(SessionCommand::Relay(op))
+}
+
+impl SessionCommand {
+    /// The canonical command word.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::New(_) => "new",
+            Self::Attach(_) => "attach",
+            Self::Ls { .. } => "ls",
+            Self::Kill { .. } => "kill",
+            Self::KillServer { .. } => "kill-server",
+            Self::Rename { .. } => "rename",
+            Self::Detach(_) => "detach",
+            Self::Resurrect { .. } => "resurrect",
+            Self::ResizePolicy { .. } => "resize-policy",
+            Self::Sessiond(_) => "sessiond",
+            Self::TmuxAttach { .. } | Self::TmuxAdopt { .. } => "tmux",
+            Self::EventsTail { .. } => "events",
+            Self::NotifyTest { .. } | Self::NotifySecret { .. } => "notify",
+            Self::Relay(_) => "relay",
+            Self::Hook(_) => "hook",
+            Self::HookEnv => "hook-env",
+        }
+    }
+
+    /// The SSH alias the command addresses, if any.
+    #[must_use]
+    pub fn host(&self) -> Option<&str> {
+        match self {
+            Self::New(n) => n.host.as_deref(),
+            Self::Attach(a) => a.host.as_deref(),
+            Self::Ls { host, .. }
+            | Self::Kill { host, .. }
+            | Self::KillServer { host, .. }
+            | Self::ResizePolicy { host, .. }
+            | Self::TmuxAttach { host, .. }
+            | Self::EventsTail { host, .. }
+            | Self::NotifyTest { host, .. }
+            | Self::NotifySecret { host, .. } => host.as_deref(),
+            Self::Relay(RelayOp::Watch { host } | RelayOp::Unwatch { host }) => Some(host),
+            _ => None,
+        }
+    }
+
+    /// The GUI window this command asks for (`--window`), which the
+    /// launcher hands to the GUI instead of running the session executable.
+    #[must_use]
+    pub fn window(&self) -> Option<SessionWindow> {
+        match self {
+            Self::New(n) if n.window => Some(SessionWindow {
+                host: n.host.clone(),
+                session: n.name.clone(),
+                new: true,
+                tmux: false,
+                read_only: n.read_only,
+                independent: false,
+            }),
+            Self::Attach(a) if a.window => Some(SessionWindow {
+                host: a.host.clone(),
+                session: a.target.clone(),
+                new: false,
+                tmux: false,
+                read_only: a.read_only,
+                independent: a.independent,
+            }),
+            Self::TmuxAttach {
+                host,
+                session,
+                window: true,
+            } => Some(SessionWindow {
+                host: host.clone(),
+                session: session.clone(),
+                new: false,
+                tmux: true,
+                read_only: false,
+                independent: false,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The session executable's subcommand that runs this command; `None`
+    /// for a `--window` command (the GUI runs it).
+    #[must_use]
+    pub fn exec(&self) -> Option<SessionExec> {
+        if self.window().is_some() {
+            return None;
+        }
+        Some(match self {
+            Self::Attach(_) | Self::TmuxAttach { .. } => SessionExec::Client,
+            Self::New(n) if !n.detached => SessionExec::Client,
+            Self::Sessiond(SessiondOp::Stdio) => SessionExec::Stdio,
+            _ => SessionExec::Ctl,
+        })
+    }
+
+    /// Whether this command draws the in-terminal client, so needs a
+    /// terminal on standard input and output (spec 8.3).
+    #[must_use]
+    pub fn needs_terminal(&self) -> bool {
+        self.exec() == Some(SessionExec::Client)
+    }
+
+    /// The `--nested` flag of `new` and `attach`.
+    #[must_use]
+    pub fn nested_allowed(&self) -> bool {
+        match self {
+            Self::New(n) => n.nested,
+            Self::Attach(a) => a.nested,
+            _ => false,
+        }
+    }
+}
+
+/// The session executable's argument vector for a command line `args`
+/// (the launcher's arguments, first word included) that parsed as `cmd`:
+/// `<subcommand> <canonical command word> <the remaining words unchanged>`;
+/// `stdio` takes no words. The session executable parses the words after
+/// the subcommand again with [`parse_session_command`].
+#[must_use]
+pub fn session_argv(cmd: &SessionCommand, args: &[OsString]) -> Option<Vec<OsString>> {
+    let exec = cmd.exec()?;
+    let mut v: Vec<OsString> = vec![exec.word().into()];
+    if exec != SessionExec::Stdio {
+        v.push(cmd.name().into());
+        v.extend(args.iter().skip(1).cloned());
+    }
+    Some(v)
+}
+
+/// Spec 8.3: the in-terminal client needs a terminal on standard input
+/// and output; without one, `attach` and `new` fail unless `-d` or
+/// `--window`. `Err` carries the message.
+pub fn terminal_check(
+    cmd: &SessionCommand,
+    stdin_tty: bool,
+    stdout_tty: bool,
+) -> Result<(), String> {
+    if cmd.needs_terminal() && !(stdin_tty && stdout_tty) {
+        let hint = match cmd {
+            SessionCommand::New(_) => "use -d to create it detached, or --window",
+            _ => "use --window to open it in a window",
+        };
+        return Err(format!(
+            "{} needs a terminal on standard input and output; {hint}",
+            cmd.name()
+        ));
+    }
+    Ok(())
+}
+
+/// What the nesting check of spec 8.3 decided.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Nesting {
+    /// Not inside a session pane, `--nested`, or nothing to check.
+    Ok,
+    /// Inside a pane of another session: go ahead after this warning.
+    Warn(String),
+    /// Inside a pane of the very session being attached (recursion).
+    Refuse(String),
+}
+
+/// The nesting check of spec 8.3 for an `attach` or `new` that attaches.
+///
+/// `inside` is this process's `<P>_SESSION` value (parsed with
+/// [`crate::env::SessionEnv::parse`]; `None` outside a session pane or for
+/// a value that does not parse). `daemon` is the endpoint path of the
+/// daemon the command talks to (`None` for a remote host: a remote daemon
+/// is never this pane's daemon); `target` is the session the command
+/// resolved to (`None` for `new`).
+#[must_use]
+pub fn nesting_check(
+    cmd: &SessionCommand,
+    inside: Option<&crate::env::SessionEnv>,
+    daemon: Option<&Path>,
+    target: Option<SessionId>,
+) -> Nesting {
+    let attaches = match cmd {
+        SessionCommand::Attach(a) => !a.window,
+        SessionCommand::New(n) => !n.detached && !n.window,
+        _ => false,
+    };
+    let Some(inside) = inside else {
+        return Nesting::Ok;
+    };
+    if !attaches || cmd.nested_allowed() {
+        return Nesting::Ok;
+    }
+    let same_daemon = daemon.is_some_and(|d| d == inside.socket);
+    if same_daemon && target.is_some_and(|t| t.0 == inside.session) {
+        return Nesting::Refuse(
+            "refusing to attach a session from inside one of its own panes (recursion); \
+             use --nested to do it anyway"
+                .into(),
+        );
+    }
+    Nesting::Warn(
+        "attaching from inside a session pane: the session is shown nested in this one".into(),
+    )
+}
+
+/// Why a `-t` target did not resolve (spec 8.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TargetError {
+    /// No session has that name or a name with that prefix (or, without a
+    /// target, there is no session).
+    NotFound(String),
+    /// Several sessions have that prefix: their names, sorted.
+    Ambiguous(Vec<String>),
+}
+
+impl fmt::Display for TargetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound(t) if t.is_empty() => f.write_str("no sessions"),
+            Self::NotFound(t) => write!(f, "no session named {t:?}"),
+            Self::Ambiguous(names) => {
+                write!(
+                    f,
+                    "ambiguous session prefix; candidates: {}",
+                    names.join(", ")
+                )
+            }
+        }
+    }
+}
+
+/// Resolves a target against a session list (spec 8.2): the exact name,
+/// else the unique name with that prefix, else an error listing the
+/// candidates. Without a target: the most recently used session (the
+/// latest `last_attached_ms`, else the latest created). Dormant sessions
+/// take part only when `dormant` is set (`resurrect`).
+pub fn resolve_target(
+    target: Option<&str>,
+    sessions: &[SessionInfo],
+    dormant: bool,
+) -> Result<SessionId, TargetError> {
+    let live = || sessions.iter().filter(|s| dormant || !s.dormant);
+    let Some(t) = target else {
+        return live()
+            .filter(|s| !s.dormant)
+            .max_by_key(|s| (s.last_attached_ms.unwrap_or(0), s.created_ms, s.id.0))
+            .map(|s| s.id)
+            .ok_or_else(|| TargetError::NotFound(String::new()));
+    };
+    if let Some(s) = live().find(|s| s.name == t) {
+        return Ok(s.id);
+    }
+    let mut matches: Vec<&SessionInfo> = live().filter(|s| s.name.starts_with(t)).collect();
+    match matches.len() {
+        0 => Err(TargetError::NotFound(t.to_owned())),
+        1 => Ok(matches[0].id),
+        _ => {
+            matches.sort_by(|a, b| a.name.cmp(&b.name));
+            Err(TargetError::Ambiguous(
+                matches
+                    .iter()
+                    .map(|s| hermitty_session_proto::text::sanitize(&s.name, 64))
+                    .collect(),
+            ))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -403,5 +1594,720 @@ mod tests {
         assert!(parse(&["-e"]).is_err());
         assert!(parse(&["--exit-after", "never"]).is_err());
         assert!(parse(&["--config"]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+
+    fn words(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    fn parse(args: &[&str]) -> Result<SessionCommand, ArgsError> {
+        parse_session_command(&words(args)).expect("a session command")
+    }
+
+    fn ok(args: &[&str]) -> SessionCommand {
+        parse(args).unwrap_or_else(|e| panic!("{args:?}: {e}"))
+    }
+
+    #[test]
+    fn every_alias_of_8_1_is_its_command() {
+        let table: &[(&str, &[&str])] = &[
+            ("new", &["new-session"]),
+            ("attach", &["a", "at", "attach-session"]),
+            ("ls", &["list-sessions"]),
+            ("kill", &["kill-session"]),
+            ("rename", &["rename-session"]),
+            ("detach", &["detach-client"]),
+        ];
+        for (canonical, aliases) in table {
+            assert_eq!(session_command_word(canonical), Some(*canonical));
+            for a in *aliases {
+                assert_eq!(session_command_word(a), Some(*canonical), "{a}");
+            }
+        }
+        for c in [
+            "kill-server",
+            "resurrect",
+            "resize-policy",
+            "sessiond",
+            "tmux",
+            "events",
+            "notify",
+            "relay",
+            "hook",
+            "hook-env",
+        ] {
+            assert_eq!(session_command_word(c), Some(c));
+        }
+        // 16 commands and 8 aliases.
+        assert_eq!(session_command_words().count(), 16 + 8);
+        for a in ["a", "at", "attach-session", "attach"] {
+            assert_eq!(ok(&[a, "-t", "w"]), ok(&["attach", "-t", "w"]));
+        }
+        assert_eq!(ok(&["new-session", "-d"]), ok(&["new", "-d"]));
+        assert_eq!(ok(&["list-sessions", "--json"]), ok(&["ls", "--json"]));
+        assert_eq!(ok(&["kill-session", "-t", "x"]), ok(&["kill", "-t", "x"]));
+        assert_eq!(
+            ok(&["rename-session", "-t", "x", "y"]),
+            ok(&["rename", "-t", "x", "y"])
+        );
+        assert_eq!(
+            ok(&["detach-client", "-s", "x"]),
+            ok(&["detach", "-s", "x"])
+        );
+        assert_eq!(ok(&["ls", "-a"]), ok(&["ls", "--all"]));
+    }
+
+    #[test]
+    fn window_launches_are_not_session_commands() {
+        for args in [
+            &[][..],
+            &["--tab"],
+            &["-e", "ls"],
+            &["+terminfo"],
+            &["--profile", "attach"],
+            &["Attach"],
+            &["lsx"],
+        ] {
+            assert!(parse_session_command(&words(args)).is_none(), "{args:?}");
+        }
+        // The window parser still refuses a bare word, so none was taken.
+        assert!(parse_args(words(&["ls"])).is_err());
+    }
+
+    #[test]
+    fn new_parses_every_option() {
+        let SessionCommand::New(n) = ok(&[
+            "new",
+            "-s",
+            "work",
+            "-c",
+            "/srv",
+            "--profile",
+            "fish",
+            "-H",
+            "prod1",
+            "-r",
+            "--nested",
+            "--",
+            "htop",
+            "-d",
+            "5",
+        ]) else {
+            panic!("new");
+        };
+        assert_eq!(n.name.as_deref(), Some("work"));
+        assert_eq!(n.cwd, Some(PathBuf::from("/srv")));
+        assert_eq!(n.profile.as_deref(), Some("fish"));
+        assert_eq!(n.host.as_deref(), Some("prod1"));
+        assert!(n.read_only && n.nested && !n.detached && !n.window);
+        // Everything after `--` is the program, flags included.
+        assert_eq!(n.command, words(&["htop", "-d", "5"]));
+        assert_eq!(ok(&["new"]), SessionCommand::New(NewSession::default()));
+        let SessionCommand::New(n) = ok(&["new", "-d", "-s", "a.b_c-1"]) else {
+            panic!("new -d")
+        };
+        assert!(n.detached);
+        let SessionCommand::New(n) = ok(&["new", "--window"]) else {
+            panic!("new --window")
+        };
+        assert!(n.window);
+        let long = "x".repeat(65);
+        for bad in [
+            &["new", "-s"][..],
+            &["new", "-s", ""],
+            &["new", "-s", "a b"],
+            &["new", "-s", "tmux:x"],
+            &["new", "-s", &long],
+            &["new", "-H", "-oProxyCommand=x"],
+            &["new", "-H", "a b"],
+            &["new", "-d", "--window"],
+            &["new", "-d", "-r"],
+            &["new", "--"],
+            &["new", "htop"],
+            &["new", "--bogus"],
+            &["new", "--profile", "a\nb"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn attach_parses_every_option() {
+        let SessionCommand::Attach(a) = ok(&[
+            "attach",
+            "-t",
+            "wo",
+            "-H",
+            "box",
+            "-r",
+            "-d",
+            "--independent",
+            "--window",
+            "--nested",
+        ]) else {
+            panic!("attach");
+        };
+        assert_eq!(
+            a,
+            AttachSession {
+                target: Some("wo".into()),
+                host: Some("box".into()),
+                read_only: true,
+                detach_others: true,
+                independent: true,
+                window: true,
+                nested: true,
+            }
+        );
+        assert_eq!(ok(&["a"]), SessionCommand::Attach(AttachSession::default()));
+        assert!(matches!(
+            ok(&["at", "-t", "tmux:main"]),
+            SessionCommand::Attach(_)
+        ));
+        for bad in [
+            &["attach", "-t"][..],
+            &["attach", "-t", "x;y"],
+            &["attach", "x"],
+            &["attach", "-H"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_other_commands_parse() {
+        assert_eq!(
+            ok(&["ls", "-H", "h", "--json", "--all"]),
+            SessionCommand::Ls {
+                host: Some("h".into()),
+                json: true,
+                all: true
+            }
+        );
+        assert_eq!(
+            ok(&["ls"]),
+            SessionCommand::Ls {
+                host: None,
+                json: false,
+                all: false
+            }
+        );
+        assert_eq!(
+            ok(&["kill", "-y", "-t", "w", "-H", "h"]),
+            SessionCommand::Kill {
+                target: "w".into(),
+                host: Some("h".into()),
+                yes: true
+            }
+        );
+        assert_eq!(
+            ok(&["kill-server", "-y"]),
+            SessionCommand::KillServer {
+                host: None,
+                yes: true
+            }
+        );
+        assert_eq!(
+            ok(&["rename", "-t", "w", "work2"]),
+            SessionCommand::Rename {
+                target: "w".into(),
+                name: "work2".into()
+            }
+        );
+        assert_eq!(
+            ok(&["rename", "work2", "-t", "w"]),
+            ok(&["rename", "-t", "w", "work2"])
+        );
+        assert_eq!(
+            ok(&["detach"]),
+            SessionCommand::Detach(DetachScope::Current)
+        );
+        assert_eq!(
+            ok(&["detach", "-s", "w"]),
+            SessionCommand::Detach(DetachScope::Session("w".into()))
+        );
+        let e = parse(&["detach", "-a"]).unwrap_err();
+        assert!(e.0.contains("not built"), "{e:?}");
+        assert_eq!(
+            ok(&["resurrect", "-t", "old"]),
+            SessionCommand::Resurrect {
+                target: "old".into()
+            }
+        );
+        assert_eq!(
+            ok(&["resize-policy", "-t", "w", "fixed:120x40", "-H", "h"]),
+            SessionCommand::ResizePolicy {
+                target: "w".into(),
+                policy: SizePolicy::Fixed {
+                    cols: 120,
+                    rows: 40
+                },
+                host: Some("h".into())
+            }
+        );
+        for (flag, op) in [
+            ("--stdio", SessiondOp::Stdio),
+            ("--status", SessiondOp::Status),
+            ("--stop", SessiondOp::Stop { yes: false }),
+            ("--upgrade", SessiondOp::Upgrade),
+            ("--verify-log", SessiondOp::VerifyLog),
+        ] {
+            assert_eq!(ok(&["sessiond", flag]), SessionCommand::Sessiond(op));
+        }
+        assert_eq!(
+            ok(&["sessiond", "-y", "--stop"]),
+            SessionCommand::Sessiond(SessiondOp::Stop { yes: true })
+        );
+        assert_eq!(
+            ok(&["tmux", "attach", "-H", "h", "-t", "my session", "--window"]),
+            SessionCommand::TmuxAttach {
+                host: Some("h".into()),
+                session: Some("my session".into()),
+                window: true
+            }
+        );
+        assert_eq!(
+            ok(&["tmux", "adopt", "-t", "main"]),
+            SessionCommand::TmuxAdopt {
+                session: Some("main".into())
+            }
+        );
+        let e = parse(&["tmux", "adopt"]).unwrap_err();
+        assert!(e.0.contains("-t NAME"), "{e:?}");
+        assert_eq!(
+            ok(&[
+                "events", "tail", "--json", "--type", "pane.*", "--type", "x", "-H", "h"
+            ]),
+            SessionCommand::EventsTail {
+                json: true,
+                host: Some("h".into()),
+                types: vec!["pane.*".into(), "x".into()]
+            }
+        );
+        assert_eq!(
+            ok(&["notify", "test", "phone", "-H", "h"]),
+            SessionCommand::NotifyTest {
+                channel: "phone".into(),
+                host: Some("h".into())
+            }
+        );
+        assert_eq!(
+            ok(&["notify", "secret", "set", "ntfy-token"]),
+            SessionCommand::NotifySecret {
+                set: true,
+                name: "ntfy-token".into(),
+                host: None
+            }
+        );
+        assert_eq!(
+            ok(&["notify", "secret", "delete", "t", "-H", "h"]),
+            SessionCommand::NotifySecret {
+                set: false,
+                name: "t".into(),
+                host: Some("h".into())
+            }
+        );
+        assert_eq!(
+            ok(&["relay", "enroll", "https://relay.example.org"]),
+            SessionCommand::Relay(RelayOp::Enroll {
+                url: "https://relay.example.org".into(),
+                token_file: None,
+            })
+        );
+        for words in [
+            &[
+                "relay",
+                "enroll",
+                "https://relay.example.org",
+                "--token-file",
+                "t.txt",
+            ][..],
+            &[
+                "relay",
+                "enroll",
+                "--token-file",
+                "t.txt",
+                "https://relay.example.org",
+            ][..],
+        ] {
+            assert_eq!(
+                ok(words),
+                SessionCommand::Relay(RelayOp::Enroll {
+                    url: "https://relay.example.org".into(),
+                    token_file: Some("t.txt".into()),
+                })
+            );
+        }
+        assert_eq!(
+            ok(&["relay", "status"]),
+            SessionCommand::Relay(RelayOp::Status)
+        );
+        assert_eq!(
+            ok(&["relay", "watch", "-H", "h"]),
+            SessionCommand::Relay(RelayOp::Watch { host: "h".into() })
+        );
+        assert_eq!(
+            ok(&["relay", "unwatch", "-H", "h"]),
+            SessionCommand::Relay(RelayOp::Unwatch { host: "h".into() })
+        );
+        // Hooks take anything, unparsed (they fail open).
+        assert_eq!(
+            ok(&["hook", "agents", "--weird", "-H"]),
+            SessionCommand::Hook(words(&["agents", "--weird", "-H"]))
+        );
+        assert_eq!(ok(&["hook"]), SessionCommand::Hook(Vec::new()));
+        assert_eq!(ok(&["hook-env"]), SessionCommand::HookEnv);
+    }
+
+    #[test]
+    fn usage_errors() {
+        for bad in [
+            &["ls", "-x"][..],
+            &["ls", "-H"],
+            &["kill"],
+            &["kill", "-t", "w", "extra"],
+            &["kill-server", "now"],
+            &["rename", "-t", "w"],
+            &["rename", "-t", "w", "bad name"],
+            &["rename", "-t", "w", "tmux:x"],
+            &["rename", "-t", "w", "a", "b"],
+            &["detach", "-s", "a", "-a"],
+            &["detach", "-a"],
+            &["detach", "-s", "a", "-s", "b"],
+            &["tmux", "adopt"],
+            &["resurrect"],
+            &["resize-policy", "-t", "w"],
+            &["resize-policy", "-t", "w", "huge"],
+            &["resize-policy", "-t", "w", "fixed:0x10"],
+            &["sessiond"],
+            &["sessiond", "--status", "--stop"],
+            &["sessiond", "--status", "-y"],
+            &["sessiond", "--daemon"],
+            &["tmux"],
+            &["tmux", "kill"],
+            &["tmux", "attach", "-t", "*"],
+            &["tmux", "adopt", "-t", "a\u{7}"],
+            &["events"],
+            &["events", "head"],
+            &["events", "tail", "--type", ""],
+            &["notify"],
+            &["notify", "test"],
+            &["notify", "secret", "set"],
+            &["notify", "secret", "show", "x"],
+            &["notify", "test", "a", "b"],
+            &["relay"],
+            &["relay", "enroll"],
+            &["relay", "enroll", "ftp://x"],
+            &["relay", "enroll", "https://r.example", "--token-file"],
+            &["relay", "enroll", "https://r.example", "--token-file", ""],
+            &["relay", "enroll", "--token-file", "t"],
+            &["relay", "enroll", "https://r.example", "https://s.example"],
+            &[
+                "relay",
+                "enroll",
+                "https://r.example",
+                "--token-file",
+                "a",
+                "--token-file",
+                "b",
+            ],
+            &["relay", "enroll", "https://r.example", "--token"],
+            &["relay", "watch"],
+            &["relay", "status", "now"],
+            &["hook-env", "x"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+        let mut a = vec!["events".to_owned(), "tail".into()];
+        for i in 0..65 {
+            a.extend(["--type".into(), format!("t{i}")]);
+        }
+        let a: Vec<&str> = a.iter().map(String::as_str).collect();
+        assert!(parse(&a).is_err(), "65 patterns");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_words_are_usage_errors() {
+        use std::os::unix::ffi::OsStringExt as _;
+        let bad = OsString::from_vec(b"w\xff".to_vec());
+        let args = vec![OsString::from("attach"), "-t".into(), bad.clone()];
+        assert!(parse_session_command(&args).unwrap().is_err());
+        let args = vec![OsString::from("ls"), bad];
+        assert!(parse_session_command(&args).unwrap().is_err());
+    }
+
+    #[test]
+    fn argv_for_the_session_executable() {
+        let argv = |a: &[&str]| {
+            let w = words(a);
+            session_argv(&parse_session_command(&w).unwrap().unwrap(), &w).map(|v| {
+                v.into_iter()
+                    .map(|s| s.into_string().unwrap())
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            argv(&["at", "-t", "w"]).unwrap(),
+            ["client", "attach", "-t", "w"]
+        );
+        assert_eq!(
+            argv(&["new-session", "-s", "x", "--", "vim"]).unwrap(),
+            ["client", "new", "-s", "x", "--", "vim"]
+        );
+        assert_eq!(argv(&["new", "-d"]).unwrap(), ["ctl", "new", "-d"]);
+        assert_eq!(argv(&["list-sessions"]).unwrap(), ["ctl", "ls"]);
+        assert_eq!(argv(&["sessiond", "--stdio"]).unwrap(), ["stdio"]);
+        assert_eq!(
+            argv(&["sessiond", "--status"]).unwrap(),
+            ["ctl", "sessiond", "--status"]
+        );
+        assert_eq!(
+            argv(&["tmux", "attach", "-t", "s"]).unwrap(),
+            ["client", "tmux", "attach", "-t", "s"]
+        );
+        assert_eq!(
+            argv(&["tmux", "adopt", "-t", "m"]).unwrap(),
+            ["ctl", "tmux", "adopt", "-t", "m"]
+        );
+        assert_eq!(
+            argv(&["hook", "agents", "pre"]).unwrap(),
+            ["ctl", "hook", "agents", "pre"]
+        );
+        // --window commands go to the GUI, not the session executable.
+        assert_eq!(argv(&["attach", "--window"]), None);
+        assert_eq!(argv(&["new", "--window"]), None);
+        assert_eq!(argv(&["tmux", "attach", "--window"]), None);
+        // The session executable re-parses its words to the same command.
+        for a in [
+            &["a", "-t", "w", "-r"][..],
+            &["new", "-d", "-s", "x", "--", "sh", "-c", "true"],
+            &["kill-session", "-t", "w", "-y"],
+            &["sessiond", "--verify-log"],
+        ] {
+            let w = words(a);
+            let cmd = parse_session_command(&w).unwrap().unwrap();
+            let v = session_argv(&cmd, &w).unwrap();
+            assert_eq!(
+                parse_session_command(&v[1..]).unwrap().unwrap(),
+                cmd,
+                "{a:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_and_gui_options_round_trip() {
+        let w = ok(&[
+            "attach",
+            "-t",
+            "w",
+            "-H",
+            "h",
+            "-r",
+            "--independent",
+            "--window",
+        ])
+        .window()
+        .unwrap();
+        assert_eq!(
+            w,
+            SessionWindow {
+                host: Some("h".into()),
+                session: Some("w".into()),
+                new: false,
+                tmux: false,
+                read_only: true,
+                independent: true,
+            }
+        );
+        let n = ok(&["new", "-s", "x", "--window"]).window().unwrap();
+        assert!(n.new && n.session.as_deref() == Some("x"));
+        let t = ok(&["tmux", "attach", "-t", "s", "--window"])
+            .window()
+            .unwrap();
+        assert!(t.tmux && !t.new);
+        assert_eq!(ok(&["attach"]).window(), None);
+        for win in [w, n, t, SessionWindow::default()] {
+            let Ok(Invocation::Run(o)) = parse_args(win.gui_args()) else {
+                panic!("{win:?}");
+            };
+            assert_eq!(o.session, Some(win.clone()));
+            assert!(!o.bypasses_instance(), "a session window uses the instance");
+        }
+        // Modifiers imply --session; bad values are refused.
+        let Ok(Invocation::Run(o)) = parse_args(words(&["--session-read-only"])) else {
+            panic!("modifier");
+        };
+        assert!(o.session.unwrap().read_only);
+        for bad in [
+            &["--session-host", "-x"][..],
+            &["--session-name", "a b"],
+            &["--session-name"],
+            &["--session", "--session-tmux", "--session-new"],
+        ] {
+            assert!(parse_args(words(bad)).is_err(), "{bad:?}");
+        }
+        let Ok(Invocation::Run(o)) = parse_args(Vec::<OsString>::new()) else {
+            panic!("plain");
+        };
+        assert_eq!(o.session, None);
+    }
+
+    #[test]
+    fn terminal_check_of_8_3() {
+        let attach = ok(&["attach"]);
+        assert!(terminal_check(&attach, true, true).is_ok());
+        assert!(terminal_check(&attach, false, true).is_err());
+        assert!(terminal_check(&attach, true, false).is_err());
+        let new = ok(&["new"]);
+        assert!(
+            terminal_check(&new, false, false)
+                .unwrap_err()
+                .contains("-d")
+        );
+        // -d and --window need no terminal; neither do control commands.
+        for a in [
+            &["new", "-d"][..],
+            &["new", "--window"],
+            &["attach", "--window"],
+            &["ls"],
+            &["kill", "-t", "x"],
+            &["sessiond", "--stdio"],
+        ] {
+            assert!(terminal_check(&ok(a), false, false).is_ok(), "{a:?}");
+        }
+        assert!(terminal_check(&ok(&["tmux", "attach"]), false, false).is_err());
+    }
+
+    #[test]
+    fn nesting_check_of_8_3() {
+        let env = crate::env::SessionEnv {
+            socket: PathBuf::from("/run/user/1000/x/sessiond.sock"),
+            session: 7,
+            epoch: 99,
+        };
+        let here = Path::new("/run/user/1000/x/sessiond.sock");
+        let other = Path::new("/run/user/1000/y/sessiond.sock");
+        let attach = ok(&["attach", "-t", "w"]);
+        // Outside a pane: nothing to say.
+        assert_eq!(
+            nesting_check(&attach, None, Some(here), Some(SessionId(7))),
+            Nesting::Ok
+        );
+        // The same session of the same daemon: refused.
+        assert!(matches!(
+            nesting_check(&attach, Some(&env), Some(here), Some(SessionId(7))),
+            Nesting::Refuse(_)
+        ));
+        // Another session, another daemon, or a remote host: a warning.
+        for (d, t) in [
+            (Some(here), Some(SessionId(8))),
+            (Some(other), Some(SessionId(7))),
+            (None, Some(SessionId(7))),
+            (Some(here), None),
+        ] {
+            assert!(
+                matches!(nesting_check(&attach, Some(&env), d, t), Nesting::Warn(_)),
+                "{d:?} {t:?}"
+            );
+        }
+        // --nested overrides; new warns; -d and --window never nest.
+        let nested = ok(&["attach", "-t", "w", "--nested"]);
+        assert_eq!(
+            nesting_check(&nested, Some(&env), Some(here), Some(SessionId(7))),
+            Nesting::Ok
+        );
+        assert!(matches!(
+            nesting_check(&ok(&["new"]), Some(&env), Some(here), None),
+            Nesting::Warn(_)
+        ));
+        for a in [&["new", "-d"][..], &["attach", "--window"], &["ls"]] {
+            assert_eq!(
+                nesting_check(&ok(a), Some(&env), Some(here), Some(SessionId(7))),
+                Nesting::Ok,
+                "{a:?}"
+            );
+        }
+    }
+
+    fn info(
+        id: u64,
+        name: &str,
+        created: u64,
+        attached: Option<u64>,
+        dormant: bool,
+    ) -> SessionInfo {
+        SessionInfo {
+            id: SessionId(id),
+            name: name.into(),
+            tabs: 1,
+            panes: 1,
+            cols: 80,
+            rows: 24,
+            policy: SizePolicy::Smallest,
+            clients: 0,
+            created_ms: created,
+            last_attached_ms: attached,
+            dormant,
+            tmux: false,
+        }
+    }
+
+    #[test]
+    fn targets_resolve_as_8_2_says() {
+        let list = [
+            info(1, "work", 10, Some(50), false),
+            info(2, "web", 20, Some(40), false),
+            info(3, "worker", 30, None, false),
+            info(4, "old", 5, Some(99), true),
+        ];
+        // The exact name first, even when it is a prefix of another.
+        assert_eq!(resolve_target(Some("work"), &list, false), Ok(SessionId(1)));
+        assert_eq!(resolve_target(Some("we"), &list, false), Ok(SessionId(2)));
+        assert_eq!(
+            resolve_target(Some("wo"), &list, false),
+            Err(TargetError::Ambiguous(vec!["work".into(), "worker".into()]))
+        );
+        assert_eq!(
+            resolve_target(Some("nope"), &list, false),
+            Err(TargetError::NotFound("nope".into()))
+        );
+        // Dormant sessions only for resurrect.
+        assert!(resolve_target(Some("old"), &list, false).is_err());
+        assert_eq!(resolve_target(Some("old"), &list, true), Ok(SessionId(4)));
+        // Most recently used: the latest attach, never a dormant one.
+        assert_eq!(resolve_target(None, &list, false), Ok(SessionId(1)));
+        let fresh = [info(5, "a", 1, None, false), info(6, "b", 2, None, false)];
+        assert_eq!(resolve_target(None, &fresh, false), Ok(SessionId(6)));
+        assert_eq!(
+            resolve_target(None, &[], false),
+            Err(TargetError::NotFound(String::new()))
+        );
+        // A hostile name is sanitised in the candidates.
+        let hostile = [
+            info(1, "x\u{1b}[2J", 1, None, false),
+            info(2, "x2", 1, None, false),
+        ];
+        let Err(TargetError::Ambiguous(c)) = resolve_target(Some("x"), &hostile, false) else {
+            panic!("ambiguous");
+        };
+        assert!(c.iter().all(|n| !n.contains('\u{1b}')), "{c:?}");
+    }
+
+    #[test]
+    fn usage_lists_every_session_command() {
+        let u = usage();
+        for w in session_command_words() {
+            assert!(u.contains(w), "{w}");
+        }
+        for o in ["--nested", "--json", "--session-host", "--verify-log"] {
+            assert!(u.contains(o), "{o}");
+        }
     }
 }

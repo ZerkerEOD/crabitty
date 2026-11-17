@@ -14,6 +14,10 @@
 //! - Bundled plugins: `<exe dir>/plugins`, else (Unix)
 //!   `<exe dir>/../lib/<dir>/plugins`, the first that exists.
 //!
+//! - Runtime (Unix only; remote-sessions spec 18.1): `$XDG_RUNTIME_DIR/<dir>`
+//!   when the variable is absolute, else `None` (the session daemon then
+//!   falls back to `<state>/run-<hash>/`, spec 4.1). `None` on Windows.
+//!
 //! Relative environment values are ignored, as the XDG specification
 //! requires. No file system access except the bundled-directory probe.
 
@@ -35,6 +39,9 @@ pub struct AppDirs {
     pub config: PathBuf,
     /// Bundled plugins in the install prefix, if the directory exists.
     pub bundled: Option<PathBuf>,
+    /// Per-login runtime directory (Unix `$XDG_RUNTIME_DIR/<dir>`), where
+    /// the session daemon's socket lives (remote-sessions spec 18.1).
+    pub runtime: Option<PathBuf>,
 }
 
 impl AppDirs {
@@ -89,12 +96,18 @@ impl AppDirs {
             }
             candidates.into_iter().find(|c| c.is_dir())
         });
+        let runtime = if windows {
+            None
+        } else {
+            abs("XDG_RUNTIME_DIR").map(|p| p.join(dir))
+        };
         Some(Self {
             data,
             state,
             cache,
             config,
             bundled,
+            runtime,
         })
     }
 }
@@ -134,7 +147,38 @@ mod tests {
         assert_eq!(d.state, Path::new("/h/.local/state").join(dir));
         assert_eq!(d.config, Path::new("/h/.config").join(dir));
         assert_eq!(d.bundled, None);
+        assert_eq!(d.runtime, None);
         assert_eq!(AppDirs::resolve(false, &env(&[]), None), None);
+    }
+
+    #[test]
+    fn runtime_directory_needs_an_absolute_xdg_runtime_dir() {
+        let dir = hermitty_brand::DIR_NAME;
+        let d = AppDirs::resolve(
+            false,
+            &env(&[("HOME", "/h"), ("XDG_RUNTIME_DIR", "/run/user/1000")]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(d.runtime, Some(Path::new("/run/user/1000").join(dir)));
+        let d = AppDirs::resolve(
+            false,
+            &env(&[("HOME", "/h"), ("XDG_RUNTIME_DIR", "run")]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(d.runtime, None);
+        let d = AppDirs::resolve(
+            true,
+            &env(&[
+                ("APPDATA", r"C:\R"),
+                ("LOCALAPPDATA", r"C:\L"),
+                ("XDG_RUNTIME_DIR", "/run/user/1000"),
+            ]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(d.runtime, None);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 // Package plugin is the entry point of a Go component plugin
-// (docs/plugins; the WIT world `plugin`). Register the handlers you need
+// (docs/plugins; the WIT world `plugin-ext`, which is `plugin` plus the API
+// 1.1 interfaces of remote sessions). Register the handlers you need
 // in an init function; every export has a default:
 //
 //	package main
@@ -33,16 +34,28 @@
 package plugin
 
 import (
+	"errors"
+
 	witTypes "go.bytecodealliance.org/pkg/wit/types"
 
+	"github.com/ZerkerEOD/hermitty/sdk/go/host/bus"
+	"github.com/ZerkerEOD/hermitty/sdk/go/host/channels"
 	"github.com/ZerkerEOD/hermitty/sdk/go/host/events"
+	"github.com/ZerkerEOD/hermitty/sdk/go/host/hooks"
+	"github.com/ZerkerEOD/hermitty/sdk/go/host/notify"
+	"github.com/ZerkerEOD/hermitty/sdk/go/host/terminal2"
 	"github.com/ZerkerEOD/hermitty/sdk/go/host/types"
 	"github.com/ZerkerEOD/hermitty/sdk/go/host/ui"
 	"github.com/ZerkerEOD/hermitty/sdk/go/internal/conv"
 	"github.com/ZerkerEOD/hermitty/sdk/go/internal/registry"
 
+	wcg "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_channels_guest"
 	we "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_events"
+	weg "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_events2_guest"
 	wg "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_guest"
+	whg "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_hooks_guest"
+	wn "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_notify_channel"
+	wtg "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_terminal2_guest"
 	wu "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_ui"
 
 	// The generated export glue: linking this package makes the
@@ -118,6 +131,25 @@ type Handlers struct {
 	// at most 2048 bytes). A returned error is shown as a banner. Default:
 	// the link is refused, so a plugin declaring `onUri:` must set it.
 	OnURI func(uri string) error
+
+	// API 1.1 (remote sessions). Defaults: nothing happens, hooks get no
+	// decision, channel kinds are refused.
+
+	// OnBusEvents receives bus events of bus.Subscribe, oldest first;
+	// dropped counts events lost since the previous batch.
+	OnBusEvents func(batch []bus.Event, dropped uint64)
+	// OnHook answers a hook call (session daemon; [[hook]]).
+	OnHook func(hooks.Call) hooks.Answer
+	// OnChannel receives channel events.
+	OnChannel func(channels.Event)
+	// ValidateChannel checks a notification channel's options for one of
+	// the manifest's [[channel_kind]]s.
+	ValidateChannel func(kind, optionsJSON string) error
+	// Deliver delivers one event to one configured channel; return a
+	// *notify.Error to say whether to retry.
+	Deliver func(notify.Delivery) (notify.Delivered, error)
+	// OnTerminalEvents receives events of terminal2.Subscribe.
+	OnTerminalEvents func([]terminal2.Event)
 }
 
 var unit = witTypes.Unit{}
@@ -194,5 +226,62 @@ func Register(h Handlers) {
 			}
 			return witTypes.Some(s)
 		},
+	}
+	registerExt(registry.Current, h)
+}
+
+// registerExt installs the API 1.1 handlers.
+func registerExt(r *registry.Exports, h Handlers) {
+	if h.OnBusEvents != nil {
+		r.OnBusEvents = func(batch []weg.BusEvent, dropped uint64) {
+			out := make([]bus.Event, len(batch))
+			for i, e := range batch {
+				out[i] = bus.FromWIT(e)
+			}
+			h.OnBusEvents(out, dropped)
+		}
+	}
+	if h.OnHook != nil {
+		r.OnHook = func(c whg.HookCall) whg.HookReply { return h.OnHook(hooks.FromWIT(c)).ToWIT() }
+	}
+	if h.OnChannel != nil {
+		r.OnChannel = func(e wcg.ChannelEvent) {
+			if ev := channels.FromWIT(e); ev != nil {
+				h.OnChannel(ev)
+			}
+		}
+	}
+	if h.ValidateChannel != nil {
+		r.ValidateChannel = func(kind, options string) witTypes.Result[witTypes.Unit, string] {
+			return result(h.ValidateChannel(kind, options))
+		}
+	}
+	if h.Deliver != nil {
+		r.Deliver = func(d wn.Delivery) witTypes.Result[wn.Delivered, wn.DeliveryError] {
+			got, err := h.Deliver(notify.Delivery{
+				EventID: d.EventId, Channel: d.Channel, Kind: d.Kind, OptionsJSON: d.OptionsJson,
+				Secret: conv.Ptr(d.Secret), Text: d.Text, EnvelopeJSON: d.EnvelopeJson, Attempt: d.Attempt,
+			})
+			if err != nil {
+				e := wn.DeliveryError{Message: err.Error()}
+				var ne *notify.Error
+				if errors.As(err, &ne) {
+					e.Retryable = ne.Retryable
+				}
+				return witTypes.Err[wn.Delivered, wn.DeliveryError](e)
+			}
+			return witTypes.Ok[wn.Delivered, wn.DeliveryError](wn.Delivered{Receipt: conv.Opt(got.Receipt)})
+		}
+	}
+	if h.OnTerminalEvents != nil {
+		r.OnTerminalEvents = func(batch []wtg.TerminalEvent) {
+			out := make([]terminal2.Event, 0, len(batch))
+			for _, e := range batch {
+				if ev := terminal2.FromWIT(e); ev != nil {
+					out = append(out, ev)
+				}
+			}
+			h.OnTerminalEvents(out)
+		}
 	}
 }

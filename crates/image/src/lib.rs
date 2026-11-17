@@ -289,6 +289,8 @@ struct Task {
     done: Completion,
 }
 
+static GLOBAL: OnceLock<Decoder> = OnceLock::new();
+
 /// A pool of decoder threads with one budget.
 pub struct Decoder {
     options: DecoderOptions,
@@ -318,11 +320,21 @@ impl Decoder {
         }
     }
 
-    /// The process-wide decoder (default options), shared by every pane of
-    /// every window.
+    /// The process-wide decoder, shared by every pane of every window:
+    /// default options unless [`Decoder::configure_global`] ran first.
     pub fn global() -> &'static Self {
-        static GLOBAL: OnceLock<Decoder> = OnceLock::new();
         GLOBAL.get_or_init(|| Self::new(DecoderOptions::default()))
+    }
+
+    /// Sets the options of [`Decoder::global`] (the session daemon's
+    /// `sessiond.limits.image_budget`, remote-sessions spec 4.5). Effective
+    /// only before the global decoder is first used: returns whether these
+    /// options are the ones in force.
+    pub fn configure_global(options: DecoderOptions) -> bool {
+        let wanted = Self::new(options);
+        let want = (wanted.options, wanted.budget.max());
+        let g = GLOBAL.get_or_init(|| wanted);
+        (g.options, g.budget.max()) == want
     }
 
     /// The budget decoded images are charged to.

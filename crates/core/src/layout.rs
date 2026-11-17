@@ -40,6 +40,24 @@ fn next_id() -> u64 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Highest id [`reserve_ids_above`] reserves past: ids at or above it (from
+/// a file this process's counter never wrote) are not chased, so the
+/// counter keeps room and can never wrap.
+pub const RESERVE_IDS_MAX: u64 = 1 << 62;
+
+/// Makes every id handed out from now on, of every kind, greater than `n`
+/// (a session daemon reserves the ids of its dormant sessions, whose files
+/// a reused id would overwrite; remote-sessions spec 5.10). One atomic
+/// `fetch_max`; the counter never moves backwards. Returns `false`, and
+/// changes nothing, when `n` is at or above [`RESERVE_IDS_MAX`].
+pub fn reserve_ids_above(n: u64) -> bool {
+    if n >= RESERVE_IDS_MAX {
+        return false;
+    }
+    NEXT_ID.fetch_max(n + 1, Ordering::Relaxed);
+    true
+}
+
 impl PaneId {
     /// A new process-unique pane id.
     pub fn next() -> Self {
@@ -515,9 +533,33 @@ impl SplitTree {
         }
     }
 
+    /// A tree from its parts (a received layout document, remote-sessions
+    /// 5.1): refused unless [`SplitTree::check`] passes. `history` is most
+    /// recent first.
+    pub fn from_parts(
+        root: Node,
+        focused: PaneId,
+        zoomed: Option<PaneId>,
+        history: Vec<PaneId>,
+    ) -> Result<Self, String> {
+        let t = Self {
+            root,
+            focused,
+            zoomed,
+            history,
+        };
+        t.check()?;
+        Ok(t)
+    }
+
     /// The root node.
     pub fn root(&self) -> &Node {
         &self.root
+    }
+
+    /// The focus history, most recent first.
+    pub fn history(&self) -> &[PaneId] {
+        &self.history
     }
 
     /// The focused pane.
@@ -552,6 +594,18 @@ impl SplitTree {
         matches!(self.root, Node::Leaf(_))
     }
 
+    /// Levels of the tree (a lone leaf is 1), as the session layout
+    /// document's validation counts them (remote-sessions 6.4).
+    pub fn depth(&self) -> usize {
+        fn depth_of(n: &Node) -> usize {
+            match n {
+                Node::Leaf(_) => 1,
+                Node::Split { first, second, .. } => 1 + depth_of(first).max(depth_of(second)),
+            }
+        }
+        depth_of(&self.root)
+    }
+
     /// The split axis of the inner node at `path`, if it is one.
     pub fn axis_at(&self, path: &SplitPath) -> Option<Axis> {
         match node_at(&self.root, &path.0)? {
@@ -581,6 +635,12 @@ impl SplitTree {
         }
         if self.history.iter().any(|p| !panes.contains(p)) {
             return Err(format!("stale history {:?}", self.history));
+        }
+        let mut history = self.history.clone();
+        history.sort();
+        history.dedup();
+        if history.len() != self.history.len() {
+            return Err(format!("duplicate history entry in {:?}", self.history));
         }
         if !ratios_ok(&self.root) {
             return Err("ratio outside (0, 1)".into());
@@ -910,6 +970,21 @@ impl SplitTree {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reserving_ids_moves_the_counter_forward_only() {
+        let before = super::PaneId::next().0;
+        assert!(super::reserve_ids_above(before + 1000));
+        let after = super::TabId::next().0;
+        assert!(after > before + 1000);
+        // Never backwards.
+        assert!(super::reserve_ids_above(5));
+        assert!(super::WindowId::next().0 > after);
+        // Far ids are not chased.
+        assert!(!super::reserve_ids_above(super::RESERVE_IDS_MAX));
+        assert!(!super::reserve_ids_above(u64::MAX));
+        assert!(super::PaneId::next().0 < super::RESERVE_IDS_MAX);
+    }
+
     use super::*;
 
     const PARAMS: LayoutParams = LayoutParams {
@@ -933,6 +1008,55 @@ mod tests {
         t.toggle_zoom();
         assert_eq!(t.zoomed(), None, "a lone pane does not zoom");
         assert_eq!(t.clone().remove(PaneId(1)), Err(LayoutError::LastPane));
+    }
+
+    #[test]
+    fn from_parts_checks_every_invariant() {
+        let (a, b, c, _) = ids();
+        let root = Node::Split {
+            axis: Axis::Horizontal,
+            ratio: 0.5,
+            first: Box::new(Node::Leaf(a)),
+            second: Box::new(Node::Leaf(b)),
+        };
+        let t = SplitTree::from_parts(root.clone(), b, Some(b), vec![b, a]).unwrap();
+        assert_eq!(
+            (t.focused(), t.zoomed(), t.history()),
+            (b, Some(b), &[b, a][..])
+        );
+        assert_eq!(t.depth(), 2);
+        assert_eq!(SplitTree::single(a).depth(), 1);
+        let bad = [
+            (root.clone(), c, None, vec![]),
+            (root.clone(), a, Some(c), vec![]),
+            (root.clone(), a, None, vec![c]),
+            (root.clone(), a, None, vec![a, b, a]),
+            (
+                Node::Split {
+                    axis: Axis::Vertical,
+                    ratio: 1.0,
+                    first: Box::new(Node::Leaf(a)),
+                    second: Box::new(Node::Leaf(b)),
+                },
+                a,
+                None,
+                vec![],
+            ),
+            (
+                Node::Split {
+                    axis: Axis::Vertical,
+                    ratio: 0.5,
+                    first: Box::new(Node::Leaf(a)),
+                    second: Box::new(Node::Leaf(a)),
+                },
+                a,
+                None,
+                vec![],
+            ),
+        ];
+        for (root, focused, zoomed, history) in bad {
+            assert!(SplitTree::from_parts(root, focused, zoomed, history).is_err());
+        }
     }
 
     /// Parking and restoring swap a leaf: geometry, focus history, focus

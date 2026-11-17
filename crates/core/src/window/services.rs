@@ -16,12 +16,13 @@ use hermitty_vt_core::grid::RowId;
 use hermitty_vt_core::input::Modifiers;
 
 use super::actions::local_host_name;
-use super::{BannerKind, DiscoveryPlan, PaneState, Pending, Tab, TerminalWindow};
+use super::{BannerKind, DiscoveryPlan, PaneState, Pending, TerminalWindow};
 use crate::action::{ActionError, Entry};
 use crate::layout::{PaneId, TabId};
 use crate::links::{self, OpenDecision};
 use crate::notify::{Decision, NotificationId, NotifyPolicy, Trigger, Visibility};
 use crate::{ConfirmRequest, Host, PromptId, Waker};
+use hermitty_session_proto::intent::Intent;
 
 /// How long a fallback request waits before the rate window may admit
 /// the rest of its clusters (the text crate allows 64 per second).
@@ -41,11 +42,18 @@ pub(super) fn profile_entries(
 pub struct DetachedTab(Box<Detached>);
 
 struct Detached {
-    tab: Tab,
+    tab: DetachedLayout,
     panes: Vec<(PaneId, PaneState)>,
     title: String,
     /// The configuration of the window it left.
     config: Config,
+}
+
+/// What the model knew of a detached tab.
+struct DetachedLayout {
+    id: TabId,
+    name: Option<String>,
+    tree: crate::layout::SplitTree,
 }
 
 impl std::fmt::Debug for DetachedTab {
@@ -179,12 +187,12 @@ impl TerminalWindow {
         // tray shows it; background-tasks spec 4.3).
         let (i, tab, title, tab_selected) = match self.tab_index_of_pane(id) {
             Some(i) => {
-                let tab = self.tabs[i].id;
+                let tab = self.model.tabs()[i].id();
                 (
                     Some(i),
                     tab,
                     self.tab_title(tab).unwrap_or_default(),
-                    i == self.active,
+                    i == self.model.active(),
                 )
             }
             None => match self.tray.get(id) {
@@ -220,8 +228,8 @@ impl TerminalWindow {
                     trigger,
                     Trigger::CommandFinished { .. } | Trigger::Background { .. }
                 );
-                if marks && i != self.active && !self.tabs[i].bell {
-                    self.tabs[i].bell = true;
+                // The tab's bell marker (`model`: hidden tabs only).
+                if marks && i != self.model.active() && self.model.note_bell(id) {
                     return self.strip_height_now() > 0;
                 }
                 false
@@ -248,6 +256,7 @@ impl TerminalWindow {
             u.limiter.forget(id);
             u.activations.forget_pane(id);
         });
+        self.local_pane_gone(id);
         if self.link.pane == Some(id) {
             self.link = super::LinkState::default();
         }
@@ -337,6 +346,11 @@ impl TerminalWindow {
 
     pub(super) fn act_on_link(&mut self, host: &mut dyn Host, decision: OpenDecision) {
         match decision {
+            // A session link (remote-sessions spec 10.1): the session
+            // picker for its host, never the desktop or a plugin.
+            OpenDecision::Open(uri) if links::is_session_link(&uri) => {
+                self.open_session_link(host, &uri);
+            }
             // A scheme a plugin registered goes to that plugin, never to
             // the desktop (plugins spec 4.2, `onUri`).
             OpenDecision::Open(uri) if links::is_plugin_scheme(&uri) => {
@@ -593,12 +607,27 @@ impl TerminalWindow {
     /// `move_tab_to_new_window`: the selected tab leaves this window for a
     /// new one the shell creates around it.
     pub(super) fn move_tab_out(&mut self, host: &mut dyn Host) -> Result<(), ActionError> {
-        if self.tabs.len() < 2 {
+        if self.model.len() < 2 {
             return Err(ActionError::Unavailable("the window has one tab"));
         }
-        let i = self.active;
-        let title = self.tab_title(self.tabs[i].id).unwrap_or_default();
-        let tab = self.tabs.remove(i);
+        let id = self.active_tab();
+        let title = self.tab_title(id).unwrap_or_default();
+        let t = self.model.active_tab();
+        let tab = DetachedLayout {
+            id,
+            name: t.name().map(str::to_owned),
+            tree: t.tree().clone(),
+        };
+        // The tab leaves the model like a closed one (its panes are moved,
+        // not ended); the tab to the right is selected, its markers clear.
+        let saved = self.model.clone();
+        let close = Intent::CloseTab {
+            tab: super::model::wt(id),
+            confirmed: true,
+        };
+        if self.apply_intent(&close, Instant::now()).is_err() {
+            return Err(ActionError::Unavailable("the tab cannot move"));
+        }
         let panes = tab
             .tree
             .panes()
@@ -611,17 +640,13 @@ impl TerminalWindow {
             title,
             config: self.config.clone(),
         }));
-        let at = i.min(self.tabs.len() - 1);
-        self.active = at;
         self.mouse.selecting = None;
         self.link = super::LinkState::default();
         match host.move_tab_to_new_window(detached) {
             Ok(()) => {
-                let t = &mut self.tabs[at];
-                t.hidden_since = None;
-                t.bell = false;
-                t.activity = false;
-                let p = t.tree.focused();
+                let t = self.active_tab();
+                self.model.set_hidden(t, None);
+                let p = self.focused_pane();
                 if self.focused {
                     self.send_focus(p, true);
                 }
@@ -634,8 +659,7 @@ impl TerminalWindow {
                 for (p, st) in back.panes {
                     self.panes.insert(p, st);
                 }
-                self.tabs.insert(i, back.tab);
-                self.active = i;
+                self.model.restore(saved);
                 self.chrome_update(host);
                 Err(ActionError::Unavailable(
                     "this shell cannot move a tab to a new window",
@@ -652,16 +676,30 @@ impl TerminalWindow {
         renderer: Renderer,
         waker: Arc<dyn Waker>,
     ) -> Self {
-        let Detached { mut tab, panes, .. } = *tab.0;
-        tab.hidden_since = None;
-        tab.bell = false;
-        tab.activity = false;
+        let Detached { tab, panes, .. } = *tab.0;
+        // The tab's tree, name and focus come along; its markers start
+        // clear. A tree the model refuses (beyond the protocol's limits,
+        // which a local window does not reach) keeps its focused pane.
+        let model = super::model::Model::from_tab(tab.id, tab.name, &tab.tree)
+            .unwrap_or_else(|| super::model::Model::new(tab.tree.focused(), tab.id));
         let mut map = std::collections::HashMap::new();
         for (id, mut st) in panes {
+            if !model.layout().contains_pane(id) {
+                st.pane.terminate();
+                continue;
+            }
             st.pane.set_waker(waker.clone());
             st.last_drawn = None;
             map.insert(id, st);
         }
-        Self::assemble(config, vec![tab], map, renderer)
+        let profiles: Vec<(PaneId, Option<String>)> = map
+            .iter()
+            .map(|(id, st)| (*id, st.profile.clone()))
+            .collect();
+        let mut w = Self::assemble(config, model, map, renderer);
+        for (id, profile) in profiles {
+            w.model.set_profile(id, profile);
+        }
+        w
     }
 }

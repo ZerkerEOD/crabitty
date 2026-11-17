@@ -1,0 +1,7 @@
+# request payload: events2-guest.on-bus-events([{"01JD3K7Q8W2N5X0V6B9C4M1R7T", "bell", 1700000000000, "daemon", "{}"}], 2)
+# 78 bytes
+1b 65 76 65 6e 74 73 32 2d 67 75 65 73 74 2e 6f
+6e 2d 62 75 73 2d 65 76 65 6e 74 73 01 1a 30 31
+4a 44 33 4b 37 51 38 57 32 4e 35 58 30 56 36 42
+39 43 34 4d 31 52 37 54 04 62 65 6c 6c 80 d0 95
+ff bc 31 06 64 61 65 6d 6f 6e 02 7b 7d 02

@@ -10,8 +10,8 @@
 //! | `RECORDING` | `terminal.record` (high risk) |
 //! | `SETTINGS`, `APPEARANCE` | none |
 
-use crate::bindings::hermitty::plugin::events as wit;
 use crate::error::{Result, r};
+use crate::generated::hermitty::plugin::events as wit;
 use crate::types::PaneId;
 
 pub use wit::{Command, Event, Kinds, LostEvents, OutputLines, RecordedOutput};

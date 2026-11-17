@@ -45,6 +45,7 @@ mod modes_handlers;
 mod osc;
 mod print;
 mod rect;
+mod remote;
 mod reports;
 mod save;
 mod sgr;
@@ -418,6 +419,9 @@ impl TermState {
 pub struct Terminal {
     parser: Parser,
     state: TermState,
+    /// Restored in [`RestoreMode::Display`](crate::snapshot::RestoreMode):
+    /// never parses bytes (remote-sessions spec 6.5).
+    display_only: bool,
 }
 
 impl Terminal {
@@ -428,6 +432,7 @@ impl Terminal {
         Self {
             parser: Parser::new(&config.limits, config.c1),
             state: TermState::new(config),
+            display_only: false,
         }
     }
 
@@ -437,7 +442,17 @@ impl Terminal {
     }
 
     /// Feeds program output. Any bytes, split anywhere.
+    ///
+    /// A terminal restored in display mode
+    /// ([`Terminal::restore_state_mode`]) never parses: this is a debug
+    /// assertion there, and in release builds does nothing and counts the
+    /// call ([`Stats::display_advance_refused`]).
     pub fn advance(&mut self, bytes: &[u8]) {
+        debug_assert!(!self.display_only, "advance on a display-mode terminal");
+        if self.display_only {
+            self.state.stats.display_advance_refused += 1;
+            return;
+        }
         self.parser.advance(&mut self.state, bytes);
     }
 
@@ -686,7 +701,7 @@ impl Terminal {
     /// local policy; the saved limits are not trusted beyond it.
     pub fn restore_state(state: &SavedState, config: Config) -> Result<Self, RestoreError> {
         let mut t = Self::new(config);
-        save::restore(&mut t.state, &mut t.parser, state)?;
+        save::restore(&mut t.state, &mut t.parser, state, false)?;
         Ok(t)
     }
 

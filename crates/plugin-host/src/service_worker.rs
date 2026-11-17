@@ -20,6 +20,7 @@ use hermitty_core::ConfirmRequest;
 use hermitty_core::plugins::PluginRequest;
 use hermitty_plugin_rpc::api::{ActionContext, Activation, GuestResult, names};
 use hermitty_plugin_rpc::call::Response;
+use hermitty_plugin_rpc::remote as rr;
 use hermitty_plugin_rpc::value::{Bytes, Value};
 
 use crate::activation::Failure;
@@ -219,6 +220,16 @@ impl ServiceGuest {
         }
     }
 
+    /// Decodes an optional export's result; `None` when not provided.
+    fn decode<T: Value>(&mut self, export: &str, b: Option<Vec<u8>>) -> Result<Option<T>, Failure> {
+        match b {
+            None => Ok(None),
+            Some(b) => T::from_bytes(&b)
+                .map(Some)
+                .map_err(|e| self.failure(export, CallError::Malformed(e.to_string()))),
+        }
+    }
+
     fn unit(&mut self, export: &str, b: Option<Vec<u8>>) -> Result<(), Failure> {
         match b {
             Some(b) if !b.is_empty() => {
@@ -284,7 +295,87 @@ impl Guest for ServiceGuest {
                     some => self.guest_result("on-uri", some),
                 }
             }
+            // API 1.1 calls run through `guest_ext::run_ext`.
+            Call::Hook(_)
+            | Call::Channel(_)
+            | Call::NotifyValidate { .. }
+            | Call::NotifyDeliver { .. } => Ok(None),
         }
+    }
+
+    // API 1.1 exports (remote-sessions spec 16.2): a service that does not
+    // implement one answers `failed`, which means "not provided"
+    // (`plugin_rpc::remote::names::GUEST_1_1`).
+
+    fn on_hook(&mut self, call: &rr::HookCall) -> Result<Option<rr::HookReply>, Failure> {
+        let r = self.call(
+            rr::names::ON_HOOK,
+            "on-hook",
+            &(call.clone(),).to_bytes(),
+            SERVICE_CALL_TIMEOUT,
+        )?;
+        self.decode("on-hook", r)
+    }
+
+    fn on_channel(&mut self, event: &rr::ChannelEvent) -> Result<bool, Failure> {
+        let r = self.call(
+            rr::names::ON_CHANNEL,
+            "on-channel",
+            &(event.clone(),).to_bytes(),
+            SERVICE_CALL_TIMEOUT,
+        )?;
+        let had = r.is_some();
+        self.unit("on-channel", r).map(|()| had)
+    }
+
+    fn on_bus_events(&mut self, batch: &[rr::BusEvent], dropped: u64) -> Result<bool, Failure> {
+        let r = self.call(
+            rr::names::ON_BUS_EVENTS,
+            "on-bus-events",
+            &(batch.to_vec(), dropped).to_bytes(),
+            SERVICE_CALL_TIMEOUT,
+        )?;
+        let had = r.is_some();
+        self.unit("on-bus-events", r).map(|()| had)
+    }
+
+    fn on_terminal_events(&mut self, batch: &[rr::TerminalEvent]) -> Result<bool, Failure> {
+        let r = self.call(
+            rr::names::ON_TERMINAL_EVENTS,
+            "on-terminal-events",
+            &(batch.to_vec(),).to_bytes(),
+            SERVICE_CALL_TIMEOUT,
+        )?;
+        let had = r.is_some();
+        self.unit("on-terminal-events", r).map(|()| had)
+    }
+
+    fn notify_validate(
+        &mut self,
+        kind: &str,
+        options: &str,
+    ) -> Result<Option<Result<(), String>>, Failure> {
+        let r = self.call(
+            rr::names::NOTIFY_VALIDATE,
+            "validate",
+            &(kind.to_owned(), options.to_owned()).to_bytes(),
+            SERVICE_CALL_TIMEOUT,
+        )?;
+        let r: Option<rr::NotifyValidateResult> = self.decode("validate", r)?;
+        Ok(r.map(|r| r.map_err(|m| crate::sanitize::line(&m, 1024))))
+    }
+
+    fn notify_deliver(
+        &mut self,
+        delivery: &rr::Delivery,
+    ) -> Result<Option<Result<rr::Delivered, rr::DeliveryError>>, Failure> {
+        let r = self.call(
+            rr::names::NOTIFY_DELIVER,
+            "deliver",
+            &(delivery.clone(),).to_bytes(),
+            crate::worker::NOTIFY_DEADLINE,
+        )?;
+        self.decode("deliver", r)
     }
 
     fn on_events(&mut self, list: &[ev::Event]) -> Result<(), Failure> {
@@ -328,7 +419,7 @@ fn launch(spec: &ServiceSpec) -> Result<ServiceHandle, Failure> {
             hermitty_brand::PLUGIN_TOOL_BINARY_NAME
         ))
     })?;
-    let data = sh.env.layout.data_dir(&sh.manifest.id);
+    let data = sh.env.data_dir(&sh.manifest.id);
     std::fs::create_dir_all(&data)
         .map_err(|e| Failure::ActivateFailed(format!("its data directory: {e}")))?;
     let plan = LaunchPlan {
@@ -349,6 +440,7 @@ fn launch(spec: &ServiceSpec) -> Result<ServiceHandle, Failure> {
         &sh.env.layout,
         Arc::new(LogAudit(sh.env.services.capability_log.clone())),
     );
+    cfg.net_call = sh.ext.net_call.clone();
     if let Some(h) = &o.home {
         cfg.home = h.clone();
     }

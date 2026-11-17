@@ -66,6 +66,66 @@ title = "Hosts"
 "#,
 ];
 
+/// A manifest using every API 1.1 declaration (remote-sessions spec 16).
+/// Mutated in a run of its own, so the 1.0 run's accept vector stays
+/// comparable with the Go service's port.
+const SEED_1_1: &str = r#"
+manifest = 1
+id = "dev.example.agents"
+name = "Agents"
+version = "0.1.0"
+api = "1.0.0-draft.1"
+kind = "service"
+hosts = ["daemon", "gui"]
+activation = ["onHook:claude", "onChannel:agents", "onSession", "onEvent:plugin:dev.example.agents/*", "onNotifyKind:ntfy"]
+capabilities = ["terminal.processes", "events.emit", "events.read:plugin:dev.example.agents/*,command.*", "net.connect:smtp.example.com:587,[2001:db8::1]:465"]
+
+[entry]
+linux = "bin/agents"
+
+[[hook]]
+name = "claude"
+timeout_s = 600
+
+[[channel]]
+name = "agents"
+readonly = "observe"
+
+[[channel]]
+name = "agents"
+plugin = "dev.example.agents"
+
+[[channel_kind]]
+id = "ntfy"
+title = "ntfy"
+
+[[channel_kind.options]]
+key = "priority"
+type = "choice"
+title = "Priority"
+choices = ["low", "high"]
+"#;
+
+/// Tokens aimed at the API 1.1 fields.
+const TOKENS_1_1: &[&[u8]] = &[
+    b"hosts = []",
+    b"\"daemon\"",
+    b"\"gui\"",
+    b"\"Daemon\"",
+    b"[[hook]]",
+    b"[[channel]]",
+    b"[[channel_kind]]",
+    b"[[channel_kind.options]]",
+    b"timeout_s = 4294967296",
+    b"onHook:",
+    b"onEvent:*",
+    b"net.connect:",
+    b":65536",
+    b"[::",
+    b"plugin = ",
+    b"readonly = ",
+];
+
 /// A small deterministic generator (xorshift64*), so the run is the same
 /// on every machine and needs no dependency.
 struct Rng(u64);
@@ -170,9 +230,42 @@ fn check(bytes: &[u8]) {
 
 #[test]
 fn seeds_parse() {
-    for s in SEEDS {
+    for s in SEEDS.iter().chain([&SEED_1_1]) {
         Manifest::parse(s.as_bytes()).unwrap();
     }
+}
+
+/// The API 1.1 fields under 20 000 mutations: never a panic, and an
+/// accepted manifest survives the index round trip.
+#[test]
+fn api_1_1_mutations_never_panic() {
+    let mut rng = Rng(0x0001_1000_dead_beef);
+    let mut accepted = 0;
+    for i in 0..20_000 {
+        // Half the inputs get the general mutations, half one API 1.1 token
+        // or one changed byte (the seed's declarations depend on each
+        // other, so few heavily mutated inputs parse).
+        let input = if i % 2 == 0 {
+            mutate(&mut rng, SEED_1_1.as_bytes())
+        } else {
+            let mut v = SEED_1_1.as_bytes().to_vec();
+            let at = rng.below(v.len() + 1);
+            if rng.below(2) == 0 {
+                let t = TOKENS_1_1[rng.below(TOKENS_1_1.len())];
+                v.splice(at..at, t.iter().copied());
+            } else if at < v.len() {
+                v[at] = rng.next() as u8;
+            }
+            v
+        };
+        if let Ok(m) = Manifest::parse(&input) {
+            accepted += 1;
+            assert!(!m.hosts.is_empty() && m.hosts.len() <= 2);
+            assert!(m.hooks.iter().all(|h| (1..=600).contains(&h.timeout_s)));
+        }
+        check(&input);
+    }
+    assert!(accepted > 100, "only {accepted} mutated manifests parsed");
 }
 
 #[test]

@@ -93,15 +93,15 @@ impl PluginCtx {
 
     /// Moves the deadline by time the call spent waiting for the user or
     /// the UI thread (that time is not the plugin's).
-    fn extend(&mut self, waited: Duration) {
+    pub(crate) fn extend(&mut self, waited: Duration) {
         self.deadline += waited;
     }
 
-    fn id(&self) -> &str {
+    pub(crate) fn id(&self) -> &str {
         &self.shared.id
     }
 
-    fn used(&self, cap: &str, target: &str) {
+    pub(crate) fn used(&self, cap: &str, target: &str) {
         self.shared
             .env
             .services
@@ -111,7 +111,7 @@ impl PluginCtx {
 
     /// Records a use of a capability with an indicator (spec 7.2): the
     /// host thread lights the indicator for [`INDICATOR`].
-    fn used_high(&self, cap: &str, target: &str) {
+    pub(crate) fn used_high(&self, cap: &str, target: &str) {
         self.used(cap, target);
         let now = Instant::now();
         let mut last = lock(&self.shared.last_high_risk);
@@ -124,7 +124,19 @@ impl PluginCtx {
         }
     }
 
-    fn rate(&self) -> R<()> {
+    /// UI interfaces in the session daemon answer `unsupported`
+    /// (remote-sessions spec 16.1): a plugin that needs UI pairs a daemon
+    /// part with a GUI part over a plugin channel.
+    pub(crate) fn no_ui(&self) -> R<()> {
+        if self.shared.env.mode.is_headless() {
+            return Err(Error::Unsupported(
+                "not available in the session daemon (no user interface)".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn rate(&self) -> R<()> {
         if lock(&self.shared.ui_limiter).allow() {
             Ok(())
         } else {
@@ -132,15 +144,18 @@ impl PluginCtx {
         }
     }
 
-    fn request(&self, r: PluginRequest) {
+    pub(crate) fn request(&self, r: PluginRequest) {
         self.shared.env.requests.push(r);
     }
 
     /// Checks a capability without scope, asking at first use.
-    fn need(&mut self, cap: Capability) -> R<()> {
+    pub(crate) fn need(&mut self, cap: Capability) -> R<()> {
         match self.shared.grants.check(&cap) {
             Check::Granted => Ok(()),
-            Check::Denied(name) => Err(Error::Denied(name)),
+            Check::Denied(name) => {
+                self.shared.env.tally.denied(&self.shared.id, cap.name());
+                Err(Error::Denied(name))
+            }
             Check::Ask => {
                 let allowed = self.ask_first_use(&cap);
                 self.shared.grants.answer(&cap, allowed);
@@ -183,7 +198,7 @@ impl PluginCtx {
         answer
     }
 
-    fn snapshot(&self, pane: u64) -> R<PaneSnapshot> {
+    pub(crate) fn snapshot(&self, pane: u64) -> R<PaneSnapshot> {
         self.shared
             .env
             .panes
@@ -193,7 +208,7 @@ impl PluginCtx {
             .ok_or(Error::Gone)
     }
 
-    fn pane_info(&self, p: PaneSnapshot) -> terminal::PaneInfo {
+    pub(crate) fn pane_info(&self, p: PaneSnapshot) -> terminal::PaneInfo {
         let own = lock(&self.shared.owned_panes).contains(&p.pane.0);
         pane_info(p, own)
     }
@@ -336,6 +351,13 @@ impl terminal::Host for PluginCtx {
             return Err(Error::Invalid("at most 64 KiB per call".into()));
         }
         self.snapshot(pane)?;
+        if !self.shared.env.panes.writable(PaneId(pane)) {
+            // A read-only session attachment takes no input from anyone
+            // (remote-sessions spec 7.3); the plugin is told, not the core.
+            return Err(Error::Denied(
+                "pty.write: the pane's session is attached read-only".into(),
+            ));
+        }
         self.rate()?;
         self.used_high("pty.write", &pane.to_string());
         self.request(PluginRequest::SendText {
@@ -539,6 +561,7 @@ impl ui::Host for PluginCtx {
         window: Option<u64>,
         status: Option<ui::Status>,
     ) -> R<()> {
+        self.no_ui()?;
         self.need(Capability::UiStatus)?;
         if !self.shared.manifest.status.iter().any(|s| s.id == item) {
             return Err(Error::Invalid(format!(
@@ -571,6 +594,7 @@ impl ui::Host for PluginCtx {
     }
 
     fn open_prompt(&mut self, window: Option<u64>, prompt: ui::Prompt) -> R<u64> {
+        self.no_ui()?;
         self.need(Capability::UiPrompt)?;
         self.rate()?;
         let id = self.shared.env.next_id();
@@ -797,6 +821,7 @@ impl ui::Host for PluginCtx {
         title: String,
         suggested_name: Option<String>,
     ) -> R<u64> {
+        self.no_ui()?;
         self.need(Capability::UiFileDialog)?;
         if let Some(n) = &suggested_name
             && (n.is_empty()
@@ -831,6 +856,7 @@ impl PluginCtx {
         content: PanelContent,
         b: Vec<ui::Button>,
     ) -> R<()> {
+        self.no_ui()?;
         self.need(Capability::UiPanel)?;
         if !self.shared.manifest.panels.iter().any(|p| p.id == panel) {
             return Err(Error::Invalid(format!("panel {panel:?} is not declared")));
@@ -853,6 +879,7 @@ impl PluginCtx {
 
 impl palette::Host for PluginCtx {
     fn set_entries(&mut self, entries: Vec<palette::Entry>) -> R<()> {
+        self.no_ui()?;
         if entries.len() > 1000 {
             return Err(Error::Invalid("at most 1000 entries".into()));
         }
@@ -984,7 +1011,7 @@ impl secrets::Host for PluginCtx {
             .env
             .services
             .secrets
-            .get(&crate::seams::secret_service(&self.shared.id), &name)
+            .get(&self.shared.env.secret_service(&self.shared.id), &name)
             .map_err(secret_err)
     }
     fn set(&mut self, name: String, value: String) -> R<()> {
@@ -997,7 +1024,7 @@ impl secrets::Host for PluginCtx {
             .services
             .secrets
             .set(
-                &crate::seams::secret_service(&self.shared.id),
+                &self.shared.env.secret_service(&self.shared.id),
                 &name,
                 &value,
             )
@@ -1009,7 +1036,7 @@ impl secrets::Host for PluginCtx {
             .env
             .services
             .secrets
-            .delete(&crate::seams::secret_service(&self.shared.id), &name)
+            .delete(&self.shared.env.secret_service(&self.shared.id), &name)
             .map_err(secret_err)
     }
 }
@@ -1041,9 +1068,11 @@ impl PluginCtx {
 impl net::Host for PluginCtx {
     fn fetch(&mut self, request: net::Request) -> R<net::Response> {
         let patterns = self.shared.grants.net_patterns();
-        if patterns.is_empty() {
+        let call = lock(&self.shared.ext.net_call).clone();
+        if patterns.is_empty() && call.grant.is_none() {
             return Err(Error::Denied("net".into()));
         }
+        let url_text = request.url.clone();
         let req = crate::net::FetchRequest {
             method: request.method,
             url: request.url,
@@ -1063,8 +1092,9 @@ impl net::Host for PluginCtx {
                 .capability_log
                 .record(&shared.id, "net", &u.origin());
         };
-        let res = crate::net::fetch(
+        let res = crate::net::fetch_for_call(
             &patterns,
+            &call,
             req,
             services.net.as_ref(),
             services.resolver.as_ref(),
@@ -1083,17 +1113,25 @@ impl net::Host for PluginCtx {
                     .collect(),
                 body: r.body,
             }),
-            Err(crate::net::NetError::Denied(m)) => Err(Error::Denied(m)),
-            Err(crate::net::NetError::Invalid(m)) => Err(Error::Invalid(m)),
-            Err(crate::net::NetError::Limited) => Err(Error::Limited),
-            Err(crate::net::NetError::Unsupported(m)) => Err(Error::Unsupported(m)),
-            Err(crate::net::NetError::Failed(m)) => Err(Error::Other(m)),
+            // Messages name the origin, never the path or query (a token
+            // can be in either).
+            Err(e) => {
+                let s = |m: String| crate::net::scrub_url(&m, &url_text);
+                Err(match e {
+                    crate::net::NetError::Denied(m) => Error::Denied(s(m)),
+                    crate::net::NetError::Invalid(m) => Error::Invalid(s(m)),
+                    crate::net::NetError::Limited => Error::Limited,
+                    crate::net::NetError::Unsupported(m) => Error::Unsupported(s(m)),
+                    crate::net::NetError::Failed(m) => Error::Other(s(m)),
+                })
+            }
         }
     }
 }
 
 impl clipboard::Host for PluginCtx {
     fn write_text(&mut self, text: String) -> R<()> {
+        self.no_ui()?;
         self.need(Capability::ClipboardWrite)?;
         if text.len() > MAX_CLIPBOARD {
             return Err(Error::Invalid("at most 1 MiB".into()));
@@ -1104,6 +1142,7 @@ impl clipboard::Host for PluginCtx {
         Ok(())
     }
     fn read_text(&mut self) -> R<String> {
+        self.no_ui()?;
         self.need(Capability::ClipboardRead)?;
         self.used("clipboard.read", "");
         self.shared
@@ -1182,7 +1221,7 @@ impl settings::Host for PluginCtx {
 /// shim. Built once per engine.
 pub fn build_linker(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<PluginCtx>> {
     let mut linker = Linker::new(engine);
-    crate::bindings::plugin::Plugin::add_to_linker::<
+    crate::bindings::plugin::PluginExt::add_to_linker::<
         PluginCtx,
         wasmtime::component::HasSelf<PluginCtx>,
     >(&mut linker, |c| c)?;

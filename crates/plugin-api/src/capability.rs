@@ -87,6 +87,32 @@ pub enum Capability {
     /// plugin may use the user's SSH agent. The plugin never gets the
     /// socket.
     AgentSock,
+    /// `events.read:<patterns>` (API 1.1): bus events whose type a pattern
+    /// covers (`crate::bus`). High risk when a pattern can match
+    /// `command.*` or `output.*` (command lines, output excerpts).
+    EventsRead {
+        /// Type patterns (`command.*`, `plugin:<id>/*`, `bell`).
+        patterns: Vec<String>,
+    },
+    /// `events.emit` (API 1.1): raise `plugin:<own id>/<name>` events, at
+    /// most 10 per second.
+    EventsEmit,
+    /// `terminal.processes` (API 1.1, high risk): process ids of panes'
+    /// programs (`sessions.pane-info2`).
+    TerminalProcesses,
+    /// `net.connect:<host>:<port>` (API 1.1, service tier, high risk): the
+    /// host connects TCP to exactly these targets and passes the socket.
+    /// Never for signed or unsigned plugins (ADR 0114 Phase 5 amendment).
+    NetConnect {
+        /// `host:port` targets, host lower-case (a DNS name, an IPv4
+        /// literal or a bracketed IPv6 literal).
+        targets: Vec<String>,
+    },
+    /// `plugins.capability-log` (API 1.1, high risk): the summary of every
+    /// plugin's use of high-risk capabilities (`terminal2` kind
+    /// `capability-use`), for audit logs. Never for signed or unsigned
+    /// plugins (our choice: it shows what other plugins do).
+    PluginsCapabilityLog,
 }
 
 /// How dangerous a capability is (shown at install; drives prompts).
@@ -209,6 +235,31 @@ impl Capability {
             "process.spawn" => Ok(Self::ProcessSpawn {
                 programs: names(scope)?,
             }),
+            "events.read" => {
+                let patterns = list(scope)?;
+                if let Some(p) = patterns.iter().find(|p| !crate::bus::valid_pattern(p)) {
+                    return Err(err(&format!(
+                        "event pattern {:?}: 1 to 128 of a-z, 0-9, '.', '-', '_', ':', '/', \
+                         '*' only last",
+                        crate::id::clip(p)
+                    )));
+                }
+                Ok(Self::EventsRead { patterns })
+            }
+            "events.emit" => none(Self::EventsEmit),
+            "terminal.processes" => none(Self::TerminalProcesses),
+            "plugins.capability-log" => none(Self::PluginsCapabilityLog),
+            "net.connect" => {
+                let targets = list(scope)?;
+                if let Some(t) = targets.iter().find(|t| parse_target(t).is_none()) {
+                    return Err(err(&format!(
+                        "target {:?}: write host:port (a lower-case DNS name, an IPv4 \
+                         address or [IPv6], and a port 1 to 65535)",
+                        crate::id::clip(t)
+                    )));
+                }
+                Ok(Self::NetConnect { targets })
+            }
             _ => Err(err("unknown capability")),
         }
     }
@@ -236,10 +287,16 @@ impl Capability {
             Self::FsWrite { .. } => "fs.write",
             Self::ProcessSpawn { .. } => "process.spawn",
             Self::AgentSock => "agent.sock",
+            Self::EventsRead { .. } => "events.read",
+            Self::EventsEmit => "events.emit",
+            Self::TerminalProcesses => "terminal.processes",
+            Self::NetConnect { .. } => "net.connect",
+            Self::PluginsCapabilityLog => "plugins.capability-log",
         }
     }
 
-    /// Its risk class (spec 7.1 table).
+    /// Its risk class (spec 7.1 table; remote-sessions spec 16.2 for the
+    /// API 1.1 capabilities).
     pub fn risk(&self) -> Risk {
         match self {
             Self::UiNotify
@@ -247,12 +304,20 @@ impl Capability {
             | Self::UiPrompt
             | Self::UiPanel
             | Self::UiFileDialog
-            | Self::ClipboardWrite => Risk::Low,
+            | Self::ClipboardWrite
+            | Self::EventsEmit => Risk::Low,
             Self::TerminalInfo
             | Self::PaneOpen { .. }
             | Self::Profiles
             | Self::Secrets
             | Self::Net { .. } => Risk::Medium,
+            Self::EventsRead { patterns } => {
+                if patterns.iter().any(|p| crate::bus::sensitive(p)) {
+                    Risk::High
+                } else {
+                    Risk::Medium
+                }
+            }
             Self::ClipboardRead
             | Self::TerminalCommands
             | Self::ScrollbackRead
@@ -261,7 +326,10 @@ impl Capability {
             | Self::FsRead { .. }
             | Self::FsWrite { .. }
             | Self::ProcessSpawn { .. }
-            | Self::AgentSock => Risk::High,
+            | Self::AgentSock
+            | Self::TerminalProcesses
+            | Self::NetConnect { .. }
+            | Self::PluginsCapabilityLog => Risk::High,
         }
     }
 
@@ -274,18 +342,47 @@ impl Capability {
                 | Self::FsWrite { .. }
                 | Self::ProcessSpawn { .. }
                 | Self::AgentSock
+                | Self::NetConnect { .. }
         )
     }
 
-    /// Shown with a visible indicator while in use (owner spec 5.6).
+    /// Shown with a visible indicator while in use (owner spec 5.6). A
+    /// high-risk `events.read` (command lines, output excerpts) shows it
+    /// like `terminal.commands` (our choice).
     pub fn has_indicator(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Self::ScrollbackRead
-                | Self::PtyWrite { .. }
-                | Self::TerminalCommands
-                | Self::TerminalRecord
-        )
+            | Self::PtyWrite { .. }
+            | Self::TerminalCommands
+            | Self::TerminalRecord => true,
+            Self::EventsRead { .. } => self.risk() == Risk::High,
+            _ => false,
+        }
+    }
+
+    /// For `events.read`: whether this grant admits a subscription to
+    /// `pattern` (`crate::bus::covers`). False for every other capability.
+    pub fn admits_events(&self, pattern: &str) -> bool {
+        match self {
+            Self::EventsRead { patterns } => {
+                crate::bus::valid_pattern(pattern)
+                    && patterns.iter().any(|g| crate::bus::covers(g, pattern))
+            }
+            _ => false,
+        }
+    }
+
+    /// For `net.connect`: whether this grant admits a connection to
+    /// `host:port` (the host compared case-insensitively, exactly; no
+    /// wildcards). False for every other capability.
+    pub fn admits_connect(&self, host: &str, port: u16) -> bool {
+        match self {
+            Self::NetConnect { targets } => targets
+                .iter()
+                .filter_map(|t| parse_target(t))
+                .any(|(h, p)| p == port && h.eq_ignore_ascii_case(host)),
+            _ => false,
+        }
     }
 
     /// How this capability is granted to a plugin of `kind` at `trust`
@@ -311,10 +408,16 @@ impl Capability {
             // Spawning programs, the agent and writing into any pane stay
             // with bundled and endorsed plugins until the owner decides
             // otherwise (spec 7.2, owner spec 13 items 6 and 7).
+            // So do brokered sockets (ADR 0114 Phase 5 amendment) and the
+            // summary of other plugins' capability use (our choice).
             (T::Signed | T::Unsigned, _)
                 if matches!(
                     self,
-                    Self::ProcessSpawn { .. } | Self::AgentSock | Self::PtyWrite { any: true }
+                    Self::ProcessSpawn { .. }
+                        | Self::AgentSock
+                        | Self::PtyWrite { any: true }
+                        | Self::NetConnect { .. }
+                        | Self::PluginsCapabilityLog
                 ) =>
             {
                 Never
@@ -325,6 +428,43 @@ impl Capability {
     }
 }
 
+/// Splits a `net.connect` target `host:port`. The host is a lower-case DNS
+/// name (labels of `a-z`, `0-9`, `-`, not starting or ending with `-`, at
+/// most 253 bytes; no wildcard), an IPv4 literal, or an IPv6 literal in
+/// brackets; the port is 1 to 65535 without leading zeros. Returns the host
+/// without brackets.
+pub fn parse_target(t: &str) -> Option<(&str, u16)> {
+    let (host, port) = t.rsplit_once(':')?;
+    if port.is_empty() || port.len() > 5 || port.starts_with('0') {
+        return None;
+    }
+    if !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port: u16 = port.parse().ok().filter(|p| *p != 0)?;
+    if let Some(v6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        let ip: std::net::Ipv6Addr = v6.parse().ok()?;
+        // Canonical lower-case text only, so grants compare exactly.
+        return (ip.to_string() == v6).then_some((v6, port));
+    }
+    if host.contains(':') || host.is_empty() || host.len() > 253 {
+        return None;
+    }
+    if host.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        let ip: std::net::Ipv4Addr = host.parse().ok()?;
+        return (ip.to_string() == host).then_some((host, port));
+    }
+    let label_ok = |l: &str| {
+        !l.is_empty()
+            && l.len() <= 63
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    host.split('.').all(label_ok).then_some((host, port))
+}
+
 impl fmt::Display for Capability {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let scope = match self {
@@ -333,7 +473,9 @@ impl fmt::Display for Capability {
             | Self::Net { patterns: v }
             | Self::FsRead { globs: v }
             | Self::FsWrite { globs: v }
-            | Self::ProcessSpawn { programs: v } => v.clone(),
+            | Self::ProcessSpawn { programs: v }
+            | Self::EventsRead { patterns: v }
+            | Self::NetConnect { targets: v } => v.clone(),
             _ => Vec::new(),
         };
         if scope.is_empty() {
@@ -424,5 +566,138 @@ mod tests {
             Capability::UiNotify.grant(TrustLevel::Unsigned, PluginKind::Component),
             GrantMode::Install
         );
+    }
+
+    #[test]
+    fn api_1_1_round_trip_and_rejects() {
+        for s in [
+            "events.read:*",
+            "events.read:command.*,plugin:dev.example.x/*,bell",
+            "events.emit",
+            "terminal.processes",
+            "plugins.capability-log",
+            "net.connect:smtp.example.com:587",
+            "net.connect:192.0.2.7:25,[2001:db8::1]:465,mail.example.org:465",
+        ] {
+            assert_eq!(Capability::parse(s).unwrap().to_string(), s);
+        }
+        for s in [
+            "events.read",
+            "events.read:",
+            "events.read:Command.*",
+            "events.read:a*b",
+            "events.read:a b",
+            "events.emit:x",
+            "terminal.processes:any",
+            "plugins.capability-log:x",
+            "net.connect",
+            "net.connect:example.com",
+            "net.connect:example.com:0",
+            "net.connect:example.com:65536",
+            "net.connect:example.com:025",
+            "net.connect:example.com:+25",
+            "net.connect:Example.com:25",
+            "net.connect:*.example.com:25",
+            "net.connect:-a.example.com:25",
+            "net.connect:a..b:25",
+            "net.connect:2001:db8::1:25",
+            "net.connect:[2001:DB8::1]:25",
+            "net.connect:[2001:0db8::1]:25",
+            "net.connect:[x]:25",
+            "net.connect:192.0.2.07:25",
+            "net.connect:999.1.1.1:25",
+            "net.connect::25",
+            "net.connect:a.example.com:25:26",
+        ] {
+            assert!(Capability::parse(s).is_err(), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn api_1_1_risk_and_grants() {
+        use GrantMode::*;
+        use TrustLevel as T;
+        let cap = |s: &str| Capability::parse(s).unwrap();
+        let read_all = cap("events.read:*");
+        let read_cmd = cap("events.read:command.finished");
+        let read_out = cap("events.read:output.*");
+        let read_safe = cap("events.read:session.*,bell,plugin:dev.example.x/*");
+        assert_eq!(read_all.risk(), Risk::High);
+        assert_eq!(read_cmd.risk(), Risk::High);
+        assert_eq!(read_out.risk(), Risk::High);
+        assert_eq!(read_safe.risk(), Risk::Medium);
+        assert!(read_cmd.has_indicator());
+        assert!(!read_safe.has_indicator());
+        assert_eq!(cap("events.emit").risk(), Risk::Low);
+        assert_eq!(cap("terminal.processes").risk(), Risk::High);
+        let connect = cap("net.connect:smtp.example.com:587");
+        assert!(connect.service_only());
+        assert!(!read_all.service_only());
+        // The capability table rows (remote-sessions spec 16.2), with the
+        // "never" cells.
+        let rows: &[(&Capability, PluginKind, [GrantMode; 4])] = &[
+            (
+                &read_safe,
+                PluginKind::Component,
+                [Declared, Install, Individual, Individual],
+            ),
+            (
+                &read_all,
+                PluginKind::Component,
+                [Declared, Individual, Individual, Individual],
+            ),
+            (
+                &cap("events.emit"),
+                PluginKind::Component,
+                [Declared, Install, Install, Install],
+            ),
+            (
+                &cap("terminal.processes"),
+                PluginKind::Component,
+                [Declared, Individual, Individual, Individual],
+            ),
+            (
+                &connect,
+                PluginKind::Service,
+                [Declared, Individual, Never, Never],
+            ),
+            (
+                &connect,
+                PluginKind::Component,
+                [Never, Never, Never, Never],
+            ),
+            (
+                &cap("plugins.capability-log"),
+                PluginKind::Service,
+                [Declared, Individual, Never, Never],
+            ),
+        ];
+        for (c, kind, modes) in rows {
+            for (trust, want) in [T::Bundled, T::Trusted, T::Signed, T::Unsigned]
+                .into_iter()
+                .zip(modes)
+            {
+                assert_eq!(c.grant(trust, *kind), *want, "{c} {kind:?} {trust:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn admits() {
+        let read = Capability::parse("events.read:command.*,bell").unwrap();
+        assert!(read.admits_events("command.finished"));
+        assert!(read.admits_events("command.*"));
+        assert!(read.admits_events("bell"));
+        assert!(!read.admits_events("*"));
+        assert!(!read.admits_events("session.created"));
+        assert!(!read.admits_events("command.*x"));
+        assert!(!Capability::EventsEmit.admits_events("bell"));
+        let c = Capability::parse("net.connect:smtp.example.com:587,[::1]:25").unwrap();
+        assert!(c.admits_connect("smtp.example.com", 587));
+        assert!(c.admits_connect("SMTP.Example.COM", 587));
+        assert!(!c.admits_connect("smtp.example.com", 25));
+        assert!(!c.admits_connect("example.com", 587));
+        assert!(c.admits_connect("::1", 25));
+        assert!(!Capability::EventsEmit.admits_connect("::1", 25));
     }
 }

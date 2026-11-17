@@ -186,6 +186,11 @@ pub struct BrokerConfig {
     pub flatpak: bool,
     /// The audit seam.
     pub audit: Arc<dyn CapabilityAudit>,
+    /// Name resolution for `net-connect.connect` (API 1.1).
+    pub resolver: Arc<dyn crate::net::Resolver>,
+    /// What the running `deliver` call adds (the plugin's
+    /// `ExtState::net_call`, set by the host for that call only).
+    pub net_call: Arc<Mutex<crate::net::CallNet>>,
 }
 
 impl std::fmt::Debug for BrokerConfig {
@@ -255,6 +260,8 @@ impl BrokerConfig {
             inherit_env,
             flatpak: Path::new("/.flatpak-info").exists(),
             audit,
+            resolver: Arc::new(crate::net::SystemResolver),
+            net_call: Arc::default(),
         }
     }
 }
@@ -341,6 +348,7 @@ impl Broker {
                 | names::FS_REPLACE_IF
                 | names::PROCESS_RUN
                 | names::PROCESS_HAS_ASKPASS
+                | hermitty_plugin_rpc::remote::names::NET_CONNECT
         )
     }
 
@@ -387,11 +395,64 @@ impl Broker {
                 Ok((cmd,)) => Brokered::value(&self.process_run(cmd)),
                 Err(e) => bad(e),
             },
+            hermitty_plugin_rpc::remote::names::NET_CONNECT => {
+                match hermitty_plugin_rpc::remote::NetConnectArgs::from_bytes(args) {
+                    Ok((host, port)) => match self.net_connect(&host, port) {
+                        Ok(f) => Brokered {
+                            response: Response::Returned(Ok::<u32, WitError>(0).to_bytes()),
+                            file: Some(f),
+                        },
+                        Err(e) => Brokered::value(&Err::<u32, WitError>(e)),
+                    },
+                    Err(e) => bad(e),
+                }
+            }
             other => Brokered {
                 response: Response::Failed(format!("unknown function {other}")),
                 file: None,
             },
         }
+    }
+
+    /// `net-connect.connect` (API 1.1, `crate::net_connect`): a socket to
+    /// exactly a granted `host:port`, checked address by address.
+    pub fn net_connect(&self, host: &str, port: u16) -> Result<File, WitError> {
+        use crate::net_connect::Admitted;
+        let call = self
+            .cfg
+            .net_call
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let admitted = if self.effective().any(|c| c.admits_connect(host, port)) {
+            Admitted::Manifest
+        } else if call
+            .grant
+            .as_deref()
+            .filter(|g| g.starts_with("net.connect:"))
+            .and_then(|g| Capability::parse(g).ok())
+            .is_some_and(|c| c.admits_connect(host, port))
+        {
+            Admitted::Call
+        } else {
+            Admitted::No
+        };
+        let target = format!("{}:{port}", crate::sanitize::line(host, 253));
+        let r = crate::net_connect::plan_with(
+            admitted,
+            call.excepts(host),
+            host,
+            port,
+            self.cfg.resolver.as_ref(),
+        )
+        .and_then(|addrs| crate::net_connect::connect(&addrs, crate::net_connect::CONNECT_TIMEOUT))
+        .and_then(crate::net_connect::into_file);
+        self.audit(
+            "net.connect",
+            &target,
+            !matches!(r, Err(WitError::Denied(_))),
+        );
+        r
     }
 
     fn audit(&self, capability: &str, target: &str, allowed: bool) {
@@ -929,6 +990,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("home/.ssh")).unwrap();
         d
+    }
+
+    /// `net-connect.connect` through the broker's call: only the granted
+    /// target, the socket passed as a file, every attempt audited.
+    #[test]
+    fn net_connect_passes_a_socket_for_the_granted_target_only() {
+        use hermitty_plugin_rpc::remote::names::NET_CONNECT;
+        let root = scratch("netconnect");
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let grant = format!("net.connect:127.0.0.1:{port}");
+        let b = broker_in(&root, &[&grant]);
+        assert!(Broker::handles(NET_CONNECT));
+        let ok = b.call(NET_CONNECT, &("127.0.0.1".to_owned(), port).to_bytes());
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                ok.response,
+                Response::Returned(Ok::<u32, WitError>(0).to_bytes())
+            );
+            assert!(ok.file.is_some());
+        }
+        // Windows passes no sockets in Phase 5: the granted target is
+        // `unsupported` (remote-sessions spec 20), never a file.
+        #[cfg(not(unix))]
+        {
+            assert!(ok.file.is_none());
+            assert!(matches!(
+                Result::<u32, WitError>::from_bytes(match &ok.response {
+                    Response::Returned(v) => v,
+                    r => panic!("{r:?}"),
+                }),
+                Ok(Err(WitError::Unsupported(_)))
+            ));
+        }
+        let other = b.call(NET_CONNECT, &("127.0.0.1".to_owned(), port + 1).to_bytes());
+        assert!(other.file.is_none());
+        assert!(matches!(
+            Result::<u32, WitError>::from_bytes(match &other.response {
+                Response::Returned(v) => v,
+                r => panic!("{r:?}"),
+            }),
+            Ok(Err(WitError::Denied(_)))
+        ));
+        // A component-tier grant table never gives it (service only), and
+        // no grant at all is denied.
+        let none = broker_in(&root, &[]);
+        assert!(none.net_connect("127.0.0.1", port).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// `fs.list-dir` lists only names an `fs.read` glob of that directory

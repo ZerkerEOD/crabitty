@@ -36,7 +36,14 @@ hermitty-config = { version = "0.0.0", path = "../config" }
 hermitty-plugin-registry = { version = "0.0.0", path = "../plugin-registry" }
 semver = "1.0.28"
 # `remove --purge` deletes the plugin's keychain entries (spec 6.8).
-hermitty-keychain = { version = "0.0.0", path = "../keychain" }
+# The `secret` helper needs the GIO Secret Service client: `gio` is stated
+# explicitly, not relied on as a default feature.
+hermitty-keychain = { version = "0.0.0", path = "../keychain", features = ["gio"] }
+# The session daemon's helpers (remote sessions 14.4, 18.3): `secret`
+# serves the keychain's `tool_wire` with the keychain's Secret Service
+# client; `notify-desktop` serves `desktop_helper` (hermitty-notify, whose
+# dependencies are all in the graph already).
+hermitty-notify = { version = "0.0.0", path = "../notify" }
 # `enable`/`disable` edit `plugins.disabled` through the config crate's
 # lossless editor; the other package commands read `[plugins]` (WP-PKG).
 # `list`/`info`/`grants --json`. MIT OR Apache-2.0; already in the graph.
@@ -57,6 +64,10 @@ landlock = "0.4.7"
 seccompiler = "0.5.0"
 rustix = { workspace = true, features = ["fs", "process", "stdio", "std", "thread"] }
 libc = "0.2.191"
+# GIO's D-Bus client (MIT; already in the graph through the keychain;
+# GLib/GIO are system libraries, linked dynamically): the `secret` probe
+# and `notify-desktop`'s `org.freedesktop.Notifications.Notify` call.
+gio = "0.22.11"
 
 [dev-dependencies]
 # The layout test starts the GUI's plugin host over what the tool installed.

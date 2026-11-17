@@ -128,15 +128,28 @@ fn version_four_states_still_restore() {
     let t = Terminal::new(config());
     let mut s = save(&t);
     s.version = 4;
-    s.conformance_rev = CONFORMANCE_REV - 1;
-    assert!(Terminal::restore_state(&s, config()).is_ok());
-    s.conformance_rev = CONFORMANCE_REV - 2;
+    // Revisions 7 (Phase 3), 8 (images) and 9 (fixed charges).
+    for rev in [CONFORMANCE_REV - 2, CONFORMANCE_REV - 1, CONFORMANCE_REV] {
+        s.conformance_rev = rev;
+        assert!(Terminal::restore_state(&s, config()).is_ok(), "rev {rev}");
+    }
+    s.conformance_rev = CONFORMANCE_REV - 3;
     assert!(matches!(
         Terminal::restore_state(&s, config()),
         Err(RestoreError::ConformanceRev(_))
     ));
-    // Version 5 needs the current revision.
+    // Version 5 restores from revisions 8 and 9.
     let mut s = save(&t);
+    s.version = 5;
+    for rev in [CONFORMANCE_REV - 1, CONFORMANCE_REV] {
+        s.conformance_rev = rev;
+        assert!(Terminal::restore_state(&s, config()).is_ok(), "rev {rev}");
+    }
+    s.conformance_rev = CONFORMANCE_REV - 2;
+    assert!(Terminal::restore_state(&s, config()).is_err());
+    // Version 6 needs the current revision.
+    let mut s = save(&t);
+    assert_eq!(s.version, 6);
     s.conformance_rev = CONFORMANCE_REV - 1;
     assert!(Terminal::restore_state(&s, config()).is_err());
     // A version 4 state cannot carry images.
@@ -261,8 +274,12 @@ fn hostile_image_states_are_refused() {
     );
 }
 
+/// Rows a partial snapshot left out still exist on the saving side (a
+/// mirror pages them in later, remote-sessions 6.6): a placement on them is
+/// kept at its row, as the saving side keeps it (changed in I2c: it used to
+/// be dropped, so a paged mirror never equalled its daemon).
 #[test]
-fn partial_history_drops_placements_it_cannot_show() {
+fn partial_history_keeps_placements_on_rows_left_out() {
     let mut t = Terminal::new(config());
     t.advance(cmd("a=T,i=1,f=24,s=1,v=1,q=2", "AAAA").as_bytes());
     t.advance(b"\n\n\n\n\n\n\n\n\n\n");
@@ -271,5 +288,6 @@ fn partial_history_drops_placements_it_cannot_show() {
         history_rows: Some(2),
     });
     let r = Terminal::restore_state(&s, config()).unwrap();
-    assert!(placements(&r).is_empty());
+    assert_eq!(placements(&r).len(), 1);
+    assert_eq!(placements(&r)[0].row, -6);
 }

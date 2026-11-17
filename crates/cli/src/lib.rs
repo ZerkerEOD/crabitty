@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use hermitty_config::model::InstanceMode;
 use hermitty_core::LaunchOptions;
-use hermitty_core::launch::ImportTheme;
+use hermitty_core::launch::{ImportTheme, SessionCommand};
 use hermitty_ipc::{IpcError, OpenRequest, OsBytes, Request, Response};
 
 /// This build's version, as the IPC hello carries it.
@@ -57,6 +57,9 @@ pub fn uses_instance(options: &LaunchOptions) -> bool {
 /// directory, so the new window starts where a separate process would),
 /// `--profile`, `--tab`, and the activation token. Never the environment.
 pub fn open_request(options: &LaunchOptions) -> Request {
+    if let Some(w) = &options.session {
+        return Request::OpenSession(open_session_request(w, options));
+    }
     let cwd = match &options.working_directory {
         Some(d) => std::path::absolute(d).ok(),
         None => std::env::current_dir().ok(),
@@ -72,6 +75,181 @@ pub fn open_request(options: &LaunchOptions) -> Request {
         as_tab: options.tab.then_some(true),
         activation_token: hermitty_ipc::activation_token_from_env(),
     })
+}
+
+/// The version-2 `OpenSession` request for a session window (remote-sessions
+/// spec 8.3). A new session's first pane takes `--profile`, the directory
+/// (made absolute for the local daemon; as written for a remote host,
+/// whose shell resolves it) and `-e`; nothing else of the launch and never
+/// the environment travels.
+pub fn open_session_request(
+    w: &hermitty_core::launch::SessionWindow,
+    options: &LaunchOptions,
+) -> hermitty_ipc::OpenSessionRequest {
+    let new = w.new;
+    let cwd = options.working_directory.as_ref().filter(|_| new).map(|d| {
+        if w.host.is_none() {
+            std::path::absolute(d).unwrap_or_else(|_| d.clone())
+        } else {
+            d.clone()
+        }
+    });
+    hermitty_ipc::OpenSessionRequest {
+        host: w.host.clone(),
+        session: w.session.clone(),
+        new,
+        tmux: w.tmux,
+        read_only: w.read_only,
+        independent: w.independent,
+        profile: options.profile.clone().filter(|_| new),
+        working_directory: cwd.map(|d| OsBytes::from_os_str(d.as_os_str())),
+        command: if new {
+            options
+                .command
+                .iter()
+                .map(|a| OsBytes::from_os_str(a))
+                .collect()
+        } else {
+            Vec::new()
+        },
+        activation_token: hermitty_ipc::activation_token_from_env(),
+    }
+}
+
+/// The launch options of a `--window` session command: the session window
+/// plus, for `new`, the first pane's profile, directory and program.
+pub fn session_window_options(cmd: &SessionCommand) -> Option<LaunchOptions> {
+    let w = cmd.window()?;
+    let mut o = LaunchOptions {
+        session: Some(w),
+        ..LaunchOptions::default()
+    };
+    if let SessionCommand::New(n) = cmd {
+        o.profile.clone_from(&n.profile);
+        o.working_directory.clone_from(&n.cwd);
+        o.command.clone_from(&n.command);
+    }
+    Some(o)
+}
+
+/// The GUI's command line for a session window (what the launcher passes
+/// when it starts the GUI itself): the `--session*` options, then
+/// `--profile`, `--working-directory` and `-e ARGV` of a new session.
+pub fn session_gui_args(options: &LaunchOptions) -> Vec<std::ffi::OsString> {
+    let mut a = options
+        .session
+        .as_ref()
+        .map(hermitty_core::launch::SessionWindow::gui_args)
+        .unwrap_or_default();
+    if let Some(p) = &options.profile {
+        a.extend(["--profile".into(), p.into()]);
+    }
+    if let Some(d) = &options.working_directory {
+        a.extend(["--working-directory".into(), d.as_os_str().to_owned()]);
+    }
+    if !options.command.is_empty() {
+        a.push("-e".into());
+        a.extend(options.command.iter().cloned());
+    }
+    a
+}
+
+/// The session executable (remote-sessions spec 3.1): next to this
+/// executable, else in `<prefix>/lib/<DIR_NAME>/`, as the plugin tool.
+/// Windows adds `.exe`.
+pub fn session_binary_near(launcher: &Path) -> Option<PathBuf> {
+    let name = format!(
+        "{}{}",
+        hermitty_brand::SESSION_BINARY_NAME,
+        std::env::consts::EXE_SUFFIX
+    );
+    let dir = launcher.parent()?;
+    let next = dir.join(&name);
+    if next.is_file() {
+        return Some(next);
+    }
+    let lib = dir
+        .parent()?
+        .join("lib")
+        .join(hermitty_brand::DIR_NAME)
+        .join(&name);
+    lib.is_file().then_some(lib)
+}
+
+/// Runs a session command that is not a `--window` one (spec 8.1): checks
+/// that the in-terminal client has a terminal (spec 8.3), then hands the
+/// words to the session executable (Unix: `exec`, so its exit status is
+/// ours; Windows: run and wait). The launcher links no session code.
+pub fn run_session_command(cmd: &SessionCommand, args: &[std::ffi::OsString]) -> ExitCode {
+    use hermitty_core::launch::exit_code;
+    use std::io::IsTerminal as _;
+    let Some(argv) = hermitty_core::launch::session_argv(cmd, args) else {
+        return ExitCode::from(exit_code::USAGE);
+    };
+    if let Err(m) = hermitty_core::launch::terminal_check(
+        cmd,
+        std::io::stdin().is_terminal(),
+        std::io::stdout().is_terminal(),
+    ) {
+        // A hook prints nothing of its own (spec 16.3); it never reaches
+        // this check, which only the in-terminal client has.
+        eprintln!("{}: {m}", hermitty_brand::BINARY_NAME);
+        return ExitCode::from(exit_code::FAILURE);
+    }
+    let hook = matches!(cmd, SessionCommand::Hook(_));
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|exe| session_binary_near(&exe));
+    let Some(exe) = exe else {
+        if hook {
+            // Fail open, silently (spec 16.3).
+            return ExitCode::SUCCESS;
+        }
+        eprintln!(
+            "{}: {} not found next to the launcher or in <prefix>/lib/{}",
+            hermitty_brand::BINARY_NAME,
+            hermitty_brand::SESSION_BINARY_NAME,
+            hermitty_brand::DIR_NAME
+        );
+        return ExitCode::from(exit_code::FAILURE);
+    };
+    exec_session(&exe, &argv, hook)
+}
+
+/// Replaces this process with the session executable (Unix), or runs it
+/// and returns its status (Windows).
+fn exec_session(exe: &Path, argv: &[std::ffi::OsString], hook: bool) -> ExitCode {
+    let mut c = std::process::Command::new(exe);
+    c.args(argv);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        let e = c.exec();
+        if hook {
+            return ExitCode::SUCCESS;
+        }
+        eprintln!(
+            "{}: cannot start {}: {e}",
+            hermitty_brand::BINARY_NAME,
+            exe.display()
+        );
+        ExitCode::FAILURE
+    }
+    #[cfg(not(unix))]
+    {
+        match c.status() {
+            Ok(s) => ExitCode::from(s.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1)),
+            Err(_) if hook => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!(
+                    "{}: cannot start {}: {e}",
+                    hermitty_brand::BINARY_NAME,
+                    exe.display()
+                );
+                ExitCode::FAILURE
+            }
+        }
+    }
 }
 
 /// What the client side of a launch decided.
@@ -485,6 +663,108 @@ mod tests {
             r.working_directory,
             Some(OsBytes::from_os_str(expected.as_os_str()))
         );
+    }
+
+    fn session_cmd(args: &[&str]) -> SessionCommand {
+        let w: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+        hermitty_core::launch::parse_session_command(&w)
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn window_commands_become_open_session_requests() {
+        let cmd = session_cmd(&[
+            "new",
+            "--window",
+            "-s",
+            "n",
+            "-H",
+            "box",
+            "-c",
+            "~/src",
+            "--profile",
+            "fish",
+            "--",
+            "htop",
+        ]);
+        let o = session_window_options(&cmd).unwrap();
+        let Request::OpenSession(r) = open_request(&o) else {
+            panic!("a session request");
+        };
+        assert_eq!(r.host.as_deref(), Some("box"));
+        assert_eq!(r.session.as_deref(), Some("n"));
+        assert!(r.new && !r.tmux && !r.read_only);
+        assert_eq!(r.profile.as_deref(), Some("fish"));
+        // A remote host's directory travels as written (in the local OS
+        // string encoding of the instance pipe: UTF-16 on Windows).
+        let os = |s: &str| OsBytes::from_os_str(std::ffi::OsStr::new(s));
+        assert_eq!(r.working_directory, Some(os("~/src")));
+        assert_eq!(r.command, [os("htop")]);
+        // An attach carries no launch fields, and nothing of the cwd.
+        let o = session_window_options(&session_cmd(&["attach", "--window", "-r"])).unwrap();
+        let Request::OpenSession(r) = open_request(&o) else {
+            panic!("a session request");
+        };
+        assert!(!r.new && r.read_only);
+        assert_eq!(r.session, None);
+        assert_eq!(r.working_directory, None);
+        assert!(r.command.is_empty() && r.profile.is_none());
+        // Not --window: no window options.
+        assert!(session_window_options(&session_cmd(&["attach"])).is_none());
+        assert!(session_window_options(&session_cmd(&["ls"])).is_none());
+    }
+
+    #[test]
+    fn session_gui_args_parse_back_to_the_same_options() {
+        for args in [
+            &[
+                "new",
+                "--window",
+                "-s",
+                "n",
+                "--profile",
+                "p",
+                "-c",
+                "/srv",
+                "--",
+                "a",
+                "-b",
+            ][..],
+            &["attach", "--window", "-t", "w", "-H", "h", "--independent"],
+            &["tmux", "attach", "--window", "-t", "x"],
+        ] {
+            let o = session_window_options(&session_cmd(args)).unwrap();
+            let gui = session_gui_args(&o);
+            let Ok(hermitty_core::Invocation::Run(back)) =
+                hermitty_core::launch::parse_args(gui.clone())
+            else {
+                panic!("{gui:?}");
+            };
+            assert_eq!(back, o, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn session_binary_locations() {
+        let root = std::env::temp_dir().join(format!("launch-session-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("bin");
+        let lib = root.join("lib").join(hermitty_brand::DIR_NAME);
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        let launcher = bin.join(hermitty_brand::BINARY_NAME);
+        let name = format!(
+            "{}{}",
+            hermitty_brand::SESSION_BINARY_NAME,
+            std::env::consts::EXE_SUFFIX
+        );
+        assert_eq!(session_binary_near(&launcher), None);
+        std::fs::write(lib.join(&name), b"").unwrap();
+        assert_eq!(session_binary_near(&launcher), Some(lib.join(&name)));
+        std::fs::write(bin.join(&name), b"").unwrap();
+        assert_eq!(session_binary_near(&launcher), Some(bin.join(&name)));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

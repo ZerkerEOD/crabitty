@@ -26,13 +26,43 @@ component sees plus brokered files and processes.
 - Imports (the host provides): [`types`](types.md), [`fs`](fs.md), [`process`](process.md), [`log`](log.md), [`terminal`](terminal.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md)
 - Exports (the plugin provides): [`guest`](guest.md), [`links`](links.md)
 
+## World `plugin-ext`
+
+API 1.1 (remote-sessions spec 16.2): the `plugin` world plus the
+interfaces of remote sessions and the terminal additions of plugins spec
+12.2.1. Every new import is gated by a capability or a manifest
+declaration; every new export has an SDK default, and each new export
+interface defines its own types (or uses those of `types` and `events`),
+so a component built for this world still links on a host that serves
+only `plugin`: it imports only what it calls. The SDKs build for this
+world; `plugin` and `service` stay exactly the 1.0 worlds.
+
+- Imports (the host provides): [`types`](types.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`terminal`](terminal.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md), [`log`](log.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md)
+- Exports (the plugin provides): [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md), [`guest`](guest.md), [`links`](links.md)
+
+## World `service-ext`
+
+API 1.1 for service-tier plugins: `service` plus everything `plugin-ext`
+adds, and brokered TCP (`net-connect`).
+
+- Imports (the host provides): [`types`](types.md), [`net-connect`](net-connect.md), [`fs`](fs.md), [`process`](process.md), [`log`](log.md), [`terminal`](terminal.md), [`profiles`](profiles.md), [`events`](events.md), [`ui`](ui.md), [`palette`](palette.md), [`storage`](storage.md), [`files`](files.md), [`secrets`](secrets.md), [`net`](net.md), [`clipboard`](clipboard.md), [`timers`](timers.md), [`settings`](settings.md), [`events2`](events2.md), [`hooks`](hooks.md), [`channels`](channels.md), [`sessions`](sessions.md), [`terminal2`](terminal2.md)
+- Exports (the plugin provides): [`guest`](guest.md), [`links`](links.md), [`events2-guest`](events2-guest.md), [`hooks-guest`](hooks-guest.md), [`channels-guest`](channels-guest.md), [`notify-channel`](notify-channel.md), [`terminal2-guest`](terminal2-guest.md)
+
 ## Interfaces
 
 | Interface | Summary |
 |---|---|
+| [`channels-guest`](channels-guest.md) | Channel events. |
+| [`notify-channel`](notify-channel.md) | Notification channel kinds a plugin provides (remote-sessions spec 14), such as `ntfy`, `slack` or `webhook`. |
 | [`types`](types.md) | Shared types. |
+| [`events2`](events2.md) | The event bus of the session daemon and the GUI (remote-sessions spec 12 and 16.2): the same events that notification rules see, as the stable JSON envelope of spec 12.1. |
+| [`events2-guest`](events2-guest.md) | Delivery of bus events. |
+| [`hooks`](hooks.md) | Replies to hook calls (remote-sessions spec 16.3). |
+| [`hooks-guest`](hooks-guest.md) | Hook calls. |
+| [`channels`](channels.md) | Plugin channels (remote-sessions spec 6.12, ADR 0121): message pipes between a plugin in a session daemon and clients of that daemon (the GUI part of the same feature, later mobile apps). |
 | [`fs`](fs.md) | Brokered filesystem access for service-tier plugins (ADR 0114, spec 8.3). The host checks the path against the manifest's `fs.read:` / `fs.write:` globs and opens the file itself; the plugin receives an open descriptor (passed out of band over the RPC channel). |
 | [`process`](process.md) | Brokered process spawning for service-tier plugins (ADR 0114: the host spawns, never the plugin). |
+| [`net-connect`](net-connect.md) | Brokered TCP connections for service-tier plugins (API 1.1; ADR 0114's Phase 5 amendment; remote-sessions spec 14.2): the host resolves the name, checks the grant, connects and passes the connected socket to the plugin, which runs its own protocol (and TLS) over it. |
 | [`storage`](storage.md) | Per-plugin storage under the plugin's own data directory (spec 6.7). |
 | [`files`](files.md) | Files the user chose in a file dialog (`ui.choose-file`). |
 | [`secrets`](secrets.md) | Secrets in the OS keychain (Secret Service on Linux, Credential Manager on Windows), scoped to this plugin: names are stored under the plugin's id and one plugin can never read another's (spec 6.8). |
@@ -42,7 +72,10 @@ component sees plus brokered files and processes.
 | [`settings`](settings.md) | This plugin's settings (declared in the manifest's `[settings]`; stored in the user's config file under `[plugin."<id>"]`; edited on the settings screen). |
 | [`terminal`](terminal.md) | Panes, tabs and windows: what is open, reading and writing a pane, opening new tabs and splits (spec 6.4). |
 | [`events`](events.md) | Events from the terminal (spec 6.5). |
+| [`sessions`](sessions.md) | Sessions of the session daemon (remote-sessions spec 5 and 16.2). |
 | [`profiles`](profiles.md) | Profiles this plugin contributes (the SSH manager's hosts). |
+| [`terminal2`](terminal2.md) | Terminal additions of API 1.1 (plugins spec 12.2.1, remote-sessions spec 16.2): switching the recording of a pane on and off, and the event kinds that could not be added to `events` without changing its types (spec 6.10: new event kinds come as a new interface and a new export). |
+| [`terminal2-guest`](terminal2-guest.md) | Delivery of the 1.1 terminal event kinds. |
 | [`log`](log.md) | The plugin's own log, shown in the plugin details page and written to the plugin's log file (capped, rotated). |
 | [`ui`](ui.md) | What a plugin can show without native UI code (spec 6.6): notifications, status items, prompts, panels (text, list, form) and file dialogs. |
 | [`palette`](palette.md) | Dynamic palette entries (for example one per SSH host). |

@@ -1,0 +1,28 @@
+[package]
+name = "hermitty-notify"
+description = "Events, rules and notification delivery (owner spec's notify-core): the event envelope, the rules parser and evaluator, triggers, cooldowns and rate limits, the outbox journal and the channel trait."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Every dependency is already in the workspace graph (ADR 0108).
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+serde.workspace = true
+# The event envelope's stable external form (spec 12.1). MIT OR Apache-2.0.
+# `float_roundtrip`: numbers in `data` parse exactly, so an event's JSON is
+# stable across parse and print (found by the `event_json` fuzz target).
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+# `[notify]`'s rule, channel and trigger arrays arrive as raw tables
+# (spec 21; `RuleSet::load`). MIT OR Apache-2.0.
+toml.workspace = true
+# Triggers (spec 13.3): linear-time matching. MIT OR Apache-2.0.
+regex = "1.13.1"
+# ULID randomness (spec 12.1). MIT OR Apache-2.0.
+getrandom = "0.2.17"
+
+[lints]
+workspace = true

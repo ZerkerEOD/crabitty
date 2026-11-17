@@ -1,0 +1,3 @@
+# response payload: returned, no value (hooks.release, channels.close, the guest functions without a result)
+# 1 bytes
+00

@@ -22,11 +22,22 @@ allow = [
 ]
 # Scoped exceptions: permissive licences accepted for one crate only.
 # webpki-roots ships the Mozilla CA root list as data under CDLA-Permissive-2.0
-# (permissive, no copyleft). It is reached only through ureq in the test-only
-# hermitty-vt-conformance crate (oracle download).
+# (permissive, no copyleft). It ships in the bundled notify-email plugin
+# (plugins/notify-email, Unix only: the sandboxed plugin cannot read the
+# system's certificate files, so the roots travel with it; ADR 0130's ADR 0108
+# amendment), and is also reached through ureq in the developer-only
+# hermitty-vt-conformance (oracle download) and hermitty-vt-unicode-gen
+# (Unicode data download) crates. `just plugin-guards` keeps it out of the
+# product executables and the plugin host.
 exceptions = [
   { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
 ]
+# Phase 5 (ADR 0130's ADR 0108 amendment), checked by the allow-list above
+# with no exception: ruzstd 0.9.1 (MIT); aws-lc-rs 1.19.0 (ISC AND
+# (Apache-2.0 OR ISC)); aws-lc-sys 0.47.0 (ISC AND (Apache-2.0 OR ISC) AND
+# Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND
+# (Apache-2.0 OR ISC OR MIT-0)), whose build dependencies cc, cmake,
+# dunce, fs_extra and jobserver are MIT or Apache-2.0.
 
 [bans]
 multiple-versions = "warn"

@@ -1,0 +1,464 @@
+//! The seam between a window and a session daemon
+//! (`docs/specs/remote-sessions.md` 3.1, 10.1, 12.3; WP-LAYOUT).
+//!
+//! The core cannot depend on `session-client` (which depends on the
+//! core), and must not link the `notify` crate (the Linux launcher
+//! links the core). So the window reaches a daemon through
+//! [`SessionConnector`] and [`SessionLink`], and reports local panes' events
+//! through [`LocalEventSink`]; the GUI executable (`crates/gui` on Linux,
+//! `shells/windows` on Windows) creates the implementations and hands them
+//! to the core at start.
+//!
+//! The traits and the plain data here are complete (WP-0); the
+//! implementations live in `session-client` (WP-CLIENT), the tmux adapter
+//! (WP-TMUXI) and the GUI (WP-GUIB, WP-GUIN).
+
+use std::sync::Arc;
+
+use hermitty_session_proto::intent::{Intent, IntentOutcome, Launch, SizePolicy};
+use hermitty_session_proto::layout::{PaneFacts, PaneMetaDoc};
+use hermitty_session_proto::msg::{
+    ClipboardKind, ConfirmChoice, ConfirmPrompt, GoneReason, Notification,
+};
+
+use crate::layout::{PaneId, TabId, WindowId};
+use crate::session_layout::SessionLayout;
+use crate::{Pane, Waker};
+
+pub use hermitty_session_proto::msg::{Role, SessionInfo, ViewMode};
+
+/// Names an intent sent through a [`SessionLink`], echoed in its result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct IntentId(pub u64);
+
+/// A plugin channel opened through a [`SessionLink`] (spec 6.12).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ChannelId(pub u32);
+
+/// A client's presence, in this process's ids (spec 12.4). The link maps
+/// it to the wire form.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Presence {
+    /// The window has focus.
+    pub focused: bool,
+    /// Milliseconds since the user's last input to this window.
+    pub idle_ms: u64,
+    /// The panes the window shows now.
+    pub visible_panes: Vec<PaneId>,
+    /// The tray band is expanded.
+    pub tray_expanded: bool,
+}
+
+/// What a session window shows about its link (spec 10.1's chip).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionInfoView {
+    /// Session name.
+    pub name: String,
+    /// Host label (the daemon's), or the SSH alias before the hello.
+    pub host: String,
+    /// The SSH alias the window attached through, if remote.
+    pub alias: Option<String>,
+    /// Role of this attachment.
+    pub role: Role,
+    /// Follow or independent.
+    pub view: ViewMode,
+    /// The link's state.
+    pub state: ConnectionState,
+    /// The session is an adopted or attached tmux session (spec 11).
+    pub tmux: bool,
+}
+
+/// A link's connection state (spec 6.11, 10.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConnectionState {
+    /// Connecting or attaching for the first time.
+    Connecting,
+    /// Attached and streaming.
+    Connected {
+        /// Some panes are in screen mode (spec 6.5).
+        screen_mode: bool,
+    },
+    /// The transport was lost; reconnecting.
+    Reconnecting {
+        /// Milliseconds until the next attempt.
+        next_attempt_ms: u64,
+        /// Input bytes that may not have arrived (spec 6.10).
+        unacked_input: u64,
+    },
+    /// An SSH prompt waits for an answer (askpass; spec 7.2).
+    Prompting,
+    /// The link ended (detached, session gone, refused); the text says why.
+    Closed(String),
+}
+
+/// A new layout for the window, already in this process's ids.
+#[derive(Debug)]
+pub struct LayoutView {
+    /// The session's name (sanitised).
+    pub name: String,
+    /// The layout (built with `SessionLayout::from_doc`).
+    pub layout: SessionLayout,
+    /// The document's revision.
+    pub rev: u64,
+    /// Fixed facts per pane, keyed by this process's id (the `pane` field
+    /// inside is the wire id).
+    pub facts: Vec<(PaneId, PaneFacts)>,
+    /// The daemon's wall clock when it built the document (spec 5.7) and
+    /// this process's monotonic time of receipt, for tray elapsed times.
+    pub daemon_now_ms: u64,
+    /// When the document arrived.
+    pub received: std::time::Instant,
+}
+
+/// Something that happened on a link, for the window to apply on its
+/// thread ([`SessionLink::take_updates`]).
+#[derive(Debug)]
+pub enum SessionUpdate {
+    /// A new layout document.
+    Layout(Box<LayoutView>),
+    /// A pane's mirror is ready: its [`Pane`] is built over the link's
+    /// remote source (`PaneSource::owns_geometry() == false`).
+    PaneAdded {
+        /// This process's id.
+        pane: PaneId,
+        /// The pane.
+        handle: Box<Pane>,
+    },
+    /// A pane's stream ended.
+    PaneGone {
+        /// Pane.
+        pane: PaneId,
+        /// Why.
+        reason: GoneReason,
+    },
+    /// The session size changed (spec 5.4).
+    Size {
+        /// Columns.
+        cols: u16,
+        /// Rows.
+        rows: u16,
+        /// Policy.
+        policy: SizePolicy,
+    },
+    /// A pane's variable-size data.
+    Meta {
+        /// Pane.
+        pane: PaneId,
+        /// Data.
+        meta: PaneMetaDoc,
+    },
+    /// Preview lines of a parked pane (spec 5.7).
+    TrayPreview {
+        /// Pane.
+        pane: PaneId,
+        /// Lines, oldest first.
+        lines: Vec<String>,
+    },
+    /// The answer to an intent.
+    IntentResult {
+        /// The id [`SessionLink::send_intent`] returned.
+        id: IntentId,
+        /// Outcome.
+        outcome: IntentOutcome,
+    },
+    /// A desktop-channel delivery (spec 14.4): shown through the window's
+    /// Phase 3 notification policy.
+    Notify(Notification),
+    /// An OSC 52 write from a session pane, for the window's clipboard
+    /// policy (spec 5.8).
+    ClipboardWrite {
+        /// Pane.
+        pane: PaneId,
+        /// Selection.
+        kind: ClipboardKind,
+        /// Bytes.
+        data: Vec<u8>,
+    },
+    /// An OSC 52 read: prompt, then answer with
+    /// [`ClientAnswer::Clipboard`].
+    ClipboardRead {
+        /// Request id.
+        id: u64,
+        /// Pane.
+        pane: PaneId,
+        /// Selection.
+        kind: ClipboardKind,
+    },
+    /// A plugin or grant question: answer with [`ClientAnswer::Confirm`].
+    Confirm(ConfirmPrompt),
+    /// A displayed event (feature `EVENTS`), its 12.1 JSON.
+    Event(String),
+    /// The connection state changed.
+    Connection(ConnectionState),
+    /// The session ended while attached (`Bye{SessionEnded}`), with the
+    /// exit code of its last pane to exit when the link saw one (spec 8.4:
+    /// `attach` exits with it; a signal `n` counts as `128 + n`). Followed
+    /// by [`SessionUpdate::Connection`] with `Closed`.
+    Ended {
+        /// Exit code.
+        code: Option<i32>,
+    },
+    /// The daemon detached this client (`Bye{Detach}` after its own
+    /// detach, or `Bye{Kicked}`: `detach -s`, another client's
+    /// `attach -d`); spec 8.4: `attach` exits 0 on detach. Followed by
+    /// [`SessionUpdate::Connection`] with `Closed`.
+    Detached {
+        /// Another client or a control command detached it (`Kicked`).
+        by_other: bool,
+    },
+    /// The answer to [`SessionLink::list_sessions`]: the daemon's sessions
+    /// (names sanitised).
+    Sessions(Vec<SessionInfo>),
+    /// A plugin channel opened.
+    ChannelOpened(ChannelId),
+    /// Data on a plugin channel.
+    ChannelData {
+        /// Channel.
+        chan: ChannelId,
+        /// Bytes.
+        bytes: Vec<u8>,
+    },
+    /// A plugin channel closed or was refused.
+    ChannelClosed {
+        /// Channel.
+        chan: ChannelId,
+        /// Why, as a type (what the window maps to the plugin's
+        /// `ChannelEnd`).
+        cause: ChannelCloseCause,
+        /// Why, as text for display and logs (sanitised).
+        reason: String,
+    },
+}
+
+/// Why a plugin channel ended, as the link knows it (spec 6.12). The
+/// daemon's `ChannelClose` reasons, the link itself ending, a refusal
+/// and an error naming the channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelCloseCause {
+    /// The daemon's plugin closed it (`ChannelClose{Normal}`).
+    Normal,
+    /// The daemon's plugin stopped (`ChannelClose{PluginGone}`).
+    PluginGone,
+    /// A channel limit was exceeded (`ChannelClose{Limit}`).
+    Limit,
+    /// The daemon detached the channel (`ChannelClose{Detached}`).
+    Detached,
+    /// The link closed, was lost or was never connected: the client is
+    /// gone.
+    LinkEnded,
+    /// The daemon refused to open it (`ChannelRefused`).
+    Refused,
+    /// The daemon reported an error naming the channel.
+    Error,
+}
+
+/// The window's answer to a prompt from the link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClientAnswer {
+    /// The answer to [`SessionUpdate::ClipboardRead`]; `None` refused.
+    Clipboard {
+        /// Request id.
+        id: u64,
+        /// Clipboard content.
+        data: Option<Vec<u8>>,
+    },
+    /// The answer to [`SessionUpdate::Confirm`].
+    Confirm {
+        /// Prompt id.
+        id: u64,
+        /// Choice.
+        choice: ConfirmChoice,
+    },
+}
+
+/// One session attachment as a window sees it (spec 10.1). Implemented by
+/// `session_client::AttachedSession` and the tmux adapter. Every method
+/// returns at once; results arrive through [`SessionLink::take_updates`]
+/// after the link wakes the window with its [`Waker`].
+pub trait SessionLink: Send {
+    /// What the window shows about this link.
+    fn info(&self) -> SessionInfoView;
+    /// Sends a layout intent. Ids in it are this process's ids; the link
+    /// maps them to wire ids.
+    fn send_intent(&self, i: Intent) -> IntentId;
+    /// Everything that happened since the last call, in order.
+    fn take_updates(&self) -> Vec<SessionUpdate>;
+    /// The window's available area for panes in cells, and its cell size
+    /// in pixels (spec 5.3); debounced by the caller.
+    fn report_area(&self, cols: u16, rows: u16, cell_px: (u16, u16));
+    /// The window's presence (spec 12.4).
+    fn presence(&self, p: Presence);
+    /// Answers a prompt.
+    fn answer(&self, a: ClientAnswer);
+    /// Follow or independent (spec 5.5).
+    fn set_view(&self, v: ViewMode);
+    /// Opens a plugin channel (spec 6.12): the GUI side of a daemon
+    /// plugin's channel.
+    fn open_channel(&self, plugin: &str, name: &str) -> Result<ChannelId, String>;
+    /// Sends on a plugin channel.
+    fn channel_send(&self, c: ChannelId, bytes: Vec<u8>);
+    /// Closes a plugin channel this side opened or accepted (the GUI's
+    /// plugin closed it); the daemon's plugin is told. No
+    /// [`SessionUpdate::ChannelClosed`] follows for it.
+    fn close_channel(&self, c: ChannelId) {
+        let _ = c;
+    }
+    /// Detaches; the session lives on. Idempotent.
+    fn detach(&self);
+
+    /// Asks for history rows of `pane` older than its mirror holds, when
+    /// the view's top row (a row id of the pane's primary screen) comes
+    /// near the oldest one held (spec 6.6). Pages arrive in the pane's
+    /// engine and wake the window. `view_top_row == 0` keeps fetching
+    /// until the daemon's history is complete or the mirror's caps are
+    /// full (a search over the whole history, spec 9.6).
+    fn want_history(&self, pane: PaneId, view_top_row: u64) {
+        let _ = (pane, view_top_row);
+    }
+
+    /// Independent view only: the window's own active tab and focused
+    /// pane, so the daemon routes input and visibility by them (spec 5.5).
+    fn independent_focus(&self, tab: TabId, pane: PaneId) {
+        let _ = (tab, pane);
+    }
+
+    /// Asks the daemon for its sessions; the answer arrives as
+    /// [`SessionUpdate::Sessions`] (spec 9.4 session picker).
+    fn list_sessions(&self) {}
+}
+
+/// What to attach to (spec 8.1, 10.1, 11.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AttachTarget {
+    /// The local daemon.
+    Local {
+        /// Session name or prefix; `None`: the most recent. With `new`, a
+        /// name ending in `-` is a stem: the connector appends `1`, `2`,
+        /// ... until the daemon takes one (spec 10.2).
+        session: Option<String>,
+        /// Create it (with this name, if given).
+        new: bool,
+        /// A new session's first pane (profile, directory, program);
+        /// `None`: the default profile.
+        launch: Option<Launch>,
+    },
+    /// A remote daemon over SSH stdio.
+    Ssh {
+        /// SSH alias (validated as in spec 7.2).
+        alias: String,
+        /// Session name or prefix, as for `Local`.
+        session: Option<String>,
+        /// Create it.
+        new: bool,
+        /// A new session's first pane, as for `Local`.
+        launch: Option<Launch>,
+    },
+    /// A tmux server through control mode (spec 11.1).
+    Tmux {
+        /// SSH alias; `None`: this host.
+        alias: Option<String>,
+        /// tmux session; `None`: tmux's default.
+        session: Option<String>,
+    },
+}
+
+/// Creates links (spec 3.1); made by the GUI executable and handed to the
+/// core at start.
+pub trait SessionConnector: Send + Sync {
+    /// Lists a host's sessions (`None`: the local daemon, never started for
+    /// a list).
+    fn list(&self, host: Option<&str>) -> Result<Vec<SessionInfo>, String>;
+    /// Attaches. Returns at once with a link in the `Connecting` state, or
+    /// an error that needs no network to find (a bad alias).
+    fn attach(
+        &self,
+        t: AttachTarget,
+        role: Role,
+        view: ViewMode,
+        waker: Arc<dyn Waker>,
+    ) -> Result<Box<dyn SessionLink>, String>;
+}
+
+/// An event a local (direct-PTY) pane raised (spec 12.2, 12.3), for the GUI
+/// executable's `notify` crate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalEvent {
+    /// What happened.
+    pub kind: LocalEventKind,
+    /// Window.
+    pub window: WindowId,
+    /// Tab, if the pane is in one.
+    pub tab: Option<TabId>,
+    /// Pane.
+    pub pane: PaneId,
+    /// Tab title (untrusted).
+    pub tab_title: String,
+    /// Pane title (untrusted).
+    pub pane_title: String,
+    /// Working directory (OSC 7; untrusted).
+    pub cwd: Option<String>,
+    /// The pane is parked.
+    pub parked: bool,
+}
+
+/// The event types a local pane raises (spec 12.2; `session.*`,
+/// `client.*`, `transport.*` and `host.*` are never local).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LocalEventKind {
+    /// `pane.exited`.
+    PaneExited {
+        /// Exit code.
+        exit_code: Option<i32>,
+        /// Signal.
+        signal: Option<i32>,
+    },
+    /// `command.finished` (the sink applies `notify.long_command`).
+    CommandFinished {
+        /// Exit code.
+        exit_code: Option<i32>,
+        /// Duration.
+        duration_ms: u64,
+        /// Command text, when known (sent only by rules that ask).
+        command: Option<String>,
+    },
+    /// `output.matched`: a completed output line (SGR stripped, at most
+    /// 4 KiB) for the sink's triggers.
+    OutputLine(String),
+    /// `activity`.
+    Activity {
+        /// Quiet period before it.
+        quiet_ms: u64,
+    },
+    /// `silence`.
+    Silence {
+        /// Seconds.
+        seconds: u32,
+    },
+    /// `bell`.
+    Bell,
+    /// `osc.notify`.
+    OscNotify {
+        /// Title (untrusted).
+        title: String,
+        /// Body (untrusted).
+        body: String,
+    },
+    /// `plugin:<id>/<name>` from a GUI plugin.
+    Plugin {
+        /// Plugin id.
+        plugin: String,
+        /// Event name.
+        name: String,
+        /// Data as JSON (at most 4 KiB, untrusted).
+        data_json: String,
+    },
+}
+
+/// Receives local panes' events and the window's presence (spec 12.3);
+/// implemented by the GUI executable with the `notify` crate (WP-GUIN).
+pub trait LocalEventSink: Send + Sync {
+    /// An event.
+    fn raise(&self, e: LocalEvent);
+    /// The window's presence (rule facts for local panes).
+    fn presence(&self, p: Presence);
+}

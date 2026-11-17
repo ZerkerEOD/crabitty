@@ -1,0 +1,84 @@
+# cargo-fuzz project for hermitty-session-proto (docs/specs/remote-sessions.md 23.4).
+#
+# Kept out of the repository workspace like crates/vt-core/fuzz: it declares
+# its own workspace, so the root `cargo` commands, `cargo deny` and `just ci`
+# never see libFuzzer. Each target's body is `hermitty_session_proto::fuzz::<target>`,
+# which the crate's stable replay test also runs over `seeds/` and
+# `regressions/` (WP-PROTO writes the bodies, seeds and that test).
+#
+#   cargo +nightly fuzz run frames --fuzz-dir crates/session-proto/fuzz -- \
+#       -max_total_time=600 crates/session-proto/fuzz/corpus/frames \
+#       crates/session-proto/fuzz/seeds/frames
+#
+# A crashing input is minimised (`cargo fuzz tmin`) and committed under
+# `regressions/<target>/`.
+
+[package]
+name = "hermitty-session-proto-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
+libfuzzer-sys = "0.4.13"
+hermitty-session-proto = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "frames"
+path = "fuzz_targets/frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "history_page"
+path = "fuzz_targets/history_page.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "layout_doc"
+path = "fuzz_targets/layout_doc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "messages"
+path = "fuzz_targets/messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "records"
+path = "fuzz_targets/records.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "snapshot"
+path = "fuzz_targets/snapshot.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zstd_bounded"
+path = "fuzz_targets/zstd_bounded.rs"
+test = false
+doc = false
+bench = false

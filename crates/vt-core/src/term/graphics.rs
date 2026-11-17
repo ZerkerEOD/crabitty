@@ -299,8 +299,8 @@ impl TermState {
         if cmd.number != 0 {
             id = self.graphics.free_id();
         }
-        let decoded = u64::from(w) * u64::from(h) * 4;
-        let cost = decoded + bytes.len() as u64;
+        // Fixed for the image's life (remote-sessions spec 6.5).
+        let cost = Image::charge_for(w, h, bytes.len() as u64);
         let rows = self.rows();
         let slot = self.screen_slot();
         if !self.graphics.make_room(cost, &limits, slot, rows) {
@@ -326,6 +326,7 @@ impl TermState {
                 },
                 last_use: self.graphics.tick,
                 deferred: None,
+                charge: cost,
             },
         );
         self.graphics.generation += 1;
@@ -672,7 +673,7 @@ impl TermState {
         let full_width = r.left == 0 && r.right + 1 >= cols;
         let full = full_width && r.top == 0 && bottom == rows - 1;
         let history = full_width && r.top == 0 && self.active == Screen::Primary;
-        let hist = self.grid().history_len();
+        let hist = self.grid().logical_history_len();
         self.graphics.scroll_up(
             slot,
             (r.top, bottom, r.left, r.right.min(cols - 1)),

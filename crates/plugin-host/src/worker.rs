@@ -16,7 +16,9 @@ use wasmtime::{Store, UpdateDeadline};
 
 use crate::activation::Failure;
 use crate::aot::{AotCache, AotError, AotKey};
-use crate::bindings::plugin::exports::hermitty::plugin::{guest, links};
+use crate::bindings::plugin::exports::hermitty::plugin::{
+    channels_guest, events2_guest, guest, hooks_guest, links, notify_channel, terminal2_guest,
+};
 use crate::bindings::plugin::hermitty::plugin::{events as ev, ui};
 use crate::ctx::PluginCtx;
 use crate::env::{PluginShared, lock};
@@ -25,6 +27,7 @@ use crate::hostloop::HostMsg;
 use crate::limits::LimitHit;
 use crate::runtime::{EpochTicker, LIFECYCLE_TIMEOUT, ticks};
 use crate::seams::Compiler;
+use hermitty_plugin_rpc::remote as rr;
 
 /// Largest state handed over by `save-state`.
 pub const MAX_SAVED_STATE: usize = 1 << 20;
@@ -48,7 +51,67 @@ pub enum Call {
     /// `links.on-uri` (the optional export; a plugin without it ignores
     /// the link).
     Uri(String),
+    /// `hooks-guest.on-hook` (API 1.1; the call is registered in
+    /// `ext.hooks` until answered).
+    Hook(rr::HookCall),
+    /// `channels-guest.on-channel` (API 1.1).
+    Channel(rr::ChannelEvent),
+    /// `notify-channel.validate` (API 1.1).
+    NotifyValidate {
+        /// Kind.
+        kind: String,
+        /// Options.
+        options: String,
+        /// The answer (`Err` with a message; the export missing is an
+        /// error too).
+        reply: Reply<Result<(), String>>,
+    },
+    /// `notify-channel.deliver` (API 1.1), with the channel's
+    /// `allow_private` host for the network broker during the call.
+    NotifyDeliver {
+        /// The delivery.
+        delivery: rr::Delivery,
+        /// The channel's `allow_private` host and its own endpoint for
+        /// the network broker during this call
+        /// (`NotifyDelivery::allow_private_host`, `endpoint_grant`;
+        /// boxed: `Call` travels in every `WorkerEvent::Done`).
+        net: Box<crate::net::CallNet>,
+        /// The answer.
+        reply: Reply<Result<rr::Delivered, rr::DeliveryError>>,
+    },
 }
+
+/// A one-shot answer channel carried in a [`Call`] (compared by identity).
+#[derive(Clone)]
+pub struct Reply<T>(Arc<Mutex<Option<std::sync::mpsc::Sender<T>>>>);
+
+impl<T> Reply<T> {
+    /// Wraps a sender.
+    pub fn new(tx: std::sync::mpsc::Sender<T>) -> Self {
+        Self(Arc::new(Mutex::new(Some(tx))))
+    }
+
+    /// Sends the answer (once; later sends do nothing).
+    pub fn send(&self, v: T) {
+        if let Some(tx) = lock(&self.0).take() {
+            let _ = tx.send(v);
+        }
+    }
+}
+
+impl<T> std::fmt::Debug for Reply<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Reply")
+    }
+}
+
+impl<T> PartialEq for Reply<T> {
+    fn eq(&self, o: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &o.0)
+    }
+}
+
+impl<T> Eq for Reply<T> {}
 
 /// Messages to a worker.
 #[derive(Debug)]
@@ -97,6 +160,43 @@ pub struct Linked {
     /// The optional `links` export (absent in components built before it
     /// existed or without `onUri` events).
     links: Option<links::GuestIndices>,
+    /// The optional API 1.1 exports, each looked up on its own: a 1.0
+    /// component has none of them and loads unchanged.
+    ext: ExtIndices,
+}
+
+/// Indices of the API 1.1 exports a component has.
+#[derive(Clone, Default)]
+struct ExtIndices {
+    events2: Option<events2_guest::GuestIndices>,
+    hooks: Option<hooks_guest::GuestIndices>,
+    channels: Option<channels_guest::GuestIndices>,
+    notify: Option<notify_channel::GuestIndices>,
+    terminal2: Option<terminal2_guest::GuestIndices>,
+}
+
+/// The API 1.1 exports of one instance.
+#[derive(Default)]
+pub struct ExtExports {
+    events2: Option<events2_guest::Guest>,
+    hooks: Option<hooks_guest::Guest>,
+    channels: Option<channels_guest::Guest>,
+    notify: Option<notify_channel::Guest>,
+    terminal2: Option<terminal2_guest::Guest>,
+}
+
+impl ExtExports {
+    /// Which 1.1 exports are present: (events2, hooks, channels, notify,
+    /// terminal2).
+    pub fn present(&self) -> [bool; 5] {
+        [
+            self.events2.is_some(),
+            self.hooks.is_some(),
+            self.channels.is_some(),
+            self.notify.is_some(),
+            self.terminal2.is_some(),
+        ]
+    }
 }
 
 impl Linked {
@@ -105,7 +205,19 @@ impl Linked {
     pub fn new(pre: wasmtime::component::InstancePre<PluginCtx>) -> wasmtime::Result<Self> {
         let guest = guest::GuestIndices::new(&pre)?;
         let links = links::GuestIndices::new(&pre).ok();
-        Ok(Self { pre, guest, links })
+        let ext = ExtIndices {
+            events2: events2_guest::GuestIndices::new(&pre).ok(),
+            hooks: hooks_guest::GuestIndices::new(&pre).ok(),
+            channels: channels_guest::GuestIndices::new(&pre).ok(),
+            notify: notify_channel::GuestIndices::new(&pre).ok(),
+            terminal2: terminal2_guest::GuestIndices::new(&pre).ok(),
+        };
+        Ok(Self {
+            pre,
+            guest,
+            links,
+            ext,
+        })
     }
 
     /// Instantiates into `store` and returns its `guest` exports.
@@ -119,13 +231,46 @@ impl Linked {
         &self,
         store: &mut Store<PluginCtx>,
     ) -> wasmtime::Result<(guest::Guest, Option<links::Guest>)> {
+        let (g, l, _) = self.instantiate_ext(store)?;
+        Ok((g, l))
+    }
+
+    /// [`instantiate_all`](Self::instantiate_all) plus the API 1.1
+    /// exports the component has.
+    pub fn instantiate_ext(
+        &self,
+        store: &mut Store<PluginCtx>,
+    ) -> wasmtime::Result<(guest::Guest, Option<links::Guest>, ExtExports)> {
         let instance = self.pre.instantiate(&mut *store)?;
         let g = self.guest.load(&mut *store, &instance)?;
         let l = match &self.links {
             Some(i) => i.load(&mut *store, &instance).ok(),
             None => None,
         };
-        Ok((g, l))
+        let x = &self.ext;
+        let ext = ExtExports {
+            events2: x
+                .events2
+                .as_ref()
+                .and_then(|i| i.load(&mut *store, &instance).ok()),
+            hooks: x
+                .hooks
+                .as_ref()
+                .and_then(|i| i.load(&mut *store, &instance).ok()),
+            channels: x
+                .channels
+                .as_ref()
+                .and_then(|i| i.load(&mut *store, &instance).ok()),
+            notify: x
+                .notify
+                .as_ref()
+                .and_then(|i| i.load(&mut *store, &instance).ok()),
+            terminal2: x
+                .terminal2
+                .as_ref()
+                .and_then(|i| i.load(&mut *store, &instance).ok()),
+        };
+        Ok((g, l, ext))
     }
 }
 
@@ -268,6 +413,7 @@ struct Instance {
     store: Store<PluginCtx>,
     plugin: guest::Guest,
     links: Option<links::Guest>,
+    ext: ExtExports,
     ticker: Arc<EpochTicker>,
 }
 
@@ -319,7 +465,7 @@ fn activate(spec: &Spec) -> Result<Instance, Failure> {
     let _tick = spec.ticker.enter();
     store.data_mut().deadline = Instant::now() + LIFECYCLE_TIMEOUT;
     store.set_epoch_deadline(ticks(LIFECYCLE_TIMEOUT));
-    let (plugin, links) = pre.instantiate_all(&mut store).map_err(|e| {
+    let (plugin, links, ext) = pre.instantiate_ext(&mut store).map_err(|e| {
         let f = classify(&e, store.data(), "instantiate");
         match f {
             Failure::Trap(m) => Failure::ActivateFailed(m),
@@ -331,6 +477,7 @@ fn activate(spec: &Spec) -> Result<Instance, Failure> {
         store,
         plugin,
         links,
+        ext,
         ticker: spec.ticker.clone(),
     };
     let info = guest::Activation {
@@ -410,6 +557,11 @@ fn run_call(inst: &mut Instance, call: &Call) -> Result<Option<String>, Failure>
             let r = inst.call("on-uri", timeout, move |s, _| l.call_on_uri(s, uri))?;
             Ok(r.err().map(|m| crate::sanitize::line(&m, 256)))
         }
+        // API 1.1 calls run through `guest_ext::run_ext`.
+        Call::Hook(_)
+        | Call::Channel(_)
+        | Call::NotifyValidate { .. }
+        | Call::NotifyDeliver { .. } => Ok(None),
     }
 }
 
@@ -421,7 +573,13 @@ pub(crate) fn take_batch(shared: &PluginShared) -> Option<Vec<ev::Event>> {
     shared.nudged.store(false, Ordering::Release);
     let batch = lock(&shared.events).take_batch()?;
     let mut list = Vec::with_capacity(batch.events.len() + 1);
-    if batch.lost > 0 {
+    if batch.lost > 0 && shared.ext.detailed_loss() {
+        // `terminal2` kind `detailed-loss`: the loss with its reason
+        // instead of `events.event.lost`.
+        shared
+            .ext
+            .push_loss(batch.lost_kinds, batch.lost, rr::LossReason::QueueFull);
+    } else if batch.lost > 0 {
         list.push(ev::Event::Lost(ev::LostEvents {
             kinds: kinds(batch.lost_kinds),
             count: batch.lost,
@@ -469,7 +627,55 @@ pub(crate) trait Guest {
     fn on_events(&mut self, list: &[ev::Event]) -> Result<(), Failure>;
     /// `save-state` (when asked), `deactivate`, then the instance ends.
     fn stop(&mut self, save_state: bool) -> Option<Vec<u8>>;
+
+    /// `hooks-guest.on-hook`; `None` when the plugin does not export it.
+    fn on_hook(&mut self, call: &rr::HookCall) -> Result<Option<rr::HookReply>, Failure> {
+        let _ = call;
+        Ok(None)
+    }
+
+    /// `channels-guest.on-channel`; `false` without the export.
+    fn on_channel(&mut self, event: &rr::ChannelEvent) -> Result<bool, Failure> {
+        let _ = event;
+        Ok(false)
+    }
+
+    /// `events2-guest.on-bus-events`; `false` without the export.
+    fn on_bus_events(&mut self, batch: &[rr::BusEvent], dropped: u64) -> Result<bool, Failure> {
+        let _ = (batch, dropped);
+        Ok(false)
+    }
+
+    /// `terminal2-guest.on-terminal-events`; `false` without the export.
+    fn on_terminal_events(&mut self, batch: &[rr::TerminalEvent]) -> Result<bool, Failure> {
+        let _ = batch;
+        Ok(false)
+    }
+
+    /// `notify-channel.validate`; `None` without the export.
+    fn notify_validate(
+        &mut self,
+        kind: &str,
+        options: &str,
+    ) -> Result<Option<Result<(), String>>, Failure> {
+        let _ = (kind, options);
+        Ok(None)
+    }
+
+    /// `notify-channel.deliver` (deadline [`NOTIFY_DEADLINE`]); `None`
+    /// without the export.
+    #[allow(clippy::type_complexity)]
+    fn notify_deliver(
+        &mut self,
+        delivery: &rr::Delivery,
+    ) -> Result<Option<Result<rr::Delivered, rr::DeliveryError>>, Failure> {
+        let _ = delivery;
+        Ok(None)
+    }
 }
+
+/// Deadline of a `notify-channel` call (remote-sessions spec 14.3).
+pub const NOTIFY_DEADLINE: Duration = hermitty_core::plugins::NOTIFY_DEADLINE;
 
 impl Guest for Instance {
     fn run_call(&mut self, call: &Call) -> Result<Option<String>, Failure> {
@@ -493,15 +699,91 @@ impl Guest for Instance {
         let _ = self.call("deactivate", LIFECYCLE_TIMEOUT, |s, p| p.call_deactivate(s));
         state
     }
+
+    fn on_hook(&mut self, call: &rr::HookCall) -> Result<Option<rr::HookReply>, Failure> {
+        let Some(g) = self.ext.hooks.clone() else {
+            return Ok(None);
+        };
+        let timeout = self.store.data().shared.limits.call_timeout;
+        let c = crate::guest_ext::hook_call(call);
+        let r = self.call("on-hook", timeout, move |s, _| g.call_on_hook(s, &c))?;
+        Ok(Some(crate::guest_ext::hook_reply(r)))
+    }
+
+    fn on_channel(&mut self, event: &rr::ChannelEvent) -> Result<bool, Failure> {
+        let Some(g) = self.ext.channels.clone() else {
+            return Ok(false);
+        };
+        let timeout = self.store.data().shared.limits.call_timeout;
+        let e = crate::guest_ext::channel_event(event);
+        self.call("on-channel", timeout, move |s, _| g.call_on_channel(s, &e))?;
+        Ok(true)
+    }
+
+    fn on_bus_events(&mut self, batch: &[rr::BusEvent], dropped: u64) -> Result<bool, Failure> {
+        let Some(g) = self.ext.events2.clone() else {
+            return Ok(false);
+        };
+        let timeout = self.store.data().shared.limits.call_timeout;
+        let b: Vec<_> = batch.iter().map(crate::guest_ext::bus_event).collect();
+        self.call("on-bus-events", timeout, move |s, _| {
+            g.call_on_bus_events(s, &b, dropped)
+        })?;
+        Ok(true)
+    }
+
+    fn on_terminal_events(&mut self, batch: &[rr::TerminalEvent]) -> Result<bool, Failure> {
+        let Some(g) = self.ext.terminal2.clone() else {
+            return Ok(false);
+        };
+        let timeout = self.store.data().shared.limits.call_timeout;
+        let b: Vec<_> = batch.iter().map(crate::guest_ext::terminal_event).collect();
+        self.call("on-terminal-events", timeout, move |s, _| {
+            g.call_on_terminal_events(s, &b)
+        })?;
+        Ok(true)
+    }
+
+    fn notify_validate(
+        &mut self,
+        kind: &str,
+        options: &str,
+    ) -> Result<Option<Result<(), String>>, Failure> {
+        let Some(g) = self.ext.notify.clone() else {
+            return Ok(None);
+        };
+        let timeout = self.store.data().shared.limits.call_timeout;
+        let r = self.call("validate", timeout, move |s, _| {
+            g.call_validate(s, kind, options)
+        })?;
+        Ok(Some(r.map_err(|m| crate::sanitize::line(&m, 1024))))
+    }
+
+    fn notify_deliver(
+        &mut self,
+        delivery: &rr::Delivery,
+    ) -> Result<Option<Result<rr::Delivered, rr::DeliveryError>>, Failure> {
+        let Some(g) = self.ext.notify.clone() else {
+            return Ok(None);
+        };
+        let d = crate::guest_ext::delivery(delivery);
+        let r = self.call("deliver", NOTIFY_DEADLINE, move |s, _| {
+            g.call_deliver(s, &d)
+        })?;
+        Ok(Some(crate::guest_ext::delivered(r)))
+    }
 }
 
 /// Delivers one batch of queued events; returns whether more are queued.
 fn deliver(shared: &PluginShared, inst: &mut dyn Guest) -> Result<bool, Failure> {
-    let Some(list) = take_batch(shared) else {
-        return Ok(false);
-    };
-    inst.on_events(&list)?;
-    Ok(!lock(&shared.events).is_empty())
+    let mut more = false;
+    if let Some(list) = take_batch(shared) {
+        if !list.is_empty() {
+            inst.on_events(&list)?;
+        }
+        more = !lock(&shared.events).is_empty();
+    }
+    Ok(crate::guest_ext::deliver_ext(shared, inst)? || more)
 }
 
 fn report(spec: &Spec, event: WorkerEvent) {
@@ -575,7 +857,16 @@ pub(crate) fn serve(
         };
         let want_events = match msg {
             Some(WorkerMsg::Call(call)) => {
-                match inst.run_call(&call) {
+                let r = match &call {
+                    Call::Hook(_)
+                    | Call::Channel(_)
+                    | Call::NotifyValidate { .. }
+                    | Call::NotifyDeliver { .. } => {
+                        crate::guest_ext::run_ext(shared, inst, &call).map(|()| None)
+                    }
+                    _ => inst.run_call(&call),
+                };
+                match r {
                     Ok(error) => report(WorkerEvent::Done { call, error }),
                     Err(f) => {
                         report(WorkerEvent::Failed(f));

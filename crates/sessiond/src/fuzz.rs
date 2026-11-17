@@ -1,0 +1,28 @@
+//! Fuzz target entry points (docs/specs/remote-sessions.md 23.4), shared by
+//! the cargo-fuzz binaries in `fuzz/` and the stable replay test
+//! `tests/fuzz_replay.rs`. Each body must never panic on any input.
+//!
+//! This file is the integration owner's (three wave-2 packages meet here);
+//! each body lives in its owner's module: `conn` (WP-STREAM), `plugins`
+//! (WP-PHOST), `persist` (WP-PERSIST).
+
+/// The bridge preamble (WP-STREAM).
+pub fn bridge_preamble(data: &[u8]) {
+    crate::conn::fuzz_bridge_preamble(data);
+}
+
+/// Hook calls (WP-PHOST).
+pub fn hook_payload(data: &[u8]) {
+    crate::plugins::fuzz_hook_payload(data);
+}
+
+/// Persisted layout files (WP-PERSIST).
+pub fn persisted_layout(data: &[u8]) {
+    crate::persist::fuzz_persisted_layout(data);
+}
+
+/// Live-upgrade hand-over frames (WP-UPGRADE): the descriptor count, then
+/// a frame body.
+pub fn handover(data: &[u8]) {
+    crate::upgrade::fuzz_handover(data);
+}

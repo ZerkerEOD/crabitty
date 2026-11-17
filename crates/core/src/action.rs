@@ -427,6 +427,29 @@ pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
         K::Job,
         &[],
     ),
+    // Session windows (docs/specs/remote-sessions.md 10.1); unavailable
+    // in a local window.
+    a(
+        "session_detach",
+        "Detach This Window from Its Session",
+        C::Window,
+        K::None,
+        &[],
+    ),
+    a(
+        "session_kill",
+        "Kill This Session…",
+        C::Window,
+        K::None,
+        &[],
+    ),
+    a(
+        "session_follow",
+        "Follow or Unfollow the Session's View",
+        C::Window,
+        K::None,
+        &[],
+    ),
 ];
 
 /// The spec of a built-in id.
@@ -617,6 +640,22 @@ const MODE_ENTRIES: &[(&str, &str, Category)] = &[
     ("open_palette:themes", "Change Theme…", Category::View),
     ("open_palette:parked", "Parked Tasks…", Category::Pane),
     ("open_palette:jobs", "Shell Jobs…", Category::Pane),
+    // The attach UI (docs/specs/remote-sessions.md 10.1).
+    (
+        "open_palette:sessions",
+        "Sessions: Attach…",
+        Category::Window,
+    ),
+    (
+        "open_palette:session_new",
+        "Sessions: New…",
+        Category::Window,
+    ),
+    (
+        "open_palette:session_hosts",
+        "Sessions on Host…",
+        Category::Window,
+    ),
 ];
 
 impl ActionRegistry {
@@ -698,9 +737,12 @@ impl ActionRegistry {
             },
             ArgKind::PaletteMode => match arg {
                 None => Ok(ActionArg::Mode(PaletteMode::Actions)),
-                Some(m) => PaletteMode::parse(m)
-                    .map(ActionArg::Mode)
-                    .ok_or_else(|| bad("expected actions, tabs, profiles, themes, parked or jobs")),
+                Some(m) => PaletteMode::parse(m).map(ActionArg::Mode).ok_or_else(|| {
+                    bad(
+                        "expected actions, tabs, profiles, themes, parked, jobs, sessions, \
+                         session_new or session_hosts",
+                    )
+                }),
             },
             ArgKind::Direction => arg
                 .and_then(Direction::parse)
@@ -807,7 +849,12 @@ impl ActionRegistry {
     ) -> Vec<Entry> {
         let mut out: Vec<Entry> = match mode {
             PaletteMode::Actions => self.entries(),
-            PaletteMode::Tabs | PaletteMode::Parked | PaletteMode::Jobs => tabs.to_vec(),
+            PaletteMode::Tabs
+            | PaletteMode::Parked
+            | PaletteMode::Jobs
+            | PaletteMode::Sessions
+            | PaletteMode::SessionHosts
+            | PaletteMode::SessionNew => tabs.to_vec(),
             PaletteMode::Profiles => self.dynamic_with_id("new_tab"),
             PaletteMode::Themes => self.dynamic_with_id("set_theme"),
         };

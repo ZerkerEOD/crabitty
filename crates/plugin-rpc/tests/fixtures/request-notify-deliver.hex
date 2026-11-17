@@ -1,0 +1,9 @@
+# request payload: notify-channel.deliver({event-id, channel: "ops", kind: "ntfy", options-json, secret: some("s3"), text, envelope-json: "{}", attempt: 1})
+# 112 bytes
+16 6e 6f 74 69 66 79 2d 63 68 61 6e 6e 65 6c 2e
+64 65 6c 69 76 65 72 1a 30 31 4a 44 33 4b 37 51
+38 57 32 4e 35 58 30 56 36 42 39 43 34 4d 31 52
+37 54 03 6f 70 73 04 6e 74 66 79 0f 7b 22 74 6f
+70 69 63 22 3a 22 6f 70 73 22 7d 01 02 73 33 1c
+62 65 6c 6c 20 c2 b7 20 64 65 70 6c 6f 79 2f 6d
+61 6b 65 20 c2 b7 20 70 72 6f 64 31 02 7b 7d 01

@@ -1,0 +1,12 @@
+manifest = 1
+id = "dev.example.h"
+name = "H"
+version = "0.1.0"
+api = "1.0"
+kind = "component"
+hosts = ["daemon", "daemon", "cloud", ""]
+[entry]
+component = "m.wasm"
+[[hook]]
+name = "x"
+timeout_s = 601

@@ -33,6 +33,42 @@ use super::{
 pub(crate) const SSH: &str = "io.zerkersec.ssh-manager";
 /// The audit log's id.
 pub(crate) const AUDIT: &str = "io.zerkersec.audit-log";
+/// Every bundled plugin `scripts/stage-bundled-plugins.sh` lays out: the
+/// settings page lists each, and each can be disabled (the agents service
+/// runs only in session daemons; the GUI lists it as such).
+pub(crate) const BUNDLED: [&str; 6] = [
+    SSH,
+    AUDIT,
+    "io.zerkersec.notify-channels",
+    "io.zerkersec.notify-email",
+    "io.zerkersec.agents",
+    "io.zerkersec.agents-ui",
+];
+
+/// The plugins the settings page lists (the host's summaries) and their
+/// states.
+fn summaries(shell: &Rc<Shell>) -> Vec<(String, hermitty_core::plugins::PluginState)> {
+    shell
+        .app()
+        .and_then(|app| {
+            let process = app.instance.borrow().process_state().clone();
+            process.with_plugin_bridge(|b| b.contributions())
+        })
+        .map(|c| {
+            c.plugins
+                .iter()
+                .map(|p| (p.id.clone(), p.state.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn set_enabled(shell: &Rc<Shell>, id: &str, on: bool) {
+    if let Some(app) = shell.app() {
+        let process = app.instance.borrow().process_state().clone();
+        process.with_plugin_bridge(|b| b.set_enabled(id, on));
+    }
+}
 
 /// Installs the GUI's plugin host factory over the platform store, with
 /// the bundled directory and the plugin tool the test names.
@@ -230,6 +266,40 @@ pub(crate) async fn scenario(shell: Rc<Shell>, plan: Plan, lines: Lines) {
         .unwrap_or(false);
     say(&lines, "together", format!("indicator={still_lit}"));
     check_frame(&shell, &plan, &lines, &format!("bundled_{theme}")).await;
+
+    // Every bundled plugin is listed on the settings page, and each can be
+    // disabled and enabled again.
+    let all = wait(patient(10), || {
+        let have = summaries(&shell);
+        BUNDLED.iter().all(|id| have.iter().any(|(h, _)| h == id))
+    })
+    .await;
+    let have = summaries(&shell);
+    let missing: Vec<&str> = BUNDLED
+        .iter()
+        .copied()
+        .filter(|id| !have.iter().any(|(h, _)| h == id))
+        .collect();
+    say(&lines, "bundled_listed", format!("{all} {missing:?}"));
+    let mut not_disabled = Vec::new();
+    for id in BUNDLED {
+        set_enabled(&shell, id, false);
+        let off = wait(patient(10), || {
+            summaries(&shell)
+                .iter()
+                .any(|(h, s)| h == id && *s == hermitty_core::plugins::PluginState::Disabled)
+        })
+        .await;
+        if !off {
+            not_disabled.push(id);
+        }
+        set_enabled(&shell, id, true);
+    }
+    say(
+        &lines,
+        "bundled_disabled",
+        format!("{} {not_disabled:?}", not_disabled.is_empty()),
+    );
 
     // Let the parked task end, so closing the window asks nothing.
     wait(patient(15), || {

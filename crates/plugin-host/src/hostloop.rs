@@ -22,13 +22,16 @@ use hermitty_core::action::{Category, Entry};
 use hermitty_core::events::{CommandEvent, CommandLog};
 use hermitty_core::layout::{PaneId, WindowId};
 use hermitty_core::plugins::{
-    Contributions, CoreEvent, Invocation, MenuContribution, MenuPlace, OutputSink, PluginRequest,
-    PluginState, PluginSummary, ProfileContribution, StatusSegment, Tone, UiEvent,
+    BusEvent, ChannelOpen, CommandStart, Contributions, CoreEvent, HookReplier, HookRequest,
+    Invocation, MenuContribution, MenuPlace, OutputSink, PluginRequest, PluginState, PluginSummary,
+    ProfileContribution, StatusSegment, Tone, UiEvent,
 };
 use hermitty_plugin_api::index::{
     CachedEntry, CachedProfile, FileStamp, IndexEntry, ManifestIndex,
 };
-use hermitty_plugin_api::manifest::{ActivationEvent, MenuLocation, Priority, StatusSide};
+use hermitty_plugin_api::manifest::{
+    ActivationEvent, HostKind, MenuLocation, Priority, StatusSide,
+};
 use hermitty_plugin_api::{Capability, Manifest, PluginKind};
 
 use crate::activation::{Failure, Lifecycle};
@@ -43,6 +46,8 @@ use crate::pluginlog::PluginLog;
 use crate::runtime::{Limits, Runtime};
 use crate::worker::{self, Call, PreCache, WorkerEvent, WorkerMsg};
 
+pub mod remote_loop;
+
 /// Calls queued while a plugin activates (spec 4.2).
 pub const MAX_PENDING: usize = 64;
 /// The `idle` band starts when the core reports the UI idle
@@ -52,6 +57,19 @@ pub const MAX_PENDING: usize = 64;
 pub const IDLE_BAND_DELAY: Duration = Duration::from_secs(5);
 /// How often the index, grants and development directories are checked.
 pub const STAMP_CHECK: Duration = Duration::from_secs(5);
+/// The same in the session daemon's headless host (remote-sessions spec 22:
+/// an idle daemon wakes at most once a second in total); a `+plugin
+/// install` reaches a running daemon within a minute.
+pub const HEADLESS_STAMP_CHECK: Duration = Duration::from_secs(60);
+
+/// The stamp check interval of a host in `mode`.
+fn stamp_check(mode: crate::bridge::HostMode) -> Duration {
+    if mode.is_headless() {
+        HEADLESS_STAMP_CHECK
+    } else {
+        STAMP_CHECK
+    }
+}
 /// How often idle plugins are looked for.
 pub const UNLOAD_CHECK: Duration = Duration::from_secs(60);
 /// A compile that takes longer than this shows "Starting <plugin>…" in
@@ -213,6 +231,60 @@ pub enum HostMsg {
     /// once the first busy plugin finished its calls (tests repeat until
     /// `true`).
     Sync(Sender<bool>),
+    /// A hook call (API 1.1, session daemon).
+    Hook {
+        /// The call.
+        call: HookRequest,
+        /// Its answer.
+        reply: HookReplier,
+    },
+    /// A client opened a channel (daemon), or the daemon accepted one a
+    /// GUI plugin opened (GUI).
+    ChannelOpen(ChannelOpen),
+    /// A message from a channel's client.
+    ChannelData {
+        /// Channel.
+        chan: u64,
+        /// Bytes.
+        bytes: Vec<u8>,
+    },
+    /// The client side closed a channel.
+    ChannelClose {
+        /// Channel.
+        chan: u64,
+        /// Why (`Normal`: the client closed it; `Detached`: the client
+        /// detached or was lost).
+        reason: hermitty_core::plugins::ChannelEnd,
+    },
+    /// Bus events (`events2`, `onEvent:<pattern>`).
+    Bus(Vec<BusEvent>),
+    /// A session was created or attached (`onSession`).
+    Session(u64),
+    /// A command started (`terminal2` kind `command-started`).
+    CommandStarted(CommandStart),
+    /// `terminal2.set-recording`.
+    SetRecording {
+        /// Plugin.
+        plugin: String,
+        /// Pane.
+        pane: u64,
+        /// On or off.
+        on: bool,
+        /// The outcome.
+        reply: Sender<Result<(), crate::bindings::plugin::hermitty::plugin::types::Error>>,
+    },
+    /// A recorded pane's recording ended (the pane closed).
+    RecordingEnded {
+        /// Pane.
+        pane: u64,
+    },
+    /// A notification channel call for the plugin providing `kind`.
+    Notify {
+        /// Kind.
+        kind: String,
+        /// `Call::NotifyValidate` or `Call::NotifyDeliver`.
+        call: Call,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -368,6 +440,8 @@ pub struct LoopConfig {
     pub contributions: Arc<Mutex<Arc<Contributions>>>,
     /// Plugin logs, for the plugin page.
     pub logs: Arc<Mutex<HashMap<String, Arc<PluginLog>>>>,
+    /// The manifests of usable plugins, for checks outside the thread.
+    pub published: Arc<remote_loop::Published>,
 }
 
 /// The host thread's state.
@@ -399,6 +473,9 @@ pub struct HostLoop {
     commands_attached: bool,
     next_command_poll: Instant,
     shutting_down: Option<Sender<()>>,
+    /// API 1.1 state of the thread (channels, hook deadlines,
+    /// recordings, the capability summary).
+    pub(crate) remote: remote_loop::LoopRemote,
 }
 
 fn stored_grants(env: &HostEnv, id: &hermitty_plugin_api::PluginId) -> Vec<Capability> {
@@ -438,7 +515,7 @@ impl HostLoop {
             idle_band_at: None,
             ui_idle: false,
             next_unload_check: Instant::now() + UNLOAD_CHECK,
-            next_stamp_check: Instant::now() + STAMP_CHECK,
+            next_stamp_check: Instant::now() + stamp_check(cfg.env.mode),
             index_stamp: FileStamp::of(&cfg.env.layout.index_file()).unwrap_or_default(),
             grants_stamp: FileStamp::of(&grants_file(&cfg.env)).unwrap_or_default(),
             muxes: HashMap::new(),
@@ -446,6 +523,7 @@ impl HostLoop {
             commands_attached: false,
             next_command_poll: Instant::now(),
             shutting_down: None,
+            remote: remote_loop::LoopRemote::new(cfg.published.clone()),
         };
         me.load_index(index);
         me
@@ -474,9 +552,17 @@ impl HostLoop {
     /// 7.3).
     fn check_availability(&mut self) {
         let host_api = hermitty_plugin_api::version::host_api();
+        let host_kind = self.env.mode.host_kind();
         for s in &mut self.slots {
             s.unavailable = None;
-            if !s.manifest.api.accepts(&host_api) {
+            if !s.manifest.runs_in(host_kind) {
+                // `hosts` (remote-sessions spec 16.1): Phase 4 plugins never
+                // start in a session daemon, daemon parts never in the GUI.
+                s.unavailable = Some(match host_kind {
+                    HostKind::Gui => "runs only in session daemons".into(),
+                    HostKind::Daemon => "runs only in the application window".into(),
+                });
+            } else if !s.manifest.api.accepts(&host_api) {
                 s.unavailable = Some(format!("needs plugin API {}", s.manifest.api));
             } else if s.entry.trust.is_untrusted() && !self.config.allow_untrusted {
                 s.unavailable = Some("untrusted plugins are switched off".into());
@@ -655,7 +741,7 @@ impl HostLoop {
 
     fn ensure_runtime(&mut self) -> Result<(), String> {
         if self.runtime.is_none() {
-            self.runtime = Some(Runtime::new().map_err(|e| e.to_string())?);
+            self.runtime = Some(Runtime::for_mode(self.env.mode).map_err(|e| e.to_string())?);
         }
         Ok(())
     }
@@ -837,6 +923,7 @@ impl HostLoop {
             lock(&sh.timers).clear();
             *lock(&sh.subscription) = Default::default();
             lock(&sh.events).clear();
+            self.remote.teardown_instance(&self.env, id, &sh);
         }
         let syncs = std::mem::take(&mut s.syncs);
         for t in syncs {
@@ -1212,6 +1299,7 @@ impl HostLoop {
             }
             self.commands_attached = attach;
         }
+        self.refresh_recordings();
     }
 
     fn poll_commands(&mut self) {
@@ -1227,6 +1315,15 @@ impl HostLoop {
             let Some(sh) = &s.shared else { continue };
             for e in &events {
                 match e {
+                    CommandEvent::Gap { missed } if sh.ext.detailed_loss() => {
+                        // The core counted them while the plugin was not
+                        // listening (`detailed-loss`).
+                        sh.ext.push_loss(
+                            cmd,
+                            *missed,
+                            hermitty_plugin_rpc::remote::LossReason::PluginInactive,
+                        );
+                    }
                     CommandEvent::Gap { missed } => lock(&sh.events).add_lost(*missed, cmd),
                     CommandEvent::Finished(r) => {
                         if !lock(&sh.subscription).wants(cmd, Some(r.pane.0)) {
@@ -1793,6 +1890,7 @@ impl HostLoop {
             }
         }
         *lock(&self.contributions) = Arc::new(c);
+        self.publish_manifests();
         self.env.requests.push(PluginRequest::ContributionsChanged);
     }
 
@@ -1839,6 +1937,9 @@ impl HostLoop {
         }
         if self.commands_attached {
             t = t.min(self.next_command_poll);
+        }
+        if let Some(r) = self.remote_wake() {
+            t = t.min(r);
         }
         t
     }
@@ -1888,9 +1989,10 @@ impl HostLoop {
             self.poll_commands();
         }
         if now >= self.next_stamp_check {
-            self.next_stamp_check = now + STAMP_CHECK;
+            self.next_stamp_check = now + stamp_check(self.env.mode);
             self.check_stamps();
         }
+        self.remote_tick(now);
     }
 
     fn handle(&mut self, msg: HostMsg) -> bool {
@@ -2051,6 +2153,24 @@ impl HostLoop {
                     Some(&i) => self.slots[i].syncs.push(reply),
                 }
             }
+            HostMsg::Hook { call, reply } => self.hook(call, reply),
+            HostMsg::ChannelOpen(o) => self.channel_opened(o),
+            HostMsg::ChannelData { chan, bytes } => self.channel_data(chan, bytes),
+            HostMsg::ChannelClose { chan, reason } => self.channel_closed(chan, reason),
+            HostMsg::Bus(events) => self.bus(events),
+            HostMsg::Session(s) => self.session_activity(s),
+            HostMsg::CommandStarted(c) => self.command_started(c),
+            HostMsg::SetRecording {
+                plugin,
+                pane,
+                on,
+                reply,
+            } => {
+                let r = self.set_recording(&plugin, pane, on);
+                let _ = reply.send(r);
+            }
+            HostMsg::RecordingEnded { pane } => self.recording_ended(pane),
+            HostMsg::Notify { kind, call } => self.notify(&kind, call),
         }
         true
     }
@@ -2153,4 +2273,20 @@ fn dev_stamps(dir: &std::path::Path, m: &Manifest) -> (FileStamp, FileStamp) {
             .and_then(|p| FileStamp::of(&p).ok())
             .unwrap_or_default(),
     )
+}
+
+#[cfg(test)]
+mod stamp_tests {
+    use super::*;
+
+    /// An idle daemon's host checks its stamps once a minute (spec 22's
+    /// wake-up budget); the GUI's keeps 5 s.
+    #[test]
+    fn the_daemons_host_checks_stamps_less_often() {
+        assert_eq!(stamp_check(crate::bridge::HostMode::Gui), STAMP_CHECK);
+        assert_eq!(
+            stamp_check(crate::bridge::HostMode::Headless),
+            HEADLESS_STAMP_CHECK
+        );
+    }
 }

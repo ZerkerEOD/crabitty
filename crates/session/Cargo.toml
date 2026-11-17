@@ -1,0 +1,56 @@
+[package]
+name = "hermitty-session"
+description = "The session executable: the daemon, the SSH stdio bridge, the in-terminal client and the control commands. Built with its own `cargo build -p` so its features do not unify with the GUI's (remote-sessions spec 3.1)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hermitty-session"
+path = "src/main.rs"
+
+# The daemon's graph: no gtk4, gio or wgpu (`just session-guards`).
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-config = { version = "0.0.0", path = "../config" }
+hermitty-core = { version = "0.0.0", path = "../core" }
+hermitty-session-client = { version = "0.0.0", path = "../session-client" }
+hermitty-session-proto = { version = "0.0.0", path = "../session-proto" }
+hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
+hermitty-sessiond = { version = "0.0.0", path = "../sessiond" }
+hermitty-tui = { version = "0.0.0", path = "../tui" }
+
+# Closing inherited descriptors at daemon start (spec 4.3); no echo while
+# the relay enrolment token is typed (`termios`).
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["std", "termios"] }
+
+# The askpass end-to-end test's outer terminal (already in the graph
+# through the terminal client).
+[dev-dependencies]
+hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
+# `tests/hook_end_to_end.rs`: a real plugin in a test daemon. The plugin
+# host without `gio` (as the daemon links it), the installer the plugin
+# tool uses, and wasmtime with Cranelift to compile the committed component
+# in the test process (the release graph keeps no compiler; the plugin
+# host's own tests do the same).
+hermitty-plugin-host = { version = "0.0.0", path = "../plugin-host", default-features = false }
+hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
+hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
+wasmtime = { version = "=48.0.8", default-features = false, features = ["runtime", "component-model", "std", "cranelift"] }
+# The end-to-end tests (`tests/end_to_end.rs`): `ls --json` against its
+# schema, signals to the daemon.
+regex = "1.13.1"
+serde_json = { workspace = true }
+# `tests/exit_agents_daemon.rs`: the agents plugin's channel schema (its
+# executable is the one `cargo build --workspace --bins` builds).
+hermitty-plugin-agents = { version = "0.0.0", path = "../../plugins/agents" }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true, features = ["std", "process", "pty"] }
+
+[lints]
+workspace = true

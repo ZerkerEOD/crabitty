@@ -1183,21 +1183,22 @@ fn notifications_fail_quietly_without_a_server_under_xvfb() {
 }
 
 /// The launcher binary next to this test binary's target directory.
+/// Called only once the display tools were found: a missing binary then
+/// fails the test (libtest captures standard error, so a skip in the gate
+/// would look like a pass).
 fn launcher() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let target = exe.parent()?.parent()?;
     let p = target.join(hermitty_brand::BINARY_NAME);
     let gui = target.join(hermitty_brand::GUI_BINARY_NAME);
-    if p.is_file() && gui.is_file() {
-        Some(p)
-    } else {
-        eprintln!(
-            "SKIPPED: {} or {} not built (`just test` builds them)",
-            p.display(),
-            gui.display()
-        );
-        None
-    }
+    assert!(
+        p.is_file() && gui.is_file(),
+        "the display tools are installed but {} or {} is not built \
+         (`cargo build --workspace --bins`, as `just test` does)",
+        p.display(),
+        gui.display()
+    );
+    Some(p)
 }
 
 /// Single instance (spec 10, 21): second launches through the real
@@ -1517,19 +1518,22 @@ fn parked_panes_under_headless_cage() {
     check_park(&run);
 }
 
-/// The plugin tool next to this test binary's target directory.
+/// The plugin tool next to this test binary's target directory. As
+/// [`launcher`]: called once the display tools were found, so a missing
+/// binary fails the test.
 fn plugin_tool() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let p = exe
         .parent()?
         .parent()?
         .join(hermitty_brand::PLUGIN_TOOL_BINARY_NAME);
-    if p.is_file() {
-        Some(p)
-    } else {
-        eprintln!("SKIPPED: {} not built (`just test` builds it)", p.display());
-        None
-    }
+    assert!(
+        p.is_file(),
+        "the display tools are installed but {} is not built \
+         (`cargo build --workspace --bins`, as `just test` does)",
+        p.display()
+    );
+    Some(p)
 }
 
 /// The SDK template plugin, packed and installed by the tool into the
@@ -1703,13 +1707,22 @@ fn bundled_run(theme: &str, theme_name: &str) {
     if skip_unless(&["Xvfb", "xauth", "xdotool", "bash", "ssh"]) {
         return;
     }
-    let Some(tool) = plugin_tool() else { return };
+    // With the display tools present (the gate's container), a missing
+    // binary fails the test: libtest captures standard error, so a skip
+    // there would look like a pass.
+    let Some(tool) = plugin_tool() else {
+        panic!(
+            "the display tools are installed but the plugin tool is not built \
+             (`cargo build --workspace --bins`, as `just test` does)"
+        );
+    };
     let target = tool.parent().expect("target dir").to_path_buf();
-    for exe in ["ssh-manager", "audit-log"] {
-        if !target.join(exe).is_file() {
-            eprintln!("SKIPPED: {exe} not built (`just test` builds it)");
-            return;
-        }
+    for exe in ["ssh-manager", "audit-log", "notify-email", "agents"] {
+        assert!(
+            target.join(exe).is_file(),
+            "the display tools are installed but {exe} is not built \
+             (`cargo build --workspace --bins`, as `just test` does)"
+        );
     }
     let trace = Path::new("/tmp").join(format!(
         "shell-gtk-smoke-{}-bundled-{theme}-trace.jsonl",
@@ -1766,6 +1779,8 @@ fn bundled_run(theme: &str, theme_name: &str) {
     assert!(indicator.starts_with("true"), "{indicator}");
     assert_eq!(run.want("parked"), "ok true");
     run.frame_ok(&format!("bundled_{theme}"));
+    assert_eq!(run.want("bundled_listed"), "true []");
+    assert_eq!(run.want("bundled_disabled"), "true []");
     let text = std::fs::read_to_string(&trace).unwrap_or_default();
     let _ = std::fs::remove_file(&trace);
     let marks = trace_marks(&text);

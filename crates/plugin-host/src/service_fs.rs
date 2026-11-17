@@ -659,6 +659,51 @@ mod tests {
         assert!(m("~/.ssh/../.ssh/config", "/home/u/.ssh/config"));
     }
 
+    /// Threat model check 10: the daemon keeps the file backend of its
+    /// secrets (channel secrets included) under `<state>/secrets/`; the
+    /// state directory is protected, so no `fs` grant reaches those files,
+    /// directly or through a link from a granted directory.
+    #[cfg(unix)]
+    #[test]
+    fn the_daemons_secret_files_are_protected() {
+        let root = std::env::temp_dir().join(format!("fs-protected-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let state = home.join(".local/state").join(hermitty_brand::DIR_NAME);
+        let secrets = state.join("secrets");
+        std::fs::create_dir_all(&secrets).unwrap();
+        std::fs::create_dir_all(home.join("granted")).unwrap();
+        let file = secrets.join("notify-channels.slack");
+        std::fs::write(&file, b"xoxb").unwrap();
+        std::os::unix::fs::symlink(&file, home.join("granted/link")).unwrap();
+        let policy = FsPolicy::new(&home, std::slice::from_ref(&state));
+        let globs: Vec<String> = [
+            "~/.local/state/*/secrets/*",
+            "~/.local/state/*/*",
+            "~/granted/*",
+        ]
+        .iter()
+        .map(|g| (*g).to_owned())
+        .collect();
+        for raw in [
+            format!(
+                "~/.local/state/{}/secrets/notify-channels.slack",
+                hermitty_brand::DIR_NAME
+            ),
+            format!("~/.local/state/{}/secrets", hermitty_brand::DIR_NAME),
+            "~/granted/link".to_owned(),
+        ] {
+            assert!(
+                matches!(
+                    policy.resolve(&raw, &globs, false, "fs.read"),
+                    Err(WitError::Denied(_))
+                ),
+                "{raw}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[cfg(unix)]
     #[test]
     fn expansion() {

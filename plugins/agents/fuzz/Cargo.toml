@@ -1,0 +1,56 @@
+# cargo-fuzz project for the agents plugin (remote-sessions spec 23.4:
+# `claude_transcript`, `codex_rollout`, `hook_json`).
+#
+# Kept out of the repository workspace like the other plugins' fuzz
+# projects: it declares its own workspace, so the root `cargo` commands,
+# `cargo deny` and `just ci` never see libFuzzer. The target bodies are in
+# `hermitty_plugin_agents::fuzz`, which the stable test
+# `tests/fuzz_replay.rs` also runs over `seeds/` and `regressions/`.
+#
+#   cd plugins/agents/fuzz && RUSTC_BOOTSTRAP=1 cargo fuzz run --sanitizer none \
+#       claude_transcript -- -max_total_time=600 corpus/claude_transcript seeds/claude_transcript
+#
+# A crashing input is minimised (`cargo fuzz tmin`) and committed under
+# `regressions/<target>/`.
+
+[package]
+name = "hermitty-plugin-agents-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
+libfuzzer-sys = "0.4.13"
+hermitty-plugin-agents = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "claude_transcript"
+path = "fuzz_targets/claude_transcript.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "codex_rollout"
+path = "fuzz_targets/codex_rollout.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hook_json"
+path = "fuzz_targets/hook_json.rs"
+test = false
+doc = false
+bench = false

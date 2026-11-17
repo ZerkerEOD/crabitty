@@ -1,0 +1,3 @@
+# response payload: returned ok() (result<_, error> that succeeded: events2.subscribe, hooks.reply, channels.send, terminal2.*)
+# 2 bytes
+00 00

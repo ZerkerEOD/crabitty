@@ -1,0 +1,80 @@
+manifest = 1
+id = "io.zerkersec.agents"
+name = "Agents"
+version = "0.1.0"
+api = "1.0.0-draft.1"
+kind = "service"
+# The session daemon side (remote-sessions spec 17.1): no user interface of
+# its own; the GUI part is io.zerkersec.agents-ui, over the `agents` channel.
+hosts = ["daemon"]
+description = "Sees and steers coding-agent sessions (Claude Code, Codex) running in session panes: status, transcripts, permission requests answered from a watching client."
+publisher = "Hermitty"
+license = "Apache-2.0"
+activation = ["onHook:claude", "onHook:codex", "onChannel:agents", "onSession"]
+# Spec 17.8, with two corrections (see the plugin's README):
+# - the broker's globs have no `**` (`*` matches one path component), so the
+#   transcript trees are granted level by level;
+# - `process.spawn:claude` (a session listing through the CLI) is not
+#   declared: the broker has no argument rules for `claude` yet.
+# fs.write is used only by "install hooks" after the user confirmed the diff.
+capabilities = [
+  "terminal.info",
+  "terminal.processes",
+  "pty.write:any",
+  "pane.open:claude,codex",
+  "fs.read:~/.claude/projects/*,~/.claude/projects/*/*.jsonl,~/.codex/sessions/*,~/.codex/sessions/*/*,~/.codex/sessions/*/*/*,~/.codex/sessions/*/*/*/rollout-*.jsonl,~/.claude/settings.json,~/.codex/config.toml",
+  "fs.write:~/.claude/settings.json,~/.codex/config.toml",
+  "events.emit",
+]
+
+[entry]
+linux = "bin/agents"
+windows = "bin/agents.exe"
+
+# The calling program kills a hook at its own timeout (the installed
+# settings give PermissionRequest `permission_timeout + 10` seconds); the
+# host answers "no decision" at this one. 600 s (the most a hook may
+# declare) so the plugin's own permission timeout, at most 600 s, always
+# ends a held request first.
+[[hook]]
+name = "claude"
+timeout_s = 600
+
+[[hook]]
+name = "codex"
+timeout_s = 10
+
+[[channel]]
+name = "agents"
+schema = 1
+readonly = "observe"
+
+[[settings]]
+key = "permission_timeout"
+type = "integer"
+default = "120"
+min = 1
+max = 600
+title = "Permission request timeout (seconds)"
+description = "How long a permission request waits for an answer from a watching client before the agent asks in its own terminal."
+
+[[settings]]
+key = "workspaces"
+type = "string_list"
+default = "[]"
+title = "Directories agents may be started in"
+description = "Absolute directory globs (`*` within one path component). `~` is not expanded: write the home directory in full. Starting an agent from a client is refused outside them; empty refuses every start."
+
+[[settings]]
+key = "launcher"
+type = "string"
+default = "\"\""
+title = "Launcher path for installed hooks"
+description = "The absolute path of the launcher the agents' hooks run. Empty: the launcher's name, found through PATH by the agent."
+
+[[settings]]
+key = "demo"
+type = "bool"
+default = "false"
+title = "Demo mode"
+description = "Show scripted agent sessions instead of real ones (for trying the interface)."

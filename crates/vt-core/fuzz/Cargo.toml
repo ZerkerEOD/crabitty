@@ -90,3 +90,17 @@ path = "fuzz_targets/graphics.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "history_prepend"
+path = "fuzz_targets/history_prepend.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "restore_display"
+path = "fuzz_targets/restore_display.rs"
+test = false
+doc = false
+bench = false

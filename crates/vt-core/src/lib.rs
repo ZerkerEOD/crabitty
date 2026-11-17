@@ -46,7 +46,7 @@ pub mod snapshot;
 pub mod term;
 pub mod unicode;
 
-pub use config::{Config, Limits};
+pub use config::{Config, EngineParams, Limits};
 pub use engine::{CellState, CellWidth, CursorState, Engine};
 pub use event::Event;
 pub use grid::{Attributes, Color, Screen, Size, Style, Underline};
@@ -58,5 +58,12 @@ pub use term::{Mode, Terminal};
 /// Bumped by every change that can make the same bytes produce a different
 /// state: parser or executor behaviour, reflow rules, and the Unicode tables.
 /// The session daemon replays bytes into a client engine only when both sides
-/// report the same value (ADR 0115, resume condition 3).
-pub const CONFORMANCE_REV: u32 = 8;
+/// report the same value (ADR 0115, resume condition 3); otherwise it sends
+/// snapshots (screen mode, remote-sessions spec 6.5).
+///
+/// Revision 9 (Phase 5): an image's memory charge is fixed when the image is
+/// stored and no longer changes when decoding finishes or fails, so which
+/// image a transmission evicts depends only on the bytes (remote-sessions
+/// spec 6.5). Revision 8: Kitty graphics (APC G). Revision 7: OSC 9;4, 22
+/// and 99.
+pub const CONFORMANCE_REV: u32 = 9;

@@ -197,10 +197,23 @@ fn widgets_and_kinds_come_from_the_schema() {
 
 #[test]
 fn every_scalar_list_and_colour_key_is_editable() {
+    // Phase 5 (remote-sessions spec 21): the SSH host tables and the raw
+    // `[notify]` arrays are edited in the file, with a reason shown.
+    let file_only = |p: &str| {
+        matches!(
+            p,
+            "session.host" | "notify.rule" | "notify.channel" | "notify.trigger"
+        )
+    };
     for row in &model().rows {
-        let expect = !matches!(row.path, "version" | "shell.env");
+        let expect = !matches!(row.path, "version" | "shell.env") && !file_only(row.path);
         assert_eq!(row.editable, expect, "{}", row.path);
-        assert_eq!(row.widget == Widget::Unsupported, row.path == "version");
+        assert_eq!(
+            row.widget == Widget::Unsupported,
+            row.path == "version" || file_only(row.path),
+            "{}",
+            row.path
+        );
     }
 }
 
@@ -383,6 +396,27 @@ fn layers_are_read_from_the_sources() {
 /// A value different from the default for each kind.
 fn sample(path: &str, kind: &ValueKind) -> Vec<Value> {
     let strs = |v: &[&str]| Value::Array(v.iter().map(|s| Value::from(*s)).collect());
+    // Phase 5 text keys with a syntax of their own (remote-sessions spec
+    // 21): durations, sizes, a chord, a URL, tags. Each sample is valid on
+    // its own (the relay's deadline stays at least twice its interval).
+    let own: &[&str] = match path {
+        "session.lost_after" => &["5s", "300s"],
+        "sessiond.exit_when_idle" | "notify.long_command" => &["0s", "1500ms", "86400s"],
+        "sessiond.output_ring" => &["64KiB", "64MiB"],
+        "sessiond.limits.image_budget" => &["16MiB", "4GiB"],
+        "client.prefix" => &["ctrl+a", "none"],
+        "relay.url" => &["https://relay.example", "http://127.0.0.1:8787/x"],
+        "relay.interval" => &["1s", "90s"],
+        "relay.deadline" => &["120s", "86400s"],
+        "tmux.pause_after" => &["1s", "3600s"],
+        _ => &[],
+    };
+    if !own.is_empty() {
+        return own.iter().map(|s| Value::from(*s)).collect();
+    }
+    if path == "sessiond.host_tags" {
+        return vec![strs(&["prod", "eu-west"]), strs(&[])];
+    }
     match kind {
         ValueKind::Bool => vec![Value::from(true), Value::from(false)],
         ValueKind::Integer { min, max, .. } => {

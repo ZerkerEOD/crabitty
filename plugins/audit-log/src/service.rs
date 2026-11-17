@@ -291,6 +291,18 @@ pub struct Service {
     stored_anchor: Option<(u64, Hash)>,
     public: Option<String>,
     log_cfg: Option<LogConfig>,
+    /// Panes the host was asked to record (`terminal2.set-recording`).
+    requested: std::collections::BTreeSet<u64>,
+    /// The host has no `terminal2` (an API 1.0 host): stop asking.
+    no_terminal2: bool,
+    /// This instance runs in the GUI (its `ui` calls work); `None` until
+    /// known. In the session daemon every pane is a session pane, and this
+    /// instance records them.
+    gui: Option<bool>,
+    /// GUI only: which panes are session panes (`pane-info2.session`),
+    /// asked once per pane. The daemon's instance of this plugin records
+    /// those (remote-sessions spec 16.5): this one skips them completely.
+    session_panes: BTreeMap<u64, bool>,
 }
 
 impl std::fmt::Debug for Service {
@@ -322,6 +334,116 @@ impl Service {
             stored_anchor: None,
             public: None,
             log_cfg: None,
+            requested: std::collections::BTreeSet::new(),
+            no_terminal2: false,
+            gui: None,
+            session_panes: BTreeMap::new(),
+        }
+    }
+
+    /// Whether this instance runs in the GUI: the session daemon answers
+    /// every `ui` call `unsupported` (remote-sessions spec 16.1).
+    fn in_gui<H: Host>(&mut self, host: &mut H) -> bool {
+        if let Some(g) = self.gui {
+            return g;
+        }
+        let r = call_result::<(), H>(host, "ui.set-status", &wit::set_status("state", None));
+        let g = !matches!(&r, Err(e) if e.starts_with("unsupported"));
+        self.gui = Some(g);
+        g
+    }
+
+    /// GUI only: whether `pane` belongs to a session window (its commands
+    /// and recordings are the daemon's instance's). A pane the host cannot
+    /// describe counts as local: when in doubt, it is logged.
+    fn session_pane<H: Host>(&mut self, host: &mut H, pane: u64) -> bool {
+        if !self.in_gui(host) {
+            return false;
+        }
+        if let Some(s) = self.session_panes.get(&pane) {
+            return *s;
+        }
+        let s = call_result::<hermitty_plugin_rpc::remote::PaneDetails, H>(
+            host,
+            hermitty_plugin_rpc::remote::names::SESSIONS_PANE_INFO2,
+            &(pane,).to_bytes(),
+        )
+        .is_ok_and(|d| d.session.is_some());
+        self.session_panes.insert(pane, s);
+        s
+    }
+
+    /// The batch without the events of session panes (GUI only).
+    fn local_events<H: Host>(&mut self, host: &mut H, batch: Vec<Event>) -> Vec<Event> {
+        if !self.in_gui(host) {
+            return batch;
+        }
+        let mut out = Vec::with_capacity(batch.len());
+        for e in batch {
+            let pane = match &e {
+                Event::PaneOpened(p) => Some(p.id),
+                Event::PaneClosed(p)
+                | Event::PaneFocused(p)
+                | Event::TitleChanged(p, _)
+                | Event::CwdChanged(p, _)
+                | Event::Output(p, _)
+                | Event::Bell(p)
+                | Event::Recorded(p, _, _)
+                | Event::RecordingChanged(p, _, _, _) => Some(*p),
+                Event::CommandFinished(c) => Some(c.pane),
+                Event::SettingsChanged | Event::AppearanceChanged(_) | Event::Lost(..) => None,
+            };
+            let skip = pane.is_some_and(|p| self.session_pane(host, p));
+            if let Event::PaneClosed(p) = &e {
+                self.session_panes.remove(p);
+            }
+            if !skip {
+                out.push(e);
+            }
+        }
+        out
+    }
+
+    /// Asks the host to record the panes switched on (the action, a
+    /// listed profile) and to stop the others (API 1.1
+    /// `terminal2.set-recording`, plugins spec 12.2.1). The host answers
+    /// with `recording-changed`, which starts or ends the recording here.
+    fn sync_recording<H: Host>(&mut self, host: &mut H) {
+        if self.no_terminal2 {
+            return;
+        }
+        let Some(rec) = &self.rec else { return };
+        let want: std::collections::BTreeSet<u64> = rec.switched_on().into_iter().collect();
+        let on: Vec<u64> = want.difference(&self.requested).copied().collect();
+        let off: Vec<u64> = self.requested.difference(&want).copied().collect();
+        for (pane, flag) in on
+            .iter()
+            .map(|p| (*p, true))
+            .chain(off.iter().map(|p| (*p, false)))
+        {
+            match call_result::<(), H>(host, "terminal2.set-recording", &(pane, flag).to_bytes()) {
+                Ok(()) => {
+                    if flag {
+                        self.requested.insert(pane);
+                    } else {
+                        self.requested.remove(&pane);
+                    }
+                }
+                Err(e) if e.contains("unknown function") => {
+                    self.no_terminal2 = true;
+                    return;
+                }
+                Err(e) => {
+                    // The pane is gone or recording is not available: do
+                    // not ask again for it.
+                    Self::log_line(host, 3, &format!("recording pane {pane}: {e}"));
+                    if flag {
+                        self.requested.insert(pane);
+                    } else {
+                        self.requested.remove(&pane);
+                    }
+                }
+            }
         }
     }
 
@@ -466,6 +588,22 @@ impl Service {
         if let Err(e) = call_result::<(), H>(host, "events.subscribe", &wit::subscribe(bits)) {
             Self::log_line(host, 4, &format!("could not subscribe to events: {e}"));
         }
+        // API 1.1: resize events of recordings and losses with their reason.
+        let k2 = hermitty_plugin_rpc::remote::Kinds2(
+            hermitty_plugin_rpc::remote::Kinds2::RECORDING_RESIZED
+                | hermitty_plugin_rpc::remote::Kinds2::DETAILED_LOSS,
+        );
+        if let Err(e) = call_result::<(), H>(
+            host,
+            "terminal2.subscribe",
+            &(k2, None::<Vec<u64>>).to_bytes(),
+        ) {
+            Self::log_line(
+                host,
+                3,
+                &format!("API 1.1 terminal events unavailable: {e}"),
+            );
+        }
         if let Err(e) = call_result::<u64, H>(host, "timers.start", &wit::timer_start(30_000, true))
         {
             Self::log_line(
@@ -475,6 +613,9 @@ impl Service {
             );
         }
         self.save_anchor(host);
+        // Which host this is, asked once (the probe clears the status
+        // segment the next line sets).
+        self.in_gui(host);
         self.status(host);
         Ok(())
     }
@@ -836,6 +977,12 @@ impl Service {
                 let Some(pane) = ctx.pane else {
                     return Err("run it from a pane".into());
                 };
+                if self.session_pane(host, pane) {
+                    return Err(
+                        "this pane is a session's: the session daemon's audit log records it"
+                            .into(),
+                    );
+                }
                 if let Some(rec) = &mut self.rec {
                     let on = rec.toggle_recording(pane);
                     let msg = if on {
@@ -845,6 +992,7 @@ impl Service {
                     };
                     let _ = host.call("ui.notify", &wit::notify("Audit log", msg));
                 }
+                self.sync_recording(host);
                 self.status(host);
             }
             other => return Err(format!("unknown action {other}")),
@@ -878,6 +1026,47 @@ impl Service {
         }
     }
 
+    /// API 1.1 terminal events: recording resizes and losses with reasons.
+    fn on_terminal_events<H: Host>(
+        &mut self,
+        host: &mut H,
+        batch: &[hermitty_plugin_rpc::remote::TerminalEvent],
+    ) {
+        use hermitty_plugin_rpc::remote::{LossReason, TerminalEvent};
+        let Some(rec) = &mut self.rec else { return };
+        let mut status = false;
+        for e in batch {
+            match e {
+                TerminalEvent::RecordingResized(r) => {
+                    rec.resized(r.pane, r.offset_ms, r.rows, r.cols)
+                }
+                TerminalEvent::Lost(l) => {
+                    let mut kinds = wit::kinds::names(l.kinds.0);
+                    for (bit, name) in [
+                        (1u8, "command-started"),
+                        (2, "recording-resized"),
+                        (4, "detailed-loss"),
+                        (8, "capability-use"),
+                    ] {
+                        if l.kinds2.0 & bit != 0 {
+                            kinds.push(name.to_owned());
+                        }
+                    }
+                    let reason = match l.reason {
+                        LossReason::QueueFull => "queue-full",
+                        LossReason::PluginInactive => "plugin-inactive",
+                        LossReason::HostLimit => "host-limit",
+                    };
+                    status |= rec.lost_detail(kinds, l.count, reason).status_changed;
+                }
+                TerminalEvent::CommandStarted(_) | TerminalEvent::CapabilitySummary(_) => {}
+            }
+        }
+        if status {
+            self.status(host);
+        }
+    }
+
     /// Answers one host call of the plugin's exports.
     pub fn handle<H: Host>(&mut self, host: &mut H, name: &str, args: &[u8]) -> Response {
         match name {
@@ -898,6 +1087,11 @@ impl Service {
             },
             "guest.on-events" => match Vec::<Event>::from_bytes(args) {
                 Ok(batch) => {
+                    let batch = if self.rec.is_some() {
+                        self.local_events(host, batch)
+                    } else {
+                        batch
+                    };
                     if let Some(rec) = &mut self.rec {
                         let out = rec.on_events(&batch);
                         if out.settings_changed {
@@ -910,10 +1104,20 @@ impl Service {
                             self.status(host);
                         }
                     }
+                    self.sync_recording(host);
                     nothing()
                 }
                 Err(e) => Response::Failed(e.to_string()),
             },
+            "terminal2-guest.on-terminal-events" => {
+                match hermitty_plugin_rpc::remote::OnTerminalEventsArgs::from_bytes(args) {
+                    Ok((batch,)) => {
+                        self.on_terminal_events(host, &batch);
+                        nothing()
+                    }
+                    Err(e) => Response::Failed(e.to_string()),
+                }
+            }
             "guest.on-timer" => {
                 if let Some(rec) = &mut self.rec {
                     let _ = rec.tick();

@@ -416,6 +416,39 @@ impl Recorder {
         }
     }
 
+    /// A recorded pane changed size (API 1.1 `recording-resized`): an
+    /// asciicast `r` event at the recording's own millisecond offset.
+    pub fn resized(&mut self, pane: u64, offset_ms: u64, rows: u16, cols: u16) {
+        if let Some(m) = self.panes.get_mut(&pane) {
+            m.rows = rows;
+            m.cols = cols;
+        }
+        if let Some(w) = self.recordings.get_mut(&pane) {
+            let _ = w.resize(self.recs.as_mut(), &self.redactor, offset_ms, cols, rows);
+        }
+    }
+
+    /// Events the host dropped, with the reason (API 1.1
+    /// `detailed-loss`): a `gap` record naming the kinds and the reason.
+    pub fn lost_detail(&mut self, kinds: Vec<String>, count: u64, reason: &str) -> Outcome {
+        self.stats.lost += count;
+        let detail = match reason {
+            "queue-full" => "the host dropped events: this plugin did not keep up",
+            "plugin-inactive" => {
+                "events happened while this plugin was disabled, unloaded or restarting"
+            }
+            _ => "the host could not produce these events (a recording failed or a limit)",
+        };
+        self.put(&body::gap(reason, Some(count), kinds, detail));
+        if self.log.end_batch().is_err() {
+            self.stats.failed += 1;
+        }
+        Outcome {
+            status_changed: true,
+            ..Outcome::default()
+        }
+    }
+
     /// Handles a batch of events.
     pub fn on_events(&mut self, batch: &[Event]) -> Outcome {
         let mut out = Outcome::default();

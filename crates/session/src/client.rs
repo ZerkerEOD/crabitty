@@ -1,0 +1,1108 @@
+//! `client`: the in-terminal client (spec 9; owner: WP-TUIC).
+//!
+//! `<session binary> client attach|new [OPTIONS] [-- ARGV…]`, run by the
+//! launcher's `attach` and `new` (spec 8.1). The words are parsed with the
+//! launcher's own parser (`hermitty_core::launch::parse_session_command`),
+//! so both agree; `new -d` and `--window` never reach the client. The
+//! process the user started is the **guardian**
+//! (`hermitty_tui::app::term::guard`): it re-runs this command as its
+//! child on the same terminal and restores the terminal if the child dies
+//! by a signal. The child connects (local socket or SSH stdio), checks
+//! nesting (spec 8.3, `ctl::run::attach_nesting`), attaches, and runs the
+//! client (`hermitty_tui::app::run`). Exit statuses are spec 8.4's
+//! (`hermitty_core::launch::exit_code`).
+//!
+//! This module also adapts an attached session (`core::session::
+//! SessionLink`) to the client's own link seam (`hermitty_tui::app::
+//! ClientLink`): intents from the client's commands, the client's updates
+//! from the link's. The seam stays: the terminal client's crate does not
+//! link the protocol crates.
+
+use std::ffi::OsString;
+use std::process::ExitCode;
+use std::sync::{Arc, Mutex};
+
+use hermitty_core::Waker;
+use hermitty_core::launch::{AttachSession, SessionCommand, exit_code, parse_session_command};
+use hermitty_core::layout::PaneId;
+use hermitty_core::session::{
+    ClientAnswer, IntentId, Presence, SessionInfoView, SessionLink, SessionUpdate,
+};
+use hermitty_session_client::ClientError;
+use hermitty_session_proto::ids;
+use hermitty_session_proto::intent::{
+    Axis as WAxis, Dir, Intent, IntentOutcome, Launch, ParkReason, RestoreHow as WRestoreHow,
+    TaskSelector,
+};
+use hermitty_session_proto::layout::JobStateDoc;
+use hermitty_session_proto::msg::{
+    Area, AttachParams, ClientKind, ClipboardKind, ConfirmChoice, ControlMsg, Role, SessionInfo,
+    SessionTarget, Subscription, ViewMode,
+};
+use hermitty_tui::app::link::{
+    Answer, AppPane, Choice, ClientLink, Cmd, Outcome, RestoreHow, Update, ViewCard, ViewFacts,
+    ViewJob, ViewLayout, ViewTab,
+};
+use hermitty_tui::app::{Exit, RunOptions, term};
+
+use crate::ctl::port::{Port, exit_for, message_for};
+
+/// The client's command: `attach` (not `--window`) or `new` (not `-d`,
+/// not `--window`).
+fn command(args: &[OsString]) -> Result<SessionCommand, String> {
+    let cmd = match parse_session_command(args) {
+        Some(Ok(c)) => c,
+        Some(Err(e)) => return Err(e.0),
+        None => return Err("not an attach or new command".into()),
+    };
+    match &cmd {
+        SessionCommand::Attach(a) if !a.window => Ok(cmd),
+        SessionCommand::New(n) if !n.detached && !n.window => Ok(cmd),
+        SessionCommand::TmuxAttach { window: false, .. } => Ok(cmd),
+        _ => Err(format!(
+            "`{}` is not a command of the terminal client",
+            cmd.name()
+        )),
+    }
+}
+
+pub(crate) fn main(args: &[OsString]) -> ExitCode {
+    let mut cmd = match command(args) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{}: {e}", hermitty_brand::SESSION_BINARY_NAME);
+            return ExitCode::from(exit_code::USAGE);
+        }
+    };
+    if std::env::var_os(term::guarded_variable()).is_none() {
+        return guardian(args);
+    }
+    let config = match hermitty_config::load(&hermitty_config::Sources::platform_default(None)) {
+        Ok(l) => l.config,
+        Err(r) => {
+            for d in r.diagnostics.iter().take(3) {
+                eprintln!("{}: config: {d}", hermitty_brand::SESSION_BINARY_NAME);
+            }
+            hermitty_config::Config::default()
+        }
+    };
+    loop {
+        // The exit status of a failed connect (spec 8.4), set by `connect`.
+        let failed: Arc<Mutex<Option<u8>>> = Arc::new(Mutex::new(None));
+        let connect: hermitty_tui::app::run::Connect = {
+            let cmd = cmd.clone();
+            let cfg = config.clone();
+            let failed = failed.clone();
+            Box::new(move |broker, waker| {
+                attach(&cmd, &cfg, &broker, waker).map_err(|(code, m)| {
+                    *failed
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(code);
+                    m
+                })
+            })
+        };
+        let exit = hermitty_tui::app::run(
+            RunOptions {
+                config: config.clone(),
+                warning: None,
+                guarded: true,
+            },
+            connect,
+        );
+        if let Exit::Switch(name) = &exit {
+            // The session picker (spec 9.4): attach the picked session of
+            // the same daemon, with the same role and view.
+            cmd = switch_to(&cmd, name);
+            continue;
+        }
+        let failed = *failed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        return report(&exit, failed);
+    }
+}
+
+/// The command that attaches `name` after the picker chose it.
+fn switch_to(cmd: &SessionCommand, name: &str) -> SessionCommand {
+    let (host, read_only, independent, nested) = match cmd {
+        SessionCommand::Attach(a) => (a.host.clone(), a.read_only, a.independent, a.nested),
+        SessionCommand::New(n) => (n.host.clone(), n.read_only, false, n.nested),
+        _ => (None, false, false, false),
+    };
+    SessionCommand::Attach(AttachSession {
+        target: Some(name.to_owned()),
+        host,
+        read_only,
+        detach_others: false,
+        independent,
+        window: false,
+        nested,
+    })
+}
+
+/// The process exit status for how the client stopped (spec 8.4): 0 on
+/// detach, the last pane's code when the session ended, the connect
+/// failure's status, else 1.
+fn exit_status(exit: &Exit, failed: Option<u8>) -> u8 {
+    match exit {
+        Exit::Detached | Exit::Switch(_) => exit_code::SUCCESS,
+        Exit::SessionEnded(_) => exit.code(),
+        Exit::Failed(_) => failed.unwrap_or(exit_code::FAILURE),
+        Exit::Closed(_) => exit_code::FAILURE,
+    }
+}
+
+fn report(exit: &Exit, failed: Option<u8>) -> ExitCode {
+    if let Some(m) = exit.message() {
+        eprintln!("{}: {m}", hermitty_brand::SESSION_BINARY_NAME);
+    }
+    ExitCode::from(exit_status(exit, failed))
+}
+
+/// The guardian: re-runs this command as its child and restores the
+/// terminal if the child is killed.
+fn guardian(args: &[OsString]) -> ExitCode {
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        eprintln!(
+            "{}: the terminal client needs a terminal on standard input and output (spec 8.3: use -d or --window)",
+            hermitty_brand::SESSION_BINARY_NAME
+        );
+        return ExitCode::FAILURE;
+    }
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("{}: {e}", hermitty_brand::SESSION_BINARY_NAME);
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("client").args(args);
+    match term::guard(cmd) {
+        Ok(status) => ExitCode::from(term::passed_on(&status)),
+        Err(e) => {
+            eprintln!(
+                "{}: cannot set up the terminal: {e}",
+                hermitty_brand::SESSION_BINARY_NAME
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// A connection before its attach, as the control commands' [`Port`] (for
+/// `ctl::run::attach_nesting`).
+struct ConnPort<'a>(&'a mut hermitty_session_client::Connection);
+
+impl Port for ConnPort<'_> {
+    fn list(&mut self, dormant: bool) -> Result<Vec<SessionInfo>, ClientError> {
+        self.0.list(dormant)
+    }
+
+    fn control(&mut self, c: ControlMsg) -> Result<ControlMsg, ClientError> {
+        self.0.control(c)
+    }
+
+    fn next_event(&mut self) -> Result<Option<String>, ClientError> {
+        Err(ClientError::Unsupported(
+            "events on an attaching connection",
+        ))
+    }
+}
+
+/// `-c DIR` of `new`: a local daemon resolves a relative path in its own
+/// directory, so it is made ours; a remote host's path stays as written
+/// (as `ctl new -d` does).
+fn new_cwd(n: &hermitty_core::launch::NewSession) -> Result<Option<String>, String> {
+    let cwd = match &n.cwd {
+        Some(d) if n.host.is_none() && d.is_relative() => {
+            Some(std::env::current_dir().map_or_else(|_| d.clone(), |base| base.join(d)))
+        }
+        other => other.clone(),
+    };
+    cwd.map(|d| {
+        d.into_os_string()
+            .into_string()
+            .map_err(|_| "-c: the directory is not UTF-8".to_owned())
+    })
+    .transpose()
+}
+
+/// The askpass of `ssh` (spec 7.2): an endpoint under the runtime
+/// directory whose prompts go to `broker` (before the alternate screen on
+/// the plain terminal, during it in the status line), and this executable
+/// as the helper. `None` (no runtime directory, Windows, the endpoint
+/// cannot be opened): `ssh` runs in batch mode.
+fn ssh_askpass(
+    broker: &hermitty_tui::app::prompt::PromptBroker,
+) -> Option<crate::askpass::SshAskpass> {
+    let runtime = hermitty_config::dirs::AppDirs::from_env()?.runtime?;
+    let helper = std::env::current_exe().ok()?;
+    crate::askpass::start(broker, &runtime, helper).ok()
+}
+
+/// Connects, checks nesting and the target, and attaches. `Err` carries
+/// the exit status of spec 8.4 and the message.
+fn attach(
+    cmd: &SessionCommand,
+    cfg: &hermitty_config::Config,
+    broker: &hermitty_tui::app::prompt::PromptBroker,
+    waker: Arc<dyn Waker>,
+) -> Result<Box<dyn ClientLink>, (u8, String)> {
+    use hermitty_session_client::{AttachKind, AttachRequest, Connection, HelloOptions, Timing};
+    use hermitty_session_transport as tr;
+    let fail = |e: &ClientError| (exit_for(e), message_for(e));
+    if let SessionCommand::TmuxAttach { host, session, .. } = cmd {
+        return attach_tmux(host.as_deref(), session.as_deref(), cfg, broker, waker);
+    }
+    let host = cmd.host();
+    let host_cfg = host.and_then(|h| cfg.session.host.get(h));
+    let hello = HelloOptions {
+        client_kind: ClientKind::Tui,
+        features: hermitty_session_proto::features::OFFERED,
+        max_frame: hermitty_session_proto::DEFAULT_MAX_FRAME,
+        app_version: env!("CARGO_PKG_VERSION").into(),
+        resume: false,
+    };
+    let (mut conn, endpoint) = match host {
+        None => {
+            let dirs = hermitty_config::dirs::AppDirs::from_env().ok_or((
+                exit_code::FAILURE,
+                "no home directory to find the session daemon in".to_owned(),
+            ))?;
+            let e =
+                tr::Endpoint::from_env_or(&dirs).map_err(|e| fail(&ClientError::Transport(e)))?;
+            let exe = std::env::current_exe().map_err(|e| (exit_code::FAILURE, e.to_string()))?;
+            let t = tr::connect_local(
+                &e,
+                tr::Autostart::Spawn {
+                    session_binary: exe,
+                },
+            )
+            .map_err(|e| fail(&ClientError::Transport(e)))?;
+            (
+                Connection::open(t, hello).map_err(|e| fail(&e))?,
+                Some(e.path),
+            )
+        }
+        Some(alias) => {
+            // With an askpass `ssh` runs without batch mode; the endpoint
+            // lives in the dialer, so it outlives this connect and serves
+            // every reconnect's prompts too, and the hello timer waits
+            // while the user answers.
+            let dialer = crate::askpass::SshDialer::new(
+                alias.to_owned(),
+                host_cfg.and_then(|h| h.remote_command.clone()),
+                ssh_askpass(broker),
+                tr::SshOptions::default(),
+            );
+            let conn = Connection::dial(Arc::new(dialer), hello, Timing::default())
+                .map_err(|e| fail(&e))?;
+            (conn, None)
+        }
+    };
+    // Spec 8.2 and 8.3: the target resolves (exit 3 when it does not), and
+    // inside a session pane attaching to the same session is refused and
+    // to another one warned about.
+    let mut said = Vec::new();
+    let checked = {
+        let mut out = std::io::sink();
+        let mut ask = |_: &str| false;
+        let mut stdin = std::io::empty();
+        let mut con = crate::ctl::run::Console {
+            out: &mut out,
+            err: &mut said,
+            interactive: false,
+            ask: &mut ask,
+            stdin: &mut stdin,
+            now_ms: 0,
+            inside: std::env::var_os(hermitty_core::env::session_variable())
+                .and_then(|v| hermitty_core::env::SessionEnv::parse(&v)),
+            cwd: None,
+        };
+        crate::ctl::run::attach_nesting(
+            cmd,
+            &mut ConnPort(&mut conn),
+            endpoint.as_deref(),
+            &mut con,
+        )
+    };
+    let said = String::from_utf8_lossy(&said).trim().to_owned();
+    let target = checked.map_err(|code| (code, said.clone()))?;
+    let (read_only, independent, detach_others) = match cmd {
+        SessionCommand::Attach(a) => (a.read_only, a.independent, a.detach_others),
+        SessionCommand::New(n) => (n.read_only, false, false),
+        _ => (false, false, false),
+    };
+    let read_only = read_only || host_cfg.is_some_and(|h| h.read_only);
+    let (cols, rows) = term::size().unwrap_or((80, 24));
+    let params = AttachParams {
+        role: if read_only {
+            Role::ReadOnly
+        } else {
+            Role::ReadWrite
+        },
+        view: if independent {
+            ViewMode::Independent
+        } else {
+            ViewMode::Follow
+        },
+        // The status line takes a row; the client reports its exact area
+        // with its first frame.
+        area: Area {
+            cols,
+            rows: rows.saturating_sub(1).max(1),
+        },
+        cell_px: (0, 0),
+        subscribe: match cfg.session.subscribe {
+            hermitty_config::remote::Subscribe::All => Subscription::All,
+            hermitty_config::remote::Subscribe::Visible => Subscription::Visible,
+        },
+        presence: hermitty_session_proto::msg::Presence {
+            focused: true,
+            ..Default::default()
+        },
+        // Replaced by a random token (spec 3.4).
+        resume_token: [0; 16],
+        resume: None,
+    };
+    let kind = match cmd {
+        SessionCommand::New(n) => AttachKind::New {
+            name: n.name.clone(),
+            launch: Launch {
+                profile: n.profile.clone(),
+                cwd: new_cwd(n).map_err(|m| (exit_code::USAGE, m))?,
+                // The launcher checked that every word is UTF-8.
+                argv: (!n.command.is_empty()).then(|| {
+                    n.command
+                        .iter()
+                        .map(|a| a.to_string_lossy().into_owned())
+                        .collect()
+                }),
+            },
+            size: None,
+        },
+        _ => AttachKind::Existing(target.map_or(SessionTarget::MostRecent, SessionTarget::Id)),
+    };
+    let session = conn
+        .attach(
+            AttachRequest {
+                kind,
+                params,
+                detach_others,
+            },
+            waker,
+        )
+        .map_err(|e| fail(&e))?;
+    let bridge = Bridge::new(Box::new(session));
+    if !said.is_empty() {
+        // The nesting warning (spec 8.3), shown in the status line.
+        bridge.early(Update::Notify {
+            title: "warning".into(),
+            body: said,
+        });
+    }
+    Ok(Box::new(bridge))
+}
+
+/// Why a tmux server of this host is not attached directly (spec 11.1,
+/// 11.3): the session daemon adopts it, and its session is attached.
+pub(crate) fn local_tmux_refusal() -> String {
+    format!(
+        "tmux on this host is attached through the session daemon: run `{0} tmux adopt -t NAME`, \
+         then `{0} attach -t tmux:NAME`; `-H HOST` attaches a remote tmux server",
+        hermitty_brand::BINARY_NAME
+    )
+}
+
+/// `tmux attach -H HOST [-t SESSION]`: the remote tmux server in control
+/// mode over SSH (spec 11.1), as a session link
+/// (`session_client::tmux::TmuxLink`) behind the client's link seam. A
+/// tmux server of this host is refused ([`local_tmux_refusal`]).
+fn attach_tmux(
+    host: Option<&str>,
+    session: Option<&str>,
+    cfg: &hermitty_config::Config,
+    broker: &hermitty_tui::app::prompt::PromptBroker,
+    waker: Arc<dyn Waker>,
+) -> Result<Box<dyn ClientLink>, (u8, String)> {
+    let Some(alias) = host else {
+        return Err((exit_code::USAGE, local_tmux_refusal()));
+    };
+    hermitty_session_transport::validate_alias(alias)
+        .map_err(|e| (exit_code::USAGE, format!("not an SSH alias: {e:?}")))?;
+    let askpass = ssh_askpass(broker);
+    let (env, tool) = match &askpass {
+        Some(a) => (Some(a.env.clone()), a.tool.clone()),
+        None => (None, std::path::PathBuf::new()),
+    };
+    let target = hermitty_session_transport::SshTarget {
+        alias: alias.to_owned(),
+        remote_command: None,
+        askpass: env,
+        tool,
+        extra: Vec::new(),
+    };
+    let read_only = cfg.session.host.get(alias).is_some_and(|h| h.read_only);
+    let (cols, rows) = term::size().unwrap_or((80, 24));
+    let mut options = hermitty_session_client::tmux::TmuxLinkOptions {
+        role: if read_only {
+            Role::ReadOnly
+        } else {
+            Role::ReadWrite
+        },
+        view: ViewMode::Follow,
+        waker,
+        ..Default::default()
+    };
+    // The status line takes a row (as for a daemon session).
+    let mut size = options.engine.size;
+    size.cols = cols.max(1);
+    size.rows = rows.saturating_sub(1).max(1);
+    options.engine = hermitty_core::apply::engine_config(cfg, size);
+    let link = hermitty_session_client::tmux::attach_tmux_with(&target, session, options)
+        .map_err(|m| (exit_code::FAILURE, m))?;
+    let mut bridge = Bridge::new(link);
+    // The askpass endpoint lives as long as the link (`ssh` may ask again
+    // while it authenticates).
+    bridge.keep = askpass.map(|a| Box::new(a) as Box<dyn std::any::Any + Send>);
+    Ok(Box::new(bridge))
+}
+
+// ---------------------------------------------------------------- adapter
+
+/// An attached session as the client's link.
+struct Bridge {
+    link: Box<dyn SessionLink>,
+    /// Updates of this process to show before the link's first ones.
+    early: Mutex<Vec<Update>>,
+    /// Kept alive with the link (a tmux link's askpass endpoint).
+    keep: Option<Box<dyn std::any::Any + Send>>,
+}
+
+impl Bridge {
+    fn new(link: Box<dyn SessionLink>) -> Self {
+        Self {
+            link,
+            early: Mutex::new(Vec::new()),
+            keep: None,
+        }
+    }
+
+    fn early(&self, u: Update) {
+        self.early
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(u);
+    }
+}
+
+fn wp(p: PaneId) -> ids::PaneId {
+    ids::PaneId(p.0)
+}
+
+fn wt(t: hermitty_core::layout::TabId) -> ids::TabId {
+    ids::TabId(t.0)
+}
+
+fn dir(d: hermitty_core::layout::Direction) -> Dir {
+    use hermitty_core::layout::Direction as D;
+    match d {
+        D::Left => Dir::Left,
+        D::Right => Dir::Right,
+        D::Up => Dir::Up,
+        D::Down => Dir::Down,
+    }
+}
+
+/// The protocol's intent for a client command (this process's ids, which
+/// the link maps to wire ids).
+fn intent(c: Cmd) -> Intent {
+    use hermitty_core::layout::Axis;
+    match c {
+        Cmd::NewTab => Intent::NewTab(Launch::default()),
+        Cmd::CloseTab { tab, confirmed } => Intent::CloseTab {
+            tab: wt(tab),
+            confirmed,
+        },
+        Cmd::GotoTab { tab } => Intent::GotoTab { tab: wt(tab) },
+        Cmd::MoveTab { tab, index } => Intent::MoveTab {
+            tab: wt(tab),
+            index,
+        },
+        Cmd::RenameTab { tab, name } => Intent::RenameTab { tab: wt(tab), name },
+        Cmd::DuplicateTab { tab } => Intent::DuplicateTab { tab: wt(tab) },
+        Cmd::Split { pane, axis } => Intent::Split {
+            pane: wp(pane),
+            axis: match axis {
+                Axis::Horizontal => WAxis::Horizontal,
+                Axis::Vertical => WAxis::Vertical,
+            },
+            launch: Launch::default(),
+        },
+        Cmd::ClosePane { pane, confirmed } => Intent::ClosePane {
+            pane: wp(pane),
+            confirmed,
+        },
+        Cmd::FocusPane { pane } => Intent::FocusPane { pane: wp(pane) },
+        Cmd::FocusDirection { dir: d } => Intent::FocusDirection { dir: dir(d) },
+        Cmd::CyclePane { forward } => Intent::CyclePane { forward },
+        Cmd::ResizePane { dir: d } => Intent::ResizePane { dir: dir(d) },
+        Cmd::DragDivider { tab, path, pos } => Intent::DragDivider {
+            tab: wt(tab),
+            path,
+            pos,
+        },
+        Cmd::Equalize { tab } => Intent::Equalize { tab: wt(tab) },
+        Cmd::ToggleZoom { tab } => Intent::ToggleZoom { tab: wt(tab) },
+        Cmd::Park { pane } => Intent::Park {
+            pane: wp(pane),
+            reason: ParkReason::User,
+        },
+        Cmd::RestoreParked { pane, how } => Intent::RestoreParked {
+            selector: TaskSelector::Pane(wp(pane)),
+            how: match how {
+                RestoreHow::Replace => WRestoreHow::Replace,
+                RestoreHow::Split => WRestoreHow::Split,
+                RestoreHow::Tab => WRestoreHow::Tab,
+            },
+        },
+        Cmd::DismissParked { pane } => Intent::DismissParked { pane: wp(pane) },
+        Cmd::ToggleTraySeen => Intent::ToggleTraySeen,
+        Cmd::Job {
+            pane,
+            number,
+            background,
+        } => Intent::Job {
+            pane: wp(pane),
+            number,
+            background,
+        },
+        Cmd::RenameSession { name } => Intent::RenameSession { name },
+        Cmd::SetMonitor {
+            pane,
+            activity,
+            silence_s,
+        } => Intent::SetMonitor {
+            pane: wp(pane),
+            activity,
+            silence_s,
+        },
+    }
+}
+
+/// The client's update for a link update (`None`: not the client's
+/// business: events, plugin channels).
+fn update(u: SessionUpdate) -> Option<Update> {
+    Some(match u {
+        SessionUpdate::Layout(v) => {
+            let l = &v.layout;
+            let layout = ViewLayout {
+                name: v.name.clone(),
+                tabs: l
+                    .tabs()
+                    .iter()
+                    .map(|t| ViewTab {
+                        id: t.id(),
+                        name: t.name().map(str::to_owned),
+                        tree: t.tree().clone(),
+                        bell: t.bell(),
+                        activity: t.activity(),
+                    })
+                    .collect(),
+                active: l.active_index(),
+                tray: l
+                    .tray()
+                    .iter()
+                    .map(|c| ViewCard {
+                        pane: c.pane(),
+                        from_tab: c.from_tab(),
+                        parked_ms: c.parked_ms(),
+                        started_ms: c.started_ms(),
+                        state: c.task_state(),
+                        bell: c.bell(),
+                        activity: c.activity(),
+                        unseen: c.unseen(),
+                        title: c.title().to_owned(),
+                    })
+                    .collect(),
+            };
+            let facts = v
+                .facts
+                .iter()
+                .map(|(p, f)| {
+                    (
+                        *p,
+                        ViewFacts {
+                            program: f.program.clone(),
+                            exited: f.exited.as_ref().map(|e| (e.code, e.signal)),
+                            monitor_activity: f.monitor_activity,
+                            monitor_silence_s: f.monitor_silence_s,
+                        },
+                    )
+                })
+                .collect();
+            Update::Layout {
+                layout,
+                facts,
+                daemon_now_ms: v.daemon_now_ms,
+                received: v.received,
+            }
+        }
+        SessionUpdate::PaneAdded { pane, handle } => Update::PaneAdded {
+            pane,
+            handle: handle as Box<dyn AppPane>,
+        },
+        SessionUpdate::PaneGone { pane, .. } => Update::PaneGone { pane },
+        SessionUpdate::Size { cols, rows, .. } => Update::Size { cols, rows },
+        SessionUpdate::Meta { pane, meta } => Update::Meta {
+            pane,
+            jobs: meta
+                .jobs
+                .iter()
+                .map(|j| ViewJob {
+                    number: j.number,
+                    running: j.state == JobStateDoc::Running,
+                    stopped: j.state == JobStateDoc::Stopped,
+                    command: j.command.clone(),
+                })
+                .collect(),
+        },
+        SessionUpdate::TrayPreview { pane, lines } => Update::TrayPreview { pane, lines },
+        SessionUpdate::IntentResult { id, outcome } => Update::IntentResult {
+            id,
+            outcome: match outcome {
+                IntentOutcome::Applied { .. } => Outcome::Applied,
+                IntentOutcome::NeedsConfirm(t) => Outcome::NeedsConfirm(t),
+                IntentOutcome::Stale => Outcome::Stale,
+                IntentOutcome::Forbidden => Outcome::Forbidden,
+                IntentOutcome::Limited => Outcome::Limited,
+                IntentOutcome::Failed(m) => Outcome::Failed(m),
+            },
+        },
+        SessionUpdate::Notify(n) => Update::Notify {
+            title: n.title,
+            body: n.body,
+        },
+        SessionUpdate::ClipboardWrite { pane, kind, data } => Update::ClipboardWrite {
+            pane,
+            primary: kind == ClipboardKind::Primary,
+            data,
+        },
+        SessionUpdate::ClipboardRead { id, pane, .. } => Update::ClipboardRead { id, pane },
+        SessionUpdate::Confirm(p) => Update::Confirm {
+            id: p.id,
+            title: p.title,
+            detail: p.detail,
+            always: p.always,
+        },
+        SessionUpdate::Connection(s) => Update::Connection(s),
+        SessionUpdate::Ended { code } => Update::Ended(code),
+        SessionUpdate::Detached { by_other } => Update::Detached { by_other },
+        SessionUpdate::Sessions(list) => Update::Sessions(
+            list.into_iter()
+                .filter(|s| !s.dormant)
+                .map(|s| s.name)
+                .collect(),
+        ),
+        SessionUpdate::Event(_)
+        | SessionUpdate::ChannelOpened(_)
+        | SessionUpdate::ChannelData { .. }
+        | SessionUpdate::ChannelClosed { .. } => return None,
+    })
+}
+
+impl ClientLink for Bridge {
+    fn info(&self) -> SessionInfoView {
+        self.link.info()
+    }
+
+    fn send(&self, c: Cmd) -> IntentId {
+        self.link.send_intent(intent(c))
+    }
+
+    fn take_updates(&self) -> Vec<Update> {
+        let mut out = std::mem::take(
+            &mut *self
+                .early
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        out.extend(self.link.take_updates().into_iter().filter_map(update));
+        out
+    }
+
+    fn report_area(&self, cols: u16, rows: u16, cell_px: (u16, u16)) {
+        self.link.report_area(cols, rows, cell_px);
+    }
+
+    fn presence(&self, p: Presence) {
+        self.link.presence(p);
+    }
+
+    fn want_history(&self, pane: PaneId, view_top_row: u64) {
+        self.link.want_history(pane, view_top_row);
+    }
+
+    fn list_sessions(&self) {
+        self.link.list_sessions();
+    }
+
+    fn independent_focus(&self, tab: hermitty_core::layout::TabId, pane: PaneId) {
+        self.link.independent_focus(tab, pane);
+    }
+
+    fn answer(&self, a: Answer) {
+        self.link.answer(match a {
+            Answer::Clipboard { id, data } => ClientAnswer::Clipboard { id, data },
+            Answer::Confirm { id, choice } => ClientAnswer::Confirm {
+                id,
+                choice: match choice {
+                    Choice::Accept => ConfirmChoice::Accept,
+                    Choice::AcceptAlways => ConfirmChoice::AcceptAlways,
+                    Choice::Decline => ConfirmChoice::Decline,
+                },
+            },
+        });
+    }
+
+    fn detach(&self) {
+        self.link.detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hermitty_core::layout::{Axis, Direction, TabId};
+    use hermitty_core::session::{ChannelId, ConnectionState, LayoutView};
+    use hermitty_core::session_layout::SessionLayout;
+    use std::sync::Mutex;
+
+    fn os(v: &[&str]) -> Vec<OsString> {
+        v.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn words_parse_as_the_launcher_parses_them() {
+        match command(&os(&[
+            "attach",
+            "-t",
+            "work",
+            "-H",
+            "box",
+            "-r",
+            "--independent",
+            "-d",
+        ]))
+        .unwrap()
+        {
+            SessionCommand::Attach(a) => {
+                assert_eq!(a.target.as_deref(), Some("work"));
+                assert_eq!(a.host.as_deref(), Some("box"));
+                assert!(a.read_only && a.independent && a.detach_others && !a.window);
+            }
+            other => panic!("{other:?}"),
+        }
+        match command(&os(&["new", "-s", "x", "-c", "/tmp", "--", "top", "-d"])).unwrap() {
+            SessionCommand::New(n) => {
+                assert_eq!(n.name.as_deref(), Some("x"));
+                assert_eq!(n.command, os(&["top", "-d"]));
+                assert!(!n.detached);
+            }
+            other => panic!("{other:?}"),
+        }
+        for bad in [
+            &["attach", "-t"][..],
+            &["attach", "--bogus"],
+            &["attach", "--window"],
+            &["new", "-d"],
+            &["new", "--window"],
+            &["attach", "-H", "-oProxyCommand=x"],
+            &["ls"],
+            &[],
+        ] {
+            assert!(command(&os(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn tmux_attach_runs_in_the_client_and_a_local_server_is_refused() {
+        assert!(matches!(
+            command(&os(&["tmux", "attach", "-H", "box", "-t", "work"])),
+            Ok(SessionCommand::TmuxAttach { window: false, .. })
+        ));
+        assert!(command(&os(&["tmux", "attach", "--window"])).is_err());
+        struct NoWake;
+        impl Waker for NoWake {
+            fn wake(&self) {}
+        }
+        let (broker, _rx) = hermitty_tui::app::prompt::prompt_channel(Arc::new(NoWake));
+        let cfg = hermitty_config::Config::default();
+        let Err((code, m)) = attach_tmux(None, Some("work"), &cfg, &broker, Arc::new(NoWake))
+        else {
+            panic!("a local tmux server is refused");
+        };
+        assert_eq!(code, exit_code::USAGE);
+        // The commands it suggests are ones that work (`attach SESSION`
+        // without `-t` and the `tmux:` prefix did not).
+        let bin = hermitty_brand::BINARY_NAME;
+        assert!(m.contains(&format!("`{bin} tmux adopt -t NAME`")), "{m}");
+        assert!(m.contains(&format!("`{bin} attach -t tmux:NAME`")), "{m}");
+        assert!(matches!(
+            parse_session_command(&os(&["tmux", "adopt", "-t", "NAME"])),
+            Some(Ok(SessionCommand::TmuxAdopt { session: Some(s) })) if s == "NAME"
+        ));
+        assert!(command(&os(&["attach", "-t", "tmux:NAME"])).is_ok());
+        // A bad alias is refused before any `ssh` runs.
+        let Err((code, _)) = attach_tmux(Some("-oProxy=x"), None, &cfg, &broker, Arc::new(NoWake))
+        else {
+            panic!("a bad alias is refused");
+        };
+        assert_eq!(code, exit_code::USAGE);
+    }
+
+    #[test]
+    fn exit_statuses_are_spec_8_4s() {
+        assert_eq!(exit_status(&Exit::Detached, None), exit_code::SUCCESS);
+        assert_eq!(exit_status(&Exit::SessionEnded(Some(7)), None), 7);
+        assert_eq!(exit_status(&Exit::SessionEnded(None), None), 0);
+        assert_eq!(
+            exit_status(&Exit::Failed("x".into()), Some(exit_code::NO_SESSION)),
+            exit_code::NO_SESSION
+        );
+        assert_eq!(
+            exit_status(&Exit::Failed("x".into()), None),
+            exit_code::FAILURE
+        );
+        assert_eq!(
+            exit_status(&Exit::Closed("kicked".into()), None),
+            exit_code::FAILURE
+        );
+    }
+
+    #[test]
+    fn the_picker_switches_with_the_same_host_and_role() {
+        let SessionCommand::Attach(a) = switch_to(
+            &command(&os(&["attach", "-H", "box", "-r", "-d", "--nested"])).unwrap(),
+            "other",
+        ) else {
+            panic!()
+        };
+        assert_eq!(a.target.as_deref(), Some("other"));
+        assert_eq!(a.host.as_deref(), Some("box"));
+        assert!(a.read_only && a.nested && !a.detach_others);
+    }
+
+    fn info(name: &str, id: u64, last: u64, dormant: bool) -> SessionInfo {
+        SessionInfo {
+            id: ids::SessionId(id),
+            name: name.into(),
+            tabs: 1,
+            panes: 1,
+            cols: 80,
+            rows: 24,
+            policy: hermitty_session_proto::intent::SizePolicy::Smallest,
+            clients: 0,
+            created_ms: 0,
+            last_attached_ms: Some(last),
+            dormant,
+            tmux: false,
+        }
+    }
+
+    #[test]
+    fn every_command_maps_to_its_intent() {
+        let p = PaneId(5);
+        let t = TabId(6);
+        let cases = vec![
+            (Cmd::NewTab, Intent::NewTab(Launch::default())),
+            (
+                Cmd::Split {
+                    pane: p,
+                    axis: Axis::Horizontal,
+                },
+                Intent::Split {
+                    pane: ids::PaneId(5),
+                    axis: WAxis::Horizontal,
+                    launch: Launch::default(),
+                },
+            ),
+            (
+                Cmd::FocusDirection { dir: Direction::Up },
+                Intent::FocusDirection { dir: Dir::Up },
+            ),
+            (
+                Cmd::RestoreParked {
+                    pane: p,
+                    how: RestoreHow::Tab,
+                },
+                Intent::RestoreParked {
+                    selector: TaskSelector::Pane(ids::PaneId(5)),
+                    how: WRestoreHow::Tab,
+                },
+            ),
+            (
+                Cmd::Park { pane: p },
+                Intent::Park {
+                    pane: ids::PaneId(5),
+                    reason: ParkReason::User,
+                },
+            ),
+            (
+                Cmd::CloseTab {
+                    tab: t,
+                    confirmed: true,
+                },
+                Intent::CloseTab {
+                    tab: ids::TabId(6),
+                    confirmed: true,
+                },
+            ),
+            (
+                Cmd::DragDivider {
+                    tab: t,
+                    path: vec![true],
+                    pos: 9,
+                },
+                Intent::DragDivider {
+                    tab: ids::TabId(6),
+                    path: vec![true],
+                    pos: 9,
+                },
+            ),
+        ];
+        for (c, want) in cases {
+            assert_eq!(intent(c), want);
+        }
+    }
+
+    #[derive(Default)]
+    struct Rec {
+        intents: Vec<Intent>,
+        updates: Vec<SessionUpdate>,
+        answers: Vec<ClientAnswer>,
+        detached: bool,
+    }
+
+    struct FakeSession(Arc<Mutex<Rec>>);
+
+    impl SessionLink for FakeSession {
+        fn info(&self) -> SessionInfoView {
+            SessionInfoView {
+                name: "s".into(),
+                host: "h".into(),
+                alias: None,
+                role: Role::ReadWrite,
+                view: ViewMode::Follow,
+                state: ConnectionState::Connecting,
+                tmux: false,
+            }
+        }
+        fn send_intent(&self, i: Intent) -> IntentId {
+            let mut r = self.0.lock().unwrap();
+            r.intents.push(i);
+            IntentId(r.intents.len() as u64)
+        }
+        fn take_updates(&self) -> Vec<SessionUpdate> {
+            std::mem::take(&mut self.0.lock().unwrap().updates)
+        }
+        fn report_area(&self, _: u16, _: u16, _: (u16, u16)) {}
+        fn presence(&self, _: Presence) {}
+        fn answer(&self, a: ClientAnswer) {
+            self.0.lock().unwrap().answers.push(a);
+        }
+        fn set_view(&self, _: ViewMode) {}
+        fn open_channel(&self, _: &str, _: &str) -> Result<ChannelId, String> {
+            Err("no".into())
+        }
+        fn channel_send(&self, _: ChannelId, _: Vec<u8>) {}
+        fn detach(&self) {
+            self.0.lock().unwrap().detached = true;
+        }
+    }
+
+    #[test]
+    fn the_bridge_maps_updates_answers_and_detach() {
+        let rec = Arc::new(Mutex::new(Rec::default()));
+        let b = Bridge::new(Box::new(FakeSession(rec.clone())));
+        b.early(Update::Notify {
+            title: "warning".into(),
+            body: "nested".into(),
+        });
+        assert_eq!(b.send(Cmd::ToggleTraySeen), IntentId(1));
+        {
+            let mut r = rec.lock().unwrap();
+            r.updates.push(SessionUpdate::Layout(Box::new(LayoutView {
+                name: "work".into(),
+                layout: SessionLayout::new(PaneId(1), TabId(2)),
+                rev: 1,
+                facts: Vec::new(),
+                daemon_now_ms: 5,
+                received: std::time::Instant::now(),
+            })));
+            r.updates.push(SessionUpdate::Event("{}".into()));
+            r.updates.push(SessionUpdate::IntentResult {
+                id: IntentId(1),
+                outcome: IntentOutcome::NeedsConfirm("sure?".into()),
+            });
+            r.updates.push(SessionUpdate::ClipboardWrite {
+                pane: PaneId(1),
+                kind: ClipboardKind::Primary,
+                data: b"x".to_vec(),
+            });
+            r.updates.push(SessionUpdate::Sessions(vec![
+                info("work", 1, 10, false),
+                info("old", 2, 20, true),
+            ]));
+            r.updates.push(SessionUpdate::Ended { code: Some(3) });
+        }
+        let mut u = b.take_updates();
+        assert!(matches!(u.remove(0), Update::Notify { body, .. } if body == "nested"));
+        assert_eq!(u.len(), 5, "events are not the client's");
+        assert!(
+            matches!(&u[3], Update::Sessions(n) if *n == ["work"]),
+            "dormant ones are not"
+        );
+        assert!(matches!(&u[4], Update::Ended(Some(3))));
+        match &u[0] {
+            Update::Layout {
+                layout,
+                daemon_now_ms,
+                ..
+            } => {
+                assert_eq!(layout.name, "work");
+                assert_eq!(layout.tabs.len(), 1);
+                assert_eq!(layout.tabs[0].id, TabId(2));
+                assert_eq!(layout.focused(), Some(PaneId(1)));
+                assert_eq!(*daemon_now_ms, 5);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            &u[1],
+            Update::IntentResult { outcome: Outcome::NeedsConfirm(t), .. } if t == "sure?"
+        ));
+        assert!(matches!(
+            &u[2],
+            Update::ClipboardWrite { primary: true, .. }
+        ));
+        b.answer(Answer::Confirm {
+            id: 3,
+            choice: Choice::AcceptAlways,
+        });
+        b.detach();
+        let r = rec.lock().unwrap();
+        assert_eq!(r.intents, vec![Intent::ToggleTraySeen]);
+        assert_eq!(
+            r.answers,
+            vec![ClientAnswer::Confirm {
+                id: 3,
+                choice: ConfirmChoice::AcceptAlways
+            }]
+        );
+        assert!(r.detached);
+    }
+}

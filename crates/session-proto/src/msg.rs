@@ -1,0 +1,1417 @@
+//! Every message of attach protocol version 1 (spec 6.4), with its fields.
+//! Complete (WP-0); the field-by-field decisions are recorded in spec 26.2.
+//!
+//! Bodies are postcard with frozen structs: within a major version a
+//! struct never changes; additions are new message kinds behind a feature
+//! bit (spec 6.2). Kind numbers are assigned in `WIRE.md` by WP-PROTO and
+//! never reused.
+//!
+//! Every string and list here is attacker-controlled on receipt. Caps are
+//! stated on each field (the [`crate::text`] constants and [`Limits`]);
+//! decoders refuse values over them and receivers sanitise text before
+//! showing it.
+//!
+//! [`Limits`]: crate::Limits
+
+use serde::{Deserialize, Serialize};
+
+use crate::Lane;
+use crate::features;
+use crate::ids::{
+    ChanId, ClientId, DaemonEpoch, Instance, IntentId, PaneId, ResumeToken, SessionId, TabId,
+};
+use crate::intent::{Intent, IntentOutcome, Launch, SizePolicy};
+use crate::layout::{LayoutDoc, PaneMetaDoc};
+
+// ------------------------------------------------------------------ shared
+
+/// What kind of client connects (spec 6.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ClientKind {
+    /// The GUI.
+    Gui,
+    /// The in-terminal client.
+    Tui,
+    /// A control command (`ls`, `kill`, `hook`, `relay`, …).
+    Ctl,
+    /// A phone (Phase 7).
+    Mobile,
+    /// Tests.
+    Test,
+}
+
+/// An attachment's role (spec 7.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Role {
+    /// May type, send intents and write to plugin channels.
+    #[default]
+    ReadWrite,
+    /// Watches only.
+    ReadOnly,
+}
+
+/// Whether a client follows the session's active tab and focus (spec 5.5).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ViewMode {
+    /// Shows the session's active tab and focus (default).
+    #[default]
+    Follow,
+    /// Navigates on its own (feature `INDEPENDENT_VIEW`).
+    Independent,
+}
+
+/// Which panes a client is streamed (spec 6.4, 7.4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Subscription {
+    /// Every pane of every tab (not parked panes, spec 5.7).
+    #[default]
+    All,
+    /// The panes the client reports visible in [`Presence`].
+    Visible,
+    /// None until `Subscribe`.
+    None,
+}
+
+/// A client's available area for panes, in cells (spec 5.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Area {
+    /// Columns (1 to 4096).
+    pub cols: u16,
+    /// Rows (1 to 4096).
+    pub rows: u16,
+}
+
+/// A clipboard selection (as `core::ClipboardKind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ClipboardKind {
+    /// The clipboard.
+    Clipboard,
+    /// The primary selection.
+    Primary,
+}
+
+/// Names a session in a request (spec 8.2).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SessionTarget {
+    /// The most recently used session (`attach` without `-t`).
+    MostRecent,
+    /// Exact name, else the unique name with this prefix (at most 64 B).
+    Name(String),
+    /// By id (`ls --json`).
+    Id(SessionId),
+}
+
+/// A client's presence (spec 12.4): sent on change and at most every 5 s
+/// while idle time grows. Never logged; never leaves the daemon.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Presence {
+    /// The client's window (GUI) or outer terminal (in-terminal client) has
+    /// focus.
+    pub focused: bool,
+    /// Milliseconds since the user's last input to this client.
+    pub idle_ms: u64,
+    /// The panes this client shows now (following clients: the active
+    /// tab's panes); at most 1024.
+    pub visible_panes: Vec<PaneId>,
+    /// The tray band is expanded (previews are wanted, spec 5.7).
+    pub tray_expanded: bool,
+}
+
+/// The parameters of an attachment, shared by `Attach` and `NewSession`.
+/// `Debug` never shows the resume token (it is the only proof a resume
+/// needs).
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct AttachParams {
+    /// Role asked for (a Phase 6 transport may lower it).
+    pub role: Role,
+    /// Follow or independent.
+    pub view: ViewMode,
+    /// Available area in cells.
+    pub area: Area,
+    /// Cell size in pixels, `(0, 0)` unknown.
+    pub cell_px: (u16, u16),
+    /// What is streamed.
+    pub subscribe: Subscription,
+    /// Presence at attach time.
+    pub presence: Presence,
+    /// Names this client's slot across reconnects (spec 3.4, 6.10).
+    pub resume_token: ResumeToken,
+    /// Present when resuming a dropped attachment (spec 6.10).
+    pub resume: Option<Resume>,
+}
+
+impl std::fmt::Debug for AttachParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AttachParams")
+            .field("role", &self.role)
+            .field("view", &self.view)
+            .field("area", &self.area)
+            .field("cell_px", &self.cell_px)
+            .field("subscribe", &self.subscribe)
+            .field("presence", &self.presence)
+            .field("resume_token", &"<redacted>")
+            .field("resume", &self.resume)
+            .finish()
+    }
+}
+
+/// A resume attempt (spec 6.10).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Resume {
+    /// The daemon epoch of the dropped attachment (must match).
+    pub daemon_epoch: DaemonEpoch,
+    /// The client id the daemon gave the dropped attachment.
+    pub client: ClientId,
+    /// What the client holds per mirrored pane (at most 1024).
+    pub panes: Vec<ResumePane>,
+    /// The last `input_seq` the client sent.
+    pub input_seq: u32,
+}
+
+/// One mirrored pane in a [`Resume`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ResumePane {
+    /// Pane.
+    pub pane: PaneId,
+    /// Instance the mirror holds.
+    pub instance: Instance,
+    /// Stream position applied.
+    pub applied_seq: u64,
+    /// `Terminal::digest` of the mirror.
+    pub digest: u64,
+}
+
+/// One session in `SessionList` (spec 8.1 `ls`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SessionInfo {
+    /// Id.
+    pub id: SessionId,
+    /// Name.
+    pub name: String,
+    /// Tabs ("windows" in `ls`).
+    pub tabs: u32,
+    /// Panes, parked ones included.
+    pub panes: u32,
+    /// Session size.
+    pub cols: u16,
+    /// Session size.
+    pub rows: u16,
+    /// Size policy.
+    pub policy: SizePolicy,
+    /// Attached clients.
+    pub clients: u32,
+    /// Created (daemon wall clock, ms since the Unix epoch).
+    pub created_ms: u64,
+    /// Last attach or detach (ms), if ever attached.
+    pub last_attached_ms: Option<u64>,
+    /// Dormant: saved before a daemon restart, not running (spec 5.10).
+    pub dormant: bool,
+    /// An adopted tmux session (spec 11.1).
+    pub tmux: bool,
+}
+
+/// The daemon's configured limits of spec 4.5, for messages and pickers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LimitSummary {
+    /// Sessions per daemon.
+    pub sessions: u32,
+    /// Panes per session (tabs and parked).
+    pub panes_per_session: u32,
+    /// Panes per daemon.
+    pub panes: u32,
+    /// Tabs per session.
+    pub tabs_per_session: u32,
+    /// Clients per session.
+    pub clients_per_session: u32,
+    /// Clients per daemon.
+    pub clients: u32,
+    /// Output ring per pane in bytes.
+    pub output_ring: u64,
+    /// History rows in an attach snapshot (`session.snapshot_history_rows`
+    /// is the client's wish; this is the daemon's cap).
+    pub snapshot_history_rows: u32,
+}
+
+/// Why a hello was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RefuseReason {
+    /// No common major version.
+    Version,
+    /// The client cannot read the daemon's saved-state version and no
+    /// down-conversion exists ("update the client", spec 4.4).
+    SavedState,
+    /// A daemon limit (connections, clients).
+    Limit,
+    /// The daemon is shutting down or upgrading.
+    ShuttingDown,
+    /// The peer is not allowed on this transport.
+    Forbidden,
+}
+
+/// Why a connection ends (`Bye`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ByeReason {
+    /// The client detached.
+    Detach,
+    /// Another client detached this one (`detach -a`, `attach -d`).
+    Kicked,
+    /// The session ended.
+    SessionEnded,
+    /// The daemon is exiting (`kill-server`, shutdown).
+    ServerExit,
+    /// A live upgrade hands over to a new daemon; resume.
+    Upgrade,
+    /// The peer stopped answering keepalives.
+    Timeout,
+    /// The same client resumed its slot on another connection (spec
+    /// 6.10: a resume whose token matches a slot that is still bound takes
+    /// it over). The client must not reconnect on its own.
+    ResumedElsewhere,
+}
+
+/// An error code (`Error`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ErrorCode {
+    /// A protocol violation; the connection closes.
+    Protocol,
+    /// No such session, pane, plugin, channel or watch.
+    NotFound,
+    /// A name already in use.
+    Exists,
+    /// Refused for this client's role or transport.
+    Forbidden,
+    /// A limit of spec 4.5 or 6.13.
+    Limit,
+    /// A rate limit.
+    Limited,
+    /// Invalid arguments (a bad name, size, URL or policy).
+    Invalid,
+    /// Not available here (a tmux session's unsupported feature, a feature
+    /// this daemon was built without, a Windows preview).
+    Unsupported,
+    /// A dependency failed (relay, secret store, tmux, plugin host).
+    Failed,
+    /// Timed out.
+    Timeout,
+}
+
+/// What an `Error` refers to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ErrorAbout {
+    /// The connection or the request just sent (control-only requests are
+    /// answered in order, so the request is implied).
+    Request,
+    /// A session.
+    Session(SessionId),
+    /// A pane.
+    Pane(PaneId),
+    /// A plugin channel.
+    Channel(ChanId),
+}
+
+/// A snapshot's mode (spec 6.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SnapshotMode {
+    /// Followed by `Output` records from its `seq`.
+    Bytes,
+    /// Screen mode: repeated snapshots, no records.
+    Screens,
+}
+
+/// What a client asks for when subscribing (spec 6.4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SubscribeMode {
+    /// Byte mode when the conformance revisions match, else screen mode.
+    #[default]
+    Auto,
+    /// Screen mode (feature `SCREEN_MODE`).
+    Screens,
+}
+
+/// Why a pane's stream ends (`PaneGone`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GoneReason {
+    /// The pane was closed.
+    Closed,
+    /// The pane was parked (parked panes are not streamed, spec 5.7).
+    Parked,
+    /// The client unsubscribed.
+    Unsubscribed,
+    /// An internal error ended the pane (spec 4.3).
+    Failed,
+}
+
+/// A desktop-channel delivery to a client (spec 14.4).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Notification {
+    /// The event's id (26-character ULID), for deduplication.
+    pub event_id: String,
+    /// Title (at most 256 B, sanitised by the daemon, untrusted).
+    pub title: String,
+    /// Body (at most 1 KiB, untrusted).
+    pub body: String,
+    /// 0 low, 1 normal, 2 critical.
+    pub urgency: u8,
+    /// Session it concerns, for activation.
+    pub session: Option<SessionId>,
+    /// Pane it concerns, for activation.
+    pub pane: Option<PaneId>,
+    /// Plugin that raised it (`ui.notify`, spec 16.1).
+    pub plugin: Option<String>,
+}
+
+/// A question the daemon needs a person to answer (spec 16.4: first-use
+/// grants and plugin confirmations), shown as a dialog (GUI) or a
+/// `y/n/always` status-line prompt (in-terminal client). Fields as in
+/// `core::ConfirmRequest`, plus the plugin and whether "always" is offered.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ConfirmPrompt {
+    /// Id echoed in the answer.
+    pub id: u64,
+    /// The plugin asking (an id, at most 255 B).
+    pub plugin: String,
+    /// Short question (at most 256 B).
+    pub title: String,
+    /// Detail, plain text (at most 4 KiB).
+    pub detail: String,
+    /// Label of the affirmative choice (at most 64 B).
+    pub accept: String,
+    /// The affirmative choice is destructive.
+    pub destructive: bool,
+    /// "Always" may be offered (a first-use grant).
+    pub always: bool,
+}
+
+/// The answer to a [`ConfirmPrompt`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ConfirmChoice {
+    /// Yes, this time.
+    Accept,
+    /// Yes, and remember (only when `always` was offered).
+    AcceptAlways,
+    /// No (also sent on dismissal).
+    Decline,
+}
+
+/// A profile of the daemon's host (`Profiles`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ProfileInfo {
+    /// Name (at most 64 B).
+    pub name: String,
+    /// The default profile.
+    pub default: bool,
+    /// New windows of it are sessions (spec 10.2).
+    pub persistent: bool,
+}
+
+/// A watch request sent to the watched host's daemon (spec 15.2).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WatchRequest {
+    /// The watcher's device public key: 65-byte SEC1 uncompressed P-256
+    /// point (exactly 65 bytes).
+    pub device_key: Vec<u8>,
+    /// A label for the watcher (at most 64 B; shown in `relay status`).
+    pub watcher_label: String,
+}
+
+/// The watched host's answer to a [`WatchRequest`] (spec 15.2). Travels
+/// only over admin transports; `k_notify` is secret.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WatchGranted {
+    /// The watch's random handle.
+    pub handle: [u8; 16],
+    /// The notice sealing key.
+    pub k_notify: [u8; 32],
+    /// The relay the watched daemon is enrolled with (untrusted: confirmed
+    /// by the user unless it equals the watcher's own relay, spec 15.2; at
+    /// most 2 KiB).
+    pub relay_url: String,
+    /// The watched host's id (16 lowercase hex digits, spec 12.1).
+    pub host_id: String,
+    /// The watched host's label (at most 255 B).
+    pub host_label: String,
+    /// Its heartbeat deadline in seconds.
+    pub deadline_s: u32,
+}
+
+/// The last heartbeat's outcome (`RelayStatusReply`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HeartbeatResult {
+    /// None sent yet.
+    Never,
+    /// Accepted at this daemon time (ms).
+    Ok {
+        /// When.
+        at_ms: u64,
+    },
+    /// Failed at this time with a message (at most 1 KiB).
+    Failed {
+        /// When.
+        at_ms: u64,
+        /// Why.
+        message: String,
+    },
+}
+
+/// This daemon's enrolment (`RelayStatusReply`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RelayEnrollment {
+    /// The relay URL.
+    pub url: String,
+    /// The daemon key's id (32 lowercase hex digits).
+    pub key_id: String,
+    /// Heartbeat interval in seconds.
+    pub interval_s: u32,
+    /// Deadline in seconds.
+    pub deadline_s: u32,
+    /// The last heartbeat.
+    pub last: HeartbeatResult,
+    /// Watches this daemon has granted (its watchers).
+    pub watchers: u32,
+}
+
+/// A watch this daemon holds as a watcher (`RelayStatusReply`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WatchInfo {
+    /// Handle.
+    pub handle: [u8; 16],
+    /// Watched host id.
+    pub host_id: String,
+    /// Watched host label.
+    pub host_label: String,
+    /// The relay's origin (`scheme://host[:port]`).
+    pub relay_origin: String,
+    /// The watched host is currently reported unreachable.
+    pub unreachable: bool,
+    /// Last successful inbox poll (ms), if any.
+    pub last_poll_ms: Option<u64>,
+    /// The relay has not been reachable since (ms), if so (spec 15.4: a
+    /// diagnostic after 10 minutes).
+    pub relay_down_since_ms: Option<u64>,
+}
+
+/// `relay status` (spec 15.2 item 4).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RelayStatusReply {
+    /// The daemon's enrolment, if enrolled.
+    pub enrollment: Option<RelayEnrollment>,
+    /// Watches held as a watcher (at most 256).
+    pub watching: Vec<WatchInfo>,
+}
+
+/// `sessiond --verify-log` (spec 16.5).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LogVerdict {
+    /// The chain and every checkpoint verified.
+    pub ok: bool,
+    /// Records checked.
+    pub records: u64,
+    /// Checkpoints found.
+    pub checkpoints: u64,
+    /// Checkpoints whose signature verified (the rest were unsigned:
+    /// written before the daemon had an identity).
+    pub signed_checkpoints: u64,
+    /// Index of the first record that broke the chain, if any.
+    pub first_bad: Option<u64>,
+    /// A human-readable summary (at most 4 KiB).
+    pub message: String,
+}
+
+/// Why a plugin channel closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ChannelCloseReason {
+    /// Closed by either side normally.
+    Normal,
+    /// The plugin stopped, crashed or was disabled.
+    PluginGone,
+    /// A cap of spec 6.12 was exceeded.
+    Limit,
+    /// The client detached.
+    Detached,
+}
+
+// ------------------------------------------------------------------ control
+
+/// Lane 0 messages (spec 6.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ControlMsg {
+    /// The client's first frame (at most 4 KiB, within 5 s).
+    ClientHello {
+        /// [`hermitty_brand::SESSION_PROTO_MAGIC`].
+        magic: [u8; 8],
+        /// Major versions spoken, `[min, max]`.
+        versions: [u16; 2],
+        /// The client's application version (at most 64 B).
+        app_version: String,
+        /// Client kind.
+        client_kind: ClientKind,
+        /// Feature bits ([`crate::features`]).
+        features: u64,
+        /// The client engine's `CONFORMANCE_REV`.
+        conformance_rev: u32,
+        /// `SAVED_STATE_VERSION`s the client restores (at most 8).
+        saved_state_versions: Vec<u32>,
+        /// Largest frame the client accepts (64 KiB to 1 MiB).
+        max_frame: u32,
+        /// The client intends to resume an attachment.
+        resume: bool,
+    },
+    /// The daemon's answer to a hello.
+    ServerHello {
+        /// Major version chosen.
+        version: u16,
+        /// The daemon's application version (at most 64 B).
+        app_version: String,
+        /// Random per daemon life (spec 3.4).
+        daemon_epoch: DaemonEpoch,
+        /// Host label (at most 255 B).
+        host_label: String,
+        /// The daemon identity's key id, when it has one (spec 18.4).
+        daemon_key_id: Option<[u8; 16]>,
+        /// The daemon engine's `CONFORMANCE_REV`.
+        conformance_rev: u32,
+        /// The saved-state version snapshots will use (one the client
+        /// listed).
+        saved_state_version: u32,
+        /// Negotiated features (the intersection).
+        features: u64,
+        /// Negotiated `max_frame` (the minimum).
+        max_frame: u32,
+        /// The client is an admin of this daemon (every Phase 5 transport;
+        /// spec 7.1, 7.2).
+        admin: bool,
+        /// The highest role this connection may attach with (Phase 6
+        /// pairings may lower it; spec 7.3).
+        role_ceiling: Role,
+        /// The daemon's configured limits.
+        limits: LimitSummary,
+    },
+    /// The hello was refused; the daemon closes.
+    Refused {
+        /// Why.
+        reason: RefuseReason,
+        /// The daemon's major versions `[min, max]`.
+        daemon_versions: [u16; 2],
+        /// For the user (at most 4 KiB).
+        message: String,
+    },
+    /// Keepalive (spec 6.11).
+    Ping {
+        /// Echoed.
+        nonce: u64,
+    },
+    /// Keepalive answer.
+    Pong {
+        /// The ping's nonce.
+        nonce: u64,
+    },
+    /// The sender closes the connection.
+    Bye {
+        /// Why.
+        reason: ByeReason,
+    },
+    /// An error; `Protocol` errors close the connection.
+    Error {
+        /// Code.
+        code: ErrorCode,
+        /// For the user (at most 4 KiB).
+        message: String,
+        /// What it refers to.
+        about: ErrorAbout,
+    },
+    /// Generic success answer of a control-only request.
+    Done,
+
+    // -------------------------------------------------- sessions
+    /// List sessions (`ls`); `dormant` includes dormant ones.
+    ListSessions {
+        /// Include dormant sessions.
+        dormant: bool,
+    },
+    /// The answer to `ListSessions` (at most 1 MiB).
+    SessionList {
+        /// Sessions.
+        sessions: Vec<SessionInfo>,
+    },
+    /// Create a session. Answered with `Attached` when `attach` is set,
+    /// else `Created`.
+    NewSession {
+        /// Name; `None` picks the lowest unused number (spec 8.2).
+        name: Option<String>,
+        /// What runs in its first pane.
+        launch: Launch,
+        /// Initial size; `None` uses the attach area or 80×24.
+        size: Option<Area>,
+        /// Attach at once with these parameters.
+        attach: Option<AttachParams>,
+    },
+    /// The answer to a detached `NewSession` and to `Resurrect`.
+    Created {
+        /// Id.
+        session: SessionId,
+        /// Name chosen.
+        name: String,
+    },
+    /// Attach to a session (spec 6.4, 6.10).
+    Attach {
+        /// Which session.
+        target: SessionTarget,
+        /// How.
+        params: AttachParams,
+    },
+    /// The answer to `Attach` (and an attaching `NewSession`), at most
+    /// 1 MiB. `PaneMeta` for every pane follows; then the streams.
+    Attached {
+        /// Session.
+        session: SessionId,
+        /// This client's id.
+        client_id: ClientId,
+        /// The layout document.
+        layout: LayoutDoc,
+        /// Every pane's instance and grid size.
+        panes: Vec<PaneHeader>,
+        /// The resume was accepted (streams continue where possible).
+        resumed: bool,
+    },
+    /// Detach this client.
+    Detach,
+    /// Detach the session's clients (`detach -s`, `attach -d`).
+    DetachClients {
+        /// Session.
+        target: SessionTarget,
+        /// Every client except the sender.
+        all_but_me: bool,
+    },
+    /// End a session.
+    KillSession {
+        /// Session.
+        target: SessionTarget,
+    },
+    /// Rename a session.
+    RenameSession {
+        /// Session.
+        target: SessionTarget,
+        /// New name (spec 8.2).
+        name: String,
+    },
+    /// End every session and stop the daemon.
+    KillServer {
+        /// The user confirmed (the command asks unless `-y`).
+        confirm: bool,
+    },
+    /// Revive a dormant session (spec 5.10).
+    Resurrect {
+        /// Session.
+        target: SessionTarget,
+    },
+
+    // -------------------------------------------------- layout
+    /// A layout intent (spec 5.6).
+    Intent {
+        /// Client-chosen id.
+        id: IntentId,
+        /// The layout revision it was made against.
+        rev: u64,
+        /// The intent.
+        intent: Intent,
+    },
+    /// The daemon's answer to an intent.
+    IntentResult {
+        /// The intent's id.
+        id: IntentId,
+        /// Outcome.
+        outcome: IntentOutcome,
+    },
+    /// A new layout document (at most 1 MiB).
+    LayoutUpdate {
+        /// Document.
+        doc: LayoutDoc,
+    },
+    /// The session size changed (spec 5.4).
+    SessionSize {
+        /// Columns.
+        cols: u16,
+        /// Rows.
+        rows: u16,
+        /// Policy.
+        policy: SizePolicy,
+    },
+    /// The client's available area changed (spec 5.3).
+    ClientArea {
+        /// Columns.
+        cols: u16,
+        /// Rows.
+        rows: u16,
+        /// Cell size in pixels, `(0, 0)` unknown.
+        cell_px: (u16, u16),
+    },
+    /// The client's presence (spec 12.4).
+    Presence(Presence),
+    /// Follow or independent (feature `INDEPENDENT_VIEW`).
+    ViewMode(ViewMode),
+    /// Independent view only: the client's own active tab and focus, so
+    /// input routing and visibility follow it (spec 5.5).
+    IndependentFocus {
+        /// Tab shown.
+        tab: TabId,
+        /// Pane focused.
+        pane: PaneId,
+    },
+
+    // -------------------------------------------------- panes
+    /// Stream these panes (at most 1024).
+    Subscribe {
+        /// Panes.
+        panes: Vec<PaneId>,
+        /// Byte or screen mode.
+        mode: SubscribeMode,
+    },
+    /// Stop streaming these panes.
+    Unsubscribe {
+        /// Panes.
+        panes: Vec<PaneId>,
+    },
+    /// A pane's variable-size data (at most 64 KiB; coalesced per pane).
+    PaneMeta {
+        /// Pane.
+        pane: PaneId,
+        /// Data.
+        meta: PaneMetaDoc,
+    },
+    /// Preview lines of a parked pane (feature `TRAY_PREVIEW`; at most 20
+    /// lines of 256 characters).
+    TrayPreview {
+        /// Pane.
+        pane: PaneId,
+        /// Lines, oldest first.
+        lines: Vec<String>,
+    },
+    /// Records applied up to `seq` (spec 6.9).
+    Ack {
+        /// Pane.
+        pane: PaneId,
+        /// Instance.
+        instance: Instance,
+        /// Stream position applied.
+        seq: u64,
+    },
+    /// Ask for history rows older than `before_row` (spec 6.6).
+    HistoryRequest {
+        /// Pane.
+        pane: PaneId,
+        /// Geometry epoch the client holds.
+        epoch: u64,
+        /// Row id.
+        before_row: u64,
+        /// At most 2000.
+        max_rows: u32,
+    },
+    /// The mirror diverged (digest mismatch): send a fresh snapshot.
+    ResyncRequest {
+        /// Pane.
+        pane: PaneId,
+    },
+    /// Ask for an image blob (spec 6.7).
+    BlobRequest {
+        /// SHA-256 of the blob.
+        hash: [u8; 32],
+    },
+
+    // -------------------------------------------------- host interaction
+    /// An OSC 52 write for the active client (at most 1 MiB; spec 5.8).
+    ClipboardWrite {
+        /// The pane that wrote it.
+        pane: PaneId,
+        /// Selection.
+        kind: ClipboardKind,
+        /// Bytes.
+        data: Vec<u8>,
+    },
+    /// An OSC 52 read for the active read-write client to prompt (one at a
+    /// time; answered within 30 s).
+    ClipboardRead {
+        /// Id echoed in the answer.
+        id: u64,
+        /// The pane that asked.
+        pane: PaneId,
+        /// Selection.
+        kind: ClipboardKind,
+    },
+    /// The answer to `ClipboardRead`; `None` refused (at most 1 MiB).
+    ClipboardAnswer {
+        /// Id.
+        id: u64,
+        /// Clipboard content.
+        data: Option<Vec<u8>>,
+    },
+    /// A desktop-channel delivery (spec 14.4; at most 30 per minute).
+    Notify {
+        /// The notification.
+        delivery: Notification,
+    },
+    /// A question for the user (one at a time; spec 16.4).
+    ConfirmRequest(ConfirmPrompt),
+    /// The user's answer.
+    ConfirmAnswer {
+        /// Prompt id.
+        id: u64,
+        /// Choice.
+        choice: ConfirmChoice,
+    },
+    /// List the daemon host's profiles.
+    ListProfiles,
+    /// The answer to `ListProfiles`.
+    Profiles {
+        /// Profiles (at most 256).
+        profiles: Vec<ProfileInfo>,
+    },
+    /// Receive the daemon's events for display (feature `EVENTS`).
+    EventsSubscribe {
+        /// Event type patterns as in rules (spec 13.1; at most 64, each at
+        /// most 256 B); empty unsubscribes.
+        filter: Vec<String>,
+    },
+    /// One event, its 12.1 JSON (at most 64 KiB).
+    EventNotice {
+        /// JSON.
+        json: String,
+    },
+    /// Ask this daemon to grant a watch (feature `RELAY_WATCH`; admin).
+    WatchRequest(WatchRequest),
+    /// The granted watch.
+    WatchGranted(WatchGranted),
+
+    // -------------------------------------------------- control-only requests
+    /// A hook call (spec 16.3): answered by `HookReply` or `Error`.
+    HookCall {
+        /// Plugin id (at most 255 B).
+        plugin: String,
+        /// Arguments (at most 16 of at most 4 KiB).
+        args: Vec<String>,
+        /// Standard input (at most 1 MiB).
+        payload: Vec<u8>,
+        /// `<P>_PANE` of the caller, if set.
+        pane: Option<PaneId>,
+    },
+    /// The plugin's reply; `None` is "no decision" (at most 1 MiB).
+    HookReply {
+        /// Reply bytes.
+        reply: Option<Vec<u8>>,
+    },
+    /// Ask for this daemon's device identity public key (admin).
+    IdentityRequest,
+    /// The identity (created on first need, spec 18.4).
+    IdentityKey {
+        /// Key id (first 16 bytes of SHA-256 of `public`).
+        key_id: [u8; 16],
+        /// 65-byte SEC1 uncompressed P-256 point.
+        public: Vec<u8>,
+    },
+    /// Install a granted watch on this (the watcher's) daemon (admin).
+    WatchInstall {
+        /// The grant.
+        granted: WatchGranted,
+    },
+    /// Remove a watch this daemon granted.
+    Unwatch {
+        /// Handle.
+        handle: [u8; 16],
+    },
+    /// Remove the watches this daemon holds on a host.
+    UnwatchHost {
+        /// Host id.
+        host_id: String,
+    },
+    /// Enrol with a relay (admin; the token is never stored).
+    RelayEnroll {
+        /// Relay URL (at most 2 KiB).
+        url: String,
+        /// Enrolment token (at most 1 KiB).
+        token: String,
+    },
+    /// `relay status`.
+    RelayStatus,
+    /// The answer to `RelayStatus`.
+    RelayStatusReply(RelayStatusReply),
+    /// Send a test notification through a channel.
+    NotifyTest {
+        /// Channel name.
+        channel: String,
+    },
+    /// Store a channel secret (admin; never logged).
+    SecretSet {
+        /// Secret name (at most 64 B).
+        name: String,
+        /// Value (at most 64 KiB).
+        value: Vec<u8>,
+    },
+    /// Remove a channel secret (admin).
+    SecretDelete {
+        /// Secret name.
+        name: String,
+    },
+    /// Adopt a local tmux session (spec 11.1); `None`: the most recent.
+    TmuxAdopt {
+        /// tmux session name.
+        target: Option<String>,
+    },
+    /// Verify the access log.
+    VerifyLog,
+    /// The answer to `VerifyLog`.
+    LogVerdict(LogVerdict),
+    /// Change a session's size policy (`resize-policy`).
+    SetSizePolicy {
+        /// Session.
+        target: SessionTarget,
+        /// Policy.
+        policy: SizePolicy,
+    },
+    /// `hook-env` (spec 17.6): which daemon pane shows tmux pane `%pane`
+    /// of an adopted tmux session.
+    TmuxPane {
+        /// The tmux pane number (`TMUX_PANE` without its `%`).
+        pane: u32,
+    },
+    /// The answer to `TmuxPane`: both `None` when no adopted session shows
+    /// that tmux pane, else both set.
+    TmuxPaneIs {
+        /// The adopted session.
+        session: Option<SessionId>,
+        /// The daemon pane.
+        pane: Option<PaneId>,
+    },
+}
+
+/// A pane's instance and grid size in `Attached`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PaneHeader {
+    /// Pane.
+    pub pane: PaneId,
+    /// Instance.
+    pub instance: Instance,
+    /// Grid columns.
+    pub cols: u16,
+    /// Grid rows.
+    pub rows: u16,
+}
+
+// ------------------------------------------------------------------ other lanes
+
+/// Lane 1 (spec 6.4, 6.8).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InputMsg {
+    /// Encoded keys, mouse or paste for a pane (at most 64 KiB).
+    Input {
+        /// Pane.
+        pane: PaneId,
+        /// Increments per message (feature `INPUT_ACKS`).
+        input_seq: u32,
+        /// Bytes.
+        bytes: Vec<u8>,
+    },
+}
+
+/// Lane 2 (spec 6.4, 6.5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StreamMsg {
+    /// A pane's state (the section container; at most 32 MiB decompressed).
+    Snapshot {
+        /// Pane.
+        pane: PaneId,
+        /// Instance.
+        instance: Instance,
+        /// The stream position it reflects.
+        seq: u64,
+        /// Byte or screen mode.
+        mode: SnapshotMode,
+        /// Last `input_seq` written to the PTY.
+        input_ack: u32,
+        /// Container bytes.
+        container: Vec<u8>,
+    },
+    /// Records from `seq` (whole records, at most 1 MiB).
+    Output {
+        /// Pane.
+        pane: PaneId,
+        /// Instance.
+        instance: Instance,
+        /// Stream position of the first record.
+        seq: u64,
+        /// Last `input_seq` written to the PTY.
+        input_ack: u32,
+        /// Encoded records ([`crate::records`]).
+        records: Vec<u8>,
+    },
+    /// The pane's stream ends.
+    PaneGone {
+        /// Pane.
+        pane: PaneId,
+        /// Why.
+        reason: GoneReason,
+    },
+}
+
+/// Lane 3 (spec 6.4, 6.6, 6.7).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BulkMsg {
+    /// History rows (the section container; at most 2000 rows, 8 MiB).
+    HistoryPage {
+        /// Pane.
+        pane: PaneId,
+        /// Geometry epoch.
+        epoch: u64,
+        /// Row id of the first row.
+        first_row: u64,
+        /// The epoch moved on: discard fetched history and page again.
+        stale: bool,
+        /// Container bytes.
+        container: Vec<u8>,
+    },
+    /// Part of an image blob.
+    BlobChunk {
+        /// SHA-256 of the whole blob.
+        hash: [u8; 32],
+        /// Offset of `bytes`.
+        offset: u64,
+        /// Blob length.
+        total: u64,
+        /// Bytes.
+        bytes: Vec<u8>,
+    },
+}
+
+/// Lane 4 (spec 6.4, 6.12; feature `PLUGIN_CHANNELS`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PluginMsg {
+    /// Open a declared channel of a plugin in the daemon's host.
+    ChannelOpen {
+        /// Chosen by the client.
+        chan: ChanId,
+        /// Plugin id.
+        plugin: String,
+        /// Channel name from the plugin's manifest.
+        name: String,
+    },
+    /// The channel is open.
+    ChannelOpened {
+        /// Channel.
+        chan: ChanId,
+    },
+    /// The channel was refused.
+    ChannelRefused {
+        /// Channel.
+        chan: ChanId,
+        /// Why (at most 4 KiB).
+        message: String,
+    },
+    /// Opaque plugin data (at most 64 KiB).
+    ChannelData {
+        /// Channel.
+        chan: ChanId,
+        /// Bytes.
+        bytes: Vec<u8>,
+    },
+    /// The channel closed.
+    ChannelClose {
+        /// Channel.
+        chan: ChanId,
+        /// Why.
+        reason: ChannelCloseReason,
+    },
+}
+
+/// Any message of version 1.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Message {
+    /// Lane 0.
+    Control(ControlMsg),
+    /// Lane 1.
+    Input(InputMsg),
+    /// Lane 2.
+    Stream(StreamMsg),
+    /// Lane 3.
+    Bulk(BulkMsg),
+    /// Lane 4.
+    Plugin(PluginMsg),
+}
+
+impl Message {
+    /// The lane this message travels on.
+    #[must_use]
+    pub fn lane(&self) -> Lane {
+        match self {
+            Self::Control(_) => Lane::Control,
+            Self::Input(_) => Lane::Input,
+            Self::Stream(_) => Lane::Stream,
+            Self::Bulk(_) => Lane::Bulk,
+            Self::Plugin(_) => Lane::Plugin,
+        }
+    }
+
+    /// The feature bit that must have been negotiated before this message
+    /// may be sent (0: none). Sending it otherwise is a protocol error
+    /// (spec 6.3).
+    #[must_use]
+    pub fn required_feature(&self) -> u64 {
+        match self {
+            Self::Control(c) => match c {
+                ControlMsg::ViewMode(_) | ControlMsg::IndependentFocus { .. } => {
+                    features::INDEPENDENT_VIEW
+                }
+                ControlMsg::TrayPreview { .. } => features::TRAY_PREVIEW,
+                ControlMsg::EventsSubscribe { .. } | ControlMsg::EventNotice { .. } => {
+                    features::EVENTS
+                }
+                ControlMsg::WatchRequest(_) | ControlMsg::WatchGranted(_) => features::RELAY_WATCH,
+                ControlMsg::BlobRequest { .. } => features::IMAGES,
+                ControlMsg::Subscribe {
+                    mode: SubscribeMode::Screens,
+                    ..
+                } => features::SCREEN_MODE,
+                _ => 0,
+            },
+            Self::Input(_) => 0,
+            Self::Stream(StreamMsg::Snapshot {
+                mode: SnapshotMode::Screens,
+                ..
+            }) => features::SCREEN_MODE,
+            Self::Stream(_) => 0,
+            Self::Bulk(BulkMsg::BlobChunk { .. }) => features::IMAGES,
+            Self::Bulk(_) => 0,
+            Self::Plugin(_) => features::PLUGIN_CHANNELS,
+        }
+    }
+
+    /// The reassembled-size cap of this message under `l` (spec 6.13):
+    /// `hello_bytes` (4 KiB) for the two hellos, the payload cap plus the
+    /// arguments plus 1 KiB for `HookCall` and `HookReply` (so a 1 MiB
+    /// payload or reply fits), 1 MiB for the other large control kinds,
+    /// 64 KiB for other control kinds, and the lane's own
+    /// caps for the rest (the decoder applies the same caps).
+    #[must_use]
+    pub fn size_cap(&self, l: &crate::Limits) -> usize {
+        match self {
+            Self::Control(ControlMsg::ClientHello { .. } | ControlMsg::ServerHello { .. }) => {
+                l.hello_bytes
+            }
+            Self::Control(ControlMsg::HookCall { .. } | ControlMsg::HookReply { .. }) => {
+                l.hook_message_bytes()
+            }
+            Self::Control(c) => {
+                if c.is_large() {
+                    l.large_control_bytes
+                } else {
+                    l.control_bytes
+                }
+            }
+            // Bytes plus postcard overhead.
+            Self::Input(_) => l.input_bytes + 64,
+            Self::Stream(StreamMsg::Snapshot { .. }) => l.snapshot_bytes + 64,
+            Self::Stream(StreamMsg::Output { .. }) => l.output_bytes + 64,
+            Self::Stream(StreamMsg::PaneGone { .. }) => l.control_bytes,
+            Self::Bulk(BulkMsg::HistoryPage { .. }) => l.history_bytes + 64,
+            Self::Bulk(BulkMsg::BlobChunk { .. }) => (64 << 10) + 64,
+            Self::Plugin(_) => l.channel_message_bytes + 1024,
+        }
+    }
+}
+
+impl ControlMsg {
+    /// The control kinds capped at 1 MiB rather than 64 KiB (spec 6.13).
+    #[must_use]
+    pub fn is_large(&self) -> bool {
+        matches!(
+            self,
+            Self::LayoutUpdate { .. }
+                | Self::Attached { .. }
+                | Self::SessionList { .. }
+                | Self::ClipboardWrite { .. }
+                | Self::ClipboardAnswer { .. }
+                | Self::HookCall { .. }
+                | Self::HookReply { .. }
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rt(m: &Message) {
+        let b = postcard::to_stdvec(m).unwrap();
+        assert_eq!(&postcard::from_bytes::<Message>(&b).unwrap(), m);
+    }
+
+    fn params() -> AttachParams {
+        AttachParams {
+            role: Role::ReadOnly,
+            view: ViewMode::Independent,
+            area: Area { cols: 80, rows: 23 },
+            cell_px: (9, 18),
+            subscribe: Subscription::Visible,
+            presence: Presence {
+                focused: true,
+                idle_ms: 5,
+                visible_panes: vec![PaneId(1)],
+                tray_expanded: false,
+            },
+            resume_token: [7; 16],
+            resume: Some(Resume {
+                daemon_epoch: 42,
+                client: ClientId(3),
+                panes: vec![ResumePane {
+                    pane: PaneId(1),
+                    instance: Instance(2),
+                    applied_seq: 99,
+                    digest: 5,
+                }],
+                input_seq: 8,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_sample_of_every_lane_round_trips() {
+        let granted = WatchGranted {
+            handle: [1; 16],
+            k_notify: [2; 32],
+            relay_url: "https://relay.example".into(),
+            host_id: "3f9c0a1e5b7d2c48".into(),
+            host_label: "prod1".into(),
+            deadline_s: 180,
+        };
+        let msgs = [
+            Message::Control(ControlMsg::ClientHello {
+                magic: hermitty_brand::SESSION_PROTO_MAGIC,
+                versions: [1, 1],
+                app_version: "0.0.0".into(),
+                client_kind: ClientKind::Tui,
+                features: features::ALL_V1,
+                conformance_rev: 9,
+                saved_state_versions: vec![6, 5],
+                max_frame: 1 << 20,
+                resume: false,
+            }),
+            Message::Control(ControlMsg::ServerHello {
+                version: 1,
+                app_version: "0.0.0".into(),
+                daemon_epoch: 1,
+                host_label: "h".into(),
+                daemon_key_id: Some([3; 16]),
+                conformance_rev: 9,
+                saved_state_version: 6,
+                features: features::ZSTD,
+                max_frame: 1 << 16,
+                admin: true,
+                role_ceiling: Role::ReadWrite,
+                limits: LimitSummary::default(),
+            }),
+            Message::Control(ControlMsg::Attach {
+                target: SessionTarget::Name("w".into()),
+                params: params(),
+            }),
+            Message::Control(ControlMsg::NewSession {
+                name: None,
+                launch: Launch::default(),
+                size: Some(Area { cols: 1, rows: 1 }),
+                attach: Some(params()),
+            }),
+            Message::Control(ControlMsg::RelayStatusReply(RelayStatusReply {
+                enrollment: Some(RelayEnrollment {
+                    url: "u".into(),
+                    key_id: "k".into(),
+                    interval_s: 60,
+                    deadline_s: 180,
+                    last: HeartbeatResult::Failed {
+                        at_ms: 1,
+                        message: "m".into(),
+                    },
+                    watchers: 1,
+                }),
+                watching: vec![WatchInfo {
+                    handle: [0; 16],
+                    host_id: "h".into(),
+                    host_label: "l".into(),
+                    relay_origin: "o".into(),
+                    unreachable: true,
+                    last_poll_ms: None,
+                    relay_down_since_ms: Some(2),
+                }],
+            })),
+            Message::Control(ControlMsg::WatchInstall { granted }),
+            Message::Control(ControlMsg::ConfirmRequest(ConfirmPrompt {
+                id: 1,
+                plugin: "p".into(),
+                title: "t".into(),
+                detail: "d".into(),
+                accept: "Allow".into(),
+                destructive: false,
+                always: true,
+            })),
+            Message::Input(InputMsg::Input {
+                pane: PaneId(1),
+                input_seq: 2,
+                bytes: b"ls\r".to_vec(),
+            }),
+            Message::Stream(StreamMsg::Output {
+                pane: PaneId(1),
+                instance: Instance(1),
+                seq: 10,
+                input_ack: 2,
+                records: vec![3],
+            }),
+            Message::Bulk(BulkMsg::BlobChunk {
+                hash: [9; 32],
+                offset: 0,
+                total: 1,
+                bytes: vec![0],
+            }),
+            Message::Plugin(PluginMsg::ChannelClose {
+                chan: 1,
+                reason: ChannelCloseReason::PluginGone,
+            }),
+        ];
+        for m in &msgs {
+            rt(m);
+        }
+    }
+
+    #[test]
+    fn features_and_caps() {
+        let l = crate::Limits::default();
+        let m = Message::Control(ControlMsg::LayoutUpdate {
+            doc: crate::layout::tests_support::doc(),
+        });
+        assert_eq!(m.size_cap(&l), 1 << 20);
+        assert_eq!(m.required_feature(), 0);
+        let m = Message::Control(ControlMsg::Ping { nonce: 1 });
+        assert_eq!(m.size_cap(&l), 64 << 10);
+        // Hooks: a payload or reply of exactly 1 MiB fits with the rest.
+        let m = Message::Control(ControlMsg::HookReply { reply: None });
+        assert_eq!(m.size_cap(&l), (1 << 20) + 16 * 4096 + 1024);
+        // The hellos: 4 KiB, as the decoder (spec 6.13).
+        let m = Message::Control(ControlMsg::ServerHello {
+            version: 1,
+            app_version: String::new(),
+            daemon_epoch: 1,
+            host_label: String::new(),
+            daemon_key_id: None,
+            conformance_rev: 9,
+            saved_state_version: 6,
+            features: 0,
+            max_frame: 1 << 16,
+            admin: true,
+            role_ceiling: Role::ReadWrite,
+            limits: LimitSummary::default(),
+        });
+        assert_eq!(m.size_cap(&l), 4 << 10);
+        let m = Message::Plugin(PluginMsg::ChannelOpened { chan: 1 });
+        assert_eq!(m.required_feature(), features::PLUGIN_CHANNELS);
+        assert_eq!(m.lane(), Lane::Plugin);
+        let m = Message::Control(ControlMsg::Subscribe {
+            panes: vec![],
+            mode: SubscribeMode::Screens,
+        });
+        assert_eq!(m.required_feature(), features::SCREEN_MODE);
+    }
+}

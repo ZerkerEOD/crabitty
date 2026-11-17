@@ -110,6 +110,39 @@
 //!   working directory (dropped if it breaks the OSC 7 rules); repeated
 //!   palette entries (the last wins); 8-bit replies (only under
 //!   `C1Policy::Execute`).
+//!
+//! Images (inline-images spec 7.5) are rejected when a size or count is
+//! over the local [`ImageLimits`](crate::config::ImageLimits), a decoded or
+//! raw length is wrong, a PNG's header names another size, a placement
+//! names a missing image or lies off the page, ids repeat, or the
+//! transmission in assembly is malformed. A version 6 image's
+//! [`SavedImage::charge`] must be the decoded size plus the payload while
+//! the payload is held, and otherwise between the decoded size and that
+//! plus the local payload cap; the sum of charges must fit the local memory
+//! budget.
+//!
+//! # Versions and revisions
+//!
+//! [`SAVED_STATE_VERSION`] is 6. An exact restore accepts version 6 from
+//! this [`CONFORMANCE_REV`](crate::CONFORMANCE_REV) (9), version 5 from
+//! revision 8 or 9 (charges are derived: the decoded size, plus the payload
+//! while it is held), and version 4 from revisions 7 to 9 (no images). A
+//! display-mode restore
+//! ([`Terminal::restore_state_mode`](crate::Terminal::restore_state_mode))
+//! accepts any revision. [`Terminal::save_state_version`](crate::Terminal::save_state_version)
+//! writes 6, 5 and 4.
+//!
+//! # Remote sessions
+//!
+//! The snapshot `session-proto` sends (remote-sessions spec 6.5) carries,
+//! besides this state, the saving engine's
+//! [`EngineParams`](crate::EngineParams) as section 0x06
+//! ([`Terminal::engine_params`](crate::Terminal::engine_params)); a mirror
+//! builds its configuration with
+//! [`Config::with_engine_params`](crate::Config::with_engine_params).
+//! Images travel without their data as [`SavedImageData::Deferred`] and are
+//! filled with [`Terminal::provide_image_pixels`](crate::Terminal::provide_image_pixels);
+//! scrollback beyond the snapshot travels as [`SavedHistoryPage`]s.
 
 use crate::grid::{Hyperlink, Rgb, Row, RowError, Screen, Size, Style};
 use crate::input::{KittyKeyboardFlags, MouseEncoding, MouseTracking};
@@ -117,10 +150,16 @@ use crate::parser::ParserMode;
 use crate::term::{Charset, CursorShape, Mode, WorkingDirectory};
 
 /// Version of the [`SavedState`] layout. Bumped on any field change; the
-/// daemon refuses to restore a different version.
-pub const SAVED_STATE_VERSION: u32 = 5;
+/// daemon refuses to restore a different version. Version 6 (Phase 5,
+/// remote-sessions spec 6.5) added [`SavedImage::charge`] and
+/// [`SavedImageData::Deferred`].
+pub const SAVED_STATE_VERSION: u32 = 6;
 
-/// The previous layout, without images, which still restores (ADR 0129).
+/// The previous layout, with images but without their charges and without
+/// deferred image data, which still restores (remote-sessions spec 6.5).
+pub const SAVED_STATE_VERSION_NO_CHARGES: u32 = 5;
+
+/// The layout before that, without images, which still restores (ADR 0129).
 pub const SAVED_STATE_VERSION_NO_IMAGES: u32 = 4;
 
 /// What to include in a save.
@@ -288,7 +327,8 @@ pub struct SavedState {
     pub parser_tail: Vec<u8>,
     /// Parser tail overflow flag.
     pub parser_discarding: bool,
-    /// Inline images (version 5; ADR 0115 sections 0x20 to 0x22).
+    /// Inline images (version 5, charges and deferred data version 6; ADR
+    /// 0115 sections 0x20 to 0x22).
     pub images: SavedImages,
 }
 
@@ -325,6 +365,67 @@ pub enum SavedImageData {
     Decoded(Vec<u8>),
     /// Decoding failed.
     Failed,
+    /// Data that arrives later (remote-sessions spec 6.5, 6.7; version 6):
+    /// the restorer supplies it with
+    /// [`Terminal::provide_image_pixels`](crate::Terminal::provide_image_pixels).
+    /// Until then the image is pending and its placements keep their
+    /// footprint and draw nothing. A terminal saves such an image as it
+    /// was restored.
+    Deferred {
+        /// Opaque tag chosen by the restorer (`session-proto` uses the
+        /// blob's index in the snapshot's blob table).
+        tag: u64,
+        /// What the bytes will be.
+        payload: DeferredPayload,
+        /// Length in bytes of the data that will arrive.
+        len: u64,
+    },
+}
+
+/// What the bytes of a [`SavedImageData::Deferred`] image will be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeferredPayload {
+    /// Decoded premultiplied RGBA, `width * height * 4` bytes.
+    Rgba,
+    /// The transmitted payload, decoded after arrival.
+    Encoded {
+        /// 24, 32 or 100.
+        format: u32,
+        /// zlib-compressed (RGB and RGBA only).
+        zlib: bool,
+    },
+}
+
+/// How [`Terminal::restore_state_mode`](crate::Terminal::restore_state_mode)
+/// treats the saving engine's conformance revision (remote-sessions 6.5).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RestoreMode {
+    /// Same revision required; the terminal then parses further bytes.
+    #[default]
+    Exact,
+    /// Any revision; the terminal shows the state and never parses further
+    /// bytes (screen mode).
+    Display,
+}
+
+/// Rows of primary-screen history older than a given row, for paging into
+/// a mirror ([`Terminal::save_history_page`](crate::Terminal::save_history_page),
+/// [`Terminal::prepend_history`](crate::Terminal::prepend_history);
+/// remote-sessions 6.6). Style and hyperlink numbering are the page's own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SavedHistoryPage {
+    /// Geometry epoch the rows belong to.
+    pub geometry_epoch: u64,
+    /// Row id of `rows[0]`.
+    pub first_row: u64,
+    /// History rows older than `rows[0]` still on the saving side.
+    pub older_remaining: u64,
+    /// Styles referred to by the rows' cells; entry 0 is the default.
+    pub styles: Vec<Style>,
+    /// Hyperlinks referred to by the rows; id `n` is entry `n - 1`.
+    pub hyperlinks: Vec<Hyperlink>,
+    /// The rows, oldest first.
+    pub rows: Vec<Row>,
 }
 
 /// One image.
@@ -342,6 +443,11 @@ pub struct SavedImage {
     pub data: SavedImageData,
     /// "Last used" tick.
     pub last_use: u64,
+    /// Bytes the image counts against the memory budget, fixed when it was
+    /// stored (remote-sessions 6.5; version 6): its decoded size plus the
+    /// payload it was stored with, whatever decoding did since. 0 in a
+    /// version 5 state.
+    pub charge: u64,
 }
 
 /// One placement (fields as in [`crate::graphics::PlacementView`]).
@@ -418,6 +524,10 @@ pub enum RestoreError {
     /// and their mode bits, a non-block cursor shape the program did not
     /// choose).
     Value,
+    /// The operation is not implemented by this build. No current entry
+    /// point returns it; kept so callers written against the Phase 5
+    /// skeleton still match exhaustively.
+    Unsupported,
 }
 
 impl From<RowError> for RestoreError {

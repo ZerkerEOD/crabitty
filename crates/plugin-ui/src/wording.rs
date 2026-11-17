@@ -55,6 +55,19 @@ pub fn describe(cap: &Capability) -> String {
             format!("Run these programs: {}", scope(programs))
         }
         Capability::AgentSock => "Let the programs it runs use your SSH agent".into(),
+        Capability::EventsRead { patterns } => {
+            format!("See these events: {}", scope(patterns))
+        }
+        Capability::EventsEmit => "Raise events of its own that rules can notify you about".into(),
+        Capability::TerminalProcesses => {
+            "See the process ids of the programs running in your terminals".into()
+        }
+        Capability::NetConnect { targets } => {
+            format!("Open network connections to: {}", scope(targets))
+        }
+        Capability::PluginsCapabilityLog => {
+            "See which plugins used risky permissions, and when".into()
+        }
     }
 }
 
@@ -87,6 +100,12 @@ pub fn warning(cap: &Capability) -> Option<String> {
         }
         Capability::ProcessSpawn { .. } | Capability::AgentSock => {
             "Programs run with your rights.".to_owned()
+        }
+        Capability::EventsRead { .. } => {
+            "Events can carry command lines and output you saw.".to_owned()
+        }
+        Capability::NetConnect { .. } => {
+            "It can send anything it can read to these servers.".to_owned()
         }
         _ => String::new(),
     };

@@ -1,0 +1,58 @@
+# The configuration whose resolved form is stored in snapshot-v5.bin: the
+# body of a startup snapshot written by a build with SNAPSHOT_VERSION 5
+# (before the Phase 5 tables). tests/cache.rs migrates it.
+theme = "hermit-crimson"
+default_profile = "work"
+
+[profile.work]
+title = "Work"
+program = "/bin/bash"
+args = ["-l"]
+font_size = 13.5
+theme = { dark = "hermit-crimson", light = "sand-dollar" }
+env = { A = "1" }
+
+[profile.plain]
+hidden = true
+scrollback_lines = 500
+
+[font]
+family = ["Iosevka", "monospace"]
+size = 12.0
+
+[colors]
+accent = "#112233"
+palette = ["#000000", "#ff0000"]
+
+[window]
+columns = 120
+opacity = 0.9
+
+[shell]
+env = { EDITOR = "vi" }
+
+[tabs]
+show = "always"
+
+[notifications]
+command_finished_seconds = 30
+
+[parking]
+preview_rows = 5
+ctrl_z = true
+
+[jobs]
+notify = false
+
+[plugins]
+disabled = ["com.example.off"]
+
+[plugin."com.example.failures"]
+label = "Failed"
+count = 3
+on = true
+hosts = ["a", "b"]
+
+[keybinds]
+"ctrl+shift+t" = "new_tab:work"
+"ctrl+alt+x" = "none"

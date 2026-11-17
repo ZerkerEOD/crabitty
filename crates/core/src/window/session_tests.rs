@@ -1,0 +1,981 @@
+//! Session windows against a scripted link (`docs/specs/remote-sessions.md`
+//! 5.3 to 5.6, 10; WP-GUIB): the daemon's layout replaces the model, panes
+//! arrive as mirrors, actions become intents, geometry is in cells with a
+//! letterbox, closing detaches, and the connection shows as chip and
+//! banners. Local windows are untouched (their own tests).
+
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use hermitty_config::{ActionRef, Config};
+use hermitty_pty::ExitStatus;
+use hermitty_render::{Renderer, SurfaceSize};
+use hermitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch, SizePolicy};
+use hermitty_text::{FontConfig, FontSystem, Hinting, Scale};
+
+use super::TerminalWindow;
+use crate::layout::{PaneId, TabId};
+use crate::session::{
+    ChannelId, ClientAnswer, ConnectionState, IntentId, LayoutView, Presence, Role,
+    SessionInfoView, SessionLink, SessionUpdate, ViewMode,
+};
+use crate::session_layout::{Effect, IntentCtx, SessionLayout};
+use crate::{
+    ClipboardKind, ClipboardToken, ConfirmRequest, Host, Pane, PointerShape, PromptId, Waker,
+};
+
+struct NoWake;
+
+impl Waker for NoWake {
+    fn wake(&self) {}
+}
+
+/// What the window did to its link.
+#[derive(Default)]
+struct Script {
+    updates: Vec<SessionUpdate>,
+    intents: Vec<(IntentId, Intent)>,
+    areas: Vec<(u16, u16, (u16, u16))>,
+    presence: Vec<Presence>,
+    answers: Vec<ClientAnswer>,
+    views: Vec<ViewMode>,
+    independent: Vec<(TabId, PaneId)>,
+    history: Vec<(PaneId, u64)>,
+    detached: bool,
+    info: Option<SessionInfoView>,
+}
+
+#[derive(Clone, Default)]
+struct FakeLink(Arc<Mutex<Script>>);
+
+impl FakeLink {
+    fn with<R>(&self, f: impl FnOnce(&mut Script) -> R) -> R {
+        f(&mut self.0.lock().unwrap())
+    }
+    fn push(&self, u: SessionUpdate) {
+        self.with(|s| s.updates.push(u));
+    }
+    fn intents(&self) -> Vec<Intent> {
+        self.with(|s| s.intents.iter().map(|(_, i)| i.clone()).collect())
+    }
+    fn last_id(&self) -> IntentId {
+        self.with(|s| s.intents.last().unwrap().0)
+    }
+}
+
+fn info(role: Role, view: ViewMode, state: ConnectionState) -> SessionInfoView {
+    SessionInfoView {
+        name: "work".into(),
+        host: "box".into(),
+        alias: None,
+        role,
+        view,
+        state,
+        tmux: false,
+    }
+}
+
+impl SessionLink for FakeLink {
+    fn info(&self) -> SessionInfoView {
+        self.with(|s| s.info.clone()).unwrap_or_else(|| {
+            info(
+                Role::ReadWrite,
+                ViewMode::Follow,
+                ConnectionState::Connected { screen_mode: false },
+            )
+        })
+    }
+    fn send_intent(&self, i: Intent) -> IntentId {
+        self.with(|s| {
+            let id = IntentId(s.intents.len() as u64 + 1);
+            s.intents.push((id, i));
+            id
+        })
+    }
+    fn take_updates(&self) -> Vec<SessionUpdate> {
+        self.with(|s| std::mem::take(&mut s.updates))
+    }
+    fn report_area(&self, cols: u16, rows: u16, cell_px: (u16, u16)) {
+        self.with(|s| s.areas.push((cols, rows, cell_px)));
+    }
+    fn presence(&self, p: Presence) {
+        self.with(|s| s.presence.push(p));
+    }
+    fn answer(&self, a: ClientAnswer) {
+        self.with(|s| s.answers.push(a));
+    }
+    fn set_view(&self, v: ViewMode) {
+        self.with(|s| s.views.push(v));
+    }
+    fn open_channel(&self, _: &str, _: &str) -> Result<ChannelId, String> {
+        Err("no channels".into())
+    }
+    fn channel_send(&self, _: ChannelId, _: Vec<u8>) {}
+    fn detach(&self) {
+        self.with(|s| s.detached = true);
+    }
+    fn want_history(&self, pane: PaneId, view_top_row: u64) {
+        self.with(|s| s.history.push((pane, view_top_row)));
+    }
+    fn independent_focus(&self, tab: TabId, pane: PaneId) {
+        self.with(|s| s.independent.push((tab, pane)));
+    }
+}
+
+/// A host that records what the window asked of it.
+#[derive(Default)]
+struct TestHost {
+    closed: bool,
+    confirms: Vec<(PromptId, ConfirmRequest)>,
+    clipboard: Vec<(ClipboardKind, String)>,
+    reads: Vec<(ClipboardKind, ClipboardToken)>,
+    windows: Vec<crate::instance::WindowRequest>,
+}
+
+impl Host for TestHost {
+    fn request_redraw(&mut self) {}
+    fn schedule_wake(&mut self, _: Instant) {}
+    fn set_title(&mut self, _: &str) {}
+    fn bell(&mut self) {}
+    fn set_clipboard(&mut self, k: ClipboardKind, t: String) {
+        self.clipboard.push((k, t));
+    }
+    fn read_clipboard(&mut self, k: ClipboardKind, t: ClipboardToken) {
+        self.reads.push((k, t));
+    }
+    fn ask_clipboard_read(&mut self, _: PromptId) {}
+    fn set_pointer(&mut self, _: PointerShape) {}
+    fn set_ime_cursor_area(&mut self, _: [u32; 4]) {}
+    fn request_surface_size(&mut self, _: u32, _: u32) {}
+    fn set_decorations(&mut self, _: bool) {}
+    fn close(&mut self, _: Option<ExitStatus>) {
+        self.closed = true;
+    }
+    fn confirm(&mut self, id: PromptId, r: &ConfirmRequest) -> bool {
+        self.confirms.push((id, r.clone()));
+        true
+    }
+    fn request_window(&mut self, r: crate::instance::WindowRequest) {
+        self.windows.push(r);
+    }
+}
+
+const SURFACE: (u32, u32) = (1000, 700);
+
+fn window_with(config: Config, link: &FakeLink) -> (TerminalWindow, TestHost) {
+    let fc = FontConfig {
+        families: vec!["TestMono".into()],
+        size_pt: 12.0,
+        hinting: Hinting::None,
+        ..FontConfig::default()
+    };
+    let fonts = FontSystem::new(
+        &fc,
+        Scale(1.0),
+        Some(&hermitty_text::test_fonts::mono_record()),
+    )
+    .expect("test font loads");
+    let surface = SurfaceSize {
+        width: SURFACE.0,
+        height: SURFACE.1,
+        scale: Scale(1.0),
+    };
+    let pane = TerminalWindow::session_placeholder(&config, "Connecting", Arc::new(NoWake));
+    let renderer = Renderer::new(fonts, crate::apply::render_options(&config), surface);
+    let mut w = TerminalWindow::new(config, pane, renderer);
+    w.disable_discovery();
+    let mut host = TestHost::default();
+    w.attach_session(&mut host, Box::new(link.clone()));
+    (w, host)
+}
+
+fn window(link: &FakeLink) -> (TerminalWindow, TestHost) {
+    let mut c = Config::default();
+    c.window.padding = 0;
+    window_with(c, link)
+}
+
+fn ctx_apply(l: &mut SessionLayout, i: &Intent) -> Vec<Effect> {
+    let running = |_: PaneId| None;
+    let jobs = |_: PaneId| None;
+    let ctx = IntentCtx {
+        cols: 80,
+        rows: 24,
+        now_ms: 0,
+        program_running: &running,
+        jobs: &jobs,
+    };
+    l.apply(i, &ctx).expect("intent applies")
+}
+
+/// A session of one tab split in two (left `a`, right `b`, `b` focused).
+fn split_layout() -> (SessionLayout, PaneId, PaneId) {
+    let (mut l, fx) = SessionLayout::start(
+        Launch {
+            profile: None,
+            cwd: None,
+            argv: None,
+        },
+        80,
+        24,
+    );
+    let Effect::Spawn { pane: a, .. } = fx else {
+        panic!("a spawn")
+    };
+    let fx = ctx_apply(
+        &mut l,
+        &Intent::Split {
+            pane: hermitty_session_proto::ids::PaneId(a.0),
+            axis: Axis::Horizontal,
+            launch: Launch {
+                profile: None,
+                cwd: None,
+                argv: None,
+            },
+        },
+    );
+    let b = fx
+        .iter()
+        .find_map(|e| match e {
+            Effect::Spawn { pane, .. } => Some(*pane),
+            _ => None,
+        })
+        .unwrap();
+    (l, a, b)
+}
+
+fn layout_update(l: SessionLayout, rev: u64) -> SessionUpdate {
+    SessionUpdate::Layout(Box::new(LayoutView {
+        name: "work".into(),
+        layout: l,
+        rev,
+        facts: Vec::new(),
+        daemon_now_ms: 0,
+        received: Instant::now(),
+    }))
+}
+
+fn mirror(text: &str) -> Pane {
+    TerminalWindow::session_placeholder(&Config::default(), text, Arc::new(NoWake))
+}
+
+/// A window showing the split session at 80 × 24.
+fn attached() -> (TerminalWindow, TestHost, FakeLink, PaneId, PaneId) {
+    let link = FakeLink::default();
+    let (mut w, mut host) = window(&link);
+    let (l, a, b) = split_layout();
+    link.push(layout_update(l, 1));
+    link.push(SessionUpdate::Size {
+        cols: 80,
+        rows: 24,
+        policy: SizePolicy::Smallest,
+    });
+    w.on_wake(&mut host, Instant::now());
+    (w, host, link, a, b)
+}
+
+fn run(w: &mut TerminalWindow, host: &mut TestHost, a: &str) {
+    w.perform(host, &ActionRef::parse(a).unwrap()).unwrap();
+}
+
+#[test]
+fn the_daemons_layout_replaces_the_model() {
+    let (w, _, _, a, b) = attached();
+    assert!(w.is_session());
+    assert_eq!(w.tab_panes(w.active_tab()), vec![a, b]);
+    assert_eq!(w.focused_pane(), b);
+    // Every pane of the layout has a state (a placeholder until its
+    // mirror arrives).
+    assert!(w.pane_by_id(a).is_some() && w.pane_by_id(b).is_some());
+    assert_eq!(w.session_size(), Some((80, 24)));
+}
+
+#[test]
+fn panes_lay_out_in_cells_and_the_rest_is_letterboxed() {
+    let (w, _, _, a, b) = attached();
+    let g = w.renderer().geometry();
+    let (cw, ch) = (u32::from(g.cell_width), u32::from(g.cell_height));
+    let content = w.content_bounds();
+    let l = w.layout();
+    let ra = l.rect_of(a).unwrap();
+    let rb = l.rect_of(b).unwrap();
+    // Cell rectangles of the daemon's layout (5.3): a one-cell divider.
+    assert_eq!(ra[0], content[0]);
+    assert_eq!(ra[1], content[1]);
+    assert_eq!(ra[2] % cw, 0);
+    assert_eq!(ra[3], 24 * ch);
+    assert_eq!(rb[0], ra[0] + ra[2] + cw, "one cell between the panes");
+    assert_eq!(ra[2] / cw + 1 + rb[2] / cw, 80);
+    // Each pane's grid is exactly its cell rectangle.
+    let ga = w.pane_geometry(a).unwrap();
+    assert_eq!(u32::from(ga.grid.cols) * cw, ra[2]);
+    assert_eq!(u32::from(ga.grid.rows), 24);
+    // The window is larger than 80 × 24 cells: right and bottom letterbox.
+    let lb = w.session_letterbox();
+    assert!(!lb.is_empty());
+    let right = lb[0];
+    assert_eq!(right[0], content[0] + 80 * cw);
+    assert_eq!(right[0] + right[2], content[0] + content[2]);
+    // The divider is drawn centred in its gap.
+    assert_eq!(l.dividers.len(), 1);
+    let d = l.dividers[0].1;
+    assert!(d[0] >= ra[0] + ra[2] && d[0] + d[2] <= rb[0]);
+}
+
+#[test]
+fn the_area_is_reported_in_cells_once_per_change() {
+    let (mut w, _, link, _, _) = attached();
+    w.sync_grid();
+    w.sync_grid();
+    let areas = link.with(|s| s.areas.clone());
+    assert_eq!(areas.len(), 1, "{areas:?}");
+    let g = w.renderer().geometry();
+    let content = w.content_bounds();
+    let (cols, rows, px) = areas[0];
+    assert_eq!(u32::from(cols), content[2] / u32::from(g.cell_width));
+    assert_eq!(u32::from(rows), content[3] / u32::from(g.cell_height));
+    assert_eq!(px, (g.cell_width, g.cell_height));
+    // The window never resizes a session pane's engine.
+    let (cols0, rows0) = {
+        let t = w.pane_by_id(w.focused_pane()).unwrap().lock();
+        (t.size().cols, t.size().rows)
+    };
+    w.sync_grid();
+    let t = w.pane_by_id(w.focused_pane()).unwrap().lock();
+    assert_eq!((t.size().cols, t.size().rows), (cols0, rows0));
+}
+
+#[test]
+fn a_mirror_replaces_the_placeholder() {
+    let (mut w, mut host, link, _, b) = attached();
+    link.push(SessionUpdate::PaneAdded {
+        pane: b,
+        handle: Box::new(mirror("from the daemon")),
+    });
+    w.on_wake(&mut host, Instant::now());
+    let t = w.pane_by_id(b).unwrap().lock();
+    let row = t.grid().active_row(0).map(|r| r.text()).unwrap_or_default();
+    assert!(row.contains("from the daemon"), "{row:?}");
+}
+
+#[test]
+fn layout_actions_become_intents_and_change_nothing_locally() {
+    let (mut w, mut host, link, a, b) = attached();
+    let tab = w.active_tab();
+    run(&mut w, &mut host, "split_down");
+    run(&mut w, &mut host, "toggle_zoom");
+    run(&mut w, &mut host, "new_tab");
+    run(&mut w, &mut host, "focus_pane:left");
+    run(&mut w, &mut host, "resize_pane:right");
+    run(&mut w, &mut host, "park_pane");
+    let got = link.intents();
+    let wp = |p: PaneId| hermitty_session_proto::ids::PaneId(p.0);
+    let wt = hermitty_session_proto::ids::TabId(tab.0);
+    assert!(matches!(&got[0], Intent::Split { pane, axis: Axis::Vertical, .. } if *pane == wp(b)));
+    assert_eq!(got[1], Intent::ToggleZoom { tab: wt });
+    assert!(matches!(&got[2], Intent::NewTab(_)));
+    assert!(matches!(got[3], Intent::FocusDirection { .. }));
+    assert!(matches!(got[4], Intent::ResizePane { .. }));
+    assert!(matches!(got[5], Intent::Park { pane, .. } if pane == wp(b)));
+    // Nothing changed until the daemon's next document.
+    assert_eq!(w.tabs().len(), 1);
+    assert_eq!(w.tab_panes(tab), vec![a, b]);
+}
+
+#[test]
+fn a_close_the_daemon_wants_confirmed_is_asked_then_resent() {
+    let (mut w, mut host, link, _, b) = attached();
+    run(&mut w, &mut host, "close_pane");
+    let wb = hermitty_session_proto::ids::PaneId(b.0);
+    assert_eq!(
+        link.intents(),
+        vec![Intent::ClosePane {
+            pane: wb,
+            confirmed: false
+        }]
+    );
+    link.push(SessionUpdate::IntentResult {
+        id: link.last_id(),
+        outcome: IntentOutcome::NeedsConfirm("vim is running".into()),
+    });
+    w.on_wake(&mut host, Instant::now());
+    let (pid, req) = host.confirms.pop().expect("asked");
+    assert!(req.detail.contains("vim is running"));
+    w.answer_prompt(&mut host, pid, true);
+    assert_eq!(
+        link.intents().last(),
+        Some(&Intent::ClosePane {
+            pane: wb,
+            confirmed: true
+        })
+    );
+}
+
+#[test]
+fn closing_the_window_detaches_without_a_question() {
+    let (mut w, mut host, link, _, _) = attached();
+    assert!(w.close_requested(&mut host));
+    assert!(link.with(|s| s.detached));
+    assert!(host.confirms.is_empty());
+    let link2 = FakeLink::default();
+    let (mut w2, mut host2) = window(&link2);
+    run(&mut w2, &mut host2, "close_window");
+    assert!(host2.closed && link2.with(|s| s.detached));
+}
+
+#[test]
+fn tab_moves_out_are_refused() {
+    let (mut w, mut host, _, _, _) = attached();
+    let e = w
+        .perform(
+            &mut host,
+            &ActionRef::parse("move_tab_to_new_window").unwrap(),
+        )
+        .unwrap_err();
+    assert!(e.to_string().contains("session"), "{e}");
+}
+
+#[test]
+fn read_only_windows_refuse_layout_actions() {
+    let link = FakeLink::default();
+    link.with(|s| {
+        s.info = Some(info(
+            Role::ReadOnly,
+            ViewMode::Follow,
+            ConnectionState::Connected { screen_mode: false },
+        ));
+    });
+    let (mut w, mut host) = window(&link);
+    let (l, _, _) = split_layout();
+    link.push(layout_update(l, 1));
+    w.on_wake(&mut host, Instant::now());
+    assert!(
+        w.perform(&mut host, &ActionRef::parse("split_right").unwrap())
+            .is_err()
+    );
+    assert!(link.intents().is_empty());
+    let chip = &w.chrome_model().status[0].text;
+    assert!(chip.contains("read-only"), "{chip}");
+}
+
+#[test]
+fn an_independent_view_navigates_locally() {
+    let link = FakeLink::default();
+    link.with(|s| {
+        s.info = Some(info(
+            Role::ReadWrite,
+            ViewMode::Independent,
+            ConnectionState::Connected { screen_mode: false },
+        ));
+    });
+    let (mut w, mut host) = window(&link);
+    let (l, a, b) = split_layout();
+    link.push(layout_update(l.clone(), 1));
+    w.on_wake(&mut host, Instant::now());
+    run(&mut w, &mut host, "next_pane");
+    assert!(link.intents().is_empty(), "navigation stays local");
+    assert_eq!(w.focused_pane(), a);
+    assert_eq!(
+        link.with(|s| s.independent.clone()),
+        vec![(w.active_tab(), a)]
+    );
+    // A later document (focus on `b` for the following clients) keeps the
+    // window's own focus.
+    link.push(layout_update(l, 2));
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.focused_pane(), a);
+    let _ = b;
+}
+
+#[test]
+fn the_chip_and_banners_follow_the_connection() {
+    let (mut w, mut host, link, _, _) = attached();
+    let chip = || w_chip(&w);
+    fn w_chip(w: &TerminalWindow) -> String {
+        w.chrome_model().status[0].text.clone()
+    }
+    assert!(chip().contains("work @ box"), "{}", chip());
+    assert!(chip().contains("connected"));
+    assert_eq!(w.banner(), None);
+    let state = ConnectionState::Reconnecting {
+        next_attempt_ms: 2500,
+        unacked_input: 0,
+    };
+    link.with(|s| {
+        s.info = Some(info(Role::ReadWrite, ViewMode::Follow, state.clone()));
+    });
+    link.push(SessionUpdate::Connection(state));
+    w.on_wake(&mut host, Instant::now());
+    assert!(w_chip(&w).contains("reconnecting 3 s"), "{}", w_chip(&w));
+    assert!(w.banner().unwrap().contains("reconnecting"));
+    let up = ConnectionState::Connected { screen_mode: false };
+    link.with(|s| s.info = Some(info(Role::ReadWrite, ViewMode::Follow, up.clone())));
+    link.push(SessionUpdate::Connection(up));
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(w.banner(), None, "the state banner goes when connected");
+    link.push(SessionUpdate::Detached { by_other: true });
+    w.on_wake(&mut host, Instant::now());
+    assert!(w.banner().unwrap().contains("Detached by another client"));
+    assert!(w_chip(&w).contains("detached"));
+    // Once ended, layout actions send nothing.
+    run(&mut w, &mut host, "toggle_zoom");
+    assert!(link.intents().is_empty());
+}
+
+#[test]
+fn a_session_that_ends_says_so() {
+    let (mut w, mut host, link, _, _) = attached();
+    link.push(SessionUpdate::Ended { code: Some(3) });
+    w.on_wake(&mut host, Instant::now());
+    assert!(w.banner().unwrap().contains("exit code 3"));
+}
+
+#[test]
+fn clipboard_reads_are_always_asked_and_writes_follow_the_policy() {
+    let (mut w, mut host, link, _, b) = attached();
+    link.push(SessionUpdate::ClipboardRead {
+        id: 7,
+        pane: b,
+        kind: hermitty_session_proto::msg::ClipboardKind::Clipboard,
+    });
+    w.on_wake(&mut host, Instant::now());
+    let (pid, _) = host.confirms.pop().expect("a read is asked");
+    w.answer_prompt(&mut host, pid, true);
+    w.on_wake(&mut host, Instant::now());
+    let (_, token) = host.reads.pop().expect("the clipboard is read");
+    w.clipboard_text(token, Some("secret".into()));
+    assert_eq!(
+        link.with(|s| s.answers.clone()),
+        vec![ClientAnswer::Clipboard {
+            id: 7,
+            data: Some(b"secret".to_vec())
+        }]
+    );
+    // Refused: answered empty.
+    link.push(SessionUpdate::ClipboardRead {
+        id: 8,
+        pane: b,
+        kind: hermitty_session_proto::msg::ClipboardKind::Clipboard,
+    });
+    w.on_wake(&mut host, Instant::now());
+    let (pid, _) = host.confirms.pop().unwrap();
+    w.answer_prompt(&mut host, pid, false);
+    assert_eq!(
+        link.with(|s| s.answers.last().cloned()),
+        Some(ClientAnswer::Clipboard { id: 8, data: None })
+    );
+    link.push(SessionUpdate::ClipboardWrite {
+        pane: b,
+        kind: hermitty_session_proto::msg::ClipboardKind::Clipboard,
+        data: b"copied".to_vec(),
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(
+        host.clipboard,
+        vec![(ClipboardKind::Clipboard, "copied".into())]
+    );
+}
+
+/// `clipboard.osc52_write = "deny"` (threat model check 7): a session
+/// pane's OSC 52 writes, which the daemon routes to this client, never
+/// reach the clipboard, either selection; reads are still asked.
+#[test]
+fn osc52_write_deny_drops_session_pane_writes() {
+    let link = FakeLink::default();
+    let mut c = Config::default();
+    c.window.padding = 0;
+    c.clipboard.osc52_write = hermitty_config::model::Osc52Write::Deny;
+    let (mut w, mut host) = window_with(c, &link);
+    let (l, _, b) = split_layout();
+    link.push(layout_update(l, 1));
+    w.on_wake(&mut host, Instant::now());
+    for kind in [
+        hermitty_session_proto::msg::ClipboardKind::Clipboard,
+        hermitty_session_proto::msg::ClipboardKind::Primary,
+    ] {
+        link.push(SessionUpdate::ClipboardWrite {
+            pane: b,
+            kind,
+            data: b"planted".to_vec(),
+        });
+    }
+    w.on_wake(&mut host, Instant::now());
+    assert!(host.clipboard.is_empty(), "{:?}", host.clipboard);
+    link.push(SessionUpdate::ClipboardRead {
+        id: 9,
+        pane: b,
+        kind: hermitty_session_proto::msg::ClipboardKind::Clipboard,
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert_eq!(host.confirms.len(), 1, "reads are still asked");
+}
+
+#[test]
+fn a_pane_gone_from_the_layout_is_dropped() {
+    let (mut w, mut host, link, a, b) = attached();
+    let (l, c) = {
+        let (mut l, fx) = SessionLayout::start(
+            Launch {
+                profile: None,
+                cwd: None,
+                argv: None,
+            },
+            80,
+            24,
+        );
+        let tab = hermitty_session_proto::ids::TabId(l.tabs()[0].id().0);
+        let _ = ctx_apply(&mut l, &Intent::Equalize { tab });
+        let Effect::Spawn { pane, .. } = fx else {
+            panic!()
+        };
+        (l, pane)
+    };
+    link.push(layout_update(l, 2));
+    w.on_wake(&mut host, Instant::now());
+    assert!(w.pane_by_id(a).is_none() && w.pane_by_id(b).is_none());
+    assert!(w.pane_by_id(c).is_some());
+    assert_eq!(w.focused_pane(), c);
+}
+
+#[test]
+fn persistent_profiles_open_session_windows() {
+    let mut c = Config::default();
+    assert_eq!(crate::instance::persistent_session(&c, None), None);
+    let p = hermitty_config::model::Profile {
+        persistent: true,
+        ..Default::default()
+    };
+    c.profile.insert("dev box".into(), p);
+    let w = crate::instance::persistent_session(&c, Some("dev box")).unwrap();
+    assert!(w.new && w.host.is_none());
+    assert_eq!(w.session.as_deref(), Some("dev-box-"));
+    c.sessiond.default_persistent = true;
+    assert!(crate::instance::persistent_session(&c, None).is_some());
+}
+
+#[test]
+fn a_tab_of_a_persistent_profile_opens_a_session_window() {
+    use crate::Pane;
+    let mut c = Config::default();
+    let p = hermitty_config::model::Profile {
+        persistent: true,
+        ..Default::default()
+    };
+    c.profile.insert("keep".into(), p);
+    let fc = FontConfig {
+        families: vec!["TestMono".into()],
+        size_pt: 12.0,
+        hinting: Hinting::None,
+        ..FontConfig::default()
+    };
+    let fonts = FontSystem::new(
+        &fc,
+        Scale(1.0),
+        Some(&hermitty_text::test_fonts::mono_record()),
+    )
+    .unwrap();
+    let surface = SurfaceSize {
+        width: 800,
+        height: 600,
+        scale: Scale(1.0),
+    };
+    let pane = Pane::message(
+        "",
+        "test",
+        crate::apply::engine_config(&c, hermitty_vt_core::Size::new(80, 24)),
+        Arc::new(NoWake),
+    );
+    let renderer = Renderer::new(fonts, crate::apply::render_options(&c), surface);
+    let mut w = TerminalWindow::new(c, pane, renderer);
+    w.disable_discovery();
+    let mut host = TestHost::default();
+    run(&mut w, &mut host, "new_tab:keep");
+    assert_eq!(w.tabs().len(), 1, "no local tab");
+    let r = host.windows.pop().expect("a window is requested");
+    assert_eq!(r.profile.as_deref(), Some("keep"));
+    assert!(r.session.unwrap().new);
+}
+
+/// Records `command_started` (the GUI's call site in `events.rs`).
+#[derive(Clone, Default)]
+struct StartLog(Arc<Mutex<Vec<crate::plugins::CommandStart>>>);
+
+impl crate::plugins::PluginBridge for StartLog {
+    fn start(&mut self, _: crate::plugins::BridgeStart) -> Result<(), crate::plugins::BridgeError> {
+        Ok(())
+    }
+    fn contributions(&self) -> Arc<crate::plugins::Contributions> {
+        Arc::new(crate::plugins::Contributions::default())
+    }
+    fn run_action(
+        &mut self,
+        _: &ActionRef,
+        _: crate::plugins::Invocation,
+    ) -> Result<(), crate::action::ActionError> {
+        Ok(())
+    }
+    fn ui_event(&mut self, _: &str, _: crate::plugins::UiEvent) {}
+    fn core_event(&mut self, _: crate::plugins::CoreEvent) {}
+    fn set_enabled(&mut self, _: &str, _: bool) {}
+    fn take_requests(&mut self) -> Vec<crate::plugins::PluginRequest> {
+        Vec::new()
+    }
+    fn shutdown(&mut self) {}
+    fn command_started(&mut self, start: crate::plugins::CommandStart) {
+        self.0.lock().unwrap().push(start);
+    }
+}
+
+#[test]
+fn an_output_start_mark_tells_the_plugins_a_command_started() {
+    #[derive(Debug)]
+    struct Sink;
+    impl crate::PaneSource for Sink {
+        fn write(&self, _: Vec<u8>) {}
+        fn resize(&self, _: crate::WinSize) {}
+        fn terminate(&self) {}
+        fn engine_role(&self) -> hermitty_vt_core::config::EngineRole {
+            hermitty_vt_core::config::EngineRole::Owner
+        }
+    }
+    let c = Config::default();
+    let engine = crate::apply::engine_config(&c, hermitty_vt_core::Size::new(80, 24));
+    let (pane, mut input) = Pane::from_source(
+        hermitty_vt_core::Terminal::new(engine),
+        Arc::new(Sink),
+        Arc::new(NoWake),
+    );
+    let fc = FontConfig {
+        families: vec!["TestMono".into()],
+        size_pt: 12.0,
+        hinting: Hinting::None,
+        ..FontConfig::default()
+    };
+    let fonts = FontSystem::new(
+        &fc,
+        Scale(1.0),
+        Some(&hermitty_text::test_fonts::mono_record()),
+    )
+    .unwrap();
+    let surface = SurfaceSize {
+        width: 800,
+        height: 600,
+        scale: Scale(1.0),
+    };
+    let renderer = Renderer::new(fonts, crate::apply::render_options(&c), surface);
+    let mut w = TerminalWindow::new(c, pane, renderer);
+    w.disable_discovery();
+    let log = StartLog::default();
+    w.process_state().set_plugin_bridge(Box::new(log.clone()));
+    let mut host = TestHost::default();
+    input.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07make test\x1b]133;C\x07\r\n");
+    w.on_wake(&mut host, Instant::now());
+    let got = log.0.lock().unwrap().clone();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].pane, w.focused_pane());
+    assert_eq!(got[0].tab, w.active_tab());
+    assert_eq!(got[0].command_line.as_deref(), Some("make test"));
+}
+
+#[test]
+fn a_parked_session_panes_preview_is_the_daemons() {
+    let link = FakeLink::default();
+    let (mut w, mut host) = window(&link);
+    let (mut l, _a, b) = split_layout();
+    ctx_apply(
+        &mut l,
+        &Intent::Park {
+            pane: hermitty_session_proto::ids::PaneId(b.0),
+            reason: hermitty_session_proto::intent::ParkReason::User,
+        },
+    );
+    link.push(layout_update(l, 2));
+    link.push(SessionUpdate::Size {
+        cols: 80,
+        rows: 24,
+        policy: SizePolicy::Smallest,
+    });
+    // Untrusted lines: control characters go, blank lines go, at most the
+    // tray's preview rows are kept (the last ones).
+    let mut lines: Vec<String> = (0..40).map(|i| format!("tick {i}")).collect();
+    lines.push("\x1b[31mred\x07".into());
+    lines.push("   ".into());
+    link.push(SessionUpdate::TrayPreview { pane: b, lines });
+    w.on_wake(&mut host, Instant::now());
+    let task = w
+        .tray()
+        .tasks()
+        .iter()
+        .find(|t| t.pane == b)
+        .expect("b is parked")
+        .clone();
+    assert!(!task.preview.is_empty());
+    assert_eq!(task.preview.last().map(String::as_str), Some("[31mred"));
+    assert!(task.preview.len() <= 8, "{:?}", task.preview);
+    assert!(
+        task.preview
+            .iter()
+            .all(|l| !l.chars().any(char::is_control))
+    );
+    // A newer preview replaces it on the next wake.
+    link.push(SessionUpdate::TrayPreview {
+        pane: b,
+        lines: vec!["done".into()],
+    });
+    w.on_wake(&mut host, Instant::now());
+    let task = w
+        .tray()
+        .tasks()
+        .iter()
+        .find(|t| t.pane == b)
+        .unwrap()
+        .clone();
+    assert_eq!(task.preview, vec!["done".to_owned()]);
+}
+
+#[test]
+fn plugins_see_the_session_while_attached_and_not_after() {
+    let (mut w, mut host, link, _, _) = attached();
+    let s = w.plugin_session().cloned().expect("listed for plugins");
+    assert_eq!((s.name.as_str(), s.host.as_str()), ("work", "box"));
+    assert!(!s.read_only);
+    assert!(
+        !w.plugin_capture_hooks(),
+        "session panes feed no capture hooks"
+    );
+    // The link's information changes: plugins follow it.
+    link.with(|st| {
+        st.info = Some(info(
+            Role::ReadOnly,
+            ViewMode::Follow,
+            ConnectionState::Connected { screen_mode: false },
+        ));
+    });
+    w.on_wake(&mut host, Instant::now());
+    assert!(w.plugin_session().is_some_and(|s| s.read_only));
+    // The session ends: no longer listed.
+    link.push(SessionUpdate::Ended { code: Some(0) });
+    w.on_wake(&mut host, Instant::now());
+    assert!(w.plugin_session().is_none());
+}
+
+#[test]
+fn detaching_ends_what_plugins_see_of_the_session() {
+    let (mut w, mut host, link, _, _) = attached();
+    assert!(w.plugin_session().is_some());
+    run(&mut w, &mut host, "session_detach");
+    assert!(link.with(|s| s.detached));
+    assert!(host.closed);
+    assert!(w.plugin_session().is_none());
+    // Nothing brings it back.
+    w.on_wake(&mut host, Instant::now());
+    assert!(w.plugin_session().is_none());
+}
+
+#[test]
+fn session_actions_are_bindable_and_need_a_session() {
+    let (mut w, mut host, link, _, _) = attached();
+    run(&mut w, &mut host, "session_follow");
+    assert_eq!(link.with(|s| s.views.clone()), vec![ViewMode::Independent]);
+    run(&mut w, &mut host, "session_follow");
+    assert_eq!(
+        link.with(|s| s.views.clone()),
+        vec![ViewMode::Independent, ViewMode::Follow]
+    );
+    run(&mut w, &mut host, "session_kill");
+    assert!(
+        host.confirms
+            .last()
+            .is_some_and(|(_, r)| r.title.contains("Kill this session")),
+        "asked first"
+    );
+    // A local window refuses them.
+    let c = Config::default();
+    let mut local = local_window(c);
+    let mut h = TestHost::default();
+    for a in ["session_detach", "session_kill", "session_follow"] {
+        let r = local.perform(&mut h, &ActionRef::parse(a).unwrap());
+        assert!(
+            matches!(r, Err(crate::action::ActionError::Unavailable(_))),
+            "{a}: {r:?}"
+        );
+    }
+}
+
+fn local_window(c: Config) -> TerminalWindow {
+    #[derive(Debug)]
+    struct Sink;
+    impl crate::PaneSource for Sink {
+        fn write(&self, _: Vec<u8>) {}
+        fn resize(&self, _: crate::WinSize) {}
+        fn terminate(&self) {}
+        fn engine_role(&self) -> hermitty_vt_core::config::EngineRole {
+            hermitty_vt_core::config::EngineRole::Owner
+        }
+    }
+    let engine = crate::apply::engine_config(&c, hermitty_vt_core::Size::new(80, 24));
+    let (pane, _input) = Pane::from_source(
+        hermitty_vt_core::Terminal::new(engine),
+        Arc::new(Sink),
+        Arc::new(NoWake),
+    );
+    let fc = FontConfig {
+        families: vec!["TestMono".into()],
+        size_pt: 12.0,
+        hinting: Hinting::None,
+        ..FontConfig::default()
+    };
+    let fonts = FontSystem::new(
+        &fc,
+        Scale(1.0),
+        Some(&hermitty_text::test_fonts::mono_record()),
+    )
+    .unwrap();
+    let surface = SurfaceSize {
+        width: 800,
+        height: 600,
+        scale: Scale(1.0),
+    };
+    let renderer = Renderer::new(fonts, crate::apply::render_options(&c), surface);
+    let mut w = TerminalWindow::new(c, pane, renderer);
+    w.disable_discovery();
+    w
+}
+
+#[test]
+fn a_session_panes_commands_feed_no_local_capture_hook() {
+    #[derive(Debug)]
+    struct Sink;
+    impl crate::PaneSource for Sink {
+        fn write(&self, _: Vec<u8>) {}
+        fn resize(&self, _: crate::WinSize) {}
+        fn terminate(&self) {}
+        fn engine_role(&self) -> hermitty_vt_core::config::EngineRole {
+            hermitty_vt_core::config::EngineRole::Mirror
+        }
+        fn owns_geometry(&self) -> bool {
+            false
+        }
+    }
+    let (mut w, mut host, link, _a, b) = attached();
+    let log = StartLog::default();
+    w.process_state().set_plugin_bridge(Box::new(log.clone()));
+    let c = Config::default();
+    let engine = crate::apply::engine_config(&c, hermitty_vt_core::Size::new(80, 24));
+    let (mirror, mut input) = Pane::from_source(
+        hermitty_vt_core::Terminal::new(engine),
+        Arc::new(Sink),
+        Arc::new(NoWake),
+    );
+    link.push(SessionUpdate::PaneAdded {
+        pane: b,
+        handle: Box::new(mirror),
+    });
+    w.on_wake(&mut host, Instant::now());
+    w.command_log().attach();
+    input.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07make test\x1b]133;C\x07\r\nok\r\n\x1b]133;D;0\x07");
+    w.on_wake(&mut host, Instant::now());
+    assert!(log.0.lock().unwrap().is_empty(), "no command-started");
+    let events = w.command_log().drain();
+    assert!(events.is_empty(), "nothing in the local command log");
+}

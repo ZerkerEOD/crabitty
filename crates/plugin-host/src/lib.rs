@@ -33,20 +33,28 @@ pub mod caps;
 pub mod ctx;
 pub mod env;
 pub mod events;
+pub mod guest_ext;
 pub mod hostloop;
 pub mod indexio;
 pub mod limits;
 pub mod net;
+pub mod net_connect;
 pub mod net_helper;
 pub mod order;
 pub mod platform;
 pub mod pluginlog;
+pub mod remote;
+#[cfg(test)]
+mod remote_tests;
 pub mod runtime;
 pub mod sanitize;
 pub mod seams;
 pub mod service;
 pub mod service_argv;
-pub mod service_askpass;
+/// The askpass endpoint lives in the transport crate, which the session
+/// executable links without the plugin host; this path stays for the
+/// host's own users.
+pub use hermitty_session_transport::askpass as service_askpass;
 pub mod service_broker;
 pub mod service_calls;
 pub mod service_fs;
@@ -59,5 +67,5 @@ pub mod storage;
 pub mod wasi;
 pub mod worker;
 
-pub use bridge::{HostOptions, PluginHost};
+pub use bridge::{HostMode, HostOptions, PluginHost};
 pub use env::{HostServices, ServiceOptions};

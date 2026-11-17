@@ -1,0 +1,4 @@
+# response payload: returned ok([{id: 7, name: "deploy", host: "prod1", created: 1700000000000, panes: [31, 32], clients: 1}])
+# 27 bytes
+00 00 01 07 06 64 65 70 6c 6f 79 05 70 72 6f 64
+31 80 d0 95 ff bc 31 02 1f 20 01

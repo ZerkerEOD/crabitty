@@ -45,11 +45,18 @@ impl TerminalWindow {
         if self.frames > 0 && !self.background.started {
             self.start_background();
         }
+        // A session window's link first: new panes and layouts are then
+        // drained like the others (`session`).
+        let mut session_redraw = self.session_wake(host, now);
+        self.take_session_reads(host);
+        session_redraw |= self.sessions_ui_wake(host);
+        session_redraw |= self.askpass_wake(host);
         let visible = self.visible_panes();
         let mut redraw = visible
             .iter()
             .any(|p| self.panes.get(p).is_some_and(|s| s.pane.is_dirty()))
-            || std::mem::take(&mut self.redraw_pending);
+            || std::mem::take(&mut self.redraw_pending)
+            || session_redraw;
         self.take_pending_read(host);
         let mut ids = self.pane_ids();
         ids.extend(self.tray.panes());
@@ -58,6 +65,9 @@ impl TerminalWindow {
                 redraw |= self.pane_event(host, id, ev, now);
             }
         }
+        // Before `track_activity` takes hidden panes' dirty flags: the
+        // monitors read them (`local_events`).
+        redraw |= self.local_wake(host, now);
         redraw |= self.search_wake(host, now);
         redraw |= self.track_activity(now);
         redraw |= self.tray_wake(host, now);
@@ -148,10 +158,17 @@ impl TerminalWindow {
     fn track_activity(&mut self, now: Instant) -> bool {
         let mut changed = false;
         let strip = self.strip_height_now() > 0;
-        for (i, tab) in self.tabs.iter_mut().enumerate() {
-            if i == self.active {
-                if let Some(z) = tab.tree.zoomed() {
-                    for p in tab.tree.panes() {
+        let active = self.model.active();
+        let tabs: Vec<_> = self
+            .model
+            .tabs()
+            .iter()
+            .map(|t| (t.id(), t.tree().panes(), t.tree().zoomed()))
+            .collect();
+        for (i, (tab, panes, zoomed)) in tabs.into_iter().enumerate() {
+            if i == active {
+                if let Some(z) = zoomed {
+                    for p in panes {
                         if p != z
                             && let Some(st) = self.panes.get(&p)
                         {
@@ -161,13 +178,14 @@ impl TerminalWindow {
                 }
                 continue;
             }
-            let past_grace = tab
-                .hidden_since
+            // The grace is the window's own (`model`).
+            let past_grace = self
+                .model
+                .hidden_since(tab)
                 .is_none_or(|h| now.saturating_duration_since(h) >= ACTIVITY_GRACE);
-            for p in tab.tree.panes() {
+            for p in panes {
                 let dirty = self.panes.get(&p).is_some_and(|s| s.pane.take_dirty());
-                if dirty && past_grace && !tab.activity {
-                    tab.activity = true;
+                if dirty && past_grace && self.model.note_activity(p) {
                     changed = true;
                 }
             }
@@ -177,14 +195,24 @@ impl TerminalWindow {
 
     /// Applies one pane event; returns whether a redraw is needed.
     fn pane_event(&mut self, host: &mut dyn Host, id: PaneId, ev: PaneEvent, now: Instant) -> bool {
+        if let PaneEvent::Exited(status) = &ev {
+            // `pane.exited` (spec 12.2), before closing forgets the pane.
+            self.local_event(
+                id,
+                crate::session::LocalEventKind::PaneExited {
+                    exit_code: status.as_ref().and_then(|s| s.code),
+                    signal: status.as_ref().and_then(|s| s.signal),
+                },
+            );
+        }
         match ev {
             PaneEvent::Engine(e) => self.engine_event(host, id, e, now),
-            PaneEvent::Exited(status) if self.tray.contains(id) => {
+            PaneEvent::Exited(status) if self.model.is_parked(id) => {
                 // Held while parked (background-tasks spec 4.3).
                 self.parked_exited(host, id, status, now);
                 true
             }
-            PaneEvent::Failed(msg) if self.tray.contains(id) => {
+            PaneEvent::Failed(msg) if self.model.is_parked(id) => {
                 if let Some(st) = self.panes.get_mut(&id) {
                     st.exit_banner = Some(strip_controls(&msg));
                 }
@@ -226,36 +254,36 @@ impl TerminalWindow {
     }
 
     pub(super) fn is_visible(&self, id: PaneId) -> bool {
-        let tab = &self.tabs[self.active];
-        tab.tree.contains(id) && tab.tree.zoomed().is_none_or(|z| z == id)
+        let tree = self.model.active_tab().tree();
+        tree.contains(id) && tree.zoomed().is_none_or(|z| z == id)
     }
 
     fn engine_event(&mut self, host: &mut dyn Host, id: PaneId, e: Event, now: Instant) -> bool {
         let visible = self.is_visible(id);
+        let local = self.local_triggers();
         let strip = self.strip_height_now() > 0;
         let Some(st) = self.panes.get_mut(&id) else {
             return false;
         };
         match e {
             Event::Bell => {
+                // `bell` (spec 12.2; the bus keeps one per pane per 5 s).
+                self.local_event(id, crate::session::LocalEventKind::Bell);
                 host.bell();
                 self.plugin_core_event(crate::plugins::CoreEvent::Bell(id));
                 let mut changed = false;
-                if let Some(t) = self.tray.get_mut(id)
-                    && !t.bell
-                {
-                    t.bell = true;
-                    changed = true;
+                // The card's marker, or the tab's until the tab is selected
+                // (spec 3.7; `model`).
+                let parked = self.model.is_parked(id);
+                if self.model.note_bell(id) {
+                    if parked {
+                        self.sync_tray(now);
+                        changed = true;
+                    } else {
+                        changed = strip;
+                    }
                 }
-                // The tab's marker, until the tab is selected (spec 3.7).
-                if let Some(i) = self.tab_index_of_pane(id)
-                    && i != self.active
-                    && !self.tabs[i].bell
-                {
-                    self.tabs[i].bell = true;
-                    changed = strip;
-                }
-                if self.config.notifications.bell {
+                if self.config.notifications.bell && local && self.inline_default_rules() {
                     changed |= self.notify_trigger(host, id, Trigger::Bell, now);
                 }
                 return changed;
@@ -264,7 +292,7 @@ impl TerminalWindow {
                 let title = strip_controls(st.pane.lock().title());
                 if title != st.title {
                     st.title = title;
-                    if self.tray.contains(id) {
+                    if self.model.is_parked(id) {
                         return self.parked_title_changed(id);
                     }
                     self.update_title(host);
@@ -288,12 +316,25 @@ impl TerminalWindow {
                     ReadAction::Ask(kind) => self.ask_clipboard(host, id, req, kind),
                 }
             }
+            // Session panes raise no local notifications: the daemon's
+            // desktop channel delivers (remote-sessions 10.1).
+            Event::Notification { .. } if !local => {}
             Event::Notification {
                 title,
                 body,
                 urgency,
                 ..
             } => {
+                self.local_event(
+                    id,
+                    crate::session::LocalEventKind::OscNotify {
+                        title: title.clone(),
+                        body: body.clone(),
+                    },
+                );
+                if !self.inline_default_rules() {
+                    return false;
+                }
                 let t = Trigger::Program {
                     title,
                     body,
@@ -347,13 +388,32 @@ impl TerminalWindow {
                 row,
             } => {
                 let trigger = st.clock.mark(kind, exit_code, now);
+                // `command.finished` (spec 12.2) with the command line read
+                // at C (sent only by rules with `include_command`); the bus
+                // applies `notify.long_command`. Parked panes too, as the
+                // daemon's do.
+                if let Some(Trigger::CommandFinished { duration, .. }) = &trigger {
+                    let command = st.prompt.command.clone();
+                    let duration_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+                    self.local_event(
+                        id,
+                        crate::session::LocalEventKind::CommandFinished {
+                            exit_code,
+                            duration_ms,
+                            command,
+                        },
+                    );
+                }
                 self.prompt_mark(id, kind, row, exit_code, now);
-                if self.tray.contains(id) {
+                if self.model.is_parked(id) {
                     // The parked task's own notice covers a long command
                     // (background-tasks spec 4.3).
                     return self.parked_prompt_mark(host, id, kind, exit_code, now);
                 }
-                if let Some(t) = trigger {
+                if let Some(t) = trigger
+                    && local
+                    && self.inline_default_rules()
+                {
                     return self.notify_trigger(host, id, t, now);
                 }
             }
@@ -367,8 +427,7 @@ impl TerminalWindow {
                     ProgressState::Indeterminate => Some(TabProgress::Indeterminate),
                 };
                 let before = self.progress;
-                let tab = &self.tabs[self.active];
-                let now_p = self.tab_progress(tab);
+                let now_p = self.tab_progress(self.model.active_tab().tree());
                 if now_p != before {
                     self.progress = now_p;
                     host.set_progress(now_p);
@@ -406,12 +465,16 @@ impl TerminalWindow {
     ) {
         let tab = self
             .tab_index_of_pane(id)
-            .map(|i| self.tabs[i].id)
+            .map(|i| self.model.tabs()[i].id())
             .or_else(|| self.tray.get(id).map(|t| t.from_tab));
         let Some(tab) = tab else {
             return;
         };
         let window = self.id;
+        // A session window's commands are the daemon's to log (remote
+        // sessions spec 16.5): neither the command log nor
+        // `command-started` here.
+        let capture = self.plugin_capture_hooks();
         let Some(st) = self.panes.get_mut(&id) else {
             return;
         };
@@ -433,6 +496,7 @@ impl TerminalWindow {
             })
             .flatten();
         st.jobs.mark(kind, input_at);
+        let mut started = None;
         match kind {
             PromptKind::PromptStart => st.prompt = PromptTiming::default(),
             PromptKind::CommandStart => {
@@ -456,9 +520,22 @@ impl TerminalWindow {
                     st.prompt.command = crate::pane_access::command_line(&t, b, row);
                 }
                 st.jobs.set_command(st.prompt.command.clone());
+                // The `terminal2` kind `command-started` (plugins spec 6.5;
+                // remote-sessions 26.3.1), after the pane's borrow ends.
+                started = Some(crate::plugins::CommandStart {
+                    window,
+                    tab,
+                    pane: id,
+                    command_line: st.prompt.command.clone(),
+                    cwd: st.prompt.cwd.clone(),
+                    started_at: SystemTime::now(),
+                });
             }
             PromptKind::CommandEnd => {
                 let p = std::mem::take(&mut st.prompt);
+                if !capture {
+                    return;
+                }
                 self.commands.push(CommandRecord {
                     window,
                     tab,
@@ -473,6 +550,10 @@ impl TerminalWindow {
                     command: p.command,
                 });
             }
+        }
+        if let Some(start) = started.filter(|_| capture) {
+            self.process
+                .with_plugin_bridge(|b| b.command_started(start));
         }
     }
 
@@ -549,6 +630,9 @@ impl TerminalWindow {
                     self.show_banner(m, BannerKind::Warning);
                 }
                 self.plugin_core_event(crate::plugins::CoreEvent::ConfigReloaded);
+                // `[notify]` and `[notifications]` reach the local event
+                // bus (remote-sessions spec 13.2).
+                self.local_config_reloaded();
                 if self.plugins_refresh(host, std::time::Instant::now()) && self.palette.is_some() {
                     host.request_redraw();
                 }

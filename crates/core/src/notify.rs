@@ -517,6 +517,106 @@ impl Activations {
     }
 }
 
+// ------------------------------------------------------------ local events
+
+/// The built-in default rules (`docs/specs/remote-sessions.md` 13.2, 21:
+/// `notify.default_rules = true`) as the window carries them out: each
+/// names an event type and the built-in `desktop` channel and has no
+/// conditions, and the desktop channel of a local pane is the Phase 3 path
+/// above ([`NotifyPolicy`], [`RateLimiter`], [`Activations`]; spec 14.4).
+/// So the window shows these triggers inline, exactly as Phase 3 did, and
+/// the GUI's rule engine (the [`LocalEvents`] implementation) never
+/// delivers them to `desktop` a second time. The names are the `notify`
+/// crate's (`RuleSet::default_rules`, without its `builtin:` prefix); the
+/// GUI's tests check that the two lists agree.
+pub const BUILTIN_DESKTOP_RULES: [(&str, &str); 4] = [
+    ("command-finished", "command.finished"),
+    ("bell", "bell"),
+    ("program-notification", "osc.notify"),
+    // The background-tasks notice of a parked pane whose program ended
+    // (`Trigger::Background`, `parking.notify`).
+    ("parked-pane-exited", "pane.exited"),
+];
+
+/// Whether the window's inline Phase 3 path is the desktop delivery of an
+/// event of type `event_type` (`parked`: the pane is parked), given
+/// `notify.default_rules`. With the default rules off, a user rule that
+/// names `desktop` reaches the window through [`LocalEvents::take_desktop`]
+/// instead. A parked pane's exit notice is the background-tasks
+/// feature's own (`parking.notify`) and stays inline either way.
+pub fn shown_inline(event_type: &str, parked: bool, default_rules: bool) -> bool {
+    match event_type {
+        "pane.exited" => parked,
+        "command.finished" | "bell" | "osc.notify" => default_rules,
+        _ => false,
+    }
+}
+
+/// A desktop delivery a user rule made for a local pane (spec 14.4: the
+/// desktop channel of a local pane is the Phase 3 path): the window shows
+/// it through [`NotifyPolicy`] and the process's [`RateLimiter`] like any
+/// other trigger, so a rule cannot outrun the Phase 3 limits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleDesktop {
+    /// The window of the pane.
+    pub window: WindowId,
+    /// The pane.
+    pub pane: PaneId,
+    /// What to show: the Phase 3 trigger of the event's type
+    /// (`Program`, `Bell`, `CommandFinished`), else a
+    /// [`Trigger::Background`] worded from the event (untrusted text
+    /// sanitised again by the policy).
+    pub trigger: Trigger,
+}
+
+/// The GUI executable's local event bus (spec 12.3): implemented with the
+/// `notify` crate by `crates/gui` (and the Windows shell), installed with
+/// [`set_local_events`] before the first window opens. The core never
+/// links the `notify` crate; it reports local panes' events through the
+/// [`LocalEventSink`](crate::session::LocalEventSink) half and collects
+/// rule-made desktop deliveries back through this trait. Every method
+/// returns at once (the work runs on the bus's own threads).
+pub trait LocalEvents: crate::session::LocalEventSink {
+    /// The configuration (`[notify]`, `[notifications]`, the event rate),
+    /// at the first frame and on every reload. A rule set with invalid
+    /// entries keeps the previous one (spec 13.2).
+    fn configure(&self, config: &hermitty_config::Config);
+    /// A window's presence (spec 12.4), keyed by the window so several
+    /// windows do not overwrite each other.
+    fn window_presence(&self, window: WindowId, p: crate::session::Presence);
+    /// The waker of a window, for rule-made desktop deliveries
+    /// (`None`: the window is gone).
+    fn window_waker(&self, window: WindowId, waker: Option<std::sync::Arc<dyn crate::Waker>>);
+    /// The rule-made desktop deliveries for `window`, oldest first.
+    fn take_desktop(&self, window: WindowId) -> Vec<RuleDesktop>;
+    /// The GUI plugin host's notification channel kinds (spec 14.1:
+    /// channel plugins for local rules run in the GUI's plugin host), each
+    /// time the host starts or stops (`None`). Default: ignored.
+    fn set_notify_kinds(&self, kinds: Option<std::sync::Arc<dyn crate::plugins::NotifyKinds>>) {
+        let _ = kinds;
+    }
+}
+
+static LOCAL_EVENTS: std::sync::Mutex<Option<std::sync::Arc<dyn LocalEvents>>> =
+    std::sync::Mutex::new(None);
+
+/// Installs the process's local event bus (the GUI executable, at start;
+/// installing it starts nothing: the bus loads at its first use, after the
+/// first frame, spec 12.3).
+pub fn set_local_events(events: std::sync::Arc<dyn LocalEvents>) {
+    *LOCAL_EVENTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(events);
+}
+
+/// The installed local event bus, if any (windows take it when created).
+pub fn local_events() -> Option<std::sync::Arc<dyn LocalEvents>> {
+    LOCAL_EVENTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -9,6 +9,12 @@ import (
 	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_events"
 	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_guest"
 	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_ui"
+
+	wcg "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_channels_guest"
+	weg "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_events2_guest"
+	whg "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_hooks_guest"
+	wn "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_notify_channel"
+	wtg "github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_terminal2_guest"
 )
 
 // Exports are the guest functions in the generated bindings' types.
@@ -21,6 +27,14 @@ type Exports struct {
 	OnUi       func(hermitty_plugin_ui.UiEvent)
 	SaveState  func() witTypes.Option[[]uint8]
 	OnUri      func(string) witTypes.Result[witTypes.Unit, string]
+
+	// API 1.1 (the world plugin-ext).
+	OnBusEvents      func([]weg.BusEvent, uint64)
+	OnHook           func(whg.HookCall) whg.HookReply
+	OnChannel        func(wcg.ChannelEvent)
+	ValidateChannel  func(kind, optionsJSON string) witTypes.Result[witTypes.Unit, string]
+	Deliver          func(wn.Delivery) witTypes.Result[wn.Delivered, wn.DeliveryError]
+	OnTerminalEvents func([]wtg.TerminalEvent)
 }
 
 // Current is set by plugin.Register.

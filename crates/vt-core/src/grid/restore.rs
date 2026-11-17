@@ -145,6 +145,7 @@ impl Grid {
             max_history_bytes: max_bytes,
             styles,
             first_id,
+            omitted: 0,
             epoch: parts.epoch,
             full_damage: true,
             damage: vec![0; usize::from(size.rows).div_ceil(64)],
@@ -154,6 +155,42 @@ impl Grid {
             let _ = grid.push_history(row);
         }
         Ok(grid)
+    }
+
+    /// The id of `style` in this grid's table, inserting it without a
+    /// collection (a collection now could free styles of rows about to be
+    /// added). The next ordinary intern collects if the table grew past its
+    /// threshold.
+    pub(crate) fn adopt_style(&mut self, style: &Style) -> super::StyleId {
+        match self.styles.lookup(style) {
+            Some(id) => id,
+            None => self.styles.insert(*style),
+        }
+    }
+
+    /// Adds `rows` (oldest first, already validated for this grid and
+    /// renumbered into its style table) in front of the scrollback, the
+    /// newest of them first, while both scrollback caps hold. `rows` must
+    /// end right before the oldest stored row (the caller checked the ids).
+    /// Returns how many were added; the oldest that did not fit are left
+    /// out, as eviction would have dropped them.
+    pub(crate) fn prepend_history(&mut self, rows: Vec<Row>) -> usize {
+        let mut added = 0;
+        for row in rows.into_iter().rev() {
+            let cost = Self::history_row_cost(&row);
+            if self.history.len() >= self.max_history_rows as usize
+                || self.history_bytes.saturating_add(cost) > self.max_history_bytes
+                || self.first_id == 0
+            {
+                break;
+            }
+            self.history_bytes += cost;
+            self.history.push_front(row);
+            self.first_id -= 1;
+            added += 1;
+        }
+        self.omitted = self.omitted.saturating_sub(added as u64);
+        added
     }
 
     /// Style id of every cell is in the table and dense (for tests).

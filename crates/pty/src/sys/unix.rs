@@ -15,6 +15,14 @@
 //! - Exit: the child is waited for with `waitid(WNOWAIT)` first and reaped
 //!   under a lock afterwards, so [`Control::terminate`] never signals a
 //!   process id that has been reaped and possibly reused.
+//! - Live upgrade (Linux, remote-sessions 4.4): a child's pidfd is opened
+//!   when its PTY is handed over, under the reap lock with the child not
+//!   yet reaped (we are its parent, so the id cannot have been reused);
+//!   no pane holds one otherwise. A PTY handed to another process is
+//!   *adopted* there (`sys::handover`): that process is not the child's
+//!   parent, so it waits on the pidfd and reads the exit status with
+//!   `PIDFD_GET_INFO`. A handed-over [`Control`] is *released*: it never
+//!   signals the child again.
 
 #![allow(unsafe_code)]
 
@@ -24,6 +32,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::CommandExt;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rustix::io::Errno;
@@ -33,14 +42,14 @@ use rustix::termios::Winsize;
 
 use crate::{ExitStatus, PtyBackend, PtyError, SpawnOptions, WinSize};
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Output side: a duplicate of the master.
 #[derive(Debug)]
 pub(crate) struct Reader {
-    fd: OwnedFd,
+    pub(crate) fd: OwnedFd,
 }
 
 impl Reader {
@@ -51,16 +60,34 @@ impl Reader {
                 Err(Errno::INTR) => {}
                 // Linux reports a closed slave side as EIO on the master.
                 Err(Errno::IO) => return Ok(0),
+                // The master is non-blocking once a pane uses gated reads
+                // (`PtyReader::read_gated`); the flag is shared by every
+                // duplicate, so a plain read waits for data itself.
+                Err(Errno::AGAIN) => wait_ready(&self.fd, rustix::event::PollFlags::IN)?,
                 Err(e) => return Err(e.into()),
             }
         }
+    }
+
+    pub(crate) fn fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
+    }
+}
+
+/// Blocks until `fd` is ready for `what` (a non-blocking master read or
+/// written outside the gated calls).
+fn wait_ready(fd: &OwnedFd, what: rustix::event::PollFlags) -> io::Result<()> {
+    let mut p = [rustix::event::PollFd::new(fd, what)];
+    match rustix::event::poll(&mut p, None) {
+        Ok(_) | Err(Errno::INTR) => Ok(()),
+        Err(e) => Err(e.into()),
     }
 }
 
 /// Input side: a duplicate of the master.
 #[derive(Debug)]
 pub(crate) struct Writer {
-    fd: OwnedFd,
+    pub(crate) fd: OwnedFd,
 }
 
 impl Writer {
@@ -75,9 +102,14 @@ impl Writer {
                         "the program closed its terminal",
                     ));
                 }
+                Err(Errno::AGAIN) => wait_ready(&self.fd, rustix::event::PollFlags::OUT)?,
                 Err(e) => return Err(e.into()),
             }
         }
+    }
+
+    pub(crate) fn fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
     }
 }
 
@@ -86,12 +118,52 @@ impl Writer {
 /// it with the flag clear, so a reaped (and possibly reused) id is never
 /// signalled.
 #[derive(Debug)]
-struct Process {
-    pid: Pid,
-    reaped: Mutex<bool>,
+pub(crate) struct Process {
+    pub(crate) pid: Pid,
+    /// Reaped by us (parent), or, for an adopted process, seen to exit (its
+    /// pidfd became readable): its id may be reused and is never
+    /// signalled again.
+    pub(crate) reaped: Mutex<bool>,
+    /// The pidfd of an adopted process (received with its PTY). A spawned
+    /// child has none: `sys::handover` opens one when it is handed over.
+    pub(crate) pidfd: Option<OwnedFd>,
+    /// Whether this process is the child's parent and reaps it with
+    /// `waitpid`; `false` for a PTY adopted at a live upgrade.
+    pub(crate) parent: bool,
+    /// Handed over to another process: never signalled from here again.
+    pub(crate) released: AtomicBool,
 }
 
 impl Process {
+    fn spawned(pid: Pid) -> Self {
+        Self {
+            pid,
+            reaped: Mutex::new(false),
+            pidfd: None,
+            parent: true,
+            released: AtomicBool::new(false),
+        }
+    }
+
+    /// Blocks until the child has exited; reaps it when we are its parent.
+    /// An adopted process's status comes from its pidfd (both fields
+    /// `None` when the kernel cannot tell, remote-sessions 4.4).
+    fn wait_exit(&self) -> io::Result<ExitStatus> {
+        if !self.parent {
+            let Some(fd) = &self.pidfd else {
+                return Err(io::Error::other("an adopted process without a pidfd"));
+            };
+            let status = super::handover::wait_adopted(fd)?;
+            *lock(&self.reaped) = true;
+            return Ok(status);
+        }
+        let status = self.reap()?;
+        Ok(ExitStatus {
+            code: status.exit_status(),
+            signal: status.terminating_signal(),
+        })
+    }
+
     /// Blocks until the child has exited, then reaps it.
     fn reap(&self) -> io::Result<WaitStatus> {
         // Wait without reaping: the id stays reserved (a zombie) until the
@@ -125,6 +197,13 @@ impl Process {
         if *reaped {
             return true;
         }
+        if !self.parent {
+            *reaped = self
+                .pidfd
+                .as_ref()
+                .is_none_or(super::handover::pidfd_exited);
+            return *reaped;
+        }
         if let Ok(Some(_)) = rustix::process::waitpid(Some(self.pid), WaitOptions::NOHANG) {
             *reaped = true;
         }
@@ -135,8 +214,8 @@ impl Process {
 /// Resize and hang-up: a duplicate of the master plus the child's id.
 #[derive(Debug)]
 pub(crate) struct Control {
-    master: Mutex<Option<OwnedFd>>,
-    process: Arc<Process>,
+    pub(crate) master: Mutex<Option<OwnedFd>>,
+    pub(crate) process: Arc<Process>,
 }
 
 impl Control {
@@ -153,6 +232,19 @@ impl Control {
 
     pub(crate) fn terminate(&self) {
         let master = lock(&self.master).take();
+        if self.process.released.load(Ordering::Acquire) {
+            // Handed over (live upgrade): another daemon owns the child.
+            return;
+        }
+        if !self.process.parent {
+            // Not our child: its id is only known to be its own until its
+            // pidfd reports the exit, so the hang-up goes through the pidfd.
+            let foreground = master
+                .as_ref()
+                .and_then(|fd| rustix::termios::tcgetpgrp(fd).ok());
+            super::handover::hang_up_adopted(&self.process, foreground);
+            return;
+        }
         let reaped = lock(&self.process.reaped);
         if !*reaped {
             let pid = self.process.pid;
@@ -188,8 +280,8 @@ impl Drop for Control {
 /// The child process.
 #[derive(Debug)]
 pub(crate) struct Child {
-    process: Arc<Process>,
-    status: Option<ExitStatus>,
+    pub(crate) process: Arc<Process>,
+    pub(crate) status: Option<ExitStatus>,
 }
 
 impl Child {
@@ -201,11 +293,7 @@ impl Child {
         if let Some(status) = self.status {
             return Ok(status);
         }
-        let status = self.process.reap().map_err(PtyError::Io)?;
-        let status = ExitStatus {
-            code: status.exit_status(),
-            signal: status.terminating_signal(),
-        };
+        let status = self.process.wait_exit().map_err(PtyError::Io)?;
         self.status = Some(status);
         Ok(status)
     }
@@ -216,7 +304,8 @@ impl Drop for Child {
     /// exited, else by a short-lived background thread when it does, so no
     /// zombie is left behind.
     fn drop(&mut self) {
-        if self.status.is_some() || self.process.try_reap() {
+        if self.status.is_some() || self.process.try_reap() || !self.process.parent {
+            // An adopted child is reaped by its parent (or init).
             return;
         }
         let process = Arc::clone(&self.process);
@@ -354,10 +443,7 @@ pub(crate) fn spawn(options: &SpawnOptions) -> Result<crate::Pty, PtyError> {
         return Err(PtyError::Io(io::Error::other("invalid child process id")));
     };
 
-    let process = Arc::new(Process {
-        pid,
-        reaped: Mutex::new(false),
-    });
+    let process = Arc::new(Process::spawned(pid));
     Ok(crate::Pty {
         reader: crate::PtyReader {
             inner: Reader { fd: reader_fd },
@@ -400,7 +486,7 @@ fn child_setup() -> io::Result<()> {
 /// disposition. Caught signals need nothing: `exec` resets them. Ignored
 /// ones survive `exec`: the Rust runtime ignores `SIGPIPE`, and whoever
 /// started us may have ignored others (`nohup` ignores `SIGHUP`).
-fn reset_signals() -> io::Result<()> {
+pub(crate) fn reset_signals() -> io::Result<()> {
     // SAFETY: `sigset_t` is plain data and all-zero is a valid bit pattern;
     // `sigemptyset` initialises it; `sigprocmask` is async-signal-safe
     // (POSIX.1-2017, section 2.4.3) and only reads the set we pass.
@@ -497,6 +583,12 @@ fn reset_reserved_signal(_signal: libc::c_int) {}
 /// close-on-exec status pipe alive, which reports an `exec` failure (for
 /// example a missing program) back to `spawn`.
 fn cloexec_above_stdio() -> io::Result<()> {
+    cloexec_from(3)
+}
+
+/// Sets close-on-exec on every descriptor numbered `first` or above (see
+/// [`cloexec_above_stdio`]). Async-signal-safe.
+pub(crate) fn cloexec_from(first: u32) -> io::Result<()> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         // SAFETY: `close_range` (Linux 5.11+ for CLOSE_RANGE_CLOEXEC) takes
@@ -505,7 +597,7 @@ fn cloexec_above_stdio() -> io::Result<()> {
         let result = unsafe {
             libc::syscall(
                 libc::SYS_close_range,
-                3 as libc::c_uint,
+                first as libc::c_uint,
                 libc::c_uint::MAX,
                 libc::CLOSE_RANGE_CLOEXEC,
             )
@@ -513,7 +605,7 @@ fn cloexec_above_stdio() -> io::Result<()> {
         if result == 0 {
             return Ok(());
         }
-        cloexec_listed_descriptors()
+        cloexec_listed_descriptors(first)
     }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
@@ -521,7 +613,7 @@ fn cloexec_above_stdio() -> io::Result<()> {
             .current
             .unwrap_or(65_536)
             .min(65_536);
-        for fd in 3..limit {
+        for fd in u64::from(first)..limit {
             let Ok(fd) = i32::try_from(fd) else { break };
             // SAFETY: setting a flag on a descriptor number that may be
             // closed is harmless (EBADF); nothing else uses it here.
@@ -535,7 +627,7 @@ fn cloexec_above_stdio() -> io::Result<()> {
 /// Fallback for kernels before 5.11: walk `/proc/self/fd` with a stack
 /// buffer (`getdents64`, no allocation).
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn cloexec_listed_descriptors() -> io::Result<()> {
+fn cloexec_listed_descriptors(first: u32) -> io::Result<()> {
     use std::mem::MaybeUninit;
     use std::os::fd::AsRawFd;
 
@@ -560,7 +652,7 @@ fn cloexec_listed_descriptors() -> io::Result<()> {
             fd = fd.saturating_mul(10).saturating_add(i32::from(b - b'0'));
             digits += 1;
         }
-        if digits == 0 || fd <= 2 || fd == dir.as_raw_fd() {
+        if digits == 0 || i64::from(fd) < i64::from(first) || fd == dir.as_raw_fd() {
             continue;
         }
         // SAFETY: the number came from the kernel's list of our open
@@ -714,7 +806,7 @@ mod tests {
         let _serial = lock(&FD_FLAGS);
         let file = std::fs::File::open("/proc/self/stat").unwrap();
         let leaky = rustix::io::dup(&file).unwrap();
-        cloexec_listed_descriptors().unwrap();
+        cloexec_listed_descriptors(3).unwrap();
         let flags = rustix::io::fcntl_getfd(&leaky).unwrap();
         assert!(flags.contains(rustix::io::FdFlags::CLOEXEC));
     }

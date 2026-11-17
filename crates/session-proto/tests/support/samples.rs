@@ -1,0 +1,603 @@
+//! One sample of every message kind, with every field set to a value that
+//! is not its default where the type allows it, for the golden fixtures.
+
+use hermitty_session_proto::Message;
+use hermitty_session_proto::features;
+use hermitty_session_proto::ids::{ClientId, Instance, PaneId, SessionId, TabId};
+use hermitty_session_proto::intent::{
+    Axis, Dir, Intent, IntentOutcome, Launch, ParkReason, RestoreHow, SizePolicy, TaskSelector,
+};
+use hermitty_session_proto::layout::{
+    ExitDoc, JobDoc, JobStateDoc, LayoutDoc, Node, PaneFacts, PaneMetaDoc, Progress, TabDoc,
+    TaskStateDoc, TrayDoc,
+};
+use hermitty_session_proto::msg::*;
+
+fn facts(p: u64) -> PaneFacts {
+    PaneFacts {
+        pane: PaneId(p),
+        instance: Instance(2),
+        profile: Some("default".into()),
+        program: "bash".into(),
+        integrated: true,
+        exited: if p == 3 {
+            Some(ExitDoc {
+                code: Some(1),
+                signal: None,
+            })
+        } else {
+            None
+        },
+        command_since_ms: Some(1_763_300_000_000),
+        program_running: Some(false),
+        monitor_activity: true,
+        monitor_silence_s: 30,
+    }
+}
+
+/// A valid layout document: two tabs (one split), one parked pane.
+pub fn layout() -> LayoutDoc {
+    LayoutDoc {
+        rev: 3,
+        daemon_now_ms: 1_763_300_000_123,
+        session: SessionId(7),
+        name: "work".into(),
+        cols: 120,
+        rows: 40,
+        policy: SizePolicy::Fixed {
+            cols: 120,
+            rows: 40,
+        },
+        tabs: vec![
+            TabDoc {
+                id: TabId(10),
+                name: Some("build".into()),
+                root: Node::Split {
+                    axis: Axis::Horizontal,
+                    ratio_bits: 0.5f32.to_bits(),
+                    first: Box::new(Node::Leaf(PaneId(1))),
+                    second: Box::new(Node::Leaf(PaneId(2))),
+                },
+                focused: PaneId(2),
+                zoomed: Some(PaneId(2)),
+                history: vec![PaneId(1), PaneId(2)],
+                bell: true,
+                activity: false,
+                progress: Progress::Normal(40),
+            },
+            TabDoc {
+                id: TabId(11),
+                name: None,
+                root: Node::Leaf(PaneId(3)),
+                focused: PaneId(3),
+                zoomed: None,
+                history: vec![],
+                bell: false,
+                activity: true,
+                progress: Progress::Indeterminate,
+            },
+        ],
+        active_tab: TabId(10),
+        tray: vec![TrayDoc {
+            pane: PaneId(4),
+            from_tab: TabId(11),
+            parked_ms: 1_763_299_000_000,
+            started_ms: 1_763_298_000_000,
+            state: TaskStateDoc::Ended {
+                code: None,
+                signal: Some(9),
+            },
+            bell: true,
+            activity: true,
+            unseen: true,
+            title: "make -j8".into(),
+        }],
+        panes: (1..=4).map(facts).collect(),
+    }
+}
+
+fn launch() -> Launch {
+    Launch {
+        profile: Some("dev".into()),
+        cwd: Some("/srv/app".into()),
+        argv: Some(vec!["htop".into(), "-d".into(), "10".into()]),
+    }
+}
+
+fn params() -> AttachParams {
+    AttachParams {
+        role: Role::ReadOnly,
+        view: ViewMode::Independent,
+        area: Area {
+            cols: 200,
+            rows: 50,
+        },
+        cell_px: (9, 18),
+        subscribe: Subscription::Visible,
+        presence: presence(),
+        resume_token: [0xA5; 16],
+        resume: Some(Resume {
+            daemon_epoch: 0x0123_4567_89AB_CDEF,
+            client: ClientId(5),
+            panes: vec![ResumePane {
+                pane: PaneId(1),
+                instance: Instance(2),
+                applied_seq: 70_000,
+                digest: 0xDEAD_BEEF,
+            }],
+            input_seq: 41,
+        }),
+    }
+}
+
+fn presence() -> Presence {
+    Presence {
+        focused: true,
+        idle_ms: 1500,
+        visible_panes: vec![PaneId(1), PaneId(2)],
+        tray_expanded: true,
+    }
+}
+
+fn granted() -> WatchGranted {
+    WatchGranted {
+        handle: [0x11; 16],
+        k_notify: [0x22; 32],
+        relay_url: "https://relay.example.org/r".into(),
+        host_id: "3f9c0a1e5b7d2c48".into(),
+        host_label: "prod1".into(),
+        deadline_s: 180,
+    }
+}
+
+/// Every message kind: `(file name, message)`. The name is
+/// `<lane>-<kind as two hex digits>-<variant>`.
+#[allow(clippy::too_many_lines)]
+pub fn all() -> Vec<Message> {
+    use ControlMsg as C;
+    let c = Message::Control;
+    vec![
+        c(C::ClientHello {
+            magic: hermitty_brand::SESSION_PROTO_MAGIC,
+            versions: [1, 1],
+            app_version: "0.5.0".into(),
+            client_kind: ClientKind::Gui,
+            features: features::OFFERED,
+            conformance_rev: 9,
+            saved_state_versions: vec![6, 5, 4],
+            max_frame: 1 << 20,
+            resume: true,
+        }),
+        c(C::ServerHello {
+            version: 1,
+            app_version: "0.5.0".into(),
+            daemon_epoch: 0x0123_4567_89AB_CDEF,
+            host_label: "build-box".into(),
+            daemon_key_id: Some([0x3C; 16]),
+            conformance_rev: 9,
+            saved_state_version: 6,
+            features: features::ZSTD | features::IMAGES,
+            max_frame: 256 << 10,
+            admin: true,
+            role_ceiling: Role::ReadWrite,
+            limits: LimitSummary {
+                sessions: 64,
+                panes_per_session: 256,
+                panes: 1024,
+                tabs_per_session: 64,
+                clients_per_session: 16,
+                clients: 64,
+                output_ring: 4 << 20,
+                snapshot_history_rows: 1000,
+            },
+        }),
+        c(C::Refused {
+            reason: RefuseReason::SavedState,
+            daemon_versions: [1, 1],
+            message: "update the client".into(),
+        }),
+        c(C::Ping { nonce: 300 }),
+        c(C::Pong { nonce: 300 }),
+        c(C::Bye {
+            reason: ByeReason::Upgrade,
+        }),
+        c(C::Error {
+            code: ErrorCode::NotFound,
+            message: "no session named x".into(),
+            about: ErrorAbout::Pane(PaneId(9)),
+        }),
+        c(C::Done),
+        c(C::ListSessions { dormant: true }),
+        c(C::SessionList {
+            sessions: vec![SessionInfo {
+                id: SessionId(7),
+                name: "work".into(),
+                tabs: 2,
+                panes: 4,
+                cols: 120,
+                rows: 40,
+                policy: SizePolicy::Largest,
+                clients: 1,
+                created_ms: 1_763_000_000_000,
+                last_attached_ms: Some(1_763_300_000_000),
+                dormant: false,
+                tmux: true,
+            }],
+        }),
+        c(C::NewSession {
+            name: Some("work".into()),
+            launch: launch(),
+            size: Some(Area { cols: 80, rows: 24 }),
+            attach: Some(params()),
+        }),
+        c(C::Created {
+            session: SessionId(8),
+            name: "1".into(),
+        }),
+        c(C::Attach {
+            target: SessionTarget::Name("work".into()),
+            params: params(),
+        }),
+        c(C::Attached {
+            session: SessionId(7),
+            client_id: ClientId(5),
+            layout: layout(),
+            panes: vec![PaneHeader {
+                pane: PaneId(1),
+                instance: Instance(2),
+                cols: 60,
+                rows: 40,
+            }],
+            resumed: true,
+        }),
+        c(C::Detach),
+        c(C::DetachClients {
+            target: SessionTarget::Id(SessionId(7)),
+            all_but_me: true,
+        }),
+        c(C::KillSession {
+            target: SessionTarget::MostRecent,
+        }),
+        c(C::RenameSession {
+            target: SessionTarget::Name("work".into()),
+            name: "play".into(),
+        }),
+        c(C::KillServer { confirm: true }),
+        c(C::Resurrect {
+            target: SessionTarget::Name("old".into()),
+        }),
+        c(C::Intent {
+            id: 12,
+            rev: 3,
+            intent: Intent::Split {
+                pane: PaneId(2),
+                axis: Axis::Vertical,
+                launch: launch(),
+            },
+        }),
+        c(C::IntentResult {
+            id: 12,
+            outcome: IntentOutcome::NeedsConfirm("vim is running".into()),
+        }),
+        c(C::LayoutUpdate { doc: layout() }),
+        c(C::SessionSize {
+            cols: 120,
+            rows: 40,
+            policy: SizePolicy::Active,
+        }),
+        c(C::ClientArea {
+            cols: 200,
+            rows: 50,
+            cell_px: (9, 18),
+        }),
+        c(C::Presence(presence())),
+        c(C::ViewMode(ViewMode::Independent)),
+        c(C::IndependentFocus {
+            tab: TabId(11),
+            pane: PaneId(3),
+        }),
+        c(C::Subscribe {
+            panes: vec![PaneId(1), PaneId(3)],
+            mode: SubscribeMode::Screens,
+        }),
+        c(C::Unsubscribe {
+            panes: vec![PaneId(3)],
+        }),
+        c(C::PaneMeta {
+            pane: PaneId(1),
+            meta: PaneMetaDoc {
+                hold_text: Some("exited with status 1".into()),
+                jobs: vec![JobDoc {
+                    number: 1,
+                    state: JobStateDoc::Stopped,
+                    command: "vim notes".into(),
+                }],
+            },
+        }),
+        c(C::TrayPreview {
+            pane: PaneId(4),
+            lines: vec!["[100%] Built target app".into(), "$ ".into()],
+        }),
+        c(C::Ack {
+            pane: PaneId(1),
+            instance: Instance(2),
+            seq: 1 << 20,
+        }),
+        c(C::HistoryRequest {
+            pane: PaneId(1),
+            epoch: 2,
+            before_row: 5000,
+            max_rows: 2000,
+        }),
+        c(C::ResyncRequest { pane: PaneId(1) }),
+        c(C::BlobRequest { hash: [0xB1; 32] }),
+        c(C::ClipboardWrite {
+            pane: PaneId(1),
+            kind: ClipboardKind::Primary,
+            data: b"copied".to_vec(),
+        }),
+        c(C::ClipboardRead {
+            id: 4,
+            pane: PaneId(1),
+            kind: ClipboardKind::Clipboard,
+        }),
+        c(C::ClipboardAnswer {
+            id: 4,
+            data: Some(b"pasted".to_vec()),
+        }),
+        c(C::Notify {
+            delivery: Notification {
+                event_id: "01JCZ3W8Q8V5X6Y7Z8A9B0C1D2".into(),
+                title: "build finished".into(),
+                body: "exit 0 after 3 min".into(),
+                urgency: 1,
+                session: Some(SessionId(7)),
+                pane: Some(PaneId(1)),
+                plugin: Some("agents".into()),
+            },
+        }),
+        c(C::ConfirmRequest(ConfirmPrompt {
+            id: 2,
+            plugin: "ssh-manager".into(),
+            title: "Allow network access?".into(),
+            detail: "to example.org:22".into(),
+            accept: "Allow".into(),
+            destructive: false,
+            always: true,
+        })),
+        c(C::ConfirmAnswer {
+            id: 2,
+            choice: ConfirmChoice::AcceptAlways,
+        }),
+        c(C::ListProfiles),
+        c(C::Profiles {
+            profiles: vec![ProfileInfo {
+                name: "default".into(),
+                default: true,
+                persistent: true,
+            }],
+        }),
+        c(C::EventsSubscribe {
+            filter: vec!["pane.*".into(), "agent.waiting".into()],
+        }),
+        c(C::EventNotice {
+            json: r#"{"v":1,"type":"pane.exited"}"#.into(),
+        }),
+        c(C::WatchRequest(WatchRequest {
+            device_key: [4u8].into_iter().chain([0x77; 64]).collect(),
+            watcher_label: "laptop".into(),
+        })),
+        c(C::WatchGranted(granted())),
+        c(C::HookCall {
+            plugin: "agents".into(),
+            args: vec!["pre-tool".into(), "--json".into()],
+            payload: br#"{"tool":"bash"}"#.to_vec(),
+            pane: Some(PaneId(1)),
+        }),
+        c(C::HookReply {
+            reply: Some(br#"{"decision":"ask"}"#.to_vec()),
+        }),
+        c(C::IdentityRequest),
+        c(C::IdentityKey {
+            key_id: [0x5E; 16],
+            public: [4u8].into_iter().chain([0x66; 64]).collect(),
+        }),
+        c(C::WatchInstall { granted: granted() }),
+        c(C::Unwatch { handle: [0x11; 16] }),
+        c(C::UnwatchHost {
+            host_id: "3f9c0a1e5b7d2c48".into(),
+        }),
+        c(C::RelayEnroll {
+            url: "https://relay.example.org/r".into(),
+            token: "enrol-token".into(),
+        }),
+        c(C::RelayStatus),
+        c(C::RelayStatusReply(RelayStatusReply {
+            enrollment: Some(RelayEnrollment {
+                url: "https://relay.example.org/r".into(),
+                key_id: "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e".into(),
+                interval_s: 60,
+                deadline_s: 180,
+                last: HeartbeatResult::Ok {
+                    at_ms: 1_763_300_000_000,
+                },
+                watchers: 2,
+            }),
+            watching: vec![WatchInfo {
+                handle: [0x11; 16],
+                host_id: "3f9c0a1e5b7d2c48".into(),
+                host_label: "prod1".into(),
+                relay_origin: "https://relay.example.org".into(),
+                unreachable: false,
+                last_poll_ms: Some(1_763_300_000_500),
+                relay_down_since_ms: None,
+            }],
+        })),
+        c(C::NotifyTest {
+            channel: "ntfy".into(),
+        }),
+        c(C::SecretSet {
+            name: "ntfy-token".into(),
+            value: b"s3cret".to_vec(),
+        }),
+        c(C::SecretDelete {
+            name: "ntfy-token".into(),
+        }),
+        c(C::TmuxAdopt {
+            target: Some("main".into()),
+        }),
+        c(C::VerifyLog),
+        c(C::LogVerdict(LogVerdict {
+            ok: false,
+            records: 120,
+            checkpoints: 3,
+            signed_checkpoints: 2,
+            first_bad: Some(77),
+            message: "record 77 breaks the chain".into(),
+        })),
+        c(C::SetSizePolicy {
+            target: SessionTarget::Name("work".into()),
+            policy: SizePolicy::Smallest,
+        }),
+        c(C::TmuxPane { pane: 17 }),
+        c(C::TmuxPaneIs {
+            session: Some(SessionId(4)),
+            pane: Some(PaneId(9)),
+        }),
+        Message::Input(InputMsg::Input {
+            pane: PaneId(1),
+            input_seq: 42,
+            bytes: b"ls -la\r".to_vec(),
+        }),
+        Message::Stream(StreamMsg::Snapshot {
+            pane: PaneId(1),
+            instance: Instance(2),
+            seq: 70_000,
+            mode: SnapshotMode::Screens,
+            input_ack: 41,
+            container: b"HMSS\x01".to_vec(),
+        }),
+        Message::Stream(StreamMsg::Output {
+            pane: PaneId(1),
+            instance: Instance(2),
+            seq: 70_000,
+            input_ack: 42,
+            records: {
+                let mut v = Vec::new();
+                hermitty_session_proto::records::append(
+                    &mut v,
+                    &hermitty_session_proto::records::Record::Data(b"total 0\r\n"),
+                );
+                hermitty_session_proto::records::append(
+                    &mut v,
+                    &hermitty_session_proto::records::Record::Digest(7),
+                );
+                v
+            },
+        }),
+        Message::Stream(StreamMsg::PaneGone {
+            pane: PaneId(3),
+            reason: GoneReason::Parked,
+        }),
+        Message::Bulk(BulkMsg::HistoryPage {
+            pane: PaneId(1),
+            epoch: 2,
+            first_row: 3000,
+            stale: true,
+            container: b"HMSS\x01".to_vec(),
+        }),
+        Message::Bulk(BulkMsg::BlobChunk {
+            hash: [0xB1; 32],
+            offset: 16384,
+            total: 20000,
+            bytes: vec![0xFF; 16],
+        }),
+        Message::Plugin(PluginMsg::ChannelOpen {
+            chan: 3,
+            plugin: "agents".into(),
+            name: "agents".into(),
+        }),
+        Message::Plugin(PluginMsg::ChannelOpened { chan: 3 }),
+        Message::Plugin(PluginMsg::ChannelRefused {
+            chan: 4,
+            message: "no such channel".into(),
+        }),
+        Message::Plugin(PluginMsg::ChannelData {
+            chan: 3,
+            bytes: br#"{"sessions":[]}"#.to_vec(),
+        }),
+        Message::Plugin(PluginMsg::ChannelClose {
+            chan: 3,
+            reason: ChannelCloseReason::Detached,
+        }),
+    ]
+}
+
+/// Intents and outcomes not covered by `all`, for the nested-enum golden.
+pub fn intents() -> Vec<Intent> {
+    vec![
+        Intent::NewTab(launch()),
+        Intent::CloseTab {
+            tab: TabId(10),
+            confirmed: true,
+        },
+        Intent::GotoTab { tab: TabId(10) },
+        Intent::MoveTab {
+            tab: TabId(10),
+            index: 1,
+        },
+        Intent::RenameTab {
+            tab: TabId(10),
+            name: Some("logs".into()),
+        },
+        Intent::DuplicateTab { tab: TabId(10) },
+        Intent::Split {
+            pane: PaneId(1),
+            axis: Axis::Horizontal,
+            launch: Launch::default(),
+        },
+        Intent::ClosePane {
+            pane: PaneId(1),
+            confirmed: false,
+        },
+        Intent::FocusPane { pane: PaneId(1) },
+        Intent::FocusDirection { dir: Dir::Down },
+        Intent::CyclePane { forward: false },
+        Intent::ResizePane { dir: Dir::Left },
+        Intent::DragDivider {
+            tab: TabId(10),
+            path: vec![false, true],
+            pos: 33,
+        },
+        Intent::Equalize { tab: TabId(10) },
+        Intent::ToggleZoom { tab: TabId(10) },
+        Intent::Park {
+            pane: PaneId(2),
+            reason: ParkReason::CtrlZ,
+        },
+        Intent::RestoreParked {
+            selector: TaskSelector::Position(2),
+            how: RestoreHow::Split,
+        },
+        Intent::DismissParked { pane: PaneId(4) },
+        Intent::UndoPark { pane: PaneId(4) },
+        Intent::ToggleTraySeen,
+        Intent::Job {
+            pane: PaneId(1),
+            number: 2,
+            background: true,
+        },
+        Intent::RespawnPane { pane: PaneId(3) },
+        Intent::RenameSession {
+            name: "renamed".into(),
+        },
+        Intent::SetSizePolicy {
+            policy: SizePolicy::Fixed { cols: 80, rows: 24 },
+        },
+        Intent::SetMonitor {
+            pane: PaneId(1),
+            activity: true,
+            silence_s: 60,
+        },
+    ]
+}

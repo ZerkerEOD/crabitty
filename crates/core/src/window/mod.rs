@@ -22,6 +22,12 @@
 mod actions;
 mod events;
 mod input;
+mod local_events;
+#[cfg(test)]
+mod local_events_tests;
+mod model;
+#[cfg(test)]
+mod model_tests;
 mod overlays;
 mod park;
 mod plugin_glue;
@@ -29,6 +35,10 @@ mod plugin_glue;
 mod plugin_tests;
 mod plugins;
 mod services;
+mod session;
+#[cfg(test)]
+mod session_tests;
+mod sessions_ui;
 #[cfg(test)]
 mod strip_tests;
 
@@ -129,6 +139,9 @@ struct Banner {
 enum ReadPurpose {
     Paste,
     Osc52(ClipboardRequestId),
+    /// A session pane's OSC 52 read the user allowed (the link's request
+    /// id; remote-sessions spec 5.8).
+    Session(u64),
 }
 
 /// Fonts for background discovery.
@@ -308,19 +321,6 @@ impl PaneState {
     }
 }
 
-/// A tab: a split tree and its markers.
-#[derive(Clone, Debug)]
-struct Tab {
-    id: TabId,
-    /// The user's name for it (`rename_tab`).
-    name: Option<String>,
-    tree: SplitTree,
-    bell: bool,
-    activity: bool,
-    /// When it was last hidden (activity grace).
-    hidden_since: Option<Instant>,
-}
-
 /// What a close confirmation is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CloseTarget {
@@ -350,6 +350,20 @@ enum Pending {
         pane: PaneId,
         text: String,
     },
+    /// A session intent the daemon wants confirmed, resent with
+    /// `confirmed = true` on yes (remote-sessions spec 5.6).
+    SessionIntent(hermitty_session_proto::intent::Intent),
+    /// A daemon plugin's or grant's question (`ConfirmRequest`).
+    SessionConfirm(u64),
+    /// A session pane's clipboard read (spec 5.8).
+    SessionClipboard {
+        id: u64,
+        kind: ClipboardKind,
+    },
+    /// Kill the session (spec 10.1).
+    KillSession,
+    /// An SSH yes/no prompt (spec 7.2).
+    Askpass(u64),
 }
 
 /// The palette while it is open.
@@ -390,8 +404,9 @@ struct LinkState {
 ///   native window.
 pub struct TerminalWindow {
     id: WindowId,
-    tabs: Vec<Tab>,
-    active: usize,
+    /// Tabs, split trees, focus, zoom, markers and parked panes: the
+    /// layout model shared with session windows (`model`).
+    model: model::Model,
     panes: HashMap<PaneId, PaneState>,
     renderer: Renderer,
     config: Config,
@@ -448,18 +463,32 @@ pub struct TerminalWindow {
     /// The plugin host as this window sees it (`plugins`).
     plugin: plugins::WindowPlugins,
     plugin_ui: plugin_glue::PluginUiState,
-    /// Parked panes (`docs/specs/background-tasks.md`): part of the
-    /// window's layout model, next to `tabs`.
+    /// The parked panes as the window shows them
+    /// (`docs/specs/background-tasks.md`): order, state and markers follow
+    /// the model's tray (`park::sync_tray`); previews, times and the
+    /// expanded flag are the window's own.
     tray: crate::park::Tray,
     /// Pointer and timer state of the tray band.
     tray_ui: park::TrayUi,
+    /// A session window's link (`session`; remote-sessions spec 10.1);
+    /// `None` for a local window.
+    session: Option<Box<session::SessionView>>,
+    /// The banner shown is the session's state banner.
+    session_state_banner_shown: bool,
+    /// Session clipboard reads waiting for the host (token, kind).
+    pending_session_reads: Vec<(u64, ClipboardKind)>,
+    /// The session picker and host listing (`sessions_ui`).
+    sessions_ui: sessions_ui::SessionsUi,
+    /// Local panes' events for the GUI's rule engine
+    /// (`local_events`; remote-sessions spec 12.3).
+    local: local_events::LocalState,
 }
 
 impl std::fmt::Debug for TerminalWindow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TerminalWindow")
             .field("id", &self.id)
-            .field("tabs", &self.tabs.len())
+            .field("tabs", &self.model.len())
             .field("panes", &self.panes.len())
             .field("geometry", &self.renderer.geometry())
             .finish_non_exhaustive()
@@ -478,15 +507,8 @@ impl TerminalWindow {
         let id = PaneId::next();
         let mut panes = HashMap::new();
         panes.insert(id, PaneState::new(pane));
-        let tab = Tab {
-            id: TabId::next(),
-            name: None,
-            tree: SplitTree::single(id),
-            bell: false,
-            activity: false,
-            hidden_since: None,
-        };
-        let mut w = Self::assemble(config, vec![tab], panes, renderer);
+        let model = model::Model::new(id, TabId::next());
+        let mut w = Self::assemble(config, model, panes, renderer);
         w.adopt_first_pane(id);
         w
     }
@@ -509,6 +531,7 @@ impl TerminalWindow {
             st.profile_title = title;
             st.wsl = crate::profile::is_wsl(launch.profile.as_deref(), &config);
         }
+        self.model.set_profile(id, launch.profile.clone());
         self.report_launch(&launch);
     }
 
@@ -548,10 +571,14 @@ impl TerminalWindow {
 
     fn assemble(
         config: Config,
-        tabs: Vec<Tab>,
+        mut model: model::Model,
         panes: HashMap<PaneId, PaneState>,
         mut renderer: Renderer,
     ) -> Self {
+        model.set_rules(
+            config.tabs.new_tab_position == hermitty_config::model::NewTabPosition::AfterCurrent,
+            true,
+        );
         let mut registry = ActionRegistry::new();
         registry.set_dynamic(services::profile_entries(&config, &[]));
         // No plugin host yet: bindings to plugin actions are inert until
@@ -561,8 +588,7 @@ impl TerminalWindow {
         renderer.set_highlight_colors(apply::highlight_colors(&config));
         let mut w = Self {
             id: WindowId::next(),
-            tabs,
-            active: 0,
+            model,
             panes,
             renderer,
             keymap,
@@ -607,6 +633,11 @@ impl TerminalWindow {
             plugin_ui: plugin_glue::PluginUiState::default(),
             tray: crate::park::Tray::default(),
             tray_ui: park::TrayUi::default(),
+            session: None,
+            session_state_banner_shown: false,
+            pending_session_reads: Vec::new(),
+            sessions_ui: sessions_ui::SessionsUi::default(),
+            local: local_events::LocalState::new(crate::notify::local_events()),
             config,
         };
         if let Some(e) = warnings.first() {
@@ -856,32 +887,43 @@ impl TerminalWindow {
 
     /// Tabs in strip order.
     pub fn tabs(&self) -> Vec<TabId> {
-        self.tabs.iter().map(|t| t.id).collect()
+        self.model.tabs().iter().map(|t| t.id()).collect()
     }
 
     /// The selected tab.
     pub fn active_tab(&self) -> TabId {
-        self.tabs[self.active].id
+        self.model.active_tab().id()
     }
 
     /// The panes of `tab` in tree order.
     pub fn tab_panes(&self, tab: TabId) -> Vec<PaneId> {
-        self.tab(tab).map(|t| t.tree.panes()).unwrap_or_default()
+        self.tab(tab).map(|t| t.tree().panes()).unwrap_or_default()
     }
 
     /// The split tree of `tab`.
     pub fn tab_tree(&self, tab: TabId) -> Option<&SplitTree> {
-        self.tab(tab).map(|t| &t.tree)
+        self.tab(tab).map(|t| t.tree())
+    }
+
+    /// The window's layout model: tabs, split trees, focus, zoom, markers
+    /// and the parked panes, as a session window's layout is
+    /// (`docs/specs/remote-sessions.md` 5.1).
+    pub fn session_layout(&self) -> &crate::session_layout::SessionLayout {
+        self.model.layout()
     }
 
     /// The focused pane of the selected tab (keyboard input goes there).
     pub fn focused_pane(&self) -> PaneId {
-        self.tabs[self.active].tree.focused()
+        self.model.focused()
     }
 
-    /// Every pane of the window.
+    /// Every pane of the window's tabs (parked panes are not included).
     pub fn pane_ids(&self) -> Vec<PaneId> {
-        self.tabs.iter().flat_map(|t| t.tree.panes()).collect()
+        self.model
+            .tabs()
+            .iter()
+            .flat_map(|t| t.tree().panes())
+            .collect()
     }
 
     /// A pane by id.
@@ -915,12 +957,12 @@ impl TerminalWindow {
     /// file name, else `Tab N` (its position; a spawner that did not name
     /// its program). Never empty for a tab of this window.
     pub fn tab_title(&self, tab: TabId) -> Option<String> {
-        let index = self.tabs.iter().position(|t| t.id == tab)?;
-        let t = &self.tabs[index];
-        if let Some(n) = t.name.as_ref().filter(|n| !n.trim().is_empty()) {
-            return Some(n.clone());
+        let index = self.model.index_of(tab)?;
+        let t = &self.model.tabs()[index];
+        if let Some(n) = t.name().filter(|n| !n.trim().is_empty()) {
+            return Some(n.to_owned());
         }
-        let st = self.panes.get(&t.tree.focused());
+        let st = self.panes.get(&t.tree().focused());
         let title = st.map(|st| st.title.trim()).filter(|s| !s.is_empty());
         let profile = st
             .and_then(|st| st.profile_title.as_deref())
@@ -942,9 +984,12 @@ impl TerminalWindow {
                 .contains_key(&id)
                 .then(|| self.renderer.geometry());
         }
-        let tab = self.tabs.iter().find(|t| t.tree.contains(id))?;
+        if let Some(l) = self.session_layout_px() {
+            return l.rect_of(id).map(|r| self.geometry_in(r));
+        }
+        let tab = self.model.tabs().iter().find(|t| t.tree().contains(id))?;
         let rect = tab
-            .tree
+            .tree()
             .layout(self.content_bounds(), &self.layout_params())
             .rect_of(id)?;
         Some(self.geometry_in(rect))
@@ -953,8 +998,12 @@ impl TerminalWindow {
     /// The selected tab's layout (pane and divider rectangles, surface
     /// coordinates).
     pub fn layout(&self) -> Layout {
-        self.tabs[self.active]
-            .tree
+        if let Some(l) = self.session_layout_px() {
+            return l;
+        }
+        self.model
+            .active_tab()
+            .tree()
             .layout(self.content_bounds(), &self.layout_params())
     }
 
@@ -964,24 +1013,30 @@ impl TerminalWindow {
     pub fn chrome_model(&self) -> ChromeModel {
         ChromeModel {
             tabs: self
-                .tabs
+                .model
+                .tabs()
                 .iter()
                 .map(|t| TabChrome {
-                    id: t.id,
-                    title: self.tab_title(t.id).unwrap_or_default(),
-                    bell: t.bell,
-                    activity: t.activity,
-                    progress: self.tab_progress(t),
-                    panes: u16::try_from(t.tree.pane_count()).unwrap_or(u16::MAX),
-                    zoomed: t.tree.zoomed().is_some(),
+                    id: t.id(),
+                    title: self.tab_title(t.id()).unwrap_or_default(),
+                    bell: t.bell(),
+                    activity: t.activity(),
+                    progress: self.tab_progress(t.tree()),
+                    panes: u16::try_from(t.tree().pane_count()).unwrap_or(u16::MAX),
+                    zoomed: t.tree().zoomed().is_some(),
                 })
                 .collect(),
-            active: self.active,
-            visible: self.strip_visible(self.tabs.len()),
+            active: self.model.active(),
+            visible: self.strip_visible(self.model.len()),
             caption: self.caption,
             maximized: self.maximized,
             focused: self.focused,
-            status: self.status_chrome(),
+            status: {
+                // A session window's chip first (remote-sessions 10.1).
+                let mut s = self.session_status();
+                s.extend(self.status_chrome());
+                s
+            },
             indicator: self.plugin_ui.indicator.clone(),
         }
     }
@@ -1061,11 +1116,13 @@ impl TerminalWindow {
         }
     }
 
-    fn tab_progress(&self, t: &Tab) -> Option<TabProgress> {
-        let focused = self.panes.get(&t.tree.focused()).and_then(|s| s.progress);
+    /// A tab's progress: its focused pane's, else any of its panes'
+    /// (the window reads it from its panes; the model's tab progress is
+    /// the daemon's).
+    fn tab_progress(&self, tree: &SplitTree) -> Option<TabProgress> {
+        let focused = self.panes.get(&tree.focused()).and_then(|s| s.progress);
         focused.or_else(|| {
-            t.tree
-                .panes()
+            tree.panes()
                 .iter()
                 .find_map(|p| self.panes.get(p).and_then(|s| s.progress))
         })
@@ -1076,7 +1133,10 @@ impl TerminalWindow {
     fn strip_visible(&self, tabs: usize) -> bool {
         use hermitty_config::model::TabBarMode;
         let caption = self.caption == CaptionMode::Drawn && !self.fullscreen;
+        // A session window always shows its strip: the chip names the
+        // session and its connection (remote-sessions 10.1).
         caption
+            || self.session.is_some()
             || match self.config.tabs.show {
                 TabBarMode::Auto => tabs > 1,
                 TabBarMode::Always => true,
@@ -1086,25 +1146,24 @@ impl TerminalWindow {
 
     fn strip_height_for(&self, tabs: usize) -> u32 {
         let g = self.renderer.geometry();
-        crate::chrome::strip_height(
-            self.config.tabs.show,
-            self.caption,
-            self.fullscreen,
-            tabs,
-            g.surface.scale.0,
-        )
-        .min(g.surface.height.saturating_sub(1))
+        let show = if self.session.is_some() {
+            hermitty_config::model::TabBarMode::Always
+        } else {
+            self.config.tabs.show
+        };
+        crate::chrome::strip_height(show, self.caption, self.fullscreen, tabs, g.surface.scale.0)
+            .min(g.surface.height.saturating_sub(1))
     }
 
     fn strip_height_now(&self) -> u32 {
-        self.strip_height_for(self.tabs.len())
+        self.strip_height_for(self.model.len())
     }
 
     /// One tab of one pane, no strip and no tray band: the Phase 2 single
     /// view.
     fn single_view(&self) -> bool {
-        self.tabs.len() == 1
-            && self.tabs[0].tree.is_single()
+        self.model.len() == 1
+            && self.model.tabs()[0].tree().is_single()
             && self.strip_height_now() == 0
             && self.tray_height_now() == 0
     }
@@ -1118,7 +1177,7 @@ impl TerminalWindow {
             host.chrome_changed();
         }
         self.update_title(host);
-        let progress = self.tab_progress(&self.tabs[self.active]);
+        let progress = self.tab_progress(self.model.active_tab().tree());
         if progress != self.progress {
             self.progress = progress;
             host.set_progress(progress);
@@ -1140,12 +1199,12 @@ impl TerminalWindow {
         &self.panes[&id]
     }
 
-    fn tab(&self, id: TabId) -> Option<&Tab> {
-        self.tabs.iter().find(|t| t.id == id)
+    fn tab(&self, id: TabId) -> Option<&crate::session_layout::LayoutTab> {
+        self.model.tab(id)
     }
 
     fn tab_index_of_pane(&self, id: PaneId) -> Option<usize> {
-        self.tabs.iter().position(|t| t.tree.contains(id))
+        self.model.index_of_pane(id)
     }
 
     /// The area below the strip and above the tray band, physical pixels.
@@ -1172,10 +1231,14 @@ impl TerminalWindow {
     }
 
     fn viewport(&self, rect: Rect) -> Viewport {
-        Viewport {
-            rect,
-            padding: self.config.window.padding,
-        }
+        // Session panes sit at their exact cell rectangles; the window's
+        // padding is around the whole session (`session`).
+        let padding = if self.session_layout_px().is_some() {
+            0
+        } else {
+            self.config.window.padding
+        };
+        Viewport { rect, padding }
     }
 
     fn geometry_in(&self, rect: Rect) -> GridGeometry {
@@ -1191,6 +1254,12 @@ impl TerminalWindow {
     /// then cell pixels). Hidden panes keep their size until shown (a zoom
     /// or a hidden tab causes no `SIGWINCH` storm).
     fn sync_grid(&mut self) {
+        if self.session.is_some() {
+            // The daemon sizes session panes (records); the window reports
+            // its area (remote-sessions 5.3, 10.3).
+            self.session_sync();
+            return;
+        }
         if self.single_view() {
             let id = self.focused_pane();
             let g = self.renderer.geometry();
@@ -1209,6 +1278,9 @@ impl TerminalWindow {
         let Some(st) = self.panes.get_mut(&id) else {
             return;
         };
+        if !st.pane.owns_geometry() {
+            return;
+        }
         let size = g.grid;
         let px = (g.cell_width, g.cell_height);
         let mut replies = Vec::new();
@@ -1244,6 +1316,71 @@ impl TerminalWindow {
             t.take_replies(&mut replies);
         }
         st.pane.write(replies);
+    }
+
+    // -------------------------------------------------------------- model
+
+    /// Applies a layout intent to the model (`model`), as the session
+    /// daemon would, with the configuration's tab position rule; the tray
+    /// as shown follows. The caller carries out the effects.
+    fn apply_intent(
+        &mut self,
+        i: &hermitty_session_proto::intent::Intent,
+        now: Instant,
+    ) -> Result<Vec<crate::session_layout::Effect>, crate::session_layout::IntentError> {
+        self.apply_intent_with(i, now, true)
+    }
+
+    /// [`apply_intent`](Self::apply_intent) with the restore rule decided
+    /// by the window (`restore_close`: restoring in place closes an idle
+    /// shell).
+    fn apply_intent_with(
+        &mut self,
+        i: &hermitty_session_proto::intent::Intent,
+        now: Instant,
+        restore_close: bool,
+    ) -> Result<Vec<crate::session_layout::Effect>, crate::session_layout::IntentError> {
+        self.apply_intent_geo(i, now, restore_close, false)
+    }
+
+    /// [`apply_intent`](Self::apply_intent) in the window's own geometry
+    /// (content bounds and layout parameters in pixels): for `ResizePane`
+    /// and `DragDivider`, whose outcome depends on it.
+    fn apply_intent_in(
+        &mut self,
+        i: &hermitty_session_proto::intent::Intent,
+        now: Instant,
+    ) -> Result<Vec<crate::session_layout::Effect>, crate::session_layout::IntentError> {
+        self.apply_intent_geo(i, now, true, true)
+    }
+
+    fn apply_intent_geo(
+        &mut self,
+        i: &hermitty_session_proto::intent::Intent,
+        now: Instant,
+        restore_close: bool,
+        in_pixels: bool,
+    ) -> Result<Vec<crate::session_layout::Effect>, crate::session_layout::IntentError> {
+        if self.session.is_some() {
+            // The daemon applies it and sends the new layout
+            // (`session`); nothing changes here until then.
+            self.session_intent(i.clone(), now);
+            return Ok(Vec::new());
+        }
+        let after_current = self.config.tabs.new_tab_position
+            == hermitty_config::model::NewTabPosition::AfterCurrent;
+        self.model.set_rules(after_current, restore_close);
+        let r = if in_pixels {
+            let bounds = self.content_bounds();
+            let params = self.layout_params();
+            self.model.apply_in(i, &self.panes, now, bounds, &params)
+        } else {
+            self.model.apply(i, &self.panes, now)
+        };
+        if r.is_ok() {
+            self.sync_tray(now);
+        }
+        r
     }
 
     // ------------------------------------------------------------- banner
@@ -1519,7 +1656,8 @@ impl TerminalWindow {
             .map(|(id, _)| ViewKey(id.0))
             .collect();
         self.renderer.retain_views(&keep);
-        let mut chrome = self.chrome_items(&layout);
+        let mut chrome = self.session_chrome();
+        chrome.extend(self.chrome_items(&layout));
         chrome.extend(self.tray_chrome(now));
         (had_output, total, views, chrome)
     }
@@ -1562,6 +1700,8 @@ impl TerminalWindow {
     fn start_background(&mut self) {
         self.background.started = true;
         self.start_discovery();
+        // The reattach banner (remote-sessions 10.2), once per process.
+        self.start_reattach_check();
         self.list_themes();
         let waker = self.pane().waker().clone();
         self.process
@@ -1603,6 +1743,8 @@ impl TerminalWindow {
     /// Terminates every pane (window closing) and writes the startup trace
     /// if it is still pending.
     pub fn shutdown(&mut self) {
+        // A session window detaches; its session lives on (spec 10.1).
+        self.detach_session();
         self.plugins_shutdown();
         if !self.background.managed {
             self.process.config().stop();

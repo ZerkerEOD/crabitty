@@ -1,0 +1,26 @@
+[[rule]]
+name = "Slack when away"
+events = ["command.finished", "session.exited", "host.unreachable", "plugin:io.zerkersec.agents/*"]
+when.any = [{ session_focused = false }, { app_running = false }, { idle_minutes_gte = 10 }]
+when.all = [{ exit_code_ne = 0 }, { host_tag = "prod" }]
+when.none = [{ time_window = { from = "22:00", to = "07:00", days = ["mon", "fri"], tz = "UTC" } }]
+channels = ["slack-ops"]
+cooldown = "2m"
+include_command = false
+
+[[channel]]
+name = "slack-ops"
+kind = "slack"
+secret = "slack-ops-webhook"
+rate_limit = "30/h"
+burst = 5
+template = "short"
+allow_private = false
+[channel.options]
+channel = "#ops"
+
+[[trigger]]
+name = "deploy-done"
+regex = 'Deployment (succeeded|failed)'
+panes = { session_name = "deploy*" }
+cooldown = "30s"

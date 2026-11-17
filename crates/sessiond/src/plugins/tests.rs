@@ -1,0 +1,660 @@
+//! The daemon side of plugins: lazy start, hook ingress (fail open, pane
+//! verification, limits), channel routing with roles, prompts routed to
+//! read-write clients and denied with none, plugin events onto the bus.
+
+use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::{Arc, Mutex};
+
+use hermitty_core::ConfirmRequest;
+use hermitty_core::plugins::{
+    BridgeError, BridgeFactory, BridgeStart, BusEvent, ChannelEnd, ChannelOpen, Contributions,
+    CoreEvent, HookReplier, HookRequest, Invocation, PaneAccess, PaneAccessError, PaneSnapshot,
+    PluginBridge, PluginRequest, PluginsConfig, RemoteRequest, UiEvent,
+};
+use hermitty_session_proto::ids::{ClientId, PaneId};
+use hermitty_session_proto::msg::{
+    ConfirmChoice, ControlMsg, Message, PluginMsg as ProtoPluginMsg, Role,
+};
+
+use super::*;
+use crate::msg::{ChannelMsg, ConnId, HookCall, HookReplyTx, PluginsPort};
+
+#[derive(Default)]
+struct Seen {
+    starts: usize,
+    hooks: Vec<HookRequest>,
+    opens: Vec<ChannelOpen>,
+    data: Vec<(u64, Vec<u8>)>,
+    closes: Vec<u64>,
+    ui: Vec<(String, UiEvent)>,
+    sessions: Vec<u64>,
+    bus: Vec<BusEvent>,
+}
+
+#[derive(Clone, Default)]
+struct Fake {
+    seen: Arc<Mutex<Seen>>,
+    requests: Arc<Mutex<Vec<PluginRequest>>>,
+    remote: Arc<Mutex<Vec<RemoteRequest>>>,
+    refuse: bool,
+    answer: Option<Vec<u8>>,
+}
+
+impl PluginBridge for Fake {
+    fn start(&mut self, _start: BridgeStart) -> Result<(), BridgeError> {
+        self.seen.lock().unwrap().starts += 1;
+        Ok(())
+    }
+    fn contributions(&self) -> Arc<Contributions> {
+        Arc::default()
+    }
+    fn run_action(
+        &mut self,
+        a: &hermitty_config::ActionRef,
+        _: Invocation,
+    ) -> Result<(), hermitty_core::action::ActionError> {
+        Err(hermitty_core::action::ActionError::Unknown(a.id().into()))
+    }
+    fn ui_event(&mut self, plugin: &str, event: UiEvent) {
+        self.seen.lock().unwrap().ui.push((plugin.into(), event));
+    }
+    fn core_event(&mut self, _: CoreEvent) {}
+    fn set_enabled(&mut self, _: &str, _: bool) {}
+    fn take_requests(&mut self) -> Vec<PluginRequest> {
+        std::mem::take(&mut *self.requests.lock().unwrap())
+    }
+    fn shutdown(&mut self) {}
+    fn hook(&mut self, call: HookRequest, reply: HookReplier) {
+        self.seen.lock().unwrap().hooks.push(call);
+        reply.send(self.answer.clone());
+    }
+    fn channel_open(&mut self, open: ChannelOpen) -> Result<(), String> {
+        self.seen.lock().unwrap().opens.push(open);
+        if self.refuse {
+            Err("no such channel".into())
+        } else {
+            Ok(())
+        }
+    }
+    fn channel_data(&mut self, chan: u64, bytes: Vec<u8>) {
+        self.seen.lock().unwrap().data.push((chan, bytes));
+    }
+    fn channel_close(&mut self, chan: u64) {
+        self.seen.lock().unwrap().closes.push(chan);
+    }
+    fn bus_events(&mut self, events: &[BusEvent]) {
+        self.seen.lock().unwrap().bus.extend_from_slice(events);
+    }
+    fn session_activity(&mut self, session: u64) {
+        self.seen.lock().unwrap().sessions.push(session);
+    }
+    fn take_remote_requests(&mut self) -> Vec<RemoteRequest> {
+        std::mem::take(&mut *self.remote.lock().unwrap())
+    }
+}
+
+impl BridgeFactory for Fake {
+    fn create(&self, _: &PluginsConfig) -> Box<dyn PluginBridge> {
+        Box::new(self.clone())
+    }
+}
+
+/// Pane 3's shell is pid 100.
+struct Panes;
+
+impl PaneAccess for Panes {
+    fn panes(&self) -> Vec<PaneSnapshot> {
+        Vec::new()
+    }
+    fn read_rows(
+        &self,
+        _: hermitty_core::layout::PaneId,
+        _: u32,
+        _: u32,
+        _: usize,
+    ) -> Result<Vec<String>, PaneAccessError> {
+        Err(PaneAccessError::Gone)
+    }
+    fn pane_pid(&self, pane: hermitty_core::layout::PaneId) -> Option<u32> {
+        (pane.0 == 3).then_some(100)
+    }
+}
+
+/// 300 → 200 → 100 (pane 3's shell) → 1; 400 → 1.
+struct Tree;
+
+impl verify::ProcTree for Tree {
+    fn parent(&self, pid: u32) -> Option<u32> {
+        match pid {
+            300 => Some(200),
+            200 => Some(100),
+            100 | 400 => Some(1),
+            _ => None,
+        }
+    }
+}
+
+struct Wake;
+impl hermitty_core::Waker for Wake {
+    fn wake(&self) {}
+}
+
+fn plugins(fake: &Fake) -> DaemonPlugins {
+    DaemonPlugins::with_tree(
+        DaemonPluginsOptions {
+            factory: Arc::new(fake.clone()),
+            config: PluginsConfig::default(),
+            panes: Arc::new(Panes),
+            commands: Arc::new(hermitty_core::events::CommandLog::new()),
+            waker: Arc::new(Wake),
+            host: hermitty_notify::HostRef {
+                id: "00112233445566aa".into(),
+                label: "box".into(),
+                tags: Vec::new(),
+            },
+        },
+        Box::new(Tree),
+    )
+}
+
+#[derive(Default)]
+struct Clients {
+    target: Option<ConnId>,
+    sent: Mutex<Vec<(ConnId, Message)>>,
+    raised: Mutex<Vec<hermitty_notify::Event>>,
+    notified: Mutex<Vec<String>>,
+}
+
+impl DaemonClients for Clients {
+    fn prompt_target(&self) -> Option<ConnId> {
+        self.target
+    }
+    fn send(&self, conn: ConnId, m: Message) {
+        self.sent.lock().unwrap().push((conn, m));
+    }
+    fn notify(&self, plugin: &str, title: &str, _: &str, _: u8) {
+        self.notified
+            .lock()
+            .unwrap()
+            .push(format!("{plugin}: {title}"));
+    }
+    fn open_pane(
+        &self,
+        _: Option<u64>,
+        _: Option<String>,
+        _: Option<Vec<String>>,
+        _: Option<String>,
+    ) -> Result<u64, String> {
+        Err("no".into())
+    }
+    fn send_text(&self, _: u64, _: &str, _: bool) {}
+    fn raise(&self, e: hermitty_notify::Event) {
+        self.raised.lock().unwrap().push(e);
+    }
+    fn log(&self, _: &str) {}
+}
+
+fn call(
+    args: &[&str],
+    pane: Option<u64>,
+    pid: Option<u32>,
+) -> (HookCall, Receiver<Option<Vec<u8>>>) {
+    let (tx, rx) = sync_channel(1);
+    let _ = HookReplyTx(tx.clone());
+    (
+        HookCall {
+            conn: ConnId(9),
+            plugin: "dev.example.agents".into(),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            payload: b"{}".to_vec(),
+            pane: pane.map(PaneId),
+            verified: true,
+            pid,
+        },
+        {
+            drop(tx);
+            rx
+        },
+    )
+}
+
+fn hook(p: &DaemonPlugins, c: HookCall) -> Option<Option<Vec<u8>>> {
+    let (tx, rx) = sync_channel(1);
+    p.hook(c, HookReplyTx(tx));
+    rx.try_recv().ok()
+}
+
+#[test]
+fn the_host_starts_lazily() {
+    let fake = Fake::default();
+    let p = plugins(&fake);
+    assert!(!p.is_started());
+    p.conn_closed(ConnId(1));
+    p.command_started(hermitty_core::plugins::CommandStart {
+        window: hermitty_core::layout::WindowId(1),
+        tab: hermitty_core::layout::TabId(1),
+        pane: hermitty_core::layout::PaneId(1),
+        command_line: None,
+        cwd: None,
+        started_at: std::time::SystemTime::UNIX_EPOCH,
+    });
+    p.serve(&Clients::default());
+    assert!(!p.is_started(), "nothing that needs a plugin happened");
+    assert_eq!(fake.seen.lock().unwrap().starts, 0);
+    let (c, _) = call(&["claude"], None, None);
+    hook(&p, c);
+    assert!(p.is_started());
+    assert_eq!(fake.seen.lock().unwrap().starts, 1);
+    let (c, _) = call(&["claude"], None, None);
+    hook(&p, c);
+    assert_eq!(fake.seen.lock().unwrap().starts, 1, "started once");
+}
+
+#[test]
+fn hooks_split_the_name_verify_the_pane_and_fail_open() {
+    let fake = Fake {
+        answer: Some(b"{\"decision\":1}".to_vec()),
+        ..Fake::default()
+    };
+    let p = plugins(&fake);
+    // Below pane 3's shell: verified.
+    let (c, _) = call(&["claude", "PreToolUse", "x"], Some(3), Some(300));
+    assert_eq!(hook(&p, c), Some(Some(b"{\"decision\":1}".to_vec())));
+    // The reader's flag is not trusted: not below the shell, another pane,
+    // no pid, no pane.
+    for (pane, pid) in [
+        (Some(3), Some(400)),
+        (Some(4), Some(300)),
+        (Some(3), None),
+        (None, Some(300)),
+    ] {
+        let (c, _) = call(&["claude"], pane, pid);
+        hook(&p, c);
+    }
+    let seen = fake.seen.lock().unwrap();
+    assert_eq!(seen.hooks[0].hook, "claude");
+    assert_eq!(
+        seen.hooks[0].args,
+        vec!["PreToolUse".to_owned(), "x".to_owned()]
+    );
+    assert!(seen.hooks[0].verified);
+    assert_eq!(seen.hooks[0].pane, Some(hermitty_core::layout::PaneId(3)));
+    assert!(seen.hooks[1..].iter().all(|h| !h.verified));
+}
+
+#[test]
+fn hook_limits_drop_the_reply() {
+    let fake = Fake {
+        answer: Some(vec![1]),
+        ..Fake::default()
+    };
+    let p = plugins(&fake);
+    let refused = [
+        call(&[], None, None).0,
+        {
+            let (mut c, _) = call(&["claude"], None, None);
+            c.payload = vec![0; (1 << 20) + 1];
+            c
+        },
+        {
+            let (mut c, _) = call(&["claude"], None, None);
+            c.args = vec!["a".into(); 17];
+            c
+        },
+        {
+            let (mut c, _) = call(&["claude"], None, None);
+            c.args.push("x".repeat(4097));
+            c
+        },
+        {
+            let (mut c, _) = call(&["claude"], None, None);
+            c.plugin = String::new();
+            c
+        },
+    ];
+    for c in refused {
+        assert_eq!(hook(&p, c), None, "no answer: no decision");
+    }
+    assert!(fake.seen.lock().unwrap().hooks.is_empty());
+    // A reply over 1 MiB becomes no decision.
+    let big = Fake {
+        answer: Some(vec![0; (1 << 20) + 1]),
+        ..Fake::default()
+    };
+    let p = plugins(&big);
+    let (c, _) = call(&["claude"], None, None);
+    assert_eq!(hook(&p, c), Some(None));
+}
+
+#[test]
+fn hooks_are_rate_limited_per_daemon() {
+    let fake = Fake {
+        answer: Some(vec![1]),
+        ..Fake::default()
+    };
+    let p = plugins(&fake);
+    let mut answered = 0;
+    for _ in 0..150 {
+        let (c, _) = call(&["claude"], None, None);
+        if hook(&p, c).is_some() {
+            answered += 1;
+        }
+    }
+    assert!((100..=102).contains(&answered), "{answered}");
+}
+
+fn open(conn: u64, chan: u32, role: Role) -> ChannelMsg {
+    ChannelMsg::Open {
+        conn: ConnId(conn),
+        client: ClientId(conn),
+        role,
+        chan,
+        plugin: "dev.example.agents".into(),
+        name: "agents".into(),
+    }
+}
+
+#[test]
+fn channels_route_by_connection_with_roles() {
+    let fake = Fake::default();
+    let p = plugins(&fake);
+    let clients = Clients::default();
+    // Two clients both use their channel id 1.
+    p.channel(open(1, 1, Role::ReadWrite));
+    p.channel(open(2, 1, Role::ReadOnly));
+    let (id1, id2) = {
+        let s = fake.seen.lock().unwrap();
+        assert_eq!(s.opens.len(), 2);
+        assert!(!s.opens[0].read_only);
+        assert!(s.opens[1].read_only);
+        assert_ne!(s.opens[0].chan, s.opens[1].chan);
+        (s.opens[0].chan, s.opens[1].chan)
+    };
+    p.channel(ChannelMsg::Data {
+        conn: ConnId(1),
+        chan: 1,
+        bytes: b"rw".to_vec(),
+    });
+    // Read-only: dropped and counted.
+    p.channel(ChannelMsg::Data {
+        conn: ConnId(2),
+        chan: 1,
+        bytes: b"ro".to_vec(),
+    });
+    // A connection cannot write to a channel id it never opened.
+    p.channel(ChannelMsg::Data {
+        conn: ConnId(3),
+        chan: 1,
+        bytes: b"x".to_vec(),
+    });
+    assert_eq!(fake.seen.lock().unwrap().data, vec![(id1, b"rw".to_vec())]);
+    assert_eq!(p.dropped_channel_messages(), 1);
+    // The plugin's messages reach the right connection with its own id.
+    fake.remote.lock().unwrap().extend([
+        RemoteRequest::ChannelOpened { chan: id2 },
+        RemoteRequest::ChannelData {
+            chan: id2,
+            bytes: b"view".to_vec(),
+        },
+        RemoteRequest::ChannelClosed {
+            chan: id1,
+            reason: ChannelEnd::PluginGone,
+        },
+    ]);
+    p.serve(&clients);
+    let sent = clients.sent.lock().unwrap();
+    assert_eq!(
+        *sent,
+        vec![
+            (
+                ConnId(2),
+                Message::Plugin(ProtoPluginMsg::ChannelOpened { chan: 1 })
+            ),
+            (
+                ConnId(2),
+                Message::Plugin(ProtoPluginMsg::ChannelData {
+                    chan: 1,
+                    bytes: b"view".to_vec()
+                })
+            ),
+            (
+                ConnId(1),
+                Message::Plugin(ProtoPluginMsg::ChannelClose {
+                    chan: 1,
+                    reason: hermitty_session_proto::msg::ChannelCloseReason::PluginGone
+                })
+            ),
+        ]
+    );
+    drop(sent);
+    // The connection going away closes its channels in the host.
+    p.conn_closed(ConnId(2));
+    assert_eq!(fake.seen.lock().unwrap().closes, vec![id2]);
+}
+
+#[test]
+fn channel_refusals_and_the_per_client_limit() {
+    let fake = Fake {
+        refuse: true,
+        ..Fake::default()
+    };
+    let p = plugins(&fake);
+    let clients = Clients::default();
+    p.channel(open(1, 5, Role::ReadWrite));
+    p.serve(&clients);
+    assert!(matches!(
+        clients.sent.lock().unwrap().as_slice(),
+        [(
+            ConnId(1),
+            Message::Plugin(ProtoPluginMsg::ChannelRefused { chan: 5, .. })
+        )]
+    ));
+    let ok = Fake::default();
+    let p = plugins(&ok);
+    for chan in 0..16 {
+        p.channel(open(1, chan, Role::ReadWrite));
+    }
+    p.channel(open(1, 16, Role::ReadWrite));
+    p.channel(open(1, 3, Role::ReadWrite));
+    let clients = Clients::default();
+    p.serve(&clients);
+    assert_eq!(ok.seen.lock().unwrap().opens.len(), 16);
+    assert_eq!(clients.sent.lock().unwrap().len(), 2, "limit and id in use");
+}
+
+fn confirm(prompt: u64) -> PluginRequest {
+    PluginRequest::Confirm {
+        plugin: "dev.example.agents".into(),
+        prompt,
+        window: None,
+        request: ConfirmRequest {
+            title: "Allow?".into(),
+            detail: "d".into(),
+            accept: "Allow".into(),
+            destructive: false,
+        },
+    }
+}
+
+#[test]
+fn prompts_go_to_a_read_write_client_or_are_denied() {
+    let fake = Fake::default();
+    let p = plugins(&fake);
+    let (c, _) = call(&["claude"], None, None);
+    hook(&p, c);
+    // No read-write client: denied at once and counted.
+    fake.requests.lock().unwrap().push(confirm(1));
+    p.serve(&Clients::default());
+    assert_eq!(p.denied_prompts(), 1);
+    assert_eq!(
+        fake.seen.lock().unwrap().ui,
+        vec![(
+            "dev.example.agents".to_owned(),
+            UiEvent::Confirmed(1, false)
+        )]
+    );
+    // With one: asked; only that client's read-write answer counts.
+    let clients = Clients {
+        target: Some(ConnId(4)),
+        ..Clients::default()
+    };
+    fake.requests
+        .lock()
+        .unwrap()
+        .extend([confirm(2), confirm(3), confirm(5)]);
+    p.serve(&clients);
+    assert!(matches!(
+        clients.sent.lock().unwrap().first(),
+        Some((ConnId(4), Message::Control(ControlMsg::ConfirmRequest(c)))) if c.id == 2 && !c.always
+    ));
+    p.confirm_answer(ConnId(7), Role::ReadWrite, 2, ConfirmChoice::Accept);
+    assert_eq!(
+        fake.seen.lock().unwrap().ui.len(),
+        1,
+        "another client's answer is ignored"
+    );
+    p.confirm_answer(ConnId(4), Role::ReadWrite, 2, ConfirmChoice::Accept);
+    p.confirm_answer(ConnId(4), Role::ReadOnly, 3, ConfirmChoice::Accept);
+    p.conn_closed(ConnId(4));
+    let ui = fake.seen.lock().unwrap().ui.clone();
+    assert_eq!(
+        ui[1..],
+        [
+            ("dev.example.agents".to_owned(), UiEvent::Confirmed(2, true)),
+            (
+                "dev.example.agents".to_owned(),
+                UiEvent::Confirmed(3, false)
+            ),
+            (
+                "dev.example.agents".to_owned(),
+                UiEvent::Confirmed(5, false)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn ui_requests_are_cancelled_and_notices_become_deliveries() {
+    let fake = Fake::default();
+    let p = plugins(&fake);
+    let (c, _) = call(&["claude"], None, None);
+    hook(&p, c);
+    fake.requests.lock().unwrap().extend([
+        PluginRequest::TextPrompt {
+            plugin: "dev.example.agents".into(),
+            prompt: 8,
+            window: None,
+            label: "l".into(),
+            initial: String::new(),
+            secret: true,
+        },
+        PluginRequest::Notify {
+            plugin: "dev.example.agents".into(),
+            title: "Done".into(),
+            body: "b".into(),
+            urgency: 1,
+        },
+    ]);
+    let clients = Clients::default();
+    p.serve(&clients);
+    assert_eq!(
+        fake.seen.lock().unwrap().ui,
+        vec![("dev.example.agents".to_owned(), UiEvent::Cancelled(8))]
+    );
+    assert_eq!(
+        *clients.notified.lock().unwrap(),
+        vec!["dev.example.agents: Done"]
+    );
+}
+
+#[test]
+fn emitted_events_are_plugin_events_with_untrusted_data() {
+    let fake = Fake::default();
+    let p = plugins(&fake);
+    let (c, _) = call(&["claude"], None, None);
+    hook(&p, c);
+    fake.remote.lock().unwrap().extend([
+        RemoteRequest::Emit {
+            plugin: "dev.example.agents".into(),
+            id: "01J00000000000000000000000".into(),
+            event_type: "plugin:dev.example.agents/waiting".into(),
+            data_json: "{\"agent\":\"claude\"}".into(),
+            time_ms: 5,
+        },
+        // Another plugin's namespace: dropped.
+        RemoteRequest::Emit {
+            plugin: "dev.example.agents".into(),
+            id: "01J00000000000000000000001".into(),
+            event_type: "plugin:dev.example.other/waiting".into(),
+            data_json: "{}".into(),
+            time_ms: 5,
+        },
+    ]);
+    let clients = Clients::default();
+    p.serve(&clients);
+    let raised = clients.raised.lock().unwrap();
+    assert_eq!(raised.len(), 1);
+    let e = &raised[0];
+    assert_eq!(e.kind.as_type(), "plugin:dev.example.agents/waiting");
+    assert_eq!(e.origin.to_string(), "plugin:dev.example.agents");
+    assert_eq!(e.id, "01J00000000000000000000000");
+    assert!(
+        e.untrusted.iter().any(|u| u.starts_with("data")),
+        "{:?}",
+        e.untrusted
+    );
+    assert!(plugin_event(&e.host, "a", "x", "plugin:a/x", "[1]", 0).is_none());
+}
+
+#[test]
+fn bus_events_start_the_host_and_session_creation_activates() {
+    let fake = Fake::default();
+    let p = plugins(&fake);
+    let mut e = hermitty_notify::Event::new(
+        hermitty_notify::EventKind::SessionCreated,
+        hermitty_notify::Origin::Daemon,
+        hermitty_notify::HostRef::default(),
+        1,
+    );
+    e.session = Some(hermitty_notify::SessionRef {
+        id: 42,
+        name: "main".into(),
+    });
+    p.bus_events(&[e]);
+    let s = fake.seen.lock().unwrap();
+    assert_eq!(s.sessions, vec![42]);
+    assert_eq!(s.bus.len(), 1);
+    assert_eq!(s.bus[0].event_type, "session.created");
+    assert_eq!(s.bus[0].origin, "daemon");
+    let _: HashMap<(), ()> = HashMap::new();
+}
+
+#[test]
+fn the_fuzz_body_survives_its_seeds() {
+    for seed in [
+        &b""[..],
+        b"\x05abc)d",
+        b"\x00dev.example.x\0claude\0\0{\"a\":1}",
+        &[0xff; 300],
+    ] {
+        fuzz_hook_payload(seed);
+    }
+}
+
+/// The connection's backstop never cuts a hook the manifest may declare
+/// (timeouts up to 600 s; a permission hook holds for minutes): the plugin
+/// host answers at the declared timeout, the connection waits longer.
+#[test]
+fn the_hook_backstop_outlasts_every_declarable_timeout() {
+    assert_eq!(
+        crate::conn::MAX_HOOK_TIMEOUT_S,
+        u64::from(hermitty_plugin_api::manifest::MAX_HOOK_TIMEOUT_S)
+    );
+    assert!(
+        crate::conn::HOOK_REPLY_DEADLINE
+            > std::time::Duration::from_secs(u64::from(
+                hermitty_plugin_api::manifest::MAX_HOOK_TIMEOUT_S
+            ))
+    );
+}

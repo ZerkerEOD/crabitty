@@ -475,7 +475,7 @@ impl TerminalWindow {
         let layout = self.layout();
         let scale = f64::from(self.renderer.geometry().surface.scale.0);
         if let Some(path) = layout.divider_at(m.x, m.y, DIVIDER_GRAB * scale) {
-            let axis = self.tabs[self.active].tree.axis_at(path);
+            let axis = self.model.active_tab().tree().axis_at(path);
             match m.kind {
                 MouseInputKind::Press(MouseButton::Left) => {
                     self.mouse.divider = Some((self.active_tab(), path.clone()));
@@ -523,22 +523,24 @@ impl TerminalWindow {
         x: f64,
         y: f64,
     ) {
-        let bounds = self.content_bounds();
-        let params = self.layout_params();
-        let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) else {
+        let Some(t) = self.model.tab(tab) else {
             return;
         };
-        let pos = match t.tree.axis_at(path) {
+        let axis = t.tree().axis_at(path);
+        let pos = match axis {
             Some(Axis::Horizontal) => x,
             Some(Axis::Vertical) => y,
             None => return,
         };
-        let before = t.tree.clone();
-        let axis = t.tree.axis_at(path);
-        let _ = t
-            .tree
-            .drag_divider(path, pos.max(0.0) as u32, bounds, &params);
-        if t.tree != before {
+        // In the window's pixels (`model`).
+        let before = t.tree().clone();
+        let drag = hermitty_session_proto::intent::Intent::DragDivider {
+            tab: super::model::wt(tab),
+            path: path.0.clone(),
+            pos: pos.clamp(0.0, f64::from(u16::MAX)) as u16,
+        };
+        let _ = self.apply_intent_in(&drag, Instant::now());
+        if self.model.tab(tab).is_some_and(|t| t.tree() != &before) {
             host.request_redraw();
         }
         self.set_pointer(host, Self::divider_pointer(axis));
@@ -551,12 +553,15 @@ impl TerminalWindow {
                 MouseInputKind::Motion => {
                     if let Some(over) = self.strip_layout().tab_at_x(m.x)
                         && over != dragged
-                        && let Some(to) = self.tabs.iter().position(|t| t.id == over)
-                        && let Some(from) = self.tabs.iter().position(|t| t.id == dragged)
+                        && let Some(to) = self.model.index_of(over)
+                        && self.model.index_of(dragged).is_some()
                     {
-                        let t = self.tabs.remove(from);
-                        self.tabs.insert(to, t);
-                        self.active = to;
+                        // The dragged tab is the selected one (a press
+                        // selects it); the selection follows it.
+                        let index = u16::try_from(to).unwrap_or(u16::MAX);
+                        let tab = super::model::wt(dragged);
+                        let mv = hermitty_session_proto::intent::Intent::MoveTab { tab, index };
+                        let _ = self.apply_intent(&mv, Instant::now());
                         host.request_redraw();
                     }
                 }
@@ -653,7 +658,7 @@ impl TerminalWindow {
         let mut out = menu("Move Tab to New Window", "move_tab_to_new_window");
         for item in [&mut others, &mut out] {
             if let MenuItem::Action { enabled, .. } = item {
-                *enabled = self.tabs.len() > 1;
+                *enabled = self.model.len() > 1;
             }
         }
         let mut items = vec![
@@ -1091,6 +1096,7 @@ impl TerminalWindow {
             Some((id, ReadPurpose::Osc52(req))) => {
                 self.answer_read(id, req, text.as_deref().map(str::as_bytes))
             }
+            Some((_, ReadPurpose::Session(req))) => self.answer_session_read(req, text),
             None => {}
         }
     }

@@ -1,0 +1,5 @@
+# request payload: channels-guest.on-channel(opened({chan: 5, client: 3, role: read-only, name: "agents"}))
+# 37 bytes
+19 63 68 61 6e 6e 65 6c 73 2d 67 75 65 73 74 2e
+6f 6e 2d 63 68 61 6e 6e 65 6c 00 05 03 01 06 61
+67 65 6e 74 73

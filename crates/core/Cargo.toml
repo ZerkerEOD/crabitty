@@ -22,6 +22,10 @@ hermitty-theme = { version = "0.0.0", path = "../theme" }
 # core, so there is no cycle; it adds no crate outside the workspace graph.
 hermitty-ipc = { version = "0.0.0", path = "../ipc" }
 hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
+# Remote sessions (remote-sessions spec 3.1, 26.2): intents, the layout
+# document and ids. Without `codec`: no I/O, no threads, no `ruzstd`, so
+# the Linux launcher's graph gains only this crate (`just session-guards`).
+hermitty-session-proto = { version = "0.0.0", path = "../session-proto", default-features = false }
 # Inline-image decoding off the pane threads (inline-images spec 2; ADR 0129).
 hermitty-image = { version = "0.0.0", path = "../image" }
 postcard.workspace = true

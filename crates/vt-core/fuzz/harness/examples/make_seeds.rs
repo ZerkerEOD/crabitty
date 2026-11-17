@@ -262,6 +262,58 @@ fn main() {
         write(&seeds.join("graphics"), &format!("random-{i}"), &v);
     }
 
+    // history_prepend: header, a stream with history, how much the
+    // snapshot keeps, then operations (honest pages, hostile pages, bytes,
+    // resizes; see harness/src/history_prepend.rs).
+    let mut lines = Vec::new();
+    for i in 0..120 {
+        lines.extend_from_slice(
+            format!(
+                "\x1b[3{}m\x1b]8;;https://e.test/{i}\x1b\\line {i} \u{4e00}\x1b]8;;\x1b\\\r\n",
+                i % 8
+            )
+            .as_bytes(),
+        );
+    }
+    let ops: [&[u8]; 4] = [
+        &[0, 7, 0, 63, 1, 2, 0, 40],
+        &[0, 3, 2, 9, 1, 1, 3, 0, 4, 5, 2, 1, 2, 0, 0, 0],
+        &[
+            0, 9, 4, 6, b'x', b'\r', b'\n', b'y', b'z', b'w', 0, 5, 5, 20, 6, 0, 30,
+        ],
+        &[1, 4, 3, 2, 8, 3, 1, 1, 0, 0, 0, 1, 1],
+    ];
+    for (i, o) in ops.iter().enumerate() {
+        let mut v = vec![29u8, 5, 0, 1];
+        v.extend_from_slice(&u16::try_from(lines.len()).unwrap_or(u16::MAX).to_le_bytes());
+        v.extend_from_slice(&lines);
+        v.push(10 * i as u8);
+        v.extend_from_slice(o);
+        write(
+            &seeds.join("history_prepend"),
+            &format!("structured-{i}"),
+            &v,
+        );
+    }
+    for i in 0..4 {
+        let mut v = vec![(i * 53) as u8, 7, 0, 2, 0, 2];
+        v.extend(rng.bytes(512));
+        v.extend(rng.bytes(300 + 100 * i));
+        write(&seeds.join("history_prepend"), &format!("random-{i}"), &v);
+    }
+
+    // restore_display: a minimal plausible state, then pseudo-random
+    // states (the restore target's decoder; then a revision byte and
+    // deferred data).
+    write(&seeds.join("restore_display"), "zeros", &[0u8; 256]);
+    for i in 0..6 {
+        write(
+            &seeds.join("restore_display"),
+            &format!("random-{i}"),
+            &rng.bytes(400 + 120 * i),
+        );
+    }
+
     for (name, _) in hermitty_vt_core_fuzz_harness::TARGETS {
         let d = fuzz.join("regressions").join(name);
         fs::create_dir_all(&d).expect("create regressions directory");

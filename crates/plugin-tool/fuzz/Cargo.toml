@@ -1,0 +1,45 @@
+# cargo-fuzz project for hermitty-plugin-tool's `net-fetch` plain-HTTP
+# response parser (docs/specs/remote-sessions.md 15.4).
+#
+# Kept out of the repository workspace like crates/vt-core/fuzz: it declares
+# its own workspace below, so the root `cargo` commands, `cargo deny` and
+# `just ci` never see libFuzzer. The tool is a binary, so the target includes
+# `src/net_fetch/plain_http.rs` (standard library only) by path; its body
+# `plain_http::fuzz_check` is also replayed over seeds/ and regressions/ by
+# the stable test `crates/plugin-tool/tests/plain_http_fuzz_replay.rs`
+# (`just fuzz-regressions`).
+#
+#   cd crates/plugin-tool && RUSTC_BOOTSTRAP=1 cargo fuzz run --sanitizer none \
+#       plain_response fuzz/corpus/plain_response fuzz/seeds/plain_response \
+#       -- -max_total_time=600
+#
+# A crashing input is minimised (`cargo fuzz tmin`) and committed under
+# `regressions/plain_response/`.
+
+[package]
+name = "hermitty-plugin-tool-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer
+# runtime), as in crates/vt-core/fuzz.
+libfuzzer-sys = "0.4.13"
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "plain_response"
+path = "fuzz_targets/plain_response.rs"
+test = false
+doc = false
+bench = false

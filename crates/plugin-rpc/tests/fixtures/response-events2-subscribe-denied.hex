@@ -1,0 +1,3 @@
+# response payload: returned err(error.denied("events.read"))
+# 15 bytes
+00 01 00 0b 65 76 65 6e 74 73 2e 72 65 61 64

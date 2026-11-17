@@ -1,0 +1,43 @@
+[package]
+name = "hermitty-plugin-agents"
+description = "Bundled agents plugin, daemon side (docs/specs/remote-sessions.md section 17): a service-tier plugin that discovers coding-agent sessions in the session daemon's panes, tails their transcripts, takes their hook calls, brokers permission requests to watching clients and serves the `agents` channel. The parsers, the broker and the hook installation are a library so they are tested on their own; the executable speaks the service RPC."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "agents"
+path = "src/main.rs"
+
+# Every dependency below was already in the workspace's lock file and in the
+# product graph (ADR 0108: no new crate, no new licence).
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../../crates/brand" }
+# The API version this plugin was built for (the `Ready` message).
+hermitty-plugin-api = { version = "0.0.0", path = "../../crates/plugin-api" }
+hermitty-plugin-rpc = { version = "0.0.0", path = "../../crates/plugin-rpc" }
+# The channel schema (JSON). MIT OR Apache-2.0; already in the graph.
+serde = { workspace = true }
+# Transcripts, hook payloads and the channel are JSON. MIT OR Apache-2.0.
+serde_json = "1.0.154"
+# Checking a rewritten `config.toml` still parses. MIT OR Apache-2.0.
+toml.workspace = true
+# The "file changed underneath" check of the hook installation
+# (`fs.replace-if`). MIT OR Apache-2.0; already in the graph.
+sha2 = "0.11.1"
+
+[dev-dependencies]
+# The exit test runs this plugin in the real headless plugin host through
+# the real supervisor, sandbox launcher and broker (as the audit log's
+# end-to-end tests do). Test-only: the plugin binary links none of them.
+hermitty-plugin-host = { version = "0.0.0", path = "../../crates/plugin-host" }
+hermitty-plugin-testkit = { version = "0.0.0", path = "../../crates/plugin-testkit" }
+hermitty-core = { version = "0.0.0", path = "../../crates/core" }
+hermitty-config = { version = "0.0.0", path = "../../crates/config" }
+hermitty-plugin-package = { version = "0.0.0", path = "../../crates/plugin-package" }
+
+[lints]
+workspace = true

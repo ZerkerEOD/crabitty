@@ -29,6 +29,7 @@ use crate::include::{self, Graph, Problem};
 use crate::keys::{self, AskpassSeam, KeySpec, KeyType, Version};
 use crate::meta::{self, HostMeta, Meta};
 use crate::platform::Environment;
+use crate::sessions::{self, Target};
 use crate::ui::{
     self, Button, Field, FieldKind, FormEvent, ListRow, OpenRequest, PickItem, Placement, Prompt,
     Tone, UiEvent, limits,
@@ -104,8 +105,15 @@ impl Default for Paths {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Intent {
     ConnectPick(Placement, Option<u64>),
+    /// "Attach sessions" without a host: which host.
+    AttachHostPick(Option<u64>),
+    /// "Attach sessions" on a host: which session (alias, window).
+    AttachPick(String, Option<u64>),
     Delete(String),
-    Forget { host: String, file: String },
+    Forget {
+        host: String,
+        file: String,
+    },
     Filter,
     Effective(String),
 }
@@ -507,6 +515,8 @@ impl<S: Store> App<S> {
         match (id, argument) {
             ("connect", Some(arg)) => self.connect(h, arg, Placement::NewTab, window),
             ("connect", None) => self.pick_and_connect(h, Placement::NewTab, window),
+            ("attach", Some(arg)) => self.attach_sessions(h, arg, window),
+            ("attach", None) => self.pick_and_attach(h, window),
             ("hosts", _) => self.show_hosts(h),
             ("add-host", _) => self.show_form(h, None, None),
             ("new-key", _) => self.show_key_form(h, None),
@@ -593,6 +603,181 @@ impl<S: Store> App<S> {
         self.prompts
             .insert(id, Intent::ConnectPick(placement, window));
         Ok(())
+    }
+
+    // ---- sessions on a host (remote-sessions spec 10.1) ----------------
+
+    /// "Attach sessions" without a host: asks which (hosts of this
+    /// machine's own ssh only).
+    fn pick_and_attach(&mut self, h: &mut dyn HostApi, window: Option<u64>) -> Result<(), String> {
+        let items: Vec<PickItem> = self
+            .aliases()
+            .into_iter()
+            .filter(|(si, _)| *si == 0)
+            .take(limits::PICK)
+            .map(|(_, e)| PickItem {
+                id: e.alias.clone(),
+                title: ui::clip(&e.alias, 128),
+                detail: Some(ui::clip(&e.target(), 128)),
+                keywords: String::new(),
+            })
+            .collect();
+        if items.is_empty() {
+            return self.show_hosts(h);
+        }
+        let id = ui::open_prompt(h, window, Prompt::Pick(items)).map_err(|e| e.to_string())?;
+        self.prompts.insert(id, Intent::AttachHostPick(window));
+        Ok(())
+    }
+
+    /// "Attach sessions" on a host: lists its sessions through `ssh` in
+    /// batch mode and asks which to open (or a new one); see
+    /// [`crate::sessions`]. A host that cannot be listed (no daemon yet, a
+    /// password needed, unreachable) still offers its most recent session
+    /// and a new one, with the reason.
+    pub fn attach_sessions(
+        &mut self,
+        h: &mut dyn HostApi,
+        row: &str,
+        window: Option<u64>,
+    ) -> Result<(), String> {
+        let (si, alias) = self.parse_row_id(row).ok_or("unknown host")?;
+        if si != 0 {
+            return Err("sessions are attached on hosts of this machine's own ssh".into());
+        }
+        let alias = alias.to_owned();
+        crate::alias::validate(&alias).map_err(|e| e.0.to_owned())?;
+        if !self
+            .grants
+            .pane_open
+            .iter()
+            .any(|p| p == hermitty_brand::BINARY_NAME)
+        {
+            return Err(format!(
+                "opening session windows is not granted (pane.open:{})",
+                hermitty_brand::BINARY_NAME
+            ));
+        }
+        let (sessions, note) = self.list_sessions(h, &alias);
+        let mut items: Vec<PickItem> = sessions
+            .iter()
+            .take(sessions::MAX_SESSIONS)
+            .map(|s| PickItem {
+                id: Target::Session(s.name.clone()).id(),
+                title: ui::clip(&s.name, 128),
+                detail: Some(ui::clip(&s.detail(), 128)),
+                keywords: String::new(),
+            })
+            .collect();
+        let why = note.as_deref().map(|n| ui::clip(n, 128));
+        if note.is_some() {
+            items.push(PickItem {
+                id: Target::MostRecent.id(),
+                title: format!("Most recent session on {}", ui::clip(&alias, 96)),
+                detail: why.clone(),
+                keywords: String::new(),
+            });
+        }
+        items.push(PickItem {
+            id: Target::New.id(),
+            title: format!("New session on {}", ui::clip(&alias, 96)),
+            detail: why,
+            keywords: String::new(),
+        });
+        if let Some(n) = &note {
+            self.say(format!("{alias}: sessions not listed: {n}"));
+        }
+        let id = ui::open_prompt(h, window, Prompt::Pick(items)).map_err(|e| e.to_string())?;
+        self.prompts.insert(id, Intent::AttachPick(alias, window));
+        Ok(())
+    }
+
+    /// The host's sessions, or why there are none to show.
+    fn list_sessions(
+        &mut self,
+        h: &mut dyn HostApi,
+        alias: &str,
+    ) -> (Vec<sessions::RemoteSession>, Option<String>) {
+        if !self.grants.may_spawn("ssh") {
+            return (Vec::new(), Some("running ssh is not granted".into()));
+        }
+        let args = match sessions::list_args(self.paths.ssh_config.as_deref(), alias) {
+            Ok(a) => a,
+            Err(e) => return (Vec::new(), Some(e.0.to_owned())),
+        };
+        let out = match h.run(&Command {
+            program: "ssh".into(),
+            args,
+            timeout_ms: 30_000,
+            ..Command::default()
+        }) {
+            Ok(o) => o,
+            Err(e) => return (Vec::new(), Some(e.to_string())),
+        };
+        match out.code {
+            Some(0) => match sessions::parse_list(&out.stdout) {
+                Ok(list) if list.is_empty() => (list, Some("no sessions yet".into())),
+                Ok(list) => (list, None),
+                Err(e) => (Vec::new(), Some(e)),
+            },
+            Some(sessions::NOT_RUNNING) => {
+                (Vec::new(), Some("no session daemon runs there".into()))
+            }
+            Some(sessions::NOT_FOUND) => (
+                Vec::new(),
+                Some(format!(
+                    "{} is not installed there (or not on its PATH)",
+                    hermitty_brand::BINARY_NAME
+                )),
+            ),
+            _ => {
+                let d = if out.timed_out {
+                    classify::classify(b"Connection timed out")
+                } else {
+                    classify::classify(&out.stderr)
+                };
+                (Vec::new(), Some(d.notice(alias).0))
+            }
+        }
+    }
+
+    /// Opens the chosen session of `alias` in a session window: a tab
+    /// running the launcher's `attach --window` (or `new --window`), which
+    /// hands the window to the running application and exits.
+    fn open_session(
+        &mut self,
+        h: &mut dyn HostApi,
+        alias: &str,
+        item: &str,
+        window: Option<u64>,
+    ) -> Result<(), String> {
+        let target = Target::from_id(item).ok_or("unknown choice")?;
+        let argv = sessions::open_argv(alias, &target).map_err(|e| e.0.to_owned())?;
+        match ui::open_pane(
+            h,
+            OpenRequest {
+                profile: None,
+                argv: Some(argv),
+                cwd: None,
+                placement: Placement::NewTab,
+                window,
+            },
+        ) {
+            Ok(_) => {
+                self.meta
+                    .hosts
+                    .entry(alias.to_owned())
+                    .or_default()
+                    .last_connected = Some(now_secs());
+                self.save_meta();
+                Ok(())
+            }
+            Err(e) => {
+                let m = format!("could not open a session window for {alias}: {e}");
+                self.say(m.clone());
+                Err(m)
+            }
+        }
     }
 
     // ---- the host list -------------------------------------------------
@@ -729,6 +914,7 @@ impl<S: Store> App<S> {
             Button::new("delete", "Delete", Tone::Error),
             Button::new("check", "Check", Tone::Normal),
             Button::new("effective", "Effective settings", Tone::Normal),
+            Button::new("attach", "Attach sessions", Tone::Normal),
         ];
         let buttons = vec![
             Button::new("add", "Add host", Tone::Accent),
@@ -1900,6 +2086,7 @@ impl<S: Store> App<S> {
                     "delete" if native => self.ask_delete(h, &alias),
                     "check" if native => self.check(h, &alias),
                     "effective" if native => self.effective_or_ask(h, &alias),
+                    "attach" if native => self.attach_sessions(h, &alias, None),
                     _ => Err("not available for this host".into()),
                 }
             }
@@ -2051,6 +2238,8 @@ impl<S: Store> App<S> {
             }
             UiEvent::Picked(id, row) => match self.prompts.remove(&id) {
                 Some(Intent::ConnectPick(p, w)) => self.connect(h, &row, p, w),
+                Some(Intent::AttachHostPick(w)) => self.attach_sessions(h, &row, w),
+                Some(Intent::AttachPick(alias, w)) => self.open_session(h, &alias, &row, w),
                 _ => Ok(()),
             },
             UiEvent::Text(id, text) => match self.prompts.remove(&id) {

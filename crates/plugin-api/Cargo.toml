@@ -22,8 +22,10 @@ toml.workspace = true
 sha2 = "0.11.1"
 # The API stability check (tests/wit_stability.rs, spec 6.10): parses the
 # live and frozen WIT packages. Apache-2.0 WITH LLVM-exception OR Apache-2.0
-# OR MIT; already in the graph through the SDK's wit-bindgen.
-wit-parser = { version = "0.262.0", default-features = false, features = ["std"] }
+# OR MIT; already in the graph through the SDK's wit-bindgen. `decoding`
+# (wasmparser, also already in the graph) reads the WIT of built components
+# for tests/component_compat.rs.
+wit-parser = { version = "0.262.0", default-features = false, features = ["std", "decoding"] }
 
 [lints]
 workspace = true

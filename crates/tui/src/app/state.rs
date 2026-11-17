@@ -1,0 +1,2050 @@
+//! The client's state machine (spec 9.3 to 9.6): it applies the link's
+//! updates, turns decoded outer input into pane input, intents and client
+//! actions, and composes frames. It never touches the process's terminal:
+//! the event loop ([`super::run`]) feeds it bytes and writes what it
+//! returns, and the tests drive it with a scripted link and an outer
+//! vt-core engine.
+
+use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
+
+use hermitty_config::remote::StatusPosition;
+use hermitty_core::keybind::Chord;
+use hermitty_core::layout::{Axis, PaneId, SplitPath, TabId};
+use hermitty_core::session::{
+    ConnectionState, IntentId, Presence, Role, SessionInfoView, ViewMode,
+};
+use hermitty_core::session_layout::{CELL_PARAMS, ClientView, client_view, task_elapsed};
+use hermitty_vt_core::Terminal;
+use hermitty_vt_core::input::{
+    Key, KeyEvent, KeyEventKind, Modifiers, MouseButton, MouseEvent, MouseEventKind, MouseTracking,
+    NamedKey,
+};
+
+use super::Exit;
+use super::actions::{self, Action, ScrollTo};
+use super::copy::{CopyMode, CopyOutcome};
+use super::link::{
+    Answer, AppPane, Choice, ClientLink, Cmd, Outcome, RestoreHow, Update, ViewFacts, ViewJob,
+    ViewLayout, lock,
+};
+use super::prompt::{AskKind, AskTicket, EditOutcome, LineEdit};
+use super::status::{self, StatusInput, TabLabel};
+use super::tray;
+use crate::compose::{Compositor, Theme};
+use crate::encode::{self, OuterColor};
+use crate::input::{OuterInput, PrefixBindings, PrefixMachine, PrefixOutcome};
+use crate::{CellRect, CursorSpot, OuterCaps, PaneView, StatusLine, TrayBand, TuiScene};
+
+/// How long a status-line message stays.
+pub const MESSAGE_TIME: Duration = Duration::from_secs(3);
+
+/// Wheel steps per notch, as rows or arrow keys.
+pub const WHEEL_ROWS: i64 = 3;
+
+/// The client's settings (`[client]` and the keys it borrows).
+#[derive(Clone, Debug)]
+pub struct AppConfig {
+    /// Prefix and keys after it.
+    pub bindings: PrefixBindings,
+    /// The prefix's label for the status line (`^B`).
+    pub prefix_label: String,
+    /// `[keybinds]` chords that work without the prefix
+    /// (`client.direct_bindings`).
+    pub direct: Vec<(Chord, String)>,
+    /// The help text: keys after the prefix and their actions.
+    pub help: Vec<(String, String)>,
+    /// Status line position.
+    pub status: StatusPosition,
+    /// Copy when a mouse selection ends.
+    pub copy_on_select: bool,
+    /// Ring the outer terminal's bell for a pane's bell.
+    pub bell_forward: bool,
+    /// Show deliveries as outer-terminal notifications.
+    pub desktop_notifications: bool,
+    /// Programs may set the clipboard (`clipboard.osc52_write`).
+    pub osc52_write: bool,
+    /// Search rules.
+    pub search: hermitty_config::model::Search,
+    /// Chrome colours.
+    pub theme: Theme,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            bindings: PrefixBindings::defaults(),
+            prefix_label: "^B".into(),
+            direct: Vec::new(),
+            help: crate::input::DEFAULT_PREFIX_KEYS
+                .iter()
+                .map(|(k, a)| ((*k).to_owned(), (*a).to_owned()))
+                .collect(),
+            status: StatusPosition::Bottom,
+            copy_on_select: true,
+            bell_forward: true,
+            desktop_notifications: false,
+            osc52_write: true,
+            search: hermitty_config::model::Search::default(),
+            theme: Theme::default(),
+        }
+    }
+}
+
+/// `ctrl+b` → `^B`; other chords as written.
+#[must_use]
+pub fn prefix_label(chord: &str) -> String {
+    let c = chord.trim().to_lowercase();
+    match c.strip_prefix("ctrl+") {
+        Some(k) if k.chars().count() == 1 => format!("^{}", k.to_uppercase()),
+        _ => c,
+    }
+}
+
+impl AppConfig {
+    /// The client's settings from a loaded configuration; warnings for
+    /// entries that do not apply (a bad prefix key is skipped, never fatal).
+    #[must_use]
+    pub fn from_config(c: &hermitty_config::Config, caps: &OuterCaps) -> (Self, Vec<String>) {
+        let mut warnings = Vec::new();
+        let client = &c.client;
+        let mut bindings = PrefixBindings::defaults();
+        if let Err(e) = bindings.set_prefix(&client.prefix) {
+            warnings.push(format!("client.prefix: {e}"));
+        }
+        let effective = client.effective_prefix_keys();
+        let mut help = Vec::new();
+        for (k, a) in &client.prefix_keys {
+            if let Err(e) = bindings.bind(k, a.as_str()) {
+                warnings.push(format!("client.prefix_keys: {e}"));
+            }
+        }
+        for (k, a) in &effective {
+            help.push((k.clone(), a.as_str().to_owned()));
+        }
+        let mut direct = Vec::new();
+        if client.direct_bindings {
+            for (chord, action) in &c.keybinds {
+                if let Ok(ch) = Chord::parse(chord)
+                    && action.as_str() != "none"
+                {
+                    direct.push((ch, action.as_str().to_owned()));
+                }
+            }
+        }
+        let mut theme = Theme::default();
+        if let Some(a) = c.colors.accent {
+            theme.accent.fg = encode::rgb_at(caps.color, (a.r, a.g, a.b));
+        }
+        if let Some(l) = c.colors.letterbox {
+            theme.letterbox.fg = encode::rgb_at(caps.color, (l.r, l.g, l.b));
+        }
+        let cfg = Self {
+            bindings,
+            prefix_label: if client.prefix_disabled() {
+                String::new()
+            } else {
+                prefix_label(&client.prefix)
+            },
+            direct,
+            help,
+            status: client.status,
+            copy_on_select: client.copy_on_select,
+            bell_forward: client.bell == hermitty_config::remote::Bell::Forward,
+            desktop_notifications: client.desktop_notifications,
+            osc52_write: c.clipboard.osc52_write == hermitty_config::model::Osc52Write::Allow,
+            search: c.search.clone(),
+            theme,
+        };
+        (cfg, warnings)
+    }
+}
+
+/// What the client shows over the panes and status line, taking keys.
+enum Overlay {
+    /// A line prompt.
+    Prompt {
+        label: String,
+        edit: LineEdit,
+        purpose: PromptFor,
+    },
+    /// A yes/no question.
+    Confirm { text: String, purpose: ConfirmFor },
+    /// An askpass prompt during the alternate screen.
+    Ask { ticket: AskTicket, edit: LineEdit },
+    /// Key help in the band.
+    Help,
+    /// Picking a tray card.
+    TrayPick { action: TrayAction },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrayAction {
+    Restore(RestoreHow),
+    Dismiss,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PromptFor {
+    RenameTab(TabId),
+    RenameSession,
+    MonitorSilence(PaneId),
+    Palette,
+    Job {
+        pane: PaneId,
+        background: bool,
+    },
+    /// The session picker: the daemon's sessions' names.
+    Session(Vec<String>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ConfirmFor {
+    Intent(Cmd),
+    Plugin { id: u64, always: bool },
+}
+
+/// Where things were drawn last, for mouse hit tests.
+#[derive(Clone, Debug, Default)]
+struct Geometry {
+    status_row: Option<u16>,
+    tray_top: u16,
+    tray_cards: Vec<usize>,
+    /// The session's area on the outer screen.
+    area: CellRect,
+    view: ClientView,
+    /// Visible panes in session cells.
+    panes: Vec<(PaneId, CellRect)>,
+    /// Dividers in session cells, with their split paths.
+    dividers: Vec<(SplitPath, CellRect)>,
+    tab_hits: Vec<(u16, u16, usize)>,
+}
+
+impl Geometry {
+    /// Outer cell → session cell, if inside the shown part.
+    fn to_session(&self, col: u16, row: u16) -> Option<(u16, u16)> {
+        let a = self.area;
+        if col < a.x
+            || row < a.y
+            || col >= a.x + self.view.shown.cols
+            || row >= a.y + self.view.shown.rows
+        {
+            return None;
+        }
+        Some((
+            col - a.x + self.view.origin.0,
+            row - a.y + self.view.origin.1,
+        ))
+    }
+
+    fn pane_at(&self, x: u16, y: u16) -> Option<(PaneId, CellRect)> {
+        self.panes.iter().copied().find(|(_, r)| inside(*r, x, y))
+    }
+
+    fn divider_at(&self, x: u16, y: u16) -> Option<SplitPath> {
+        self.dividers
+            .iter()
+            .find(|(_, r)| inside(*r, x, y))
+            .map(|(p, _)| p.clone())
+    }
+}
+
+fn inside(r: CellRect, x: u16, y: u16) -> bool {
+    x >= r.x && y >= r.y && x < r.x.saturating_add(r.cols) && y < r.y.saturating_add(r.rows)
+}
+
+/// A divider being dragged.
+#[derive(Clone, Debug)]
+struct Drag {
+    tab: TabId,
+    path: SplitPath,
+    axis: Axis,
+}
+
+/// A mouse selection that entered copy mode.
+#[derive(Clone, Copy, Debug)]
+struct MouseSelect {
+    pane: PaneId,
+    moved: bool,
+}
+
+/// The in-terminal client.
+pub struct App {
+    cfg: AppConfig,
+    link: Box<dyn ClientLink>,
+    caps: OuterCaps,
+    size: (u16, u16),
+    comp: Compositor,
+    prefix: PrefixMachine,
+    layout: Option<ViewLayout>,
+    facts: HashMap<PaneId, ViewFacts>,
+    clock: (u64, Instant),
+    panes: HashMap<PaneId, Box<dyn AppPane>>,
+    jobs: HashMap<PaneId, Vec<ViewJob>>,
+    previews: HashMap<PaneId, Vec<String>>,
+    session_size: Option<(u16, u16)>,
+    info: SessionInfoView,
+    copy: Option<CopyMode>,
+    overlay: Option<Overlay>,
+    queue: VecDeque<Overlay>,
+    tray_open: bool,
+    tray_sel: usize,
+    message: Option<(String, Instant)>,
+    pending: HashMap<IntentId, Cmd>,
+    origin: (u16, u16),
+    title: String,
+    reported: Option<(u16, u16, (u16, u16))>,
+    presence: Option<Presence>,
+    exit: Option<Exit>,
+    any_motion: bool,
+    /// An independent view's own tab and focused pane (spec 5.5).
+    indep: Option<(TabId, PaneId)>,
+    focused: bool,
+    last_input: Instant,
+    geo: Geometry,
+    drag: Option<Drag>,
+    mouse_select: Option<MouseSelect>,
+    extra: Vec<u8>,
+    detached: bool,
+    redraw_requested: bool,
+    last_render: Instant,
+}
+
+/// One step of the client's output: what to write to the outer terminal.
+impl App {
+    /// A client over `link` for an outer terminal of `size` with `caps`.
+    #[must_use]
+    pub fn new(
+        cfg: AppConfig,
+        link: Box<dyn ClientLink>,
+        caps: OuterCaps,
+        size: (u16, u16),
+        now: Instant,
+    ) -> Self {
+        let mut comp = Compositor::default();
+        comp.set_theme(cfg.theme);
+        let prefix = PrefixMachine::new(cfg.bindings.clone());
+        let info = link.info();
+        Self {
+            cfg,
+            link,
+            caps,
+            size,
+            comp,
+            prefix,
+            layout: None,
+            facts: HashMap::new(),
+            clock: (0, now),
+            panes: HashMap::new(),
+            jobs: HashMap::new(),
+            previews: HashMap::new(),
+            session_size: None,
+            info,
+            copy: None,
+            overlay: None,
+            queue: VecDeque::new(),
+            tray_open: false,
+            tray_sel: 0,
+            message: None,
+            pending: HashMap::new(),
+            origin: (0, 0),
+            title: String::new(),
+            reported: None,
+            presence: None,
+            exit: None,
+            any_motion: false,
+            indep: None,
+            focused: true,
+            last_input: now,
+            geo: Geometry::default(),
+            drag: None,
+            mouse_select: None,
+            extra: Vec::new(),
+            detached: false,
+            redraw_requested: false,
+            last_render: now,
+        }
+    }
+
+    /// Why the client should stop, once it should.
+    #[must_use]
+    pub fn exit(&self) -> Option<&Exit> {
+        self.exit.as_ref()
+    }
+
+    /// The outer terminal's capabilities.
+    #[must_use]
+    pub fn caps(&self) -> &OuterCaps {
+        &self.caps
+    }
+
+    /// The user asked for a redraw (`prefix r`): the event loop re-reads
+    /// the outer size. Cleared by reading it.
+    pub fn take_redraw_request(&mut self) -> bool {
+        std::mem::take(&mut self.redraw_requested)
+    }
+
+    /// The link (tests).
+    #[must_use]
+    pub fn link(&self) -> &dyn ClientLink {
+        self.link.as_ref()
+    }
+
+    /// The prefix is armed.
+    #[must_use]
+    pub fn prefix_armed(&self) -> bool {
+        self.prefix.armed()
+    }
+
+    /// Copy mode is on.
+    #[must_use]
+    pub fn in_copy_mode(&self) -> bool {
+        self.copy.is_some()
+    }
+
+    /// The tray band is shown.
+    #[must_use]
+    pub fn tray_shown(&self) -> bool {
+        self.tray_open || matches!(self.overlay, Some(Overlay::TrayPick { .. }))
+    }
+
+    /// The outer terminal changed size.
+    pub fn resize(&mut self, cols: u16, rows: u16) {
+        if (cols, rows) != self.size {
+            self.size = (cols, rows);
+            self.comp.invalidate();
+        }
+    }
+
+    /// The outer terminal's size.
+    #[must_use]
+    pub fn size(&self) -> (u16, u16) {
+        self.size
+    }
+
+    fn say(&mut self, m: impl Into<String>, now: Instant) {
+        self.message = Some((m.into(), now));
+    }
+
+    /// Shows a message in the status line for a few seconds.
+    pub fn notice(&mut self, m: &str, now: Instant) {
+        self.say(status::clip(m, 200), now);
+    }
+
+    /// Ends the attachment if the user did not detach (the client is
+    /// stopping for another reason); the session lives on.
+    pub fn shutdown(&mut self) {
+        if !self.detached {
+            self.detached = true;
+            self.link.detach();
+        }
+    }
+
+    fn focused_pane(&self) -> Option<PaneId> {
+        self.layout.as_ref().and_then(ViewLayout::focused)
+    }
+
+    fn active_tab(&self) -> Option<TabId> {
+        self.layout
+            .as_ref()
+            .and_then(ViewLayout::active_tab)
+            .map(|t| t.id)
+    }
+
+    fn send(&mut self, c: Cmd) {
+        if self.independent_nav(&c) {
+            return;
+        }
+        let confirmable = matches!(
+            c,
+            Cmd::ClosePane {
+                confirmed: false,
+                ..
+            } | Cmd::CloseTab {
+                confirmed: false,
+                ..
+            }
+        );
+        let id = self.link.send(c.clone());
+        if confirmable {
+            self.pending.insert(id, c);
+        }
+    }
+
+    /// In an independent view (spec 5.5) navigation is this client's own:
+    /// the tab and focus change here and are reported with
+    /// `independent_focus`, never as session intents (the daemon refuses
+    /// those for an independent client). `false`: not a navigation, or a
+    /// following view.
+    fn independent_nav(&mut self, c: &Cmd) -> bool {
+        if self.info.view != ViewMode::Independent {
+            return false;
+        }
+        let session = self.session_size.unwrap_or(self.size);
+        let Some(l) = self.layout.as_mut() else {
+            return matches!(
+                c,
+                Cmd::GotoTab { .. }
+                    | Cmd::FocusPane { .. }
+                    | Cmd::CyclePane { .. }
+                    | Cmd::FocusDirection { .. }
+            );
+        };
+        match c {
+            Cmd::GotoTab { tab } => match l.tabs.iter().position(|t| t.id == *tab) {
+                Some(i) => l.active = i,
+                None => return true,
+            },
+            Cmd::FocusPane { pane } => match l.tabs.iter().position(|t| t.tree.contains(*pane)) {
+                Some(i) => {
+                    l.active = i;
+                    let _ = l.tabs[i].tree.focus(*pane);
+                }
+                None => return true,
+            },
+            Cmd::CyclePane { forward } => {
+                if let Some(t) = l.tabs.get_mut(l.active) {
+                    t.tree.focus_cycle(*forward);
+                }
+            }
+            Cmd::FocusDirection { dir } => {
+                if let Some(t) = l.tabs.get_mut(l.active) {
+                    let bounds = [0, 0, u32::from(session.0), u32::from(session.1)];
+                    let geo = t.tree.layout(bounds, &CELL_PARAMS);
+                    let _ = t.tree.focus_direction(*dir, &geo);
+                }
+            }
+            _ => return false,
+        }
+        if let Some(t) = l.active_tab() {
+            let (tab, pane) = (t.id, t.tree.focused());
+            self.indep = Some((tab, pane));
+            self.link.independent_focus(tab, pane);
+        }
+        true
+    }
+
+    /// Keeps an independent view's own tab and focus across the session's
+    /// layout updates (while they still exist).
+    fn keep_independent_focus(&mut self) {
+        if self.info.view != ViewMode::Independent {
+            self.indep = None;
+            return;
+        }
+        let (Some((tab, pane)), Some(l)) = (self.indep, self.layout.as_mut()) else {
+            return;
+        };
+        match l.tabs.iter().position(|t| t.id == tab) {
+            Some(i) => {
+                l.active = i;
+                let _ = l.tabs[i].tree.focus(pane);
+            }
+            None => self.indep = None,
+        }
+    }
+
+    /// The session's name: the layout's (current after a rename), else the
+    /// link's.
+    fn session_name(&self) -> String {
+        self.layout
+            .as_ref()
+            .map(|l| l.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| self.info.name.clone())
+    }
+
+    // ------------------------------------------------------------ updates
+
+    /// Applies everything the link reported.
+    pub fn poll_link(&mut self, now: Instant) {
+        for u in self.link.take_updates() {
+            self.apply(u, now);
+        }
+        self.info = self.link.info();
+        let mut bell = false;
+        for p in self.panes.values() {
+            bell |= p.take_bell();
+        }
+        if bell && self.cfg.bell_forward {
+            encode::bell(&mut self.extra);
+        }
+    }
+
+    fn apply(&mut self, u: Update, now: Instant) {
+        match u {
+            Update::Layout {
+                layout,
+                facts,
+                daemon_now_ms,
+                received,
+            } => {
+                self.facts = facts.into_iter().collect();
+                self.clock = (daemon_now_ms, received);
+                let n = layout.tray.len();
+                self.tray_sel = self.tray_sel.min(n.saturating_sub(1));
+                if let Some(c) = &self.copy
+                    && !layout.tabs.iter().any(|t| t.tree.contains(c.pane))
+                {
+                    self.copy = None;
+                }
+                self.layout = Some(layout);
+                self.keep_independent_focus();
+            }
+            Update::PaneAdded { pane, handle } => {
+                self.panes.insert(pane, handle);
+            }
+            Update::PaneGone { pane } => {
+                self.panes.remove(&pane);
+                if self.copy.as_ref().is_some_and(|c| c.pane == pane) {
+                    self.copy = None;
+                }
+            }
+            Update::Size { cols, rows } => self.session_size = Some((cols, rows)),
+            Update::Meta { pane, jobs } => {
+                self.jobs.insert(pane, jobs);
+            }
+            Update::TrayPreview { pane, lines } => {
+                self.previews.insert(pane, lines);
+            }
+            Update::IntentResult { id, outcome } => {
+                let cmd = self.pending.remove(&id);
+                match outcome {
+                    Outcome::Applied | Outcome::Stale => {}
+                    Outcome::NeedsConfirm(text) => {
+                        if let Some(c) = cmd {
+                            let confirmed = match c {
+                                Cmd::ClosePane { pane, .. } => Cmd::ClosePane {
+                                    pane,
+                                    confirmed: true,
+                                },
+                                Cmd::CloseTab { tab, .. } => Cmd::CloseTab {
+                                    tab,
+                                    confirmed: true,
+                                },
+                                other => other,
+                            };
+                            self.push_overlay(Overlay::Confirm {
+                                text: format!("{} Close anyway? (y/n)", status::clip(&text, 200)),
+                                purpose: ConfirmFor::Intent(confirmed),
+                            });
+                        }
+                    }
+                    Outcome::Forbidden => self.say("not allowed: attached read-only", now),
+                    Outcome::Limited => self.say("too many changes at once; try again", now),
+                    Outcome::Failed(m) => self.say(status::clip(&m, 200), now),
+                }
+            }
+            Update::Notify { title, body } => {
+                let shown = self.cfg.desktop_notifications
+                    && encode::notify(&self.caps, &title, &body, &mut self.extra);
+                if !shown {
+                    self.say(
+                        format!("{}: {}", status::clip(&title, 60), status::clip(&body, 120)),
+                        now,
+                    );
+                }
+            }
+            Update::ClipboardWrite {
+                pane,
+                primary,
+                data,
+            } => {
+                let _ = pane;
+                if primary || !self.cfg.osc52_write {
+                    return;
+                }
+                if !encode::clipboard_write(&self.caps, &data, &mut self.extra) {
+                    self.say("a program set the clipboard: clipboard unavailable", now);
+                }
+            }
+            Update::ClipboardRead { id, pane } => {
+                // The client has no access to the outer clipboard (it would
+                // have to pass a query through): every read is refused, and
+                // the user is told (threat model 9 item 7).
+                self.link.answer(Answer::Clipboard { id, data: None });
+                self.say(
+                    format!(
+                        "pane {} asked to read the clipboard: refused (not available here)",
+                        pane.0
+                    ),
+                    now,
+                );
+            }
+            Update::Confirm {
+                id,
+                title,
+                detail,
+                always,
+            } => {
+                let mut text = status::clip(&title, 80);
+                if !detail.is_empty() {
+                    text.push_str(": ");
+                    text.push_str(&status::clip(&detail, 200));
+                }
+                text.push_str(if always { " (y/n/a)" } else { " (y/n)" });
+                self.push_overlay(Overlay::Confirm {
+                    text,
+                    purpose: ConfirmFor::Plugin { id, always },
+                });
+            }
+            Update::Connection(state) => {
+                if let ConnectionState::Closed(text) = &state
+                    && self.exit.is_none()
+                {
+                    self.exit = Some(if self.detached {
+                        Exit::Detached
+                    } else {
+                        Exit::Closed(status::clip(text, 200))
+                    });
+                }
+                self.info.state = state;
+            }
+            Update::Detached { .. } => {
+                // The link closes next; that close is a detach (exit 0).
+                self.detached = true;
+            }
+            Update::Ended(code) => {
+                if self.exit.is_none() || matches!(self.exit, Some(Exit::Closed(_))) {
+                    self.exit = Some(Exit::SessionEnded(code));
+                }
+            }
+            Update::Sessions(names) => {
+                let current = self.info.name.clone();
+                let names: Vec<String> = names
+                    .into_iter()
+                    .map(|n| status::clip(&n, 64))
+                    .filter(|n| *n != current)
+                    .take(64)
+                    .collect();
+                if names.is_empty() {
+                    self.say("no other sessions", now);
+                } else {
+                    let list = names.join(", ");
+                    self.push_overlay(Overlay::Prompt {
+                        label: format!("session ({}):", status::clip(&list, 120)),
+                        edit: LineEdit::new("", false),
+                        purpose: PromptFor::Session(names),
+                    });
+                }
+            }
+        }
+    }
+
+    fn push_overlay(&mut self, o: Overlay) {
+        if self.overlay.is_none() {
+            self.overlay = Some(o);
+        } else {
+            self.queue.push_back(o);
+        }
+    }
+
+    fn close_overlay(&mut self) {
+        self.overlay = self.queue.pop_front();
+    }
+
+    /// Shows an askpass prompt (a reconnect asked while attached); its
+    /// thread waits until the user answers or cancels.
+    pub fn ask(&mut self, ticket: AskTicket) {
+        let edit = LineEdit::new("", ticket.request.secret());
+        self.push_overlay(Overlay::Ask { ticket, edit });
+    }
+
+    // ------------------------------------------------------------ input
+
+    /// Applies decoded outer input.
+    pub fn input(&mut self, ev: OuterInput, now: Instant) {
+        self.input_inner(ev, now);
+        self.copy_history();
+    }
+
+    /// Copy mode near the oldest rows its pane's mirror holds asks the
+    /// daemon for older history; a search asks for all of it (spec 6.6,
+    /// 9.6). The link sends at most one request per pane at a time.
+    fn copy_history(&mut self) {
+        if let Some(c) = &self.copy {
+            let top = if c.searching() { 0 } else { c.top_row() };
+            self.link.want_history(c.pane, top);
+        }
+    }
+
+    fn input_inner(&mut self, ev: OuterInput, now: Instant) {
+        self.last_input = now;
+        match ev {
+            OuterInput::Key(k) => self.key(k, now),
+            OuterInput::Mouse(m) => self.mouse(m, now),
+            OuterInput::Paste(text) => self.paste(&text),
+            OuterInput::Focus(f) => {
+                // Reported as presence; the daemon's engine writes the
+                // focus reports programs asked for (5.5).
+                self.focused = f;
+                if !f {
+                    self.prefix.reset();
+                }
+            }
+            OuterInput::Unknown => {}
+        }
+    }
+
+    fn paste(&mut self, text: &str) {
+        match &mut self.overlay {
+            Some(Overlay::Prompt { edit, .. } | Overlay::Ask { edit, .. }) => {
+                edit.insert(text);
+                return;
+            }
+            Some(_) => return,
+            None => {}
+        }
+        if let Some(c) = &mut self.copy {
+            if let Some(s) = &mut c.search {
+                s.edit.insert(text);
+            }
+            return;
+        }
+        if let Some(p) = self.focused_pane().and_then(|p| self.panes.get(&p)) {
+            let mut b = Vec::new();
+            lock(p.terminal()).encode_paste(text, &mut b);
+            if !b.is_empty() {
+                p.write(b);
+            }
+        }
+    }
+
+    fn key(&mut self, ev: KeyEvent, now: Instant) {
+        if self.overlay.is_some() {
+            self.overlay_key(&ev, now);
+            return;
+        }
+        let ev = match self.prefix.key(ev) {
+            PrefixOutcome::Forward(ev) => ev,
+            PrefixOutcome::Action(a) => {
+                self.run_action(&a, now);
+                return;
+            }
+            PrefixOutcome::Armed | PrefixOutcome::Cancelled | PrefixOutcome::Ignored => return,
+        };
+        if ev.kind != KeyEventKind::Release
+            && let Some(a) = self
+                .cfg
+                .direct
+                .iter()
+                .find(|(c, _)| c.matches(&ev))
+                .map(|(_, a)| a.clone())
+            && actions::parse(&a).is_some_and(|x| !matches!(x, Action::Unavailable(_)))
+        {
+            self.run_action(&a, now);
+            return;
+        }
+        if let Some(mut c) = self.copy.take() {
+            let Some(p) = self.panes.get(&c.pane) else {
+                return;
+            };
+            let term = p.terminal().clone();
+            let outcome = c.key(&ev, &lock(&term));
+            match outcome {
+                CopyOutcome::Stay => self.copy = Some(c),
+                CopyOutcome::Leave => {}
+                CopyOutcome::Copy(text) => self.copy_text(&text, now),
+            }
+            return;
+        }
+        self.forward_key(&ev);
+    }
+
+    fn forward_key(&mut self, ev: &KeyEvent) {
+        if let Some(p) = self.focused_pane().and_then(|p| self.panes.get(&p)) {
+            let mut b = Vec::new();
+            if lock(p.terminal()).encode_key(ev, &mut b) && !b.is_empty() {
+                p.write(b);
+            }
+        }
+    }
+
+    fn copy_text(&mut self, text: &str, now: Instant) {
+        if text.is_empty() {
+            return;
+        }
+        if encode::clipboard_write(&self.caps, text.as_bytes(), &mut self.extra) {
+            self.say(format!("copied {} characters", text.chars().count()), now);
+        } else {
+            self.say("clipboard unavailable", now);
+        }
+    }
+
+    fn overlay_key(&mut self, ev: &KeyEvent, now: Instant) {
+        if ev.kind == KeyEventKind::Release {
+            return;
+        }
+        let Some(o) = self.overlay.take() else {
+            return;
+        };
+        let ch = typed_char(ev);
+        let escape = matches!(ev.key, Key::Named(NamedKey::Escape))
+            || (ev.mods.contains(Modifiers::CTRL) && matches!(ev.key, Key::Char('c' | 'g')));
+        match o {
+            Overlay::Prompt {
+                label,
+                mut edit,
+                purpose,
+            } => match edit.key(ev) {
+                EditOutcome::Editing => {
+                    self.overlay = Some(Overlay::Prompt {
+                        label,
+                        edit,
+                        purpose,
+                    });
+                }
+                EditOutcome::Cancel => self.close_overlay(),
+                EditOutcome::Submit(text) => {
+                    self.close_overlay();
+                    self.prompt_done(purpose, text, now);
+                }
+            },
+            Overlay::Confirm { text, purpose } => {
+                let choice = match ch {
+                    Some('y' | 'Y') => Some(Choice::Accept),
+                    Some('a' | 'A')
+                        if matches!(purpose, ConfirmFor::Plugin { always: true, .. }) =>
+                    {
+                        Some(Choice::AcceptAlways)
+                    }
+                    Some('n' | 'N') => Some(Choice::Decline),
+                    _ if escape => Some(Choice::Decline),
+                    _ => None,
+                };
+                match choice {
+                    None => self.overlay = Some(Overlay::Confirm { text, purpose }),
+                    Some(choice) => {
+                        self.close_overlay();
+                        match purpose {
+                            ConfirmFor::Intent(c) => {
+                                if choice != Choice::Decline {
+                                    self.send(c);
+                                }
+                            }
+                            ConfirmFor::Plugin { id, .. } => {
+                                self.link.answer(Answer::Confirm { id, choice });
+                            }
+                        }
+                    }
+                }
+            }
+            Overlay::Ask { ticket, mut edit } => match ticket.request.kind {
+                AskKind::Text => match edit.key(ev) {
+                    EditOutcome::Editing => self.overlay = Some(Overlay::Ask { ticket, edit }),
+                    EditOutcome::Cancel => {
+                        ticket.answer(None);
+                        self.close_overlay();
+                    }
+                    EditOutcome::Submit(t) => {
+                        ticket.answer(Some(t));
+                        self.close_overlay();
+                    }
+                },
+                AskKind::Confirm => match ch {
+                    Some('y' | 'Y') => {
+                        ticket.answer(Some(String::new()));
+                        self.close_overlay();
+                    }
+                    Some('n' | 'N') => {
+                        ticket.answer(None);
+                        self.close_overlay();
+                    }
+                    _ if escape => {
+                        ticket.answer(None);
+                        self.close_overlay();
+                    }
+                    _ => self.overlay = Some(Overlay::Ask { ticket, edit }),
+                },
+                AskKind::Notice => {
+                    ticket.answer(Some(String::new()));
+                    self.close_overlay();
+                }
+            },
+            Overlay::Help => self.close_overlay(),
+            Overlay::TrayPick { action } => {
+                let n = self.layout.as_ref().map_or(0, |l| l.tray.len());
+                match (&ev.key, ch) {
+                    (Key::Named(NamedKey::Up), _) | (_, Some('k')) => {
+                        self.tray_sel = self.tray_sel.saturating_sub(1);
+                        self.overlay = Some(Overlay::TrayPick { action });
+                    }
+                    (Key::Named(NamedKey::Down), _) | (_, Some('j')) => {
+                        self.tray_sel = (self.tray_sel + 1).min(n.saturating_sub(1));
+                        self.overlay = Some(Overlay::TrayPick { action });
+                    }
+                    (Key::Named(NamedKey::Enter), _) => {
+                        self.close_overlay();
+                        self.tray_act(action, self.tray_sel);
+                    }
+                    (_, Some('x')) => {
+                        self.close_overlay();
+                        self.tray_act(TrayAction::Dismiss, self.tray_sel);
+                    }
+                    (_, Some(d)) if d.is_ascii_digit() && d != '0' => {
+                        self.close_overlay();
+                        let i = usize::from(d as u8 - b'1');
+                        if i < n {
+                            self.tray_sel = i;
+                            self.tray_act(action, i);
+                        }
+                    }
+                    _ if escape || ch == Some('q') => self.close_overlay(),
+                    _ => self.overlay = Some(Overlay::TrayPick { action }),
+                }
+            }
+        }
+    }
+
+    fn tray_act(&mut self, action: TrayAction, i: usize) {
+        let Some(card) = self.layout.as_ref().and_then(|l| l.tray.get(i)) else {
+            return;
+        };
+        let pane = card.pane;
+        self.send(match action {
+            TrayAction::Restore(how) => Cmd::RestoreParked { pane, how },
+            TrayAction::Dismiss => Cmd::DismissParked { pane },
+        });
+    }
+
+    fn prompt_done(&mut self, purpose: PromptFor, text: String, now: Instant) {
+        match purpose {
+            PromptFor::RenameTab(tab) => {
+                let name = text.trim();
+                self.send(Cmd::RenameTab {
+                    tab,
+                    name: (!name.is_empty()).then(|| name.to_owned()),
+                });
+            }
+            PromptFor::RenameSession => {
+                let name = text.trim();
+                if valid_session_name(name) {
+                    self.send(Cmd::RenameSession {
+                        name: name.to_owned(),
+                    });
+                } else {
+                    self.say(
+                        "session names are 1 to 64 characters of A-Z a-z 0-9 . _ -",
+                        now,
+                    );
+                }
+            }
+            PromptFor::MonitorSilence(pane) => match text.trim().parse::<u32>() {
+                Ok(s) if s <= 86_400 => {
+                    let activity = self.facts.get(&pane).is_some_and(|f| f.monitor_activity);
+                    self.send(Cmd::SetMonitor {
+                        pane,
+                        activity,
+                        silence_s: s,
+                    });
+                    self.say(
+                        if s == 0 {
+                            "silence monitor off".to_owned()
+                        } else {
+                            format!("silence monitor: {s} s")
+                        },
+                        now,
+                    );
+                }
+                _ => self.say("seconds from 0 (off) to 86400", now),
+            },
+            PromptFor::Palette => {
+                let t = text.trim();
+                let pick = if actions::parse(t).is_some() {
+                    Some(t.to_owned())
+                } else {
+                    actions::palette_matches(t).first().map(|s| (*s).to_owned())
+                };
+                match pick {
+                    Some(a) => self.run_action(&a, now),
+                    None => self.say(format!("no action matches {}", status::clip(t, 40)), now),
+                }
+            }
+            PromptFor::Job { pane, background } => match text.trim().parse::<u16>() {
+                Ok(n) => self.send(Cmd::Job {
+                    pane,
+                    number: n,
+                    background,
+                }),
+                Err(_) => self.say("a job number", now),
+            },
+            PromptFor::Session(names) => {
+                // Spec 8.2: exact name, else the unique prefix.
+                let t = text.trim();
+                let exact = names.iter().find(|n| *n == t);
+                let mut prefixed = names.iter().filter(|n| n.starts_with(t));
+                let pick = exact.or_else(|| match (prefixed.next(), prefixed.next()) {
+                    (Some(n), None) => Some(n),
+                    _ => None,
+                });
+                match pick {
+                    Some(name) if !t.is_empty() => {
+                        self.detached = true;
+                        self.link.detach();
+                        self.exit = Some(Exit::Switch(name.clone()));
+                    }
+                    _ => self.say(
+                        format!("no single session matches {}", status::clip(t, 40)),
+                        now,
+                    ),
+                }
+            }
+        }
+    }
+
+    /// Runs an action id (from the prefix table, a direct binding or the
+    /// palette).
+    pub fn run_action(&mut self, action: &str, now: Instant) {
+        let Some(a) = actions::parse(action) else {
+            self.say(
+                format!(
+                    "{} is not available in the terminal client",
+                    status::clip(action, 60)
+                ),
+                now,
+            );
+            return;
+        };
+        let focused = self.focused_pane();
+        let tab = self.active_tab();
+        match a {
+            Action::Nothing => {}
+            Action::Detach => {
+                self.detached = true;
+                self.link.detach();
+                self.exit = Some(Exit::Detached);
+            }
+            Action::NewTab => self.send(Cmd::NewTab),
+            Action::CloseTab => {
+                if let Some(tab) = tab {
+                    self.send(Cmd::CloseTab {
+                        tab,
+                        confirmed: false,
+                    });
+                }
+            }
+            Action::NextTab | Action::PreviousTab => {
+                if let Some(l) = &self.layout
+                    && l.tabs.len() > 1
+                {
+                    let n = l.tabs.len();
+                    let i = if a == Action::NextTab {
+                        (l.active + 1) % n
+                    } else {
+                        (l.active + n - 1) % n
+                    };
+                    let tab = l.tabs[i].id;
+                    self.send(Cmd::GotoTab { tab });
+                }
+            }
+            Action::GotoTab(n) => {
+                if let Some(t) = self.layout.as_ref().and_then(|l| l.tabs.get(n - 1)) {
+                    let tab = t.id;
+                    self.send(Cmd::GotoTab { tab });
+                }
+            }
+            Action::MoveTab { right } => {
+                if let (Some(l), Some(tab)) = (&self.layout, tab) {
+                    let i = l.active;
+                    let to = if right {
+                        (i + 1).min(l.tabs.len().saturating_sub(1))
+                    } else {
+                        i.saturating_sub(1)
+                    };
+                    if to != i {
+                        self.send(Cmd::MoveTab {
+                            tab,
+                            index: u16::try_from(to).unwrap_or(u16::MAX),
+                        });
+                    }
+                }
+            }
+            Action::RenameTab => {
+                if let Some(tab) = tab {
+                    let cur = self
+                        .layout
+                        .as_ref()
+                        .and_then(|l| l.tabs.iter().find(|t| t.id == tab))
+                        .and_then(|t| t.name.clone())
+                        .unwrap_or_default();
+                    self.push_overlay(Overlay::Prompt {
+                        label: "rename tab:".into(),
+                        edit: LineEdit::new(&cur, false),
+                        purpose: PromptFor::RenameTab(tab),
+                    });
+                }
+            }
+            Action::DuplicateTab => {
+                if let Some(tab) = tab {
+                    self.send(Cmd::DuplicateTab { tab });
+                }
+            }
+            Action::SplitRight | Action::SplitDown => {
+                if let Some(pane) = focused {
+                    let axis = if a == Action::SplitRight {
+                        Axis::Horizontal
+                    } else {
+                        Axis::Vertical
+                    };
+                    self.send(Cmd::Split { pane, axis });
+                }
+            }
+            Action::ClosePane => {
+                if let Some(pane) = focused {
+                    self.send(Cmd::ClosePane {
+                        pane,
+                        confirmed: false,
+                    });
+                }
+            }
+            Action::FocusPane(dir) => self.send(Cmd::FocusDirection { dir }),
+            Action::CyclePane { forward } => self.send(Cmd::CyclePane { forward }),
+            Action::ResizePane(dir) => self.send(Cmd::ResizePane { dir }),
+            Action::ToggleZoom => {
+                if let Some(tab) = tab {
+                    self.send(Cmd::ToggleZoom { tab });
+                }
+            }
+            Action::Equalize => {
+                if let Some(tab) = tab {
+                    self.send(Cmd::Equalize { tab });
+                }
+            }
+            Action::RenameSession => {
+                let cur = self.session_name();
+                self.push_overlay(Overlay::Prompt {
+                    label: "rename session:".into(),
+                    edit: LineEdit::new(&cur, false),
+                    purpose: PromptFor::RenameSession,
+                });
+            }
+            Action::ParkPane => {
+                if let Some(pane) = focused {
+                    self.send(Cmd::Park { pane });
+                }
+            }
+            Action::ToggleTray => {
+                self.tray_open = !self.tray_open;
+                if self.tray_open {
+                    self.send(Cmd::ToggleTraySeen);
+                }
+            }
+            Action::RestoreParked(how) => self.tray_pick(TrayAction::Restore(how), now),
+            Action::DismissParked => self.tray_pick(TrayAction::Dismiss, now),
+            Action::MonitorActivity => {
+                if let Some(pane) = focused {
+                    let f = self.facts.get(&pane).cloned().unwrap_or_default();
+                    let on = !f.monitor_activity;
+                    self.send(Cmd::SetMonitor {
+                        pane,
+                        activity: on,
+                        silence_s: f.monitor_silence_s,
+                    });
+                    self.say(
+                        if on {
+                            "activity monitor on"
+                        } else {
+                            "activity monitor off"
+                        },
+                        now,
+                    );
+                }
+            }
+            Action::MonitorSilence => {
+                if let Some(pane) = focused {
+                    let cur = self.facts.get(&pane).map_or(0, |f| f.monitor_silence_s);
+                    self.push_overlay(Overlay::Prompt {
+                        label: "silence monitor seconds (0 off):".into(),
+                        edit: LineEdit::new(&cur.to_string(), false),
+                        purpose: PromptFor::MonitorSilence(pane),
+                    });
+                }
+            }
+            Action::Job { background } => {
+                let Some(pane) = focused else { return };
+                let jobs = self.jobs.get(&pane).cloned().unwrap_or_default();
+                match jobs.as_slice() {
+                    [] => self.say("no jobs in this pane", now),
+                    [only] => self.send(Cmd::Job {
+                        pane,
+                        number: only.number,
+                        background,
+                    }),
+                    many => {
+                        let list: Vec<String> = many
+                            .iter()
+                            .map(|j| format!("{}: {}", j.number, status::clip(&j.command, 20)))
+                            .collect();
+                        self.push_overlay(Overlay::Prompt {
+                            label: format!("job ({}):", list.join(", ")),
+                            edit: LineEdit::new("", false),
+                            purpose: PromptFor::Job { pane, background },
+                        });
+                    }
+                }
+            }
+            Action::CopyMode => self.enter_copy(),
+            Action::Search => {
+                self.enter_copy();
+                if let Some(c) = &mut self.copy {
+                    c.open_search(false);
+                }
+            }
+            Action::Scroll(to) => {
+                self.enter_copy();
+                self.scroll_copy(to);
+            }
+            Action::SessionPicker => {
+                self.link.list_sessions();
+                self.say("listing sessions…", now);
+            }
+            Action::Palette => self.push_overlay(Overlay::Prompt {
+                label: "action:".into(),
+                edit: LineEdit::new("", false),
+                purpose: PromptFor::Palette,
+            }),
+            Action::Redraw => {
+                self.comp.invalidate();
+                self.redraw_requested = true;
+                self.title.clear();
+                self.reported = None;
+            }
+            Action::KeyHelp => self.push_overlay(Overlay::Help),
+            Action::Unavailable(id) => {
+                self.say(format!("{id} is not available in the terminal client"), now);
+            }
+        }
+    }
+
+    fn tray_pick(&mut self, action: TrayAction, now: Instant) {
+        let n = self.layout.as_ref().map_or(0, |l| l.tray.len());
+        match n {
+            0 => self.say("no parked tasks", now),
+            1 => self.tray_act(action, 0),
+            _ => {
+                self.tray_sel = self.tray_sel.min(n - 1);
+                self.push_overlay(Overlay::TrayPick { action });
+            }
+        }
+    }
+
+    fn enter_copy(&mut self) {
+        if self.copy.is_some() {
+            return;
+        }
+        let Some(pane) = self.focused_pane() else {
+            return;
+        };
+        let Some(p) = self.panes.get(&pane) else {
+            return;
+        };
+        let term = p.terminal().clone();
+        self.copy = Some(CopyMode::new(pane, &lock(&term), &self.cfg.search));
+    }
+
+    fn scroll_copy(&mut self, to: ScrollTo) {
+        let Some(c) = &mut self.copy else { return };
+        let Some(p) = self.panes.get(&c.pane) else {
+            return;
+        };
+        let term = p.terminal().clone();
+        let t = lock(&term);
+        let page = i64::from(t.size().rows.saturating_sub(1).max(1));
+        match to {
+            ScrollTo::LineUp => c.scroll_by(&t, -1),
+            ScrollTo::LineDown => c.scroll_by(&t, 1),
+            ScrollTo::PageUp => c.scroll_by(&t, -page),
+            ScrollTo::PageDown => c.scroll_by(&t, page),
+            ScrollTo::Top => c.scroll_by(&t, i64::MIN / 2),
+            ScrollTo::Bottom => c.scroll_by(&t, i64::MAX / 2),
+        }
+    }
+
+    // ------------------------------------------------------------ mouse
+
+    fn mouse(&mut self, m: MouseEvent, now: Instant) {
+        if self.overlay.is_some() && !matches!(self.overlay, Some(Overlay::TrayPick { .. })) {
+            return;
+        }
+        let g = self.geo.clone();
+        // The status line: tab clicks.
+        if g.status_row == Some(m.row) {
+            if m.kind == MouseEventKind::Press
+                && m.button == Some(MouseButton::Left)
+                && let Some(&(_, _, i)) = g
+                    .tab_hits
+                    .iter()
+                    .find(|(s, e, _)| m.col >= *s && m.col < *e)
+                && let Some(t) = self.layout.as_ref().and_then(|l| l.tabs.get(i))
+            {
+                let tab = t.id;
+                self.send(Cmd::GotoTab { tab });
+            }
+            return;
+        }
+        // The tray band: restore or dismiss a card.
+        if self.tray_shown()
+            && m.row >= g.tray_top
+            && usize::from(m.row - g.tray_top) < g.tray_cards.len()
+        {
+            if m.kind == MouseEventKind::Press {
+                let i = g.tray_cards[usize::from(m.row - g.tray_top)];
+                if matches!(self.overlay, Some(Overlay::TrayPick { .. })) {
+                    self.close_overlay();
+                }
+                match m.button {
+                    Some(MouseButton::Left) => {
+                        self.tray_sel = i;
+                        self.tray_act(TrayAction::Restore(RestoreHow::Replace), i);
+                    }
+                    Some(MouseButton::Middle | MouseButton::Right) => {
+                        self.tray_act(TrayAction::Dismiss, i);
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
+        // A divider being dragged.
+        if let Some(d) = self.drag.clone() {
+            match m.kind {
+                MouseEventKind::Motion => {
+                    if let Some((x, y)) = g.to_session(m.col, m.row) {
+                        let pos = if d.axis == Axis::Horizontal { x } else { y };
+                        self.send(Cmd::DragDivider {
+                            tab: d.tab,
+                            path: d.path.0.clone(),
+                            pos,
+                        });
+                    }
+                }
+                MouseEventKind::Release => self.drag = None,
+                MouseEventKind::Press => {}
+            }
+            return;
+        }
+        let Some((x, y)) = g.to_session(m.col, m.row) else {
+            return;
+        };
+        if let Some((pane, rect)) = g.pane_at(x, y) {
+            self.pane_mouse(m, pane, rect, now);
+            return;
+        }
+        if m.kind == MouseEventKind::Press
+            && m.button == Some(MouseButton::Left)
+            && let Some(path) = g.divider_at(x, y)
+            && let Some(t) = self.layout.as_ref().and_then(ViewLayout::active_tab)
+            && let Some(axis) = t.tree.axis_at(&path)
+        {
+            self.drag = Some(Drag {
+                tab: t.id,
+                path,
+                axis,
+            });
+        }
+    }
+
+    fn pane_mouse(&mut self, m: MouseEvent, pane: PaneId, rect: CellRect, now: Instant) {
+        let focused = self.focused_pane() == Some(pane);
+        let wheel = matches!(
+            m.button,
+            Some(
+                MouseButton::WheelUp
+                    | MouseButton::WheelDown
+                    | MouseButton::WheelLeft
+                    | MouseButton::WheelRight
+            )
+        );
+        if m.kind == MouseEventKind::Press && !wheel && !focused {
+            // A press in another pane focuses it and is not forwarded
+            // (daily-driver 3.2).
+            self.send(Cmd::FocusPane { pane });
+            return;
+        }
+        let Some(p) = self.panes.get(&pane) else {
+            return;
+        };
+        let term = p.terminal().clone();
+        let local = MouseEvent {
+            col: m.col.saturating_sub(self.geo.area.x) + self.geo.view.origin.0 - rect.x,
+            row: m.row.saturating_sub(self.geo.area.y) + self.geo.view.origin.1 - rect.y,
+            ..m
+        };
+        let (tracking, alt_scroll) = {
+            let t = lock(&term);
+            let modes = t.input_modes();
+            (
+                modes.mouse_tracking != MouseTracking::Off,
+                modes.alternate_screen && modes.alternate_scroll,
+            )
+        };
+        let shift = m.mods.contains(Modifiers::SHIFT);
+        if tracking && !shift && self.copy.is_none() {
+            let mut b = Vec::new();
+            if lock(&term).encode_mouse(&local, &mut b) && !b.is_empty() {
+                p.write(b);
+            }
+            return;
+        }
+        if wheel {
+            let up = m.button == Some(MouseButton::WheelUp);
+            if !matches!(
+                m.button,
+                Some(MouseButton::WheelUp | MouseButton::WheelDown)
+            ) {
+                return;
+            }
+            if alt_scroll && self.copy.is_none() {
+                let ev = KeyEvent {
+                    key: Key::Named(if up { NamedKey::Up } else { NamedKey::Down }),
+                    mods: Modifiers::NONE,
+                    kind: KeyEventKind::Press,
+                    shifted: None,
+                    base_layout: None,
+                    text: String::new(),
+                };
+                for _ in 0..WHEEL_ROWS {
+                    self.forward_key(&ev);
+                }
+                return;
+            }
+            if !focused {
+                return;
+            }
+            self.enter_copy();
+            if let Some(c) = &mut self.copy {
+                let t = lock(&term);
+                c.scroll_by(&t, if up { -WHEEL_ROWS } else { WHEEL_ROWS });
+                if !up && c.at_bottom(&t) && !c.selecting() {
+                    drop(t);
+                    self.copy = None;
+                }
+            }
+            return;
+        }
+        // Selection with the mouse (copy mode).
+        match (m.kind, m.button) {
+            (MouseEventKind::Press, Some(MouseButton::Left)) => {
+                self.enter_copy();
+                if let Some(c) = &mut self.copy {
+                    c.point(&lock(&term), local.row, local.col, true);
+                    self.mouse_select = Some(MouseSelect { pane, moved: false });
+                }
+            }
+            (MouseEventKind::Motion, Some(MouseButton::Left)) => {
+                if let (Some(c), Some(ms)) = (&mut self.copy, &mut self.mouse_select)
+                    && ms.pane == pane
+                {
+                    c.point(&lock(&term), local.row, local.col, false);
+                    ms.moved = true;
+                }
+            }
+            (MouseEventKind::Release, _) => {
+                if let Some(ms) = self.mouse_select.take() {
+                    let text = self
+                        .copy
+                        .as_ref()
+                        .filter(|_| ms.moved)
+                        .and_then(|c| c.selected_text(&lock(&term)));
+                    if let Some(text) = text {
+                        if self.cfg.copy_on_select {
+                            self.copy_text(&text, now);
+                            self.copy = None;
+                        }
+                    } else {
+                        // A click without a drag: back to the live view.
+                        self.copy = None;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------ frame
+
+    fn geometry(&self, band_rows: u16) -> Geometry {
+        let (cols, rows) = self.size;
+        let status_row = match self.cfg.status {
+            StatusPosition::Off => None,
+            StatusPosition::Top => Some(0),
+            StatusPosition::Bottom => Some(rows.saturating_sub(1)),
+        };
+        let status_rows = u16::from(status_row.is_some());
+        let top = u16::from(self.cfg.status == StatusPosition::Top);
+        let avail_rows = rows.saturating_sub(status_rows).saturating_sub(band_rows);
+        let tray_top = top + avail_rows;
+        let area = CellRect {
+            x: 0,
+            y: top,
+            cols,
+            rows: avail_rows,
+        };
+        let session = self.session_size.unwrap_or((cols, avail_rows));
+        let mut g = Geometry {
+            status_row,
+            tray_top,
+            area,
+            ..Geometry::default()
+        };
+        if let Some(t) = self.layout.as_ref().and_then(ViewLayout::active_tab) {
+            let bounds = [0, 0, u32::from(session.0), u32::from(session.1)];
+            let l = t.tree.layout(bounds, &CELL_PARAMS);
+            let cr = |r: [u32; 4]| CellRect {
+                x: u16::try_from(r[0]).unwrap_or(u16::MAX),
+                y: u16::try_from(r[1]).unwrap_or(u16::MAX),
+                cols: u16::try_from(r[2]).unwrap_or(u16::MAX),
+                rows: u16::try_from(r[3]).unwrap_or(u16::MAX),
+            };
+            g.panes = l.panes.into_iter().map(|(p, r)| (p, cr(r))).collect();
+            g.dividers = l.dividers.into_iter().map(|(p, r)| (p, cr(r))).collect();
+        }
+        // The viewport follows the focused pane's cursor (5.3, 9.3).
+        let cursor = self.focused_pane().and_then(|p| {
+            let (_, r) = g.panes.iter().find(|(q, _)| *q == p)?;
+            let c = lock(self.panes.get(&p)?.terminal()).cursor();
+            Some((r.x + c.col, r.y + c.row))
+        });
+        g.view = client_view(session, (area.cols, area.rows), cursor, self.origin);
+        g
+    }
+
+    /// Composes a frame and everything else due (bell, clipboard, title,
+    /// notifications) into `out`; also reports the area and presence to the
+    /// link when they changed.
+    pub fn render(&mut self, now: Instant, out: &mut Vec<u8>) {
+        if let Some((_, at)) = &self.message
+            && now.duration_since(*at) >= MESSAGE_TIME
+        {
+            self.message = None;
+        }
+        out.append(&mut self.extra);
+        let (cols, rows) = self.size;
+        // The tray band (or the help) above the status line.
+        let help_lines = self.help_lines();
+        let band = if matches!(self.overlay, Some(Overlay::Help)) {
+            Some(tray::Band {
+                cards: vec![0; help_lines.len()],
+                lines: help_lines,
+                selected: None,
+            })
+        } else if self.tray_shown() {
+            let cards = self
+                .layout
+                .as_ref()
+                .map(|l| l.tray.clone())
+                .unwrap_or_default();
+            let (now_ms, at) = self.clock;
+            let elapsed = |c: &super::link::ViewCard| {
+                task_elapsed(c.started_ms, now_ms, now.saturating_duration_since(at))
+            };
+            let max = usize::from(rows.saturating_sub(4) / 2).max(1);
+            Some(tray::band(
+                &cards,
+                self.tray_sel,
+                &self.previews,
+                &elapsed,
+                max,
+            ))
+        } else {
+            None
+        };
+        let band_rows = band
+            .as_ref()
+            .map_or(0, |b| u16::try_from(b.lines.len()).unwrap_or(u16::MAX))
+            .min(rows.saturating_sub(2));
+        let mut g = self.geometry(band_rows);
+        self.origin = g.view.origin;
+        // Report the available area when it changed (5.3).
+        let area = (g.area.cols, g.area.rows, self.caps.cell_px);
+        if self.reported != Some(area) && g.area.cols > 0 && g.area.rows > 0 {
+            self.link.report_area(area.0, area.1, area.2);
+            self.reported = Some(area);
+        }
+        // Presence (12.4): sent when what it says changes; the idle time
+        // is as of that moment.
+        let presence = Presence {
+            focused: self.focused,
+            idle_ms: 0,
+            visible_panes: g.panes.iter().map(|(p, _)| *p).collect(),
+            tray_expanded: self.tray_open,
+        };
+        if self.presence.as_ref() != Some(&presence) {
+            let idle = now.saturating_duration_since(self.last_input);
+            self.link.presence(Presence {
+                idle_ms: u64::try_from(idle.as_millis()).unwrap_or(u64::MAX),
+                ..presence.clone()
+            });
+            self.presence = Some(presence);
+        }
+        self.last_render = now;
+        // The title: "<session>: <tab title>" (9.2), sanitised by the
+        // encoder.
+        let tab_labels = self.tab_labels();
+        let title = {
+            let t = tab_labels
+                .iter()
+                .find(|t| t.active)
+                .map(|t| t.title.clone())
+                .unwrap_or_default();
+            format!("{}: {}", self.session_name(), status::clip(&t, 64))
+        };
+        if title != self.title {
+            encode::title(&title, out);
+            self.title = title;
+        }
+        // Mouse: any-motion tracking while the focused pane asked for it.
+        let any = self
+            .focused_pane()
+            .and_then(|p| self.panes.get(&p))
+            .is_some_and(|p| {
+                lock(p.terminal()).input_modes().mouse_tracking == MouseTracking::AnyEvent
+            });
+        if any != self.any_motion {
+            encode::mouse_any_motion(any, out);
+            self.any_motion = any;
+        }
+        // The status line.
+        let status_row = g.status_row.unwrap_or(rows.saturating_sub(1));
+        let (mut status_line, hits) = self.status_line(&tab_labels, &g, status_row, cols, now);
+        if g.status_row.is_none() && status_line.banner.is_none() {
+            status_line = StatusLine::default();
+        }
+        g.tab_hits = if status_line.banner.is_none() {
+            hits
+        } else {
+            Vec::new()
+        };
+        let tray_band = band.map(|b| {
+            g.tray_cards.clone_from(&b.cards);
+            TrayBand {
+                top: g.tray_top,
+                lines: b.lines,
+                selected: b.selected,
+            }
+        });
+        // Panes, locked for the frame.
+        let focused = self.focused_pane();
+        let shown = g.view.shown;
+        let mut locked = Vec::new();
+        for (pane, r) in &g.panes {
+            let Some(p) = self.panes.get(pane) else {
+                continue;
+            };
+            let x0 = r.x.max(g.view.origin.0);
+            let y0 = r.y.max(g.view.origin.1);
+            let x1 = (r.x + r.cols).min(g.view.origin.0 + shown.cols);
+            let y1 = (r.y + r.rows).min(g.view.origin.1 + shown.rows);
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            let rect = CellRect {
+                x: g.area.x + x0 - g.view.origin.0,
+                y: g.area.y + y0 - g.view.origin.1,
+                cols: x1 - x0,
+                rows: y1 - y0,
+            };
+            let origin = (x0 - r.x, y0 - r.y);
+            locked.push((*pane, rect, origin, lock(p.terminal())));
+        }
+        let mut cursor = None;
+        let mut views = Vec::new();
+        for (pane, rect, origin, t) in &locked {
+            let copy = self.copy.as_ref().filter(|c| c.pane == *pane);
+            let scroll = copy.map_or(0, |c| c.scroll(t));
+            if Some(*pane) == focused && self.overlay.is_none() {
+                // Grid coordinates minus the part clipped left and top
+                // (`origin`), within the shown rectangle.
+                let spot = |col: u16, row: u16, visible: bool| {
+                    let col = col.checked_sub(origin.0)?;
+                    let row = row.checked_sub(origin.1)?;
+                    (col < rect.cols && row < rect.rows).then_some(CursorSpot {
+                        col: rect.x + col,
+                        row: rect.y + row,
+                        visible,
+                    })
+                };
+                cursor = match copy {
+                    Some(c) => c.cursor(t).and_then(|(r, col)| spot(col, r, true)),
+                    None => {
+                        let c = t.cursor();
+                        spot(c.col, c.row, c.visible)
+                    }
+                };
+            }
+            views.push(PaneView {
+                pane: *pane,
+                rect: *rect,
+                origin: *origin,
+                terminal: t,
+                scroll,
+                focused: Some(*pane) == focused,
+                selection: copy.and_then(|c| c.selection(t)),
+                placeholders: !self.caps.kitty_graphics,
+            });
+        }
+        if let Some(Overlay::Prompt { .. } | Overlay::Ask { .. }) = &self.overlay {
+            // The cursor sits at the end of the prompt's text.
+            let w = status_line
+                .banner
+                .as_ref()
+                .map_or(0, |b| status::width(&b.text));
+            cursor = Some(CursorSpot {
+                col: w.min(cols.saturating_sub(1)),
+                row: status_row,
+                visible: true,
+            });
+        }
+        let letterbox = g
+            .view
+            .letterbox
+            .iter()
+            .map(|r| CellRect {
+                x: r.x + g.area.x,
+                y: r.y + g.area.y,
+                ..*r
+            })
+            .collect();
+        let scene = TuiScene {
+            size: self.size,
+            session_area: CellRect {
+                x: g.area.x,
+                y: g.area.y,
+                cols: shown.cols,
+                rows: shown.rows,
+            },
+            panes: views,
+            status: status_line,
+            tray: tray_band,
+            letterbox,
+            cursor,
+        };
+        self.comp.frame_at(&scene, &self.caps, now, out);
+        drop(scene);
+        drop(locked);
+        self.geo = g;
+    }
+
+    fn help_lines(&self) -> Vec<String> {
+        let mut v = vec![format!(
+            " keys after {} (any key closes):",
+            if self.cfg.prefix_label.is_empty() {
+                "the prefix".to_owned()
+            } else {
+                self.cfg.prefix_label.clone()
+            }
+        )];
+        let mut row = String::new();
+        for (k, a) in &self.cfg.help {
+            let item = format!("{k} {a}");
+            if row.len() + item.len() + 3 > usize::from(self.size.0).max(20) {
+                v.push(std::mem::take(&mut row));
+            }
+            row.push_str("   ");
+            row.push_str(&item);
+        }
+        if !row.is_empty() {
+            v.push(row);
+        }
+        v
+    }
+
+    fn tab_labels(&self) -> Vec<TabLabel> {
+        let Some(l) = &self.layout else {
+            return Vec::new();
+        };
+        l.tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let focused = t.tree.focused();
+                let title = t
+                    .name
+                    .clone()
+                    .or_else(|| {
+                        self.panes
+                            .get(&focused)
+                            .map(|p| lock(p.terminal()).title().to_owned())
+                            .filter(|s| !s.is_empty())
+                    })
+                    .or_else(|| self.facts.get(&focused).map(|f| f.program.clone()))
+                    .unwrap_or_default();
+                TabLabel {
+                    title,
+                    active: i == l.active,
+                    zoomed: t.tree.zoomed().is_some(),
+                    bell: t.bell,
+                    activity: t.activity,
+                }
+            })
+            .collect()
+    }
+
+    fn status_line(
+        &self,
+        tabs: &[TabLabel],
+        g: &Geometry,
+        row: u16,
+        cols: u16,
+        _now: Instant,
+    ) -> (StatusLine, Vec<(u16, u16, usize)>) {
+        match &self.overlay {
+            Some(Overlay::Prompt { label, edit, .. }) => {
+                let mut text = format!("{label} {}", edit.shown());
+                if let Some(PromptFor::Palette) = self.prompt_purpose()
+                    && let Some(best) = actions::palette_matches(edit.text()).first()
+                {
+                    text = format!("{label} {}  → {best}", edit.shown());
+                    return (status::banner(row, &text, true), Vec::new());
+                }
+                return (status::banner(row, &text, true), Vec::new());
+            }
+            Some(Overlay::Confirm { text, .. }) => {
+                return (status::banner(row, text, true), Vec::new());
+            }
+            Some(Overlay::Ask { ticket, edit }) => {
+                let suffix = match ticket.request.kind {
+                    AskKind::Text => edit.shown(),
+                    AskKind::Confirm => "(y/n)".into(),
+                    AskKind::Notice => "(any key)".into(),
+                };
+                let text = format!("ssh: {} {suffix}", ticket.request.shown());
+                return (status::banner(row, &text, true), Vec::new());
+            }
+            Some(Overlay::TrayPick { action }) => {
+                let what = match action {
+                    TrayAction::Restore(_) => "restore",
+                    TrayAction::Dismiss => "dismiss",
+                };
+                let text = format!("{what} which task? arrows and Enter, 1-9, x dismiss, Esc");
+                return (status::banner(row, &text, true), Vec::new());
+            }
+            Some(Overlay::Help) | None => {}
+        }
+        if let Some(c) = &self.copy {
+            if let Some(s) = &c.search {
+                let text = format!(
+                    "{}{}",
+                    if s.forward {
+                        "search down: "
+                    } else {
+                        "search up: "
+                    },
+                    s.edit.shown()
+                );
+                return (status::banner(row, &text, true), Vec::new());
+            }
+            if let Some(m) = &c.message {
+                return (status::banner(row, m, false), Vec::new());
+            }
+        }
+        if let Some((m, _)) = &self.message {
+            return (status::banner(row, m, false), Vec::new());
+        }
+        let focused = self.focused_pane();
+        let input = StatusInput {
+            session: self.session_name(),
+            host: self.info.host.clone(),
+            tabs: tabs.to_vec(),
+            tray: self
+                .layout
+                .as_ref()
+                .map(|l| l.tray.iter().map(|c| c.state).collect())
+                .unwrap_or_default(),
+            jobs: focused.and_then(|p| self.jobs.get(&p)).map_or(0, Vec::len),
+            connection: Some(self.info.state.clone()),
+            prefix: self.prefix.armed().then(|| self.cfg.prefix_label.clone()),
+            viewport: g.view.clipped,
+            read_only: self.info.role == Role::ReadOnly,
+            mode: self.copy.as_ref().map(|_| "COPY".to_owned()),
+        };
+        status::build(&input, row, cols)
+    }
+
+    fn prompt_purpose(&self) -> Option<&PromptFor> {
+        match &self.overlay {
+            Some(Overlay::Prompt { purpose, .. }) => Some(purpose),
+            _ => None,
+        }
+    }
+
+    /// Forgets the last frame: the next one repaints everything.
+    pub fn invalidate(&mut self) {
+        self.comp.invalidate();
+        self.title.clear();
+    }
+
+    /// The commands that remove the client's images (before leaving).
+    pub fn release(&mut self, out: &mut Vec<u8>) {
+        self.comp.release(out);
+    }
+
+    /// Cancels every waiting askpass prompt (the client is ending).
+    pub fn cancel_prompts(&mut self) {
+        let mut all: Vec<Overlay> = self.overlay.take().into_iter().collect();
+        all.extend(self.queue.drain(..));
+        for o in all {
+            if let Overlay::Ask { ticket, .. } = o {
+                ticket.answer(None);
+            }
+        }
+    }
+
+    /// The last frame (tests).
+    #[must_use]
+    pub fn last_frame(&self) -> Option<&crate::encode::Frame> {
+        self.comp.last_frame()
+    }
+
+    /// Accent colour in use (tests).
+    #[must_use]
+    pub fn accent(&self) -> OuterColor {
+        self.cfg.theme.accent.fg
+    }
+
+    /// When the next timed change is due: a message expiring, or the 1 Hz
+    /// clock of elapsed times while the tray band shows them (spec 9.8).
+    #[must_use]
+    pub fn deadline(&self) -> Option<Instant> {
+        let msg = self.message.as_ref().map(|(_, at)| *at + MESSAGE_TIME);
+        let clock = self
+            .tray_shown()
+            .then(|| self.last_render + Duration::from_secs(1));
+        match (msg, clock) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// The focused pane's engine (tests).
+    #[must_use]
+    pub fn focused_terminal(&self) -> Option<std::sync::Arc<std::sync::Mutex<Terminal>>> {
+        self.focused_pane()
+            .and_then(|p| self.panes.get(&p))
+            .map(|p| p.terminal().clone())
+    }
+}
+
+/// The character a key types, for single-key answers.
+fn typed_char(ev: &KeyEvent) -> Option<char> {
+    if ev.mods.contains(Modifiers::CTRL) || ev.mods.contains(Modifiers::ALT) {
+        return None;
+    }
+    if let Some(c) = ev.text.chars().next() {
+        return Some(c);
+    }
+    match ev.key {
+        Key::Char(c) if ev.mods.contains(Modifiers::SHIFT) => {
+            Some(ev.shifted.unwrap_or_else(|| c.to_ascii_uppercase()))
+        }
+        Key::Char(c) => Some(c),
+        Key::Named(_) => None,
+    }
+}
+
+/// Spec 8.2's session name rule.
+#[must_use]
+pub fn valid_session_name(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}

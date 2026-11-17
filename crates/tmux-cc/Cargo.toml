@@ -1,0 +1,18 @@
+[package]
+name = "hermitty-tmux-cc"
+description = "tmux control-mode client (ADR 0107): strict block parser, notifications, server model, layout conversion to split trees and a command builder that never interpolates text."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+# The live test's skip log variable (`<ENV_PREFIX>_TEST_SKIP_LOG`).
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+
+[lints]
+workspace = true

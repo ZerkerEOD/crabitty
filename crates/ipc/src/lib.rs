@@ -22,6 +22,18 @@
 //!   [`MAX_APP_VERSION_BYTES`]); a frame that breaks a cap or does not
 //!   decode closes the connection.
 //!
+//! **Version 2** (remote-sessions spec 8.3) is version 1 plus one request
+//! kind, [`Request::OpenSession`] (a session window: `attach --window`,
+//! `new --window`), appended to the enum so the encodings of `Open` and
+//! `Activate` are unchanged. The client offers `[1, 2]`; the server picks
+//! the highest version both speak. A version-1 client is still answered:
+//! under version 1 the server decodes the frozen version-1 request enum,
+//! in which an `OpenSession` does not exist (it does not decode, so the
+//! connection closes). A client that needs `OpenSession` and gets version
+//! 1 treats the server as [`IpcError::Incompatible`]. (Hello also requires
+//! equal application versions, so in practice both sides of a successful
+//! hello speak version 2; version 1 stays for the frozen-format rule.)
+//!
 //! **Roles.**
 //! - Client: [`connect`] (the launcher; on Windows also the single
 //!   executable before any window exists).
@@ -46,18 +58,30 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+pub mod endpoint;
 mod request;
 mod server;
 mod sys;
 
-pub use request::{InstanceRequest, OpenWindow};
-pub use server::{Incoming, Server};
+pub use request::{InstanceRequest, OpenSessionWindow, OpenWindow};
+pub use server::{Incoming, IncomingSession, ServeOptions, Server};
 
 /// First field of every hello: `HMTYIPC` and a NUL.
 pub const MAGIC: [u8; 8] = *b"HMTYIPC\0";
 
-/// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 1;
+/// The newest protocol version this build speaks.
+pub const PROTOCOL_VERSION: u16 = 2;
+
+/// The oldest protocol version this build still answers (frozen format).
+pub const MIN_PROTOCOL_VERSION: u16 = 1;
+
+/// Largest SSH host alias in [`OpenSessionRequest`], in bytes (the alias
+/// rule of remote-sessions spec 7.2).
+pub const MAX_HOST_BYTES: usize = 255;
+
+/// Largest session name in [`OpenSessionRequest`], in bytes (64 bytes of
+/// a name, or `tmux:` and a name; a tmux session name is at most 64).
+pub const MAX_SESSION_NAME_BYTES: usize = 69;
 
 /// Largest frame body, in bytes.
 pub const MAX_FRAME_BYTES: u32 = 256 * 1024;
@@ -136,6 +160,59 @@ pub enum Request {
         /// Activation token (see [`OpenRequest::activation_token`]).
         activation_token: Option<String>,
     },
+    /// Version 2: open a session window (remote-sessions spec 8.3).
+    OpenSession(OpenSessionRequest),
+}
+
+/// The version-1 request enum, frozen: what a server decodes when version
+/// 1 was negotiated (the same encoding as the first two kinds of
+/// [`Request`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum RequestV1 {
+    Open(OpenRequest),
+    Activate { activation_token: Option<String> },
+}
+
+impl From<RequestV1> for Request {
+    fn from(r: RequestV1) -> Self {
+        match r {
+            RequestV1::Open(o) => Self::Open(o),
+            RequestV1::Activate { activation_token } => Self::Activate { activation_token },
+        }
+    }
+}
+
+/// A session window to open (version 2; remote-sessions spec 8.3:
+/// `OpenSession{host?, target, role, view}`), with the first pane of a new
+/// session.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenSessionRequest {
+    /// SSH alias of the daemon's host (spec 7.2's rule); `None`: the local
+    /// daemon.
+    pub host: Option<String>,
+    /// The session: a name or a unique prefix of one; `None`: the most
+    /// recent session, or a name the daemon picks for a new one.
+    pub session: Option<String>,
+    /// Create the session.
+    pub new: bool,
+    /// A tmux server through control mode (spec 11.1); `session` is then a
+    /// tmux session name.
+    pub tmux: bool,
+    /// Attach read-only (role `ReadOnly`).
+    pub read_only: bool,
+    /// Independent view (view `Independent`).
+    pub independent: bool,
+    /// New session: the first pane's profile.
+    pub profile: Option<String>,
+    /// New session: the first pane's directory, as the user wrote it for a
+    /// remote host or made absolute for the local one. The daemon checks
+    /// it; the server makes no file-system access for it.
+    pub working_directory: Option<OsBytes>,
+    /// New session: the first pane's program (`-- ARGV`); empty uses the
+    /// profile's.
+    pub command: Vec<OsBytes>,
+    /// As [`OpenRequest::activation_token`].
+    pub activation_token: Option<String>,
 }
 
 /// A window or tab to open.
@@ -270,12 +347,32 @@ fn decode_body<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<T, IpcError>
     }
 }
 
+/// The version a server speaking `MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION`
+/// chooses for a client offering `offered`: the highest common one.
+pub fn negotiate(offered: &[u16]) -> Option<u16> {
+    offered
+        .iter()
+        .copied()
+        .filter(|v| (MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION).contains(v))
+        .max()
+}
+
+/// Reads the request frame as the negotiated `version` defines it.
+pub(crate) fn read_request(r: &mut impl Read, version: u16) -> Result<Request, IpcError> {
+    if version == 1 {
+        read_frame::<RequestV1>(r).map(Request::from)
+    } else {
+        read_frame::<Request>(r)
+    }
+}
+
 impl ClientHello {
-    /// This build's hello.
+    /// This build's hello: every version from [`MIN_PROTOCOL_VERSION`] to
+    /// [`PROTOCOL_VERSION`].
     pub fn current(app_version: &str) -> Self {
         Self {
             magic: MAGIC,
-            versions: vec![PROTOCOL_VERSION],
+            versions: (MIN_PROTOCOL_VERSION..=PROTOCOL_VERSION).collect(),
             app_version: app_version.to_owned(),
         }
     }
@@ -315,6 +412,45 @@ impl OpenRequest {
             return Err(IpcError::Protocol("request over a size cap".into()));
         }
         Ok(())
+    }
+}
+
+impl OpenSessionRequest {
+    /// Checks every cap (both sides).
+    pub fn check(&self) -> Result<(), IpcError> {
+        let too_long = |b: &OsBytes| b.0.len() > MAX_ARG_BYTES;
+        let over = |s: &Option<String>, max: usize| s.as_ref().is_some_and(|s| s.len() > max);
+        if over(&self.host, MAX_HOST_BYTES)
+            || over(&self.session, MAX_SESSION_NAME_BYTES)
+            || over(&self.profile, MAX_PROFILE_BYTES)
+            || over(&self.activation_token, MAX_TOKEN_BYTES)
+            || self.working_directory.as_ref().is_some_and(too_long)
+            || self.command.len() > MAX_ARGS
+            || self.command.iter().any(too_long)
+        {
+            return Err(IpcError::Protocol("request over a size cap".into()));
+        }
+        Ok(())
+    }
+}
+
+impl Request {
+    /// Checks the caps of the request's fields.
+    pub fn check(&self) -> Result<(), IpcError> {
+        match self {
+            Self::Open(o) => o.check(),
+            Self::OpenSession(o) => o.check(),
+            Self::Activate { .. } => Ok(()),
+        }
+    }
+
+    /// The oldest protocol version that has this request kind.
+    #[must_use]
+    pub fn min_version(&self) -> u16 {
+        match self {
+            Self::Open(_) | Self::Activate { .. } => 1,
+            Self::OpenSession(_) => 2,
+        }
     }
 }
 
@@ -466,7 +602,27 @@ impl Listener {
         app_version: &str,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Server, IpcError> {
-        server::Server::start(self.sys, self.endpoint, app_version, Box::new(wake))
+        self.serve_with(app_version, ServeOptions::default(), wake)
+    }
+
+    /// [`Listener::serve`] with options. With [`ServeOptions::sessions`]
+    /// the server queues version-2 `OpenSession` requests for
+    /// [`Server::try_next_session`]; without it (what [`Listener::serve`]
+    /// does) it answers them at once with [`Response::Failed`] ("this
+    /// instance cannot open session windows").
+    pub fn serve_with(
+        self,
+        app_version: &str,
+        options: ServeOptions,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Server, IpcError> {
+        server::Server::start(
+            self.sys,
+            self.endpoint,
+            app_version,
+            options,
+            Box::new(wake),
+        )
     }
 }
 
@@ -475,7 +631,10 @@ impl Listener {
 ///
 /// Errors: [`IpcError::NoInstance`] when nothing listens (become the
 /// instance); [`IpcError::Unsupported`] without single-instance support;
-/// anything else means "start a separate process" (print one warning).
+/// anything else means "start a separate process" (print one warning). A
+/// request newer than the version the server chose
+/// ([`Request::min_version`]) is [`IpcError::Incompatible`] without being
+/// sent.
 /// Windows: before sending the request, verifies that the pipe's server
 /// runs as this user at this integrity level and calls
 /// `AllowSetForegroundWindow` for it.
@@ -489,9 +648,7 @@ pub fn connect_at(
     request: &Request,
     app_version: &str,
 ) -> Result<Response, IpcError> {
-    if let Request::Open(o) = request {
-        o.check()?;
-    }
+    request.check()?;
     let start = Instant::now();
     let mut conn = sys::connect(endpoint, start + HELLO_TIMEOUT)?;
     conn.set_deadline(start + HELLO_TIMEOUT);
@@ -502,7 +659,9 @@ pub fn connect_at(
                 version,
                 app_version: v,
                 pid,
-            } if version == PROTOCOL_VERSION && v == app_version => {
+            } if (request.min_version()..=PROTOCOL_VERSION).contains(&version)
+                && v == app_version =>
+            {
                 conn.server_accepted(pid)?;
             }
             ServerHello::Accept { .. } | ServerHello::Incompatible => {
@@ -523,15 +682,19 @@ pub fn connect_at(
 }
 
 /// Fuzz entry (spec 10.5 and 21): decodes `data` as the server reads it,
-/// a [`ClientHello`] frame then a [`Request`] frame, and validates both.
-/// Never panics. Not part of the API.
+/// a [`ClientHello`] frame then a [`Request`] frame (at the version the
+/// hello negotiates, else version 2), and validates both. Never panics.
+/// Not part of the API.
 #[doc(hidden)]
 pub fn fuzz_server_input(data: &[u8]) {
     let mut r = data;
-    if let Ok(hello) = read_frame::<ClientHello>(&mut r) {
-        let _ = hello.check();
+    let mut version = PROTOCOL_VERSION;
+    if let Ok(hello) = read_frame::<ClientHello>(&mut r)
+        && hello.check().is_ok()
+    {
+        version = negotiate(&hello.versions).unwrap_or(PROTOCOL_VERSION);
     }
-    if let Ok(req) = read_frame::<Request>(&mut r) {
+    if let Ok(req) = read_request(&mut r, version) {
         let _ = request::validate(req);
     }
 }
@@ -578,6 +741,86 @@ mod tests {
             ..OpenRequest::default()
         };
         assert!(req.check().is_err());
+    }
+
+    #[test]
+    fn version_2_keeps_the_version_1_encodings() {
+        let open = Request::Open(OpenRequest {
+            command: vec![OsBytes(b"htop".to_vec())],
+            profile: Some("fish".into()),
+            ..OpenRequest::default()
+        });
+        let v1_open = RequestV1::Open(OpenRequest {
+            command: vec![OsBytes(b"htop".to_vec())],
+            profile: Some("fish".into()),
+            ..OpenRequest::default()
+        });
+        assert_eq!(
+            postcard::to_stdvec(&open).unwrap(),
+            postcard::to_stdvec(&v1_open).unwrap()
+        );
+        let act = Request::Activate {
+            activation_token: Some("t".into()),
+        };
+        let v1_act = RequestV1::Activate {
+            activation_token: Some("t".into()),
+        };
+        assert_eq!(
+            postcard::to_stdvec(&act).unwrap(),
+            postcard::to_stdvec(&v1_act).unwrap()
+        );
+        // Each decodes under both versions to the same request.
+        for r in [open, act] {
+            let mut buf = Vec::new();
+            write_frame(&mut buf, &r).unwrap();
+            assert_eq!(read_request(&mut buf.as_slice(), 1).unwrap(), r);
+            assert_eq!(read_request(&mut buf.as_slice(), 2).unwrap(), r);
+        }
+        // OpenSession exists only in version 2.
+        let s = Request::OpenSession(OpenSessionRequest::default());
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &s).unwrap();
+        assert!(read_request(&mut buf.as_slice(), 1).is_err());
+        assert_eq!(read_request(&mut buf.as_slice(), 2).unwrap(), s);
+        assert_eq!(s.min_version(), 2);
+    }
+
+    #[test]
+    fn negotiation_picks_the_highest_common_version() {
+        assert_eq!(ClientHello::current("x").versions, [1, 2]);
+        assert_eq!(negotiate(&[1]), Some(1));
+        assert_eq!(negotiate(&[1, 2]), Some(2));
+        assert_eq!(negotiate(&[2, 1, 7]), Some(2));
+        assert_eq!(negotiate(&[3, 4]), None);
+        assert_eq!(negotiate(&[0]), None);
+        assert_eq!(negotiate(&[]), None);
+    }
+
+    #[test]
+    fn session_request_caps() {
+        let ok = OpenSessionRequest {
+            host: Some("h".repeat(MAX_HOST_BYTES)),
+            session: Some("s".repeat(MAX_SESSION_NAME_BYTES)),
+            ..OpenSessionRequest::default()
+        };
+        assert!(ok.check().is_ok());
+        for bad in [
+            OpenSessionRequest {
+                host: Some("h".repeat(MAX_HOST_BYTES + 1)),
+                ..OpenSessionRequest::default()
+            },
+            OpenSessionRequest {
+                session: Some("s".repeat(MAX_SESSION_NAME_BYTES + 1)),
+                ..OpenSessionRequest::default()
+            },
+            OpenSessionRequest {
+                command: vec![OsBytes(vec![b'a'; MAX_ARG_BYTES + 1])],
+                ..OpenSessionRequest::default()
+            },
+        ] {
+            assert!(bad.check().is_err(), "{bad:?}");
+            assert!(Request::OpenSession(bad).check().is_err());
+        }
     }
 
     #[test]

@@ -39,6 +39,7 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("colors.search_match_foreground", "\"#0f0f0f\""),
     ("colors.search_current_background", "\"#101010\""),
     ("colors.search_current_foreground", "\"#111111\""),
+    ("colors.letterbox", "\"#121212\""),
     ("cursor.shape", "\"bar\""),
     ("cursor.blink", "false"),
     ("cursor.blink_interval_ms", "700"),
@@ -104,6 +105,57 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("plugins.call_timeout_ms", "500"),
     ("plugin", "{ \"com.example.tool\" = { label = \"x\" } }"),
     ("keybinds", "{ \"ctrl+q\" = \"copy\" }"),
+    // Phase 5 (remote-sessions spec section 21).
+    ("session.lost_after", "\"30s\""),
+    ("session.snapshot_history_rows", "50"),
+    ("session.subscribe", "\"visible\""),
+    ("session.reattach_banner", "false"),
+    ("session.host", "{ prod1 = { read_only = true } }"),
+    ("sessiond.size_policy", "\"active\""),
+    ("sessiond.exit_when_idle", "\"0s\""),
+    ("sessiond.output_ring", "\"8MiB\""),
+    ("sessiond.persist_scrollback", "true"),
+    ("sessiond.resurrect", "\"ask\""),
+    ("sessiond.dormant_days", "1"),
+    ("sessiond.default_persistent", "true"),
+    ("sessiond.host_label", "\"Build box\""),
+    ("sessiond.host_tags", "[\"prod\"]"),
+    ("sessiond.plugins", "false"),
+    ("sessiond.limits.sessions", "8"),
+    ("sessiond.limits.panes_per_session", "8"),
+    ("sessiond.limits.panes", "8"),
+    ("sessiond.limits.tabs_per_session", "8"),
+    ("sessiond.limits.clients_per_session", "8"),
+    ("sessiond.limits.clients", "8"),
+    ("sessiond.limits.pending_connections", "8"),
+    ("sessiond.limits.image_budget", "\"256MiB\""),
+    ("sessiond.limits.event_rate", "8"),
+    ("client.prefix", "\"ctrl+a\""),
+    ("client.status", "\"top\""),
+    ("client.direct_bindings", "false"),
+    ("client.copy_on_select", "false"),
+    ("client.bell", "\"ignore\""),
+    ("client.desktop_notifications", "true"),
+    ("client.prefix_keys", "{ y = \"detach\" }"),
+    ("client.caps.truecolor", "false"),
+    ("client.caps.kitty_keyboard", "true"),
+    ("client.caps.kitty_graphics", "\"false\""),
+    ("client.caps.hyperlinks", "true"),
+    ("client.caps.osc52", "\"auto\""),
+    ("notify.long_command", "\"1m\""),
+    ("notify.default_rules", "false"),
+    ("notify.log_text", "true"),
+    ("notify.rule", "[{ name = \"r\", events = [\"bell\"] }]"),
+    ("notify.channel", "[{ name = \"c\", kind = \"log\" }]"),
+    ("notify.trigger", "[{ name = \"t\", regex = \"x\" }]"),
+    ("relay.url", "\"https://relay.example\""),
+    ("relay.interval", "\"30s\""),
+    ("relay.deadline", "\"10m\""),
+    ("relay.alert_on_clean_stop", "true"),
+    ("relay.allow_http_private", "true"),
+    ("tmux.path", "\"/usr/bin/tmux\""),
+    ("tmux.adopt", "[\"*\"]"),
+    ("tmux.pause_after", "\"10s\""),
 ];
 
 fn section_of(path: &str) -> Section {
@@ -130,6 +182,12 @@ fn section_of(path: &str) -> Section {
         "plugins" | "plugin" => Section::Plugins,
         "parking" => Section::Parking,
         "jobs" => Section::Jobs,
+        "session" => Section::Session,
+        "sessiond" => Section::Sessiond,
+        "client" => Section::Client,
+        "notify" => Section::Notify,
+        "relay" => Section::Relay,
+        "tmux" => Section::Tmux,
         other => panic!("no section for {other}"),
     }
 }
@@ -200,13 +258,19 @@ fn several_changes_come_in_table_order() {
 
 /// `instance.mode` decides whether the process listens for other launches
 /// at all, so it is the one Phase 3 key that needs a restart (daily-driver
-/// spec section 15).
+/// spec section 15). Phase 5: the daemon's limits and resurrection policy
+/// (remote-sessions spec 21 "[restart]") and `tmux.path` (resolved when the
+/// daemon starts) need a restart of the daemon.
 #[test]
-fn only_version_and_instance_mode_are_restart_scoped() {
+fn only_the_listed_keys_are_restart_scoped() {
     for s in SETTINGS {
         assert_eq!(
             s.scope == ApplyScope::Restart,
-            s.path == "version" || s.path == "instance.mode",
+            s.path == "version"
+                || s.path == "instance.mode"
+                || s.path == "sessiond.resurrect"
+                || s.path == "tmux.path"
+                || s.path.starts_with("sessiond.limits."),
             "{}",
             s.path
         );

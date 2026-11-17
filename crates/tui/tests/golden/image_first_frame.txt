@@ -1,0 +1,6 @@
+\e[?25l
+\e[0m
+\e[H
+\e[2J\e_Ga=t,f=32,t=d,s=4,v=4,i=1291845632,q=2,m=0;/wAA//8AAP//AAD//wAA//8AAP//AAD//wAA//8AAP//AAD//wAA//8AAP//AAD//wAA//8AAP//AAD//wAA/w==\e\\
+\e[3;4H\e_Ga=p,i=1291845632,p=1,x=0,y=0,w=4,h=4,c=4,r=2,C=1,z=0,q=2\e\\
+\e[?25l

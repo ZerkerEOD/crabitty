@@ -41,7 +41,7 @@ use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
 use crate::IpcError;
 
-fn uid() -> u32 {
+pub(crate) fn uid() -> u32 {
     rustix::process::getuid().as_raw()
 }
 
@@ -267,7 +267,7 @@ impl Drop for SysListener {
 /// waits at most until the deadline.
 #[derive(Debug)]
 pub(crate) struct SysConn {
-    stream: UnixStream,
+    pub(crate) stream: UnixStream,
     deadline: Option<Instant>,
 }
 

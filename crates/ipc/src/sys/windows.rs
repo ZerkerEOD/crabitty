@@ -152,7 +152,7 @@ fn raw(h: &OwnedHandle) -> HANDLE {
 }
 
 /// A manual-reset event, initially not signalled.
-fn event() -> io::Result<OwnedHandle> {
+pub(crate) fn event() -> io::Result<OwnedHandle> {
     // SAFETY: null attributes and name are allowed ("CreateEventW");
     // the returned handle is checked by `owned`.
     let h = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
@@ -161,9 +161,9 @@ fn event() -> io::Result<OwnedHandle> {
 
 /// A token's user SID (string form, canonical) and integrity RID.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Identity {
-    sid: String,
-    integrity: u32,
+pub(crate) struct Identity {
+    pub(crate) sid: String,
+    pub(crate) integrity: u32,
 }
 
 /// `GetTokenInformation` into an 8-byte aligned buffer.
@@ -243,7 +243,7 @@ fn process_identity(process: HANDLE) -> io::Result<Identity> {
     token_identity(raw(&token))
 }
 
-fn our_identity() -> io::Result<Identity> {
+pub(crate) fn our_identity() -> io::Result<Identity> {
     // SAFETY: GetCurrentProcess returns a pseudo handle that needs no
     // closing and is always valid in this process.
     process_identity(unsafe { GetCurrentProcess() })
@@ -429,7 +429,7 @@ fn create_instance(name: &[u16], sd: &Descriptor, first: bool) -> io::Result<Own
     owned(h).ok_or_else(io::Error::last_os_error)
 }
 
-fn disconnect(pipe: &OwnedHandle) {
+pub(crate) fn disconnect(pipe: &OwnedHandle) {
     // SAFETY: our pipe handle; disconnecting an unconnected instance is
     // harmless.
     unsafe { DisconnectNamedPipe(raw(pipe)) };
@@ -565,13 +565,13 @@ impl SysListener {
 /// One side of a connected pipe.
 #[derive(Debug)]
 pub(crate) struct SysConn {
-    pipe: OwnedHandle,
-    event: OwnedHandle,
-    deadline: Option<Instant>,
+    pub(crate) pipe: OwnedHandle,
+    pub(crate) event: OwnedHandle,
+    pub(crate) deadline: Option<Instant>,
     /// Client side: the verified server process id.
-    server_pid: Option<u32>,
+    pub(crate) server_pid: Option<u32>,
     /// Server side: disconnect the instance before it closes.
-    server_side: bool,
+    pub(crate) server_side: bool,
 }
 
 impl SysConn {

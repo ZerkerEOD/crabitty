@@ -233,6 +233,18 @@ fn osc52_write_policy_is_live() {
     assert_eq!(h.host.clipboard.len(), 2);
 }
 
+/// `clipboard.osc52_write = "deny"` from the start (threat model check 7):
+/// a local pane's OSC 52 writes reach neither selection.
+#[test]
+fn osc52_write_deny_drops_local_pane_writes() {
+    let mut c = config();
+    c.clipboard.osc52_write = Osc52Write::Deny;
+    let mut h = Harness::with_config(20, 3, c);
+    h.output(b"\x1b]52;c;aGk=\x07\x1b]52;p;aGk=\x07\x1b]52;cp;aGk=\x1b\\");
+    assert!(h.host.clipboard.is_empty(), "{:?}", h.host.clipboard);
+    assert!(h.written().is_empty(), "nothing is answered");
+}
+
 #[test]
 fn osc52_read_asks_once_and_answers() {
     let mut h = Harness::new(20, 3);

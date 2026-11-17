@@ -37,6 +37,24 @@ may appear more than once; scopes are merged. At most 64 capabilities, 512 bytes
 | `fs.write:<glob>,...` | (service plugins) write matching files | `fs.open` (write, append), `fs.replace` | high |
 | `process.spawn:<prog>,...` | (service plugins) have the host run these programs with checked arguments | `process.run` | high; never for unsigned or signed plugins |
 | `agent.sock` | (service plugins) programs the host runs for it may use the SSH agent | - | high; bundled only |
+| `events.read:<pattern>,...` | (API 1.1) subscribe to bus events whose types the patterns cover (`command.*` covers `command.finished`; at most 32 patterns per subscription) | `events2.subscribe`; `onEvent:<pattern>` | medium; high, indicator, for patterns reaching `command.*` or `output.*` |
+| `events.emit` | (API 1.1) raise events `plugin:<own id>/<name>`: a JSON object of at most 4 KiB, every field marked untrusted, at most 10 per second | `events2.emit` | low |
+| `terminal.processes` | (API 1.1) see the process id of a pane's program | `sessions.pane-info2` (`pid`) | high |
+| `net.connect:<host>:<port>,...` | (API 1.1, service plugins) a TCP socket to exactly these targets, connected by the host within 10 s; private, loopback and link-local addresses only when named literally; a name resolving to such an address is refused | `net-connect.connect` | high; service plugins only (a component can never hold it); never for unsigned or signed plugins; not available on Windows yet |
+| `plugins.capability-log` | (API 1.1) every plugin's use of high-risk capabilities and refused calls, summarised at most every 10 s | `terminal2.subscribe` (`capability-use`) | high; bundled and trusted only |
+
+`terminal.record` also covers `terminal2.set-recording` (switch a pane's recording on or off, as
+the user's "record this pane" does; a repeated request changes nothing) and the
+`recording-resized` events; `terminal.commands` also covers `command-started`. Hooks, served
+channels and notification channel kinds need no capability but a manifest declaration
+([manifest](manifest.md)); in the session daemon, `ui.*` (except `ui.notify`, delivered as a
+desktop notification), `palette` and `clipboard` answer `unsupported`, and first-use questions go
+to the most recently active read-write client, or are denied when none is attached. The session daemon never offers "always" in those questions.
+
+Session panes in the application window (API 1.1 hosts): a pane of a session attached
+read-only takes no input from plugins, whatever was granted: `terminal.send-text` answers
+`denied` (`pty.write: the pane's session is attached read-only`), and `terminal.open` into such
+a window works only with placement `new-window`.
 
 Needs no capability: `log`, `storage` (the plugin's own directory), `settings` (its own settings),
 `palette` (its own actions), `timers`, and every export. The activation info lists what was granted
@@ -49,7 +67,9 @@ path may end with `*` (prefix). Examples: `net:https://api.example.com/*`,
 `net:https://*.example.org/v2/*`. The host refuses loopback, link-local and private addresses unless
 the pattern names them literally (`net:http://127.0.0.1:8080/*` allows plain HTTP to that loopback
 port only). Redirects are followed only to URLs that match too. No cookies, no cache; bodies up to
-8 MiB, 60 s at most, 4 requests at a time.
+8 MiB, 60 s at most, 4 requests at a time. Errors name the request's origin only, never its path
+or query (which may hold a token): a refused URL is `denied: net:<scheme>://<host>:<port>`, and
+other failure texts have the URL cut to its origin.
 
 ### `fs.` globs (service plugins)
 

@@ -1,0 +1,58 @@
+[package]
+name = "hermitty-sessiond"
+description = "The session daemon library: the session actor, sessions, panes, clients, sizing, intents, persistence, events wiring, headless plugin host, tmux adoption, the relay agent and the access log."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The daemon's graph has no gtk4, gio or wgpu (`just session-guards`).
+# `hermitty-keychain` and `hermitty-plugin-host` are in it only with
+# `default-features = false` (spec 3.2).
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-config = { version = "0.0.0", path = "../config" }
+hermitty-core = { version = "0.0.0", path = "../core" }
+hermitty-crypto = { version = "0.0.0", path = "../crypto" }
+# Without `gio`: the daemon reaches the Secret Service only through the
+# plugin tool's `secret` helper (spec 3.2, 18.3).
+hermitty-keychain = { version = "0.0.0", path = "../keychain", default-features = false }
+# The daemon's decoded-image budget (`sessiond.limits.image_budget`).
+hermitty-image = { version = "0.0.0", path = "../image" }
+hermitty-notify = { version = "0.0.0", path = "../notify" }
+# The headless plugin host (spec 16.1), without `gio`: its secrets go
+# through the headless chain (spec 3.2, 18.3).
+hermitty-plugin-host = { version = "0.0.0", path = "../plugin-host", default-features = false }
+# The plugin store's layout (already in the graph through the plugin host).
+hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
+hermitty-pty = { version = "0.0.0", path = "../pty" }
+hermitty-relay-client = { version = "0.0.0", path = "../relay-client" }
+hermitty-session-proto = { version = "0.0.0", path = "../session-proto" }
+hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
+hermitty-tmux-cc = { version = "0.0.0", path = "../tmux-cc" }
+hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
+postcard.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+getrandom = "0.2.17"
+
+# Hardening calls (prctl, setrlimit, umask, setsid, getuid) through safe
+# wrappers (spec 4.3).
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "process", "std", "system", "thread"] }
+# `SIGTERM`, `SIGHUP` and `SIGINT` stop the daemon cleanly (spec 4.3,
+# 5.10); the version the terminal client already uses.
+signal-hook = { version = "0.4.4", default-features = false, features = ["iterator"] }
+
+# The exit tests (spec 23.5) join the real daemon with the real client.
+[dev-dependencies]
+# Rule sets built from TOML in tests (already in the graph).
+toml.workspace = true
+hermitty-session-client = { version = "0.0.0", path = "../session-client" }
+# The hook backstop is checked against the manifest's longest hook timeout.
+hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
+
+[lints]
+workspace = true

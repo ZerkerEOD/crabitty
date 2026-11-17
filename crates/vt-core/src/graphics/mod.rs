@@ -115,7 +115,8 @@ pub enum DecodeError {
 /// Where an image is in its life.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ImageState {
-    /// Waiting for (or being) decoded; placements draw nothing yet.
+    /// Waiting for (or being) decoded, or restored with its data still to
+    /// come (`Terminal::provide_image_pixels`); placements draw nothing yet.
     Pending,
     /// Pixels available.
     Ready,
@@ -201,6 +202,13 @@ pub(crate) enum ImageData {
     },
     Ready(Arc<dyn ImagePixels>),
     Failed,
+    /// Restored without its data, which the embedder supplies later
+    /// (`Terminal::provide_image_pixels`; remote-sessions spec 6.5).
+    Deferred {
+        tag: u64,
+        payload: crate::snapshot::DeferredPayload,
+        len: u64,
+    },
 }
 
 /// A response waiting for the decoder (inline-images spec 3.1).
@@ -222,23 +230,30 @@ pub(crate) struct Image {
     /// Deterministic "last used" tick (transmitted or placed).
     pub last_use: u64,
     pub deferred: Option<Deferred>,
+    /// Bytes this image counts against `max_memory_bytes`, fixed when it
+    /// was stored (remote-sessions spec 6.5): its decoded size plus the
+    /// payload it was stored with. Decoding, a decode failure and pixels
+    /// supplied later never change it, so which image a later transmission
+    /// evicts depends only on the bytes, not on decode timing.
+    pub charge: u64,
 }
 
 impl Image {
-    /// Bytes this image counts against `max_memory_bytes`: the decoded size
-    /// always, plus the payload while it is held for decoding.
+    /// The charge of an image stored now: `width * height * 4` plus the
+    /// payload held for decoding.
+    pub(crate) fn charge_for(width: u32, height: u32, payload: u64) -> u64 {
+        u64::from(width) * u64::from(height) * 4 + payload
+    }
+
+    /// Bytes this image counts against `max_memory_bytes` (its fixed
+    /// charge).
     pub(crate) fn cost(&self) -> u64 {
-        let decoded = u64::from(self.width) * u64::from(self.height) * 4;
-        match &self.data {
-            ImageData::Pending { bytes, .. } => decoded + bytes.len() as u64,
-            ImageData::Ready(_) => decoded,
-            ImageData::Failed => 0,
-        }
+        self.charge
     }
 
     pub(crate) fn state(&self) -> ImageState {
         match self.data {
-            ImageData::Pending { .. } => ImageState::Pending,
+            ImageData::Pending { .. } | ImageData::Deferred { .. } => ImageState::Pending,
             ImageData::Ready(_) => ImageState::Ready,
             ImageData::Failed => ImageState::Failed,
         }

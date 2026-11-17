@@ -1,0 +1,42 @@
+# cargo-fuzz project for hermitty-relay-client (docs/specs/remote-sessions.md 23.4).
+#
+# Kept out of the repository workspace like crates/vt-core/fuzz: it declares
+# its own workspace, so the root `cargo` commands, `cargo deny` and `just ci`
+# never see libFuzzer. Each target's body is `hermitty_relay_client::fuzz::<target>`,
+# which the crate's stable replay test also runs over `seeds/` and
+# `regressions/` (WP-RELAYC writes the bodies, seeds and that test).
+#
+#   cargo +nightly fuzz run relay_answers --fuzz-dir crates/relay-client/fuzz -- \
+#       -max_total_time=600 crates/relay-client/fuzz/corpus/relay_answers \
+#       crates/relay-client/fuzz/seeds/relay_answers
+#
+# A crashing input is minimised (`cargo fuzz tmin`) and committed under
+# `regressions/<target>/`.
+
+[package]
+name = "hermitty-relay-client-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
+libfuzzer-sys = "0.4.13"
+hermitty-relay-client = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "relay_answers"
+path = "fuzz_targets/relay_answers.rs"
+test = false
+doc = false
+bench = false

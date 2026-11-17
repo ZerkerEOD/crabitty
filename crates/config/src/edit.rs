@@ -212,6 +212,8 @@ pub(crate) const PROFILE_FIELDS: &[&str] = &[
     "cursor_shape",
     "scrollback_lines",
     "shell_integration",
+    "persistent",
+    "monitor",
 ];
 
 const BOM: &str = "\u{feff}";
@@ -498,6 +500,13 @@ fn check_path(path: &[String]) -> Result<(), EditError> {
         ["profile", _, field] => PROFILE_FIELDS.contains(field),
         ["profile", _, "env", _] => true,
         ["profile", _, "theme", "dark" | "light"] => true,
+        ["profile", _, "monitor", "activity" | "silence"] => true,
+        // Phase 5 (remote-sessions spec 21).
+        ["session", "host", alias] => crate::remote::ssh_alias_error(alias).is_none(),
+        ["session", "host", alias, "remote_command" | "read_only"] => {
+            crate::remote::ssh_alias_error(alias).is_none()
+        }
+        ["client", "prefix_keys", _] => true,
         // `[plugin."<id>"]` and its keys (plugins spec 9.3).
         ["plugin", id] => crate::plugin::is_plugin_id(id),
         ["plugin", id, key] => {

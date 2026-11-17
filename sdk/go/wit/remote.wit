@@ -1,0 +1,310 @@
+package hermitty:plugin@1.0.0-draft.1;
+
+/// The event bus of the session daemon and the GUI (remote-sessions spec 12
+/// and 16.2): the same events that notification rules see, as the stable
+/// JSON envelope of spec 12.1. A plugin subscribes with type patterns and
+/// may raise events of its own namespace. Batches arrive through
+/// `events2-guest.on-bus-events`.
+///
+/// Patterns: an event type (`command.finished`, `plugin:dev.example.x/done`)
+/// or a prefix ending in `*` (`command.*`, `plugin:dev.example.x/*`, `*`);
+/// 1 to 128 bytes of `a-z`, `0-9`, `.`, `-`, `_`, `:`, `/`, with `*` only
+/// as the last character.
+interface events2 {
+    use types.{error};
+
+    /// Replaces this plugin's subscription (at most 32 patterns; an empty
+    /// list stops it). Every pattern must be covered by a granted
+    /// `events.read:<pattern>`: equal to it, or within a granted prefix
+    /// (`events.read:command.*` covers `command.finished`). Otherwise the
+    /// whole call fails with `denied`.
+    /// Capability: `events.read:<pattern>` (high risk when it covers
+    /// `command.*` or `output.*`: command lines and output excerpts).
+    subscribe: func(patterns: list<string>) -> result<_, error>;
+
+    /// Raises the event `plugin:<this plugin's id>/<name>`. `name`: 1 to 64
+    /// bytes of `a-z`, `0-9`, `-`, `_`, `.`. `data-json`: a JSON object of
+    /// at most 4 KiB, carried as the event's `data` (every field of it is
+    /// marked untrusted). At most 10 events per second. Returns the event's
+    /// id (26-character ULID). Capability: `events.emit`.
+    emit: func(name: string, data-json: string) -> result<string, error>;
+}
+
+/// Delivery of bus events. Optional: the SDKs export it with an empty
+/// default. Its types are its own.
+interface events2-guest {
+    use types.{timestamp-ms};
+
+    /// One event. `envelope-json` is the whole spec 12.1 object; the other
+    /// fields repeat parts of it for filtering without parsing JSON.
+    record bus-event {
+        /// The event's id (ULID), the deduplication key.
+        id: string,
+        /// Its type (`command.finished`, `plugin:<id>/<name>`, ...).
+        event-type: string,
+        /// Wall clock when it was raised.
+        time: timestamp-ms,
+        /// `daemon`, `client`, `relay` or `plugin:<id>`.
+        origin: string,
+        /// The envelope, at most 64 KiB. Fields listed in its `untrusted`
+        /// array came from programs or plugins.
+        envelope-json: string,
+    }
+
+    /// Subscribed events, oldest first. `dropped`: events this plugin lost
+    /// since the previous batch because it did not keep up.
+    on-bus-events: func(batch: list<bus-event>, dropped: u64);
+}
+
+/// Replies to hook calls (remote-sessions spec 16.3). Programs such as
+/// coding agents run `<launcher> hook <plugin-id> [ARGS...]` with a payload
+/// on standard input; the daemon passes it to `hooks-guest.on-hook` of the
+/// plugin, which answers at once or later through `reply`. Hooks always fail
+/// open: a missing, late or failed answer means "no decision" to the caller.
+/// Only hooks the manifest declares (`[[hook]]`) are delivered, and only in
+/// the session daemon.
+interface hooks {
+    use types.{error};
+
+    /// Answers a call that `on-hook` left `pending`: `reply` is written to the
+    /// hook program's standard output (at most 1 MiB). `gone` after the
+    /// hook's timeout or once answered. Capability: a declared `[[hook]]`.
+    reply: func(call-id: u64, reply: list<u8>) -> result<_, error>;
+
+    /// Ends a `pending` call with no decision (the program sees no output).
+    /// Capability: a declared `[[hook]]`.
+    release: func(call-id: u64);
+}
+
+/// Hook calls. Optional: the SDKs export it with a default that answers
+/// `none`. Its types are its own.
+interface hooks-guest {
+    use types.{pane-id};
+
+    /// One call of `<launcher> hook <plugin-id> [ARGS...]`. Everything in it
+    /// came from the program that ran the hook and is untrusted.
+    record hook-call {
+        /// Names the call for `hooks.reply` and `hooks.release`.
+        call-id: u64,
+        /// The hook's name: `ARGS[0]`, one of the manifest's `[[hook]]`
+        /// names.
+        hook: string,
+        /// The remaining arguments (at most 16, each at most 4 KiB).
+        args: list<string>,
+        /// Standard input of the hook program (at most 1 MiB).
+        payload: list<u8>,
+        /// The pane the program says it runs in (from its environment).
+        pane: option<pane-id>,
+        /// The daemon found the calling process below that pane's shell.
+        /// Unverified calls are information only: never hold a decision for
+        /// them.
+        verified: bool,
+    }
+
+    /// The answer to a call.
+    variant hook-reply {
+        /// The bytes the hook program writes to its standard output (at
+        /// most 1 MiB).
+        done(list<u8>),
+        /// The plugin answers later with `hooks.reply` or `hooks.release`,
+        /// before the hook's declared `timeout_s`.
+        pending,
+        /// No decision: the program sees no output.
+        none,
+    }
+
+    /// A program ran one of the plugin's hooks.
+    on-hook: func(call: hook-call) -> hook-reply;
+}
+
+/// Plugin channels (remote-sessions spec 6.12, ADR 0121): message pipes
+/// between a plugin in a session daemon and clients of that daemon (the GUI
+/// part of the same feature, later mobile apps). Messages are opaque bytes
+/// whose schema the plugin defines; at most 64 KiB each. Only channel names
+/// the daemon-side manifest declares (`[[channel]]` without `plugin`) exist;
+/// a GUI plugin opens only those its own manifest names (`[[channel]]` with
+/// `plugin`).
+interface channels {
+    use types.{error};
+
+    /// Sends a message on an open channel. Credit-limited per channel (256
+    /// KiB in flight): `limited` when full. `gone` once closed.
+    /// Capability: in the daemon, a declared `[[channel]]`; in the GUI, the
+    /// channel this plugin opened.
+    send: func(chan: u64, data: list<u8>) -> result<_, error>;
+
+    /// Closes a channel (nothing when it is already closed).
+    close: func(chan: u64);
+
+    /// GUI side only: opens channel `name` of the daemon plugin `plugin` in
+    /// the attached session `session` (`sessions.list-sessions`). The
+    /// channel can be used at once; `channels-guest` reports `opened` when
+    /// the daemon accepted it and `closed` when it refused. In the session
+    /// daemon: `unsupported`. Capability: a `[[channel]]` entry with this
+    /// `name` and `plugin = "<plugin>"` in this plugin's manifest.
+    open: func(session: u64, plugin: string, name: string) -> result<u64, error>;
+}
+
+/// Channel events. Optional: the SDKs export it with an empty default. Its
+/// types are its own.
+interface channels-guest {
+    /// The client's role on its session.
+    enum client-role {
+        /// May send input and channel messages.
+        read-write,
+        /// Observes; its channel messages are dropped by the core.
+        read-only,
+    }
+
+    /// A channel was opened: in the daemon, by a client; in the GUI, the
+    /// daemon accepted one this plugin opened.
+    record channel-opened {
+        chan: u64,
+        /// The client's id on its daemon (stable while it is attached).
+        client: u64,
+        role: client-role,
+        /// The declared channel name.
+        name: string,
+    }
+
+    /// Why a channel closed.
+    enum close-reason {
+        /// The other side closed it.
+        normal,
+        /// The daemon refused to open it (no such plugin or channel, a
+        /// read-only client on a channel that is not `observe`, limits).
+        refused,
+        /// The plugin's instance stopped.
+        plugin-gone,
+        /// A limit was exceeded (credit, size, channel count).
+        limit,
+        /// The client detached or its connection was lost.
+        detached,
+    }
+
+    /// One channel event.
+    variant channel-event {
+        opened(channel-opened),
+        /// A message (untrusted: the other side wrote it).
+        data(tuple<u64, list<u8>>),
+        closed(tuple<u64, close-reason>),
+    }
+
+    /// Delivers one channel event.
+    on-channel: func(event: channel-event);
+}
+
+/// Notification channel kinds a plugin provides (remote-sessions spec 14),
+/// such as `ntfy`, `slack` or `webhook`. A user configures channels of these kinds
+/// under `[[notify.channel]]`; deliveries run in the plugin with its grants
+/// (`net:<pattern>` for HTTPS, `net.connect:<host>:<port>` for services).
+/// Only kinds the manifest declares (`[[channel_kind]]`) are routed here.
+/// Optional export: the SDKs provide defaults that refuse.
+interface notify-channel {
+    /// One delivery of one event to one configured channel.
+    record delivery {
+        /// The event's id (ULID): the same on every retry, so receivers can
+        /// deduplicate.
+        event-id: string,
+        /// The configured channel's name (`[[notify.channel]] name`).
+        channel: string,
+        /// Its kind (one of the manifest's `[[channel_kind]]` ids).
+        kind: string,
+        /// `[notify.channel.options]` as a JSON object (validated by
+        /// `validate` before).
+        options-json: string,
+        /// The secret the channel names (`secret = "..."`), resolved by the
+        /// core from the secret store; `none` when the channel names none.
+        /// Never log it.
+        secret: option<string>,
+        /// The rendered text per the channel's template (`short`, `full`;
+        /// for `json` the envelope). Contains untrusted text: never render
+        /// it as markup.
+        text: string,
+        /// The spec 12.1 envelope as JSON.
+        envelope-json: string,
+        /// 1 for the first attempt.
+        attempt: u32,
+    }
+
+    /// A successful delivery.
+    record delivered {
+        /// What the service returned to identify the message, for the
+        /// event log (at most 256 bytes), if anything.
+        receipt: option<string>,
+    }
+
+    /// A failed delivery.
+    record delivery-error {
+        /// The core retries with backoff (up to 24 hours) when true.
+        retryable: bool,
+        /// For the event log (at most 1 KiB; never the secret).
+        message: string,
+    }
+
+    /// Checks a channel's options for one of the plugin's kinds before it
+    /// is used (config load, the settings screen). An error names what is
+    /// wrong.
+    validate: func(kind: string, options-json: string) -> result<_, string>;
+
+    /// Delivers one event. Bounded by the host's call deadline (10 s).
+    deliver: func(delivery: delivery) -> result<delivered, delivery-error>;
+}
+
+/// Sessions of the session daemon (remote-sessions spec 5 and 16.2). In the
+/// daemon these are its sessions; in the GUI the sessions it is attached
+/// to. Session ids are process-unique handles like pane ids.
+interface sessions {
+    use types.{error, pane-id, timestamp-ms};
+    use terminal.{pane-info};
+
+    /// A session.
+    record session-info {
+        id: u64,
+        /// The session's name (user-chosen or generated; untrusted).
+        name: string,
+        /// The host's label (`[sessiond] host_label` or its host name).
+        host: string,
+        /// Wall clock when the session was created or resurrected.
+        created: timestamp-ms,
+        /// Its panes, in tab order, parked panes last.
+        panes: list<pane-id>,
+        /// Clients attached now.
+        clients: u32,
+    }
+
+    /// Every session. Capability: `terminal.info`.
+    list-sessions: func() -> result<list<session-info>, error>;
+
+    /// `terminal.pane-info` plus where the pane lives.
+    record pane-details {
+        info: pane-info,
+        /// The session the pane belongs to; `none` for a local pane of the
+        /// GUI.
+        session: option<u64>,
+        /// The host's label for a session pane; `none` for a local pane.
+        host: option<string>,
+        /// The process id of the pane's program on its host; `none` without
+        /// `terminal.processes` or when unknown.
+        pid: option<u32>,
+    }
+
+    /// One pane with its session, host and process. Capability:
+    /// `terminal.info`; the `pid` only with `terminal.processes` (high
+    /// risk).
+    pane-info2: func(pane: pane-id) -> result<pane-details, error>;
+
+    /// What to run in a new pane.
+    variant launch {
+        /// A profile of the session's host.
+        profile(string),
+        /// Program and arguments, never run through a shell. The
+        /// executable's basename must be on `pane.open:<names>`.
+        argv(list<string>),
+    }
+
+    /// Opens a new tab running `launch` in a session, in `cwd` (absolute)
+    /// or the profile's directory. Capability: `pane.open` (with `argv`:
+    /// `pane.open:<executable>`).
+    open-in-session: func(session: u64, launch: launch, cwd: option<string>) -> result<pane-id, error>;
+}

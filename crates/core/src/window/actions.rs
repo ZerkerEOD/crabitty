@@ -8,13 +8,16 @@ use std::time::Instant;
 use hermitty_config::model::{ConfirmClose, NewWorkingDirectory};
 use hermitty_config::{ActionRef, Config};
 use hermitty_pty::{ExitStatus, WinSize};
+use hermitty_session_proto::intent::{self as pi, Intent};
 
+use super::model::{ended, no_launch, spawned, wdir, wp, wt};
 use super::park::RestoreTarget;
-use super::{BannerKind, CloseTarget, PaneState, Pending, Tab, TerminalWindow};
+use super::{BannerKind, CloseTarget, PaneState, Pending, TerminalWindow};
 use crate::action::{ActionArg, ActionError, TabIndex};
 use crate::instance::{PaneRequest, WindowRequest};
-use crate::layout::{Axis, LayoutError, PaneId, SplitTree, TabId};
+use crate::layout::{Axis, LayoutError, PaneId, TabId};
 use crate::selection::{GridPoint, Selection, SelectionMode};
+use crate::session_layout::IntentError;
 use crate::{ClipboardToken, ConfirmRequest, CoreError, FilePurpose, Host, Pane, PromptId};
 
 /// Rows a prompt jump scans at most (our choice: bounds the time the pane
@@ -40,6 +43,41 @@ pub(super) fn local_host_name() -> Option<String> {
     .clone()
 }
 
+/// The text a refused layout intent shows.
+pub(super) fn intent_text(e: &IntentError) -> String {
+    match e {
+        IntentError::Stale => "the layout changed".into(),
+        IntentError::NeedsConfirm(t) | IntentError::Refused(t) => t.clone(),
+    }
+}
+
+/// The wire form of a split axis.
+pub(super) fn wire_axis(a: Axis) -> pi::Axis {
+    match a {
+        Axis::Horizontal => pi::Axis::Horizontal,
+        Axis::Vertical => pi::Axis::Vertical,
+    }
+}
+
+/// A new pane's launch as a session intent carries it: profile, directory
+/// and argument vector (never a shell line).
+fn session_launch_of(req: &PaneRequest) -> pi::Launch {
+    pi::Launch {
+        profile: req.profile.clone(),
+        cwd: req
+            .working_directory
+            .as_ref()
+            .and_then(|p| p.to_str())
+            .map(str::to_owned),
+        argv: (!req.command.is_empty()).then(|| {
+            req.command
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        }),
+    }
+}
+
 fn home_dir() -> Option<PathBuf> {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(var)
@@ -63,6 +101,11 @@ impl TerminalWindow {
             self.action(host, a);
             return Ok(());
         }
+        // A session window sends layout actions to its daemon
+        // (remote-sessions 5.6, 10.1).
+        if let Some(r) = self.session_perform(host, action.id(), &arg) {
+            return r;
+        }
         let now = Instant::now();
         match (action.id(), arg) {
             (_, ActionArg::Plugin(_)) => return self.run_plugin_action(action),
@@ -77,22 +120,23 @@ impl TerminalWindow {
             }
             ("close_other_tabs", _) => {
                 let id = self.active_tab();
-                if self.tabs.len() > 1 {
+                if self.model.len() > 1 {
                     self.request_close(host, CloseTarget::OtherTabs(id));
                 }
             }
             ("move_tab_to_new_window", _) => self.move_tab_out(host)?,
             ("next_tab" | "previous_tab", _) => {
-                let n = self.tabs.len();
+                let n = self.model.len();
+                let active = self.model.active();
                 let i = if action.id() == "next_tab" {
-                    (self.active + 1) % n
+                    (active + 1) % n
                 } else {
-                    (self.active + n - 1) % n
+                    (active + n - 1) % n
                 };
                 self.select_tab(host, i);
             }
             ("goto_tab", ActionArg::Tab(t)) => {
-                let n = self.tabs.len();
+                let n = self.model.len();
                 let i = match t {
                     TabIndex::Last => n - 1,
                     TabIndex::Nth(k) => usize::from(k - 1).min(n - 1),
@@ -100,15 +144,16 @@ impl TerminalWindow {
                 self.select_tab(host, i);
             }
             ("move_tab_left" | "move_tab_right", _) => {
-                let i = self.active;
+                let i = self.model.active();
                 let j = if action.id() == "move_tab_left" {
                     i.checked_sub(1)
                 } else {
-                    (i + 1 < self.tabs.len()).then_some(i + 1)
+                    (i + 1 < self.model.len()).then_some(i + 1)
                 };
                 if let Some(j) = j {
-                    self.tabs.swap(i, j);
-                    self.active = j;
+                    let tab = wt(self.active_tab());
+                    let index = u16::try_from(j).unwrap_or(u16::MAX);
+                    let _ = self.apply_intent(&Intent::MoveTab { tab, index }, now);
                     self.chrome_update(host);
                 }
             }
@@ -126,39 +171,47 @@ impl TerminalWindow {
                 self.request_close(host, CloseTarget::Pane(id));
             }
             ("focus_pane", ActionArg::Direction(dir)) => {
+                // The neighbour is found in pixels (the window's layout),
+                // then focused by id (`model`).
                 let bounds = self.content_bounds();
                 let params = self.layout_params();
-                let tab = &mut self.tabs[self.active];
-                let before = tab.tree.focused();
-                let layout = tab.tree.layout_all(bounds, &params);
-                if let Some(after) = tab.tree.focus_direction(dir, &layout) {
+                let mut tree = self.model.active_tab().tree().clone();
+                let before = tree.focused();
+                let layout = tree.layout_all(bounds, &params);
+                if let Some(after) = tree.focus_direction(dir, &layout) {
+                    let _ = self.apply_intent(&Intent::FocusPane { pane: wp(after) }, now);
                     self.focus_changed(host, before, after);
                 }
             }
             ("next_pane" | "previous_pane", _) => {
-                let tab = &mut self.tabs[self.active];
-                let before = tab.tree.focused();
-                let after = tab.tree.focus_cycle(action.id() == "next_pane");
+                let before = self.focused_pane();
+                let forward = action.id() == "next_pane";
+                let _ = self.apply_intent(&Intent::CyclePane { forward }, now);
+                let after = self.focused_pane();
                 if after != before {
                     self.focus_changed(host, before, after);
                 }
             }
             ("resize_pane", ActionArg::Direction(dir)) => {
-                let bounds = self.content_bounds();
-                let params = self.layout_params();
-                let _ = self.tabs[self.active].tree.resize(dir, 1, bounds, &params);
+                // One cell of the window's font, in pixels (`model`).
+                let _ = self.apply_intent_in(&Intent::ResizePane { dir: wdir(dir) }, now);
                 host.request_redraw();
             }
             ("toggle_zoom", _) => {
-                self.tabs[self.active].tree.toggle_zoom();
+                let tab = wt(self.active_tab());
+                let _ = self.apply_intent(&Intent::ToggleZoom { tab }, now);
                 self.chrome_update(host);
             }
             ("equalize_panes", _) => {
-                self.tabs[self.active].tree.equalize();
+                let tab = wt(self.active_tab());
+                let _ = self.apply_intent(&Intent::Equalize { tab }, now);
                 host.request_redraw();
             }
             ("new_window", ActionArg::Profile(p)) => {
                 host.request_window(WindowRequest {
+                    // A persistent profile's window is a session window
+                    // (remote-sessions 10.2).
+                    session: crate::instance::persistent_session(&self.config, p.as_deref()),
                     profile: p,
                     working_directory: self
                         .inherited_cwd(self.config.tabs.working_directory, false),
@@ -235,6 +288,9 @@ impl TerminalWindow {
             ("toggle_tray", _) => self.toggle_tray(host),
             ("job_foreground" | "job_background", ActionArg::Job(n)) => {
                 self.job_action(host, n, action.id() == "job_background")?;
+            }
+            ("session_detach" | "session_kill" | "session_follow", _) => {
+                return Err(ActionError::Unavailable("this window shows no session"));
             }
             (id, _) => return Err(ActionError::Unknown(id.to_owned())),
         }
@@ -392,6 +448,15 @@ impl TerminalWindow {
             Some(Pending::PluginPaste { pane, text }) if yes => {
                 self.plugin_write(host, pane, &text, true);
             }
+            Some(Pending::KillSession) if yes => self.kill_session(),
+            Some(Pending::Askpass(id)) => {
+                crate::instance::askpass_answer(id, yes.then(String::new));
+            }
+            Some(
+                p @ (Pending::SessionIntent(_)
+                | Pending::SessionConfirm(_)
+                | Pending::SessionClipboard { .. }),
+            ) => self.answer_session(p, yes),
             _ => {}
         }
     }
@@ -407,7 +472,12 @@ impl TerminalWindow {
         };
         self.select_tab(host, i);
         let before = self.focused_pane();
-        if before != pane && self.tabs[self.active].tree.focus(pane).is_ok() {
+        if before != pane
+            && self.model.active_tab().tree().contains(pane)
+            && self
+                .apply_intent(&Intent::FocusPane { pane: wp(pane) }, Instant::now())
+                .is_ok()
+        {
             self.focus_changed(host, before, pane);
         }
     }
@@ -431,6 +501,12 @@ impl TerminalWindow {
     /// `false` when a confirmation is pending (the window then closes
     /// through [`Host::close`] if the user agrees).
     pub fn close_requested(&mut self, host: &mut dyn Host) -> bool {
+        if self.is_session() {
+            // Closing a session window detaches, without a question
+            // (remote-sessions 10.1).
+            self.detach_session();
+            return true;
+        }
         if !self.needs_confirmation(CloseTarget::Window) {
             return true;
         }
@@ -440,10 +516,10 @@ impl TerminalWindow {
 
     /// Names a tab (`None` returns to the focused pane's title).
     pub fn rename_tab(&mut self, host: &mut dyn Host, tab: TabId, name: Option<String>) {
-        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == tab) {
-            t.name = name
-                .map(|n| super::strip_controls(&n))
-                .filter(|n| !n.is_empty());
+        if self.model.tab(tab).is_some() {
+            let name = name.map(|n| super::strip_controls(&n));
+            let rename = Intent::RenameTab { tab: wt(tab), name };
+            let _ = self.apply_intent(&rename, Instant::now());
             self.chrome_update(host);
         }
     }
@@ -470,7 +546,7 @@ impl TerminalWindow {
     // ------------------------------------------------------------ tabs
 
     pub(super) fn select_tab_id(&mut self, host: &mut dyn Host, id: TabId) {
-        if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
+        if let Some(i) = self.model.index_of(id) {
             self.select_tab(host, i);
         }
     }
@@ -478,18 +554,32 @@ impl TerminalWindow {
     /// Selects tab `i`: focus reports move, the old tab starts its
     /// activity grace, the new one's markers clear.
     pub(super) fn select_tab(&mut self, host: &mut dyn Host, i: usize) {
-        if i >= self.tabs.len() || i == self.active {
+        if i >= self.model.len() || i == self.model.active() {
             return;
         }
         let now = Instant::now();
         let old = self.focused_pane();
-        self.tabs[self.active].hidden_since = Some(now);
-        self.active = i;
-        let tab = &mut self.tabs[i];
-        tab.hidden_since = None;
-        tab.bell = false;
-        tab.activity = false;
-        let new = tab.tree.focused();
+        let old_tab = self.active_tab();
+        let tab = wt(self.model.tabs()[i].id());
+        if self.apply_intent(&Intent::GotoTab { tab }, now).is_ok() {
+            self.tab_shown(host, old, old_tab, now);
+        }
+    }
+
+    /// The model selected another tab (and cleared its markers): the old
+    /// tab starts its activity grace, focus reports move from `old` to the
+    /// new tab's focused pane.
+    pub(super) fn tab_shown(
+        &mut self,
+        host: &mut dyn Host,
+        old: PaneId,
+        old_tab: TabId,
+        now: Instant,
+    ) {
+        self.model.set_hidden(old_tab, Some(now));
+        let tab = self.active_tab();
+        self.model.set_hidden(tab, None);
+        let new = self.focused_pane();
         if self.focused {
             self.send_focus(old, false);
             self.send_focus(new, true);
@@ -522,7 +612,7 @@ impl TerminalWindow {
     /// shows for one more tab).
     pub(super) fn new_tab_size(&self) -> WinSize {
         let g = self.renderer.geometry();
-        let h = self.strip_height_for(self.tabs.len() + 1);
+        let h = self.strip_height_for(self.model.len() + 1);
         let band = self.tray_height_now();
         let rect = [
             0,
@@ -571,6 +661,17 @@ impl TerminalWindow {
         duplicate: bool,
     ) -> Result<(), ActionError> {
         let (profile, config) = self.profile_config(profile.as_deref())?;
+        // A tab of a persistent profile opens in a new session window: local
+        // and session tabs do not mix (remote-sessions 5.1, 10.2).
+        if let Some(session) = crate::instance::persistent_session(&self.config, profile.as_deref())
+        {
+            host.request_window(WindowRequest {
+                profile,
+                session: Some(session),
+                ..WindowRequest::default()
+            });
+            return Ok(());
+        }
         let wsl = is_wsl(profile.as_deref(), &config);
         let mode = if duplicate {
             NewWorkingDirectory::Inherit
@@ -592,6 +693,13 @@ impl TerminalWindow {
         host: &mut dyn Host,
         req: PaneRequest,
     ) -> Result<TabId, ActionError> {
+        if self.is_session() {
+            // The daemon starts the pane (remote-sessions 5.6): nothing is
+            // spawned here.
+            let launch = session_launch_of(&req);
+            self.session_intent(Intent::NewTab(launch), Instant::now());
+            return Ok(self.active_tab());
+        }
         let pane = match self.spawn(&req) {
             Ok(p) => p,
             Err(e) => {
@@ -600,26 +708,26 @@ impl TerminalWindow {
                 return Ok(self.active_tab());
             }
         };
-        let id = PaneId::next();
+        let now = Instant::now();
+        let old = self.focused_pane();
+        let old_tab = self.active_tab();
+        // The model places and selects the tab (`tabs.new_tab_position`).
+        let id = match self.apply_intent(&Intent::NewTab(no_launch()), now) {
+            Ok(fx) => spawned(&fx),
+            Err(e) => {
+                pane.terminate();
+                let e = intent_text(&e);
+                self.show_banner(format!("Cannot open a tab: {e}"), BannerKind::Warning);
+                host.request_redraw();
+                return Ok(self.active_tab());
+            }
+        };
+        let Some(id) = id else {
+            return Ok(self.active_tab());
+        };
         self.insert_pane(id, pane, &req);
-        let tab = Tab {
-            id: TabId::next(),
-            name: None,
-            tree: SplitTree::single(id),
-            bell: false,
-            activity: false,
-            hidden_since: None,
-        };
-        let tab_id = tab.id;
-        let at = match self.config.tabs.new_tab_position {
-            hermitty_config::model::NewTabPosition::End => self.tabs.len(),
-            hermitty_config::model::NewTabPosition::AfterCurrent => self.active + 1,
-        };
-        self.tabs.insert(at, tab);
-        if at <= self.active {
-            self.active += 1;
-        }
-        self.select_tab(host, at);
+        let tab_id = self.active_tab();
+        self.tab_shown(host, old, old_tab, now);
         Ok(tab_id)
     }
 
@@ -641,6 +749,7 @@ impl TerminalWindow {
             st.program = crate::PaneLaunch::program_name(&program);
         }
         self.panes.insert(id, st);
+        self.model.set_profile(id, req.profile.clone());
     }
 
     /// Starts a pane: the spawner when one is set, else a local PTY with
@@ -678,11 +787,30 @@ impl TerminalWindow {
         cwd: Option<PathBuf>,
     ) -> Result<Option<PaneId>, ActionError> {
         let (profile, config) = self.profile_config(profile.as_deref())?;
+        if self.is_session() {
+            // The daemon starts the pane (remote-sessions 5.6).
+            let req = PaneRequest {
+                working_directory: cwd,
+                profile,
+                config,
+                command,
+                size: self.new_tab_size(),
+            };
+            let split = Intent::Split {
+                pane: wp(self.focused_pane()),
+                axis: wire_axis(axis),
+                launch: session_launch_of(&req),
+            };
+            self.session_intent(split, Instant::now());
+            return Ok(None);
+        }
         let bounds = self.content_bounds();
         let params = self.layout_params();
         let at = self.focused_pane();
+        // The minimum size is the window's, in pixels: probed on a copy of
+        // the tree before the model splits (`model`).
         let new = PaneId::next();
-        let mut probe = self.tabs[self.active].tree.clone();
+        let mut probe = self.model.active_tab().tree().clone();
         match probe.split(at, axis, new, bounds, &params) {
             Ok(()) => {}
             Err(LayoutError::TooSmall) => {
@@ -716,8 +844,25 @@ impl TerminalWindow {
                 return Ok(None);
             }
         };
+        let split = Intent::Split {
+            pane: wp(at),
+            axis: wire_axis(axis),
+            launch: no_launch(),
+        };
+        let new = match self.apply_intent(&split, Instant::now()) {
+            Ok(fx) => spawned(&fx),
+            Err(e) => {
+                pane.terminate();
+                let e = intent_text(&e);
+                self.show_banner(format!("Cannot split: {e}"), BannerKind::Warning);
+                host.request_redraw();
+                return Ok(None);
+            }
+        };
+        let Some(new) = new else {
+            return Ok(None);
+        };
         self.insert_pane(new, pane, &req);
-        self.tabs[self.active].tree = probe;
         self.focus_changed(host, at, new);
         Ok(Some(new))
     }
@@ -740,7 +885,8 @@ impl TerminalWindow {
     /// Focuses a pane of the selected tab (mouse).
     pub(super) fn focus_pane(&mut self, host: &mut dyn Host, id: PaneId) {
         let before = self.focused_pane();
-        if self.tabs[self.active].tree.focus(id).is_ok() {
+        if self.model.active_tab().tree().contains(id) {
+            let _ = self.apply_intent(&Intent::FocusPane { pane: wp(id) }, Instant::now());
             self.focus_changed(host, before, id);
         }
     }
@@ -752,12 +898,13 @@ impl TerminalWindow {
     fn closes_window(&self, target: CloseTarget) -> bool {
         match target {
             CloseTarget::Window => true,
-            CloseTarget::Tab(_) => self.tabs.len() == 1,
+            CloseTarget::Tab(_) => self.model.len() == 1,
             CloseTarget::Pane(p) => {
-                self.tabs.len() == 1
-                    && self.tabs[0].tree.contains(p)
-                    && self.tabs[0].tree.is_single()
-                    && self.tray.is_empty()
+                let first = self.model.tabs()[0].tree();
+                self.model.len() == 1
+                    && first.contains(p)
+                    && first.is_single()
+                    && self.model.tray().is_empty()
             }
             CloseTarget::OtherTabs(_) | CloseTarget::Parked(_) => false,
         }
@@ -773,10 +920,11 @@ impl TerminalWindow {
             CloseTarget::Pane(p) | CloseTarget::Parked(p) => vec![p],
             CloseTarget::Tab(t) => self.tab_panes(t),
             CloseTarget::OtherTabs(keep) => self
-                .tabs
+                .model
+                .tabs()
                 .iter()
-                .filter(|t| t.id != keep)
-                .flat_map(|t| t.tree.panes())
+                .filter(|t| t.id() != keep)
+                .flat_map(|t| t.tree().panes())
                 .collect(),
             CloseTarget::Window => self.pane_ids(),
         }
@@ -799,6 +947,9 @@ impl TerminalWindow {
 
     /// Closes `target`, asking first when `tabs.confirm_close` says so.
     pub(super) fn request_close(&mut self, host: &mut dyn Host, target: CloseTarget) {
+        if self.session_close(host, target) {
+            return;
+        }
         if self.needs_confirmation(target) {
             self.ask_close(host, target);
         } else {
@@ -857,9 +1008,10 @@ impl TerminalWindow {
             CloseTarget::Tab(t) => self.remove_tab(host, t, None),
             CloseTarget::OtherTabs(keep) => {
                 let others: Vec<TabId> = self
-                    .tabs
+                    .model
+                    .tabs()
                     .iter()
-                    .map(|t| t.id)
+                    .map(|t| t.id())
                     .filter(|t| *t != keep)
                     .collect();
                 for t in others {
@@ -893,18 +1045,22 @@ impl TerminalWindow {
         let Some(i) = self.tab_index_of_pane(id) else {
             return;
         };
-        if self.tabs[i].tree.is_single() {
+        if self.model.tabs()[i].tree().is_single() {
             // The window's last pane with tasks parked: the most recent
             // takes its place (background-tasks spec 6).
-            if self.tabs.len() == 1 && self.restore_instead_of_closing(host, id) {
+            if self.model.len() == 1 && self.restore_instead_of_closing(host, id) {
                 return;
             }
-            let t = self.tabs[i].id;
+            let t = self.model.tabs()[i].id();
             self.remove_tab(host, t, status);
             return;
         }
-        let before = self.tabs[i].tree.focused();
-        if self.tabs[i].tree.remove(id).is_err() {
+        let before = self.model.tabs()[i].tree().focused();
+        let close = Intent::ClosePane {
+            pane: wp(id),
+            confirmed: true,
+        };
+        if self.apply_intent(&close, Instant::now()).is_err() {
             return;
         }
         if let Some(st) = self.panes.remove(&id) {
@@ -914,18 +1070,18 @@ impl TerminalWindow {
         if self.mouse.selecting == Some(id) {
             self.mouse.selecting = None;
         }
-        let after = self.tabs[i].tree.focused();
-        if i == self.active && self.focused && before != after {
+        let after = self.model.tabs()[i].tree().focused();
+        if i == self.model.active() && self.focused && before != after {
             self.send_focus(after, true);
         }
         self.chrome_update(host);
     }
 
     fn remove_tab(&mut self, host: &mut dyn Host, tab: TabId, status: Option<Option<ExitStatus>>) {
-        let Some(i) = self.tabs.iter().position(|t| t.id == tab) else {
+        let Some(i) = self.model.index_of(tab) else {
             return;
         };
-        if self.tabs.len() == 1 {
+        if self.model.len() == 1 {
             // The last tab: the window closes (Phase 2: `Host::close` with
             // the program's status). The pane stays until the shell drops
             // the window.
@@ -935,9 +1091,17 @@ impl TerminalWindow {
             host.close(status.flatten());
             return;
         }
-        let was_active = i == self.active;
-        let removed = self.tabs.remove(i);
-        for p in removed.tree.panes() {
+        let was_active = i == self.model.active();
+        let close = Intent::CloseTab {
+            tab: wt(tab),
+            confirmed: true,
+        };
+        // The tab to the right takes its place, else the new last; its
+        // markers clear (`model`).
+        let Ok(fx) = self.apply_intent(&close, Instant::now()) else {
+            return;
+        };
+        for p in ended(&fx) {
             if let Some(st) = self.panes.remove(&p) {
                 st.pane.terminate();
             }
@@ -945,18 +1109,12 @@ impl TerminalWindow {
         }
         self.mouse.selecting = None;
         if was_active {
-            // The tab to the right takes its place, else the new last.
-            self.active = i.min(self.tabs.len() - 1);
-            let tab = &mut self.tabs[self.active];
-            tab.hidden_since = None;
-            tab.bell = false;
-            tab.activity = false;
-            let p = tab.tree.focused();
+            let t = self.active_tab();
+            self.model.set_hidden(t, None);
+            let p = self.focused_pane();
             if self.focused {
                 self.send_focus(p, true);
             }
-        } else if i < self.active {
-            self.active -= 1;
         }
         self.chrome_update(host);
     }

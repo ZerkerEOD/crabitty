@@ -1,0 +1,18 @@
+[package]
+name = "hermitty-relay-client"
+description = "The relay protocol's client side (remote-sessions spec 15.3): signed requests, the enrolment proof, sealed notices, the heartbeat agent and the inbox watcher over an exchange seam; golden fixtures shared with the Go relay."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-crypto = { version = "0.0.0", path = "../crypto" }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
