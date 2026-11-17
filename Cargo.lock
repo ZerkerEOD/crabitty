@@ -2104,6 +2104,7 @@ dependencies = [
  "serde",
  "serde_json",
  "signal-hook",
+ "toml",
 ]
 
 [[package]]

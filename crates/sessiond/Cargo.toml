@@ -48,6 +48,8 @@ signal-hook = { version = "0.4.4", default-features = false, features = ["iterat
 
 # The exit tests (spec 23.5) join the real daemon with the real client.
 [dev-dependencies]
+# Rule sets built from TOML in tests (already in the graph).
+toml.workspace = true
 hermitty-session-client = { version = "0.0.0", path = "../session-client" }
 # The hook backstop is checked against the manifest's longest hook timeout.
 hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }

@@ -36,7 +36,11 @@
 
 mod channels;
 mod desktop;
-pub mod endpoint;
+/// A plugin channel's own endpoint (moved to the notify crate, shared with
+/// the GUI).
+pub use hermitty_notify::endpoint;
+#[cfg(test)]
+mod endpoint_tests;
 mod engine;
 mod facts;
 mod log;

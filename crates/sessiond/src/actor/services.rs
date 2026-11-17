@@ -1226,6 +1226,37 @@ impl hermitty_core::Waker for PluginWaker {
     }
 }
 
+/// What a plugin channel kind's `deliver` gets for one attempt of `d`
+/// (spec 14.1, 14.3): the channel's options, its secret, the text and
+/// envelope, the attempt number (1 for the first; `Delivery::attempt`
+/// counts the attempts so far), and the channel's own endpoint: its
+/// `allow_private` host and the grant for exactly that endpoint during
+/// this call (owner question 32).
+pub(crate) fn notify_delivery(
+    d: &hermitty_notify::Delivery,
+    spec: &hermitty_notify::ChannelSpec,
+    secret: Option<String>,
+) -> hermitty_core::plugins::NotifyDelivery {
+    let options_json = serde_json::to_string(&spec.options).unwrap_or_else(|_| "{}".into());
+    let endpoint = crate::events::endpoint::DeliveryEndpoint::for_channel(
+        &d.kind,
+        &options_json,
+        spec.allow_private,
+    );
+    hermitty_core::plugins::NotifyDelivery {
+        event_id: d.event.id.clone(),
+        channel: d.channel.clone(),
+        kind: d.kind.clone(),
+        options_json,
+        secret,
+        text: d.render(),
+        envelope_json: d.envelope(),
+        attempt: d.attempt + 1,
+        allow_private_host: endpoint.allow_private_host,
+        endpoint_grant: endpoint.grant.as_ref().map(|e| e.capability()),
+    }
+}
+
 /// The bus's sink for plugin channel kinds (spec 14.1): the channel's
 /// options and secret resolved here, the delivery made by the plugin that
 /// declared the kind (the host starts for it, spec 16.1).
@@ -1272,28 +1303,8 @@ impl hermitty_notify::ChannelSink for PluginChannels {
             }
             (None, _) => None,
         };
-        let options_json = serde_json::to_string(&spec.options).unwrap_or_else(|_| "{}".into());
-        // The channel's own endpoint (spec 14.1, owner question 32): its
-        // `allow_private` host, and the grant for exactly that endpoint
-        // during this call.
-        let endpoint = crate::events::endpoint::DeliveryEndpoint::for_channel(
-            &d.kind,
-            &options_json,
-            spec.allow_private,
-        );
         let redact_secret = secret.clone();
-        let r = kinds.deliver(hermitty_core::plugins::NotifyDelivery {
-            event_id: d.event.id.clone(),
-            channel: d.channel.clone(),
-            kind: d.kind.clone(),
-            options_json,
-            secret,
-            text: d.render(),
-            envelope_json: d.envelope(),
-            attempt: d.attempt,
-            allow_private_host: endpoint.allow_private_host,
-            endpoint_grant: endpoint.grant.as_ref().map(|e| e.capability()),
-        });
+        let r = kinds.deliver(notify_delivery(d, &spec, secret));
         match r {
             Ok(_) => Ok(()),
             // The plugin's message reaches the event log and `notify

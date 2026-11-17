@@ -54,7 +54,7 @@ use crate::sizing::{self, FocusReports};
 mod relay_glue;
 #[cfg(test)]
 pub(crate) use relay_glue::RELAY_WORKERS;
-mod services;
+pub(crate) mod services;
 
 pub use services::{DaemonPanes, channel_secret_service};
 

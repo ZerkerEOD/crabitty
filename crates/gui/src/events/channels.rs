@@ -3,20 +3,15 @@
 //! Phase 3 path), `log`, `test`, and plugin kinds through the GUI's plugin
 //! host.
 //!
-//! # Plugin kinds and the daemon's endpoint rules (seam)
+//! # Plugin kinds: the daemon's endpoint rules
 //!
-//! The daemon passes each plugin delivery the channel's `allow_private`
-//! host and the per-delivery endpoint grant
-//! (`DeliveryEndpoint::for_channel`), and strips URL paths, queries and
-//! the secret from failure messages (`redact_message`), all in
-//! `crates/sessiond/src/events/endpoint.rs`, which the GUI must not link
-//! (`just session-guards`). Until that module moves to the `notify` crate
-//! (the change is in the WP-GUIN report), this sink does not copy the
-//! rules: SEAM(GUIN, endpoint) it passes neither an `allow_private` host
-//! nor a grant, so a channel works only where its plugin's manifest names
-//! the endpoint (stricter than the daemon, never looser), and it never
-//! logs a plugin's failure text (which may carry a token in a URL), only
-//! that it failed.
+//! As the daemon does, each plugin delivery gets the channel's
+//! `allow_private` host and the per-delivery grant for exactly the
+//! channel's own endpoint (`hermitty_notify::endpoint::DeliveryEndpoint`,
+//! spec 14.1, owner question 32), and a plugin's failure message is
+//! logged without URL paths, queries or the secret
+//! (`hermitty_notify::endpoint::redact_message`). The attempt number is
+//! 1 for the first attempt (`NotifyDelivery::attempt`).
 
 use std::fs;
 use std::io::Write;
@@ -26,6 +21,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use hermitty_core::layout::{PaneId, WindowId};
 use hermitty_core::notify::{RuleDesktop, Trigger, shown_inline};
 use hermitty_core::plugins::{NotifyDelivery, NotifyKinds};
+use hermitty_notify::endpoint::{DeliveryEndpoint, redact_message};
 use hermitty_notify::{BUILTIN_PREFIX, ChannelSink, Delivery, DeliveryError, EventKind, RuleSet};
 use serde_json::Value;
 
@@ -234,6 +230,10 @@ pub fn deliver_plugin(
         (None, _) => None,
     };
     let options_json = serde_json::to_string(&spec.options).unwrap_or_else(|_| "{}".into());
+    // The channel's own endpoint (spec 14.1): its `allow_private` host and
+    // the grant for exactly that endpoint during this call.
+    let endpoint = DeliveryEndpoint::for_channel(&d.kind, &options_json, spec.allow_private);
+    let redact_secret = secret.clone();
     let r = kinds.deliver(NotifyDelivery {
         event_id: d.event.id.clone(),
         channel: d.channel.clone(),
@@ -242,19 +242,18 @@ pub fn deliver_plugin(
         secret,
         text: d.render(),
         envelope_json: d.envelope(),
+        // `Delivery::attempt` counts the attempts so far.
         attempt: d.attempt + 1,
-        // SEAM(GUIN, endpoint): `DeliveryEndpoint::for_channel` once the
-        // module is shared (module documentation).
-        allow_private_host: None,
-        endpoint_grant: None,
+        allow_private_host: endpoint.allow_private_host,
+        endpoint_grant: endpoint.grant.as_ref().map(|e| e.capability()),
     });
     match r {
         Ok(_) => Ok(()),
-        // SEAM(GUIN, endpoint): `redact_message` once shared; until then
-        // the plugin's text is never logged.
+        // The plugin's message reaches the event log: no URL path or
+        // query (tokens), never the secret.
         Err(f) => Err(failed(
             f.retryable,
-            format!("the `{}` plugin reported a failure", d.kind),
+            redact_message(&f.message, redact_secret.as_deref()),
         )),
     }
 }
@@ -278,3 +277,92 @@ impl ChannelSink for Router {
 
 /// Which window shows a pane, for desktop deliveries.
 pub(super) type PaneWindows = std::collections::HashMap<u64, WindowId>;
+
+#[cfg(test)]
+mod endpoint_tests {
+    //! The GUI's plugin channels follow the daemon's endpoint rules
+    //! (`hermitty_notify::endpoint`) and number attempts from 1.
+
+    use super::*;
+    use hermitty_core::plugins::NotifyFailure;
+    use hermitty_notify::{Event, HostRef, Origin, Template};
+
+    #[derive(Default)]
+    struct Kinds(Mutex<Vec<NotifyDelivery>>);
+
+    impl NotifyKinds for Kinds {
+        fn kinds(&self) -> Vec<(String, String)> {
+            vec![("ntfy".into(), "dev.example.channels".into())]
+        }
+        fn validate(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn deliver(&self, d: NotifyDelivery) -> Result<Option<String>, NotifyFailure> {
+            let secret = d.secret.clone().unwrap_or_default();
+            self.0.lock().unwrap().push(d);
+            Err(NotifyFailure {
+                retryable: true,
+                message: format!("GET https://ntfy.example/topic?token={secret} failed"),
+            })
+        }
+    }
+
+    struct Secrets;
+    impl SecretLookup for Secrets {
+        fn get(&self, _: &str, _: &str) -> Result<Option<String>, String> {
+            Ok(Some("S3CRET".into()))
+        }
+    }
+
+    fn rules(allow_private: bool) -> RwLock<Arc<RuleSet>> {
+        let t: toml::Table = format!(
+            "default_rules = false\n[[channel]]\nname = \"phone\"\nkind = \"ntfy\"\n\
+             secret = \"phone-token\"\nallow_private = {allow_private}\n\
+             [channel.options]\nserver = \"http://10.0.0.5:8080\"\n"
+        )
+        .parse()
+        .unwrap();
+        let (r, d) = RuleSet::load(&t);
+        assert!(d.is_empty(), "{d:?}");
+        RwLock::new(Arc::new(r))
+    }
+
+    fn delivery(attempt: u32) -> Delivery {
+        let host = HostRef {
+            id: "0123456789abcdef".into(),
+            label: "h".into(),
+            tags: Vec::new(),
+        };
+        Delivery {
+            event: Event::new(EventKind::Bell, Origin::Client, host, 1_794_837_787_412),
+            channel: "phone".into(),
+            kind: "ntfy".into(),
+            rule: "r".into(),
+            template: Template::Short,
+            include_command: false,
+            attempt,
+        }
+    }
+
+    #[test]
+    fn plugin_channels_get_the_endpoint_grant_and_redacted_failures() {
+        let k = Kinds::default();
+        let e = deliver_plugin(&k, &rules(true), Some(&Secrets), &delivery(0)).unwrap_err();
+        assert!(!e.message.contains("S3CRET"), "{}", e.message);
+        assert!(!e.message.contains("topic"), "{}", e.message);
+        assert!(e.retryable);
+        deliver_plugin(&k, &rules(false), Some(&Secrets), &delivery(1)).unwrap_err();
+        let calls = k.0.lock().unwrap().clone();
+        assert_eq!(calls[0].attempt, 1, "the first attempt");
+        assert_eq!(calls[0].allow_private_host.as_deref(), Some("10.0.0.5"));
+        assert_eq!(
+            calls[0].endpoint_grant.as_deref(),
+            Some("net:http://10.0.0.5:8080/*")
+        );
+        // Without `allow_private`: plain HTTP to a private address is
+        // never granted, and no host is excepted.
+        assert_eq!(calls[1].attempt, 2, "after one failed attempt");
+        assert_eq!(calls[1].allow_private_host, None);
+        assert_eq!(calls[1].endpoint_grant, None);
+    }
+}
