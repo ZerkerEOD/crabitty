@@ -57,10 +57,14 @@ fn three_clients_share_one_session() {
     assert!(applied(&o), "{o:?}");
     let p2 = *td.scripts().started().last().expect("a pane");
     tui.wait("the split", |c| {
-        c.view.as_ref().is_some_and(|v| v.layout.pane_ids().len() == 2)
+        c.view
+            .as_ref()
+            .is_some_and(|v| v.layout.pane_ids().len() == 2)
     });
     let tc1 = tui.core_of(p1);
-    let o = tui.intent(Intent::FocusPane { pane: PaneId(tc1.0) });
+    let o = tui.intent(Intent::FocusPane {
+        pane: PaneId(tc1.0),
+    });
     assert!(applied(&o), "{o:?}");
     let gc1 = gui.core_of(p1);
     gui.wait("the TUI's focus", |c| {
@@ -71,19 +75,18 @@ fn three_clients_share_one_session() {
     let o = gui.intent(Intent::ToggleZoom { tab: TabId(tab.0) });
     assert!(applied(&o), "{o:?}");
     let zoomed = |c: &Client| {
-        c.view.as_ref().is_some_and(|v| {
-            v.layout
-                .tabs()
-                .iter()
-                .any(|t| t.tree().zoomed().is_some())
-        })
+        c.view
+            .as_ref()
+            .is_some_and(|v| v.layout.tabs().iter().any(|t| t.tree().zoomed().is_some()))
     };
     tui.wait("the GUI's zoom", zoomed);
     ro.wait("the GUI's zoom (read-only)", zoomed);
 
     // The read-only client: its link refuses intents and drops input.
     let rc2 = ro.core_of(p2);
-    let o = ro.intent(Intent::FocusPane { pane: PaneId(rc2.0) });
+    let o = ro.intent(Intent::FocusPane {
+        pane: PaneId(rc2.0),
+    });
     assert_eq!(o, IntentOutcome::Forbidden);
     let sink = ro.link.input_sink(rc2).expect("a sink");
     sink.send(b"from read-only".to_vec());
@@ -104,13 +107,18 @@ fn three_clients_share_one_session() {
             params: p,
         });
         let _ = c.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }));
-        assert!(c.input(p2, b"x").is_err(), "the daemon took read-only input");
+        assert!(
+            c.input(p2, b"x").is_err(),
+            "the daemon took read-only input"
+        );
         c.send(ControlMsg::Intent {
             id: 9,
             rev: 0,
             intent: Intent::FocusPane { pane: p2 },
         });
-        let r = c.expect("IntentResult", |m| matches!(m, ControlMsg::IntentResult { .. }));
+        let r = c.expect("IntentResult", |m| {
+            matches!(m, ControlMsg::IntentResult { .. })
+        });
         assert!(
             matches!(
                 r,
@@ -170,7 +178,9 @@ fn three_clients_share_one_session() {
     });
     tui.link.presence(Presence::default());
     eventually("a follower's focus in", || {
-        td.scripts().written(p1)[base..].windows(3).any(|w| w == b"\x1b[I")
+        td.scripts().written(p1)[base..]
+            .windows(3)
+            .any(|w| w == b"\x1b[I")
     });
 
     // An independent view navigates without changing the session.
@@ -180,7 +190,10 @@ fn three_clients_share_one_session() {
     ro.link.independent_focus(rtab, rc1);
     std::thread::sleep(Duration::from_millis(300));
     let after = support::body(daemon_doc(&td, "multi", 80, 24));
-    assert_eq!(before.tabs, after.tabs, "independent focus changed the session");
+    assert_eq!(
+        before.tabs, after.tabs,
+        "independent focus changed the session"
+    );
 
     // Nothing above closed a link.
     for (c, w) in [(&mut gui, "gui"), (&mut tui, "tui"), (&mut ro, "ro")] {

@@ -89,7 +89,10 @@ fn reattach_is_exact_in_byte_mode() {
     let s = td.scripts();
     s.output(p1, &corpus_lines(0, 700));
     s.output(p2, &corpus_lines(0, 50));
-    s.output(p3, b"\x1b[?1049h\x1b[2J\x1b[Hfull screen app\x1b[5;5H\x1b[7mreverse\x1b[m");
+    s.output(
+        p3,
+        b"\x1b[?1049h\x1b[2J\x1b[Hfull screen app\x1b[5;5H\x1b[7mreverse\x1b[m",
+    );
     s.output(p4, &image(7, 24, 12, 3));
     s.output(p4, b"\r\nunder the image\r\n");
     for i in 0..20 {

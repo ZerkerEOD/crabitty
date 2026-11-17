@@ -12,9 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hermitty_core::layout::PaneId as CorePaneId;
-use hermitty_core::session::{
-    ConnectionState, IntentId, LayoutView, SessionLink, SessionUpdate,
-};
+use hermitty_core::session::{ConnectionState, IntentId, LayoutView, SessionLink, SessionUpdate};
 use hermitty_core::{Pane, Waker};
 use hermitty_session_client::{
     AttachKind, AttachRequest, AttachedSession, Connection, Dialer, HelloOptions, Timing,
@@ -342,10 +340,7 @@ pub fn assert_pane_equal(td: &TestDaemon, c: &mut Client, w: PaneId, what: &str)
     loop {
         c.pump();
         let pane = &c.panes[&core];
-        let settled = !pane
-            .lock()
-            .images()
-            .any(|i| i.state == ImageState::Pending)
+        let settled = !pane.lock().images().any(|i| i.state == ImageState::Pending)
             && daemon_images_settled(td, w);
         let theirs = daemon_state(td, w);
         if settled && pane.lock().save_state(&FULL) == theirs {
@@ -394,17 +389,40 @@ fn differences(
         }
     };
     f("size", format!("{:?}", a.size), format!("{:?}", b.size));
-    f("primary", format!("{:?}", a.primary), format!("{:?}", b.primary));
-    f("alternate", format!("{:?}", a.alternate), format!("{:?}", b.alternate));
-    f("cursor", format!("{:?}", a.cursor), format!("{:?}", b.cursor));
+    f(
+        "primary",
+        format!("{:?}", a.primary),
+        format!("{:?}", b.primary),
+    );
+    f(
+        "alternate",
+        format!("{:?}", a.alternate),
+        format!("{:?}", b.alternate),
+    );
+    f(
+        "cursor",
+        format!("{:?}", a.cursor),
+        format!("{:?}", b.cursor),
+    );
     f("modes", format!("{:?}", a.modes), format!("{:?}", b.modes));
-    f("hyperlinks", format!("{:?}", a.hyperlinks), format!("{:?}", b.hyperlinks));
-    f("parser", format!("{:?}{:?}", a.parser_mode, a.parser_tail), format!("{:?}{:?}", b.parser_mode, b.parser_tail));
+    f(
+        "hyperlinks",
+        format!("{:?}", a.hyperlinks),
+        format!("{:?}", b.hyperlinks),
+    );
+    f(
+        "parser",
+        format!("{:?}{:?}", a.parser_mode, a.parser_tail),
+        format!("{:?}{:?}", b.parser_mode, b.parser_tail),
+    );
     let imgs = |s: &hermitty_vt_core::snapshot::SavedState| {
         let i = &s.images;
         format!(
             "images {:?} placements {:?} upload {} tick {} seq {}",
-            i.images.iter().map(|m| format!("{:?}", (m.id, m.number))).collect::<Vec<_>>(),
+            i.images
+                .iter()
+                .map(|m| format!("{:?}", (m.id, m.number)))
+                .collect::<Vec<_>>(),
             i.placements
                 .iter()
                 .map(|v| v.iter().map(|p| (p.image, p.id, p.row)).collect::<Vec<_>>())
