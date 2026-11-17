@@ -1,0 +1,20 @@
+Golden matrices for tests/golden.rs, recorded once on the development
+machine (2026-11-17) with qrencode 4.1.1 (libqrencode, the system package);
+only its output is in the repository. For each NN.bin:
+
+    qrencode -8 -l M -t ASCII -m 0 -o - < NN.bin
+
+converted to NN.txt ('##' -> '#', '  ' -> '.', one row per line).
+
+01.bin     1 bytes  version 1
+02.bin    14 bytes  version 1
+03.bin    15 bytes  version 2
+04.bin    26 bytes  version 2
+05.bin   122 bytes  version 7
+06.bin   110 bytes  version 7
+07.bin   181 bytes  version 10
+08.bin   213 bytes  version 10
+09.bin   400 bytes  version 15
+10.bin   660 bytes  version 20
+11.bin   997 bytes  version 25
+12.bin   984 bytes  version 25
