@@ -1608,7 +1608,15 @@ struct Scheduler {
     /// The last pass produced nothing: work the streams report is not
     /// retried until a command, a wake or a deadline (never a spin).
     stalled: bool,
+    /// A write failed (its error): the scheduler stops writing and drains.
+    write_failed: Option<String>,
 }
+
+/// After a failed write, how long the scheduler waits for the reader to
+/// reach the end of the stream before it ends the transport (our number: a
+/// client that closed is read to its end at once; this only bounds a peer
+/// that stopped reading but keeps the connection open).
+pub const WRITE_FAILED_DRAIN: Duration = Duration::from_secs(2);
 
 impl Scheduler {
     fn new(
@@ -1636,6 +1644,7 @@ impl Scheduler {
             nonce: 0,
             out: Vec::new(),
             stalled: false,
+            write_failed: None,
         }
     }
 
@@ -1644,8 +1653,40 @@ impl Scheduler {
     }
 
     fn run(&mut self) {
+        self.serve();
+        if let Some(why) = self.write_failed.take()
+            && !self.shared.closed.load(Ordering::Acquire)
+        {
+            self.drain(why);
+        }
+    }
+
+    /// A write failed: the client is gone or no longer reads. What it sent
+    /// before (a `Detach` written just before it closed) may still be
+    /// unread, and shutting the transport now would lose it: the slot would
+    /// then wait for a resume and no `client.detached` would be raised. The
+    /// reader goes on to the end of the stream and sends `Close`; this waits
+    /// for that (or the actor's close) at most [`WRITE_FAILED_DRAIN`], then
+    /// ends the transport.
+    fn drain(&mut self, why: String) {
+        let until = Instant::now() + WRITE_FAILED_DRAIN;
         loop {
-            if self.shared.closed.load(Ordering::Acquire) {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || self.shared.closed.load(Ordering::Acquire) {
+                break;
+            }
+            match self.rx.recv_timeout(left) {
+                Ok(Cmd::Close { .. }) | Err(_) => break,
+                Ok(Cmd::Wake) => self.shared.wake_queued.store(false, Ordering::Release),
+                Ok(_) => {}
+            }
+        }
+        self.shared.shut(CloseReason::Io(why));
+    }
+
+    fn serve(&mut self) {
+        loop {
+            if self.shared.closed.load(Ordering::Acquire) || self.write_failed.is_some() {
                 return;
             }
             // Event-driven (spec 22 idle budget): a command, a pane's wake
@@ -1764,7 +1805,10 @@ impl Scheduler {
                 true
             }
             Err(e) => {
-                self.shared.shut(CloseReason::Io(e.to_string()));
+                // Not shut here: see `drain`. The callers that close anyway
+                // (`Close`, `Refuse`, a bad `Ack`) shut right after.
+                self.shared.set_reason(CloseReason::Io(e.to_string()));
+                self.write_failed = Some(e.to_string());
                 false
             }
         }
@@ -2791,6 +2835,146 @@ mod tests {
         assert!(r.c.rest().is_empty());
         assert_eq!(closed_with(&r), CloseReason::Closed);
         assert!(!r.h.send(Message::Control(ControlMsg::Done)));
+    }
+
+    /// A transport whose reads wait while its gate is shut, and whose
+    /// writer counts failed writes: forces the reader to leave bytes unread
+    /// while the scheduler's write fails.
+    struct Gated {
+        s: UnixStream,
+        peer: PeerInfo,
+        gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        write_errors: Arc<AtomicUsize>,
+    }
+
+    impl Read for Gated {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            let (open, cv) = &*self.gate;
+            let mut g = lock(open);
+            while !*g {
+                g = cv.wait(g).unwrap_or_else(PoisonError::into_inner);
+            }
+            drop(g);
+            self.s.read(b)
+        }
+    }
+
+    impl Write for Gated {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.s.write(b)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.s.flush()
+        }
+    }
+
+    struct CountingWriter(UnixStream, Arc<AtomicUsize>);
+
+    impl Write for CountingWriter {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.write(b).inspect_err(|_| {
+                self.1.fetch_add(1, Ordering::AcqRel);
+            })
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.flush()
+        }
+    }
+
+    impl Transport for Gated {
+        fn split_writer(&self) -> std::io::Result<Box<dyn Write + Send>> {
+            Ok(Box::new(CountingWriter(
+                self.s.try_clone()?,
+                self.write_errors.clone(),
+            )))
+        }
+        fn shutdown(&self) {
+            let _ = self.s.shutdown(Shutdown::Both);
+        }
+        fn shutdown_handle(&self) -> ShutdownHandle {
+            let c = self.s.try_clone().unwrap();
+            ShutdownHandle::new(move || {
+                let _ = c.shutdown(Shutdown::Both);
+            })
+        }
+        fn peer(&self) -> &PeerInfo {
+            &self.peer
+        }
+    }
+
+    /// A client that writes `Detach` and closes at once: when the daemon
+    /// writes to it before reading the `Detach` (the write fails: the client
+    /// is gone), the `Detach` still reaches the actor, before the close.
+    /// Without it the client's slot would wait for a resume that never
+    /// comes and no `client.detached` would be raised.
+    #[test]
+    fn a_detach_sent_just_before_the_close_survives_a_failed_write() {
+        let (a, b) = UnixStream::pair().unwrap();
+        let (tx, actor) = mpsc::channel();
+        let cfg = ConnConfig::new(server(), Arc::new(tx), Connections::default());
+        let gate = Arc::new((Mutex::new(true), std::sync::Condvar::new()));
+        let write_errors = Arc::new(AtomicUsize::new(0));
+        let h = spawn(
+            ConnId(1),
+            Box::new(Gated {
+                s: a,
+                peer: local_peer(),
+                gate: gate.clone(),
+                write_errors: write_errors.clone(),
+            }),
+            cfg,
+        )
+        .unwrap();
+        let mut dec = Decoder::new(Limits::default());
+        dec.set_features(features::OFFERED);
+        let mut c = Client {
+            s: b,
+            enc: Encoder::new(DEFAULT_MAX_FRAME, false),
+            dec,
+        };
+        c.send(&hello_msg(0, MAX_MAX_FRAME));
+        assert!(matches!(
+            c.recv(T),
+            Some(Message::Control(ControlMsg::ServerHello { .. }))
+        ));
+        assert!(matches!(
+            actor.recv_timeout(T),
+            Ok(ActorMsg::Accepted(ConnId(1), _))
+        ));
+        // Shut the gate, then let the reader pass through one read (a
+        // ping): its next read waits at the gate.
+        *lock(&gate.0) = false;
+        c.control(ControlMsg::Ping { nonce: 1 });
+        assert!(matches!(
+            c.recv(T),
+            Some(Message::Control(ControlMsg::Pong { nonce: 1 }))
+        ));
+        // The client: `Detach`, then gone, in one go.
+        c.control(ControlMsg::Detach);
+        c.s.shutdown(Shutdown::Both).unwrap();
+        // The daemon writes to it before reading: the write fails.
+        assert!(h.send(Message::Control(ControlMsg::Done)));
+        assert!(
+            wait_for(|| write_errors.load(Ordering::Acquire) > 0),
+            "the daemon's write did not fail"
+        );
+        // Give a scheduler that shuts at once the time to do it, then let
+        // the reader read.
+        std::thread::sleep(Duration::from_millis(100));
+        *lock(&gate.0) = true;
+        gate.1.notify_all();
+        let mut seen = Vec::new();
+        loop {
+            match actor.recv_timeout(T).expect("ConnClosed") {
+                ActorMsg::ConnClosed(_, why) => {
+                    seen.push(format!("closed {why:?}"));
+                    break;
+                }
+                ActorMsg::Control(_, m) => seen.push(format!("{m:?}")),
+                m => seen.push(format!("{m:?}")),
+            }
+        }
+        assert_eq!(seen.first().map(String::as_str), Some("Detach"), "{seen:?}");
     }
 
     #[test]
