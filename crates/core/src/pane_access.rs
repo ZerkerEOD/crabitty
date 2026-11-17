@@ -289,22 +289,19 @@ impl PaneRegistry {
                         w
                     }
                     RemoteRequest::ChannelData { chan, .. }
-                    | RemoteRequest::ChannelClosed { chan, .. } => {
-                        match i.remote.chans.get(chan) {
-                            Some(route) => route.window,
-                            None => {
-                                if matches!(r, RemoteRequest::ChannelData { .. }) {
-                                    i.remote.dropped += 1;
-                                }
-                                continue;
+                    | RemoteRequest::ChannelClosed { chan, .. } => match i.remote.chans.get(chan) {
+                        Some(route) => route.window,
+                        None => {
+                            if matches!(r, RemoteRequest::ChannelData { .. }) {
+                                i.remote.dropped += 1;
                             }
+                            continue;
                         }
-                    }
+                    },
                     RemoteRequest::ChannelOpened { .. } | RemoteRequest::Emit { .. } => continue,
                 };
                 let inbox = i.remote.inbox.entry(target).or_default();
-                if inbox.len() >= MAX_REMOTE_INBOX
-                    && matches!(r, RemoteRequest::ChannelData { .. })
+                if inbox.len() >= MAX_REMOTE_INBOX && matches!(r, RemoteRequest::ChannelData { .. })
                 {
                     i.remote.dropped += 1;
                     continue;
