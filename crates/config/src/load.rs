@@ -13,7 +13,8 @@ use crate::{Config, SCHEMA_VERSION};
 /// A config layer, lowest precedence first (spec 5.4). Phase 2 loads
 /// `Defaults`, `System`, `User` and `CommandLine`; Phase 3 adds `Profile`
 /// (per shell, host or directory) and `Session` between `User` and
-/// `CommandLine` without changing this order.
+/// `CommandLine` without changing this order; Phase 6 adds `Local`
+/// between `User` and `Profile` (supporter-services spec 11.5).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Layer {
     /// Built-in defaults ([`Config::default`]).
@@ -24,6 +25,9 @@ pub enum Layer {
     /// `$XDG_CONFIG_HOME/<dir>/config.toml` (else `~/.config/...`);
     /// Windows `%APPDATA%\<dir>\config.toml`. Or the `--config` path.
     User,
+    /// `local.toml` next to the user file: settings for this device only,
+    /// never synced (Phase 6; [`Sources::local_file`]).
+    Local,
     /// A named profile (Phase 3).
     Profile(String),
     /// Session overrides (Phase 3).
@@ -55,6 +59,9 @@ pub struct Sources {
 /// The config file's name inside the config directory.
 const FILE_NAME: &str = "config.toml";
 
+/// The `Local` layer's file name, next to the user file.
+pub const LOCAL_FILE_NAME: &str = "local.toml";
+
 /// The user theme directory's name, next to the user file.
 const THEME_DIR: &str = "themes";
 
@@ -81,7 +88,7 @@ impl Sources {
     /// watched directly).
     pub fn watch_dirs(&self) -> Vec<PathBuf> {
         let mut dirs: Vec<PathBuf> = Vec::new();
-        for file in self.files() {
+        for file in &self.files() {
             if let Some(parent) = file.parent().filter(|p| p.is_dir())
                 && !dirs.iter().any(|d| d == parent)
             {
@@ -91,12 +98,26 @@ impl Sources {
         dirs
     }
 
-    /// The configured files, system first.
-    pub(crate) fn files(&self) -> impl Iterator<Item = &Path> {
+    /// The configured files in layer order: system, user, local.
+    pub(crate) fn files(&self) -> Vec<PathBuf> {
         self.system
             .iter()
             .chain(self.user.iter())
-            .map(PathBuf::as_path)
+            .cloned()
+            .chain(self.local_file())
+            .collect()
+    }
+
+    /// The `Local` layer's file, `<directory of the user file>/local.toml`
+    /// (supporter-services spec 11.5: settings for this device only, never
+    /// synced); `None` without a user file, or when the user file itself is
+    /// named `local.toml`. No file system access.
+    pub fn local_file(&self) -> Option<PathBuf> {
+        let user = self.user.as_deref()?;
+        if user.file_name().is_some_and(|n| n == LOCAL_FILE_NAME) {
+            return None;
+        }
+        user.parent().map(|d| d.join(LOCAL_FILE_NAME))
     }
 
     /// The user theme directory, `<directory of the user file>/themes`
@@ -342,8 +363,24 @@ const MAX_OVERRIDE_BYTES: usize = 64 * 1024;
 ///   errors, and any error rejects the whole load (all or nothing).
 /// - Files are read with a size cap of 1 MiB (config is attacker-reachable
 ///   through dotfile repositories).
+///
+/// The layers are the system file, the user file, `local.toml` next to
+/// the user file ([`Layer::Local`]), then the overrides.
 pub fn load(sources: &Sources) -> Result<Loaded, Rejected> {
-    load_layers(sources, None)
+    load_layers(sources, None, true)
+}
+
+/// Loads one file alone as the user layer (no system file, no
+/// `local.toml`, no overrides), for checking a file the editor is about to
+/// write.
+pub(crate) fn load_file_alone(path: &Path) -> Result<Loaded, Rejected> {
+    let sources = Sources {
+        system: None,
+        user: Some(path.to_path_buf()),
+        overrides: Vec::new(),
+        prefers_dark: None,
+    };
+    load_layers(&sources, None, false)
 }
 
 /// [`load`] with `theme` in force above every layer, as the `profile`
@@ -356,7 +393,7 @@ pub fn load_with_theme(
     sources: &Sources,
     theme: &crate::model::ThemeSetting,
 ) -> Result<Loaded, Rejected> {
-    load_layers(sources, Some(theme))
+    load_layers(sources, Some(theme), true)
 }
 
 /// The resolved `[colors]` with `theme` in force: [`load_with_theme`] of
@@ -393,14 +430,21 @@ fn theme_value(theme: &crate::model::ThemeSetting) -> toml::Value {
 fn load_layers(
     sources: &Sources,
     theme: Option<&crate::model::ThemeSetting>,
+    with_local: bool,
 ) -> Result<Loaded, Rejected> {
     let mut diags = Vec::new();
     let mut merged = toml::Table::new();
     // The layer that set `theme` last, for the theme's diagnostics.
     let mut theme_layer = Layer::Defaults;
+    let local = if with_local {
+        sources.local_file()
+    } else {
+        None
+    };
     let files = [
         (Layer::System, sources.system.as_deref()),
         (Layer::User, sources.user.as_deref()),
+        (Layer::Local, local.as_deref()),
     ];
     for (layer, path) in files {
         let Some(path) = path else { continue };
@@ -427,7 +471,12 @@ fn load_layers(
     }
     for text in &sources.overrides {
         let mut sink = Sink::new(Layer::CommandLine, None, &mut diags);
-        sink.prefix = format!("in `-o {}`: ", clip(text, 80));
+        // A value may hold something that must not reach a log (an
+        // address with a credential, which the validator refuses).
+        sink.prefix = format!(
+            "in `-o {}`: ",
+            clip(&crate::services::mask_userinfo(text), 80)
+        );
         if let Some(table) = parse_override(text, &mut sink) {
             if table.contains_key("theme") {
                 theme_layer = Layer::CommandLine;

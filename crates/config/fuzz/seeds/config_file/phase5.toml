@@ -1,0 +1,56 @@
+# The configuration `snapshot-v6.bin` encodes (a build at snapshot version
+# 6, before the supporter-services keys): every Phase 5 table set.
+theme = "classic"
+
+[font]
+size = 13
+
+[colors]
+letterbox = "#101010"
+
+[profile.work]
+persistent = true
+monitor = { activity = true, silence = 300 }
+
+[session]
+lost_after = "20s"
+
+[session.host."prod1"]
+remote_command = "~/.local/bin/x"
+read_only = true
+
+[sessiond]
+output_ring = "8MiB"
+host_label = "desk"
+host_tags = ["prod", "eu"]
+plugins = false
+
+[sessiond.limits]
+image_budget = "2GiB"
+sessions = 32
+
+[client]
+prefix = "ctrl+a"
+prefix_keys = { "y" = "detach", "d" = "none" }
+caps = { truecolor = false, osc52 = "auto" }
+
+[notify]
+long_command = "1500ms"
+log_text = true
+
+[[notify.rule]]
+name = "away"
+events = ["command.*"]
+cooldown = "2m"
+
+[[notify.channel]]
+name = "ops"
+kind = "log"
+
+[relay]
+url = "https://relay.example"
+interval = "30s"
+deadline = "90s"
+
+[tmux]
+adopt = ["*"]

@@ -77,6 +77,11 @@ pub(crate) enum Kind {
     Adopt,
     /// A profile's `monitor` table.
     Monitor,
+    /// `sessiond.listen.address`: empty, or an IP address and a port.
+    ListenAddress,
+    /// `services.sync` and `services.tunnel`: an address without a
+    /// credential.
+    ServiceUrl,
 }
 
 impl Kind {
@@ -100,7 +105,10 @@ impl Kind {
             Self::Size { .. } => "a size string like \"4MiB\"".into(),
             Self::Cap => "\"auto\", true or false".into(),
             Self::Prefix => "a key chord like \"ctrl+b\", or \"none\"".into(),
-            Self::HostLabel | Self::RelayUrl | Self::Program => "a string".into(),
+            Self::HostLabel | Self::RelayUrl | Self::Program | Self::ServiceUrl => {
+                "a string".into()
+            }
+            Self::ListenAddress => "a string like \"192.168.1.5:7443\"".into(),
             Self::HostTags | Self::Adopt => "an array of strings".into(),
             Self::Hosts => "a table of SSH host tables".into(),
             Self::PrefixKeys => "a table of keys to actions".into(),
@@ -404,6 +412,13 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
         },
     ),
     ("sessiond.limits.event_rate", Int { min: 1, max: 1000 }),
+    // Phase 6 (supporter-services spec section 19).
+    ("sessiond.listen.enabled", Bool),
+    ("sessiond.listen.address", Kind::ListenAddress),
+    (
+        "sessiond.listen.allow_public_bind",
+        Kind::Enum(&["", "i-understand"]),
+    ),
     ("client.prefix", Kind::Prefix),
     ("client.status", Kind::Enum(&["top", "bottom", "off"])),
     ("client.direct_bindings", Bool),
@@ -419,6 +434,7 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("notify.long_command", secs(0, 86_400)),
     ("notify.default_rules", Bool),
     ("notify.log_text", Bool),
+    ("notify.accept_managed", Bool),
     (
         "notify.rule",
         Kind::RawArray {
@@ -445,6 +461,13 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("tmux.path", Kind::Program),
     ("tmux.adopt", Kind::Adopt),
     ("tmux.pause_after", secs(1, 3600)),
+    // Phase 6 (supporter-services spec section 19).
+    ("broker.enabled", Bool),
+    ("broker.allow_plain_private", Bool),
+    ("services.sync", Kind::ServiceUrl),
+    ("services.tunnel", Kind::ServiceUrl),
+    ("sync.enabled", Bool),
+    ("sync.interval", secs(60, 86_400)),
 ];
 
 /// The kind of a leaf key.

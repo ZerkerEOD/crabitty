@@ -1,0 +1,469 @@
+# Example configuration, schema v1.
+#
+# Location (first match wins):
+#   --config PATH on the command line
+#   the HERMITTY_CONFIG environment variable
+#   Linux:   $XDG_CONFIG_HOME/hermitty/config.toml (else ~/.config/hermitty/config.toml)
+#   Windows: %APPDATA%\hermitty\config.toml
+# A system-wide file is read first and the user file is layered over it:
+#   Linux:   /etc/xdg/hermitty/config.toml (first entry of XDG_CONFIG_DIRS)
+#   Windows: %PROGRAMDATA%\hermitty\config.toml
+# Command-line options `-o key.path=value` (value in TOML syntax) come last,
+# for example: -o font.size=13 -o 'colors.background="#101010"'
+#
+# Layering: tables merge key by key; arrays and single values replace.
+# Every value below is the built-in default. Keys shown commented out are
+# unset by default. Unknown keys are reported as warnings and ignored; a
+# wrong type or an out-of-range value rejects the whole file and the
+# previous settings stay in force. The file is reloaded when saved.
+#
+# Each key says when a change takes effect:
+#   live         at once, in every open window
+#   new-surface  for windows opened after the change
+#   restart      after restarting
+#
+# Paths and arguments are used verbatim: no `~`, `$VAR` or shell expansion.
+# The JSON Schema is docs/config/config-v1.schema.json in the repository.
+
+# Schema version of this file. Missing means 1. (restart)
+version = 1
+
+# Colour theme (live): a bundled or user theme name, or
+# { dark = "...", light = "..." } to follow the system's preference.
+# Explicit [colors] keys override the theme. User themes live in the
+# "themes" directory next to this file.
+theme = "hermit-crimson"
+
+# The profile new tabs and windows use; unset uses [shell]. (new-surface)
+# default_profile = "work"
+
+# Key chords to actions (live). Merged over the built-in bindings; the
+# action "none" removes a built-in binding. Modifiers: ctrl, shift, alt,
+# super. An action may take an argument after a colon, for example
+# "new_tab:work" or "goto_tab:3". Every action is listed in the command
+# palette (ctrl+shift+p). Phase 2 actions: none, copy, paste,
+# paste_selection, increase_font_size, decrease_font_size, reset_font_size,
+# scroll_line_up, scroll_line_down, scroll_page_up, scroll_page_down,
+# scroll_to_top, scroll_to_bottom.
+# keybinds = { "ctrl+shift+c" = "copy", "ctrl+alt+1" = "new_tab:work" }
+
+# [profile] tables, one per profile (new-surface). Every key is optional
+# and overrides only itself: title, hidden, program, args, login,
+# working_directory, env (added to [shell] env), term, theme, font_family,
+# font_size, opacity, cursor_shape, scrollback_lines, shell_integration.
+# Two keys belong to the profile itself: persistent = true makes its new
+# windows sessions of the local session daemon (they survive closing the
+# application), and monitor = { activity = true, silence = 300 } watches
+# its panes for output after a quiet spell and for 300 seconds of silence.
+# [profile.work]
+# program = "/usr/bin/zsh"
+# working_directory = "/home/me/work"
+# theme = "tidepool"
+
+[profile_detection]
+# Offer the shells found on this system as profiles. (live)
+enabled = true
+# Detected profile ids to leave out, for example ["auto:cmd"]. (live)
+hidden = []
+
+[font]
+# Families in preference order; empty means the platform's monospace face.
+# (live)
+family = []
+# Size in points, 4 to 200. (live)
+size = 11.0
+# Extra OpenType features, for example ["ss01", "-calt", "cv05=2"]. (live)
+features = []
+# Programming ligatures (calt, liga). (live)
+ligatures = true
+# Outline hinting: "auto", "none", "light" or "full". (live)
+hinting = "auto"
+# Draw box-drawing and block characters procedurally. (live)
+builtin_box_drawing = true
+
+[colors]
+# Colours are "#rrggbb". (all live) Every colour key left unset takes the
+# theme's value; the values shown are the default theme's
+# (hermit-crimson). A key set here overrides every theme.
+# foreground = "#ededed"
+# background = "#000000"
+# Cursor colour; unset (and not set by the theme) uses the foreground of
+# the cell under it.
+# cursor = "#e5243b"
+# Text under a block cursor; unset uses the cell background.
+# cursor_text = "#000000"
+# selection_background = "#7a0012"
+# Selection text; unset keeps each cell's colour.
+# selection_foreground = "#ededed"
+# Palette entries 0 upwards, at most 256; missing entries keep the xterm
+# defaults. Setting it replaces the theme's whole palette.
+# palette = ["#1c1c1c", "#d7263d", "#5faf5f", "#d7af5f", "#5f87d7", "#af5f87", "#5fafaf", "#a3a3a3",
+#            "#4a4a4a", "#ff4d5e", "#87d787", "#f0d58c", "#87afff", "#d787af", "#87d7d7", "#ededed"]
+# Draw bold text in the bright variant of palette colours 0-7.
+bold_is_bright = false
+# Chrome and search colours.
+# accent = "#b3001b"
+# divider = "#222222"
+# tab_bar_background = "#0a0a0a"
+# tab_active_background = "#181818"
+# tab_active_foreground = "#ededed"
+# tab_inactive_foreground = "#a3a3a3"
+# search_match_background = "#7a0012"
+# search_match_foreground = "#ededed"
+# search_current_background = "#e5243b"
+# search_current_foreground = "#000000"
+# Area of a session window beyond the session's size; unset mixes the
+# background 8 % towards the foreground.
+# letterbox = "#141414"
+
+[cursor]
+# The shape used until the program chooses one: "block", "bar" or
+# "underline". (live)
+shape = "block"
+# The cursor blinks unless the program chose a steady shape; false never
+# blinks. (live)
+blink = true
+# Half period of the blink in milliseconds, 100 to 5000. (live)
+blink_interval_ms = 600
+
+[window]
+# Initial size in cells: columns 2 to 4096, rows 1 to 4096. (new-surface)
+columns = 80
+rows = 24
+# Padding around the grid in logical pixels, 0 to 200. (live)
+padding = 2
+# "auto" (title bar and frame) or "none". (live)
+decorations = "auto"
+# Opacity of the default background, 0.05 to 1. (live)
+opacity = 1.0
+# Ask the compositor to blur behind a translucent window. (live)
+blur = false
+# Windows 11 backdrop: "auto", "mica", "mica_alt", "acrylic" or "none".
+# (live)
+backdrop = "auto"
+
+[shell]
+# Program; unset uses $SHELL then /bin/sh on Unix, and pwsh.exe,
+# powershell.exe, then %COMSPEC% on Windows. (new-surface)
+# program = "/bin/bash"
+# Arguments. (new-surface)
+args = []
+# Unix: start as a login shell. (new-surface)
+login = false
+# Working directory; unset uses the home directory. (new-surface)
+# working_directory = "/home/me/src"
+# Extra environment variables for the program. (new-surface)
+env = {}
+# TERM for the program; unset uses xterm-hermitty when that terminfo
+# entry is installed, else xterm-256color. (new-surface)
+# term = "xterm-256color"
+# When the program exits: "close", "hold" or "hold_on_error". (live)
+on_exit = "close"
+
+[scrollback]
+# Lines kept per terminal, 0 to 1000000. (new-surface)
+lines = 10000
+
+[clipboard]
+# Programs may set the clipboard (OSC 52): "allow" or "deny". (live)
+osc52_write = "allow"
+# Programs may read the clipboard: "ask", "allow" or "deny". (live)
+osc52_read = "ask"
+# Copy when a selection ends. (live)
+copy_on_select = false
+# Strip trailing spaces from copied lines. (live)
+trim_trailing_spaces = true
+# Ask before pasting several lines into a program without bracketed
+# paste. (live)
+confirm_multiline_paste = true
+
+[mouse]
+# Hide the pointer while typing. (live)
+hide_while_typing = true
+# Lines per wheel notch, 1 to 100. (live)
+scroll_lines = 3
+
+[selection]
+# Characters that end a word for double-click selection, besides white
+# space. (live)
+word_separators = "'\"`()[]{}<>|;,"
+
+[tabs]
+# Tab strip: "auto" (two or more tabs, or where it is the title bar),
+# "always" or "never". (live)
+show = "auto"
+# Where new tabs go: "end" or "after_current". (live)
+new_tab_position = "end"
+# Directory of a new tab: "inherit", "home" or "profile". (live)
+working_directory = "inherit"
+# Ask before closing: "running" (a program other than the shell runs),
+# "always" or "never". (live)
+confirm_close = "running"
+
+[splits]
+# Divider width in logical pixels, 1 to 20. (live)
+divider_width = 1
+# Dim inactive panes, 0 to 0.8. (live)
+inactive_dim = 0.0
+# Focus the pane under the pointer. (live)
+focus_follows_mouse = false
+# Directory of a new split: "inherit", "home" or "profile". (live)
+working_directory = "inherit"
+
+[search]
+# "smart" (ignore case unless the query has capitals), "sensitive" or
+# "insensitive". (live)
+case = "smart"
+# Regular expressions, matched per line. (live)
+regex = false
+# Wrap around at the first and last match. (live)
+wrap = true
+# Stop counting matches after this many, 1 to 1000000. (live)
+max_matches = 100000
+
+[shell_integration]
+# Load our scripts into bash, zsh, fish, PowerShell and nushell, and set
+# prompt marks in cmd, without editing your files. (new-surface)
+enabled = true
+
+[notifications]
+# Local desktop notifications. (live)
+enabled = true
+# "unfocused" (only for panes you are not looking at) or "always". (live)
+when = "unfocused"
+# Programs may notify with OSC 9, 99 and 777. (live)
+osc = true
+# A bell notifies. (live)
+bell = false
+# Notify when a command that ran this many seconds finishes (needs shell
+# integration), 0 to 86400; 0 turns it off. (live)
+command_finished_seconds = 10
+
+[links]
+# Treat URLs in plain text as links. (live)
+detect_urls = true
+# Modifier to open a link with the mouse: "ctrl", "shift", "alt" or
+# "none". (live)
+modifier = "ctrl"
+# Ask before opening: "non_web" (anything but http and https), "always" or
+# "never". A link whose text names another host always asks. (live)
+confirm = "non_web"
+
+[instance]
+# "single": a second launch opens a window in the running process;
+# "multiple": every launch is its own process. (restart)
+mode = "single"
+# What a second launch opens: "window" or "tab". (live)
+open = "window"
+
+[parking]
+# Parked panes leave the layout for the window's tray and keep running
+# (park_pane, Ctrl+Shift+B; restore_parked, Ctrl+Shift+J).
+# Show a live preview of each parked pane's last lines in the tray. (live)
+preview = true
+# Lines of preview per parked pane, 1 to 20. (live)
+preview_rows = 3
+# Restoring into the focused pane's place: "close_idle" closes that pane
+# when it is an idle shell at a prompt, else parks it; "park" always parks
+# it. (live)
+restore_replaces = "close_idle"
+# Notify when a parked task finishes or its program ends. (live)
+notify = true
+# Ctrl+Z on a running command parks the pane instead of suspending the
+# program; full-screen programs always get the key, and a second Ctrl+Z
+# within a second suspends as usual. Needs shell integration. (live)
+ctrl_z = false
+
+[jobs]
+# Let bash, zsh and fish report their job table for the jobs indicator and
+# the foreground/background actions. (new-surface)
+enabled = true
+# Notify when a background job finishes while another command runs, the
+# pane is not focused or the window is unfocused. (live)
+notify = true
+
+[plugins]
+# Load plugins at all; false runs no plugin code, bundled ones included.
+# (live)
+enabled = true
+# Allow plugins without an endorsed signature (unsigned, or signed by a key
+# the project has not endorsed). false blocks installing them and disables
+# installed ones. (live)
+allow_untrusted = true
+# Ids of installed plugins that are switched off. (live)
+disabled = []
+# Load unpacked plugins added with `+plugin dev` and reload them when their
+# files change. (live)
+developer_mode = false
+# Base URL of the plugin registry. Empty: no registry, and no network
+# request is ever made for plugins. (live)
+registry_url = ""
+# Memory limit per plugin, in MiB (8 to 1024). (live: next activation)
+memory_limit_mb = 64
+# Longest one plugin call may run before the plugin is stopped, in
+# milliseconds (50 to 10000). (live: next activation)
+call_timeout_ms = 1000
+
+# [plugin] tables, one per plugin, named by the plugin's id (live): the
+# settings its manifest declares (booleans, integers, strings and lists of
+# strings), as its settings page edits them. Tables of plugins that are not
+# installed are kept; a value of the wrong type falls back to the default.
+# [plugin."com.example.failures"]
+# label = "Failed"
+
+# ---------------------------------------------------------------- sessions
+# Durations are a whole number and a unit: "500ms", "15s", "2m", "1h".
+# Sizes are a whole number and a unit: "512KiB", "4MiB", "1GiB".
+
+[session]
+# Client side: session windows and the in-terminal client.
+# With nothing received from the daemon for this long, the connection
+# counts as lost and reconnecting starts, "5s" to "300s". (live)
+lost_after = "15s"
+# Scrollback rows sent with each pane when attaching, 0 to 10000; older
+# rows are fetched when you scroll to them. (live)
+snapshot_history_rows = 1000
+# Which panes stream their output: "all" or "visible". (live, next attach)
+subscribe = "all"
+# Offer to reattach the local daemon's detached sessions at start. (live)
+reattach_banner = true
+# Per SSH host alias (live), at most 256: the program run there (an
+# absolute path, a path under ~/ or a bare name; letters, digits and
+# . _ / ~ + - only; unset uses the application's command name), and
+# whether to attach read-only.
+# host = {}
+# [session.host."prod1"]
+# remote_command = "~/.local/bin/hermitty"
+# read_only = false
+
+[sessiond]
+# The session daemon, read by the daemon on its own host.
+# How a session shown by several clients is sized: "smallest", "active"
+# (the client that last typed or gained focus) or "largest". (live, new
+# sessions)
+size_policy = "smallest"
+# Exit after this long with no sessions and no clients; "0s" never exits.
+# "0s" to "24h". (live)
+exit_when_idle = "60s"
+# Output kept per pane for reconnecting clients, "64KiB" to "64MiB".
+# (new panes)
+output_ring = "4MiB"
+# Save each pane's screen and scrollback to disk, unencrypted. (live)
+persist_scrollback = false
+# After a daemon restart: "shells" brings saved sessions back with fresh
+# shells, "ask" only lists them, "never" discards them. (restart)
+resurrect = "shells"
+# Days a saved session stays available after a restart, 0 to 365. (live)
+dormant_days = 7
+# New windows are sessions of the local daemon. (live)
+default_persistent = false
+# The name shown for this host, at most 255 bytes; empty uses the host
+# name. (live)
+host_label = ""
+# Tags for notification rules (host_tag), at most 32. (live)
+host_tags = []
+# Run plugins in the daemon. (live)
+plugins = true
+
+[sessiond.limits]
+# Daemon-wide limits, each with a hard maximum. A new item past a limit is
+# refused; nothing existing is evicted. (restart)
+sessions = 64                # 1 to 1024
+panes_per_session = 256      # 1 to 1024
+panes = 1024                 # 1 to 4096, whole daemon
+tabs_per_session = 128       # 1 to 512
+clients_per_session = 16     # 1 to 64
+clients = 64                 # 1 to 256, whole daemon
+pending_connections = 16     # 1 to 64
+image_budget = "1GiB"        # "16MiB" to "4GiB", decoded images
+event_rate = 100             # 1 to 1000 events per second into the bus
+
+[client]
+# The in-terminal client (attaching from inside another terminal).
+# The prefix key: a chord, or "none" to turn it off. Pressing it twice
+# sends it to the program. (live)
+prefix = "ctrl+b"
+# Status line: "top", "bottom" or "off". (live)
+status = "bottom"
+# [keybinds] chords also work without the prefix when the outer terminal
+# speaks the Kitty keyboard protocol. (live)
+direct_bindings = true
+# Copy to the clipboard when a selection ends. (live)
+copy_on_select = true
+# A bell in a pane: "forward" rings the outer terminal, "ignore". (live)
+bell = "forward"
+# Desktop notifications through the outer terminal when no window is
+# attached. (live)
+desktop_notifications = false
+# Keys after the prefix (live), merged over the built-in ones; "none"
+# removes one. Built in: d detach, c new_tab, n/p next_tab/previous_tab,
+# 1-9 goto_tab:1-9 and 0 goto_tab:10, % split_right, " split_down, arrows
+# focus_pane, o next_pane, ctrl+arrows resize_pane, z toggle_zoom,
+# x close_pane, & close_tab, , rename_tab, $ rename_session, b park_pane,
+# j toggle_tray, J restore_parked, M monitor_activity, S monitor_silence,
+# g job_foreground, [ copy_mode, / search, s session_picker,
+# : open_palette, r redraw, ? key_help.
+# prefix_keys = { "y" = "detach" }
+
+[client.caps]
+# Outer-terminal capabilities: "auto" detects, true or false forces. (live)
+truecolor = "auto"
+kitty_keyboard = "auto"
+kitty_graphics = "auto"
+hyperlinks = "auto"
+# No terminal reports OSC 52 clipboard support; "auto" counts as true.
+osc52 = true
+
+[notify]
+# A command that ran at least this long raises "command finished"; "0s"
+# turns it off. "0s" to "24h". (live)
+long_command = "10s"
+# Built-in rules that keep the [notifications] behaviour until you write
+# your own. (live)
+default_rules = true
+# Write event text into the event log. (live)
+log_text = false
+# Rules (at most 256), channels (64) and triggers (32) are arrays of
+# tables, checked when loaded (live):
+# rule = []
+# channel = []
+# trigger = []
+# [[notify.rule]]
+# name = "Slack when away"
+# events = ["command.finished", "session.exited"]
+# when.any = [{ session_focused = false }, { idle_minutes_gte = 10 }]
+# channels = ["slack-ops"]
+# cooldown = "2m"
+# [[notify.channel]]
+# name = "slack-ops"
+# kind = "slack"
+# secret = "slack-ops-webhook"
+# [[notify.trigger]]
+# name = "deploy-done"
+# regex = 'Deployment (succeeded|failed)'
+
+[relay]
+# The self-hosted relay that alerts watchers when this host goes silent.
+# Its address (https://...; http:// only to this machine, or to private
+# addresses with allow_http_private). Empty: not enrolled. (live)
+url = ""
+# How often this host reports that it is alive, "1s" to "1h"; a relay
+# accepts less than "10s" only in its test mode. (live)
+interval = "60s"
+# Watchers are alerted after no report for this long: at least twice the
+# interval, at most "24h". (live)
+deadline = "180s"
+# Alert even when the daemon stops cleanly. (live)
+alert_on_clean_stop = false
+# Allow plain http to private addresses (the token and heartbeats then
+# cross the network unencrypted). (live)
+allow_http_private = false
+
+[tmux]
+# The tmux program, resolved to an absolute path when the daemon starts.
+# (restart)
+path = "tmux"
+# tmux sessions the daemon adopts: names, or ["*"] for all. (live)
+adopt = []
+# tmux pauses a pane this far behind, "1s" to "1h". (live)
+pause_after = "5s"

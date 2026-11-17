@@ -444,6 +444,20 @@ fn check(
         (Kind::Program, DeValue::String(s)) => {
             checked_string(text, path, v, crate::remote::program_path_error(s), sink)
         }
+        (Kind::ListenAddress, DeValue::String(s)) => checked_string(
+            text,
+            path,
+            v,
+            crate::services::listen_address_error(s),
+            sink,
+        ),
+        (Kind::ServiceUrl, DeValue::String(s)) => checked_string(
+            text,
+            path,
+            v,
+            crate::services::service_url_error(path, s),
+            sink,
+        ),
         (Kind::HostTags, DeValue::Array(items)) => string_list(
             text,
             path,
@@ -1259,7 +1273,8 @@ pub fn validate(config: &Config) -> Result<(), String> {
         }
         t.check()?;
     }
-    crate::remote::validate(c)
+    crate::remote::validate(c)?;
+    crate::services::validate(c)
 }
 
 #[cfg(test)]

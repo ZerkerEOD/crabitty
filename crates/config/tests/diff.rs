@@ -130,6 +130,9 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("sessiond.limits.pending_connections", "8"),
     ("sessiond.limits.image_budget", "\"256MiB\""),
     ("sessiond.limits.event_rate", "8"),
+    ("sessiond.listen.enabled", "true"),
+    ("sessiond.listen.address", "\"127.0.0.1:7443\""),
+    ("sessiond.listen.allow_public_bind", "\"i-understand\""),
     ("client.prefix", "\"ctrl+a\""),
     ("client.status", "\"top\""),
     ("client.direct_bindings", "false"),
@@ -145,6 +148,7 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("notify.long_command", "\"1m\""),
     ("notify.default_rules", "false"),
     ("notify.log_text", "true"),
+    ("notify.accept_managed", "false"),
     ("notify.rule", "[{ name = \"r\", events = [\"bell\"] }]"),
     ("notify.channel", "[{ name = \"c\", kind = \"log\" }]"),
     ("notify.trigger", "[{ name = \"t\", regex = \"x\" }]"),
@@ -156,6 +160,12 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("tmux.path", "\"/usr/bin/tmux\""),
     ("tmux.adopt", "[\"*\"]"),
     ("tmux.pause_after", "\"10s\""),
+    ("broker.enabled", "true"),
+    ("broker.allow_plain_private", "true"),
+    ("services.sync", "\"https://sync.example\""),
+    ("services.tunnel", "\"https://tunnel.example\""),
+    ("sync.enabled", "true"),
+    ("sync.interval", "\"1h\""),
 ];
 
 fn section_of(path: &str) -> Section {
@@ -188,6 +198,9 @@ fn section_of(path: &str) -> Section {
         "notify" => Section::Notify,
         "relay" => Section::Relay,
         "tmux" => Section::Tmux,
+        "broker" => Section::Broker,
+        "services" => Section::Services,
+        "sync" => Section::Sync,
         other => panic!("no section for {other}"),
     }
 }

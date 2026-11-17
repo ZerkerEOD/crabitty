@@ -1,0 +1,3 @@
+sync.interval = "59s"
+sessiond.listen.address = "localhost:0"
+sessiond.listen.allow_public_bind = "yes"

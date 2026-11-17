@@ -1,0 +1,6 @@
+[notify]
+accept_managed = true
+[sessiond.listen]
+enabled = true
+[a.b.c.d.e.f.g.h.i.j.k]
+x = 1
