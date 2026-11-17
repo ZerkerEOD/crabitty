@@ -101,6 +101,7 @@ pub use startup::Startup;
 /// Re-exported so shells need not depend on the text and pty crates for
 /// the types in core's signatures (`SurfaceSize::scale`, `Host::close`).
 pub use hermitty_pty::ExitStatus;
+pub use hermitty_pty::WinSize;
 pub use hermitty_text::Scale;
 pub use window::{DetachedTab, RenderReport, TerminalWindow};
 
