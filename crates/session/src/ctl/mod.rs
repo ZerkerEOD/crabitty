@@ -15,6 +15,7 @@ use std::process::ExitCode;
 
 use hermitty_core::launch::{SessionCommand, exit_code, parse_session_command};
 
+mod hidden;
 mod hook;
 mod ls;
 // `port` and `run` are crate-visible for the in-terminal client

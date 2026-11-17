@@ -59,12 +59,3 @@ fn main() -> ExitCode {
         }
     }
 }
-
-/// The message every skeleton subcommand prints.
-fn not_implemented(what: &str) -> ExitCode {
-    eprintln!(
-        "{}: {what} is not implemented yet",
-        hermitty_brand::SESSION_BINARY_NAME
-    );
-    ExitCode::FAILURE
-}
