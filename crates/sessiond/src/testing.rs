@@ -243,7 +243,13 @@ impl TestDaemon {
         } else {
             None
         };
-        let limits = o.limits.unwrap_or_default();
+        // As `run_daemon`: the configuration's `[sessiond.limits]`.
+        let limits = o.limits.unwrap_or_else(|| {
+            DaemonLimits::from_config(
+                &startup.config.sessiond.limits,
+                startup.config.sessiond.output_ring.as_bytes(),
+            )
+        });
         let cfg = ActorConfig {
             limits,
             policy: o.policy.unwrap_or(SizePolicy::Smallest),
@@ -299,6 +305,7 @@ impl TestDaemon {
         let kept = ports.clone();
         let factory: Box<dyn PaneFactory> = if o.scripted {
             Box::new(ScriptFactory {
+                image_budget: limits.image_budget,
                 panes: scripts.clone(),
                 monitors: startup_config
                     .profile
@@ -754,6 +761,8 @@ impl ScriptPanes {
 
 /// The factory of scripted panes.
 struct ScriptFactory {
+    /// `sessiond.limits.image_budget`, as the daemon caps its engines.
+    image_budget: u64,
     panes: ScriptPanes,
     /// The configuration's profile `monitor` tables.
     monitors: BTreeMap<String, (bool, u32)>,
@@ -797,10 +806,12 @@ impl PaneFactory for ScriptFactory {
     }
 
     fn engine(&self, _profile: Option<&str>, size: (u16, u16)) -> hermitty_vt_core::Config {
-        hermitty_vt_core::Config {
+        let mut e = hermitty_vt_core::Config {
             size: hermitty_vt_core::Size::new(size.0.max(1), size.1.max(1)),
             ..hermitty_vt_core::Config::default()
-        }
+        };
+        crate::panes::cap_images(&mut e, self.image_budget);
+        e
     }
 }
 

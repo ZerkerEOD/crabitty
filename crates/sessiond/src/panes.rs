@@ -505,6 +505,34 @@ pub trait PaneFactory: Send {
     }
 }
 
+/// A daemon pane's engine configuration: the user's (`core::apply`), with
+/// the image memory one engine may hold capped at the daemon's
+/// `sessiond.limits.image_budget` (spec 4.5), so a pane evicts by the
+/// engine's own rule (inline-images spec 9) before its images alone could
+/// exceed the daemon's decoded-image budget. The cap is an engine
+/// parameter, so mirrors adopt it from the snapshot (spec 6.5).
+#[must_use]
+pub fn daemon_engine_config(
+    config: &hermitty_config::Config,
+    size: hermitty_vt_core::Size,
+) -> hermitty_vt_core::Config {
+    let mut e = hermitty_core::apply::engine_config(config, size);
+    let budget = crate::limits::DaemonLimits::from_config(
+        &config.sessiond.limits,
+        config.sessiond.output_ring.as_bytes(),
+    )
+    .image_budget;
+    cap_images(&mut e, budget);
+    e
+}
+
+/// Caps an engine's image memory at the daemon's image budget (see
+/// [`daemon_engine_config`]).
+pub fn cap_images(e: &mut hermitty_vt_core::Config, budget: u64) {
+    let images = &mut e.limits.images;
+    images.max_memory_bytes = images.max_memory_bytes.min(budget);
+}
+
 /// The daemon's factory: the configuration's profiles, shell integration
 /// and environment (spec 5.11), started with
 /// [`Pane::spawn_streamed`].
@@ -552,10 +580,8 @@ impl PaneFactory for ConfigFactory {
         hermitty_core::env::add_session_env(&mut pc.command, &r.session_env, r.pane.0);
         let program = PaneLaunch::program_name(&pc.command.program);
         let size = r.win_size();
-        let engine = hermitty_core::apply::engine_config(
-            &config,
-            hermitty_vt_core::Size::new(size.cols, size.rows),
-        );
+        let engine =
+            daemon_engine_config(&config, hermitty_vt_core::Size::new(size.cols, size.rows));
         let ring = r.ring;
         let mut pane = Pane::spawn_streamed_with_prelude(
             PaneOptions {
@@ -585,7 +611,7 @@ impl PaneFactory for ConfigFactory {
             ..LaunchOptions::default()
         };
         let (_, config, _) = self.startup.launch_config(&launch);
-        hermitty_core::apply::engine_config(&config, hermitty_vt_core::Size::new(size.0, size.1))
+        daemon_engine_config(&config, hermitty_vt_core::Size::new(size.0, size.1))
     }
 
     fn profiles(&self) -> Vec<hermitty_session_proto::msg::ProfileInfo> {

@@ -3129,6 +3129,25 @@ impl Drop for Running {
     }
 }
 
+/// `sessiond.limits.image_budget` (spec 4.5): the decoded bytes all images
+/// of the daemon may hold at once, the budget of the process-wide decoder
+/// its panes decode with. A decode beyond it fails (the image draws as a
+/// failed one); each engine's own memory cap is at most the budget too
+/// ([`crate::panes::daemon_engine_config`]), so a pane evicts first.
+fn configure_images(budget: u64) {
+    let applied = hermitty_image::Decoder::configure_global(hermitty_image::DecoderOptions {
+        process_max_bytes: budget,
+        ..hermitty_image::DecoderOptions::default()
+    });
+    if !applied {
+        // Only a second daemon in one process (tests) gets here.
+        eprintln!(
+            "{}: the image budget of an earlier start stays in force",
+            hermitty_brand::SESSION_BINARY_NAME
+        );
+    }
+}
+
 /// Starts the actor, the pump and (with a listener) the accept loop.
 pub fn start(
     cfg: ActorConfig,
@@ -3137,6 +3156,7 @@ pub fn start(
     listener: Option<hermitty_session_transport::Listener>,
     server: Arc<dyn ConnServer>,
 ) -> std::io::Result<Running> {
+    configure_images(cfg.limits.image_budget);
     let (tx, rx) = std::sync::mpsc::channel();
     let table = Arc::new(PaneTable::default());
     let shared = Arc::new(Shared {

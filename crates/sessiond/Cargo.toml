@@ -19,6 +19,8 @@ hermitty-crypto = { version = "0.0.0", path = "../crypto" }
 # Without `gio`: the daemon reaches the Secret Service only through the
 # plugin tool's `secret` helper (spec 3.2, 18.3).
 hermitty-keychain = { version = "0.0.0", path = "../keychain", default-features = false }
+# The daemon's decoded-image budget (`sessiond.limits.image_budget`).
+hermitty-image = { version = "0.0.0", path = "../image" }
 hermitty-notify = { version = "0.0.0", path = "../notify" }
 # The headless plugin host (spec 16.1), without `gio`: its secrets go
 # through the headless chain (spec 3.2, 18.3).

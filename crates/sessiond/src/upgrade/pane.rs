@@ -647,7 +647,7 @@ impl UpgradeFactory {
         hermitty_core::env::add_session_env(&mut pc.command, &r.session_env, r.pane.0);
         let program = PaneLaunch::program_name(&pc.command.program);
         let size = r.win_size();
-        let mut engine = hermitty_core::apply::engine_config(
+        let mut engine = crate::panes::daemon_engine_config(
             &config,
             hermitty_vt_core::Size::new(size.cols, size.rows),
         );
