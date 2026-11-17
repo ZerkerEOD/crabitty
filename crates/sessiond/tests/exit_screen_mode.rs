@@ -109,8 +109,10 @@ fn a_client_of_another_engine_revision_mirrors_in_screen_mode() {
     // hidden cursor, back to the primary screen.
     td.scripts().output(p, &corpus_lines(60, 12));
     assert_screen_equal(&td, &mut screen_client, p, "after more output");
-    td.scripts()
-        .output(p, b"\x1b[?1049h\x1b[2J\x1b[5;10H\x1b[7malternate\x1b[m\x1b[?25l");
+    td.scripts().output(
+        p,
+        b"\x1b[?1049h\x1b[2J\x1b[5;10H\x1b[7malternate\x1b[m\x1b[?25l",
+    );
     assert_screen_equal(&td, &mut screen_client, p, "on the alternate screen");
     td.scripts().output(p, b"\x1b[?1049l\x1b[?25hback\r\n");
     assert_screen_equal(&td, &mut screen_client, p, "back on the primary screen");

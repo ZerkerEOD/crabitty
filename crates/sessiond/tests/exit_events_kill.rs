@@ -56,7 +56,15 @@ impl Root {
     fn new() -> Self {
         use std::os::unix::fs::DirBuilderExt as _;
         let dir = private_root().expect("private root");
-        for sub in ["home", "config/hermitty-cfg", "state", "data", "cache", "run", "s"] {
+        for sub in [
+            "home",
+            "config/hermitty-cfg",
+            "state",
+            "data",
+            "cache",
+            "run",
+            "s",
+        ] {
             let sub = sub.replace("hermitty-cfg", hermitty_brand::DIR_NAME);
             std::fs::DirBuilder::new()
                 .recursive(true)
@@ -132,7 +140,11 @@ impl Root {
             {
                 return c;
             }
-            assert!(Instant::now() < end, "the daemon did not answer\n{}", self.log());
+            assert!(
+                Instant::now() < end,
+                "the daemon did not answer\n{}",
+                self.log()
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
     }

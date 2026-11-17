@@ -132,7 +132,10 @@ fn outer(td: &TestDaemon, exe: &Path, name: &str, cols: u16, rows: u16) -> Pane 
     let run = td.root.join("outer-run");
     for d in [&home, &run] {
         use std::os::unix::fs::DirBuilderExt as _;
-        let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d);
+        let _ = std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(d);
     }
     let mut line = String::from("exec env -i");
     for (k, v) in [
@@ -188,7 +191,12 @@ fn screen_has(t: &Terminal, needles: &[String]) -> bool {
 #[ignore = "benchmark: scripts/phase5/bench.sh"]
 fn in_terminal_attach() {
     let Some(exe) = built_binary(hermitty_brand::SESSION_BINARY_NAME) else {
-        report("in-terminal attach", "not run", "<= 60 ms p50, <= 100 ms p95", "session executable not built");
+        report(
+            "in-terminal attach",
+            "not run",
+            "<= 60 ms p50, <= 100 ms p95",
+            "session executable not built",
+        );
         return;
     };
     let td = TestDaemon::start_with(TestOptions {
@@ -197,7 +205,9 @@ fn in_terminal_attach() {
     })
     .expect("daemon");
     let panes = four_panes(&td, "tattach");
-    let mut needles: Vec<String> = (0..panes.len()).map(|i| format!("pane-{i}-ready")).collect();
+    let mut needles: Vec<String> = (0..panes.len())
+        .map(|i| format!("pane-{i}-ready"))
+        .collect();
     needles.push("tattach".into());
     let mut times = Vec::new();
     for _ in 0..15 {
@@ -350,7 +360,8 @@ fn flood_file(dir: &Path, mib: usize) -> PathBuf {
     let mut s = String::with_capacity(mib << 20);
     let mut i = 0u64;
     while s.len() < mib << 20 {
-        let line = format!("{i:08} the quick brown fox jumps over the lazy dog 0123456789 abcdefghij\n");
+        let line =
+            format!("{i:08} the quick brown fox jumps over the lazy dog 0123456789 abcdefghij\n");
         s.push_str(&line[..line.len().min(80)]);
         i += 1;
     }
@@ -409,7 +420,10 @@ fn flood_throughput() {
     let core = c.core_of(w);
     loop {
         c.pump();
-        if c.panes.get(&core).is_some_and(|p| screen_has(&p.lock(), &needle)) {
+        if c.panes
+            .get(&core)
+            .is_some_and(|p| screen_has(&p.lock(), &needle))
+        {
             break;
         }
         std::thread::sleep(Duration::from_millis(2));
@@ -477,7 +491,11 @@ fn snapshot_size_and_time() {
     );
     report(
         "snapshot size (KiB raw / compressed)",
-        &format!("{:.1} / {:.1}", sizes.0 as f64 / 1024.0, sizes.1 as f64 / 1024.0),
+        &format!(
+            "{:.1} / {:.1}",
+            sizes.0 as f64 / 1024.0,
+            sizes.1 as f64 / 1024.0
+        ),
         "<= 64 KiB compressed",
         "",
     );
@@ -570,7 +588,11 @@ fn daemon_idle_cpu_and_memory() {
             .unwrap();
     }
     let cfg = root.join("config").join(hermitty_brand::DIR_NAME);
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&cfg).unwrap();
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&cfg)
+        .unwrap();
     std::fs::write(
         cfg.join("config.toml"),
         "shell.program = \"/bin/sh\"\nshell_integration.enabled = false\n",
@@ -590,7 +612,10 @@ fn daemon_idle_cpu_and_memory() {
         .env("XDG_CACHE_HOME", d("cache"))
         .env("XDG_RUNTIME_DIR", d("run"))
         .env("PATH", "/usr/bin:/bin")
-        .env(format!("{}_SESSIOND_SOCKET", hermitty_brand::ENV_PREFIX), &socket)
+        .env(
+            format!("{}_SESSIOND_SOCKET", hermitty_brand::ENV_PREFIX),
+            &socket,
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -613,14 +638,26 @@ fn daemon_idle_cpu_and_memory() {
 
     // One session, one pane: then nine more panes; an idle client.
     let dialer = LocalDialer::for_socket(&socket);
-    let mut c = Client::attach_full(dialer, ClientKind::Gui, "idle", Some(Launch::default()), 200, 60, |_| {});
+    let mut c = Client::attach_full(
+        dialer,
+        ClientKind::Gui,
+        "idle",
+        Some(Launch::default()),
+        200,
+        60,
+        |_| {},
+    );
     std::thread::sleep(Duration::from_secs(2));
     let (one, _) = pss(pid);
     for i in 0..9 {
         let focused = c.view().layout.focused_pane().expect("a pane");
         let o = c.intent(Intent::Split {
             pane: PaneId(focused.0),
-            axis: if i % 2 == 0 { Axis::Horizontal } else { Axis::Vertical },
+            axis: if i % 2 == 0 {
+                Axis::Horizontal
+            } else {
+                Axis::Vertical
+            },
             launch: Launch::default(),
         });
         assert!(applied(&o), "{o:?}");

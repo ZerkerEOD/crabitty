@@ -106,7 +106,9 @@ impl Raw {
     /// A round trip on the control lane: everything sent before it was
     /// read and handled by the connection reader.
     fn sync(&mut self) {
-        self.send(&Message::Control(ControlMsg::ListSessions { dormant: false }));
+        self.send(&Message::Control(ControlMsg::ListSessions {
+            dormant: false,
+        }));
         self.expect("SessionList", |m| {
             matches!(m, Message::Control(ControlMsg::SessionList { .. }))
         });
@@ -156,7 +158,11 @@ fn read_only_channel_data_never_reaches_the_plugin_host() {
         name: "c".into(),
     }));
     ro.sync();
-    assert_eq!(opens(Role::ReadOnly), 1, "the read-only open was not routed");
+    assert_eq!(
+        opens(Role::ReadOnly),
+        1,
+        "the read-only open was not routed"
+    );
     ro.send(&Message::Plugin(PluginMsg::ChannelData {
         chan: 1,
         bytes: b"from read-only".to_vec(),

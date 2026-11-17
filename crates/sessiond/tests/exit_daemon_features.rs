@@ -69,10 +69,16 @@ fn osc52_writes_go_to_the_active_client_and_reads_to_a_read_write_one() {
     td.scripts().output(p, b"\x1b]52;c;aGk=\x07");
     b.wait("B's clipboard write", |c| !c.clip_writes.is_empty());
     let (pane, kind, data) = b.clip_writes[0].clone();
-    assert_eq!((pane, kind, data.as_slice()), (b.core_of(p), ClipboardKind::Clipboard, &b"hi"[..]));
+    assert_eq!(
+        (pane, kind, data.as_slice()),
+        (b.core_of(p), ClipboardKind::Clipboard, &b"hi"[..])
+    );
     std::thread::sleep(Duration::from_millis(200));
     a.pump();
-    assert!(a.clip_writes.is_empty(), "the write reached the inactive client too");
+    assert!(
+        a.clip_writes.is_empty(),
+        "the write reached the inactive client too"
+    );
 
     // Now A types: the next write (primary selection) goes to A only.
     input(&a, p, b"a");
@@ -99,10 +105,7 @@ fn osc52_writes_go_to_the_active_client_and_reads_to_a_read_write_one() {
     });
     // "c2VjcmV0" is base64 of "secret".
     eventually("the program got the clipboard reply", || {
-        td.scripts()
-            .written(p)
-            .windows(8)
-            .any(|w| w == b"c2VjcmV0")
+        td.scripts().written(p).windows(8).any(|w| w == b"c2VjcmV0")
     });
     b.pump();
     assert!(b.clip_reads.is_empty(), "the read reached a second client");
@@ -117,7 +120,10 @@ fn osc52_writes_go_to_the_active_client_and_reads_to_a_read_write_one() {
     td.scripts().output(p, b"\x1b]52;c;?\x07");
     std::thread::sleep(Duration::from_millis(500));
     ro.pump();
-    assert!(ro.clip_reads.is_empty(), "a read-only client was asked for the clipboard");
+    assert!(
+        ro.clip_reads.is_empty(),
+        "a read-only client was asked for the clipboard"
+    );
     // The read was answered at once (refused) without any client.
     let after = td.scripts().written(p);
     assert!(
@@ -230,7 +236,10 @@ env = {{ HOME = "{}", HISTFILE = "/dev/null" }}
     let p = c.view().facts[0].1.pane;
     let core = c.core_of(p);
     c.wait("the shell integration", |c| {
-        c.view().facts.iter().any(|(_, f)| f.pane == p && f.integrated)
+        c.view()
+            .facts
+            .iter()
+            .any(|(_, f)| f.pane == p && f.integrated)
     });
     input(&c, p, b"sleep 300 &\r");
     c.wait("a running job in the pane's meta", |c| {
@@ -268,7 +277,8 @@ persistent = true
     })
     .expect("daemon");
     let (mut conn, _d) = support::connect(&td, ClientKind::Ctl);
-    let ControlMsg::Profiles { profiles } = conn.control(ControlMsg::ListProfiles).expect("profiles")
+    let ControlMsg::Profiles { profiles } =
+        conn.control(ControlMsg::ListProfiles).expect("profiles")
     else {
         panic!("not a profile list");
     };
@@ -277,5 +287,9 @@ persistent = true
     let keep = find("keep").expect("keep listed");
     assert!(work.default && !work.persistent, "{work:?}");
     assert!(!keep.default && keep.persistent, "{keep:?}");
-    assert_eq!(profiles.iter().filter(|p| p.default).count(), 1, "{profiles:?}");
+    assert_eq!(
+        profiles.iter().filter(|p| p.default).count(),
+        1,
+        "{profiles:?}"
+    );
 }

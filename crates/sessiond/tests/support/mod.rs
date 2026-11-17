@@ -217,12 +217,9 @@ impl HelloState {
             resume,
         });
         let mut out = Vec::new();
-        hermitty_session_proto::Encoder::new(
-            hermitty_session_proto::DEFAULT_MAX_FRAME,
-            false,
-        )
-        .encode(&hello, &mut out)
-        .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
+        hermitty_session_proto::Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false)
+            .encode(&hello, &mut out)
+            .map_err(|e| std::io::Error::other(format!("{e:?}")))?;
         out.extend_from_slice(&self.pending[end..]);
         self.pending.clear();
         self.done = true;
@@ -349,7 +346,11 @@ pub struct Client {
     /// The last `PaneMeta` of each pane (this process's ids).
     pub metas: BTreeMap<CorePaneId, hermitty_session_proto::layout::PaneMetaDoc>,
     /// OSC 52 writes routed to this client: pane, selection, bytes.
-    pub clip_writes: Vec<(CorePaneId, hermitty_session_proto::msg::ClipboardKind, Vec<u8>)>,
+    pub clip_writes: Vec<(
+        CorePaneId,
+        hermitty_session_proto::msg::ClipboardKind,
+        Vec<u8>,
+    )>,
     /// OSC 52 reads offered to this client: id, pane, selection.
     pub clip_reads: Vec<(u64, CorePaneId, hermitty_session_proto::msg::ClipboardKind)>,
     /// Every other update, in order (debugging, assertions).
@@ -383,7 +384,15 @@ impl Client {
         rows: u16,
         launch: Launch,
     ) -> Self {
-        Self::attach_full(LocalDialer::new(td), kind, name, Some(launch), cols, rows, |_| {})
+        Self::attach_full(
+            LocalDialer::new(td),
+            kind,
+            name,
+            Some(launch),
+            cols,
+            rows,
+            |_| {},
+        )
     }
 
     /// [`Client::attach`] through `dialer`.

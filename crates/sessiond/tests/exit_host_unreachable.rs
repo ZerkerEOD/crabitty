@@ -233,14 +233,7 @@ impl Relay {
         let ready = dir.join("relay.ready");
         let log = dir.join("relay.log");
         let mut c = Command::new(bin);
-        c.args([
-            "serve",
-            "--dev",
-            "--listen",
-            "127.0.0.1:0",
-            "--rate",
-            "0",
-        ]);
+        c.args(["serve", "--dev", "--listen", "127.0.0.1:0", "--rate", "0"]);
         if let Some(u) = unix {
             c.arg("--listen").arg(format!("unix:{}", u.display()));
         }
@@ -456,7 +449,13 @@ fn control(c: &mut Connection, m: ControlMsg) -> ControlMsg {
 
 /// Enrols the host, waits for an accepted heartbeat, and installs a watch
 /// of the host on the watcher.
-fn enrol_and_watch(host: &Root, watcher: &Root, relay: &Relay, url: &str, logs: &dyn Fn() -> String) {
+fn enrol_and_watch(
+    host: &Root,
+    watcher: &Root,
+    relay: &Relay,
+    url: &str,
+    logs: &dyn Fn() -> String,
+) {
     let mut h = host.wait_ready(logs);
     let r = control(
         &mut h,
@@ -505,7 +504,14 @@ fn enrol_and_watch(host: &Root, watcher: &Root, relay: &Relay, url: &str, logs: 
 
 /// Waits for the watcher's `n`-th delivery of `ty`, returning how long it
 /// took from `since`.
-fn delivered(watcher: &Root, ty: &str, n: usize, since: Instant, limit: Duration, logs: &dyn Fn() -> String) -> Duration {
+fn delivered(
+    watcher: &Root,
+    ty: &str,
+    n: usize,
+    since: Instant,
+    limit: Duration,
+    logs: &dyn Fn() -> String,
+) -> Duration {
     wait_for(
         &format!("the watcher's {ty} #{n}"),
         limit,
@@ -526,7 +532,11 @@ fn clean_stop_raises_nothing(host: &mut Option<Proc>, watcher: &Root, logs: &dyn
             assert!(s.success(), "the host daemon stopped with {s}\n{}", logs());
             break;
         }
-        assert!(Instant::now() < end, "the host daemon did not stop\n{}", logs());
+        assert!(
+            Instant::now() < end,
+            "the host daemon did not stop\n{}",
+            logs()
+        );
         std::thread::sleep(Duration::from_millis(25));
     }
     std::thread::sleep(Duration::from_secs(DEADLINE_S + POLL_S + 2));
@@ -563,7 +573,14 @@ fn a_stopped_host_raises_host_unreachable_then_recovered() {
 
     let pid = host_proc.as_ref().unwrap().pid();
     rustix::process::kill_process(pid, rustix::process::Signal::STOP).expect("SIGSTOP");
-    let t = delivered(&watcher, "host.unreachable", 1, Instant::now(), ALERT_WITHIN, &logs);
+    let t = delivered(
+        &watcher,
+        "host.unreachable",
+        1,
+        Instant::now(),
+        ALERT_WITHIN,
+        &logs,
+    );
     eprintln!("host.unreachable {t:?} after SIGSTOP (bound {ALERT_WITHIN:?})");
     rustix::process::kill_process(pid, rustix::process::Signal::CONT).expect("SIGCONT");
     let t = delivered(&watcher, "host.recovered", 1, Instant::now(), SLOW, &logs);
@@ -654,7 +671,15 @@ fn the_network_cut_raises_host_unreachable_then_recovered() {
     // script's own values (paths only; nothing is interpolated).
     let test_exe = std::env::current_exe().expect("this test executable");
     let ns = Command::new("unshare")
-        .args(["--user", "--map-root-user", "--net", "--", "sh", "-c", NETNS_SCRIPT])
+        .args([
+            "--user",
+            "--map-root-user",
+            "--net",
+            "--",
+            "sh",
+            "-c",
+            NETNS_SCRIPT,
+        ])
         .env_clear()
         .envs(host.env())
         .env("PATH", "/usr/sbin:/sbin:/usr/bin:/bin")
@@ -667,7 +692,12 @@ fn the_network_cut_raises_host_unreachable_then_recovered() {
         .env("OUTER_GID", rustix::process::getgid().as_raw().to_string())
         .env(
             forward_variable(),
-            format!("127.0.0.1:{}\t{}\t{}", relay.port, sock.display(), d.0.join("fwd.ready").display()),
+            format!(
+                "127.0.0.1:{}\t{}\t{}",
+                relay.port,
+                sock.display(),
+                d.0.join("fwd.ready").display()
+            ),
         )
         .current_dir(host.path("home"))
         .stdin(Stdio::null())
@@ -686,7 +716,12 @@ fn the_network_cut_raises_host_unreachable_then_recovered() {
             std::fs::read_to_string(d.0.join("fwd.log")).unwrap_or_default(),
         )
     };
-    wait_for("the forwarder", SLOW, || d.0.join("fwd.ready").is_file(), &logs);
+    wait_for(
+        "the forwarder",
+        SLOW,
+        || d.0.join("fwd.ready").is_file(),
+        &logs,
+    );
     // The host daemon is reached through its socket (a pathname Unix
     // socket crosses network namespaces) and the relay at the same port
     // number on each side's loopback.
@@ -694,10 +729,22 @@ fn the_network_cut_raises_host_unreachable_then_recovered() {
 
     std::fs::write(d.0.join("cut"), b"").unwrap();
     wait_for("the cut", SLOW, || d.0.join("cut.done").is_file(), &logs);
-    let t = delivered(&watcher, "host.unreachable", 1, Instant::now(), ALERT_WITHIN, &logs);
+    let t = delivered(
+        &watcher,
+        "host.unreachable",
+        1,
+        Instant::now(),
+        ALERT_WITHIN,
+        &logs,
+    );
     eprintln!("host.unreachable {t:?} after the cut (bound {ALERT_WITHIN:?})");
     std::fs::write(d.0.join("restore"), b"").unwrap();
-    wait_for("the restore", SLOW, || d.0.join("restore.done").is_file(), &logs);
+    wait_for(
+        "the restore",
+        SLOW,
+        || d.0.join("restore.done").is_file(),
+        &logs,
+    );
     let t = delivered(&watcher, "host.recovered", 1, Instant::now(), SLOW, &logs);
     eprintln!("host.recovered {t:?} after the restore");
     assert_eq!(watcher.deliveries("host.unreachable"), 1, "{}", logs());
@@ -714,7 +761,11 @@ fn the_network_cut_raises_host_unreachable_then_recovered() {
     let mut sh = ns.take().unwrap();
     let end = Instant::now() + SLOW;
     while sh.0.try_wait().expect("wait").is_none() {
-        assert!(Instant::now() < end, "the namespace did not end\n{}", logs());
+        assert!(
+            Instant::now() < end,
+            "the namespace did not end\n{}",
+            logs()
+        );
         std::thread::sleep(Duration::from_millis(25));
     }
     std::thread::sleep(Duration::from_secs(DEADLINE_S + POLL_S + 2));

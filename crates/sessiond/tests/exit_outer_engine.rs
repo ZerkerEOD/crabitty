@@ -58,10 +58,22 @@ fn outer(td: &TestDaemon, exe: &Path, name: &str) -> Pane {
     private(&run);
     let env: Vec<(String, String)> = vec![
         ("HOME".into(), home.display().to_string()),
-        ("XDG_CONFIG_HOME".into(), home.join("config").display().to_string()),
-        ("XDG_STATE_HOME".into(), home.join("state").display().to_string()),
-        ("XDG_DATA_HOME".into(), home.join("data").display().to_string()),
-        ("XDG_CACHE_HOME".into(), home.join("cache").display().to_string()),
+        (
+            "XDG_CONFIG_HOME".into(),
+            home.join("config").display().to_string(),
+        ),
+        (
+            "XDG_STATE_HOME".into(),
+            home.join("state").display().to_string(),
+        ),
+        (
+            "XDG_DATA_HOME".into(),
+            home.join("data").display().to_string(),
+        ),
+        (
+            "XDG_CACHE_HOME".into(),
+            home.join("cache").display().to_string(),
+        ),
         ("XDG_RUNTIME_DIR".into(), run.display().to_string()),
         ("PATH".into(), "/usr/bin:/bin".into()),
         ("TERM".into(), "xterm-256color".into()),
@@ -149,7 +161,10 @@ fn assert_composite(td: &TestDaemon, o: &Pane, w: PaneId, at: (u16, u16), what: 
         }
         if Instant::now() >= until {
             let r = got.iter().zip(&want).position(|(a, b)| a != b).unwrap_or(0);
-            let (g, w2) = (got.get(r).cloned().unwrap_or_default(), want.get(r).cloned().unwrap_or_default());
+            let (g, w2) = (
+                got.get(r).cloned().unwrap_or_default(),
+                want.get(r).cloned().unwrap_or_default(),
+            );
             let c = g.iter().zip(&w2).position(|(a, b)| a != b);
             let t = o.lock();
             let screen: Vec<String> = (0..ROWS).map(|i| row_text(&t, i)).collect();
@@ -214,8 +229,10 @@ fn the_in_terminal_client_shows_the_daemon_panes_exactly() {
 
     // More output, then a cursor move and attributes mid-screen.
     td.scripts().output(p1, &corpus_lines(40, 5));
-    td.scripts()
-        .output(p1, b"\x1b[3;5H\x1b[1;3;4;38;5;202;48;2;10;20;30mstyled\x1b[m");
+    td.scripts().output(
+        p1,
+        b"\x1b[3;5H\x1b[1;3;4;38;5;202;48;2;10;20;30mstyled\x1b[m",
+    );
     assert_composite(&td, &o, p1, (0, 0), "after more output");
 
     // A split by another client: two panes side by side and a one-cell
@@ -230,13 +247,9 @@ fn the_in_terminal_client_shows_the_daemon_panes_exactly() {
     assert!(matches!(r, IntentOutcome::Applied { .. }), "{r:?}");
     let p2 = *td.scripts().started().last().expect("the second pane");
     drop(c);
-    td.scripts().output(p2, b"\x1b[32mright pane\x1b[m\r\nsecond line\r\n");
-    let left = td
-        .handle()
-        .panes()
-        .get(p1)
-        .expect("pane 1")
-        .size();
+    td.scripts()
+        .output(p2, b"\x1b[32mright pane\x1b[m\r\nsecond line\r\n");
+    let left = td.handle().panes().get(p1).expect("pane 1").size();
     wait_outer(&o, "two panes", |t| {
         t.grid()
             .active_row(0)
@@ -244,6 +257,12 @@ fn the_in_terminal_client_shows_the_daemon_panes_exactly() {
             .is_some_and(|c| c.text() == "│")
     });
     assert_composite(&td, &o, p1, (0, 0), "the left pane after the split");
-    assert_composite(&td, &o, p2, (left.0 + 1, 0), "the right pane after the split");
+    assert_composite(
+        &td,
+        &o,
+        p2,
+        (left.0 + 1, 0),
+        "the right pane after the split",
+    );
     drop(o);
 }
