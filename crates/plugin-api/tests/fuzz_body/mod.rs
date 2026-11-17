@@ -57,6 +57,16 @@ pub fn check(bytes: &[u8]) {
         "a served channel without the daemon"
     );
     assert!(m.hooks.iter().all(|h| (1..=600).contains(&h.timeout_s)));
+    // Settings sync (supporter-services spec 11.5): at most 8 files, each
+    // a relative path inside the data directory.
+    assert!(m.sync.len() <= hermitty_plugin_api::manifest::MAX_SYNC_FILES);
+    for p in &m.sync {
+        assert!(hermitty_plugin_api::manifest::sync_path(p).is_ok(), "{p:?}");
+        assert!(
+            !p.starts_with('/') && !p.contains("..") && !p.contains('\\') && !p.contains(':'),
+            "{p:?}"
+        );
+    }
     let idx = ManifestIndex {
         api_version: "x".into(),
         entries: vec![IndexEntry {

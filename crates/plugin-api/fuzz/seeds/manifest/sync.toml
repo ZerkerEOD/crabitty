@@ -1,0 +1,9 @@
+manifest = 1
+id = "dev.example.ssh"
+name = "SSH"
+version = "0.1.0"
+api = "1.0"
+kind = "component"
+sync = ["hosts.toml", "inventory/groups.toml"]
+[entry]
+component = "m.wasm"
