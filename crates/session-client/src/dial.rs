@@ -279,7 +279,9 @@ pub(crate) fn preamble<S: Read + Write + ?Sized>(
                 || f & !offered != 0
                 || !(MIN_MAX_FRAME..=MIN_MAX_FRAME).contains(&max_frame)
             {
-                return Err(ProtoError::Malformed("hello: parameters the client did not offer").into());
+                return Err(
+                    ProtoError::Malformed("hello: parameters the client did not offer").into(),
+                );
             }
             if f & features::DEVICES == 0 {
                 return Err(DialError::Unsupported(Feature::Devices));

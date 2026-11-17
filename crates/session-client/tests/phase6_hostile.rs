@@ -12,11 +12,11 @@ use std::time::Duration;
 
 use hermitty_core::session::{ConnectionState, SessionLink, SessionUpdate};
 use hermitty_session_client::{InviteParams, RequestError};
+use hermitty_session_proto::features;
 use hermitty_session_proto::msg::{
     BrokerRoute, ControlMsg, DeviceRole, ErrorCode, IdentityWhich, InviteVia, Platform, Role,
     ServiceKind,
 };
-use hermitty_session_proto::features;
 use phase6_support::{
     ALL6, assert_closed_for_protocol, daemon_key, daemon_key_id, device, invitation, is_protocol,
     raw6, serving6, ticket, wire,
@@ -63,11 +63,9 @@ fn a_reply_of_the_wrong_kind_closes() {
     hostile(ALL6, wire(&ControlMsg::Nonce { nonce: [0; 32] }), |c| {
         c.daemon_info()
     });
-    hostile(
-        ALL6,
-        wire(&ControlMsg::JoinWrap { wrap: vec![1] }),
-        |c| c.grant_needs(),
-    );
+    hostile(ALL6, wire(&ControlMsg::JoinWrap { wrap: vec![1] }), |c| {
+        c.grant_needs()
+    });
     hostile(ALL6, wire(&invitation()), |c| c.revoke([1; 16]));
     hostile(
         ALL6,
@@ -346,7 +344,9 @@ fn bad_watch_ticket_and_wrap_answers_close() {
     hostile(ALL6, wire(&watch("0123456789ABCDEF", "https://r")), |c| {
         c.watch_paired(false)
     });
-    hostile(ALL6, wire(&watch("0123", "https://r")), |c| c.watch_paired(false));
+    hostile(ALL6, wire(&watch("0123", "https://r")), |c| {
+        c.watch_paired(false)
+    });
     hostile(
         ALL6,
         wire(&watch("0123456789abcdef", "https://r\u{1b}")),

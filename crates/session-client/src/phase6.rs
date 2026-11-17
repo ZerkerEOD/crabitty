@@ -243,8 +243,7 @@ pub fn key_id(public: &[u8]) -> [u8; 16] {
 /// (RFC 4648 section 4) without padding, 29 characters.
 #[must_use]
 pub fn fingerprint(key_id: &[u8; 16]) -> String {
-    const ALPHABET: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(29);
     out.push_str("SHA256:");
     for chunk in key_id.chunks(3) {
@@ -737,7 +736,9 @@ pub mod answer {
         };
         let public = point("identity key", &public)?;
         if key_id(&public) != id {
-            return Err(ProtoError::Malformed("identity key: a key id of another key"));
+            return Err(ProtoError::Malformed(
+                "identity key: a key id of another key",
+            ));
         }
         Ok(IdentityKey { key_id: id, public })
     }
@@ -966,7 +967,10 @@ impl Connection {
     }
 
     /// `DeviceProof` (7.4; `DEVICES`; a local admin peer only).
-    pub fn device_proof(&mut self, purpose: ProofPurpose) -> Result<DeviceProofReply, RequestError> {
+    pub fn device_proof(
+        &mut self,
+        purpose: ProofPurpose,
+    ) -> Result<DeviceProofReply, RequestError> {
         let r = self.request6(ControlMsg::DeviceProof { purpose })?;
         self.answer(r, answer::proof)
     }
@@ -1278,7 +1282,10 @@ mod tests {
             proof: Secret([0xAB; 32]),
         };
         let d = format!("{a:?}");
-        assert!(!d.contains("171") && !d.contains("AB") && !d.contains("ab"), "{d}");
+        assert!(
+            !d.contains("171") && !d.contains("AB") && !d.contains("ab"),
+            "{d}"
+        );
         let t = format!("{:?}", SecretText("pair:v1?s=SECRET".into()));
         assert!(!t.contains("SECRET"), "{t}");
         let w = format!("{:?}", SecretBytes(vec![0x5A; 40]));
@@ -1288,7 +1295,10 @@ mod tests {
     #[test]
     fn the_feature_of_each_phase6_kind() {
         assert_eq!(Feature::of(&ControlMsg::DaemonInfo), Some(Feature::Devices));
-        assert_eq!(Feature::of(&ControlMsg::GrantNeeds), Some(Feature::Services));
+        assert_eq!(
+            Feature::of(&ControlMsg::GrantNeeds),
+            Some(Feature::Services)
+        );
         assert_eq!(Feature::of(&ControlMsg::SyncStatus), Some(Feature::Sync));
         assert_eq!(Feature::of(&ControlMsg::ListProfiles), None);
         assert!(Feature::Sync.not_granted().contains("SYNC"));

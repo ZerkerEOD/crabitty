@@ -10,14 +10,14 @@ use hermitty_session_client::{
     ClientError, DaemonNotice, DeviceChange, EnrollArgs, Feature, InviteParams, PairArgs,
     RequestError, Secret, fingerprint,
 };
+use hermitty_session_proto::features;
 use hermitty_session_proto::msg::{
     BrokerState, ControlMsg, DaemonCounters, DeviceRole, ErrorCode, IdentityWhich, InviteVia,
     Platform, ProofPurpose, Role, ServiceKind, ServiceState, SyncStatusInfo,
 };
-use hermitty_session_proto::features;
 use phase6_support::{
-    ALL6, daemon_key, daemon_key_id, device, error, invitation, paired, serving_unpaired,
-    serving6, ticket, wire,
+    ALL6, daemon_key, daemon_key_id, device, error, invitation, paired, serving_unpaired, serving6,
+    ticket, wire,
 };
 
 fn key(b: u8) -> [u8; 65] {
@@ -131,8 +131,13 @@ fn every_devices_request_gets_its_typed_answer() {
     })
     .unwrap();
     c.invite_cancel([9; 16]).unwrap();
-    c.device_add(&key(3), "lap\u{1b}top", Platform::Windows, DeviceRole::ReadOnly)
-        .unwrap();
+    c.device_add(
+        &key(3),
+        "lap\u{1b}top",
+        Platform::Windows,
+        DeviceRole::ReadOnly,
+    )
+    .unwrap();
     let p = c
         .device_proof(ProofPurpose::EnrollSsh {
             nonce: [1; 32],
@@ -167,7 +172,8 @@ fn every_devices_request_gets_its_typed_answer() {
     c.rotation_ack([4; 16]).unwrap();
     let w = c.watch_paired(true).unwrap();
     assert_eq!((w.host_id.as_str(), w.epoch), ("0123456789abcdef", 2));
-    c.push_target([1; 16], "https://relay.example", true).unwrap();
+    c.push_target([1; 16], "https://relay.example", true)
+        .unwrap();
     let t = c.ticket_renew().unwrap();
     assert_eq!(t.ticket.expose()[105], 105);
     let k = c.identity(IdentityWhich::Device).unwrap();
@@ -220,7 +226,8 @@ fn every_services_request_gets_its_typed_answer() {
     let s = c.service_status(ServiceKind::Relay).unwrap();
     assert_eq!(s.state, ServiceState::Ready);
     assert_eq!(s.reason.as_deref(), Some("ok"));
-    c.grant_deposit(ServiceKind::Tunnel, "v1.grant.sig").unwrap();
+    c.grant_deposit(ServiceKind::Tunnel, "v1.grant.sig")
+        .unwrap();
     let g = c.grant_needs().unwrap();
     assert_eq!(g.daemon_key.to_vec(), daemon_key());
     assert_eq!(g.wanted, vec![ServiceKind::Relay, ServiceKind::Tunnel]);
@@ -258,10 +265,16 @@ fn a_kind_whose_feature_was_not_granted_is_refused_without_sending() {
         other => panic!("{other:?}"),
     };
     unsupported(c.daemon_info().map(drop), Feature::Devices);
-    unsupported(c.invite(InviteParams::default()).map(drop), Feature::Devices);
+    unsupported(
+        c.invite(InviteParams::default()).map(drop),
+        Feature::Devices,
+    );
     unsupported(c.devices().map(drop), Feature::Devices);
     unsupported(c.rotation_ack([1; 16]), Feature::Devices);
-    unsupported(c.service_set(ServiceKind::Relay, "https://x"), Feature::Services);
+    unsupported(
+        c.service_set(ServiceKind::Relay, "https://x"),
+        Feature::Services,
+    );
     unsupported(c.grant_needs().map(drop), Feature::Services);
     unsupported(c.sync_status().map(drop), Feature::Sync);
     unsupported(c.join_deposit([1; 16], &[1]), Feature::Sync);
@@ -325,7 +338,11 @@ fn caps_are_checked_before_sending_and_the_connection_stays_up() {
     assert_eq!(c.daemon_info().unwrap().install_id, [8; 16]);
     drop(c);
     let seen = h.join().unwrap();
-    assert_eq!(seen, vec![ControlMsg::DaemonInfo], "only the last request was sent");
+    assert_eq!(
+        seen,
+        vec![ControlMsg::DaemonInfo],
+        "only the last request was sent"
+    );
 }
 
 #[test]
@@ -333,9 +350,10 @@ fn the_daemons_errors_come_back_typed() {
     let (mut c, _h) = serving6(ALL6, false, |m| match m {
         ControlMsg::ServiceSet { .. } => Some(wire(&error(ErrorCode::Forbidden, "network peer"))),
         ControlMsg::TicketRenew => Some(wire(&error(ErrorCode::Unsupported, "no broker"))),
-        ControlMsg::ManagedApply { .. } => {
-            Some(wire(&error(ErrorCode::Invalid, "line 3: unknown key\u{1b}")))
-        }
+        ControlMsg::ManagedApply { .. } => Some(wire(&error(
+            ErrorCode::Invalid,
+            "line 3: unknown key\u{1b}",
+        ))),
         _ => None,
     });
     let code = |r: Result<(), RequestError>| match r {

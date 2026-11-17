@@ -16,7 +16,10 @@ type Body = fn(&[u8]);
 
 const TARGETS: &[(&str, Body)] = &[
     ("answers", hermitty_session_client::fuzz::answers),
-    ("dial_preamble", hermitty_session_client::fuzz::dial_preamble),
+    (
+        "dial_preamble",
+        hermitty_session_client::fuzz::dial_preamble,
+    ),
 ];
 
 #[test]

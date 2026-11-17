@@ -53,7 +53,11 @@ pub fn accept6(d: &mut FakeDaemon, f: u64, admin: bool) {
     {
         *daemon_key_id = Some(self::daemon_key_id());
         *a = admin;
-        *role_ceiling = if admin { Role::ReadWrite } else { Role::ReadOnly };
+        *role_ceiling = if admin {
+            Role::ReadWrite
+        } else {
+            Role::ReadOnly
+        };
         *host_label = "remote\u{1b}host".into();
     }
     d.control(h);

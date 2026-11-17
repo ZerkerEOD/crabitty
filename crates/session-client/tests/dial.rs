@@ -58,7 +58,11 @@ fn local_hello(d: &mut FakeDaemon, granted: u64) -> Option<DialTarget> {
     else {
         panic!("{h:?}");
     };
-    assert_eq!(offered, features::DEVICES, "the preamble offers DEVICES only");
+    assert_eq!(
+        offered,
+        features::DEVICES,
+        "the preamble offers DEVICES only"
+    );
     assert_eq!(client_kind, ClientKind::Ctl);
     let mut sh = server_hello(granted & offered, 1);
     if let ControlMsg::ServerHello { max_frame, .. } = &mut sh {
@@ -100,8 +104,7 @@ fn session() -> SessionInfo {
 fn remote(d: &mut FakeDaemon) {
     become_remote(d);
     d.accept(0);
-    if d
-        .recv_control(T, |c| matches!(c, ControlMsg::ListSessions { .. }))
+    if d.recv_control(T, |c| matches!(c, ControlMsg::ListSessions { .. }))
         .is_some()
     {
         d.control(ControlMsg::SessionList {
@@ -155,7 +158,10 @@ fn bytes_right_after_dialed_belong_to_the_splice() {
         d.send_raw(&b);
         become_remote(&mut d);
         let h = d.recv(T).expect("the inner ClientHello");
-        assert!(matches!(h, Message::Control(ControlMsg::ClientHello { .. })));
+        assert!(matches!(
+            h,
+            Message::Control(ControlMsg::ClientHello { .. })
+        ));
         d
     });
     let spliced = dialer(tls()).dial_through(t).expect("dialled");
@@ -253,7 +259,10 @@ fn a_local_daemon_without_devices_cannot_dial() {
         },
         T,
     );
-    assert!(matches!(e, DialError::Unsupported(Feature::Devices)), "{e:?}");
+    assert!(
+        matches!(e, DialError::Unsupported(Feature::Devices)),
+        "{e:?}"
+    );
 }
 
 #[test]
@@ -371,7 +380,10 @@ fn no_local_daemon_is_not_running() {
         Ok(_) => panic!("dialled"),
     };
     assert!(
-        matches!(e, TransportError::NotRunning | TransportError::Io(_) | TransportError::Unsafe(_)),
+        matches!(
+            e,
+            TransportError::NotRunning | TransportError::Io(_) | TransportError::Unsafe(_)
+        ),
         "{e:?}"
     );
 }
