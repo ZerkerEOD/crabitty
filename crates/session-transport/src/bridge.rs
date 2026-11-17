@@ -7,7 +7,6 @@
 
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use crate::local::{self, Halves};
 use crate::{Autostart, Endpoint, preamble};
@@ -75,23 +74,23 @@ pub(crate) fn splice(
     } = h;
     writer.write_all(&preamble::encode(ssh_connection))?;
     writer.flush()?;
-    let shutdown = Arc::new(shutdown);
-    let s = Arc::clone(&shutdown);
+    let s = shutdown.clone();
     std::thread::Builder::new()
         .name("bridge-input".into())
         .spawn(move || {
             let mut input = input;
             let _ = pump(&mut input, &mut writer);
-            s();
+            s.shutdown();
         })?;
     let r = pump(&mut reader, &mut output);
-    shutdown();
+    shutdown.shutdown();
     r
 }
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use std::os::unix::net::UnixStream;
+    use std::sync::Arc;
     use std::time::Duration;
 
     use super::*;

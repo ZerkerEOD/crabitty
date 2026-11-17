@@ -362,6 +362,87 @@ fn hostile_peers_do_not_block_accept() {
     drop((garbage, staller, bad_preamble));
 }
 
+/// A reader thread that owns the transport and is blocked in `read`
+/// returns promptly when another thread uses the shutdown handle (on
+/// either side); a writer blocked on a full socket fails; shutting down
+/// twice, and after the transport is gone, is harmless.
+#[test]
+fn the_shutdown_handle_unblocks_a_reader_and_a_writer() {
+    let rt = Runtime::new("shuthandle");
+    let server = serve(Listener::bind(&rt.endpoint).unwrap(), 2);
+    let client = never(&rt.endpoint).expect("connect");
+    let other_client = never(&rt.endpoint).expect("connect");
+    let mut accepted = server.join().unwrap();
+    let other_daemon_side = accepted.pop().unwrap();
+    let daemon_side = accepted.pop().unwrap();
+    // The client side (its peer kept open and unread), then a daemon side.
+    for (t, _peer) in [(client, daemon_side), (other_daemon_side, other_client)] {
+        let handle = t.shutdown_handle();
+        let mut t = t;
+        let mut w = t.split_writer().unwrap();
+        let reader = std::thread::spawn(move || {
+            let mut b = [0u8; 16];
+            let r = t.read(&mut b).map_err(|e| e.kind());
+            (r, t)
+        });
+        // Nobody reads the peer side: the writer fills the socket buffer
+        // and blocks.
+        let writer = std::thread::spawn(move || {
+            let chunk = [0u8; 64 * 1024];
+            loop {
+                if let Err(e) = w.write_all(&chunk) {
+                    return e.kind();
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!reader.is_finished() && !writer.is_finished());
+        let at = Instant::now();
+        handle.shutdown();
+        handle.clone().shutdown();
+        let (r, mut t) = reader.join().unwrap();
+        assert_eq!(r, Ok(0), "end of file");
+        assert_eq!(writer.join().unwrap(), std::io::ErrorKind::BrokenPipe);
+        assert!(at.elapsed() < Duration::from_secs(2), "{:?}", at.elapsed());
+        // Later reads and writes on the transport end too.
+        let mut b = [0u8; 1];
+        assert_eq!(t.read(&mut b).unwrap(), 0);
+        assert!(t.write_all(b"x").is_err());
+        t.shutdown();
+        drop(t);
+        handle.shutdown();
+    }
+}
+
+/// `accept` answers `Local`; after a valid bridge preamble the daemon's
+/// reader derives the SSH peer (spec 4.2 item 3, 7.2).
+#[test]
+fn the_ssh_peer_is_derived_from_the_preamble() {
+    let rt = Runtime::new("viabridge");
+    let server = serve(Listener::bind(&rt.endpoint).unwrap(), 1);
+    let _client = never(&rt.endpoint).expect("connect");
+    let accepted = server.join().unwrap().pop().unwrap();
+    let local = accepted.peer().clone();
+    assert_eq!(local.kind, PeerKind::Local);
+    let p = preamble::parse(&preamble::encode(Some("192.0.2.7 50022 198.51.100.1 22"))).unwrap();
+    let ssh = local.via_bridge(&p);
+    assert_eq!(ssh.kind, PeerKind::Ssh);
+    assert_eq!(ssh.bridge_addr.as_deref(), Some("192.0.2.7"));
+    assert_eq!(
+        (ssh.admin, ssh.pid, ssh.uid, &ssh.device, ssh.role_ceiling),
+        (
+            local.admin,
+            local.pid,
+            local.uid,
+            &local.device,
+            local.role_ceiling
+        )
+    );
+    let empty = preamble::parse(&preamble::encode(None)).unwrap();
+    assert_eq!(local.via_bridge(&empty).bridge_addr, None);
+    assert_eq!(local.via_bridge(&empty).role_ceiling, Role::ReadWrite);
+}
+
 #[test]
 fn the_stopper_ends_accept_now_and_later() {
     let rt = Runtime::new("stop");

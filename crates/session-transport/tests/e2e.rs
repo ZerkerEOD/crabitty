@@ -60,6 +60,7 @@ mod linux {
             bridge_refuses_unsafe,
         ),
         ("ssh_end_to_end", ssh_end_to_end),
+        ("ssh_shutdown_handle", ssh_shutdown_handle),
     ];
 
     pub(super) fn main() {
@@ -663,6 +664,66 @@ mod linux {
                 }
             }
         }
+    }
+
+    /// `ssh` (a fake that never reads or writes) is running; the reader
+    /// thread owns the transport and is blocked in `read`, a writer is
+    /// blocked on the full pipe. The shutdown handle, from a third thread,
+    /// ends both promptly, kills `ssh` and reaps it (no zombie); a second
+    /// shutdown and one after the transport is gone are harmless.
+    fn ssh_shutdown_handle() {
+        let f = Fixture::new("sshshut");
+        let fake = f.script("fake-ssh.sh", "exec sleep 600\n");
+        let opts = SshOptions {
+            program: Some(fake),
+            config_file: None,
+        };
+        let t = connect_ssh_with(&target("h", Path::new("/opt/x/app")), &opts).expect("starts");
+        let pid = t.peer().pid.expect("ssh pid");
+        let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+        assert!(proc_dir.exists());
+        let handle = t.shutdown_handle();
+        let mut w = t.split_writer().unwrap();
+        let mut t = t;
+        let reader = std::thread::spawn(move || {
+            let mut b = [0u8; 16];
+            let r = t.read(&mut b).map_err(|e| e.to_string());
+            (r, t)
+        });
+        let writer = std::thread::spawn(move || {
+            let chunk = [0u8; 64 * 1024];
+            loop {
+                if let Err(e) = w.write_all(&chunk) {
+                    return e;
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!reader.is_finished() && !writer.is_finished());
+        let at = Instant::now();
+        let h = handle.clone();
+        std::thread::spawn(move || h.shutdown()).join().unwrap();
+        handle.shutdown();
+        let (r, t) = reader.join().unwrap();
+        assert_eq!(r, Ok(0), "end of file, not an ssh failure");
+        let e = writer.join().unwrap();
+        assert!(ssh_failure(&e).is_none(), "{e}");
+        assert!(at.elapsed() < Duration::from_secs(2), "{:?}", at.elapsed());
+        // Reaped: no process of that pid is our child any more (running
+        // or zombie); a reused pid would have another parent.
+        if let Ok(stat) = std::fs::read_to_string(proc_dir.join("stat")) {
+            let fields: Vec<&str> = stat
+                .rsplit_once(')')
+                .map(|(_, rest)| rest.split_whitespace().collect())
+                .unwrap_or_default();
+            assert_ne!(
+                fields.get(1).copied(),
+                Some(std::process::id().to_string().as_str()),
+                "ssh {pid} is still our child: {stat}"
+            );
+        }
+        drop(t);
+        handle.shutdown();
     }
 
     fn ssh_end_to_end() {

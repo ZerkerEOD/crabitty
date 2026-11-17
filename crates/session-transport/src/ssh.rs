@@ -15,7 +15,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::{BadAlias, PeerInfo, PeerKind, SshFailure, SshTarget, Transport, TransportError};
+use crate::{
+    BadAlias, PeerInfo, PeerKind, ShutdownHandle, SshFailure, SshTarget, Transport,
+    TransportError,
+};
 
 /// Longest alias (spec 7.2).
 const MAX_ALIAS: usize = 255;
@@ -347,18 +350,21 @@ impl SshChild {
         if let Some(v) = &*cached {
             return v.clone();
         }
+        // After our own kill there is nothing to classify and nothing to
+        // wait for (a `ProxyCommand` child may keep standard error open).
+        let killed = || self.killed.load(Ordering::SeqCst);
         let deadline = Instant::now() + EXIT_WAIT;
         let status = loop {
             let st = match self.child.lock() {
                 Ok(mut c) => c.try_wait().ok().flatten(),
                 Err(_) => None,
             };
-            if st.is_some() || Instant::now() >= deadline {
+            if st.is_some() || killed() || Instant::now() >= deadline {
                 break st;
             }
             std::thread::sleep(Duration::from_millis(10));
         };
-        while !self.stderr_done.load(Ordering::SeqCst) && Instant::now() < deadline {
+        while !self.stderr_done.load(Ordering::SeqCst) && !killed() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
         let v = match status {
@@ -448,16 +454,34 @@ impl Write for SshWriter {
     }
 }
 
+impl SshWriter {
+    /// Closes `ssh`'s standard input, then kills and reaps `ssh`: its
+    /// standard output closes, so a reader blocked on it sees end of file
+    /// (never an [`SshFailure`]: we ended it). A writer blocked in a full
+    /// pipe holds the lock, so the kill comes first there: `try_lock`.
+    fn shutdown(&self) {
+        if let Ok(mut g) = self.stdin.try_lock() {
+            g.take();
+        }
+        self.state.kill();
+        if let Ok(mut g) = self.stdin.lock() {
+            g.take();
+        }
+    }
+}
+
 impl Transport for SshTransport {
     fn split_writer(&self) -> io::Result<Box<dyn Write + Send>> {
         Ok(Box::new(self.writer.clone()))
     }
 
     fn shutdown(&self) {
-        if let Ok(mut g) = self.writer.stdin.lock() {
-            g.take();
-        }
-        self.state.kill();
+        self.writer.shutdown();
+    }
+
+    fn shutdown_handle(&self) -> ShutdownHandle {
+        let w = self.writer.clone();
+        ShutdownHandle::new(move || w.shutdown())
     }
 
     fn peer(&self) -> &PeerInfo {

@@ -25,7 +25,9 @@ use rustix::fs::FlockOperation;
 use rustix::io::Errno;
 
 use super::{Halves, START_WAIT, socket_file_name};
-use crate::{Autostart, Endpoint, PeerInfo, PeerKind, Transport, TransportError};
+use crate::{
+    Autostart, Endpoint, PeerInfo, PeerKind, ShutdownHandle, Transport, TransportError,
+};
 
 /// How long a starter waits for another starter's `sessiond.start.lock`.
 const START_LOCK_WAIT: Duration = Duration::from_secs(5);
@@ -201,10 +203,10 @@ impl SysListener {
             return Err(stopped());
         }
         match self.inner.accept()? {
-            Some((stream, pid)) => Ok(Box::new(LocalStream {
+            Some((stream, pid)) => Ok(Box::new(LocalStream::new(
                 stream,
-                peer: PeerInfo::admin(PeerKind::Local, pid, Some(self.uid)),
-            })),
+                PeerInfo::admin(PeerKind::Local, pid, Some(self.uid)),
+            ))),
             None => Err(stopped()),
         }
     }
@@ -212,19 +214,31 @@ impl SysListener {
 
 /// A connection on the local socket (either side).
 pub(crate) struct LocalStream {
-    stream: UnixStream,
+    /// Shared with the shutdown handles: `shutdown(2)` with `SHUT_RDWR`
+    /// wakes a reader or writer blocked on this socket in another thread
+    /// (end of file, `EPIPE`), and works on every descriptor of it.
+    stream: Arc<UnixStream>,
     peer: PeerInfo,
+}
+
+impl LocalStream {
+    fn new(stream: UnixStream, peer: PeerInfo) -> Self {
+        Self {
+            stream: Arc::new(stream),
+            peer,
+        }
+    }
 }
 
 impl Read for LocalStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        (&self.stream).read(buf)
+        (&*self.stream).read(buf)
     }
 }
 
 impl Write for LocalStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        (&self.stream).write(buf)
+        (&*self.stream).write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -239,6 +253,13 @@ impl Transport for LocalStream {
 
     fn shutdown(&self) {
         let _ = self.stream.shutdown(Shutdown::Both);
+    }
+
+    fn shutdown_handle(&self) -> ShutdownHandle {
+        let s = Arc::clone(&self.stream);
+        ShutdownHandle::new(move || {
+            let _ = s.shutdown(Shutdown::Both);
+        })
     }
 
     fn peer(&self) -> &PeerInfo {
@@ -286,10 +307,10 @@ pub(crate) fn connect(
     start: &Autostart,
 ) -> Result<Box<dyn Transport>, TransportError> {
     let (stream, pid) = connect_stream(path, start)?;
-    Ok(Box::new(LocalStream {
+    Ok(Box::new(LocalStream::new(
         stream,
-        peer: PeerInfo::admin(PeerKind::Local, pid, Some(ipc::current_uid())),
-    }))
+        PeerInfo::admin(PeerKind::Local, pid, Some(ipc::current_uid())),
+    )))
 }
 
 pub(crate) fn connect_halves(path: &Path, start: &Autostart) -> Result<Halves, TransportError> {
@@ -303,7 +324,7 @@ pub(crate) fn halves(stream: UnixStream) -> Result<Halves, TransportError> {
     Ok(Halves {
         reader: Box::new(reader),
         writer: Box::new(stream),
-        shutdown: Box::new(move || {
+        shutdown: ShutdownHandle::new(move || {
             let _ = shut.shutdown(Shutdown::Both);
         }),
     })
