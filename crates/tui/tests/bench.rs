@@ -3,7 +3,7 @@
 //! so the test is ignored by default; run it in release:
 //!
 //! ```text
-//! cargo test -p hermitty-tui --release --test bench -- --ignored --nocapture
+//! (from crates/tui) cargo test --release --test bench -- --ignored --nocapture
 //! ```
 
 mod support;
