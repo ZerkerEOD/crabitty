@@ -40,7 +40,7 @@ may appear more than once; scopes are merged. At most 64 capabilities, 512 bytes
 | `events.read:<pattern>,...` | (API 1.1) subscribe to bus events whose types the patterns cover (`command.*` covers `command.finished`; at most 32 patterns per subscription) | `events2.subscribe`; `onEvent:<pattern>` | medium; high, indicator, for patterns reaching `command.*` or `output.*` |
 | `events.emit` | (API 1.1) raise events `plugin:<own id>/<name>`: a JSON object of at most 4 KiB, every field marked untrusted, at most 10 per second | `events2.emit` | low |
 | `terminal.processes` | (API 1.1) see the process id of a pane's program | `sessions.pane-info2` (`pid`) | high |
-| `net.connect:<host>:<port>,...` | (API 1.1, service plugins) a TCP socket to exactly these targets, connected by the host within 10 s; private, loopback and link-local addresses only when named literally; a name resolving to such an address is refused | `net-connect.connect` | high; never for unsigned or signed plugins |
+| `net.connect:<host>:<port>,...` | (API 1.1, service plugins) a TCP socket to exactly these targets, connected by the host within 10 s; private, loopback and link-local addresses only when named literally; a name resolving to such an address is refused | `net-connect.connect` | high; service plugins only (a component can never hold it); never for unsigned or signed plugins; not available on Windows yet |
 | `plugins.capability-log` | (API 1.1) every plugin's use of high-risk capabilities and refused calls, summarised at most every 10 s | `terminal2.subscribe` (`capability-use`) | high; bundled and trusted only |
 
 `terminal.record` also covers `terminal2.set-recording` (switch a pane's recording on or off, as
@@ -49,7 +49,7 @@ the user's "record this pane" does; a repeated request changes nothing) and the
 channels and notification channel kinds need no capability but a manifest declaration
 ([manifest](manifest.md)); in the session daemon, `ui.*` (except `ui.notify`, delivered as a
 desktop notification), `palette` and `clipboard` answer `unsupported`, and first-use questions go
-to the most recently active read-write client, or are denied when none is attached.
+to the most recently active read-write client, or are denied when none is attached. The session daemon never offers "always" in those questions.
 
 Needs no capability: `log`, `storage` (the plugin's own directory), `settings` (its own settings),
 `palette` (its own actions), `timers`, and every export. The activation info lists what was granted
