@@ -54,47 +54,15 @@ fuzz-regressions:
         -p hermitty-relay-client -p hermitty-sessiond -p hermitty-plugin-agents --test fuzz_replay
 
 # Plugins (docs/specs/plugins.md 13.1; ADR 0127, amending the ADR 0101
-# guard): wasmtime is a normal dependency of the plugin host (and, through
-# it, of the GUI and the shells) and of the conformance rig only; the Linux
-# launcher links neither wasmtime nor any plugin crate; the core never
-# depends on the host.
+# guard): the oracle's wasmtime and the conformance rig stay in the rig; the
+# plugin runtime is a normal dependency of the plugin host (and, through it,
+# of the plugin tool, the GUI, the shells and, since Phase 5, the session
+# daemon and executable, remote-sessions spec 3.2) only; the test kit is a
+# dev-dependency only; the Linux launcher links neither wasmtime nor any
+# plugin crate; the core never depends on the host; no bundled root store,
+# C-built TLS provider or (in the GUI) TLS stack. CI runs the same script.
 plugin-guards:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    users=$(cargo tree --workspace -i wasmtime@48.0.8 -e normal,build --prefix none --format '{p}' \
-        | awk '{print $1}' | grep '^hermitty-' | sort -u)
-    allowed='^hermitty-(plugin-host|plugin-tool|plugin-testkit|gui|shell-gtk|shell-windows|sessiond|session)$'
-    for u in $users; do
-        [[ "$u" =~ $allowed ]] || { echo "wasmtime reaches $u"; exit 1; }
-    done
-    launcher=$(cargo tree -p hermitty --target x86_64-unknown-linux-gnu -e normal,build \
-        --prefix none --format '{p}' | awk '{print $1}' | sort -u)
-    if grep -E '^(wasmtime|hermitty-plugin-)' <<<"$launcher"; then
-        echo 'the Linux launcher links plugin code'; exit 1
-    fi
-    if cargo tree -p hermitty-core -e normal --prefix none --format '{p}' | grep -q '^hermitty-plugin-host '; then
-        echo 'the core depends on the plugin host'; exit 1
-    fi
-    # ADR 0108 amendment "Registry transport": no bundled root store and no
-    # C-built TLS provider in any product crate, on any target.
-    for p in hermitty hermitty-gui hermitty-plugin-tool hermitty-shell-gtk hermitty-shell-windows \
-        hermitty-plugin-host hermitty-plugin-registry hermitty-plugin-package hermitty-core; do
-        if cargo tree -p "$p" -e normal,build --target all --prefix none --format '{p}' \
-            | awk '{print $1}' | grep -E '^(webpki-roots|webpki-root-certs|ring|aws-lc-rs|aws-lc-sys)$'; then
-            echo "$p reaches a bundled root store or a C-built TLS provider"; exit 1
-        fi
-    done
-    # ADR 0127 amendment of 2026-11-16: the GUI process links no TLS stack
-    # (plugin network fetches run in the plugin tool).
-    if cargo tree -p hermitty-gui --target all -e normal --prefix none --format '{p}' \
-        | awk '{print $1}' | grep -E '^(openssl|openssl-sys|native-tls|ureq|schannel)$'; then
-        echo 'the GUI links a TLS stack'; exit 1
-    fi
-    if cargo tree -p hermitty-shell-windows --target x86_64-pc-windows-msvc -e normal --prefix none --format '{p}' \
-        | awk '{print $1}' | grep -E '^(openssl|openssl-sys|native-tls|ureq|schannel)$'; then
-        echo 'the Windows executable links a TLS stack'; exit 1
-    fi
-    echo "plugin guards ok (wasmtime users: ${users:-none})"
+    scripts/plugin-guards.sh
 
 # Builds the SDK's hello-world template into a component and validates it.
 # Needs `rustup target add wasm32-wasip2` and wasm-tools; not part of `ci`.
@@ -127,13 +95,17 @@ ci: fmt lint test fuzz-regressions deny brand-check plugin-guards session-guards
 # Type-checks and lints the Windows build from Linux. Needs
 # `rustup target add x86_64-pc-windows-msvc`; nothing is linked, so no Windows
 # SDK is needed. The test-only crates are excluded because ring's build script
-# needs an MSVC C toolchain. The crates that link aws-lc-rs (crypto,
-# relay-client, sessiond and the session executable) are excluded too:
-# aws-lc-sys compiles its C sources for the target, which needs the Windows
-# headers; Windows CI type-checks them (ADR 0130, "aws-lc-sys and Windows").
+# needs an MSVC C toolchain. aws-lc-sys (under crypto, relay-client, sessiond
+# and the session executable) compiles its C sources for the target, which
+# needs the Windows headers; a type-check links nothing, so its build script
+# is replaced by the outputs it gives on that target: the cfg that selects the
+# crate's committed Windows bindings and the include metadata aws-lc-rs reads
+# (ADR 0130, "aws-lc-sys and Windows"). The key names the aws-lc-sys version
+# (`links`); after a version bump the real build script runs again and fails,
+# so update it then. Windows CI builds and tests them for real.
 # Not part of `ci`: Windows CI covers it.
 check-windows:
     cargo clippy --workspace --exclude hermitty-vt-conformance --exclude hermitty-vt-unicode-gen \
-        --exclude hermitty-crypto --exclude hermitty-relay-client --exclude hermitty-sessiond \
-        --exclude hermitty-session \
+        --config 'target.x86_64-pc-windows-msvc.aws_lc_0_47_0.rustc-cfg=["x86_64_pc_windows_msvc"]' \
+        --config 'target.x86_64-pc-windows-msvc.aws_lc_0_47_0.include="unused-by-a-type-check"' \
         --all-targets --all-features --target x86_64-pc-windows-msvc -- -D warnings
