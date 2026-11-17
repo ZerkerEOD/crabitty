@@ -360,6 +360,22 @@ impl Drop for Root {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+        // Whatever still holds this root's endpoint (a daemon that did not
+        // stop, an autostarted or taken-over one): SIGTERM, then SIGKILL.
+        #[cfg(target_os = "linux")]
+        {
+            let guard =
+                hermitty_sessiond::testing::DaemonGuard::new(hermitty_session_transport::Endpoint {
+                    path: self.socket.clone(),
+                });
+            if let Some(c) = &self.daemon {
+                guard.track(c.id());
+            }
+            let killed = guard.stop(Duration::from_secs(5));
+            if !killed.is_empty() {
+                eprintln!("daemons {killed:?} needed SIGKILL");
+            }
+        }
         if let Some(mut c) = self.daemon.take() {
             let end = Instant::now() + Duration::from_secs(5);
             while c.try_wait().ok().flatten().is_none() && Instant::now() < end {

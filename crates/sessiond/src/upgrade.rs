@@ -59,7 +59,7 @@ pub mod binary;
 #[cfg(target_os = "linux")]
 pub mod pane;
 #[cfg(target_os = "linux")]
-mod run;
+pub(crate) mod run;
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
