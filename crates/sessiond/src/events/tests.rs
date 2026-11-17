@@ -95,6 +95,8 @@ struct Rig {
     work: Arc<Work>,
     sent: Sent,
     app_running: Arc<AtomicBool>,
+    /// Whether the actor finds a GUI client for a desktop delivery.
+    client_takes: Arc<AtomicBool>,
 }
 
 fn rig(toml: &str) -> Rig {
@@ -114,8 +116,16 @@ fn rig_with(toml: &str, helper: Option<Box<dyn HelperRunner>>, policy: Notificat
     )));
     let sent: Sent = Arc::default();
     let s2 = sent.clone();
-    let to_actor: Arc<dyn Fn(EventsMsg) + Send + Sync> =
-        Arc::new(move |m| s2.lock().unwrap().push(m));
+    // The actor's answer: a client takes the desktop delivery (unless the
+    // test says none is there).
+    let client_takes = Arc::new(AtomicBool::new(true));
+    let takes = client_takes.clone();
+    let to_actor: Arc<dyn Fn(EventsMsg) + Send + Sync> = Arc::new(move |m| {
+        if let EventsMsg::Desktop { taken, .. } = &m {
+            taken.answer(takes.load(Ordering::Acquire));
+        }
+        s2.lock().unwrap().push(m);
+    });
     let facts = FactStore::new();
     let app_running = facts.app_running_flag();
     let engine = Engine::new(
@@ -154,6 +164,7 @@ fn rig_with(toml: &str, helper: Option<Box<dyn HelperRunner>>, policy: Notificat
         work,
         sent,
         app_running,
+        client_takes,
     }
 }
 
@@ -1127,7 +1138,9 @@ fn desktop_goes_to_clients_when_one_is_connected() {
     let n = sent
         .iter()
         .find_map(|m| match m {
-            EventsMsg::Desktop { session, delivery } => Some((session, delivery.clone())),
+            EventsMsg::Desktop {
+                session, delivery, ..
+            } => Some((session, delivery.clone())),
             EventsMsg::Notice { .. } => None,
         })
         .expect("a desktop delivery");
@@ -1148,6 +1161,34 @@ impl HelperRunner for FakeHelper {
         self.0.lock().unwrap().push(r.clone());
         Ok(())
     }
+}
+
+/// The race of the facts: they still say a client is connected, but the
+/// actor finds no GUI client when the delivery arrives. The helper shows
+/// it instead of the notification being lost.
+#[test]
+fn a_desktop_delivery_no_client_takes_falls_back_to_the_helper() {
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let mut r = desktop_rig(
+        true,
+        Some(Box::new(FakeHelper(shown.clone()))),
+        Notifications::default(),
+    );
+    r.client_takes.store(false, Ordering::Release);
+    r.pane(4, |_| {});
+    r.engine.signal(
+        PaneId(4),
+        PaneSignal::Notification {
+            title: "Build".into(),
+            body: "done".into(),
+        },
+        t(T0),
+    );
+    let s = r.deliver(T0 + 1);
+    assert!(matches!(s[0].1, Settlement::Delivered), "{s:?}");
+    let shown = shown.lock().unwrap().clone();
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].title, "Build");
 }
 
 #[test]

@@ -156,6 +156,9 @@ pub enum EventsMsg {
         session: Option<SessionId>,
         /// The notification.
         delivery: Notification,
+        /// Answered with whether a client took it (no GUI client: the
+        /// bus shows it through the helper instead, spec 14.4).
+        taken: DesktopAck,
     },
     /// An event for clients that subscribed (`EventNotice`, feature
     /// `EVENTS`): its 12.1 JSON.
@@ -168,6 +171,30 @@ pub enum EventsMsg {
         json: String,
     },
 }
+
+/// The actor's answer to [`EventsMsg::Desktop`]: whether a GUI client
+/// took the notification. Dropping it unanswered counts as taken (the
+/// behaviour before the answer existed). Compares equal to any other (it
+/// carries no data a test would compare).
+#[derive(Clone, Debug, Default)]
+pub struct DesktopAck(pub Option<SyncSender<bool>>);
+
+impl DesktopAck {
+    /// Answers (once; a gone asker is ignored).
+    pub fn answer(&self, taken: bool) {
+        if let Some(tx) = &self.0 {
+            let _ = tx.try_send(taken);
+        }
+    }
+}
+
+impl PartialEq for DesktopAck {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for DesktopAck {}
 
 /// From the relay-agent and watcher threads to the actor.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -407,6 +434,14 @@ pub trait Persist: Send + Sync {
     fn layout_changed(&self, s: SessionId, doc: &LayoutDoc, launch: &[LaunchFacts]);
     /// Appends an access-log record.
     fn access(&self, r: AccessRecord);
+    /// A session ended for good (killed, its last pane closed,
+    /// `kill-server`): its files go. Not called when the daemon stops
+    /// otherwise (its sessions become dormant, spec 5.10).
+    fn session_ended(&self, _s: SessionId) {}
+    /// A pane closed: its scrollback file goes.
+    fn pane_closed(&self, _s: SessionId, _pane: PaneId) {}
+    /// Writes everything pending now (clean exit).
+    fn flush(&self) {}
 }
 
 /// How the daemon starts.

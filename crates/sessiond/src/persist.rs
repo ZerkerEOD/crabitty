@@ -1475,6 +1475,18 @@ impl Drop for FilePersist {
 }
 
 impl Persist for FilePersist {
+    fn session_ended(&self, s: SessionId) {
+        self.forget(s);
+    }
+
+    fn pane_closed(&self, s: SessionId, pane: PaneId) {
+        self.forget_pane(s, pane);
+    }
+
+    fn flush(&self) {
+        FilePersist::flush(self);
+    }
+
     fn layout_changed(&self, s: SessionId, doc: &LayoutDoc, launch: &[LaunchFacts]) {
         self.send(Job::Layout {
             s,

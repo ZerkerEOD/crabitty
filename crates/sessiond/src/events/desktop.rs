@@ -33,7 +33,7 @@ use hermitty_notify::{Delivery, DeliveryError, Event, EventKind, Origin};
 use hermitty_session_proto::ids::{PaneId, SessionId};
 use hermitty_session_proto::msg::Notification;
 
-use crate::msg::EventsMsg;
+use crate::msg::{DesktopAck, EventsMsg};
 
 /// Longest summary, characters (the Phase 3 cap).
 pub const TITLE_CHARS: usize = 64;
@@ -252,6 +252,10 @@ pub fn session_bus_reachable(env: &dyn Fn(&str) -> Option<String>) -> bool {
     })
 }
 
+/// How long a delivery waits for the actor to say whether a GUI client
+/// took it.
+pub const ACK_WAIT: Duration = Duration::from_secs(2);
+
 /// The daemon's desktop channel.
 pub struct DesktopChannel {
     /// Any client connected (from the presence facts).
@@ -291,19 +295,30 @@ impl DesktopChannel {
                 Origin::Plugin(id) => Some(id.clone()),
                 _ => None,
             };
+            // The facts may be stale (the last client went away since):
+            // the actor answers whether a GUI client took it, and when
+            // none did the helper path below shows it (no lost
+            // notification between a client leaving and the facts update).
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
             (self.to_actor)(EventsMsg::Desktop {
                 session: d.event.session.as_ref().map(|s| SessionId(s.id)),
                 delivery: Notification {
                     event_id: d.event.id.clone(),
-                    title,
-                    body,
+                    title: title.clone(),
+                    body: body.clone(),
                     urgency,
                     session: d.event.session.as_ref().map(|s| SessionId(s.id)),
                     pane: d.event.pane.as_ref().map(|p| PaneId(p.id)),
                     plugin,
                 },
+                taken: DesktopAck(Some(tx)),
             });
-            return Ok(());
+            match rx.recv_timeout(ACK_WAIT) {
+                // Taken, or no answer (an actor that is gone or busy for
+                // seconds): counted as delivered, as before the answer.
+                Ok(true) | Err(_) => return Ok(()),
+                Ok(false) => {}
+            }
         }
         if cfg!(windows) {
             return Err(failed(

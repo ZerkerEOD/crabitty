@@ -406,6 +406,45 @@ impl Events {
         outcome
     }
 
+    /// `notify test CHANNEL` (spec 8.1): one test notification through a
+    /// configured channel, now, past the rules, cooldowns and the outbox
+    /// (so an error is reported to the caller). Blocks for the channel's
+    /// delivery (at most its 10 s budget): call it off the actor's thread.
+    pub fn test_channel(&self, channel: &str) -> Result<(), String> {
+        let rules = self
+            .rules
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let Some(spec) = rules.channel(channel) else {
+            return Err(format!("no channel named `{channel}` in [notify]"));
+        };
+        let now = log::now_ms();
+        let mut event = Event::new(
+            hermitty_notify::EventKind::OscNotify,
+            hermitty_notify::Origin::Daemon,
+            self.host.clone(),
+            now,
+        );
+        event
+            .data
+            .insert("title".into(), "Test notification".into());
+        event.data.insert(
+            "body".into(),
+            format!("A test of the channel `{}`", spec.name).into(),
+        );
+        let d = hermitty_notify::Delivery {
+            event,
+            channel: spec.name.clone(),
+            kind: spec.kind.clone(),
+            rule: "notify-test".into(),
+            template: spec.template,
+            include_command: false,
+            attempt: 0,
+        };
+        self.router.deliver(&d).map_err(|e| e.message)
+    }
+
     /// Events for subscribed plugins (`events2`).
     pub fn set_plugins(&self, p: Arc<dyn PluginsPort>) {
         *self
