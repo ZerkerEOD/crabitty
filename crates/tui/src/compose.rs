@@ -447,8 +447,9 @@ impl Compositor {
             let Some(vis) = visible_part(&pl, rect, scroll) else {
                 continue;
             };
-            let shown =
-                caps.kitty_graphics && !p.placeholders && self.images.want(term, &pl, rect, scroll);
+            let shown = caps.kitty_graphics
+                && !p.placeholders
+                && self.images.want(p.pane, term, &pl, rect, scroll);
             if shown {
                 continue;
             }

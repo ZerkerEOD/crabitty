@@ -23,6 +23,7 @@ use hermitty_vt_core::Terminal;
 use hermitty_vt_core::graphics::{ImagePixels, PlacementView};
 
 use crate::CellRect;
+use crate::PaneId;
 use crate::encode::base64;
 
 /// Upload bandwidth cap in bytes per second (spec 9.7).
@@ -118,8 +119,8 @@ pub struct OuterImages {
     uploaded: HashMap<usize, Uploaded>,
     /// Last frame's placements: (image id, placement id) → where.
     placed: HashMap<(u32, u32), Placement>,
-    /// Placement ids by (pane identity, placement sequence).
-    pids: HashMap<(usize, u64), u32>,
+    /// Placement ids by (pane, placement sequence).
+    pids: HashMap<(PaneId, u64), u32>,
     wanted: HashMap<(u32, u32), Placement>,
     next_id: u32,
     next_pid: u32,
@@ -185,12 +186,13 @@ impl OuterImages {
         }
     }
 
-    /// Asks for a placement of `p` from the pane `term` (shown at `rect`,
-    /// `scroll` rows back). Returns `false` when the image cannot show yet
-    /// (pixels not decoded, or its upload waits for the bandwidth cap): the
-    /// caller draws the placeholder.
+    /// Asks for a placement of `p` from `pane`, whose engine is `term`
+    /// (shown at `rect`, `scroll` rows back). Returns `false` when the
+    /// image cannot show yet (pixels not decoded, or its upload waits for
+    /// the bandwidth cap): the caller draws the placeholder.
     pub fn want(
         &mut self,
+        pane: PaneId,
         term: &Terminal,
         p: &PlacementView,
         rect: CellRect,
@@ -230,7 +232,6 @@ impl OuterImages {
             );
             id
         };
-        let pane = std::ptr::from_ref(term) as usize;
         let pid = *self.pids.entry((pane, p.seq)).or_insert_with(|| {
             let v = self.next_pid;
             self.next_pid = self.next_pid.checked_add(1).unwrap_or(1);

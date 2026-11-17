@@ -11,6 +11,7 @@ mod support;
 
 use std::path::Path;
 
+use hermitty_tui::PaneId;
 use hermitty_tui::caps::{ColorDepth, OuterCaps};
 use hermitty_tui::fuzz::check_output;
 use hermitty_tui::{
@@ -98,6 +99,7 @@ fn scene<'a>(a: &'a Terminal, b: &'a Terminal, title: &str, scroll: usize) -> Tu
         session_area: rect(0, 0, 48, 11),
         panes: vec![
             PaneView {
+                pane: PaneId(1),
                 rect: rect(0, 0, 30, 11),
                 terminal: a,
                 scroll,
@@ -106,6 +108,7 @@ fn scene<'a>(a: &'a Terminal, b: &'a Terminal, title: &str, scroll: usize) -> Tu
                 placeholders: false,
             },
             PaneView {
+                pane: PaneId(2),
                 rect: CellRect {
                     x: 31,
                     y: 0,

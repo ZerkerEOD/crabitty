@@ -5,6 +5,7 @@
 
 mod support;
 
+use hermitty_tui::PaneId;
 use hermitty_tui::caps::{ColorDepth, OuterCaps};
 use hermitty_tui::encode::{self, CellWidth, OuterColor};
 use hermitty_tui::{
@@ -54,6 +55,7 @@ fn two_panes<'a>(l: &'a Terminal, r: &'a Terminal) -> TuiScene<'a> {
         session_area: rect(0, 0, 32, 7),
         panes: vec![
             PaneView {
+                pane: PaneId(1),
                 rect: rect(0, 0, 20, 7),
                 terminal: l,
                 scroll: 0,
@@ -62,6 +64,7 @@ fn two_panes<'a>(l: &'a Terminal, r: &'a Terminal) -> TuiScene<'a> {
                 placeholders: true,
             },
             PaneView {
+                pane: PaneId(2),
                 rect: rect(21, 0, 11, 7),
                 terminal: r,
                 scroll: 0,
@@ -168,6 +171,7 @@ fn osc4_override_is_sent_as_rgb() {
         size: (10, 2),
         session_area: rect(0, 0, 10, 2),
         panes: vec![PaneView {
+            pane: PaneId(3),
             rect: rect(0, 0, 10, 2),
             terminal: &p,
             scroll: 0,
@@ -203,6 +207,7 @@ fn grid_scene<'a>(
             .zip(rects)
             .enumerate()
             .map(|(i, (t, &(x, y, c, r)))| PaneView {
+                pane: PaneId(i as u64 + 1),
                 rect: rect(x, y, c, r),
                 terminal: t,
                 scroll: 0,
@@ -348,6 +353,7 @@ fn selection_and_reverse_video() {
         size: (10, 3),
         session_area: rect(0, 0, 10, 3),
         panes: vec![PaneView {
+            pane: PaneId(5),
             rect: rect(0, 0, 10, 3),
             terminal: &p,
             scroll: 0,
@@ -393,6 +399,7 @@ fn scrolled_view_shows_history() {
         size: (8, 3),
         session_area: rect(0, 0, 8, 3),
         panes: vec![PaneView {
+            pane: PaneId(6),
             rect: rect(0, 0, 8, 3),
             terminal: &p,
             scroll: 0,
@@ -447,6 +454,7 @@ fn resize_repaints_fully_and_zoom_shows_one_pane() {
     let mut zoom = two_panes(&lz, &r);
     zoom.size = (40, 10);
     zoom.panes = vec![PaneView {
+        pane: PaneId(7),
         rect: rect(0, 0, 32, 7),
         terminal: &lz,
         scroll: 0,
@@ -527,6 +535,7 @@ fn full_frame_size_budget() {
         size: (200, 60),
         session_area: rect(0, 0, 200, 60),
         panes: vec![PaneView {
+            pane: PaneId(8),
             rect: rect(0, 0, 200, 60),
             terminal: &p,
             scroll: 0,

@@ -10,6 +10,7 @@ mod support;
 
 use std::time::Instant;
 
+use hermitty_tui::PaneId;
 use hermitty_tui::caps::{ColorDepth, OuterCaps};
 use hermitty_tui::{Compositor, PaneView, StatusLine, TuiScene};
 use support::{pane, rect};
@@ -61,6 +62,7 @@ fn full_frame_under_2ms() {
                 size: (200, 60),
                 session_area: rect(0, 0, 200, 60),
                 panes: vec![PaneView {
+                    pane: PaneId(1),
                     rect: rect(0, 0, 200, 60),
                     terminal: &frames[i % 2],
                     scroll: 0,
