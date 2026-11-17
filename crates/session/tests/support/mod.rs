@@ -364,10 +364,11 @@ impl Drop for Root {
         // stop, an autostarted or taken-over one): SIGTERM, then SIGKILL.
         #[cfg(target_os = "linux")]
         {
-            let guard =
-                hermitty_sessiond::testing::DaemonGuard::new(hermitty_session_transport::Endpoint {
+            let guard = hermitty_sessiond::testing::DaemonGuard::new(
+                hermitty_session_transport::Endpoint {
                     path: self.socket.clone(),
-                });
+                },
+            );
             if let Some(c) = &self.daemon {
                 guard.track(c.id());
             }
