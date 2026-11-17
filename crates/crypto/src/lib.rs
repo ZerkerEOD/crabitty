@@ -87,6 +87,14 @@ pub fn sha256(b: &[u8]) -> [u8; 32] {
     out
 }
 
+/// `N` bytes from the system's random source (relay `K_notify`, watch
+/// handles).
+pub fn random<const N: usize>() -> Result<[u8; N], CryptoError> {
+    let mut b = [0u8; N];
+    aws_lc_rs::rand::fill(&mut b).map_err(|_| CryptoError::Provider("random source".into()))?;
+    Ok(b)
+}
+
 /// A key id: the first 16 bytes of SHA-256 of the SEC1 point (spec 15.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct KeyId(pub [u8; 16]);
@@ -549,6 +557,14 @@ impl KeyStore for MemoryKeyStore {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn random_bytes_differ() {
+        let a = super::random::<32>().unwrap();
+        let b = super::random::<32>().unwrap();
+        assert_ne!(a, b);
+        assert_eq!(super::random::<16>().unwrap().len(), 16);
+    }
+
     use super::*;
 
     #[test]

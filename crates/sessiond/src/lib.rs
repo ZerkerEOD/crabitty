@@ -14,8 +14,6 @@
 //! modules below belong to the packages named on each; they meet only
 //! through [`msg`].
 //!
-//! WP-0 skeleton: every module is a stub; [`run`] refuses to start.
-
 #![forbid(unsafe_code)]
 
 pub mod msg;
@@ -53,10 +51,8 @@ pub mod upgrade;
 
 pub use msg::{DaemonError, DaemonOptions};
 
-/// Runs the daemon until it exits (idle, `kill-server`, a signal).
-///
-/// WP-0 skeleton: refuses with [`DaemonError::Unsupported`] (WP-DAEMON).
+/// Runs the daemon until it exits (idle, `kill-server`, a signal):
+/// [`actor::run_daemon`].
 pub fn run(o: DaemonOptions) -> Result<(), DaemonError> {
-    let _ = o;
-    Err(DaemonError::Unsupported("the session daemon (WP-DAEMON)"))
+    actor::run_daemon(o)
 }
