@@ -3,6 +3,7 @@ package service
 import (
 	"net"
 	"os"
+	"strconv"
 )
 
 // API 1.1 (remote sessions; WIRE.md 5.5): the function names, the types and
@@ -235,6 +236,20 @@ type Delivery struct {
 	Text, EnvelopeJSON                  string
 	Attempt                             uint32
 }
+
+// String leaves the secret, the options (a URL may carry a token) and
+// the text out, so printing a Delivery (%v, %+v, %s) never leaks them.
+func (v Delivery) String() string {
+	secret := "none"
+	if v.Secret != nil {
+		secret = "<redacted>"
+	}
+	return "Delivery{EventID:" + v.EventID + " Channel:" + v.Channel + " Kind:" + v.Kind +
+		" Secret:" + secret + " Attempt:" + strconv.FormatUint(uint64(v.Attempt), 10) + "}"
+}
+
+// GoString is String, for %#v.
+func (v Delivery) GoString() string { return "service." + v.String() }
 
 // Encode appends the value.
 func (v *Delivery) Encode(e *Encoder) {
