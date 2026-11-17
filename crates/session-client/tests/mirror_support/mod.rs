@@ -7,7 +7,7 @@
 //! TEMPORARY SHIM (WP-MIRROR): the brief asks for the core's streamed pane
 //! itself (`Pane::from_source_streamed`). Building one needs a `PaneSource`,
 //! and implementing that trait needs the type `hermitty_pty::WinSize`,
-//! which this crate cannot name (no `hermitty-pty` dependency, and the core
+//! which this crate cannot name (the pty crate is no dependency here, and the core
 //! does not re-export it). Until the integration owner adds either, this
 //! harness repeats the pane's recording rules: `Data` appended before
 //! `advance` in chunks of `READ_CHUNK`, a `Digest` after `DIGEST_EVERY`
