@@ -381,6 +381,19 @@ impl TestDaemon {
     /// role ceiling.
     #[must_use]
     pub fn connect_as(&self, kind: ClientKind, features: u64, ceiling: Role) -> TestConn {
+        self.connect_peer(kind, features, ceiling, true)
+    }
+
+    /// [`connect_as`](Self::connect_as) with the peer's admin flag (a
+    /// non-admin is a peer of another user that a bridge admitted, 6.4).
+    #[must_use]
+    pub fn connect_peer(
+        &self,
+        kind: ClientKind,
+        features: u64,
+        ceiling: Role,
+        admin: bool,
+    ) -> TestConn {
         let (tx, rx) = channel();
         let port = Arc::new(TestPort {
             tx: Mutex::new(tx),
@@ -397,7 +410,7 @@ impl TestDaemon {
                 saved_state_version: hermitty_vt_core::snapshot::SAVED_STATE_VERSION,
                 peer: PeerInfo {
                     kind: PeerKind::Local,
-                    admin: true,
+                    admin,
                     pid: Some(std::process::id()),
                     uid: crate::hardening::current_euid(),
                     bridge_addr: None,

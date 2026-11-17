@@ -21,9 +21,10 @@
 //! zoom, layouts, `refresh-client -C`, `capture-pane` counts, quoting,
 //! `send-keys -H`, version and list formats).
 //!
-//! Adoption through the daemon's `TmuxAdopt` request is not tested here:
-//! the actor still answers it `Unsupported` until the integration owner
-//! routes it (WP-TMUXI report).
+//! These tests drive the adoption engine directly. The daemon's
+//! `TmuxAdopt` request (an admin request, routed by the actor) is tested
+//! against the scripted fake tmux in `tests/tmux_adopt.rs`, not against a
+//! real tmux.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

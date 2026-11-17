@@ -151,6 +151,41 @@ fn read_only_clients_of_an_adopted_session_are_refused() {
 }
 
 #[test]
+fn adopting_is_an_admin_request() {
+    use hermitty_session_proto::features;
+    use hermitty_session_proto::msg::{ClientKind, ErrorCode};
+    let (d, tmux) = daemon();
+    let forbidden = |m: &ControlMsg| {
+        matches!(
+            m,
+            ControlMsg::Error {
+                code: ErrorCode::Forbidden,
+                ..
+            }
+        )
+    };
+    // A peer that is not an admin, even with a read-write ceiling.
+    let other = d.connect_peer(ClientKind::Ctl, features::OFFERED, Role::ReadWrite, false);
+    other.send(ControlMsg::TmuxAdopt {
+        target: Some("work".into()),
+    });
+    other.expect("forbidden", forbidden);
+    // An admin whose transport is read-only.
+    let ro = d.connect_as(ClientKind::Ctl, features::OFFERED, Role::ReadOnly);
+    ro.send(ControlMsg::TmuxAdopt {
+        target: Some("work".into()),
+    });
+    ro.expect("forbidden", forbidden);
+    assert!(tmux.with(|t| t.received.is_empty()));
+    // An admin may.
+    let c = d.connect();
+    c.send(ControlMsg::TmuxAdopt {
+        target: Some("work".into()),
+    });
+    c.expect("done", |m| matches!(m, ControlMsg::Done));
+}
+
+#[test]
 fn adopting_an_unknown_session_fails() {
     let (d, _tmux) = daemon();
     let c = d.connect();

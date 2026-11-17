@@ -1299,8 +1299,11 @@ impl Actor {
     /// error when it ends first).
     fn tmux_adopt(&mut self, conn: Option<ConnId>, target: Option<String>) {
         use crate::tmux::adopt::{AdoptOptions, Adoption};
+        // An admin request, as relay and secret requests are (6.4): an
+        // admin peer with a read-write ceiling, not attached read-only.
+        // Adoption at start from `[tmux] adopt` has no connection.
         if let Some(c) = conn
-            && !self.may_manage(c)
+            && !self.relay_admin(c)
         {
             self.forbidden(c);
             return;
