@@ -1,0 +1,50 @@
+# cargo-fuzz project for the WebSocket client (docs/specs/supporter-services.md
+# 23.4: `ws_frames`, `ws_handshake`).
+#
+# Kept out of the repository workspace like crates/vt-core/fuzz: it declares
+# its own workspace, so the root `cargo` commands, `cargo deny` and `just ci`
+# never see libFuzzer. Each target's body is `hermitty_ws::fuzz::<target>`,
+# which the crate's stable replay test (`tests/fuzz_replay.rs`) also runs over
+# `seeds/` and `regressions/`. The first input byte selects the decode cap, the
+# text view, read stalls and the read size (see `src/fuzz.rs`).
+#
+#   cd crates/ws/fuzz && RUSTC_BOOTSTRAP=1 cargo fuzz run --sanitizer none ws_frames -- \
+#       -max_total_time=600 corpus/ws_frames seeds/ws_frames
+#
+# A crashing input is minimised (`cargo fuzz tmin`) and committed under
+# `regressions/<target>/`.
+
+[package]
+name = "hermitty-ws-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libfuzzer-sys: (MIT OR Apache-2.0) AND NCSA (the bundled LLVM libFuzzer).
+libfuzzer-sys = "0.4.13"
+hermitty-ws = { path = ".." }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "ws_frames"
+path = "fuzz_targets/ws_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ws_handshake"
+path = "fuzz_targets/ws_handshake.rs"
+test = false
+doc = false
+bench = false

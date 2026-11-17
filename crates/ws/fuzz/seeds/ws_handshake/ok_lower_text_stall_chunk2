@@ -1,0 +1,5 @@
+HTTP/1.1 101 Switching Protocols
+upgrade: WebSocket
+connection: keep-alive, Upgrade
+Sec-WebSocket-Accept: 1nwQI3IBoftOh+fG2YorpTWcrHs=
+
