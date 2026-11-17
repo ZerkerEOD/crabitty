@@ -128,6 +128,57 @@ mod tests {
         }
     }
 
+    /// Domain separation (spec 3.4): within one use every suffix is
+    /// distinct, and no suffix contains NUL, so `ctx(a) ‖ 0x00` is a
+    /// prefix of `ctx(b) ‖ 0x00 ‖ …` only when `a == b`: every signed,
+    /// MACed or sealed message names exactly one context. The same suffix
+    /// in two uses is harmless only because the keys differ (the exporter
+    /// label `pair v1` goes into TLS's exporter, the HMAC prefix `pair v1`
+    /// is keyed by the invitation secret; HKDF info `sync join v1` keys
+    /// the AEAD whose AAD starts with `sync join v1`); the list of such
+    /// pairs is pinned so a new one is a deliberate decision.
+    #[test]
+    fn contexts_are_distinct_within_a_use_and_nul_free() {
+        let mut seen = std::collections::BTreeSet::new();
+        for (use_, s) in ALL {
+            assert!(!s.is_empty() && s.is_ascii(), "{s:?}");
+            assert!(!s.bytes().any(|b| b == 0 || b.is_ascii_control()), "{s:?}");
+            assert!(seen.insert((*use_, *s)), "{use_} {s} twice");
+        }
+        let mut shared: Vec<(&str, &str, &str)> = Vec::new();
+        for (i, (u1, s1)) in ALL.iter().enumerate() {
+            for (u2, s2) in &ALL[i + 1..] {
+                if s1 == s2 {
+                    shared.push((s1, u1, u2));
+                }
+            }
+        }
+        assert_eq!(
+            shared,
+            [
+                ("pair v1", "exporter", "hmac"),
+                ("sync join v1", "hkdf", "aad"),
+            ]
+        );
+    }
+
+    /// Every message signed with an identity key starts with
+    /// `PROTOCOL_CONTEXT`; a TLS 1.3 CertificateVerify input (RFC 8446
+    /// 4.4.3), which the same key signs through `KeySigner` on the network
+    /// paths, starts with 64 spaces. A context that does not start with a
+    /// space can never make an application signature valid as a handshake
+    /// signature or the reverse.
+    #[test]
+    fn signatures_cannot_collide_with_tls_certificate_verify() {
+        let p = hermitty_brand::PROTOCOL_CONTEXT.as_bytes();
+        assert!(!p.is_empty());
+        assert_ne!(p[0], b' ');
+        assert!(!p.contains(&0));
+        for (_, s) in ALL {
+            assert_ne!(ctx(s)[0], b' ');
+        }
+    }
+
     #[test]
     fn grant_context_is_the_brand_constant() {
         assert_eq!(ctx(sig::GRANT), hermitty_brand::GRANT_CONTEXT.as_bytes());

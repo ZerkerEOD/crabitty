@@ -35,6 +35,8 @@ use zeroize::{Zeroize as _, Zeroizing};
 pub use zeroize;
 
 pub mod context;
+#[doc(hidden)]
+pub mod fuzz;
 mod kdf;
 mod signer;
 
