@@ -386,6 +386,205 @@ impl Drop for Listen {
     }
 }
 
+// ------------------------------------------------------------ the daemon's service
+
+/// Loads the daemon identity (from the key store; may block for a locked
+/// keyring, so it runs on the service's own thread, never on the actor or
+/// the start-up path).
+pub type KeyLoader = Box<dyn FnOnce() -> Result<Arc<dyn KeySigner>, String> + Send>;
+
+/// Everything [`ListenService::start`] needs but the key.
+pub struct ServiceDeps {
+    /// The device registry; `None` (no registry, or a refused
+    /// `devices.json`, 27.3 DEVICES) keeps the listener off.
+    pub devices: Option<Arc<dyn DevicesPort>>,
+    /// The connection layer.
+    pub sink: Arc<dyn ConnSink>,
+    /// The access log (summaries only).
+    pub access: Option<AccessSink>,
+    /// The daemon's log.
+    pub log: LogSink,
+}
+
+impl std::fmt::Debug for ServiceDeps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServiceDeps")
+            .field("devices", &self.devices.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+enum Phase {
+    /// Off and never wanted: nothing loaded.
+    Idle(Option<(KeyLoader, ServiceDeps)>),
+    /// The key is loading on the start thread.
+    Starting,
+    /// Running.
+    Ready(Listen),
+    /// Cannot run (no registry, no key): why.
+    Failed(String),
+    Stopped,
+}
+
+struct ServiceState {
+    phase: Phase,
+    /// The configuration last asked for.
+    wanted: ListenConfig,
+}
+
+/// The listener as the daemon runs it (6.1): nothing happens while
+/// `[sessiond.listen]` is off; the first time it is on, the daemon
+/// identity is loaded on a thread of its own and the [`Listen`] is built,
+/// then every configuration change is applied live
+/// ([`ListenService::reconfigure`], from the configuration watcher).
+pub struct ListenService {
+    state: Arc<Mutex<ServiceState>>,
+    log: LogSink,
+}
+
+impl std::fmt::Debug for ListenService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ListenService")
+            .field("local_addr", &self.local_addr())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ListenService {
+    /// The service with the configuration at start.
+    #[must_use]
+    pub fn start(
+        key: KeyLoader,
+        deps: ServiceDeps,
+        initial: &hermitty_config::services::SessiondListen,
+    ) -> Self {
+        let log = Arc::clone(&deps.log);
+        let s = Self {
+            state: Arc::new(Mutex::new(ServiceState {
+                phase: Phase::Idle(Some((key, deps))),
+                wanted: ListenConfig::default(),
+            })),
+            log,
+        };
+        s.reconfigure(initial);
+        s
+    }
+
+    /// Applies `[sessiond.listen]` (live). Errors are logged and kept
+    /// ([`ListenService::status`]).
+    pub fn reconfigure(&self, c: &hermitty_config::services::SessiondListen) {
+        let wanted = match ListenConfig::from_config(c) {
+            Ok(w) => w,
+            Err(e) => {
+                (self.log)(&format!("network listener: {e}; it is off"));
+                ListenConfig::default()
+            }
+        };
+        let mut s = lock(&self.state);
+        s.wanted = wanted;
+        let start = match &mut s.phase {
+            Phase::Ready(l) => {
+                let _ = l.reconfigure(&wanted);
+                None
+            }
+            Phase::Idle(start) if wanted.address.is_some() => start.take(),
+            Phase::Idle(_) | Phase::Starting | Phase::Failed(_) | Phase::Stopped => None,
+        };
+        if let Some((key, deps)) = start {
+            s.phase = Phase::Starting;
+            drop(s);
+            self.spawn_start(key, deps);
+        }
+    }
+
+    fn spawn_start(&self, key: KeyLoader, deps: ServiceDeps) {
+        let state = Arc::clone(&self.state);
+        let log = Arc::clone(&self.log);
+        let run = move || {
+            let made = deps
+                .devices
+                .ok_or_else(|| "no device registry; it stays off".to_owned())
+                .and_then(|devices| {
+                    let daemon_key = key()?;
+                    Listen::new(ListenDeps {
+                        daemon_key,
+                        devices,
+                        sink: deps.sink,
+                        access: deps.access,
+                        log: Arc::clone(&deps.log),
+                        limits: NetLimits::default(),
+                        clock: Arc::new(Instant::now),
+                    })
+                });
+            let mut s = lock(&state);
+            if matches!(s.phase, Phase::Stopped) {
+                return;
+            }
+            match made {
+                Ok(l) => {
+                    let _ = l.reconfigure(&s.wanted);
+                    s.phase = Phase::Ready(l);
+                }
+                Err(e) => {
+                    log(&format!("network listener: {e}"));
+                    s.phase = Phase::Failed(e);
+                }
+            }
+        };
+        let spawned = std::thread::Builder::new()
+            .name("listen-start".into())
+            .spawn(run);
+        if let Err(e) = spawned {
+            let why = format!("cannot start: {e}");
+            (self.log)(&format!("network listener: {why}"));
+            lock(&self.state).phase = Phase::Failed(why);
+        }
+    }
+
+    /// The bound address (`DaemonInfoReply.listen`).
+    #[must_use]
+    pub fn local_addr(&self) -> Option<SocketAddr> {
+        match &lock(&self.state).phase {
+            Phase::Ready(l) => l.local_addr(),
+            _ => None,
+        }
+    }
+
+    /// Why the listener is not listening as configured, if it is not.
+    #[must_use]
+    pub fn status(&self) -> Option<String> {
+        match &lock(&self.state).phase {
+            Phase::Ready(l) => l.last_error(),
+            Phase::Failed(e) => Some(e.clone()),
+            Phase::Starting => Some("starting".into()),
+            Phase::Idle(_) | Phase::Stopped => None,
+        }
+    }
+
+    /// The failure counters (`DaemonInfoReply.counters`, `doctor`).
+    #[must_use]
+    pub fn counters(&self) -> DaemonCounters {
+        match &lock(&self.state).phase {
+            Phase::Ready(l) => l.counters(),
+            _ => DaemonCounters::default(),
+        }
+    }
+
+    /// Stops the listener and closes its connections. Idempotent.
+    pub fn stop(&self) {
+        let old = std::mem::replace(&mut lock(&self.state).phase, Phase::Stopped);
+        if let Phase::Ready(l) = old {
+            l.stop();
+        }
+    }
+}
+
+impl Drop for ListenService {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 /// The address that reaches a listener bound to `a` from this host.
 fn wake_addr(a: SocketAddr) -> SocketAddr {
     let mut w = a;

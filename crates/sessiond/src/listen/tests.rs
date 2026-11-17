@@ -610,3 +610,82 @@ fn failures_are_summarised_not_logged_one_by_one() {
 fn frames_have_an_eight_byte_header() {
     assert_eq!(FRAME_HEADER_LEN, 8);
 }
+
+#[test]
+fn the_service_loads_the_key_only_when_enabled_and_applies_changes_live() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use hermitty_config::services::{PublicBind, SessiondListen};
+
+    use super::{ListenService, ServiceDeps};
+
+    let loads = Arc::new(AtomicUsize::new(0));
+    let daemon = identity();
+    let (sink, served) = FakeSink::new();
+    let devices = FakeDevices::accepting();
+    let l = Arc::clone(&loads);
+    let d = daemon.clone();
+    let svc = ListenService::start(
+        Box::new(move || {
+            l.fetch_add(1, Ordering::SeqCst);
+            let k: Arc<dyn hermitty_crypto::KeySigner> = d;
+            Ok(k)
+        }),
+        ServiceDeps {
+            devices: Some(devices.clone()),
+            sink,
+            access: None,
+            log: Arc::new(|_: &str| {}),
+        },
+        &SessiondListen::default(),
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(loads.load(Ordering::SeqCst), 0, "off: no key loaded");
+    assert_eq!(svc.local_addr(), None);
+    let free = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap()
+    };
+    let on = SessiondListen {
+        enabled: true,
+        address: free.to_string(),
+        allow_public_bind: PublicBind::Refuse,
+    };
+    svc.reconfigure(&on);
+    assert!(wait_until(T, || svc.local_addr() == Some(free)));
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
+    let dev = identity();
+    devices.add(&dev.public(), Role::ReadWrite, false);
+    let _c = tls_client(free, dev.clone(), daemon.public()).unwrap();
+    let _s = served.recv_timeout(T).unwrap();
+    // A public address without the opt-in: refused, the listener stays.
+    svc.reconfigure(&SessiondListen {
+        address: "203.0.113.5:7443".into(),
+        ..on.clone()
+    });
+    assert_eq!(svc.local_addr(), Some(free));
+    assert!(svc.status().unwrap().contains("allow_public_bind"));
+    // Off.
+    svc.reconfigure(&SessiondListen::default());
+    assert_eq!(svc.local_addr(), None);
+    assert_eq!(svc.status(), None);
+    svc.stop();
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
+
+    // Without a registry it never listens and says why.
+    let (sink, _served) = FakeSink::new();
+    let svc = ListenService::start(
+        Box::new(|| Err("must not be asked".into())),
+        ServiceDeps {
+            devices: None,
+            sink,
+            access: None,
+            log: Arc::new(|_: &str| {}),
+        },
+        &on,
+    );
+    assert!(wait_until(T, || svc
+        .status()
+        .is_some_and(|s| s.contains("registry"))));
+    assert_eq!(svc.local_addr(), None);
+}
