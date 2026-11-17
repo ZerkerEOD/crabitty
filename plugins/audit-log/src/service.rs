@@ -613,6 +613,9 @@ impl Service {
             );
         }
         self.save_anchor(host);
+        // Which host this is, asked once (the probe clears the status
+        // segment the next line sets).
+        self.in_gui(host);
         self.status(host);
         Ok(())
     }
