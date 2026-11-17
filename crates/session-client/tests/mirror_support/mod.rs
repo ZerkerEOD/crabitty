@@ -1,29 +1,26 @@
-//! The daemon side of the mirror tests: a real vt-core engine whose every
-//! change is appended to a record stream exactly as the core's streamed
-//! pane does it (`crates/core/src/pane.rs`, `PaneInput::feed`,
-//! `Pane::resize_recorded`, `Pane::append_digest`; `crates/core/src/stream.rs`),
-//! and snapshots and history pages through session-proto's codec.
+//! The daemon side of the mirror tests: the core's own streamed pane
+//! (`Pane::from_source_streamed`, the recording the daemon's panes use:
+//! `Data` before `advance`, `Digest` every `DIGEST_EVERY` bytes, `Resized`
+//! and `Digest` from `Pane::resize_recorded`, `Pane::append_digest`), its
+//! snapshots (`Pane::snapshot`) and history pages through session-proto's
+//! codec. Its images are decoded by the process's decoder pool, as the
+//! daemon's are; [`Daemon::settle`] waits for them.
 //!
-//! TEMPORARY SHIM (WP-MIRROR): the brief asks for the core's streamed pane
-//! itself (`Pane::from_source_streamed`). Building one needs a `PaneSource`,
-//! and implementing that trait needs the type `hermitty_pty::WinSize`,
-//! which this crate cannot name (the pty crate is no dependency here, and the core
-//! does not re-export it). Until the integration owner adds either, this
-//! harness repeats the pane's recording rules: `Data` appended before
-//! `advance` in chunks of `READ_CHUNK`, a `Digest` after `DIGEST_EVERY`
-//! bytes of `Data`, `Resized` (the size the engine adopted, with the cell
-//! pixels) then `Digest` on a resize, `ImageUploadAborted` when the daemon's
-//! stall timer fires. Image decoding is synchronous here and under the
-//! test's control, so decode timing can be made to differ between the two
-//! sides on purpose.
+//! [`ScriptedDaemon`] repeats the pane's recording rules by hand on a bare
+//! engine, for the one test that needs what a real pane does not let a
+//! test steer: an image left undecoded on purpose and an upload abort at a
+//! chosen point (the pane's stall timer runs 60 s and is not settable
+//! from outside the core). `the_scripted_daemon_records_as_the_core_does`
+//! (in `mirror_bytes.rs`) keeps the two equal.
 
 #![allow(dead_code)]
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use hermitty_core::READ_CHUNK;
-use hermitty_core::stream::DIGEST_EVERY;
+use hermitty_core::stream::{DIGEST_EVERY, MAX_RING_BYTES, RingConfig};
+use hermitty_core::{Pane, PaneInput, PaneSource, TerminalGuard, Waker};
 use hermitty_session_client::blobs::{BlobCache, BlobFetcher};
 use hermitty_session_client::mirror::{Mirror, MirrorSetup};
 use hermitty_session_proto::records::{Record, RecordReader, append};
@@ -32,15 +29,197 @@ use hermitty_session_proto::snapshot::{
 };
 use hermitty_session_proto::{BLOB_CHUNK_MAX, Limits};
 use hermitty_vt_core::config::EngineRole;
-use hermitty_vt_core::graphics::{DecodeError, DecodeJob, ImageFormat, ImagePixels, OwnedPixels};
+use hermitty_vt_core::graphics::{DecodeJob, ImageState};
 use hermitty_vt_core::snapshot::{SaveOptions, SavedHistoryPage, SavedState};
-use hermitty_vt_core::{Config, Size, Terminal};
+use hermitty_vt_core::{Config, EngineParams, Size, Terminal};
 
 /// Every history row.
 pub const FULL: SaveOptions = SaveOptions { history_rows: None };
 
-/// The daemon's engine and its record stream from position 0.
+/// What the helpers need of a daemon pane.
+pub trait Side {
+    /// Every record since the pane started.
+    fn records(&self) -> &[u8];
+    /// The state, its parameters and the stream position (one lock hold),
+    /// after the pane's image decodes finished.
+    fn settled(&mut self) -> (SavedState, EngineParams, u64);
+
+    /// The position after the newest record.
+    fn head(&self) -> u64 {
+        self.records().len() as u64
+    }
+}
+
+/// The program side of the daemon's pane: none (replies are dropped).
+struct NoProgram;
+
+impl PaneSource for NoProgram {
+    fn write(&self, _: Vec<u8>) {}
+    fn resize(&self, _: hermitty_pty::WinSize) {}
+    fn terminate(&self) {}
+    fn engine_role(&self) -> EngineRole {
+        EngineRole::Owner
+    }
+}
+
+struct NoWake;
+
+impl Waker for NoWake {
+    fn wake(&self) {}
+}
+
+/// The daemon's pane: the core's streamed pane, and a copy of its record
+/// ring from position 0 (the ring is large enough for any test).
 pub struct Daemon {
+    pane: Pane,
+    input: PaneInput,
+    /// Every record since the pane started.
+    pub stream: Vec<u8>,
+}
+
+impl Daemon {
+    /// A daemon pane of `cols × rows` with the default configuration.
+    pub fn new(cols: u16, rows: u16) -> Self {
+        Self::with_config(Config {
+            size: Size::new(cols, rows),
+            ..Config::default()
+        })
+    }
+
+    /// A daemon pane with `config` (the role is the owner's).
+    pub fn with_config(config: Config) -> Self {
+        let t = Terminal::new(Config {
+            role: EngineRole::Owner,
+            ..config
+        });
+        let (pane, input) = Pane::from_source_streamed(
+            t,
+            Arc::new(NoProgram),
+            Arc::new(NoWake),
+            RingConfig {
+                bytes: MAX_RING_BYTES,
+            },
+        );
+        Self {
+            pane,
+            input,
+            stream: Vec::new(),
+        }
+    }
+
+    /// The pane's engine (locked).
+    pub fn t(&self) -> TerminalGuard<'_> {
+        self.pane.lock()
+    }
+
+    /// The pane.
+    pub fn pane(&self) -> &Pane {
+        &self.pane
+    }
+
+    fn sync(&mut self) {
+        let tap = self.pane.stream().expect("a streamed pane");
+        let more = tap
+            .read_from(self.stream.len() as u64, usize::MAX)
+            .expect("the ring holds every record of a test");
+        self.stream.extend_from_slice(&more);
+        assert_eq!(self.head(), tap.head());
+    }
+
+    /// The position after the newest record.
+    pub fn head(&self) -> u64 {
+        self.stream.len() as u64
+    }
+
+    /// Program output (through the pane's `PaneInput`).
+    pub fn feed(&mut self, bytes: &[u8]) {
+        self.input.feed(bytes);
+        self.sync();
+    }
+
+    /// The defining client's size changed (`Pane::resize_recorded`).
+    pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u16, cell_h: u16) {
+        self.pane.resize_recorded(hermitty_pty::WinSize {
+            cols,
+            rows,
+            pixel_width: cell_w.checked_mul(cols).expect("pixels fit"),
+            pixel_height: cell_h.checked_mul(rows).expect("pixels fit"),
+        });
+        self.sync();
+    }
+
+    /// A client asked for a digest (`Pane::append_digest`).
+    pub fn digest(&mut self) {
+        self.pane.append_digest();
+        self.sync();
+    }
+
+    /// Waits until no image of the pane waits for the decoder pool.
+    pub fn settle(&self) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while self.t().images().any(|i| i.state == ImageState::Pending) {
+            assert!(Instant::now() < deadline, "the decoder pool never finished");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// The full state now (decodes finished).
+    pub fn state(&self) -> SavedState {
+        self.settle();
+        self.t().save_state(&FULL)
+    }
+
+    /// A snapshot at the head (`Pane::snapshot`) with the newest
+    /// `history_rows` history rows (`None`: all), decodes finished.
+    pub fn encode(&self, history_rows: Option<usize>) -> Encoded {
+        self.settle();
+        let (state, params, seq) = self.pane.snapshot(&FULL);
+        assert_eq!(seq, self.head(), "the snapshot's position is the head");
+        encode(
+            &state,
+            &params,
+            &EncodeOptions {
+                history_rows,
+                inline_images: false,
+                seq,
+                input_ack: 0,
+            },
+        )
+        .expect("encode")
+    }
+
+    /// [`Daemon::encode`], decoded as a client would.
+    pub fn snapshot(&self, history_rows: Option<usize>) -> (Decoded, Vec<(BlobRef, Vec<u8>)>) {
+        let e = self.encode(history_rows);
+        let d = decode(&e.bytes, &Limits::default()).expect("decode");
+        (d, e.blobs)
+    }
+
+    /// A history page answer: `(epoch, first_row, container)`.
+    pub fn page(&self, before_row: u64, max_rows: u32) -> (u64, u64, Vec<u8>) {
+        let p: SavedHistoryPage = self.t().save_history_page(before_row, max_rows as usize);
+        (
+            p.geometry_epoch,
+            p.first_row,
+            encode_page(&p).expect("encode page"),
+        )
+    }
+}
+
+impl Side for Daemon {
+    fn records(&self) -> &[u8] {
+        &self.stream
+    }
+
+    fn settled(&mut self) -> (SavedState, EngineParams, u64) {
+        self.settle();
+        self.pane.snapshot(&FULL)
+    }
+}
+
+/// A bare engine with the streamed pane's recording rules repeated by hand
+/// (see the module documentation).
+pub struct ScriptedDaemon {
     /// The engine.
     pub t: Terminal,
     /// Every record since the pane started.
@@ -50,7 +229,7 @@ pub struct Daemon {
     pub decode_eagerly: bool,
 }
 
-impl Daemon {
+impl ScriptedDaemon {
     /// A daemon pane of `cols × rows` with the default configuration.
     pub fn new(cols: u16, rows: u16) -> Self {
         Self::with_config(Config {
@@ -135,8 +314,7 @@ impl Daemon {
         self.t.save_state(&FULL)
     }
 
-    /// A snapshot at the head with the newest `history_rows` history rows
-    /// (`None`: all).
+    /// A snapshot at the head with the newest `history_rows` history rows.
     pub fn encode(&self, history_rows: Option<usize>) -> Encoded {
         encode(
             &self.t.save_state(&FULL),
@@ -151,48 +329,40 @@ impl Daemon {
         .expect("encode")
     }
 
-    /// [`Daemon::encode`], decoded as a client would.
+    /// [`ScriptedDaemon::encode`], decoded as a client would.
     pub fn snapshot(&self, history_rows: Option<usize>) -> (Decoded, Vec<(BlobRef, Vec<u8>)>) {
         let e = self.encode(history_rows);
         let d = decode(&e.bytes, &Limits::default()).expect("decode");
         (d, e.blobs)
     }
+}
 
-    /// A history page answer: `(epoch, first_row, container)`.
-    pub fn page(&self, before_row: u64, max_rows: u32) -> (u64, u64, Vec<u8>) {
-        let p: SavedHistoryPage = self.t.save_history_page(before_row, max_rows as usize);
+impl Side for ScriptedDaemon {
+    fn records(&self) -> &[u8] {
+        &self.stream
+    }
+
+    fn settled(&mut self) -> (SavedState, EngineParams, u64) {
+        decode_images(&mut self.t);
         (
-            p.geometry_epoch,
-            p.first_row,
-            encode_page(&p).expect("encode page"),
+            self.t.save_state(&FULL),
+            self.t.engine_params(),
+            self.head(),
         )
     }
 }
 
-/// The test decoder: raw RGBA and RGB without compression; anything else
-/// fails. Decodes every image waiting for it.
+/// Decodes every image waiting for it with the process's decoder
+/// (`hermitty_image::decode`, the code the core's decoder pool runs, so a
+/// bare mirror's pixels equal those of a pane's), synchronously.
 pub fn decode_images(t: &mut Terminal) -> usize {
     let mut jobs: Vec<DecodeJob> = Vec::new();
     t.take_image_decodes(&mut jobs);
     let n = jobs.len();
+    let budget = hermitty_image::Decoder::global().budget().clone();
     for j in jobs {
-        let px = u64::from(j.width) * u64::from(j.height);
-        let result = match (j.format, j.zlib) {
-            (ImageFormat::Rgba, false) if j.data.len() as u64 == px * 4 => Ok(j.data.to_vec()),
-            (ImageFormat::Rgb, false) if j.data.len() as u64 == px * 3 => Ok(j
-                .data
-                .chunks(3)
-                .flat_map(|c| [c[0], c[1], c[2], 255])
-                .collect()),
-            _ => Err(DecodeError::Corrupt),
-        }
-        .map(|data| -> Arc<dyn ImagePixels> {
-            Arc::new(OwnedPixels {
-                width: j.width,
-                height: j.height,
-                data,
-            })
-        });
+        let result = hermitty_image::decode(&j, &budget)
+            .map(|p| -> Arc<dyn hermitty_vt_core::graphics::ImagePixels> { p });
         t.finish_image_decode(j.key, result);
     }
     n
@@ -274,9 +444,9 @@ pub fn outputs(records: &[u8], max: usize) -> Vec<(usize, &[u8])> {
 
 /// Applies every record the mirror has not applied yet, in `Output`s of at
 /// most 1 MiB.
-pub fn pump(d: &Daemon, m: &mut Mirror) {
+pub fn pump(d: &impl Side, m: &mut Mirror) {
     let from = usize::try_from(m.seq()).unwrap();
-    for (at, body) in outputs(&d.stream[from..], Limits::default().output_bytes) {
+    for (at, body) in outputs(&d.records()[from..], Limits::default().output_bytes) {
         let seq = (from + at) as u64;
         m.apply_records(seq, body)
             .unwrap_or_else(|e| panic!("records at {seq}: {e}"));
@@ -318,15 +488,14 @@ pub fn mirror(d: &Daemon, history_rows: Option<usize>) -> (Mirror, Vec<(BlobRef,
     (m, blobs)
 }
 
-/// Decodes both sides' waiting images, then compares the full states
+/// Lets both sides' waiting images decode, then compares the full states
 /// (saved with all history: canonical, vt-core spec 8), printed form first
 /// for a readable failure.
-pub fn assert_same(d: &mut Daemon, m: &Mirror) {
-    decode_images(&mut d.t);
+pub fn assert_same(d: &mut impl Side, m: &Mirror) {
+    let (theirs, _, _) = d.settled();
     let mut t = m.terminal().lock().unwrap();
     decode_images(&mut t);
     let mine = t.save_state(&FULL);
-    let theirs = d.state();
     if mine != theirs {
         assert_eq!(format!("{mine:#?}"), format!("{theirs:#?}"));
         panic!("states differ");

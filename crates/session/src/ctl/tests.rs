@@ -259,7 +259,10 @@ fn a_daemon_that_is_not_running_is_exit_4() {
 fn failures_map_to_the_exit_statuses_of_8_4() {
     let cases: Vec<(MakeError, u8)> = vec![
         (
-            Box::new(|| ClientError::Refused("version 2 only".into())),
+            Box::new(|| ClientError::Refused {
+                reason: hermitty_session_proto::msg::RefuseReason::Version,
+                message: "version 2 only".into(),
+            }),
             exit_code::VERSION,
         ),
         (

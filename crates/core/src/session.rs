@@ -94,6 +94,8 @@ pub enum ConnectionState {
 /// A new layout for the window, already in this process's ids.
 #[derive(Debug)]
 pub struct LayoutView {
+    /// The session's name (sanitised).
+    pub name: String,
     /// The layout (built with `SessionLayout::from_doc`).
     pub layout: SessionLayout,
     /// The document's revision.
@@ -188,6 +190,17 @@ pub enum SessionUpdate {
     Event(String),
     /// The connection state changed.
     Connection(ConnectionState),
+    /// The session ended while attached (`Bye{SessionEnded}`), with the
+    /// exit code of its last pane to exit when the link saw one (spec 8.4:
+    /// `attach` exits with it; a signal `n` counts as `128 + n`). Followed
+    /// by [`SessionUpdate::Connection`] with `Closed`.
+    Ended {
+        /// Exit code.
+        code: Option<i32>,
+    },
+    /// The answer to [`SessionLink::list_sessions`]: the daemon's sessions
+    /// (names sanitised).
+    Sessions(Vec<SessionInfo>),
     /// A plugin channel opened.
     ChannelOpened(ChannelId),
     /// Data on a plugin channel.
@@ -253,6 +266,26 @@ pub trait SessionLink: Send {
     fn channel_send(&self, c: ChannelId, bytes: Vec<u8>);
     /// Detaches; the session lives on. Idempotent.
     fn detach(&self);
+
+    /// Asks for history rows of `pane` older than its mirror holds, when
+    /// the view's top row (a row id of the pane's primary screen) comes
+    /// near the oldest one held (spec 6.6). Pages arrive in the pane's
+    /// engine and wake the window. `view_top_row == 0` keeps fetching
+    /// until the daemon's history is complete or the mirror's caps are
+    /// full (a search over the whole history, spec 9.6).
+    fn want_history(&self, pane: PaneId, view_top_row: u64) {
+        let _ = (pane, view_top_row);
+    }
+
+    /// Independent view only: the window's own active tab and focused
+    /// pane, so the daemon routes input and visibility by them (spec 5.5).
+    fn independent_focus(&self, tab: TabId, pane: PaneId) {
+        let _ = (tab, pane);
+    }
+
+    /// Asks the daemon for its sessions; the answer arrives as
+    /// [`SessionUpdate::Sessions`] (spec 9.4 session picker).
+    fn list_sessions(&self) {}
 }
 
 /// What to attach to (spec 8.1, 10.1, 11.1).

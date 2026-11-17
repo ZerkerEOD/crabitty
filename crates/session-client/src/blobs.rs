@@ -347,6 +347,23 @@ impl BlobFetcher {
         }
     }
 
+    /// Forgets every wanted blob for which `keep` is false (blobs no
+    /// mirror waits for any more: a snapshot replaced them, a pane went).
+    /// Keeps a hostile daemon from growing the wants with snapshot after
+    /// snapshot of new blob references.
+    pub fn retain(&mut self, keep: impl Fn(&[u8; 32]) -> bool) {
+        let gone: Vec<[u8; 32]> = self.wants.keys().filter(|h| !keep(h)).copied().collect();
+        for h in gone {
+            self.forget(&h);
+        }
+    }
+
+    /// Hashes wanted now.
+    #[must_use]
+    pub fn wanted(&self) -> usize {
+        self.wants.len()
+    }
+
     /// Whether a blob is wanted.
     #[must_use]
     pub fn is_wanted(&self, sha256: &[u8; 32]) -> bool {

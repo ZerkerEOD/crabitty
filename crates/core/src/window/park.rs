@@ -545,16 +545,15 @@ impl TerminalWindow {
             return;
         }
         // Whether `place` is an idle shell is the window's decision
-        // (`Model::force_idle`).
+        // (`Model::set_restore_idle`, for this intent only).
         if close {
-            self.model.force_idle(place);
+            self.model.set_restore_idle(place, true);
         }
         let restore = Intent::RestoreParked {
             selector: WireSelector::Pane(wp(parked)),
             how: RestoreHow::Replace,
         };
         if self.apply_intent_with(&restore, now, close).is_err() {
-            self.model.clear_idle(place);
             return;
         }
         self.swapped(host, parked, place, now);
@@ -565,7 +564,6 @@ impl TerminalWindow {
     fn swapped(&mut self, host: &mut dyn Host, parked: PaneId, place: PaneId, now: Instant) {
         self.leave_view(place);
         if self.model.is_parked(place) {
-            self.model.clear_idle(place);
             let tab = self.active_tab();
             let t = self.new_task(place, tab, now);
             self.adopt_task(&t, now);
@@ -987,10 +985,10 @@ impl TerminalWindow {
     }
 
     /// The second Ctrl+Z (spec 8): the parked pane comes back and its
-    /// replacement closes, with the daemon's `UndoPark`. The model's undo
-    /// slot does not survive the temporary document round trip
-    /// (`model`); then the same swap is made as a restore that closes the
-    /// replacement.
+    /// replacement closes, with the daemon's `UndoPark`. When the model no
+    /// longer holds that undo slot (an earlier copy of the model was put
+    /// back, for instance), the same swap is made as a restore that closes
+    /// the replacement.
     fn undo_park(&mut self, host: &mut dyn Host, parked: PaneId, repl: PaneId, now: Instant) {
         if self
             .apply_intent(&Intent::UndoPark { pane: wp(parked) }, now)

@@ -2,42 +2,44 @@
 //! spec 9.1 (raw mode, alternate screen, mouse modes, Kitty keyboard flags,
 //! bracketed paste, focus events, title) on every exit path.
 //!
-//! This crate is `#![forbid(unsafe_code)]` and links no termios or signal
-//! crate, so the terminal is driven with the POSIX `stty` utility (on its
-//! standard input, the terminal) and the exit paths are covered by two
-//! processes instead of signal handlers:
+//! The terminal is driven through termios on standard input (`tcgetattr`,
+//! `tcsetattr` with the `cfmakeraw` settings, `tcgetwinsize`), with safe
+//! wrappers only: this crate stays `#![forbid(unsafe_code)]`. Two layers
+//! cover the exit paths:
 //!
-//! - **The guardian** ([`guard`]): the process the user started. It saves
-//!   the terminal's settings (`stty -g`), runs the client as a child on the
-//!   same terminal and waits. When the child dies by a signal (any:
-//!   `SIGTERM`, `SIGHUP`, `SIGINT`, even `SIGKILL` or an abort), the
-//!   guardian writes the full reset sequence and restores the settings.
 //! - **The client** ([`Restorer`]): restores precisely (the modes it set)
-//!   on detach, session end and errors, and from its panic hook; and when
-//!   its guardian dies (a signal sent to the guardian), it notices within
-//!   [`PARENT_POLL`] and restores before exiting.
+//!   on detach, session end and errors; from its panic hook; and from its
+//!   signal thread ([`Restorer::raw`] starts it), which on `SIGTERM`,
+//!   `SIGHUP` or `SIGINT` restores under the restorer's lock and then takes
+//!   the signal's default action (the process dies by that signal). The
+//!   same thread turns `SIGWINCH` into a resize ([`on_resize`]): the size
+//!   is read when it changes, never polled (spec 9.8).
+//! - **The guardian** ([`guard`]): the process the user started. It saves
+//!   the terminal's settings, runs the client as a child on the same
+//!   terminal and waits. It is the second line of defence for what no
+//!   handler can catch: when the child dies by a signal (`SIGKILL`, the
+//!   out-of-memory killer, an abort or a crash), the guardian writes the
+//!   full reset sequence and restores the settings. A `SIGTERM`, `SIGHUP`
+//!   or `SIGINT` to the guardian is passed on to the client; the guardian
+//!   waits for it (so the shell never prompts over a terminal still being
+//!   restored), restores, and then dies by that signal itself. A signal to
+//!   the whole process group therefore reaches both, and each restores.
+//!   On Linux the client also asks for `SIGHUP` when the guardian dies
+//!   ([`watch_guardian`]), which covers a `SIGKILL` of the guardian alone.
 //!
 //! Every write to the outer terminal goes through [`Restorer::write`], which
 //! holds the same lock as the restore, so nothing is drawn after it.
-//! Residual: a signal delivered to both processes at once (to the process
-//! group: a hang-up, or `kill` of the group) leaves no one to restore; on a
-//! hang-up the terminal is gone anyway. Spec 9.1 names signal handlers;
-//! they need a signal crate (see the package report).
+//! Residuals: a `SIGKILL` of the guardian on a Unix other than Linux leaves
+//! the client running without its guardian (it still restores when it
+//! ends); a client blocked in a write to a terminal that stopped reading
+//! holds the lock, and the signal thread waits for that write.
 
 use std::io::{self, Write};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
 
 use crate::OuterCaps;
 use crate::encode;
-
-/// How often the client checks that its guardian is alive.
-pub const PARENT_POLL: Duration = Duration::from_millis(100);
-
-/// Exit status of a client that restored the terminal because its guardian
-/// ended.
-pub const EXIT_GUARDIAN_GONE: i32 = 75;
 
 /// Push and pop of the outer terminal's title (XTWINOPS 22 and 23): the
 /// client's title goes away when it leaves.
@@ -48,59 +50,99 @@ const TITLE_POP: &[u8] = b"\x1b[23;0t";
 /// `ST` for an open string).
 const CANCEL: &[u8] = b"\x18\x1b\\";
 
-/// The environment variable that marks the client child of a guardian.
+/// The environment variable that marks the client child of a guardian;
+/// its value is the guardian's process id.
 #[must_use]
 pub fn guarded_variable() -> String {
     format!("{}_CLIENT_GUARDED", hermitty_brand::ENV_PREFIX)
 }
 
-/// Runs `stty` on the process's terminal (standard input) with `args`;
-/// its output.
-///
-/// # Errors
-/// `stty` is missing or fails (not a terminal).
-pub fn stty(args: &[&str]) -> io::Result<String> {
-    let out = Command::new("stty")
-        .args(args)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()?;
-    if !out.status.success() {
-        return Err(io::Error::other(format!("stty {} failed", args.join(" "))));
-    }
-    String::from_utf8(out.stdout).map_err(|_| io::Error::other("stty printed non-UTF-8"))
+/// The terminal's settings (termios on Unix), saved to be restored.
+#[derive(Clone)]
+pub struct Settings {
+    #[cfg(unix)]
+    termios: rustix::termios::Termios,
 }
 
-/// The terminal's size (columns, rows), from `stty size`.
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings").finish_non_exhaustive()
+    }
+}
+
+impl Settings {
+    /// The settings of the process's terminal (standard input).
+    ///
+    /// # Errors
+    /// Standard input is not a terminal, or this platform has no termios.
+    pub fn get() -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            Ok(Self {
+                termios: rustix::termios::tcgetattr(io::stdin())?,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "no terminal settings on this platform",
+            ))
+        }
+    }
+
+    /// Applies these settings to the process's terminal at once.
+    ///
+    /// # Errors
+    /// Standard input is not a terminal.
+    pub fn apply(&self) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            rustix::termios::tcsetattr(
+                io::stdin(),
+                rustix::termios::OptionalActions::Now,
+                &self.termios,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// These settings in raw mode (`cfmakeraw`: no echo, no line editing,
+    /// no signal keys, no output processing, eight-bit bytes one at a time).
+    #[must_use]
+    pub fn raw(&self) -> Self {
+        #[cfg(unix)]
+        {
+            let mut s = self.clone();
+            s.termios.make_raw();
+            s
+        }
+        #[cfg(not(unix))]
+        {
+            self.clone()
+        }
+    }
+}
+
+/// The terminal's size (columns, rows), from `tcgetwinsize` on standard
+/// input; `None` when it is not a terminal or reports a zero size.
 #[must_use]
 pub fn size() -> Option<(u16, u16)> {
-    parse_size(&stty(&["size"]).ok()?)
-}
-
-/// Parses `stty size`'s "rows columns".
-#[must_use]
-pub fn parse_size(s: &str) -> Option<(u16, u16)> {
-    let mut it = s.split_whitespace();
-    let rows: u16 = it.next()?.parse().ok()?;
-    let cols: u16 = it.next()?.parse().ok()?;
-    (rows > 0 && cols > 0 && it.next().is_none()).then_some((cols, rows))
-}
-
-/// The settings `stty -g` printed: checked to be one line of the
-/// characters `stty` uses there, so passing it back cannot inject options.
-fn saved_settings(s: &str) -> io::Result<String> {
-    let t = s.trim();
-    if t.is_empty()
-        || t.len() > 4096
-        || !t
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'=' | b'-' | b'^' | b','))
-        || t.starts_with('-')
+    #[cfg(unix)]
     {
-        return Err(io::Error::other("unexpected `stty -g` output"));
+        let ws = rustix::termios::tcgetwinsize(io::stdin()).ok()?;
+        nonzero_size(ws.ws_col, ws.ws_row)
     }
-    Ok(t.to_owned())
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+/// `(cols, rows)` when both are non-zero.
+#[cfg(any(unix, test))]
+fn nonzero_size(cols: u16, rows: u16) -> Option<(u16, u16)> {
+    (cols > 0 && rows > 0).then_some((cols, rows))
 }
 
 /// Everything that undoes the client's changes to the outer terminal.
@@ -108,8 +150,8 @@ fn saved_settings(s: &str) -> io::Result<String> {
 struct RestoreState {
     /// Sequences to write (empty before the alternate screen).
     leave: Vec<u8>,
-    /// `stty -g` from before raw mode.
-    settings: Option<String>,
+    /// The settings from before raw mode.
+    settings: Option<Settings>,
     /// Restored already: writes are dropped.
     done: bool,
 }
@@ -129,17 +171,21 @@ impl std::fmt::Debug for Restorer {
     }
 }
 
-/// The process's restorer, for the panic hook.
+/// The process's restorer, for the panic hook and the signal thread.
 static PROCESS: OnceLock<Restorer> = OnceLock::new();
+
+/// What the signal thread calls on `SIGWINCH` ([`on_resize`]).
+pub type ResizeHook = Box<dyn Fn() + Send>;
+static RESIZED: Mutex<Option<ResizeHook>> = Mutex::new(None);
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Restorer {
-    /// A restorer writing to `out`; `settings` is what `stty` restores.
+    /// A restorer writing to `out`; `settings` is what a restore applies.
     #[must_use]
-    pub fn new(out: Box<dyn Write + Send>, settings: Option<String>) -> Self {
+    pub fn new(out: Box<dyn Write + Send>, settings: Option<Settings>) -> Self {
         Self {
             state: Arc::new(Mutex::new(RestoreState {
                 settings,
@@ -149,17 +195,27 @@ impl Restorer {
         }
     }
 
-    /// Puts the process's terminal in raw mode (`stty raw -echo`) and
-    /// returns its restorer, also installed for the panic hook.
+    /// Puts the process's terminal in raw mode and returns its restorer,
+    /// installed for the panic hook and the signal thread (started here,
+    /// before raw mode, so no signal finds the terminal raw and unwatched).
     ///
     /// # Errors
-    /// The terminal's settings cannot be read or changed.
+    /// The terminal's settings cannot be read or changed, or the signal
+    /// thread cannot be started.
     pub fn raw() -> io::Result<Self> {
-        let settings = saved_settings(&stty(&["-g"])?)?;
-        stty(&["raw", "-echo"])?;
+        let settings = Settings::get()?;
+        let raw = settings.raw();
         let r = Self::new(Box::new(io::stdout()), Some(settings));
         let _ = PROCESS.set(r.clone());
         install_panic_hook();
+        start_signal_thread()?;
+        // Under the lock: a signal that restored already wins.
+        let st = lock(&r.state);
+        if st.done {
+            return Err(io::Error::other("interrupted"));
+        }
+        raw.apply()?;
+        drop(st);
         Ok(r)
     }
 
@@ -203,7 +259,7 @@ impl Restorer {
         let _ = out.write_all(&st.leave);
         let _ = out.flush();
         if let Some(s) = st.settings.take() {
-            let _ = stty(&[&s]);
+            let _ = s.apply();
         }
     }
 
@@ -212,25 +268,74 @@ impl Restorer {
     pub fn restored(&self) -> bool {
         lock(&self.state).done
     }
+}
 
-    /// Watches the guardian (the parent process): when it ends, restores
-    /// and exits with [`EXIT_GUARDIAN_GONE`]. Unix only; a no-op elsewhere.
-    pub fn watch_guardian(&self) {
-        #[cfg(unix)]
-        {
-            let me = self.clone();
-            let parent = std::os::unix::process::parent_id();
-            let _ = std::thread::Builder::new()
-                .name("guardian-watch".into())
-                .spawn(move || {
-                    loop {
-                        std::thread::sleep(PARENT_POLL);
-                        if std::os::unix::process::parent_id() != parent {
-                            me.restore(&[]);
-                            std::process::exit(EXIT_GUARDIAN_GONE);
+/// Calls `f` on the signal thread whenever the terminal's size changes
+/// (`SIGWINCH`); replaces the previous hook. Nothing happens before
+/// [`Restorer::raw`] started the thread, or on platforms without signals.
+pub fn on_resize(f: ResizeHook) {
+    *lock(&RESIZED) = Some(f);
+}
+
+/// Starts the signal thread once: `SIGTERM`, `SIGHUP` and `SIGINT` restore
+/// the process's terminal and take their default action; `SIGWINCH` calls
+/// the [`on_resize`] hook.
+fn start_signal_thread() -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGTERM, SIGWINCH};
+        static STARTED: Mutex<bool> = Mutex::new(false);
+        let mut started = lock(&STARTED);
+        if *started {
+            return Ok(());
+        }
+        let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT, SIGWINCH])?;
+        std::thread::Builder::new()
+            .name("signals".into())
+            .spawn(move || {
+                for sig in signals.forever() {
+                    if sig == SIGWINCH {
+                        if let Some(f) = lock(&RESIZED).as_ref() {
+                            f();
                         }
+                        continue;
                     }
-                });
+                    if let Some(r) = PROCESS.get() {
+                        r.restore(&[]);
+                    }
+                    die_by(sig);
+                }
+            })?;
+        *started = true;
+    }
+    Ok(())
+}
+
+/// Takes `sig`'s default action (the process ends by that signal, so the
+/// shell sees the usual status); exits with 128 + `sig` if that failed.
+#[cfg(unix)]
+fn die_by(sig: i32) -> ! {
+    let _ = signal_hook::low_level::emulate_default_handler(sig);
+    std::process::exit(128 + sig)
+}
+
+/// Asks, on Linux, for `SIGHUP` when the guardian (the parent process
+/// named in [`guarded_variable`]) dies, so a `SIGKILL` of the guardian
+/// alone still restores through the signal thread; when the guardian is
+/// gone already, sends the `SIGHUP` now. No timer: the kernel delivers it.
+/// A no-op on other platforms.
+pub fn watch_guardian() {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use rustix::process::{Pid, Signal, getpid, getppid, kill_process};
+        let expected = std::env::var(guarded_variable())
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .and_then(Pid::from_raw);
+        if rustix::process::set_parent_process_death_signal(Some(Signal::HUP)).is_ok()
+            && expected.is_some_and(|p| getppid() != Some(p))
+        {
+            let _ = kill_process(getpid(), Signal::HUP);
         }
     }
 }
@@ -275,7 +380,7 @@ fn install_panic_hook() {
                         let _ = out.flush();
                     }
                     if let Some(s) = st.settings.take() {
-                        let _ = stty(&[&s]);
+                        let _ = s.apply();
                     }
                 }
             }
@@ -285,23 +390,84 @@ fn install_panic_hook() {
 }
 
 /// The guardian: saves the terminal's settings, runs `child` (the client,
-/// marked with [`guarded_variable`]) on the same terminal, waits, and when
-/// the child died by a signal writes [`reset_bytes`] and restores the
-/// settings. Returns the child's status.
+/// marked with [`guarded_variable`]) on the same terminal and waits. When
+/// the child died by a signal it writes [`reset_bytes`]; it always restores
+/// the settings. `SIGTERM`, `SIGHUP` and `SIGINT` received meanwhile are
+/// passed on to the child, and once it ended and the terminal is restored
+/// the guardian dies by the first of them. Returns the child's status.
 ///
 /// # Errors
-/// The settings cannot be read, or the child cannot be started.
-pub fn guard(mut child: Command) -> io::Result<ExitStatus> {
-    let settings = saved_settings(&stty(&["-g"])?)?;
-    child.env(guarded_variable(), "1");
-    let status = child.spawn()?.wait()?;
+/// The settings cannot be read, the signals cannot be watched, or the
+/// child cannot be started. Always on platforms without termios.
+pub fn guard(child: Command) -> io::Result<ExitStatus> {
+    #[cfg(unix)]
+    {
+        guard_unix(child)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = child;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the terminal guardian needs termios",
+        ))
+    }
+}
+
+#[cfg(unix)]
+fn guard_unix(mut child: Command) -> io::Result<ExitStatus> {
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+
+    use rustix::process::{Pid, Signal, kill_process};
+    use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGTERM};
+
+    let settings = Settings::get()?;
+    // Registered before the child exists: a signal from now on is queued
+    // and passed on once the child's id is known.
+    let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT])?;
+    let handle = signals.handle();
+    child.env(guarded_variable(), std::process::id().to_string());
+    let mut proc = match child.spawn() {
+        Ok(p) => p,
+        Err(e) => {
+            handle.close();
+            return Err(e);
+        }
+    };
+    let pid = Pid::from_child(&proc);
+    let first = Arc::new(AtomicI32::new(0));
+    let reaped = Arc::new(AtomicBool::new(false));
+    {
+        let (first, reaped) = (first.clone(), reaped.clone());
+        let _ = std::thread::Builder::new()
+            .name("guardian-signals".into())
+            .spawn(move || {
+                for sig in signals.forever() {
+                    let _ = first.compare_exchange(0, sig, Ordering::AcqRel, Ordering::Acquire);
+                    // Not after the wait reaped it: the id may be reused.
+                    if !reaped.load(Ordering::Acquire)
+                        && let Some(s) = Signal::from_named_raw(sig)
+                    {
+                        let _ = kill_process(pid, s);
+                    }
+                }
+            });
+    }
+    let status = proc.wait();
+    reaped.store(true, Ordering::Release);
+    handle.close();
+    let status = status?;
     if killed(&status) {
         let mut out = io::stdout();
         let _ = out.write_all(&reset_bytes());
         let _ = out.flush();
     }
     // Harmless when the child restored already.
-    let _ = stty(&[&settings]);
+    let _ = settings.apply();
+    let sig = first.load(Ordering::Acquire);
+    if sig != 0 {
+        die_by(sig);
+    }
     Ok(status)
 }
 
@@ -339,22 +505,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn size_parsing() {
-        assert_eq!(parse_size("24 80\n"), Some((80, 24)));
-        assert_eq!(parse_size("0 80"), None);
-        assert_eq!(parse_size("24"), None);
-        assert_eq!(parse_size("24 80 1"), None);
-        assert_eq!(parse_size("x y"), None);
-    }
-
-    #[test]
-    fn saved_settings_are_checked() {
-        assert!(saved_settings("500:5:bf:8a3b:3:1c:7f:15:4:0:1:0\n").is_ok());
-        assert!(saved_settings("gfmt1:cflag=4b00:iflag=6b02:lflag=200005cb").is_ok());
-        assert!(saved_settings("-echo").is_err());
-        assert!(saved_settings("a b").is_err());
-        assert!(saved_settings("a;rm").is_err());
-        assert!(saved_settings("").is_err());
+    fn zero_sizes_are_refused() {
+        assert_eq!(nonzero_size(80, 24), Some((80, 24)));
+        assert_eq!(nonzero_size(0, 24), None);
+        assert_eq!(nonzero_size(80, 0), None);
     }
 
     #[derive(Clone, Default)]

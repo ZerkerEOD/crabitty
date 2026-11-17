@@ -26,6 +26,10 @@ pub struct Script {
     pub info: Option<SessionInfoView>,
     /// The next `take_updates` panics (the exit-path tests).
     pub panic_on_take: bool,
+    /// `want_history` calls: pane and view top row.
+    pub history: Vec<(PaneId, u64)>,
+    /// `list_sessions` calls.
+    pub lists: usize,
     next: u64,
 }
 
@@ -78,6 +82,12 @@ impl ClientLink for FakeLink {
     }
     fn detach(&self) {
         guard(&self.0).detached = true;
+    }
+    fn want_history(&self, pane: PaneId, view_top_row: u64) {
+        guard(&self.0).history.push((pane, view_top_row));
+    }
+    fn list_sessions(&self) {
+        guard(&self.0).lists += 1;
     }
 }
 

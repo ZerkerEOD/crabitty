@@ -85,7 +85,7 @@ fn a_stale_answer_is_dropped_and_paging_resumes_after_the_resize() {
     let (epoch, _, _) = m.want_history(oldest(&m)).unwrap();
     // The daemon resized before the request arrived: the answer is stale.
     d.resize(30, 8, 8, 16);
-    assert_ne!(d.t.primary_grid().geometry_epoch(), epoch);
+    assert_ne!(d.t().primary_grid().geometry_epoch(), epoch);
     assert_eq!(m.receive_page(epoch + 1, 0, true, &[]), Ok(0));
     assert_eq!(
         m.want_history(oldest(&m)),
@@ -102,7 +102,7 @@ fn a_stale_answer_is_dropped_and_paging_resumes_after_the_resize() {
     let (s, _) = d.snapshot(Some(100));
     m.apply_snapshot(s).unwrap();
     let (epoch2, _, _) = m.want_history(oldest(&m)).unwrap();
-    assert_eq!(epoch2, d.t.primary_grid().geometry_epoch());
+    assert_eq!(epoch2, d.t().primary_grid().geometry_epoch());
     m.receive_page(epoch2, 0, true, &[]).unwrap();
     // A stale answer in the current epoch would repeat itself: wait.
     assert_eq!(m.want_history(oldest(&m)), None);
@@ -178,7 +178,7 @@ fn paged_history_survives_later_snapshots_of_the_same_epoch() {
     let (s, _) = d.snapshot(Some(0));
     m.apply_snapshot_mode(s, Instance(0), SnapshotMode::Screens)
         .unwrap();
-    assert_eq!(m.digest(), d.t.digest());
+    assert_eq!(m.digest(), d.t().digest());
     assert_eq!(
         m.terminal().lock().unwrap().primary_grid().history_len(),
         held

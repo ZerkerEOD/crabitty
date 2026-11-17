@@ -12,6 +12,9 @@ publish.workspace = true
 [dependencies]
 hermitty-brand = { version = "0.0.0", path = "../brand" }
 hermitty-core = { version = "0.0.0", path = "../core" }
+# `WinSize`, in the signature of the remote `PaneSource` (already in the
+# graph through the core).
+hermitty-pty = { version = "0.0.0", path = "../pty" }
 hermitty-session-proto = { version = "0.0.0", path = "../session-proto" }
 hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
 hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
@@ -24,6 +27,8 @@ getrandom = "0.2.17"
 [dev-dependencies]
 # Hostile-daemon tests craft frames the encoder refuses to build.
 postcard.workspace = true
+# The mirror tests decode images with the process's decoder, as panes do.
+hermitty-image = { version = "0.0.0", path = "../image" }
 
 [lints]
 workspace = true

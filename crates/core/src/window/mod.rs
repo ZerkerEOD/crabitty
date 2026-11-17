@@ -1273,10 +1273,37 @@ impl TerminalWindow {
         now: Instant,
         restore_close: bool,
     ) -> Result<Vec<crate::session_layout::Effect>, crate::session_layout::IntentError> {
+        self.apply_intent_geo(i, now, restore_close, false)
+    }
+
+    /// [`apply_intent`](Self::apply_intent) in the window's own geometry
+    /// (content bounds and layout parameters in pixels): for `ResizePane`
+    /// and `DragDivider`, whose outcome depends on it.
+    fn apply_intent_in(
+        &mut self,
+        i: &hermitty_session_proto::intent::Intent,
+        now: Instant,
+    ) -> Result<Vec<crate::session_layout::Effect>, crate::session_layout::IntentError> {
+        self.apply_intent_geo(i, now, true, true)
+    }
+
+    fn apply_intent_geo(
+        &mut self,
+        i: &hermitty_session_proto::intent::Intent,
+        now: Instant,
+        restore_close: bool,
+        in_pixels: bool,
+    ) -> Result<Vec<crate::session_layout::Effect>, crate::session_layout::IntentError> {
         let after_current = self.config.tabs.new_tab_position
             == hermitty_config::model::NewTabPosition::AfterCurrent;
         self.model.set_rules(after_current, restore_close);
-        let r = self.model.apply(i, &self.panes, now);
+        let r = if in_pixels {
+            let bounds = self.content_bounds();
+            let params = self.layout_params();
+            self.model.apply_in(i, &self.panes, now, bounds, &params)
+        } else {
+            self.model.apply(i, &self.panes, now)
+        };
         if r.is_ok() {
             self.sync_tray(now);
         }

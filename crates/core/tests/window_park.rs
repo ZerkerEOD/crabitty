@@ -856,6 +856,60 @@ fn ctrl_z_passes_through_when_the_setting_is_off() {
     assert!(h.window.parked_panes().is_empty());
 }
 
+/// Moving a divider (a mouse drag, `resize_pane`) keeps the layout's Ctrl+Z
+/// undo slot: the second press within a second is the layout's `UndoPark`,
+/// not the fallback restore, and the moved geometry stays.
+#[test]
+fn ctrl_z_undo_after_a_divider_move_uses_the_undo_slot() {
+    let mut h = Harness::with_config(80, 24, ctrl_z_config());
+    let s = shells(&mut h);
+    act(&mut h, "split_right").unwrap();
+    let pane = h.window.focused_pane();
+    let tab = h.window.tabs()[0];
+    command(&mut h, &s, 0, "scan");
+    ctrl_z(&mut h);
+    assert_eq!(h.window.parked_panes(), [pane]);
+    let repl = h.window.focused_pane();
+    assert_eq!(h.window.session_layout().undo_slot(), Some((pane, repl)));
+    let before = h.window.tab_tree(tab).unwrap().clone();
+    // Drag the divider (x = 400) to x = 304, then one cell left by key.
+    for (kind, x) in [
+        (MouseInputKind::Press(MouseButton::Left), 402.0),
+        (MouseInputKind::Motion, 304.0),
+        (MouseInputKind::Release(MouseButton::Left), 304.0),
+    ] {
+        h.send(InputEvent::Mouse(MouseInput {
+            kind,
+            x,
+            y: 100.0,
+            mods: Modifiers::NONE,
+            clicks: 1,
+        }));
+    }
+    let dragged = h.window.tab_tree(tab).unwrap().clone();
+    assert_ne!(dragged, before, "the divider moved");
+    act(&mut h, "resize_pane:left").unwrap();
+    let moved = h.window.tab_tree(tab).unwrap().clone();
+    assert_ne!(moved, dragged, "the divider moved again");
+    assert_eq!(
+        h.window.session_layout().undo_slot(),
+        Some((pane, repl)),
+        "the undo slot survives divider moves"
+    );
+    // Pressed again within the second: back in place by `UndoPark`, the
+    // program gets ^Z and the moved divider stays.
+    ctrl_z(&mut h);
+    assert_eq!(h.window.focused_pane(), pane);
+    assert!(h.window.parked_panes().is_empty());
+    assert_eq!(written(&s, 0), b"\x1a");
+    assert_eq!(h.window.session_layout().undo_slot(), None);
+    assert_eq!(
+        h.window.tab_tree(tab).unwrap().root(),
+        &replaced(moved.root(), repl, pane)
+    );
+    check_invariant(&h);
+}
+
 // --------------------------------------------------------------- jobs
 
 /// The jobs gate in the window: the indicator, `fg` typed only at an empty

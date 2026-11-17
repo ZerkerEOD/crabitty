@@ -44,18 +44,17 @@ pub mod blobs;
 mod guard;
 pub mod history;
 mod ids;
-mod inflight;
 mod link;
 pub mod mirror;
-mod mirror_glue;
 pub mod tmux;
 mod wire;
 
-pub use blobs::BlobCache;
+pub use blobs::{BlobCache, BlobFetcher, VerifiedBlob};
 pub use guard::LinkStats;
+pub use history::HistoryPager;
 pub use ids::IdMap;
-pub use link::{AttachedSession, InputSink};
-pub use mirror::Mirror;
+pub use link::{AttachedSession, InputSink, RemoteSource};
+pub use mirror::{GateVerdict, Mirror, MirrorRequest, MirrorSetup, ScreenReason, SnapshotGate};
 pub use wire::ServerInfo;
 
 use wire::{Chan, Wire};
@@ -68,7 +67,13 @@ pub enum ClientError {
     /// The daemon broke the protocol (a cap, an unnegotiated message).
     Protocol(hermitty_session_proto::ProtoError),
     /// The daemon refused the hello (versions, limits).
-    Refused(String),
+    Refused {
+        /// Why (spec 8.4: `Version` and `SavedState` are a version
+        /// mismatch).
+        reason: hermitty_session_proto::msg::RefuseReason,
+        /// For the user (sanitised).
+        message: String,
+    },
     /// The daemon answered `Error`.
     Daemon {
         /// Code.
@@ -87,7 +92,7 @@ impl std::fmt::Display for ClientError {
         match self {
             Self::Transport(e) => e.fmt(f),
             Self::Protocol(e) => e.fmt(f),
-            Self::Refused(m) => write!(f, "the daemon refused: {m}"),
+            Self::Refused { message, .. } => write!(f, "the daemon refused: {message}"),
             Self::Daemon { code, message } => write!(f, "{code:?}: {message}"),
             Self::Timeout => f.write_str("the daemon did not answer in time"),
             Self::Unsupported(w) => write!(f, "not supported: {w}"),
@@ -155,6 +160,10 @@ pub struct AttachRequest {
     /// Parameters (role, view, area, …; `resume` is filled by the client,
     /// and an all-zero `resume_token` is replaced by a random one).
     pub params: AttachParams,
+    /// `attach -d` (spec 8.1): detach the session's other clients first
+    /// (`DetachClients{all_but_me}` on this connection, which is not yet
+    /// attached, so every attached client goes; then the attach).
+    pub detach_others: bool,
 }
 
 /// Timers of the client side of the protocol. The defaults are the spec's
@@ -176,9 +185,7 @@ pub struct Timing {
     pub backoff_first: Duration,
     /// The longest reconnect delay (spec 6.11: 30 s).
     pub backoff_max: Duration,
-    /// An `Ack` at the latest this long after applying records (spec 6.9:
-    /// 50 ms; at once after 64 KiB).
-    pub ack_delay: Duration,
+
     /// An unanswered clipboard read or confirmation stops blocking the next
     /// one after this long (the daemon's 30 s for clipboard reads, spec
     /// 6.4; our choice for confirmations).
@@ -194,7 +201,7 @@ impl Default for Timing {
             lost_after: Duration::from_secs(15),
             backoff_first: Duration::from_millis(500),
             backoff_max: Duration::from_secs(30),
-            ack_delay: Duration::from_millis(50),
+
             prompt_expiry: Duration::from_secs(30),
         }
     }
@@ -402,16 +409,24 @@ impl Connection {
 
     /// The next event's 12.1 JSON (untrusted text), waiting at most
     /// `timeout`; `None` when none arrived in time.
+    /// While it waits it sends a `Ping` every [`Timing::ping_after`], so
+    /// the daemon keeps a quiet subscriber (spec 6.11).
     pub fn next_event(&mut self, timeout: Duration) -> Result<Option<String>, ClientError> {
         let deadline = Instant::now() + timeout;
+        let mut nonce = 0u64;
         loop {
-            match self.next(deadline) {
+            let step = (Instant::now() + self.opts.timing.ping_after).min(deadline);
+            match self.next(step) {
                 Ok(Message::Control(ControlMsg::EventNotice { json })) => return Ok(Some(json)),
                 Ok(Message::Control(ControlMsg::Bye { .. })) => {
                     self.wire.kill();
                     return Err(ClientError::Transport(TransportError::Io(wire::eof())));
                 }
                 Ok(_) => {}
+                Err(ClientError::Timeout) if Instant::now() < deadline => {
+                    nonce = nonce.wrapping_add(1);
+                    self.wire.control(ControlMsg::Ping { nonce });
+                }
                 Err(ClientError::Timeout) => return Ok(None),
                 Err(e) => return Err(e),
             }
@@ -449,6 +464,14 @@ impl Connection {
             return Err(ClientError::Unsupported(
                 "the daemon did not negotiate independent view",
             ));
+        }
+        if r.detach_others
+            && let AttachKind::Existing(target) = &r.kind
+        {
+            self.control(ControlMsg::DetachClients {
+                target: target.clone(),
+                all_but_me: true,
+            })?;
         }
         let m = match r.kind {
             AttachKind::Existing(target) => ControlMsg::Attach {

@@ -17,7 +17,8 @@ use hermitty_vt_core::config::ImageLimits;
 use hermitty_vt_core::graphics::ImageState;
 use hermitty_vt_core::{CONFORMANCE_REV, Config, Limits as VtLimits, Size};
 use mirror_support::{
-    Daemon, assert_same, decode_images, deliver_blobs, mirror, place, pump, rgba, transmit,
+    Daemon, ScriptedDaemon, assert_same, decode_images, deliver_blobs, mirror, place, pump, rgba,
+    transmit,
 };
 
 fn lines(d: &mut Daemon, from: usize, n: usize) {
@@ -70,7 +71,7 @@ fn a_byte_mode_mirror_equals_the_daemon_after_floods_resizes_and_screens() {
         pump(&d, &mut m);
         assert_same(&mut d, &m);
         let t = m.terminal().lock().unwrap();
-        assert_eq!(t.size(), d.t.size());
+        assert_eq!(t.size(), d.t().size());
         assert_eq!(t.config().cell_pixels, (w, h));
     }
 
@@ -144,7 +145,7 @@ fn a_digest_mismatch_after_a_resize_resyncs() {
 
 #[test]
 fn images_arrive_as_blobs_and_upload_aborts_are_records() {
-    let mut d = Daemon::new(30, 8);
+    let mut d = ScriptedDaemon::new(30, 8);
     // Image 1 decoded and placed; image 2 transmitted but not decoded yet;
     // image 3 a transmission still in assembly.
     d.feed(&transmit(1, 8, 4, &rgba(8, 4, 1), 'T', true));
@@ -253,7 +254,7 @@ fn image_eviction_does_not_depend_on_decode_timing() {
         v.sort_unstable();
         v
     };
-    assert_eq!(ids(&d.t), [2, 3, 4], "the first image was evicted");
+    assert_eq!(ids(&d.t()), [2, 3, 4], "the first image was evicted");
     assert_eq!(ids(&late.terminal().lock().unwrap()), [2, 3, 4]);
     assert_eq!(ids(&eager.terminal().lock().unwrap()), [2, 3, 4]);
     // Placing the evicted image fails on every side alike.
@@ -291,7 +292,7 @@ fn screen_mode_when_the_parameters_cannot_be_adopted() {
     m.apply_snapshot_mode(s, Instance(0), SnapshotMode::Screens)
         .unwrap();
     assert_eq!(m.screen_reason(), Some(ScreenReason::Daemon));
-    assert_eq!(m.digest(), d.t.digest());
+    assert_eq!(m.digest(), d.t().digest());
     assert!(m.take_requests().is_empty());
     assert!(m.ack_deadline().is_some(), "screen mode acks what it shows");
 }
@@ -305,14 +306,14 @@ fn screen_mode_for_another_conformance_revision() {
     let mut m = Mirror::open(s, MirrorSetup::new(Config::default())).unwrap();
     assert_eq!(m.screen_reason(), Some(ScreenReason::Revision));
     assert_eq!(m.take_requests(), [MirrorRequest::ScreenMode]);
-    assert_eq!(m.digest(), d.t.digest(), "the daemon's exact screen");
+    assert_eq!(m.digest(), d.t().digest(), "the daemon's exact screen");
     // The daemon then sends screen-mode snapshots.
     d.feed(b"next\r\n");
     let (mut s, _) = d.snapshot(Some(0));
     s.state.conformance_rev = CONFORMANCE_REV + 1;
     m.apply_snapshot_mode(s, Instance(0), SnapshotMode::Screens)
         .unwrap();
-    assert_eq!(m.digest(), d.t.digest());
+    assert_eq!(m.digest(), d.t().digest());
 }
 
 #[test]
@@ -336,4 +337,165 @@ fn a_respawned_instance_starts_afresh() {
     );
     assert_eq!(m.apply_output(Instance(1), from, &recs), Ok(recs.len()));
     assert_same(&mut d2, &m);
+}
+
+/// The hand-written recording rules of `ScriptedDaemon` (kept for the
+/// image test above) produce the core's streamed pane's records exactly.
+#[test]
+fn the_scripted_daemon_records_as_the_core_does() {
+    let mut real = Daemon::new(30, 6);
+    let mut scripted = ScriptedDaemon::new(30, 6);
+    let line = "0123456789 日本語 \x1b[31mred\x1b[m wraps past the edge\r\n";
+    let block: Vec<u8> = line.bytes().cycle().take((1 << 20) + 12_345).collect();
+    real.feed(&block);
+    scripted.feed(&block);
+    for (c, r, w, h) in [(20, 5, 8, 16), (40, 9, 7, 15), (40, 9, 9, 18)] {
+        real.resize(c, r, w, h);
+        scripted.resize(c, r, w, h);
+        real.feed(b"\x1b[?1049hshort\x1b[?1049l\r\n");
+        scripted.feed(b"\x1b[?1049hshort\x1b[?1049l\r\n");
+    }
+    real.digest();
+    scripted.digest();
+    assert_eq!(real.stream.len(), scripted.stream.len());
+    assert!(real.stream == scripted.stream, "the record streams differ");
+    assert_eq!(real.state(), scripted.state());
+}
+
+/// The GUI's path: `Mirror::open_with_pane` builds the core's `Pane` over
+/// the restored engine with a remote source; records, resizes, snapshots,
+/// history pages and images reach the pane's engine and mark it for a
+/// redraw (`PaneInput::engine_changed`), the pane's input goes to the
+/// source, and the mirror engine never answers queries (the daemon does).
+#[test]
+fn a_mirror_with_a_pane_drives_the_windows_pane() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use hermitty_core::{Pane, PaneEvent, PaneSource, Waker};
+    use hermitty_vt_core::config::EngineRole;
+
+    #[derive(Default)]
+    struct Remote(Mutex<Vec<Vec<u8>>>);
+    impl PaneSource for Remote {
+        fn write(&self, b: Vec<u8>) {
+            self.0.lock().unwrap().push(b);
+        }
+        fn resize(&self, _: hermitty_pty::WinSize) {}
+        fn terminate(&self) {}
+        fn engine_role(&self) -> EngineRole {
+            EngineRole::Mirror
+        }
+        fn owns_geometry(&self) -> bool {
+            false
+        }
+    }
+    #[derive(Default)]
+    struct Wakes(AtomicUsize);
+    impl Waker for Wakes {
+        fn wake(&self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let mut d = Daemon::new(30, 6);
+    for i in 0..400 {
+        d.feed(format!("history row {i}\r\n").as_bytes());
+    }
+    let (s, _) = d.snapshot(Some(10));
+    let remote = Arc::new(Remote::default());
+    let wakes = Arc::new(Wakes::default());
+    let (mut m, pane) = {
+        let (remote, wakes) = (remote.clone(), wakes.clone());
+        Mirror::open_with_pane(s, MirrorSetup::new(Config::default()), move |t| {
+            Pane::from_source(t, remote, wakes)
+        })
+        .unwrap()
+    };
+    assert!(!pane.owns_geometry());
+    assert_eq!(pane.engine_role(), EngineRole::Mirror);
+    assert!(Arc::ptr_eq(pane.terminal(), m.terminal()));
+    // The restored state is drawn.
+    assert!(pane.take_dirty());
+
+    // Records: text and a title; engine events reach the pane.
+    d.feed(b"\x1b]2;remote title\x07output\r\n");
+    pump(&d, &mut m);
+    assert!(pane.take_dirty());
+    assert!(
+        std::iter::from_fn(|| pane.try_event())
+            .any(|e| e == PaneEvent::Engine(hermitty_vt_core::Event::TitleChanged))
+    );
+    assert_eq!(m.digest(), d.t().digest());
+
+    // History pages redraw too; paged to the end, the mirror equals the
+    // daemon.
+    let mut pages = 0;
+    loop {
+        pane.wake_handled();
+        pane.take_dirty();
+        let oldest = m
+            .terminal()
+            .lock()
+            .unwrap()
+            .primary_grid()
+            .oldest_row_id()
+            .0;
+        let Some((epoch, before_row, max)) = m.want_history(oldest) else {
+            break;
+        };
+        let (e, f, c) = d.page(before_row, max);
+        assert_eq!(e, epoch);
+        assert!(m.receive_page(e, f, false, &c).unwrap() > 0);
+        assert!(pane.take_dirty(), "a page redraws");
+        pages += 1;
+        assert!(pages < 10);
+    }
+    assert!(pages >= 1 && m.history_complete());
+    assert_same(&mut d, &m);
+
+    // A resize alone (no `Data` record) still redraws the pane.
+    pane.wake_handled();
+    let before = wakes.0.load(Ordering::SeqCst);
+    d.resize(24, 5, 8, 16);
+    pump(&d, &mut m);
+    assert!(pane.take_dirty(), "a resize redraws");
+    assert!(
+        wakes.0.load(Ordering::SeqCst) > before,
+        "and wakes the window"
+    );
+    assert_eq!(pane.lock().size(), d.t().size());
+    assert_same(&mut d, &m);
+
+    // An image arrives as records; the pane's decoder pool decodes it.
+    d.feed(&transmit(5, 6, 4, &rgba(6, 4, 9), 'T', true));
+    pump(&d, &mut m);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while pane.lock().images().any(|i| i.state == ImageState::Pending) {
+        assert!(
+            Instant::now() < deadline,
+            "the mirror's image was never decoded"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_same(&mut d, &m);
+
+    // A fresh snapshot replaces the state and redraws.
+    pane.take_dirty();
+    d.feed(b"after\r\n");
+    let (s, blobs) = d.snapshot(None);
+    m.apply_snapshot(s).unwrap();
+    assert!(pane.take_dirty(), "a snapshot redraws");
+    // The image's pixels come as a blob, and redraw again.
+    assert_eq!(deliver_blobs(&mut m, &blobs, &BlobCache::new(1 << 20)), 1);
+    assert!(pane.take_dirty(), "image data redraws");
+    assert_same(&mut d, &m);
+
+    // Input goes to the remote source; a device query in the output is
+    // answered by the daemon, never by the mirror.
+    pane.write(b"ls\r".to_vec());
+    d.feed(b"\x1b[c\x1b[6n");
+    pump(&d, &mut m);
+    assert_eq!(*remote.0.lock().unwrap(), vec![b"ls\r".to_vec()]);
+    assert_eq!(m.stats().diverged, 0);
 }

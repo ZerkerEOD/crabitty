@@ -254,7 +254,7 @@ fn run_inner(cmd: &SessionCommand, c: &dyn Connector, con: &mut Console<'_>) -> 
             } else {
                 types.clone()
             };
-            expect_done(p.control(ControlMsg::EventsSubscribe { filter })?)?;
+            p.subscribe_events(filter)?;
             while let Some(e) = p.next_event()? {
                 // One event per line; text a program controls is already
                 // sanitised by the daemon (12.1), and again here.
@@ -606,7 +606,6 @@ pub(crate) fn human_event(json: &str) -> String {
 /// applies [`hermitty_core::launch::nesting_check`]. `Err` carries the
 /// exit status after the message was printed; a warning is printed and
 /// `Ok` returned.
-#[allow(dead_code)] // Called by the in-terminal client (WP-TUIC) at integration.
 pub(crate) fn attach_nesting(
     cmd: &SessionCommand,
     port: &mut dyn Port,

@@ -188,7 +188,12 @@ enum PromptFor {
     RenameSession,
     MonitorSilence(PaneId),
     Palette,
-    Job { pane: PaneId, background: bool },
+    Job {
+        pane: PaneId,
+        background: bool,
+    },
+    /// The session picker: the daemon's sessions' names.
+    Session(Vec<String>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -618,6 +623,25 @@ impl App {
                     self.exit = Some(Exit::SessionEnded(code));
                 }
             }
+            Update::Sessions(names) => {
+                let current = self.info.name.clone();
+                let names: Vec<String> = names
+                    .into_iter()
+                    .map(|n| status::clip(&n, 64))
+                    .filter(|n| *n != current)
+                    .take(64)
+                    .collect();
+                if names.is_empty() {
+                    self.say("no other sessions", now);
+                } else {
+                    let list = names.join(", ");
+                    self.push_overlay(Overlay::Prompt {
+                        label: format!("session ({}):", status::clip(&list, 120)),
+                        edit: LineEdit::new("", false),
+                        purpose: PromptFor::Session(names),
+                    });
+                }
+            }
         }
     }
 
@@ -644,6 +668,21 @@ impl App {
 
     /// Applies decoded outer input.
     pub fn input(&mut self, ev: OuterInput, now: Instant) {
+        self.input_inner(ev, now);
+        self.copy_history();
+    }
+
+    /// Copy mode near the oldest rows its pane's mirror holds asks the
+    /// daemon for older history; a search asks for all of it (spec 6.6,
+    /// 9.6). The link sends at most one request per pane at a time.
+    fn copy_history(&mut self) {
+        if let Some(c) = &self.copy {
+            let top = if c.searching() { 0 } else { c.top_row() };
+            self.link.want_history(c.pane, top);
+        }
+    }
+
+    fn input_inner(&mut self, ev: OuterInput, now: Instant) {
         self.last_input = now;
         match ev {
             OuterInput::Key(k) => self.key(k, now),
@@ -943,6 +982,27 @@ impl App {
                 }),
                 Err(_) => self.say("a job number", now),
             },
+            PromptFor::Session(names) => {
+                // Spec 8.2: exact name, else the unique prefix.
+                let t = text.trim();
+                let exact = names.iter().find(|n| *n == t);
+                let mut prefixed = names.iter().filter(|n| n.starts_with(t));
+                let pick = exact.or_else(|| match (prefixed.next(), prefixed.next()) {
+                    (Some(n), None) => Some(n),
+                    _ => None,
+                });
+                match pick {
+                    Some(name) if !t.is_empty() => {
+                        self.detached = true;
+                        self.link.detach();
+                        self.exit = Some(Exit::Switch(name.clone()));
+                    }
+                    _ => self.say(
+                        format!("no single session matches {}", status::clip(t, 40)),
+                        now,
+                    ),
+                }
+            }
         }
     }
 
@@ -1148,10 +1208,10 @@ impl App {
                 self.enter_copy();
                 self.scroll_copy(to);
             }
-            Action::SessionPicker => self.say(
-                "session picker: not available yet; detach and attach another session",
-                now,
-            ),
+            Action::SessionPicker => {
+                self.link.list_sessions();
+                self.say("listing sessions…", now);
+            }
             Action::Palette => self.push_overlay(Overlay::Prompt {
                 label: "action:".into(),
                 edit: LineEdit::new("", false),
@@ -1598,33 +1658,38 @@ impl App {
                 cols: x1 - x0,
                 rows: y1 - y0,
             };
-            locked.push((*pane, rect, lock(p.terminal())));
+            let origin = (x0 - r.x, y0 - r.y);
+            locked.push((*pane, rect, origin, lock(p.terminal())));
         }
         let mut cursor = None;
         let mut views = Vec::new();
-        for (pane, rect, t) in &locked {
+        for (pane, rect, origin, t) in &locked {
             let copy = self.copy.as_ref().filter(|c| c.pane == *pane);
             let scroll = copy.map_or(0, |c| c.scroll(t));
             if Some(*pane) == focused && self.overlay.is_none() {
-                cursor = match copy {
-                    Some(c) => c.cursor(t).map(|(r, col)| CursorSpot {
+                // Grid coordinates minus the part clipped left and top
+                // (`origin`), within the shown rectangle.
+                let spot = |col: u16, row: u16, visible: bool| {
+                    let col = col.checked_sub(origin.0)?;
+                    let row = row.checked_sub(origin.1)?;
+                    (col < rect.cols && row < rect.rows).then_some(CursorSpot {
                         col: rect.x + col,
-                        row: rect.y + r,
-                        visible: true,
-                    }),
+                        row: rect.y + row,
+                        visible,
+                    })
+                };
+                cursor = match copy {
+                    Some(c) => c.cursor(t).and_then(|(r, col)| spot(col, r, true)),
                     None => {
                         let c = t.cursor();
-                        (c.col < rect.cols && c.row < rect.rows).then_some(CursorSpot {
-                            col: rect.x + c.col,
-                            row: rect.y + c.row,
-                            visible: c.visible,
-                        })
+                        spot(c.col, c.row, c.visible)
                     }
                 };
             }
             views.push(PaneView {
                 pane: *pane,
                 rect: *rect,
+                origin: *origin,
                 terminal: t,
                 scroll,
                 focused: Some(*pane) == focused,

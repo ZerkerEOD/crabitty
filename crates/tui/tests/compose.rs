@@ -57,6 +57,7 @@ fn two_panes<'a>(l: &'a Terminal, r: &'a Terminal) -> TuiScene<'a> {
             PaneView {
                 pane: PaneId(1),
                 rect: rect(0, 0, 20, 7),
+                origin: (0, 0),
                 terminal: l,
                 scroll: 0,
                 focused: true,
@@ -66,6 +67,7 @@ fn two_panes<'a>(l: &'a Terminal, r: &'a Terminal) -> TuiScene<'a> {
             PaneView {
                 pane: PaneId(2),
                 rect: rect(21, 0, 11, 7),
+                origin: (0, 0),
                 terminal: r,
                 scroll: 0,
                 focused: false,
@@ -173,6 +175,7 @@ fn osc4_override_is_sent_as_rgb() {
         panes: vec![PaneView {
             pane: PaneId(3),
             rect: rect(0, 0, 10, 2),
+            origin: (0, 0),
             terminal: &p,
             scroll: 0,
             focused: true,
@@ -209,6 +212,7 @@ fn grid_scene<'a>(
             .map(|(i, (t, &(x, y, c, r)))| PaneView {
                 pane: PaneId(i as u64 + 1),
                 rect: rect(x, y, c, r),
+                origin: (0, 0),
                 terminal: t,
                 scroll: 0,
                 focused: i == focus,
@@ -355,6 +359,7 @@ fn selection_and_reverse_video() {
         panes: vec![PaneView {
             pane: PaneId(5),
             rect: rect(0, 0, 10, 3),
+            origin: (0, 0),
             terminal: &p,
             scroll: 0,
             focused: true,
@@ -388,6 +393,62 @@ fn selection_and_reverse_video() {
     assert!(f.cell(9, 2).unwrap().style.attrs & encode::attr::INVERSE != 0);
 }
 
+/// A pane the viewport clips on its left and top (a client smaller than
+/// the session, spec 5.3): `origin` names the first grid column and row
+/// shown, so the visible part is drawn, not the pane's top-left corner.
+/// A wide character whose head is clipped off shows as a blank, and the
+/// selection stays in grid coordinates.
+#[test]
+fn pane_clipped_on_the_left_and_top_draws_its_visible_part() {
+    let p = pane(
+        8,
+        4,
+        "abcdefgh\r\nijklmnop\r\nq\u{6f22}rstuv\r\nwxyz0123".as_bytes(),
+    );
+    let scene = TuiScene {
+        size: (6, 3),
+        session_area: rect(0, 0, 6, 3),
+        panes: vec![PaneView {
+            pane: PaneId(9),
+            rect: rect(0, 0, 6, 3),
+            origin: (2, 1),
+            terminal: &p,
+            scroll: 0,
+            focused: true,
+            // Grid row 1, columns 4 to 5: "mn".
+            selection: Some((1, 4, 1, 5)),
+            placeholders: true,
+        }],
+        status: StatusLine::default(),
+        tray: None,
+        letterbox: vec![],
+        cursor: None,
+    };
+    let caps = caps(ColorDepth::Ansi16, false);
+    let mut comp = Compositor::default();
+    let mut o = outer(6, 3);
+    through_outer(&mut comp, &scene, &caps, &mut o);
+    let f = comp.last_frame().unwrap();
+    assert_eq!(f.row_text(0), "klmnop");
+    // Row 2 is "q", the wide character in columns 1 and 2, "rstuv": its
+    // tail at column 2 is cut off and drawn blank.
+    assert_eq!(f.row_text(1).trim_start(), "rstuv");
+    assert_eq!(f.cell(1, 1).unwrap().ch, 'r');
+    assert!(f.cell(0, 1).unwrap().text().trim().is_empty());
+    assert_eq!(f.row_text(2), "yz0123");
+    let inv = |c, r| f.cell(c, r).unwrap().style.attrs & encode::attr::INVERSE != 0;
+    assert!(!inv(1, 0) && inv(2, 0) && inv(3, 0) && !inv(4, 0));
+    assert!(!inv(2, 1));
+    // The same pane unclipped shows its top-left corner.
+    let mut whole = scene;
+    whole.panes[0].origin = (0, 0);
+    whole.panes[0].selection = None;
+    let mut comp = Compositor::default();
+    let mut o = outer(6, 3);
+    through_outer(&mut comp, &whole, &caps, &mut o);
+    assert_eq!(comp.last_frame().unwrap().row_text(0), "abcdef");
+}
+
 #[test]
 fn scrolled_view_shows_history() {
     let mut bytes = Vec::new();
@@ -401,6 +462,7 @@ fn scrolled_view_shows_history() {
         panes: vec![PaneView {
             pane: PaneId(6),
             rect: rect(0, 0, 8, 3),
+            origin: (0, 0),
             terminal: &p,
             scroll: 0,
             focused: true,
@@ -456,6 +518,7 @@ fn resize_repaints_fully_and_zoom_shows_one_pane() {
     zoom.panes = vec![PaneView {
         pane: PaneId(7),
         rect: rect(0, 0, 32, 7),
+        origin: (0, 0),
         terminal: &lz,
         scroll: 0,
         focused: true,
@@ -537,6 +600,7 @@ fn full_frame_size_budget() {
         panes: vec![PaneView {
             pane: PaneId(8),
             rect: rect(0, 0, 200, 60),
+            origin: (0, 0),
             terminal: &p,
             scroll: 0,
             focused: true,

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use hermitty_core::launch::exit_code;
 use hermitty_session_client::{ClientError, Connection, HelloOptions};
 use hermitty_session_proto::features;
-use hermitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, SessionInfo};
+use hermitty_session_proto::msg::{ClientKind, ControlMsg, ErrorCode, RefuseReason, SessionInfo};
 use hermitty_session_transport::{Autostart, Endpoint, SshTarget, TransportError};
 
 /// One connection to a daemon after the hello exchange.
@@ -20,6 +20,18 @@ pub(crate) trait Port {
     fn list(&mut self, dormant: bool) -> Result<Vec<SessionInfo>, ClientError>;
     /// A control-only request and its reply.
     fn control(&mut self, c: ControlMsg) -> Result<ControlMsg, ClientError>;
+    /// `EventsSubscribe{filter}` (feature `EVENTS`, spec 12.3). The
+    /// default sends it as a request answered with `Done` (the scripted
+    /// ports of the tests); the live port sends it without a reply, as the
+    /// protocol defines it.
+    fn subscribe_events(&mut self, filter: Vec<String>) -> Result<(), ClientError> {
+        match self.control(ControlMsg::EventsSubscribe { filter })? {
+            ControlMsg::Done => Ok(()),
+            _ => Err(ClientError::Protocol(
+                hermitty_session_proto::ProtoError::Malformed("reply"),
+            )),
+        }
+    }
     /// The next `EventNotice`'s JSON after an `EventsSubscribe`; `None`
     /// when the daemon closed the connection.
     fn next_event(&mut self) -> Result<Option<String>, ClientError>;
@@ -54,10 +66,13 @@ pub(crate) fn exit_for(e: &ClientError) -> u8 {
             | TransportError::Peer(_)
             | TransportError::Unsupported(_) => exit_code::FAILURE,
         },
-        // The hello was refused; `session-client` carries the reason as
-        // text, and version skew is what a working daemon refuses a hello
-        // for (spec 4.4).
-        ClientError::Refused(_) => exit_code::VERSION,
+        // Spec 8.4: 5 is a version mismatch (protocol or saved state);
+        // limits, shutdown and transport refusals are failures.
+        ClientError::Refused {
+            reason: RefuseReason::Version | RefuseReason::SavedState,
+            ..
+        } => exit_code::VERSION,
+        ClientError::Refused { .. } => exit_code::FAILURE,
         ClientError::Daemon {
             code: ErrorCode::NotFound,
             ..
@@ -79,7 +94,9 @@ pub(crate) fn message_for(e: &ClientError) -> String {
         }
         ClientError::Transport(TransportError::Ssh(f)) => format!("ssh failed: {}", ssh_text(f)),
         ClientError::Daemon { message, .. } => sanitize(message, MESSAGE_MAX),
-        ClientError::Refused(m) => format!("the daemon refused: {}", sanitize(m, MESSAGE_MAX)),
+        ClientError::Refused { message, .. } => {
+            format!("the daemon refused: {}", sanitize(message, MESSAGE_MAX))
+        }
         other => sanitize(&other.to_string(), MESSAGE_MAX),
     }
 }
@@ -223,13 +240,20 @@ impl Port for LivePort {
         self.0.control(c)
     }
 
+    fn subscribe_events(&mut self, filter: Vec<String>) -> Result<(), ClientError> {
+        self.0.subscribe_events(filter)
+    }
+
     fn next_event(&mut self) -> Result<Option<String>, ClientError> {
-        // TEMPORARY SHIM (WP-CLI): the 26.2 `Connection` interface has no
-        // way to receive notices after a control request. `events tail`
-        // needs one (for example `Connection::next_notice`, requested from
-        // WP-CLIENT in the WP-CLI report).
-        Err(ClientError::Unsupported(
-            "receiving events (needs a session-client notice API)",
-        ))
+        // Waits as long as it takes (keepalives answer the daemon's pings
+        // inside `Connection`); `None` only when the daemon closed.
+        loop {
+            match self.0.next_event(std::time::Duration::from_secs(3600)) {
+                Ok(Some(json)) => return Ok(Some(json)),
+                Ok(None) => {}
+                Err(ClientError::Transport(_)) => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
     }
 }

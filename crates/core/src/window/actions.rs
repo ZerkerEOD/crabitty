@@ -10,7 +10,7 @@ use hermitty_config::{ActionRef, Config};
 use hermitty_pty::{ExitStatus, WinSize};
 use hermitty_session_proto::intent::{self as pi, Intent};
 
-use super::model::{ended, no_launch, spawned, wp, wt};
+use super::model::{ended, no_launch, spawned, wdir, wp, wt};
 use super::park::RestoreTarget;
 use super::{BannerKind, CloseTarget, PaneState, Pending, TerminalWindow};
 use crate::action::{ActionArg, ActionError, TabIndex};
@@ -169,15 +169,8 @@ impl TerminalWindow {
                 }
             }
             ("resize_pane", ActionArg::Direction(dir)) => {
-                // Decided in pixels on a copy of the tree (`model`).
-                let bounds = self.content_bounds();
-                let params = self.layout_params();
-                let tab = self.active_tab();
-                let mut tree = self.model.active_tab().tree().clone();
-                let _ = tree.resize(dir, 1, bounds, &params);
-                if &tree != self.model.active_tab().tree() {
-                    self.model.set_tree(tab, &tree);
-                }
+                // One cell of the window's font, in pixels (`model`).
+                let _ = self.apply_intent_in(&Intent::ResizePane { dir: wdir(dir) }, now);
                 host.request_redraw();
             }
             ("toggle_zoom", _) => {

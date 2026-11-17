@@ -523,8 +523,6 @@ impl TerminalWindow {
         x: f64,
         y: f64,
     ) {
-        let bounds = self.content_bounds();
-        let params = self.layout_params();
         let Some(t) = self.model.tab(tab) else {
             return;
         };
@@ -534,11 +532,15 @@ impl TerminalWindow {
             Some(Axis::Vertical) => y,
             None => return,
         };
-        // Decided in pixels on a copy of the tree (`model`).
-        let mut tree = t.tree().clone();
-        let _ = tree.drag_divider(path, pos.max(0.0) as u32, bounds, &params);
-        if &tree != t.tree() {
-            self.model.set_tree(tab, &tree);
+        // In the window's pixels (`model`).
+        let before = t.tree().clone();
+        let drag = hermitty_session_proto::intent::Intent::DragDivider {
+            tab: super::model::wt(tab),
+            path: path.0.clone(),
+            pos: pos.clamp(0.0, f64::from(u16::MAX)) as u16,
+        };
+        let _ = self.apply_intent_in(&drag, Instant::now());
+        if self.model.tab(tab).is_some_and(|t| t.tree() != &before) {
             host.request_redraw();
         }
         self.set_pointer(host, Self::divider_pointer(axis));

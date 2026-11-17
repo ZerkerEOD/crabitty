@@ -64,6 +64,7 @@ fn full_frame_under_2ms() {
                 panes: vec![PaneView {
                     pane: PaneId(1),
                     rect: rect(0, 0, 200, 60),
+                    origin: (0, 0),
                     terminal: &frames[i % 2],
                     scroll: 0,
                     focused: true,

@@ -102,6 +102,18 @@ impl CopyMode {
         }
     }
 
+    /// The row id shown at the top of the view.
+    #[must_use]
+    pub fn top_row(&self) -> u64 {
+        self.top
+    }
+
+    /// A search is being typed or was run: the whole history is wanted.
+    #[must_use]
+    pub fn searching(&self) -> bool {
+        self.search.is_some() || self.last.is_some()
+    }
+
     /// Rows scrolled back from the live screen.
     #[must_use]
     pub fn scroll(&self, t: &Terminal) -> usize {

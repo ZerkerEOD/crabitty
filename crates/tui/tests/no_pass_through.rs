@@ -101,6 +101,7 @@ fn scene<'a>(a: &'a Terminal, b: &'a Terminal, title: &str, scroll: usize) -> Tu
             PaneView {
                 pane: PaneId(1),
                 rect: rect(0, 0, 30, 11),
+                origin: (0, 0),
                 terminal: a,
                 scroll,
                 focused: true,
@@ -115,6 +116,7 @@ fn scene<'a>(a: &'a Terminal, b: &'a Terminal, title: &str, scroll: usize) -> Tu
                     cols: 17,
                     rows: 11,
                 },
+                origin: (0, 0),
                 terminal: b,
                 scroll: 0,
                 focused: false,

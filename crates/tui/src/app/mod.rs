@@ -1,21 +1,21 @@
 //! The in-terminal client application (spec 9.3 to 9.6; WP-TUIC): prefix
 //! keys and their dispatch, the status line's content, the tray band,
 //! copy mode and search, mouse handling, detach, askpass prompts before
-//! and during the alternate screen, the nested-session check, and restoring
-//! the outer terminal on every exit path.
+//! and during the alternate screen, and restoring the outer terminal on
+//! every exit path. (The nesting check of spec 8.3 is the control
+//! commands' `ctl::run::attach_nesting` in the session executable.)
 //!
 //! - [`link`]: the client's view of a session link ([`ClientLink`]); the
 //!   session executable adapts an attached session to it.
 //! - [`state`]: the state machine ([`App`]): updates in, frames out.
 //! - [`run`]: the event loop on the process's terminal.
 //! - [`term`]: raw mode, size and the restore guarantees.
-//! - [`actions`], [`status`], [`tray`], [`copy`], [`prompt`], [`nested`]:
-//!   the parts.
+//! - [`actions`], [`status`], [`tray`], [`copy`], [`prompt`]: the parts.
 
 pub mod actions;
 pub mod copy;
 pub mod link;
-pub mod nested;
+
 pub mod prompt;
 pub mod run;
 pub mod state;
@@ -49,6 +49,10 @@ pub enum Exit {
     Closed(String),
     /// A failure, with a message for standard error.
     Failed(String),
+    /// The user picked another session in the session picker (spec 9.4
+    /// `prefix s`): this attachment was detached; the caller attaches to
+    /// the named session.
+    Switch(String),
 }
 
 impl Exit {
@@ -57,7 +61,7 @@ impl Exit {
     #[must_use]
     pub fn code(&self) -> u8 {
         match self {
-            Self::Detached => 0,
+            Self::Detached | Self::Switch(_) => 0,
             Self::SessionEnded(c) => c.map_or(0, |c| (c & 0xff) as u8),
             Self::Closed(_) | Self::Failed(_) => 1,
         }
@@ -67,7 +71,7 @@ impl Exit {
     #[must_use]
     pub fn message(&self) -> Option<String> {
         match self {
-            Self::Detached | Self::SessionEnded(_) => None,
+            Self::Detached | Self::SessionEnded(_) | Self::Switch(_) => None,
             Self::Closed(m) => Some(format!("the session link closed: {m}")),
             Self::Failed(m) => Some(m.clone()),
         }

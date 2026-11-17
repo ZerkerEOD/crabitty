@@ -533,17 +533,14 @@ impl Mirror {
     }
 
     /// The engine changed outside `Data` records (a resize, a snapshot, a
-    /// history page, image data).
-    ///
-    /// TEMPORARY SHIM (WP-MIRROR): with a pane, the pane must be marked
-    /// dirty, the UI thread woken and newly runnable image decodes handed
-    /// to the decoder; `PaneInput` has no public call for that yet (the
-    /// change is requested from the integration owner:
-    /// `PaneInput::engine_changed`). Until then the next `Data` record does
-    /// it.
+    /// history page, image data): with a pane, the pane is marked dirty,
+    /// its UI thread woken and newly runnable image decodes handed to the
+    /// decoder (`PaneInput::engine_changed`); without one, the engine's
+    /// events are queued.
     fn changed(&mut self) {
-        if let Feed::Bare(_) = self.feed {
-            self.drain_events();
+        match &mut self.feed {
+            Feed::Pane(i) => i.engine_changed(),
+            Feed::Bare(_) => self.drain_events(),
         }
     }
 
@@ -606,6 +603,12 @@ impl Mirror {
     #[must_use]
     pub fn digest(&self) -> u64 {
         self.lock().digest()
+    }
+
+    /// The connection the mirror was fed by was lost: its history request
+    /// in flight will not be answered.
+    pub fn connection_lost(&mut self) {
+        self.pager.cancel();
     }
 
     /// Whether the mirror holds every scrollback row the daemon holds.

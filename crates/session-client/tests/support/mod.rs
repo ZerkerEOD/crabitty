@@ -471,7 +471,7 @@ pub fn timing() -> Timing {
         lost_after: Duration::from_secs(30),
         backoff_first: Duration::from_millis(50),
         backoff_max: Duration::from_millis(400),
-        ack_delay: Duration::from_millis(20),
+
         prompt_expiry: Duration::from_secs(30),
     }
 }
@@ -497,6 +497,7 @@ pub fn attach_request(role: Role) -> AttachRequest {
     AttachRequest {
         kind: AttachKind::Existing(SessionTarget::MostRecent),
         params: params(role),
+        detach_others: false,
     }
 }
 

@@ -1,27 +1,35 @@
 //! `client`: the in-terminal client (spec 9; owner: WP-TUIC).
 //!
-//! `<session binary> client [attach|new] [OPTIONS] [-- ARGV…]`, run by the
-//! launcher's `attach` and `new` (spec 8.1). The process the user started
-//! is the **guardian** (`hermitty_tui::app::term::guard`): it re-runs this
-//! command as its child on the same terminal and restores the terminal if
-//! the child dies by a signal. The child connects (local socket or SSH
-//! stdio), attaches, and runs the client (`hermitty_tui::app::run`).
+//! `<session binary> client attach|new [OPTIONS] [-- ARGV…]`, run by the
+//! launcher's `attach` and `new` (spec 8.1). The words are parsed with the
+//! launcher's own parser (`hermitty_core::launch::parse_session_command`),
+//! so both agree; `new -d` and `--window` never reach the client. The
+//! process the user started is the **guardian**
+//! (`hermitty_tui::app::term::guard`): it re-runs this command as its
+//! child on the same terminal and restores the terminal if the child dies
+//! by a signal. The child connects (local socket or SSH stdio), checks
+//! nesting (spec 8.3, `ctl::run::attach_nesting`), attaches, and runs the
+//! client (`hermitty_tui::app::run`). Exit statuses are spec 8.4's
+//! (`hermitty_core::launch::exit_code`).
 //!
 //! This module also adapts an attached session (`core::session::
 //! SessionLink`) to the client's own link seam (`hermitty_tui::app::
 //! ClientLink`): intents from the client's commands, the client's updates
-//! from the link's.
+//! from the link's. The seam stays: the terminal client's crate does not
+//! link the protocol crates.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use hermitty_core::Waker;
+use hermitty_core::launch::{AttachSession, SessionCommand, exit_code, parse_session_command};
 use hermitty_core::layout::PaneId;
 use hermitty_core::session::{
     ClientAnswer, IntentId, Presence, SessionInfoView, SessionLink, SessionUpdate,
 };
+use hermitty_session_client::ClientError;
 use hermitty_session_proto::ids;
 use hermitty_session_proto::intent::{
     Axis as WAxis, Dir, Intent, IntentOutcome, Launch, ParkReason, RestoreHow as WRestoreHow,
@@ -29,112 +37,41 @@ use hermitty_session_proto::intent::{
 };
 use hermitty_session_proto::layout::JobStateDoc;
 use hermitty_session_proto::msg::{
-    Area, AttachParams, ClientKind, ClipboardKind, ConfirmChoice, Role, SessionInfo, SessionTarget,
-    Subscription, ViewMode,
+    Area, AttachParams, ClientKind, ClipboardKind, ConfirmChoice, ControlMsg, Role, SessionInfo,
+    SessionTarget, Subscription, ViewMode,
 };
 use hermitty_tui::app::link::{
     Answer, AppPane, Choice, ClientLink, Cmd, Outcome, RestoreHow, Update, ViewCard, ViewFacts,
     ViewJob, ViewLayout, ViewTab,
 };
-use hermitty_tui::app::{Exit, RunOptions, nested, term};
+use hermitty_tui::app::{Exit, RunOptions, term};
 
-/// Usage error (spec 8.4).
-const EXIT_USAGE: u8 = 2;
+use crate::ctl::port::{Port, exit_for, message_for};
 
-/// The client's command line.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Args {
-    /// `new`: create the session.
-    new: bool,
-    /// `-t NAME`: the session to attach.
-    target: Option<String>,
-    /// `-s NAME`: the new session's name.
-    name: Option<String>,
-    /// `-H HOST`: an SSH alias.
-    host: Option<String>,
-    /// `-r`: read-only.
-    read_only: bool,
-    /// `--independent`.
-    independent: bool,
-    /// `--nested`.
-    nested: bool,
-    /// `attach -d`: detach the session's other clients (not carried by
-    /// the attach request yet; a warning).
-    detach_others: bool,
-    /// `-c DIR`.
-    cwd: Option<String>,
-    /// `--profile P`.
-    profile: Option<String>,
-    /// `-- ARGV…`.
-    argv: Option<Vec<String>>,
-}
-
-fn parse(args: &[OsString]) -> Result<Args, String> {
-    let mut a = Args::default();
-    let mut it = args.iter().map(|s| {
-        s.to_str()
-            .map(str::to_owned)
-            .ok_or_else(|| format!("argument is not valid Unicode: {}", s.to_string_lossy()))
-    });
-    let mut first = true;
-    while let Some(arg) = it.next() {
-        let arg = arg?;
-        let mut value = |name: &str| -> Result<String, String> {
-            it.next()
-                .ok_or_else(|| format!("{name} needs a value"))?
-                .and_then(|v| {
-                    if v.is_empty() {
-                        Err(format!("{name} needs a value"))
-                    } else {
-                        Ok(v)
-                    }
-                })
-        };
-        match arg.as_str() {
-            "attach" | "a" | "at" | "attach-session" if first => {}
-            "new" | "new-session" if first => a.new = true,
-            "-t" => a.target = Some(value("-t")?),
-            "-s" => a.name = Some(value("-s")?),
-            "-H" => a.host = Some(value("-H")?),
-            "-c" => a.cwd = Some(value("-c")?),
-            "--profile" => a.profile = Some(value("--profile")?),
-            "-r" => a.read_only = true,
-            "--independent" => a.independent = true,
-            "--nested" => a.nested = true,
-            "-d" if !a.new => a.detach_others = true,
-            "-d" => return Err("`new -d` creates a detached session: a control command".into()),
-            "--" => {
-                let rest: Result<Vec<String>, String> = it.by_ref().collect();
-                let rest = rest?;
-                if rest.is_empty() {
-                    return Err("-- needs a program".into());
-                }
-                a.argv = Some(rest);
-                break;
-            }
-            other => return Err(format!("unknown argument {other:?}")),
-        }
-        first = false;
+/// The client's command: `attach` (not `--window`) or `new` (not `-d`,
+/// not `--window`).
+fn command(args: &[OsString]) -> Result<SessionCommand, String> {
+    let cmd = match parse_session_command(args) {
+        Some(Ok(c)) => c,
+        Some(Err(e)) => return Err(e.0),
+        None => return Err("not an attach or new command".into()),
+    };
+    match &cmd {
+        SessionCommand::Attach(a) if !a.window => Ok(cmd),
+        SessionCommand::New(n) if !n.detached && !n.window => Ok(cmd),
+        _ => Err(format!(
+            "`{}` is not a command of the terminal client",
+            cmd.name()
+        )),
     }
-    if !a.new && (a.name.is_some() || a.cwd.is_some() || a.profile.is_some() || a.argv.is_some()) {
-        return Err("-s, -c, --profile and a program are for `new`".into());
-    }
-    if a.new && a.target.is_some() {
-        return Err("-t is for `attach`; name a new session with -s".into());
-    }
-    if let Some(h) = &a.host {
-        hermitty_session_transport::validate_alias(h)
-            .map_err(|e| format!("invalid host alias {h:?}: {e:?}"))?;
-    }
-    Ok(a)
 }
 
 pub(crate) fn main(args: &[OsString]) -> ExitCode {
-    let a = match parse(args) {
-        Ok(a) => a,
+    let mut cmd = match command(args) {
+        Ok(c) => c,
         Err(e) => {
             eprintln!("{}: {e}", hermitty_brand::SESSION_BINARY_NAME);
-            return ExitCode::from(EXIT_USAGE);
+            return ExitCode::from(exit_code::USAGE);
         }
     };
     if std::env::var_os(term::guarded_variable()).is_none() {
@@ -149,47 +86,78 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
             hermitty_config::Config::default()
         }
     };
-    // Spec 8.3: inside a session pane, attaching to another session warns
-    // and to the same session is refused (checked once the target is
-    // known, in `connect`).
-    let inside = std::env::var_os(hermitty_core::env::session_variable());
-    let mut warning = match nested::verdict(
-        &nested::classify(inside.as_deref(), None, None),
-        a.nested || a.new,
-    ) {
-        Ok(w) => w,
-        Err(e) => {
-            eprintln!("{}: {e}", hermitty_brand::SESSION_BINARY_NAME);
-            return ExitCode::FAILURE;
+    loop {
+        // The exit status of a failed connect (spec 8.4), set by `connect`.
+        let failed: Arc<Mutex<Option<u8>>> = Arc::new(Mutex::new(None));
+        let connect: hermitty_tui::app::run::Connect = {
+            let cmd = cmd.clone();
+            let cfg = config.clone();
+            let failed = failed.clone();
+            Box::new(move |broker, waker| {
+                attach(&cmd, &cfg, &broker, waker).map_err(|(code, m)| {
+                    *failed
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(code);
+                    m
+                })
+            })
+        };
+        let exit = hermitty_tui::app::run(
+            RunOptions {
+                config: config.clone(),
+                warning: None,
+                guarded: true,
+            },
+            connect,
+        );
+        if let Exit::Switch(name) = &exit {
+            // The session picker (spec 9.4): attach the picked session of
+            // the same daemon, with the same role and view.
+            cmd = switch_to(&cmd, name);
+            continue;
         }
-    };
-    if a.detach_others {
-        warning = Some("attach -d: detaching the other clients is not supported yet".into());
+        let failed = *failed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        return report(&exit, failed);
     }
-    let cfg = config.clone();
-    let connect: hermitty_tui::app::run::Connect = Box::new(move |broker, waker| {
-        // The askpass endpoint (spec 7.2) needs the plugin host's
-        // `service_askpass::AskpassServer`, which this crate does not link
-        // yet: until it does, SSH runs in batch mode (no prompts).
-        let _ = broker;
-        attach(&a, &cfg, waker)
-    });
-    let exit = hermitty_tui::app::run(
-        RunOptions {
-            config,
-            warning,
-            guarded: true,
-        },
-        connect,
-    );
-    report(&exit)
 }
 
-fn report(exit: &Exit) -> ExitCode {
+/// The command that attaches `name` after the picker chose it.
+fn switch_to(cmd: &SessionCommand, name: &str) -> SessionCommand {
+    let (host, read_only, independent, nested) = match cmd {
+        SessionCommand::Attach(a) => (a.host.clone(), a.read_only, a.independent, a.nested),
+        SessionCommand::New(n) => (n.host.clone(), n.read_only, false, n.nested),
+        _ => (None, false, false, false),
+    };
+    SessionCommand::Attach(AttachSession {
+        target: Some(name.to_owned()),
+        host,
+        read_only,
+        detach_others: false,
+        independent,
+        window: false,
+        nested,
+    })
+}
+
+/// The process exit status for how the client stopped (spec 8.4): 0 on
+/// detach, the last pane's code when the session ended, the connect
+/// failure's status, else 1.
+fn exit_status(exit: &Exit, failed: Option<u8>) -> u8 {
+    match exit {
+        Exit::Detached | Exit::Switch(_) => exit_code::SUCCESS,
+        Exit::SessionEnded(_) => exit.code(),
+        Exit::Failed(_) => failed.unwrap_or(exit_code::FAILURE),
+        Exit::Closed(_) => exit_code::FAILURE,
+    }
+}
+
+fn report(exit: &Exit, failed: Option<u8>) -> ExitCode {
     if let Some(m) = exit.message() {
         eprintln!("{}: {m}", hermitty_brand::SESSION_BINARY_NAME);
     }
-    ExitCode::from(exit.code())
+    ExitCode::from(exit_status(exit, failed))
 }
 
 /// The guardian: re-runs this command as its child and restores the
@@ -224,78 +192,112 @@ fn guardian(args: &[OsString]) -> ExitCode {
     }
 }
 
-/// A resume token (spec 3.4): names this client's slot across reconnects;
-/// not a secret (same-user transports), so std's per-process random keys
-/// are enough.
-fn resume_token() -> ids::ResumeToken {
-    use std::hash::{BuildHasher, Hasher};
-    let mut t = [0u8; 16];
-    for (i, chunk) in t.chunks_mut(8).enumerate() {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u32(std::process::id());
-        h.write_usize(i);
-        if let Ok(d) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-            h.write_u128(d.as_nanos());
-        }
-        chunk.copy_from_slice(&h.finish().to_le_bytes());
+/// A connection before its attach, as the control commands' [`Port`] (for
+/// `ctl::run::attach_nesting`).
+struct ConnPort<'a>(&'a mut hermitty_session_client::Connection);
+
+impl Port for ConnPort<'_> {
+    fn list(&mut self, dormant: bool) -> Result<Vec<SessionInfo>, ClientError> {
+        self.0.list(dormant)
     }
-    t
+
+    fn control(&mut self, c: ControlMsg) -> Result<ControlMsg, ClientError> {
+        self.0.control(c)
+    }
+
+    fn next_event(&mut self) -> Result<Option<String>, ClientError> {
+        Err(ClientError::Unsupported(
+            "events on an attaching connection",
+        ))
+    }
 }
 
-/// The session `-t` names in a listing (spec 8.2: exact name, else the
-/// unique prefix; none: the most recently attached).
-fn resolve(list: &[SessionInfo], target: Option<&str>) -> Option<u64> {
-    match target {
-        None => list
-            .iter()
-            .filter(|s| !s.dormant)
-            .max_by_key(|s| s.last_attached_ms)
-            .map(|s| s.id.0),
-        Some(t) => {
-            if let Some(s) = list.iter().find(|s| s.name == t) {
-                return Some(s.id.0);
-            }
-            let mut m = list.iter().filter(|s| s.name.starts_with(t));
-            match (m.next(), m.next()) {
-                (Some(s), None) => Some(s.id.0),
-                _ => None,
-            }
+/// `-c DIR` of `new`: a local daemon resolves a relative path in its own
+/// directory, so it is made ours; a remote host's path stays as written
+/// (as `ctl new -d` does).
+fn new_cwd(n: &hermitty_core::launch::NewSession) -> Result<Option<String>, String> {
+    let cwd = match &n.cwd {
+        Some(d) if n.host.is_none() && d.is_relative() => {
+            Some(std::env::current_dir().map_or_else(|_| d.clone(), |base| base.join(d)))
         }
-    }
+        other => other.clone(),
+    };
+    cwd.map(|d| {
+        d.into_os_string()
+            .into_string()
+            .map_err(|_| "-c: the directory is not UTF-8".to_owned())
+    })
+    .transpose()
+}
+
+/// Connects, checks nesting and the target, and attaches. `Err` carries
+/// the exit status of spec 8.4 and the message.
+/// ASKPASS SEAM (spec 7.2; I2b). The askpass environment for `ssh` and
+/// the helper it runs, with prompts shown through `broker` (before the
+/// alternate screen on the plain terminal, during it in the status line).
+///
+/// The per-run endpoint (`AskpassServer`) lives in the plugin host, which
+/// this executable does not link: the plugin host brings wasmtime, and
+/// `just plugin-guards` refuses wasmtime in the session executable. Until
+/// the endpoint moves to a crate this executable links (the integration
+/// report names the move), this returns `None` and SSH runs in batch mode:
+/// a host that needs a passphrase or a host-key answer cannot be attached
+/// from the terminal client.
+///
+/// Joined, it is: start `AskpassServer::start(<runtime dir>, "ssh", ui)`
+/// with a `ui` whose `ask` maps the request to
+/// `hermitty_tui::app::prompt::AskRequest{text, kind}` and calls
+/// `broker.ask(..)`; return an `AskpassEnv` whose `env()` is the server's
+/// two variables plus `SSH_ASKPASS=<helper>` and
+/// `SSH_ASKPASS_REQUIRE=force`; keep the server alive in the `Bridge` for
+/// reconnects.
+fn ssh_askpass(
+    broker: &hermitty_tui::app::prompt::PromptBroker,
+) -> Option<(Arc<dyn hermitty_session_transport::AskpassEnv>, PathBuf)> {
+    let _ = broker;
+    None
 }
 
 fn attach(
-    a: &Args,
+    cmd: &SessionCommand,
     cfg: &hermitty_config::Config,
+    broker: &hermitty_tui::app::prompt::PromptBroker,
     waker: Arc<dyn Waker>,
-) -> Result<Box<dyn ClientLink>, String> {
+) -> Result<Box<dyn ClientLink>, (u8, String)> {
     use hermitty_session_client::{AttachKind, AttachRequest, Connection, HelloOptions};
     use hermitty_session_transport as tr;
-    let host_cfg = a.host.as_ref().and_then(|h| cfg.session.host.get(h));
-    let (transport, endpoint) = match &a.host {
+    let fail = |e: &ClientError| (exit_for(e), message_for(e));
+    let host = cmd.host();
+    let host_cfg = host.and_then(|h| cfg.session.host.get(h));
+    let (transport, endpoint) = match host {
         None => {
-            let dirs = hermitty_config::dirs::AppDirs::from_env()
-                .ok_or("no home directory to find the session daemon in")?;
-            let e = tr::Endpoint::from_env_or(&dirs).map_err(|e| e.to_string())?;
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let dirs = hermitty_config::dirs::AppDirs::from_env().ok_or((
+                exit_code::FAILURE,
+                "no home directory to find the session daemon in".to_owned(),
+            ))?;
+            let e =
+                tr::Endpoint::from_env_or(&dirs).map_err(|e| fail(&ClientError::Transport(e)))?;
+            let exe = std::env::current_exe().map_err(|e| (exit_code::FAILURE, e.to_string()))?;
             let t = tr::connect_local(
                 &e,
                 tr::Autostart::Spawn {
                     session_binary: exe,
                 },
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| fail(&ClientError::Transport(e)))?;
             (t, Some(e.path))
         }
         Some(alias) => {
+            let askpass = ssh_askpass(broker);
             let target = tr::SshTarget {
-                alias: alias.clone(),
+                alias: alias.to_owned(),
                 remote_command: host_cfg.and_then(|h| h.remote_command.clone()),
-                askpass: None,
-                tool: PathBuf::new(),
+                askpass: askpass.as_ref().map(|(a, _)| a.clone()),
+                tool: askpass.as_ref().map(|(_, t)| t.clone()).unwrap_or_default(),
                 extra: Vec::new(),
             };
-            (tr::connect_ssh(&target).map_err(|e| e.to_string())?, None)
+            let t = tr::connect_ssh(&target).map_err(|e| fail(&ClientError::Transport(e)))?;
+            (t, None)
         }
     };
     let mut conn = Connection::open(
@@ -308,17 +310,41 @@ fn attach(
             resume: false,
         },
     )
-    .map_err(|e| e.to_string())?;
-    let inside = std::env::var_os(hermitty_core::env::session_variable());
-    if inside.is_some() && !a.nested && !a.new {
-        let list = conn.list(false).map_err(|e| e.to_string())?;
-        let id = resolve(&list, a.target.as_deref());
-        nested::verdict(
-            &nested::classify(inside.as_deref(), endpoint.as_deref(), id),
-            false,
-        )?;
-    }
-    let read_only = a.read_only || host_cfg.is_some_and(|h| h.read_only);
+    .map_err(|e| fail(&e))?;
+    // Spec 8.2 and 8.3: the target resolves (exit 3 when it does not), and
+    // inside a session pane attaching to the same session is refused and
+    // to another one warned about.
+    let mut said = Vec::new();
+    let checked = {
+        let mut out = std::io::sink();
+        let mut ask = |_: &str| false;
+        let mut stdin = std::io::empty();
+        let mut con = crate::ctl::run::Console {
+            out: &mut out,
+            err: &mut said,
+            interactive: false,
+            ask: &mut ask,
+            stdin: &mut stdin,
+            now_ms: 0,
+            inside: std::env::var_os(hermitty_core::env::session_variable())
+                .and_then(|v| hermitty_core::env::SessionEnv::parse(&v)),
+            cwd: None,
+        };
+        crate::ctl::run::attach_nesting(
+            cmd,
+            &mut ConnPort(&mut conn),
+            endpoint.as_deref(),
+            &mut con,
+        )
+    };
+    let said = String::from_utf8_lossy(&said).trim().to_owned();
+    let target = checked.map_err(|code| (code, said.clone()))?;
+    let (read_only, independent, detach_others) = match cmd {
+        SessionCommand::Attach(a) => (a.read_only, a.independent, a.detach_others),
+        SessionCommand::New(n) => (n.read_only, false, false),
+        _ => (false, false, false),
+    };
+    let read_only = read_only || host_cfg.is_some_and(|h| h.read_only);
     let (cols, rows) = term::size().unwrap_or((80, 24));
     let params = AttachParams {
         role: if read_only {
@@ -326,7 +352,7 @@ fn attach(
         } else {
             Role::ReadWrite
         },
-        view: if a.independent {
+        view: if independent {
             ViewMode::Independent
         } else {
             ViewMode::Follow
@@ -346,35 +372,73 @@ fn attach(
             focused: true,
             ..Default::default()
         },
-        resume_token: resume_token(),
+        // Replaced by a random token (spec 3.4).
+        resume_token: [0; 16],
         resume: None,
     };
-    let kind = if a.new {
-        AttachKind::New {
-            name: a.name.clone(),
+    let kind = match cmd {
+        SessionCommand::New(n) => AttachKind::New {
+            name: n.name.clone(),
             launch: Launch {
-                profile: a.profile.clone(),
-                cwd: a.cwd.clone(),
-                argv: a.argv.clone(),
+                profile: n.profile.clone(),
+                cwd: new_cwd(n).map_err(|m| (exit_code::USAGE, m))?,
+                // The launcher checked that every word is UTF-8.
+                argv: (!n.command.is_empty()).then(|| {
+                    n.command
+                        .iter()
+                        .map(|a| a.to_string_lossy().into_owned())
+                        .collect()
+                }),
             },
             size: None,
-        }
-    } else {
-        AttachKind::Existing(match &a.target {
-            Some(t) => SessionTarget::Name(t.clone()),
-            None => SessionTarget::MostRecent,
-        })
+        },
+        _ => AttachKind::Existing(target.map_or(SessionTarget::MostRecent, SessionTarget::Id)),
     };
     let session = conn
-        .attach(AttachRequest { kind, params }, waker)
-        .map_err(|e| e.to_string())?;
-    Ok(Box::new(Bridge(Box::new(session))))
+        .attach(
+            AttachRequest {
+                kind,
+                params,
+                detach_others,
+            },
+            waker,
+        )
+        .map_err(|e| fail(&e))?;
+    let bridge = Bridge::new(Box::new(session));
+    if !said.is_empty() {
+        // The nesting warning (spec 8.3), shown in the status line.
+        bridge.early(Update::Notify {
+            title: "warning".into(),
+            body: said,
+        });
+    }
+    Ok(Box::new(bridge))
 }
 
 // ---------------------------------------------------------------- adapter
 
 /// An attached session as the client's link.
-struct Bridge(Box<dyn SessionLink>);
+struct Bridge {
+    link: Box<dyn SessionLink>,
+    /// Updates of this process to show before the link's first ones.
+    early: Mutex<Vec<Update>>,
+}
+
+impl Bridge {
+    fn new(link: Box<dyn SessionLink>) -> Self {
+        Self {
+            link,
+            early: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn early(&self, u: Update) {
+        self.early
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(u);
+    }
+}
 
 fn wp(p: PaneId) -> ids::PaneId {
     ids::PaneId(p.0)
@@ -477,7 +541,7 @@ fn update(u: SessionUpdate) -> Option<Update> {
         SessionUpdate::Layout(v) => {
             let l = &v.layout;
             let layout = ViewLayout {
-                name: String::new(),
+                name: v.name.clone(),
                 tabs: l
                     .tabs()
                     .iter()
@@ -576,6 +640,13 @@ fn update(u: SessionUpdate) -> Option<Update> {
             always: p.always,
         },
         SessionUpdate::Connection(s) => Update::Connection(s),
+        SessionUpdate::Ended { code } => Update::Ended(code),
+        SessionUpdate::Sessions(list) => Update::Sessions(
+            list.into_iter()
+                .filter(|s| !s.dormant)
+                .map(|s| s.name)
+                .collect(),
+        ),
         SessionUpdate::Event(_)
         | SessionUpdate::ChannelOpened(_)
         | SessionUpdate::ChannelData { .. }
@@ -585,31 +656,42 @@ fn update(u: SessionUpdate) -> Option<Update> {
 
 impl ClientLink for Bridge {
     fn info(&self) -> SessionInfoView {
-        self.0.info()
+        self.link.info()
     }
 
     fn send(&self, c: Cmd) -> IntentId {
-        self.0.send_intent(intent(c))
+        self.link.send_intent(intent(c))
     }
 
     fn take_updates(&self) -> Vec<Update> {
-        self.0
-            .take_updates()
-            .into_iter()
-            .filter_map(update)
-            .collect()
+        let mut out = std::mem::take(
+            &mut *self
+                .early
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        out.extend(self.link.take_updates().into_iter().filter_map(update));
+        out
     }
 
     fn report_area(&self, cols: u16, rows: u16, cell_px: (u16, u16)) {
-        self.0.report_area(cols, rows, cell_px);
+        self.link.report_area(cols, rows, cell_px);
     }
 
     fn presence(&self, p: Presence) {
-        self.0.presence(p);
+        self.link.presence(p);
+    }
+
+    fn want_history(&self, pane: PaneId, view_top_row: u64) {
+        self.link.want_history(pane, view_top_row);
+    }
+
+    fn list_sessions(&self) {
+        self.link.list_sessions();
     }
 
     fn answer(&self, a: Answer) {
-        self.0.answer(match a {
+        self.link.answer(match a {
             Answer::Clipboard { id, data } => ClientAnswer::Clipboard { id, data },
             Answer::Confirm { id, choice } => ClientAnswer::Confirm {
                 id,
@@ -623,7 +705,7 @@ impl ClientLink for Bridge {
     }
 
     fn detach(&self) {
-        self.0.detach();
+        self.link.detach();
     }
 }
 
@@ -640,9 +722,8 @@ mod tests {
     }
 
     #[test]
-    fn arguments() {
-        assert_eq!(parse(&os(&[])).unwrap(), Args::default());
-        let a = parse(&os(&[
+    fn words_parse_as_the_launcher_parses_them() {
+        match command(&os(&[
             "attach",
             "-t",
             "work",
@@ -650,36 +731,69 @@ mod tests {
             "box",
             "-r",
             "--independent",
+            "-d",
         ]))
-        .unwrap();
-        assert_eq!(a.target.as_deref(), Some("work"));
-        assert_eq!(a.host.as_deref(), Some("box"));
-        assert!(a.read_only && a.independent && !a.new);
-        for alias in ["a", "at", "attach-session"] {
-            assert!(parse(&os(&[alias])).is_ok());
+        .unwrap()
+        {
+            SessionCommand::Attach(a) => {
+                assert_eq!(a.target.as_deref(), Some("work"));
+                assert_eq!(a.host.as_deref(), Some("box"));
+                assert!(a.read_only && a.independent && a.detach_others && !a.window);
+            }
+            other => panic!("{other:?}"),
         }
-        let n = parse(&os(&["new", "-s", "x", "-c", "/tmp", "--", "top", "-d"])).unwrap();
-        assert!(n.new);
-        assert_eq!(n.argv, Some(vec!["top".into(), "-d".into()]));
-        assert!(
-            parse(&os(&["new-session", "--profile", "p", "--nested"]))
-                .unwrap()
-                .nested
-        );
+        match command(&os(&["new", "-s", "x", "-c", "/tmp", "--", "top", "-d"])).unwrap() {
+            SessionCommand::New(n) => {
+                assert_eq!(n.name.as_deref(), Some("x"));
+                assert_eq!(n.command, os(&["top", "-d"]));
+                assert!(!n.detached);
+            }
+            other => panic!("{other:?}"),
+        }
         for bad in [
-            &["-t"][..],
-            &["-t", ""],
-            &["--bogus"],
-            &["attach", "-s", "x"],
-            &["new", "-t", "x"],
-            &["-H", "-oProxyCommand=x"],
-            &["-H", "a b"],
-            &["new", "--"],
+            &["attach", "-t"][..],
+            &["attach", "--bogus"],
+            &["attach", "--window"],
             &["new", "-d"],
-            &["-t", "x", "attach"],
+            &["new", "--window"],
+            &["attach", "-H", "-oProxyCommand=x"],
+            &["ls"],
+            &[],
         ] {
-            assert!(parse(&os(bad)).is_err(), "{bad:?}");
+            assert!(command(&os(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn exit_statuses_are_spec_8_4s() {
+        assert_eq!(exit_status(&Exit::Detached, None), exit_code::SUCCESS);
+        assert_eq!(exit_status(&Exit::SessionEnded(Some(7)), None), 7);
+        assert_eq!(exit_status(&Exit::SessionEnded(None), None), 0);
+        assert_eq!(
+            exit_status(&Exit::Failed("x".into()), Some(exit_code::NO_SESSION)),
+            exit_code::NO_SESSION
+        );
+        assert_eq!(
+            exit_status(&Exit::Failed("x".into()), None),
+            exit_code::FAILURE
+        );
+        assert_eq!(
+            exit_status(&Exit::Closed("kicked".into()), None),
+            exit_code::FAILURE
+        );
+    }
+
+    #[test]
+    fn the_picker_switches_with_the_same_host_and_role() {
+        let SessionCommand::Attach(a) = switch_to(
+            &command(&os(&["attach", "-H", "box", "-r", "-d", "--nested"])).unwrap(),
+            "other",
+        ) else {
+            panic!()
+        };
+        assert_eq!(a.target.as_deref(), Some("other"));
+        assert_eq!(a.host.as_deref(), Some("box"));
+        assert!(a.read_only && a.nested && !a.detach_others);
     }
 
     fn info(name: &str, id: u64, last: u64, dormant: bool) -> SessionInfo {
@@ -697,20 +811,6 @@ mod tests {
             dormant,
             tmux: false,
         }
-    }
-
-    #[test]
-    fn targets_resolve_as_spec_8_2_says() {
-        let l = vec![
-            info("work", 1, 10, false),
-            info("workshop", 2, 30, false),
-            info("play", 3, 20, false),
-            info("old", 4, 99, true),
-        ];
-        assert_eq!(resolve(&l, Some("work")), Some(1), "exact wins");
-        assert_eq!(resolve(&l, Some("pl")), Some(3), "unique prefix");
-        assert_eq!(resolve(&l, Some("wor")), None, "ambiguous");
-        assert_eq!(resolve(&l, None), Some(2), "most recent live");
     }
 
     #[test]
@@ -827,11 +927,16 @@ mod tests {
     #[test]
     fn the_bridge_maps_updates_answers_and_detach() {
         let rec = Arc::new(Mutex::new(Rec::default()));
-        let b = Bridge(Box::new(FakeSession(rec.clone())));
+        let b = Bridge::new(Box::new(FakeSession(rec.clone())));
+        b.early(Update::Notify {
+            title: "warning".into(),
+            body: "nested".into(),
+        });
         assert_eq!(b.send(Cmd::ToggleTraySeen), IntentId(1));
         {
             let mut r = rec.lock().unwrap();
             r.updates.push(SessionUpdate::Layout(Box::new(LayoutView {
+                name: "work".into(),
                 layout: SessionLayout::new(PaneId(1), TabId(2)),
                 rev: 1,
                 facts: Vec::new(),
@@ -848,15 +953,27 @@ mod tests {
                 kind: ClipboardKind::Primary,
                 data: b"x".to_vec(),
             });
+            r.updates.push(SessionUpdate::Sessions(vec![
+                info("work", 1, 10, false),
+                info("old", 2, 20, true),
+            ]));
+            r.updates.push(SessionUpdate::Ended { code: Some(3) });
         }
-        let u = b.take_updates();
-        assert_eq!(u.len(), 3, "events are not the client's");
+        let mut u = b.take_updates();
+        assert!(matches!(u.remove(0), Update::Notify { body, .. } if body == "nested"));
+        assert_eq!(u.len(), 5, "events are not the client's");
+        assert!(
+            matches!(&u[3], Update::Sessions(n) if *n == ["work"]),
+            "dormant ones are not"
+        );
+        assert!(matches!(&u[4], Update::Ended(Some(3))));
         match &u[0] {
             Update::Layout {
                 layout,
                 daemon_now_ms,
                 ..
             } => {
+                assert_eq!(layout.name, "work");
                 assert_eq!(layout.tabs.len(), 1);
                 assert_eq!(layout.tabs[0].id, TabId(2));
                 assert_eq!(layout.focused(), Some(PaneId(1)));
@@ -887,10 +1004,5 @@ mod tests {
             }]
         );
         assert!(r.detached);
-    }
-
-    #[test]
-    fn resume_tokens_differ() {
-        assert_ne!(resume_token(), resume_token());
     }
 }
