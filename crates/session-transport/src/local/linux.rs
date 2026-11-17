@@ -458,18 +458,7 @@ pub(crate) fn unit_applies(
     if !exists(&xdg.join("systemd").join("private")) {
         return false;
     }
-    let home = abs("HOME");
-    let config = abs("XDG_CONFIG_HOME").or_else(|| home.as_ref().map(|h| h.join(".config")));
-    let data =
-        abs("XDG_DATA_HOME").or_else(|| home.as_ref().map(|h| h.join(".local").join("share")));
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    dirs.extend(config.map(|c| c.join("systemd").join("user")));
-    dirs.push("/etc/systemd/user".into());
-    dirs.extend(data.map(|d| d.join("systemd").join("user")));
-    dirs.push("/usr/local/lib/systemd/user".into());
-    dirs.push("/usr/lib/systemd/user".into());
-    dirs.iter()
-        .any(|d| exists(&d.join(hermitty_brand::SESSIOND_UNIT_NAME)))
+    crate::user_unit_installed(env, exists)
 }
 
 /// `systemctl --user start <unit>`, bounded.

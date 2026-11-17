@@ -411,6 +411,46 @@ pub fn connect_local(e: &Endpoint, start: Autostart) -> Result<Box<dyn Transport
     local::connect(&e.path, &start)
 }
 
+/// The systemd user unit directories in which the daemon's unit
+/// ([`hermitty_brand::SESSIOND_UNIT_NAME`]) counts as installed, in
+/// systemd's order: `$XDG_CONFIG_HOME/systemd/user` (else
+/// `~/.config/systemd/user`), `/etc/systemd/user`,
+/// `$XDG_DATA_HOME/systemd/user` (else `~/.local/share/systemd/user`),
+/// `/usr/local/lib/systemd/user`, `/usr/lib/systemd/user`. Relative or
+/// empty variables are ignored. One list for autostart and for
+/// `sessiond --status`.
+#[must_use]
+pub fn user_unit_dirs(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf> {
+    let abs = |k: &str| {
+        env(k)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    let home = abs("HOME");
+    let config = abs("XDG_CONFIG_HOME").or_else(|| home.as_ref().map(|h| h.join(".config")));
+    let data =
+        abs("XDG_DATA_HOME").or_else(|| home.as_ref().map(|h| h.join(".local").join("share")));
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    dirs.extend(config.map(|c| c.join("systemd").join("user")));
+    dirs.push("/etc/systemd/user".into());
+    dirs.extend(data.map(|d| d.join("systemd").join("user")));
+    dirs.push("/usr/local/lib/systemd/user".into());
+    dirs.push("/usr/lib/systemd/user".into());
+    dirs
+}
+
+/// Whether the daemon's user unit file is in one of [`user_unit_dirs`].
+#[must_use]
+pub fn user_unit_installed(
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    exists: &dyn Fn(&std::path::Path) -> bool,
+) -> bool {
+    user_unit_dirs(env)
+        .iter()
+        .any(|d| exists(&d.join(hermitty_brand::SESSIOND_UNIT_NAME)))
+}
+
 /// Runs `ssh` with pipes (spec 7.2's argv) and returns its stdio as a
 /// transport. The same as [`connect_ssh_with`] with default options (the
 /// system `ssh`, the user's own configuration).
@@ -505,4 +545,35 @@ pub enum BadAlias {
 /// the host to a local shell through `%h` (CVE-2023-51385 class).
 pub fn validate_alias(a: &str) -> Result<(), BadAlias> {
     ssh::validate_alias(a)
+}
+
+#[cfg(test)]
+mod unit_dir_tests {
+    use std::ffi::OsString;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn user_unit_dirs_follow_the_xdg_variables_and_systemds_order() {
+        let env = |k: &str| match k {
+            "HOME" => Some(OsString::from("/home/u")),
+            "XDG_CONFIG_HOME" => Some(OsString::from("/cfg")),
+            "XDG_DATA_HOME" => Some(OsString::from("relative/ignored")),
+            _ => None,
+        };
+        let want: Vec<PathBuf> = [
+            "/cfg/systemd/user",
+            "/etc/systemd/user",
+            "/home/u/.local/share/systemd/user",
+            "/usr/local/lib/systemd/user",
+            "/usr/lib/systemd/user",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        assert_eq!(super::user_unit_dirs(&env), want);
+        let unit =
+            Path::new("/home/u/.local/share/systemd/user").join(hermitty_brand::SESSIOND_UNIT_NAME);
+        assert!(super::user_unit_installed(&env, &|p| p == unit));
+        assert!(!super::user_unit_installed(&env, &|_| false));
+    }
 }

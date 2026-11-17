@@ -427,11 +427,6 @@ fn detach(c: &dyn Connector, scope: &DetachScope, con: &mut Console<'_>) -> Resu
             })?)?;
             Ok(exit_code::SUCCESS)
         }
-        DetachScope::Others => Err(Fail::Code(con.fail(
-            exit_code::FAILURE,
-            "detach -a needs the client showing this pane, which a control command cannot \
-             name yet; use the detach key in that client, or detach -s",
-        ))),
     }
 }
 
@@ -525,8 +520,8 @@ pub(crate) struct LogindFacts {
     pub kill_user_processes: Option<bool>,
     /// `/var/lib/systemd/linger/<user>` exists.
     pub linger: bool,
-    /// The user unit is installed (`~/.config/systemd/user/` or the
-    /// system's user unit directories).
+    /// The user unit is installed (one of
+    /// `hermitty_session_transport::user_unit_dirs`).
     pub unit_installed: bool,
 }
 
@@ -557,14 +552,11 @@ impl LogindFacts {
         }
         let user = std::env::var("USER").ok().filter(|u| !u.contains('/'));
         let linger = user.is_some_and(|u| Path::new("/var/lib/systemd/linger").join(u).exists());
-        let unit = hermitty_brand::SESSIOND_UNIT_NAME;
-        let home_unit = std::env::var_os("HOME")
-            .map(|h| Path::new(&h).join(".config/systemd/user").join(unit))
-            .is_some_and(|p| p.exists());
-        let unit_installed = home_unit
-            || ["/usr/lib/systemd/user", "/etc/systemd/user"]
-                .iter()
-                .any(|d| Path::new(d).join(unit).exists());
+        // The same directories autostart looks in.
+        let unit_installed =
+            hermitty_session_transport::user_unit_installed(&|k| std::env::var_os(k), &|p| {
+                p.exists()
+            });
         Self {
             kill_user_processes: kill_user_processes(texts.iter().map(String::as_str)),
             linger,

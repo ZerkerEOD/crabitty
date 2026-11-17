@@ -38,7 +38,8 @@ pub(crate) struct Args {
 }
 
 /// Parses `daemon`'s arguments. `--detach` and `--foreground` exclude each
-/// other; neither runs in the foreground. `--upgrade` stands alone.
+/// other; without `--detach` the daemon runs in the foreground (with or
+/// without `--foreground`). `--upgrade` stands alone.
 pub(crate) fn parse(args: &[OsString]) -> Result<Args, String> {
     let mut a = Args::default();
     let mut foreground = false;

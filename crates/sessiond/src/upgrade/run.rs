@@ -1118,7 +1118,7 @@ fn start_lock(e: &Endpoint) -> Result<std::fs::File, String> {
 
 /// The pid of the process holding the endpoint's lock (`flock`, from
 /// `/proc/locks`); `None` when it cannot be told.
-pub(super) fn lock_holder(e: &Endpoint) -> Option<u32> {
+pub(crate) fn lock_holder(e: &Endpoint) -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
     let m = std::fs::metadata(e.path.with_extension("lock")).ok()?;
     let locks = std::fs::read_to_string("/proc/locks").ok()?;

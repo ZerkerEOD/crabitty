@@ -86,11 +86,16 @@ fn wait_for(state: &Path, ch: &str, ty: &str, n: usize) {
         if of_type(&l, ty) >= n {
             return;
         }
-        assert!(
-            Instant::now() < until,
-            "{ch}: no {n} × {ty} within {:?}; got {l:#?}",
-            support::T
-        );
+        if Instant::now() >= until {
+            // What the daemon raised and how each delivery went: tells a
+            // missing event from a delivery that did not happen.
+            let log = std::fs::read_to_string(state.join("sessiond").join("events.log"))
+                .unwrap_or_default();
+            panic!(
+                "{ch}: no {n} × {ty} within {:?}; got {l:#?}\nevents.log:\n{log}",
+                support::T
+            );
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
 }

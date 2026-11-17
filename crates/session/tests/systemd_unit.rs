@@ -39,7 +39,7 @@ fn service_keys(text: &str) -> Vec<(String, String)> {
 }
 
 #[test]
-fn the_unit_runs_the_daemon_and_survives_a_live_upgrade() {
+fn the_unit_file_has_the_keys_the_daemon_and_a_live_upgrade_need() {
     let text = std::fs::read_to_string(unit_path()).expect("the unit file is shipped");
     let keys = service_keys(&text);
     let get = |k: &str| {
@@ -51,11 +51,15 @@ fn the_unit_runs_the_daemon_and_survives_a_live_upgrade() {
     assert_eq!(get("Type"), ["exec"]);
     let exec = get("ExecStart");
     assert_eq!(exec.len(), 1);
-    assert!(
-        exec[0].ends_with(&format!(
-            "/{} daemon --foreground",
+    // Where a default install puts the session executable and the
+    // launcher looks for it (`<prefix>/lib/<DIR_NAME>/`, prefix `/usr`).
+    assert_eq!(
+        exec[0],
+        format!(
+            "/usr/lib/{}/{} daemon --foreground",
+            hermitty_brand::DIR_NAME,
             hermitty_brand::SESSION_BINARY_NAME
-        )),
+        ),
         "{exec:?}"
     );
     assert_eq!(get("Restart"), ["no"]);

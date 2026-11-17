@@ -901,6 +901,135 @@ pub fn attach_params(cols: u16, rows: u16) -> hermitty_session_proto::msg::Attac
     }
 }
 
+/// Every daemon process of one private endpoint, stopped when the guard
+/// is dropped (also when the test fails). A daemon is found through the
+/// endpoint (the process holding its lock, from `/proc/locks`) or told to
+/// the guard by pid ([`DaemonGuard::track`]: the test's own child, the pid
+/// a live upgrade names); a pid is remembered with its start time, so a
+/// reused pid is never signalled. Never found by name.
+#[cfg(target_os = "linux")]
+pub struct DaemonGuard {
+    endpoint: Endpoint,
+    known: Mutex<Vec<(u32, u64)>>,
+}
+
+#[cfg(target_os = "linux")]
+impl DaemonGuard {
+    /// A guard for the daemons of `endpoint`.
+    #[must_use]
+    pub fn new(endpoint: Endpoint) -> Self {
+        Self {
+            endpoint,
+            known: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The process holding the endpoint (its daemon), remembered.
+    pub fn holder(&self) -> Option<u32> {
+        let p = crate::upgrade::run::lock_holder(&self.endpoint)?;
+        self.track(p);
+        Some(p)
+    }
+
+    /// Remembers a daemon process of this endpoint.
+    pub fn track(&self, pid: u32) {
+        if let Some(start) = proc_start_time(pid) {
+            let mut k = lock(&self.known);
+            if !k.contains(&(pid, start)) {
+                k.push((pid, start));
+            }
+        }
+    }
+
+    /// The daemons of this endpoint still running (zombies are not).
+    #[must_use]
+    pub fn running(&self) -> Vec<u32> {
+        let _ = self.holder();
+        lock(&self.known)
+            .iter()
+            .filter(|(p, s)| proc_start_time(*p) == Some(*s) && !proc_zombie(*p))
+            .map(|(p, _)| *p)
+            .collect()
+    }
+
+    /// Stops every running daemon: `SIGTERM`, then `SIGKILL` for those
+    /// still running after `grace`. Returns the pids that needed
+    /// `SIGKILL`; on return none is left (as far as signals reach).
+    pub fn stop(&self, grace: Duration) -> Vec<u32> {
+        let signal = |p: u32, s: rustix::process::Signal| {
+            if let Some(pid) = rustix::process::Pid::from_raw(p.cast_signed()) {
+                let _ = rustix::process::kill_process(pid, s);
+            }
+        };
+        let wait_gone = |until: Instant| loop {
+            let left = self.running();
+            if left.is_empty() || Instant::now() >= until {
+                return left;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        for p in self.running() {
+            signal(p, rustix::process::Signal::TERM);
+        }
+        let killed = wait_gone(Instant::now() + grace);
+        for &p in &killed {
+            signal(p, rustix::process::Signal::KILL);
+        }
+        let _ = wait_gone(Instant::now() + Duration::from_secs(5));
+        killed
+    }
+
+    /// Stops every daemon and asserts that `SIGTERM` stopped each within
+    /// `grace` and that none is left (the end of a test).
+    pub fn assert_all_stop(&self, grace: Duration) {
+        let killed = self.stop(grace);
+        assert!(
+            killed.is_empty(),
+            "daemons {killed:?} ignored SIGTERM for {grace:?}"
+        );
+        let left = self.running();
+        assert!(left.is_empty(), "daemons {left:?} are still running");
+        assert_eq!(
+            crate::upgrade::run::lock_holder(&self.endpoint),
+            None,
+            "the endpoint is still held"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for DaemonGuard {
+    fn drop(&mut self) {
+        let killed = self.stop(Duration::from_secs(5));
+        if !killed.is_empty() {
+            eprintln!("daemons {killed:?} needed SIGKILL");
+        }
+    }
+}
+
+/// `/proc/<pid>/stat` after the command name.
+#[cfg(target_os = "linux")]
+fn proc_stat_tail(pid: u32) -> Option<String> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    Some(s.rsplit_once(')')?.1.to_owned())
+}
+
+/// A process's start time (field 22 of `/proc/<pid>/stat`).
+#[cfg(target_os = "linux")]
+fn proc_start_time(pid: u32) -> Option<u64> {
+    // Fields after the name start at field 3 (state).
+    proc_stat_tail(pid)?
+        .split_whitespace()
+        .nth(22 - 3)?
+        .parse()
+        .ok()
+}
+
+#[cfg(target_os = "linux")]
+fn proc_zombie(pid: u32) -> bool {
+    proc_stat_tail(pid).is_some_and(|t| t.trim_start().starts_with(['Z', 'X']))
+}
+
 /// The daemon's behaviour, end to end through the actor (spec 23.3; the
 /// tests of WP-DAEMON's row in 26.3).
 #[cfg(test)]

@@ -53,13 +53,16 @@ fn private(p: &Path) {
         .unwrap();
 }
 
-/// A private root and its daemon.
+/// A private root and its daemons.
 struct Root {
     dir: PathBuf,
     bin: PathBuf,
     socket: PathBuf,
     old: Option<Child>,
     extra_env: Vec<(String, String)>,
+    /// Every daemon of the root (the old one, each new one), stopped when
+    /// the root is dropped.
+    daemons: crate::testing::DaemonGuard,
 }
 
 impl Root {
@@ -76,10 +79,14 @@ impl Root {
              [notify]\ndefault_rules = false\n",
         )
         .unwrap();
+        let socket = dir
+            .join("s")
+            .join(format!("{}.sock", hermitty_brand::SESSION_SOCKET_NAME));
         Self {
-            socket: dir
-                .join("s")
-                .join(format!("{}.sock", hermitty_brand::SESSION_SOCKET_NAME)),
+            daemons: crate::testing::DaemonGuard::new(Endpoint {
+                path: socket.clone(),
+            }),
+            socket,
             dir,
             bin,
             old: None,
@@ -142,6 +149,7 @@ impl Root {
             .stderr(log)
             .spawn()
             .unwrap();
+        self.daemons.track(child.id());
         self.old = Some(child);
         let e = self.endpoint();
         eventually("the daemon answers", || {
@@ -170,7 +178,10 @@ impl Root {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+        // Whoever holds the endpoint now (the new daemon, or the old one).
+        let _ = self.daemons.holder();
         if out.status.success() {
+            self.daemons.track(new_daemon_pid(&text));
             Ok(text)
         } else {
             Err(text)
@@ -179,16 +190,27 @@ impl Root {
 
     /// The process holding the endpoint.
     fn holder(&self) -> Option<u32> {
-        super::run::lock_holder(&self.endpoint())
+        self.daemons.holder()
+    }
+
+    /// The end of a test: every daemon of this root stops on `SIGTERM`
+    /// and none is left.
+    fn finish(mut self) {
+        self.daemons.assert_all_stop(T);
+        if let Some(mut c) = self.old.take() {
+            let _ = c.wait();
+        }
     }
 }
 
 impl Drop for Root {
     fn drop(&mut self) {
-        // Every daemon of this root (the old one, a new one, a failed new
-        // one) ends with SIGTERM; their panes end with them.
-        if let Some(p) = self.holder() {
-            let _ = Command::new("kill").arg(p.to_string()).status();
+        // Every daemon of this root (the old one, a new one) is stopped
+        // (SIGTERM, then SIGKILL), also when the test failed; their panes
+        // end with them.
+        let killed = self.daemons.stop(Duration::from_secs(5));
+        if !killed.is_empty() {
+            eprintln!("daemons {killed:?} needed SIGKILL: {}", self.log());
         }
         if let Some(mut c) = self.old.take() {
             let _ = c.kill();
@@ -224,6 +246,16 @@ fn ppid(pid: u32) -> Option<u32> {
         .nth(1)?
         .parse()
         .ok()
+}
+
+/// The live child processes of `parent` (from every `/proc/<pid>/stat`).
+fn children(parent: u32) -> Vec<u32> {
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    dir.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|&p| ppid(p) == Some(parent) && alive(p))
+        .collect()
 }
 
 // ------------------------------------------------------------------- client
@@ -506,6 +538,8 @@ fn a_take_over_keeps_the_shells_and_the_clients_resume() {
         mine, theirs,
         "the resumed mirror equals the daemon's engine"
     );
+    drop((c, fresh));
+    r.finish();
 }
 
 /// Spec 4.4: an engine of another conformance revision (the old daemon
@@ -535,6 +569,8 @@ fn a_take_over_across_engine_revisions_goes_through_display_mode() {
     c.wait_text("old-9");
     c.type_("echo new-$((4*4))\n");
     c.wait_text("new-16");
+    drop(c);
+    r.finish();
 }
 
 /// Spec 4.4: a failure at any hand-over step leaves the old daemon serving
@@ -553,10 +589,23 @@ fn a_failure_at_each_step_leaves_the_old_daemon_serving() {
     ];
     for (i, step) in steps.iter().enumerate() {
         r.fail_at(step);
+        let before = children(old_pid);
         let e = r.upgrade().expect_err(step);
         assert!(!e.is_empty(), "{step}");
         assert_eq!(r.holder(), Some(old_pid), "{step}: the old daemon serves");
         assert!(r.old.as_mut().unwrap().try_wait().unwrap().is_none());
+        // The failed new daemon (the old one's child the upgrade started)
+        // exits on its own.
+        let failed: Vec<u32> = children(old_pid)
+            .into_iter()
+            .filter(|p| !before.contains(p))
+            .collect();
+        for &p in &failed {
+            r.daemons.track(p);
+        }
+        eventually(&format!("{step}: the failed new daemon exits"), || {
+            failed.iter().all(|&p| !alive(p))
+        });
         c.wait(&format!("{step}: the client is back"), Client::connected);
         let tag = format!("alive{i}");
         assert_eq!(shell_pid(&mut c, &tag), pid, "{step}: same shell");
@@ -570,6 +619,8 @@ fn a_failure_at_each_step_leaves_the_old_daemon_serving() {
     assert_eq!(r.holder(), Some(new_pid));
     c.wait("the client resumed", Client::connected);
     assert_eq!(shell_pid(&mut c, "finally"), pid);
+    drop(c);
+    r.finish();
 }
 
 /// The hand-over channel refuses every peer but the daemon of the
@@ -632,6 +683,7 @@ fn a_hostile_peer_on_the_hand_over_channel_is_refused() {
         "the running daemon was not disturbed"
     );
     assert!(connect_local(&r.endpoint(), Autostart::Never).is_ok());
+    r.finish();
 }
 
 fn fd_kinds(list: &str) -> BTreeMap<String, usize> {
@@ -709,6 +761,8 @@ fn no_descriptor_leaks_into_the_new_daemon_or_a_pane() {
         assert!(t.starts_with("/dev/pts/"), "the shell holds {t}");
     }
     c.wait("the client resumed", Client::connected);
+    drop(c);
+    r.finish();
 }
 
 /// Under systemd a live upgrade runs only where the unit outlives its main
@@ -841,4 +895,5 @@ fn a_take_over_raises_no_resurrection_signs() {
         "no access-log resurrection"
     );
     drop((c, fresh));
+    r.finish();
 }

@@ -516,10 +516,6 @@ fn detach_inside_a_pane_uses_the_panes_daemon() {
             all_but_me: false
         }]
     );
-    // -a cannot name this client from a control command.
-    let f = Fake::with(sessions());
-    assert_eq!(run(&["detach", "-a"], &f).code, exit_code::FAILURE);
-    assert!(f.sent().is_empty());
 }
 
 #[test]

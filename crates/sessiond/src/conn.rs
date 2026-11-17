@@ -1605,6 +1605,9 @@ struct Scheduler {
     coalesce: BTreeMap<(u8, u64), Message>,
     nonce: u64,
     out: Vec<u8>,
+    /// The last pass produced nothing: work the streams report is not
+    /// retried until a command, a wake or a deadline (never a spin).
+    stalled: bool,
 }
 
 impl Scheduler {
@@ -1632,6 +1635,7 @@ impl Scheduler {
             coalesce: BTreeMap::new(),
             nonce: 0,
             out: Vec::new(),
+            stalled: false,
         }
     }
 
@@ -1646,8 +1650,13 @@ impl Scheduler {
             }
             // Event-driven (spec 22 idle budget): a command, a pane's wake
             // (new records), or the nearest real deadline (the keepalive
-            // clock, a screen-mode pane's next screen); never a poll.
-            let busy = !self.enc.is_idle() || !self.coalesce.is_empty();
+            // clock, a screen-mode pane's next screen); never a poll. Work
+            // the last pass left (a pane further behind than one batch, a
+            // queued history page) goes on at once: no wake would come for
+            // it once the program is quiet.
+            let busy = !self.enc.is_idle()
+                || !self.coalesce.is_empty()
+                || (!self.stalled && self.streams.as_ref().is_some_and(Streams::has_work));
             let first = if busy {
                 self.rx.try_recv().ok()
             } else {
@@ -1697,6 +1706,8 @@ impl Scheduler {
                 _ => {}
             }
             self.produce(now);
+            // Nothing queued by this pass (and nothing left over).
+            self.stalled = self.enc.is_idle();
             if !self.write_batch(now) {
                 return;
             }

@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 
 use hermitty_core::layout::{PaneId as CorePaneId, TabId as CoreTabId};
 use hermitty_core::session::{
-    ChannelId, ClientAnswer, ConnectionState, IntentId, LayoutView, Presence, SessionInfoView,
-    SessionLink, SessionUpdate, ViewMode,
+    ChannelCloseCause, ChannelId, ClientAnswer, ConnectionState, IntentId, LayoutView, Presence,
+    SessionInfoView, SessionLink, SessionUpdate, ViewMode,
 };
 use hermitty_core::session_layout::{LayoutError, RevisionGate, SessionLayout};
 use hermitty_core::{Pane, PaneSource, Waker};
@@ -794,18 +794,19 @@ impl Link {
         if let Some(w) = self.wire.take() {
             w.close();
         }
-        self.close_channels("the session link closed");
+        self.close_channels(ChannelCloseCause::LinkEnded, "the session link closed");
         self.shared.state(ConnectionState::Closed(text::sanitize(
             &why,
             text::MESSAGE_MAX,
         )));
     }
 
-    fn close_channels(&mut self, why: &str) {
+    fn close_channels(&mut self, cause: ChannelCloseCause, why: &str) {
         let chans = std::mem::take(&mut self.chans);
         for c in chans.keys() {
             self.shared.update(SessionUpdate::ChannelClosed {
                 chan: ChannelId(*c),
+                cause,
                 reason: why.into(),
             });
         }
@@ -1123,6 +1124,7 @@ impl Link {
                     }
                     self.shared.update(SessionUpdate::ChannelClosed {
                         chan: ChannelId(c),
+                        cause: ChannelCloseCause::Error,
                         reason: message,
                     });
                 }
@@ -1554,6 +1556,7 @@ impl Link {
                     }
                     self.shared.update(SessionUpdate::ChannelClosed {
                         chan: ChannelId(chan),
+                        cause: ChannelCloseCause::Refused,
                         reason: text::sanitize(&message, text::MESSAGE_MAX),
                     });
                 } else {
@@ -1576,14 +1579,19 @@ impl Link {
                         let mut st = self.shared.stats();
                         st.channels = st.channels.saturating_sub(1);
                     }
-                    let reason = match reason {
-                        ChannelCloseReason::Normal => "closed",
-                        ChannelCloseReason::PluginGone => "the plugin stopped",
-                        ChannelCloseReason::Limit => "a channel limit was exceeded",
-                        ChannelCloseReason::Detached => "detached",
+                    let (cause, reason) = match reason {
+                        ChannelCloseReason::Normal => (ChannelCloseCause::Normal, "closed"),
+                        ChannelCloseReason::PluginGone => {
+                            (ChannelCloseCause::PluginGone, "the plugin stopped")
+                        }
+                        ChannelCloseReason::Limit => {
+                            (ChannelCloseCause::Limit, "a channel limit was exceeded")
+                        }
+                        ChannelCloseReason::Detached => (ChannelCloseCause::Detached, "detached"),
                     };
                     self.shared.update(SessionUpdate::ChannelClosed {
                         chan: ChannelId(chan),
+                        cause,
                         reason: reason.into(),
                     });
                 } else {
@@ -1727,6 +1735,7 @@ impl Link {
                     }
                     self.shared.update(SessionUpdate::ChannelClosed {
                         chan: ChannelId(chan),
+                        cause: ChannelCloseCause::LinkEnded,
                         reason: "not connected".into(),
                     });
                 }
@@ -1894,7 +1903,7 @@ impl Link {
         self.history_sent.clear();
         self.lists = 0;
         self.guard.reset_prompts();
-        self.close_channels("the connection was lost");
+        self.close_channels(ChannelCloseCause::LinkEnded, "the connection was lost");
         for p in self.panes.values_mut() {
             p.screens_asked = false;
             if let Some(m) = &mut p.mirror {

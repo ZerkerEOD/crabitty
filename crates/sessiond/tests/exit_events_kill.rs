@@ -159,6 +159,12 @@ impl Root {
 
 impl Drop for Root {
     fn drop(&mut self) {
+        // A daemon of this root still running (the test failed before it
+        // stopped it) is stopped through its endpoint.
+        let guard = hermitty_sessiond::testing::DaemonGuard::new(Endpoint {
+            path: self.socket.clone(),
+        });
+        let _ = guard.stop(Duration::from_secs(5));
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }

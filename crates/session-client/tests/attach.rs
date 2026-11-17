@@ -549,7 +549,13 @@ fn plugin_channels_open_carry_data_and_close() {
         reason: hermitty_session_proto::msg::ChannelCloseReason::PluginGone,
     }));
     wait_for(&link, &mut seen, T, |u| {
-        matches!(u, SessionUpdate::ChannelClosed { .. })
+        matches!(
+            u,
+            SessionUpdate::ChannelClosed {
+                cause: hermitty_core::session::ChannelCloseCause::PluginGone,
+                ..
+            }
+        )
     });
     // Data for a closed or unknown channel is dropped.
     d.send(Message::Plugin(PluginMsg::ChannelData {
