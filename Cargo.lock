@@ -1619,6 +1619,7 @@ dependencies = [
  "hermitty-crypto",
  "hermitty-session-proto",
  "hermitty-session-tls",
+ "hermitty-session-transport",
  "hermitty-ws",
  "rustls",
  "rustls-native-certs",

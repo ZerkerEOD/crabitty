@@ -24,5 +24,9 @@ rustls-native-certs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+# tests/tls_over_ws.rs: `PeerKind` for the inner TLS over a split WebSocket.
+[dev-dependencies]
+hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
+
 [lints]
 workspace = true
