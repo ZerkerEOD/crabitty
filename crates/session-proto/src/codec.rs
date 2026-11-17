@@ -49,7 +49,9 @@ struct Partial {
     zstd: bool,
     /// Over a refusable cap: the rest of the message is dropped.
     discarding: bool,
-    /// `[postcard variant index] ‖ body bytes so far`.
+    /// Length of the variant index at the start of `body`.
+    prefix: usize,
+    /// `postcard variant index (varint) ‖ body bytes so far`.
     body: Vec<u8>,
 }
 
@@ -60,6 +62,7 @@ enum Item {
         kind: u8,
         cap: Cap,
         zstd: bool,
+        prefix: usize,
         body: Vec<u8>,
     },
     Refused(ProtoError),
@@ -203,19 +206,22 @@ impl Decoder {
             if zstd && features & features::ZSTD == 0 {
                 return Err(ProtoError::Feature(features::ZSTD));
             }
+            let mut start = Vec::new();
+            let prefix = kinds::push_index(idx, &mut start);
             *p = Partial {
                 active: true,
                 kind: h.kind,
                 cap: Some(cap),
                 zstd,
                 discarding: false,
-                body: vec![idx],
+                prefix,
+                body: start,
             };
         }
         let cap = p.cap.unwrap_or(Cap::Control);
         if !p.discarding {
             let limit = cap.bytes(limits);
-            if p.body.len() - 1 + body.len() > limit {
+            if p.body.len() - p.prefix + body.len() > limit {
                 let e = ProtoError::TooLarge {
                     what: "message",
                     limit: limit as u64,
@@ -238,6 +244,7 @@ impl Decoder {
                     kind: done.kind,
                     cap,
                     zstd: done.zstd,
+                    prefix: done.prefix,
                     body: done.body,
                 });
             }
@@ -262,8 +269,9 @@ impl Decoder {
                 kind,
                 cap,
                 zstd,
+                prefix,
                 body,
-            } => self.message(lane, kind, cap, zstd, body).map(Some),
+            } => self.message(lane, kind, cap, zstd, prefix, body).map(Some),
         }
     }
 
@@ -273,21 +281,22 @@ impl Decoder {
         kind: u8,
         cap: Cap,
         zstd: bool,
+        prefix: usize,
         body: Vec<u8>,
     ) -> Result<Message, ProtoError> {
         let l = &self.limits;
         let body = if zstd {
-            let mut out = Vec::with_capacity(1 + body.len().min(cap.bytes(l)));
-            out.push(body[0]);
-            zstd::decompress_bounded(&body[1..], cap.bytes(l), l.zstd_max_ratio, &mut out)?;
+            let mut out = Vec::with_capacity(prefix + body.len().min(cap.bytes(l)));
+            out.extend_from_slice(&body[..prefix]);
+            zstd::decompress_bounded(&body[prefix..], cap.bytes(l), l.zstd_max_ratio, &mut out)?;
             out
         } else {
             body
         };
         if lane == Lane::Control {
             match kinds::CONTROL.iter().find(|e| e.0 == kind).map(|e| e.1) {
-                Some("LayoutUpdate") => scan::layout_doc(&body[1..], l.layout_depth)?,
-                Some("Attached") => scan::attached(&body[1..], l.layout_depth)?,
+                Some("LayoutUpdate") => scan::layout_doc(&body[prefix..], l.layout_depth)?,
+                Some("Attached") => scan::attached(&body[prefix..], l.layout_depth)?,
                 _ => {}
             }
         }
@@ -378,8 +387,13 @@ impl Encoder {
     /// `m`; returns its lane and the wire body.
     fn prepare(&mut self, m: &Message) -> Result<(Lane, Outgoing), ProtoError> {
         check::message(m, &self.limits)?;
-        let (lane, kind, cap) = kinds::encode_body(m, &mut self.scratch)?;
-        let raw = &self.scratch[1..];
+        let kinds::Encoded {
+            lane,
+            kind,
+            cap,
+            prefix,
+        } = kinds::encode_body(m, &mut self.scratch)?;
+        let raw = &self.scratch[prefix..];
         let limit = cap.bytes(&self.limits);
         if raw.len() > limit {
             return Err(ProtoError::TooLarge {
