@@ -29,7 +29,9 @@ use std::fmt::Write as _;
 use hermitty_session_proto::msg::SessionInfo;
 use hermitty_session_proto::text::{NAME_MAX, sanitize};
 
-/// The JSON Schema of the `--json` object (version 1).
+/// The JSON Schema of the `--json` object (version 1). Shipped as the
+/// documentation of the format; the tests hold the output to it.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const SCHEMA: &str = include_str!("ls-schema.json");
 
 /// A JSON string literal: `"`, `\` and control characters escaped (the
