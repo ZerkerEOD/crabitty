@@ -1,0 +1,24 @@
+# Phase 6 context strings (docs/specs/supporter-services.md 27.2.2):
+# <use> TAB <suffix>; the full string is PROTOCOL_CONTEXT, a space and the suffix.
+# Read by hermitty-crypto (src/context.rs) and the Go services (internal/brand).
+exporter	pair v1
+exporter	notify v1
+exporter	join v1
+exporter	rotate v1
+signature	enroll ssh v1
+signature	rotate-device v1
+signature	rotate-daemon v1
+signature	broker register v1
+signature	broker ticket v1
+signature	grant v1
+signature	relay request v1
+signature	relay enroll v1
+hmac	pair v1
+hmac	sync name v1
+hkdf	sync blob v1
+hkdf	sync join v1
+hkdf	push key v1
+aad	notice v1
+aad	push v1
+aad	sync v1
+aad	sync join v1

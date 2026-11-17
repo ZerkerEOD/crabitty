@@ -16,11 +16,10 @@ publish.workspace = true
 # already in the graph through aws-lc-rs.
 [dependencies]
 aws-lc-rs.workspace = true
+# `PROTOCOL_CONTEXT` for the Phase 6 context strings (`context`).
+hermitty-brand = { version = "0.0.0", path = "../brand" }
 hermitty-keychain = { version = "0.0.0", path = "../keychain", default-features = false }
 zeroize = "1.9.1"
-
-[dev-dependencies]
-hermitty-brand = { version = "0.0.0", path = "../brand" }
 
 [lints]
 workspace = true

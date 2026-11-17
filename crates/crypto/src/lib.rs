@@ -34,6 +34,13 @@ use zeroize::{Zeroize as _, Zeroizing};
 
 pub use zeroize;
 
+pub mod context;
+mod kdf;
+mod signer;
+
+pub use kdf::{ct_eq, ed25519_verify, hkdf_sha256, hmac_sha256, hmac_verify, sha1_legacy};
+pub use signer::KeySigner;
+
 /// Length of a SEC1 uncompressed P-256 point.
 pub const SEC1_LEN: usize = 65;
 /// Length of a fixed-format P-256 signature (`r ‖ s`).
