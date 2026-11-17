@@ -279,12 +279,7 @@ impl TestDaemon {
         let server = crate::actor::conn_server(&cfg, &startup_config, ports.plugins.clone());
         // As `run_daemon`: hot reload of the services' configuration.
         let watcher = if o.services {
-            crate::actor::watch_config(
-                sources,
-                startup_config.clone(),
-                ports.events.clone(),
-                &late,
-            )
+            crate::actor::watch_config(sources, startup_config.clone(), ports.events.clone(), &late)
         } else {
             None
         };

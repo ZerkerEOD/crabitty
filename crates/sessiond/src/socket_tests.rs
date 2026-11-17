@@ -704,9 +704,7 @@ fn garbage_before_the_hello_closes_silently_and_the_daemon_serves_on() {
 
 /// Every row of `t` (history and screen), oldest first, with the style of
 /// its first non-blank cell.
-fn rows_with_style(
-    t: &hermitty_vt_core::Terminal,
-) -> Vec<(String, hermitty_vt_core::grid::Style)> {
+fn rows_with_style(t: &hermitty_vt_core::Terminal) -> Vec<(String, hermitty_vt_core::grid::Style)> {
     let g = t.grid();
     let bottom = g.active_row_id(t.size().rows - 1).0;
     (g.oldest_row_id().0..=bottom)
@@ -743,9 +741,12 @@ fn assert_restored(t: &hermitty_vt_core::Terminal, what: &str) {
     assert!(rows[blue].1.attributes.bold, "{what}");
     assert_eq!(rows[blue].1.bg, Color::Palette(4), "{what}");
     assert!(rows[sep].1.attributes.faint, "{what}");
-    assert_eq!(rows[prompt].1, hermitty_vt_core::grid::Style::DEFAULT, "{what}");
+    assert_eq!(
+        rows[prompt].1,
+        hermitty_vt_core::grid::Style::DEFAULT,
+        "{what}"
+    );
 }
-
 
 #[test]
 fn restored_scrollback_keeps_colours_above_the_new_prompt_and_is_streamed() {

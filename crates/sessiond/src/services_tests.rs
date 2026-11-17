@@ -670,7 +670,6 @@ fn a_plugin_records_a_daemon_panes_output_and_resizes() {
     assert!(!view.record_output(hermitty_core::layout::PaneId(9_999_999), None));
 }
 
-
 // ------------------------------------------------------------- monitors
 
 /// `[notify]` sending `activity` and `silence` to the `test` channel, and
@@ -804,7 +803,8 @@ channels = ["t"]
     assert!(!h.has_lines(LineTap::Events), "no trigger, no tap");
     let path = td.root.join("config.toml");
     let base = std::fs::read_to_string(&path).unwrap();
-    let trigger = "[[notify.trigger]]\nname = \"deploy-done\"\nregex = 'Deployment (succeeded|failed)'\n";
+    let trigger =
+        "[[notify.trigger]]\nname = \"deploy-done\"\nregex = 'Deployment (succeeded|failed)'\n";
     std::fs::write(&path, format!("{base}{trigger}")).unwrap();
     eventually("the pane tapped after the reload", || {
         h.has_lines(LineTap::Events)

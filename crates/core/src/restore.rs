@@ -207,7 +207,11 @@ mod tests {
               0123456789012345678901234\r\nlast",
         );
         let bytes = styled_rows(&a, 100);
-        assert!(!bytes.iter().any(|b| *b < 0x20 && !matches!(b, b'\r' | b'\n' | 0x1b)));
+        assert!(
+            !bytes
+                .iter()
+                .any(|b| *b < 0x20 && !matches!(b, b'\r' | b'\n' | 0x1b))
+        );
         let mut b = term(20, 8);
         b.advance(&bytes);
         assert_eq!(cells(&a), cells(&b));

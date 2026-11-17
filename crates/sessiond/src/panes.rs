@@ -282,8 +282,12 @@ impl PaneHandle {
             return;
         }
         *slot = sink;
-        let all: Vec<Arc<dyn OutputSink>> =
-            taps.events.iter().chain(taps.plugins.iter()).cloned().collect();
+        let all: Vec<Arc<dyn OutputSink>> = taps
+            .events
+            .iter()
+            .chain(taps.plugins.iter())
+            .cloned()
+            .collect();
         let combined: Option<Arc<dyn OutputSink>> = match all.len() {
             0 => None,
             1 => all.into_iter().next(),
