@@ -9,11 +9,14 @@
 //! never shown except redacted, sent only as a bearer to the URL's own
 //! origin (9.1, 9.5).
 //!
-//! # Ownership (spec 27)
-//! WP-0 wrote [`Service`], [`ServiceUrl`], [`Subject`] and the types;
-//! [`Grant::parse`], [`request_grants`], [`deny`], [`install_id`] and
-//! [`testing::FakeGrantService`] are stubs answering
-//! [`GrantError::NotBuilt`] until WP-GRANTC implements them.
+//! Byte formats are normative in `WIRE.md` (this crate's directory), with
+//! fixtures in `tests/fixtures/` that the Go services read too (27.2.4).
+//!
+//! # Transport
+//! Requests go through [`hermitty_relay_client::Exchange`] (27.2.1), the
+//! seam the daemon implements with the Phase 5 `net-fetch` helper under
+//! the address policy with the URL's origin pinned (9.6). This crate links
+//! no TLS and opens no socket.
 
 #![forbid(unsafe_code)]
 
@@ -25,6 +28,8 @@ use hermitty_relay_client::Exchange;
 
 mod client;
 mod format;
+pub mod fuzz;
+mod install;
 pub mod testing;
 mod url;
 
@@ -77,9 +82,11 @@ pub struct Grant {
 }
 
 impl Grant {
-    /// Parses a grant token (at most 2 048 bytes; strict JSON payload,
-    /// unknown fields refused). The signature is not checked: clients never
-    /// use a grant as an authorisation input (9.2). Stub.
+    /// Parses a grant token (at most 2 048 bytes; strict base64url, a
+    /// 64-byte signature, a strict JSON payload with exactly the fields of
+    /// 9.2, unknown or repeated fields refused, `iat ≤ exp ≤ iat + 7
+    /// days`; `WIRE.md`). Never panics. The signature is not checked:
+    /// clients never use a grant as an authorisation input (9.2).
     pub fn parse(s: &str) -> Result<Self, GrantError> {
         format::parse(s)
     }
@@ -88,6 +95,15 @@ impl Grant {
     #[must_use]
     pub fn raw(&self) -> &str {
         &self.raw
+    }
+
+    /// Whether the signature verifies under the service's grant key
+    /// (`GET /v1/grant-key`): `Ed25519(GRANT_CONTEXT ‖ 0x00 ‖ first
+    /// part)`. For fixtures and self-tests only, never an authorisation
+    /// input on a client (9.2).
+    #[must_use]
+    pub fn verify(&self, grant_key: &[u8; 32]) -> bool {
+        format::verify(&self.raw, grant_key)
     }
 }
 
@@ -214,15 +230,15 @@ pub enum GrantError {
     Invalid(&'static str),
     /// The exchange failed (network, policy).
     Exchange(String),
-    /// The service answered an error status with this code (9.3).
+    /// The service answered an error status with this code (9.3; `unknown`
+    /// when its body was not a well-formed `{"error": code}`: nothing else
+    /// of an error body is kept).
     Service {
         /// HTTP status.
         status: u16,
-        /// Error code.
+        /// Error code (1 to 32 bytes of `a-z`, `0-9`, `_`).
         code: String,
     },
-    /// Not built yet (the WP-0 skeleton; WP-GRANTC).
-    NotBuilt,
 }
 
 impl std::fmt::Display for GrantError {
@@ -231,15 +247,17 @@ impl std::fmt::Display for GrantError {
             Self::Invalid(w) => write!(f, "invalid {w}"),
             Self::Exchange(m) => write!(f, "the service could not be reached: {m}"),
             Self::Service { status, code } => write!(f, "the service answered {status} {code}"),
-            Self::NotBuilt => f.write_str("grants are not built yet"),
         }
     }
 }
 
 impl std::error::Error for GrantError {}
 
-/// `POST /v1/grant` for 1 to 16 subjects with the URL's credential as the
-/// bearer (9.3). Stub.
+/// `POST /v1/grant` for 1 to 16 subjects (distinct keys, a platform of
+/// 14.2, names of at most 64 bytes without control characters) with the
+/// URL's credential as the bearer, if it has one (9.3). One outcome per
+/// subject, in request order; a grant answered for another subject or
+/// service, or any malformed answer, fails the whole request.
 pub fn request_grants(
     ex: &dyn Exchange,
     url: &ServiceUrl,
@@ -248,19 +266,17 @@ pub fn request_grants(
     client::request_grants(ex, url, subjects)
 }
 
-/// `POST /v1/deny` for at most 64 subjects (4.4; best effort). Stub.
+/// `POST /v1/deny` for at most 64 subjects (4.4; best effort). Nothing is
+/// sent for an empty list.
 pub fn deny(ex: &dyn Exchange, url: &ServiceUrl, subs: &[KeyId]) -> Result<(), GrantError> {
     client::deny(ex, url, subs)
 }
 
 /// The install id stored at `path` (16 random bytes, created at first need,
-/// 0600; never derived from a key or hardware, 4.1). Stub.
+/// 0600; never derived from a key or hardware, 4.1). A planted, linked,
+/// loose or damaged file is refused (`InvalidData`), never replaced (17).
 pub fn install_id(path: &Path) -> io::Result<[u8; 16]> {
-    let _ = path;
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "install ids are not built yet",
-    ))
+    install::install_id(path)
 }
 
 #[cfg(test)]
