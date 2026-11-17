@@ -45,8 +45,16 @@ fn scratch(name: &str) -> PathBuf {
     d
 }
 
-/// Starts `wrapper... hermitty-gui --session ...` for a new session
-/// `name` on `td`.
+/// What runs inside the display: the GUI for a new session `$2` (it
+/// becomes the single instance), then, once the test creates `$3`, a
+/// second launch for session `$2-ipc`, which hands it to the first
+/// process as an `OpenSession` (IPC version 2, spec 8.3) and exits; its
+/// status goes to `$4`.
+const SCRIPT: &str = "\"$1\" --session --session-name \"$2\" --session-new & first=$!; \
+while [ ! -e \"$3\" ]; do sleep 0.1; done; \
+\"$1\" --session --session-name \"$2-ipc\" --session-new; echo $? > \"$4\"; wait $first";
+
+/// Starts `wrapper... sh -c SCRIPT` for a new session `name` on `td`.
 fn start_gui(
     td: &TestDaemon,
     dir: &Path,
@@ -57,14 +65,16 @@ fn start_gui(
     let mut cmd = Command::new(wrapper[0]);
     cmd.process_group(0)
         .args(&wrapper[1..])
-        .arg(env!("CARGO_BIN_EXE_hermitty-gui"))
         .args([
-            "--new-instance",
-            "--session",
-            "--session-name",
+            "sh",
+            "-c",
+            SCRIPT,
+            "sh",
+            env!("CARGO_BIN_EXE_hermitty-gui"),
             name,
-            "--session-new",
         ])
+        .arg(dir.join("ready"))
+        .arg(dir.join("second.status"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -179,6 +189,30 @@ fn scenario(kind: &str, wrapper: &[&str], env: &[(&str, &str)]) {
     assert!(cols >= 20 && rows >= 5, "{kind}: window area {cols}x{rows}");
     let p = td.scripts().started()[0];
     td.scripts().output(p, b"from the daemon\r\n");
+    // A second launch's `OpenSession` opens a session window in the first
+    // process (replied within the instance's 100 ms; the window attaches
+    // on its own thread).
+    std::fs::write(dir.join("ready"), b"").expect("ready file");
+    let ipc = format!("{name}-ipc");
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        let status = std::fs::read_to_string(dir.join("second.status")).unwrap_or_default();
+        let opened = c
+            .list(None)
+            .ok()
+            .and_then(|l| l.into_iter().find(|s| s.name == ipc))
+            .is_some_and(|s| s.clients == 1);
+        if opened && !status.trim().is_empty() {
+            assert_eq!(status.trim(), "0", "{kind}: the second launch's status");
+            break;
+        }
+        if Instant::now() >= deadline {
+            stop(&mut child);
+            let _ = std::fs::remove_dir_all(&dir);
+            panic!("{kind}: no session window from IPC (second launch: {status:?})");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     // The GUI process ends (a crash, a kill): the session lives on.
     stop(&mut child);
     let deadline = Instant::now() + Duration::from_secs(30);
