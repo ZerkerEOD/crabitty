@@ -275,11 +275,38 @@ fn the_component_talks_to_the_daemon_plugin_over_the_channel() {
             name: "agents".into(),
         })
         .unwrap();
-    let hello = g.until("hello and list", |g| {
-        let s = g.sent(chan);
-        (!s.is_empty()).then_some(s)
+    // The plugin's `opened` handler sends both itself (`channels.send`
+    // inside `opened`): the host marks the channel open before the
+    // handler runs, tells the other side first, and keeps it open.
+    g.until("the opened handler's sends", |g| {
+        g.pump();
+        let data = g
+            .remote
+            .iter()
+            .filter(|r| matches!(r, RemoteRequest::ChannelData { chan: c, .. } if *c == chan))
+            .count();
+        (data >= 2).then_some(())
     });
-    assert_eq!(hello[0], ClientMsg::Hello { schema: 1 });
+    let opened_at = g
+        .remote
+        .iter()
+        .position(|r| matches!(r, RemoteRequest::ChannelOpened { chan: c } if *c == chan))
+        .expect("the host told the daemon the channel opened");
+    let first_data = g
+        .remote
+        .iter()
+        .position(|r| matches!(r, RemoteRequest::ChannelData { chan: c, .. } if *c == chan))
+        .unwrap();
+    assert!(opened_at < first_data, "{:?}", g.remote);
+    assert!(
+        !g.remote
+            .iter()
+            .any(|r| matches!(r, RemoteRequest::ChannelClosed { chan: c, .. } if *c == chan)),
+        "{:?}",
+        g.remote
+    );
+    let hello = g.sent(chan);
+    assert_eq!(hello[..2], [ClientMsg::Hello { schema: 1 }, ClientMsg::List]);
     // The daemon plugin answers.
     let send = |g: &mut Gui, m: ServerMsg| g.host.channel_data(chan, m.encode());
     send(
