@@ -377,25 +377,66 @@ mod tests {
     #[test]
     fn grants_name_exactly_one_endpoint() {
         let cases = [
-            ("ntfy", r#"{"server":"https://ntfy.example.org"}"#, false,
-             "net:https://ntfy.example.org:443/*"),
-            ("gotify", r#"{"server":"https://Push.Example.org:8443/g/"}"#, false,
-             "net:https://push.example.org:8443/*"),
-            ("matrix", r#"{"homeserver":"https://[2001:db9::1]:8448"}"#, false,
-             "net:https://[2001:db9::1]:8448/*"),
-            ("webhook", r#"{"url":"https://hooks.example.org/x?token=abc"}"#, false,
-             "net:https://hooks.example.org:443/*"),
-            ("webhook", r#"{"url":"http://10.0.0.5:8080/hook"}"#, true,
-             "net:http://10.0.0.5:8080/*"),
-            ("ntfy", r#"{"server":"https://ntfy.lan"}"#, true, "net:https://ntfy.lan:443/*"),
-            (EMAIL_KIND, r#"{"host":"smtp.example.org"}"#, false,
-             "net.connect:smtp.example.org:587"),
-            (EMAIL_KIND, r#"{"host":"smtp.example.org","tls":"implicit"}"#, false,
-             "net.connect:smtp.example.org:465"),
-            (EMAIL_KIND, r#"{"host":"smtp.example.org","port":"2525"}"#, false,
-             "net.connect:smtp.example.org:2525"),
-            (EMAIL_KIND, r#"{"host":"192.168.1.2","port":25}"#, true,
-             "net.connect:192.168.1.2:25"),
+            (
+                "ntfy",
+                r#"{"server":"https://ntfy.example.org"}"#,
+                false,
+                "net:https://ntfy.example.org:443/*",
+            ),
+            (
+                "gotify",
+                r#"{"server":"https://Push.Example.org:8443/g/"}"#,
+                false,
+                "net:https://push.example.org:8443/*",
+            ),
+            (
+                "matrix",
+                r#"{"homeserver":"https://[2001:db9::1]:8448"}"#,
+                false,
+                "net:https://[2001:db9::1]:8448/*",
+            ),
+            (
+                "webhook",
+                r#"{"url":"https://hooks.example.org/x?token=abc"}"#,
+                false,
+                "net:https://hooks.example.org:443/*",
+            ),
+            (
+                "webhook",
+                r#"{"url":"http://10.0.0.5:8080/hook"}"#,
+                true,
+                "net:http://10.0.0.5:8080/*",
+            ),
+            (
+                "ntfy",
+                r#"{"server":"https://ntfy.lan"}"#,
+                true,
+                "net:https://ntfy.lan:443/*",
+            ),
+            (
+                EMAIL_KIND,
+                r#"{"host":"smtp.example.org"}"#,
+                false,
+                "net.connect:smtp.example.org:587",
+            ),
+            (
+                EMAIL_KIND,
+                r#"{"host":"smtp.example.org","tls":"implicit"}"#,
+                false,
+                "net.connect:smtp.example.org:465",
+            ),
+            (
+                EMAIL_KIND,
+                r#"{"host":"smtp.example.org","port":"2525"}"#,
+                false,
+                "net.connect:smtp.example.org:2525",
+            ),
+            (
+                EMAIL_KIND,
+                r#"{"host":"192.168.1.2","port":25}"#,
+                true,
+                "net.connect:192.168.1.2:25",
+            ),
         ];
         for (kind, o, private, want) in cases {
             let got = grant(kind, o, private);
@@ -407,8 +448,12 @@ mod tests {
 
     #[test]
     fn a_net_grant_admits_its_origin_only() {
-        let g = grant("gotify", r#"{"server":"https://push.example.org:8443/g"}"#, false)
-            .unwrap();
+        let g = grant(
+            "gotify",
+            r#"{"server":"https://push.example.org:8443/g"}"#,
+            false,
+        )
+        .unwrap();
         let p = Pattern::parse(g.strip_prefix("net:").unwrap()).unwrap();
         let ok = |u: &str| p.matches(&Url::parse(u).unwrap());
         assert!(ok("https://push.example.org:8443/g/message"));
@@ -423,7 +468,12 @@ mod tests {
 
     #[test]
     fn a_connect_grant_admits_its_target_only() {
-        let g = grant(EMAIL_KIND, r#"{"host":"smtp.example.org","port":2525}"#, false).unwrap();
+        let g = grant(
+            EMAIL_KIND,
+            r#"{"host":"smtp.example.org","port":2525}"#,
+            false,
+        )
+        .unwrap();
         let c = Capability::parse(&g).unwrap();
         assert!(c.admits_connect("smtp.example.org", 2525));
         assert!(c.admits_connect("SMTP.example.org", 2525));
@@ -512,7 +562,10 @@ mod tests {
             "HTTPS://h.example/<redacted>\"tail"
         );
         assert_eq!(
-            redact_message("see http://h.example and https://hooks.slack.com/services/T/B/X", None),
+            redact_message(
+                "see http://h.example and https://hooks.slack.com/services/T/B/X",
+                None
+            ),
             "see http://h.example and https://hooks.slack.com/<redacted>"
         );
         assert_eq!(
