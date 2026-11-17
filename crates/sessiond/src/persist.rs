@@ -2414,6 +2414,94 @@ mod tests {
         }
     }
 
+    /// Threat-model item 25: a scrollback file is read only when it is
+    /// ours, private and a regular file: a planted symbolic link (even to
+    /// a valid file), a file open to the group or others, a directory, a
+    /// FIFO and a file over [`SNAP_FILE_MAX`] are refused, never parsed.
+    #[test]
+    fn planted_linked_or_loose_scrollback_files_are_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let t = TempState::new();
+        let store = Store::open(&t.0).unwrap();
+        let (state, params) = terminal_state();
+        // A valid file of pane (1, 1), the reference.
+        store
+            .write_scrollback(SessionId(1), PaneId(1), 5, &state, &params)
+            .unwrap();
+        assert!(
+            store
+                .load_scrollback(SessionId(1), PaneId(1))
+                .unwrap()
+                .is_some()
+        );
+        let good = std::fs::read(store.scrollback_path(SessionId(1), PaneId(1))).unwrap();
+
+        // A symbolic link to a valid file (of the same pane) elsewhere.
+        let outside = t.0.join("outside.snap");
+        let linked = encode_scrollback(SessionId(1), PaneId(2), 5, &state, &params).unwrap();
+        std::fs::write(&outside, &linked).unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&outside, store.scrollback_path(SessionId(1), PaneId(2)))
+            .unwrap();
+        assert!(matches!(
+            store.load_scrollback(SessionId(1), PaneId(2)),
+            Err(PersistError::Unsafe {
+                why: "a symbolic link",
+                ..
+            })
+        ));
+
+        // Readable or writable by the group or others.
+        for (pane, mode) in [(3, 0o640), (4, 0o604), (5, 0o620), (6, 0o666)] {
+            let path = store.scrollback_path(SessionId(1), PaneId(pane));
+            let b = encode_scrollback(SessionId(1), PaneId(pane), 5, &state, &params).unwrap();
+            std::fs::write(&path, &b).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert!(
+                matches!(
+                    store.load_scrollback(SessionId(1), PaneId(pane)),
+                    Err(PersistError::Unsafe { .. })
+                ),
+                "mode {mode:o}"
+            );
+        }
+
+        // A directory and a FIFO (opening it must not block).
+        std::fs::create_dir(store.scrollback_path(SessionId(1), PaneId(7))).unwrap();
+        assert!(store.load_scrollback(SessionId(1), PaneId(7)).is_err());
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            store.scrollback_path(SessionId(1), PaneId(8)),
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap();
+        assert!(store.load_scrollback(SessionId(1), PaneId(8)).is_err());
+
+        // Over the size cap on disk (sparse: no 32 MiB written).
+        let big = store.scrollback_path(SessionId(1), PaneId(9));
+        {
+            let f = std::fs::File::create(&big).unwrap();
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .unwrap();
+            f.set_len(SNAP_FILE_MAX as u64 + 1).unwrap();
+        }
+        assert_eq!(
+            store.load_scrollback(SessionId(1), PaneId(9)).err(),
+            Some(PersistError::TooLarge)
+        );
+
+        // A valid file under another pane's name is refused by its header.
+        std::fs::write(store.scrollback_path(SessionId(1), PaneId(10)), &good).unwrap();
+        std::fs::set_permissions(
+            store.scrollback_path(SessionId(1), PaneId(10)),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        assert!(store.load_scrollback(SessionId(1), PaneId(10)).is_err());
+    }
+
     #[test]
     fn hostile_scrollback_is_refused() {
         // A well-framed body whose compressed part is not zstd.

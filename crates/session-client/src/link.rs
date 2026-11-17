@@ -1010,7 +1010,11 @@ impl Link {
         // Panes no longer in the session stop being mirrored.
         let present: std::collections::BTreeSet<PaneId> =
             doc.panes.iter().map(|f| f.pane).collect();
+        let before = self.panes.len();
         self.panes.retain(|p, _| present.contains(p));
+        if self.panes.len() != before {
+            self.prune_blob_wants();
+        }
         // The last pane to exit gives the session's exit code (spec 8.4).
         for f in &doc.panes {
             if let Some(e) = &f.exited
@@ -1189,6 +1193,7 @@ impl Link {
             }
             StreamMsg::PaneGone { pane, reason } => {
                 if let Some(st) = self.panes.remove(&pane) {
+                    self.prune_blob_wants();
                     self.shared.update(SessionUpdate::PaneGone {
                         pane: st.core,
                         reason,
@@ -1343,9 +1348,14 @@ impl Link {
         for b in m.wanted_blobs() {
             self.fetcher.want(b, u64::MAX, now);
         }
-        // Blobs no mirror waits for any more (replaced by this snapshot,
-        // or of panes gone) are forgotten: the wants stay bounded by what
-        // the mirrors hold.
+        self.prune_blob_wants();
+    }
+
+    /// Blobs no mirror waits for any more (replaced by a snapshot, or of
+    /// panes gone) are forgotten: the wants stay bounded by what the
+    /// mirrors hold, whatever a daemon sends (threat model item 26). After
+    /// every snapshot and whenever panes leave.
+    fn prune_blob_wants(&mut self) {
         let wanted: std::collections::BTreeSet<[u8; 32]> = self
             .panes
             .values()
