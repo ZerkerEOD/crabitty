@@ -91,6 +91,9 @@ pub struct TestOptions {
     /// (a test builds no workspace binaries; it compiles in process).
     /// Install plugins under `<root>/data/plugins` before starting.
     pub plugin_compiler: Option<Arc<dyn hermitty_plugin_host::seams::Compiler>>,
+    /// `[tmux]` for adoption (spec 11.1); tests set a spawner serving the
+    /// scripted fake (`tmux::fake`).
+    pub tmux: crate::tmux::adopt::TmuxSettings,
 }
 
 impl Default for TestOptions {
@@ -107,6 +110,7 @@ impl Default for TestOptions {
             services: false,
             root: None,
             plugin_compiler: None,
+            tmux: crate::tmux::adopt::TmuxSettings::default(),
         }
     }
 }
@@ -231,6 +235,7 @@ impl TestDaemon {
             rules: hermitty_core::session_layout::LayoutRules::default(),
             on_exit: startup.config.shell.on_exit,
             resurrect: startup.config.sessiond.resurrect,
+            tmux: o.tmux.clone(),
             socket: socket.clone(),
             info: DaemonInfo {
                 epoch: crate::actor::random_epoch(),

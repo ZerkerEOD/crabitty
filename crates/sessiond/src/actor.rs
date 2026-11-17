@@ -140,6 +140,8 @@ pub struct ActorConfig {
     pub info: DaemonInfo,
     /// `sessiond.resurrect` (spec 5.10).
     pub resurrect: hermitty_config::remote::Resurrect,
+    /// `[tmux]` (spec 11.1, 21): adoption of local tmux sessions.
+    pub tmux: crate::tmux::adopt::TmuxSettings,
 }
 
 /// One attached connection's input route (spec 3.3: the reader checks
@@ -359,6 +361,28 @@ pub(crate) struct Actor {
     /// The relay requests' workers and refusals, the watchers'
     /// diagnostic (15).
     pub(crate) relay: relay_glue::RelayGlue,
+    /// Adopted tmux sessions (spec 11.1), with the tmux name asked for.
+    tmux: BTreeMap<SessionId, (crate::tmux::adopt::Adoption, String)>,
+    /// Adoptions that are not attached yet, with the connection to answer.
+    tmux_waiting: BTreeMap<SessionId, Option<ConnId>>,
+    /// Intents handed to an adoption: our id to the client's.
+    tmux_intents: HashMap<u64, (ConnId, hermitty_session_proto::ids::IntentId)>,
+    next_tmux_intent: u64,
+}
+
+/// An adoption's events into the actor's queue; its panes wake the pump.
+struct TmuxSink {
+    h: ActorHandle,
+    wake: Arc<WakeQueue>,
+}
+
+impl crate::tmux::adopt::AdoptSink for TmuxSink {
+    fn event(&self, s: SessionId, e: crate::tmux::adopt::AdoptEvent) {
+        let _ = self.h.post(ActorMsg::Tmux(s, e));
+    }
+    fn waker(&self, p: PaneId) -> Arc<dyn hermitty_core::Waker> {
+        self.wake.waker(p)
+    }
 }
 
 // ------------------------------------------------------------- conversions
@@ -417,12 +441,17 @@ impl Actor {
             killing: false,
             last_preview: Instant::now(),
             relay: relay_glue::RelayGlue::default(),
+            tmux: BTreeMap::new(),
+            tmux_waiting: BTreeMap::new(),
+            tmux_intents: HashMap::new(),
+            next_tmux_intent: 1,
         }
     }
 
     /// Runs until a `Shutdown` or idle exit; ends every pane on the way
     /// out (as `kill-server`).
     pub(crate) fn run(&mut self, rx: &Receiver<ActorMsg>) -> ShutdownReason {
+        self.adopt_configured();
         loop {
             let now = Instant::now();
             let wait = self.next_deadline(now).map_or(self.cfg.tick, |d| {
@@ -467,6 +496,7 @@ impl Actor {
             }
             ActorMsg::Plugin(m) => self.plugin_msg(m),
             ActorMsg::ConfigReloaded => self.config_reloaded(),
+            ActorMsg::Tmux(sid, e) => self.tmux_event(sid, e),
             ActorMsg::Hook(call, reply) => {
                 // A hook may decide for a program (spec 16.3): never from a
                 // peer whose ceiling is read-only (spec 7.3).
@@ -805,7 +835,11 @@ impl Actor {
                 let mut sessions: Vec<_> = self
                     .sessions
                     .values()
-                    .map(|s| s.info(self.connected_clients(s.id)))
+                    .map(|s| {
+                        let mut i = s.info(self.connected_clients(s.id));
+                        i.tmux = self.tmux.contains_key(&s.id);
+                        i
+                    })
                     .collect();
                 if dormant {
                     sessions.extend(self.dormant_infos());
@@ -959,13 +993,8 @@ impl Actor {
             | ControlMsg::UnwatchHost { .. }
             | ControlMsg::RelayEnroll { .. }
             | ControlMsg::RelayStatus) => self.relay_request(conn, m),
-            // tmux adoption (wave 3).
-            ControlMsg::TmuxAdopt { .. } => self.error(
-                conn,
-                ErrorCode::Unsupported,
-                "tmux adoption is not in this build of the daemon",
-                ErrorAbout::Request,
-            ),
+            // tmux adoption (spec 11.1).
+            ControlMsg::TmuxAdopt { target } => self.tmux_adopt(Some(conn), target),
             // Stream-lane requests are WP-STREAM's; they never need the
             // actor.
             ControlMsg::Ack { .. }
@@ -1211,6 +1240,11 @@ impl Actor {
         let Some(s) = self.sessions.remove(&sid) else {
             return;
         };
+        // Ending an adopted session detaches from tmux; the tmux session
+        // goes on (spec 11.1).
+        if let Some((a, _)) = self.tmux.remove(&sid) {
+            a.detach();
+        }
         for p in s.layout.pane_ids() {
             self.drop_pane(wire_pane(p));
         }
@@ -1226,6 +1260,210 @@ impl Actor {
         self.focus.remove(&sid);
         self.resize_due.remove(&sid);
         self.publish_view();
+    }
+
+    // ------------------------------------------------------------ tmux (spec 11.1)
+
+    /// `[tmux] adopt` at start: the named sessions that exist, or all.
+    fn adopt_configured(&mut self) {
+        if self.cfg.tmux.adopt.is_empty() {
+            return;
+        }
+        let Ok(names) = self.cfg.tmux.list_sessions() else {
+            return;
+        };
+        for n in crate::tmux::adopt::adopt_targets(&self.cfg.tmux.adopt, &names) {
+            self.tmux_adopt(None, Some(n));
+        }
+    }
+
+    /// `TmuxAdopt`: starts an adoption; `Done` once it is attached (or an
+    /// error when it ends first).
+    fn tmux_adopt(&mut self, conn: Option<ConnId>, target: Option<String>) {
+        use crate::tmux::adopt::{AdoptOptions, Adoption};
+        if let Some(c) = conn
+            && !self.may_manage(c)
+        {
+            self.forbidden(c);
+            return;
+        }
+        let fail = |me: &Self, code: ErrorCode, m: &str| {
+            if let Some(c) = conn {
+                me.error(c, code, m, ErrorAbout::Request);
+            }
+        };
+        let Some(name) =
+            target.filter(|n| hermitty_config::remote::tmux_name_error(n).is_none() && n != "*")
+        else {
+            return fail(
+                self,
+                ErrorCode::Invalid,
+                "name the tmux session to adopt (-t NAME)",
+            );
+        };
+        if self.tmux.values().any(|(_, n)| *n == name) {
+            return fail(
+                self,
+                ErrorCode::Exists,
+                "that tmux session is already adopted",
+            );
+        }
+        if let Err(e) = self.cfg.limits.check_new_session(
+            self.sessions.len() + self.tmux_waiting.len(),
+            self.h.panes().len(),
+        ) {
+            return fail(self, ErrorCode::Limit, &e.to_string());
+        }
+        let io = match self.cfg.tmux.open() {
+            Ok(io) => io,
+            Err(m) => return fail(self, ErrorCode::Failed, &m),
+        };
+        let sid = SessionId(WindowId::next().0);
+        let sink = Arc::new(TmuxSink {
+            h: self.h.clone(),
+            wake: Arc::clone(&self.wake),
+        });
+        let size = sizing::DEFAULT_SIZE;
+        let o = AdoptOptions {
+            tmux_session: name.clone(),
+            session: sid,
+            pause_after_s: self.cfg.tmux.pause_after_s.max(1),
+            engine: self.factory.engine(None, (size.cols, size.rows)),
+            ring: RingConfig {
+                bytes: usize::try_from(self.cfg.limits.output_ring).unwrap_or(usize::MAX),
+            },
+            size: None,
+        };
+        match Adoption::start(o, io, sink) {
+            Ok(a) => {
+                self.tmux.insert(sid, (a, name));
+                self.tmux_waiting.insert(sid, conn);
+            }
+            Err(m) => fail(self, ErrorCode::Failed, &m),
+        }
+    }
+
+    /// An intent of an adopted session goes to tmux (spec 11.2); `true`
+    /// when `sid` is one.
+    pub(crate) fn tmux_intent(
+        &mut self,
+        conn: ConnId,
+        id: hermitty_session_proto::ids::IntentId,
+        sid: SessionId,
+        intent: &Intent,
+    ) -> bool {
+        let Some((a, _)) = self.tmux.get(&sid) else {
+            return false;
+        };
+        let n = self.next_tmux_intent;
+        self.next_tmux_intent += 1;
+        self.tmux_intents.insert(n, (conn, id));
+        a.intent(n, intent.clone());
+        true
+    }
+
+    fn tmux_event(&mut self, sid: SessionId, e: crate::tmux::adopt::AdoptEvent) {
+        use crate::tmux::adopt::AdoptEvent as E;
+        if !self.tmux.contains_key(&sid) {
+            return;
+        }
+        match e {
+            E::PaneAdded { pane, handle } => {
+                self.h.panes().insert(handle);
+                self.panes.insert(
+                    pane,
+                    PaneState {
+                        session: Some(sid),
+                        program: "tmux".into(),
+                        ..PaneState::default()
+                    },
+                );
+                self.pane_started(pane);
+                self.wake.kick(pane);
+            }
+            E::Layout(doc) => {
+                let Ok(mut layout) =
+                    SessionLayout::from_doc(&doc, &mut hermitty_core::session_layout::IdentityIds)
+                else {
+                    return;
+                };
+                layout.set_rules(self.cfg.limits.layout_rules(self.cfg.rules));
+                let new: Vec<PaneId> = layout
+                    .pane_ids()
+                    .into_iter()
+                    .map(wire_pane)
+                    .filter(|p| {
+                        self.sessions
+                            .get(&sid)
+                            .is_none_or(|s| !s.layout.pane_ids().contains(&core_pane(*p)))
+                    })
+                    .collect();
+                if let Some(s) = self.sessions.get_mut(&sid) {
+                    s.layout = layout;
+                    s.size.cols = doc.cols;
+                    s.size.rows = doc.rows;
+                } else {
+                    let tmux_name = self
+                        .tmux
+                        .get(&sid)
+                        .map(|(_, n)| n.clone())
+                        .unwrap_or_default();
+                    let name = crate::tmux::adopt::unique_session_name(&tmux_name, &|n| {
+                        self.sessions.values().any(|s| s.name == n)
+                    });
+                    self.recent += 1;
+                    let mut size = sizing::DEFAULT_SIZE;
+                    size.cols = doc.cols;
+                    size.rows = doc.rows;
+                    self.sessions.insert(
+                        sid,
+                        Session {
+                            id: sid,
+                            name,
+                            created_ms: now_ms(),
+                            last_attached_ms: None,
+                            recent: self.recent,
+                            layout,
+                            policy: self.cfg.policy,
+                            size,
+                            rev: 0,
+                            clients: BTreeSet::new(),
+                        },
+                    );
+                    self.idle_since = None;
+                    self.raise_session_created(sid, false);
+                }
+                self.after_change(sid, &new);
+            }
+            E::PaneGone { pane } => {
+                self.drop_pane(pane);
+                self.sync_session_streams(sid);
+            }
+            E::Hold { pane, text } => {
+                if let Some(st) = self.panes.get_mut(&pane) {
+                    st.hold = text;
+                }
+                self.send_pane_meta(pane);
+            }
+            E::IntentDone { id, outcome } => {
+                if let Some((conn, iid)) = self.tmux_intents.remove(&id) {
+                    self.send(conn, ControlMsg::IntentResult { id: iid, outcome });
+                }
+            }
+            E::Notice(_) => {}
+            E::Ready => {
+                if let Some(Some(c)) = self.tmux_waiting.remove(&sid) {
+                    self.send(c, ControlMsg::Done);
+                }
+            }
+            E::Ended { reason } => {
+                self.tmux.remove(&sid);
+                if let Some(Some(c)) = self.tmux_waiting.remove(&sid) {
+                    self.error(c, ErrorCode::Failed, &reason, ErrorAbout::Request);
+                }
+                self.end_session(sid, ByeReason::SessionEnded);
+            }
+        }
     }
 
     fn drop_pane(&mut self, p: PaneId) {
@@ -1767,6 +2005,13 @@ impl Actor {
             .filter_map(|c| self.clients.get(c))
             .collect();
         let new = sizing::compute(s.policy, slots, s.size);
+        // tmux decides an adopted session's sizes: ask it for the size
+        // the policy chose; the next layout carries what tmux did
+        // (spec 11.2).
+        if let Some((a, _)) = self.tmux.get(&sid) {
+            a.resize(new.cols, new.rows);
+            return;
+        }
         if new == s.size {
             return;
         }
@@ -1926,6 +2171,10 @@ impl Actor {
     }
 
     fn persist_layout(&self, sid: SessionId) {
+        // An adopted tmux session lives in tmux: never resurrected here.
+        if self.tmux.contains_key(&sid) {
+            return;
+        }
         let Some(p) = &self.ports.persist else { return };
         let Some(doc) = self.doc(sid) else { return };
         let launch: Vec<LaunchFacts> = self
@@ -3238,6 +3487,10 @@ pub fn actor_config(
         rules: LayoutRules::default(),
         on_exit: c.shell.on_exit,
         resurrect: c.sessiond.resurrect,
+        tmux: crate::tmux::adopt::TmuxSettings::from_config(
+            &c.tmux,
+            std::env::var_os("PATH").as_deref(),
+        ),
         socket: o.endpoint.path.clone(),
         info: DaemonInfo {
             epoch,

@@ -1,0 +1,191 @@
+//! The daemon adopts a tmux session (spec 11.1 placement 2) through the
+//! actor: `TmuxAdopt` against the scripted fake tmux (`tmux::fake`, from
+//! the manual; no real tmux ran), `ls` lists it as `tmux:<name>` with the
+//! tmux flag, a client attaches like to any session, its intents become
+//! tmux commands, read-only clients are refused, and the end of tmux ends
+//! the daemon session.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use hermitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
+use hermitty_session_proto::msg::{ControlMsg, Role, SessionTarget};
+use hermitty_sessiond::testing::{TestDaemon, TestOptions, attach_params};
+use hermitty_sessiond::tmux::adopt::{TmuxIo, TmuxSettings};
+use hermitty_sessiond::tmux::fake::{FakeConn, FakeTmux};
+
+const T: Duration = Duration::from_secs(10);
+
+fn daemon() -> (TestDaemon, FakeConn) {
+    daemon_with(|_| {})
+}
+
+fn daemon_with(adjust: impl FnOnce(&mut TmuxSettings)) -> (TestDaemon, FakeConn) {
+    let mut t = FakeTmux::new();
+    let (_, _, p) = t.add_session("work", 80, 24);
+    t.panes.get_mut(&p).unwrap().lines = vec!["in tmux".into()];
+    t.attach(None);
+    let conn = FakeConn::new(t);
+    let c = conn.clone();
+    let spawn = Arc::new(move || {
+        let (r, w) = c.ends();
+        let c2 = c.clone();
+        Ok(TmuxIo {
+            reader: Box::new(r),
+            writer: Box::new(w),
+            stop: Box::new(move || c2.close()),
+        })
+    });
+    let mut tmux = TmuxSettings {
+        pause_after_s: 5,
+        spawn: Some(spawn),
+        ..TmuxSettings::default()
+    };
+    adjust(&mut tmux);
+    let d = TestDaemon::start_with(TestOptions {
+        tmux,
+        ..TestOptions::default()
+    })
+    .unwrap();
+    (d, conn)
+}
+
+#[test]
+fn an_adopted_tmux_session_is_a_daemon_session() {
+    let (d, tmux) = daemon();
+    let c = d.connect();
+    c.send(ControlMsg::TmuxAdopt {
+        target: Some("work".into()),
+    });
+    c.expect("done", |m| matches!(m, ControlMsg::Done));
+    c.send(ControlMsg::ListSessions { dormant: false });
+    let ControlMsg::SessionList { sessions } =
+        c.expect("the list", |m| matches!(m, ControlMsg::SessionList { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].name, "tmux:work");
+    assert!(sessions[0].tmux);
+    // Attach as to any session.
+    c.send(ControlMsg::Attach {
+        target: SessionTarget::Name("tmux:work".into()),
+        params: attach_params(80, 24),
+    });
+    let ControlMsg::Attached { layout, .. } =
+        c.expect("attached", |m| matches!(m, ControlMsg::Attached { .. }))
+    else {
+        unreachable!()
+    };
+    let pane = layout.tabs[0].focused;
+    c.send(ControlMsg::Intent {
+        id: 5,
+        rev: layout.rev,
+        intent: Intent::Split {
+            pane,
+            axis: Axis::Horizontal,
+            launch: Launch::default(),
+        },
+    });
+    c.expect("the split's result", |m| {
+        matches!(
+            m,
+            ControlMsg::IntentResult {
+                id: 5,
+                outcome: IntentOutcome::Applied { .. }
+            }
+        )
+    });
+    c.expect(
+        "the new layout",
+        |m| matches!(m, ControlMsg::LayoutUpdate { doc } if doc.panes.len() == 2),
+    );
+    assert!(tmux.with(|t| t.received.iter().any(|l| l.starts_with("split-window"))));
+    // Input reaches tmux as send-keys.
+    c.input(pane, b"ls\r").unwrap();
+    assert!(tmux.wait_for(T, |t| t.keys.iter().any(|k| k.1 == b"ls\r")));
+    // tmux exits: the session ends.
+    tmux.with(|t| t.exit(None));
+    c.expect("the end", |m| matches!(m, ControlMsg::Bye { .. }));
+}
+
+#[test]
+fn read_only_clients_of_an_adopted_session_are_refused() {
+    let (d, tmux) = daemon();
+    let c = d.connect();
+    c.send(ControlMsg::TmuxAdopt {
+        target: Some("work".into()),
+    });
+    c.expect("done", |m| matches!(m, ControlMsg::Done));
+    let mut p = attach_params(80, 24);
+    p.role = Role::ReadOnly;
+    c.send(ControlMsg::Attach {
+        target: SessionTarget::Name("tmux:work".into()),
+        params: p,
+    });
+    let ControlMsg::Attached { layout, .. } =
+        c.expect("attached", |m| matches!(m, ControlMsg::Attached { .. }))
+    else {
+        unreachable!()
+    };
+    let pane = layout.tabs[0].focused;
+    c.send(ControlMsg::Intent {
+        id: 1,
+        rev: layout.rev,
+        intent: Intent::NewTab(Launch::default()),
+    });
+    c.expect("forbidden", |m| {
+        matches!(
+            m,
+            ControlMsg::IntentResult {
+                outcome: IntentOutcome::Forbidden,
+                ..
+            }
+        )
+    });
+    assert!(c.input(pane, b"rm -rf ~\r").is_err());
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(tmux.with(|t| t.keys.is_empty()));
+    assert!(!tmux.with(|t| t.received.iter().any(|l| l.starts_with("new-window"))));
+}
+
+#[test]
+fn adopting_an_unknown_session_fails() {
+    let (d, _tmux) = daemon();
+    let c = d.connect();
+    c.send(ControlMsg::TmuxAdopt {
+        target: Some("nope".into()),
+    });
+    c.expect("the error", |m| matches!(m, ControlMsg::Error { .. }));
+    c.send(ControlMsg::TmuxAdopt { target: None });
+    c.expect("the error", |m| matches!(m, ControlMsg::Error { .. }));
+}
+
+#[test]
+fn configured_sessions_are_adopted_at_start() {
+    // `[tmux] adopt = ["work", "absent"]`: the existing one is adopted
+    // when the daemon starts, the absent one is skipped.
+    let (d, tmux) = daemon_with(|t| {
+        t.adopt = vec!["work".into(), "absent".into()];
+        t.list = Some(Arc::new(|| Ok(vec!["work".into(), "other".into()])));
+    });
+    let c = d.connect();
+    let deadline = std::time::Instant::now() + T;
+    loop {
+        c.send(ControlMsg::ListSessions { dormant: false });
+        let ControlMsg::SessionList { sessions } =
+            c.expect("the list", |m| matches!(m, ControlMsg::SessionList { .. }))
+        else {
+            unreachable!()
+        };
+        if !sessions.is_empty() {
+            assert_eq!(sessions.len(), 1);
+            assert_eq!(sessions[0].name, "tmux:work");
+            assert!(sessions[0].tmux);
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never adopted");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(tmux.with(|t| !t.received.is_empty()));
+}

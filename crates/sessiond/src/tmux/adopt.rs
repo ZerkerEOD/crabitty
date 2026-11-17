@@ -204,6 +204,18 @@ pub fn spawn_tmux(tmux: &Path, socket: Option<&Path>) -> Result<TmuxIo, String> 
 /// Starts a `tmux -C` client for an adoption (tests hand in the fake).
 pub type Spawner = Arc<dyn Fn() -> Result<TmuxIo, String> + Send + Sync>;
 
+/// Lists the tmux server's session names for `[tmux] adopt` at start
+/// (tests hand in the fake's names).
+pub type Lister = Arc<dyn Fn() -> Result<Vec<String>, String> + Send + Sync>;
+
+/// How long `list-sessions` may take at daemon start before it is killed
+/// (a wedged tmux server must not hold the daemon's start).
+pub const LIST_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Output read from `list-sessions` at most (4096 names of 64 bytes and
+/// their newlines; the rest is ignored).
+const LIST_MAX_BYTES: u64 = 4096 * 65;
+
 /// The daemon's `[tmux]` settings as the actor uses them (spec 21).
 #[derive(Clone, Default)]
 pub struct TmuxSettings {
@@ -219,6 +231,8 @@ pub struct TmuxSettings {
     pub adopt: Vec<String>,
     /// Replaces [`spawn_tmux`] (tests).
     pub spawn: Option<Spawner>,
+    /// Replaces running `tmux list-sessions` (tests).
+    pub list: Option<Lister>,
 }
 
 impl std::fmt::Debug for TmuxSettings {
@@ -248,6 +262,7 @@ impl TmuxSettings {
                 .clamp(1, 3600),
             adopt: t.adopt.clone(),
             spawn: None,
+            list: None,
         }
     }
 
@@ -268,22 +283,57 @@ impl TmuxSettings {
     /// shell), for `[tmux] adopt` at start. An absent server is no
     /// sessions.
     pub fn list_sessions(&self) -> Result<Vec<String>, String> {
+        if let Some(l) = &self.list {
+            return l();
+        }
         let path = self.path.as_deref().ok_or("tmux was not found")?;
         let mut c = Command::new(path);
         if let Some(s) = &self.socket {
             c.arg("-S").arg(s);
         }
-        let out = c
+        let mut child = c
             .args(["list-sessions", "-F", "#{session_name}"])
             .env_remove("TMUX")
             .stdin(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .output()
+            .spawn()
             .map_err(|e| format!("cannot run tmux: {e}"))?;
-        if !out.status.success() {
+        let stdout = child.stdout.take().ok_or("tmux has no output pipe")?;
+        // Read on a thread, bounded in bytes and time: a tmux that does
+        // not answer in `LIST_TIMEOUT` is killed (its pipe then closes and
+        // the reader ends).
+        let deadline = std::time::Instant::now() + LIST_TIMEOUT;
+        let (tx, rx) = channel();
+        std::thread::Builder::new()
+            .name("sessiond-tmux-list".into())
+            .spawn(move || {
+                let mut out = Vec::new();
+                let _ = stdout.take(LIST_MAX_BYTES).read_to_end(&mut out);
+                let _ = tx.send(out);
+            })
+            .map_err(|e| format!("cannot start the tmux listing: {e}"))?;
+        let out = rx.recv_timeout(LIST_TIMEOUT).ok();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) if out.is_some() => break Some(st),
+                Ok(None) if out.is_some() && std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+            }
+        };
+        let Some(out) = out else {
+            return Err("tmux did not list its sessions in time".into());
+        };
+        if !status.is_some_and(|s| s.success()) {
             return Ok(Vec::new());
         }
-        Ok(parse_session_names(&out.stdout))
+        Ok(parse_session_names(&out))
     }
 }
 

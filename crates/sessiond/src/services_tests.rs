@@ -252,17 +252,6 @@ fn notify_test_verify_log_and_secrets_are_answered() {
     c.expect("RelayStatusReply", |m| {
         matches!(m, ControlMsg::RelayStatusReply(_))
     });
-    // Wave 3 and 4 requests are a clean error.
-    c.send(ControlMsg::TmuxAdopt { target: None });
-    c.expect("Unsupported", |m| {
-        matches!(
-            m,
-            ControlMsg::Error {
-                code: ErrorCode::Unsupported,
-                ..
-            }
-        )
-    });
 }
 
 #[test]

@@ -86,6 +86,11 @@ impl Actor {
             return;
         }
         let sid = slot.session;
+        // An adopted tmux session's intents become tmux commands (spec
+        // 11.2); the result comes back from the adoption.
+        if self.tmux_intent(conn, id, sid, intent) {
+            return;
+        }
         match intent {
             Intent::RenameSession { name } => {
                 let r = self.rename_for_intent(sid, name);

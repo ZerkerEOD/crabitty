@@ -239,6 +239,8 @@ pub enum ActorMsg {
     /// (the bus its `[notify]` rules, spec 13.2): the actor re-checks what
     /// depends on them (trigger taps, 13.3).
     ConfigReloaded,
+    /// From an adopted tmux session's worker (spec 11.1; WP-TMUXI).
+    Tmux(SessionId, crate::tmux::adopt::AdoptEvent),
     /// Stop.
     Shutdown(ShutdownReason),
 }
