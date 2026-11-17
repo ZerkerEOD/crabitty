@@ -51,7 +51,10 @@ pub mod sanitize;
 pub mod seams;
 pub mod service;
 pub mod service_argv;
-pub mod service_askpass;
+/// The askpass endpoint lives in the transport crate, which the session
+/// executable links without the plugin host; this path stays for the
+/// host's own users.
+pub use hermitty_session_transport::askpass as service_askpass;
 pub mod service_broker;
 pub mod service_calls;
 pub mod service_fs;

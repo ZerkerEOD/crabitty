@@ -19,6 +19,9 @@ hermitty-config = { version = "0.0.0", path = "../config" }
 hermitty-ipc = { version = "0.0.0", path = "../ipc" }
 # `Role` (plain data only).
 hermitty-session-proto = { version = "0.0.0", path = "../session-proto", default-features = false }
+# The askpass endpoint's one-time token ([`askpass`]). MIT OR Apache-2.0;
+# this version is already in the lock file.
+getrandom = "0.2.17"
 
 # SO_PEERCRED, setsid, flock and Unix sockets through safe wrappers.
 [target.'cfg(unix)'.dependencies]

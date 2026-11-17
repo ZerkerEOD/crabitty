@@ -1752,6 +1752,7 @@ dependencies = [
  "hermitty-plugin-api",
  "hermitty-plugin-package",
  "hermitty-plugin-rpc",
+ "hermitty-session-transport",
  "rustix",
  "semver",
  "serde_json",
@@ -1979,6 +1980,7 @@ dependencies = [
 name = "hermitty-session-transport"
 version = "0.0.0"
 dependencies = [
+ "getrandom 0.2.17",
  "hermitty-brand",
  "hermitty-config",
  "hermitty-ipc",

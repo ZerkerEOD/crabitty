@@ -1,17 +1,27 @@
-//! The askpass path of brokered programs (ADR 0105, spec 8.3): `ssh`,
-//! `ssh-keygen` and `ssh-add` that the broker runs for a service plugin get
-//! `SSH_ASKPASS=<plugin tool>` and `SSH_ASKPASS_REQUIRE=force`. When one of
-//! them needs a passphrase, a confirmation or a host-key answer it runs the
-//! tool, which (in its askpass mode, [`ENV_SOCKET`] set) connects to the
-//! one-time endpoint the broker opened for that program run, hands over
-//! the prompt, and prints the answer on its standard output for the
-//! program. The GUI shows a host-drawn prompt attributed to the plugin
-//! ([`AskpassUi`]); the answer goes from the GUI to the program and never
-//! passes through the plugin, which only sees the program's output.
+//! The askpass endpoint (ADR 0105; plugins spec 8.3; remote-sessions spec
+//! 7.2). Two users share it:
+//!
+//! - Brokered programs: `ssh`, `ssh-keygen` and `ssh-add` that the plugin
+//!   host's broker runs for a service plugin get `SSH_ASKPASS=<plugin
+//!   tool>` and `SSH_ASKPASS_REQUIRE=force`. The GUI shows a host-drawn
+//!   prompt attributed to the plugin ([`AskpassUi`]); the answer goes from
+//!   the GUI to the program and never passes through the plugin, which
+//!   only sees the program's output. The plugin host re-exports this
+//!   module as `service_askpass`.
+//! - The in-terminal client's `ssh` (the SSH stdio transport): the helper
+//!   is the session executable itself, and the prompt is asked on the
+//!   client's own terminal. One endpoint serves every `ssh` run of an
+//!   attachment, reconnects included ([`AskpassServer::start_with_limit`]).
+//!
+//! When the program needs a passphrase, a confirmation or a host-key
+//! answer it runs the helper with the prompt as its only argument; the
+//! helper (its askpass mode: [`ENV_SOCKET`] set) connects to the endpoint
+//! named in its environment, hands over the prompt ([`ask_over`]), and
+//! prints the answer on its standard output for the program.
 //!
 //! The endpoint (Unix): a socket in a fresh directory of mode 0700 under
-//! the runtime directory, created for one `process.run` and removed when
-//! the program ends. A connection is served only if its peer runs as this
+//! the runtime directory, created for one `process.run` (or one
+//! attachment) and removed when the server is dropped. A connection is served only if its peer runs as this
 //! user (`SO_PEERCRED`) and presents the 32-byte token the broker put in
 //! the program's environment ([`ENV_TOKEN`]); the plugin itself cannot
 //! open sockets at all (its seccomp filter refuses `socket`). On Windows
@@ -187,8 +197,8 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// The endpoint of one program run. Dropping it closes the endpoint and
-/// removes its directory.
+/// The endpoint of one program run (or of one attachment's `ssh` runs).
+/// Dropping it closes the endpoint and removes its directory.
 #[derive(Debug)]
 pub struct AskpassServer {
     dir: PathBuf,
@@ -199,12 +209,26 @@ pub struct AskpassServer {
 }
 
 impl AskpassServer {
-    /// Opens an endpoint under `runtime_dir` for `program`.
-    #[cfg(unix)]
+    /// Opens an endpoint under `runtime_dir` for `program`, serving at
+    /// most [`MAX_PROMPTS`] prompts.
     pub fn start(
         runtime_dir: &Path,
         program: &str,
         ui: Arc<dyn AskpassUi>,
+    ) -> std::io::Result<Self> {
+        Self::start_with_limit(runtime_dir, program, ui, MAX_PROMPTS)
+    }
+
+    /// [`Self::start`] serving at most `max_prompts` prompts: an endpoint
+    /// that outlives one program run (every reconnect of an attachment
+    /// may ask again) takes a higher limit. Each prompt still needs this
+    /// user's uid and the token, and is shown to the user.
+    #[cfg(unix)]
+    pub fn start_with_limit(
+        runtime_dir: &Path,
+        program: &str,
+        ui: Arc<dyn AskpassUi>,
+        max_prompts: usize,
     ) -> std::io::Result<Self> {
         use std::os::unix::fs::DirBuilderExt;
         std::fs::DirBuilder::new()
@@ -223,13 +247,29 @@ impl AskpassServer {
                 return Err(e);
             }
         };
-        listener.set_nonblocking(true)?;
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
         let program = program.to_owned();
         let thread = std::thread::Builder::new()
             .name("askpass".into())
-            .spawn(move || serve(&listener, &token, &program, ui.as_ref(), &stop2))?;
+            .spawn(move || {
+                serve(
+                    &listener,
+                    &token,
+                    &program,
+                    ui.as_ref(),
+                    &stop2,
+                    max_prompts,
+                );
+            });
+        let thread = match thread {
+            Ok(t) => t,
+            Err(e) => {
+                let _ = std::fs::remove_file(&socket);
+                let _ = std::fs::remove_dir(&dir);
+                return Err(e);
+            }
+        };
         Ok(Self {
             dir,
             socket,
@@ -241,7 +281,12 @@ impl AskpassServer {
 
     /// Not available on this platform.
     #[cfg(not(unix))]
-    pub fn start(_: &Path, _: &str, _: Arc<dyn AskpassUi>) -> std::io::Result<Self> {
+    pub fn start_with_limit(
+        _: &Path,
+        _: &str,
+        _: Arc<dyn AskpassUi>,
+        _: usize,
+    ) -> std::io::Result<Self> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 
@@ -256,13 +301,23 @@ impl AskpassServer {
 }
 
 impl Drop for AskpassServer {
+    /// Stops the endpoint: the serving thread, blocked in `accept` (no
+    /// polling), is woken by a connection of our own and ends; the socket
+    /// and its directory are removed at once. The thread is not waited
+    /// for: it may be showing a prompt whose answer can take arbitrarily
+    /// long (and the asking UI may be what drops the server); it ends
+    /// after that prompt, its endpoint already gone.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
+        #[cfg(unix)]
+        let _ = std::os::unix::net::UnixStream::connect(&self.socket);
         let _ = std::fs::remove_file(&self.socket);
         let _ = std::fs::remove_dir(&self.dir);
+        if let Some(t) = self.thread.take()
+            && t.is_finished()
+        {
+            let _ = t.join();
+        }
     }
 }
 
@@ -273,16 +328,15 @@ fn serve(
     program: &str,
     ui: &dyn AskpassUi,
     stop: &AtomicBool,
+    max_prompts: usize,
 ) {
     let mut served = 0;
-    while !stop.load(Ordering::SeqCst) && served < MAX_PROMPTS {
+    while !stop.load(Ordering::SeqCst) && served < max_prompts {
         match listener.accept() {
+            Ok(_) if stop.load(Ordering::SeqCst) => return,
             Ok((stream, _)) => {
                 served += 1;
                 let _ = serve_one(stream, token, program, ui);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(std::time::Duration::from_millis(20));
             }
             Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
         }
@@ -377,6 +431,38 @@ mod tests {
         );
         drop(server);
         assert!(!d.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_long_lived_endpoint_serves_past_the_default_limit_and_stops_on_drop() {
+        let base = dir("c");
+        let ui = Arc::new(Fixed(Some("pw".into()), Default::default()));
+        let server = AskpassServer::start_with_limit(&base, "ssh", ui.clone(), 64).unwrap();
+        let [(_, sock), (_, tok)] = server.env();
+        let token = unhex(&tok).unwrap();
+        for _ in 0..MAX_PROMPTS + 2 {
+            let got = ask_over(Path::new(&sock), &token, AskKind::Text, "Password:").unwrap();
+            assert_eq!(got.as_deref(), Some("pw"));
+        }
+        // Dropping wakes the blocked accept: the endpoint is gone at once
+        // and a later helper cannot connect.
+        let d = Path::new(&sock).parent().unwrap().to_path_buf();
+        let started = std::time::Instant::now();
+        drop(server);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(!d.exists());
+        assert!(ask_over(Path::new(&sock), &token, AskKind::Text, "x").is_err());
+        assert_eq!(ui.1.lock().unwrap().len(), MAX_PROMPTS + 2);
+        // The default endpoint stops serving after MAX_PROMPTS.
+        let server = AskpassServer::start(&base, "ssh", ui.clone()).unwrap();
+        let [(_, sock), (_, tok)] = server.env();
+        let token = unhex(&tok).unwrap();
+        for _ in 0..MAX_PROMPTS {
+            assert!(ask_over(Path::new(&sock), &token, AskKind::Text, "p").is_ok());
+        }
+        assert!(ask_over(Path::new(&sock), &token, AskKind::Text, "p").is_err());
+        drop(server);
         let _ = std::fs::remove_dir_all(&base);
     }
 

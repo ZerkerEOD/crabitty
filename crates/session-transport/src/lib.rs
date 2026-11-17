@@ -24,6 +24,9 @@
 //!   error carrying [`TransportError::Ssh`] ([`ssh_failure`]).
 //! - **Bridge** ([`run_bridge`]): the session executable's `stdio`
 //!   subcommand; [`preamble`] is its fixed 64-byte header.
+//! - **Askpass** ([`askpass`]): the per-run (or per-attachment) endpoint
+//!   `ssh`'s askpass helper reaches; an [`askpass::AskpassServer`] is an
+//!   [`AskpassEnv`].
 
 #![forbid(unsafe_code)]
 
@@ -34,6 +37,7 @@ use std::sync::Arc;
 use hermitty_config::dirs::AppDirs;
 pub use hermitty_session_proto::msg::Role;
 
+pub mod askpass;
 mod bridge;
 mod local;
 pub mod preamble;
@@ -335,12 +339,23 @@ pub enum Autostart {
 }
 
 /// The askpass environment for one `ssh` run (ADR 0105 as amended): the
-/// GUI and the in-terminal client wrap the plugin host's per-run askpass
-/// server and hand it in, so this crate links no plugin host.
+/// GUI and the in-terminal client hand in an askpass endpoint
+/// ([`askpass::AskpassServer`] implements this trait).
 pub trait AskpassEnv: Send + Sync {
     /// Variables to set for `ssh` (`SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE`,
     /// the per-run socket variable).
     fn env(&self) -> Vec<(OsString, OsString)>;
+}
+
+/// The endpoint's socket and token variables ([`ssh_env`] adds
+/// `SSH_ASKPASS` and `SSH_ASKPASS_REQUIRE=force`).
+impl AskpassEnv for askpass::AskpassServer {
+    fn env(&self) -> Vec<(OsString, OsString)> {
+        askpass::AskpassServer::env(self)
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect()
+    }
 }
 
 /// An SSH destination (spec 7.2).

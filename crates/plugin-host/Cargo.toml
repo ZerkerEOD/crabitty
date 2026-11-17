@@ -21,6 +21,9 @@ hermitty-core = { version = "0.0.0", path = "../core" }
 hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
 hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
 hermitty-plugin-rpc = { version = "0.0.0", path = "../plugin-rpc" }
+# The askpass endpoint of brokered programs (`service_askpass`, re-exported
+# from the transport crate, where the session executable shares it).
+hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
 # The OS keychain behind `secrets` (spec 6.8): Secret Service through GIO
 # on Linux (feature `gio`, forwarded below), Credential Manager on Windows;
 # connected at the first call. The session daemon builds the host without
