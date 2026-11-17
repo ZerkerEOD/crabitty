@@ -728,6 +728,10 @@ pub fn default_tool() -> Option<PathBuf> {
 /// How long the helpers wait.
 pub const WAIT: Duration = Duration::from_secs(20);
 
+/// The longest a plugin's activation (its component's compilation) may
+/// take before the helpers give up.
+pub const ACTIVATION_WAIT: Duration = Duration::from_secs(300);
+
 impl Testkit {
     /// Starts building a harness for the component at `wasm` (binary or
     /// component text). The manifest defaults to `plugin.toml` next to it.
@@ -787,9 +791,27 @@ impl Testkit {
         &mut self.host
     }
 
-    /// Waits until no call is running or queued.
+    /// Waits until no call is running or queued. A first call activates
+    /// the plugin, which compiles its component: seconds on a loaded
+    /// machine. That wait is synchronised on the plugin's state, not
+    /// counted against [`WAIT`]: while a plugin is activating the harness
+    /// keeps waiting, up to [`ACTIVATION_WAIT`].
     pub fn wait_idle(&mut self) {
-        assert!(self.host.wait_idle(WAIT), "the plugin host stayed busy");
+        let end = Instant::now() + ACTIVATION_WAIT;
+        while !self.host.wait_idle(WAIT) {
+            let states: Vec<(String, PluginState)> = self
+                .host
+                .contributions()
+                .plugins
+                .iter()
+                .map(|p| (p.id.clone(), p.state.clone()))
+                .collect();
+            let activating = states.iter().any(|(_, s)| *s == PluginState::Activating);
+            assert!(
+                activating && Instant::now() < end,
+                "the plugin host stayed busy: {states:?}"
+            );
+        }
         self.collect();
     }
 
