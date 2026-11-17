@@ -230,7 +230,10 @@ mod tests {
         let (a, b) = (PaneId(10), PaneId(11));
         assert_eq!(f.update(focus_target(Some(a), true)), [(a, true)]);
         assert_eq!(f.update(focus_target(Some(a), true)), []);
-        assert_eq!(f.update(focus_target(Some(b), true)), [(a, false), (b, true)]);
+        assert_eq!(
+            f.update(focus_target(Some(b), true)),
+            [(a, false), (b, true)]
+        );
         assert_eq!(f.update(focus_target(Some(b), false)), [(b, false)]);
         assert_eq!(f.update(None), []);
         f.update(Some(a));

@@ -23,9 +23,7 @@ pub const NAME_MAX: usize = 64;
 /// Checks a session name: 1 to 64 characters of `[A-Za-z0-9._-]`.
 pub fn validate_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() > NAME_MAX {
-        return Err(format!(
-            "a session name has 1 to {NAME_MAX} characters"
-        ));
+        return Err(format!("a session name has 1 to {NAME_MAX} characters"));
     }
     if let Some(c) = name
         .chars()
@@ -101,8 +99,10 @@ pub fn resolve(all: &[Candidate<'_>], target: &SessionTarget) -> Result<SessionI
             if let Some(c) = all.iter().find(|c| c.name == n) {
                 return Ok(c.id);
             }
-            let mut hits: Vec<&Candidate<'_>> =
-                all.iter().filter(|c| c.name.starts_with(n.as_str())).collect();
+            let mut hits: Vec<&Candidate<'_>> = all
+                .iter()
+                .filter(|c| c.name.starts_with(n.as_str()))
+                .collect();
             match hits.len() {
                 0 => Err(TargetError::NotFound),
                 1 => Ok(hits[0].id),
@@ -215,7 +215,12 @@ mod tests {
 
     #[test]
     fn targets() {
-        let all = [c(1, "work", 5), c(2, "workshop", 9), c(3, "play", 7), c(4, "x", 1)];
+        let all = [
+            c(1, "work", 5),
+            c(2, "workshop", 9),
+            c(3, "play", 7),
+            c(4, "x", 1),
+        ];
         let name = |n: &str| SessionTarget::Name(n.into());
         // Exact beats prefix.
         assert_eq!(resolve(&all, &name("work")), Ok(SessionId(1)));
@@ -225,7 +230,10 @@ mod tests {
         // Several: the candidates, sorted.
         assert_eq!(
             resolve(&all, &name("wo")),
-            Err(TargetError::Ambiguous(vec!["work".into(), "workshop".into()]))
+            Err(TargetError::Ambiguous(vec![
+                "work".into(),
+                "workshop".into()
+            ]))
         );
         assert!(
             TargetError::Ambiguous(vec!["work".into(), "workshop".into()])
@@ -234,7 +242,10 @@ mod tests {
         );
         assert_eq!(resolve(&all, &name("zz")), Err(TargetError::NotFound));
         assert_eq!(resolve(&all, &SessionTarget::MostRecent), Ok(SessionId(2)));
-        assert_eq!(resolve(&all, &SessionTarget::Id(SessionId(4))), Ok(SessionId(4)));
+        assert_eq!(
+            resolve(&all, &SessionTarget::Id(SessionId(4))),
+            Ok(SessionId(4))
+        );
         assert_eq!(
             resolve(&all, &SessionTarget::Id(SessionId(9))),
             Err(TargetError::NotFound)

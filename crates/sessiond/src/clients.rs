@@ -131,7 +131,7 @@ pub enum HelloError {
     /// Not a hello, or a wrong magic: close without answering (spec 6.3).
     Close,
     /// Answer this `Refused` and close.
-    Refuse(ControlMsg),
+    Refuse(Box<ControlMsg>),
 }
 
 /// The saved-state versions this daemon can produce, preferred first
@@ -146,7 +146,11 @@ pub const SAVED_STATE_VERSIONS: [u32; 3] = [
 /// by both; the saved-state version is the newest the client restores
 /// that this daemon writes; features are the intersection; `max_frame` the
 /// minimum (clamped to 64 KiB to 1 MiB).
-pub fn negotiate(hello: &ControlMsg, d: &DaemonInfo, peer: &PeerInfo) -> Result<Negotiated, HelloError> {
+pub fn negotiate(
+    hello: &ControlMsg,
+    d: &DaemonInfo,
+    peer: &PeerInfo,
+) -> Result<Negotiated, HelloError> {
     let ControlMsg::ClientHello {
         magic,
         versions,
@@ -165,11 +169,11 @@ pub fn negotiate(hello: &ControlMsg, d: &DaemonInfo, peer: &PeerInfo) -> Result<
     }
     let ours = hermitty_session_proto::PROTO_VERSION.0;
     let refuse = |reason, message: String| {
-        HelloError::Refuse(ControlMsg::Refused {
+        HelloError::Refuse(Box::new(ControlMsg::Refused {
             reason,
             daemon_versions: [ours, ours],
             message,
-        })
+        }))
     };
     if !(versions[0] <= ours && ours <= versions[1]) {
         return Err(refuse(
@@ -341,10 +345,10 @@ pub fn clamp_area(a: Area) -> Area {
 /// is ignored; `Stop` sends `PaneGone`), has no keepalive and no credits.
 pub mod shim {
     use std::io::{Read, Write};
+    use std::sync::Arc;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Sender, channel};
-    use std::sync::Arc;
     use std::time::Duration;
 
     use hermitty_session_proto::msg::{ControlMsg, InputMsg, Message, StreamMsg};
@@ -359,7 +363,7 @@ pub mod shim {
     pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 
     enum Out {
-        Msg(Message),
+        Msg(Box<Message>),
         Close,
     }
 
@@ -371,7 +375,9 @@ pub mod shim {
     impl ConnPort for Port {
         fn send(&self, m: Message) -> bool {
             !self.closed.load(Ordering::Acquire)
-                && crate::actor::lock(&self.tx).send(Out::Msg(m)).is_ok()
+                && crate::actor::lock(&self.tx)
+                    .send(Out::Msg(Box::new(m)))
+                    .is_ok()
         }
         fn stream(&self, c: StreamCmd) {
             if let StreamCmd::Stop { pane, reason } = c {
@@ -475,7 +481,7 @@ pub mod shim {
             Err(HelloError::Refuse(m)) => {
                 let mut out = Vec::new();
                 if Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false)
-                    .encode(&Message::Control(m), &mut out)
+                    .encode(&Message::Control(*m), &mut out)
                     .is_ok()
                 {
                     let _ = writer.write_all(&out);
@@ -571,7 +577,10 @@ pub mod shim {
                     Ok(None) => break,
                     Err(e) => {
                         port.close();
-                        let _ = h.post(ActorMsg::ConnClosed(conn, CloseReason::Protocol(e.to_string())));
+                        let _ = h.post(ActorMsg::ConnClosed(
+                            conn,
+                            CloseReason::Protocol(e.to_string()),
+                        ));
                         return;
                     }
                 }
@@ -655,17 +664,17 @@ mod tests {
         // No common major version, no readable state, not a hello, bad magic.
         assert!(matches!(
             negotiate(&hello([2, 3], vec![6], 1 << 16), &info(), &peer()),
-            Err(HelloError::Refuse(ControlMsg::Refused {
+            Err(HelloError::Refuse(m)) if matches!(*m, ControlMsg::Refused {
                 reason: RefuseReason::Version,
                 ..
-            }))
+            })
         ));
         assert!(matches!(
             negotiate(&hello([1, 1], vec![3, 7], 1 << 16), &info(), &peer()),
-            Err(HelloError::Refuse(ControlMsg::Refused {
+            Err(HelloError::Refuse(m)) if matches!(*m, ControlMsg::Refused {
                 reason: RefuseReason::SavedState,
                 ..
-            }))
+            })
         ));
         assert_eq!(
             negotiate(&ControlMsg::Done, &info(), &peer()),
@@ -691,9 +700,27 @@ mod tests {
 
     #[test]
     fn roles_respect_the_ceiling() {
-        assert_eq!(effective_role(Role::ReadWrite, Role::ReadWrite), Role::ReadWrite);
-        assert_eq!(effective_role(Role::ReadWrite, Role::ReadOnly), Role::ReadOnly);
-        assert_eq!(effective_role(Role::ReadOnly, Role::ReadWrite), Role::ReadOnly);
-        assert_eq!(clamp_area(Area { cols: 0, rows: 9999 }), Area { cols: 1, rows: 4096 });
+        assert_eq!(
+            effective_role(Role::ReadWrite, Role::ReadWrite),
+            Role::ReadWrite
+        );
+        assert_eq!(
+            effective_role(Role::ReadWrite, Role::ReadOnly),
+            Role::ReadOnly
+        );
+        assert_eq!(
+            effective_role(Role::ReadOnly, Role::ReadWrite),
+            Role::ReadOnly
+        );
+        assert_eq!(
+            clamp_area(Area {
+                cols: 0,
+                rows: 9999
+            }),
+            Area {
+                cols: 1,
+                rows: 4096
+            }
+        );
     }
 }

@@ -62,7 +62,9 @@ pub struct TestOptions {
     pub scripted: bool,
     /// Serve the private socket.
     pub listen: bool,
-    /// Extra configuration (TOML), appended to the test defaults.
+    /// Extra configuration (TOML), appended to the test defaults, which
+    /// set `shell.program` and `shell_integration.enabled` as dotted keys
+    /// (so add `shell.*` keys the same way, not as a `[shell]` table).
     pub config_toml: String,
     /// Limits (`None`: the defaults of spec 4.5).
     pub limits: Option<DaemonLimits>,
@@ -160,8 +162,9 @@ impl TestDaemon {
         let state = root.join("state");
         crate::hardening::check_daemon_dirs(&state)?;
         let config_path = root.join("config.toml");
+        // Dotted keys, so `config_toml` may add `shell.*` keys of its own.
         let toml = format!(
-            "[shell]\nprogram = \"/bin/sh\"\n\n[shell_integration]\nenabled = false\n\n{}\n",
+            "shell.program = \"/bin/sh\"\nshell_integration.enabled = false\n{}\n",
             o.config_toml
         );
         std::fs::write(&config_path, toml).map_err(|e| DaemonError::Failed(e.to_string()))?;
@@ -183,7 +186,10 @@ impl TestDaemon {
             path: socket.clone(),
         };
         let listener = if o.listen {
-            Some(hermitty_session_transport::Listener::bind(&endpoint).map_err(DaemonError::Transport)?)
+            Some(
+                hermitty_session_transport::Listener::bind(&endpoint)
+                    .map_err(DaemonError::Transport)?,
+            )
         } else {
             None
         };
@@ -668,4 +674,1029 @@ pub fn eventually(what: &str, f: impl Fn() -> bool) {
 #[must_use]
 pub fn gone(p: &Path) -> bool {
     !p.exists()
+}
+
+/// Attach parameters of a read-write, following client of this area that
+/// streams every pane (tests).
+#[must_use]
+pub fn attach_params(cols: u16, rows: u16) -> hermitty_session_proto::msg::AttachParams {
+    use hermitty_session_proto::msg::{Area, AttachParams, Presence, Subscription, ViewMode};
+    let mut token = [0u8; 16];
+    let _ = getrandom::getrandom(&mut token);
+    AttachParams {
+        role: Role::ReadWrite,
+        view: ViewMode::Follow,
+        area: Area { cols, rows },
+        cell_px: (8, 16),
+        subscribe: Subscription::All,
+        presence: Presence::default(),
+        resume_token: token,
+        resume: None,
+    }
+}
+
+/// The daemon's behaviour, end to end through the actor (spec 23.3; the
+/// tests of WP-DAEMON's row in 26.3).
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hermitty_session_proto::ids::{ClientId, SessionId, TabId};
+    use hermitty_session_proto::intent::{Axis, Intent, IntentOutcome, Launch};
+    use hermitty_session_proto::layout::LayoutDoc;
+    use hermitty_session_proto::msg::{
+        Area, ByeReason, ErrorCode, GoneReason, Presence, Resume, SessionTarget, ViewMode,
+    };
+
+    const Q: Duration = Duration::from_millis(150);
+
+    fn scripted() -> TestDaemon {
+        TestDaemon::scripted().unwrap()
+    }
+
+    fn with(o: TestOptions) -> TestDaemon {
+        TestDaemon::start_with(TestOptions {
+            scripted: true,
+            listen: false,
+            ..o
+        })
+        .unwrap()
+    }
+
+    fn new_detached(c: &TestConn, name: Option<&str>) -> (SessionId, String) {
+        c.send(ControlMsg::NewSession {
+            name: name.map(str::to_owned),
+            launch: Launch::default(),
+            size: Some(Area { cols: 80, rows: 24 }),
+            attach: None,
+        });
+        match c.expect("Created", |m| {
+            matches!(m, ControlMsg::Created { .. } | ControlMsg::Error { .. })
+        }) {
+            ControlMsg::Created { session, name } => (session, name),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    struct Attached {
+        session: SessionId,
+        client: ClientId,
+        doc: LayoutDoc,
+    }
+
+    fn attached(c: &TestConn) -> Attached {
+        match c.expect("Attached", |m| {
+            matches!(m, ControlMsg::Attached { .. } | ControlMsg::Error { .. })
+        }) {
+            ControlMsg::Attached {
+                session,
+                client_id,
+                layout,
+                ..
+            } => Attached {
+                session,
+                client: client_id,
+                doc: layout,
+            },
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn attach(
+        c: &TestConn,
+        target: &str,
+        p: hermitty_session_proto::msg::AttachParams,
+    ) -> Attached {
+        c.send(ControlMsg::Attach {
+            target: SessionTarget::Name(target.into()),
+            params: p,
+        });
+        attached(c)
+    }
+
+    fn new_attached(c: &TestConn, name: &str, cols: u16, rows: u16) -> Attached {
+        c.send(ControlMsg::NewSession {
+            name: Some(name.into()),
+            launch: Launch::default(),
+            size: None,
+            attach: Some(attach_params(cols, rows)),
+        });
+        attached(c)
+    }
+
+    fn first_pane(d: &LayoutDoc) -> PaneId {
+        d.panes[0].pane
+    }
+
+    fn intent(c: &TestConn, id: u64, i: Intent) -> IntentOutcome {
+        c.send(ControlMsg::Intent {
+            id,
+            rev: 0,
+            intent: i,
+        });
+        match c.expect(
+            "IntentResult",
+            |m| matches!(m, ControlMsg::IntentResult { id: x, .. } if *x == id),
+        ) {
+            ControlMsg::IntentResult { outcome, .. } => outcome,
+            _ => unreachable!(),
+        }
+    }
+
+    fn layout_update(c: &TestConn) -> LayoutDoc {
+        match c.expect("LayoutUpdate", |m| {
+            matches!(m, ControlMsg::LayoutUpdate { .. })
+        }) {
+            ControlMsg::LayoutUpdate { doc } => doc,
+            _ => unreachable!(),
+        }
+    }
+
+    fn list(c: &TestConn) -> Vec<hermitty_session_proto::msg::SessionInfo> {
+        c.send(ControlMsg::ListSessions { dormant: false });
+        match c.expect("SessionList", |m| {
+            matches!(m, ControlMsg::SessionList { .. })
+        }) {
+            ControlMsg::SessionList { sessions } => sessions,
+            _ => unreachable!(),
+        }
+    }
+
+    fn error_code(c: &TestConn) -> ErrorCode {
+        match c.expect("Error", |m| matches!(m, ControlMsg::Error { .. })) {
+            ControlMsg::Error { code, .. } => code,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn sessions_names_and_targets() {
+        let td = scripted();
+        let c = td.connect();
+        assert_eq!(new_detached(&c, None).1, "0");
+        assert_eq!(new_detached(&c, None).1, "1");
+        let (work, _) = new_detached(&c, Some("work"));
+        new_detached(&c, Some("workshop"));
+        // A name in use; a bad name.
+        c.send(ControlMsg::NewSession {
+            name: Some("work".into()),
+            launch: Launch::default(),
+            size: None,
+            attach: None,
+        });
+        assert_eq!(error_code(&c), ErrorCode::Exists);
+        c.send(ControlMsg::NewSession {
+            name: Some("a b".into()),
+            launch: Launch::default(),
+            size: None,
+            attach: None,
+        });
+        assert_eq!(error_code(&c), ErrorCode::Invalid);
+        let names: Vec<String> = list(&c).into_iter().map(|s| s.name).collect();
+        assert_eq!(names.len(), 4);
+        for n in ["0", "1", "work", "workshop"] {
+            assert!(names.contains(&n.to_string()), "{names:?}");
+        }
+        // Exact name; unique prefix; ambiguous prefix lists candidates.
+        let a = attach(&c, "work", attach_params(80, 24));
+        assert_eq!(a.session, work);
+        let c2 = td.connect();
+        assert!(attach(&c2, "works", attach_params(80, 24)).doc.name == "workshop");
+        let c3 = td.connect();
+        c3.send(ControlMsg::Attach {
+            target: SessionTarget::Name("wo".into()),
+            params: attach_params(80, 24),
+        });
+        match c3.expect("Error", |m| matches!(m, ControlMsg::Error { .. })) {
+            ControlMsg::Error { code, message, .. } => {
+                assert_eq!(code, ErrorCode::NotFound);
+                assert!(message.contains("work, workshop"), "{message}");
+            }
+            _ => unreachable!(),
+        }
+        // Most recent: the last attached.
+        c3.send(ControlMsg::Attach {
+            target: SessionTarget::MostRecent,
+            params: attach_params(80, 24),
+        });
+        assert_eq!(attached(&c3).doc.name, "workshop");
+        // Rename, then kill.
+        c.send(ControlMsg::RenameSession {
+            target: SessionTarget::Name("0".into()),
+            name: "zero".into(),
+        });
+        c.expect("Done", |m| matches!(m, ControlMsg::Done));
+        let c4 = td.connect();
+        c4.send(ControlMsg::KillSession {
+            target: SessionTarget::Name("zero".into()),
+        });
+        c4.expect("Done", |m| matches!(m, ControlMsg::Done));
+        assert!(!list(&c4).iter().any(|s| s.name == "zero"));
+    }
+
+    #[test]
+    fn panes_get_the_session_environment() {
+        let td = scripted();
+        let c = td.connect();
+        let a = new_attached(&c, "env", 100, 30);
+        let p = first_pane(&a.doc);
+        let r = td.scripts().request(p);
+        assert_eq!(r.session, a.session);
+        assert_eq!(r.session_env.socket, td.socket);
+        assert_eq!(r.session_env.session, a.session.0);
+        assert_eq!(r.session_env.epoch, td.handle().info().epoch);
+        assert_eq!(r.pane, p);
+        assert_eq!(r.size, (100, 30));
+    }
+
+    #[test]
+    fn intents_are_applied_and_broadcast() {
+        let td = scripted();
+        let a_conn = td.connect();
+        let a = new_attached(&a_conn, "s", 80, 24);
+        let b_conn = td.connect();
+        attach(&b_conn, "s", attach_params(80, 24));
+        let p = first_pane(&a.doc);
+        let out = intent(
+            &a_conn,
+            1,
+            Intent::Split {
+                pane: p,
+                axis: Axis::Horizontal,
+                launch: Launch::default(),
+            },
+        );
+        let IntentOutcome::Applied { rev } = out else {
+            panic!("{out:?}")
+        };
+        let doc = layout_update(&a_conn);
+        assert_eq!(doc.rev, rev);
+        assert_eq!(doc.panes.len(), 2);
+        // The other client gets the same document.
+        let doc_b = layout_update(&b_conn);
+        assert_eq!(doc_b.rev, rev);
+        assert_eq!(doc_b.tabs, doc.tabs);
+        // Metadata and a stream for the new pane.
+        let new = doc.panes.iter().map(|f| f.pane).find(|x| *x != p).unwrap();
+        a_conn.expect(
+            "PaneMeta",
+            |m| matches!(m, ControlMsg::PaneMeta { pane, .. } if *pane == new),
+        );
+        // Stale ids are refused.
+        assert_eq!(
+            intent(
+                &a_conn,
+                2,
+                Intent::FocusPane {
+                    pane: PaneId(u64::MAX)
+                }
+            ),
+            IntentOutcome::Stale
+        );
+        // Closing the new pane ends it.
+        let out = intent(
+            &a_conn,
+            3,
+            Intent::ClosePane {
+                pane: new,
+                confirmed: true,
+            },
+        );
+        assert!(matches!(out, IntentOutcome::Applied { .. }), "{out:?}");
+        eventually("closed pane ended", || td.scripts().terminated(new));
+        // A running program needs confirmation.
+        td.scripts().set_program_running(p, Some(true));
+        let out = intent(
+            &a_conn,
+            4,
+            Intent::ClosePane {
+                pane: p,
+                confirmed: false,
+            },
+        );
+        assert!(matches!(out, IntentOutcome::NeedsConfirm(_)), "{out:?}");
+        // Renaming the session through an intent.
+        assert!(matches!(
+            intent(&a_conn, 5, Intent::RenameSession { name: "t".into() }),
+            IntentOutcome::Applied { .. }
+        ));
+        assert_eq!(layout_update(&b_conn).name, "t");
+    }
+
+    #[test]
+    fn new_panes_stream_and_parked_panes_stop() {
+        use hermitty_session_proto::intent::ParkReason;
+        let td = scripted();
+        let c = td.connect();
+        let a = new_attached(&c, "s", 80, 24);
+        let p = first_pane(&a.doc);
+        let mut started = Vec::new();
+        let mut stopped = Vec::new();
+        let collect = |started: &mut Vec<PaneId>, stopped: &mut Vec<(PaneId, GoneReason)>| {
+            for e in c.drain(Q) {
+                match e {
+                    TestEvent::Stream(StreamCmd::Start { pane, .. }) => started.push(pane.id()),
+                    TestEvent::Stream(StreamCmd::Stop { pane, reason }) => {
+                        stopped.push((pane, reason))
+                    }
+                    _ => {}
+                }
+            }
+        };
+        collect(&mut started, &mut stopped);
+        assert_eq!(started, [p]);
+        c.send(ControlMsg::Intent {
+            id: 1,
+            rev: 0,
+            intent: Intent::Park {
+                pane: p,
+                reason: ParkReason::User,
+            },
+        });
+        started.clear();
+        collect(&mut started, &mut stopped);
+        assert_eq!(stopped, [(p, GoneReason::Parked)]);
+        assert_eq!(started.len(), 1, "the replacement shell streams");
+        assert_ne!(started[0], p);
+    }
+
+    #[test]
+    fn read_only_clients_cannot_change_the_session() {
+        let td = scripted();
+        let rw = td.connect();
+        let a = new_attached(&rw, "s", 80, 24);
+        let p = first_pane(&a.doc);
+        let ro = td.connect();
+        let mut params = attach_params(80, 24);
+        params.role = Role::ReadOnly;
+        attach(&ro, "s", params);
+        assert_eq!(
+            intent(
+                &ro,
+                1,
+                Intent::ToggleZoom {
+                    tab: a.doc.tabs[0].id
+                }
+            ),
+            IntentOutcome::Forbidden
+        );
+        assert_eq!(ro.input(p, b"x"), Err(InputRefusal::ReadOnly));
+        ro.send(ControlMsg::RenameSession {
+            target: SessionTarget::Name("s".into()),
+            name: "x".into(),
+        });
+        assert_eq!(error_code(&ro), ErrorCode::Forbidden);
+        ro.send(ControlMsg::KillSession {
+            target: SessionTarget::Name("s".into()),
+        });
+        assert_eq!(error_code(&ro), ErrorCode::Forbidden);
+        // A read-write client types; an unattached one cannot.
+        rw.input(p, b"ls\r").unwrap();
+        eventually("input written", || {
+            td.scripts().written(p).ends_with(b"ls\r")
+        });
+        assert_eq!(td.connect().input(p, b"x"), Err(InputRefusal::NotAttached));
+        assert_eq!(
+            rw.input(PaneId(u64::MAX), b"x"),
+            Err(InputRefusal::NoSuchPane)
+        );
+        // A peer whose ceiling is read-only attaches read-only.
+        let low = td.connect_as(ClientKind::Gui, features::OFFERED, Role::ReadOnly);
+        attach(&low, "s", attach_params(80, 24));
+        assert_eq!(low.input(p, b"x"), Err(InputRefusal::ReadOnly));
+        assert_eq!(
+            intent(&low, 2, Intent::ToggleTraySeen),
+            IntentOutcome::Forbidden
+        );
+    }
+
+    #[test]
+    fn intents_are_rate_limited() {
+        let td = scripted();
+        let c = td.connect();
+        new_attached(&c, "s", 80, 24);
+        for i in 0..60 {
+            c.send(ControlMsg::Intent {
+                id: i,
+                rev: 0,
+                intent: Intent::ToggleTraySeen,
+            });
+        }
+        let mut limited = 0;
+        let mut applied = 0;
+        for e in c.drain(Q) {
+            if let TestEvent::Msg(Message::Control(ControlMsg::IntentResult { outcome, .. })) = e {
+                match outcome {
+                    IntentOutcome::Limited => limited += 1,
+                    IntentOutcome::Applied { .. } => applied += 1,
+                    o => panic!("{o:?}"),
+                }
+            }
+        }
+        assert_eq!(applied, 50);
+        assert_eq!(limited, 10);
+    }
+
+    fn session_size(c: &TestConn) -> (u16, u16) {
+        match c.expect("SessionSize", |m| {
+            matches!(m, ControlMsg::SessionSize { .. })
+        }) {
+            ControlMsg::SessionSize { cols, rows, .. } => (cols, rows),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn sizing_policies_follow_the_clients() {
+        let td = scripted();
+        let a_conn = td.connect();
+        let a = new_attached(&a_conn, "s", 120, 40);
+        let p = first_pane(&a.doc);
+        let b_conn = td.connect();
+        attach(&b_conn, "s", attach_params(100, 50));
+        // smallest: the minimum of each dimension over the following
+        // read-write clients.
+        assert_eq!(session_size(&a_conn), (100, 40));
+        eventually("pane resized", || {
+            td.scripts().sizes(p).last() == Some(&(100, 40))
+        });
+        // A read-only client does not count.
+        let ro = td.connect();
+        let mut params = attach_params(30, 10);
+        params.role = Role::ReadOnly;
+        attach(&ro, "s", params);
+        // An independent one neither.
+        let ind = td.connect();
+        let mut params = attach_params(20, 8);
+        params.view = ViewMode::Independent;
+        attach(&ind, "s", params);
+        assert!(
+            !a_conn.drain(Q).iter().any(|e| matches!(
+                e,
+                TestEvent::Msg(Message::Control(ControlMsg::SessionSize { .. }))
+            )),
+            "read-only and independent clients changed the size"
+        );
+        // The smaller client leaves: the session grows.
+        b_conn.send(ControlMsg::Detach);
+        assert!(b_conn.closed_within(WAIT));
+        assert_eq!(session_size(&a_conn), (120, 40));
+        // A client's area changes.
+        a_conn.send(ControlMsg::ClientArea {
+            cols: 90,
+            rows: 30,
+            cell_px: (9, 18),
+        });
+        assert_eq!(session_size(&a_conn), (90, 30));
+        // fixed.
+        a_conn.send(ControlMsg::SetSizePolicy {
+            target: SessionTarget::Name("s".into()),
+            policy: SizePolicy::Fixed { cols: 50, rows: 20 },
+        });
+        assert_eq!(session_size(&a_conn), (50, 20));
+        eventually("fixed size applied", || {
+            td.scripts().sizes(p).last() == Some(&(50, 20))
+        });
+        a_conn.send(ControlMsg::SetSizePolicy {
+            target: SessionTarget::Name("s".into()),
+            policy: SizePolicy::Fixed { cols: 0, rows: 20 },
+        });
+        assert_eq!(error_code(&a_conn), ErrorCode::Invalid);
+    }
+
+    #[test]
+    fn active_policy_follows_input() {
+        let td = with(TestOptions {
+            policy: Some(SizePolicy::Active),
+            ..TestOptions::default()
+        });
+        let a_conn = td.connect();
+        let a = new_attached(&a_conn, "s", 120, 40);
+        let p = first_pane(&a.doc);
+        let b_conn = td.connect();
+        attach(&b_conn, "s", attach_params(100, 50));
+        assert_eq!(session_size(&a_conn), (100, 50));
+        a_conn.input(p, b"x").unwrap();
+        assert_eq!(session_size(&a_conn), (120, 40));
+    }
+
+    #[test]
+    fn focus_reports_come_from_following_clients_only() {
+        let td = scripted();
+        let ind = td.connect();
+        let a = new_attached(&ind, "s", 80, 24);
+        let p = first_pane(&a.doc);
+        // The program asks for focus reports (mode 1004).
+        td.scripts().output(p, b"\x1b[?1004h");
+        eventually("mode applied", || {
+            td.handle().panes().get(p).is_some_and(|h| {
+                let mut v = Vec::new();
+                h.pane().lock().encode_focus(true, &mut v)
+            })
+        });
+        ind.send(ControlMsg::ViewMode(ViewMode::Independent));
+        ind.send(ControlMsg::Presence(Presence {
+            focused: true,
+            ..Presence::default()
+        }));
+        let _ = ind.drain(Q);
+        assert!(
+            td.scripts().written(p).is_empty(),
+            "independent focus reported"
+        );
+        let fol = td.connect();
+        let mut params = attach_params(80, 24);
+        params.presence.focused = true;
+        attach(&fol, "s", params);
+        eventually("focus in", || td.scripts().written(p) == b"\x1b[I");
+        fol.send(ControlMsg::Presence(Presence::default()));
+        eventually("focus out", || td.scripts().written(p) == b"\x1b[I\x1b[O");
+    }
+
+    #[test]
+    fn limits_refuse_new_items() {
+        let td = with(TestOptions {
+            limits: Some(DaemonLimits {
+                sessions: 2,
+                panes: 4,
+                tabs_per_session: 2,
+                clients_per_session: 1,
+                ..DaemonLimits::default()
+            }),
+            ..TestOptions::default()
+        });
+        let c = td.connect();
+        let a = new_attached(&c, "a", 80, 24);
+        new_detached(&c, Some("b"));
+        c.send(ControlMsg::NewSession {
+            name: Some("c".into()),
+            launch: Launch::default(),
+            size: None,
+            attach: None,
+        });
+        assert_eq!(error_code(&c), ErrorCode::Limit);
+        // Tabs per session: the layout refuses the third tab.
+        assert!(matches!(
+            intent(&c, 1, Intent::NewTab(Launch::default())),
+            IntentOutcome::Applied { .. }
+        ));
+        let out = intent(&c, 2, Intent::NewTab(Launch::default()));
+        assert!(matches!(out, IntentOutcome::Failed(_)), "{out:?}");
+        // Panes per daemon: 3 exist (a: 2, b: 1); one more fits.
+        let split = |id| {
+            intent(
+                &c,
+                id,
+                Intent::Split {
+                    pane: first_pane(&a.doc),
+                    axis: Axis::Vertical,
+                    launch: Launch::default(),
+                },
+            )
+        };
+        assert!(matches!(split(3), IntentOutcome::Applied { .. }));
+        match split(4) {
+            IntentOutcome::Failed(m) => assert!(m.contains("4 panes"), "{m}"),
+            o => panic!("{o:?}"),
+        }
+        // Clients per session.
+        let d = td.connect();
+        d.send(ControlMsg::Attach {
+            target: SessionTarget::Name("a".into()),
+            params: attach_params(80, 24),
+        });
+        assert_eq!(error_code(&d), ErrorCode::Limit);
+        // Nothing existing was evicted.
+        assert_eq!(list(&c).len(), 2);
+    }
+
+    #[test]
+    fn a_failed_pane_ends_alone() {
+        let td = scripted();
+        let c = td.connect();
+        let a = new_attached(&c, "s", 80, 24);
+        let p = first_pane(&a.doc);
+        assert!(matches!(
+            intent(
+                &c,
+                1,
+                Intent::Split {
+                    pane: p,
+                    axis: Axis::Horizontal,
+                    launch: Launch::default(),
+                },
+            ),
+            IntentOutcome::Applied { .. }
+        ));
+        let doc = layout_update(&c);
+        let q = doc.panes.iter().map(|f| f.pane).find(|x| *x != p).unwrap();
+        let _ = c.drain(Q);
+        // What the pane threads post after catching a panic in the engine.
+        td.scripts().fail(p, "engine panicked");
+        let mut gone = false;
+        let mut held = false;
+        let mut exited = false;
+        for e in c.drain(Q * 2) {
+            match e {
+                TestEvent::Stream(StreamCmd::Stop {
+                    pane,
+                    reason: GoneReason::Failed,
+                }) if pane == p => gone = true,
+                TestEvent::Msg(Message::Control(ControlMsg::PaneMeta { pane, meta }))
+                    if pane == p =>
+                {
+                    held = meta.hold_text.as_deref() == Some("internal error");
+                }
+                TestEvent::Msg(Message::Control(ControlMsg::LayoutUpdate { doc })) => {
+                    exited = doc.panes.iter().any(|f| {
+                        f.pane == p
+                            && f.exited
+                                .is_some_and(|e| e.code.is_none() && e.signal.is_none())
+                    });
+                }
+                _ => {}
+            }
+        }
+        assert!(gone && held && exited, "{gone} {held} {exited}");
+        assert!(td.scripts().terminated(p));
+        // The other pane and the daemon carry on.
+        assert!(!td.scripts().terminated(q));
+        c.input(q, b"ok").unwrap();
+        eventually("other pane typed", || td.scripts().written(q) == b"ok");
+        assert_eq!(list(&td.connect()).len(), 1);
+    }
+
+    #[test]
+    fn an_exited_program_closes_its_pane_and_the_last_ends_the_session() {
+        let td = scripted();
+        let c = td.connect();
+        let a = new_attached(&c, "s", 80, 24);
+        let p = first_pane(&a.doc);
+        td.scripts().exit(p, 0);
+        match c.expect("Bye", |m| matches!(m, ControlMsg::Bye { .. })) {
+            ControlMsg::Bye { reason } => assert_eq!(reason, ByeReason::SessionEnded),
+            _ => unreachable!(),
+        }
+        assert!(list(&td.connect()).is_empty());
+    }
+
+    #[test]
+    fn hold_keeps_an_exited_pane() {
+        let td = with(TestOptions {
+            config_toml: "shell.on_exit = \"hold\"\n".into(),
+            ..TestOptions::default()
+        });
+        let c = td.connect();
+        let a = new_attached(&c, "s", 80, 24);
+        let p = first_pane(&a.doc);
+        let _ = c.drain(Q);
+        td.scripts().exit(p, 3);
+        match c.expect(
+            "PaneMeta",
+            |m| matches!(m, ControlMsg::PaneMeta { pane, .. } if *pane == p),
+        ) {
+            ControlMsg::PaneMeta { meta, .. } => {
+                assert_eq!(
+                    meta.hold_text.as_deref(),
+                    Some("The program exited with code 3")
+                );
+            }
+            _ => unreachable!(),
+        }
+        let doc = layout_update(&c);
+        assert_eq!(doc.panes[0].exited.and_then(|e| e.code), Some(3));
+        assert_eq!(doc.panes[0].program_running, Some(false));
+        // A held, ended pane respawns in place with a new instance.
+        let before = doc.panes[0].instance;
+        assert!(matches!(
+            intent(&c, 1, Intent::RespawnPane { pane: p }),
+            IntentOutcome::Applied { .. }
+        ));
+        let doc = layout_update(&c);
+        assert_ne!(doc.panes[0].instance, before);
+        assert!(doc.panes[0].exited.is_none(), "{:?}", doc.panes[0]);
+    }
+
+    #[test]
+    fn a_failed_spawn_holds_a_message_pane() {
+        let td = scripted();
+        let c = td.connect();
+        let a = new_attached(&c, "s", 80, 24);
+        td.scripts().fail_next_spawn("no such program");
+        let out = intent(&c, 1, Intent::NewTab(Launch::default()));
+        assert!(matches!(out, IntentOutcome::Applied { .. }), "{out:?}");
+        let doc = layout_update(&c);
+        let p = first_pane(&a.doc);
+        let new = doc.panes.iter().find(|f| f.pane != p).unwrap();
+        assert!(new.exited.is_some());
+        match c.expect(
+            "PaneMeta",
+            |m| matches!(m, ControlMsg::PaneMeta { pane, .. } if *pane == new.pane),
+        ) {
+            ControlMsg::PaneMeta { meta, .. } => {
+                assert_eq!(meta.hold_text.as_deref(), Some("no such program"));
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn idle_exit() {
+        let mut td = with(TestOptions {
+            exit_when_idle: Some(Duration::from_millis(100)),
+            ..TestOptions::default()
+        });
+        // A session keeps the daemon.
+        let c = td.connect();
+        new_detached(&c, Some("s"));
+        c.close();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!td.handle().stopping());
+        let c = td.connect();
+        c.send(ControlMsg::KillSession {
+            target: SessionTarget::Name("s".into()),
+        });
+        c.expect("Done", |m| matches!(m, ControlMsg::Done));
+        // A connected client keeps it too.
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!td.handle().stopping());
+        c.close();
+        assert_eq!(td.wait_stopped(WAIT), Some(ShutdownReason::Idle));
+    }
+
+    #[test]
+    fn kill_server_ends_everything() {
+        let td = scripted();
+        let c = td.connect();
+        let a = new_attached(&c, "s", 80, 24);
+        let p = first_pane(&a.doc);
+        let k = td.connect();
+        k.send(ControlMsg::KillServer { confirm: false });
+        assert_eq!(error_code(&k), ErrorCode::Invalid);
+        k.send(ControlMsg::KillServer { confirm: true });
+        k.expect("Done", |m| matches!(m, ControlMsg::Done));
+        match c.expect("Bye", |m| matches!(m, ControlMsg::Bye { .. })) {
+            ControlMsg::Bye { reason } => assert_eq!(reason, ByeReason::ServerExit),
+            _ => unreachable!(),
+        }
+        eventually("pane ended", || td.scripts().terminated(p));
+        assert!(td.handle().stopping());
+    }
+
+    #[test]
+    fn detach_and_resume() {
+        let td = scripted();
+        let c = td.connect();
+        let params = attach_params(80, 24);
+        let token = params.resume_token;
+        c.send(ControlMsg::NewSession {
+            name: Some("s".into()),
+            launch: Launch::default(),
+            size: None,
+            attach: Some(params),
+        });
+        let a = attached(&c);
+        c.drop_transport();
+        // Resume within the grace: the same client id, `resumed`.
+        let c2 = td.connect();
+        let mut p = attach_params(80, 24);
+        p.resume_token = token;
+        p.resume = Some(Resume {
+            daemon_epoch: td.handle().info().epoch,
+            client: a.client,
+            panes: Vec::new(),
+            input_seq: 0,
+        });
+        c2.send(ControlMsg::Attach {
+            target: SessionTarget::Id(a.session),
+            params: p.clone(),
+        });
+        match c2.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. })) {
+            ControlMsg::Attached {
+                client_id, resumed, ..
+            } => {
+                assert_eq!(client_id, a.client);
+                assert!(resumed);
+            }
+            _ => unreachable!(),
+        }
+        // A wrong token or epoch is a new attachment.
+        c2.drop_transport();
+        let c3 = td.connect();
+        p.resume_token = [9; 16];
+        c3.send(ControlMsg::Attach {
+            target: SessionTarget::Id(a.session),
+            params: p,
+        });
+        match c3.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. })) {
+            ControlMsg::Attached {
+                client_id, resumed, ..
+            } => {
+                assert_ne!(client_id, a.client);
+                assert!(!resumed);
+            }
+            _ => unreachable!(),
+        }
+        // Detach: Bye, then the connection closes; detach others.
+        let c4 = td.connect();
+        attach(&c4, "s", attach_params(80, 24));
+        c4.send(ControlMsg::DetachClients {
+            target: SessionTarget::Name("s".into()),
+            all_but_me: true,
+        });
+        c4.expect("Done", |m| matches!(m, ControlMsg::Done));
+        match c3.expect("Bye", |m| matches!(m, ControlMsg::Bye { .. })) {
+            ControlMsg::Bye { reason } => assert_eq!(reason, ByeReason::Kicked),
+            _ => unreachable!(),
+        }
+        c4.send(ControlMsg::Detach);
+        match c4.expect("Bye", |m| matches!(m, ControlMsg::Bye { .. })) {
+            ControlMsg::Bye { reason } => assert_eq!(reason, ByeReason::Detach),
+            _ => unreachable!(),
+        }
+        assert!(c4.closed_within(WAIT));
+        let info = list(&td.connect());
+        assert_eq!(info[0].clients, 0);
+    }
+
+    #[test]
+    fn independent_focus_is_checked() {
+        let td = scripted();
+        let c = td.connect();
+        let mut params = attach_params(80, 24);
+        params.view = ViewMode::Independent;
+        c.send(ControlMsg::NewSession {
+            name: Some("s".into()),
+            launch: Launch::default(),
+            size: None,
+            attach: Some(params),
+        });
+        let a = attached(&c);
+        assert_eq!(
+            intent(
+                &c,
+                1,
+                Intent::GotoTab {
+                    tab: a.doc.tabs[0].id
+                }
+            ),
+            IntentOutcome::Forbidden
+        );
+        c.send(ControlMsg::IndependentFocus {
+            tab: TabId(u64::MAX),
+            pane: first_pane(&a.doc),
+        });
+        assert_eq!(error_code(&c), ErrorCode::NotFound);
+    }
+
+    #[test]
+    fn hello_over_the_socket() {
+        use hermitty_session_proto::{Decoder, Encoder, Limits};
+        use std::io::{Read, Write};
+        let td = scripted();
+        let mut t = hermitty_session_transport::connect_local(
+            &td.endpoint(),
+            hermitty_session_transport::Autostart::Never,
+        )
+        .unwrap();
+        let mut enc = Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false);
+        let mut dec = Decoder::new(Limits::default());
+        let mut send = |t: &mut Box<dyn hermitty_session_transport::Transport>, m: ControlMsg| {
+            let mut out = Vec::new();
+            enc.encode(&Message::Control(m), &mut out).unwrap();
+            t.write_all(&out).unwrap();
+        };
+        let mut recv = |t: &mut Box<dyn hermitty_session_transport::Transport>| -> ControlMsg {
+            let mut buf = [0u8; 4096];
+            loop {
+                if let Some(Message::Control(c)) = dec.next().unwrap() {
+                    return c;
+                }
+                let n = t.read(&mut buf).unwrap();
+                assert!(n > 0, "closed");
+                dec.push(&buf[..n]).unwrap();
+            }
+        };
+        send(
+            &mut t,
+            ControlMsg::ClientHello {
+                magic: hermitty_brand::SESSION_PROTO_MAGIC,
+                versions: [1, 1],
+                app_version: "test".into(),
+                client_kind: ClientKind::Ctl,
+                features: 0,
+                conformance_rev: hermitty_vt_core::CONFORMANCE_REV,
+                saved_state_versions: vec![hermitty_vt_core::snapshot::SAVED_STATE_VERSION],
+                max_frame: hermitty_session_proto::DEFAULT_MAX_FRAME,
+                resume: false,
+            },
+        );
+        match recv(&mut t) {
+            ControlMsg::ServerHello {
+                daemon_epoch,
+                admin,
+                ..
+            } => {
+                assert_eq!(daemon_epoch, td.handle().info().epoch);
+                assert!(admin);
+            }
+            other => panic!("{other:?}"),
+        }
+        send(
+            &mut t,
+            ControlMsg::NewSession {
+                name: Some("sock".into()),
+                launch: Launch::default(),
+                size: None,
+                attach: None,
+            },
+        );
+        assert!(matches!(recv(&mut t), ControlMsg::Created { .. }));
+        send(&mut t, ControlMsg::ListSessions { dormant: false });
+        match recv(&mut t) {
+            ControlMsg::SessionList { sessions } => assert_eq!(sessions[0].name, "sock"),
+            other => panic!("{other:?}"),
+        }
+        // A client of another major version is refused with both named.
+        let mut t2 = hermitty_session_transport::connect_local(
+            &td.endpoint(),
+            hermitty_session_transport::Autostart::Never,
+        )
+        .unwrap();
+        let mut enc2 = Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false);
+        let mut out = Vec::new();
+        enc2.encode(
+            &Message::Control(ControlMsg::ClientHello {
+                magic: hermitty_brand::SESSION_PROTO_MAGIC,
+                versions: [7, 9],
+                app_version: "future".into(),
+                client_kind: ClientKind::Ctl,
+                features: 0,
+                conformance_rev: 0,
+                saved_state_versions: vec![6],
+                max_frame: hermitty_session_proto::DEFAULT_MAX_FRAME,
+                resume: false,
+            }),
+            &mut out,
+        )
+        .unwrap();
+        t2.write_all(&out).unwrap();
+        let mut dec2 = Decoder::new(Limits::default());
+        let mut buf = [0u8; 4096];
+        let refused = loop {
+            if let Some(Message::Control(c)) = dec2.next().unwrap() {
+                break c;
+            }
+            let n = t2.read(&mut buf).unwrap();
+            assert!(n > 0, "closed without an answer");
+            dec2.push(&buf[..n]).unwrap();
+        };
+        assert!(
+            matches!(
+                refused,
+                ControlMsg::Refused {
+                    reason: hermitty_session_proto::msg::RefuseReason::Version,
+                    daemon_versions: [1, 1],
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+    }
+
+    /// A real shell: the pane environment of spec 5.11 reaches it, and its
+    /// exit ends the session.
+    #[cfg(unix)]
+    #[test]
+    fn a_real_shell_gets_the_pane_environment() {
+        let td = TestDaemon::start_with(TestOptions {
+            listen: false,
+            ..TestOptions::default()
+        })
+        .unwrap();
+        let c = td.connect();
+        let a = new_attached(&c, "real", 80, 24);
+        let p = first_pane(&a.doc);
+        let out = td.root.join("env.out");
+        let cmd = format!(
+            "printf '%s|%s' \"${}\" \"${}\" > {}; exit 3\n",
+            hermitty_core::env::session_variable(),
+            hermitty_core::env::pane_variable(),
+            out.display()
+        );
+        c.input(p, cmd.as_bytes()).unwrap();
+        match c.expect("Bye", |m| matches!(m, ControlMsg::Bye { .. })) {
+            ControlMsg::Bye { reason } => assert_eq!(reason, ByeReason::SessionEnded),
+            _ => unreachable!(),
+        }
+        let got = std::fs::read_to_string(&out).unwrap();
+        let want_session = hermitty_core::env::SessionEnv {
+            socket: td.socket.clone(),
+            session: a.session.0,
+            epoch: td.handle().info().epoch,
+        };
+        assert_eq!(
+            got,
+            format!("{}|{}", want_session.value().to_string_lossy(), p.0)
+        );
+    }
 }

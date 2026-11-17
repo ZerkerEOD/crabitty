@@ -24,10 +24,10 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use hermitty_config::model::OnExit;
+use hermitty_core::PaneEvent;
 use hermitty_core::layout::{PaneId as CorePane, TabId as CoreTab, WindowId};
 use hermitty_core::session_layout::{Effect, LayoutRules, SessionLayout};
 use hermitty_core::stream::RingConfig;
-use hermitty_core::PaneEvent;
 use hermitty_session_proto::ids::{ClientId, PaneId, SessionId};
 use hermitty_session_proto::intent::{Intent, Launch, SizePolicy};
 use hermitty_session_proto::layout::{ExitDoc, PaneFacts, PaneMetaDoc};
@@ -444,7 +444,13 @@ impl Actor {
         self.h.port(conn)
     }
 
-    fn access(&self, conn: Option<ConnId>, action: AccessAction, session: Option<SessionId>, detail: Option<String>) {
+    fn access(
+        &self,
+        conn: Option<ConnId>,
+        action: AccessAction,
+        session: Option<SessionId>,
+        detail: Option<String>,
+    ) {
         let Some(p) = &self.ports.persist else { return };
         let info = conn.and_then(|c| self.conn_info(c));
         let role = conn
@@ -474,7 +480,12 @@ impl Actor {
         }
         if let Err(e) = self.cfg.limits.check_connection(self.accepted.len()) {
             self.error(conn, ErrorCode::Limit, &e.to_string(), ErrorAbout::Request);
-            self.access(Some(conn), AccessAction::Refused, None, Some("client limit".into()));
+            self.access(
+                Some(conn),
+                AccessAction::Refused,
+                None,
+                Some("client limit".into()),
+            );
             self.close_conn(conn);
             lock(&self.h.0.conns).remove(&conn);
             return;
@@ -491,7 +502,10 @@ impl Actor {
         let Some(id) = self.attached.remove(&conn) else {
             return;
         };
-        let detach = matches!(why, CloseReason::Bye(ByeReason::Detach) | CloseReason::Closed);
+        let detach = matches!(
+            why,
+            CloseReason::Bye(ByeReason::Detach) | CloseReason::Closed
+        );
         let Some(slot) = self.clients.get_mut(&id) else {
             return;
         };
@@ -609,7 +623,12 @@ impl Actor {
         match self.resolve(target) {
             Ok(s) => Some(s),
             Err(e) => {
-                self.error(conn, ErrorCode::NotFound, &e.message(target), ErrorAbout::Request);
+                self.error(
+                    conn,
+                    ErrorCode::NotFound,
+                    &e.message(target),
+                    ErrorAbout::Request,
+                );
                 None
             }
         }
@@ -625,8 +644,8 @@ impl Actor {
             }
             ControlMsg::Pong { .. } => {}
             ControlMsg::Bye { reason } => {
-                self.conn_closed(conn, &CloseReason::Bye(reason));
                 self.close_conn(conn);
+                self.conn_closed(conn, &CloseReason::Bye(reason));
             }
             ControlMsg::ListSessions { dormant } => {
                 let _ = dormant; // Dormant sessions: WP-PERSIST.
@@ -829,7 +848,12 @@ impl Actor {
             return;
         }
         if attach.is_some() && self.attached.contains_key(&conn) {
-            self.error(conn, ErrorCode::Invalid, "this connection is already attached", ErrorAbout::Request);
+            self.error(
+                conn,
+                ErrorCode::Invalid,
+                "this connection is already attached",
+                ErrorAbout::Request,
+            );
             return;
         }
         let name = match name {
@@ -896,10 +920,17 @@ impl Actor {
         );
         self.idle_since = None;
         let mut failed = None;
-        if let Effect::Spawn { pane, spec, .. } = fx {
-            if let Err(m) = self.spawn(sid, pane, &spec.launch, spec.inherit_cwd_from, spec.size, false) {
-                failed = Some(m);
-            }
+        if let Effect::Spawn { pane, spec, .. } = fx
+            && let Err(m) = self.spawn(
+                sid,
+                pane,
+                &spec.launch,
+                spec.inherit_cwd_from,
+                spec.size,
+                false,
+            )
+        {
+            failed = Some(m);
         }
         if let Some(m) = failed {
             self.end_session(sid, ByeReason::SessionEnded);
@@ -911,7 +942,9 @@ impl Actor {
             );
             return;
         }
-        self.sessions.get_mut(&sid).map(|s| s.rev = 1);
+        if let Some(s) = self.sessions.get_mut(&sid) {
+            s.rev = 1;
+        }
         self.persist_layout(sid);
         self.access(Some(conn), AccessAction::New, Some(sid), None);
         match attach {
@@ -924,8 +957,15 @@ impl Actor {
 
     fn rename(&mut self, sid: SessionId, name: &str) -> Result<(), (ErrorCode, String)> {
         sessions::validate_name(name).map_err(|m| (ErrorCode::Invalid, m))?;
-        if self.sessions.values().any(|s| s.name == name && s.id != sid) {
-            return Err((ErrorCode::Exists, format!("a session named {name:?} exists")));
+        if self
+            .sessions
+            .values()
+            .any(|s| s.name == name && s.id != sid)
+        {
+            return Err((
+                ErrorCode::Exists,
+                format!("a session named {name:?} exists"),
+            ));
         }
         if let Some(s) = self.sessions.get_mut(&sid)
             && s.name != name
@@ -1029,7 +1069,10 @@ impl Actor {
     }
 
     pub(crate) fn pane_launch(&self, p: PaneId) -> Launch {
-        self.panes.get(&p).map(|s| s.launch.clone()).unwrap_or_default()
+        self.panes
+            .get(&p)
+            .map(|s| s.launch.clone())
+            .unwrap_or_default()
     }
 
     pub(crate) fn pane_exited_now(&self, p: PaneId) -> bool {
@@ -1040,7 +1083,12 @@ impl Actor {
 
     fn attach(&mut self, conn: ConnId, sid: SessionId, params: AttachParams) {
         if self.attached.contains_key(&conn) {
-            self.error(conn, ErrorCode::Invalid, "this connection is already attached", ErrorAbout::Request);
+            self.error(
+                conn,
+                ErrorCode::Invalid,
+                "this connection is already attached",
+                ErrorAbout::Request,
+            );
             return;
         }
         let Some(info) = self.conn_info(conn) else {
@@ -1057,8 +1105,18 @@ impl Actor {
         if resumed_slot.is_none()
             && let Err(e) = self.cfg.limits.check_attach(self.connected_clients(sid))
         {
-            self.error(conn, ErrorCode::Limit, &e.to_string(), ErrorAbout::Session(sid));
-            self.access(Some(conn), AccessAction::Refused, Some(sid), Some("client limit".into()));
+            self.error(
+                conn,
+                ErrorCode::Limit,
+                &e.to_string(),
+                ErrorAbout::Session(sid),
+            );
+            self.access(
+                Some(conn),
+                AccessAction::Refused,
+                Some(sid),
+                Some("client limit".into()),
+            );
             return;
         }
         let role = effective_role(params.role, info.peer.role_ceiling);
@@ -1279,7 +1337,12 @@ impl Actor {
         let all: BTreeSet<PaneId> = self.session_panes(sid).into_iter().collect();
         for p in panes.iter().take(1024) {
             if !all.contains(p) {
-                self.error(conn, ErrorCode::NotFound, "no such pane", ErrorAbout::Pane(*p));
+                self.error(
+                    conn,
+                    ErrorCode::NotFound,
+                    "no such pane",
+                    ErrorAbout::Pane(*p),
+                );
                 continue;
             }
             let fresh = self
@@ -1397,7 +1460,12 @@ impl Actor {
                 .is_some_and(|t| t.tree().contains(core_pane(pane)))
         });
         if !ok {
-            self.error(conn, ErrorCode::NotFound, "no such tab or pane", ErrorAbout::Pane(pane));
+            self.error(
+                conn,
+                ErrorCode::NotFound,
+                "no such tab or pane",
+                ErrorAbout::Pane(pane),
+            );
             return;
         }
         if let Some(s) = self.clients.get_mut(&id) {
@@ -1476,7 +1544,11 @@ impl Actor {
         let Some(s) = self.sessions.get(&sid) else {
             return;
         };
-        let slots: Vec<&ClientSlot> = s.clients.iter().filter_map(|c| self.clients.get(c)).collect();
+        let slots: Vec<&ClientSlot> = s
+            .clients
+            .iter()
+            .filter_map(|c| self.clients.get(c))
+            .collect();
         let new = sizing::compute(s.policy, slots, s.size);
         if new == s.size {
             return;
@@ -1540,9 +1612,7 @@ impl Actor {
             pane: w,
             instance: h.as_ref().map(PaneHandle::instance).unwrap_or_default(),
             profile: None,
-            program: st.map_or_else(String::new, |s| {
-                text::sanitize(&s.program, text::NAME_MAX)
-            }),
+            program: st.map_or_else(String::new, |s| text::sanitize(&s.program, text::NAME_MAX)),
             integrated: st.is_some_and(|s| s.integrated),
             exited: st.and_then(|s| s.exited),
             command_since_ms: st.and_then(|s| s.command_since_ms),
@@ -1708,8 +1778,10 @@ impl Actor {
                 st.integrated = l.integrated;
                 if let Some(s) = self.sessions.get_mut(&sid) {
                     s.layout.set_profile(pane, l.profile.clone());
-                    s.layout
-                        .set_jobs(pane, hermitty_core::jobs::PaneJobs::with_token(l.jobs_token.clone()));
+                    s.layout.set_jobs(
+                        pane,
+                        hermitty_core::jobs::PaneJobs::with_token(l.jobs_token.clone()),
+                    );
                 }
                 p
             }
@@ -2006,7 +2078,9 @@ impl Actor {
             }
             match kind {
                 PromptKind::OutputStart => {
-                    changed |= s.layout.set_task_state(cp, TaskStateDoc::Running, Some(now));
+                    changed |= s
+                        .layout
+                        .set_task_state(cp, TaskStateDoc::Running, Some(now));
                 }
                 PromptKind::CommandEnd => {
                     changed |=
@@ -2161,14 +2235,22 @@ impl Actor {
         let expired: Vec<ClientId> = self
             .clients
             .values()
-            .filter(|c| c.dropped_at.is_some_and(|t| now.duration_since(t) >= RESUME_GRACE))
+            .filter(|c| {
+                c.dropped_at
+                    .is_some_and(|t| now.duration_since(t) >= RESUME_GRACE)
+            })
             .map(|c| c.id)
             .collect();
         for id in expired {
             let sid = self.clients.get(&id).map(|c| c.session);
             self.remove_client(id);
             if let Some(sid) = sid {
-                self.access(None, AccessAction::Detach, Some(sid), Some("resume grace ended".into()));
+                self.access(
+                    None,
+                    AccessAction::Detach,
+                    Some(sid),
+                    Some("resume grace ended".into()),
+                );
             }
         }
         // Clipboard reads time out (spec 5.8).
@@ -2253,7 +2335,12 @@ impl Actor {
 /// streaming) does.
 pub trait ConnServer: Send + Sync {
     /// Runs one accepted connection (on its own threads; returns at once).
-    fn serve(&self, conn: ConnId, t: Box<dyn hermitty_session_transport::Transport>, h: ActorHandle);
+    fn serve(
+        &self,
+        conn: ConnId,
+        t: Box<dyn hermitty_session_transport::Transport>,
+        h: ActorHandle,
+    );
 }
 
 /// What a running daemon gives back: its handle and how to stop it.
@@ -2411,21 +2498,28 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
     crate::hardening::check_not_root()?;
     for s in crate::hardening::harden_process() {
         if let Err(e) = s.result {
-            eprintln!("{}: hardening step {} failed: {e}", hermitty_brand::SESSION_BINARY_NAME, s.what);
+            eprintln!(
+                "{}: hardening step {} failed: {e}",
+                hermitty_brand::SESSION_BINARY_NAME,
+                s.what
+            );
         }
     }
     if o.take_over {
         return Err(crate::DaemonError::Unsupported("live upgrade (WP-UPGRADE)"));
     }
-    let listener = hermitty_session_transport::Listener::bind(&o.endpoint).map_err(|e| match e {
-        hermitty_session_transport::TransportError::Io(ref io)
-            if io.kind() == std::io::ErrorKind::AddrInUse =>
-        {
-            crate::DaemonError::AlreadyRunning
-        }
-        hermitty_session_transport::TransportError::Unsafe(p) => crate::DaemonError::UnsafePath(p),
-        other => crate::DaemonError::Transport(other),
-    })?;
+    let listener =
+        hermitty_session_transport::Listener::bind(&o.endpoint).map_err(|e| match e {
+            hermitty_session_transport::TransportError::Io(ref io)
+                if io.kind() == std::io::ErrorKind::AddrInUse =>
+            {
+                crate::DaemonError::AlreadyRunning
+            }
+            hermitty_session_transport::TransportError::Unsafe(p) => {
+                crate::DaemonError::UnsafePath(p)
+            }
+            other => crate::DaemonError::Transport(other),
+        })?;
     // ---- everything below is after the bind ----
     crate::hardening::check_daemon_dirs(&o.dirs.state)?;
     let mut sources = hermitty_config::Sources::platform_default(o.config.clone());
@@ -2447,7 +2541,10 @@ pub fn run_daemon(o: crate::DaemonOptions) -> Result<(), crate::DaemonError> {
     )
     .map_err(|e| crate::DaemonError::Failed(e.to_string()))?;
     match running.wait() {
-        ShutdownReason::KillServer | ShutdownReason::Idle | ShutdownReason::Signal | ShutdownReason::Upgrade => Ok(()),
+        ShutdownReason::KillServer
+        | ShutdownReason::Idle
+        | ShutdownReason::Signal
+        | ShutdownReason::Upgrade => Ok(()),
     }
 }
 
@@ -2492,7 +2589,11 @@ pub fn random_epoch() -> u64 {
 
 /// The actor's settings from the configuration.
 #[must_use]
-pub fn actor_config(c: &hermitty_config::Config, o: &crate::DaemonOptions, epoch: u64) -> ActorConfig {
+pub fn actor_config(
+    c: &hermitty_config::Config,
+    o: &crate::DaemonOptions,
+    epoch: u64,
+) -> ActorConfig {
     let limits = DaemonLimits::from_config(&c.sessiond.limits, c.sessiond.output_ring.as_bytes());
     let label = if c.sessiond.host_label.is_empty() {
         host_name()
@@ -2529,5 +2630,121 @@ fn host_name() -> String {
     #[cfg(not(unix))]
     {
         std::env::var("COMPUTERNAME").unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Spec 4.2 item 4: a daemon that loses the start race (the endpoint is
+    /// held) exits having touched nothing: no state directory, no config,
+    /// no key store. Run in a child process, because `run_daemon` applies
+    /// the process hardening (umask, dump flag) to its own process.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_endpoint_is_bound_before_any_other_side_effect() {
+        const MARK: &str = "SESSIOND_BIND_ORDER_CHILD";
+        let name = "actor::tests::the_endpoint_is_bound_before_any_other_side_effect";
+        if let Some(root) = std::env::var_os(MARK) {
+            let root = PathBuf::from(root);
+            let endpoint = hermitty_session_transport::Endpoint {
+                path: root.join("ep").join("sessiond.sock"),
+            };
+            let _held = hermitty_session_transport::Listener::bind(&endpoint).unwrap();
+            let state = root.join("state");
+            let o = crate::DaemonOptions {
+                endpoint,
+                dirs: hermitty_config::dirs::AppDirs {
+                    data: root.join("data"),
+                    state: state.clone(),
+                    cache: root.join("cache"),
+                    config: root.join("config"),
+                    bundled: None,
+                    runtime: None,
+                },
+                config: Some(root.join("config").join("config.toml")),
+                foreground: true,
+                take_over: false,
+                tick: Duration::from_millis(10),
+            };
+            match run_daemon(o) {
+                Err(crate::DaemonError::AlreadyRunning) => {}
+                // A container that runs tests as root refuses even
+                // earlier, which touches nothing either.
+                Err(crate::DaemonError::Root) if crate::hardening::current_euid() == Some(0) => {}
+                other => panic!("{other:?}"),
+            }
+            assert!(
+                !state.exists(),
+                "the losing daemon created its state directory"
+            );
+            let mut left: Vec<String> = std::fs::read_dir(&root)
+                .unwrap()
+                .filter_map(|e| Some(e.ok()?.file_name().to_string_lossy().into_owned()))
+                .collect();
+            left.sort();
+            assert_eq!(left, ["ep"]);
+            return;
+        }
+        let mut b = [0u8; 4];
+        getrandom::getrandom(&mut b).unwrap();
+        let root = PathBuf::from("/tmp").join(format!("sdb-{:08x}", u32::from_le_bytes(b)));
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&root)
+                .unwrap();
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(MARK, &root)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn the_configuration_sets_the_actor() {
+        let mut c = hermitty_config::Config::default();
+        c.sessiond.host_label = "box\u{7}".into();
+        c.sessiond.exit_when_idle = hermitty_config::units::Duration::from_secs(0);
+        c.sessiond.size_policy = hermitty_config::remote::SizePolicy::Largest;
+        let o = crate::DaemonOptions {
+            endpoint: hermitty_session_transport::Endpoint {
+                path: "/run/x/sessiond.sock".into(),
+            },
+            dirs: hermitty_config::dirs::AppDirs {
+                data: "/d".into(),
+                state: "/s".into(),
+                cache: "/c".into(),
+                config: "/f".into(),
+                bundled: None,
+                runtime: None,
+            },
+            config: None,
+            foreground: true,
+            take_over: false,
+            tick: Duration::from_millis(250),
+        };
+        let a = actor_config(&c, &o, 42);
+        assert_eq!(a.exit_when_idle, None);
+        assert_eq!(a.policy, SizePolicy::Largest);
+        assert_eq!(a.info.host_label, "box");
+        assert_eq!(a.info.epoch, 42);
+        assert_eq!(a.info.limits.sessions, 64);
+        assert_eq!(a.socket, PathBuf::from("/run/x/sessiond.sock"));
+        c.sessiond.exit_when_idle = hermitty_config::units::Duration::from_secs(60);
+        assert_eq!(
+            actor_config(&c, &o, 1).exit_when_idle,
+            Some(Duration::from_secs(60))
+        );
     }
 }

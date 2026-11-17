@@ -206,7 +206,10 @@ impl std::fmt::Display for LimitRefusal {
             Self::Panes(n) => write!(f, "this daemon already has {n} panes (its limit)"),
             Self::Tabs(n) => write!(f, "this session already has {n} tabs (its limit)"),
             Self::ClientsPerSession(n) => {
-                write!(f, "this session already has {n} clients attached (its limit)")
+                write!(
+                    f,
+                    "this session already has {n} clients attached (its limit)"
+                )
             }
             Self::Clients(n) => write!(f, "this daemon already has {n} clients (its limit)"),
         }
@@ -225,7 +228,10 @@ mod tests {
             (l.sessions, l.panes_per_session, l.panes, l.tabs_per_session),
             (64, 256, 1024, 128)
         );
-        assert_eq!((l.clients_per_session, l.clients, l.pending_connections), (16, 64, 16));
+        assert_eq!(
+            (l.clients_per_session, l.clients, l.pending_connections),
+            (16, 64, 16)
+        );
         assert_eq!(l.output_ring, 4 << 20);
         assert_eq!(l.event_rate, 100);
         let s = l.summary();

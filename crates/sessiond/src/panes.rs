@@ -31,8 +31,8 @@ use hermitty_core::{LaunchOptions, Pane, PaneLaunch, PaneOptions, Startup, Waker
 use hermitty_pty::WinSize;
 use hermitty_session_proto::ids::{Instance, PaneId, SessionId};
 use hermitty_session_proto::intent::Launch;
-use hermitty_vt_core::snapshot::{SaveOptions, SavedState};
 use hermitty_vt_core::EngineParams;
+use hermitty_vt_core::snapshot::{SaveOptions, SavedState};
 
 use crate::msg::ActorMsg;
 
@@ -497,7 +497,9 @@ pub fn spawn_pump(
                 let ids = {
                     let mut g = lock(&q.q);
                     while g.ids.is_empty() && !g.stop {
-                        g = q.cv.wait(g).unwrap_or_else(std::sync::PoisonError::into_inner);
+                        g =
+                            q.cv.wait(g)
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
                     }
                     if g.stop {
                         return;
@@ -555,6 +557,9 @@ mod tests {
             ring: RingConfig::default(),
         };
         let w = r.win_size();
-        assert_eq!((w.cols, w.rows, w.pixel_width, w.pixel_height), (1, 10, 9, 180));
+        assert_eq!(
+            (w.cols, w.rows, w.pixel_width, w.pixel_height),
+            (1, 10, 9, 180)
+        );
     }
 }

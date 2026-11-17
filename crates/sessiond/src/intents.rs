@@ -119,7 +119,11 @@ impl Actor {
 
     fn rename_for_intent(&mut self, sid: SessionId, name: &str) -> Result<(), String> {
         crate::sessions::validate_name(name)?;
-        if self.sessions.values().any(|s| s.name == name && s.id != sid) {
+        if self
+            .sessions
+            .values()
+            .any(|s| s.name == name && s.id != sid)
+        {
             return Err(format!("a session named {name:?} exists"));
         }
         if let Some(s) = self.sessions.get_mut(&sid) {
@@ -302,7 +306,10 @@ mod tests {
         assert!(is_navigation(&Intent::CyclePane { forward: true }));
         assert!(!is_navigation(&Intent::ToggleZoom { tab: WT(1) }));
         let three = |_: u64| 3;
-        assert_eq!(new_panes_upper_bound(&Intent::NewTab(Launch::default()), &three), 1);
+        assert_eq!(
+            new_panes_upper_bound(&Intent::NewTab(Launch::default()), &three),
+            1
+        );
         assert_eq!(
             new_panes_upper_bound(
                 &Intent::Split {
@@ -314,7 +321,10 @@ mod tests {
             ),
             1
         );
-        assert_eq!(new_panes_upper_bound(&Intent::DuplicateTab { tab: WT(1) }, &three), 3);
+        assert_eq!(
+            new_panes_upper_bound(&Intent::DuplicateTab { tab: WT(1) }, &three),
+            3
+        );
         assert_eq!(
             new_panes_upper_bound(
                 &Intent::Park {

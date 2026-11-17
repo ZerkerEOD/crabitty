@@ -236,8 +236,11 @@ mod tests {
             assert_eq!(mode, 0o700, "{}", d.display());
         }
         // Group-writable: refused, never repaired.
-        std::fs::set_permissions(state.join("secrets"), std::fs::Permissions::from_mode(0o770))
-            .unwrap();
+        std::fs::set_permissions(
+            state.join("secrets"),
+            std::fs::Permissions::from_mode(0o770),
+        )
+        .unwrap();
         match check_daemon_dirs(&state) {
             Err(DaemonError::UnsafePath(p)) => assert_eq!(p, state.join("secrets")),
             other => panic!("{other:?}"),
@@ -246,8 +249,11 @@ mod tests {
             check_dir(&state.join("secrets")),
             Err(DirProblem::Writable(0o770))
         );
-        std::fs::set_permissions(state.join("secrets"), std::fs::Permissions::from_mode(0o700))
-            .unwrap();
+        std::fs::set_permissions(
+            state.join("secrets"),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
         // A symbolic link in place of a directory: refused.
         let elsewhere = root.join("elsewhere");
         std::fs::create_dir(&elsewhere).unwrap();

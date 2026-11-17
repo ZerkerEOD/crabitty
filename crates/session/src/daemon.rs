@@ -55,7 +55,10 @@ pub(crate) trait Steps {
     /// The daemon's options (directories, endpoint).
     fn options(&mut self, a: &Args) -> Result<hermitty_sessiond::DaemonOptions, String>;
     /// Runs the daemon until it stops.
-    fn run(&mut self, o: hermitty_sessiond::DaemonOptions) -> Result<(), hermitty_sessiond::DaemonError>;
+    fn run(
+        &mut self,
+        o: hermitty_sessiond::DaemonOptions,
+    ) -> Result<(), hermitty_sessiond::DaemonError>;
 }
 
 /// Runs the start in order.
@@ -109,8 +112,8 @@ impl Steps for Real {
     fn options(&mut self, a: &Args) -> Result<hermitty_sessiond::DaemonOptions, String> {
         let dirs = hermitty_config::dirs::AppDirs::from_env()
             .ok_or("no home or application data directory")?;
-        let endpoint = hermitty_session_transport::Endpoint::from_env_or(&dirs)
-            .map_err(|e| e.to_string())?;
+        let endpoint =
+            hermitty_session_transport::Endpoint::from_env_or(&dirs).map_err(|e| e.to_string())?;
         Ok(hermitty_sessiond::DaemonOptions {
             endpoint,
             dirs,
@@ -121,7 +124,10 @@ impl Steps for Real {
         })
     }
 
-    fn run(&mut self, o: hermitty_sessiond::DaemonOptions) -> Result<(), hermitty_sessiond::DaemonError> {
+    fn run(
+        &mut self,
+        o: hermitty_sessiond::DaemonOptions,
+    ) -> Result<(), hermitty_sessiond::DaemonError> {
         hermitty_sessiond::actor::run_daemon(o)
     }
 }
@@ -176,7 +182,11 @@ mod tests {
             &mut self,
             o: hermitty_sessiond::DaemonOptions,
         ) -> Result<(), hermitty_sessiond::DaemonError> {
-            self.0.push(if o.foreground { "run-fg" } else { "run-detached" });
+            self.0.push(if o.foreground {
+                "run-fg"
+            } else {
+                "run-detached"
+            });
             Ok(())
         }
     }
