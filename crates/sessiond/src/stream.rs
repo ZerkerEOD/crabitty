@@ -620,6 +620,43 @@ impl Streams {
             .min()
     }
 
+    /// Whether [`Streams::produce`] can make progress right now without a
+    /// wake, a command or a deadline: a byte-mode pane with records (or a
+    /// snapshot, or a skip) it may send within its credits, a history page
+    /// or a blob chunk queued. One pass sends at most
+    /// [`crate::credits::OUTPUT_BATCH_BYTES`] of a pane, so a pane further
+    /// behind than that is still owed once the pass's frames are written;
+    /// the scheduler then goes on instead of waiting for the next wake
+    /// (which may never come once the program went quiet). A pane that
+    /// waits for credits is no work: the client's ack wakes the scheduler.
+    #[must_use]
+    pub fn has_work(&self) -> bool {
+        if !self.history.is_empty() || self.pusher.outstanding() > 0 {
+            return true;
+        }
+        let conn_room =
+            (self.cfg.limits.conn_window as u64).saturating_sub(self.credits.outstanding());
+        self.panes.iter().any(|(pane, p)| {
+            if p.screens {
+                // Timed by `next_deadline`.
+                return false;
+            }
+            if p.src.instance() != p.instance {
+                return true;
+            }
+            let pos = StreamPos {
+                next: p.next,
+                head: p.src.head(),
+                oldest: p.src.oldest(),
+                room: self.credits.room(*pane),
+                conn_room,
+                estimate: p.estimate,
+                need_snapshot: p.need_snapshot,
+            };
+            !matches!(stream_step(&pos), StreamStep::Idle | StreamStep::Wait)
+        })
+    }
+
     /// Whether `pane` is subscribed.
     #[must_use]
     pub fn subscribed(&self, pane: PaneId) -> bool {
@@ -1296,6 +1333,60 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(last_snap, core.head());
         assert_eq!(s.outstanding(), 0);
+    }
+
+    /// A pane further behind than one pass's batch is still work once the
+    /// pass's frames are out (the scheduler goes on without a wake); a
+    /// pane caught up, or waiting for credits, is not (no spin).
+    #[test]
+    fn work_left_after_one_batch_is_reported_until_sent_or_out_of_credits() {
+        let core = pane(8 << 20);
+        let mut s = Streams::new(cfg());
+        let mut enc = Encoder::new(1 << 20, false);
+        let p = PaneId(1);
+        s.subscribe(Subscription {
+            pane: p,
+            source: core.clone(),
+            mode: SubscribeMode::Auto,
+            resume: None,
+        });
+        assert!(s.has_work(), "the first snapshot is owed");
+        s.produce(&mut enc, &|_| 0, Instant::now());
+        drain(&mut enc);
+        assert!(!s.has_work(), "caught up");
+        // 600 KiB in one go: more than one batch, less than the window.
+        let line = [b'y'; 1024];
+        for _ in 0..600 {
+            core.feed(&line);
+        }
+        assert!(s.has_work());
+        s.produce(&mut enc, &|_| 0, Instant::now());
+        drain(&mut enc);
+        assert!(s.has_work(), "one batch sent, more is owed");
+        let mut passes = 1;
+        while s.has_work() {
+            s.produce(&mut enc, &|_| 0, Instant::now());
+            drain(&mut enc);
+            passes += 1;
+            assert!(passes < 10, "no progress");
+        }
+        assert_eq!(s.stats().record_bytes, core.head() - s.panes[&p].acked);
+        // Up to the 1 MiB window, then past it: what is left waits for an
+        // ack (no work, no spin, no skip).
+        let skips = s.stats().skips;
+        let window = Limits::default().pane_window as u64;
+        while core.head() - s.panes[&p].acked < window + 50 * 1024 {
+            core.feed(&line[..512]);
+            while s.has_work() {
+                s.produce(&mut enc, &|_| 0, Instant::now());
+                drain(&mut enc);
+                passes += 1;
+                assert!(passes < 10_000, "no progress");
+            }
+        }
+        assert!(!s.has_work());
+        assert!(s.panes[&p].next < core.head(), "credits hold the rest");
+        assert_eq!(s.stats().skips, skips);
     }
 
     #[test]
