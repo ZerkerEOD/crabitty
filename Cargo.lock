@@ -1954,6 +1954,7 @@ dependencies = [
  "getrandom 0.2.17",
  "hermitty-brand",
  "hermitty-core",
+ "hermitty-pty",
  "hermitty-session-proto",
  "hermitty-session-transport",
  "hermitty-vt-core",
