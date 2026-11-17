@@ -69,6 +69,9 @@ fn service_urls_show_the_credential_nowhere() {
             assert_clean("redacted", &u.redacted());
             assert_clean("base", &u.base());
             assert_clean("origin", &u.origin());
+            assert_clean("endpoint", &u.endpoint("/v1/grant"));
+            assert!(u.endpoint("/v1/grant").ends_with("/v1/grant"));
+            assert!(!u.endpoint("/v1/grant").contains("//v1"));
             assert!(u.redacted().contains("\u{2022}\u{2022}\u{2022}\u{2022}@"));
             #[derive(Debug)]
             #[allow(dead_code)]

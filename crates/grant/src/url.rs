@@ -131,9 +131,11 @@ impl ServiceUrl {
     }
 
     /// The URL of an endpoint below this URL's path (`suffix` starts with
-    /// `/`), without the credential: a trailing `/` of the path is not
-    /// doubled.
-    pub(crate) fn endpoint(&self, suffix: &str) -> String {
+    /// `/`, for example `/v1/grant`), without the credential: a trailing
+    /// `/` of the path is not doubled (`https://h/base/` and
+    /// `https://h/base` both give `https://h/base/v1/grant`).
+    #[must_use]
+    pub fn endpoint(&self, suffix: &str) -> String {
         let mut s = self.base();
         if s.ends_with('/') {
             s.pop();

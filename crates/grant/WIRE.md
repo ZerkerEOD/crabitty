@@ -129,10 +129,12 @@ drop, shown only as `••••` (`https://••••@host/path`) by `Displa
 no error carries it, and text from elsewhere (an exchange's error, a service's reason) has it
 masked.
 
-**Credential copies.** The `Authorization` header value is a `String` inside the
-`HttpRequest` that `Exchange::exchange` takes by value, so this crate cannot wipe it after use
-(spec 9.6 asks for that). The exchange implementation (the daemon's `net-fetch` path) owns and
-must wipe that copy; see the package report for the proposed seam change.
+**Credential copies.** The client builds the `Authorization` value once, directly into the
+`HttpRequest` that `Exchange::exchange` takes by value; that request is the only copy outside
+the `ServiceUrl`, and the exchange owns it. Wiping it after use (spec 9.6) is therefore the
+exchange's job: the daemon's `net-fetch` exchange (`sessiond`'s `relay::exchange::HelperExchange`)
+already zeroises every header value once it has encoded the helper request (`wipe_headers`), and
+any other exchange used with a credential must do the same.
 
 ## 6. Install id file (spec 4.1, 17)
 

@@ -4,9 +4,10 @@
 //!
 //! The credential goes only into the `Authorization` header of a request
 //! to the URL's own origin (the exchange pins it, 9.6); the request URL
-//! never carries it. The header value is a copy the exchange owns (it
-//! takes the request by value and hands it to the network helper), so this
-//! crate cannot wipe it after use; see `WIRE.md` "Credential copies".
+//! never carries it. The header value is built once, into the request the
+//! exchange takes by value; the exchange wipes it after use (the daemon's
+//! `net-fetch` exchange zeroises every header value), see `WIRE.md`
+//! "Credential copies".
 
 use std::collections::BTreeMap;
 
