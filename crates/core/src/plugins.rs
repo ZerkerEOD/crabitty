@@ -141,7 +141,309 @@ pub trait PluginBridge: Send {
     /// per window after its first frame): the host starts the `idle`
     /// priority band (spec 4.1). Default: ignored.
     fn ui_idle(&mut self) {}
+
+    // ------------------------------------------------ API 1.1 (remote-sessions spec 16)
+
+    /// A program ran `<launcher> hook <plugin> <hook> …` (remote-sessions
+    /// spec 16.3; session daemon only). The answer goes to `reply`, at the
+    /// latest when the hook's declared timeout ends; dropping it is "no
+    /// decision". Default: no decision at once.
+    fn hook(&mut self, call: HookRequest, reply: HookReplier) {
+        let _ = call;
+        reply.send(None);
+    }
+
+    /// A client opens a plugin channel (spec 6.12; session daemon only).
+    /// `Err` refuses it at once (no such plugin or served channel, a
+    /// read-only client on a channel that is not `observe`, a limit); after
+    /// `Ok` the host answers with [`RemoteRequest::ChannelOpened`] or
+    /// [`RemoteRequest::ChannelClosed`]. Default: refused.
+    fn channel_open(&mut self, open: ChannelOpen) -> Result<(), String> {
+        let _ = open;
+        Err("plugins are not available in this process".into())
+    }
+
+    /// A message on an open channel from its client (already dropped by
+    /// the caller when the client is read-only). Default: ignored.
+    fn channel_data(&mut self, chan: u64, bytes: Vec<u8>) {
+        let _ = (chan, bytes);
+    }
+
+    /// The client closed a channel or went away. Default: ignored.
+    fn channel_close(&mut self, chan: u64) {
+        let _ = chan;
+    }
+
+    /// Bus events (spec 12) for plugins subscribed through `events2`, and
+    /// for `onEvent:<pattern>` activation. Default: ignored.
+    fn bus_events(&mut self, events: &[BusEvent]) {
+        let _ = events;
+    }
+
+    /// A session was created or a client attached to one (activation event
+    /// `onSession`; session daemon only). Default: ignored.
+    fn session_activity(&mut self, session: u64) {
+        let _ = session;
+    }
+
+    /// A command started (OSC 133 C) in a pane, with its command line: the
+    /// `terminal2` kind `command-started`. Default: ignored.
+    fn command_started(&mut self, start: CommandStart) {
+        let _ = start;
+    }
+
+    /// Requests of the API 1.1 interfaces for the process (channel traffic
+    /// and plugin-raised bus events), oldest first, drained like
+    /// [`take_requests`](Self::take_requests) after a wake. Default: none.
+    fn take_remote_requests(&mut self) -> Vec<RemoteRequest> {
+        Vec::new()
+    }
+
+    /// The notification channel kinds plugins provide (spec 14.1), as a
+    /// handle the delivery workers call from their own threads. Default:
+    /// none.
+    fn notify_kinds(&self) -> Option<Arc<dyn NotifyKinds>> {
+        None
+    }
 }
+
+/// A hook call for a plugin (remote-sessions spec 16.3). Everything in it
+/// came from the program that ran the hook and is untrusted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookRequest {
+    /// The plugin's id.
+    pub plugin: String,
+    /// The hook's name (the hook command's first argument after the id).
+    pub hook: String,
+    /// The remaining arguments (at most 16 of at most 4 KiB).
+    pub args: Vec<String>,
+    /// Standard input of the hook program (at most 1 MiB).
+    pub payload: Vec<u8>,
+    /// The pane the program names (`<P>_PANE`).
+    pub pane: Option<PaneId>,
+    /// The daemon found the calling process below that pane's shell.
+    pub verified: bool,
+}
+
+/// Where a hook's answer goes. Dropping it without [`send`](Self::send)
+/// is "no decision" (fail open).
+pub struct HookReplier(Box<dyn FnOnce(Option<Vec<u8>>) + Send>);
+
+impl HookReplier {
+    /// Wraps the function that delivers the answer.
+    pub fn new(f: impl FnOnce(Option<Vec<u8>>) + Send + 'static) -> Self {
+        Self(Box::new(f))
+    }
+
+    /// Delivers the answer (`None`: no decision).
+    pub fn send(self, reply: Option<Vec<u8>>) {
+        (self.0)(reply);
+    }
+}
+
+impl std::fmt::Debug for HookReplier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HookReplier")
+    }
+}
+
+/// A client opens a plugin channel (remote-sessions spec 6.12).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelOpen {
+    /// The channel's id (chosen by the daemon, unique while open).
+    pub chan: u64,
+    /// The client's id on the daemon.
+    pub client: u64,
+    /// The client is read-only on its session.
+    pub read_only: bool,
+    /// The daemon plugin serving it.
+    pub plugin: String,
+    /// The channel's declared name.
+    pub name: String,
+}
+
+/// Why a channel closed (the `channels-guest.close-reason` cases).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelEnd {
+    /// The other side closed it.
+    Normal,
+    /// Refused when opened.
+    Refused,
+    /// The plugin's instance stopped.
+    PluginGone,
+    /// A limit (credit, size, count).
+    Limit,
+    /// The client detached or was lost.
+    Detached,
+}
+
+/// What the API 1.1 interfaces ask of the process
+/// ([`PluginBridge::take_remote_requests`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemoteRequest {
+    /// The plugin accepted a channel a client opened.
+    ChannelOpened {
+        /// Channel.
+        chan: u64,
+    },
+    /// A message for the channel's client (at most 64 KiB; plugin output,
+    /// untrusted for the client).
+    ChannelData {
+        /// Channel.
+        chan: u64,
+        /// Bytes.
+        bytes: Vec<u8>,
+    },
+    /// The channel is closed on the plugin's side.
+    ChannelClosed {
+        /// Channel.
+        chan: u64,
+        /// Why.
+        reason: ChannelEnd,
+    },
+    /// A GUI plugin opens a daemon plugin's channel in an attached session
+    /// (`channels.open`, already checked against its manifest): the core
+    /// opens it through the session's link and reports back with
+    /// [`PluginBridge::channel_data`] and
+    /// [`PluginBridge::channel_close`]; the host delivers `opened` with the
+    /// first [`RemoteRequest::ChannelOpened`] the core echoes.
+    OpenRemoteChannel {
+        /// The channel id the GUI plugin got.
+        chan: u64,
+        /// The opening plugin.
+        opener: String,
+        /// Session (`sessions.list-sessions` id).
+        session: u64,
+        /// The daemon plugin.
+        plugin: String,
+        /// Channel name.
+        name: String,
+    },
+    /// A plugin raised a bus event (`events2.emit`): the core raises it on
+    /// its bus. The data's every field is marked untrusted.
+    Emit {
+        /// Plugin id (the event's `origin` is `plugin:<id>`).
+        plugin: String,
+        /// Event id (ULID).
+        id: String,
+        /// Type `plugin:<id>/<name>`.
+        event_type: String,
+        /// The JSON object the plugin gave (at most 4 KiB, validated).
+        data_json: String,
+        /// Wall clock, ms since the Unix epoch.
+        time_ms: u64,
+    },
+}
+
+/// A bus event as plugins receive it (`events2-guest.bus-event`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BusEvent {
+    /// Id (ULID).
+    pub id: String,
+    /// Type (`command.finished`, `plugin:<id>/<name>`).
+    pub event_type: String,
+    /// Wall clock, ms since the Unix epoch.
+    pub time_ms: u64,
+    /// `daemon`, `client`, `relay` or `plugin:<id>`.
+    pub origin: String,
+    /// The spec 12.1 envelope (at most 64 KiB).
+    pub envelope_json: String,
+}
+
+/// A command started (OSC 133 C) in a pane (`terminal2` kind
+/// `command-started`). Program-side data, untrusted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandStart {
+    /// Window (in the daemon: the session).
+    pub window: WindowId,
+    /// Tab.
+    pub tab: TabId,
+    /// Pane.
+    pub pane: PaneId,
+    /// The command line between OSC 133 B and C (at most 4 KiB).
+    pub command_line: Option<String>,
+    /// OSC 7 directory.
+    pub cwd: Option<String>,
+    /// Wall clock at C.
+    pub started_at: std::time::SystemTime,
+}
+
+/// A session as plugins see it (`sessions.session-info`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionSnapshot {
+    /// Session id.
+    pub id: u64,
+    /// Name (untrusted).
+    pub name: String,
+    /// The host's label.
+    pub host: String,
+    /// Wall clock of creation, ms since the Unix epoch.
+    pub created_ms: u64,
+    /// Its panes in tab order, parked panes last.
+    pub panes: Vec<PaneId>,
+    /// Clients attached now.
+    pub clients: u32,
+}
+
+/// One delivery to a plugin's notification channel kind (spec 14.3).
+#[derive(Clone, PartialEq, Eq)]
+pub struct NotifyDelivery {
+    /// The event's id (the same on every retry).
+    pub event_id: String,
+    /// The configured channel's name.
+    pub channel: String,
+    /// Its kind (a `[[channel_kind]]` of some plugin).
+    pub kind: String,
+    /// `[notify.channel.options]` as a JSON object.
+    pub options_json: String,
+    /// The channel's secret, resolved by the core (never logged).
+    pub secret: Option<String>,
+    /// The rendered text.
+    pub text: String,
+    /// The spec 12.1 envelope.
+    pub envelope_json: String,
+    /// 1 for the first attempt.
+    pub attempt: u32,
+    /// The channel's `allow_private` exception: this exact host may
+    /// resolve to private addresses for the network broker during this
+    /// delivery only (spec 14.1).
+    pub allow_private_host: Option<String>,
+}
+
+impl std::fmt::Debug for NotifyDelivery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NotifyDelivery")
+            .field("event_id", &self.event_id)
+            .field("channel", &self.channel)
+            .field("kind", &self.kind)
+            .field("attempt", &self.attempt)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a delivery failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotifyFailure {
+    /// Retry with backoff.
+    pub retryable: bool,
+    /// For the event log (never the secret).
+    pub message: String,
+}
+
+/// The notification channel kinds of the process's plugins (spec 14.1).
+/// Called from delivery worker threads; every call blocks at most about
+/// [`NOTIFY_DEADLINE`].
+pub trait NotifyKinds: Send + Sync {
+    /// Every declared kind with its plugin: (kind, plugin id).
+    fn kinds(&self) -> Vec<(String, String)>;
+    /// The plugin's `validate` for a kind.
+    fn validate(&self, kind: &str, options_json: &str) -> Result<(), String>;
+    /// The plugin's `deliver`: the receipt, or why not.
+    fn deliver(&self, d: NotifyDelivery) -> Result<Option<String>, NotifyFailure>;
+}
+
+/// Deadline of one `notify-channel` call (spec 14.3: 10 s).
+pub const NOTIFY_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How long the UI must go without input before the `idle` band starts
 /// (spec 4.1: 500 ms, our choice).
@@ -833,6 +1135,26 @@ pub trait PaneAccess: Send + Sync {
         let _ = (pane, sink);
         false
     }
+
+    /// The sessions of this process (the session daemon's; in the GUI the
+    /// sessions it is attached to), for `sessions.list-sessions` and
+    /// `pane-info2`. Default: none (a GUI without sessions).
+    fn sessions(&self) -> Vec<SessionSnapshot> {
+        Vec::new()
+    }
+
+    /// The process id of a pane's program on its host, for `pane-info2`
+    /// (`terminal.processes`) and hook pane verification. Default: unknown.
+    fn pane_pid(&self, pane: PaneId) -> Option<u32> {
+        let _ = pane;
+        None
+    }
+
+    /// The host label of a session pane (`pane-info2`); `None` for a local
+    /// pane. Default: none.
+    fn host_label(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Raw output of a recorded pane (the audit seam). Every method has a
@@ -848,6 +1170,12 @@ pub trait RecordSink: Send + Sync {
     /// `total` bytes.
     fn ended(&self, pane: PaneId, total: u64) {
         let _ = (pane, total);
+    }
+
+    /// The recorded pane changed size (asciicast `r` events; `terminal2`
+    /// kind `recording-resized`), in order with its bytes.
+    fn resized(&self, pane: PaneId, rows: u16, cols: u16) {
+        let _ = (pane, rows, cols);
     }
 }
 

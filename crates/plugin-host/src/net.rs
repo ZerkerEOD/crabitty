@@ -416,6 +416,25 @@ pub fn fetch(
     in_flight: &InFlight,
     on_use: &mut dyn FnMut(&Url),
 ) -> Result<NetResponse, NetError> {
+    fetch_with(
+        patterns, None, request, transport, resolver, in_flight, on_use,
+    )
+}
+
+/// [`fetch`] with a notification channel's `allow_private` exception
+/// (remote-sessions spec 14.1): `private_host`, exactly (case-insensitive),
+/// may resolve to private and other special addresses. Nothing else
+/// changes: the pattern must still match, plain `http` still needs a
+/// literal pattern, and a redirect to another host gets no exception.
+pub fn fetch_with(
+    patterns: &[String],
+    private_host: Option<&str>,
+    request: FetchRequest,
+    transport: &dyn NetTransport,
+    resolver: &dyn Resolver,
+    in_flight: &InFlight,
+    on_use: &mut dyn FnMut(&Url),
+) -> Result<NetResponse, NetError> {
     if patterns.is_empty() {
         return Err(NetError::Denied("net".into()));
     }
@@ -480,7 +499,8 @@ pub fn fetch(
         if addrs.is_empty() {
             return Err(NetError::Failed("the name has no addresses".into()));
         }
-        if !literal && addrs.iter().any(|a| is_special(a.ip())) {
+        let excepted = private_host.is_some_and(|h| h.eq_ignore_ascii_case(&url.host));
+        if !literal && !excepted && addrs.iter().any(|a| is_special(a.ip())) {
             return Err(NetError::Denied(format!(
                 "{} resolves to a local or private address",
                 url.host
@@ -613,6 +633,89 @@ mod tests {
                 .unwrap_or_default(),
             body: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_allow_private_exception_names_one_host_for_one_call() {
+        let resolver = Map(vec![
+            ("ntfy.lan", "192.168.1.5"),
+            ("other.lan", "192.168.1.6"),
+        ]);
+        let pats = vec!["https://*.lan/*".to_owned()];
+        let inf = InFlight::default();
+        let req = |url: &str| FetchRequest {
+            method: "POST".into(),
+            url: url.into(),
+            ..Default::default()
+        };
+        let t = Script(
+            Mutex::new(vec![
+                resp(200, None),
+                resp(302, Some("https://other.lan/x")),
+            ]),
+            Mutex::new(vec![]),
+        );
+        // Without the exception: refused (SSRF into the LAN).
+        assert!(matches!(
+            fetch(
+                &pats,
+                req("https://ntfy.lan/t"),
+                &t,
+                &resolver,
+                &inf,
+                &mut |_| {}
+            ),
+            Err(NetError::Denied(_))
+        ));
+        // With it, for exactly that host.
+        let r = fetch_with(
+            &pats,
+            Some("NTFY.lan"),
+            req("https://ntfy.lan/t"),
+            &t,
+            &resolver,
+            &inf,
+            &mut |_| {},
+        );
+        assert_eq!(r.unwrap().status, 200);
+        assert!(matches!(
+            fetch_with(
+                &pats,
+                Some("ntfy.lan"),
+                req("https://other.lan/t"),
+                &t,
+                &resolver,
+                &inf,
+                &mut |_| {}
+            ),
+            Err(NetError::Denied(_))
+        ));
+        // A redirect from the excepted host to another private host: refused.
+        assert!(matches!(
+            fetch_with(
+                &pats,
+                Some("ntfy.lan"),
+                req("https://ntfy.lan/t"),
+                &t,
+                &resolver,
+                &inf,
+                &mut |_| {}
+            ),
+            Err(NetError::Denied(_))
+        ));
+        // Plain http still needs a literal pattern.
+        assert!(matches!(
+            fetch_with(
+                &["http://*.lan/*".to_owned()],
+                Some("ntfy.lan"),
+                req("http://ntfy.lan/t"),
+                &t,
+                &resolver,
+                &inf,
+                &mut |_| {}
+            ),
+            Err(NetError::Denied(_))
+        ));
     }
 
     #[test]

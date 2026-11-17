@@ -12,11 +12,18 @@
 //! is hand-written here.
 #![allow(missing_docs, unsafe_code, clippy::all)]
 
-/// The plugin world (API v1).
+/// The plugin world of API 1.1, `plugin-ext` (remote-sessions spec 16.2):
+/// the 1.0 `plugin` world plus the imports `events2`, `hooks`, `channels`,
+/// `sessions`, `terminal2` and their optional exports. The linker serves
+/// every import of it; a 1.0-draft component imports a subset and links
+/// unchanged, and the host looks each 1.1 export up optionally (as for
+/// `links`), so components without them load as before. The module keeps
+/// its name: every 1.0 path (`plugin::hermitty::plugin::*`,
+/// `plugin::exports::hermitty::plugin::{guest, links}`) is unchanged.
 pub mod plugin {
     wasmtime::component::bindgen!({
         path: "../plugin-api/wit",
-        world: "plugin",
+        world: "plugin-ext",
     });
 }
 

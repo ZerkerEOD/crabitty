@@ -1754,6 +1754,7 @@ dependencies = [
  "hermitty-plugin-rpc",
  "rustix",
  "semver",
+ "serde_json",
  "sha2 0.11.1",
  "toml",
  "wasmtime 48.0.8",

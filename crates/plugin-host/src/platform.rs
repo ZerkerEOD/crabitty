@@ -27,6 +27,8 @@ pub struct PlatformFactory {
     /// The plugin tool (compiler and network helper); default: next to
     /// the executable.
     tool: Option<std::path::PathBuf>,
+    /// GUI or session daemon.
+    mode: crate::bridge::HostMode,
 }
 
 impl std::fmt::Debug for PlatformFactory {
@@ -51,7 +53,32 @@ impl PlatformFactory {
             compiler: None,
             secrets: None,
             tool: None,
+            mode: crate::bridge::HostMode::Gui,
         }
+    }
+
+    /// The session daemon's factory (remote-sessions spec 16.1): a
+    /// headless host; give it the headless secret store with
+    /// [`with_secrets`](Self::with_secrets) (spec 18.3).
+    #[must_use]
+    pub fn headless(mut self) -> Self {
+        self.mode = crate::bridge::HostMode::Headless;
+        self
+    }
+
+    /// The session daemon's factory, complete (remote-sessions spec 16.1):
+    /// a headless host over the plugin store of `dirs`, with secrets in
+    /// the headless order of spec 18.3 (the plugin tool's `secret` helper,
+    /// `systemd-creds`, the file backend) rooted at `secrets_dir`, the
+    /// daemon's own secrets directory. Nothing starts until the daemon
+    /// first needs a plugin.
+    pub fn daemon(dirs: hermitty_config::dirs::AppDirs, secrets_dir: &std::path::Path) -> Self {
+        let tool = crate::seams::ToolCompiler::beside_current_exe().map(|c| c.tool);
+        let chain = hermitty_keychain::headless_chain(secrets_dir, tool.as_deref());
+        Self::new()
+            .headless()
+            .with_layout(Layout::from_dirs(dirs))
+            .with_secrets(Arc::new(crate::seams::KeychainSecrets(chain)))
     }
 
     /// The plugin tool to run for compiling and for network fetches.
@@ -136,6 +163,7 @@ impl PlatformFactory {
         let services = self.services(&layout);
         let mut options = HostOptions::new(layout, config.plugins.clone());
         options.services = services;
+        options.mode = self.mode;
         Some(PluginHost::new(options))
     }
 }

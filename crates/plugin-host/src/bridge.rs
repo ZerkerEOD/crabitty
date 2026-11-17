@@ -12,8 +12,9 @@ use hermitty_config::ActionRef;
 use hermitty_core::action::ActionError;
 use hermitty_core::layout::PaneId;
 use hermitty_core::plugins::{
-    BridgeError, BridgeStart, Contributions, CoreEvent, Invocation, PluginBridge, PluginRequest,
-    PluginState, PluginTable, PluginsConfig, UiEvent,
+    BridgeError, BridgeStart, BusEvent, ChannelOpen, CommandStart, Contributions, CoreEvent,
+    HookReplier, HookRequest, Invocation, NotifyKinds, PluginBridge, PluginRequest, PluginState,
+    PluginTable, PluginsConfig, RemoteRequest, UiEvent,
 };
 use hermitty_plugin_package::store::Layout;
 
@@ -53,6 +54,36 @@ impl SettingsSource for Configured {
     }
 }
 
+/// Which process hosts the plugins (remote-sessions spec 16.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HostMode {
+    /// The GUI: nothing starts before the first frame (plugins spec 4.1);
+    /// plugins whose `hosts` contain `gui` run.
+    #[default]
+    Gui,
+    /// The session daemon (`HostMode::Headless` of spec 16.1): no
+    /// first-frame gate (it protects the GUI's start-up only), started
+    /// lazily by the daemon; plugins whose `hosts` contain `daemon` run;
+    /// UI interfaces answer `unsupported`; hooks and served channels exist
+    /// only here.
+    Headless,
+}
+
+impl HostMode {
+    /// The manifest `hosts` value this mode serves.
+    pub fn host_kind(self) -> hermitty_plugin_api::manifest::HostKind {
+        match self {
+            Self::Gui => hermitty_plugin_api::manifest::HostKind::Gui,
+            Self::Headless => hermitty_plugin_api::manifest::HostKind::Daemon,
+        }
+    }
+
+    /// Whether this is the daemon's host.
+    pub fn is_headless(self) -> bool {
+        self == Self::Headless
+    }
+}
+
 /// How the shell configures the host.
 #[derive(Clone, Debug)]
 pub struct HostOptions {
@@ -63,6 +94,8 @@ pub struct HostOptions {
     pub config: hermitty_config::model::Plugins,
     /// What the host uses from the rest of the application.
     pub services: HostServices,
+    /// GUI or session daemon.
+    pub mode: HostMode,
 }
 
 impl HostOptions {
@@ -74,7 +107,15 @@ impl HostOptions {
             layout,
             config,
             services: HostServices::default(),
+            mode: HostMode::Gui,
         }
+    }
+
+    /// The same options for the session daemon's headless host.
+    #[must_use]
+    pub fn headless(mut self) -> Self {
+        self.mode = HostMode::Headless;
+        self
     }
 }
 
@@ -87,6 +128,10 @@ pub struct PluginHost {
     tx: Option<Sender<HostMsg>>,
     started: bool,
     settings: Arc<Configured>,
+    /// API 1.1 requests for the process.
+    remote: Arc<crate::remote::RemoteQueue>,
+    /// Usable plugins' manifests (published by the host thread).
+    published: Arc<crate::hostloop::remote_loop::Published>,
 }
 
 impl std::fmt::Debug for PluginHost {
@@ -112,6 +157,8 @@ impl PluginHost {
             logs: Arc::new(Mutex::new(HashMap::new())),
             tx: None,
             started: false,
+            remote: Arc::new(crate::remote::RemoteQueue::default()),
+            published: Arc::new(crate::hostloop::remote_loop::Published::default()),
         }
     }
 
@@ -183,7 +230,7 @@ impl PluginHost {
 
 impl PluginBridge for PluginHost {
     fn start(&mut self, start: BridgeStart) -> Result<(), BridgeError> {
-        if !hermitty_core::trace::first_frame_presented() {
+        if self.options.mode == HostMode::Gui && !hermitty_core::trace::first_frame_presented() {
             return Err(BridgeError::BeforeFirstFrame);
         }
         if !self.options.config.enabled {
@@ -196,19 +243,23 @@ impl PluginBridge for PluginHost {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut services = self.options.services.clone();
         services.settings = self.settings.clone();
-        let env = Arc::new(HostEnv::new(
+        let mut env = HostEnv::new(
             self.requests.clone(),
             start.panes,
             services,
             tx.clone(),
             self.options.layout.clone(),
-        ));
+        );
+        env.mode = self.options.mode;
+        env.remote = self.remote.clone();
+        let env = Arc::new(env);
         let cfg = LoopConfig {
             env,
             config: self.options.config.clone(),
             commands: start.commands,
             contributions: self.contributions.clone(),
             logs: self.logs.clone(),
+            published: self.published.clone(),
         };
         // The index is read on the host thread, never on the UI thread.
         std::thread::Builder::new()
@@ -303,6 +354,77 @@ impl PluginBridge for PluginHost {
         self.send(HostMsg::Resume {
             plugin: plugin.to_owned(),
         });
+    }
+
+    fn hook(&mut self, call: HookRequest, reply: HookReplier) {
+        // Fail open: no host running, a GUI host, or a host that stopped.
+        if !self.options.mode.is_headless() {
+            return reply.send(None);
+        }
+        match &self.tx {
+            Some(tx) => {
+                // A send to a stopped thread drops the message and with it
+                // the reply: "no decision".
+                let _ = tx.send(HostMsg::Hook { call, reply });
+            }
+            None => reply.send(None),
+        }
+    }
+
+    fn channel_open(&mut self, open: ChannelOpen) -> Result<(), String> {
+        if self.tx.is_none() {
+            return Err("plugins are not running".into());
+        }
+        if self.options.mode.is_headless() {
+            let m = self
+                .published
+                .manifest(&open.plugin)
+                .ok_or_else(|| "no such plugin".to_owned())?;
+            let decl = m
+                .served_channel(&open.name)
+                .ok_or_else(|| "the plugin serves no such channel".to_owned())?;
+            if open.read_only
+                && decl.readonly != hermitty_plugin_api::manifest::ChannelReadOnly::Observe
+            {
+                return Err("read-only clients cannot open this channel".into());
+            }
+        }
+        self.send(HostMsg::ChannelOpen(open));
+        Ok(())
+    }
+
+    fn channel_data(&mut self, chan: u64, bytes: Vec<u8>) {
+        self.send(HostMsg::ChannelData { chan, bytes });
+    }
+
+    fn channel_close(&mut self, chan: u64) {
+        self.send(HostMsg::ChannelClose { chan });
+    }
+
+    fn bus_events(&mut self, events: &[BusEvent]) {
+        if !events.is_empty() {
+            self.send(HostMsg::Bus(events.to_vec()));
+        }
+    }
+
+    fn session_activity(&mut self, session: u64) {
+        self.send(HostMsg::Session(session));
+    }
+
+    fn command_started(&mut self, start: CommandStart) {
+        self.send(HostMsg::CommandStarted(start));
+    }
+
+    fn take_remote_requests(&mut self) -> Vec<RemoteRequest> {
+        self.remote.take()
+    }
+
+    fn notify_kinds(&self) -> Option<Arc<dyn NotifyKinds>> {
+        let tx = self.tx.clone()?;
+        Some(Arc::new(crate::hostloop::remote_loop::HostNotify::new(
+            tx,
+            self.published.clone(),
+        )))
     }
 
     fn shutdown(&mut self) {

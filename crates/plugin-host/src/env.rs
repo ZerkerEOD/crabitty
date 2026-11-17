@@ -178,6 +178,13 @@ impl RequestQueue {
         }
     }
 
+    /// Wakes the UI thread (or the daemon's actor) without queueing.
+    pub fn wake(&self) {
+        if let Some(w) = lock(&self.waker).as_ref() {
+            w.wake();
+        }
+    }
+
     /// Everything queued, oldest first.
     pub fn take(&self) -> Vec<PluginRequest> {
         std::mem::take(&mut *lock(&self.queue))
@@ -200,6 +207,14 @@ pub struct HostEnv {
     pub open_replies: Mutex<HashMap<u64, Sender<Option<u64>>>>,
     /// Directories.
     pub layout: Layout,
+    /// GUI or session daemon.
+    pub mode: crate::bridge::HostMode,
+    /// Uses and refusals of high-risk capabilities since the last
+    /// `capability-summary` (API 1.1).
+    pub tally: Arc<crate::remote::Tally>,
+    /// Requests of the API 1.1 interfaces for the process
+    /// (`PluginBridge::take_remote_requests`).
+    pub remote: Arc<crate::remote::RemoteQueue>,
 }
 
 impl std::fmt::Debug for HostEnv {
@@ -217,7 +232,16 @@ impl HostEnv {
         tx: Sender<HostMsg>,
         layout: Layout,
     ) -> Self {
+        let mode = crate::bridge::HostMode::Gui;
+        let tally = Arc::new(crate::remote::Tally::default());
+        let mut services = services;
+        services.capability_log = Arc::new(crate::remote::TallyLog {
+            inner: services.capability_log.clone(),
+            tally: tally.clone(),
+        });
         Self {
+            tally,
+            remote: Arc::new(crate::remote::RemoteQueue::default()),
             requests,
             panes,
             services,
@@ -225,6 +249,7 @@ impl HostEnv {
             next_id: AtomicU64::new(1),
             open_replies: Mutex::new(HashMap::new()),
             layout,
+            mode,
         }
     }
 
@@ -309,6 +334,9 @@ pub struct PluginShared {
     pub pending_secrets: Mutex<HashMap<u64, Sender<Option<String>>>>,
     /// Last high-risk use reported to the host thread.
     pub last_high_risk: Mutex<Option<Instant>>,
+    /// State of the API 1.1 interfaces (bus subscription, hooks, channels,
+    /// `terminal2`).
+    pub ext: crate::remote::ExtState,
 }
 
 impl std::fmt::Debug for PluginShared {
@@ -330,7 +358,7 @@ impl PluginShared {
         env: Arc<HostEnv>,
     ) -> Self {
         let id = manifest.id.to_string();
-        let storage = Storage::new(env.layout.data_dir(&manifest.id));
+        let storage = Storage::new(env.data_dir(&manifest.id));
         Self {
             name: manifest.name.clone(),
             id,
@@ -355,6 +383,7 @@ impl PluginShared {
             pending_confirms: Mutex::new(HashMap::new()),
             pending_secrets: Mutex::new(HashMap::new()),
             last_high_risk: Mutex::new(None),
+            ext: crate::remote::ExtState::default(),
         }
     }
 
@@ -379,6 +408,7 @@ impl PluginShared {
     /// timers, prompts, panels).
     pub fn pinned(&self) -> bool {
         lock(&self.subscription).kinds != 0
+            || self.ext.pinned()
             || !lock(&self.timers).is_empty()
             || !lock(&self.prompts).is_empty()
             || !lock(&self.panels).is_empty()

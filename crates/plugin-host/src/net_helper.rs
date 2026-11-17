@@ -51,6 +51,12 @@ pub struct HelperRequest {
     pub timeout_ms: u64,
     /// Response body cap.
     pub max_body: u64,
+    /// Plain `http` may also go to the private and link-local addresses
+    /// in `addrs` (the relay's `allow_http_private`, remote-sessions spec
+    /// 15.4; off by default). Without it plain `http` reaches loopback
+    /// only; never public addresses either way. Plugins' `net.fetch` never
+    /// sets it.
+    pub plain_http_private: bool,
 }
 
 /// How the exchange failed in the child.
@@ -158,6 +164,7 @@ impl HelperRequest {
         out.extend_from_slice(&self.timeout_ms.to_le_bytes());
         out.extend_from_slice(&self.max_body.to_le_bytes());
         put_bytes(&mut out, &self.body);
+        out.push(u8::from(self.plain_http_private));
         out
     }
 
@@ -183,6 +190,11 @@ impl HelperRequest {
         let timeout_ms = r.u64()?;
         let max_body = r.u64()?;
         let body = r.bytes(MAX_BODY)?.to_vec();
+        let plain_http_private = match r.take(1)?[0] {
+            0 => false,
+            1 => true,
+            _ => return Err("bad flags".into()),
+        };
         r.end()?;
         Ok(Self {
             method,
@@ -192,6 +204,7 @@ impl HelperRequest {
             body,
             timeout_ms,
             max_body,
+            plain_http_private,
         })
     }
 }
@@ -285,6 +298,7 @@ fn request_of(r: &NetRequest, max_body: usize) -> HelperRequest {
         body: r.body.clone(),
         timeout_ms: r.timeout.as_millis().min(u128::from(u64::MAX)) as u64,
         max_body: max_body as u64,
+        plain_http_private: false,
     }
 }
 
@@ -378,8 +392,17 @@ mod tests {
             body: b"x".to_vec(),
             timeout_ms: 1500,
             max_body: 1024,
+            plain_http_private: false,
         };
         assert_eq!(HelperRequest::decode(&r.encode()).unwrap(), r);
+        let p = HelperRequest {
+            plain_http_private: true,
+            ..r.clone()
+        };
+        assert_eq!(HelperRequest::decode(&p.encode()).unwrap(), p);
+        let mut bad = p.encode();
+        *bad.last_mut().unwrap() = 2;
+        assert!(HelperRequest::decode(&bad).is_err(), "unknown flag bits");
         for resp in [
             HelperResponse::Ok {
                 status: 302,
@@ -402,6 +425,7 @@ mod tests {
             body: vec![],
             timeout_ms: 1,
             max_body: 1,
+            plain_http_private: false,
         }
         .encode();
         for cut in 0..good.len() {
