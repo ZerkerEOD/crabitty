@@ -1611,7 +1611,8 @@ mod session_tests {
         ] {
             assert_eq!(session_command_word(c), Some(c));
         }
-        assert_eq!(session_command_words().count(), 16 + 7);
+        // 16 commands and 8 aliases.
+        assert_eq!(session_command_words().count(), 16 + 8);
         for a in ["a", "at", "attach-session", "attach"] {
             assert_eq!(ok(&[a, "-t", "w"]), ok(&["attach", "-t", "w"]));
         }
