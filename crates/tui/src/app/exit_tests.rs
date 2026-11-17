@@ -3,10 +3,16 @@
 //! on a pseudoterminal whose other end is an outer vt-core engine (a core
 //! `Pane`, which also answers the capability probe). After each way of
 //! ending (detach, session end, a panic, `SIGTERM`, `SIGHUP` and `SIGINT`
-//! to the client, `SIGTERM` to its guardian) the test checks the outer
-//! engine's modes (alternate screen, mouse, bracketed paste, focus
-//! events, Kitty keyboard flags, cursor, autowrap) and the terminal's
-//! settings (`stty -a` run on the same terminal afterwards).
+//! to the client, `SIGKILL` to the client, `SIGTERM` to its guardian,
+//! `SIGTERM` and `SIGHUP` to the process group of both) the test checks
+//! the outer engine's modes (alternate screen, mouse, bracketed paste,
+//! focus events, Kitty keyboard flags, cursor, autowrap) and the
+//! terminal's settings (`stty -a` run on the same terminal afterwards).
+//!
+//! For the process-group cases a third helper role ("group") starts the
+//! guardian in a process group of its own and makes it the terminal's
+//! foreground group, as a job-control shell does; the signal goes to that
+//! group, never to the test's own.
 //!
 //! Only private pseudoterminals are used, never the terminal the tests run
 //! in. Without `/bin/sh`, `stty`, `kill` or `sleep` the tests skip with a
@@ -62,20 +68,61 @@ fn exit_helper() {
         parts.next().unwrap_or_default().to_owned(),
         PathBuf::from(parts.next().unwrap_or_default()),
     );
+    #[cfg(unix)]
+    if role == "group" {
+        group(&scenario, &dir);
+    }
     if role == "guardian" {
-        let mut cmd = std::process::Command::new(std::env::current_exe().expect("exe"));
-        cmd.args([
-            HELPER_TEST,
-            "--exact",
-            "--nocapture",
-            "--test-threads=1",
-            "-q",
-        ])
-        .env(HELPER_VAR, format!("ui:{scenario}:{}", dir.display()));
-        let status = term::guard(cmd).expect("guard");
+        #[cfg(unix)]
+        if scenario.starts_with("group-") {
+            wait_for_foreground();
+        }
+        let status = term::guard(helper("ui", &scenario, &dir)).expect("guard");
         std::process::exit(i32::from(term::passed_on(&status)));
     }
     ui(&scenario, &dir);
+}
+
+/// The command that re-runs this test binary as the helper with `role`.
+fn helper(role: &str, scenario: &str, dir: &Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new(std::env::current_exe().expect("exe"));
+    cmd.args([
+        HELPER_TEST,
+        "--exact",
+        "--nocapture",
+        "--test-threads=1",
+        "-q",
+    ])
+    .env(HELPER_VAR, format!("{role}:{scenario}:{}", dir.display()));
+    cmd
+}
+
+/// The "group" role: runs the guardian in a new process group, makes that
+/// group the terminal's foreground group (as a job-control shell does) and
+/// passes the guardian's status on.
+#[cfg(unix)]
+fn group(scenario: &str, dir: &Path) -> ! {
+    use std::os::unix::process::CommandExt;
+    let mut child = helper("guardian", scenario, dir)
+        .process_group(0)
+        .spawn()
+        .expect("spawn the guardian");
+    let pid = rustix::process::Pid::from_child(&child);
+    rustix::termios::tcsetpgrp(std::io::stdin(), pid).expect("foreground group");
+    let status = child.wait().expect("wait");
+    std::process::exit(i32::from(term::passed_on(&status)));
+}
+
+/// Waits until this process's group is the terminal's foreground group
+/// (the "group" role sets it right after the spawn): changing the settings
+/// from a background group would stop the process.
+#[cfg(unix)]
+fn wait_for_foreground() {
+    let end = Instant::now() + Duration::from_secs(10);
+    while rustix::termios::tcgetpgrp(std::io::stdin()).ok() != Some(rustix::process::getpgrp()) {
+        assert!(Instant::now() < end, "never the foreground group");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 fn ui(scenario: &str, dir: &Path) {
@@ -142,14 +189,22 @@ fn ui(scenario: &str, dir: &Path) {
     std::process::exit(i32::from(exit.code()));
 }
 
+type SetSize = Box<dyn Fn(&Pane, u16, u16)>;
+
 /// The outer terminal: a pane running the guardian through `sh`, which
 /// prints the status and the terminal's settings afterwards.
 struct Outer {
     pane: Pane,
     dir: PathBuf,
+    /// Resizes the pseudoterminal (its type is not exported by the core).
+    set_size: SetSize,
 }
 
 fn start(scenario: &str) -> Outer {
+    start_as("guardian", scenario)
+}
+
+fn start_as(role: &str, scenario: &str) -> Outer {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
         "tuic-exit-{}-{scenario}-{}",
@@ -158,8 +213,8 @@ fn start(scenario: &str) -> Outer {
     ));
     std::fs::create_dir_all(&dir).expect("scratch dir");
     let exe = std::env::current_exe().expect("exe");
-    // The pause before printing lets a client whose guardian died restore
-    // first (it notices within 100 ms).
+    // The pause before printing lets a client whose guardian was killed
+    // restore first (the kernel sends it `SIGHUP`).
     let script = format!(
         "'{}' {HELPER_TEST} --exact --nocapture --test-threads=1 -q; s=$?; \
          sleep 1; echo \"EXITED $s\"; stty -a; echo DONE; sleep 3",
@@ -172,7 +227,7 @@ fn start(scenario: &str) -> Outer {
     };
     shell.env.insert(
         HELPER_VAR.into(),
-        format!("guardian:{scenario}:{}", dir.display()),
+        format!("{role}:{scenario}:{}", dir.display()),
     );
     shell.term = Some("xterm-256color".into());
     let mut command =
@@ -185,8 +240,20 @@ fn start(scenario: &str) -> Outer {
     };
     opts.size.cols = 80;
     opts.size.rows = 24;
+    let size = opts.size;
     let pane = Pane::spawn_local(opts, Arc::new(NoWake)).expect("spawn on a pty");
-    Outer { pane, dir }
+    let set_size = Box::new(move |p: &Pane, cols: u16, rows: u16| {
+        p.lock().resize(hermitty_vt_core::Size::new(cols, rows));
+        let mut s = size;
+        s.cols = cols;
+        s.rows = rows;
+        p.resize(s);
+    });
+    Outer {
+        pane,
+        dir,
+        set_size,
+    }
 }
 
 impl Outer {
@@ -334,6 +401,25 @@ fn detach_restores_the_terminal() {
     assert_eq!(o.restored(), 0);
 }
 
+/// `SIGWINCH` (sent by the pseudoterminal on a resize) makes the client
+/// draw at the new size: the status line moves to the new last row.
+#[test]
+fn a_resize_redraws_at_the_new_size() {
+    needs_tools!();
+    let o = start("resize");
+    o.attached();
+    (o.set_size)(&o.pane, 100, 30);
+    o.wait("the status line on the new last row", |t| {
+        t.size().rows == 30
+            && t.grid()
+                .active_row(29)
+                .is_some_and(|r| r.text().contains("work"))
+    });
+    o.key('b', Modifiers::CTRL);
+    o.key('d', Modifiers::NONE);
+    assert_eq!(o.restored(), 0);
+}
+
 #[test]
 fn session_end_restores_the_terminal_and_passes_the_exit_code() {
     needs_tools!();
@@ -359,6 +445,44 @@ fn signals_to_the_client_restore_the_terminal() {
         let (ui, _) = o.pids();
         o.kill(sig, ui);
         assert_eq!(o.restored(), 128 + n, "SIG{sig}");
+    }
+}
+
+/// What no handler catches: the guardian restores.
+#[test]
+fn sigkill_to_the_client_restores_the_terminal() {
+    needs_tools!();
+    let o = start("signal-KILL");
+    o.attached();
+    let (ui, _) = o.pids();
+    o.kill("KILL", ui);
+    assert_eq!(o.restored(), 128 + 9);
+}
+
+/// A signal to the whole process group (guardian and client at once, as a
+/// job-control shell's `kill %1` or a hang-up sends it) still restores.
+#[cfg(unix)]
+#[test]
+fn signals_to_the_process_group_restore_the_terminal() {
+    needs_tools!();
+    for (sig, n, s) in [
+        ("TERM", 15, rustix::process::Signal::TERM),
+        ("HUP", 1, rustix::process::Signal::HUP),
+    ] {
+        let o = start_as("group", &format!("group-{sig}"));
+        o.attached();
+        let (_, guardian) = o.pids();
+        let pgid = rustix::process::Pid::from_raw(i32::try_from(guardian).expect("pid"))
+            .expect("guardian pid");
+        // The guardian leads its own group; never the test's group.
+        assert_eq!(
+            rustix::process::getpgid(Some(pgid)).ok(),
+            Some(pgid),
+            "the guardian leads a group"
+        );
+        assert_ne!(Some(pgid), Some(rustix::process::getpgrp()));
+        rustix::process::kill_process_group(pgid, s).expect("kill the group");
+        assert_eq!(o.restored(), 128 + n, "SIG{sig} to the group");
     }
 }
 
