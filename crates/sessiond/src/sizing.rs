@@ -160,6 +160,7 @@ mod tests {
             streaming: Default::default(),
             intents: RateLimiter::new(INTENTS_PER_SEC),
             dropped_at: None,
+            kind: hermitty_session_proto::msg::ClientKind::Test,
         }
     }
 

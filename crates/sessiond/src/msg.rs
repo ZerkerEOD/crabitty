@@ -156,6 +156,9 @@ pub enum EventsMsg {
         session: Option<SessionId>,
         /// The notification.
         delivery: Notification,
+        /// Answered with whether a client took it (no GUI client: the
+        /// bus shows it through the helper instead, spec 14.4).
+        taken: DesktopAck,
     },
     /// An event for clients that subscribed (`EventNotice`, feature
     /// `EVENTS`): its 12.1 JSON.
@@ -168,6 +171,30 @@ pub enum EventsMsg {
         json: String,
     },
 }
+
+/// The actor's answer to [`EventsMsg::Desktop`]: whether a GUI client
+/// took the notification. Dropping it unanswered counts as taken (the
+/// behaviour before the answer existed). Compares equal to any other (it
+/// carries no data a test would compare).
+#[derive(Clone, Debug, Default)]
+pub struct DesktopAck(pub Option<SyncSender<bool>>);
+
+impl DesktopAck {
+    /// Answers (once; a gone asker is ignored).
+    pub fn answer(&self, taken: bool) {
+        if let Some(tx) = &self.0 {
+            let _ = tx.try_send(taken);
+        }
+    }
+}
+
+impl PartialEq for DesktopAck {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for DesktopAck {}
 
 /// From the relay-agent and watcher threads to the actor.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -210,6 +237,81 @@ pub enum ActorMsg {
     Hook(HookCall, HookReplyTx),
     /// Stop.
     Shutdown(ShutdownReason),
+}
+
+// ------------------------------------------------ actor and connections
+
+/// What the actor tells a connection's scheduler about streams (the
+/// scheduler, `crate::conn`, carries them out: snapshots, records,
+/// credits, resume decisions).
+#[derive(Clone, Debug)]
+pub enum StreamCmd {
+    /// Stream this pane to the connection: a snapshot (or, when `resume`
+    /// is given and ADR 0115's conditions hold, records from its
+    /// `applied_seq`), then records.
+    Start {
+        /// The pane.
+        pane: crate::panes::PaneHandle,
+        /// Byte or screen mode as asked.
+        mode: hermitty_session_proto::msg::SubscribeMode,
+        /// What the client holds of it after a dropped transport.
+        resume: Option<hermitty_session_proto::msg::ResumePane>,
+    },
+    /// Stop streaming this pane; the scheduler sends `PaneGone` with the
+    /// reason (after anything already queued for it).
+    Stop {
+        /// The pane.
+        pane: PaneId,
+        /// Why.
+        reason: hermitty_session_proto::msg::GoneReason,
+    },
+}
+
+/// The actor's handle on one connection (`crate::conn::ConnHandle` for a
+/// real connection, an in-process port in `crate::testing`). Never blocks
+/// the actor: everything is queued.
+pub trait ConnPort: Send + Sync {
+    /// Queues a message (any lane) for the connection; `false` when the
+    /// connection is gone.
+    fn send(&self, m: hermitty_session_proto::msg::Message) -> bool;
+    /// A stream instruction for the scheduler.
+    fn stream(&self, c: StreamCmd);
+    /// Publishes the attached client's input routes (role and the panes it
+    /// may type into), read by the connection's reader without asking the
+    /// actor (spec 3.3). Sent on every attach, detach, role and pane-set
+    /// change.
+    fn set_routes(&self, r: crate::conn::Routes) {
+        let _ = r;
+    }
+    /// Flushes what is queued (best effort, bounded) and closes.
+    fn close(&self);
+}
+
+/// What a connection registers with the actor after its hello.
+#[derive(Clone)]
+pub struct ConnInfo {
+    /// Where to send.
+    pub port: std::sync::Arc<dyn ConnPort>,
+    /// Client kind from the hello.
+    pub kind: ClientKind,
+    /// Negotiated features.
+    pub features: u64,
+    /// The client engine's conformance revision.
+    pub conformance_rev: u32,
+    /// The saved-state version snapshots use.
+    pub saved_state_version: u32,
+    /// The peer (after the bridge preamble, if any).
+    pub peer: PeerInfo,
+}
+
+impl std::fmt::Debug for ConnInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnInfo")
+            .field("kind", &self.kind)
+            .field("features", &self.features)
+            .field("peer", &self.peer)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Presence-derived facts for rules (spec 12.4), sent on change.
@@ -332,6 +434,14 @@ pub trait Persist: Send + Sync {
     fn layout_changed(&self, s: SessionId, doc: &LayoutDoc, launch: &[LaunchFacts]);
     /// Appends an access-log record.
     fn access(&self, r: AccessRecord);
+    /// A session ended for good (killed, its last pane closed,
+    /// `kill-server`): its files go. Not called when the daemon stops
+    /// otherwise (its sessions become dormant, spec 5.10).
+    fn session_ended(&self, _s: SessionId) {}
+    /// A pane closed: its scrollback file goes.
+    fn pane_closed(&self, _s: SessionId, _pane: PaneId) {}
+    /// Writes everything pending now (clean exit).
+    fn flush(&self) {}
 }
 
 /// How the daemon starts.

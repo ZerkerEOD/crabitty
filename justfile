@@ -51,7 +51,7 @@ plugin-guards:
     set -euo pipefail
     users=$(cargo tree --workspace -i wasmtime@48.0.8 -e normal,build --prefix none --format '{p}' \
         | awk '{print $1}' | grep '^hermitty-' | sort -u)
-    allowed='^hermitty-(plugin-host|plugin-tool|plugin-testkit|gui|shell-gtk|shell-windows)$'
+    allowed='^hermitty-(plugin-host|plugin-tool|plugin-testkit|gui|shell-gtk|shell-windows|sessiond|session)$'
     for u in $users; do
         [[ "$u" =~ $allowed ]] || { echo "wasmtime reaches $u"; exit 1; }
     done

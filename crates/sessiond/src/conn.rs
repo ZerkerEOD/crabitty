@@ -569,7 +569,9 @@ impl std::fmt::Debug for Routes {
 }
 
 impl Routes {
-    fn detached() -> Self {
+    /// Not attached: every input is refused.
+    #[must_use]
+    pub fn detached() -> Self {
         Self {
             client: None,
             role: Role::ReadOnly,
@@ -643,6 +645,7 @@ struct Shared {
     reason: Mutex<Option<CloseReason>>,
     closed: AtomicBool,
     accepted: AtomicBool,
+    wake_queued: AtomicBool,
     last_rx_ms: AtomicU64,
     cmds: SyncSender<Cmd>,
     shutdown: ShutdownHandle,
@@ -780,7 +783,14 @@ impl ConnHandle {
     /// Pane output arrived (the scheduler also polls subscribed rings every
     /// few milliseconds; a wake from the pane's waker makes it prompt).
     pub fn wake(&self) {
-        let _ = self.0.cmds.try_send(Cmd::Wake);
+        // One wake queued at most: the pump wakes every connection per
+        // output burst, and a queue full of wakes would close a slow
+        // client for the actor's next real message.
+        if !self.0.wake_queued.swap(true, Ordering::AcqRel)
+            && self.0.cmds.try_send(Cmd::Wake).is_err()
+        {
+            self.0.wake_queued.store(false, Ordering::Release);
+        }
     }
 
     /// Ends the connection: `Bye` (when given) is sent first, then the
@@ -865,6 +875,121 @@ impl Connections {
     }
 }
 
+// ------------------------------------------------------------------ the actor's seam
+
+/// The actor reaches a real connection through its handle.
+impl crate::msg::ConnPort for ConnHandle {
+    fn send(&self, m: Message) -> bool {
+        ConnHandle::send(self, m)
+    }
+
+    fn stream(&self, c: crate::msg::StreamCmd) {
+        match c {
+            crate::msg::StreamCmd::Start { pane, mode, resume } => {
+                let id = pane.id();
+                match pane.stream_source() {
+                    Some(source) => {
+                        self.subscribe(Subscription {
+                            pane: id,
+                            source,
+                            mode,
+                            resume,
+                        });
+                    }
+                    // A pane without a ring cannot be streamed (never a
+                    // daemon pane; tests only).
+                    None => self.unsubscribe(id, Some(GoneReason::Failed)),
+                }
+            }
+            crate::msg::StreamCmd::Stop { pane, reason } => self.unsubscribe(pane, Some(reason)),
+        }
+    }
+
+    fn set_routes(&self, r: Routes) {
+        ConnHandle::set_routes(self, r);
+    }
+
+    fn close(&self) {
+        ConnHandle::close(self, None);
+    }
+}
+
+impl ActorPort for crate::actor::ActorHandle {
+    fn post(&self, m: ActorMsg) {
+        let _ = crate::actor::ActorHandle::post(self, m);
+    }
+}
+
+/// The daemon's connection server (spec 3.3): every accepted transport
+/// gets a reader and a scheduler ([`spawn`]), registered in the actor's
+/// [`Connections`] so the actor finds the handle of every `Accepted`.
+#[derive(Clone)]
+pub struct StreamServer {
+    /// Caps (6.9, 6.13).
+    pub limits: Limits,
+    /// History rows in a byte-mode snapshot.
+    pub snapshot_history_rows: usize,
+    /// Plugin channels (`None`: refused).
+    pub channels: Option<ChannelPort>,
+    /// Log lines.
+    pub log: LogSink,
+    /// The daemon's pending-connection slots.
+    pub pending: PendingSlots,
+    /// Timeouts.
+    pub timeouts: Timeouts,
+}
+
+impl std::fmt::Debug for StreamServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamServer")
+            .field("timeouts", &self.timeouts)
+            .finish_non_exhaustive()
+    }
+}
+
+impl StreamServer {
+    /// With the spec's defaults and `pending` pre-handshake slots.
+    #[must_use]
+    pub fn new(pending: usize) -> Self {
+        Self {
+            limits: Limits::default(),
+            snapshot_history_rows: 1000,
+            channels: None,
+            log: Arc::new(|line: &str| eprintln!("{line}")),
+            pending: PendingSlots::new(pending),
+            timeouts: Timeouts::default(),
+        }
+    }
+
+    /// The `ServerHello` contents of a daemon.
+    #[must_use]
+    pub fn server_info(d: &crate::clients::DaemonInfo) -> ServerInfo {
+        let mut s = ServerInfo::new(d.epoch, d.host_label.clone(), d.limits);
+        s.app_version.clone_from(&d.app_version);
+        s.daemon_key_id = d.key_id;
+        s
+    }
+}
+
+impl crate::actor::ConnServer for StreamServer {
+    fn serve(&self, conn: ConnId, t: Box<dyn Transport>, h: crate::actor::ActorHandle) {
+        let cfg = ConnConfig {
+            limits: self.limits.clone(),
+            server: Self::server_info(h.info()),
+            snapshot_history_rows: self.snapshot_history_rows,
+            channels: self.channels.clone(),
+            log: self.log.clone(),
+            pending: Some(self.pending.clone()),
+            registry: h.connections().clone(),
+            timeouts: self.timeouts,
+            actor: Arc::new(h),
+        };
+        if let Err(e) = spawn(conn, t, cfg) {
+            (self.log)(&format!("connection {}: not served: {e}", conn.0));
+        }
+    }
+}
+
 // ------------------------------------------------------------------ spawn
 
 /// Serves an accepted connection on two new threads; returns its handle
@@ -910,6 +1035,7 @@ pub fn spawn(
         reason: Mutex::new(None),
         closed: AtomicBool::new(false),
         accepted: AtomicBool::new(false),
+        wake_queued: AtomicBool::new(false),
         last_rx_ms: AtomicU64::new(0),
         cmds: tx,
         shutdown: transport.shutdown_handle(),
@@ -927,7 +1053,20 @@ pub fn spawn(
             .name(format!("conn-{}-sched", id.0))
             .spawn(move || {
                 let _exit = exit_tx;
-                Scheduler::new(shared, writer, rx, &cfg).run();
+                let mine = shared.clone();
+                // A panic here ends this connection only (spec 4.3's
+                // isolation, applied to connections): the transport is shut,
+                // so the reader ends and reports the close.
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    Scheduler::new(shared, writer, rx, &cfg).run();
+                }));
+                if r.is_err() {
+                    (mine.log)(&format!(
+                        "connection {}: internal error in the scheduler",
+                        mine.id.0
+                    ));
+                    mine.shut(CloseReason::Io("internal error".into()));
+                }
             })
     };
     let sched = match sched {
@@ -943,8 +1082,28 @@ pub fn spawn(
         std::thread::Builder::new()
             .name(format!("conn-{}-read", id.0))
             .spawn(move || {
-                let mut r = Reader::new(shared, cfg, guard);
-                r.run(transport, sched, exit_rx);
+                let mine = shared.clone();
+                let (registry, actor) = (cfg.registry.clone(), cfg.actor.clone());
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut r = Reader::new(shared, cfg, guard);
+                    r.run(transport, sched, exit_rx);
+                }));
+                if r.is_err() {
+                    // This connection ends; the daemon and every other
+                    // connection go on (the transport closed as it dropped).
+                    (mine.log)(&format!(
+                        "connection {}: internal error in the reader",
+                        mine.id.0
+                    ));
+                    mine.shut(CloseReason::Io("internal error".into()));
+                    lock(&registry.0).remove(&mine.id);
+                    if mine.accepted.load(Ordering::Acquire) {
+                        actor.post(ActorMsg::ConnClosed(
+                            mine.id,
+                            CloseReason::Io("internal error".into()),
+                        ));
+                    }
+                }
             })
     };
     if let Err(e) = reader {
@@ -1677,7 +1836,7 @@ impl Scheduler {
                 }
             }
             Cmd::Answered(m) => self.gate.answered(&m),
-            Cmd::Wake => {}
+            Cmd::Wake => self.shared.wake_queued.store(false, Ordering::Release),
         }
         true
     }

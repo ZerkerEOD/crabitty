@@ -463,6 +463,33 @@ impl PaneSource for MessageSource {
     }
 }
 
+/// A pane's input path ([`Pane::input_handle`]). Cheap to clone; every
+/// method is non-blocking.
+#[derive(Clone)]
+pub struct PaneInputHandle {
+    source: Arc<dyn PaneSource>,
+    shared: Arc<Shared>,
+}
+
+impl std::fmt::Debug for PaneInputHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PaneInputHandle").finish_non_exhaustive()
+    }
+}
+
+impl PaneInputHandle {
+    /// Queues input bytes for the program ([`PaneSource::write`]).
+    pub fn write(&self, bytes: Vec<u8>) {
+        self.source.write(bytes);
+    }
+
+    /// Bytes queued for the program and not yet written
+    /// ([`Pane::queued_input_bytes`]).
+    pub fn queued(&self) -> usize {
+        self.shared.queued.load(Ordering::Acquire)
+    }
+}
+
 /// One terminal and its source.
 pub struct Pane {
     terminal: Arc<Mutex<Terminal>>,
@@ -858,6 +885,17 @@ impl Pane {
         self.source.write(bytes);
     }
 
+    /// The pane's input path on its own (remote-sessions spec 3.3): a
+    /// session daemon's connection readers hand client input to it without
+    /// locking or owning the pane (a `Pane` is not `Sync`), and read how
+    /// many bytes still wait for the program's writer.
+    pub fn input_handle(&self) -> PaneInputHandle {
+        PaneInputHandle {
+            source: self.source.clone(),
+            shared: self.shared.clone(),
+        }
+    }
+
     /// Resizes the source. The caller resizes the engine first, under the
     /// lock, so output produced after `SIGWINCH` is parsed at the new size.
     pub fn resize(&self, size: WinSize) {
@@ -1078,6 +1116,24 @@ mod tests {
         fn engine_role(&self) -> EngineRole {
             EngineRole::Owner
         }
+    }
+
+    #[test]
+    fn the_input_handle_writes_to_the_source_without_the_pane() {
+        let sink = Arc::new(Sink::default());
+        let (pane, _input) = Pane::from_source(
+            Terminal::new(Default::default()),
+            sink.clone(),
+            Arc::new(CountingWaker::default()),
+        );
+        let h = pane.input_handle();
+        let t = std::thread::spawn(move || {
+            h.write(b"ls\r".to_vec());
+            h.queued()
+        });
+        assert_eq!(t.join().unwrap(), 0);
+        assert_eq!(&*lock(&sink.0), b"ls\r");
+        assert_eq!(pane.input_handle().queued(), pane.queued_input_bytes());
     }
 
     #[test]

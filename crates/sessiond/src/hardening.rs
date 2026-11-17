@@ -319,6 +319,17 @@ mod tests {
                 rustix::process::dumpable_behavior().unwrap(),
                 rustix::process::DumpableBehavior::NotDumpable
             );
+            // A closed descriptor is no longer listed. Checked here, in a
+            // child running this one test, where no other test thread can
+            // reuse the number between the close and the listing.
+            let f = std::fs::File::open("/proc/self/status").unwrap();
+            let fd = std::os::fd::AsRawFd::as_raw_fd(&f);
+            assert!(inherited_fds().contains(&fd));
+            drop(f);
+            assert!(
+                !inherited_fds().contains(&fd),
+                "a closed descriptor is still listed"
+            );
             return;
         }
         let exe = std::env::current_exe().unwrap();
@@ -327,6 +338,7 @@ mod tests {
                 "--exact",
                 "hardening::tests::harden_process_sets_dumpable_core_limit_and_umask",
                 "--nocapture",
+                "--test-threads=1",
             ])
             .env(MARK, "1")
             .output()

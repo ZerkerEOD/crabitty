@@ -22,9 +22,10 @@
 //!   input routing), [`TestDaemon::stop`] stops it, and dropping it does
 //!   too and removes its directories.
 //!
-//! Until WP-STREAM's connection module replaces it, the socket is served
-//! by the temporary control-lane shim (`clients::shim`): no pane output
-//! is streamed over the socket.
+//! The socket is served by the daemon's own connection code
+//! ([`crate::conn::StreamServer`]): the bridge preamble, the hello, input
+//! routed past the actor, pane streams within credits, keepalives and the
+//! hostile-peer caps, exactly as in the daemon.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -43,9 +44,10 @@ use hermitty_session_transport::{Endpoint, PeerInfo, PeerKind};
 
 use crate::DaemonError;
 use crate::actor::{ActorConfig, ActorHandle, InputRefusal, Ports, Running};
-use crate::clients::{ConnInfo, ConnPort, DaemonInfo, StreamCmd};
+use crate::clients::DaemonInfo;
 use crate::limits::DaemonLimits;
 use crate::msg::{ActorMsg, CloseReason, ConnId, ShutdownReason};
+use crate::msg::{ConnInfo, ConnPort, StreamCmd};
 use crate::panes::{PaneFactory, SpawnRequest};
 
 /// How long the helpers wait for an answer by default.
@@ -76,6 +78,14 @@ pub struct TestOptions {
     pub tick: Duration,
     /// The other packages' services.
     pub ports: Ports,
+    /// Run the daemon's own services instead of `ports` (the event bus
+    /// with `test` channels, the layout files and access log, dormant
+    /// sessions, the plugin host), as `run_daemon` builds them, with an
+    /// in-memory key store.
+    pub services: bool,
+    /// Reuse this root (config, state, socket) instead of a fresh one; it
+    /// is left in place when the daemon stops (a restart test).
+    pub root: Option<PathBuf>,
 }
 
 impl Default for TestOptions {
@@ -89,6 +99,8 @@ impl Default for TestOptions {
             exit_when_idle: None,
             tick: Duration::from_millis(20),
             ports: Ports::default(),
+            services: false,
+            root: None,
         }
     }
 }
@@ -113,9 +125,14 @@ pub struct TestDaemon {
     running: Option<Running>,
     handle: ActorHandle,
     scripts: ScriptPanes,
+    services: Option<crate::actor::Services>,
+    ports: Ports,
+    keep_root: bool,
 }
 
-fn private_root() -> std::io::Result<PathBuf> {
+/// A fresh private directory for a test daemon (mode 0700, short enough
+/// for a socket path); [`TestOptions::root`] takes one.
+pub fn private_root() -> std::io::Result<PathBuf> {
     static N: AtomicUsize = AtomicUsize::new(0);
     let mut b = [0u8; 4];
     getrandom::getrandom(&mut b).map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -158,7 +175,11 @@ impl TestDaemon {
 
     /// Starts a daemon with these options.
     pub fn start_with(o: TestOptions) -> Result<Self, DaemonError> {
-        let root = private_root().map_err(|e| DaemonError::Failed(e.to_string()))?;
+        let keep_root = o.root.is_some();
+        let root = match o.root.clone() {
+            Some(r) => r,
+            None => private_root().map_err(|e| DaemonError::Failed(e.to_string()))?,
+        };
         let state = root.join("state");
         crate::hardening::check_daemon_dirs(&state)?;
         let config_path = root.join("config.toml");
@@ -201,6 +222,7 @@ impl TestDaemon {
             tick: o.tick,
             rules: hermitty_core::session_layout::LayoutRules::default(),
             on_exit: startup.config.shell.on_exit,
+            resurrect: startup.config.sessiond.resurrect,
             socket: socket.clone(),
             info: DaemonInfo {
                 epoch: crate::actor::random_epoch(),
@@ -211,6 +233,35 @@ impl TestDaemon {
             },
         };
         let scripts = ScriptPanes::default();
+        let startup_config = startup.config.clone();
+        let late = Arc::new(std::sync::OnceLock::new());
+        let (ports, services) = if o.services {
+            let dirs = hermitty_config::dirs::AppDirs {
+                data: root.join("data"),
+                state: state.clone(),
+                cache: root.join("cache"),
+                config: root.clone(),
+                bundled: None,
+                runtime: None,
+            };
+            let key_store: Arc<dyn hermitty_crypto::KeyStore> =
+                Arc::new(hermitty_crypto::MemoryKeyStore::default());
+            let (p, s) = crate::actor::daemon_ports(
+                &dirs,
+                &startup_config,
+                &cfg,
+                Some(key_store),
+                &late,
+                &crate::actor::PortOptions {
+                    helper: None,
+                    test_channels: Some(true),
+                },
+            )?;
+            (p, Some(s))
+        } else {
+            (o.ports, None)
+        };
+        let kept = ports.clone();
         let factory: Box<dyn PaneFactory> = if o.scripted {
             Box::new(ScriptFactory {
                 panes: scripts.clone(),
@@ -218,21 +269,20 @@ impl TestDaemon {
         } else {
             Box::new(crate::panes::ConfigFactory::new(startup))
         };
-        let running = crate::actor::start(
-            cfg,
-            o.ports,
-            factory,
-            listener,
-            Arc::new(crate::clients::shim::ShimConnServer),
-        )
-        .map_err(|e| DaemonError::Failed(e.to_string()))?;
+        let server = crate::actor::conn_server(&cfg, &startup_config, ports.plugins.clone());
+        let running = crate::actor::start(cfg, ports, factory, listener, Arc::new(server))
+            .map_err(|e| DaemonError::Failed(e.to_string()))?;
         let handle = running.handle.clone();
+        let _ = late.set(handle.clone());
         Ok(Self {
             socket,
             root,
             running: Some(running),
             handle,
             scripts,
+            services,
+            ports: kept,
+            keep_root,
         })
     }
 
@@ -260,6 +310,13 @@ impl TestDaemon {
     #[must_use]
     pub fn state_dir(&self) -> PathBuf {
         self.root.join("state")
+    }
+
+    /// The services the daemon runs (with [`TestOptions::services`]: the
+    /// event bus, the files, the plugin host).
+    #[must_use]
+    pub fn ports(&self) -> &Ports {
+        &self.ports
     }
 
     /// An in-process connection of a test client (read-write ceiling, every
@@ -306,11 +363,17 @@ impl TestDaemon {
         }
     }
 
-    /// Stops the daemon and waits for it.
+    /// Stops the daemon (as a signal does) and waits for it and its
+    /// services.
     pub fn stop(mut self) -> ShutdownReason {
-        self.running
+        let r = self
+            .running
             .take()
-            .map_or(ShutdownReason::Signal, Running::stop)
+            .map_or(ShutdownReason::Signal, Running::stop);
+        if let Some(s) = self.services.take() {
+            s.shutdown();
+        }
+        r
     }
 
     /// Waits until the daemon stops by itself (idle exit, `kill-server`),
@@ -332,7 +395,12 @@ impl Drop for TestDaemon {
         if let Some(r) = self.running.take() {
             r.stop();
         }
-        let _ = std::fs::remove_dir_all(&self.root);
+        if let Some(s) = self.services.take() {
+            s.shutdown();
+        }
+        if !self.keep_root {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
     }
 }
 
