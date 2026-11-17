@@ -235,7 +235,11 @@ impl Rx {
     /// and a close on the way. An I/O error of the underlying stream
     /// (including a read timeout the caller set on it) is returned as is
     /// and leaves the state intact, so the call may be repeated.
-    pub(crate) fn next_event<L: Link>(&mut self, link: &mut L, cap: usize) -> Result<Event, WsError> {
+    pub(crate) fn next_event<L: Link>(
+        &mut self,
+        link: &mut L,
+        cap: usize,
+    ) -> Result<Event, WsError> {
         loop {
             if let Some(d) = link.dead() {
                 return Err(d.error());
@@ -556,7 +560,10 @@ impl Link for HalfLink {
         match &mut self.rd {
             Some(r) => r.read(buf),
             // The write half never reads.
-            None => Err(io::Error::new(ErrorKind::Unsupported, "the write half does not read")),
+            None => Err(io::Error::new(
+                ErrorKind::Unsupported,
+                "the write half does not read",
+            )),
         }
     }
 }

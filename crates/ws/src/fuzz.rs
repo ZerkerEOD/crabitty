@@ -69,9 +69,7 @@ impl Read for MockIo {
 
 /// Records `buf` in `written` (up to 4 MiB in all).
 fn record(written: &Mutex<Vec<u8>>, buf: &[u8]) -> io::Result<usize> {
-    let mut w = written
-        .lock()
-        .map_err(|_| io::Error::other("poisoned"))?;
+    let mut w = written.lock().map_err(|_| io::Error::other("poisoned"))?;
     if w.len() + buf.len() > 4 << 20 {
         return Err(io::Error::new(ErrorKind::BrokenPipe, "scripted peer full"));
     }
@@ -311,7 +309,10 @@ pub fn ws_frames(data: &[u8]) {
         // writer half sends nothing here. Dropping both says goodbye as
         // the whole stream does.
         let (mut r, w, _shutdown) = ws.into_halves_with(split_mock).expect("a MockIo splits");
-        assert!(drain_bytes(&mut r) <= rest.len(), "more payload out than bytes in");
+        assert!(
+            drain_bytes(&mut r) <= rest.len(),
+            "more payload out than bytes in"
+        );
         drop((r, w));
     } else {
         drain(ws, s.text, rest.len());
