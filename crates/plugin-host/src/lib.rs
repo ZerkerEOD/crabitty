@@ -43,6 +43,8 @@ pub mod order;
 pub mod platform;
 pub mod pluginlog;
 pub mod remote;
+#[cfg(test)]
+mod remote_tests;
 pub mod runtime;
 pub mod sanitize;
 pub mod seams;
