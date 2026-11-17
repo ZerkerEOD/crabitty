@@ -15,6 +15,11 @@ use hermitty_plugin_rpc::api::{
     ActionContext, Activation, Command, KeyValue, OpenMode, Output, WitError,
 };
 use hermitty_plugin_rpc::call::{Response, request_payload};
+use hermitty_plugin_rpc::remote::{
+    BusEvent, CapabilityUse, ChannelEvent, ChannelOpened, ClientRole, CloseReason, CommandStart,
+    Delivered, Delivery, DeliveryError, HookCall, HookReply, Kinds, Kinds2, Launch, LossReason,
+    LostDetail, PaneDetails, PaneInfo, RecordingResize, SessionInfo, TerminalEvent, names,
+};
 use hermitty_plugin_rpc::value::{Bytes, Value};
 use hermitty_plugin_rpc::{Control, Frame, flags};
 
@@ -91,6 +96,469 @@ fn command() -> Command {
 
 /// Every fixture: name, description, bytes.
 fn fixtures() -> Vec<(&'static str, &'static str, Vec<u8>)> {
+    let mut v = fixtures_1_0();
+    v.extend(fixtures_1_1().into_iter().map(|(n, t, b, _)| (n, t, b)));
+    v
+}
+
+/// How a 1.1 fixture decodes back: a request of this function with these
+/// argument bytes, or a returned response with these result bytes.
+enum Back {
+    Request(&'static str, Vec<u8>),
+    Returned(Vec<u8>),
+}
+
+fn req(name: &'static str, args: Vec<u8>) -> (Vec<u8>, Back) {
+    (request_payload(name, &args), Back::Request(name, args))
+}
+
+fn ret(result: Vec<u8>) -> (Vec<u8>, Back) {
+    (
+        Response::Returned(result.clone()).payload(),
+        Back::Returned(result),
+    )
+}
+
+fn pane_info() -> PaneInfo {
+    PaneInfo {
+        id: 31,
+        tab: 12,
+        window: 7,
+        title: "make".into(),
+        cwd: Some("/srv/app".into()),
+        foreground: Some("claude".into()),
+        profile: None,
+        rows: 40,
+        cols: 120,
+        focused: true,
+        integrated: true,
+        opened_by_caller: false,
+    }
+}
+
+/// The API 1.1 calls (WIRE.md 5.5): one request and one response of each
+/// function, with how each decodes back.
+#[allow(clippy::too_many_lines)]
+fn fixtures_1_1() -> Vec<(&'static str, &'static str, Vec<u8>, Back)> {
+    use names::*;
+    let denied = |c: &str| Err::<(), WitError>(WitError::Denied(c.into())).to_bytes();
+    let list = vec![
+        (
+            "request-net-connect",
+            "request payload: net-connect.connect(\"smtp.example.com\", 587)",
+            req(
+                NET_CONNECT,
+                ("smtp.example.com".to_owned(), 587u16).to_bytes(),
+            ),
+        ),
+        (
+            "frame-response-net-connect",
+            "frame on channel 4, flags END|HANDLE, response returned ok(0); the connected socket travels beside it",
+            (
+                frame(
+                    4,
+                    flags::END | flags::HANDLE,
+                    Response::Returned(Ok::<u32, WitError>(0).to_bytes()).payload(),
+                ),
+                Back::Returned(Vec::new()),
+            ),
+        ),
+        (
+            "response-net-connect-denied",
+            "response payload: returned err(error.denied(\"net.connect\"))",
+            ret(Err::<u32, WitError>(WitError::Denied("net.connect".into())).to_bytes()),
+        ),
+        (
+            "request-events2-subscribe",
+            "request payload: events2.subscribe([\"command.*\", \"plugin:dev.example.agents/*\"])",
+            req(
+                EVENTS2_SUBSCRIBE,
+                (vec![
+                    "command.*".to_owned(),
+                    "plugin:dev.example.agents/*".to_owned(),
+                ],)
+                    .to_bytes(),
+            ),
+        ),
+        (
+            "response-events2-subscribe-denied",
+            "response payload: returned err(error.denied(\"events.read\"))",
+            ret(denied("events.read")),
+        ),
+        (
+            "request-events2-emit",
+            "request payload: events2.emit(\"waiting\", \"{\\\"agent\\\":\\\"claude\\\"}\")",
+            req(
+                EVENTS2_EMIT,
+                ("waiting".to_owned(), "{\"agent\":\"claude\"}".to_owned()).to_bytes(),
+            ),
+        ),
+        (
+            "response-events2-emit",
+            "response payload: returned ok(\"01JD3K7Q8W2N5X0V6B9C4M1R7T\")",
+            ret(Ok::<String, WitError>("01JD3K7Q8W2N5X0V6B9C4M1R7T".into()).to_bytes()),
+        ),
+        (
+            "request-hooks-reply",
+            "request payload: hooks.reply(9, \"{}\")",
+            req(HOOKS_REPLY, (9u64, Bytes(b"{}".to_vec())).to_bytes()),
+        ),
+        (
+            "response-hooks-reply-gone",
+            "response payload: returned err(error.gone)",
+            ret(Err::<(), WitError>(WitError::Gone).to_bytes()),
+        ),
+        (
+            "request-hooks-release",
+            "request payload: hooks.release(9)",
+            req(HOOKS_RELEASE, (9u64,).to_bytes()),
+        ),
+        (
+            "response-unit",
+            "response payload: returned, no value (hooks.release, channels.close, the guest functions without a result)",
+            ret(Vec::new()),
+        ),
+        (
+            "request-channels-send",
+            "request payload: channels.send(5, \"hi\")",
+            req(CHANNELS_SEND, (5u64, Bytes(b"hi".to_vec())).to_bytes()),
+        ),
+        (
+            "response-channels-send-limited",
+            "response payload: returned err(error.limited)",
+            ret(Err::<(), WitError>(WitError::Limited).to_bytes()),
+        ),
+        (
+            "request-channels-close",
+            "request payload: channels.close(5)",
+            req(CHANNELS_CLOSE, (5u64,).to_bytes()),
+        ),
+        (
+            "request-channels-open",
+            "request payload: channels.open(7, \"dev.example.agents\", \"agents\")",
+            req(
+                CHANNELS_OPEN,
+                (7u64, "dev.example.agents".to_owned(), "agents".to_owned()).to_bytes(),
+            ),
+        ),
+        (
+            "response-channels-open-unsupported",
+            "response payload: returned err(error.unsupported(\"in the session daemon\"))",
+            ret(
+                Err::<u64, WitError>(WitError::Unsupported("in the session daemon".into()))
+                    .to_bytes(),
+            ),
+        ),
+        (
+            "request-sessions-list",
+            "request payload: sessions.list-sessions()",
+            req(SESSIONS_LIST, Vec::new()),
+        ),
+        (
+            "response-sessions-list",
+            "response payload: returned ok([{id: 7, name: \"deploy\", host: \"prod1\", created: 1700000000000, panes: [31, 32], clients: 1}])",
+            ret(Ok::<Vec<SessionInfo>, WitError>(vec![SessionInfo {
+                id: 7,
+                name: "deploy".into(),
+                host: "prod1".into(),
+                created: 1_700_000_000_000,
+                panes: vec![31, 32],
+                clients: 1,
+            }])
+            .to_bytes()),
+        ),
+        (
+            "request-sessions-pane-info2",
+            "request payload: sessions.pane-info2(31)",
+            req(SESSIONS_PANE_INFO2, (31u64,).to_bytes()),
+        ),
+        (
+            "response-sessions-pane-info2",
+            "response payload: returned ok({info: {31, 12, 7, \"make\", some(\"/srv/app\"), some(\"claude\"), none, 40, 120, true, true, false}, session: some(7), host: some(\"prod1\"), pid: some(4242)})",
+            ret(Ok::<PaneDetails, WitError>(PaneDetails {
+                info: pane_info(),
+                session: Some(7),
+                host: Some("prod1".into()),
+                pid: Some(4242),
+            })
+            .to_bytes()),
+        ),
+        (
+            "request-sessions-open-in-session",
+            "request payload: sessions.open-in-session(7, launch.argv([\"claude\"]), some(\"/srv/app\"))",
+            req(
+                SESSIONS_OPEN_IN_SESSION,
+                (
+                    7u64,
+                    Launch::Argv(vec!["claude".into()]),
+                    Some("/srv/app".to_owned()),
+                )
+                    .to_bytes(),
+            ),
+        ),
+        (
+            "response-sessions-open-in-session",
+            "response payload: returned ok(33)",
+            ret(Ok::<u64, WitError>(33).to_bytes()),
+        ),
+        (
+            "request-terminal2-set-recording",
+            "request payload: terminal2.set-recording(31, true)",
+            req(TERMINAL2_SET_RECORDING, (31u64, true).to_bytes()),
+        ),
+        (
+            "response-terminal2-set-recording-denied",
+            "response payload: returned err(error.denied(\"terminal.record\"))",
+            ret(denied("terminal.record")),
+        ),
+        (
+            "request-terminal2-subscribe",
+            "request payload: terminal2.subscribe(command-started|recording-resized|detailed-loss, some([31]))",
+            req(
+                TERMINAL2_SUBSCRIBE,
+                (
+                    Kinds2(
+                        Kinds2::COMMAND_STARTED | Kinds2::RECORDING_RESIZED | Kinds2::DETAILED_LOSS,
+                    ),
+                    Some(vec![31u64]),
+                )
+                    .to_bytes(),
+            ),
+        ),
+        (
+            "response-ok",
+            "response payload: returned ok() (result<_, error> that succeeded: events2.subscribe, hooks.reply, channels.send, terminal2.*)",
+            ret(Ok::<(), WitError>(()).to_bytes()),
+        ),
+        (
+            "request-on-bus-events",
+            "request payload: events2-guest.on-bus-events([{\"01JD3K7Q8W2N5X0V6B9C4M1R7T\", \"bell\", 1700000000000, \"daemon\", \"{}\"}], 2)",
+            req(
+                ON_BUS_EVENTS,
+                (
+                    vec![BusEvent {
+                        id: "01JD3K7Q8W2N5X0V6B9C4M1R7T".into(),
+                        event_type: "bell".into(),
+                        time: 1_700_000_000_000,
+                        origin: "daemon".into(),
+                        envelope_json: "{}".into(),
+                    }],
+                    2u64,
+                )
+                    .to_bytes(),
+            ),
+        ),
+        (
+            "request-on-hook",
+            "request payload: hooks-guest.on-hook({call-id: 9, hook: \"claude\", args: [\"PermissionRequest\"], payload: \"{}\", pane: some(31), verified: true})",
+            req(
+                ON_HOOK,
+                (HookCall {
+                    call_id: 9,
+                    hook: "claude".into(),
+                    args: vec!["PermissionRequest".into()],
+                    payload: b"{}".to_vec(),
+                    pane: Some(31),
+                    verified: true,
+                },)
+                    .to_bytes(),
+            ),
+        ),
+        (
+            "response-on-hook-done",
+            "response payload: returned hook-reply.done(\"{}\")",
+            ret(HookReply::Done(b"{}".to_vec()).to_bytes()),
+        ),
+        (
+            "response-on-hook-pending",
+            "response payload: returned hook-reply.pending",
+            ret(HookReply::Pending.to_bytes()),
+        ),
+        (
+            "response-on-hook-none",
+            "response payload: returned hook-reply.none",
+            ret(HookReply::None.to_bytes()),
+        ),
+        (
+            "request-on-channel-opened",
+            "request payload: channels-guest.on-channel(opened({chan: 5, client: 3, role: read-only, name: \"agents\"}))",
+            req(
+                ON_CHANNEL,
+                (ChannelEvent::Opened(ChannelOpened {
+                    chan: 5,
+                    client: 3,
+                    role: ClientRole::ReadOnly,
+                    name: "agents".into(),
+                }),)
+                    .to_bytes(),
+            ),
+        ),
+        (
+            "request-on-channel-data",
+            "request payload: channels-guest.on-channel(data((5, \"hi\")))",
+            req(
+                ON_CHANNEL,
+                (ChannelEvent::Data(5, b"hi".to_vec()),).to_bytes(),
+            ),
+        ),
+        (
+            "request-on-channel-closed",
+            "request payload: channels-guest.on-channel(closed((5, close-reason.detached)))",
+            req(
+                ON_CHANNEL,
+                (ChannelEvent::Closed(5, CloseReason::Detached),).to_bytes(),
+            ),
+        ),
+        (
+            "request-notify-validate",
+            "request payload: notify-channel.validate(\"ntfy\", \"{\\\"topic\\\":\\\"ops\\\"}\")",
+            req(
+                NOTIFY_VALIDATE,
+                ("ntfy".to_owned(), "{\"topic\":\"ops\"}".to_owned()).to_bytes(),
+            ),
+        ),
+        (
+            "response-notify-validate-err",
+            "response payload: returned err(\"topic: required\") (result<_, string>)",
+            ret(Err::<(), String>("topic: required".into()).to_bytes()),
+        ),
+        (
+            "request-notify-deliver",
+            "request payload: notify-channel.deliver({event-id, channel: \"ops\", kind: \"ntfy\", options-json, secret: some(\"s3\"), text, envelope-json: \"{}\", attempt: 1})",
+            req(
+                NOTIFY_DELIVER,
+                (Delivery {
+                    event_id: "01JD3K7Q8W2N5X0V6B9C4M1R7T".into(),
+                    channel: "ops".into(),
+                    kind: "ntfy".into(),
+                    options_json: "{\"topic\":\"ops\"}".into(),
+                    secret: Some("s3".into()),
+                    text: "bell · deploy/make · prod1".into(),
+                    envelope_json: "{}".into(),
+                    attempt: 1,
+                },)
+                    .to_bytes(),
+            ),
+        ),
+        (
+            "response-notify-deliver-ok",
+            "response payload: returned ok({receipt: some(\"m-1\")})",
+            ret(Ok::<Delivered, DeliveryError>(Delivered {
+                receipt: Some("m-1".into()),
+            })
+            .to_bytes()),
+        ),
+        (
+            "response-notify-deliver-err",
+            "response payload: returned err({retryable: true, message: \"HTTP 503\"})",
+            ret(Err::<Delivered, DeliveryError>(DeliveryError {
+                retryable: true,
+                message: "HTTP 503".into(),
+            })
+            .to_bytes()),
+        ),
+        (
+            "request-on-terminal-events",
+            "request payload: terminal2-guest.on-terminal-events([command-started, recording-resized, lost, capability-summary])",
+            req(
+                ON_TERMINAL_EVENTS,
+                (vec![
+                    TerminalEvent::CommandStarted(CommandStart {
+                        pane: 31,
+                        tab: 12,
+                        window: 7,
+                        command_line: Some("make release".into()),
+                        cwd: Some("/srv/app".into()),
+                        started: 1_700_000_000_000,
+                    }),
+                    TerminalEvent::RecordingResized(RecordingResize {
+                        pane: 31,
+                        offset_ms: 1500,
+                        rows: 40,
+                        cols: 120,
+                    }),
+                    TerminalEvent::Lost(LostDetail {
+                        kinds: Kinds(4),
+                        kinds2: Kinds2(Kinds2::COMMAND_STARTED),
+                        count: 3,
+                        reason: LossReason::QueueFull,
+                    }),
+                    TerminalEvent::CapabilitySummary(vec![CapabilityUse {
+                        plugin: "dev.example.x".into(),
+                        capability: "scrollback.read".into(),
+                        used: 4,
+                        denied: 1,
+                        first: 1_700_000_000_000,
+                        last: 1_700_000_005_000,
+                    }]),
+                ],)
+                    .to_bytes(),
+            ),
+        ),
+    ];
+    list.into_iter()
+        .map(|(n, t, (bytes, back))| (n, t, bytes, back))
+        .collect()
+}
+
+/// Every 1.1 fixture decodes back through `parse_request` and
+/// `Response::parse` into the arguments and result it was made from, and
+/// every 1.1 function has a request fixture.
+#[test]
+fn fixtures_1_1_decode() {
+    let mut requested = std::collections::BTreeSet::new();
+    for (name, _, bytes, back) in fixtures_1_1() {
+        let on_disk =
+            parse_hex(&std::fs::read_to_string(dir().join(format!("{name}.hex"))).unwrap());
+        assert_eq!(on_disk, bytes, "{name}");
+        match back {
+            Back::Request(fname, args) => {
+                let (n, a) = hermitty_plugin_rpc::call::parse_request(&on_disk).unwrap();
+                assert_eq!((n.as_str(), a), (fname, args.as_slice()), "{name}");
+                requested.insert(fname);
+            }
+            Back::Returned(result) if name.starts_with("frame-") => {
+                let mut d = hermitty_plugin_rpc::FrameDecoder::new();
+                d.push(&on_disk);
+                let f = d.next_frame().unwrap().unwrap();
+                assert_eq!(f.flags, flags::END | flags::HANDLE);
+                let _ = result;
+            }
+            Back::Returned(result) => {
+                assert_eq!(
+                    Response::parse(&on_disk).unwrap(),
+                    Response::Returned(result),
+                    "{name}"
+                );
+            }
+        }
+    }
+    for f in names::HOST_1_1.iter().chain(names::GUEST_1_1) {
+        assert!(requested.contains(f), "no request fixture for {f}");
+    }
+    // Typed decoding of a few, beyond byte equality.
+    let read =
+        |n: &str| parse_hex(&std::fs::read_to_string(dir().join(format!("{n}.hex"))).unwrap());
+    let hook = read("request-on-hook");
+    let (_, a) = hermitty_plugin_rpc::call::parse_request(&hook).unwrap();
+    assert_eq!(<(HookCall,)>::from_bytes(a).unwrap().0.hook, "claude");
+    let Response::Returned(r) = Response::parse(&read("response-sessions-pane-info2")).unwrap()
+    else {
+        panic!("failed")
+    };
+    assert_eq!(
+        <Result<PaneDetails, WitError>>::from_bytes(&r)
+            .unwrap()
+            .unwrap()
+            .info,
+        pane_info()
+    );
+    let events = read("request-on-terminal-events");
+    let (_, a) = hermitty_plugin_rpc::call::parse_request(&events).unwrap();
+    assert_eq!(<(Vec<TerminalEvent>,)>::from_bytes(a).unwrap().0.len(), 4);
+}
+
+fn fixtures_1_0() -> Vec<(&'static str, &'static str, Vec<u8>)> {
     let open_args = ("~/.ssh/config".to_owned(), OpenMode::Read).to_bytes();
     vec![
         ("control-hello", "Control::Hello (tag 1)", hello().encode()),

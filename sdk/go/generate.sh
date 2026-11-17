@@ -29,14 +29,14 @@ mkdir -p "$here/wit"
 cp "$root"/crates/plugin-api/wit/*.wit "$here/wit/"
 module="$(cd "$here" && go list -m)"
 exports="$here/internal/bindings/exports"
-kept=(export_hermitty_plugin_guest export_hermitty_plugin_links)
+kept=(export_hermitty_plugin_guest export_hermitty_plugin_links export_hermitty_plugin_events2_guest export_hermitty_plugin_hooks_guest export_hermitty_plugin_channels_guest export_hermitty_plugin_notify_channel export_hermitty_plugin_terminal2_guest)
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 for k in "${kept[@]}"; do
     if [[ -d "$exports/$k" ]]; then cp -r "$exports/$k" "$tmp/$k"; fi
 done
 rm -rf "$here/internal/bindings"
-(cd "$here" && componentize-go -q --ignore-toml-files -d wit -w plugin bindings \
+(cd "$here" && componentize-go -q --ignore-toml-files -d wit -w plugin-ext bindings \
     -o internal/bindings --format --pkg-name "$module/internal/bindings")
 for k in "${kept[@]}"; do
     if [[ -d "$tmp/$k" ]]; then rm -rf "${exports:?}/$k"; cp -r "$tmp/$k" "$exports/$k"; fi

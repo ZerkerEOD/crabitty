@@ -25,6 +25,12 @@ pub fn check(bytes: &[u8]) {
         .chain(m.actions.iter().map(|a| a.title.as_str()))
         .chain(m.status.iter().map(|s| s.title.as_str()))
         .chain(m.panels.iter().map(|p| p.title.as_str()))
+        .chain(m.channel_kinds.iter().map(|k| k.title.as_str()))
+        .chain(
+            m.channel_kinds
+                .iter()
+                .flat_map(|k| k.options.iter().map(|o| o.title.as_str())),
+        )
     {
         assert!(
             !s.chars().any(|c| c.is_control()
@@ -32,6 +38,25 @@ pub fn check(bytes: &[u8]) {
             "a shown string kept a control or bidi character: {s:?}"
         );
     }
+    // API 1.1 invariants (remote-sessions spec 16): one or two distinct
+    // hosts; hooks and served channels only with the daemon; bounded hook
+    // timeouts.
+    assert!(
+        !m.hosts.is_empty() && m.hosts.len() <= 2,
+        "hosts {:?}",
+        m.hosts
+    );
+    assert!(
+        m.hosts.len() < 2 || m.hosts[0] != m.hosts[1],
+        "duplicate host"
+    );
+    let daemon = m.runs_in(hermitty_plugin_api::manifest::HostKind::Daemon);
+    assert!(daemon || m.hooks.is_empty(), "a hook without the daemon");
+    assert!(
+        daemon || m.channels.iter().all(|c| c.plugin.is_some()),
+        "a served channel without the daemon"
+    );
+    assert!(m.hooks.iter().all(|h| (1..=600).contains(&h.timeout_s)));
     let idx = ManifestIndex {
         api_version: "x".into(),
         entries: vec![IndexEntry {

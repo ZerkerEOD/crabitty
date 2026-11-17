@@ -147,6 +147,12 @@ func TestFixturesMatchTheEncoder(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := goldens(t)
+	// API 1.1 (remote_golden_test.go).
+	for k, v := range remoteFixtures() {
+		g[k] = v
+	}
+	g["frame-response-net-connect"] = frameBytes(t, Frame{Channel: 4, Flags: FlagEnd | FlagHandle,
+		Payload: Returned(enc(func(e *Encoder) { e.Ok(); e.U32(0) })).Payload()})
 	seen := map[string]bool{}
 	for _, f := range files {
 		name := strings.TrimSuffix(filepath.Base(f), ".hex")

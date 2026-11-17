@@ -1,0 +1,28 @@
+manifest = 1
+id = "dev.example.agents"
+name = "Agents"
+version = "0.1.0"
+api = "1.0"
+kind = "service"
+hosts = ["daemon", "gui"]
+activation = ["onHook:claude", "onChannel:agents", "onSession", "onEvent:plugin:dev.example.agents/*", "onNotifyKind:ntfy"]
+capabilities = ["terminal.processes", "events.emit", "events.read:plugin:dev.example.agents/*", "net.connect:smtp.example.com:587"]
+[entry]
+linux = "bin/agents"
+[[hook]]
+name = "claude"
+timeout_s = 600
+[[channel]]
+name = "agents"
+readonly = "observe"
+[[channel]]
+name = "agents"
+plugin = "dev.example.agents"
+[[channel_kind]]
+id = "ntfy"
+title = "ntfy"
+[[channel_kind.options]]
+key = "topic"
+type = "string"
+title = "Topic"
+required = true

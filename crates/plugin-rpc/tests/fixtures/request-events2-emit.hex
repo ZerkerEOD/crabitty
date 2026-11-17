@@ -1,0 +1,5 @@
+# request payload: events2.emit("waiting", "{\"agent\":\"claude\"}")
+# 40 bytes
+0c 65 76 65 6e 74 73 32 2e 65 6d 69 74 07 77 61
+69 74 69 6e 67 12 7b 22 61 67 65 6e 74 22 3a 22
+63 6c 61 75 64 65 22 7d

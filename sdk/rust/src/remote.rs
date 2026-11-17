@@ -1,0 +1,185 @@
+//! The API 1.1 interfaces (WIT world `plugin-ext`; remote-sessions spec 16
+//! and plugins spec 12.2.1). Each is re-exported at the crate root as its
+//! own module. A host that does not implement one of them refuses the
+//! component when it calls it (link error at instantiation), so check
+//! [`crate::Activation::api_version`] or declare the matching manifest
+//! entries.
+
+/// The event bus (WIT interface `events2`): the events notification rules
+/// see, as the JSON envelope of remote-sessions spec 12.1. Batches arrive
+/// through [`crate::Plugin::on_bus_events`].
+pub mod bus {
+    use crate::bindings::hermitty::plugin::events2 as wit;
+    use crate::error::{Result, r};
+
+    pub use crate::bindings::exports::hermitty::plugin::events2_guest::BusEvent;
+
+    /// Replaces the subscription with these type patterns (`command.*`,
+    /// `plugin:<id>/*`, `bell`; at most 32; empty stops it). Capability:
+    /// `events.read:<pattern>` covering each pattern (high risk for
+    /// `command.*` and `output.*`).
+    pub fn subscribe(patterns: &[&str]) -> Result<()> {
+        let owned: Vec<String> = patterns.iter().map(|p| (*p).to_owned()).collect();
+        r(wit::subscribe(&owned))
+    }
+
+    /// Raises `plugin:<this plugin's id>/<name>` with `data_json` (a JSON
+    /// object of at most 4 KiB) as its data; returns the event id. At most
+    /// 10 per second. Capability: `events.emit`.
+    pub fn emit(name: &str, data_json: &str) -> Result<String> {
+        r(wit::emit(name, data_json))
+    }
+}
+
+/// Hook calls (WIT interfaces `hooks` and `hooks-guest`; remote-sessions
+/// spec 16.3). A program ran `<launcher> hook <plugin-id> <name> ...`;
+/// [`crate::Plugin::on_hook`] answers at once or returns
+/// [`HookReply::Pending`] and answers later with [`reply`] or [`release`].
+/// Session daemon only; only hooks the manifest declares (`[[hook]]`).
+pub mod hooks {
+    use crate::bindings::hermitty::plugin::hooks as wit;
+    use crate::error::{Result, r};
+
+    pub use crate::bindings::exports::hermitty::plugin::hooks_guest::{HookCall, HookReply};
+
+    /// Answers a pending call: `reply` is the hook program's standard
+    /// output (at most 1 MiB). `gone` after the hook's timeout.
+    pub fn reply(call_id: u64, reply: impl AsRef<[u8]>) -> Result<()> {
+        r(wit::reply(call_id, reply.as_ref()))
+    }
+
+    /// Ends a pending call with no decision.
+    pub fn release(call_id: u64) {
+        wit::release(call_id);
+    }
+}
+
+/// Plugin channels (WIT interfaces `channels` and `channels-guest`;
+/// remote-sessions spec 6.12): opaque messages (at most 64 KiB) between a
+/// plugin in a session daemon and the clients attached to it. Events
+/// arrive through [`crate::Plugin::on_channel`].
+pub mod channels {
+    use crate::bindings::hermitty::plugin::channels as wit;
+    use crate::error::{Result, r};
+
+    pub use crate::bindings::exports::hermitty::plugin::channels_guest::{
+        ChannelEvent, ChannelOpened, ClientRole, CloseReason,
+    };
+
+    /// Sends a message (`limited` while the channel's credit is used up,
+    /// `gone` once it closed).
+    pub fn send(chan: u64, data: impl AsRef<[u8]>) -> Result<()> {
+        r(wit::send(chan, data.as_ref()))
+    }
+
+    /// Closes a channel.
+    pub fn close(chan: u64) {
+        wit::close(chan);
+    }
+
+    /// GUI side: opens channel `name` of daemon plugin `plugin` in an
+    /// attached session ([`crate::sessions::list`]). Capability: a
+    /// `[[channel]]` entry naming that plugin and channel.
+    pub fn open(session: u64, plugin: &str, name: &str) -> Result<u64> {
+        r(wit::open(session, plugin, name))
+    }
+}
+
+/// Notification channel kinds (WIT interface `notify-channel`;
+/// remote-sessions spec 14): implement [`crate::Plugin::validate_channel`]
+/// and [`crate::Plugin::deliver`] for the kinds the manifest declares
+/// (`[[channel_kind]]`).
+pub mod notify {
+    pub use crate::bindings::exports::hermitty::plugin::notify_channel::{
+        Delivered, Delivery, DeliveryError,
+    };
+
+    impl DeliveryError {
+        /// A failure the core retries with backoff.
+        pub fn retry(message: impl Into<String>) -> Self {
+            Self {
+                retryable: true,
+                message: message.into(),
+            }
+        }
+        /// A failure that retrying cannot fix (bad options, rejected).
+        pub fn fatal(message: impl Into<String>) -> Self {
+            Self {
+                retryable: false,
+                message: message.into(),
+            }
+        }
+    }
+}
+
+/// Sessions of the session daemon (WIT interface `sessions`): in the daemon
+/// its sessions, in the GUI the sessions it is attached to.
+pub mod sessions {
+    use crate::bindings::hermitty::plugin::sessions as wit;
+    use crate::error::{Result, r};
+    use crate::types::PaneId;
+
+    pub use wit::{Launch, PaneDetails, SessionInfo};
+
+    /// Every session. Capability: `terminal.info`.
+    pub fn list() -> Result<Vec<SessionInfo>> {
+        r(wit::list_sessions())
+    }
+
+    /// A pane with its session, host and (with `terminal.processes`) its
+    /// process id. Capability: `terminal.info`.
+    pub fn pane_details(pane: PaneId) -> Result<PaneDetails> {
+        r(wit::pane_info2(pane))
+    }
+
+    /// Opens a new tab in a session running `argv` (never through a shell).
+    /// Capability: `pane.open:<executable>`.
+    pub fn open_argv(session: u64, argv: &[&str], cwd: Option<&str>) -> Result<PaneId> {
+        let launch = Launch::Argv(argv.iter().map(|a| (*a).to_owned()).collect());
+        r(wit::open_in_session(session, &launch, cwd))
+    }
+
+    /// Opens a new tab in a session with a profile of its host.
+    /// Capability: `pane.open`.
+    pub fn open_profile(session: u64, profile: &str, cwd: Option<&str>) -> Result<PaneId> {
+        r(wit::open_in_session(
+            session,
+            &Launch::Profile(profile.to_owned()),
+            cwd,
+        ))
+    }
+}
+
+/// Terminal additions of API 1.1 (WIT interfaces `terminal2` and
+/// `terminal2-guest`; plugins spec 12.2.1): switching recording of a pane,
+/// `command-started` and recording-resize events, losses with their reason
+/// and the capability-use summary. Events arrive through
+/// [`crate::Plugin::on_terminal_events`].
+pub mod terminal2 {
+    use crate::bindings::hermitty::plugin::terminal2 as wit;
+    use crate::error::{Result, r};
+    use crate::types::PaneId;
+
+    pub use crate::bindings::exports::hermitty::plugin::terminal2_guest::{
+        CapabilityUse, CommandStart, Kinds2, LossReason, LostDetail, RecordingResize, TerminalEvent,
+    };
+    pub use wit::Kinds;
+
+    /// Switches recording of a pane on or off (the pane shows its mark; the
+    /// output reaches `events` subscribers of `recording`). Capability:
+    /// `terminal.record`.
+    pub fn set_recording(pane: PaneId, on: bool) -> Result<()> {
+        r(wit::set_recording(pane, on))
+    }
+
+    /// Replaces the subscription to the 1.1 kinds for every pane. A kind
+    /// without its capability fails the whole call with `denied`.
+    pub fn subscribe(kinds: Kinds) -> Result<()> {
+        r(wit::subscribe(kinds, None))
+    }
+
+    /// Replaces the subscription; the pane-scoped kinds only for `panes`.
+    pub fn subscribe_panes(kinds: Kinds, panes: &[PaneId]) -> Result<()> {
+        r(wit::subscribe(kinds, Some(panes)))
+    }
+}

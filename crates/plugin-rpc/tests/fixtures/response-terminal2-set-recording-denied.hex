@@ -1,0 +1,4 @@
+# response payload: returned err(error.denied("terminal.record"))
+# 19 bytes
+00 01 00 0f 74 65 72 6d 69 6e 61 6c 2e 72 65 63
+6f 72 64

@@ -20,6 +20,11 @@
 //! name = "greet"
 //! title = "Say Hello"
 //! ```
+//!
+//! API 1.1 (remote-sessions spec 16) adds `hosts` (`["gui"]` by default,
+//! `["daemon"]` or both), `[[hook]]`, `[[channel]]`, `[[channel_kind]]` and
+//! the activation events `onHook:`, `onChannel:`, `onNotifyKind:`,
+//! `onEvent:<pattern>` and `onSession`. A 1.0 manifest parses unchanged.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -92,6 +97,21 @@ pub enum ActivationEvent {
     /// `onEvent:<kind>`: an event of a subscribed kind exists
     /// (`commands`, `panes`, `bell`).
     Event(String),
+    /// `onHook:<name>` (API 1.1): a program ran one of its declared hooks
+    /// (session daemon only).
+    Hook(String),
+    /// `onChannel:<name>` (API 1.1): a client opened one of the channels
+    /// it serves (session daemon only).
+    Channel(String),
+    /// `onNotifyKind:<kind>` (API 1.1): a notification rule routes to a
+    /// channel of one of its declared kinds.
+    NotifyKind(String),
+    /// `onEvent:<pattern>` (API 1.1) with a bus pattern (`crate::bus`)
+    /// rather than one of the three 1.0 kinds: a bus event of a matching
+    /// type was raised. Needs an `events.read` grant covering the pattern.
+    BusEvent(String),
+    /// `onSession` (API 1.1): a session was created or attached.
+    Session,
 }
 
 impl ActivationEvent {
@@ -103,6 +123,9 @@ impl ActivationEvent {
         }
         if s == "onStartupFinished" {
             return Ok(Self::StartupFinished);
+        }
+        if s == "onSession" {
+            return Ok(Self::Session);
         }
         let (kind, arg) = s.split_once(':').ok_or_else(|| bad("unknown event"))?;
         let word = |a: &str| {
@@ -124,6 +147,10 @@ impl ActivationEvent {
             "onEvent" if matches!(arg, "commands" | "panes" | "bell") => {
                 Ok(Self::Event(arg.to_owned()))
             }
+            "onEvent" if crate::bus::valid_pattern(arg) => Ok(Self::BusEvent(arg.to_owned())),
+            "onHook" if key_ok(arg) => Ok(Self::Hook(arg.to_owned())),
+            "onChannel" if key_ok(arg) => Ok(Self::Channel(arg.to_owned())),
+            "onNotifyKind" if key_ok(arg) => Ok(Self::NotifyKind(arg.to_owned())),
             _ => Err(bad("unknown event or bad argument")),
         }
     }
@@ -136,7 +163,11 @@ impl fmt::Display for ActivationEvent {
             Self::Command(a) => write!(f, "onCommand:{}", a.as_str()),
             Self::View(v) => write!(f, "onView:{v}"),
             Self::Uri(u) => write!(f, "onUri:{u}"),
-            Self::Event(e) => write!(f, "onEvent:{e}"),
+            Self::Event(e) | Self::BusEvent(e) => write!(f, "onEvent:{e}"),
+            Self::Hook(h) => write!(f, "onHook:{h}"),
+            Self::Channel(c) => write!(f, "onChannel:{c}"),
+            Self::NotifyKind(k) => write!(f, "onNotifyKind:{k}"),
+            Self::Session => f.write_str("onSession"),
         }
     }
 }
@@ -328,6 +359,125 @@ pub struct LimitsRequest {
     pub call_timeout_ms: Option<u32>,
 }
 
+/// Where a plugin runs (remote-sessions spec 16.1, manifest `hosts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostKind {
+    /// The GUI's plugin host (the default, so 1.0 plugins never start in
+    /// session daemons).
+    Gui,
+    /// The session daemon's headless plugin host.
+    Daemon,
+}
+
+fn default_hosts() -> Vec<HostKind> {
+    vec![HostKind::Gui]
+}
+
+/// Default `timeout_s` of a `[[hook]]`.
+pub const DEFAULT_HOOK_TIMEOUT_S: u32 = 30;
+/// Largest `timeout_s` of a `[[hook]]` (remote-sessions spec 16.2).
+pub const MAX_HOOK_TIMEOUT_S: u32 = 600;
+/// Most `[[hook]]`, `[[channel]]` and `[[channel_kind]]` entries each.
+pub const MAX_REMOTE_DECLS: usize = 16;
+/// Most options of one `[[channel_kind]]`.
+pub const MAX_CHANNEL_OPTIONS: usize = 32;
+/// Channel kinds built into the core (remote-sessions spec 14.1); a plugin
+/// cannot declare them.
+pub const BUILTIN_CHANNEL_KINDS: &[&str] = &["desktop", "log", "test"];
+
+fn default_hook_timeout() -> u32 {
+    DEFAULT_HOOK_TIMEOUT_S
+}
+
+fn default_schema() -> u32 {
+    1
+}
+
+/// A hook programs may call (`[[hook]]`; remote-sessions spec 16.3): `<launcher>
+/// hook <plugin-id> <name> [ARGS...]` reaches `hooks-guest.on-hook`.
+/// Session daemon only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HookDecl {
+    /// Name (`[a-z0-9_-]`, 1 to 32 bytes): the hook command's first argument.
+    pub name: String,
+    /// How long the hook command waits for the plugin's reply, 1 to 600
+    /// seconds (default 30); then it exits with no decision.
+    #[serde(default = "default_hook_timeout")]
+    pub timeout_s: u32,
+}
+
+/// Whether read-only clients may use a channel (remote-sessions spec 6.12).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelReadOnly {
+    /// Read-only clients cannot open it (the default).
+    #[default]
+    Deny,
+    /// Read-only clients may open it and receive; what they send is dropped.
+    Observe,
+}
+
+/// A plugin channel (`[[channel]]`; remote-sessions spec 6.12). Without
+/// `plugin`: a channel this plugin serves in the session daemon. With
+/// `plugin`: a channel of that daemon plugin which this plugin opens from the
+/// GUI (`channels.open`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelDecl {
+    /// Name (`[a-z0-9_-]`, 1 to 32 bytes).
+    pub name: String,
+    /// Version of the message schema the plugin speaks (1 to 65535,
+    /// default 1); informational for the other side.
+    #[serde(default = "default_schema")]
+    pub schema: u32,
+    /// For a served channel: whether read-only clients may observe it.
+    #[serde(default)]
+    pub readonly: ChannelReadOnly,
+    /// For a channel this plugin opens: the daemon plugin serving it.
+    #[serde(default)]
+    pub plugin: Option<PluginId>,
+}
+
+/// One option of a channel kind, shown on the settings screen; the plugin's
+/// `notify-channel.validate` is the authority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelOptionDecl {
+    /// Key in `[notify.channel.options]` (`[a-z0-9_-]`, 1 to 32 bytes).
+    pub key: String,
+    /// Type.
+    #[serde(rename = "type")]
+    pub kind: SettingType,
+    /// Row title.
+    pub title: String,
+    /// Help text.
+    #[serde(default)]
+    pub description: String,
+    /// Must be set.
+    #[serde(default)]
+    pub required: bool,
+    /// Choice values.
+    #[serde(default)]
+    pub choices: Vec<String>,
+}
+
+/// A notification channel kind this plugin delivers (`[[channel_kind]]`;
+/// remote-sessions spec 14.1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelKindDecl {
+    /// The kind (`ntfy`, `slack`; `[a-z0-9_-]`, 1 to 32 bytes; not a
+    /// built-in kind).
+    pub id: String,
+    /// Shown in the settings screen.
+    pub title: String,
+    /// Its options.
+    #[serde(default)]
+    pub options: Vec<ChannelOptionDecl>,
+}
+
 /// A parsed, validated manifest.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -378,6 +528,14 @@ pub struct Manifest {
     pub themes: Vec<ThemeDecl>,
     /// Limits.
     pub limits: LimitsRequest,
+    /// Where it runs (API 1.1; default `["gui"]`).
+    pub hosts: Vec<HostKind>,
+    /// Hooks (`[[hook]]`, API 1.1).
+    pub hooks: Vec<HookDecl>,
+    /// Plugin channels (`[[channel]]`, API 1.1).
+    pub channels: Vec<ChannelDecl>,
+    /// Notification channel kinds (`[[channel_kind]]`, API 1.1).
+    pub channel_kinds: Vec<ChannelKindDecl>,
 }
 
 #[derive(Deserialize)]
@@ -422,6 +580,14 @@ struct Raw {
     themes: Vec<ThemeDecl>,
     #[serde(default)]
     limits: LimitsRequest,
+    #[serde(default = "default_hosts")]
+    hosts: Vec<HostKind>,
+    #[serde(default, rename = "hook")]
+    hooks: Vec<HookDecl>,
+    #[serde(default, rename = "channel")]
+    channels: Vec<ChannelDecl>,
+    #[serde(default, rename = "channel_kind")]
+    channel_kinds: Vec<ChannelKindDecl>,
 }
 
 /// Why a manifest was rejected.
@@ -534,6 +700,10 @@ impl Manifest {
             settings: raw.settings,
             themes: raw.themes,
             limits: raw.limits,
+            hosts: raw.hosts,
+            hooks: raw.hooks,
+            channels: raw.channels,
+            channel_kinds: raw.channel_kinds,
         };
         m.validate()?;
         Ok(m)
@@ -666,7 +836,188 @@ impl Manifest {
             // Accepted only for bundled plugins; checked at install, where
             // the trust level is known (spec 4.1).
         }
+        self.validate_api_1_1()
+    }
+
+    /// The API 1.1 fields (remote-sessions spec 16): `hosts`, `[[hook]]`,
+    /// `[[channel]]`, `[[channel_kind]]` and the activation events that
+    /// name them.
+    fn validate_api_1_1(&self) -> Result<(), ManifestError> {
+        let inv = |m: String| Err(ManifestError::Invalid(m));
+        if self.hosts.is_empty() || self.hosts.len() > 2 {
+            return inv("hosts: one or both of \"gui\" and \"daemon\"".into());
+        }
+        if self.hosts.len() == 2 && self.hosts[0] == self.hosts[1] {
+            return inv("hosts: a host is listed twice".into());
+        }
+        let daemon = self.runs_in(HostKind::Daemon);
+        let gui = self.runs_in(HostKind::Gui);
+        for (name, len) in [
+            ("hook", self.hooks.len()),
+            ("channel", self.channels.len()),
+            ("channel_kind", self.channel_kinds.len()),
+        ] {
+            if len > MAX_REMOTE_DECLS {
+                return inv(format!("{name}: at most {MAX_REMOTE_DECLS} entries"));
+            }
+        }
+        let mut hooks = BTreeSet::new();
+        for h in &self.hooks {
+            key("hook name", &h.name)?;
+            if !hooks.insert(h.name.as_str()) {
+                return inv(format!("hook {:?} declared twice", h.name));
+            }
+            if h.timeout_s == 0 || h.timeout_s > MAX_HOOK_TIMEOUT_S {
+                return inv(format!(
+                    "hook {:?}: timeout_s 1 to {MAX_HOOK_TIMEOUT_S}",
+                    h.name
+                ));
+            }
+        }
+        if !self.hooks.is_empty() && !daemon {
+            return inv("[[hook]] needs hosts to include \"daemon\"".into());
+        }
+        let mut served = BTreeSet::new();
+        let mut opened = BTreeSet::new();
+        for c in &self.channels {
+            key("channel name", &c.name)?;
+            if c.schema == 0 || c.schema > 65_535 {
+                return inv(format!("channel {:?}: schema 1 to 65535", c.name));
+            }
+            match &c.plugin {
+                None => {
+                    if !daemon {
+                        return inv(format!(
+                            "channel {:?} is served in the session daemon: hosts must \
+                             include \"daemon\"",
+                            c.name
+                        ));
+                    }
+                    if !served.insert(c.name.as_str()) {
+                        return inv(format!("channel {:?} declared twice", c.name));
+                    }
+                }
+                Some(p) => {
+                    if !gui {
+                        return inv(format!(
+                            "channel {:?} of {} is opened from the GUI: hosts must include \
+                             \"gui\"",
+                            c.name,
+                            p.as_str()
+                        ));
+                    }
+                    if c.readonly != ChannelReadOnly::Deny {
+                        return inv(format!(
+                            "channel {:?}: readonly applies to channels this plugin serves",
+                            c.name
+                        ));
+                    }
+                    if !opened.insert((p.as_str(), c.name.as_str())) {
+                        return inv(format!("channel {:?} declared twice", c.name));
+                    }
+                }
+            }
+        }
+        let mut kinds = BTreeSet::new();
+        for k in &self.channel_kinds {
+            key("channel kind", &k.id)?;
+            text("channel kind title", &k.title, MAX_TITLE, false)?;
+            if BUILTIN_CHANNEL_KINDS.contains(&k.id.as_str()) {
+                return inv(format!("channel kind {:?} is built in", k.id));
+            }
+            if !kinds.insert(k.id.as_str()) {
+                return inv(format!("channel kind {:?} declared twice", k.id));
+            }
+            if k.options.len() > MAX_CHANNEL_OPTIONS {
+                return inv(format!(
+                    "channel kind {:?}: at most {MAX_CHANNEL_OPTIONS} options",
+                    k.id
+                ));
+            }
+            let mut keys = BTreeSet::new();
+            for o in &k.options {
+                key("channel option key", &o.key)?;
+                text("channel option title", &o.title, MAX_TITLE, false)?;
+                text(
+                    "channel option description",
+                    &o.description,
+                    MAX_DESCRIPTION,
+                    true,
+                )?;
+                if !keys.insert(o.key.as_str()) {
+                    return inv(format!("channel kind {:?}: option {:?} twice", k.id, o.key));
+                }
+                if o.choices.len() > MAX_LIST
+                    || o.choices
+                        .iter()
+                        .any(|c| text("choice", c, MAX_TITLE, false).is_err())
+                {
+                    return inv(format!(
+                        "channel kind {:?}: option {:?}: at most 64 choices of 1 to 128 \
+                         characters",
+                        k.id, o.key
+                    ));
+                }
+                if (o.kind == SettingType::Choice) == o.choices.is_empty() {
+                    return inv(format!(
+                        "channel kind {:?}: option {:?}: choices go with type \"choice\" only",
+                        k.id, o.key
+                    ));
+                }
+            }
+        }
+        for ev in &self.activation {
+            match ev {
+                ActivationEvent::Hook(h) if !hooks.contains(h.as_str()) => {
+                    return inv(format!("onHook:{h} names no declared hook"));
+                }
+                ActivationEvent::Channel(c) if !served.contains(c.as_str()) => {
+                    return inv(format!("onChannel:{c} names no channel this plugin serves"));
+                }
+                ActivationEvent::NotifyKind(k) if !kinds.contains(k.as_str()) => {
+                    return inv(format!("onNotifyKind:{k} names no declared channel kind"));
+                }
+                ActivationEvent::BusEvent(p)
+                    if !self.capabilities.iter().any(|c| c.admits_events(p)) =>
+                {
+                    return inv(format!(
+                        "onEvent:{p} is not covered by an events.read capability"
+                    ));
+                }
+                _ => {}
+            }
+        }
         Ok(())
+    }
+
+    /// Whether the plugin runs in this kind of host (`hosts`).
+    pub fn runs_in(&self, host: HostKind) -> bool {
+        self.hosts.contains(&host)
+    }
+
+    /// The `[[hook]]` with this name.
+    pub fn hook(&self, name: &str) -> Option<&HookDecl> {
+        self.hooks.iter().find(|h| h.name == name)
+    }
+
+    /// The channel with this name this plugin serves in the daemon.
+    pub fn served_channel(&self, name: &str) -> Option<&ChannelDecl> {
+        self.channels
+            .iter()
+            .find(|c| c.plugin.is_none() && c.name == name)
+    }
+
+    /// Whether this plugin may open channel `name` of daemon plugin
+    /// `plugin` from the GUI (`channels.open`).
+    pub fn may_open_channel(&self, plugin: &str, name: &str) -> bool {
+        self.channels
+            .iter()
+            .any(|c| c.name == name && c.plugin.as_ref().is_some_and(|p| p.as_str() == plugin))
+    }
+
+    /// The `[[channel_kind]]` with this id.
+    pub fn channel_kind(&self, id: &str) -> Option<&ChannelKindDecl> {
+        self.channel_kinds.iter().find(|k| k.id == id)
     }
 
     /// The action declared with this name.
@@ -709,13 +1060,15 @@ fn text(what: &str, s: &str, max: usize, may_be_empty: bool) -> Result<(), Manif
     Ok(())
 }
 
-fn key(what: &str, s: &str) -> Result<(), ManifestError> {
-    if s.is_empty()
-        || s.len() > 32
-        || !s
-            .bytes()
+fn key_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 32
+        && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
-    {
+}
+
+fn key(what: &str, s: &str) -> Result<(), ManifestError> {
+    if !key_ok(s) {
         return Err(ManifestError::Invalid(format!(
             "{what} {:?}: 1 to 32 of a-z, 0-9, '_', '-'",
             clip(s)
@@ -813,5 +1166,227 @@ keys = ["ctrl+alt+h"]
         assert!(nesting_ok(
             "a = \"[[[[[[[[[[[[[[[[[[[[[[[\" # [[[[[[[[[[[[[[[[[[[[["
         ));
+    }
+
+    /// A daemon-side plugin using every API 1.1 declaration.
+    pub(crate) const AGENTS: &str = r#"
+manifest = 1
+id = "dev.example.agents"
+name = "Agents"
+version = "0.1.0"
+api = "1.0.0-draft.1"
+kind = "service"
+hosts = ["daemon"]
+activation = ["onHook:claude", "onChannel:agents", "onSession", "onEvent:plugin:dev.example.agents/*", "onNotifyKind:ntfy"]
+capabilities = ["terminal.info", "terminal.processes", "events.emit", "events.read:plugin:dev.example.agents/*", "net.connect:smtp.example.com:587"]
+
+[entry]
+linux = "bin/agents"
+
+[[hook]]
+name = "claude"
+timeout_s = 600
+
+[[hook]]
+name = "codex"
+
+[[channel]]
+name = "agents"
+schema = 1
+readonly = "observe"
+
+[[channel_kind]]
+id = "ntfy"
+title = "ntfy"
+
+[[channel_kind.options]]
+key = "topic"
+type = "string"
+title = "Topic"
+required = true
+
+[[channel_kind.options]]
+key = "priority"
+type = "choice"
+title = "Priority"
+choices = ["low", "default", "high"]
+"#;
+
+    const AGENTS_UI: &str = r#"
+manifest = 1
+id = "dev.example.agents-ui"
+name = "Agents UI"
+version = "0.1.0"
+api = "1.0.0-draft.1"
+kind = "component"
+hosts = ["gui"]
+
+[entry]
+component = "ui.wasm"
+
+[[channel]]
+name = "agents"
+plugin = "dev.example.agents"
+"#;
+
+    #[test]
+    fn api_1_1_declarations() {
+        let m = Manifest::parse(AGENTS.as_bytes()).unwrap();
+        assert_eq!(m.hosts, vec![HostKind::Daemon]);
+        assert!(m.runs_in(HostKind::Daemon) && !m.runs_in(HostKind::Gui));
+        assert_eq!(m.hook("claude").unwrap().timeout_s, 600);
+        assert_eq!(m.hook("codex").unwrap().timeout_s, DEFAULT_HOOK_TIMEOUT_S);
+        assert_eq!(
+            m.served_channel("agents").unwrap().readonly,
+            ChannelReadOnly::Observe
+        );
+        let k = m.channel_kind("ntfy").unwrap();
+        assert_eq!(k.options.len(), 2);
+        assert!(k.options[0].required);
+        assert!(m.activation.contains(&ActivationEvent::Session));
+        assert!(m.activation.contains(&ActivationEvent::BusEvent(
+            "plugin:dev.example.agents/*".into()
+        )));
+        let ui = Manifest::parse(AGENTS_UI.as_bytes()).unwrap();
+        assert!(ui.may_open_channel("dev.example.agents", "agents"));
+        assert!(!ui.may_open_channel("dev.example.other", "agents"));
+        assert!(ui.served_channel("agents").is_none());
+        // A 1.0 manifest: the GUI only, nothing declared.
+        let hello = Manifest::parse(HELLO.as_bytes()).unwrap();
+        assert_eq!(hello.hosts, vec![HostKind::Gui]);
+        assert!(hello.hooks.is_empty() && hello.channels.is_empty());
+        // Activation events print as they parse.
+        for a in &m.activation {
+            assert_eq!(ActivationEvent::parse(&a.to_string()).as_ref(), Ok(a));
+        }
+        // The 1.0 `onEvent:` kinds keep their meaning.
+        assert_eq!(
+            ActivationEvent::parse("onEvent:commands"),
+            Ok(ActivationEvent::Event("commands".into()))
+        );
+    }
+
+    /// The `hosts` field and the declarations under hostile input: every
+    /// case is refused with an error, never accepted or a panic.
+    #[test]
+    fn api_1_1_hostile_cases() {
+        let hosts = |v: &str| AGENTS.replace("hosts = [\"daemon\"]", &format!("hosts = {v}"));
+        let cases: Vec<(String, &str)> = vec![
+            (hosts("[]"), "empty hosts"),
+            (hosts("[\"daemon\", \"daemon\"]"), "duplicate host"),
+            (hosts("[\"daemon\", \"gui\", \"daemon\"]"), "three hosts"),
+            (hosts("[\"Daemon\"]"), "case"),
+            (hosts("[\"cloud\"]"), "unknown host"),
+            (hosts("[\"daemon\\u0000\"]"), "NUL"),
+            (hosts("[\"daemon \"]"), "space"),
+            (hosts("\"daemon\""), "not a list"),
+            (hosts("[1]"), "integer"),
+            (hosts("[[\"daemon\"]]"), "nested list"),
+            (hosts("{ daemon = true }"), "table"),
+            (
+                hosts("[\"gui\"]"),
+                "hooks and served channels without the daemon",
+            ),
+            (
+                AGENTS.replace("timeout_s = 600", "timeout_s = 601"),
+                "hook timeout",
+            ),
+            (
+                AGENTS.replace("timeout_s = 600", "timeout_s = 0"),
+                "zero timeout",
+            ),
+            (
+                AGENTS.replace("timeout_s = 600", "timeout_s = -1"),
+                "negative timeout",
+            ),
+            (
+                AGENTS.replace("name = \"codex\"", "name = \"claude\""),
+                "hook twice",
+            ),
+            (
+                AGENTS.replace("name = \"codex\"", "name = \"Codex\""),
+                "hook name",
+            ),
+            (
+                AGENTS.replace("onHook:claude", "onHook:other"),
+                "undeclared hook",
+            ),
+            (
+                AGENTS.replace("onChannel:agents", "onChannel:other"),
+                "undeclared channel",
+            ),
+            (
+                AGENTS.replace("onNotifyKind:ntfy", "onNotifyKind:slack"),
+                "undeclared kind",
+            ),
+            (
+                AGENTS.replace("onEvent:plugin:dev.example.agents/*", "onEvent:command.*"),
+                "uncovered bus event",
+            ),
+            (AGENTS.replace("onSession", "onSession:x"), "onSession arg"),
+            (AGENTS.replace("schema = 1", "schema = 0"), "schema"),
+            (
+                AGENTS.replace("readonly = \"observe\"", "readonly = \"all\""),
+                "readonly",
+            ),
+            (
+                AGENTS.replace("id = \"ntfy\"", "id = \"desktop\""),
+                "built-in kind",
+            ),
+            (
+                AGENTS.replace("title = \"ntfy\"", "title = \"a\u{202e}b\""),
+                "bidi title",
+            ),
+            (
+                AGENTS.replace("choices = [\"low\", \"default\", \"high\"]", "choices = []"),
+                "choice without choices",
+            ),
+            (
+                AGENTS.replace("type = \"string\"", "type = \"string\"\nchoices = [\"a\"]"),
+                "choices on a string",
+            ),
+            (
+                format!("{AGENTS}\n[[hook]]\nname = \"x\"\nunknown = 1\n"),
+                "unknown key",
+            ),
+            (
+                AGENTS
+                    .replace("kind = \"service\"", "kind = \"component\"")
+                    .replace("linux = \"bin/agents\"", "component = \"a.wasm\""),
+                "net.connect in a component",
+            ),
+            (
+                AGENTS_UI.replace("hosts = [\"gui\"]", "hosts = [\"daemon\"]"),
+                "opening a channel without the GUI",
+            ),
+            (
+                AGENTS_UI.replace("plugin = \"dev.example.agents\"", "plugin = \"x\""),
+                "bad plugin id",
+            ),
+            (
+                format!("{AGENTS_UI}readonly = \"observe\"\n"),
+                "readonly on an opened channel",
+            ),
+            (
+                format!(
+                    "{AGENTS_UI}\n[[channel]]\nname = \"agents\"\nplugin = \"dev.example.agents\"\n"
+                ),
+                "opened channel twice",
+            ),
+        ];
+        for (text, why) in cases {
+            assert!(Manifest::parse(text.as_bytes()).is_err(), "{why}: accepted");
+        }
+        let many = format!(
+            "{AGENTS}{}",
+            (0..=MAX_REMOTE_DECLS)
+                .map(|i| format!("\n[[hook]]\nname = \"h{i}\"\n"))
+                .collect::<String>()
+        );
+        assert!(Manifest::parse(many.as_bytes()).is_err(), "too many hooks");
+        // Both hosts in either order are fine.
+        for v in ["[\"gui\", \"daemon\"]", "[\"daemon\", \"gui\"]"] {
+            Manifest::parse(hosts(v).as_bytes()).unwrap();
+        }
     }
 }

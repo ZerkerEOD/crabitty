@@ -257,6 +257,72 @@ Calls the plugin makes while it handles a host call are allowed (the host
 serves them on other threads), and a plugin keeps answering pings while it
 waits for their replies.
 
+### 5.5 Functions of API 1.1 (remote sessions)
+
+The world `service-ext` (`crates/plugin-api/wit/worlds.wit`): everything of
+5.4 plus the interfaces below (remote-sessions spec 16.2, plugins spec
+12.2.1). Same envelope, same encoding, same `HANDLE` rule; nothing in
+sections 2 to 4 changes and `protocol` stays 1 (section 8). The Rust shapes
+are `plugin_rpc::remote`; one request and one response of every function are
+pinned in `tests/fixtures/` (file names in the last column, without `.hex`).
+
+| Name | Called by | Arguments | Result | Fixtures |
+|---|---|---|---|---|
+| `net-connect.connect` | plugin | `host: string`, `port: u16` | `result<u32, error>` (+ a connected socket, 4.4) | `request-net-connect`, `frame-response-net-connect`, `response-net-connect-denied` |
+| `events2.subscribe` | plugin | `patterns: list<string>` | `result<_, error>` | `request-events2-subscribe`, `response-ok`, `response-events2-subscribe-denied` |
+| `events2.emit` | plugin | `name: string`, `data-json: string` | `result<string, error>` | `request-events2-emit`, `response-events2-emit` |
+| `hooks.reply` | plugin | `call-id: u64`, `reply: list<u8>` | `result<_, error>` | `request-hooks-reply`, `response-hooks-reply-gone` |
+| `hooks.release` | plugin | `call-id: u64` | (none) | `request-hooks-release`, `response-unit` |
+| `channels.send` | plugin | `chan: u64`, `data: list<u8>` | `result<_, error>` | `request-channels-send`, `response-channels-send-limited` |
+| `channels.close` | plugin | `chan: u64` | (none) | `request-channels-close`, `response-unit` |
+| `channels.open` | plugin | `session: u64`, `plugin: string`, `name: string` | `result<u64, error>` | `request-channels-open`, `response-channels-open-unsupported` |
+| `sessions.list-sessions` | plugin | (none) | `result<list<session-info>, error>` | `request-sessions-list`, `response-sessions-list` |
+| `sessions.pane-info2` | plugin | `pane: u64` | `result<pane-details, error>` | `request-sessions-pane-info2`, `response-sessions-pane-info2` |
+| `sessions.open-in-session` | plugin | `session: u64`, `launch: launch`, `cwd: option<string>` | `result<u64, error>` | `request-sessions-open-in-session`, `response-sessions-open-in-session` |
+| `terminal2.set-recording` | plugin | `pane: u64`, `on: bool` | `result<_, error>` | `request-terminal2-set-recording`, `response-terminal2-set-recording-denied` |
+| `terminal2.subscribe` | plugin | `kinds: terminal2.kinds`, `panes: option<list<u64>>` | `result<_, error>` | `request-terminal2-subscribe`, `response-ok` |
+| `events2-guest.on-bus-events` | host | `batch: list<bus-event>`, `dropped: u64` | (none) | `request-on-bus-events`, `response-unit` |
+| `hooks-guest.on-hook` | host | `call: hook-call` | `hook-reply` | `request-on-hook`, `response-on-hook-done`, `-pending`, `-none` |
+| `channels-guest.on-channel` | host | `event: channel-event` | (none) | `request-on-channel-opened`, `-data`, `-closed`, `response-unit` |
+| `notify-channel.validate` | host | `kind: string`, `options-json: string` | `result<_, string>` | `request-notify-validate`, `response-notify-validate-err` |
+| `notify-channel.deliver` | host | `delivery: delivery` | `result<delivered, delivery-error>` | `request-notify-deliver`, `response-notify-deliver-ok`, `-err` |
+| `terminal2-guest.on-terminal-events` | host | `batch: list<terminal-event>` | (none) | `request-on-terminal-events`, `response-unit` |
+
+The host-called functions are optional exports: a service that does not
+implement one answers status 1 (`failed`), and the host treats that as "not
+provided" (as for `links.on-uri`): no bus events, hook calls answered with no
+decision, channels refused, the channel kind unavailable.
+`net-connect.connect` returns its socket exactly as `fs.open` returns a file
+(4.4: Linux `SCM_RIGHTS` with `END|HANDLE` and `ok(0)`; Windows the handle
+value in `ok(u32)`).
+
+Types (case indices from 0 in declaration order; `flags` one byte, bit *i* =
+the *i*-th flag; a set bit beyond the type's flags is an error):
+
+| Type | Layout |
+|---|---|
+| `bus-event` | `id: string`, `event-type: string`, `time: u64`, `origin: string`, `envelope-json: string` |
+| `hook-call` | `call-id: u64`, `hook: string`, `args: list<string>`, `payload: list<u8>`, `pane: option<u64>`, `verified: bool` |
+| `hook-reply` (variant) | 0 `done(list<u8>)`, 1 `pending`, 2 `none` |
+| `client-role` (enum) | 0 `read-write`, 1 `read-only` |
+| `close-reason` (enum) | 0 `normal`, 1 `refused`, 2 `plugin-gone`, 3 `limit`, 4 `detached` |
+| `channel-opened` | `chan: u64`, `client: u64`, `role: client-role`, `name: string` |
+| `channel-event` (variant) | 0 `opened(channel-opened)`, 1 `data(tuple<u64, list<u8>>)`, 2 `closed(tuple<u64, close-reason>)` |
+| `delivery` | `event-id: string`, `channel: string`, `kind: string`, `options-json: string`, `secret: option<string>`, `text: string`, `envelope-json: string`, `attempt: u32` |
+| `delivered` | `receipt: option<string>` |
+| `delivery-error` | `retryable: bool`, `message: string` |
+| `session-info` | `id: u64`, `name: string`, `host: string`, `created: u64`, `panes: list<u64>`, `clients: u32` |
+| `pane-info` (1.0, `terminal`) | `id: u64`, `tab: u64`, `window: u64`, `title: string`, `cwd: option<string>`, `foreground: option<string>`, `profile: option<string>`, `rows: u16`, `cols: u16`, `focused: bool`, `integrated: bool`, `opened-by-caller: bool` |
+| `pane-details` | `info: pane-info`, `session: option<u64>`, `host: option<string>`, `pid: option<u32>` |
+| `launch` (variant) | 0 `profile(string)`, 1 `argv(list<string>)` |
+| `terminal2.kinds`, `terminal2-guest.kinds2` (flags) | `command-started` = 1, `recording-resized` = 2, `detailed-loss` = 4, `capability-use` = 8 |
+| `command-start` | `pane: u64`, `tab: u64`, `window: u64`, `command-line: option<string>`, `cwd: option<string>`, `started: u64` |
+| `recording-resize` | `pane: u64`, `offset-ms: u64`, `rows: u16`, `cols: u16` |
+| `loss-reason` (enum) | 0 `queue-full`, 1 `plugin-inactive`, 2 `host-limit` |
+| `lost-detail` | `kinds: events.kinds`, `kinds2: kinds2`, `count: u64`, `reason: loss-reason` |
+| `capability-use` | `plugin: string`, `capability: string`, `used: u32`, `denied: u32`, `first: u64`, `last: u64` |
+| `terminal-event` (variant) | 0 `command-started(command-start)`, 1 `recording-resized(recording-resize)`, 2 `lost(lost-detail)`, 3 `capability-summary(list<capability-use>)` |
+
 ## 6. Worked examples
 
 `Hello{protocol 1, api "1.0.0-draft.1", granted ["fs.read:~/.ssh/config",
@@ -300,7 +366,7 @@ is pairs of hex digits with any whitespace between pairs. Each file is one
 byte string; its first comment line says what it encodes. `tests/golden.rs`
 checks the Rust encoder and decoder against them. Files: `control-*` (every
 control message), `frame-*` (whole frames), `request-*` and `response-*`
-(call payloads), `value-integers`.
+(call payloads; the API 1.1 ones are listed in 5.5), `value-integers`.
 
 ## 8. Versioning
 

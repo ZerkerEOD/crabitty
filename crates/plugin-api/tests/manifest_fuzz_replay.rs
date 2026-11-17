@@ -7,6 +7,17 @@ mod fuzz_body;
 
 use std::path::{Path, PathBuf};
 
+/// The API 1.1 seed (`seeds/manifest/remote.toml`): every new declaration.
+const REMOTE_SEED: &str = "manifest = 1\nid = \"dev.example.agents\"\nname = \"Agents\"\nversion = \"0.1.0\"\napi = \"1.0\"\nkind = \"service\"\nhosts = [\"daemon\", \"gui\"]\nactivation = [\"onHook:claude\", \"onChannel:agents\", \"onSession\", \"onEvent:plugin:dev.example.agents/*\", \"onNotifyKind:ntfy\"]\ncapabilities = [\"terminal.processes\", \"events.emit\", \"events.read:plugin:dev.example.agents/*\", \"net.connect:smtp.example.com:587\"]\n[entry]\nlinux = \"bin/agents\"\n[[hook]]\nname = \"claude\"\ntimeout_s = 600\n[[channel]]\nname = \"agents\"\nreadonly = \"observe\"\n[[channel]]\nname = \"agents\"\nplugin = \"dev.example.agents\"\n[[channel_kind]]\nid = \"ntfy\"\ntitle = \"ntfy\"\n[[channel_kind.options]]\nkey = \"topic\"\ntype = \"string\"\ntitle = \"Topic\"\nrequired = true\n";
+
+#[test]
+fn the_api_1_1_seed_parses() {
+    let m = hermitty_plugin_api::Manifest::parse(REMOTE_SEED.as_bytes()).unwrap();
+    assert_eq!(m.hooks.len(), 1);
+    let on_disk = std::fs::read(fuzz_dir().join("seeds/manifest/remote.toml")).unwrap();
+    assert_eq!(on_disk, REMOTE_SEED.as_bytes(), "run write_fuzz_seeds");
+}
+
 fn fuzz_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz")
 }
@@ -46,6 +57,9 @@ fn write_fuzz_seeds() {
         ("paths.toml", b"manifest = 1\nid = \"dev.example.paths\"\nname = \"P\"\nversion = \"0.1.0\"\napi = \"1.0\"\nkind = \"service\"\n[entry]\nlinux = \"../bin/x\"\nwindows = \"C:\\\\x.exe\"\n"),
         ("caps.toml", b"manifest = 1\nid = \"dev.example.caps\"\nname = \"C\"\nversion = \"0.1.0\"\napi = \"1.0.0-draft.1\"\nkind = \"component\"\ncapabilities = [\"net:https://*.example.com/api/*\", \"pane.open:ssh,mosh\", \"pty.write:any\", \"fs.read:~/x\"]\n[entry]\ncomponent = \"m.wasm\"\n[limits]\nmemory_mb = 8\ncall_timeout_ms = 50\n"),
         ("settings.toml", b"manifest = 1\nid = \"dev.example.set\"\nname = \"S\"\nversion = \"0.1.0\"\napi = \"1.0\"\nkind = \"component\"\n[entry]\ncomponent = \"m.wasm\"\n[[settings]]\nkey = \"c\"\ntype = \"choice\"\ndefault = \"\\\"a\\\"\"\ntitle = \"C\"\nchoices = [\"a\", \"b\"]\n[[settings]]\nkey = \"n\"\ntype = \"integer\"\ndefault = \"5\"\ntitle = \"N\"\nmin = 1\nmax = 9\n"),
+        // API 1.1 (remote-sessions spec 16).
+        ("remote.toml", REMOTE_SEED.as_bytes()),
+        ("hosts-hostile.toml", b"manifest = 1\nid = \"dev.example.h\"\nname = \"H\"\nversion = \"0.1.0\"\napi = \"1.0\"\nkind = \"component\"\nhosts = [\"daemon\", \"daemon\", \"cloud\", \"\"]\n[entry]\ncomponent = \"m.wasm\"\n[[hook]]\nname = \"x\"\ntimeout_s = 601\n"),
     ];
     for (name, bytes) in seeds {
         std::fs::write(dir.join(name), bytes).unwrap();

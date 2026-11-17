@@ -6,11 +6,21 @@
 package wit_exports
 
 import (
+	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/exports/export_hermitty_plugin_channels_guest"
+	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/exports/export_hermitty_plugin_events2_guest"
 	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/exports/export_hermitty_plugin_guest"
+	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/exports/export_hermitty_plugin_hooks_guest"
 	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/exports/export_hermitty_plugin_links"
+	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/exports/export_hermitty_plugin_notify_channel"
+	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/exports/export_hermitty_plugin_terminal2_guest"
+	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_channels_guest"
 	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_events"
+	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_events2_guest"
 	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_guest"
+	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_hooks_guest"
+	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_notify_channel"
 	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_terminal"
+	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_terminal2_guest"
 	"github.com/ZerkerEOD/hermitty/sdk/go/internal/bindings/imports/hermitty_plugin_ui"
 	witRuntime "go.bytecodealliance.org/pkg/wit/runtime"
 	witTypes "go.bytecodealliance.org/pkg/wit/types"
@@ -19,8 +29,286 @@ import (
 )
 
 var staticPinner = runtime.Pinner{}
-var exportReturnArea = uintptr(witRuntime.Allocate(&staticPinner, (3 * 4), 4))
+var exportReturnArea = uintptr(witRuntime.Allocate(&staticPinner, (4 * 4), 4))
 var syncExportPinner = runtime.Pinner{}
+
+//go:wasmexport hermitty:plugin/events2-guest@1.0.0-draft.1#on-bus-events
+func wasm_export_hermitty_plugin_events2_guest_on_bus_events(arg0 uintptr, arg1 uint32, arg2 int64) {
+
+	result := make([]hermitty_plugin_events2_guest.BusEvent, 0, arg1)
+	for index := 0; index < int(arg1); index++ {
+		base := unsafe.Add(unsafe.Pointer(arg0), index*(8+8*4))
+		value := unsafe.String((*uint8)(unsafe.Pointer(uintptr(*(*uint32)(unsafe.Add(unsafe.Pointer(base), 0))))), *(*uint32)(unsafe.Add(unsafe.Pointer(base), 4)))
+		value0 := unsafe.String((*uint8)(unsafe.Pointer(uintptr(*(*uint32)(unsafe.Add(unsafe.Pointer(base), (2 * 4)))))), *(*uint32)(unsafe.Add(unsafe.Pointer(base), (3 * 4))))
+		value1 := unsafe.String((*uint8)(unsafe.Pointer(uintptr(*(*uint32)(unsafe.Add(unsafe.Pointer(base), (8 + 4*4)))))), *(*uint32)(unsafe.Add(unsafe.Pointer(base), (8 + 5*4))))
+		value2 := unsafe.String((*uint8)(unsafe.Pointer(uintptr(*(*uint32)(unsafe.Add(unsafe.Pointer(base), (8 + 6*4)))))), *(*uint32)(unsafe.Add(unsafe.Pointer(base), (8 + 7*4))))
+
+		result = append(result, hermitty_plugin_events2_guest.BusEvent{Id: value, EventType: value0, Time: uint64(*(*int64)(unsafe.Add(unsafe.Pointer(base), (4 * 4)))), Origin: value1, EnvelopeJson: value2})
+	}
+
+	witRuntime.Unpin()
+	export_hermitty_plugin_events2_guest.OnBusEvents(result, uint64(arg2))
+
+}
+
+//go:wasmexport hermitty:plugin/hooks-guest@1.0.0-draft.1#on-hook
+func wasm_export_hermitty_plugin_hooks_guest_on_hook(arg0 int64, arg1 uintptr, arg2 uint32, arg3 uintptr, arg4 uint32, arg5 uintptr, arg6 uint32, arg7 int32, arg8 int64, arg9 int32) uintptr {
+
+	pinner := &syncExportPinner
+	value := unsafe.String((*uint8)(unsafe.Pointer(arg1)), arg2)
+	result := make([]string, 0, arg4)
+	for index := 0; index < int(arg4); index++ {
+		base := unsafe.Add(unsafe.Pointer(arg3), index*(2*4))
+		value0 := unsafe.String((*uint8)(unsafe.Pointer(uintptr(*(*uint32)(unsafe.Add(unsafe.Pointer(base), 0))))), *(*uint32)(unsafe.Add(unsafe.Pointer(base), 4)))
+
+		result = append(result, value0)
+	}
+
+	value1 := unsafe.Slice((*uint8)(unsafe.Pointer(arg5)), arg6)
+	var option witTypes.Option[uint64]
+	switch arg7 {
+	case 0:
+
+		option = witTypes.None[uint64]()
+	case 1:
+
+		option = witTypes.Some[uint64](uint64(arg8))
+	default:
+		panic("unreachable")
+	}
+	witRuntime.Unpin()
+	result2 := export_hermitty_plugin_hooks_guest.OnHook(hermitty_plugin_hooks_guest.HookCall{CallId: uint64(arg0), Hook: value, Args: result, Payload: value1, Pane: option, Verified: (arg9 != 0)})
+
+	switch result2.Tag() {
+	case hermitty_plugin_hooks_guest.HookReply_Done:
+		payload := result2.Done()
+		*(*int8)(unsafe.Add(unsafe.Pointer(exportReturnArea), 0)) = int8(int32(0))
+		data := unsafe.Pointer(unsafe.SliceData(payload))
+		pinner.Pin(data)
+		*(*uint32)(unsafe.Add(unsafe.Pointer(exportReturnArea), (2 * 4))) = uint32(uint32(len(payload)))
+		*(*uint32)(unsafe.Add(unsafe.Pointer(exportReturnArea), 4)) = uint32(uintptr(uintptr(data)))
+
+	case hermitty_plugin_hooks_guest.HookReply_Pending:
+
+		*(*int8)(unsafe.Add(unsafe.Pointer(exportReturnArea), 0)) = int8(int32(1))
+
+	case hermitty_plugin_hooks_guest.HookReply_None:
+
+		*(*int8)(unsafe.Add(unsafe.Pointer(exportReturnArea), 0)) = int8(int32(2))
+
+	default:
+		panic("unreachable")
+	}
+	return exportReturnArea
+
+}
+
+//go:wasmexport cabi_post_hermitty:plugin/hooks-guest@1.0.0-draft.1#on-hook
+func wasm_export_post_return_hermitty_plugin_hooks_guest_on_hook(result uintptr) {
+	syncExportPinner.Unpin()
+}
+
+//go:wasmexport hermitty:plugin/channels-guest@1.0.0-draft.1#on-channel
+func wasm_export_hermitty_plugin_channels_guest_on_channel(arg0 int32, arg1 int64, arg2 int64, arg3 uint32, arg4 uintptr, arg5 uint32) {
+
+	var variant hermitty_plugin_channels_guest.ChannelEvent
+	switch arg0 {
+	case 0:
+		value := unsafe.String((*uint8)(unsafe.Pointer(arg4)), arg5)
+
+		variant = hermitty_plugin_channels_guest.MakeChannelEventOpened(hermitty_plugin_channels_guest.ChannelOpened{Chan: uint64(arg1), Client: uint64(arg2), Role: uint8(uint32(arg3)), Name: value})
+
+	case 1:
+		value0 := unsafe.Slice((*uint8)(unsafe.Pointer(uintptr(arg2))), arg3)
+
+		variant = hermitty_plugin_channels_guest.MakeChannelEventData(witTypes.Tuple2[uint64, []uint8]{F0: uint64(arg1), F1: value0})
+
+	case 2:
+
+		variant = hermitty_plugin_channels_guest.MakeChannelEventClosed(witTypes.Tuple2[uint64, hermitty_plugin_channels_guest.CloseReason]{F0: uint64(arg1), F1: uint8(int32(arg2))})
+
+	default:
+		panic("unreachable")
+	}
+	witRuntime.Unpin()
+	export_hermitty_plugin_channels_guest.OnChannel(variant)
+
+}
+
+//go:wasmexport hermitty:plugin/notify-channel@1.0.0-draft.1#validate
+func wasm_export_hermitty_plugin_notify_channel_validate(arg0 uintptr, arg1 uint32, arg2 uintptr, arg3 uint32) uintptr {
+
+	pinner := &syncExportPinner
+	value := unsafe.String((*uint8)(unsafe.Pointer(arg0)), arg1)
+	value0 := unsafe.String((*uint8)(unsafe.Pointer(arg2)), arg3)
+	witRuntime.Unpin()
+	result := export_hermitty_plugin_notify_channel.Validate(value, value0)
+
+	switch result.Tag() {
+	case witTypes.ResultOk:
+
+		*(*int8)(unsafe.Add(unsafe.Pointer(exportReturnArea), 0)) = int8(int32(0))
+
+	case witTypes.ResultErr:
+		payload := result.Err()
+		*(*int8)(unsafe.Add(unsafe.Pointer(exportReturnArea), 0)) = int8(int32(1))
+		utf8 := unsafe.Pointer(unsafe.StringData(payload))
+		pinner.Pin(utf8)
+		*(*uint32)(unsafe.Add(unsafe.Pointer(exportReturnArea), (2 * 4))) = uint32(uint32(len(payload)))
+		*(*uint32)(unsafe.Add(unsafe.Pointer(exportReturnArea), 4)) = uint32(uintptr(uintptr(utf8)))
+
+	default:
+		panic("unreachable")
+	}
+	return exportReturnArea
+
+}
+
+//go:wasmexport cabi_post_hermitty:plugin/notify-channel@1.0.0-draft.1#validate
+func wasm_export_post_return_hermitty_plugin_notify_channel_validate(result uintptr) {
+	syncExportPinner.Unpin()
+}
+
+//go:wasmexport hermitty:plugin/notify-channel@1.0.0-draft.1#deliver
+func wasm_export_hermitty_plugin_notify_channel_deliver(arg0 uintptr, arg1 uint32, arg2 uintptr, arg3 uint32, arg4 uintptr, arg5 uint32, arg6 uintptr, arg7 uint32, arg8 int32, arg9 uintptr, arg10 uint32, arg11 uintptr, arg12 uint32, arg13 uintptr, arg14 uint32, arg15 int32) uintptr {
+
+	pinner := &syncExportPinner
+	value := unsafe.String((*uint8)(unsafe.Pointer(arg0)), arg1)
+	value0 := unsafe.String((*uint8)(unsafe.Pointer(arg2)), arg3)
+	value1 := unsafe.String((*uint8)(unsafe.Pointer(arg4)), arg5)
+	value2 := unsafe.String((*uint8)(unsafe.Pointer(arg6)), arg7)
+	var option witTypes.Option[string]
+	switch arg8 {
+	case 0:
+
+		option = witTypes.None[string]()
+	case 1:
+		value3 := unsafe.String((*uint8)(unsafe.Pointer(arg9)), arg10)
+
+		option = witTypes.Some[string](value3)
+	default:
+		panic("unreachable")
+	}
+	value4 := unsafe.String((*uint8)(unsafe.Pointer(arg11)), arg12)
+	value5 := unsafe.String((*uint8)(unsafe.Pointer(arg13)), arg14)
+	witRuntime.Unpin()
+	result := export_hermitty_plugin_notify_channel.Deliver(hermitty_plugin_notify_channel.Delivery{EventId: value, Channel: value0, Kind: value1, OptionsJson: value2, Secret: option, Text: value4, EnvelopeJson: value5, Attempt: uint32(arg15)})
+
+	switch result.Tag() {
+	case witTypes.ResultOk:
+		payload := result.Ok()
+		*(*int8)(unsafe.Add(unsafe.Pointer(exportReturnArea), 0)) = int8(int32(0))
+
+		switch (payload).Receipt.Tag() {
+		case witTypes.OptionNone:
+			*(*int8)(unsafe.Add(unsafe.Pointer(exportReturnArea), 4)) = int8(int32(0))
+
+		case witTypes.OptionSome:
+			payload := (payload).Receipt.Some()
+			*(*int8)(unsafe.Add(unsafe.Pointer(exportReturnArea), 4)) = int8(int32(1))
+			utf8 := unsafe.Pointer(unsafe.StringData(payload))
+			pinner.Pin(utf8)
+			*(*uint32)(unsafe.Add(unsafe.Pointer(exportReturnArea), (3 * 4))) = uint32(uint32(len(payload)))
+			*(*uint32)(unsafe.Add(unsafe.Pointer(exportReturnArea), (2 * 4))) = uint32(uintptr(uintptr(utf8)))
+
+		default:
+			panic("unreachable")
+		}
+
+	case witTypes.ResultErr:
+		payload := result.Err()
+		*(*int8)(unsafe.Add(unsafe.Pointer(exportReturnArea), 0)) = int8(int32(1))
+		var result6 int32
+		if (payload).Retryable {
+			result6 = 1
+		} else {
+			result6 = 0
+		}
+		*(*int8)(unsafe.Add(unsafe.Pointer(exportReturnArea), 4)) = int8(result6)
+		utf87 := unsafe.Pointer(unsafe.StringData((payload).Message))
+		pinner.Pin(utf87)
+		*(*uint32)(unsafe.Add(unsafe.Pointer(exportReturnArea), (3 * 4))) = uint32(uint32(len((payload).Message)))
+		*(*uint32)(unsafe.Add(unsafe.Pointer(exportReturnArea), (2 * 4))) = uint32(uintptr(uintptr(utf87)))
+
+	default:
+		panic("unreachable")
+	}
+	return exportReturnArea
+
+}
+
+//go:wasmexport cabi_post_hermitty:plugin/notify-channel@1.0.0-draft.1#deliver
+func wasm_export_post_return_hermitty_plugin_notify_channel_deliver(result uintptr) {
+	syncExportPinner.Unpin()
+}
+
+//go:wasmexport hermitty:plugin/terminal2-guest@1.0.0-draft.1#on-terminal-events
+func wasm_export_hermitty_plugin_terminal2_guest_on_terminal_events(arg0 uintptr, arg1 uint32) {
+
+	result4 := make([]hermitty_plugin_terminal2_guest.TerminalEvent, 0, arg1)
+	for index := 0; index < int(arg1); index++ {
+		base := unsafe.Add(unsafe.Pointer(arg0), index*(40+6*4))
+		var variant hermitty_plugin_terminal2_guest.TerminalEvent
+		switch uint8(*(*uint32)(unsafe.Add(unsafe.Pointer(base), 0))) {
+		case 0:
+			var option witTypes.Option[string]
+			switch uint8(*(*uint32)(unsafe.Add(unsafe.Pointer(base), 32))) {
+			case 0:
+
+				option = witTypes.None[string]()
+			case 1:
+				value := unsafe.String((*uint8)(unsafe.Pointer(uintptr(*(*uint32)(unsafe.Add(unsafe.Pointer(base), (32 + 1*4)))))), *(*uint32)(unsafe.Add(unsafe.Pointer(base), (32 + 2*4))))
+
+				option = witTypes.Some[string](value)
+			default:
+				panic("unreachable")
+			}
+			var option1 witTypes.Option[string]
+			switch uint8(*(*uint32)(unsafe.Add(unsafe.Pointer(base), (32 + 3*4)))) {
+			case 0:
+
+				option1 = witTypes.None[string]()
+			case 1:
+				value0 := unsafe.String((*uint8)(unsafe.Pointer(uintptr(*(*uint32)(unsafe.Add(unsafe.Pointer(base), (32 + 4*4)))))), *(*uint32)(unsafe.Add(unsafe.Pointer(base), (32 + 5*4))))
+
+				option1 = witTypes.Some[string](value0)
+			default:
+				panic("unreachable")
+			}
+
+			variant = hermitty_plugin_terminal2_guest.MakeTerminalEventCommandStarted(hermitty_plugin_terminal2_guest.CommandStart{Pane: uint64(*(*int64)(unsafe.Add(unsafe.Pointer(base), 8))), Tab: uint64(*(*int64)(unsafe.Add(unsafe.Pointer(base), 16))), Window: uint64(*(*int64)(unsafe.Add(unsafe.Pointer(base), 24))), CommandLine: option, Cwd: option1, Started: uint64(*(*int64)(unsafe.Add(unsafe.Pointer(base), (32 + 6*4))))})
+
+		case 1:
+
+			variant = hermitty_plugin_terminal2_guest.MakeTerminalEventRecordingResized(hermitty_plugin_terminal2_guest.RecordingResize{Pane: uint64(*(*int64)(unsafe.Add(unsafe.Pointer(base), 8))), OffsetMs: uint64(*(*int64)(unsafe.Add(unsafe.Pointer(base), 16))), Rows: uint16(uint16(*(*uint32)(unsafe.Add(unsafe.Pointer(base), 24)))), Cols: uint16(uint16(*(*uint32)(unsafe.Add(unsafe.Pointer(base), 26))))})
+
+		case 2:
+
+			variant = hermitty_plugin_terminal2_guest.MakeTerminalEventLost(hermitty_plugin_terminal2_guest.LostDetail{Kinds: uint8(uint8(*(*uint32)(unsafe.Add(unsafe.Pointer(base), 8)))), Kinds2: uint8(uint8(*(*uint32)(unsafe.Add(unsafe.Pointer(base), 9)))), Count: uint64(*(*int64)(unsafe.Add(unsafe.Pointer(base), 16))), Reason: uint8(uint8(*(*uint32)(unsafe.Add(unsafe.Pointer(base), 24))))})
+
+		case 3:
+			result := make([]hermitty_plugin_terminal2_guest.CapabilityUse, 0, *(*uint32)(unsafe.Add(unsafe.Pointer(base), (8 + 1*4))))
+			for index := 0; index < int(*(*uint32)(unsafe.Add(unsafe.Pointer(base), (8 + 1*4)))); index++ {
+				base := unsafe.Add(unsafe.Pointer(uintptr(*(*uint32)(unsafe.Add(unsafe.Pointer(base), 8)))), index*(24+4*4))
+				value2 := unsafe.String((*uint8)(unsafe.Pointer(uintptr(*(*uint32)(unsafe.Add(unsafe.Pointer(base), 0))))), *(*uint32)(unsafe.Add(unsafe.Pointer(base), 4)))
+				value3 := unsafe.String((*uint8)(unsafe.Pointer(uintptr(*(*uint32)(unsafe.Add(unsafe.Pointer(base), (2 * 4)))))), *(*uint32)(unsafe.Add(unsafe.Pointer(base), (3 * 4))))
+
+				result = append(result, hermitty_plugin_terminal2_guest.CapabilityUse{Plugin: value2, Capability: value3, Used: uint32(*(*int32)(unsafe.Add(unsafe.Pointer(base), (4 * 4)))), Denied: uint32(*(*int32)(unsafe.Add(unsafe.Pointer(base), (4 + 4*4)))), First: uint64(*(*int64)(unsafe.Add(unsafe.Pointer(base), (8 + 4*4)))), Last: uint64(*(*int64)(unsafe.Add(unsafe.Pointer(base), (16 + 4*4))))})
+			}
+
+			variant = hermitty_plugin_terminal2_guest.MakeTerminalEventCapabilitySummary(result)
+
+		default:
+			panic("unreachable")
+		}
+
+		result4 = append(result4, variant)
+	}
+
+	witRuntime.Unpin()
+	export_hermitty_plugin_terminal2_guest.OnTerminalEvents(result4)
+
+}
 
 //go:wasmexport hermitty:plugin/guest@1.0.0-draft.1#activate
 func wasm_export_hermitty_plugin_guest_activate(arg0 uintptr, arg1 uint32, arg2 uintptr, arg3 uint32, arg4 uintptr, arg5 uint32, arg6 uintptr, arg7 uint32, arg8 int32, arg9 uintptr, arg10 uint32) uintptr {

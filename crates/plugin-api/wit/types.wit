@@ -9,6 +9,12 @@
 // Evolution rules (spec 6.10): 1.x only adds interfaces and functions; a record,
 // variant, enum or flags type is never changed once 1.0.0 is frozen. New event
 // kinds arrive through new interfaces and new optional exports.
+//
+// API 1.1 (remote sessions; `remote.wit`, `terminal2.wit`, `net-connect` in
+// `service.wit`) adds interfaces only, in the worlds `plugin-ext` and
+// `service-ext`; the worlds `plugin` and `service` are unchanged. Until the
+// host links more than one package version, the 1.1 interfaces carry the
+// package's current pre-release version.
 
 package hermitty:plugin@1.0.0-draft.1;
 
