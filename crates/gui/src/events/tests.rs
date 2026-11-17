@@ -608,7 +608,18 @@ channels = ["phone"]
     assert_eq!(calls[0].endpoint_grant, None);
     assert_eq!(calls[0].channel, "phone");
     assert_eq!(calls[0].attempt, 1);
-    let log = std::fs::read_to_string(state.join("gui-events").join("events.log")).unwrap();
+    // The failure's log line is written by the worker after the kind's
+    // call returned: wait for it (a loaded machine is slower than
+    // `settle`).
+    let path = state.join("gui-events").join("events.log");
+    let deadline = std::time::Instant::now() + WAIT;
+    let log = loop {
+        let log = std::fs::read_to_string(&path).unwrap_or_default();
+        if log.contains("\"failed\"") || std::time::Instant::now() >= deadline {
+            break log;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
     assert!(log.contains("\"failed\""), "{log}");
     assert!(!log.contains("SECRET") && !log.contains("topic"), "{log}");
 }
