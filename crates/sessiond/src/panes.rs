@@ -456,6 +456,14 @@ pub trait PaneFactory: Send {
     fn profiles(&self) -> Vec<hermitty_session_proto::msg::ProfileInfo> {
         Vec::new()
     }
+
+    /// A profile's `monitor` table (spec 12.2, 21): activity monitoring
+    /// and the silence period in seconds (0 off) for the panes it opens.
+    /// Default: none.
+    fn monitor(&self, profile: Option<&str>) -> (bool, u32) {
+        let _ = profile;
+        (false, 0)
+    }
 }
 
 /// The daemon's factory: the configuration's profiles, shell integration
@@ -490,6 +498,14 @@ impl ConfigFactory {
 }
 
 impl PaneFactory for ConfigFactory {
+    fn monitor(&self, profile: Option<&str>) -> (bool, u32) {
+        profile
+            .and_then(|p| self.startup.config.profile.get(p))
+            .map_or((false, 0), |p| {
+                (p.monitor.activity, p.monitor.silence.min(86_400))
+            })
+    }
+
     fn spawn(&mut self, r: &SpawnRequest, waker: Arc<dyn Waker>) -> Result<Pane, String> {
         let launch = Self::launch_options(r);
         let (profile, config, warning) = self.startup.launch_config(&launch);

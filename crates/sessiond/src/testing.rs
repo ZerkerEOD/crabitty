@@ -27,7 +27,7 @@
 //! routed past the actor, pane streams within credits, keepalives and the
 //! hostile-peer caps, exactly as in the daemon.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -265,6 +265,11 @@ impl TestDaemon {
         let factory: Box<dyn PaneFactory> = if o.scripted {
             Box::new(ScriptFactory {
                 panes: scripts.clone(),
+                monitors: startup_config
+                    .profile
+                    .iter()
+                    .map(|(n, p)| (n.clone(), (p.monitor.activity, p.monitor.silence)))
+                    .collect(),
             })
         } else {
             Box::new(crate::panes::ConfigFactory::new(startup))
@@ -685,9 +690,17 @@ impl ScriptPanes {
 /// The factory of scripted panes.
 struct ScriptFactory {
     panes: ScriptPanes,
+    /// The configuration's profile `monitor` tables.
+    monitors: BTreeMap<String, (bool, u32)>,
 }
 
 impl PaneFactory for ScriptFactory {
+    fn monitor(&self, profile: Option<&str>) -> (bool, u32) {
+        profile
+            .and_then(|p| self.monitors.get(p).copied())
+            .unwrap_or((false, 0))
+    }
+
     fn spawn(&mut self, r: &SpawnRequest, waker: Arc<dyn Waker>) -> Result<Pane, String> {
         if let Some(why) = lock(&self.panes.fail_next).take() {
             return Err(why);

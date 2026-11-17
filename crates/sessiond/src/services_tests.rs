@@ -670,3 +670,112 @@ fn a_plugin_records_a_daemon_panes_output_and_resizes() {
     assert!(!view.record_output(hermitty_core::layout::PaneId(9_999_999), None));
 }
 
+
+// ------------------------------------------------------------- monitors
+
+/// `[notify]` sending `activity` and `silence` to the `test` channel, and
+/// a profile that monitors its panes.
+const MONITORS: &str = r#"
+[profile.watched]
+monitor = { activity = true, silence = 1 }
+[notify]
+default_rules = false
+[[notify.channel]]
+name = "t"
+kind = "test"
+rate_limit = "10000/s"
+burst = 1000
+[[notify.rule]]
+name = "monitors"
+events = ["activity", "silence"]
+channels = ["t"]
+"#;
+
+/// The `test` channel's events of `kind` for pane `p`.
+fn monitor_events(td: &TestDaemon, kind: hermitty_notify::EventKind, p: PaneId) -> usize {
+    test_channel_lines(td)
+        .iter()
+        .filter_map(|l| {
+            hermitty_notify::Event::from_json(l, &hermitty_notify::EventLimits::default()).ok()
+        })
+        .filter(|e| e.kind == kind && e.pane.as_ref().map(|r| r.id) == Some(p.0))
+        .count()
+}
+
+/// Output after a quiet stretch: the pane's output clock last saw output
+/// `QUIET_FOR` and a second ago.
+fn after_a_quiet_stretch(td: &TestDaemon, p: PaneId) {
+    let now = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let quiet = u64::try_from(crate::events::QUIET_FOR.as_millis()).unwrap();
+    let events = td.ports().events.clone().unwrap();
+    events.output_clock(p).touch_at(now - quiet - 1_000);
+    td.scripts().output(p, b"woke up\r\n");
+}
+
+#[test]
+fn monitors_of_a_profile_and_of_the_intent_raise_activity_and_silence() {
+    use hermitty_notify::EventKind;
+    let td = daemon(MONITORS);
+    let c = td.connect();
+    // A pane of the monitoring profile.
+    c.send(ControlMsg::NewSession {
+        name: Some("watched".into()),
+        launch: Launch {
+            profile: Some("watched".into()),
+            ..Launch::default()
+        },
+        size: None,
+        attach: Some(attach_params(80, 24)),
+    });
+    let ControlMsg::Attached { panes, .. } =
+        c.expect("Attached", |m| matches!(m, ControlMsg::Attached { .. }))
+    else {
+        unreachable!()
+    };
+    let p = panes[0].pane;
+    td.scripts().output(p, b"$ ");
+    eventually("silence after a quiet second", || {
+        monitor_events(&td, EventKind::Silence, p) >= 1
+    });
+    after_a_quiet_stretch(&td, p);
+    eventually("activity after the quiet stretch", || {
+        monitor_events(&td, EventKind::Activity, p) >= 1
+    });
+    // A pane of no profile raises neither, until the action turns its
+    // monitor on.
+    let other = td.connect();
+    let (_, q) = session(&other, "plain");
+    after_a_quiet_stretch(&td, q);
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert_eq!(monitor_events(&td, EventKind::Activity, q), 0);
+    assert_eq!(monitor_events(&td, EventKind::Silence, q), 0);
+    other.send(ControlMsg::Intent {
+        id: 1,
+        rev: 0,
+        intent: hermitty_session_proto::intent::Intent::SetMonitor {
+            pane: q,
+            activity: true,
+            silence_s: 0,
+        },
+    });
+    other.expect("IntentResult", |m| {
+        matches!(m, ControlMsg::IntentResult { id: 1, .. })
+    });
+    after_a_quiet_stretch(&td, q);
+    eventually("activity of the monitored pane", || {
+        monitor_events(&td, EventKind::Activity, q) >= 1
+    });
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert_eq!(
+        monitor_events(&td, EventKind::Silence, q),
+        0,
+        "silence stays off"
+    );
+}
+

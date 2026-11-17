@@ -419,6 +419,10 @@ impl Actor {
             return;
         };
         let cp = core_pane(p);
+        let (monitor_activity, monitor_silence_s) = s
+            .layout
+            .pane_record(cp)
+            .map_or((false, 0), |r| (r.monitor_activity, r.monitor_silence_s));
         let tab = s.layout.tab_of(cp).and_then(|t| {
             let tab = s.layout.tab(t)?;
             Some((
@@ -434,8 +438,8 @@ impl Actor {
             title: st.title.clone(),
             cwd: st.cwd.as_ref().map(|c| c.to_string_lossy().into_owned()),
             parked: s.layout.tray_card(cp).is_some(),
-            monitor_activity: false,
-            monitor_silence_s: 0,
+            monitor_activity,
+            monitor_silence_s,
         });
     }
 

@@ -2011,7 +2011,17 @@ impl Actor {
                 let l = p.launch().clone();
                 st.program = l.program.clone();
                 st.integrated = l.integrated;
+                let (activity, silence) = self.factory.monitor(l.profile.as_deref());
                 if let Some(s) = self.sessions.get_mut(&sid) {
+                    // The profile's monitors, unless the pane has its own
+                    // (a respawned or resurrected pane keeps them).
+                    let unset = s
+                        .layout
+                        .pane_record(pane)
+                        .is_some_and(|r| !r.monitor_activity && r.monitor_silence_s == 0);
+                    if unset && (activity || silence > 0) {
+                        s.layout.set_monitor(pane, activity, silence);
+                    }
                     s.layout.set_profile(pane, l.profile.clone());
                     s.layout.set_jobs(
                         pane,
