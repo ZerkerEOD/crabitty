@@ -7,10 +7,23 @@
 //! the remote daemon through the byte-splicing bridge). Nothing listens on
 //! TCP. Phase 6 adds TLS and broker transports behind the same trait.
 //!
-//! WP-0 skeleton: the types and signatures are fixed (spec 26.2);
-//! [`preamble`] is complete (the bridge writes it, the daemon reads it).
-//! Everything else answers [`TransportError::Unsupported`] until
-//! WP-TRANSPORT implements it.
+//! - **Local endpoint** ([`Endpoint`], [`Listener`], [`connect_local`]):
+//!   Linux reuses `hermitty_ipc::endpoint` (directory checks, `flock`,
+//!   stale socket handling, `SO_PEERCRED`); Windows reuses its named pipe
+//!   (first instance, remote clients rejected, a DACL for the user's SID,
+//!   identity and integrity checks). Every accepted peer is checked before
+//!   a byte is read. Other platforms answer
+//!   [`TransportError::Unsupported`].
+//! - **Autostart** ([`Autostart`]): under `sessiond.start.lock`, retry, then
+//!   the user unit (Linux, default endpoint only) or `<session> daemon
+//!   --detach` spawned without `fork`; the daemon calls [`detach`] first.
+//! - **SSH** ([`connect_ssh`]): the argv of spec 7.2 ([`ssh_args`]), the
+//!   askpass environment ([`ssh_env`]), [`validate_alias`],
+//!   [`validate_remote_command`] and the stderr classifier
+//!   ([`classify_ssh_stderr`]). A failed `ssh` surfaces as a read or write
+//!   error carrying [`TransportError::Ssh`] ([`ssh_failure`]).
+//! - **Bridge** ([`run_bridge`]): the session executable's `stdio`
+//!   subcommand; [`preamble`] is its fixed 64-byte header.
 
 #![forbid(unsafe_code)]
 
@@ -21,12 +34,23 @@ use std::sync::Arc;
 use hermitty_config::dirs::AppDirs;
 pub use hermitty_session_proto::msg::Role;
 
+mod bridge;
+mod local;
 pub mod preamble;
+mod ssh;
+
+pub use local::detach;
+pub use ssh::{
+    SshOptions, connect_ssh_with, remote_words, ssh_args, ssh_env, ssh_failure,
+    validate_remote_command,
+};
 
 /// Why a transport operation failed.
 #[derive(Debug)]
 pub enum TransportError {
-    /// An I/O error.
+    /// An I/O error. A second daemon binding a held endpoint gets
+    /// `AddrInUse`; [`Listener::accept`] after [`ListenerStopper::stop`]
+    /// gets `ConnectionAborted`.
     Io(std::io::Error),
     /// A directory or socket failed the ownership and mode checks (the
     /// path is named).
@@ -39,7 +63,7 @@ pub enum TransportError {
     Ssh(SshFailure),
     /// An SSH alias or remote command failed validation.
     BadAlias(BadAlias),
-    /// Not implemented by this build (WP-0 skeleton).
+    /// Not available on this platform.
     Unsupported(&'static str),
 }
 
@@ -75,21 +99,34 @@ pub struct Endpoint {
 
 impl Endpoint {
     /// This user's endpoint: `<runtime>/sessiond.sock`, else
-    /// `<state>/run-<hash of host name>/sessiond.sock` (Unix); the pipe
-    /// named for the user's SID (Windows).
-    ///
-    /// WP-0 skeleton: refused (WP-TRANSPORT).
+    /// `<state>/run-<hash of host name>/sessiond.sock` (Unix; the hash is
+    /// 16 hex digits of FNV-1a 64 of the host name, so a home directory
+    /// shared over NFS gives each host its own socket); the pipe
+    /// `\\.\pipe\<DIR_NAME>-sessiond-<user SID>` (Windows).
     pub fn for_user(dirs: &AppDirs) -> Result<Self, TransportError> {
-        let _ = dirs;
-        Err(TransportError::Unsupported("endpoint (WP-TRANSPORT)"))
+        local::for_user(dirs)
     }
 
     /// `<P>_SESSIOND_SOCKET` when set (absolute; its directory checked),
     /// else [`Endpoint::for_user`].
-    ///
-    /// WP-0 skeleton: refused (WP-TRANSPORT).
     pub fn from_env_or(dirs: &AppDirs) -> Result<Self, TransportError> {
-        Self::for_user(dirs)
+        Self::from_lookup(dirs, &|k| std::env::var_os(k))
+    }
+
+    /// [`Endpoint::from_env_or`] with an explicit environment lookup.
+    ///
+    /// The override must be absolute (Windows: a `\\.\pipe\` name). On
+    /// Linux, when its directory exists, it must already pass the checks
+    /// of [`Listener::bind`] ([`TransportError::Unsafe`] naming it); they
+    /// are repeated at every bind and connect.
+    pub fn from_lookup(
+        dirs: &AppDirs,
+        env: &dyn Fn(&str) -> Option<OsString>,
+    ) -> Result<Self, TransportError> {
+        match env(&Self::env_var()).filter(|v| !v.is_empty()) {
+            Some(v) => local::check_override(PathBuf::from(v)).map(|path| Self { path }),
+            None => Self::for_user(dirs),
+        }
     }
 
     /// `<ENV_PREFIX>_SESSIOND_SOCKET`, the override variable's name.
@@ -138,6 +175,21 @@ pub struct PeerInfo {
     pub role_ceiling: Role,
 }
 
+impl PeerInfo {
+    /// An admin peer of `kind` (every Phase 5 transport, spec 7.1, 7.2).
+    pub(crate) fn admin(kind: PeerKind, pid: Option<u32>, uid: Option<u32>) -> Self {
+        Self {
+            kind,
+            admin: true,
+            pid,
+            uid,
+            bridge_addr: None,
+            device: None,
+            role_ceiling: Role::ReadWrite,
+        }
+    }
+}
+
 /// A connected transport.
 pub trait Transport: std::io::Read + std::io::Write + Send {
     /// A writer that can be moved to another thread (the scheduler) while
@@ -152,37 +204,66 @@ pub trait Transport: std::io::Read + std::io::Write + Send {
 /// Stops a blocked [`Listener::accept`] from another thread.
 #[derive(Clone, Debug, Default)]
 pub struct ListenerStopper {
-    _skeleton: (),
+    inner: Option<Arc<local::SysStopper>>,
 }
 
 impl ListenerStopper {
-    /// Makes the listener's `accept` return. WP-0 skeleton: does nothing.
-    pub fn stop(&self) {}
+    /// Makes the listener's `accept` return (with `ConnectionAborted`),
+    /// now and on every later call.
+    pub fn stop(&self) {
+        if let Some(s) = &self.inner {
+            s.stop();
+        }
+    }
 }
 
 /// The daemon's endpoint listener: binds under the single-instance lock,
 /// checks every peer before reading a byte.
+///
+/// Linux: the runtime directory (the endpoint directory's parent) must be
+/// ours and not writable by group or others (a shared directory such as
+/// `/tmp` is refused); the endpoint directory is created 0700 and must be
+/// a real directory of ours without group or other bits; an exclusive
+/// `flock` on `<stem>.lock` beside the socket is held for the listener's
+/// life (held by another daemon: `Io(AddrInUse)`); a socket left by a
+/// crashed daemon is removed only by the lock holder after a refused
+/// connect; the socket is made 0600; every accepted peer must have our
+/// uid (`SO_PEERCRED`), else it is closed unread and skipped. Dropping the
+/// listener removes the socket (if it is still the one it bound).
+///
+/// Windows: the pipe's first instance (`FILE_FLAG_FIRST_PIPE_INSTANCE`;
+/// existing: `Io(AddrInUse)`), `PIPE_REJECT_REMOTE_CLIENTS`, a DACL for the
+/// user's SID; every client's token user SID and integrity level must
+/// equal ours.
 #[derive(Debug)]
 pub struct Listener {
-    _skeleton: (),
+    sys: local::SysListener,
+    stopper: Arc<local::SysStopper>,
 }
 
 impl Listener {
-    /// Binds the endpoint. WP-0 skeleton: refused (WP-TRANSPORT).
+    /// Binds the endpoint.
     pub fn bind(e: &Endpoint) -> Result<Self, TransportError> {
-        let _ = e;
-        Err(TransportError::Unsupported("listener (WP-TRANSPORT)"))
+        let sys = local::SysListener::bind(&e.path)?;
+        let stopper = Arc::new(sys.stopper());
+        Ok(Self { sys, stopper })
     }
 
-    /// The next checked connection. WP-0 skeleton: refused.
+    /// The next checked connection. Blocks; never reads from the peer (a
+    /// peer that stalls or sends garbage cannot delay the next accept: the
+    /// daemon's connection reader owns the preamble and handshake
+    /// deadlines). After [`ListenerStopper::stop`]:
+    /// `Io(ConnectionAborted)`.
     pub fn accept(&mut self) -> Result<Box<dyn Transport>, TransportError> {
-        Err(TransportError::Unsupported("listener (WP-TRANSPORT)"))
+        self.sys.accept()
     }
 
     /// A handle that stops `accept`.
     #[must_use]
     pub fn stopper(&self) -> ListenerStopper {
-        ListenerStopper::default()
+        ListenerStopper {
+            inner: Some(Arc::clone(&self.stopper)),
+        }
     }
 }
 
@@ -236,31 +317,46 @@ impl std::fmt::Debug for SshTarget {
     }
 }
 
-/// Connects to this user's daemon, starting it when allowed.
+/// Connects to this user's daemon, starting it when allowed (spec 4.2).
 ///
-/// WP-0 skeleton: refused (WP-TRANSPORT).
+/// The endpoint's directories are checked first ([`Listener`]'s rules; a
+/// failure is [`TransportError::Unsafe`]); on Linux a socket file that is
+/// not a socket of ours is refused the same way, and the server's
+/// `SO_PEERCRED` uid must be ours ([`TransportError::Peer`]); on Windows
+/// the pipe server's SID and integrity level must be ours.
+///
+/// No daemon ([`TransportError::NotRunning`] with [`Autostart::Never`]):
+/// with [`Autostart::Spawn`] the caller takes an exclusive `flock` on
+/// `<stem>.start.lock` (waiting up to 5 s for another starter), connects
+/// again (the other starter may have succeeded), then starts the daemon:
+/// on Linux through `systemctl --user start <unit>` when the endpoint is
+/// the default `$XDG_RUNTIME_DIR` one, the user manager is reachable and
+/// the unit file is installed; otherwise by spawning `<session_binary>
+/// daemon --detach` with null standard streams and directory `/` (no
+/// `fork`; the daemon calls [`detach`]). It waits up to 2 s for the socket.
+/// Windows has no start lock (a second daemon loses at the pipe's first
+/// instance and exits).
 pub fn connect_local(e: &Endpoint, start: Autostart) -> Result<Box<dyn Transport>, TransportError> {
-    let _ = (e, start);
-    Err(TransportError::Unsupported("local connect (WP-TRANSPORT)"))
+    local::connect(&e.path, &start)
 }
 
 /// Runs `ssh` with pipes (spec 7.2's argv) and returns its stdio as a
-/// transport.
-///
-/// WP-0 skeleton: refused (WP-TRANSPORT).
+/// transport. The same as [`connect_ssh_with`] with default options (the
+/// system `ssh`, the user's own configuration).
 pub fn connect_ssh(t: &SshTarget) -> Result<Box<dyn Transport>, TransportError> {
-    let _ = t;
-    Err(TransportError::Unsupported("ssh transport (WP-TRANSPORT)"))
+    connect_ssh_with(t, &SshOptions::default())
 }
 
-/// The session executable's `stdio` subcommand: connect (autostarting), send the preamble,
-/// splice standard input and output with the socket until either closes.
+/// The session executable's `stdio` subcommand: connect (autostarting),
+/// send the preamble, splice standard input and output with the socket
+/// until either closes.
 ///
-/// WP-0 skeleton: exits with status 1 and a message (WP-TRANSPORT).
+/// The session executable started is this executable
+/// (`std::env::current_exe`). The preamble carries the client address of
+/// `SSH_CONNECTION`. Nothing but the daemon's bytes reaches standard
+/// output; errors go to standard error and exit with status 1.
 pub fn run_bridge(e: &Endpoint) -> std::process::ExitCode {
-    let _ = e;
-    eprintln!("the session bridge is not implemented yet");
-    std::process::ExitCode::FAILURE
+    bridge::run(e)
 }
 
 /// The classifier's verdict on a failed `ssh` (spec 7.2's rows).
@@ -289,21 +385,23 @@ pub enum SshFailure {
     },
 }
 
-/// Classifies `ssh`'s standard error and exit status.
+/// Classifies `ssh`'s standard error and exit status (spec 7.2, ADR 0105
+/// as amended: the rows of the SSH manager's table that matter here, with
+/// the same needles and golden texts).
 ///
-/// WP-0 skeleton: everything is `Other` (WP-TRANSPORT adds the rows).
+/// - Exit 127 is [`SshFailure::CommandNotFound`] (the remote shell did not
+///   find the remote command; `ssh` itself never exits 127).
+/// - The text rows apply only to exit 255 (or an unknown status), so a
+///   remote program's own messages never read as an `ssh` failure; first
+///   match in this order: host key changed, revoked (reported as
+///   [`SshFailure::Other`], never as unknown), unknown, permission denied,
+///   refused, timed out, name not resolved.
+/// - Otherwise [`SshFailure::Other`] with the last non-empty line, control
+///   and bidirectional-formatting characters removed, at most 256
+///   characters.
 #[must_use]
 pub fn classify_ssh_stderr(stderr: &str, exit: Option<i32>) -> SshFailure {
-    SshFailure::Other {
-        message: stderr
-            .lines()
-            .last()
-            .unwrap_or_default()
-            .chars()
-            .take(256)
-            .collect(),
-        exit,
-    }
+    ssh::classify(stderr, exit)
 }
 
 /// Why an alias was refused (spec 7.2's rule).
@@ -316,14 +414,14 @@ pub enum BadAlias {
     /// Whitespace, a control character, a quote, `#`, `=`, `\` or a
     /// pattern character (`*`, `?`, `!`, `,`).
     Character(char),
-    /// Not checked by this build (WP-0 skeleton).
+    /// Not checked by this build (WP-0 skeleton; no longer returned).
     Unchecked,
 }
 
-/// Validates an SSH alias (spec 7.2).
-///
-/// WP-0 skeleton: refuses every alias (WP-TRANSPORT).
+/// Validates an SSH alias (spec 7.2; the SSH manager's
+/// `alias::validate`): 1 to 255 bytes, no leading `-`, no whitespace,
+/// control characters, quotes (`"`, `'`), `#`, `=`, `\` or pattern
+/// characters (`*`, `?`, `!`, `,`).
 pub fn validate_alias(a: &str) -> Result<(), BadAlias> {
-    let _ = a;
-    Err(BadAlias::Unchecked)
+    ssh::validate_alias(a)
 }
