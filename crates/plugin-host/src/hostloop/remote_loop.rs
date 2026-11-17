@@ -1148,6 +1148,58 @@ mod tests {
     }
 
     #[test]
+    fn a_gui_opened_channel_refused_before_it_opened_tells_its_plugin() {
+        use crate::worker::WorkerMsg;
+        let (mut h, _rx) = host(HostMode::Gui, Arc::default());
+        h.add_entry(entry(manifest(
+            "dev.example.ui",
+            "\"gui\"",
+            &[],
+            "[[channel]]\nname = \"agents\"\nplugin = \"dev.example.d\"\n",
+        )));
+        h.check_availability();
+        let sh = instance(&mut h, "dev.example.ui");
+        let (tx, rx) = crate::worker::channel();
+        let i = h.slot_idx("dev.example.ui").unwrap();
+        h.slots[i].worker = Some(tx);
+        let pending = |open: bool| ChanState {
+            name: "agents".into(),
+            client: 0,
+            read_only: false,
+            opened_here: true,
+            open,
+        };
+        // Refused (or the session went away) before `opened`.
+        lock(&sh.ext.channels).insert(9, pending(false));
+        h.channel_closed(9);
+        let got = rx.try_recv().expect("the plugin is told");
+        assert!(
+            matches!(
+                got,
+                WorkerMsg::Call(Call::Channel(rr::ChannelEvent::Closed(
+                    9,
+                    rr::CloseReason::Refused
+                )))
+            ),
+            "{got:?}"
+        );
+        assert!(lock(&sh.ext.channels).get(&9).is_none());
+        // An open one closes normally.
+        lock(&sh.ext.channels).insert(10, pending(true));
+        h.channel_closed(10);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(WorkerMsg::Call(Call::Channel(rr::ChannelEvent::Closed(
+                10,
+                rr::CloseReason::Normal
+            ))))
+        ));
+        // Unknown: nothing.
+        h.channel_closed(11);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
     fn bus_events_reach_matching_subscriptions_only() {
         let (mut h, _rx) = host(HostMode::Headless, Arc::default());
         h.add_entry(entry(manifest(
