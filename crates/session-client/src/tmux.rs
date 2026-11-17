@@ -206,7 +206,13 @@ enum Msg {
     Input(PaneId, Vec<u8>),
     Area(u16, u16),
     Detach,
+    Timeout,
 }
+
+/// How long `ssh` login and the attach may take before the link gives up
+/// (long enough for a password or key prompt; fact 1: a tmux that never
+/// sends its startup block would otherwise leave the window connecting).
+pub const ATTACH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// A tmux pane's source in the window: input to tmux as `send-keys -H`
 /// (dropped on a read-only link); tmux decides sizes; closing is an intent.
@@ -350,6 +356,16 @@ impl TmuxLink {
                 })
                 .map_err(|e| format!("cannot start the tmux reader: {e}"))?;
         }
+        {
+            let tx = tx.clone();
+            std::thread::Builder::new()
+                .name("tmux-link-timer".into())
+                .spawn(move || {
+                    std::thread::sleep(ATTACH_TIMEOUT);
+                    let _ = tx.send(Msg::Timeout);
+                })
+                .map_err(|e| format!("cannot start the tmux timer: {e}"))?;
+        }
         let mut worker = Worker {
             engine: Engine::new(Options {
                 pause_after_s: o.pause_after_s,
@@ -463,6 +479,18 @@ impl Worker {
                         return;
                     }
                     self.engine.detach();
+                }
+                Msg::Timeout => {
+                    if !self.engine.is_live() && !self.engine.is_over() {
+                        self.closed(
+                            facts::broken(
+                                facts::STARTUP_BLOCK,
+                                "the attach did not finish in time",
+                            ),
+                            None,
+                        );
+                        return;
+                    }
                 }
             }
             let out = self.engine.take_commands();

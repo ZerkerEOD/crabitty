@@ -957,8 +957,11 @@ impl Engine {
                     // Expect::Lines makes an early %error a desync the
                     // parser refuses; a %error after exactly the expected
                     // count still reaches here.
+                    // The pane shows live output from here on rather than
+                    // asking again (a pane that never captures would loop).
                     if let Some(s) = self.panes.get_mut(&pane) {
                         s.capturing = false;
+                        s.seeded = true;
                     }
                     return;
                 }
