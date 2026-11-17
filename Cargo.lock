@@ -2070,6 +2070,7 @@ name = "hermitty-tui"
 version = "0.0.0"
 dependencies = [
  "hermitty-brand",
+ "hermitty-config",
  "hermitty-core",
  "hermitty-vt-core",
 ]

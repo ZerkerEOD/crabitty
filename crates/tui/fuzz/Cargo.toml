@@ -6,9 +6,15 @@
 # which the crate's stable replay test also runs over `seeds/` and
 # `regressions/` (WP-TUIR writes the bodies, seeds and that test).
 #
-#   cargo +nightly fuzz run outer_input --fuzz-dir crates/tui/fuzz -- \
-#       -max_total_time=600 crates/tui/fuzz/corpus/outer_input \
-#       crates/tui/fuzz/seeds/outer_input
+# Targets: `outer_input` (keys, mouse, paste, focus, probe replies) and
+# `compose` (program output composed for the outer terminal; every frame
+# must pass the no-pass-through oracle `hermitty_tui::fuzz::check_output`).
+# From crates/tui (the installed nightly is older than the workspace
+# rust-version, as for crates/vt-core/fuzz; the crate has no unsafe code, so
+# no sanitizer):
+#
+#   RUSTC_BOOTSTRAP=1 cargo fuzz run --sanitizer none compose \
+#       fuzz/corpus/compose fuzz/seeds/compose -- -max_total_time=600
 #
 # A crashing input is minimised (`cargo fuzz tmin`) and committed under
 # `regressions/<target>/`.
@@ -37,6 +43,13 @@ debug = 1
 [[bin]]
 name = "outer_input"
 path = "fuzz_targets/outer_input.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "compose"
+path = "fuzz_targets/compose.rs"
 test = false
 doc = false
 bench = false
