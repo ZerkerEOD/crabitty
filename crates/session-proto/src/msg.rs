@@ -1160,7 +1160,7 @@ impl Message {
                 l.hello_bytes
             }
             Self::Control(ControlMsg::HookCall { .. } | ControlMsg::HookReply { .. }) => {
-                crate::codec::hook_cap(l)
+                l.hook_message_bytes()
             }
             Self::Control(c) => {
                 if c.is_large() {

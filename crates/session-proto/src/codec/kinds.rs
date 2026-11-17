@@ -23,7 +23,7 @@ pub(crate) enum Cap {
     /// The 1 MiB control kinds.
     LargeControl,
     /// `HookCall` and `HookReply`: a payload of up to 1 MiB plus the other
-    /// fields ([`hook_cap`]).
+    /// fields ([`crate::Limits::hook_message_bytes`]).
     Hook,
     /// Every other control kind (and `PaneGone`): 64 KiB.
     Control,
@@ -45,15 +45,6 @@ pub(crate) enum Cap {
 /// (as `Message::size_cap`).
 pub(crate) const OVERHEAD: usize = 64;
 
-/// The reassembled-body cap of `HookCall` and `HookReply`: the payload cap
-/// (1 MiB, spec 16.3) plus every argument at its cap plus 1 KiB for the
-/// plugin id (at most 255 bytes) and the length prefixes, so a payload or
-/// reply of exactly 1 MiB fits.
-#[must_use]
-pub(crate) fn hook_cap(l: &crate::Limits) -> usize {
-    l.hook_payload_bytes + l.hook_args * l.hook_arg_bytes + 1024
-}
-
 /// Largest `BlobChunk` payload (as `Message::size_cap`).
 pub const BLOB_CHUNK_MAX: usize = 64 << 10;
 
@@ -63,7 +54,7 @@ impl Cap {
         match self {
             Self::Hello => l.hello_bytes,
             Self::LargeControl => l.large_control_bytes,
-            Self::Hook => hook_cap(l),
+            Self::Hook => l.hook_message_bytes(),
             Self::Control => l.control_bytes,
             Self::Input => l.input_bytes + OVERHEAD,
             Self::Snapshot => l.snapshot_bytes + OVERHEAD,

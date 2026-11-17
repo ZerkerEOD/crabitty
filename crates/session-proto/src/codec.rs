@@ -18,7 +18,6 @@ mod check;
 mod kinds;
 mod scan;
 
-pub(crate) use kinds::hook_cap;
 mod zstd;
 
 use std::collections::{BTreeMap, VecDeque};
