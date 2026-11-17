@@ -12,9 +12,17 @@
 //! unknown or disabled plugin, a timeout, input over 1 MiB, arguments over
 //! their caps, any error: exit 0 with no output, which the calling program
 //! treats as "no decision". Nothing but the plugin's reply is ever printed.
+//!
+//! Standard input is not read when it is a terminal: a program that runs
+//! its hook with an argument may leave its own terminal as the hook's
+//! standard input (Codex's `notify`), and reading it would block the call
+//! and swallow the user's keystrokes. A trailing argument over the argument
+//! cap that starts with `{` (Codex's event JSON, which may outgrow 4 KiB)
+//! becomes the payload when standard input gave nothing; the payload cap
+//! still applies to it.
 
 use std::ffi::OsString;
-use std::io::{Read, Write as _};
+use std::io::{IsTerminal as _, Read, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -48,7 +56,9 @@ fn env(name: &str) -> Option<OsString> {
 
 /// Everything up to the reply; `None` is "no decision".
 fn run(args: &[OsString]) -> Option<Vec<u8>> {
-    let request = request(args, &mut std::io::stdin().lock(), env("PANE"))?;
+    let stdin = std::io::stdin();
+    let tty = stdin.is_terminal();
+    let request = request(args, &mut stdin.lock(), tty, env("PANE"))?;
     let endpoint = endpoint(env("SESSION"))?;
     let transport = hermitty_session_transport::connect_local(
         &endpoint,
@@ -92,8 +102,14 @@ fn run(args: &[OsString]) -> Option<Vec<u8>> {
 }
 
 /// The `HookCall` for `args` (plugin id, hook name, arguments), standard
-/// input and `<P>_PANE`; `None` when anything is over a cap or not text.
-fn request(args: &[OsString], stdin: &mut dyn Read, pane: Option<OsString>) -> Option<ControlMsg> {
+/// input (not read when `stdin_tty`) and `<P>_PANE`; `None` when anything
+/// is over a cap or not text.
+fn request(
+    args: &[OsString],
+    stdin: &mut dyn Read,
+    stdin_tty: bool,
+    pane: Option<OsString>,
+) -> Option<ControlMsg> {
     let (plugin, rest) = args.split_first()?;
     let plugin = plugin.to_str()?;
     if plugin.is_empty() || plugin.len() > MAX_PLUGIN_ID || plugin.chars().any(char::is_control) {
@@ -104,18 +120,32 @@ fn request(args: &[OsString], stdin: &mut dyn Read, pane: Option<OsString>) -> O
     }
     let mut list = Vec::with_capacity(rest.len());
     for a in rest {
-        let a = a.to_str()?;
-        if a.len() > MAX_ARG {
-            return None;
-        }
-        list.push(a.to_owned());
+        list.push(a.to_str()?.to_owned());
     }
     let mut payload = Vec::new();
-    stdin
-        .take(MAX_BYTES as u64 + 1)
-        .read_to_end(&mut payload)
-        .ok()?;
+    if !stdin_tty {
+        stdin
+            .take(MAX_BYTES as u64 + 1)
+            .read_to_end(&mut payload)
+            .ok()?;
+    }
     if payload.len() > MAX_BYTES {
+        return None;
+    }
+    // An event JSON passed as the last argument after the hook name that
+    // outgrew the argument cap is the payload, when there is no other.
+    if payload.is_empty()
+        && list.len() >= 2
+        && list
+            .last()
+            .is_some_and(|a| a.len() > MAX_ARG && a.trim_start().starts_with('{'))
+    {
+        payload = list.pop()?.into_bytes();
+        if payload.len() > MAX_BYTES {
+            return None;
+        }
+    }
+    if list.iter().any(|a| a.len() > MAX_ARG) {
         return None;
     }
     // A value that does not parse is ignored (the call is unverified).
@@ -186,6 +216,7 @@ mod tests {
         let r = request(
             &os(&["dev.example.agents", "claude", "Stop"]),
             &mut input,
+            false,
             Some("12".into()),
         );
         assert_eq!(
@@ -199,7 +230,7 @@ mod tests {
         );
         // A pane that does not parse: unverified, not refused.
         let mut empty: &[u8] = b"";
-        let r = request(&os(&["p", "h"]), &mut empty, Some("x".into())).unwrap();
+        let r = request(&os(&["p", "h"]), &mut empty, false, Some("x".into())).unwrap();
         assert!(matches!(r, ControlMsg::HookCall { pane: None, .. }));
     }
 
@@ -209,7 +240,7 @@ mod tests {
         let exact = vec![b'x'; MAX_BYTES];
         let none = |args: &[&str], input: &[u8]| {
             let mut i = input;
-            request(&os(args), &mut i, None).is_none()
+            request(&os(args), &mut i, false, None).is_none()
         };
         assert!(none(&[], b""));
         assert!(none(&["dev.example.agents"], b""), "no hook name");
@@ -226,8 +257,96 @@ mod tests {
         {
             use std::os::unix::ffi::OsStringExt as _;
             let bad = vec![OsString::from("p"), OsString::from_vec(vec![0xff, 0xfe])];
-            assert!(request(&bad, &mut &b""[..], None).is_none());
+            assert!(request(&bad, &mut &b""[..], false, None).is_none());
         }
+    }
+
+    /// A reader that fails the test when read: standard input that is a
+    /// terminal must never be touched.
+    struct NeverRead;
+    impl Read for NeverRead {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            panic!("standard input read although it is a terminal");
+        }
+    }
+
+    #[test]
+    fn a_terminal_on_standard_input_is_not_read() {
+        let r = request(&os(&["p", "codex", "{}"]), &mut NeverRead, true, None).unwrap();
+        assert_eq!(
+            r,
+            ControlMsg::HookCall {
+                plugin: "p".into(),
+                args: vec!["codex".into(), "{}".into()],
+                payload: Vec::new(),
+                pane: None,
+            }
+        );
+        // Not a terminal: read as before.
+        let mut input: &[u8] = b"in";
+        let r = request(&os(&["p", "h"]), &mut input, false, None).unwrap();
+        assert!(matches!(r, ControlMsg::HookCall { payload, .. } if payload == b"in"));
+    }
+
+    /// Codex's event JSON as the last argument, over the argument cap.
+    fn big_json(len: usize) -> String {
+        let pad = len - "{\"m\":\"\"}".len();
+        format!("{{\"m\":\"{}\"}}", "x".repeat(pad))
+    }
+
+    #[test]
+    fn a_long_trailing_json_argument_becomes_the_payload() {
+        let json = big_json(MAX_ARG + 1);
+        let moved = |args: &[&str], input: &[u8], tty: bool| {
+            let mut i = input;
+            request(&os(args), &mut i, tty, None)
+        };
+        let expect = |payload: &str| {
+            Some(ControlMsg::HookCall {
+                plugin: "p".into(),
+                args: vec!["codex".into()],
+                payload: payload.as_bytes().to_vec(),
+                pane: None,
+            })
+        };
+        // Empty standard input, or a terminal (never read).
+        assert_eq!(moved(&["p", "codex", &json], b"", false), expect(&json));
+        assert_eq!(moved(&["p", "codex", &json], b"", true), expect(&json));
+        // Leading white space before the brace, as the plugin accepts.
+        let spaced = format!("  {json}");
+        assert_eq!(moved(&["p", "codex", &spaced], b"", false), expect(&spaced));
+        // Large ones too: the payload cap is the limit, not the argument
+        // cap (the system's own argument limit is far below it).
+        let large = big_json(200 << 10);
+        assert_eq!(moved(&["p", "codex", &large], b"", false), expect(&large));
+        // At the cap it stays an argument.
+        let exact = big_json(MAX_ARG);
+        let r = moved(&["p", "codex", &exact], b"", false).unwrap();
+        assert!(matches!(r, ControlMsg::HookCall { ref args, ref payload, .. }
+            if args.len() == 2 && payload.is_empty()));
+    }
+
+    #[test]
+    fn every_other_long_argument_still_fails_open() {
+        let json = big_json(MAX_ARG + 1);
+        let none = |args: &[&str], input: &[u8]| {
+            let mut i = input;
+            request(&os(args), &mut i, false, None).is_none()
+        };
+        // Standard input gave a payload: the long argument is refused.
+        assert!(none(&["p", "codex", &json], b"{}"));
+        // Not JSON-looking.
+        let text = "x".repeat(MAX_ARG + 1);
+        assert!(none(&["p", "codex", &text], b""));
+        // Not the last argument.
+        assert!(none(&["p", "codex", &json, "tail"], b""));
+        // The hook name itself is never moved.
+        assert!(none(&["p", &json], b""));
+        // Another argument over the cap beside the moved one.
+        assert!(none(&["p", "codex", &text, &json], b""));
+        // Over the payload cap.
+        let huge = big_json(MAX_BYTES + 1);
+        assert!(none(&["p", "codex", &huge], b""));
     }
 
     #[test]
