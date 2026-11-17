@@ -49,8 +49,11 @@
 //! shells' next reports refill it), output-ring history (new instances).
 //!
 //! Not supported (a clean error): platforms other than Linux, and a daemon
-//! started by the systemd user service (`Type=exec`: systemd would stop
-//! the unit, and every session in it, when the old process exits).
+//! that is the main process of a systemd unit without `ExitType=cgroup`
+//! (systemd would stop the unit, and every session in it, when the old
+//! process exits). The shipped user unit (`packaging/systemd/`) sets it and
+//! says so in its environment ([`unit_exit_type_var`]), so a daemon of
+//! that unit upgrades ([`systemd_unit_allows_upgrade`]).
 
 pub mod wire;
 
