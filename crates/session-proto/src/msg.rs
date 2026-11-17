@@ -727,7 +727,8 @@ pub struct SyncStatusInfo {
     pub enabled: bool,
     /// The current key epoch, when a key is held.
     pub epoch: Option<u32>,
-    /// Blobs tracked (at most 256).
+    /// Blobs tracked (the sync server keeps at most 256 per namespace; a
+    /// count, not checked by the codec).
     pub blobs: u32,
     /// The last successful sync (ms), if any.
     pub last_sync_ms: Option<u64>,
@@ -1493,7 +1494,8 @@ pub enum ControlMsg {
     /// Install managed notification rules (admin; 12). An empty document
     /// removes them.
     ManagedApply {
-        /// TOML (at most 1 MiB).
+        /// TOML (at most 1 MiB; on the wire at most 1 MiB − 3 bytes, since
+        /// the whole message is a 1 MiB large control kind, `WIRE.md` 4.1).
         doc: String,
     },
     /// The answer to `ManagedApply`.
