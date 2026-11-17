@@ -156,13 +156,13 @@ fn granted() -> WatchGranted {
 pub fn all() -> Vec<Message> {
     use ControlMsg as C;
     let c = Message::Control;
-    vec![
+    let mut v = vec![
         c(C::ClientHello {
             magic: hermitty_brand::SESSION_PROTO_MAGIC,
             versions: [1, 1],
             app_version: "0.5.0".into(),
             client_kind: ClientKind::Gui,
-            features: features::OFFERED,
+            features: features::ALL_V1,
             conformance_rev: 9,
             saved_state_versions: vec![6, 5, 4],
             max_frame: 1 << 20,
@@ -464,6 +464,9 @@ pub fn all() -> Vec<Message> {
             session: Some(SessionId(4)),
             pane: Some(PaneId(9)),
         }),
+    ];
+    v.extend(phase6().into_iter().map(c));
+    v.extend([
         Message::Input(InputMsg::Input {
             pane: PaneId(1),
             input_seq: 42,
@@ -530,6 +533,218 @@ pub fn all() -> Vec<Message> {
             chan: 3,
             reason: ChannelCloseReason::Detached,
         }),
+    ]);
+    v
+}
+
+fn key(b: u8) -> Vec<u8> {
+    let mut k = vec![b; 65];
+    k[0] = 4;
+    k
+}
+
+fn ticket() -> Vec<u8> {
+    let mut t = vec![0x5a; 106];
+    t[0] = 1;
+    t
+}
+
+/// One sample of every Phase 6 kind (supporter-services spec 6.4).
+#[allow(clippy::too_many_lines)]
+fn phase6() -> Vec<ControlMsg> {
+    use ControlMsg as C;
+    vec![
+        C::PairRequest {
+            inv_id: [1; 16],
+            name: "laptop".into(),
+            platform: Platform::Linux,
+            install_id: [2; 16],
+            proof: [3; 32],
+        },
+        C::Paired {
+            role: DeviceRole::ReadWrite,
+            daemon_name: "build-box".into(),
+            notify_epoch: 1,
+            ticket: Some(ticket()),
+        },
+        C::InviteCreate {
+            role: DeviceRole::ReadOnly,
+            ttl_s: 120,
+            via: InviteVia {
+                tls: true,
+                broker: true,
+            },
+            join: true,
+        },
+        C::Invitation {
+            inv_id: [4; 16],
+            secret: [5; 32],
+            expires_ms: 1_763_300_120_000,
+            endpoints: vec!["100.64.0.7:7420".into(), "[fd00::7]:7420".into()],
+            broker: Some(BrokerRoute {
+                url: "https://broker.example/b".into(),
+                routing_id: [6; 16],
+                ticket: ticket(),
+            }),
+            uri: "pair:v1?d=AAAAAAAAAAAAAAAAAAAAAA&n=build-box&e=100.64.0.7%3A7420".into(),
+        },
+        C::InviteCancel { inv_id: [4; 16] },
+        C::JoinDeposit {
+            inv_id: [4; 16],
+            wrap: vec![1; 93],
+        },
+        C::DeviceAdd {
+            public: key(7),
+            name: "phone".into(),
+            platform: Platform::Android,
+            role: DeviceRole::Admin,
+        },
+        C::DeviceProof {
+            purpose: ProofPurpose::EnrollSsh {
+                nonce: [8; 32],
+                daemon_key_id: [9; 16],
+            },
+        },
+        C::Proof {
+            device_key: key(10),
+            sig: vec![11; 64],
+        },
+        C::DevicesList,
+        C::Devices {
+            devices: vec![DeviceInfo {
+                key_id: [12; 16],
+                name: "tablet".into(),
+                platform: Platform::Ios,
+                role: DeviceRole::ReadOnly,
+                added_by: "ssh".into(),
+                added_ms: 1_763_300_000_000,
+                expires_ms: Some(1_763_400_000_000),
+                last_seen_ms: None,
+                push: true,
+                this_device: true,
+            }],
+        },
+        C::DeviceSet {
+            key_id: [12; 16],
+            name: Some("old tablet".into()),
+            role: Some(DeviceRole::ReadWrite),
+            expires_ms: Some(None),
+        },
+        C::DeviceRevoke { key_id: [12; 16] },
+        C::EnrollNonce,
+        C::Nonce { nonce: [13; 32] },
+        C::EnrollOverSsh {
+            public: key(14),
+            name: "desk".into(),
+            platform: Platform::Windows,
+            install_id: [15; 16],
+            sig: vec![16; 64],
+        },
+        C::RotateDeviceKey {
+            new_public: key(17),
+            sig_new: vec![18; 64],
+        },
+        C::DaemonRotation {
+            next_public: key(19),
+            sig_old: vec![20; 64],
+            sig_next: vec![21; 64],
+        },
+        C::RotationAck {
+            next_key_id: [22; 16],
+        },
+        C::WatchPaired { push: true },
+        C::WatchPairedGranted {
+            handle: [23; 16],
+            relay_url: "https://relay.example".into(),
+            host_id: "3f9c0a1e5b7d2c48".into(),
+            deadline_s: 180,
+            epoch: 2,
+        },
+        C::PushTarget {
+            push_id: [24; 16],
+            relay_url: "https://relay.example".into(),
+            enabled: true,
+        },
+        C::NotifyEpoch { epoch: 3 },
+        C::TicketRenew,
+        C::TicketIssued {
+            ticket: ticket(),
+            broker_url: "https://broker.example/b".into(),
+        },
+        C::IdentityRequest2 {
+            which: IdentityWhich::Device,
+        },
+        C::Dial {
+            target: DialTarget::Broker {
+                url: "https://broker.example/b".into(),
+                routing_id: [25; 16],
+                daemon_key: key(26),
+                ticket: ticket(),
+            },
+        },
+        C::Dialed {
+            daemon_key_id: [27; 16],
+        },
+        C::DaemonInfo,
+        C::DaemonInfoReply {
+            app_version: "0.6.0".into(),
+            daemon_key_id: Some([28; 16]),
+            install_id: [29; 16],
+            listen: Some("100.64.0.7:7420".into()),
+            broker: Some(BrokerState::Refused {
+                reason: "limit".into(),
+                limit: Some("tunnel.clients".into()),
+            }),
+            counters: Some(DaemonCounters {
+                auth_failures: 1,
+                rate_limited: 2,
+                unpaired_closed: 3,
+            }),
+        },
+        C::ServiceSet {
+            service: ServiceKind::Tunnel,
+            url: "https://TESTKEY-sample@broker.example/b".into(),
+        },
+        C::ServiceClear {
+            service: ServiceKind::Sync,
+        },
+        C::ServiceStatus {
+            service: ServiceKind::Relay,
+        },
+        C::ServiceStatusReply {
+            url_redacted: "https://\u{2022}\u{2022}\u{2022}\u{2022}@relay.example".into(),
+            grant_exp_ms: Some(1_763_900_000_000),
+            state: ServiceState::Renewing,
+            reason: Some("try again later".into()),
+        },
+        C::GrantDeposit {
+            service: ServiceKind::Relay,
+            grant: "eyJ2IjoxfQ.c2ln".into(),
+        },
+        C::GrantNeeds,
+        C::GrantNeedsReply {
+            install_id: [30; 16],
+            daemon_key: key(31),
+            platform: Platform::Macos,
+            wanted: vec![ServiceKind::Relay, ServiceKind::Tunnel],
+        },
+        C::SyncStatus,
+        C::SyncStatusReply(SyncStatusInfo {
+            enabled: true,
+            epoch: Some(1),
+            blobs: 5,
+            last_sync_ms: Some(1_763_300_000_000),
+            conflicts: 1,
+            error: Some("server unreachable".into()),
+        }),
+        C::JoinFetch { inv_id: [4; 16] },
+        C::JoinWrap { wrap: vec![32; 93] },
+        C::ManagedApply {
+            doc: "[[notify.rule]]\nname = \"build\"\n".into(),
+        },
+        C::ManagedApplied {
+            missing_secrets: vec!["webhook-token".into()],
+        },
     ]
 }
 

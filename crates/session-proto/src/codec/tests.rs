@@ -605,7 +605,9 @@ fn oversize_strings_and_lists() {
 fn unknown_kind_lane_flags_and_fragment_mixups_close() {
     for bytes in [
         frame(Lane::Control, 0x00, 0, &[]),
-        frame(Lane::Control, 0x7F, 0, &[]),
+        // 0x7F is `RotateDeviceKey` since Phase 6; 0x6F and 0xFF stay free.
+        frame(Lane::Control, 0x6F, 0, &[]),
+        frame(Lane::Control, 0xFF, 0, &[]),
         frame(Lane::Input, 0x02, 0, &[]),
         frame(Lane::Plugin, 0x06, 0, &[]),
     ] {
@@ -742,4 +744,78 @@ fn a_tmux_pane_answer_names_both_or_neither() {
     assert!(ok(Some(SessionId(1)), Some(PaneId(2))));
     assert!(!ok(Some(SessionId(1)), None));
     assert!(!ok(None, Some(PaneId(2))));
+}
+
+/// Phase 6 kinds (supporter-services spec 6.4): each behind its feature
+/// bit, and the fixed-length and capped fields refused outside their
+/// bounds.
+#[test]
+fn phase6_kinds_need_their_feature_and_keep_their_caps() {
+    use crate::msg::{DeviceRole, DialTarget, InviteVia, ServiceKind};
+    for (m, bit) in [
+        (ControlMsg::DaemonInfo, features::DEVICES),
+        (ControlMsg::GrantNeeds, features::SERVICES),
+        (ControlMsg::SyncStatus, features::SYNC),
+    ] {
+        let m = Message::Control(m);
+        let mut out = Vec::new();
+        Encoder::new(1 << 16, false).encode(&m, &mut out).unwrap();
+        let mut d = dec();
+        d.push(&out).unwrap();
+        assert_eq!(d.next(), Err(ProtoError::Feature(bit)));
+        let mut d = Decoder::new(Limits::default());
+        d.set_features(features::OFFERED);
+        d.push(&out).unwrap();
+        assert_eq!(d.next(), Ok(Some(m)));
+    }
+
+    let l = Limits::default();
+    let ok = |c: ControlMsg| check::message(&Message::Control(c), &l).is_ok();
+    let key = |n: usize| vec![4u8; n];
+    let invite = |ttl_s| ControlMsg::InviteCreate {
+        role: DeviceRole::ReadWrite,
+        ttl_s,
+        via: InviteVia::default(),
+        join: false,
+    };
+    assert!(ok(invite(30)) && ok(invite(600)));
+    assert!(!ok(invite(29)) && !ok(invite(601)));
+    let dial = |k: usize, t: usize| ControlMsg::Dial {
+        target: DialTarget::Broker {
+            url: "https://b.example".into(),
+            routing_id: [0; 16],
+            daemon_key: key(k),
+            ticket: vec![1; t],
+        },
+    };
+    assert!(ok(dial(65, 106)));
+    assert!(!ok(dial(64, 106)) && !ok(dial(65, 105)) && !ok(dial(65, 107)));
+    let wrap = |n| ControlMsg::JoinWrap { wrap: vec![0; n] };
+    assert!(ok(wrap(256)) && !ok(wrap(257)));
+    let set = |n| ControlMsg::ServiceSet {
+        service: ServiceKind::Relay,
+        url: "x".repeat(n),
+    };
+    assert!(ok(set(2048)) && !ok(set(2049)));
+    let grant = |n| ControlMsg::GrantDeposit {
+        service: ServiceKind::Tunnel,
+        grant: "g".repeat(n),
+    };
+    assert!(ok(grant(2048)) && !ok(grant(2049)));
+    let invitation = |n| ControlMsg::Invitation {
+        inv_id: [0; 16],
+        secret: [0; 32],
+        expires_ms: 0,
+        endpoints: vec!["127.0.0.1:1".into(); n],
+        broker: None,
+        uri: String::new(),
+    };
+    assert!(ok(invitation(4)) && !ok(invitation(5)));
+    let doc = |n| ControlMsg::ManagedApply { doc: "#".repeat(n) };
+    assert!(ok(doc(1 << 20)) && !ok(doc((1 << 20) + 1)));
+    assert_eq!(
+        Message::Control(doc(1)).size_cap(&l),
+        l.large_control_bytes,
+        "managed rules travel as a large control kind"
+    );
 }

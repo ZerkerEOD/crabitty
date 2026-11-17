@@ -9,8 +9,8 @@
 
 use crate::intent::{Intent, IntentOutcome, Launch};
 use crate::msg::{
-    AttachParams, BulkMsg, ControlMsg, InputMsg, Message, PluginMsg, Presence, SessionTarget,
-    StreamMsg, WatchGranted,
+    AttachParams, BrokerState, BulkMsg, ControlMsg, DialTarget, InputMsg, Message, PluginMsg,
+    Presence, SessionTarget, StreamMsg, WatchGranted,
 };
 use crate::text::{ARG_MAX, ARGV_MAX, HOST_LABEL_MAX, MESSAGE_MAX, NAME_MAX, PATH_MAX, TITLE_MAX};
 use crate::{Limits, MAX_MAX_FRAME, MIN_MAX_FRAME, ProtoError};
@@ -40,6 +40,208 @@ const PATTERN_MAX: usize = 256;
 const SECRET_MAX: usize = 64 << 10;
 /// A SEC1 uncompressed P-256 point.
 const SEC1_LEN: usize = 65;
+/// A fixed-form P-256 signature.
+const SIG_LEN: usize = 64;
+/// A broker ticket (supporter-services spec 8.4).
+const TICKET_LEN: usize = 106;
+/// Direct endpoints in an invitation (7.2) and their length.
+const ENDPOINTS_MAX: usize = 4;
+const ADDR_MAX: usize = 255;
+/// A pairing URI (7.2).
+const PAIR_URI_MAX: usize = 1024;
+/// A join wrap (11.3).
+const WRAP_MAX: usize = 256;
+/// A grant (9.2).
+const GRANT_MAX: usize = 2048;
+/// A managed-rules document (12).
+const MANAGED_DOC_MAX: usize = 1 << 20;
+/// Registry entries (4.2).
+const DEVICES_MAX: usize = 64;
+/// An invitation's lifetime in seconds (7.1).
+const INVITE_TTL: std::ops::RangeInclusive<u32> = 30..=600;
+/// Missing secret names in `ManagedApplied`.
+const MISSING_SECRETS_MAX: usize = 64;
+/// A service's reason text (9.3).
+const REASON_MAX: usize = 256;
+/// The sync agent's last error.
+const SYNC_ERROR_MAX: usize = 1024;
+/// The three services.
+const SERVICES_MAX: usize = 3;
+
+fn exact(what: &'static str, v: &[u8], len: usize) -> Result<(), ProtoError> {
+    if v.len() == len {
+        Ok(())
+    } else {
+        Err(ProtoError::Malformed(what))
+    }
+}
+
+fn dial(t: &DialTarget) -> Result<(), ProtoError> {
+    match t {
+        DialTarget::Tls { addr, daemon_key } => {
+            s("address", addr, ADDR_MAX)?;
+            exact("daemon key", daemon_key, SEC1_LEN)
+        }
+        DialTarget::Broker {
+            url,
+            daemon_key,
+            ticket,
+            ..
+        } => {
+            s("broker URL", url, URL_MAX)?;
+            exact("daemon key", daemon_key, SEC1_LEN)?;
+            exact("ticket", ticket, TICKET_LEN)
+        }
+    }
+}
+
+fn broker_state(b: &BrokerState) -> Result<(), ProtoError> {
+    match b {
+        BrokerState::Refused { reason, limit } => {
+            s("broker reason", reason, REASON_MAX)?;
+            opt("limit name", limit.as_ref(), NAME_MAX)
+        }
+        BrokerState::Off
+        | BrokerState::Connecting
+        | BrokerState::Registered { .. }
+        | BrokerState::NeedsGrant => Ok(()),
+    }
+}
+
+#[allow(clippy::too_many_lines)] // one arm per Phase 6 kind
+fn phase6(c: &ControlMsg) -> Result<(), ProtoError> {
+    use ControlMsg as C;
+    match c {
+        C::PairRequest { name, .. } => s("device name", name, NAME_MAX),
+        C::Paired {
+            daemon_name,
+            ticket,
+            ..
+        } => {
+            s("daemon name", daemon_name, HOST_LABEL_MAX)?;
+            ticket
+                .as_ref()
+                .map_or(Ok(()), |t| exact("ticket", t, TICKET_LEN))
+        }
+        C::InviteCreate { ttl_s, .. } => {
+            if INVITE_TTL.contains(ttl_s) {
+                Ok(())
+            } else {
+                Err(ProtoError::Malformed("invitation lifetime"))
+            }
+        }
+        C::Invitation {
+            endpoints,
+            broker,
+            uri,
+            ..
+        } => {
+            s("pairing URI", uri, PAIR_URI_MAX)?;
+            n("endpoints", endpoints.len(), ENDPOINTS_MAX)?;
+            for e in endpoints {
+                s("endpoint", e, ADDR_MAX)?;
+            }
+            if let Some(b) = broker {
+                s("broker URL", &b.url, URL_MAX)?;
+                exact("ticket", &b.ticket, TICKET_LEN)?;
+            }
+            Ok(())
+        }
+        C::JoinDeposit { wrap, .. } | C::JoinWrap { wrap } => n("join wrap", wrap.len(), WRAP_MAX),
+        C::DeviceAdd { public, name, .. } => {
+            exact("device key", public, SEC1_LEN)?;
+            s("device name", name, NAME_MAX)
+        }
+        C::Proof { device_key, sig } => {
+            exact("device key", device_key, SEC1_LEN)?;
+            exact("signature", sig, SIG_LEN)
+        }
+        C::Devices { devices } => {
+            n("devices", devices.len(), DEVICES_MAX)?;
+            for d in devices {
+                s("device name", &d.name, NAME_MAX)?;
+                s("added by", &d.added_by, ID_TEXT_MAX)?;
+            }
+            Ok(())
+        }
+        C::DeviceSet { name, .. } => opt("device name", name.as_ref(), NAME_MAX),
+        C::EnrollOverSsh {
+            public, name, sig, ..
+        } => {
+            exact("device key", public, SEC1_LEN)?;
+            s("device name", name, NAME_MAX)?;
+            exact("signature", sig, SIG_LEN)
+        }
+        C::RotateDeviceKey {
+            new_public,
+            sig_new,
+        } => {
+            exact("device key", new_public, SEC1_LEN)?;
+            exact("signature", sig_new, SIG_LEN)
+        }
+        C::DaemonRotation {
+            next_public,
+            sig_old,
+            sig_next,
+        } => {
+            exact("daemon key", next_public, SEC1_LEN)?;
+            exact("signature", sig_old, SIG_LEN)?;
+            exact("signature", sig_next, SIG_LEN)
+        }
+        C::WatchPairedGranted {
+            relay_url, host_id, ..
+        } => {
+            s("relay URL", relay_url, URL_MAX)?;
+            s("host id", host_id, ID_TEXT_MAX)
+        }
+        C::PushTarget { relay_url, .. } => s("relay URL", relay_url, URL_MAX),
+        C::TicketIssued { ticket, broker_url } => {
+            exact("ticket", ticket, TICKET_LEN)?;
+            s("broker URL", broker_url, URL_MAX)
+        }
+        C::Dial { target } => dial(target),
+        C::DaemonInfoReply {
+            app_version,
+            listen,
+            broker,
+            ..
+        } => {
+            s("app version", app_version, NAME_MAX)?;
+            opt("listen address", listen.as_ref(), ADDR_MAX)?;
+            broker.as_ref().map_or(Ok(()), broker_state)
+        }
+        C::ServiceSet { url, .. } => s("service URL", url, URL_MAX),
+        C::ServiceStatusReply {
+            url_redacted,
+            reason,
+            ..
+        } => {
+            s("service URL", url_redacted, URL_MAX)?;
+            opt("service reason", reason.as_ref(), REASON_MAX)
+        }
+        C::GrantDeposit { grant, .. } => s("grant", grant, GRANT_MAX),
+        C::GrantNeedsReply {
+            daemon_key, wanted, ..
+        } => {
+            exact("daemon key", daemon_key, SEC1_LEN)?;
+            n("services", wanted.len(), SERVICES_MAX)
+        }
+        C::SyncStatusReply(i) => opt("sync error", i.error.as_ref(), SYNC_ERROR_MAX),
+        C::ManagedApply { doc } => s("managed rules", doc, MANAGED_DOC_MAX),
+        C::ManagedApplied { missing_secrets } => {
+            n(
+                "missing secrets",
+                missing_secrets.len(),
+                MISSING_SECRETS_MAX,
+            )?;
+            for m in missing_secrets {
+                s("secret name", m, NAME_MAX)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
 
 fn s(what: &'static str, v: &str, max: usize) -> Result<(), ProtoError> {
     n(what, v.len(), max)
@@ -376,5 +578,49 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
         | C::RelayStatus
         | C::TmuxPane { .. }
         | C::VerifyLog => Ok(()),
+        // Phase 6 (supporter-services spec 6.4).
+        C::PairRequest { .. }
+        | C::Paired { .. }
+        | C::InviteCreate { .. }
+        | C::Invitation { .. }
+        | C::InviteCancel { .. }
+        | C::JoinDeposit { .. }
+        | C::DeviceAdd { .. }
+        | C::DeviceProof { .. }
+        | C::Proof { .. }
+        | C::DevicesList
+        | C::Devices { .. }
+        | C::DeviceSet { .. }
+        | C::DeviceRevoke { .. }
+        | C::EnrollNonce
+        | C::Nonce { .. }
+        | C::EnrollOverSsh { .. }
+        | C::RotateDeviceKey { .. }
+        | C::DaemonRotation { .. }
+        | C::RotationAck { .. }
+        | C::WatchPaired { .. }
+        | C::WatchPairedGranted { .. }
+        | C::PushTarget { .. }
+        | C::NotifyEpoch { .. }
+        | C::TicketRenew
+        | C::TicketIssued { .. }
+        | C::IdentityRequest2 { .. }
+        | C::Dial { .. }
+        | C::Dialed { .. }
+        | C::DaemonInfo
+        | C::DaemonInfoReply { .. }
+        | C::ServiceSet { .. }
+        | C::ServiceClear { .. }
+        | C::ServiceStatus { .. }
+        | C::ServiceStatusReply { .. }
+        | C::GrantDeposit { .. }
+        | C::GrantNeeds
+        | C::GrantNeedsReply { .. }
+        | C::SyncStatus
+        | C::SyncStatusReply(_)
+        | C::JoinFetch { .. }
+        | C::JoinWrap { .. }
+        | C::ManagedApply { .. }
+        | C::ManagedApplied { .. } => phase6(c),
     }
 }

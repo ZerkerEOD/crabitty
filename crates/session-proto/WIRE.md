@@ -183,6 +183,58 @@ Caps: H = hello (4 KiB), L = large control (1 MiB), K = hook (1 MiB + 16 ×
 | 0x61 | `TmuxPane` | C | `pane: u32` (the tmux pane number of `TMUX_PANE`) |
 | 0x62 | `TmuxPaneIs` | C | `session: Option<SessionId>`, `pane: Option<PaneId>` (both `None` or both set) |
 
+**Phase 6 kinds** (`docs/specs/supporter-services.md` 6.4; additive, each
+behind its feature bit of section 10; no version-1 struct changes). Keys
+are 65-byte SEC1 points, signatures 64 bytes `r ‖ s` and tickets 106 bytes
+(supporter-services 8.4), each refused at any other length; names ≤ 64,
+URLs ≤ 2048, addresses and endpoints ≤ 255.
+
+| Kind | Message | Cap | Body fields (in order) |
+|---|---|---|---|
+| 0x70 | `PairRequest` | C | `inv_id: [u8; 16]`, `name: String` (≤ 64), `platform: Platform`, `install_id: [u8; 16]`, `proof: [u8; 32]` (`DEVICES`) |
+| 0x71 | `Paired` | C | `role: DeviceRole`, `daemon_name: String` (≤ 255), `notify_epoch: u32`, `ticket: Option<Vec<u8>>` (106) (`DEVICES`) |
+| 0x72 | `InviteCreate` | C | `role: DeviceRole`, `ttl_s: u32` (30 to 600), `via: InviteVia`, `join: bool` (`DEVICES`) |
+| 0x73 | `Invitation` | C | `inv_id: [u8; 16]`, `secret: [u8; 32]`, `expires_ms: u64`, `endpoints: Vec<String>` (≤ 4 of ≤ 255), `broker: Option<BrokerRoute>`, `uri: String` (≤ 1024; the pairing URI of supporter-services 7.2 without `j`) (`DEVICES`) |
+| 0x74 | `InviteCancel` | C | `inv_id: [u8; 16]` (`DEVICES`) |
+| 0x75 | `DeviceAdd` | C | `public: Vec<u8>` (65), `name: String` (≤ 64), `platform: Platform`, `role: DeviceRole` (`DEVICES`) |
+| 0x76 | `DeviceProof` | C | `purpose: ProofPurpose` (`DEVICES`) |
+| 0x77 | `Proof` | C | `device_key: Vec<u8>` (65), `sig: Vec<u8>` (64) (`DEVICES`) |
+| 0x78 | `DevicesList` | C | — (`DEVICES`) |
+| 0x79 | `Devices` | C | `devices: Vec<DeviceInfo>` (≤ 64) (`DEVICES`) |
+| 0x7A | `DeviceSet` | C | `key_id: [u8; 16]`, `name: Option<String>` (≤ 64), `role: Option<DeviceRole>`, `expires_ms: Option<Option<u64>>` (`Some(None)` removes the expiry) (`DEVICES`) |
+| 0x7B | `DeviceRevoke` | C | `key_id: [u8; 16]` (`DEVICES`) |
+| 0x7C | `EnrollNonce` | C | — (`DEVICES`) |
+| 0x7D | `Nonce` | C | `nonce: [u8; 32]` (`DEVICES`) |
+| 0x7E | `EnrollOverSsh` | C | `public: Vec<u8>` (65), `name: String` (≤ 64), `platform: Platform`, `install_id: [u8; 16]`, `sig: Vec<u8>` (64) (`DEVICES`) |
+| 0x7F | `RotateDeviceKey` | C | `new_public: Vec<u8>` (65), `sig_new: Vec<u8>` (64) (`DEVICES`) |
+| 0x80 | `DaemonRotation` | C | `next_public: Vec<u8>` (65), `sig_old: Vec<u8>` (64), `sig_next: Vec<u8>` (64) (`DEVICES`) |
+| 0x81 | `RotationAck` | C | `next_key_id: [u8; 16]` (`DEVICES`) |
+| 0x82 | `WatchPaired` | C | `push: bool` (`DEVICES`) |
+| 0x83 | `WatchPairedGranted` | C | `handle: [u8; 16]`, `relay_url: String` (≤ 2048), `host_id: String` (≤ 64), `deadline_s: u32`, `epoch: u32` (`DEVICES`) |
+| 0x84 | `PushTarget` | C | `push_id: [u8; 16]`, `relay_url: String` (≤ 2048), `enabled: bool` (`DEVICES`) |
+| 0x85 | `NotifyEpoch` | C | `epoch: u32` (`DEVICES`) |
+| 0x86 | `TicketRenew` | C | — (`DEVICES`) |
+| 0x87 | `TicketIssued` | C | `ticket: Vec<u8>` (106), `broker_url: String` (≤ 2048) (`DEVICES`) |
+| 0x88 | `IdentityRequest2` | C | `which: IdentityWhich`; answered with `IdentityKey` (`DEVICES`) |
+| 0x89 | `Dial` | C | `target: DialTarget` (`DEVICES`) |
+| 0x8A | `Dialed` | C | `daemon_key_id: [u8; 16]` (`DEVICES`) |
+| 0x8B | `DaemonInfo` | C | — (`DEVICES`) |
+| 0x8C | `DaemonInfoReply` | C | `app_version: String` (≤ 64), `daemon_key_id: Option<[u8; 16]>`, `install_id: [u8; 16]`, `listen: Option<String>` (≤ 255), `broker: Option<BrokerState>`, `counters: Option<DaemonCounters>` (`DEVICES`) |
+| 0x90 | `ServiceSet` | C | `service: ServiceKind`, `url: String` (≤ 2048) (`SERVICES`) |
+| 0x91 | `ServiceClear` | C | `service: ServiceKind` (`SERVICES`) |
+| 0x92 | `ServiceStatus` | C | `service: ServiceKind` (`SERVICES`) |
+| 0x93 | `ServiceStatusReply` | C | `url_redacted: String` (≤ 2048), `grant_exp_ms: Option<u64>`, `state: ServiceState`, `reason: Option<String>` (≤ 256) (`SERVICES`) |
+| 0x94 | `GrantDeposit` | C | `service: ServiceKind`, `grant: String` (≤ 2048) (`SERVICES`) |
+| 0x95 | `GrantNeeds` | C | — (`SERVICES`) |
+| 0x96 | `GrantNeedsReply` | C | `install_id: [u8; 16]`, `daemon_key: Vec<u8>` (65), `platform: Platform`, `wanted: Vec<ServiceKind>` (≤ 3) (`SERVICES`) |
+| 0xA0 | `JoinDeposit` | C | `inv_id: [u8; 16]`, `wrap: Vec<u8>` (≤ 256) (`SYNC`) |
+| 0xA1 | `SyncStatus` | C | — (`SYNC`) |
+| 0xA2 | `SyncStatusReply` | C | `SyncStatusInfo` (`SYNC`) |
+| 0xA3 | `JoinFetch` | C | `inv_id: [u8; 16]` (`SYNC`) |
+| 0xA4 | `JoinWrap` | C | `wrap: Vec<u8>` (≤ 256) (`SYNC`) |
+| 0xA5 | `ManagedApply` | L | `doc: String` (≤ 1 MiB) (`SYNC`) |
+| 0xA6 | `ManagedApplied` | C | `missing_secrets: Vec<String>` (≤ 64 of ≤ 64) (`SYNC`) |
+
 ### 4.2 Lanes 1 to 4
 
 | Lane | Kind | Message | Body fields (in order) |
@@ -258,6 +310,11 @@ Structs list their fields in order; enums list `index: Variant(fields)`.
 - `Dir`: 0 `Left`, 1 `Right`, 2 `Up`, 3 `Down`
 - `ParkReason`: 0 `User`, 1 `CtrlZ`
 - `RestoreHow`: 0 `Replace`, 1 `Split`, 2 `Tab`
+- `Platform` (Phase 6): 0 `Linux`, 1 `Windows`, 2 `Macos`, 3 `Ios`, 4 `Android`, 5 `Other`
+- `DeviceRole` (Phase 6): 0 `ReadOnly`, 1 `ReadWrite`, 2 `Admin`
+- `ServiceKind` (Phase 6): 0 `Relay`, 1 `Sync`, 2 `Tunnel`
+- `IdentityWhich` (Phase 6): 0 `Daemon`, 1 `Device`
+- `ServiceState` (Phase 6): 0 `Unconfigured`, 1 `NoGrant`, 2 `Ready`, 3 `Renewing`, 4 `Failed`, 5 `Ending`
 - `JobStateDoc`: 0 `Running`, 1 `Stopped`, 2 `Done`
 
 **Enums with data:**
@@ -324,6 +381,16 @@ Structs list their fields in order; enums list `index: Variant(fields)`.
 - `PaneFacts`: `pane: PaneId`, `instance: Instance`, `profile: Option<String>`, `program: String`, `integrated: bool`, `exited: Option<ExitDoc>`, `command_since_ms: Option<u64>`, `program_running: Option<bool>`, `monitor_activity: bool`, `monitor_silence_s: u32`
 - `PaneMetaDoc`: `hold_text: Option<String>`, `jobs: Vec<JobDoc>`
 - `JobDoc`: `number: u16`, `state: JobStateDoc`, `command: String`
+
+**Phase 6 structs and enums with fields** (supporter-services 6.4):
+- `InviteVia`: `tls: bool`, `broker: bool`
+- `BrokerRoute`: `url: String` (≤ 2048), `routing_id: [u8; 16]`, `ticket: Vec<u8>` (106)
+- `ProofPurpose`: 0 `EnrollSsh(nonce: [u8; 32], daemon_key_id: [u8; 16])`
+- `DeviceInfo`: `key_id: [u8; 16]`, `name: String` (≤ 64), `platform: Platform`, `role: DeviceRole`, `added_by: String` (≤ 64), `added_ms: u64`, `expires_ms: Option<u64>`, `last_seen_ms: Option<u64>`, `push: bool`, `this_device: bool`
+- `DialTarget`: 0 `Tls(addr: String (≤ 255), daemon_key: Vec<u8> (65))`, 1 `Broker(url: String (≤ 2048), routing_id: [u8; 16], daemon_key: Vec<u8> (65), ticket: Vec<u8> (106))`
+- `BrokerState`: 0 `Off`, 1 `Connecting`, 2 `Registered(routing_id: [u8; 16])`, 3 `NeedsGrant`, 4 `Refused(reason: String (≤ 256), limit: Option<String> (≤ 64))`
+- `DaemonCounters`: `auth_failures: u64`, `rate_limited: u64`, `unpaired_closed: u64`
+- `SyncStatusInfo`: `enabled: bool`, `epoch: Option<u32>`, `blobs: u32`, `last_sync_ms: Option<u64>`, `conflicts: u32`, `error: Option<String>` (≤ 1024)
 
 The layout document's own caps are `LayoutDoc::validate`'s (spec 6.13).
 
@@ -495,5 +562,9 @@ rows ≤ `history_rows` (2000); over either the page is refused.
 | 7 | `TMUX_SESSIONS` |
 | 8 | `EVENTS` |
 | 9 | `RELAY_WATCH` |
+| 10 | `DEVICES` (Phase 6) |
+| 11 | `SERVICES` (Phase 6) |
+| 12 | `SYNC` (Phase 6) |
 
-This build offers all ten (`features::OFFERED`).
+`features::ALL_V1` stays bits 0 to 9. This build offers all thirteen
+(`features::OFFERED`).
