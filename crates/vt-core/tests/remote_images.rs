@@ -456,6 +456,17 @@ fn display_mode_accepts_another_revision_and_never_parses() {
     d.resize(Size::new(30, 8));
     assert_eq!(d.size(), Size::new(30, 8));
     let _ = save(&d);
+
+    // A live upgrade ends display mode (remote-sessions 4.4): the terminal
+    // then parses with this build's rules, from the restored state.
+    let mut up = Terminal::restore_state_mode(&s, config(), RestoreMode::Display).unwrap();
+    up.resume_parsing();
+    assert!(!up.is_display_only());
+    let mut exact = Terminal::restore_state(&save(&t), config()).unwrap();
+    up.advance(b"\x1b[Hafter the upgrade");
+    exact.advance(b"\x1b[Hafter the upgrade");
+    assert_eq!(up.digest(), exact.digest());
+    assert_eq!(up.stats().display_advance_refused, 0);
 }
 
 // --------------------------------------------------------- down-conversion

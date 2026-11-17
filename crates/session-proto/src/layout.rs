@@ -23,8 +23,16 @@ use crate::{Limits, ProtoError};
 /// Jobs listed per pane in a `PaneMeta` (as `core::jobs::MAX_JOBS`).
 pub const MAX_JOBS: usize = 64;
 
-/// A node of a tab's split tree (as `core::layout::Node`).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// The deepest split tree any decoder builds (spec 6.13). Deeper input is
+/// refused while decoding, before [`LayoutDoc::validate`] applies the
+/// smaller `Limits::layout_depth`, so decoding, `Clone`, `Drop`, `Hash` and
+/// `validate` (all recursive) never run deeper than this on received input.
+pub const NODE_DECODE_DEPTH: usize = 256;
+
+/// A node of a tab's split tree (as `core::layout::Node`). `Deserialize` is
+/// written by hand to refuse trees deeper than [`NODE_DECODE_DEPTH`] in any
+/// serde format; the wire bytes are those of the derived implementation.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 pub enum Node {
     /// A pane.
     Leaf(PaneId),
@@ -40,6 +48,70 @@ pub enum Node {
         /// Right or bottom.
         second: Box<Node>,
     },
+}
+
+thread_local! {
+    /// Nesting of [`Node`] decodes on this thread.
+    static NODE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Holds one level of `NODE_DEPTH`; released on every exit, unwinding too.
+struct DepthGuard;
+
+impl DepthGuard {
+    fn enter() -> Option<Self> {
+        NODE_DEPTH.with(|c| {
+            let d = c.get() + 1;
+            if d > NODE_DECODE_DEPTH {
+                return None;
+            }
+            c.set(d);
+            Some(Self)
+        })
+    }
+}
+
+impl Drop for DepthGuard {
+    fn drop(&mut self) {
+        NODE_DEPTH.with(|c| c.set(c.get().saturating_sub(1)));
+    }
+}
+
+impl<'de> Deserialize<'de> for Node {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        // Same name, variants and fields as `Node`, so every format sees
+        // the derived shape.
+        #[derive(Deserialize)]
+        #[serde(rename = "Node")]
+        enum Repr {
+            Leaf(PaneId),
+            Split {
+                axis: Axis,
+                ratio_bits: u32,
+                first: Box<Node>,
+                second: Box<Node>,
+            },
+        }
+        let Some(_guard) = DepthGuard::enter() else {
+            return Err(<D::Error as serde::de::Error>::custom(
+                "split tree too deep",
+            ));
+        };
+        Ok(match Repr::deserialize(d)? {
+            Repr::Leaf(p) => Self::Leaf(p),
+            Repr::Split {
+                axis,
+                ratio_bits,
+                first,
+                second,
+            } => Self::Split {
+                axis,
+                ratio_bits,
+                first,
+                second,
+            },
+        })
+    }
 }
 
 impl Node {
@@ -553,6 +625,94 @@ mod tests {
             f(&mut d);
             assert!(d.validate(&l).is_err(), "{what} accepted");
         }
+    }
+
+    /// Postcard bytes of `depth` nested splits whose second children are
+    /// left out (decoding stops at the first error, so a hostile prefix is
+    /// enough), then one leaf.
+    fn deep_prefix(depth: usize) -> Vec<u8> {
+        let one = postcard::to_stdvec(&split(1, 2)).unwrap();
+        let leaf = postcard::to_stdvec(&Node::Leaf(PaneId(1))).unwrap();
+        let header = &one[..one.len() - 2 * leaf.len()];
+        let mut out = Vec::with_capacity(header.len() * depth + leaf.len());
+        for _ in 0..depth {
+            out.extend_from_slice(header);
+        }
+        out.extend_from_slice(&leaf);
+        out
+    }
+
+    /// A chain of `depth` splits, built without recursion.
+    fn deep_tree(depth: usize) -> Node {
+        let mut n = Node::Leaf(PaneId(0));
+        for i in 1..=depth as u64 {
+            n = Node::Split {
+                axis: Axis::Vertical,
+                ratio_bits: 0.5f32.to_bits(),
+                first: Box::new(n),
+                second: Box::new(Node::Leaf(PaneId(i))),
+            };
+        }
+        n
+    }
+
+    #[test]
+    fn hostile_deep_trees_are_refused_while_decoding() {
+        // 150 000 levels overflowed the stack in the derived decoder (I1
+        // B1). A small stack proves the bound.
+        std::thread::Builder::new()
+            .stack_size(512 << 10)
+            .spawn(|| {
+                assert!(postcard::from_bytes::<Node>(&deep_prefix(150_000)).is_err());
+                NODE_DEPTH.with(|c| assert_eq!(c.get(), 0));
+                // Inside a whole document.
+                let mut d = sample();
+                d.tabs[1].root = Node::Leaf(PaneId(0x55));
+                d.tabs[1].focused = PaneId(0x55);
+                let enc = postcard::to_stdvec(&d).unwrap();
+                let leaf = postcard::to_stdvec(&Node::Leaf(PaneId(0x55))).unwrap();
+                let at = enc
+                    .windows(leaf.len())
+                    .position(|w| w == leaf.as_slice())
+                    .unwrap();
+                // The splice point is the root: one level there decodes.
+                // (`Split` header, the leaf twice, the rest of the document).
+                let one = deep_prefix(1);
+                let mut shallow = enc[..at].to_vec();
+                shallow.extend_from_slice(&one);
+                shallow.extend_from_slice(&enc[at..]);
+                let got = postcard::from_bytes::<LayoutDoc>(&shallow).unwrap();
+                assert!(matches!(got.tabs[1].root, Node::Split { .. }));
+                let mut hostile = enc[..at].to_vec();
+                hostile.extend_from_slice(&deep_prefix(150_000));
+                assert!(postcard::from_bytes::<LayoutDoc>(&hostile).is_err());
+                NODE_DEPTH.with(|c| assert_eq!(c.get(), 0));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn trees_up_to_the_decode_depth_decode_clone_and_drop() {
+        std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(|| {
+                let t = deep_tree(NODE_DECODE_DEPTH - 1);
+                let b = postcard::to_stdvec(&t).unwrap();
+                let back = postcard::from_bytes::<Node>(&b).unwrap();
+                let copy = back.clone();
+                assert_eq!(copy, t);
+                assert_eq!(copy.panes().len(), NODE_DECODE_DEPTH);
+                drop((back, copy, t));
+                // One level more is refused.
+                let b = postcard::to_stdvec(&deep_tree(NODE_DECODE_DEPTH)).unwrap();
+                assert!(postcard::from_bytes::<Node>(&b).is_err());
+                NODE_DEPTH.with(|c| assert_eq!(c.get(), 0));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

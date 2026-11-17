@@ -8,6 +8,7 @@ mod support;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use hermitty_tui::PaneId;
 use hermitty_tui::caps::{ColorDepth, OuterCaps};
 use hermitty_tui::fuzz::check_output;
 use hermitty_tui::image::visible_part;
@@ -86,6 +87,7 @@ fn scene(t: &Terminal, placeholders: bool, scroll: usize) -> TuiScene<'_> {
         size: (22, 9),
         session_area: rect(1, 1, 20, 8),
         panes: vec![PaneView {
+            pane: PaneId(1),
             rect: rect(1, 1, 20, 8),
             terminal: t,
             scroll,
@@ -223,6 +225,7 @@ fn upload_cap_defers_images() {
     let t0 = Instant::now();
     let mut comp = Compositor::default();
     let mk = |x: u16| PaneView {
+        pane: PaneId(u64::from(x / 7) + 1),
         rect: rect(x, 0, 6, 8),
         terminal: [&a, &b, &c][usize::from(x / 7)],
         scroll: 0,

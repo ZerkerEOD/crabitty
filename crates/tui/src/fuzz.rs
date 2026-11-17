@@ -13,7 +13,9 @@ use hermitty_vt_core::{Config, Size, Terminal};
 
 use crate::caps::{ColorDepth, OuterCaps};
 use crate::input::{MAX_PASTE_EVENT_BYTES, OuterInput, PrefixMachine, PrefixOutcome};
-use crate::{CellRect, Compositor, CursorSpot, PaneView, StatusLine, StatusSegment, TuiScene};
+use crate::{
+    CellRect, Compositor, CursorSpot, PaneId, PaneView, StatusLine, StatusSegment, TuiScene,
+};
 
 /// Outer-terminal input: keys, mouse, paste, focus, probe replies.
 pub fn outer_input(data: &[u8]) {
@@ -120,6 +122,7 @@ fn scene_for<'a>(
         },
         panes: vec![
             PaneView {
+                pane: PaneId(1),
                 rect: CellRect {
                     x: 0,
                     y: 0,
@@ -133,6 +136,7 @@ fn scene_for<'a>(
                 placeholders: sel & 128 != 0,
             },
             PaneView {
+                pane: PaneId(2),
                 rect: CellRect {
                     x: 31,
                     y: 0,

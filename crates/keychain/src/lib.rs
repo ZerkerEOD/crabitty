@@ -65,6 +65,10 @@ pub enum KeychainError {
     Unavailable(String),
     /// The user dismissed the keychain's unlock prompt.
     Cancelled,
+    /// The keychain is there but locked (reported by the `secret` helper,
+    /// `tool_wire` status 4). The headless chain does not move on to a
+    /// weaker backend for it (remote-sessions spec 18.3).
+    Locked(String),
     /// The service or name is malformed.
     Invalid(String),
     /// Anything else (the keychain's message).
@@ -76,6 +80,7 @@ impl std::fmt::Display for KeychainError {
         match self {
             Self::Unavailable(m) => write!(f, "no keychain is available: {m}"),
             Self::Cancelled => f.write_str("the keychain stayed locked (the prompt was dismissed)"),
+            Self::Locked(m) => write!(f, "the keychain is locked: {m}"),
             Self::Invalid(m) => write!(f, "invalid keychain entry: {m}"),
             Self::Failed(m) => write!(f, "the keychain failed: {m}"),
         }

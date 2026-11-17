@@ -18,7 +18,7 @@ cp "$root/sdk/rust/conformance/target/wasm32-wasip2/release/conformance_plugin.w
 # relative WIT path against the working directory, so the world is named
 # explicitly here (a plugin in its own module needs no flags).
 (cd "$root/sdk/go/examples/conformance" && \
-    componentize-go --ignore-toml-files -d ../../wit -w plugin build -o "$here/conformance-go.wasm")
+    componentize-go --ignore-toml-files -d ../../wit -w plugin-ext build -o "$here/conformance-go.wasm")
 for f in notes conformance-rust conformance-go; do
     wasm-tools validate "$here/$f.wasm"
 done

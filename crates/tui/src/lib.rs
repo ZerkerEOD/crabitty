@@ -27,6 +27,7 @@ pub mod probe;
 
 pub use caps::OuterCaps;
 pub use compose::Compositor;
+pub use hermitty_core::layout::PaneId;
 pub use hermitty_core::session_layout::CellRect;
 pub use input::{InputDecoder, OuterInput};
 pub use probe::{Probe, ProbeState};
@@ -35,6 +36,9 @@ use hermitty_vt_core::Terminal;
 
 /// One pane as the compositor draws it.
 pub struct PaneView<'a> {
+    /// The pane (keys its image placement ids on the outer terminal, so
+    /// they stay stable while its mirror is rebuilt or moved).
+    pub pane: PaneId,
     /// Where, in outer-screen cells (already offset by the viewport).
     pub rect: CellRect,
     /// The mirror's engine (locked by the caller for the frame).

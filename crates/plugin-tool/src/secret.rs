@@ -10,12 +10,14 @@
 //!
 //! - `get`: status 0 with the value, 1 when absent; `set` and `delete`:
 //!   status 0 (`delete` of an absent entry is not an error, as in the
-//!   keychain); `probe`: status 0 when the service answers and its default
+//!   keychain); `purge`: status 0 with the number removed in decimal;
+//!   `probe`: status 0 when the service answers and its default
 //!   collection is not locked.
 //! - Status 2 (unavailable): no session bus, no Secret Service, no default
-//!   collection, the collection is locked, or its unlock prompt was
-//!   dismissed. Status 3 (failed): anything else, including a request that
-//!   does not decode, is over its caps, or names a malformed entry.
+//!   collection. Status 4 (locked): the default collection is locked
+//!   (`probe`), or an unlock prompt was dismissed. Status 3 (failed):
+//!   anything else, including a request that does not decode, is over its
+//!   caps, or names a malformed entry.
 //! - A locked item is unlocked through the keyring's own prompt, as for
 //!   the GUI (the keychain crate waits for the user up to its limit).
 //! - Nothing is logged: neither the value nor the entry's name reach
@@ -66,8 +68,9 @@ fn reply(status: SecretStatus, message: impl Into<String>) -> SecretResponse {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))] // the Secret Service is Linux-only
 fn from_error(e: &KeychainError) -> SecretResponse {
     match e {
-        KeychainError::Unavailable(_) | KeychainError::Cancelled => {
-            reply(SecretStatus::Unavailable, e.to_string())
+        KeychainError::Unavailable(_) => reply(SecretStatus::Unavailable, e.to_string()),
+        KeychainError::Cancelled | KeychainError::Locked(_) => {
+            reply(SecretStatus::Locked, e.to_string())
         }
         KeychainError::Invalid(_) | KeychainError::Failed(_) => {
             reply(SecretStatus::Failed, e.to_string())
@@ -110,6 +113,9 @@ pub(crate) fn serve(
             .and_then(|()| kc.delete(service, name))
             .map(|()| reply(SecretStatus::Ok, "")),
         SecretRequest::Probe => probe().map(|()| reply(SecretStatus::Ok, "")),
+        SecretRequest::Purge { service } => hermitty_keychain::check(service, None)
+            .and_then(|()| kc.purge(service))
+            .map(|n| reply(SecretStatus::Ok, n.to_string())),
     };
     result.unwrap_or_else(|e| from_error(&e))
 }
@@ -232,7 +238,9 @@ mod platform {
         .and_then(|v| v.get::<bool>());
         let _ = bus.close_sync(None::<&gio::Cancellable>);
         if locked == Some(true) {
-            return Err(unavailable("the default collection is locked"));
+            return Err(KeychainError::Locked(
+                "the default collection is locked".into(),
+            ));
         }
         Ok(())
     }
@@ -311,8 +319,30 @@ mod tests {
         let big = get(&kc, "svc", "big");
         assert_eq!(big.status, SecretStatus::Failed);
         assert!(!big.value_or_message.contains("xxx"));
+        // A locked keyring and a dismissed prompt are `locked`, never
+        // `unavailable` (the chain must not move on, spec 18.3).
         let locked = serve(&kc, || Err(KeychainError::Cancelled), &SecretRequest::Probe);
-        assert_eq!(locked.status, SecretStatus::Unavailable);
+        assert_eq!(locked.status, SecretStatus::Locked);
+        let locked = serve(
+            &kc,
+            || Err(KeychainError::Locked("x".into())),
+            &SecretRequest::Probe,
+        );
+        assert_eq!(locked.status, SecretStatus::Locked);
+        let gone = serve(
+            &kc,
+            || Err(KeychainError::Unavailable("x".into())),
+            &SecretRequest::Probe,
+        );
+        assert_eq!(gone.status, SecretStatus::Unavailable);
+        // Purge answers the count.
+        let purge = |s: &str| serve(&kc, || Ok(()), &SecretRequest::Purge { service: s.into() });
+        let r = purge("svc");
+        assert_eq!(
+            (r.status, r.value_or_message.as_str()),
+            (SecretStatus::Ok, "0")
+        );
+        assert_eq!(purge("a/b").status, SecretStatus::Failed);
     }
 
     #[test]

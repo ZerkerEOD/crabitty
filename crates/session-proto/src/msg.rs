@@ -1148,11 +1148,15 @@ impl Message {
     }
 
     /// The reassembled-size cap of this message under `l` (spec 6.13):
-    /// 1 MiB for the large control kinds, 64 KiB for other control kinds,
-    /// and the lane's own caps for the rest.
+    /// `hello_bytes` (4 KiB) for the two hellos, 1 MiB for the large
+    /// control kinds, 64 KiB for other control kinds, and the lane's own
+    /// caps for the rest (the decoder applies the same caps).
     #[must_use]
     pub fn size_cap(&self, l: &crate::Limits) -> usize {
         match self {
+            Self::Control(ControlMsg::ClientHello { .. } | ControlMsg::ServerHello { .. }) => {
+                l.hello_bytes
+            }
             Self::Control(c) => {
                 if c.is_large() {
                     l.large_control_bytes
@@ -1342,6 +1346,22 @@ mod tests {
         assert_eq!(m.required_feature(), 0);
         let m = Message::Control(ControlMsg::Ping { nonce: 1 });
         assert_eq!(m.size_cap(&l), 64 << 10);
+        // The hellos: 4 KiB, as the decoder (spec 6.13).
+        let m = Message::Control(ControlMsg::ServerHello {
+            version: 1,
+            app_version: String::new(),
+            daemon_epoch: 1,
+            host_label: String::new(),
+            daemon_key_id: None,
+            conformance_rev: 9,
+            saved_state_version: 6,
+            features: 0,
+            max_frame: 1 << 16,
+            admin: true,
+            role_ceiling: Role::ReadWrite,
+            limits: LimitSummary::default(),
+        });
+        assert_eq!(m.size_cap(&l), 4 << 10);
         let m = Message::Plugin(PluginMsg::ChannelOpened { chan: 1 });
         assert_eq!(m.required_feature(), features::PLUGIN_CHANNELS);
         assert_eq!(m.lane(), Lane::Plugin);

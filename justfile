@@ -12,6 +12,8 @@ lint:
 test:
     cargo build --workspace --all-features --bins
     cargo test --workspace --all-features
+    # The launcher links session-proto without `codec` (remote-sessions 3.1).
+    cargo test -p hermitty-session-proto --no-default-features
 
 deny:
     cargo deny check

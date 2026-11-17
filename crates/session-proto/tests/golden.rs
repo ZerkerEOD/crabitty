@@ -3,8 +3,9 @@
 //! `tests/fixtures/messages/<lane>-<kind>-<name>.bin`; each fixture decodes
 //! back to its sample. Changing a fixture changes the protocol.
 //!
-//! `SESSION_PROTO_BLESS=1 cargo test -p hermitty-session-proto --test
-//! golden` rewrites the fixtures and the fuzz seeds derived from them.
+//! Running this test with `SESSION_PROTO_BLESS=1` set (`cargo test -p
+//! <this crate> --test golden`) rewrites the fixtures and the fuzz seeds
+//! derived from them.
 #![cfg(feature = "codec")]
 
 mod support;

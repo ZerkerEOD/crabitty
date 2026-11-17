@@ -36,7 +36,9 @@ hermitty-config = { version = "0.0.0", path = "../config" }
 hermitty-plugin-registry = { version = "0.0.0", path = "../plugin-registry" }
 semver = "1.0.28"
 # `remove --purge` deletes the plugin's keychain entries (spec 6.8).
-hermitty-keychain = { version = "0.0.0", path = "../keychain" }
+# The `secret` helper needs the GIO Secret Service client: `gio` is stated
+# explicitly, not relied on as a default feature.
+hermitty-keychain = { version = "0.0.0", path = "../keychain", features = ["gio"] }
 # The session daemon's helpers (remote sessions 14.4, 18.3): `secret`
 # serves the keychain's `tool_wire` with the keychain's Secret Service
 # client; `notify-desktop` serves `desktop_helper` (hermitty-notify, whose

@@ -14,9 +14,8 @@ hermitty-brand = { version = "0.0.0", path = "../brand" }
 hermitty-core = { version = "0.0.0", path = "../core" }
 # The mirrors' engines the compositor reads; the outer engine of tests.
 hermitty-vt-core = { version = "0.0.0", path = "../vt-core" }
-
-[dev-dependencies]
-# `ActionRef` checks of the default prefix bindings (spec 9.4).
+# The one list of client action ids and default prefix keys (spec 9.4);
+# already in the graph through the core.
 hermitty-config = { version = "0.0.0", path = "../config" }
 
 [lints]
