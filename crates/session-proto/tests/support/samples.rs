@@ -459,6 +459,11 @@ pub fn all() -> Vec<Message> {
             target: SessionTarget::Name("work".into()),
             policy: SizePolicy::Smallest,
         }),
+        c(C::TmuxPane { pane: 17 }),
+        c(C::TmuxPaneIs {
+            session: Some(SessionId(4)),
+            pane: Some(PaneId(9)),
+        }),
         Message::Input(InputMsg::Input {
             pane: PaneId(1),
             input_seq: 42,

@@ -35,6 +35,11 @@ pub(crate) trait Port {
     /// The next `EventNotice`'s JSON after an `EventsSubscribe`; `None`
     /// when the daemon closed the connection.
     fn next_event(&mut self) -> Result<Option<String>, ClientError>;
+    /// The daemon's epoch from its hello (spec 3.4; `<P>_SESSION`, for
+    /// `hook-env`). The default 0 is for ports `hook-env` never uses.
+    fn daemon_epoch(&self) -> u64 {
+        0
+    }
 }
 
 /// Opens connections.
@@ -242,6 +247,10 @@ impl Port for LivePort {
 
     fn subscribe_events(&mut self, filter: Vec<String>) -> Result<(), ClientError> {
         self.0.subscribe_events(filter)
+    }
+
+    fn daemon_epoch(&self) -> u64 {
+        self.0.server().daemon_epoch
     }
 
     fn next_event(&mut self) -> Result<Option<String>, ClientError> {

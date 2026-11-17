@@ -189,3 +189,50 @@ fn configured_sessions_are_adopted_at_start() {
     }
     assert!(tmux.with(|t| !t.received.is_empty()));
 }
+
+fn no_pane(m: &ControlMsg) -> bool {
+    matches!(
+        m,
+        ControlMsg::TmuxPaneIs {
+            session: None,
+            pane: None
+        }
+    )
+}
+
+#[test]
+fn hook_env_maps_a_tmux_pane_to_its_daemon_pane() {
+    let (d, tmux) = daemon();
+    let c = d.connect();
+    // Before any adoption: no answer names a pane.
+    c.send(ControlMsg::TmuxPane { pane: 0 });
+    c.expect("no pane", no_pane);
+    c.send(ControlMsg::TmuxAdopt {
+        target: Some("work".into()),
+    });
+    c.expect("done", |m| matches!(m, ControlMsg::Done));
+    c.send(ControlMsg::Attach {
+        target: SessionTarget::Name("tmux:work".into()),
+        params: attach_params(80, 24),
+    });
+    let ControlMsg::Attached { layout, .. } =
+        c.expect("attached", |m| matches!(m, ControlMsg::Attached { .. }))
+    else {
+        unreachable!()
+    };
+    let ours = layout.tabs[0].focused;
+    let theirs = tmux.with(|t| *t.panes.keys().next().unwrap());
+    c.send(ControlMsg::TmuxPane { pane: theirs });
+    let ControlMsg::TmuxPaneIs { session, pane } =
+        c.expect("the pane", |m| matches!(m, ControlMsg::TmuxPaneIs { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(pane, Some(ours));
+    assert_eq!(session, Some(layout.session));
+    // A tmux pane number no adopted session shows.
+    c.send(ControlMsg::TmuxPane {
+        pane: theirs + 1000,
+    });
+    c.expect("no pane", no_pane);
+}

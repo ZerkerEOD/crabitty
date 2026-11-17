@@ -479,6 +479,7 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::SecretSet { .. }
             | ControlMsg::SecretDelete { .. }
             | ControlMsg::TmuxAdopt { .. }
+            | ControlMsg::TmuxPane { .. }
             | ControlMsg::VerifyLog
             | ControlMsg::SetSizePolicy { .. } => true,
             ControlMsg::ClientHello { .. }
@@ -503,6 +504,7 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::HookReply { .. }
             | ControlMsg::IdentityKey { .. }
             | ControlMsg::RelayStatusReply(_)
+            | ControlMsg::TmuxPaneIs { .. }
             | ControlMsg::LogVerdict(_) => false,
         },
         Message::Input(_) => true,

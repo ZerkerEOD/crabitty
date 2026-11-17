@@ -345,6 +345,13 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
         C::SecretDelete { name } => s("secret name", name, NAME_MAX),
         C::TmuxAdopt { target: t } => opt("tmux session name", t.as_ref(), NAME_MAX),
         C::LogVerdict(v) => s("message", &v.message, MESSAGE_MAX),
+        C::TmuxPaneIs { session, pane } => {
+            if session.is_some() == pane.is_some() {
+                Ok(())
+            } else {
+                Err(ProtoError::Malformed("tmux pane answer"))
+            }
+        }
         C::Ping { .. }
         | C::Pong { .. }
         | C::Bye { .. }
@@ -367,6 +374,7 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
         | C::IdentityRequest
         | C::Unwatch { .. }
         | C::RelayStatus
+        | C::TmuxPane { .. }
         | C::VerifyLog => Ok(()),
     }
 }

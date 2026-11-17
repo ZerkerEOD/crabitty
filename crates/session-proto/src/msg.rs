@@ -945,6 +945,20 @@ pub enum ControlMsg {
         /// Policy.
         policy: SizePolicy,
     },
+    /// `hook-env` (spec 17.6): which daemon pane shows tmux pane `%pane`
+    /// of an adopted tmux session.
+    TmuxPane {
+        /// The tmux pane number (`TMUX_PANE` without its `%`).
+        pane: u32,
+    },
+    /// The answer to `TmuxPane`: both `None` when no adopted session shows
+    /// that tmux pane, else both set.
+    TmuxPaneIs {
+        /// The adopted session.
+        session: Option<SessionId>,
+        /// The daemon pane.
+        pane: Option<PaneId>,
+    },
 }
 
 /// A pane's instance and grid size in `Attached`.

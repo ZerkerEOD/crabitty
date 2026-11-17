@@ -995,6 +995,7 @@ impl Actor {
             | ControlMsg::RelayStatus) => self.relay_request(conn, m),
             // tmux adoption (spec 11.1).
             ControlMsg::TmuxAdopt { target } => self.tmux_adopt(Some(conn), target),
+            ControlMsg::TmuxPane { pane } => self.tmux_pane(conn, pane),
             // Stream-lane requests are WP-STREAM's; they never need the
             // actor.
             ControlMsg::Ack { .. }
@@ -1360,6 +1361,25 @@ impl Actor {
         self.tmux_intents.insert(n, (conn, id));
         a.intent(n, intent.clone());
         true
+    }
+
+    /// `TmuxPane` (`hook-env`, spec 17.6): the daemon pane that shows tmux
+    /// pane `%pane`. Answered for any authenticated peer, read-only ones
+    /// included: it only maps a tmux pane number to ids every client
+    /// already sees in `ListSessions` and `Attached`, and changes nothing.
+    fn tmux_pane(&self, conn: ConnId, pane: u32) {
+        let found = self.tmux.iter().find_map(|(sid, (a, _))| {
+            let p = a.pane_of_tmux(pane)?;
+            // Only a pane the actor has taken in (its `PaneAdded` applied).
+            self.panes.contains_key(&p).then_some((*sid, p))
+        });
+        self.send(
+            conn,
+            ControlMsg::TmuxPaneIs {
+                session: found.map(|f| f.0),
+                pane: found.map(|f| f.1),
+            },
+        );
     }
 
     fn tmux_event(&mut self, sid: SessionId, e: crate::tmux::adopt::AdoptEvent) {
