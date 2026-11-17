@@ -182,6 +182,10 @@ impl TerminalWindow {
             if p.previewing && !keep_preview {
                 self.restore_colors();
             }
+            // An SSH prompt closed without an answer: cancelled.
+            if let Some(id) = p.palette.askpass_id() {
+                crate::instance::askpass_answer(id, None);
+            }
             // A plugin prompt closed without an answer.
             if let Some((plugin, prompt)) = p.palette.plugin_prompt_id() {
                 let plugin = plugin.to_owned();
@@ -240,6 +244,12 @@ impl TerminalWindow {
                 self.palette = None;
                 host.request_redraw();
                 self.session_picked(host, prompt, &id);
+            }
+            PaletteOutcome::Text(TextPrompt::Askpass { id, .. }, text) => {
+                // Answered: never logged or kept (remote-sessions 7.2).
+                self.palette = None;
+                host.request_redraw();
+                crate::instance::askpass_answer(id, Some(text));
             }
             PaletteOutcome::Text(
                 p @ (TextPrompt::SessionHost | TextPrompt::SessionName { .. }),

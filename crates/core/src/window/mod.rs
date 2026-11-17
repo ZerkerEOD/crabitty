@@ -359,6 +359,8 @@ enum Pending {
     },
     /// Kill the session (spec 10.1).
     KillSession,
+    /// An SSH yes/no prompt (spec 7.2).
+    Askpass(u64),
 }
 
 /// The palette while it is open.

@@ -1616,3 +1616,90 @@ pub fn persistent_session(
         ..crate::launch::SessionWindow::default()
     })
 }
+
+// ------------------------------------------------------------- askpass
+
+/// What an SSH prompt asks (`session_transport::askpass::AskKind`, spec
+/// 7.2), as the window shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AskpassKind {
+    /// A passphrase, password or PIN (`secret`), or a host-key question
+    /// (`secret == false`: the answer is shown while typed).
+    Text {
+        /// Hide what is typed.
+        secret: bool,
+    },
+    /// A yes/no question.
+    Confirm,
+    /// A notice (touch your security key).
+    Notice,
+}
+
+/// One SSH prompt waiting for the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskpassPrompt {
+    /// Prompt id.
+    pub id: u64,
+    /// What `ssh` asks (untrusted; control characters removed).
+    pub text: String,
+    /// Kind.
+    pub kind: AskpassKind,
+}
+
+#[derive(Default)]
+struct AskpassQueue {
+    next: u64,
+    waiting: VecDeque<AskpassPrompt>,
+    answers: std::collections::HashMap<u64, Sender<Option<String>>>,
+    waker: Option<Arc<dyn Waker>>,
+}
+
+static ASKPASS: Mutex<Option<AskpassQueue>> = Mutex::new(None);
+
+/// How long a prompt waits for the user before it counts as cancelled.
+pub const ASKPASS_TIMEOUT: Duration = Duration::from_secs(300);
+
+fn askpass_with<R>(f: impl FnOnce(&mut AskpassQueue) -> R) -> R {
+    f(lock(&ASKPASS).get_or_insert_with(AskpassQueue::default))
+}
+
+/// The waker that tells the windows a prompt waits (the GUI executable's
+/// connector sets it with each attachment).
+pub fn set_askpass_waker(w: Arc<dyn Waker>) {
+    askpass_with(|q| q.waker = Some(w));
+}
+
+/// Asks the user through the next window that wakes (spec 7.2: the GUI's
+/// SSH prompts); blocks the caller (the askpass endpoint's thread) until
+/// the user answers, cancels, or [`ASKPASS_TIMEOUT`] passes (`None`).
+/// The answer goes back to `ssh` only; nothing here logs it.
+pub fn askpass_ask(text: &str, kind: AskpassKind) -> Option<String> {
+    let (tx, rx) = mpsc::channel();
+    let waker = askpass_with(|q| {
+        q.next += 1;
+        let id = q.next;
+        q.waiting.push_back(AskpassPrompt {
+            id,
+            text: crate::notify::sanitize(text, 1024),
+            kind,
+        });
+        q.answers.insert(id, tx);
+        q.waker.clone()
+    });
+    if let Some(w) = waker {
+        w.wake();
+    }
+    rx.recv_timeout(ASKPASS_TIMEOUT).ok().flatten()
+}
+
+/// The next prompt a window should show.
+pub(crate) fn askpass_next() -> Option<AskpassPrompt> {
+    askpass_with(|q| q.waiting.pop_front())
+}
+
+/// Answers prompt `id` (`None`: cancelled).
+pub(crate) fn askpass_answer(id: u64, answer: Option<String>) {
+    if let Some(tx) = askpass_with(|q| q.answers.remove(&id)) {
+        let _ = tx.send(answer);
+    }
+}

@@ -102,6 +102,16 @@ pub enum TextPrompt {
         /// SSH alias.
         host: Option<String>,
     },
+    /// An SSH prompt (remote-sessions spec 7.2): `label` is what `ssh`
+    /// asks (untrusted, sanitised); a secret is not echoed.
+    Askpass {
+        /// Prompt id ([`crate::instance::AskpassPrompt::id`]).
+        id: u64,
+        /// What `ssh` asks.
+        label: String,
+        /// Not echoed.
+        secret: bool,
+    },
     /// A plugin's text prompt (`docs/specs/plugins.md` 6.6); the palette
     /// draws [`Palette::header`] (who asks) above it.
     Plugin {
@@ -123,6 +133,7 @@ impl TextPrompt {
             Self::RenameTab => "Rename tab:",
             Self::SessionHost => "Sessions on host (SSH alias):",
             Self::SessionName { .. } => "New session name (empty: automatic):",
+            Self::Askpass { label, .. } => label,
             Self::Plugin { label, .. } => label,
         }
     }
@@ -425,6 +436,29 @@ impl Palette {
             .map(|p| (p.plugin.as_str(), p.prompt))
     }
 
+    /// The SSH prompt this palette answers, if it is one.
+    pub fn askpass_id(&self) -> Option<u64> {
+        match &self.prompt {
+            Some(TextPrompt::Askpass { id, .. }) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// An SSH prompt (remote-sessions spec 7.2): what `ssh` asks as the
+    /// header line (untrusted, sanitised), the answer in the field.
+    pub fn askpass_prompt(id: u64, question: &str, secret: bool) -> Self {
+        let mut out = Self::text_prompt(
+            TextPrompt::Askpass {
+                id,
+                label: if secret { "SSH (hidden):" } else { "SSH:" }.into(),
+                secret,
+            },
+            "",
+        );
+        out.header = Some(crate::notify::sanitize(question, 512));
+        out
+    }
+
     /// A pick list of the core's own (the session picker,
     /// remote-sessions spec 10.1): `header` above, one row per title;
     /// Enter answers [`PaletteOutcome::Picked`] with [`CORE_PICK`] as the
@@ -668,7 +702,9 @@ impl Palette {
         }
         let masked;
         let (value, preedit) = match &self.prompt {
-            Some(TextPrompt::Plugin { secret: true, .. }) => {
+            Some(
+                TextPrompt::Plugin { secret: true, .. } | TextPrompt::Askpass { secret: true, .. },
+            ) => {
                 masked = "\u{2022}".repeat(self.query.chars().count());
                 (masked.as_str(), None)
             }

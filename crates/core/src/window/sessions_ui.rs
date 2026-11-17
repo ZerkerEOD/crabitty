@@ -411,6 +411,58 @@ impl TerminalWindow {
         true
     }
 
+    // ------------------------------------------------------------- askpass
+
+    /// Shows a waiting SSH prompt (spec 7.2): in the focused window, or in
+    /// a session window that is connecting, and only while no palette is
+    /// open. Returns whether to redraw.
+    pub(super) fn askpass_wake(&mut self, host: &mut dyn Host) -> bool {
+        let connecting = self.session.as_ref().is_some_and(|s| {
+            matches!(
+                s.info.state,
+                crate::session::ConnectionState::Connecting
+                    | crate::session::ConnectionState::Prompting
+            )
+        });
+        if self.palette.is_some() || !(self.focused || connecting) {
+            return false;
+        }
+        let Some(p) = crate::instance::askpass_next() else {
+            return false;
+        };
+        use crate::instance::AskpassKind;
+        match p.kind {
+            AskpassKind::Text { secret } => {
+                self.palette = Some(super::PaletteState {
+                    palette: Palette::askpass_prompt(p.id, &p.text, secret),
+                    previewing: false,
+                });
+                self.preedit = None;
+            }
+            AskpassKind::Confirm => {
+                let pid = crate::PromptId(self.next_token);
+                self.next_token += 1;
+                let request = crate::ConfirmRequest {
+                    title: "SSH asks".into(),
+                    detail: p.text,
+                    accept: "Yes".into(),
+                    destructive: false,
+                };
+                if host.confirm(pid, &request) {
+                    self.closes.insert(pid, Pending::Askpass(p.id));
+                } else {
+                    crate::instance::askpass_answer(p.id, None);
+                }
+            }
+            AskpassKind::Notice => {
+                self.show_banner(format!("SSH: {}", p.text), BannerKind::Warning);
+                crate::instance::askpass_answer(p.id, Some(String::new()));
+            }
+        }
+        host.request_redraw();
+        true
+    }
+
     // ------------------------------------------------------------ reattach
 
     /// After the first frame of the process's first local window: when the

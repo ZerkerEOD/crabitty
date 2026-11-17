@@ -427,6 +427,9 @@ impl TerminalWindow {
                 self.plugin_write(host, pane, &text, true);
             }
             Some(Pending::KillSession) if yes => self.kill_session(),
+            Some(Pending::Askpass(id)) => {
+                crate::instance::askpass_answer(id, yes.then(String::new));
+            }
             Some(
                 p @ (Pending::SessionIntent(_)
                 | Pending::SessionConfirm(_)

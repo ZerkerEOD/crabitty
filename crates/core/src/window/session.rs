@@ -578,23 +578,27 @@ impl TerminalWindow {
         for u in updates {
             redraw |= self.session_update(host, u, now);
         }
-        // The state banner stays while nothing else is shown.
-        if self.banner.is_none()
-            && let Some(text) = self.session_banner()
-        {
-            self.banner = Some(super::Banner {
-                text: super::strip_controls(&text),
-                until: None,
-            });
-            redraw = true;
-        } else if self.session_banner().is_none()
-            && self.banner.as_ref().is_some_and(|b| b.until.is_none())
-            && self.session_state_banner_shown
-        {
-            self.banner = None;
-            redraw = true;
+        // The state banner shows while no other banner does, and follows
+        // the state; another banner (a refused action) takes precedence
+        // until it expires.
+        let want = self.session_banner().map(|t| super::strip_controls(&t));
+        let showing_state = self.session_state_banner_shown
+            && self.banner.as_ref().is_some_and(|b| b.until.is_none());
+        match want {
+            Some(text) if self.banner.is_none() || showing_state => {
+                if self.banner.as_ref().is_none_or(|b| b.text != text) {
+                    self.banner = Some(super::Banner { text, until: None });
+                    redraw = true;
+                }
+                self.session_state_banner_shown = true;
+            }
+            None if showing_state => {
+                self.banner = None;
+                self.session_state_banner_shown = false;
+                redraw = true;
+            }
+            _ => {}
         }
-        self.session_state_banner_shown = self.session_banner().is_some();
         if redraw {
             self.chrome_update(host);
         }
