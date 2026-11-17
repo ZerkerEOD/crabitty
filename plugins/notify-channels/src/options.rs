@@ -69,7 +69,9 @@ impl Options {
         };
         match v {
             Some(v) if (min..=max).contains(&v) => Ok(Some(v)),
-            _ => Err(format!("option {key:?} must be an integer from {min} to {max}")),
+            _ => Err(format!(
+                "option {key:?} must be an integer from {min} to {max}"
+            )),
         }
     }
 

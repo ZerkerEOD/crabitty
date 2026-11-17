@@ -84,7 +84,9 @@ pub fn bot_token(secret: &Secret) -> Result<&str, Failure> {
     if ok {
         Ok(t)
     } else {
-        Err(Failure::fatal("the channel's secret is not a Telegram bot token"))
+        Err(Failure::fatal(
+            "the channel's secret is not a Telegram bot token",
+        ))
     }
 }
 

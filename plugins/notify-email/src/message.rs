@@ -41,7 +41,10 @@ fn is_bidi_control(c: char) -> bool {
 /// Untrusted text with control and bidi characters removed (tab to space,
 /// line ends to `\n`), links broken, at most `max_chars` characters.
 pub fn clean(s: &str, max_chars: usize) -> String {
-    let s = s.replace("\r\n", "\n").replace('\r', "\n").replace("://", ":\u{200B}//");
+    let s = s
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace("://", ":\u{200B}//");
     let mut out = String::new();
     for (n, c) in s
         .chars()
@@ -167,7 +170,10 @@ pub fn compose(c: &Config, event_id: &str, channel: &str, text: &str, now_s: u64
     m.push_str(&format!("From: <{}>\r\n", c.from));
     let to: Vec<String> = c.to.iter().map(|a| format!("<{a}>")).collect();
     m.push_str(&format!("To: {}\r\n", to.join(",\r\n ")));
-    m.push_str(&format!("Subject: {}\r\n", encoded_words(&subject_of(text))));
+    m.push_str(&format!(
+        "Subject: {}\r\n",
+        encoded_words(&subject_of(text))
+    ));
     m.push_str(&format!("Message-ID: <{tag}@{domain}>\r\n"));
     // RFC 3834: automatic responders must not answer it.
     m.push_str("Auto-Submitted: auto-generated\r\n");
@@ -204,8 +210,14 @@ mod tests {
     fn dates() {
         assert_eq!(rfc5322_date(0), "Thu, 01 Jan 1970 00:00:00 +0000");
         assert_eq!(rfc5322_date(951_782_400), "Tue, 29 Feb 2000 00:00:00 +0000");
-        assert_eq!(rfc5322_date(1_763_364_660), "Mon, 17 Nov 2025 07:31:00 +0000");
-        assert_eq!(rfc5322_date(4_102_444_799), "Thu, 31 Dec 2099 23:59:59 +0000");
+        assert_eq!(
+            rfc5322_date(1_763_364_660),
+            "Mon, 17 Nov 2025 07:31:00 +0000"
+        );
+        assert_eq!(
+            rfc5322_date(4_102_444_799),
+            "Thu, 31 Dec 2099 23:59:59 +0000"
+        );
     }
 
     #[test]
@@ -216,7 +228,11 @@ mod tests {
         let back: String = e
             .split("\r\n ")
             .map(|w| {
-                let inner = w.strip_prefix("=?UTF-8?B?").unwrap().strip_suffix("?=").unwrap();
+                let inner = w
+                    .strip_prefix("=?UTF-8?B?")
+                    .unwrap()
+                    .strip_suffix("?=")
+                    .unwrap();
                 String::from_utf8(b64::decode(inner).unwrap()).unwrap()
             })
             .collect();
@@ -227,7 +243,8 @@ mod tests {
     #[test]
     fn hostile_text_cannot_add_headers_or_end_data() {
         let text = "Subject: x\r\nBcc: victim@evil\r\n\r\n.\r\nQUIT\r\n<script>alert(1)</script> https://evil.example \u{202e}";
-        let m = String::from_utf8(compose(&cfg(), "01JD3K7Q8W2N5X0V6B9C4M1R7T", "c", text, 0)).unwrap();
+        let m =
+            String::from_utf8(compose(&cfg(), "01JD3K7Q8W2N5X0V6B9C4M1R7T", "c", text, 0)).unwrap();
         let (head, body) = m.split_once("\r\n\r\n").unwrap();
         let names: Vec<&str> = head
             .split("\r\n")
@@ -237,9 +254,15 @@ mod tests {
         assert_eq!(
             names,
             [
-                "Date", "From", "To", "Subject", "Message-ID", "Auto-Submitted",
+                "Date",
+                "From",
+                "To",
+                "Subject",
+                "Message-ID",
+                "Auto-Submitted",
                 &format!("X-{}-Event-Id", hermitty_brand::PROTOCOL_HEADER_PREFIX),
-                "MIME-Version", "Content-Type"
+                "MIME-Version",
+                "Content-Type"
             ]
         );
         // Every body line is a boundary, a part header, empty, or base64.
@@ -248,7 +271,8 @@ mod tests {
                 l.is_empty()
                     || l.starts_with("--=_")
                     || l.starts_with("Content-")
-                    || l.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)),
+                    || l.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)),
                 "{l:?}"
             );
             assert_ne!(l, ".");

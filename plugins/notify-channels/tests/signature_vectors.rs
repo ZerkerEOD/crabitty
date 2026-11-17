@@ -73,12 +73,26 @@ fn receivers_refuse_tampering_and_stale_timestamps() {
     assert!(!verify(key, &ts.to_string(), sig, body, ts + 301, 300));
     assert!(!verify(key, &ts.to_string(), sig, body, ts - 301, 300));
     assert!(!verify(key, &(ts + 1).to_string(), sig, body, ts, 300));
-    assert!(!verify(b"another key 0123", &ts.to_string(), sig, body, ts, 300));
+    assert!(!verify(
+        b"another key 0123",
+        &ts.to_string(),
+        sig,
+        body,
+        ts,
+        300
+    ));
     let mut tampered = body.to_vec();
     tampered[1] ^= 1;
     assert!(!verify(key, &ts.to_string(), sig, &tampered, ts, 300));
     assert!(!verify(key, &format!("+{ts}"), sig, body, ts, 300));
-    assert!(!verify(key, &ts.to_string(), &sig.to_uppercase(), body, ts, 300));
+    assert!(!verify(
+        key,
+        &ts.to_string(),
+        &sig.to_uppercase(),
+        body,
+        ts,
+        300
+    ));
 }
 
 #[test]

@@ -64,7 +64,10 @@ pub fn request(c: &Config, m: &Message, secret: Option<&Secret>) -> Result<Reque
     }
     let mut r = Request::json("POST", c.server.join("/"), &body);
     if let Some(s) = secret {
-        r = r.header("Authorization", format!("Bearer {}", token(s, "access token")?));
+        r = r.header(
+            "Authorization",
+            format!("Bearer {}", token(s, "access token")?),
+        );
     }
     Ok(r)
 }

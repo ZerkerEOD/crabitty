@@ -55,7 +55,11 @@ fn server(starttls: bool) -> (SocketAddr, Arc<Mutex<Seen>>) {
                 line.clear();
                 s2.lock().unwrap().lines.push(l.clone());
                 if l.starts_with("EHLO") {
-                    let ext = if starttls { "250 STARTTLS\r\n" } else { "250 8BITMIME\r\n" };
+                    let ext = if starttls {
+                        "250 STARTTLS\r\n"
+                    } else {
+                        "250 8BITMIME\r\n"
+                    };
                     let _ = w.write_all(format!("250-fake.example\r\n{ext}").as_bytes());
                 } else if l == "STARTTLS" {
                     let _ = w.write_all(b"220 2.0.0 Ready to start TLS\r\n");
@@ -90,7 +94,8 @@ fn kit(port: u16) -> Testkit {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(manifest.contains(&format!("127.0.0.1:{port}")));
-    let root = std::env::temp_dir().join(format!("notify-email-host-{}-{port}", std::process::id()));
+    let root =
+        std::env::temp_dir().join(format!("notify-email-host-{}-{port}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     Testkit::load_service(env!("CARGO_BIN_EXE_notify-email"))
         .manifest(manifest)
@@ -123,7 +128,10 @@ fn delivery(port: u16) -> NotifyDelivery {
 fn the_sandboxed_plugin_gets_the_brokers_socket_and_starts_tls() {
     let (addr, seen) = server(true);
     let mut kit = kit(addr.port());
-    let kinds = kit.host().notify_kinds().expect("the host serves channel kinds");
+    let kinds = kit
+        .host()
+        .notify_kinds()
+        .expect("the host serves channel kinds");
     assert!(kinds.kinds().iter().any(|(k, _)| k == "email"));
     assert!(kinds.validate("email", r#"{"host":"h"}"#).is_err());
     assert!(

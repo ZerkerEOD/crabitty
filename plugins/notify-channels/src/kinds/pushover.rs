@@ -53,7 +53,9 @@ impl Config {
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
                 {
-                    return Err("option \"device\": letters, digits, _ and - only, at most 25".into());
+                    return Err(
+                        "option \"device\": letters, digits, _ and - only, at most 25".into(),
+                    );
                 }
                 Some(d.to_owned())
             }

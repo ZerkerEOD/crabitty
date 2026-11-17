@@ -36,7 +36,11 @@ fn the_manifest_declares_the_email_kind() {
     for o in k.options.iter().filter(|o| o.required) {
         let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
         v.as_object_mut().unwrap().remove(&o.key);
-        assert!(service::validate(KIND, &v.to_string()).is_err(), "{}", o.key);
+        assert!(
+            service::validate(KIND, &v.to_string()).is_err(),
+            "{}",
+            o.key
+        );
     }
     let tls = k.options.iter().find(|o| o.key == "tls").unwrap();
     assert_eq!(tls.choices, ["starttls", "implicit"]);

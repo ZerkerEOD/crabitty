@@ -60,7 +60,11 @@ pub fn request(_c: &Config, m: &Message, secret: Option<&Secret>) -> Result<Requ
         "unfurl_links": false,
         "unfurl_media": false,
     });
-    Ok(Request::json("POST", format!("{}{}", u.origin(), u.path), &body))
+    Ok(Request::json(
+        "POST",
+        format!("{}{}", u.origin(), u.path),
+        &body,
+    ))
 }
 
 /// Reads the answer: 200 `ok`.

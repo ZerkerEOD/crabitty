@@ -185,7 +185,11 @@ impl<S: Read + Write> Wire<S> {
         if r.code != 250 {
             return Err(r.failure("EHLO"));
         }
-        Ok(r.lines.iter().skip(1).map(|l| l.to_ascii_uppercase()).collect())
+        Ok(r.lines
+            .iter()
+            .skip(1)
+            .map(|l| l.to_ascii_uppercase())
+            .collect())
     }
 }
 
@@ -334,7 +338,10 @@ mod tests {
 
     #[test]
     fn dot_stuffing() {
-        assert_eq!(dot_stuff(b"a\r\n.b\r\n..c\r\n"), b"a\r\n..b\r\n...c\r\n.\r\n");
+        assert_eq!(
+            dot_stuff(b"a\r\n.b\r\n..c\r\n"),
+            b"a\r\n..b\r\n...c\r\n.\r\n"
+        );
         assert_eq!(dot_stuff(b".\n"), b"..\r\n.\r\n");
         assert_eq!(dot_stuff(b"x"), b"x\r\n.\r\n");
     }
@@ -342,16 +349,26 @@ mod tests {
     #[test]
     fn replies() {
         let mut w = Wire {
-            s: std::io::Cursor::new(b"250-a.example\r\n250-STARTTLS\r\n250 AUTH LOGIN PLAIN\r\n".to_vec()),
+            s: std::io::Cursor::new(
+                b"250-a.example\r\n250-STARTTLS\r\n250 AUTH LOGIN PLAIN\r\n".to_vec(),
+            ),
             buf: Vec::new(),
             start: Instant::now(),
         };
         let r = w.reply().unwrap();
         assert_eq!(r.code, 250);
         assert_eq!(r.lines, ["a.example", "STARTTLS", "AUTH LOGIN PLAIN"]);
-        let ext: Vec<String> = r.lines[1..].iter().map(|l| l.to_ascii_uppercase()).collect();
+        let ext: Vec<String> = r.lines[1..]
+            .iter()
+            .map(|l| l.to_ascii_uppercase())
+            .collect();
         assert!(has(&ext, "STARTTLS") && auth_plain_offered(&ext));
-        for bad in [&b"25 x\r\n"[..], b"250-a\r\n251 b\r\n", b"abc\r\n", b"700 x\r\n"] {
+        for bad in [
+            &b"25 x\r\n"[..],
+            b"250-a\r\n251 b\r\n",
+            b"abc\r\n",
+            b"700 x\r\n",
+        ] {
             let mut w = Wire {
                 s: std::io::Cursor::new(bad.to_vec()),
                 buf: Vec::new(),
@@ -365,6 +382,13 @@ mod tests {
         }
         .failure("RCPT TO");
         assert!(f.retryable && !f.message.contains('\u{1b}'));
-        assert!(!Reply { code: 550, lines: vec![] }.failure("x").retryable);
+        assert!(
+            !Reply {
+                code: 550,
+                lines: vec![]
+            }
+            .failure("x")
+            .retryable
+        );
     }
 }

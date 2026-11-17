@@ -43,7 +43,9 @@ impl Config {
         let room = o.required_str("room")?;
         let ok = room.starts_with('!')
             && room.len() <= 255
-            && room[1..].split_once(':').is_some_and(|(l, s)| !l.is_empty() && !s.is_empty())
+            && room[1..]
+                .split_once(':')
+                .is_some_and(|(l, s)| !l.is_empty() && !s.is_empty())
             && room.bytes().all(|b| (0x21..=0x7e).contains(&b));
         if !ok {
             return Err(

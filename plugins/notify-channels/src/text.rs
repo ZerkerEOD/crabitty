@@ -194,7 +194,10 @@ mod tests {
 
     #[test]
     fn clean_removes_controls_and_bidi_and_clips() {
-        assert_eq!(clean("a\x1b[31mb\u{202E}c\r\nd\te\x07", 100), "a[31mbc\nd e");
+        assert_eq!(
+            clean("a\x1b[31mb\u{202E}c\r\nd\te\x07", 100),
+            "a[31mbc\nd e"
+        );
         assert_eq!(clean("abcdef", 3), "ab…");
         assert_eq!(clean("abc", 3), "abc");
         assert_eq!(clean("\u{9b}x\u{85}", 10), "x");
@@ -237,10 +240,7 @@ mod tests {
     #[test]
     fn encodings() {
         assert_eq!(percent_encode("!room:example.org"), "%21room%3Aexample.org");
-        assert_eq!(
-            form_urlencode(&[("a b", "c&d=é")]),
-            "a+b=c%26d%3D%C3%A9"
-        );
+        assert_eq!(form_urlencode(&[("a b", "c&d=é")]), "a+b=c%26d%3D%C3%A9");
         assert_eq!(hex(&[0, 0xab]), "00ab");
     }
 }

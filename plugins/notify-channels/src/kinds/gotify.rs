@@ -42,7 +42,10 @@ impl Config {
 
 /// The request (`POST /message`).
 pub fn request(c: &Config, m: &Message, secret: Option<&Secret>) -> Result<Request, Failure> {
-    let key = token(need_secret(secret, "application token")?, "application token")?;
+    let key = token(
+        need_secret(secret, "application token")?,
+        "application token",
+    )?;
     let mut body = serde_json::json!({
         "title": text::plain(&m.title, 250),
         "message": text::plain(&m.body, 4096),

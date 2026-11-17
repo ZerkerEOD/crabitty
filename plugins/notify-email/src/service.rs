@@ -7,8 +7,8 @@ use std::net::TcpStream;
 
 use hermitty_plugin_rpc::call::Response;
 use hermitty_plugin_rpc::remote::{
-    Delivered, DeliveryError, Delivery, NetConnectResult, NotifyDeliverArgs,
-    NotifyDeliverResult, NotifyValidateArgs, NotifyValidateResult, names,
+    Delivered, Delivery, DeliveryError, NetConnectResult, NotifyDeliverArgs, NotifyDeliverResult,
+    NotifyValidateArgs, NotifyValidateResult, names,
 };
 use hermitty_plugin_rpc::value::Value;
 

@@ -96,7 +96,10 @@ impl Config {
         for k in o.keys() {
             if !KEYS.contains(&k.as_str()) {
                 let shown: String = k.chars().filter(|c| !c.is_control()).take(40).collect();
-                return Err(format!("unknown option {shown:?} (known: {})", KEYS.join(", ")));
+                return Err(format!(
+                    "unknown option {shown:?} (known: {})",
+                    KEYS.join(", ")
+                ));
             }
         }
         let s = |k: &str| -> Result<Option<&str>, String> {
@@ -151,7 +154,9 @@ impl Config {
         let username = match s("username")? {
             Some(u) => {
                 if u.len() > 255 || u.chars().any(|c| c.is_control()) {
-                    return Err("option \"username\": at most 255 bytes, no control characters".into());
+                    return Err(
+                        "option \"username\": at most 255 bytes, no control characters".into(),
+                    );
                 }
                 Some(u.to_owned())
             }
@@ -180,8 +185,10 @@ mod tests {
 
     #[test]
     fn defaults_and_forms() {
-        let c = Config::parse(r#"{"host":"SMTP.example.org","from":"a@example.org","to":"b@example.org, c@x.y"}"#)
-            .unwrap();
+        let c = Config::parse(
+            r#"{"host":"SMTP.example.org","from":"a@example.org","to":"b@example.org, c@x.y"}"#,
+        )
+        .unwrap();
         assert_eq!(c.host, "smtp.example.org");
         assert_eq!((c.port, c.tls), (587, TlsMode::StartTls));
         assert_eq!(c.to, ["b@example.org", "c@x.y"]);
@@ -190,7 +197,10 @@ mod tests {
             r#"{"host":"h","from":"a@h","to":["b@h"],"tls":"implicit","username":"u","port":"2465"}"#,
         )
         .unwrap();
-        assert_eq!((c.port, c.tls, c.username.as_deref()), (2465, TlsMode::Implicit, Some("u")));
+        assert_eq!(
+            (c.port, c.tls, c.username.as_deref()),
+            (2465, TlsMode::Implicit, Some("u"))
+        );
     }
 
     #[test]

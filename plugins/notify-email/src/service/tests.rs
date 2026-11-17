@@ -84,20 +84,17 @@ fn pki() -> Pki {
     let leaf_key = P256::generate();
     let mut leaf_params = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
     leaf_params.serial_number = Some(rcgen::SerialNumber::from(2u64));
-    let leaf = leaf_params
-        .signed_by(&leaf_key, &ca)
-        .unwrap();
-    let server = ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_no_client_auth()
-    .with_single_cert(
-        vec![leaf.der().clone(), ca.der().clone()],
-        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.pkcs8.clone())),
-    )
-    .unwrap();
+    let leaf = leaf_params.signed_by(&leaf_key, &ca).unwrap();
+    let server =
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![leaf.der().clone(), ca.der().clone()],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.pkcs8.clone())),
+            )
+            .unwrap();
     Pki {
         ca_der: ca.der().to_vec(),
         server: Arc::new(server),
@@ -171,8 +168,13 @@ fn serve<S: Read + Write>(s: &mut S, o: &Opts, log: &Mutex<Log>, in_tls: bool) -
         let upper = line.to_ascii_uppercase();
         let verb = upper.split(' ').next().unwrap_or("");
         match verb {
-            "EHLO" if in_tls => say(s, "250-fake.example\r\n250-AUTH LOGIN PLAIN\r\n250 SIZE 10240000\r\n"),
-            "EHLO" if o.starttls => say(s, "250-fake.example\r\n250-PIPELINING\r\n250 STARTTLS\r\n"),
+            "EHLO" if in_tls => say(
+                s,
+                "250-fake.example\r\n250-AUTH LOGIN PLAIN\r\n250 SIZE 10240000\r\n",
+            ),
+            "EHLO" if o.starttls => {
+                say(s, "250-fake.example\r\n250-PIPELINING\r\n250 STARTTLS\r\n")
+            }
             "EHLO" => say(s, "250-fake.example\r\n250 8BITMIME\r\n"),
             "STARTTLS" if !in_tls && o.starttls => {
                 if o.inject {
@@ -182,7 +184,9 @@ fn serve<S: Read + Write>(s: &mut S, o: &Opts, log: &Mutex<Log>, in_tls: bool) -
                 }
                 return Next::StartTls;
             }
-            _ if !in_tls && verb != "QUIT" => say(s, "530 5.7.0 Must issue a STARTTLS command first\r\n"),
+            _ if !in_tls && verb != "QUIT" => {
+                say(s, "530 5.7.0 Must issue a STARTTLS command first\r\n")
+            }
             "AUTH" => {
                 let resp = line.split(' ').nth(2).unwrap_or("");
                 let want = format!("\0{USER}\0{PASS}");
@@ -193,7 +197,9 @@ fn serve<S: Read + Write>(s: &mut S, o: &Opts, log: &Mutex<Log>, in_tls: bool) -
                     say(s, "535 5.7.8 Authentication credentials invalid\r\n");
                 }
             }
-            "MAIL" if !log.lock().unwrap().authed => say(s, "530 5.7.0 Authentication required\r\n"),
+            "MAIL" if !log.lock().unwrap().authed => {
+                say(s, "530 5.7.0 Authentication required\r\n")
+            }
             "MAIL" => say(s, "250 2.1.0 Ok\r\n"),
             "RCPT" => {
                 log.lock().unwrap().rcpts.push(line[8..].to_owned());
@@ -207,7 +213,9 @@ fn serve<S: Read + Write>(s: &mut S, o: &Opts, log: &Mutex<Log>, in_tls: bool) -
                 say(s, "354 End data with <CR><LF>.<CR><LF>\r\n");
                 let mut data = Vec::new();
                 loop {
-                    let Some(l) = read_line(s) else { return Next::Done };
+                    let Some(l) = read_line(s) else {
+                        return Next::Done;
+                    };
                     if l == "." {
                         break;
                     }
@@ -287,8 +295,13 @@ fn starttls_then_auth_then_the_message() {
     let p = pki();
     let (addr, log) = server(&p, Opts::default());
     let tls = RustlsConnect::with_root(&p.ca_der);
-    let ok = deliver(&delivery(opts("starttls", addr.port()), Some(PASS)), 0, &mut Direct(addr), &tls)
-        .unwrap();
+    let ok = deliver(
+        &delivery(opts("starttls", addr.port()), Some(PASS)),
+        0,
+        &mut Direct(addr),
+        &tls,
+    )
+    .unwrap();
     assert_eq!(ok.receipt.as_deref(), Some("2.0.0 Ok: queued as FAKE123"));
     thread::sleep(Duration::from_millis(50));
     let l = log.lock().unwrap();
@@ -298,7 +311,9 @@ fn starttls_then_auth_then_the_message() {
     assert!(l.authed);
     assert_eq!(l.rcpts, ["<ops@example.org>", "<oncall@example.net>"]);
     let data = String::from_utf8(l.data.clone().unwrap()).unwrap();
-    assert!(data.starts_with("Date: Thu, 01 Jan 1970 00:00:00 +0000\r\nFrom: <alerts@example.org>\r\n"));
+    assert!(
+        data.starts_with("Date: Thu, 01 Jan 1970 00:00:00 +0000\r\nFrom: <alerts@example.org>\r\n")
+    );
     assert!(data.contains("To: <ops@example.org>,\r\n <oncall@example.net>\r\n"));
     assert!(!data.contains("https://evil") && !data.contains("<b>"));
     assert!(data.ends_with("--\r\n"));
@@ -316,8 +331,13 @@ fn implicit_tls() {
         },
     );
     let tls = RustlsConnect::with_root(&p.ca_der);
-    deliver(&delivery(opts("implicit", addr.port()), Some(PASS)), 0, &mut Direct(addr), &tls)
-        .unwrap();
+    deliver(
+        &delivery(opts("implicit", addr.port()), Some(PASS)),
+        0,
+        &mut Direct(addr),
+        &tls,
+    )
+    .unwrap();
     thread::sleep(Duration::from_millis(50));
     let l = log.lock().unwrap();
     assert!(l.plain.is_empty() && l.authed && l.data.is_some());
@@ -334,8 +354,13 @@ fn no_starttls_means_nothing_is_sent() {
         },
     );
     let tls = RustlsConnect::with_root(&p.ca_der);
-    let e = deliver(&delivery(opts("starttls", addr.port()), Some(PASS)), 0, &mut Direct(addr), &tls)
-        .unwrap_err();
+    let e = deliver(
+        &delivery(opts("starttls", addr.port()), Some(PASS)),
+        0,
+        &mut Direct(addr),
+        &tls,
+    )
+    .unwrap_err();
     assert!(!e.retryable && e.message.contains("STARTTLS"), "{e:?}");
     thread::sleep(Duration::from_millis(50));
     assert_eq!(log.lock().unwrap().plain, ["EHLO localhost"]);
@@ -352,9 +377,17 @@ fn data_injected_before_the_handshake_is_refused() {
         },
     );
     let tls = RustlsConnect::with_root(&p.ca_der);
-    let e = deliver(&delivery(opts("starttls", addr.port()), Some(PASS)), 0, &mut Direct(addr), &tls)
-        .unwrap_err();
-    assert!(!e.retryable && e.message.contains("before the TLS handshake"), "{e:?}");
+    let e = deliver(
+        &delivery(opts("starttls", addr.port()), Some(PASS)),
+        0,
+        &mut Direct(addr),
+        &tls,
+    )
+    .unwrap_err();
+    assert!(
+        !e.retryable && e.message.contains("before the TLS handshake"),
+        "{e:?}"
+    );
     assert!(log.lock().unwrap().tls.is_empty());
 }
 
@@ -364,8 +397,13 @@ fn an_untrusted_certificate_is_refused_before_any_credential() {
     let other = pki();
     let (addr, log) = server(&p, Opts::default());
     let tls = RustlsConnect::with_root(&other.ca_der);
-    let e = deliver(&delivery(opts("starttls", addr.port()), Some(PASS)), 0, &mut Direct(addr), &tls)
-        .unwrap_err();
+    let e = deliver(
+        &delivery(opts("starttls", addr.port()), Some(PASS)),
+        0,
+        &mut Direct(addr),
+        &tls,
+    )
+    .unwrap_err();
     assert!(!e.retryable && e.message.contains("certificate"), "{e:?}");
     thread::sleep(Duration::from_millis(50));
     let l = log.lock().unwrap();
@@ -388,12 +426,22 @@ fn a_wrong_password_fails_without_showing_it() {
     let (addr, _) = server(&p, Opts::default());
     let tls = RustlsConnect::with_root(&p.ca_der);
     let wrong = "wrong-Pa55-word-123";
-    let e = deliver(&delivery(opts("starttls", addr.port()), Some(wrong)), 0, &mut Direct(addr), &tls)
-        .unwrap_err();
+    let e = deliver(
+        &delivery(opts("starttls", addr.port()), Some(wrong)),
+        0,
+        &mut Direct(addr),
+        &tls,
+    )
+    .unwrap_err();
     assert!(!e.retryable && e.message.contains("535"), "{e:?}");
     assert!(!e.message.contains(wrong));
-    let e = deliver(&delivery(opts("starttls", addr.port()), None), 0, &mut Direct(addr), &tls)
-        .unwrap_err();
+    let e = deliver(
+        &delivery(opts("starttls", addr.port()), None),
+        0,
+        &mut Direct(addr),
+        &tls,
+    )
+    .unwrap_err();
     assert!(!e.retryable && e.message.contains("secret"), "{e:?}");
 }
 
@@ -409,8 +457,13 @@ fn temporary_and_permanent_recipient_failures() {
                 ..Opts::default()
             },
         );
-        let e = deliver(&delivery(opts("starttls", addr.port()), Some(PASS)), 0, &mut Direct(addr), &tls)
-            .unwrap_err();
+        let e = deliver(
+            &delivery(opts("starttls", addr.port()), Some(PASS)),
+            0,
+            &mut Direct(addr),
+            &tls,
+        )
+        .unwrap_err();
         assert_eq!(e.retryable, retryable, "{e:?}");
         assert!(e.message.contains(&code.to_string()));
     }
@@ -434,7 +487,8 @@ impl Host for FakeHost {
                 Ok((Ok::<u32, WitError>(7).to_bytes(), Some(OsHandle::from(tcp))))
             }
             None => Ok((
-                Err::<u32, WitError>(WitError::Denied("net.connect:localhost:25".into())).to_bytes(),
+                Err::<u32, WitError>(WitError::Denied("net.connect:localhost:25".into()))
+                    .to_bytes(),
                 None,
             )),
         }

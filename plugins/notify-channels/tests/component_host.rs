@@ -91,7 +91,10 @@ fn delivery(kind: &str, options: &str, secret: &str) -> NotifyDelivery {
 #[test]
 fn kinds_validate_and_deliver_through_the_host_broker() {
     let mut kit = kit(&[], &[("https://ntfy.sh:443/", br#"{"id":"hostid1"}"#)]);
-    let kinds = kit.host().notify_kinds().expect("the host serves channel kinds");
+    let kinds = kit
+        .host()
+        .notify_kinds()
+        .expect("the host serves channel kinds");
     let mut declared: Vec<String> = kinds.kinds().into_iter().map(|(k, _)| k).collect();
     declared.sort();
     let mut want: Vec<String> = KINDS.iter().map(|k| (*k).to_owned()).collect();

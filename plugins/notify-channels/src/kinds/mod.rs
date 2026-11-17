@@ -199,35 +199,35 @@ fn deliver_inner(d: &Delivery, now_s: u64, fetch: &mut dyn Fetch) -> Result<Deli
     let msg = Message::from_text(&d.text);
     let secret = d.secret.as_ref().filter(|s| !s.expose().is_empty());
     let (name, req, read): (&str, Request, Reader) = match &cfg {
-            Config::Ntfy(c) => ("ntfy", ntfy::request(c, &msg, secret)?, ntfy::outcome),
-            Config::Gotify(c) => ("Gotify", gotify::request(c, &msg, secret)?, gotify::outcome),
-            Config::Pushover(c) => (
-                "Pushover",
-                pushover::request(c, &msg, secret)?,
-                pushover::outcome,
-            ),
-            Config::Matrix(c) => (
-                "Matrix",
-                matrix::request(c, &msg, secret, &d.event_id, &d.channel)?,
-                matrix::outcome,
-            ),
-            Config::Discord(c) => (
-                "Discord",
-                discord::request(c, &msg, secret)?,
-                discord::outcome,
-            ),
-            Config::Slack(c) => ("Slack", slack::request(c, &msg, secret)?, slack::outcome),
-            Config::Telegram(c) => (
-                "Telegram",
-                telegram::request(c, &msg, secret)?,
-                telegram::outcome,
-            ),
-            Config::Webhook(c) => (
-                "the webhook",
-                webhook::request(c, &d.envelope_json, secret, now_s)?,
-                webhook::outcome,
-            ),
-        };
+        Config::Ntfy(c) => ("ntfy", ntfy::request(c, &msg, secret)?, ntfy::outcome),
+        Config::Gotify(c) => ("Gotify", gotify::request(c, &msg, secret)?, gotify::outcome),
+        Config::Pushover(c) => (
+            "Pushover",
+            pushover::request(c, &msg, secret)?,
+            pushover::outcome,
+        ),
+        Config::Matrix(c) => (
+            "Matrix",
+            matrix::request(c, &msg, secret, &d.event_id, &d.channel)?,
+            matrix::outcome,
+        ),
+        Config::Discord(c) => (
+            "Discord",
+            discord::request(c, &msg, secret)?,
+            discord::outcome,
+        ),
+        Config::Slack(c) => ("Slack", slack::request(c, &msg, secret)?, slack::outcome),
+        Config::Telegram(c) => (
+            "Telegram",
+            telegram::request(c, &msg, secret)?,
+            telegram::outcome,
+        ),
+        Config::Webhook(c) => (
+            "the webhook",
+            webhook::request(c, &d.envelope_json, secret, now_s)?,
+            webhook::outcome,
+        ),
+    };
     let resp = fetch.fetch(&req).map_err(|e| Failure {
         retryable: e.retryable,
         message: format!("sending to {name} failed: {}", text::reason(&e.message)),
@@ -368,8 +368,11 @@ mod tests {
             Some("10.0.0.5")
         );
         assert_eq!(
-            endpoint_host("matrix", r#"{"homeserver":"https://m.lan","room":"!a:m.lan"}"#)
-                .as_deref(),
+            endpoint_host(
+                "matrix",
+                r#"{"homeserver":"https://m.lan","room":"!a:m.lan"}"#
+            )
+            .as_deref(),
             Some("m.lan")
         );
         assert_eq!(endpoint_host("slack", "{}"), None);
