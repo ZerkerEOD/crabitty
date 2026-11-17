@@ -543,7 +543,10 @@ fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
     use ControlMsg as C;
     Some(match c {
         C::ListSessions { .. } => |m| matches!(m, C::SessionList { .. }),
-        C::NewSession { attach: None, .. } => |m| matches!(m, C::Created { .. }),
+        // A revived session is named in its reply, as a created one is.
+        C::NewSession { attach: None, .. } | C::Resurrect { .. } => {
+            |m| matches!(m, C::Created { .. })
+        }
         C::ListProfiles => |m| matches!(m, C::Profiles { .. }),
         C::WatchRequest(_) => |m| matches!(m, C::WatchGranted(_)),
         C::HookCall { .. } => |m| matches!(m, C::HookReply { .. }),
@@ -554,7 +557,6 @@ fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
         | C::KillSession { .. }
         | C::RenameSession { .. }
         | C::KillServer { .. }
-        | C::Resurrect { .. }
         | C::WatchInstall { .. }
         | C::Unwatch { .. }
         | C::UnwatchHost { .. }

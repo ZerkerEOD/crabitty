@@ -624,7 +624,7 @@ pub enum ControlMsg {
         /// Attach at once with these parameters.
         attach: Option<AttachParams>,
     },
-    /// The answer to a detached `NewSession`.
+    /// The answer to a detached `NewSession` and to `Resurrect`.
     Created {
         /// Id.
         session: SessionId,
