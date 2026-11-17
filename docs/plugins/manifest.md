@@ -200,6 +200,13 @@ A GUI plugin that talks to a daemon plugin declares the channel with the serving
 `[[channel]] name = "agents", plugin = "dev.example.agents"`; only such channels can be opened
 with `channels.open`.
 
+How channels behave: you may send on a channel from inside your `opened` handler. A channel
+the daemon refuses (no such plugin or channel, a read-only client on a channel that is not
+`observe`, a limit) reaches the plugin that opened it as `closed` with reason `refused`, also
+when it was refused before `opened`. Closing a channel with `channels.close` tells the other
+side. When the session window detaches or its session ends, its open channels close (`closed`
+with reason `normal`).
+
 Rules the host checks (a manifest that breaks one does not load):
 - `hosts` names `"gui"`, `"daemon"` or both, none twice.
 - `[[hook]]` needs `"daemon"` in `hosts`; `timeout_s` is 1 to 600.

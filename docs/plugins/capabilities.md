@@ -51,6 +51,11 @@ channels and notification channel kinds need no capability but a manifest declar
 desktop notification), `palette` and `clipboard` answer `unsupported`, and first-use questions go
 to the most recently active read-write client, or are denied when none is attached. The session daemon never offers "always" in those questions.
 
+Session panes in the application window (API 1.1 hosts): a pane of a session attached
+read-only takes no input from plugins, whatever was granted: `terminal.send-text` answers
+`denied` (`pty.write: the pane's session is attached read-only`), and `terminal.open` into such
+a window works only with placement `new-window`.
+
 Needs no capability: `log`, `storage` (the plugin's own directory), `settings` (its own settings),
 `palette` (its own actions), `timers`, and every export. The activation info lists what was granted
 (`info.granted`, `info.has(...)`), so a plugin can hide features it was not given.
@@ -62,7 +67,9 @@ path may end with `*` (prefix). Examples: `net:https://api.example.com/*`,
 `net:https://*.example.org/v2/*`. The host refuses loopback, link-local and private addresses unless
 the pattern names them literally (`net:http://127.0.0.1:8080/*` allows plain HTTP to that loopback
 port only). Redirects are followed only to URLs that match too. No cookies, no cache; bodies up to
-8 MiB, 60 s at most, 4 requests at a time.
+8 MiB, 60 s at most, 4 requests at a time. Errors name the request's origin only, never its path
+or query (which may hold a token): a refused URL is `denied: net:<scheme>://<host>:<port>`, and
+other failure texts have the URL cut to its origin.
 
 ### `fs.` globs (service plugins)
 
