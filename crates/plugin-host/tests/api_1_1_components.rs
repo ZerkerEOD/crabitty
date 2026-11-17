@@ -78,7 +78,7 @@ fn temp(name: &str) -> TempDir {
 }
 
 /// Activates `component` on a worker of a headless host.
-fn start(component: &Path, name: &str) -> Result<Running, Failure> {
+fn start(component: &Path, name: &str, mode: HostMode) -> Result<Running, Failure> {
     let dir = temp(name);
     let (htx, hrx) = channel();
     let mut env = HostEnv::new(
@@ -94,7 +94,7 @@ fn start(component: &Path, name: &str) -> Result<Running, Failure> {
             bundled: None,
         },
     );
-    env.mode = HostMode::Headless;
+    env.mode = mode;
     let env = Arc::new(env);
     let m = Arc::new(manifest());
     let grants = Arc::new(GrantSet::compute(&m, TrustLevel::Bundled, &[]));
@@ -106,8 +106,12 @@ fn start(component: &Path, name: &str) -> Result<Running, Failure> {
         Limits::default(),
         env,
     ));
-    // No first frame in this process: the headless runtime does not wait.
-    let rt = Runtime::for_mode(HostMode::Headless).expect("headless engine");
+    // A GUI-mode environment, so the fixtures' UI calls work as they did
+    // (the worker path of hook calls is the same in both modes).
+    if mode == HostMode::Gui {
+        hermitty_core::trace::mark_at(hermitty_core::trace::FIRST_FRAME_MARK, 1, "test");
+    }
+    let rt = Runtime::for_mode(mode).expect("engine");
     let bytes = std::fs::read(component).unwrap();
     let (tx, rx) = worker::channel();
     let spec = Spec {
@@ -199,7 +203,7 @@ fn every_1_0_component_still_loads_and_a_hook_gets_no_decision() {
         "conformance-rust",
     ] {
         let path = fixtures.join(format!("{name}.wasm"));
-        let r = start(&path, name)
+        let r = start(&path, name, HostMode::Gui)
             .unwrap_or_else(|f| panic!("{name} does not load on plugin-ext: {}", f.message()));
         // No `hooks-guest` export: fail open, at once.
         assert_eq!(hook(&r, 1), None, "{name}");
@@ -210,7 +214,7 @@ fn every_1_0_component_still_loads_and_a_hook_gets_no_decision() {
 #[test]
 fn the_1_1_template_loads_and_its_default_hook_answer_is_none() {
     let path = root().join("plugin-api/tests/fixtures/sdk-1.1-template.wasm");
-    let r = start(&path, "template").unwrap_or_else(|f| panic!("{}", f.message()));
+    let r = start(&path, "template", HostMode::Gui).unwrap_or_else(|f| panic!("{}", f.message()));
     assert_eq!(hook(&r, 2), None);
     assert!(
         r.shared.ext.hooks.lock().unwrap().is_empty(),
