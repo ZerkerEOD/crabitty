@@ -1661,6 +1661,7 @@ dependencies = [
  "hermitty-config",
  "hermitty-core",
  "hermitty-ipc",
+ "hermitty-notify",
  "hermitty-plugin-host",
  "hermitty-plugin-package",
  "hermitty-pty",
