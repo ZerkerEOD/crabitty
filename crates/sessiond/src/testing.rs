@@ -86,6 +86,11 @@ pub struct TestOptions {
     /// Reuse this root (config, state, socket) instead of a fresh one; it
     /// is left in place when the daemon stops (a restart test).
     pub root: Option<PathBuf>,
+    /// With [`services`](Self::services): compiles plugin components
+    /// ahead of time instead of the plugin tool beside the executable
+    /// (a test builds no workspace binaries; it compiles in process).
+    /// Install plugins under `<root>/data/plugins` before starting.
+    pub plugin_compiler: Option<Arc<dyn hermitty_plugin_host::seams::Compiler>>,
 }
 
 impl Default for TestOptions {
@@ -101,6 +106,7 @@ impl Default for TestOptions {
             ports: Ports::default(),
             services: false,
             root: None,
+            plugin_compiler: None,
         }
     }
 }
@@ -257,6 +263,7 @@ impl TestDaemon {
                 &crate::actor::PortOptions {
                     helper: None,
                     test_channels: Some(true),
+                    plugin_compiler: o.plugin_compiler.clone(),
                 },
             )?;
             (p, Some(s))

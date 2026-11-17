@@ -2917,13 +2917,26 @@ pub fn watch_config(
 }
 
 /// Choices of [`daemon_ports`] tests make.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct PortOptions {
     /// The plugin tool for desktop notifications without a client
     /// (`None`: the one beside this executable).
     pub helper: Option<PathBuf>,
     /// The `test` channel kind (`None`: from the environment, spec 14.1).
     pub test_channels: Option<bool>,
+    /// Compiles plugin components ahead of time (`None`: the plugin tool
+    /// beside this executable, as in the daemon; tests compile in process).
+    pub plugin_compiler: Option<Arc<dyn hermitty_plugin_host::seams::Compiler>>,
+}
+
+impl std::fmt::Debug for PortOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PortOptions")
+            .field("helper", &self.helper)
+            .field("test_channels", &self.test_channels)
+            .field("plugin_compiler", &self.plugin_compiler.is_some())
+            .finish()
+    }
 }
 
 /// Builds the daemon's services after the endpoint is bound (spec 4.2):
@@ -2985,10 +2998,16 @@ pub fn daemon_ports(
     let panes_view = Arc::new(DaemonPanes::new(&cfg.info.host_label));
     let plugins = Arc::new(crate::plugins::DaemonPlugins::new(
         crate::plugins::DaemonPluginsOptions {
-            factory: Arc::new(hermitty_plugin_host::platform::PlatformFactory::daemon(
-                dirs.clone(),
-                &dirs.state,
-            )),
+            factory: Arc::new({
+                let f = hermitty_plugin_host::platform::PlatformFactory::daemon(
+                    dirs.clone(),
+                    &dirs.state,
+                );
+                match &o.plugin_compiler {
+                    Some(c) => f.with_compiler(c.clone()),
+                    None => f,
+                }
+            }),
             config: hermitty_core::plugins::PluginsConfig::of(config),
             panes: panes_view.clone(),
             commands: Arc::new(hermitty_core::events::CommandLog::new()),
