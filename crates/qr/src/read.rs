@@ -62,6 +62,9 @@ fn read_bits<const N: usize>(m: &QrMatrix, positions: &[(usize, usize); N]) -> u
 /// around the top-left finder first).
 #[must_use]
 pub fn format(m: &QrMatrix) -> Option<Format> {
+    if m.size < tables::side(1) {
+        return None;
+    }
     for copy in matrix::format_positions(m.size) {
         let got = read_bits(m, &copy);
         let best = (0u8..32)
@@ -86,7 +89,8 @@ pub fn format(m: &QrMatrix) -> Option<Format> {
 /// the version information, which must agree.
 #[must_use]
 pub fn version(m: &QrMatrix) -> Option<u8> {
-    if m.size < 21 || (m.size - 17) % 4 != 0 || m.size > tables::side(crate::MAX_VERSION) {
+    if m.size < 21 || !(m.size - 17).is_multiple_of(4) || m.size > tables::side(crate::MAX_VERSION)
+    {
         return None;
     }
     let v = u8::try_from((m.size - 17) / 4).ok()?;
@@ -169,7 +173,8 @@ pub fn data(m: &QrMatrix) -> Result<Vec<u8>, ReadError> {
     let cw = codewords(m)?;
     let v = version(m).ok_or(ReadError::Version)?;
     let bit = |k: usize| cw[k / 8] >> (7 - k % 8) & 1;
-    let field = |from: usize, n: usize| (from..from + n).fold(0usize, |a, k| a << 1 | usize::from(bit(k)));
+    let field =
+        |from: usize, n: usize| (from..from + n).fold(0usize, |a, k| a << 1 | usize::from(bit(k)));
     let total = cw.len() * 8;
     let count_bits = tables::count_bits(v);
     if total < 4 + count_bits || field(0, 4) != 0b0100 {
@@ -180,7 +185,132 @@ pub fn data(m: &QrMatrix) -> Result<Vec<u8>, ReadError> {
     if start + 8 * len > total {
         return Err(ReadError::Segment);
     }
-    Ok((0..len)
-        .map(|i| field(start + 8 * i, 8) as u8)
-        .collect())
+    Ok((0..len).map(|i| field(start + 8 * i, 8) as u8).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every set of at most `k` positions out of `n`.
+    fn error_patterns(n: usize, k: usize) -> Vec<u32> {
+        (0u32..1 << n)
+            .filter(|p| p.count_ones() as usize <= k)
+            .collect()
+    }
+
+    fn with_format(level: u8, mask_id: u8) -> QrMatrix {
+        let mut g = Grid::new(1);
+        matrix::place_format(&mut g, matrix::format_bits(level, mask_id));
+        QrMatrix {
+            size: g.size,
+            modules: g.dark,
+        }
+    }
+
+    #[test]
+    fn format_codes_are_seven_apart() {
+        let words: Vec<u16> = (0u8..32)
+            .map(|d| matrix::format_bits(d >> 3, d & 7))
+            .collect();
+        for (i, a) in words.iter().enumerate() {
+            for b in &words[i + 1..] {
+                assert!((a ^ b).count_ones() >= 7);
+            }
+        }
+    }
+
+    #[test]
+    fn version_codes_are_eight_apart() {
+        let words: Vec<u32> = (7u8..=40).map(matrix::version_bits).collect();
+        for (i, a) in words.iter().enumerate() {
+            for b in &words[i + 1..] {
+                assert!((a ^ b).count_ones() >= 8);
+            }
+        }
+    }
+
+    #[test]
+    fn format_round_trips_through_three_bit_errors() {
+        let size = tables::side(1);
+        let [a, b] = matrix::format_positions(size);
+        for d in 0u8..32 {
+            let (level, mask_id) = (d >> 3, d & 7);
+            let want = Format {
+                level,
+                mask: mask_id,
+            };
+            let clean = with_format(level, mask_id);
+            for p in error_patterns(15, 3) {
+                let mut m = clean.clone();
+                for (i, &(x, y)) in a.iter().enumerate() {
+                    if p >> i & 1 == 1 {
+                        m.set(x, y, !m.get(x, y));
+                    }
+                }
+                assert_eq!(format(&m), Some(want), "{d} {p:#x}");
+            }
+            // The first copy destroyed: the second one answers.
+            let mut m = clean.clone();
+            for &(x, y) in &a[..8] {
+                m.set(x, y, !m.get(x, y));
+            }
+            assert_eq!(format(&m), Some(want), "{d}, second copy");
+            // Both copies destroyed: nothing.
+            for &(x, y) in &b[..8] {
+                m.set(x, y, !m.get(x, y));
+            }
+            let got = format(&m);
+            assert!(got.is_none() || got != Some(want), "{d}, both copies");
+        }
+    }
+
+    #[test]
+    fn version_round_trips_through_three_bit_errors() {
+        for v in 7..=crate::MAX_VERSION {
+            let mut g = Grid::new(v);
+            matrix::place_version(&mut g, v);
+            let clean = QrMatrix {
+                size: g.size,
+                modules: g.dark,
+            };
+            let [a, _] = matrix::version_positions(clean.size);
+            // Every error of up to three bits in the first block, in a
+            // sample of patterns (all 988 of them for version 7).
+            let step = if v == 7 { 1 } else { 37 };
+            for p in error_patterns(18, 3).into_iter().step_by(step) {
+                let mut m = clean.clone();
+                for (i, &(x, y)) in a.iter().enumerate() {
+                    if p >> i & 1 == 1 {
+                        m.set(x, y, !m.get(x, y));
+                    }
+                }
+                assert_eq!(version(&m), Some(v), "{v} {p:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn hostile_matrices_never_panic() {
+        let mut x = 0x2545_F491u32;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x
+        };
+        for size in [0, 1, 20, 21, 22, 25, 45, 57, 117, 121] {
+            for _ in 0..20 {
+                let mut m = QrMatrix::new(size);
+                for y in 0..size {
+                    for x in 0..size {
+                        m.set(x, y, next() & 1 == 1);
+                    }
+                }
+                let _ = format(&m);
+                let _ = version(&m);
+                let _ = data(&m);
+            }
+        }
+    }
 }

@@ -134,7 +134,11 @@ pub(crate) fn encode(data: &[u8]) -> Result<QrMatrix, QrError> {
 
 pub(crate) fn encode_with_mask(data: &[u8], mask_id: u8) -> Result<QrMatrix, QrError> {
     let version = version_for(data.len()).ok_or(QrError::TooLong)?;
-    Ok(finish(masked(&unmasked(data, version), version, mask_id & 7)))
+    Ok(finish(masked(
+        &unmasked(data, version),
+        version,
+        mask_id & 7,
+    )))
 }
 
 #[cfg(test)]

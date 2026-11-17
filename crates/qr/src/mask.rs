@@ -145,10 +145,34 @@ mod tests {
         // 1:1:3:1:1 after the quiet zone counts.
         assert_eq!(finder_like(&[edge, d(1), l(1), d(3), l(1), d(1), edge]), 1);
         // Scaled by two, with four units (8 modules) of light after.
-        let scaled = [edge, d(1), l(4), d(2), l(2), d(6), l(2), d(2), l(8), d(1), edge];
+        let scaled = [
+            edge,
+            d(1),
+            l(4),
+            d(2),
+            l(2),
+            d(6),
+            l(2),
+            d(2),
+            l(8),
+            d(1),
+            edge,
+        ];
         assert_eq!(finder_like(&scaled), 1);
         // Light of fewer than four units on both sides does not count.
-        let short = [edge, d(1), l(3), d(1), l(1), d(3), l(1), d(1), l(3), d(1), edge];
+        let short = [
+            edge,
+            d(1),
+            l(3),
+            d(1),
+            l(1),
+            d(3),
+            l(1),
+            d(1),
+            l(3),
+            d(1),
+            edge,
+        ];
         assert_eq!(finder_like(&short), 0);
         // Wrong ratio.
         assert_eq!(finder_like(&[edge, d(1), l(1), d(2), l(1), d(1), edge]), 0);
@@ -159,9 +183,13 @@ mod tests {
         // A 11 × 11 checkerboard has no runs, no blocks, and is
         // near 50 % dark; one row rewritten as 0000 1011101 gains rule 3.
         let size = 11;
-        let mut d: Vec<bool> = (0..size * size).map(|i| (i / size + i % size) % 2 == 0).collect();
+        let mut d: Vec<bool> = (0..size * size)
+            .map(|i| (i / size + i % size) % 2 == 0)
+            .collect();
         let base = penalty(&d, size);
-        let row = [false, false, false, false, true, false, true, true, true, false, true];
+        let row = [
+            false, false, false, false, true, false, true, true, true, false, true,
+        ];
         d[5 * size..6 * size].copy_from_slice(&row);
         let p = penalty(&d, size);
         assert!(p >= base + N3, "{base} -> {p}");
