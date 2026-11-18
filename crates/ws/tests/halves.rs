@@ -353,6 +353,78 @@ fn the_shutdown_handle_unblocks_a_blocked_reader() {
     server.join().unwrap();
 }
 
+/// This thread's id under `/proc/self/task`.
+#[cfg(target_os = "linux")]
+fn my_tid() -> String {
+    std::fs::read_link("/proc/thread-self")
+        .expect("/proc/thread-self")
+        .file_name()
+        .expect("a thread id")
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Whether thread `tid` of this process sleeps in the kernel (state `S`).
+#[cfg(target_os = "linux")]
+fn sleeping(tid: &str) -> bool {
+    std::fs::read_to_string(format!("/proc/self/task/{tid}/stat"))
+        .ok()
+        .and_then(|s| s.rsplit_once(") ").map(|(_, rest)| rest.starts_with('S')))
+        .unwrap_or(false)
+}
+
+/// The shutdown handle wakes a writer blocked on a full socket (the server
+/// upgraded and never reads again): the write fails within a deadline.
+/// The writer is shown asleep inside the write first (Linux: its thread's
+/// state).
+#[cfg(target_os = "linux")]
+#[test]
+fn the_shutdown_handle_unblocks_a_blocked_writer() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (listener, port) = listen();
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let server = thread::spawn(move || {
+        let (_r, _w) = accept(&listener);
+        // Never reads, until the test ends.
+        let _ = done_rx.recv_timeout(Duration::from_secs(60));
+    });
+    let (_reader, mut writer, shutdown) = connect(port).into_halves().unwrap();
+    let inside = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&inside);
+    let (tid_tx, tid_rx) = mpsc::channel();
+    let (tx, rx) = mpsc::channel();
+    let wt = thread::spawn(move || {
+        tid_tx.send(my_tid()).unwrap();
+        let chunk = pattern(32 << 10, 3);
+        loop {
+            flag.store(true, Ordering::SeqCst);
+            let r = writer.write_all(&chunk).and_then(|()| writer.flush());
+            flag.store(false, Ordering::SeqCst);
+            if let Err(e) = r {
+                tx.send(e.kind()).unwrap();
+                return;
+            }
+        }
+    });
+    let tid = tid_rx.recv().unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    while !(inside.load(Ordering::SeqCst) && sleeping(&tid)) {
+        assert!(Instant::now() < until, "the writer never blocked");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let at = Instant::now();
+    shutdown.shutdown();
+    let kind = rx
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the blocked write returned after the shutdown");
+    assert!(at.elapsed() < Duration::from_secs(5), "{:?}", at.elapsed());
+    assert_ne!(kind, ErrorKind::Interrupted);
+    wt.join().unwrap();
+    done_tx.send(()).unwrap();
+    server.join().unwrap();
+}
+
 #[test]
 fn dropping_both_halves_says_goodbye() {
     let (listener, port) = listen();

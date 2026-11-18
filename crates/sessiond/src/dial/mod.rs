@@ -18,6 +18,14 @@
 //! side ends. Each dial runs on its own thread and the splice adds one
 //! more; nothing blocks the caller.
 //!
+//! # Stop
+//! [`DialService::stop`] (the daemon's stop, before it waits for its
+//! connections) refuses later `Dial` and `PairVia` requests, shuts every
+//! live dial down on both sides (a dial still connecting lets its local
+//! connection go at once and its TLS handshake ends; the TCP or broker
+//! connect step before the handshake cannot be interrupted and ends at
+//! [`DIAL_STEP`]), and waits for the dials' threads until a deadline.
+//!
 //! `DeviceProof` (7.4) is answered by the device registry
 //! (`crate::devices`), which loads the same device identity.
 //!
@@ -46,16 +54,17 @@ mod wire;
 #[cfg(all(test, unix))]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use hermitty_broker_client::{AddressPolicy, BrokerUrl, Ticket};
 use hermitty_crypto::{Identity, KeyId, KeySigner, KeyStore, PublicKey};
 use hermitty_session_proto::msg::{ControlMsg, DialTarget, ErrorCode};
-use hermitty_session_transport::{PeerInfo, PeerKind, Transport};
+use hermitty_session_transport::{PeerInfo, PeerKind, ShutdownHandle, Transport};
 
 use crate::msg::DialPort;
 
@@ -78,6 +87,9 @@ pub const DIAL_STEP: Duration = Duration::from_secs(10);
 /// A whole `PairVia` (both connects, the hello, the proof's answer) ends
 /// within this.
 pub const PAIR_VIA_DEADLINE: Duration = Duration::from_secs(30);
+/// How long the daemon's stop waits for its dials' threads
+/// ([`DialService::stop`]).
+pub const DIAL_STOP_WAIT: Duration = Duration::from_secs(5);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -272,6 +284,46 @@ struct Inner {
     refused: Mutex<HashSet<KeyId>>,
     /// Where a join wrap fetched after pairing goes (11.3; the sync agent).
     join: std::sync::OnceLock<JoinSink>,
+    /// The live dials, for the stop.
+    dials: Mutex<Dials>,
+    /// Signalled when a dial's thread ends.
+    dial_ended: Condvar,
+}
+
+/// The live dials ([`DialService::stop`]).
+#[derive(Default)]
+struct Dials {
+    /// The daemon stops: no new dial or pairing.
+    stopped: bool,
+    next: u64,
+    live: HashMap<u64, LiveDial>,
+}
+
+/// What the stop needs of one dial.
+#[derive(Default)]
+struct LiveDial {
+    /// The local connection while the dial connects: the stop takes it and
+    /// closes it, so a dial blocked in its connect step lets the local
+    /// endpoint go at once.
+    parked: Option<Box<dyn Transport>>,
+    /// Shut down the connections the dial holds (the outgoing stream from
+    /// its handshake on, the local connection once spliced).
+    stops: Vec<ShutdownHandle>,
+    /// The dial's thread.
+    thread: Option<JoinHandle<()>>,
+}
+
+/// Removes a dial from [`Dials`] when its thread ends.
+struct DialGuard {
+    inner: Arc<Inner>,
+    id: u64,
+}
+
+impl Drop for DialGuard {
+    fn drop(&mut self) {
+        lock(&self.inner.dials).live.remove(&self.id);
+        self.inner.dial_ended.notify_all();
+    }
 }
 
 /// Adopts a join wrap fetched right after pairing with an invitation that
@@ -320,6 +372,8 @@ impl DialService {
                 pairing: AtomicBool::new(false),
                 refused: Mutex::new(HashSet::new()),
                 join: std::sync::OnceLock::new(),
+                dials: Mutex::new(Dials::default()),
+                dial_ended: Condvar::new(),
                 o,
             }),
         })
@@ -354,6 +408,52 @@ impl DialService {
         self.inner
             .plain_private
             .store(cfg.broker.allow_plain_private, Ordering::Release);
+    }
+
+    /// The daemon stops: later `Dial` and `PairVia` requests are refused,
+    /// every live dial is shut down on both sides, and its thread is
+    /// waited for until `deadline`. `true` when every dial ended in time
+    /// (its local and its outgoing connection closed, its threads
+    /// joined). Idempotent.
+    pub fn stop(&self, deadline: Instant) -> bool {
+        let (parked, stops, threads) = {
+            let mut d = lock(&self.inner.dials);
+            d.stopped = true;
+            let mut parked = Vec::new();
+            let mut stops = Vec::new();
+            let mut threads = Vec::new();
+            for l in d.live.values_mut() {
+                parked.extend(l.parked.take());
+                stops.extend(l.stops.iter().cloned());
+                threads.extend(l.thread.take());
+            }
+            (parked, stops, threads)
+        };
+        for t in parked {
+            t.shutdown();
+        }
+        for s in stops {
+            s.shutdown();
+        }
+        let mut d = lock(&self.inner.dials);
+        while !d.live.is_empty() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            d = self
+                .inner
+                .dial_ended
+                .wait_timeout(d, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        drop(d);
+        // Each thread removed its entry as its last step.
+        for t in threads {
+            let _ = t.join();
+        }
+        true
     }
 }
 
@@ -482,7 +582,13 @@ impl Inner {
     }
 
     /// One dial, on its own thread: connect, answer, splice.
-    fn run_dial(&self, peer: &PeerInfo, target: &DialTarget, mut local: Box<dyn Transport>) {
+    fn run_dial(
+        &self,
+        id: u64,
+        peer: &PeerInfo,
+        target: &DialTarget,
+        mut local: Box<dyn Transport>,
+    ) {
         let fail = |local: &mut Box<dyn Transport>, code, msg: &str| {
             let _ = wire::send(&mut **local, wire::error(code, msg));
             local.shutdown();
@@ -518,13 +624,26 @@ impl Inner {
                 return;
             }
         };
-        let tls = match connect::connect(
+        // The stop may take the local connection while the dial connects.
+        self.park(id, local);
+        let connected = connect::connect(
             &t.route,
             device,
             pins.clone(),
             &self.o.broker_policy,
             self.o.step,
-        ) {
+            &|h| {
+                self.hold(id, h);
+            },
+        );
+        let Some(mut local) = self.unpark(id) else {
+            if let Ok(tls) = &connected {
+                Transport::shutdown(tls);
+            }
+            self.log(peer, Some(t.kind), Some(named_id), DialOutcome::Closed);
+            return;
+        };
+        let tls = match connected {
             Ok(tls) => tls,
             Err(connect::ConnectError::KeyChanged { .. }) => {
                 fail(&mut local, ErrorCode::Failed, "daemon key changed");
@@ -542,6 +661,12 @@ impl Inner {
             }
         };
         let presented = tls.peer_key();
+        if !(self.hold(id, local.shutdown_handle()) && self.hold(id, tls.shutdown_handle())) {
+            local.shutdown();
+            Transport::shutdown(&tls);
+            self.log(peer, Some(t.kind), Some(named_id), DialOutcome::Closed);
+            return;
+        }
         if let hermitty_session_tls::PinnedKeys::Rotating { next, .. } = &pins
             && *next == presented
         {
@@ -598,6 +723,52 @@ impl Inner {
     fn is_refused(&self, id: &KeyId) -> bool {
         lock(&self.refused).contains(id)
     }
+
+    /// Whether the daemon stops (no new dial or pairing).
+    fn stopping(&self) -> bool {
+        lock(&self.dials).stopped
+    }
+
+    /// Keeps the local connection where the stop finds it while the dial
+    /// connects.
+    fn park(&self, id: u64, local: Box<dyn Transport>) {
+        let mut d = lock(&self.dials);
+        let stopped = d.stopped;
+        match d.live.get_mut(&id) {
+            Some(l) if !stopped => l.parked = Some(local),
+            _ => {
+                drop(d);
+                local.shutdown();
+            }
+        }
+    }
+
+    /// Takes the parked local connection back; `None` when the stop took
+    /// it.
+    fn unpark(&self, id: u64) -> Option<Box<dyn Transport>> {
+        lock(&self.dials)
+            .live
+            .get_mut(&id)
+            .and_then(|l| l.parked.take())
+    }
+
+    /// Records the shutdown of a connection the dial holds; when the
+    /// daemon already stops it runs at once and `false` comes back.
+    fn hold(&self, id: u64, h: ShutdownHandle) -> bool {
+        let mut d = lock(&self.dials);
+        let stopped = d.stopped;
+        match d.live.get_mut(&id) {
+            Some(l) if !stopped => {
+                l.stops.push(h);
+                true
+            }
+            _ => {
+                drop(d);
+                h.shutdown();
+                false
+            }
+        }
+    }
 }
 
 impl DialPort for DialService {
@@ -617,7 +788,17 @@ impl DialPort for DialService {
             self.inner.log(peer, None, None, DialOutcome::Refused);
             return;
         }
+        // Registered and started under the lock, so the stop sees every
+        // dial it did not refuse.
+        let mut d = lock(&self.inner.dials);
+        if d.stopped {
+            drop(d);
+            refuse(&mut local, ErrorCode::Failed, "the daemon is stopping");
+            self.inner.log(peer, None, None, DialOutcome::Refused);
+            return;
+        }
         let Some(slot) = self.inner.slot() else {
+            drop(d);
             refuse(
                 &mut local,
                 ErrorCode::Limited,
@@ -626,25 +807,48 @@ impl DialPort for DialService {
             self.inner.log(peer, None, None, DialOutcome::Refused);
             return;
         };
+        let id = d.next;
+        d.next += 1;
+        d.live.insert(id, LiveDial::default());
+        let guard = DialGuard {
+            inner: Arc::clone(&self.inner),
+            id,
+        };
         let inner = Arc::clone(&self.inner);
         let peer = peer.clone();
         let spawned = std::thread::Builder::new()
             .name("dial".into())
             .spawn(move || {
+                let _guard = guard;
                 let _slot = slot;
-                inner.run_dial(&peer, &target, local);
+                inner.run_dial(id, &peer, &target, local);
             });
-        if spawned.is_err() {
-            // The closure (and the local connection with it) was dropped:
-            // the client reads the end of the stream.
-            eprintln!(
-                "{}: a dial thread did not start",
-                hermitty_brand::SESSION_BINARY_NAME
-            );
+        match spawned {
+            Ok(j) => {
+                if let Some(l) = d.live.get_mut(&id) {
+                    l.thread = Some(j);
+                }
+            }
+            Err(_) => {
+                // The closure (the local connection and the guard with it)
+                // was dropped: the client reads the end of the stream.
+                drop(d);
+                eprintln!(
+                    "{}: a dial thread did not start",
+                    hermitty_brand::SESSION_BINARY_NAME
+                );
+            }
         }
     }
 
     fn pair_via(&self, peer: &PeerInfo, c: ControlMsg) -> ControlMsg {
+        if self.inner.stopping() {
+            return wire::error(ErrorCode::Failed, "the daemon is stopping");
+        }
         pair::pair_via(&self.inner, peer, c)
+    }
+
+    fn stop(&self, deadline: Instant) -> bool {
+        DialService::stop(self, deadline)
     }
 }

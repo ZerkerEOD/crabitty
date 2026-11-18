@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use hermitty_broker_client::{AddressPolicy, BrokerError, BrokerUrl, Ticket};
 use hermitty_crypto::{KeyId, KeySigner};
 use hermitty_session_tls::{ConnPolicy, Duplex, PinnedKeys, TlsError, TlsProfile, TlsTransport};
-use hermitty_session_transport::PeerKind;
+use hermitty_session_transport::{PeerKind, ShutdownHandle};
 
 /// Where a dial goes.
 #[derive(Clone, Debug)]
@@ -72,13 +72,17 @@ fn broker_text(e: &BrokerError) -> String {
 
 /// Connects along `route` and runs the TLS client handshake with `device`
 /// pinning `pins`, each step within `step` (the TCP or broker connect,
-/// then the 10 s handshake of 5.1).
+/// then the 10 s handshake of 5.1). `on_io` gets the outgoing stream's
+/// shutdown before the handshake starts: running it ends the handshake
+/// at once (the dialler's stop). The TCP or broker connect step before it
+/// cannot be interrupted; it ends at `step`.
 pub(crate) fn connect(
     route: &Route,
     device: Arc<dyn KeySigner>,
     pins: PinnedKeys,
     policy: &AddressPolicy,
     step: Duration,
+    on_io: &dyn Fn(ShutdownHandle),
 ) -> Result<TlsTransport, ConnectError> {
     let cfg = hermitty_session_tls::client_config(device, pins)
         .map_err(|e| ConnectError::Unreachable(format!("TLS configuration: {e}")))?;
@@ -105,6 +109,7 @@ pub(crate) fn connect(
                 .map_err(|e| ConnectError::Unreachable(format!("broker socket: {e}")))?
         }
     };
+    on_io(io.shutdown.clone());
     let deadline =
         Instant::now() + TlsProfile::HANDSHAKE_TIMEOUT.min(step.max(Duration::from_millis(1)));
     TlsTransport::connect_with(io, cfg, route.kind(), deadline, ConnPolicy::default()).map_err(
@@ -129,7 +134,7 @@ pub(crate) fn connect_any(
 ) -> Result<(TlsTransport, Route), ConnectError> {
     let mut last = ConnectError::Unreachable("no endpoint to dial".into());
     for r in routes {
-        match connect(r, Arc::clone(device), pins.clone(), policy, step) {
+        match connect(r, Arc::clone(device), pins.clone(), policy, step, &|_| {}) {
             Ok(t) => return Ok((t, r.clone())),
             Err(e @ ConnectError::KeyChanged { .. }) => return Err(e),
             Err(e) => last = e,

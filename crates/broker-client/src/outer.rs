@@ -18,6 +18,7 @@ use std::net::TcpStream;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use hermitty_ws::sock::{TcpStop, tcp_halves};
 use hermitty_ws::{ReadWrite, SplitIo, WsShutdown};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore};
@@ -91,10 +92,13 @@ struct State {
 struct Shared {
     st: Mutex<State>,
     cv: Condvar,
-    /// The socket's write half; only the flusher takes it.
-    wio: Mutex<TcpStream>,
+    /// The socket's write half; only the flusher takes it. After [`split`]
+    /// a write half that the shutdown ends on every platform.
+    wio: Mutex<Box<dyn Write + Send>>,
     /// Shuts the socket down.
     sock: TcpStream,
+    /// The stop of the split halves ([`split`]), which `close` runs.
+    halves: OnceLock<TcpStop>,
 }
 
 fn closed() -> io::Error {
@@ -121,7 +125,12 @@ impl Shared {
     fn close(&self) {
         self.lock().shut = true;
         self.cv.notify_all();
-        let _ = self.sock.shutdown(std::net::Shutdown::Both);
+        match self.halves.get() {
+            Some(h) => h.stop(),
+            None => {
+                let _ = self.sock.shutdown(std::net::Shutdown::Both);
+            }
+        }
     }
 
     /// Hands the outbox to the socket (as the session-tls crate's pump):
@@ -195,12 +204,11 @@ impl Shared {
 
 /// The read side: the socket's read half and the shared connection.
 struct Reader {
-    rio: TcpStream,
+    /// The socket's read half; after [`split`] one that the shutdown ends
+    /// on every platform.
+    rio: Box<dyn Read + Send>,
     buf: Vec<u8>,
     shared: Arc<Shared>,
-    /// A split read half on Windows ([`split`]): a timed-out socket read
-    /// is not the caller's but the poll for `shut`; the read goes on.
-    poll_shut: bool,
 }
 
 impl Read for Reader {
@@ -268,12 +276,6 @@ impl Read for Reader {
             let n = match self.rio.read(&mut self.buf) {
                 Ok(n) => n,
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                Err(e)
-                    if self.poll_shut
-                        && matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
-                {
-                    continue;
-                }
                 Err(e) => {
                     if shared.lock().shut {
                         return Ok(0);
@@ -349,8 +351,10 @@ impl OuterTls {
         if conn.alpn_protocol().is_some_and(|p| p != ALPN) {
             return Err("unexpected ALPN".into());
         }
-        let wio = sock.try_clone().map_err(|e| e.kind().to_string())?;
-        let rio = sock.try_clone().map_err(|e| e.kind().to_string())?;
+        let wio: Box<dyn Write + Send> =
+            Box::new(sock.try_clone().map_err(|e| e.kind().to_string())?);
+        let rio: Box<dyn Read + Send> =
+            Box::new(sock.try_clone().map_err(|e| e.kind().to_string())?);
         let shared = Arc::new(Shared {
             st: Mutex::new(State {
                 conn,
@@ -364,6 +368,7 @@ impl OuterTls {
             cv: Condvar::new(),
             wio: Mutex::new(wio),
             sock,
+            halves: OnceLock::new(),
         });
         // Anything rustls still wants to say (none in TLS 1.3 after the
         // client's Finished, but cheap to be sure).
@@ -378,7 +383,6 @@ impl OuterTls {
                 rio,
                 buf: vec![0; READ_CHUNK],
                 shared,
-                poll_shut: false,
             },
         })
     }
@@ -406,19 +410,21 @@ pub(crate) fn split(io: Box<dyn ReadWrite>) -> io::Result<SplitIo> {
     let any: Box<dyn std::any::Any + Send> = io;
     let any = match any.downcast::<OuterTls>() {
         Ok(t) => {
-            // On Windows `shutdown(Both)` does not end a read blocked on
-            // another thread (Winsock's `SD_RECEIVE` affects only later
-            // calls): the split read half polls `shut` between short
-            // socket reads instead. The halves own the socket's timeouts.
-            #[cfg(windows)]
-            let reader = {
-                let mut r = t.reader;
-                r.rio.set_read_timeout(Some(STOP_POLL))?;
-                r.poll_shut = true;
-                r
-            };
-            #[cfg(not(windows))]
-            let reader = t.reader;
+            // The socket's halves become ones that `close` ends on every
+            // platform, a blocked read and a blocked write alike: on
+            // Windows Winsock's `shutdown` wakes neither, so there they
+            // wait with `WSAPoll` and own the socket's blocking mode
+            // (`hermitty_ws::sock`). A short write continues where it
+            // stopped: wire bytes of a record are never sent twice.
+            let mut reader = t.reader;
+            let h = tcp_halves(reader.shared.sock.try_clone()?)?;
+            reader.rio = Box::new(h.reader);
+            *reader
+                .shared
+                .wio
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Box::new(h.writer);
+            let _ = reader.shared.halves.set(h.stop);
             let shared = reader.shared.clone();
             let stop = shared.clone();
             return Ok(SplitIo {
@@ -437,11 +443,6 @@ pub(crate) fn split(io: Box<dyn ReadWrite>) -> io::Result<SplitIo> {
     })?;
     hermitty_ws::split_tcp_stream(*sock)
 }
-
-/// How often the split read half of the outer TLS looks whether it was
-/// shut down, on Windows ([`split`]).
-#[cfg(windows)]
-const STOP_POLL: Duration = Duration::from_millis(50);
 
 /// A socket timeout no shorter than 1 ms (zero means "none" to the OS
 /// call and is refused by std).

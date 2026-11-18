@@ -751,6 +751,62 @@ impl Drop for Live {
     }
 }
 
+/// A transport handed over to the dialler (supporter-services 6.5),
+/// counted in [`Connections::close_all`] while it, or a writer split from
+/// it, is held.
+struct Held {
+    t: Box<dyn Transport>,
+    _live: Live,
+}
+
+impl std::io::Read for Held {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        self.t.read(b)
+    }
+}
+
+impl std::io::Write for Held {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.t.write(b)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.t.flush()
+    }
+}
+
+impl Transport for Held {
+    fn split_writer(&self) -> std::io::Result<Box<dyn std::io::Write + Send>> {
+        Ok(Box::new(HeldWriter {
+            w: self.t.split_writer()?,
+            _live: Live::new(&self._live.0),
+        }))
+    }
+    fn shutdown(&self) {
+        self.t.shutdown();
+    }
+    fn shutdown_handle(&self) -> ShutdownHandle {
+        self.t.shutdown_handle()
+    }
+    fn peer(&self) -> &PeerInfo {
+        self.t.peer()
+    }
+}
+
+/// A writer split from a [`Held`] transport, counted as it is.
+struct HeldWriter {
+    w: Box<dyn std::io::Write + Send>,
+    _live: Live,
+}
+
+impl std::io::Write for HeldWriter {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.w.write(b)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.w.flush()
+    }
+}
+
 impl Shared {
     fn set_reason(&self, r: CloseReason) {
         let mut g = lock(&self.reason);
@@ -1000,8 +1056,10 @@ impl Connections {
 
     /// Shuts every registered connection down and waits until no
     /// connection's state is held any more (its reader and scheduler ended,
-    /// its transport closed), at most until `deadline`; `false` when some
-    /// still were then. The daemon's stop: on Windows a pipe instance a
+    /// its transport closed; a transport handed over to the dialler
+    /// dropped, which the dialler's own stop brings about), at most until
+    /// `deadline`; `false` when some still were then. The daemon's stop:
+    /// on Windows a pipe instance a
     /// connection still holds keeps the pipe's name taken, so the next
     /// daemon could not bind it.
     pub fn close_all(&self, deadline: Instant) -> bool {
@@ -1405,6 +1463,13 @@ impl Reader {
         }
         if ended && let Some(port) = &self.cfg.dial {
             let peer = lock(&self.shared.peer).clone();
+            // The dialler's copy of the transport (and of its writer) is
+            // counted in `Connections::close_all` until it is dropped: the
+            // daemon's stop waits for dialled connections too.
+            let t = Box::new(Held {
+                t,
+                _live: Live::new(&self.cfg.registry.1),
+            });
             port.dial(&peer, target, t);
         }
     }

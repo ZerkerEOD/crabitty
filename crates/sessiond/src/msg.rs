@@ -726,6 +726,14 @@ pub trait DialPort: Send + Sync {
     /// `PairViaCheck` or `Error`. The actor has checked that `peer` is a
     /// local peer. Blocking: on a request worker.
     fn pair_via(&self, peer: &PeerInfo, c: ControlMsg) -> ControlMsg;
+    /// The daemon stops (before it waits for its connections): later
+    /// `Dial` and `PairVia` requests are refused, every live dial is shut
+    /// down on both sides and its threads are waited for until `deadline`;
+    /// `false` when some had not ended by then.
+    fn stop(&self, deadline: std::time::Instant) -> bool {
+        let _ = deadline;
+        true
+    }
 }
 
 /// The daemon's broker link (WP-BROKERD; `crate::broker`).

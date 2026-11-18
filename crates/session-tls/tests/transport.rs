@@ -451,6 +451,73 @@ fn a_read_alone_also_ends_at_the_lifetime() {
     assert_eq!(c.read(&mut buf).unwrap(), 0);
 }
 
+/// This thread's id under `/proc/self/task`.
+#[cfg(target_os = "linux")]
+fn my_tid() -> String {
+    std::fs::read_link("/proc/thread-self")
+        .expect("/proc/thread-self")
+        .file_name()
+        .expect("a thread id")
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Whether thread `tid` of this process sleeps in the kernel (state `S`).
+#[cfg(target_os = "linux")]
+fn sleeping(tid: &str) -> bool {
+    std::fs::read_to_string(format!("/proc/self/task/{tid}/stat"))
+        .ok()
+        .and_then(|s| s.rsplit_once(") ").map(|(_, rest)| rest.starts_with('S')))
+        .unwrap_or(false)
+}
+
+/// A writer blocked on a full socket (the peer never reads) is woken by
+/// the shutdown: its write fails within a deadline. The writer is shown
+/// asleep inside the write first (Linux: its thread's state).
+#[cfg(target_os = "linux")]
+#[test]
+fn shutdown_ends_a_write_blocked_on_a_peer_that_never_reads() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (c, s, _, _) = pair();
+    let mut w = c.split_writer().unwrap();
+    let stop = c.shutdown_handle();
+    let inside = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&inside);
+    let (tid_tx, tid_rx) = std::sync::mpsc::channel();
+    let writer = thread::spawn(move || {
+        tid_tx.send(my_tid()).unwrap();
+        let chunk = vec![0x5a; 32 << 10];
+        loop {
+            flag.store(true, Ordering::SeqCst);
+            let r = w.write_all(&chunk).and_then(|()| w.flush());
+            flag.store(false, Ordering::SeqCst);
+            if let Err(e) = r {
+                return e;
+            }
+        }
+    });
+    let tid = tid_rx.recv().unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    while !(inside.load(Ordering::SeqCst) && sleeping(&tid)) {
+        assert!(Instant::now() < until, "the writer never blocked");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let at = Instant::now();
+    stop.shutdown();
+    let (done_tx, done) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = done_tx.send(writer.join().unwrap());
+    });
+    let e = done
+        .recv_timeout(TIMEOUT)
+        .expect("the blocked write returned after the shutdown");
+    assert!(at.elapsed() < Duration::from_secs(5), "{:?}", at.elapsed());
+    assert_ne!(e.kind(), std::io::ErrorKind::Interrupted);
+    // The peer was alive (never read) the whole time.
+    drop(s);
+    drop(c);
+}
+
 #[test]
 fn shutdown_ends_a_blocked_read_and_later_writes() {
     let (c, s, _, _) = pair();

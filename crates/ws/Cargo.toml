@@ -16,5 +16,11 @@ publish.workspace = true
 hermitty-crypto = { version = "0.0.0", path = "../crypto" }
 base64.workspace = true
 
+# `WSAPoll` through a safe wrapper (already in the graph): the split TCP
+# halves wait for their socket with a bound and look at their stop flag
+# between waits (`sock`).
+[target.'cfg(windows)'.dependencies]
+rustix = { workspace = true, features = ["event", "std"] }
+
 [lints]
 workspace = true

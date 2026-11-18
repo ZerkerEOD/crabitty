@@ -33,6 +33,7 @@ pub mod frame;
 #[doc(hidden)]
 pub mod fuzz;
 mod handshake;
+pub mod sock;
 mod stream;
 
 pub use stream::{SplitIo, WsReader, WsShutdown, WsStream, WsText, WsWriter, split_tcp_stream};

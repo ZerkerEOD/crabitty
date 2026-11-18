@@ -305,6 +305,19 @@ impl Actor {
 
     /// The daemon stops: the Phase 6 services stop with it.
     pub(super) fn stop_phase6(&self) {
+        // Dialled connections first (6.5): their local ends are the
+        // daemon's endpoint (on Windows an open pipe instance keeps the
+        // pipe's name from the next daemon) and their remote ends are TLS
+        // connections; `Running::join` then waits for the rest.
+        if let Some(d) = &self.ports.dial
+            && !d.stop(std::time::Instant::now() + crate::dial::DIAL_STOP_WAIT)
+        {
+            eprintln!(
+                "{}: dialled connections still open {} s after the stop",
+                hermitty_brand::SESSION_BINARY_NAME,
+                crate::dial::DIAL_STOP_WAIT.as_secs()
+            );
+        }
         if let Some(s) = &self.ports.services {
             s.stop();
         }

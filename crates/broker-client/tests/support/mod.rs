@@ -281,6 +281,10 @@ pub struct Script {
     /// Never open... the data side: leave rendezvous unanswered by not
     /// sending them.
     pub drop_rendezvous: bool,
+    /// Upgrade every client socket (no ticket check) and then never read
+    /// from it again, until the fake stops: a peer whose receive buffer
+    /// fills.
+    pub stall_clients: bool,
 }
 
 enum Msg {
@@ -555,6 +559,13 @@ fn handle(sh: &Arc<FShared>, sock: TcpStream) -> io::Result<()> {
         return daemon(sh, c, &req);
     }
     if let Some(rid) = req.path.strip_prefix("/v1/r/") {
+        if sh.st.lock().unwrap().script.stall_clients {
+            upgrade(&mut c, &req.key)?;
+            while !sh.stop.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(20));
+            }
+            return Ok(());
+        }
         return client(sh, c, &req, unhex16(rid));
     }
     if let Some(conn) = req.path.strip_prefix("/v1/d/") {

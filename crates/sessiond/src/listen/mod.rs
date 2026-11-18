@@ -48,7 +48,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -289,6 +289,11 @@ impl Origin {
 
 type AcceptFn = Box<dyn Fn(Duplex, Instant) -> Result<Accepted, TlsError> + Send + Sync>;
 
+/// How long [`Listen::stop`] waits for the threads of the connections it
+/// closed (a handshake or unpaired connection ends at once; one the
+/// connection layer serves ends when its reader does).
+pub const LISTEN_STOP_WAIT: Duration = Duration::from_secs(5);
+
 struct Limiters {
     per_addr: limits::AddrTable,
     global: limits::Global,
@@ -323,10 +328,17 @@ struct Inner {
     handshakes: limits::Gate,
     unpaired: limits::Gate,
     per_device: Mutex<HashMap<KeyId, usize>>,
-    /// Every connection this listener accepted and has not seen end, for
-    /// closing them when the listener is disabled.
+    /// Every connection this listener accepted and has not seen end (from
+    /// its handshake on), for closing them when the listener is disabled
+    /// or stopped.
     live: Mutex<HashMap<u64, ShutdownHandle>>,
     next_live: AtomicU64,
+    /// Entries of `live` still held by their threads (a closed one stays
+    /// counted until its thread lets go): what [`Listen::stop`] waits for.
+    held: AtomicUsize,
+    /// [`Listen::stop`] ran: a connection registered afterwards is shut
+    /// down at once.
+    stopped: AtomicBool,
     /// Bumped when the listener is disabled: a handshake that started
     /// before is not handed on.
     epoch: AtomicU64,
@@ -389,6 +401,8 @@ impl Listen {
                 per_device: Mutex::new(HashMap::new()),
                 live: Mutex::new(HashMap::new()),
                 next_live: AtomicU64::new(0),
+                held: AtomicUsize::new(0),
+                stopped: AtomicBool::new(false),
                 epoch: AtomicU64::new(0),
                 timer,
                 summary,
@@ -449,8 +463,11 @@ impl Listen {
         self.inner.handshakes.used()
     }
 
-    /// Stops listening, closes every accepted connection, writes the last
-    /// summary. Idempotent.
+    /// Stops listening, closes every accepted connection (handshakes and
+    /// unpaired connections in progress too), waits until their threads
+    /// let go of them ([`LISTEN_STOP_WAIT`] at most; a connection the
+    /// connection layer serves ends with it), writes the last summary.
+    /// Idempotent.
     pub fn stop(&self) {
         let bound = {
             let mut s = lock(&self.inner.state);
@@ -460,12 +477,34 @@ impl Listen {
             s.stopped = true;
             s.current.take()
         };
+        self.inner.stopped.store(true, Ordering::SeqCst);
+        // A handshake finishing now is not handed on.
+        self.inner.epoch.fetch_add(1, Ordering::SeqCst);
         if let Some(b) = bound {
             stop_bound(b, &self.inner.log);
         }
         self.inner.close_all();
+        let until = Instant::now() + LISTEN_STOP_WAIT;
+        while self.inner.held.load(Ordering::SeqCst) > 0 {
+            if Instant::now() >= until {
+                (self.inner.log)(&format!(
+                    "network listener: connections still open {} s after the stop",
+                    LISTEN_STOP_WAIT.as_secs()
+                ));
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
         self.inner.timer.stop();
         self.inner.summary.stop();
+    }
+
+    /// Counts a connection whose handshake runs outside the listener (the
+    /// broker link's data sockets) among its live ones until the guard
+    /// drops: the stop shuts it down and waits for it. Shut down at once
+    /// when the listener is stopped.
+    pub(crate) fn track(&self, h: ShutdownHandle) -> LiveGuard {
+        self.inner.live_guard(h)
     }
 }
 
@@ -976,9 +1015,18 @@ impl Inner {
         epoch: u64,
     ) {
         let _ = sock.set_nodelay(true);
-        let accepted = Duplex::tcp(sock)
-            .map_err(TlsError::Io)
-            .and_then(|io| (self.accept)(io, Instant::now() + self.limits.handshake_timeout));
+        let io = match Duplex::tcp(sock) {
+            Ok(io) => io,
+            Err(_) => {
+                drop(slot);
+                self.summary.note(summary::Event::AuthFailure);
+                return;
+            }
+        };
+        // Live from the handshake on, until the connection is handed on:
+        // the stop ends a handshake in progress and waits for it.
+        let _live = self.live_guard(io.shutdown.clone());
+        let accepted = (self.accept)(io, Instant::now() + self.limits.handshake_timeout);
         drop(slot);
         let a = match accepted {
             Ok(a) => a,
@@ -997,7 +1045,7 @@ impl Inner {
     /// The registry lookup and what follows it (5.1): a paired key is
     /// handed on, an unknown one takes the unpaired path on this thread.
     fn after_handshake(self: &Arc<Self>, a: Accepted, from: Origin) {
-        if self.sink.stopping() {
+        if self.sink.stopping() || self.stopped.load(Ordering::SeqCst) {
             a.transport.shutdown();
             return;
         }
@@ -1130,7 +1178,13 @@ impl Inner {
 
     fn live_guard(self: &Arc<Self>, h: ShutdownHandle) -> LiveGuard {
         let id = self.next_live.fetch_add(1, Ordering::Relaxed);
-        lock(&self.live).insert(id, h);
+        self.held.fetch_add(1, Ordering::SeqCst);
+        lock(&self.live).insert(id, h.clone());
+        // Registered after the stop drained the list: closed here.
+        if self.stopped.load(Ordering::SeqCst) {
+            lock(&self.live).remove(&id);
+            h.shutdown();
+        }
         LiveGuard {
             inner: Arc::clone(self),
             id,
@@ -1157,7 +1211,7 @@ impl Drop for DeviceSlot {
 }
 
 /// An entry in the listener's live list.
-struct LiveGuard {
+pub(crate) struct LiveGuard {
     inner: Arc<Inner>,
     id: u64,
 }
@@ -1165,5 +1219,6 @@ struct LiveGuard {
 impl Drop for LiveGuard {
     fn drop(&mut self) {
         lock(&self.inner.live).remove(&self.id);
+        self.inner.held.fetch_sub(1, Ordering::SeqCst);
     }
 }
