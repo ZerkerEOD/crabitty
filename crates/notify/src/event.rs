@@ -424,7 +424,7 @@ fn untrusted_data(k: &EventKind) -> &'static [&'static str] {
         EventKind::OscNotify => &["title", "body"],
         EventKind::CommandFinished => &["command"],
         // Supporter-services 15: the device name and a service's reason.
-        EventKind::DevicePaired | EventKind::DeviceRevoked => &["name"],
+        EventKind::DevicePaired | EventKind::DeviceRevoked | EventKind::DeviceLeft => &["name"],
         EventKind::ServiceGrantFailed => &["reason"],
         _ => &[],
     }
