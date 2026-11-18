@@ -612,6 +612,69 @@ fn frames_have_an_eight_byte_header() {
 }
 
 #[test]
+fn broker_connections_are_served_without_an_address_and_share_one_source() {
+    use hermitty_session_tls::{ConnPolicy, Duplex, TlsTransport};
+
+    use super::Origin;
+
+    let rig = Rig::new(NetLimits {
+        per_addr_unpaired: never(0, 1),
+        ..NetLimits::default()
+    });
+    // Stands in for the broker link: its own socket, its own handshake.
+    let side = TcpListener::bind("127.0.0.1:0").unwrap();
+    let side_addr = side.local_addr().unwrap();
+    let cfg = hermitty_session_tls::server_config(rig.daemon.clone()).unwrap();
+    let accept_one = |side: &TcpListener| {
+        let (sock, _) = side.accept().unwrap();
+        TlsTransport::accept_with(
+            Duplex::tcp(sock).unwrap(),
+            Arc::clone(&cfg),
+            PeerKind::Broker,
+            Instant::now() + T,
+            ConnPolicy::default(),
+        )
+        .unwrap()
+    };
+    let dev = rig.paired();
+    let d2 = dev.clone();
+    let pk = rig.daemon.public();
+    let client = std::thread::spawn(move || tls_client(side_addr, d2, pk).unwrap());
+    rig.listen.serve_accepted(accept_one(&side), Origin::Broker);
+    let _c = client.join().unwrap();
+    let s = rig.serve();
+    assert_eq!(s.t.peer().kind, PeerKind::Broker);
+    assert_eq!(s.t.peer().bridge_addr, None);
+    assert_eq!(s.t.peer().role_ceiling, Role::ReadWrite);
+    // Unpaired through the broker: one source for the per-source table.
+    for i in 0..2 {
+        let pk = rig.daemon.public();
+        let client = std::thread::spawn(move || {
+            let mut c = tls_client(side_addr, identity(), pk).unwrap();
+            let _d = Deadline::arm(c.shutdown_handle(), T);
+            send(&mut c, &frame(client_hello(ClientKind::Mobile))).unwrap();
+            read_control(&mut c)
+        });
+        let a = accept_one(&side);
+        let listen = &rig.listen;
+        // The first unpaired one waits for its PairRequest: let it time
+        // out on the client's side by never sending one.
+        std::thread::scope(|sc| {
+            sc.spawn(|| listen.serve_accepted(a, Origin::Broker));
+            let got = client.join().unwrap();
+            if i == 0 {
+                assert!(
+                    matches!(got, Some(ControlMsg::ServerHello { .. })),
+                    "{got:?}"
+                );
+            } else {
+                assert_eq!(got, None, "the second unpaired from the broker");
+            }
+        });
+    }
+}
+
+#[test]
 fn the_service_loads_the_key_only_when_enabled_and_applies_changes_live() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 

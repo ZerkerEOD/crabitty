@@ -208,6 +208,41 @@ impl std::fmt::Debug for ListenDeps {
     }
 }
 
+/// Where an accepted TLS connection came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// A TCP peer of the listener (its address goes to `bridge_addr`, 6.2).
+    Tcp(SocketAddr),
+    /// A data socket of the broker link (8; no address: the daemon sees
+    /// only the broker, so every broker connection is one source for the
+    /// per-address limits, 6.3).
+    Broker,
+}
+
+impl Origin {
+    const fn kind(self) -> PeerKind {
+        match self {
+            Self::Tcp(_) => PeerKind::Tls,
+            Self::Broker => PeerKind::Broker,
+        }
+    }
+
+    fn addr_text(self) -> Option<String> {
+        match self {
+            Self::Tcp(a) => Some(a.to_string()),
+            Self::Broker => None,
+        }
+    }
+
+    /// The key of the per-source tables.
+    const fn source(self) -> IpAddr {
+        match self {
+            Self::Tcp(a) => a.ip(),
+            Self::Broker => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        }
+    }
+}
+
 // ------------------------------------------------------------ the service
 
 type AcceptFn = Box<dyn Fn(Duplex, Instant) -> Result<Accepted, TlsError> + Send + Sync>;
@@ -352,6 +387,18 @@ impl Listen {
     #[must_use]
     pub fn live_connections(&self) -> usize {
         lock(&self.inner.live).len()
+    }
+
+    /// Serves a connection whose server handshake someone else ran (the
+    /// broker link's data sockets, WP-BROKERD: `TlsTransport::accept_with`
+    /// over the data socket with `PeerKind::Broker`): the registry lookup,
+    /// then the connection layer or the unpaired path with its limits
+    /// (6.3: per-source limits count the broker as one source; the
+    /// per-device and unpaired limits apply). Blocks for the unpaired
+    /// path (at most its lifetime, 10 s). Works whether or not this
+    /// listener is bound.
+    pub fn serve_accepted(&self, a: Accepted, from: Origin) {
+        self.inner.after_handshake(a, from);
     }
 
     /// Handshakes running now.
@@ -790,7 +837,17 @@ impl Inner {
                 return;
             }
         };
-        if self.epoch.load(Ordering::SeqCst) != epoch || self.sink.stopping() {
+        if self.epoch.load(Ordering::SeqCst) != epoch {
+            a.transport.shutdown();
+            return;
+        }
+        self.after_handshake(a, Origin::Tcp(from));
+    }
+
+    /// The registry lookup and what follows it (5.1): a paired key is
+    /// handed on, an unknown one takes the unpaired path on this thread.
+    fn after_handshake(self: &Arc<Self>, a: Accepted, from: Origin) {
+        if self.sink.stopping() {
             a.transport.shutdown();
             return;
         }
@@ -814,13 +871,13 @@ impl Inner {
         }
     }
 
-    fn peer(from: SocketAddr, key: &PublicKey, role: Role, admin: bool) -> PeerInfo {
+    fn peer(from: Origin, key: &PublicKey, role: Role, admin: bool) -> PeerInfo {
         PeerInfo {
-            kind: PeerKind::Tls,
+            kind: from.kind(),
             admin,
             pid: None,
             uid: None,
-            bridge_addr: Some(from.to_string()),
+            bridge_addr: from.addr_text(),
             device: Some(DeviceRef {
                 key_id: key.key_id().hex(),
             }),
@@ -834,7 +891,7 @@ impl Inner {
         self: &Arc<Self>,
         mut t: TlsTransport,
         key: &PublicKey,
-        from: SocketAddr,
+        from: Origin,
         role: Role,
         admin: bool,
         conn: ConnId,
@@ -852,18 +909,13 @@ impl Inner {
         self.sink.serve(conn, Box::new(c), exporter);
     }
 
-    fn unpaired(
-        self: &Arc<Self>,
-        a: Accepted,
-        from: SocketAddr,
-        exporter: Arc<dyn ExporterSource>,
-    ) {
+    fn unpaired(self: &Arc<Self>, a: Accepted, from: Origin, exporter: Arc<dyn ExporterSource>) {
         let Accepted {
             transport: mut t,
             client_key: key,
         } = a;
         let now = (self.clock)();
-        let allowed = lock(&self.limiters).unpaired.take(from.ip(), now);
+        let allowed = lock(&self.limiters).unpaired.take(from.source(), now);
         let slot = if allowed { self.unpaired.enter() } else { None };
         let Some(slot) = slot else {
             self.summary.note(summary::Event::RateLimited);
