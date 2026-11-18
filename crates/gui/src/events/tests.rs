@@ -306,7 +306,9 @@ channels = [\"t\"]
         command: None,
     }));
     settle(&b);
-    let l = lines(&state, "t");
+    let mut l = lines(&state, "t");
+    // Delivered by two workers: the file is in completion order.
+    l.sort_by(|a, b| b["type"].as_str().cmp(&a["type"].as_str()));
     assert_eq!(l.len(), 2, "{l:?}");
     let osc = &l[0];
     assert_eq!(osc["type"], "osc.notify");
