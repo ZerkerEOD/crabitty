@@ -16,6 +16,8 @@ publish.workspace = true
 hermitty-brand = { version = "0.0.0", path = "../brand" }
 hermitty-crypto = { version = "0.0.0", path = "../crypto" }
 hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
+# The TCP halves a shutdown ends on every platform (`Duplex::tcp`).
+hermitty-ws = { version = "0.0.0", path = "../ws" }
 rustls.workspace = true
 
 # Per-run Ed25519 keys for the profile tests' raw rustls peers.

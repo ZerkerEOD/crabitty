@@ -2140,6 +2140,7 @@ dependencies = [
  "hermitty-brand",
  "hermitty-crypto",
  "hermitty-session-transport",
+ "hermitty-ws",
  "rustls",
 ]
 
@@ -2333,6 +2334,7 @@ version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "hermitty-crypto",
+ "rustix",
 ]
 
 [[package]]
