@@ -14,7 +14,7 @@ use hermitty_session_proto::msg::{
     ClientKind, ControlMsg, DialTarget, ErrorCode, RefuseReason, SessionInfo,
 };
 use hermitty_session_proto::{Decoder, Encoder, Limits, Message, features};
-use hermitty_session_transport::{Endpoint, PeerKind, Transport, TransportError};
+use hermitty_session_transport::{Endpoint, PeerKind, TransportError};
 use phase6_support::{daemon_key, daemon_key_id, error, ticket, wire};
 use support::{FakeDaemon, hello, pair, server_hello, timing};
 
@@ -393,6 +393,7 @@ fn no_local_daemon_is_not_running() {
 #[cfg(unix)]
 #[test]
 fn dial_over_the_local_socket() {
+    use hermitty_session_transport::Transport;
     use std::io::{Read, Write};
     use std::os::unix::fs::PermissionsExt;
 
