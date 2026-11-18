@@ -82,6 +82,17 @@ pub enum PinnedKeys {
         /// The announced next key.
         next: PublicKey,
     },
+    /// Pairing by URI (supporter-services 7.2; J2): the URI pins the daemon
+    /// by its 128-bit key id only; any valid P-256 key with that id
+    /// (`SHA-256(SEC1)[0..16]`) is accepted, and the caller learns the
+    /// whole key from [`TlsTransport::peer_key`].
+    KeyId(KeyId),
+    /// The short form's first step (7.6; J2): any valid P-256 key, so the
+    /// device can show its fingerprint for the user to compare. **Never
+    /// send a pairing proof or anything else on such a connection**: the
+    /// caller closes it and dials again with [`PinnedKeys::KeyId`] once the
+    /// user confirmed.
+    Learn,
 }
 
 /// Why a TLS operation failed. The texts carry rustls's error descriptions

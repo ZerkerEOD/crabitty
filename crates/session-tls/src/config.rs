@@ -122,6 +122,10 @@ pub(crate) struct PinnedServer {
     current: KeyId,
     /// The SPKIs accepted.
     accepted: Vec<Vec<u8>>,
+    /// Key ids accepted (the pairing URI's pin, 7.2).
+    ids: Vec<KeyId>,
+    /// Any valid P-256 key (the short form's first step, 7.6).
+    any: bool,
 }
 
 impl PinnedServer {
@@ -130,10 +134,26 @@ impl PinnedServer {
             PinnedKeys::One(k) => Self {
                 current: k.key_id(),
                 accepted: vec![spki(k)],
+                ids: Vec::new(),
+                any: false,
             },
             PinnedKeys::Rotating { current, next } => Self {
                 current: current.key_id(),
                 accepted: vec![spki(current), spki(next)],
+                ids: Vec::new(),
+                any: false,
+            },
+            PinnedKeys::KeyId(id) => Self {
+                current: *id,
+                accepted: Vec::new(),
+                ids: vec![*id],
+                any: false,
+            },
+            PinnedKeys::Learn => Self {
+                current: KeyId([0; 16]),
+                accepted: Vec::new(),
+                ids: Vec::new(),
+                any: true,
             },
         }
     }
@@ -150,6 +170,12 @@ impl ServerCertVerifier for PinnedServer {
     ) -> Result<ServerCertVerified, rustls::Error> {
         let presented = end_entity.as_ref();
         if intermediates.is_empty() && self.accepted.iter().any(|a| a.as_slice() == presented) {
+            return Ok(ServerCertVerified::assertion());
+        }
+        if intermediates.is_empty()
+            && let Some(k) = key_of_spki(presented)
+            && (self.any || self.ids.contains(&k.key_id()))
+        {
             return Ok(ServerCertVerified::assertion());
         }
         Err(rustls::Error::InvalidCertificate(CertificateError::Other(
