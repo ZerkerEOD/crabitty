@@ -782,6 +782,39 @@ fn a_renewed_ticket_that_fails_its_checks_is_refused() {
     );
 }
 
+/// `Forbidden` to `TicketRenew` is the unpaired path's answer (the key is
+/// not, or no longer, registered): the refusal says so in the one text a
+/// caller can match on; any other refusal says the ticket was not renewed.
+#[test]
+fn a_renewal_refused_forbidden_says_not_paired() {
+    let now = now_ms();
+    let k = Arc::new(Identity::generate().unwrap());
+    for (code, want) in [
+        (ErrorCode::Forbidden, crate::NOT_PAIRED),
+        (ErrorCode::Failed, "the host did not renew the ticket"),
+    ] {
+        let fake = renewing(
+            k.clone(),
+            Arc::new(move || ControlMsg::Error {
+                code,
+                message: "no".into(),
+                about: ErrorAbout::Request,
+            }),
+        );
+        let t = agent();
+        plant(&t, hosted_entry(&k, &fake));
+        let c = t
+            .agent
+            .connect(&k.key_id(), RoutePref::DirectOnly, None, soon())
+            .unwrap();
+        let mut conn = Connection::open(c.transport, hello()).unwrap();
+        match t.agent.renew_ticket_if_due(&k.key_id(), &mut conn, now) {
+            Err(AgentError::Refused(m)) => assert_eq!(m, want, "{code:?}"),
+            r => panic!("{code:?}: {r:?}"),
+        }
+    }
+}
+
 #[test]
 fn errors_and_debug_never_show_secrets() {
     let t = agent();

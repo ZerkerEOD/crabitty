@@ -254,6 +254,63 @@ pub fn session_usage() -> String {
     )
 }
 
+/// Whether the words after a command ask for its usage: `--help` or `-h`
+/// before any `--` (after it, the words are a program's).
+#[must_use]
+pub fn asks_for_help(words: &[OsString]) -> bool {
+    words
+        .iter()
+        .map(|w| w.to_str())
+        .take_while(|w| *w != Some("--"))
+        .any(|w| matches!(w, Some("--help" | "-h")))
+}
+
+/// The usage of the session command `args` names (its first word, a
+/// canonical word or an alias) when the words after it ask for it
+/// ([`asks_for_help`]); `None` otherwise. `hook` passes its words to a
+/// plugin and prints nothing of its own (spec 16.3), so only a lone
+/// `hook --help` is a help request.
+#[must_use]
+pub fn session_command_help(args: &[OsString]) -> Option<String> {
+    let cmd = session_command_word(args.first()?.to_str()?)?;
+    let words = &args[1..];
+    let asked = if cmd == "hook" {
+        words.len() == 1 && asks_for_help(words)
+    } else {
+        asks_for_help(words)
+    };
+    asked.then(|| command_usage(cmd))
+}
+
+/// The lines of [`session_usage`] for `cmd` (a canonical word), with its
+/// aliases: those that start with it, or name it as an alternative
+/// (`| hook-env`).
+fn command_usage(cmd: &str) -> String {
+    let lead = format!("{} {cmd}", hermitty_brand::BINARY_NAME);
+    let alt = format!("| {cmd}");
+    let ends_word = |rest: &str| rest.is_empty() || rest.starts_with(' ');
+    let mut out = String::from("usage:");
+    let mut first = true;
+    for line in session_usage().lines() {
+        let l = line.trim_start();
+        let named = l.strip_prefix(&lead).is_some_and(ends_word)
+            || l.match_indices(&alt)
+                .any(|(i, _)| ends_word(&l[i + alt.len()..]));
+        if !named {
+            continue;
+        }
+        if first {
+            out.push(' ');
+            first = false;
+        } else {
+            out.push_str("\n       ");
+        }
+        out.push_str(l);
+    }
+    out.push('\n');
+    out
+}
+
 /// Parses arguments (without the program name).
 pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation, ArgsError> {
     let mut opts = LaunchOptions::default();
@@ -266,6 +323,9 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Invocation
         Some("+terminfo") => {
             args.next();
             if let Some(extra) = args.next() {
+                if matches!(extra.to_str(), Some("--help" | "-h")) {
+                    return Ok(Invocation::Help);
+                }
                 return Err(ArgsError(format!(
                     "+terminfo: unexpected argument {extra:?}"
                 )));
@@ -392,6 +452,7 @@ fn parse_import_theme(args: impl Iterator<Item = OsString>) -> Result<Invocation
     let mut args = args;
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--help" | "-h") => return Ok(Invocation::Help),
             Some("--force") => force = true,
             Some("--name") => {
                 let v = args
@@ -2450,6 +2511,62 @@ mod session_tests {
         }
         for o in ["--nested", "--json", "--session-host", "--verify-log"] {
             assert!(u.contains(o), "{o}");
+        }
+    }
+
+    #[test]
+    fn every_session_command_answers_help_with_its_own_usage() {
+        let b = hermitty_brand::BINARY_NAME;
+        for w in session_command_words() {
+            for h in ["--help", "-h"] {
+                let u = session_command_help(&words(&[w, h]))
+                    .unwrap_or_else(|| panic!("{w} {h}: no usage"));
+                let canon = session_command_word(w).unwrap();
+                assert!(u.starts_with(&format!("usage: {b} ")), "{w}: {u}");
+                assert!(u.contains(canon), "{w}: {u}");
+                assert!(!u.contains("exit status"), "{w}: only its own lines: {u}");
+            }
+        }
+        // Anywhere among the options, with the command's own lines only.
+        let u = session_command_help(&words(&["ls", "-H", "box", "--help"])).unwrap();
+        assert_eq!(u.lines().count(), 1, "{u}");
+        assert!(u.contains("--json"));
+        let u = session_command_help(&words(&["a", "-h"])).unwrap();
+        assert!(u.contains("attach-session"), "{u}");
+        let u = session_command_help(&words(&["notify", "--help"])).unwrap();
+        assert!(
+            u.contains("notify test") && u.contains("notify push"),
+            "{u}"
+        );
+        assert!(!u.contains("hook-env"));
+        let u = session_command_help(&words(&["hook-env", "--help"])).unwrap();
+        assert!(u.contains("hook-env"), "{u}");
+        // Not a help request: no option, words after `--`, a hook's words,
+        // not a session command.
+        for not in [
+            &["ls"][..],
+            &["new", "--", "prog", "--help"],
+            &["hook", "dev.example.p", "--help"],
+            &["devices", "--help"],
+            &["--help"],
+        ] {
+            assert_eq!(session_command_help(&words(not)), None, "{not:?}");
+        }
+    }
+
+    #[test]
+    fn plus_subcommands_answer_help() {
+        for args in [
+            &["+import-theme", "--help"][..],
+            &["+import-theme", "x.conf", "-h"],
+            &["+terminfo", "--help"],
+            &["+terminfo", "-h"],
+        ] {
+            assert_eq!(
+                parse_args(args.iter().map(OsString::from)),
+                Ok(Invocation::Help),
+                "{args:?}"
+            );
         }
     }
 }

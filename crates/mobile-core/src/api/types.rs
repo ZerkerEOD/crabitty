@@ -152,6 +152,12 @@ pub struct HostSummary {
     pub push: PushState,
     /// The last successful connection (ms).
     pub last_connected_ms: Option<u64>,
+    /// The host refused this device as not paired (revoked or expired
+    /// there; `HostAlert::Revoked` was raised): the shell shows "no longer
+    /// paired" and offers pairing again or removing the host. Kept across
+    /// restarts; cleared by pairing again.
+    #[uniffi(default = false)]
+    pub revoked: bool,
 }
 
 /// A warning about a host (`CoreEvents::on_host_alert`).
@@ -216,6 +222,14 @@ pub struct FingerprintCheck {
     pub fingerprint: String,
     /// The endpoint dialled.
     pub endpoint: String,
+    /// The host's own name, when the check learned one before the user
+    /// confirms (unauthenticated display text: sanitised, at most 64
+    /// bytes). The short-code check sends nothing on its unpinned
+    /// connection and the TLS handshake (raw public keys) carries no
+    /// name, so it is `None` today; a pairing link or QR code shows the
+    /// invitation's name through `PairPreview::daemon_name` instead.
+    #[uniffi(default = None)]
+    pub daemon_name: Option<String>,
 }
 
 /// One session on a host (5.4).

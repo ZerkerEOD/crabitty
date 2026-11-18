@@ -32,7 +32,7 @@ use super::run::Console;
 /// Largest URL or grant read (the codec's 2 KiB).
 const SECRET_MAX: usize = 2048;
 
-fn usage() -> String {
+pub(super) fn usage() -> String {
     format!(
         "usage: {0} service set relay|sync|tunnel [-H HOST] [--file FILE]\n       \
          {0} service show [relay|sync|tunnel] [-H HOST]\n       \

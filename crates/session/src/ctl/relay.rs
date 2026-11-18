@@ -56,7 +56,7 @@ pub(crate) enum Op {
     },
 }
 
-fn usage() -> String {
+pub(super) fn usage() -> String {
     format!(
         "usage: {0} relay enroll URL [--token-file FILE] | status | watch -H HOST | unwatch -H HOST",
         hermitty_brand::BINARY_NAME

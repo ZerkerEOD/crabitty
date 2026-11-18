@@ -611,6 +611,8 @@ fn the_short_code_needs_the_fingerprint_step_before_any_proof() {
     assert_eq!(c.key_id, id);
     assert_eq!(c.fingerprint, fingerprint_of(id.clone()).unwrap());
     assert_eq!(c.endpoint, ep);
+    // Nothing was sent, so nothing named the host.
+    assert_eq!(c.daemon_name, None);
     assert_eq!(e.fake.calls(), vec![format!("check {ep}")]);
     assert!(e.core.hosts().is_empty());
     // Another key than the one shown: refused before any dial.
@@ -1174,9 +1176,11 @@ fn a_revoked_host_is_marked_alerted_and_not_dialled_until_paired_again() {
             .filter(|a| **a == (id.clone(), HostAlert::Revoked))
             .count()
     };
+    assert!(!e.core.host(id.clone()).unwrap().revoked);
     e.ctx().broadcast(&Signal::HostRevoked { host: id.clone() });
     wait_until(|| revoked(&e) == 1);
     assert!(is_revoked(e.ctx(), &id));
+    assert!(e.core.host(id.clone()).unwrap().revoked);
     let hosts = std::fs::read_to_string(e.state("mobile/hosts.json")).unwrap();
     assert!(hosts.contains("\"revoked_ms\""), "{hosts}");
     let n = e.fake.calls().len();
@@ -1186,9 +1190,11 @@ fn a_revoked_host_is_marked_alerted_and_not_dialled_until_paired_again() {
     }
     assert_eq!(e.fake.calls().len(), n, "no network use");
     assert_eq!(revoked(&e), 2);
-    // The mark survives a restart.
+    // The mark survives a restart, and the summary says so before any
+    // connection.
     let again = restart(&e);
     assert!(is_revoked(again.ctx(), &id));
+    assert!(again.host(id.clone()).unwrap().revoked);
     again.shutdown();
     // An unknown host is not marked.
     e.ctx().broadcast(&Signal::HostRevoked {
@@ -1198,10 +1204,61 @@ fn a_revoked_host_is_marked_alerted_and_not_dialled_until_paired_again() {
     assert!(!is_revoked(e.ctx(), &"cd".repeat(16)));
     // Pairing again clears it.
     let uri = e.uri(&k, "desk", T0 + H, false);
-    assert_eq!(e.core.pair_sync(uri).unwrap().id, id);
+    let paired = e.core.pair_sync(uri).unwrap();
+    assert_eq!(paired.id, id);
+    assert!(!paired.revoked);
     assert!(!is_revoked(e.ctx(), &id));
     let hosts = std::fs::read_to_string(e.state("mobile/hosts.json")).unwrap();
     assert!(!hosts.contains("revoked_ms"), "{hosts}");
+}
+
+/// 7.3: the role a host's hello last gave this device is kept in
+/// `hosts.json` and lowers the summary's role (never above the pairing's),
+/// after a restart too; a role raised again is recorded likewise; each
+/// change fires `on_hosts_changed`, a repeat does not; pairing again
+/// forgets it. The term module asks for the pairing's role, not the
+/// lowered one.
+#[test]
+fn the_role_a_host_reports_is_recorded_and_lowers_the_summary() {
+    let e = env("role");
+    let k = e.fake.add_key();
+    let uri = e.uri(&k, "desk", T0 + H, false);
+    let id = e.core.pair_sync(uri).unwrap().id;
+    let paired = e.core.host(id.clone()).unwrap().role;
+    assert_eq!(paired, DeviceRole::ReadWrite);
+    let changes = |e: &Env| {
+        e.events
+            .0
+            .snapshot()
+            .iter()
+            .filter(|x| matches!(x, CoreEvent::HostsChanged))
+            .count()
+    };
+    let n = changes(&e);
+    role_reported(e.ctx(), &id, DeviceRole::ReadOnly);
+    assert_eq!(e.core.host(id.clone()).unwrap().role, DeviceRole::ReadOnly);
+    assert_eq!(paired_role(e.ctx(), &id), Some(DeviceRole::ReadWrite));
+    assert_eq!(changes(&e), n + 1);
+    role_reported(e.ctx(), &id, DeviceRole::ReadOnly);
+    assert_eq!(changes(&e), n + 1, "no change, no event");
+    let hosts = std::fs::read_to_string(e.state("mobile/hosts.json")).unwrap();
+    assert!(hosts.contains("\"role\": \"ro\""), "{hosts}");
+    let again = restart(&e);
+    assert_eq!(again.host(id.clone()).unwrap().role, DeviceRole::ReadOnly);
+    again.shutdown();
+    // Raised again; an admin hello never shows more than the pairing.
+    role_reported(e.ctx(), &id, DeviceRole::Admin);
+    assert_eq!(e.core.host(id.clone()).unwrap().role, DeviceRole::ReadWrite);
+    assert_eq!(changes(&e), n + 2);
+    role_reported(e.ctx(), &id, DeviceRole::ReadOnly);
+    // An unknown host is not recorded.
+    role_reported(e.ctx(), &"cd".repeat(16), DeviceRole::ReadOnly);
+    assert_eq!(changes(&e), n + 3);
+    // Pairing again forgets the reported role.
+    let uri = e.uri(&k, "desk", T0 + H, false);
+    assert_eq!(e.core.pair_sync(uri).unwrap().role, DeviceRole::ReadWrite);
+    let hosts = std::fs::read_to_string(e.state("mobile/hosts.json")).unwrap();
+    assert!(!hosts.contains("\"role\""), "{hosts}");
 }
 
 // ---------------------------------------------------------------- lifecycle
@@ -1487,6 +1544,14 @@ fn the_file_formats_round_trip_and_refuse_bad_values() {
     h.entry(&"ab".repeat(16), true).label = Some("Work".into());
     let b = h.to_json().unwrap();
     assert_eq!(HostsFile::from_json(&b).unwrap(), h);
+    // The reported role: stored as a word, absent when unknown.
+    assert!(!String::from_utf8_lossy(&b).contains("role"));
+    h.hosts[0].role = Some(model::RoleJson::Admin);
+    let b = h.to_json().unwrap();
+    assert!(String::from_utf8_lossy(&b).contains("\"role\": \"admin\""));
+    assert_eq!(HostsFile::from_json(&b).unwrap(), h);
+    let bad = String::from_utf8_lossy(&b).replace("\"admin\"", "\"root\"");
+    assert!(HostsFile::from_json(bad.as_bytes()).is_err());
     h.hosts.push(h.hosts[0].clone());
     assert!(h.to_json().is_err(), "a host twice");
     let s = SettingsFile::default();

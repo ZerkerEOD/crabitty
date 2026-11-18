@@ -544,6 +544,49 @@ fn a_read_only_attachment_refuses_input_locally_and_at_the_daemon() {
     assert_eq!(with_focused(a(&t), |fp| fp.read_only), Some(true));
 }
 
+/// 7.3: what a hello says of this device holds over the pairing's role:
+/// a read-only ceiling turns the attachment read-only (layout, local
+/// input refusal, navigation stays local); a resumed attachment stays
+/// read-only when the ceiling is raised again (the daemon keeps the
+/// resumed slot's lower role), a fresh connection's hello raises it; an
+/// admin hello never gives more than the pairing.
+#[test]
+fn the_hellos_role_lowers_the_attachment_and_a_fresh_one_raises_it() {
+    use hermitty_session_proto::msg::Role;
+    let f = fx();
+    let (t, ev) = f.new_session("ceiling");
+    let p = f.pane();
+    f.td.scripts().output(p, b"ready\r\n");
+    until("output", || screen(&t).contains("ready"));
+    let i = &a(&t).inner;
+    assert_eq!(t.layout().role, DeviceRole::ReadWrite);
+    assert!(
+        !i.server_role_seen((true, Role::ReadWrite), true),
+        "admin hello, read-write pairing"
+    );
+    assert_eq!(i.role(), DeviceRole::ReadWrite);
+
+    assert!(i.server_role_seen((false, Role::ReadOnly), true));
+    i.tell_layout();
+    ev.0.wait_for(
+        T,
+        |e| matches!(e, TerminalEvent::Layout(l) if l.role == DeviceRole::ReadOnly),
+    )
+    .expect("the layout says read-only");
+    assert_eq!(with_focused(a(&t), |fp| fp.read_only), Some(true));
+    assert!(i.local_nav());
+    t.text("typed".into());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!String::from_utf8_lossy(&f.td.scripts().written(p)).contains("typed"));
+
+    // Raised: a resumed attachment stays read-only, a fresh one is not.
+    assert!(!i.server_role_seen((false, Role::ReadWrite), true));
+    assert_eq!(i.role(), DeviceRole::ReadOnly);
+    assert!(i.server_role_seen((false, Role::ReadWrite), false));
+    assert_eq!(i.role(), DeviceRole::ReadWrite);
+    assert_eq!(with_focused(a(&t), |fp| fp.read_only), Some(false));
+}
+
 #[test]
 fn an_osc52_write_reaches_the_shell_and_an_ended_session_says_so() {
     let f = fx();

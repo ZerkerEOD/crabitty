@@ -48,7 +48,7 @@ mod ticket;
 /// (18.6; one definition, `hermitty_broker_client::renewal_due_within`): renew when no usable
 /// ticket is stored or less than [`RENEW_BELOW_MS`] are left; a renewed
 /// ticket may run at most [`TICKET_MAX_AHEAD_MS`] ahead.
-pub use ticket::{RENEW_BELOW_MS, TICKET_MAX_AHEAD_MS, renewal_due};
+pub use ticket::{NOT_PAIRED, RENEW_BELOW_MS, TICKET_MAX_AHEAD_MS, renewal_due};
 
 #[cfg(test)]
 mod testutil;

@@ -25,7 +25,7 @@ use hermitty_core::launch::exit_code;
 use super::pair::common::{self, Args, Connect, Wiped, fail, req_fail};
 use super::run::Console;
 
-fn usage() -> String {
+pub(super) fn usage() -> String {
     format!(
         "usage: {0} sync status | now | enable | rotate [-y] | recovery | invite | join\n       \
          (join reads the URI from standard input)",
