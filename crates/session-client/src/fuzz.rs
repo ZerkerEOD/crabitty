@@ -124,6 +124,34 @@ fn one(which: u8, m: ControlMsg, admin: bool, via: InviteVia) {
                 assert!(v.len() <= 64);
             }
         }
+        // J2 additions.
+        14 => {
+            let expect = admin.then_some([7; 16]);
+            if let Ok(p) = answer::paired_via(m, expect) {
+                match p {
+                    crate::PairedVia::Paired {
+                        daemon_key_id,
+                        daemon_name,
+                        ..
+                    } => {
+                        assert!(expect.is_none_or(|e| e == daemon_key_id));
+                        assert!(text::is_clean(&daemon_name, text::HOST_LABEL_MAX));
+                    }
+                    crate::PairedVia::Check { .. } => assert!(expect.is_none()),
+                }
+            }
+        }
+        15 => {
+            if let Ok(r) = answer::daemon_key_rotation(m) {
+                assert!(r.acked <= r.devices);
+                assert_ne!(r.next_key_id, Some(r.current_key_id));
+            }
+        }
+        16 => {
+            if let Ok(c) = answer::recovery_code(m) {
+                assert!(!c.expose().is_empty());
+            }
+        }
         _ => {
             let _ = answer::done(&m);
         }

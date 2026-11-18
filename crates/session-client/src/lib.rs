@@ -60,9 +60,10 @@ pub use ids::IdMap;
 pub use link::{AttachedSession, InputSink, RemoteSource};
 pub use mirror::{GateVerdict, Mirror, MirrorRequest, MirrorSetup, ScreenReason, SnapshotGate};
 pub use phase6::{
-    DaemonInfo, DaemonNotice, DeviceChange, DeviceProofReply, EnrollArgs, Feature, GrantNeeds,
-    IdentityKey, Invitation, InviteParams, PairArgs, Paired, RequestError, Route, Secret,
-    SecretBytes, SecretText, ServiceStatus, TicketIssued, WatchPairedGrant, fingerprint, key_id,
+    DaemonInfo, DaemonKeyRotation, DaemonNotice, DeviceChange, DeviceProofReply, EnrollArgs,
+    Feature, GrantNeeds, IdentityKey, Invitation, InviteParams, PairArgs, PairTarget, Paired,
+    PairedVia, RequestError, Route, Secret, SecretBytes, SecretText, ServiceStatus, TicketIssued,
+    WatchPairedGrant, fingerprint, key_id,
 };
 pub use wire::ServerInfo;
 
@@ -629,7 +630,13 @@ pub(crate) fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
         | C::PushTarget { .. }
         | C::ServiceSet { .. }
         | C::ServiceClear { .. }
-        | C::GrantDeposit { .. } => |m| matches!(m, C::Done),
+        | C::GrantDeposit { .. }
+        // J2.
+        | C::SyncNow
+        | C::SyncRotate => |m| matches!(m, C::Done),
+        C::PairVia { .. } => |m| matches!(m, C::PairedVia { .. } | C::PairViaCheck { .. }),
+        C::RotateDaemonKey { .. } => |m| matches!(m, C::DaemonKeyRotation { .. }),
+        C::SyncRecovery => |m| matches!(m, C::RecoveryCode { .. }),
         C::PairRequest { .. } | C::EnrollOverSsh { .. } => |m| matches!(m, C::Paired { .. }),
         C::InviteCreate { .. } => |m| matches!(m, C::Invitation { .. }),
         C::DeviceProof { .. } => |m| matches!(m, C::Proof { .. }),
@@ -680,6 +687,10 @@ fn is_reply(m: &ControlMsg) -> bool {
             | C::SyncStatusReply(_)
             | C::JoinWrap { .. }
             | C::ManagedApplied { .. }
+            | C::PairedVia { .. }
+            | C::PairViaCheck { .. }
+            | C::DaemonKeyRotation { .. }
+            | C::RecoveryCode { .. }
     )
 }
 

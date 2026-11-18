@@ -591,7 +591,7 @@ fn failures_are_summarised_not_logged_one_by_one() {
     std::thread::sleep(Duration::from_millis(900));
     let recs = records.lock().unwrap().clone();
     assert_eq!(recs.len(), 1, "{recs:?}");
-    assert_eq!(recs[0].action, AccessAction::Refused);
+    assert_eq!(recs[0].action, AccessAction::AuthFailureSummary);
     assert_eq!(recs[0].transport, PeerKind::Tls);
     assert_eq!(recs[0].bridge_addr, None);
     let d = recs[0].detail.as_deref().unwrap();
