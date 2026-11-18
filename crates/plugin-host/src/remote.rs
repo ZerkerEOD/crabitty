@@ -289,6 +289,9 @@ pub struct ChanState {
     pub client: u64,
     /// The client is read-only: its messages never reach the plugin.
     pub read_only: bool,
+    /// The client is an admin peer of the daemon (mobile spec 18.3; told
+    /// to a service plugin with `channels2-guest.on-channel-peer`).
+    pub admin: bool,
     /// Opened by this (GUI) plugin through `channels.open`.
     pub opened_here: bool,
     /// The plugin has seen `opened`.
@@ -632,6 +635,7 @@ impl PluginCtx {
                     name: name.clone(),
                     client: 0,
                     read_only: false,
+                    admin: false,
                     opened_here: true,
                     open: false,
                 },

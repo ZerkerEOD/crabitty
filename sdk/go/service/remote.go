@@ -28,6 +28,7 @@ const (
 	NameOnBusEvents              = "events2-guest.on-bus-events"
 	NameOnHook                   = "hooks-guest.on-hook"
 	NameOnChannel                = "channels-guest.on-channel"
+	NameOnChannelPeer            = "channels2-guest.on-channel-peer"
 	NameNotifyValidate           = "notify-channel.validate"
 	NameNotifyDeliver            = "notify-channel.deliver"
 	NameOnTerminalEvents         = "terminal2-guest.on-terminal-events"

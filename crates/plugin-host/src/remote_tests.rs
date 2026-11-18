@@ -387,6 +387,7 @@ fn chan(read_only: bool) -> ChanState {
         name: "agents".into(),
         client: 3,
         read_only,
+        admin: false,
         opened_here: false,
         open: true,
     }

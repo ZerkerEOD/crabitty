@@ -507,6 +507,7 @@ impl HostLoop {
                 name: o.name.clone(),
                 client: o.client,
                 read_only: o.read_only,
+                admin: o.admin,
                 opened_here: false,
                 open: false,
             },
@@ -1218,6 +1219,7 @@ mod tests {
             name: "agents".into(),
             client: 0,
             read_only: false,
+            admin: false,
             opened_here: true,
             open,
         };

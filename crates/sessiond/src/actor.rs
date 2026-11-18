@@ -3968,6 +3968,22 @@ pub fn daemon_ports(
             host,
         },
     ));
+    // Mobile spec 18.3: a channel open carries its connection's
+    // `PeerInfo.admin` to the plugin. The connection registry has the peer
+    // from before the hello completed (a channel may open right after it);
+    // the actor's table covers connections served elsewhere.
+    plugins.set_peer_admin({
+        let late = Arc::clone(late);
+        Arc::new(move |conn| {
+            late.get().is_some_and(|h| {
+                h.connections()
+                    .get(conn)
+                    .map(|c| c.peer().admin)
+                    .or_else(|| h.port(conn).map(|i| i.peer.admin))
+                    .unwrap_or(false)
+            })
+        })
+    });
     if let Some(e) = &events {
         e.set_plugins(plugins.clone());
         e.set_plugin_channels(Arc::new(services::PluginChannels {
