@@ -18,6 +18,26 @@ use crate::msg::{AccessAction, AccessRecord};
 /// Where summary records go (the access log, `Persist::access`).
 pub type AccessSink = Arc<dyn Fn(AccessRecord) + Send + Sync>;
 
+/// One interval's failure summary as numbers (supporter-services 15: the
+/// daemon raises `device.auth_failed` from it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FailureSummary {
+    /// Failed handshakes and refused proofs.
+    pub auth_failures: u64,
+    /// Connections closed by a pre-authentication bound.
+    pub rate_limited: u64,
+    /// Unpaired connections closed without pairing.
+    pub unpaired_closed: u64,
+    /// The interval the counts cover.
+    pub span: Duration,
+    /// The configured summary interval (6.3: 10 minutes).
+    pub window: Duration,
+}
+
+/// Where summaries go as events (`device.auth_failed`); called on the
+/// summary thread, at most once per interval.
+pub type AlertSink = Arc<dyn Fn(FailureSummary) + Send + Sync>;
+
 /// What a counter counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Event {
@@ -41,6 +61,7 @@ struct Shared {
     cv: Condvar,
     every: Duration,
     access: Option<AccessSink>,
+    alert: Option<AlertSink>,
     log: LogSink,
 }
 
@@ -69,6 +90,7 @@ impl Summary {
     pub(crate) fn start(
         every: Duration,
         access: Option<AccessSink>,
+        alert: Option<AlertSink>,
         log: LogSink,
     ) -> std::io::Result<Self> {
         let s = Self(Arc::new(Shared {
@@ -77,6 +99,7 @@ impl Summary {
             cv: Condvar::new(),
             every,
             access,
+            alert,
             log,
         }));
         let shared = Arc::clone(&s.0);
@@ -185,6 +208,15 @@ fn emit(t: &Shared, p: [u64; 3], span: Duration) {
             detail: Some(text),
         });
     }
+    if let Some(a) = &t.alert {
+        a(FailureSummary {
+            auth_failures: p[0],
+            rate_limited: p[1],
+            unpaired_closed: p[2],
+            span,
+            window: t.every,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -195,10 +227,16 @@ mod tests {
     fn many_events_make_one_summary_per_interval_and_none_when_quiet() {
         let records = Arc::new(Mutex::new(Vec::<AccessRecord>::new()));
         let lines = Arc::new(Mutex::new(Vec::<String>::new()));
-        let (r, l) = (Arc::clone(&records), Arc::clone(&lines));
+        let alerts = Arc::new(Mutex::new(Vec::<FailureSummary>::new()));
+        let (r, l, al) = (
+            Arc::clone(&records),
+            Arc::clone(&lines),
+            Arc::clone(&alerts),
+        );
         let s = Summary::start(
             Duration::from_millis(300),
             Some(Arc::new(move |a| r.lock().unwrap().push(a))),
+            Some(Arc::new(move |f| al.lock().unwrap().push(f))),
             Arc::new(move |line: &str| l.lock().unwrap().push(line.to_owned())),
         )
         .unwrap();
@@ -233,6 +271,17 @@ mod tests {
         assert_eq!(recs[0].transport, PeerKind::Tls);
         assert_eq!(recs[0].bridge_addr, None);
         assert_eq!(lines.lock().unwrap().len(), 1);
+        // One alert per summary, with the same numbers (`device.auth_failed`).
+        let al = alerts.lock().unwrap().clone();
+        assert_eq!(al.len(), 1, "{al:?}");
+        assert_eq!(
+            (
+                al[0].auth_failures,
+                al[0].rate_limited,
+                al[0].unpaired_closed
+            ),
+            (7, 500, 1)
+        );
         // The next burst waits for the next interval; stop writes it.
         s.note(Event::AuthFailure);
         s.stop();

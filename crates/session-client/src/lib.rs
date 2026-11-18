@@ -474,6 +474,34 @@ impl Connection {
         Ok(())
     }
 
+    /// As [`Connection::subscribe_events`], but waits for the daemon's
+    /// answer (`Done`, or its `Error`: `Unsupported` without an event bus,
+    /// `Forbidden` for a peer that may not manage it), so the connection
+    /// can carry other requests afterwards. Events that arrive while
+    /// another request is answered are not kept: a caller that waits for
+    /// one event subscribes first, then waits with
+    /// [`Connection::next_event`] (supporter-services 15: the pairing
+    /// dialogs wait for `device.paired`).
+    pub fn watch_events(&mut self, filter: Vec<String>) -> Result<(), ClientError> {
+        if self.unpaired {
+            return Err(ClientError::Unsupported(phase6::UNPAIRED));
+        }
+        if self.server.features & features::EVENTS == 0 {
+            return Err(ClientError::Unsupported(
+                "the daemon did not negotiate events",
+            ));
+        }
+        let m = ControlMsg::EventsSubscribe { filter };
+        hermitty_session_proto::check_message(
+            &Message::Control(m.clone()),
+            self.wire.decoder.limits(),
+        )
+        .map_err(ClientError::Protocol)?;
+        let deadline = Instant::now() + self.opts.timing.request;
+        self.exchange(m, |r| matches!(r, ControlMsg::Done), deadline)
+            .map(drop)
+    }
+
     /// The next event's 12.1 JSON (untrusted text), waiting at most
     /// `timeout`; `None` when none arrived in time.
     /// While it waits it sends a `Ping` every [`Timing::ping_after`], so

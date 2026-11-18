@@ -32,6 +32,10 @@ hermitty-session-proto = { version = "0.0.0", path = "../session-proto" }
 hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
 hermitty-sessiond = { version = "0.0.0", path = "../sessiond" }
 hermitty-tui = { version = "0.0.0", path = "../tui" }
+# The `device.paired` event `pair` waits for (supporter-services 15), and
+# `ls --json` against its schema in the end-to-end tests. Already in this
+# executable's graph through the daemon. MIT OR Apache-2.0.
+serde_json = { workspace = true }
 
 # Closing inherited descriptors at daemon start (spec 4.3); no echo while
 # the relay enrolment token is typed (`termios`).
@@ -52,9 +56,8 @@ hermitty-plugin-package = { version = "0.0.0", path = "../plugin-package" }
 hermitty-plugin-api = { version = "0.0.0", path = "../plugin-api" }
 wasmtime = { version = "=48.0.8", default-features = false, features = ["runtime", "component-model", "std", "cranelift"] }
 # The end-to-end tests (`tests/end_to_end.rs`): `ls --json` against its
-# schema, signals to the daemon.
+# schema (with serde_json above), signals to the daemon.
 regex = "1.13.1"
-serde_json = { workspace = true }
 # `tests/exit_agents_daemon.rs`: the agents plugin's channel schema (its
 # executable is the one `cargo build --workspace --bins` builds).
 hermitty-plugin-agents = { version = "0.0.0", path = "../../plugins/agents" }

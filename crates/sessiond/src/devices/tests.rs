@@ -387,6 +387,16 @@ fn an_expired_guest_is_unknown_and_revoked_at_the_next_check() {
     let ff = fired.clone();
     f.svc
         .on_revoke(Box::new(move |id| ff.lock().unwrap().push(id)));
+    // `device.revoked` (15): the hook sees the removed entry and the cause.
+    let gone = Arc::new(Mutex::new(Vec::new()));
+    {
+        let gone = gone.clone();
+        f.svc.on_revoked(Arc::new(
+            move |e: &hermitty_pairing::DeviceEntry, c: super::RevokeCause| {
+                gone.lock().unwrap().push((e.key_id(), e.role, c));
+            },
+        ));
+    }
     assert_eq!(
         f.ask(
             &local(),
@@ -412,6 +422,16 @@ fn an_expired_guest_is_unknown_and_revoked_at_the_next_check() {
     ));
     f.svc.tick();
     assert_eq!(*fired.lock().unwrap(), vec![k.key_id()]);
+    assert_eq!(
+        *gone.lock().unwrap(),
+        vec![(
+            k.key_id(),
+            DeviceRole::ReadOnly,
+            super::RevokeCause::Expired
+        )]
+    );
+    assert_eq!(super::RevokeCause::Expired.word(), "expired");
+    assert_eq!(super::RevokeCause::Revoked.word(), "admin");
     assert!(f.svc.registry().lookup(&k.key_id()).is_none());
     assert!(f.log.kinds().contains(&DeviceLogKind::Revoke));
 }
@@ -918,6 +938,15 @@ fn pairing_over_the_broker_carries_a_ticket_and_revocation_denies_it() {
     let ff = fired.clone();
     f.svc
         .on_revoke(Box::new(move |id| ff.lock().unwrap().push(id)));
+    let gone = Arc::new(Mutex::new(Vec::new()));
+    {
+        let gone = gone.clone();
+        f.svc.on_revoked(Arc::new(
+            move |e: &hermitty_pairing::DeviceEntry, c: super::RevokeCause| {
+                gone.lock().unwrap().push((e.key_id(), c));
+            },
+        ));
+    }
     assert_eq!(
         f.ask(
             &local(),
@@ -928,6 +957,10 @@ fn pairing_over_the_broker_carries_a_ticket_and_revocation_denies_it() {
         ControlMsg::Done
     );
     assert_eq!(*fired.lock().unwrap(), vec![dev.key_id()]);
+    assert_eq!(
+        *gone.lock().unwrap(),
+        vec![(dev.key_id(), super::RevokeCause::Revoked)]
+    );
     assert!(f.svc.ticket_denied(&t.ticket_id));
     assert_eq!(*broker.denied.lock().unwrap(), vec![t.ticket_id]);
     assert_eq!(f.svc.denied_tickets(), vec![(t.ticket_id, t.exp_ms)]);

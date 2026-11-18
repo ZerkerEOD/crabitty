@@ -294,3 +294,49 @@ fn events_are_received_after_subscribing() {
     );
     assert_eq!(c.next_event(Duration::from_millis(50)).unwrap(), None);
 }
+
+#[test]
+fn watching_events_waits_for_the_answer_and_keeps_the_connection_usable() {
+    let (mut c, h) = serving(features::EVENTS, |m| match m {
+        ControlMsg::EventsSubscribe { .. } => Some(ControlMsg::Done),
+        ControlMsg::ListSessions { .. } => Some(ControlMsg::SessionList { sessions: vec![] }),
+        _ => None,
+    });
+    c.watch_events(vec!["device.paired".into()]).unwrap();
+    // The `Done` was consumed: the next request gets its own reply.
+    assert!(c.list(false).unwrap().is_empty());
+    drop(c);
+    let seen = h.join().unwrap();
+    assert_eq!(
+        seen[0],
+        ControlMsg::EventsSubscribe {
+            filter: vec!["device.paired".into()]
+        }
+    );
+}
+
+#[test]
+fn watching_events_reports_the_daemons_refusal() {
+    let (mut c, _h) = serving(features::EVENTS, |_| {
+        Some(ControlMsg::Error {
+            code: ErrorCode::Unsupported,
+            message: "this daemon runs no event bus".into(),
+            about: ErrorAbout::Request,
+        })
+    });
+    assert!(matches!(
+        c.watch_events(vec!["device.paired".into()]),
+        Err(ClientError::Daemon {
+            code: ErrorCode::Unsupported,
+            ..
+        })
+    ));
+    // Without the feature nothing is sent.
+    let (mut c, h) = serving(0, |_| None);
+    assert!(matches!(
+        c.watch_events(vec!["device.paired".into()]),
+        Err(ClientError::Unsupported(_))
+    ));
+    drop(c);
+    assert!(h.join().unwrap().is_empty());
+}

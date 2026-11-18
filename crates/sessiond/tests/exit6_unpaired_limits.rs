@@ -68,6 +68,7 @@ fn rig(limits: NetLimits) -> Rig {
         access: Some(Arc::new(move |a| {
             r.lock().unwrap_or_else(PoisonError::into_inner).push(a);
         })),
+        alert: None,
         log: Arc::new(|_: &str| {}),
         limits,
         clock: Arc::new(Instant::now),

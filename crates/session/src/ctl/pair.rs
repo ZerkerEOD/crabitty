@@ -8,7 +8,9 @@
 //!   URI fits a QR code, 7.2), as the pairing URI to paste, as the short
 //!   code with the daemon's addresses (7.6), and with the daemon key's
 //!   fingerprint for the other side to compare. The invitation's secret is
-//!   shown on this terminal only, never logged.
+//!   shown on this terminal only, never logged. It then waits for the
+//!   daemon's `device.paired` event (15), says which device paired and
+//!   exits; `--no-wait` exits at once.
 //! - `pair accept`: pairs this desktop with another daemon through its
 //!   **local** daemon (`PairVia`, 7.9): the URI, or with `--address` the
 //!   short code, is read from standard input (or `--file`), never from an
@@ -45,7 +47,7 @@ use super::run::Console;
 /// `pair`'s usage.
 fn usage() -> String {
     format!(
-        "usage: {0} pair [-H HOST] [--join] [--role ro|rw|admin] [--broker] [--ttl SECONDS]\n       \
+        "usage: {0} pair [-H HOST] [--join] [--role ro|rw|admin] [--broker] [--ttl SECONDS] [--no-wait]\n       \
          {0} pair accept [--address ADDR] [--fingerprint SHA256:…] [--name NAME] [--file FILE]\n       \
          (the pairing URI or short code is read from standard input or FILE, never an argument)",
         hermitty_brand::BINARY_NAME
@@ -70,6 +72,8 @@ pub(crate) enum Op {
         ttl_s: u32,
         /// With this device's sync key for the new device (7.5, 11.3).
         join: bool,
+        /// Wait for the device to pair (`device.paired`, 15).
+        wait: bool,
     },
     /// Pair this device with the daemon a URI or short code names.
     Accept {
@@ -113,6 +117,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Op, String> {
     }
     let (mut host, mut role, mut broker, mut ttl_s) = (None, DeviceRole::ReadWrite, false, 120);
     let mut join = false;
+    let mut wait = true;
     while let Some(a) = w.next() {
         match a.as_str() {
             "-H" => host = Some(w.host()?),
@@ -126,6 +131,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Op, String> {
             // remote host's invitation cannot carry it yet (no request
             // hands the local key's wrap to another daemon).
             "--join" => join = true,
+            "--no-wait" => wait = false,
             "--ttl" => {
                 let v = w.value("--ttl")?;
                 ttl_s = v
@@ -143,6 +149,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Op, String> {
         broker,
         ttl_s,
         join,
+        wait,
     })
 }
 
@@ -203,7 +210,19 @@ pub(crate) fn run(op: &Op, c: &dyn Connect, con: &mut Console<'_>) -> u8 {
             broker,
             ttl_s,
             join,
-        } => show(c, con, host.as_deref(), *role, *broker, *ttl_s, *join),
+            wait,
+        } => show(
+            c,
+            con,
+            host.as_deref(),
+            Offer {
+                role: *role,
+                broker: *broker,
+                ttl_s: *ttl_s,
+                join: *join,
+            },
+            *wait,
+        ),
         Op::Accept {
             address,
             fingerprint,
@@ -243,19 +262,59 @@ fn join_remote(
     Ok(u.to_string())
 }
 
-fn show(
-    c: &dyn Connect,
-    con: &mut Console<'_>,
-    host: Option<&str>,
+/// What an invitation offers.
+#[derive(Clone, Copy, Debug)]
+struct Offer {
     role: DeviceRole,
     broker: bool,
     ttl_s: u32,
     join: bool,
+}
+
+/// The event `pair` waits for (supporter-services 15).
+const PAIRED_EVENT: &str = "device.paired";
+
+/// A `device.paired` event's device: name, platform and role, sanitised
+/// (the name is untrusted, 15). `None` for any other JSON.
+pub(crate) fn paired_device(json: &str) -> Option<(String, String, String)> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    if v.get("type")?.as_str()? != PAIRED_EVENT {
+        return None;
+    }
+    let data = v.get("data")?;
+    let field = |k: &str| {
+        data.get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(|s| sanitize(s, hermitty_session_proto::text::NAME_MAX))
+            .unwrap_or_default()
+    };
+    Some((field("name"), field("platform"), field("role")))
+}
+
+fn show(
+    c: &dyn Connect,
+    con: &mut Console<'_>,
+    host: Option<&str>,
+    offer: Offer,
+    wait: bool,
 ) -> u8 {
+    let Offer {
+        role,
+        broker,
+        ttl_s,
+        join,
+    } = offer;
     let what = common::daemon_word(host);
     let mut d = match c.connect(host, host.is_none()) {
         Ok(d) => d,
         Err(e) => return common::client_fail(con, &what, &e),
+    };
+    // Subscribed before the invitation exists, so the device cannot pair
+    // before the event can be seen (15).
+    let watching = if wait {
+        Some(d.watch_events(vec![PAIRED_EVENT.to_owned()]))
+    } else {
+        None
     };
     // The key the other side compares (7.6): `DaemonInfo`, not the hello
     // (read at start only, 13.4).
@@ -353,7 +412,62 @@ fn show(
              ([sessiond.listen]) or the hosted channel (--broker with [broker] enabled)."
         );
     }
-    exit_code::SUCCESS
+    let _ = out.flush();
+    match watching {
+        None => exit_code::SUCCESS,
+        Some(Err(e)) => {
+            let _ = writeln!(
+                con.err,
+                "{}: not waiting for the device to pair: {}",
+                hermitty_brand::BINARY_NAME,
+                super::port::message_for(&e)
+            );
+            exit_code::SUCCESS
+        }
+        Some(Ok(())) => wait_paired(&mut *d, con, ttl_s),
+    }
+}
+
+/// Waits for `device.paired` until the invitation expires (15).
+fn wait_paired(d: &mut dyn common::Daemon, con: &mut Console<'_>, ttl_s: u32) -> u8 {
+    let _ = writeln!(
+        con.err,
+        "Waiting for the device to pair (Ctrl-C stops waiting; the invitation stays valid until it expires)..."
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(u64::from(ttl_s));
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match d.next_event(left) {
+            Ok(Some(json)) => {
+                if let Some((name, platform, role)) = paired_device(&json) {
+                    let _ = writeln!(
+                        con.out,
+                        "{} ({}) paired as {}",
+                        if name.is_empty() { "a device" } else { &name },
+                        if platform.is_empty() {
+                            "unknown platform"
+                        } else {
+                            &platform
+                        },
+                        if role.is_empty() {
+                            "unknown role"
+                        } else {
+                            &role
+                        },
+                    );
+                    return exit_code::SUCCESS;
+                }
+            }
+            Ok(None) => {
+                return fail(
+                    con,
+                    exit_code::FAILURE,
+                    "the invitation expired; no device paired",
+                );
+            }
+            Err(e) => return common::client_fail(con, "waiting for the device", &e),
+        }
+    }
 }
 
 fn accept(
@@ -603,6 +717,7 @@ pub(crate) mod common {
     use std::io::{BufRead as _, IsTerminal as _, Read, Write as _};
     use std::path::{Path, PathBuf};
     use std::process::ExitCode;
+    use std::time::Duration;
 
     use hermitty_core::launch::exit_code;
     use hermitty_session_client::{
@@ -622,11 +737,12 @@ pub(crate) mod common {
     use super::super::port;
     use super::super::run::Console;
 
-    /// The features a Phase 6 command offers: compression and the three
-    /// Phase 6 bits (6.4). A wrapper refuses, sending nothing, a request
-    /// whose bit the daemon did not grant.
+    /// The features a Phase 6 command offers: compression, the three
+    /// Phase 6 bits (6.4) and events (`pair` waits for `device.paired`,
+    /// 15). A wrapper refuses, sending nothing, a request whose bit the
+    /// daemon did not grant.
     pub(crate) const FEATURES: u64 =
-        features::ZSTD | features::DEVICES | features::SERVICES | features::SYNC;
+        features::ZSTD | features::DEVICES | features::SERVICES | features::SYNC | features::EVENTS;
 
     /// Largest secret file read.
     const SECRET_FILE_MAX: u64 = 64 << 10;
@@ -686,6 +802,10 @@ pub(crate) mod common {
             let _ = inv_id;
             Ok(())
         }
+        /// Subscribes to events, waiting for the answer (15).
+        fn watch_events(&mut self, filter: Vec<String>) -> Result<(), ClientError>;
+        /// The next event's JSON, or `None` after `timeout`.
+        fn next_event(&mut self, timeout: Duration) -> Result<Option<String>, ClientError>;
     }
 
     impl Daemon for Connection {
@@ -784,6 +904,12 @@ pub(crate) mod common {
         }
         fn invite_cancel(&mut self, inv_id: [u8; 16]) -> Result<(), RequestError> {
             Connection::invite_cancel(self, inv_id)
+        }
+        fn watch_events(&mut self, filter: Vec<String>) -> Result<(), ClientError> {
+            Connection::watch_events(self, filter)
+        }
+        fn next_event(&mut self, timeout: Duration) -> Result<Option<String>, ClientError> {
+            Connection::next_event(self, timeout)
         }
     }
 
@@ -1296,6 +1422,11 @@ pub(crate) mod common {
             pub link: Option<hermitty_session_client::BrokerLinkStatus>,
             pub own_key: Option<hermitty_session_client::OwnKeyRotation>,
             pub join: Option<hermitty_session_client::JoinMaterial>,
+            /// Events handed to a subscriber, in order; when empty the
+            /// wait times out.
+            pub events: Rc<RefCell<VecDeque<String>>>,
+            /// `watch_events` answers `Error{Unsupported}` (no event bus).
+            pub no_events: bool,
         }
 
         impl Fake {
@@ -1471,6 +1602,24 @@ pub(crate) mod common {
             fn join_deposit(&mut self, inv_id: [u8; 16], wrap: &[u8]) -> Result<(), RequestError> {
                 self.note(format!("join_deposit {} {}", inv_id[0], wrap.len()))
             }
+            fn watch_events(&mut self, filter: Vec<String>) -> Result<(), ClientError> {
+                self.note(format!("watch_events {}", filter.join(",")))
+                    .map_err(ClientError::from)?;
+                if self.no_events {
+                    return Err(ClientError::Daemon {
+                        code: ErrorCode::Unsupported,
+                        message: "this daemon runs no event bus".into(),
+                    });
+                }
+                Ok(())
+            }
+            fn next_event(
+                &mut self,
+                _timeout: std::time::Duration,
+            ) -> Result<Option<String>, ClientError> {
+                self.log.borrow_mut().push("next_event".into());
+                Ok(self.events.borrow_mut().pop_front())
+            }
         }
 
         /// Hands out clones of one fake; records the hosts connected to.
@@ -1645,6 +1794,115 @@ mod tests {
         }
     }
 
+    fn rw_offer(ttl_s: u32) -> Offer {
+        Offer {
+            role: DeviceRole::ReadWrite,
+            broker: false,
+            ttl_s,
+            join: false,
+        }
+    }
+
+    fn paired_json(name: &str) -> String {
+        serde_json::json!({
+            "v": 1,
+            "id": "01JD3K7Q8W2N5X0V6B9C4M1R17",
+            "type": "device.paired",
+            "time": "2025-11-16T14:03:07.412Z",
+            "origin": "daemon",
+            "host": {"id": "3f9c0a1e5b7d2c48", "label": "box", "tags": []},
+            "data": {"name": name, "platform": "android", "role": "read-write"},
+            "untrusted": ["data.name"],
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn no_wait_is_parsed() {
+        assert!(matches!(
+            parse(&words(&["--no-wait"])).unwrap(),
+            Op::Show { wait: false, .. }
+        ));
+    }
+
+    #[test]
+    fn show_waits_for_device_paired_and_says_which_device_paired() {
+        let fake = Fake {
+            invitation: Some(invitation()),
+            info: Some(info()),
+            ..Fake::default()
+        };
+        // Another event type first (ignored), then the pairing.
+        fake.events
+            .borrow_mut()
+            .push_back(r#"{"type":"bell"}"#.to_owned());
+        fake.events
+            .borrow_mut()
+            .push_back(paired_json("phone\u{1b}[31m"));
+        let c = FakeConnect::new(fake.clone());
+        let mut io = Io::new("");
+        let code = io.run(|con| show(&c, con, None, rw_offer(120), true));
+        assert_eq!(code, exit_code::SUCCESS, "{}", io.err());
+        let out = io.out();
+        assert!(
+            out.contains(&invitation().uri.0),
+            "the invitation is shown first"
+        );
+        assert!(
+            out.contains("phone[31m (android) paired as read-write"),
+            "{out}"
+        );
+        assert!(!out.contains('\x1b'), "the device name is sanitised");
+        let log = fake.log.borrow().clone();
+        // Subscribed before the invitation was made.
+        let w = log.iter().position(|l| l == "watch_events device.paired");
+        let i = log.iter().position(|l| l.starts_with("invite "));
+        assert!(w.is_some() && w < i, "{log:?}");
+    }
+
+    #[test]
+    fn show_without_a_pairing_before_expiry_fails() {
+        let fake = Fake {
+            invitation: Some(invitation()),
+            info: Some(info()),
+            ..Fake::default()
+        };
+        let c = FakeConnect::new(fake);
+        let mut io = Io::new("");
+        let code = io.run(|con| show(&c, con, None, rw_offer(30), true));
+        assert_eq!(code, exit_code::FAILURE);
+        assert!(io.err().contains("expired"), "{}", io.err());
+    }
+
+    #[test]
+    fn show_without_an_event_bus_does_not_wait() {
+        let fake = Fake {
+            invitation: Some(invitation()),
+            info: Some(info()),
+            no_events: true,
+            ..Fake::default()
+        };
+        let c = FakeConnect::new(fake.clone());
+        let mut io = Io::new("");
+        let code = io.run(|con| show(&c, con, None, rw_offer(120), true));
+        assert_eq!(code, exit_code::SUCCESS, "{}", io.err());
+        assert!(io.err().contains("not waiting"), "{}", io.err());
+        assert!(!fake.log.borrow().iter().any(|l| l == "next_event"));
+    }
+
+    #[test]
+    fn paired_device_reads_only_device_paired() {
+        assert_eq!(
+            paired_device(&paired_json("tab")),
+            Some(("tab".into(), "android".into(), "read-write".into()))
+        );
+        assert_eq!(
+            paired_device(r#"{"type":"device.revoked","data":{}}"#),
+            None
+        );
+        assert_eq!(paired_device("not json"), None);
+    }
+
     fn info() -> DaemonInfo {
         DaemonInfo {
             app_version: "1".into(),
@@ -1669,6 +1927,7 @@ mod tests {
                 broker: true,
                 ttl_s: 300,
                 join: false,
+                wait: true,
             }
         );
         assert_eq!(
@@ -1679,6 +1938,7 @@ mod tests {
                 broker: false,
                 ttl_s: 120,
                 join: false,
+                wait: true,
             }
         );
         // `--join` (J3): this machine's daemon only.
@@ -1727,9 +1987,12 @@ mod tests {
                 &c,
                 con,
                 Some("box"),
-                DeviceRole::ReadOnly,
-                false,
-                120,
+                Offer {
+                    role: DeviceRole::ReadOnly,
+                    broker: false,
+                    ttl_s: 120,
+                    join: false,
+                },
                 false,
             )
         });
@@ -1784,10 +2047,13 @@ mod tests {
                 &c,
                 con,
                 Some("box"),
-                DeviceRole::ReadWrite,
+                Offer {
+                    role: DeviceRole::ReadWrite,
+                    broker: false,
+                    ttl_s: 120,
+                    join: true,
+                },
                 false,
-                120,
-                true,
             )
         });
         assert_eq!(code, exit_code::SUCCESS, "{}", io.err());
@@ -1823,10 +2089,7 @@ mod tests {
         };
         let c = FakeConnect::new(fake);
         let mut io = Io::new("");
-        assert_eq!(
-            io.run(|con| show(&c, con, None, DeviceRole::ReadWrite, false, 120, false)),
-            0
-        );
+        assert_eq!(io.run(|con| show(&c, con, None, rw_offer(120), false)), 0);
         assert!(!io.out().contains('\u{2588}'));
         assert!(io.out().contains("too long for a QR code"));
     }
@@ -1839,7 +2102,7 @@ mod tests {
         };
         let c = FakeConnect::new(fake);
         let mut io = Io::new("");
-        let code = io.run(|con| show(&c, con, None, DeviceRole::ReadWrite, false, 120, false));
+        let code = io.run(|con| show(&c, con, None, rw_offer(120), false));
         assert_eq!(code, exit_code::FAILURE);
         assert!(io.err().contains("admin only"));
         assert!(!io.err().contains('\x1b'), "sanitised");
@@ -2037,7 +2300,7 @@ mod tests {
         };
         let c = DaemonConnect(td.endpoint());
         let mut io = Io::new("");
-        let code = io.run(|con| show(&c, con, None, DeviceRole::ReadWrite, false, 60, false));
+        let code = io.run(|con| show(&c, con, None, rw_offer(60), false));
         assert_eq!(code, 0, "{}", io.err());
         let out = io.out();
         assert!(
@@ -2048,6 +2311,36 @@ mod tests {
         let id = hermitty_session_client::key_id(&key.sec1());
         assert!(out.contains(&fingerprint(&id)), "{out}");
         let _ = td.stop();
+    }
+
+    /// `pair` waits for the daemon's `device.paired` (15): another device
+    /// enrols (the SSH bootstrap, which raises the same event) while the
+    /// invitation is shown, and `pair` says so and exits.
+    #[test]
+    fn show_waits_for_a_real_daemons_device_paired() {
+        let Some(td) = test_daemon(true) else {
+            return;
+        };
+        let endpoint = td.endpoint();
+        let dir = hermitty_sessiond::testing::private_root().expect("dir");
+        let path = dir.join("device").join("install-id");
+        let enrol = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let c = DaemonConnect(endpoint);
+            let mut io = Io::new("");
+            let code = io.run(|con| remote_add(&c, con, "self", Some("desk"), &path));
+            (code, io.err())
+        });
+        let c = DaemonConnect(td.endpoint());
+        let mut io = Io::new("");
+        let code = io.run(|con| show(&c, con, None, rw_offer(60), true));
+        let (enrolled, why) = enrol.join().expect("enrol thread");
+        assert_eq!(enrolled, 0, "{why}");
+        assert_eq!(code, 0, "{}", io.err());
+        assert!(io.out().contains("desk ("), "{}", io.out());
+        assert!(io.out().contains("paired as admin"), "{}", io.out());
+        let _ = td.stop();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

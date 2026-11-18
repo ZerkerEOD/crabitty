@@ -15,8 +15,9 @@
 //! `InviteCreate`, the QR drawn from the matrix the executor encoded with
 //! the QR crate (only when the URI fits it, 7.2), the URI with a copy
 //! button, the short code (7.6) and this host's key fingerprint beneath, a
-//! countdown, and the dialog closes when the new device appears in the
-//! registry.
+//! countdown, and the dialog closes when the daemon raises `device.paired`
+//! (15: it subscribes before the invitation is made). A daemon without an
+//! event bus is polled with `DevicesList` instead.
 //!
 //! **Pair with a host** ([`PairHostDialog`], 7.9): this desktop pairs
 //! through its local daemon with `PairVia`. A pasted link pins the host's
@@ -526,6 +527,16 @@ pub enum Request {
     },
     /// `DevicesList`.
     ListDevices,
+    /// Subscribe to the daemon's `device.paired` events (15), waiting for
+    /// its answer.
+    WatchPaired,
+    /// Wait up to `wait_ms` for a `device.paired` event on the
+    /// subscription [`Request::WatchPaired`] made; answers
+    /// [`Answer::DevicePaired`], or `Done` when none arrived.
+    NextPaired {
+        /// How long to wait (the executor is busy meanwhile: keep it short).
+        wait_ms: u32,
+    },
     /// `DeviceSet` with a new name.
     RenameDevice {
         /// Device.
@@ -588,6 +599,10 @@ pub enum RequestKind {
     PairVia,
     /// [`Request::ListDevices`].
     ListDevices,
+    /// [`Request::WatchPaired`].
+    WatchPaired,
+    /// [`Request::NextPaired`].
+    NextPaired,
     /// [`Request::RenameDevice`].
     RenameDevice,
     /// [`Request::SetRole`].
@@ -628,6 +643,8 @@ impl Request {
             Self::Fingerprint => RequestKind::Fingerprint,
             Self::PairVia { .. } => RequestKind::PairVia,
             Self::ListDevices => RequestKind::ListDevices,
+            Self::WatchPaired => RequestKind::WatchPaired,
+            Self::NextPaired { .. } => RequestKind::NextPaired,
             Self::RenameDevice { .. } => RequestKind::RenameDevice,
             Self::SetRole { .. } => RequestKind::SetRole,
             Self::Revoke { .. } => RequestKind::Revoke,
@@ -830,6 +847,11 @@ pub enum Answer {
     },
     /// To [`Request::ListDevices`].
     Devices(Vec<DeviceRow>),
+    /// To [`Request::NextPaired`]: a device paired (`device.paired`, 15).
+    DevicePaired {
+        /// Its name (untrusted; sanitised by the executor).
+        name: String,
+    },
     /// To [`Request::Rotation`].
     Rotation(RotationState),
     /// To [`Request::ServiceStatus`].
@@ -1172,8 +1194,11 @@ const TTLS: [(u32, &str); 4] = [
     (300, "5 minutes"),
     (600, "10 minutes"),
 ];
-/// How often the registry is polled while an invitation is shown.
+/// How often the registry is polled while an invitation is shown (only
+/// when the daemon cannot send `device.paired`).
 const POLL_MS: u64 = 2000;
+/// How long one [`Request::NextPaired`] waits.
+const EVENT_WAIT_MS: u32 = 1000;
 /// How long "paired" stays before the dialog closes.
 const CLOSE_AFTER_MS: u64 = 3000;
 
@@ -1207,6 +1232,19 @@ pub struct InviteDialog {
     fingerprint: Option<String>,
     state: InviteState,
     closed: bool,
+    /// How the dialog learns that a device paired.
+    watch: Watch,
+}
+
+/// How [`InviteDialog`] learns that a device paired (15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Watch {
+    /// The subscription was asked for; no answer yet.
+    Asked,
+    /// Subscribed: waits for `device.paired`.
+    Events,
+    /// No event bus (or the subscription broke): polls `DevicesList`.
+    Poll,
 }
 
 impl InviteDialog {
@@ -1220,6 +1258,18 @@ impl InviteDialog {
             fingerprint: None,
             state: InviteState::Setup,
             closed: false,
+            watch: Watch::Asked,
+        }
+    }
+
+    /// The requests that watch for the new device once an invitation is
+    /// shown.
+    fn watch_requests(&self) -> Vec<Request> {
+        match self.watch {
+            Watch::Poll => vec![Request::ListDevices],
+            Watch::Asked | Watch::Events => vec![Request::NextPaired {
+                wait_ms: EVENT_WAIT_MS,
+            }],
         }
     }
 
@@ -1385,10 +1435,17 @@ impl Page for InviteDialog {
         match (id, &self.state) {
             (SHOW, InviteState::Setup) => {
                 self.state = InviteState::Creating;
-                vec![Request::InviteCreate {
+                let mut r = Vec::new();
+                // Subscribed before the invitation exists (15), once.
+                if self.watch != Watch::Events {
+                    self.watch = Watch::Asked;
+                    r.push(Request::WatchPaired);
+                }
+                r.push(Request::InviteCreate {
                     role: self.role,
                     ttl_s: TTLS[self.ttl].0,
-                }]
+                });
+                r
             }
             (CANCEL, InviteState::Showing { .. }) => {
                 let r = self.close();
@@ -1419,16 +1476,61 @@ impl Page for InviteDialog {
                 // differ (an SSH host), so the lifetime asked for bounds it.
                 let ttl_ms = u64::from(TTLS[self.ttl].0) * 1000;
                 let deadline_ms = inv.expires_ms.clamp(now_ms, now_ms + ttl_ms);
+                let poll = self.watch == Watch::Poll;
                 self.state = InviteState::Showing {
                     inv,
                     deadline_ms,
                     baseline: None,
                     last_poll_ms: now_ms,
-                    polling: true,
+                    polling: poll,
                 };
-                return vec![Request::ListDevices];
+                return self.watch_requests();
             }
-            Answer::Devices(rows) => {
+            Answer::Done(RequestKind::WatchPaired) => self.watch = Watch::Events,
+            Answer::Failed(RequestKind::WatchPaired, _) => {
+                // No event bus on that daemon: poll the registry.
+                self.watch = Watch::Poll;
+                if let InviteState::Showing {
+                    polling,
+                    last_poll_ms,
+                    ..
+                } = &mut self.state
+                {
+                    *polling = true;
+                    *last_poll_ms = now_ms;
+                    return vec![Request::ListDevices];
+                }
+            }
+            Answer::DevicePaired { name } => {
+                if matches!(self.state, InviteState::Showing { .. }) {
+                    self.state = InviteState::Paired {
+                        name: clean(&name, 64),
+                        at_ms: now_ms,
+                    };
+                }
+            }
+            // None yet: wait again while the invitation is shown.
+            Answer::Done(RequestKind::NextPaired) => {
+                if matches!(self.state, InviteState::Showing { .. }) && self.watch != Watch::Poll {
+                    return self.watch_requests();
+                }
+            }
+            Answer::Failed(RequestKind::NextPaired, _) => {
+                // The subscription broke (the executor reconnects without
+                // it): fall back to polling.
+                self.watch = Watch::Poll;
+                if let InviteState::Showing {
+                    polling,
+                    last_poll_ms,
+                    ..
+                } = &mut self.state
+                {
+                    *polling = true;
+                    *last_poll_ms = now_ms;
+                    return vec![Request::ListDevices];
+                }
+            }
+            Answer::Devices(rows) if self.watch == Watch::Poll => {
                 if let InviteState::Showing {
                     baseline, polling, ..
                 } = &mut self.state
@@ -1471,7 +1573,10 @@ impl Page for InviteDialog {
             } => {
                 if now_ms >= *deadline_ms {
                     self.state = InviteState::Expired;
-                } else if !*polling && now_ms.saturating_sub(*last_poll_ms) >= POLL_MS {
+                } else if self.watch == Watch::Poll
+                    && !*polling
+                    && now_ms.saturating_sub(*last_poll_ms) >= POLL_MS
+                {
                     *last_poll_ms = now_ms;
                     *polling = true;
                     return vec![Request::ListDevices];
@@ -1953,12 +2058,30 @@ mod tests {
         d.answer(Answer::Fingerprint("SHA256:abc".into()), 0);
         d.choose(ROLE, 0);
         d.choose(TTL, 2);
+        // Subscribed to `device.paired` before the invitation is made.
         assert_eq!(
             d.activate(SHOW, 0),
-            vec![Request::InviteCreate {
-                role: DeviceRole::ReadOnly,
-                ttl_s: 300
-            }]
+            vec![
+                Request::WatchPaired,
+                Request::InviteCreate {
+                    role: DeviceRole::ReadOnly,
+                    ttl_s: 300
+                }
+            ]
+        );
+        // This daemon has no event bus: the registry is polled.
+        assert!(
+            d.answer(
+                Answer::Failed(
+                    RequestKind::WatchPaired,
+                    Failure {
+                        code: FailCode::Unsupported,
+                        text: String::new(),
+                    },
+                ),
+                0,
+            )
+            .is_empty()
         );
         let now = 1_000_000;
         let reqs = d.answer(Answer::Invitation(invitation(now + 120_000)), now);
@@ -1983,6 +2106,83 @@ mod tests {
         assert!(d.done());
         // Nothing to cancel once paired.
         assert!(d.close().is_empty());
+    }
+
+    #[test]
+    fn invite_closes_on_device_paired_without_polling() {
+        let mut d = InviteDialog::new("desk");
+        let first = d.activate(SHOW, 0);
+        assert_eq!(first[0], Request::WatchPaired);
+        assert!(
+            d.answer(Answer::Done(RequestKind::WatchPaired), 0)
+                .is_empty()
+        );
+        let now = 1_000_000;
+        let wait = vec![Request::NextPaired {
+            wait_ms: EVENT_WAIT_MS,
+        }];
+        assert_eq!(
+            d.answer(Answer::Invitation(invitation(now + 120_000)), now),
+            wait
+        );
+        // No registry polls while subscribed.
+        assert!(d.tick(now + 2000).is_empty());
+        assert!(d.tick(now + 4000).is_empty());
+        // Nothing yet: wait again.
+        assert_eq!(
+            d.answer(Answer::Done(RequestKind::NextPaired), now + 1000),
+            wait
+        );
+        // A stray registry answer does not close it.
+        d.answer(Answer::Devices(vec![device(2, "phone")]), now + 1500);
+        assert!(d.invitation().is_some());
+        d.answer(
+            Answer::DevicePaired {
+                name: "phone\u{1b}[31m".into(),
+            },
+            now + 1600,
+        );
+        let v = d.view(now + 1600);
+        assert!(
+            v.items
+                .iter()
+                .any(|i| matches!(i, Item::Text(t) if t.starts_with("phone") && t.ends_with("is paired.") && !t.contains('\u{1b}'))),
+            "{v:?}"
+        );
+        // A late answer after it closed asks for nothing more.
+        assert!(
+            d.answer(Answer::Done(RequestKind::NextPaired), now + 1700)
+                .is_empty()
+        );
+        d.tick(now + 1600 + CLOSE_AFTER_MS);
+        assert!(d.done());
+    }
+
+    #[test]
+    fn a_broken_subscription_falls_back_to_polling() {
+        let mut d = InviteDialog::new("desk");
+        d.activate(SHOW, 0);
+        d.answer(Answer::Done(RequestKind::WatchPaired), 0);
+        d.answer(Answer::Invitation(invitation(120_000)), 0);
+        let broke = Failure {
+            code: FailCode::Connection,
+            text: String::new(),
+        };
+        assert_eq!(
+            d.answer(Answer::Failed(RequestKind::NextPaired, broke), 500),
+            vec![Request::ListDevices]
+        );
+        d.answer(Answer::Devices(vec![device(1, "old")]), 600);
+        assert_eq!(d.tick(2600), vec![Request::ListDevices]);
+        d.answer(
+            Answer::Devices(vec![device(1, "old"), device(2, "phone")]),
+            2700,
+        );
+        assert!(
+            d.view(2700)
+                .items
+                .contains(&Item::Text("phone is paired.".into()))
+        );
     }
 
     #[test]

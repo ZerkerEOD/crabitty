@@ -94,6 +94,7 @@ fn reloading_listener(td: &TestDaemon) -> (Arc<ListenService>, SocketAddr) {
                 server: Arc::new(hermitty_sessiond::conn::StreamServer::new(64)),
             }),
             access: None,
+            alert: None,
             log: Arc::new(|_: &str| {}),
         },
         &hermitty_config::services::SessiondListen {

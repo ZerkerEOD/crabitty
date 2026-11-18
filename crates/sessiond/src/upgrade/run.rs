@@ -604,6 +604,7 @@ fn serve(
     // not handed over; devices reconnect).
     let listen_config = startup.config.sessiond.listen.clone();
     let listen_devices = ports.devices.clone();
+    let listen_alert = crate::actor::auth_failed_alert(ports.events.clone(), "tls");
     let listen_access: Option<crate::listen::AccessSink> = ports.persist.clone().map(|p| {
         let sink: crate::listen::AccessSink = Arc::new(move |r| p.access(r));
         sink
@@ -630,6 +631,7 @@ fn serve(
                 server: Arc::clone(&server),
             }),
             access: listen_access,
+            alert: listen_alert,
             log: Arc::new(|l: &str| log(l)),
         },
         &listen_config,
