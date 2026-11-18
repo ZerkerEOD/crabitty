@@ -272,6 +272,24 @@ impl TerminalWindow {
             }
             ("install_terminfo", _) => self.install_terminfo(host),
             ("show_about", _) => host.show_about(),
+            (
+                name @ ("pair_device" | "pair_host" | "manage_devices" | "manage_services"
+                | "manage_sync"),
+                _,
+            ) => {
+                use crate::pairing_ui::{PageKind, open_page};
+                let kind = match name {
+                    "pair_device" => PageKind::PairDevice,
+                    "pair_host" => PageKind::PairHost,
+                    "manage_devices" => PageKind::Devices,
+                    "manage_services" => PageKind::Services,
+                    _ => PageKind::Sync,
+                };
+                // A session window's SSH alias names its host; `None` is the
+                // local daemon. Without an installed opener (the launcher's
+                // own process) nothing opens.
+                let _ = open_page(kind, self.session_info().and_then(|i| i.alias));
+            }
             ("park_pane", _) => {
                 self.park_focused(host)?;
             }
