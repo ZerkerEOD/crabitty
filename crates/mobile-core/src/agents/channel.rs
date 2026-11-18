@@ -91,9 +91,10 @@ struct Inner {
 pub(crate) struct Shared {
     pipe: Arc<dyn ChannelPipe>,
     events: Arc<dyn AgentsEvents>,
-    /// The opener's admin flag (an attachment's role; for a connection
-    /// without one, the role this device was paired with).
-    admin: bool,
+    /// The opener's admin flag: the effective role of the attachment or
+    /// connection (the pairing's role, lowered to what the host's hello
+    /// allows now, 7.3); an attachment's follows its reconnects.
+    admin: AtomicBool,
     inner: Mutex<Inner>,
     closed: AtomicBool,
 }
@@ -279,7 +280,7 @@ impl Shared {
         let s = Arc::new(Self {
             pipe,
             events,
-            admin,
+            admin: AtomicBool::new(admin),
             inner: Mutex::new(inner),
             closed: AtomicBool::new(false),
         });
@@ -291,6 +292,16 @@ impl Shared {
         )?;
         s.pipe.send(ClientMsg::List.encode())?;
         Ok(s)
+    }
+
+    fn admin(&self) -> bool {
+        self.admin.load(Ordering::SeqCst)
+    }
+
+    /// The opener's role changed (a host lowered or raised it, 7.3):
+    /// `decide` and `can_answer` follow at once.
+    pub(crate) fn set_admin(&self, admin: bool) {
+        self.admin.store(admin, Ordering::SeqCst);
     }
 
     pub(crate) fn is_closed(&self) -> bool {
@@ -383,7 +394,7 @@ impl Shared {
                     for e in effects {
                         if let Effect::Ask { id, .. } = e {
                             g.expires.insert(id, expires_ms);
-                            if let Some(p) = g.request(id, self.admin) {
+                            if let Some(p) = g.request(id, self.admin()) {
                                 out.push(Event::Permission(p));
                             }
                         }
@@ -459,7 +470,7 @@ impl Shared {
     }
 
     pub(crate) fn can_decide(&self) -> bool {
-        lock(&self.inner).can_decide(self.admin)
+        lock(&self.inner).can_decide(self.admin())
     }
 
     pub(crate) fn subscribe(&self, key: String) {
@@ -516,7 +527,7 @@ impl Shared {
             .map(|r| r.permissions.keys().copied().collect::<Vec<_>>())
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|id| g.request(id, self.admin))
+            .filter_map(|id| g.request(id, self.admin()))
             .collect()
     }
 
@@ -525,7 +536,7 @@ impl Shared {
     pub(crate) fn decide(&self, id: &str, allow: bool) -> Result<(), CoreError> {
         let msg = {
             let mut g = lock(&self.inner);
-            if !g.can_decide(self.admin) {
+            if !g.can_decide(self.admin()) {
                 return Err(CoreError::Refused {
                     detail: NOT_ADMIN.into(),
                 });

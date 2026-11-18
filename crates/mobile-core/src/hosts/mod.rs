@@ -533,7 +533,11 @@ fn summary(i: &Inner, d: &KnownDaemon) -> HostSummary {
         name: d.name.clone(),
         label: entry.and_then(|e| e.label.clone()),
         fingerprint: hermitty_session_client::fingerprint(&id.0),
-        role: role(d.role),
+        // 7.3: never more than the pairing gave, never more than the host
+        // last allowed (a lowered role shows after a restart too).
+        role: entry
+            .and_then(|e| e.role)
+            .map_or(role(d.role), |r| crate::conn::lower(role(d.role), r.into())),
         endpoints: d.endpoints.clone(),
         hosted: d.broker.is_some(),
         route_pref: entry.map_or(RoutePref::Auto, |e| e.route.into()),
@@ -548,6 +552,7 @@ fn summary(i: &Inner, d: &KnownDaemon) -> HostSummary {
             PushState::Off
         },
         last_connected_ms: entry.and_then(|e| e.last_connected_ms),
+        revoked: entry.is_some_and(|e| e.revoked_ms.is_some()),
     }
 }
 
@@ -592,6 +597,41 @@ pub(crate) fn is_revoked(ctx: &Ctx, id: &str) -> bool {
         .ok()
         .and_then(|h| h.get(id))
         .is_some_and(|e| e.revoked_ms.is_some())
+}
+
+/// The role this device was paired with on `id` (`daemons.json`), not
+/// lowered: what a new connection asks for at most (the term module).
+pub(crate) fn paired_role(ctx: &Ctx, id: &str) -> Option<DeviceRole> {
+    let id = parse_id(id)?;
+    find(&inner(ctx), &id).map(|d| role(d.role))
+}
+
+/// A connection to the paired host `id` (one that answered a request)
+/// gave this device `now` (7.3): recorded in `hosts.json` when it changed,
+/// so the host list and a session header show it, after a restart too;
+/// `on_hosts_changed` fires then. A lowered role and one raised again are
+/// both recorded.
+pub(crate) fn role_reported(ctx: &Ctx, id: &str, now: DeviceRole) {
+    let Some(key) = parse_id(id) else { return };
+    let want = model::RoleJson::from(now);
+    {
+        let i = inner(ctx);
+        if i.shut || find(&i, &key).is_none() {
+            return;
+        }
+        let same = i.hosts.ok().and_then(|h| h.get(id)).and_then(|e| e.role) == Some(want);
+        if same {
+            return;
+        }
+    }
+    match modify_hosts(ctx, |f| f.entry(id, false).role = Some(want)) {
+        Ok(()) => ctx.events.on_hosts_changed(),
+        Err(w) => log(
+            ctx,
+            LogLevel::Warn,
+            &format!("the host's role was not saved: {w}"),
+        ),
+    }
 }
 
 /// A host's id changed after a promoted rotation (7.3): its `hosts.json`
@@ -872,6 +912,8 @@ fn finish_pairing(ctx: &Arc<Ctx>, out: PairOutcome) -> Result<HostSummary, CoreE
         let e = f.entry(&hex, push);
         e.key_changed_ms = None;
         e.revoked_ms = None;
+        // The new pairing's role holds until a connection says otherwise.
+        e.role = None;
     })
     .is_err()
     {

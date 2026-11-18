@@ -44,7 +44,9 @@ pub(crate) fn revoked_error() -> CoreError {
 /// What the core knows of a paired host for connecting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HostInfo {
-    /// This device's role on the host (5.5).
+    /// The role this device was paired with (5.5): the most it asks for.
+    /// What holds on a connection is the lower of this and what that
+    /// connection's hello says (`crate::conn::hello_role`; 7.3).
     pub role: DeviceRole,
     /// The user's route preference (7.3).
     pub pref: RoutePref,
@@ -104,9 +106,19 @@ pub(crate) trait Connector: Send + Sync {
     }
     /// Renews `host`'s broker ticket over `conn` when due (7.4: after each
     /// connection; failures are only logged, the next connection tries
-    /// again).
-    fn renew_ticket(&self, host: &str, conn: &mut Connection) {
+    /// again). `true` when the host refused the renewal as from a device
+    /// it does not know (`Forbidden`: not paired, or revoked; the caller
+    /// reports [`Connector::revoked`]).
+    fn renew_ticket(&self, host: &str, conn: &mut Connection) -> bool {
         let _ = (host, conn);
+        false
+    }
+    /// A connection to `host`, proven paired by a request it answered,
+    /// gave this device `role` (`crate::conn::hello_role`): the hosts
+    /// module records it when it changed (7.3: a host may lower or raise
+    /// a role after the pairing).
+    fn role_reported(&self, host: &str, role: DeviceRole) {
+        let _ = (host, role);
     }
 }
 
@@ -196,7 +208,10 @@ impl Connector for AgentConnector {
             return Err(revoked_error());
         }
         Ok(HostInfo {
-            role: h.role,
+            // The pairing's role, not the summary's (which is lowered to
+            // what the host last said): a role raised again is picked up
+            // by the next connection's hello.
+            role: crate::hosts::paired_role(&ctx, host).unwrap_or(h.role),
             pref: h.route_pref,
             hosted: h.hosted,
         })
@@ -284,21 +299,31 @@ impl Connector for AgentConnector {
         }
     }
 
-    fn renew_ticket(&self, host: &str, conn: &mut Connection) {
-        let Ok(ctx) = self.ctx() else { return };
+    fn renew_ticket(&self, host: &str, conn: &mut Connection) -> bool {
+        let Ok(ctx) = self.ctx() else { return false };
         let Ok(key) = key_id(&ctx.term.current_id(host)) else {
-            return;
+            return false;
         };
-        let renewed = ctx.agent().map_err(|e| e.to_string()).and_then(|a| {
-            a.renew_ticket_if_due(&key, conn, ctx.clock.now_ms())
-                .map_err(|e| e.to_string())
-        });
-        if renewed.is_err() {
-            ctx.events.on_log(
-                crate::api::LogLevel::Info,
-                "the hosted route's ticket was not renewed: the next connection tries again"
-                    .to_owned(),
-            );
+        let Ok(agent) = ctx.agent() else {
+            return false;
+        };
+        match agent.renew_ticket_if_due(&key, conn, ctx.clock.now_ms()) {
+            Ok(_) => false,
+            Err(AgentError::Refused(m)) if m == hermitty_device_agent::NOT_PAIRED => true,
+            Err(_) => {
+                ctx.events.on_log(
+                    crate::api::LogLevel::Info,
+                    "the hosted route's ticket was not renewed: the next connection tries again"
+                        .to_owned(),
+                );
+                false
+            }
+        }
+    }
+
+    fn role_reported(&self, host: &str, role: DeviceRole) {
+        if let Ok(ctx) = self.ctx() {
+            crate::hosts::role_reported(&ctx, &ctx.term.current_id(host), role);
         }
     }
 }

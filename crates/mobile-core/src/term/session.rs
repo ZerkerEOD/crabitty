@@ -23,8 +23,8 @@ use hermitty_session_client::{
 use hermitty_session_proto::ids::SessionId;
 use hermitty_session_proto::intent::{Intent, Launch};
 use hermitty_session_proto::msg::{
-    Area, AttachParams, ClientKind, ConfirmChoice, ControlMsg, RefuseReason, Role, SessionTarget,
-    Subscription,
+    Area, AttachParams, ClientKind, ConfirmChoice, ControlMsg, ErrorCode, RefuseReason, Role,
+    SessionTarget, Subscription,
 };
 use hermitty_session_proto::{features, text};
 
@@ -35,6 +35,7 @@ use crate::api::{
     ConnState, CoreError, DeviceRole, LayoutSummary, PaneSummary, PromptInfo, Rect, RenderSurface,
     RoutePref, TabSummary, TerminalEvents, TerminalSession,
 };
+use crate::conn::lower;
 
 /// The largest frame accepted over a direct route (7.1).
 const MAX_FRAME_DIRECT: u32 = 256 * 1024;
@@ -91,6 +92,11 @@ pub(crate) fn client_error(e: &ClientError) -> CoreError {
             CoreError::internal(e.to_string())
         }
     }
+}
+
+/// The role a hello's `(admin, role ceiling)` gives this device.
+fn hello_role(server: (bool, Role)) -> DeviceRole {
+    crate::conn::hello_role(server.0, server.1)
 }
 
 /// Session ids cross the boundary as hex (11.1).
@@ -263,8 +269,13 @@ pub(crate) struct Inner {
     pub events: Arc<dyn TerminalEvents>,
     pub connector: Arc<dyn Connector>,
     pub info: HostInfo,
+    /// Read-only asked for, or paired read-only.
     pub read_only: bool,
-    pub admin: bool,
+    /// The role the daemon gave this device on the current connection
+    /// (`crate::conn::hello_role`; `None` before the first). The host may
+    /// have lowered it since the pairing (7.3): the effective role is the
+    /// lower of this and the pairing's ([`Inner::role`]).
+    server_role: Mutex<Option<DeviceRole>>,
     pub follow: AtomicBool,
     pub session: Mutex<Option<SessionId>>,
     pub link: Mutex<Option<Arc<AttachedSession>>>,
@@ -337,7 +348,6 @@ impl Inner {
         s: Start,
     ) -> Result<Arc<Self>, CoreError> {
         let read_only = s.read_only || s.info.role == DeviceRole::ReadOnly;
-        let admin = s.info.role == DeviceRole::Admin && !read_only;
         let inner = Arc::new(Self {
             ctx,
             host: s.host,
@@ -345,7 +355,7 @@ impl Inner {
             connector,
             info: s.info,
             read_only,
-            admin,
+            server_role: Mutex::new(None),
             follow: AtomicBool::new(s.follow),
             session: Mutex::new(None),
             link: Mutex::new(None),
@@ -445,8 +455,15 @@ impl Inner {
             Arc::clone(&self.notice_closed),
         ));
         // 7.4: the ticket is renewed after each connection when due (a
-        // request before the attach, on the same connection).
-        self.connector.renew_ticket(&self.host, &mut conn);
+        // request before the attach, on the same connection). Refused
+        // `Forbidden`: the host does not know this device's key.
+        if self.connector.renew_ticket(&self.host, &mut conn) {
+            return Err(self.revoked());
+        }
+        // 7.3: what the host allows this device now (it may have lowered
+        // the role since the pairing; a fresh attachment starts from it).
+        let server = conn.server();
+        self.server_role_seen((server.admin, server.role_ceiling), false);
         let (area, cell) = {
             let r = lock(&self.reported);
             r.map_or((FIRST_AREA, (0, 0)), |(c, r, cell)| {
@@ -456,7 +473,18 @@ impl Inner {
         let id = match target {
             Some(id) => id,
             None => {
-                if self.read_only {
+                if self.is_read_only() {
+                    // A host that does not know this device's key also
+                    // says read-only in its hello: `ListSessions`, which
+                    // every paired device may send, tells the two apart.
+                    if !self.read_only
+                        && let Err(ClientError::Daemon {
+                            code: ErrorCode::Forbidden,
+                            ..
+                        }) = conn.list(false)
+                    {
+                        return Err(self.revoked());
+                    }
                     return Err(CoreError::ReadOnly);
                 }
                 match conn.control(ControlMsg::NewSession {
@@ -474,7 +502,7 @@ impl Inner {
         let follow = self.follow.load(Ordering::Acquire);
         let independent = !follow && conn.server().features & features::INDEPENDENT_VIEW != 0;
         let params = AttachParams {
-            role: if self.read_only {
+            role: if self.is_read_only() {
                 Role::ReadOnly
             } else {
                 Role::ReadWrite
@@ -505,7 +533,18 @@ impl Inner {
                 },
                 waker,
             )
-            .map_err(|e| client_error(&e))?;
+            .map_err(|e| match e {
+                // A paired device is never refused an attach for its role
+                // (a read-only one attaches read-only); `Forbidden` is the
+                // daemon's answer to a key it does not know.
+                ClientError::Daemon {
+                    code: ErrorCode::Forbidden,
+                    ..
+                } => self.revoked(),
+                e => client_error(&e),
+            })?;
+        self.connector
+            .role_reported(&self.host, hello_role(link.server_role()));
         *lock(&self.session) = Some(id);
         *lock(&self.presence) = None;
         let old = lock(&self.link).replace(Arc::new(link));
@@ -705,7 +744,7 @@ impl Inner {
             }
             SessionUpdate::Confirm(p) => {
                 // Shown only on an admin device (5.5); others decline.
-                if self.admin {
+                if self.is_admin() {
                     lock(&self.prompts).insert(p.id);
                     self.events.on_prompt(PromptInfo {
                         id: p.id,
@@ -722,8 +761,16 @@ impl Inner {
                 false
             }
             SessionUpdate::Connection(c) => {
+                // A reconnect's hello says what the host allows now (7.3;
+                // a lowered role closes the device's connections).
+                let changed = matches!(c, ConnectionState::Connected { .. })
+                    && self.server_role_seen(link.server_role(), true);
+                if matches!(c, ConnectionState::Connected { .. }) {
+                    self.connector
+                        .role_reported(&self.host, hello_role(link.server_role()));
+                }
                 self.connection(c);
-                false
+                changed
             }
             SessionUpdate::Ended { .. } => {
                 lock(&self.status).end = Some("the session ended".into());
@@ -766,7 +813,7 @@ impl Inner {
 
     /// Whether navigation is local (an independent or read-only view).
     pub(crate) fn local_nav(&self) -> bool {
-        self.read_only || !self.follow.load(Ordering::Acquire)
+        self.is_read_only() || !self.follow.load(Ordering::Acquire)
     }
 
     fn connection(&self, c: ConnectionState) {
@@ -907,13 +954,64 @@ impl Inner {
         }
     }
 
-    /// The role shown (read-only when asked for).
+    /// The effective role (5.5, 7.3): read-only when asked for, else the
+    /// lower of the pairing's role and what the daemon gave this device
+    /// on the current connection.
     pub(crate) fn role(&self) -> DeviceRole {
         if self.read_only {
-            DeviceRole::ReadOnly
-        } else {
-            self.info.role
+            return DeviceRole::ReadOnly;
         }
+        match *lock(&self.server_role) {
+            Some(r) => lower(self.info.role, r),
+            None => self.info.role,
+        }
+    }
+
+    /// Input, intents and channel writes are refused locally.
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.role() == DeviceRole::ReadOnly
+    }
+
+    /// Prompts and agent approvals are this device's to answer.
+    pub(crate) fn is_admin(&self) -> bool {
+        self.role() == DeviceRole::Admin
+    }
+
+    /// A connection's hello gave this device `admin` and `ceiling`.
+    /// `resumed`: the link reconnected and resumed this attachment, which
+    /// the daemon keeps at the lower of its old role and the new ceiling
+    /// (a resume never raises a role), so read-only stays until a fresh
+    /// attach. Returns whether the effective role changed (the layout
+    /// says so; agents channels over the link follow).
+    pub(crate) fn server_role_seen(&self, server: (bool, Role), resumed: bool) -> bool {
+        let now = hello_role(server);
+        let before = self.role();
+        {
+            let mut r = lock(&self.server_role);
+            *r = Some(match *r {
+                Some(DeviceRole::ReadOnly) if resumed => DeviceRole::ReadOnly,
+                _ => now,
+            });
+        }
+        let after = self.role();
+        if after == before {
+            return false;
+        }
+        if after != DeviceRole::Admin {
+            // Prompts shown are no longer this device's to answer.
+            lock(&self.prompts).clear();
+        }
+        for f in lock(&self.feeds).values() {
+            f.set_admin(after == DeviceRole::Admin);
+        }
+        true
+    }
+
+    /// The host refused this device as not paired: reported once, and
+    /// the error the shell shows.
+    fn revoked(&self) -> CoreError {
+        self.connector.revoked(&self.host);
+        super::dial::revoked_error()
     }
 
     /// The layout as the shell sees it.
@@ -1019,7 +1117,7 @@ impl Inner {
             m.local = Some((tab, pane));
         }
         self.view_gen.fetch_add(1, Ordering::AcqRel);
-        if !self.read_only
+        if !self.is_read_only()
             && let Some(l) = self.link()
         {
             l.independent_focus(tab, pane);

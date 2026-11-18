@@ -285,7 +285,7 @@ impl Attached {
 
     /// The attachment is read-only (5.5).
     pub(crate) fn read_only(&self) -> bool {
-        self.inner.read_only
+        self.inner.is_read_only()
     }
 }
 
@@ -322,7 +322,7 @@ pub fn with_focused<R>(s: &Attached, f: impl FnOnce(&FocusedPane<'_>) -> R) -> O
             pane,
             pane_id,
             geometry: s.inner.geometry_for(&m, pane),
-            read_only: s.inner.read_only,
+            read_only: s.inner.is_read_only(),
             link: &*link,
         };
         f(&fp)
@@ -582,8 +582,18 @@ pub fn sessions(ctx: &Arc<Ctx>, host: String) -> Completion<Vec<SessionSummary>>
             }
             Err(e) => return Err(client_error(&e)),
         };
+        // 7.3: what the host allows this device now (a paired device: it
+        // answered `ListSessions`).
+        let server = conn.server();
+        c.role_reported(
+            &host,
+            crate::conn::hello_role(server.admin, server.role_ceiling),
+        );
         // 7.4: the ticket is renewed after each connection when due.
-        c.renew_ticket(&host, &mut conn);
+        if c.renew_ticket(&host, &mut conn) {
+            c.revoked(&host);
+            return Err(dial::revoked_error());
+        }
         c.connected(&host);
         Ok(list
             .into_iter()
@@ -808,7 +818,7 @@ impl crate::agents::ChannelPipe for LinkPipe {
         let i = self.inner.upgrade().ok_or(CoreError::Unreachable {
             detail: "the session is gone".into(),
         })?;
-        if i.read_only {
+        if i.is_read_only() {
             return Err(CoreError::ReadOnly);
         }
         let l = i.link().ok_or(CoreError::Unreachable {
@@ -846,7 +856,7 @@ pub fn open_agents(
         inner: Arc::downgrade(i),
         chan,
     });
-    match crate::agents::open_over(pipe, i.admin, events) {
+    match crate::agents::open_over(pipe, i.is_admin(), events) {
         Ok((ch, feed)) => {
             let mut feeds = lock(&i.feeds);
             let early = lock(&i.early).remove(&chan.0);

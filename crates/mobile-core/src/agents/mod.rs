@@ -182,6 +182,11 @@ impl ChannelFeed {
     pub fn closed(&self, reason: &str) {
         self.shared.closed_by_peer(reason);
     }
+
+    /// The opener's admin flag changed (its role was lowered or raised).
+    pub fn set_admin(&self, admin: bool) {
+        self.shared.set_admin(admin);
+    }
 }
 
 /// Opens the agents model over `pipe`; `admin` is this attachment's admin

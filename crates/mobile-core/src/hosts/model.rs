@@ -5,7 +5,8 @@
 //! ```text
 //! hosts.json     {"v":1,"hosts":[{"id":<32 hex>,"label":<str|null>,"route":"auto"|"direct_only"|"hosted_only",
 //!                 "push":<bool>,"key_changed_ms":<u64|null>,"last_connected_ms":<u64|null>,
-//!                 "last_session":<hex|null>,"last_pane":<u64|null>[,"revoked_ms":<u64>]}, ...]}
+//!                 "last_session":<hex|null>,"last_pane":<u64|null>[,"revoked_ms":<u64>]
+//!                 [,"role":"ro"|"rw"|"admin"]}, ...]}
 //! settings.json  {"v":1,"relay_url":<URL without credential|null>,"relay_credential":<bool>,
 //!                 "sync_url":<URL without credential|null>,"sync_credential":<bool>,"theme":<str>,
 //!                 "font_size":<6..=32>,"cursor_block":<bool>,"key_row":[<"esc"|...|{"text":<str>}>],
@@ -23,7 +24,7 @@ use hermitty_grant::{Service, ServiceUrl};
 use hermitty_session_proto::text::is_clean;
 use serde::{Deserialize, Serialize};
 
-use crate::api::{KeyRowItem, LastView, Osc52Policy, RoutePref, Settings};
+use crate::api::{DeviceRole, KeyRowItem, LastView, Osc52Policy, RoutePref, Settings};
 
 use super::files::FILE_CAP;
 
@@ -131,6 +132,40 @@ impl From<RouteJson> for RoutePref {
     }
 }
 
+/// A role as stored: the one a host last gave this device (7.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RoleJson {
+    /// `DeviceRole::ReadOnly`.
+    #[serde(rename = "ro")]
+    ReadOnly,
+    /// `DeviceRole::ReadWrite`.
+    #[serde(rename = "rw")]
+    ReadWrite,
+    /// `DeviceRole::Admin`.
+    #[serde(rename = "admin")]
+    Admin,
+}
+
+impl From<DeviceRole> for RoleJson {
+    fn from(r: DeviceRole) -> Self {
+        match r {
+            DeviceRole::ReadOnly => Self::ReadOnly,
+            DeviceRole::ReadWrite => Self::ReadWrite,
+            DeviceRole::Admin => Self::Admin,
+        }
+    }
+}
+
+impl From<RoleJson> for DeviceRole {
+    fn from(r: RoleJson) -> Self {
+        match r {
+            RoleJson::ReadOnly => Self::ReadOnly,
+            RoleJson::ReadWrite => Self::ReadWrite,
+            RoleJson::Admin => Self::Admin,
+        }
+    }
+}
+
 /// One host's local data.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -156,6 +191,12 @@ pub struct HostEntry {
     /// revoked host is what earlier versions wrote and read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked_ms: Option<u64>,
+    /// The role the host's hello last gave this device (it may have
+    /// lowered or raised it since the pairing; 7.3). The role shown is the
+    /// lower of this and the pairing's. Absent until a connection said
+    /// one, so earlier files read unchanged; cleared by pairing again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<RoleJson>,
 }
 
 impl HostEntry {
@@ -172,6 +213,7 @@ impl HostEntry {
             last_session: None,
             last_pane: None,
             revoked_ms: None,
+            role: None,
         }
     }
 

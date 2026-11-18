@@ -20,9 +20,37 @@ use hermitty_device_agent::{Connected, NoticeAction, Route};
 use hermitty_session_client::{
     ClientError, Connection, DaemonNotice, HelloOptions, NoticeReply, NoticeSink,
 };
-use hermitty_session_proto::msg::ClientKind;
+use hermitty_session_proto::msg::{ClientKind, Role};
 
+use crate::api::DeviceRole;
 use crate::api::ctx::{Ctx, Signal};
+
+/// The role a connection's hello gives this device (supporter-services
+/// 7.3): read-only under a read-only ceiling, admin when the daemon calls
+/// it an admin peer, otherwise read-write. A host may lower (or raise
+/// again) a device's role after the pairing; the hello of each new
+/// connection says what holds now.
+pub(crate) fn hello_role(admin: bool, ceiling: Role) -> DeviceRole {
+    match (ceiling, admin) {
+        (Role::ReadOnly, _) => DeviceRole::ReadOnly,
+        (Role::ReadWrite, true) => DeviceRole::Admin,
+        (Role::ReadWrite, false) => DeviceRole::ReadWrite,
+    }
+}
+
+fn rank(r: DeviceRole) -> u8 {
+    match r {
+        DeviceRole::ReadOnly => 0,
+        DeviceRole::ReadWrite => 1,
+        DeviceRole::Admin => 2,
+    }
+}
+
+/// The lower of two roles (the effective role: never more than the
+/// pairing gave, never more than the host allows now).
+pub(crate) fn lower(a: DeviceRole, b: DeviceRole) -> DeviceRole {
+    if rank(b) < rank(a) { b } else { a }
+}
 
 /// The frame cap over direct TLS (7.1).
 pub(crate) const MAX_FRAME_DIRECT: u32 = 256 << 10;
@@ -146,4 +174,28 @@ pub(crate) fn open(ctx: &Arc<Ctx>, asked: &KeyId, c: Connected) -> Result<Connec
         None,
     ));
     Ok(conn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hello_gives_a_role_and_the_lower_one_holds() {
+        use DeviceRole::{Admin, ReadOnly, ReadWrite};
+        assert_eq!(hello_role(true, Role::ReadOnly), ReadOnly);
+        assert_eq!(hello_role(false, Role::ReadOnly), ReadOnly);
+        assert_eq!(hello_role(false, Role::ReadWrite), ReadWrite);
+        assert_eq!(hello_role(true, Role::ReadWrite), Admin);
+        for (a, b, want) in [
+            (Admin, ReadOnly, ReadOnly),
+            (ReadOnly, Admin, ReadOnly),
+            (Admin, ReadWrite, ReadWrite),
+            (ReadWrite, Admin, ReadWrite),
+            (Admin, Admin, Admin),
+            (ReadWrite, ReadOnly, ReadOnly),
+        ] {
+            assert_eq!(lower(a, b), want, "{a:?} {b:?}");
+        }
+    }
 }

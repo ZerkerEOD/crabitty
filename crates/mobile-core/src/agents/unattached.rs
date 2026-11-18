@@ -15,8 +15,8 @@ use hermitty_session_client::{Connection, UnattachedChannel};
 
 use super::channel::Shared;
 use super::{AGENTS_CHANNEL, AGENTS_PLUGIN, ChannelPipe, lock};
-use crate::api::CoreError;
 use crate::api::ctx::Ctx;
+use crate::api::{CoreError, DeviceRole};
 
 /// The dial's deadline.
 const CONNECT_DEADLINE: Duration = Duration::from_secs(20);
@@ -95,7 +95,11 @@ pub(crate) fn connect(
         .ok_or_else(|| CoreError::NotPaired {
             host: host.to_owned(),
         })?;
-    let admin = daemon.role == Role::Admin;
+    let paired = match daemon.role {
+        Role::ReadOnly => DeviceRole::ReadOnly,
+        Role::ReadWrite => DeviceRole::ReadWrite,
+        Role::Admin => DeviceRole::Admin,
+    };
     let connected = agent
         .connect(
             &id,
@@ -128,6 +132,13 @@ pub(crate) fn connect(
         .map_err(|e| CoreError::Refused {
             detail: format!("the host's agents channel: {e}"),
         })?;
+    // 7.3: what the host allows this device now (the channel opened, so
+    // the host knows this device); the hosts module keeps it, and
+    // approvals follow it (never more than the pairing gave).
+    let server = conn.server();
+    let now = crate::conn::hello_role(server.admin, server.role_ceiling);
+    crate::hosts::role_reported(ctx, host, now);
+    let admin = crate::conn::lower(paired, now) == DeviceRole::Admin;
     let (tx, rx) = mpsc::channel();
     let pipe = Arc::new(Pipe {
         tx: Mutex::new(tx),

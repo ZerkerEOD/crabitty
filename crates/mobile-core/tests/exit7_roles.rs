@@ -48,8 +48,10 @@ use hermitty_mobile_core::{
     PermissionOutcome,
 };
 use hermitty_session_client::{Connection, HelloOptions};
+use hermitty_session_proto::ids::PaneId;
 use hermitty_session_proto::intent::Launch;
 use hermitty_session_proto::msg::{ClientKind, ControlMsg, Role};
+use hermitty_sessiond::testing::TestConn;
 
 fn key(code: KeyCode) -> KeyEvent {
     KeyEvent {
@@ -81,6 +83,8 @@ fn a_read_only_phone_is_refused_locally_and_by_the_daemon() {
             .err(),
         Some(CoreError::ReadOnly)
     );
+    // An ordinary refusal for the role: the host is not marked revoked.
+    assert!(!phone.core.host(host.id.clone()).unwrap().revoked);
     let id = wait(phone.core.sessions(host.id.clone()))
         .unwrap()
         .into_iter()
@@ -150,6 +154,178 @@ fn a_read_only_phone_is_refused_locally_and_by_the_daemon() {
         matches!(r, Err(hermitty_session_client::ClientError::Daemon { .. })),
         "the daemon refuses a read-only device's NewSession: {r:?}"
     );
+}
+
+// ------------------------------------------------- roles changed later
+
+/// `DeviceSet` from the local admin: this phone's role on the host.
+fn set_role(admin: &TestConn, phone: &Phone, role: DeviceRole) {
+    admin.send(ControlMsg::DeviceSet {
+        key_id: phone.signer.device().key_id().0,
+        name: None,
+        role: Some(exit7_common::wire_role(role)),
+        expires_ms: None,
+    });
+    let m = admin.expect("Done", |m| {
+        matches!(m, ControlMsg::Done | ControlMsg::Error { .. })
+    });
+    assert_eq!(m, ControlMsg::Done, "the role was set");
+}
+
+fn written(td: &hermitty_sessiond::testing::TestDaemon, pane: PaneId) -> String {
+    String::from_utf8_lossy(&td.scripts().written(pane)).into_owned()
+}
+
+/// Mobile spec 5.5, supporter-services 7.3: the host lowers a paired
+/// phone's role (`devices role … ro`). The daemon closes the phone's
+/// connections; the link reconnects and resumes, and the hello's ceiling
+/// turns the attachment read-only: the layout says so, input is refused
+/// locally, the host list says so (`on_hosts_changed`), also in a core
+/// started afresh on the same state. Raised again, the next connection
+/// picks it up (the host list), and a fresh attach is read-write again
+/// (a resumed attachment stays read-only, as the daemon keeps it).
+#[test]
+fn a_role_lowered_after_pairing_reaches_the_phone_and_raised_again_too() {
+    let td = tls_daemon(|_| {});
+    let local = td.connect();
+    session(&local, "lowered");
+    let pane = last_pane(&td);
+    let inv = invite(&local, DeviceRole::ReadWrite, true, false, false);
+    let phone = Phone::new("e6 lowered");
+    let host = phone.pair(&inv.uri);
+    assert_eq!(host.role, DeviceRole::ReadWrite);
+    assert!(!host.revoked);
+    let id = wait(phone.core.sessions(host.id.clone()))
+        .unwrap()
+        .into_iter()
+        .find(|s| s.name == "lowered")
+        .expect("listed")
+        .id;
+    let (t, ev) = phone
+        .attach(&host.id, AttachTarget::Existing { id: id.clone() }, false)
+        .expect("attached");
+    assert_eq!(t.layout().role, DeviceRole::ReadWrite);
+    td.scripts().output(pane, b"ready\r\n");
+    until("on screen", T, || t.visible_text().contains("ready"));
+    t.text("one".into());
+    until("typed", T, || written(&td, pane).contains("one"));
+    let changes = |p: &Phone| {
+        p.events
+            .0
+            .snapshot()
+            .iter()
+            .filter(|e| matches!(e, hermitty_mobile_core::testing::CoreEvent::HostsChanged))
+            .count()
+    };
+    let before = changes(&phone);
+
+    // Lowered: the daemon closes the connection, the link resumes with a
+    // read-only ceiling.
+    set_role(&local, &phone, DeviceRole::ReadOnly);
+    ev.0.wait_for(
+        T,
+        |e| matches!(e, TerminalEvent::Layout(l) if l.role == DeviceRole::ReadOnly),
+    )
+    .expect("the layout turns read-only");
+    until("live again", T, || {
+        matches!(t.state(), hermitty_mobile_core::ConnState::Live { .. })
+    });
+    assert_eq!(t.layout().role, DeviceRole::ReadOnly);
+    until("the host list says read-only", T, || {
+        phone.core.host(host.id.clone()).unwrap().role == DeviceRole::ReadOnly
+    });
+    assert!(changes(&phone) > before, "on_hosts_changed fired");
+    // Input is refused here, nothing reaches the program.
+    t.text("two".into());
+    let _ = t.key(key(KeyCode::Enter));
+    assert!(matches!(
+        t.paste("pasted".into()),
+        PasteOutcome::Refused { .. }
+    ));
+    std::thread::sleep(Duration::from_millis(500));
+    let w = written(&td, pane);
+    assert!(!w.contains("two") && !w.contains("pasted"), "{w:?}");
+    assert!(!phone.core.host(host.id.clone()).unwrap().revoked);
+
+    // A core started afresh on the same state shows the lowered role
+    // before any connection.
+    {
+        let mut cfg = hermitty_mobile_core::testing::config(&phone.dir);
+        cfg.device_name = "e6 lowered".into();
+        let again = hermitty_mobile_core::MobileCore::with_clock(
+            cfg,
+            phone.signer.clone(),
+            phone.store.clone(),
+            Arc::new(hermitty_mobile_core::testing::TestTrust::new(&[])),
+            Arc::new(hermitty_mobile_core::testing::RecordingCoreEvents::default()),
+            Arc::new(hermitty_mobile_core::api::rt::SystemClock),
+        )
+        .expect("a second core");
+        let h = again.host(host.id.clone()).expect("still paired");
+        assert_eq!(h.role, DeviceRole::ReadOnly);
+        again.shutdown();
+    }
+
+    // Raised again: nothing closes; the next connection's hello says so.
+    set_role(&local, &phone, DeviceRole::ReadWrite);
+    until("the host list says read-write again", T, || {
+        let _ = wait(phone.core.sessions(host.id.clone()));
+        phone.core.host(host.id.clone()).unwrap().role == DeviceRole::ReadWrite
+    });
+    // A fresh attach is read-write; typing works.
+    t.detach();
+    let (t2, _) = phone
+        .attach(&host.id, AttachTarget::Existing { id }, false)
+        .expect("attached again");
+    assert_eq!(t2.layout().role, DeviceRole::ReadWrite);
+    until("on screen", T, || t2.visible_text().contains("ready"));
+    t2.text("three".into());
+    until("typed after the raise", T, || {
+        written(&td, pane).contains("three")
+    });
+}
+
+/// Item 2 of the second emulator run: a host that no longer knows this
+/// device (revoked there) refuses its first request `Forbidden`; an
+/// attach straight to a session marks the host revoked
+/// (`HostSummary::revoked`, `HostAlert::Revoked`) without a session list
+/// before it.
+#[test]
+fn an_attach_refused_as_not_paired_marks_the_host_revoked() {
+    let td = tls_daemon(|_| {});
+    let local = td.connect();
+    let sid = session(&local, "gone");
+    let inv = invite(&local, DeviceRole::ReadWrite, true, false, false);
+    let phone = Phone::new("e6 revoked");
+    let host = phone.pair(&inv.uri);
+    local.send(ControlMsg::DeviceRevoke {
+        key_id: phone.signer.device().key_id().0,
+    });
+    let m = local.expect("Done", |m| {
+        matches!(m, ControlMsg::Done | ControlMsg::Error { .. })
+    });
+    assert_eq!(m, ControlMsg::Done);
+    assert!(!phone.core.host(host.id.clone()).unwrap().revoked);
+    let r = phone.attach(
+        &host.id,
+        AttachTarget::Existing {
+            id: format!("{:x}", sid.0),
+        },
+        false,
+    );
+    assert!(
+        matches!(&r, Err(CoreError::Refused { detail }) if detail.contains("no longer paired")),
+        "{:?}",
+        r.as_ref().err()
+    );
+    until("marked revoked", T, || {
+        phone.core.host(host.id.clone()).unwrap().revoked
+    });
+    assert!(phone.events.0.snapshot().iter().any(|e| matches!(
+        e,
+        hermitty_mobile_core::testing::CoreEvent::HostAlert(h, hermitty_mobile_core::HostAlert::Revoked)
+            if *h == host.id
+    )));
 }
 
 // --------------------------------------------------------- grant prompts
