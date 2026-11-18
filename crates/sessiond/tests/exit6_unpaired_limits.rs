@@ -210,7 +210,7 @@ fn failures_reach_the_access_log_as_one_summary() {
     std::thread::sleep(Duration::from_millis(1200));
     let recs = rig.records.lock().unwrap().clone();
     assert_eq!(recs.len(), 1, "one summary, no per-event records: {recs:?}");
-    assert_eq!(recs[0].action, AccessAction::Refused);
+    assert_eq!(recs[0].action, AccessAction::AuthFailureSummary);
     assert_eq!(recs[0].bridge_addr, None);
     let d = recs[0].detail.as_deref().expect("detail");
     assert!(d.contains("20 failed authentications"), "{d}");

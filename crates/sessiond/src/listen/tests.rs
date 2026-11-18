@@ -691,9 +691,9 @@ fn the_service_loads_the_key_only_when_enabled_and_applies_changes_live() {
     let l = Arc::clone(&loads);
     let d = daemon.clone();
     let svc = ListenService::start(
-        Box::new(move || {
+        Arc::new(move || {
             l.fetch_add(1, Ordering::SeqCst);
-            let k: Arc<dyn hermitty_crypto::KeySigner> = d;
+            let k: Arc<dyn hermitty_crypto::KeySigner> = d.clone();
             Ok(k)
         }),
         ServiceDeps {
@@ -740,7 +740,7 @@ fn the_service_loads_the_key_only_when_enabled_and_applies_changes_live() {
     // Without a registry it never listens and says why.
     let (sink, _served) = FakeSink::new();
     let svc = ListenService::start(
-        Box::new(|| Err("must not be asked".into())),
+        Arc::new(|| Err("must not be asked".into())),
         ServiceDeps {
             devices: None,
             sink,

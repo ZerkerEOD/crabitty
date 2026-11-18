@@ -27,6 +27,7 @@ pub mod intent;
 pub mod layout;
 mod limits;
 pub mod msg;
+pub mod redact;
 
 #[cfg(feature = "codec")]
 #[doc(hidden)]

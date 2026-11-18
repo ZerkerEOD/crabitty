@@ -416,7 +416,7 @@ pub struct WatchRequest {
 
 /// The watched host's answer to a [`WatchRequest`] (spec 15.2). Travels
 /// only over admin transports; `k_notify` is secret.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct WatchGranted {
     /// The watch's random handle.
     pub handle: [u8; 16],
@@ -585,7 +585,7 @@ pub struct InviteVia {
 
 /// A broker route: the broker URL, the daemon's routing id and a ticket
 /// (spec 8.4).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct BrokerRoute {
     /// The broker's URL, without credential (at most 2 KiB).
     pub url: String,
@@ -645,7 +645,7 @@ pub enum IdentityWhich {
 
 /// A network target the local daemon dials for a local client (spec 6.4,
 /// 6.5).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DialTarget {
     /// Direct TLS.
     Tls {
@@ -741,7 +741,7 @@ pub struct SyncStatusInfo {
 // ------------------------------------------------------------------ control
 
 /// Lane 0 messages (spec 6.4).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ControlMsg {
     /// The client's first frame (at most 4 KiB, within 5 s).
     ClientHello {
@@ -1421,6 +1421,65 @@ pub enum ControlMsg {
         /// Failure counters (admin only).
         counters: Option<DaemonCounters>,
     },
+    /// Pair this desktop with a remote daemon through the local daemon,
+    /// which holds the device key and the TLS stack (a local peer only;
+    /// supporter-services 6.4, 7.3, 13.2; decided at J2). The local daemon
+    /// parses the target, dials it with its device key, computes the proof
+    /// from its own TLS exporter, sends `PairRequest` and stores the pinned
+    /// daemon in its known-daemons file. Answered `PairedVia`, or
+    /// `PairViaCheck` (short form without `expect_key_id`), or `Error`.
+    PairVia {
+        /// What to pair with.
+        target: PairTarget,
+        /// This device's name for the daemon (at most 64 B).
+        name: String,
+        /// This device's platform.
+        platform: Platform,
+        /// The daemon key id the user confirmed (7.6): required before the
+        /// short form sends its proof; with the URI form it must equal the
+        /// URI's `d` when present.
+        expect_key_id: Option<[u8; 16]>,
+    },
+    /// The answer to `PairVia`: the daemon this device is now paired with.
+    /// Never a secret.
+    PairedVia {
+        /// The remote daemon's key id (pinned; show its fingerprint, 7.6).
+        daemon_key_id: [u8; 16],
+        /// The remote daemon's name (at most 255 B; untrusted).
+        daemon_name: String,
+        /// The role this device got.
+        role: DeviceRole,
+    },
+    /// The short form's first answer (7.6): the key the daemon at the typed
+    /// address presented, for the user to compare before the proof is
+    /// sent; nothing was sent and the invitation is unused. The caller asks
+    /// again with `expect_key_id`.
+    PairViaCheck {
+        /// The presented daemon key's id.
+        daemon_key_id: [u8; 16],
+    },
+    /// Start, inspect or finish a daemon key rotation (7.7; admin on a local
+    /// or SSH peer only; decided at J2).
+    RotateDaemonKey {
+        /// What to do.
+        step: RotationStep,
+    },
+    /// The answer to `RotateDaemonKey`.
+    DaemonKeyRotation {
+        /// The key the daemon presents now.
+        current_key_id: [u8; 16],
+        /// The announced next key, while a rotation runs.
+        next_key_id: Option<[u8; 16]>,
+        /// When it was announced (daemon wall clock, ms).
+        announced_ms: Option<u64>,
+        /// Registered devices that acknowledged the next key.
+        acked: u32,
+        /// Registered devices.
+        devices: u32,
+        /// The switch may happen now (every device acknowledged, or the
+        /// window of 7.7 passed).
+        due: bool,
+    },
 
     // -------------------------------------------------- Phase 6: services
     // (feature `SERVICES`)
@@ -1503,6 +1562,56 @@ pub enum ControlMsg {
         /// Channel secrets the host is missing (at most 64 names of at most
         /// 64 B).
         missing_secrets: Vec<String>,
+    },
+    /// `sync now` (admin; 11.5; J2). Answered `Done` once a round ran, or
+    /// `Error`.
+    SyncNow,
+    /// `sync rotate`: a new `K_sync` epoch (admin on a local or SSH peer
+    /// only; 11.1, 11.3; J2). Answered `Done`, or `Error`.
+    SyncRotate,
+    /// `sync recovery`: the recovery code of 11.3 (admin on a local or SSH
+    /// peer only; J2). Answered `RecoveryCode`, or `Error`.
+    SyncRecovery,
+    /// The answer to `SyncRecovery`: a secret (it opens every synced blob;
+    /// never logged; at most 128 B).
+    RecoveryCode {
+        /// The recovery code (Crockford Base32 with separators, 11.3).
+        recovery_code: String,
+    },
+}
+
+/// What `PairVia` pairs with (supporter-services 7.2, 7.6; J2).
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PairTarget {
+    /// The pairing URI of 7.2 as pasted or scanned (at most 1 024 B).
+    Uri {
+        /// The URI.
+        uri: String,
+    },
+    /// The short form of 7.6: the daemon's address as the user typed it
+    /// (`ip:port` or `[ipv6]:port`) and the short code.
+    ShortCode {
+        /// The daemon's address (at most 255 B).
+        endpoint: String,
+        /// The short code (at most 64 B; hyphens as group separators).
+        short_code: String,
+    },
+}
+
+/// A step of `RotateDaemonKey` (supporter-services 7.7; J2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RotationStep {
+    /// Report the rotation's state only.
+    Status,
+    /// Create the next key and announce it (`DaemonRotation` to every
+    /// connected device and to each device as it connects).
+    Begin,
+    /// Present the next key from now on: only when due, or with `force`
+    /// (devices that did not acknowledge then fail closed and pair again).
+    Switch {
+        /// Switch before every device acknowledged and before the window
+        /// ended.
+        force: bool,
     },
 }
 
@@ -1790,7 +1899,12 @@ impl ControlMsg {
             | Self::Dial { .. }
             | Self::Dialed { .. }
             | Self::DaemonInfo
-            | Self::DaemonInfoReply { .. } => features::DEVICES,
+            | Self::DaemonInfoReply { .. }
+            | Self::PairVia { .. }
+            | Self::PairedVia { .. }
+            | Self::PairViaCheck { .. }
+            | Self::RotateDaemonKey { .. }
+            | Self::DaemonKeyRotation { .. } => features::DEVICES,
             Self::ServiceSet { .. }
             | Self::ServiceClear { .. }
             | Self::ServiceStatus { .. }
@@ -1804,7 +1918,11 @@ impl ControlMsg {
             | Self::JoinFetch { .. }
             | Self::JoinWrap { .. }
             | Self::ManagedApply { .. }
-            | Self::ManagedApplied { .. } => features::SYNC,
+            | Self::ManagedApplied { .. }
+            | Self::SyncNow
+            | Self::SyncRotate
+            | Self::SyncRecovery
+            | Self::RecoveryCode { .. } => features::SYNC,
             _ => 0,
         }
     }

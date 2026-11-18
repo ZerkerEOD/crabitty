@@ -511,7 +511,16 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::GrantNeeds
             | ControlMsg::SyncStatus
             | ControlMsg::JoinFetch { .. }
-            | ControlMsg::ManagedApply { .. } => true,
+            | ControlMsg::ManagedApply { .. }
+            | ControlMsg::PairVia { .. }
+            | ControlMsg::RotateDaemonKey { .. }
+            | ControlMsg::SyncNow
+            | ControlMsg::SyncRotate
+            | ControlMsg::SyncRecovery => true,
+            ControlMsg::PairedVia { .. }
+            | ControlMsg::PairViaCheck { .. }
+            | ControlMsg::DaemonKeyRotation { .. }
+            | ControlMsg::RecoveryCode { .. } => false,
             ControlMsg::Paired { .. }
             | ControlMsg::Invitation { .. }
             | ControlMsg::Proof { .. }

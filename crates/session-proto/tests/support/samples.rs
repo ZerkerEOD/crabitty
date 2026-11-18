@@ -745,6 +745,64 @@ fn phase6() -> Vec<ControlMsg> {
         C::ManagedApplied {
             missing_secrets: vec!["webhook-token".into()],
         },
+        // J2 additions.
+        C::PairVia {
+            target: PairTarget::ShortCode {
+                endpoint: "100.64.0.7:7420".into(),
+                short_code: "0123A-BCDEF-GHJKM-NPQRS-TVWXY-Z0123-45X".into(),
+            },
+            name: "desk".into(),
+            platform: Platform::Linux,
+            expect_key_id: Some([33; 16]),
+        },
+        C::PairedVia {
+            daemon_key_id: [33; 16],
+            daemon_name: "build-box".into(),
+            role: DeviceRole::ReadWrite,
+        },
+        C::PairViaCheck {
+            daemon_key_id: [34; 16],
+        },
+        C::RotateDaemonKey {
+            step: RotationStep::Switch { force: true },
+        },
+        C::DaemonKeyRotation {
+            current_key_id: [35; 16],
+            next_key_id: Some([36; 16]),
+            announced_ms: Some(1_763_300_000_000),
+            acked: 2,
+            devices: 3,
+            due: false,
+        },
+        C::SyncNow,
+        C::SyncRotate,
+        C::SyncRecovery,
+        C::RecoveryCode {
+            recovery_code: "TESTRECOVERY-0123456789".into(),
+        },
+    ]
+}
+
+/// The J2 additions' nested values not covered by `all` (for the
+/// round-trip tests).
+#[allow(dead_code)] // the golden test does not use it
+pub fn j2_nested() -> Vec<ControlMsg> {
+    use ControlMsg as C;
+    vec![
+        C::PairVia {
+            target: PairTarget::Uri {
+                uri: "pair:v1?d=AAAAAAAAAAAAAAAAAAAAAA".into(),
+            },
+            name: "desk".into(),
+            platform: Platform::Other,
+            expect_key_id: None,
+        },
+        C::RotateDaemonKey {
+            step: RotationStep::Status,
+        },
+        C::RotateDaemonKey {
+            step: RotationStep::Begin,
+        },
     ]
 }
 

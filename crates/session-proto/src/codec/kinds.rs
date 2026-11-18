@@ -180,6 +180,10 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0x8A, "Dialed", Cap::Control),
     (0x8B, "DaemonInfo", Cap::Control),
     (0x8C, "DaemonInfoReply", Cap::Control),
+    // J2 additions (feature DEVICES).
+    (0x8D, "PairVia", Cap::Control),
+    (0x8E, "PairedVia", Cap::Control),
+    (0x8F, "PairViaCheck", Cap::Control),
     // Feature SERVICES.
     (0x90, "ServiceSet", Cap::Control),
     (0x91, "ServiceClear", Cap::Control),
@@ -196,6 +200,14 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0xA4, "JoinWrap", Cap::Control),
     (0xA5, "ManagedApply", Cap::LargeControl),
     (0xA6, "ManagedApplied", Cap::Control),
+    // J2 additions (feature SYNC).
+    (0xA7, "SyncNow", Cap::Control),
+    (0xA8, "SyncRotate", Cap::Control),
+    (0xA9, "SyncRecovery", Cap::Control),
+    (0xAA, "RecoveryCode", Cap::Control),
+    // J2 additions (feature DEVICES).
+    (0xB0, "RotateDaemonKey", Cap::Control),
+    (0xB1, "DaemonKeyRotation", Cap::Control),
 ];
 
 /// Lane 1.

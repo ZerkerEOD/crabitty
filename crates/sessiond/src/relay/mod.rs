@@ -259,7 +259,7 @@ pub(crate) struct Core {
     pub opts: RelayOptions,
     pub config: Mutex<hermitty_config::remote::Relay>,
     pub state: Arc<StateFile>,
-    pub ids: identity::Identities,
+    pub ids: Arc<identity::Identities>,
     pub seqs: Arc<Sequencer>,
     exchanges: Arc<Mutex<Arc<dyn Exchanges>>>,
     pub status: Mutex<RelayStatusReply>,
@@ -357,6 +357,15 @@ fn hex16(s: &str) -> Option<[u8; 16]> {
 }
 
 impl RelayService {
+    /// The daemon identity's one loader (supporter-services 13.4, J2): the
+    /// relay agent, the device registry and the TLS listener share it, so
+    /// the daemon signs and presents one key, and a daemon key switch (7.7)
+    /// reloads it in one place ([`identity::Identities::reload`]).
+    #[must_use]
+    pub fn identities(&self) -> Arc<identity::Identities> {
+        Arc::clone(&self.core.ids)
+    }
+
     /// Opens the state file and starts the agent thread and a watcher
     /// thread per relay of the held watches. Never touches the key store
     /// or the network on the calling thread.
@@ -384,7 +393,10 @@ impl RelayService {
         };
         let helper = opts.exchanges.is_none().then_some(helper);
         let core = Arc::new(Core {
-            ids: identity::Identities::new(opts.key_store.clone(), Arc::clone(&state)),
+            ids: Arc::new(identity::Identities::new(
+                opts.key_store.clone(),
+                Arc::clone(&state),
+            )),
             seqs: Arc::new(Sequencer::new(Box::new(state::StateSeqStore(Arc::clone(
                 &state,
             ))))),
