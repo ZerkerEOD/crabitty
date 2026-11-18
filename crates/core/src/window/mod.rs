@@ -119,6 +119,15 @@ pub const ACTIVITY_GRACE: Duration = Duration::from_secs(2);
 /// 3.4, our choice); showing the tab again re-captures.
 pub const VIEW_RETENTION: Duration = Duration::from_secs(30);
 
+/// A pane's PTY gets a new size only once the size has stayed the same
+/// this long, so the sizes of a drag coalesce into its last one. The engine
+/// follows every frame. A shell redraws its prompt for every size it is
+/// told, and a redraw that arrives after the engine moved on to another
+/// width wraps where the shell did not expect it and leaves rows behind;
+/// with the debounce the shell draws once, for the size the engine has.
+/// (kitty documents the same choice, `resize_debounce_time`, 0.1 s.)
+pub const PTY_RESIZE_DEBOUNCE: Duration = Duration::from_millis(100);
+
 /// The mouse grabs a divider within this many logical pixels (spec 3.3).
 const DIVIDER_GRAB: f64 = 3.0;
 
@@ -245,6 +254,11 @@ pub(crate) struct PaneState {
     progress: Option<TabProgress>,
     /// Cell pixels last given to the engine.
     cell_pixels: (u16, u16),
+    /// The PTY size last applied.
+    pty_sent: Option<WinSize>,
+    /// A PTY size held back by [`PTY_RESIZE_DEBOUNCE`], and when the size
+    /// last changed.
+    pty_pending: Option<(WinSize, Instant)>,
     prompt: PromptTiming,
     /// When this pane was last drawn (view retention).
     last_drawn: Option<Instant>,
@@ -277,6 +291,8 @@ impl PaneState {
             cwd: None,
             progress: None,
             cell_pixels: (0, 0),
+            pty_sent: None,
+            pty_pending: None,
             prompt: PromptTiming::default(),
             last_drawn: None,
             search: None,
@@ -438,6 +454,8 @@ pub struct TerminalWindow {
     /// A DECCOLM size request is out; the shell answers with
     /// `surface_changed` (or never, when it cannot resize: maximised).
     awaiting_surface: bool,
+    /// [`PTY_RESIZE_DEBOUNCE`] unless a test changed it.
+    pty_debounce: Duration,
     caption: CaptionMode,
     maximized: bool,
     fullscreen: bool,
@@ -615,6 +633,7 @@ impl TerminalWindow {
             progress: None,
             redraw_pending: false,
             awaiting_surface: false,
+            pty_debounce: PTY_RESIZE_DEBOUNCE,
             caption: CaptionMode::System,
             maximized: false,
             fullscreen: false,
@@ -811,6 +830,13 @@ impl TerminalWindow {
     }
 
     // ------------------------------------------------------ accessors
+
+    /// Sets how long a pane's size must stay the same before its PTY gets
+    /// it ([`PTY_RESIZE_DEBOUNCE`] by default; zero applies every size at
+    /// once, which tests that query the size from the shell use).
+    pub fn set_pty_resize_debounce(&mut self, debounce: Duration) {
+        self.pty_debounce = debounce;
+    }
 
     /// The focused pane's layout (hit testing, IME area, window sizing).
     /// With one pane and no strip this is the renderer's whole-surface
@@ -1250,9 +1276,10 @@ impl TerminalWindow {
         )
     }
 
-    /// Resizes every visible pane's engine and PTY to its rectangle
-    /// (renderer spec section 8.5 order: engine under the lock, then PTY,
-    /// then cell pixels). Hidden panes keep their size until shown (a zoom
+    /// Resizes every visible pane's engine to its rectangle and schedules
+    /// its PTY size (renderer spec section 8.5 order: engine under the
+    /// lock, then PTY, then cell pixels; the PTY after
+    /// [`PTY_RESIZE_DEBOUNCE`], applied by `render`). Hidden panes keep their size until shown (a zoom
     /// or a hidden tab causes no `SIGWINCH` storm).
     fn sync_grid(&mut self) {
         if self.session.is_some() {
@@ -1274,8 +1301,32 @@ impl TerminalWindow {
         }
     }
 
+    /// Applies the PTY sizes held back by [`PTY_RESIZE_DEBOUNCE`] that
+    /// have stayed the same long enough; returns when to look again.
+    fn flush_pty_sizes(&mut self, now: Instant) -> Option<Instant> {
+        let debounce = self.pty_debounce;
+        let mut next: Option<Instant> = None;
+        for st in self.panes.values_mut() {
+            let Some((ws, changed)) = st.pty_pending else {
+                continue;
+            };
+            let due = changed + debounce;
+            if now >= due {
+                st.pty_pending = None;
+                if st.pty_sent != Some(ws) {
+                    st.pane.resize(ws);
+                    st.pty_sent = Some(ws);
+                }
+            } else {
+                next = Some(next.map_or(due, |n| n.min(due)));
+            }
+        }
+        next
+    }
+
     fn sync_pane(&mut self, id: PaneId, g: GridGeometry, single: bool) {
         let awaiting = single && self.awaiting_surface;
+        let debounce = self.pty_debounce;
         let Some(st) = self.panes.get_mut(&id) else {
             return;
         };
@@ -1300,15 +1351,28 @@ impl TerminalWindow {
             }
         };
         if resized {
-            st.pane.resize(WinSize {
+            // Row ids change with the geometry epoch.
+            st.selection = None;
+            st.scroll_top = None;
+        }
+        // A pixel-only change (scale, font) reaches the PTY too
+        // (`ws_xpixel`); the first cell size is the spawn's own.
+        if resized || (st.cell_pixels != (0, 0) && st.cell_pixels != px) {
+            let ws = WinSize {
                 cols: size.cols,
                 rows: size.rows,
                 pixel_width: size.cols.saturating_mul(px.0),
                 pixel_height: size.rows.saturating_mul(px.1),
-            });
-            // Row ids change with the geometry epoch.
-            st.selection = None;
-            st.scroll_top = None;
+            };
+            if debounce.is_zero() {
+                st.pty_pending = None;
+                if st.pty_sent != Some(ws) {
+                    st.pane.resize(ws);
+                    st.pty_sent = Some(ws);
+                }
+            } else {
+                st.pty_pending = Some((ws, Instant::now()));
+            }
         }
         if resized || st.cell_pixels != px {
             st.cell_pixels = px;
@@ -1412,6 +1476,7 @@ impl TerminalWindow {
         now: Instant,
     ) -> Result<RenderReport, BackendError> {
         self.sync_grid();
+        let pty_wake = self.flush_pty_sizes(now);
         let overlay = self.overlay_items();
         let (had_output, outcome, result) = if self.single_view() {
             let (had_output, outcome) = self.capture_single(now);
@@ -1486,6 +1551,10 @@ impl TerminalWindow {
             Some(outcome.wake_at.map_or(now, |w| w.min(now)))
         } else {
             outcome.wake_at
+        };
+        let wake_at = match (wake_at, pty_wake) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         };
         Ok(RenderReport {
             drew: outcome.changed,

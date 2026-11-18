@@ -61,6 +61,8 @@ impl Live {
         );
         let mut window = TerminalWindow::new(cfg, pane, renderer);
         window.disable_discovery();
+        // Sizes reach the PTY at once: these tests read them back.
+        window.set_pty_resize_debounce(std::time::Duration::ZERO);
         Self {
             window,
             waker,
