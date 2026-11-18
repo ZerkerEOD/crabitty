@@ -1426,3 +1426,211 @@ fn bench_ping_round_trip_through_dial() {
         pct(&via, 95).saturating_sub(pct(&direct, 95)),
     );
 }
+
+// ------------------------------------------------------------------ stop
+
+/// A dial through `l` to `td` spliced with a raw client that has its
+/// inner `ServerHello`, with the remote listener counting it.
+fn live_dial(l: &Local, td: &TestDaemon) -> Peer {
+    let rkey = td.tls_key().unwrap();
+    let t = dial_through(&l.svc, tls_target(td.tls_addr().unwrap(), &rkey)).expect("dialled");
+    let mut c = Peer::new(t);
+    c.client_hello(features::OFFERED & !features::ZSTD);
+    assert!(
+        matches!(c.recv(T), Some(ControlMsg::ServerHello { .. })),
+        "the remote daemon's hello through the splice"
+    );
+    let listener = td.tls_listener_ref().unwrap();
+    assert!(wait_until(|| listener.live_connections() == 1));
+    c
+}
+
+/// The dialler's stop (the daemon's stop path): a live splice ends on
+/// both sides within the deadline, its threads are joined, and later
+/// `Dial` and `PairVia` requests are refused.
+#[test]
+fn the_stop_ends_live_dials_on_both_sides_and_refuses_later_ones() {
+    let td = remote();
+    let admin = td.connect();
+    let inv = invite(&admin);
+    let l = local();
+    assert!(matches!(
+        pair_uri(&l, &inv.uri, None),
+        ControlMsg::PairedVia { .. }
+    ));
+    let c = live_dial(&l, &td);
+    assert_eq!(l.svc.active(), 1);
+    let started = Instant::now();
+    assert!(
+        l.svc.stop(started + DIAL_STOP_WAIT),
+        "every dial ended in time"
+    );
+    assert!(started.elapsed() < DIAL_STOP_WAIT);
+    assert_eq!(l.svc.active(), 0, "the dial's thread ended");
+    assert!(c.closed_within(T), "the local client sees the end");
+    let listener = td.tls_listener_ref().unwrap();
+    assert!(
+        wait_until(|| listener.live_connections() == 0),
+        "the remote daemon sees its side close"
+    );
+    assert!(l.wait_outcome(DialOutcome::Closed));
+    // Later requests are refused at once.
+    let rkey = td.tls_key().unwrap();
+    match dial_through(&l.svc, tls_target(td.tls_addr().unwrap(), &rkey)) {
+        Err(DialError::Daemon { code, message }) => {
+            assert_eq!(code, ErrorCode::Failed);
+            assert!(message.contains("stopping"), "{message}");
+        }
+        r => panic!("{:?}", r.err()),
+    }
+    let again = invite(&admin);
+    assert_eq!(
+        code_of(&pair_uri(&l, &again.uri, None)),
+        Some(ErrorCode::Failed)
+    );
+    assert_eq!(listener.live_connections(), 0, "nothing was dialled");
+    // Idempotent.
+    assert!(l.svc.stop(Instant::now() + DIAL_STOP_WAIT));
+}
+
+/// A dial still in its TLS handshake (a remote that accepted the TCP
+/// connection and never answers) is ended by the stop at once: the local
+/// connection goes and the handshake does not run to its 10 s deadline.
+#[test]
+fn the_stop_ends_a_dial_still_in_its_handshake() {
+    let l = local_with(|o| o.step = Duration::from_secs(30));
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = silent.local_addr().unwrap();
+    let (accepted_tx, accepted) = channel();
+    std::thread::spawn(move || {
+        if let Ok((mut s, _)) = silent.accept() {
+            // Read (the ClientHello) and never answered, until the
+            // dialler closes it.
+            let _ = accepted_tx.send(());
+            let mut b = [0u8; 4096];
+            while matches!(std::io::Read::read(&mut s, &mut b), Ok(n) if n > 0) {}
+            let _ = accepted_tx.send(());
+        }
+    });
+    let key = Identity::generate().unwrap().public();
+    let svc = Arc::clone(&l.svc);
+    let client = std::thread::spawn(move || dial_through(&svc, tls_target(addr, &key)).err());
+    accepted.recv_timeout(T).expect("the dial connected");
+    assert!(wait_until(|| l.svc.active() == 1));
+    let started = Instant::now();
+    assert!(l.svc.stop(started + T), "the dial ended");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the handshake was ended, not waited out: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(l.svc.active(), 0);
+    // The client's local connection ended without `Dialed`.
+    assert!(client.join().unwrap().is_some(), "no Dialed after the stop");
+    // The outgoing connection is closed too.
+    accepted
+        .recv_timeout(T)
+        .expect("the remote end saw the close");
+}
+
+/// The daemon's stop (the Phase 6 stop, then `Running::join`): a daemon
+/// with a live dialled connection stops within the connection wait, the
+/// dialled client sees the end, the remote daemon sees its side close,
+/// the stopped dialler refuses `Dial`, and a new daemon binds the same
+/// endpoint at once.
+#[test]
+fn a_stopping_daemon_ends_its_dialled_connections_and_frees_its_endpoint() {
+    let td = remote();
+    let admin = td.connect();
+    let inv = invite(&admin);
+    let root = crate::testing::private_root().expect("root");
+    let dev = Arc::new(Identity::generate().unwrap());
+    let opts = || TestOptions {
+        scripted: true,
+        services: true,
+        device_key: Some(dev.clone() as Arc<dyn KeySigner>),
+        root: Some(root.clone()),
+        ..TestOptions::default()
+    };
+    let local = TestDaemon::start_with(opts()).expect("local daemon");
+    let endpoint = local.endpoint();
+    let connect = || {
+        hermitty_session_transport::connect_local(
+            &endpoint,
+            hermitty_session_transport::Autostart::Never,
+        )
+        .expect("local socket")
+    };
+    let mut c = hermitty_session_client::Connection::open(
+        connect(),
+        hermitty_session_client::HelloOptions::new(ClientKind::Gui, "dial-test"),
+    )
+    .expect("local hello");
+    let paired = c
+        .pair_via(
+            &hermitty_session_client::PairTarget::Uri(hermitty_session_client::SecretText(
+                inv.uri.clone(),
+            )),
+            "desk",
+            Platform::Linux,
+            None,
+        )
+        .expect("paired via the local daemon");
+    assert!(
+        matches!(paired, hermitty_session_client::PairedVia::Paired { .. }),
+        "{paired:?}"
+    );
+    drop(c);
+    let rkey = td.tls_key().unwrap();
+    let t = DialDialer {
+        local: endpoint.clone(),
+        target: tls_target(td.tls_addr().unwrap(), &rkey),
+    }
+    .dial_through_within(connect(), T)
+    .expect("dialled through the local daemon");
+    let mut dialled = Peer::new(t);
+    dialled.client_hello(features::OFFERED & !features::ZSTD);
+    assert!(matches!(
+        dialled.recv(T),
+        Some(ControlMsg::ServerHello { .. })
+    ));
+    let listener = td.tls_listener_ref().unwrap();
+    assert!(wait_until(|| listener.live_connections() == 1));
+    let dial = local.ports().dial.clone().expect("the daemon's dialler");
+
+    let started = Instant::now();
+    local.stop();
+    // Without the dialler's stop the connection wait would run out (5 s).
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "stopped in {:?}",
+        started.elapsed()
+    );
+    assert!(dialled.closed_within(T), "the dialled client sees the end");
+    assert!(
+        wait_until(|| listener.live_connections() == 0),
+        "the remote daemon sees its side close"
+    );
+    // The stopped dialler refuses.
+    let (a, b) = UnixStream::pair().unwrap();
+    dial.dial(
+        &peer(PeerKind::Local),
+        tls_target(td.tls_addr().unwrap(), &rkey),
+        Box::new(Pipe {
+            s: b,
+            peer: peer(PeerKind::Local),
+        }),
+    );
+    let mut a = Pipe {
+        s: a,
+        peer: peer(PeerKind::Local),
+    };
+    let f = wire::read_frame(&mut a, MIN_MAX_FRAME).unwrap().unwrap();
+    let m = wire::decode(&f.bytes, features::DEVICES, MIN_MAX_FRAME).unwrap();
+    assert_eq!(code_of(&m), Some(ErrorCode::Failed), "{m:?}");
+    // A new daemon binds the same endpoint at once.
+    let next = TestDaemon::start_with(opts()).expect("a new daemon on the same endpoint");
+    assert_eq!(next.endpoint().path, endpoint.path);
+    drop(next);
+    let _ = std::fs::remove_dir_all(&root);
+}
