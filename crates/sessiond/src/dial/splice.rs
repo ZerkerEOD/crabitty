@@ -8,8 +8,9 @@
 //!   (0x85), all their fragments, are consumed and never forwarded
 //!   (6.5 items 2 to 4);
 //! - towards the remote daemon, the local daemon injects
-//!   `RotationAck` at a frame boundary of lane 0, and drops a client's own
-//!   `RotationAck` (item 5);
+//!   `RotationAck` (and, with `EPOCH_ACK` granted, `NotifyEpochAck`) at a
+//!   frame boundary of lane 0, and drops a client's own `RotationAck` and
+//!   `NotifyEpochAck` (item 5);
 //! - the inner `ClientHello` must offer `DEVICES` (item 1), and outer
 //!   `Pong`s the client sent before it read `Dialed` are dropped (they
 //!   answer the local connection's keepalive, not the remote daemon's);
@@ -234,7 +235,8 @@ fn upstream(local: &mut dyn Read, up: &Mutex<Up>) -> SpliceEnd {
         }
         break;
     }
-    // Every later frame; a client's own `RotationAck` is dropped whole.
+    // Every later frame; a client's own `RotationAck` or `NotifyEpochAck`
+    // is dropped whole.
     let mut dropping = false;
     loop {
         let f = match wire::read_frame(local, MAX_MAX_FRAME) {
@@ -247,7 +249,7 @@ fn upstream(local: &mut dyn Read, up: &Mutex<Up>) -> SpliceEnd {
                 dropping = f.more();
                 continue;
             }
-            if !open && f.head.kind == k.rotation_ack {
+            if !open && (f.head.kind == k.rotation_ack || f.head.kind == k.notify_epoch_ack) {
                 dropping = f.more();
                 continue;
             }
@@ -395,7 +397,18 @@ fn consume(frames: &[u8], hello: Hello, up: &Mutex<Up>, ctx: &SpliceCtx) -> Resu
             .map_err(|_| SpliceEnd::Closed)?;
             lock(up).inject(ack).map_err(|_| SpliceEnd::Closed)
         }
-        Some(ControlMsg::NotifyEpoch { epoch }) => notify_epoch(epoch, ctx),
+        Some(ControlMsg::NotifyEpoch { epoch }) => {
+            // Supporter-services 10.2 as amended in Phase 7: on a
+            // connection granted `EPOCH_ACK` the local daemon acknowledges
+            // (the remote daemon repeats the announcement until it does).
+            let acks = hello.features & features::EPOCH_ACK != 0;
+            if !notify_epoch(epoch, acks, ctx)? || !acks {
+                return Ok(());
+            }
+            let ack = wire::encode(ControlMsg::NotifyEpochAck { epoch }, hello.max_frame)
+                .map_err(|_| SpliceEnd::Closed)?;
+            lock(up).inject(ack).map_err(|_| SpliceEnd::Closed)
+        }
         _ => Err(SpliceEnd::Protocol("a notice does not decode")),
     }
 }
@@ -436,15 +449,19 @@ fn store_ticket(bytes: &[u8], broker_url: &str, ctx: &SpliceCtx) {
 
 /// `NotifyEpoch` (10.2, 6.5 item 4): only forward; `K_notify(epoch)` from
 /// this connection's own exporter goes to the key store, the previous
-/// epoch's key is kept, the epoch is recorded.
-fn notify_epoch(epoch: u32, ctx: &SpliceCtx) -> Result<(), SpliceEnd> {
+/// epoch's key is kept, the epoch is recorded. With `acks` (`EPOCH_ACK`
+/// granted; 10.2 as amended in Phase 7) the stored epoch announced again
+/// replaces its key with this connection's (the daemon did the same);
+/// without it, as before, it closes. `Ok(true)`: the key is stored.
+fn notify_epoch(epoch: u32, acks: bool, ctx: &SpliceCtx) -> Result<bool, SpliceEnd> {
     let stored = match ctx.known.epoch(&ctx.pinned) {
         Ok(Some(e)) => e,
         // A daemon this device has no entry for: nothing to record.
-        Ok(None) => return Ok(()),
+        Ok(None) => return Ok(false),
         Err(_) => return Err(SpliceEnd::Closed),
     };
-    if epoch <= stored {
+    let again = acks && epoch == stored;
+    if epoch <= stored && !again {
         return Err(SpliceEnd::EpochRefused);
     }
     let Some(store) = &ctx.key_store else {
@@ -460,6 +477,9 @@ fn notify_epoch(epoch: u32, ctx: &SpliceCtx) -> Result<(), SpliceEnd> {
     store
         .put(&service, &super::notify_name(&id, epoch), &*k)
         .map_err(|_| SpliceEnd::Closed)?;
+    if again {
+        return Ok(true);
+    }
     match ctx.known.set_epoch(&ctx.pinned, epoch) {
         Ok(true) => {}
         _ => return Err(SpliceEnd::Closed),
@@ -470,5 +490,5 @@ fn notify_epoch(epoch: u32, ctx: &SpliceCtx) -> Result<(), SpliceEnd> {
             let _ = store.delete(&service, &super::notify_name(&id, old));
         }
     }
-    Ok(())
+    Ok(true)
 }

@@ -30,6 +30,12 @@ Phase 6 adds devices and network services:
 Nothing hosted is deployed: no public relay, sync server or broker exists yet, and every Phase 6
 page describes instances you run yourself.
 
+Phase 7 adds the phone:
+
+| Page | What it covers |
+|---|---|
+| [The phone app](mobile.md) | Pairing a phone, sessions and typing on it, notifications, agents, what it stores, its status |
+
 The pages above the Phase 6 table describe Phase 5 features. Where something is not built yet,
 or has never been checked against the real thing, the page says so.
 

@@ -45,6 +45,7 @@ fn entry(name: &str) -> DeviceEntry {
         install_id: [3; 16],
         notify_epoch: 2,
         epoch_started_ms: 6,
+        epoch_unacked: false,
         push: Some(PushEntry {
             push_id: [4; 16],
             relay_url: "https://relay.example".into(),

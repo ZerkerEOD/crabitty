@@ -27,7 +27,7 @@ use hermitty_session_proto::msg::{
 };
 use hermitty_session_proto::{features, text};
 
-use super::dial::{Connector, DialState, HostInfo, MobileDialer, Sink, lock};
+use super::dial::{Connector, DialState, HostInfo, MobileDialer, lock, sink};
 use crate::agents::ChannelFeed;
 use crate::api::ctx::Ctx;
 use crate::api::{
@@ -436,15 +436,16 @@ impl Inner {
         });
         let mut conn = Connection::dial(dialer, hello(&self.info), timing())
             .map_err(|e| self.dial.take_error().unwrap_or_else(|| client_error(&e)))?;
+        // 18.4: the sink first, so a notice during the renewal is handled.
+        conn.set_notice_sink(sink(
+            self.host.clone(),
+            Arc::clone(&self.dial),
+            Arc::clone(&self.connector),
+            Arc::clone(&self.notice_closed),
+        ));
         // 7.4: the ticket is renewed after each connection when due (a
         // request before the attach, on the same connection).
         self.connector.renew_ticket(&self.host, &mut conn);
-        conn.set_notice_sink(Arc::new(Sink {
-            host: self.host.clone(),
-            state: Arc::clone(&self.dial),
-            connector: Arc::clone(&self.connector),
-            closed: Arc::clone(&self.notice_closed),
-        }));
         let (area, cell) = {
             let r = lock(&self.reported);
             r.map_or((FIRST_AREA, (0, 0)), |(c, r, cell)| {

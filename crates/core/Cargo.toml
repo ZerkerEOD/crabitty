@@ -66,5 +66,13 @@ serde.workspace = true
 # (tests/backend_switch.rs; Vulkan on Linux). Test-only.
 hermitty-render-wgpu = { version = "0.0.0", path = "../render-wgpu" }
 
+# Exit test E12 (tests/exit7_session_picker.rs; mobile spec 20.4): the
+# local daemon is a `TestDaemon` with a scripted dialler, reached over its
+# socket. A dev-dependency cycle (the daemon links this crate), which
+# cargo permits; the integration tests share one copy of this crate.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+hermitty-sessiond = { version = "0.0.0", path = "../sessiond" }
+hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
+
 [lints]
 workspace = true

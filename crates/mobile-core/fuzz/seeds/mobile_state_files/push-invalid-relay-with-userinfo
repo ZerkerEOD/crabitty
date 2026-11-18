@@ -1,0 +1,1 @@
+{"v":1,"seq":0,"current":null,"relays":[],"hosts":[{"id":"0123456789abcdef0123456789abcdef","name":"a","epoch":1,"push":true,"relay":"https://u@relay.example","watch":null,"failure":null}]}

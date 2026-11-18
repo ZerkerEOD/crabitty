@@ -477,6 +477,7 @@ impl DeviceService {
             install_id,
             notify_epoch: 1,
             epoch_started_ms: now,
+            epoch_unacked: false,
             push: None,
             next_key: None,
         };

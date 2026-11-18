@@ -11,8 +11,7 @@ use std::time::{Duration, Instant};
 
 use hermitty_device_agent::RoutePref;
 use hermitty_pairing::Role;
-use hermitty_session_client::{Connection, HelloOptions, UnattachedChannel};
-use hermitty_session_proto::msg::ClientKind;
+use hermitty_session_client::{Connection, UnattachedChannel};
 
 use super::channel::Shared;
 use super::{AGENTS_CHANNEL, AGENTS_PLUGIN, ChannelPipe, lock};
@@ -21,8 +20,6 @@ use crate::api::ctx::Ctx;
 
 /// The dial's deadline.
 const CONNECT_DEADLINE: Duration = Duration::from_secs(20);
-/// The frame cap through the broker (7.3).
-const MAX_FRAME_HOSTED: u32 = 64 << 10;
 /// How long the worker waits for a message before it looks at its queue.
 const POLL: Duration = Duration::from_millis(50);
 
@@ -120,19 +117,12 @@ pub(crate) fn connect(
                 detail: other.to_string(),
             },
         })?;
-    // A promoted rotation changed the host's id (7.3).
-    ctx.key_seen(&id, &connected.daemon_key);
-    ctx.flush_rekeys();
-    // 7.1, 7.3: every offered feature (`CHANNELS_UNATTACHED` among them)
-    // and the route's frame cap (64 KiB through the broker).
-    let mut hello = HelloOptions::new(ClientKind::Mobile, &ctx.config.app_version);
-    if matches!(connected.route, hermitty_device_agent::Route::Broker { .. }) {
-        hello.max_frame = MAX_FRAME_HOSTED;
-    }
-    let mut conn =
-        Connection::open(connected.transport, hello).map_err(|e| CoreError::Unreachable {
-            detail: e.to_string(),
-        })?;
+    // 7.1, 7.3, 18.4: a promoted rotation re-keys the host first; every
+    // offered feature (`CHANNELS_UNATTACHED` among them), the route's
+    // frame cap, and the notice sink (its pump keeps it).
+    let mut conn = crate::conn::open(ctx, &id, connected).map_err(|e| CoreError::Unreachable {
+        detail: e.to_string(),
+    })?;
     let chan = conn
         .open_channel(AGENTS_PLUGIN, AGENTS_CHANNEL)
         .map_err(|e| CoreError::Refused {

@@ -834,6 +834,7 @@ fn phase6() -> Vec<ControlMsg> {
         },
         // Phase 7 (mobile spec 18.2).
         C::DeviceLeave,
+        C::NotifyEpochAck { epoch: 3 },
     ]
 }
 

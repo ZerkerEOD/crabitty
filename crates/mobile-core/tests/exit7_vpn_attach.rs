@@ -3,30 +3,23 @@
 //! against the real daemon (`TestDaemon` with its device registry and its
 //! TLS listener on loopback, real TLS 1.3 pinned to the daemon key, the
 //! "VPN or LAN" path of 7.1):
-//! - the pairing URI the daemon made is read offline as the confirmation
-//!   sheet does (`parse_pair_input`: name, fingerprint, endpoint) and the
-//!   phone pairs with it through the device agent;
+//! - the pairing URI the daemon made goes through a QR code (`hermitty_qr::encode`,
+//!   then its reader, `hermitty_qr::read::data`), is read offline as the
+//!   confirmation sheet does (`parse_pair_input`: name, fingerprint,
+//!   endpoint) and the phone pairs with it through the device agent;
 //! - the phone lists the host's sessions, attaches to one through its
 //!   own dialler, sees the history, types (committed text and an Enter
 //!   key) and the bytes reach the program, sees the program's echo in the
-//!   pane's text;
+//!   pane's text and in a frame the software renderer draws
+//!   (`testing::draw_soft`);
 //! - a network change (Wi-Fi to cellular) drops the transport; the link
 //!   resumes and output written while it was down is on screen, nothing
 //!   lost;
 //! - it detaches and the daemon counts no client any more.
 //!
-//! Not covered here, and why (each in the report and the owner's device
-//! checklist):
-//! - the URI rendered as a QR code by the QR crate and decoded back by its
-//!   reader: that crate is not in this crate's graph (an integration-owned
-//!   dev-dependency; the diff is in the EXIT7 report). The URI text is the
-//!   same bytes the QR carries.
-//! - the echo "in the captured frame" of the software renderer: a frame
-//!   can only be drawn through a `RenderSurface`, whose constructors take
-//!   an Android window or a `CAMetalLayer`; from outside the crate the
-//!   pane's text (`TerminalSession::visible_text`, the accessibility view
-//!   of 14.4) is what the test can read. MTERM's own test draws the same
-//!   pane with the software backend.
+//! Not covered here: the camera reading the QR code and a GPU-backed
+//! surface (`RenderSurface` takes an Android window or a `CAMetalLayer`;
+//! the owner's device checklist).
 
 // `testing`: the fakes of 11.5 (`cargo test --all-features`, as `just test` runs).
 #![cfg(all(target_os = "linux", feature = "testing"))]
@@ -65,7 +58,11 @@ fn pairs_over_tls_lists_attaches_types_survives_roaming_and_detaches() {
 
     // The confirmation sheet, offline (5.3 item 1).
     let inv = invite(&admin, DeviceRole::ReadWrite, true, false, false);
-    let preview = parse_pair_input(inv.uri.clone());
+    // The QR code the host shows, read back as the phone's scanner does.
+    let qr = hermitty_qr::encode(inv.uri.as_bytes()).expect("the URI fits a QR code");
+    let scanned = String::from_utf8(hermitty_qr::read::data(&qr).expect("decoded")).expect("text");
+    assert_eq!(scanned, inv.uri);
+    let preview = parse_pair_input(scanned.clone());
     assert_eq!(preview.kind, PairInputKind::Invitation);
     assert_eq!(
         preview.fingerprint,
@@ -77,7 +74,7 @@ fn pairs_over_tls_lists_attaches_types_survives_roaming_and_detaches() {
 
     // Pairing over TLS.
     let phone = Phone::new("e1 phone");
-    let host = phone.pair(&inv.uri);
+    let host = phone.pair(&scanned);
     assert_eq!(host.id, daemon.key_id().hex());
     assert_eq!(host.role, DeviceRole::ReadWrite);
     assert!(!host.hosted);
@@ -118,6 +115,7 @@ fn pairs_over_tls_lists_attaches_types_survives_roaming_and_detaches() {
     until("the history on screen", T, || {
         t.visible_text().contains("history before the phone")
     });
+    let before = hermitty_mobile_core::testing::draw_soft(&t).expect("a frame");
 
     // Typing reaches the program; its echo comes back.
     t.text("echo phone".into());
@@ -131,6 +129,14 @@ fn pairs_over_tls_lists_attaches_types_survives_roaming_and_detaches() {
     until("the echo on screen", T, || {
         t.visible_text().contains("echoed: phone")
     });
+    // The echo in a captured frame (20.4): drawn, and other pixels than
+    // before it.
+    let after = hermitty_mobile_core::testing::draw_soft(&t).expect("a frame");
+    let mut colours: Vec<&[u8]> = after.pixels.chunks(4).collect();
+    colours.sort_unstable();
+    colours.dedup();
+    assert!(colours.len() > 1, "text was drawn");
+    assert_ne!(before.pixels, after.pixels, "the echo changed the frame");
 
     // Roaming (7.5): the transport is dropped at once and the link
     // resumes; output written meanwhile is not lost.

@@ -86,11 +86,22 @@ pub trait DeviceDirectory: Send + Sync {
     /// # Errors
     /// No such device, a URL the file refuses, or the file.
     fn set_push(&self, id: &KeyId, push: Option<PushEntry>) -> Result<(), String>;
-    /// Records a device's new `K_notify` epoch (only forward).
+    /// Records a device's new `K_notify` epoch (only forward; it starts
+    /// unacknowledged).
     ///
     /// # Errors
     /// No such device, an epoch not above the current one, or the file.
     fn set_notify_epoch(&self, id: &KeyId, epoch: u32) -> Result<(), String>;
+    /// Records that the device acknowledged its current epoch
+    /// (`NotifyEpochAck`, already checked against the connection's
+    /// exporter); `Ok(false)` when nothing changed.
+    ///
+    /// # Errors
+    /// No such device, or the file.
+    fn ack_notify_epoch(&self, id: &KeyId, epoch: u32) -> Result<bool, String> {
+        let _ = (id, epoch);
+        Ok(false)
+    }
 }
 
 impl DeviceDirectory for crate::devices::DeviceService {
@@ -119,6 +130,10 @@ impl DeviceDirectory for crate::devices::DeviceService {
 
     fn set_notify_epoch(&self, id: &KeyId, epoch: u32) -> Result<(), String> {
         Self::set_notify_epoch(self, id, epoch)
+    }
+
+    fn ack_notify_epoch(&self, id: &KeyId, epoch: u32) -> Result<bool, String> {
+        Self::ack_notify_epoch(self, id, epoch)
     }
 }
 
@@ -394,6 +409,11 @@ struct Inner {
     /// The renewal thread's wake-ups: `(wake, stop)`.
     wake: (Mutex<(bool, bool)>, Condvar),
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// Per device, the connection (its exporter, held weakly: alive while
+    /// the connection is registered) that carries the last announcement
+    /// of an unacknowledged epoch: one announcement in flight per device,
+    /// so the key the device stores last is the key this daemon holds.
+    announced: Mutex<HashMap<KeyId, std::sync::Weak<dyn ExporterSource>>>,
 }
 
 /// The service agent; implements [`ServicesPort`].
@@ -431,6 +451,7 @@ impl ServicesService {
             state: Mutex::new(Default::default()),
             wake: (Mutex::new((false, false)), Condvar::new()),
             thread: Mutex::new(None),
+            announced: Mutex::new(HashMap::new()),
             o,
         });
         let svc = Arc::new(Self {
@@ -491,18 +512,32 @@ impl ServicesService {
         self.inner.present_relay_grant().is_ok()
     }
 
-    /// A device connected over TLS or the broker (10.2): on the first
-    /// attach more than 30 days after its `K_notify` epoch began, the next
-    /// epoch is derived from this connection's exporter, stored (the
-    /// previous one is kept, the one before goes) and recorded, and the
-    /// `NotifyEpoch` to send on this connection is returned. Blocking (the
-    /// key store): never on the actor.
+    /// A device connected over TLS or the broker (10.2 as amended in
+    /// Phase 7): on the first attach more than 30 days after its
+    /// `K_notify` epoch began, the next epoch is derived from this
+    /// connection's exporter, stored (the previous one is kept, the one
+    /// before goes) and recorded as unacknowledged, and the `NotifyEpoch`
+    /// to send on this connection is returned. On a connection granted
+    /// `EPOCH_ACK` (`acks`), an epoch the device has not acknowledged is
+    /// announced again (its key derived anew from this connection) unless
+    /// another open connection of the device carries an announcement.
+    /// Blocking (the key store): never on the actor.
     pub fn notify_epoch_on_attach(
         &self,
         peer: &PeerInfo,
-        tls: &dyn ExporterSource,
+        tls: &Arc<dyn ExporterSource>,
+        acks: bool,
     ) -> Option<ControlMsg> {
-        self.inner.epoch_on_attach(peer, tls)
+        self.inner.epoch_on_attach(peer, tls, acks)
+    }
+
+    /// `NotifyEpochAck { epoch }` from a device (10.2 as amended): taken
+    /// when `epoch` is the device's unacknowledged current epoch and the
+    /// key this connection's exporter gives for it is the one stored
+    /// (the device derived the same key); from then on its notices and
+    /// pushes are sealed with that epoch. `true` when taken. Blocking.
+    pub fn notify_epoch_ack(&self, peer: &PeerInfo, epoch: u32, tls: &dyn ExporterSource) -> bool {
+        self.inner.epoch_ack(peer, epoch, tls)
     }
 }
 
@@ -1168,7 +1203,10 @@ impl Inner {
                 "this device was paired without a notify key (over SSH): use a relay watch",
             );
         }
-        let k = match crate::push::load_k_notify(&**store, &id, entry.notify_epoch) {
+        // 10.2 as amended: the epoch the device acknowledged (or the
+        // previous one, which both ends keep).
+        let epoch = entry.sealing_epoch();
+        let k = match crate::push::load_k_notify(&**store, &id, epoch) {
             Ok(k) => k,
             Err(e) => return err(ErrorCode::Failed, e),
         };
@@ -1178,7 +1216,7 @@ impl Inner {
                 relay_url: w.relay_url,
                 host_id: w.host_id,
                 deadline_s: w.deadline_s,
-                epoch: entry.notify_epoch,
+                epoch,
             },
             Err(e) => err(ErrorCode::Failed, e),
         }
@@ -1220,38 +1258,116 @@ impl Inner {
         }
     }
 
-    fn epoch_on_attach(&self, peer: &PeerInfo, tls: &dyn ExporterSource) -> Option<ControlMsg> {
+    fn epoch_on_attach(
+        &self,
+        peer: &PeerInfo,
+        tls: &Arc<dyn ExporterSource>,
+        acks: bool,
+    ) -> Option<ControlMsg> {
         if !matches!(peer.kind, PeerKind::Tls | PeerKind::Broker) {
             return None;
         }
         let id = peer_key_id(peer)?;
         let devices = self.o.devices.as_ref()?;
         let store = self.o.key_store.as_ref()?;
+        // One announcement at a time per device (the key it stores last
+        // is the key held here); also serialises two attaches at once.
+        let mut announced = lock(&self.announced);
+        announced.retain(|_, w| w.strong_count() > 0);
         let entry = devices.device(&id)?;
-        if entry.notify_epoch == 0 || self.now() < entry.epoch_started_ms.saturating_add(EPOCH_MS) {
+        if entry.notify_epoch == 0 {
             return None;
         }
-        let next = entry.notify_epoch.checked_add(1)?;
+        let due = self.now() >= entry.epoch_started_ms.saturating_add(EPOCH_MS);
+        // A device that acknowledges, has not acknowledged its epoch, and
+        // no open connection of it carries the announcement: again.
+        let again = !due && acks && entry.epoch_unacked && !announced.contains_key(&id);
+        if !due && !again {
+            return None;
+        }
+        let epoch = if due {
+            entry.notify_epoch.checked_add(1)?
+        } else {
+            entry.notify_epoch
+        };
         let k = Zeroizing::new(tls.exporter(
             hermitty_crypto::context::exporter::NOTIFY,
-            Some(&next.to_be_bytes()),
+            Some(&epoch.to_be_bytes()),
         )?);
         let service = crate::relay::watch_key_service();
         let name = |e: u32| format!("pair-{}-{e}", id.hex());
-        if let Err(e) = store.put(&service, &name(next), &*k) {
+        if !due {
+            // The device did not take it up: the key of this connection
+            // replaces it (nothing is sealed with an unacknowledged epoch).
+            if let Err(e) = store.put(&service, &name(epoch), &*k) {
+                log(&format!("the notify key was not stored again: {e}"));
+                return None;
+            }
+            announced.insert(id, Arc::downgrade(tls));
+            return Some(ControlMsg::NotifyEpoch { epoch });
+        }
+        if let Err(e) = store.put(&service, &name(epoch), &*k) {
             log(&format!("the next notify key was not stored: {e}"));
             return None;
         }
-        if let Err(e) = devices.set_notify_epoch(&id, next) {
+        if let Err(e) = devices.set_notify_epoch(&id, epoch) {
             log(&format!("the next notify epoch was not recorded: {e}"));
-            let _ = store.delete(&service, &name(next));
+            let _ = store.delete(&service, &name(epoch));
             return None;
         }
-        // Both ends keep the current and the previous epoch (10.2).
+        // Both ends keep the current and the previous epoch (10.2); until
+        // the device acknowledges the new one, the previous one seals.
         if let Some(old) = entry.notify_epoch.checked_sub(1).filter(|e| *e > 0) {
             let _ = store.delete(&service, &name(old));
         }
-        Some(ControlMsg::NotifyEpoch { epoch: next })
+        if acks {
+            announced.insert(id, Arc::downgrade(tls));
+        }
+        Some(ControlMsg::NotifyEpoch { epoch })
+    }
+
+    fn epoch_ack(&self, peer: &PeerInfo, epoch: u32, tls: &dyn ExporterSource) -> bool {
+        if !matches!(peer.kind, PeerKind::Tls | PeerKind::Broker) {
+            return false;
+        }
+        let (Some(id), Some(devices), Some(store)) =
+            (peer_key_id(peer), &self.o.devices, &self.o.key_store)
+        else {
+            return false;
+        };
+        let Some(entry) = devices.device(&id) else {
+            return false;
+        };
+        if !entry.epoch_unacked || entry.notify_epoch != epoch {
+            return false;
+        }
+        let (Ok(held), Some(k)) = (
+            crate::push::load_k_notify(&**store, &id, epoch),
+            tls.exporter(
+                hermitty_crypto::context::exporter::NOTIFY,
+                Some(&epoch.to_be_bytes()),
+            ),
+        ) else {
+            return false;
+        };
+        let k = Zeroizing::new(k);
+        // Derived on another connection than the stored key's: the device
+        // holds another key; the next announcement corrects it.
+        if !hermitty_crypto::ct_eq(&*k, &*held) {
+            return false;
+        }
+        match devices.ack_notify_epoch(&id, epoch) {
+            Ok(taken) => {
+                lock(&self.announced).remove(&id);
+                taken
+            }
+            Err(e) => {
+                log(&format!(
+                    "a notify epoch acknowledgement was not recorded: {e}"
+                ));
+                false
+            }
+        }
     }
 
     fn reconfigure(&self, c: ConfiguredUrls) {
@@ -1337,9 +1453,14 @@ impl ServicesPort for ServicesService {
     fn notify_epoch_on_attach(
         &self,
         peer: &PeerInfo,
-        tls: &dyn ExporterSource,
+        tls: &Arc<dyn ExporterSource>,
+        acks: bool,
     ) -> Option<ControlMsg> {
-        self.inner.epoch_on_attach(peer, tls)
+        self.inner.epoch_on_attach(peer, tls, acks)
+    }
+
+    fn notify_epoch_ack(&self, peer: &PeerInfo, epoch: u32, tls: &dyn ExporterSource) {
+        let _ = self.inner.epoch_ack(peer, epoch, tls);
     }
 
     fn reconfigure(&self, cfg: &hermitty_config::Config) {

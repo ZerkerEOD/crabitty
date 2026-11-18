@@ -1739,6 +1739,13 @@ pub enum ControlMsg {
     /// 18.2). Answered `Done`, then the daemon closes the connection;
     /// local and SSH peers get `Error{Invalid}`.
     DeviceLeave,
+    /// Client → daemon: the device stored `K_notify` of this epoch
+    /// (feature `DEVICES`, sent only on a connection granted `EPOCH_ACK`;
+    /// supporter-services 10.2 as amended). No answer.
+    NotifyEpochAck {
+        /// The epoch the device now holds.
+        epoch: u32,
+    },
 }
 
 /// What `PairVia` pairs with (supporter-services 7.2, 7.6; J2).
@@ -2072,7 +2079,8 @@ impl ControlMsg {
             | Self::KnownDaemonsReply { .. }
             | Self::RotateOwnKey { .. }
             | Self::OwnKeyRotation { .. }
-            | Self::DeviceLeave => features::DEVICES,
+            | Self::DeviceLeave
+            | Self::NotifyEpochAck { .. } => features::DEVICES,
             Self::BrokerLinkStatus | Self::BrokerLinkStatusReply { .. } => features::SERVICES,
             Self::ServiceSet { .. }
             | Self::ServiceClear { .. }

@@ -12,7 +12,7 @@ use hermitty_device_agent::NoticeAction;
 use hermitty_session_client::{DaemonNotice, Dialer, NoticeReply, NoticeSink};
 use hermitty_session_transport::{ShutdownHandle, Transport, TransportError};
 
-use super::dial::{Connector, DialState, Dialed, HostInfo, MobileDialer, Sink, key_id};
+use super::dial::{Connector, DialState, Dialed, HostInfo, MobileDialer, key_id, sink};
 use super::session::{hello, parse_session, session_hex};
 use super::surface;
 use crate::api::{CoreError, DeviceRole, RouteKind, RoutePref};
@@ -245,25 +245,32 @@ fn the_notice_sink_maps_the_device_agents_answers() {
     let c = null_connector(shut);
     let state = Arc::new(DialState::default());
     let closed = Arc::new(Mutex::new(None));
-    let sink = Sink {
-        host: "ab".repeat(16),
-        state: Arc::clone(&state),
-        connector: c.clone(),
-        closed: Arc::clone(&closed),
-    };
-    // No connection yet: forwarded, an epoch announced.
+    let sink = sink(
+        "ab".repeat(16),
+        Arc::clone(&state),
+        c.clone(),
+        Arc::clone(&closed),
+    );
+    // No connection yet: nothing to verify against, nothing recorded.
     assert_eq!(
         sink.notice(DaemonNotice::NotifyEpoch(3)),
         NoticeReply::Continue
     );
-    assert_eq!(*c.epochs.lock().unwrap(), vec![3]);
+    assert!(c.epochs.lock().unwrap().is_empty());
     let answers = Arc::new(Mutex::new(vec![
         NoticeAction::Close { key_changed: true },
         NoticeAction::Ack {
             next_key_id: [7; 16],
         },
+        NoticeAction::AckEpoch { epoch: 3 },
     ]));
     state.set_notice_for_tests(Arc::new(move |_| answers.lock().unwrap().pop().unwrap()));
+    // An epoch the device agent stored: announced and acknowledged.
+    assert_eq!(
+        sink.notice(DaemonNotice::NotifyEpoch(3)),
+        NoticeReply::AckEpoch { epoch: 3 }
+    );
+    assert_eq!(*c.epochs.lock().unwrap(), vec![3]);
     let rotation = || DaemonNotice::Rotation {
         next_public: [0; 65],
         sig_old: [0; 64],

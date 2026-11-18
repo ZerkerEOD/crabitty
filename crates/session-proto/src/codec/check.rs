@@ -701,6 +701,7 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
         | C::JoinMint { .. }
         | C::JoinMinted { .. }
         | C::DeviceLeave
+        | C::NotifyEpochAck { .. }
         | C::ServiceSet { .. }
         | C::ServiceClear { .. }
         | C::ServiceStatus { .. }

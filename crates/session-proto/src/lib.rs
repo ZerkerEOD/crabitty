@@ -176,10 +176,17 @@ pub mod features {
     /// attachment; the daemon gives the connection a channel-only client
     /// slot. No new kind: it changes when `ChannelOpen` may be sent.
     pub const CHANNELS_UNATTACHED: u64 = 1 << 13;
+    /// Phase 7 (supporter-services spec 10.2 as amended, mobile spec 8.2):
+    /// the client acknowledges a `NotifyEpoch` with `NotifyEpochAck`; the
+    /// daemon announces a `K_notify` epoch the device has not acknowledged
+    /// again on each such connection and seals with the previous epoch
+    /// until then. A client without the bit never receives a repeated
+    /// announcement.
+    pub const EPOCH_ACK: u64 = 1 << 14;
     /// Every Phase 7 bit.
-    pub const PHASE7: u64 = CHANNELS_UNATTACHED;
+    pub const PHASE7: u64 = CHANNELS_UNATTACHED | EPOCH_ACK;
     /// What this build offers in its hello: every version-1 bit, the
-    /// Phase 6 bits and the Phase 7 bit. `ZSTD` is
+    /// Phase 6 bits and the Phase 7 bits. `ZSTD` is
     /// offered again since the linked ruzstd is 0.9.1, which fixes
     /// RUSTSEC-2026-0344 (a decompression bomb); decompression is bounded
     /// in any case (`codec::decompress_bounded`: the kind's cap and 1:256,

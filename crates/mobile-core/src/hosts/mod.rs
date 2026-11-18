@@ -638,6 +638,12 @@ pub fn set_route_pref(ctx: &Arc<Ctx>, id: String, pref: RoutePref) -> Result<(),
 }
 
 fn push_default(ctx: &Ctx) -> bool {
+    push_enabled(ctx)
+}
+
+/// `Settings.push_enabled` (5.8; false when nothing is saved or the file
+/// was refused): the push module registers only while it is on (8.2).
+pub(crate) fn push_enabled(ctx: &Ctx) -> bool {
     inner(ctx).settings.ok().is_some_and(|s| s.push_enabled)
 }
 
@@ -1297,7 +1303,7 @@ pub fn diagnostics(ctx: &Arc<Ctx>) -> String {
 /// expires within `window_ms` (20 s for the whole pass, 7.4). An expired
 /// ticket is renewed over a direct route when the host has one; without,
 /// it counts as expired and the shell hears `TicketExpired`.
-fn renew_due(ctx: &Ctx, window_ms: u64) -> RenewReport {
+fn renew_due(ctx: &Arc<Ctx>, window_ms: u64) -> RenewReport {
     let run_deadline = Instant::now() + RENEW_RUN_BUDGET;
     let now = ctx.clock.now_ms();
     let a = ops(ctx);

@@ -231,6 +231,7 @@ impl World {
             install_id: [3; 16],
             notify_epoch: 1,
             epoch_started_ms: T0,
+            epoch_unacked: false,
             push: Some(PushEntry {
                 push_id: w.push_id,
                 relay_url: format!("{}/", fake::ORIGIN),
@@ -437,4 +438,52 @@ fn relay_urls_compare_by_origin_and_path() {
     assert!(!same_relay("https://r.example/a", "https://r.example/b"));
     assert!(!same_relay("https://r.example:8443", "https://r.example"));
     assert!(!same_relay("not a url", "not a url"));
+}
+
+/// Supporter-services 10.2 as amended in Phase 7: after a rollover the
+/// device has not acknowledged, pushes are sealed with the previous
+/// epoch's key, so a device that dropped the announcement still opens
+/// them; once it acknowledged, they are sealed with the new epoch's key.
+#[test]
+fn an_unacknowledged_epoch_seals_with_the_previous_key_until_acknowledged() {
+    let w = World::new();
+    let k2 = [0x5A; 32];
+    w.store
+        .put(
+            &crate::relay::watch_key_service(),
+            &format!("pair-{}-2", w.phone.key_id().hex()),
+            &k2,
+        )
+        .unwrap();
+    let set = |unacked: bool| {
+        let mut g = w.devices.devices.lock().unwrap();
+        g[0].notify_epoch = 2;
+        g[0].epoch_unacked = unacked;
+    };
+    set(true);
+    w.push.deliver(&delivery()).unwrap();
+    let sent = w.relay.delivered();
+    assert_eq!(sent.len(), 1);
+    // The device holds epoch 1 only (it dropped the announcement).
+    let got = w
+        .receiver()
+        .receive(&w.push_id, &sent[0].sealed, T0 + 2000)
+        .expect("sealed with the previous epoch");
+    assert_eq!(got.epoch, 1);
+    set(false);
+    w.push.deliver(&delivery()).unwrap();
+    let sent = w.relay.delivered();
+    assert_eq!(sent.len(), 2);
+    assert!(
+        w.receiver()
+            .receive(&w.push_id, &sent[1].sealed, T0 + 2000)
+            .is_none(),
+        "sealed with the acknowledged epoch, not the previous one"
+    );
+    let mut r = PushReceiver::new();
+    r.set_key(w.daemon.key_id(), 2, &k2).unwrap();
+    let got = r
+        .receive(&w.push_id, &sent[1].sealed, T0 + 2000)
+        .expect("the device that took the epoch opens it");
+    assert_eq!(got.epoch, 2);
 }

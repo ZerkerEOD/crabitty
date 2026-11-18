@@ -31,6 +31,7 @@ mod sanitize;
 mod schema;
 
 mod agents;
+mod conn;
 mod hosts;
 mod input;
 mod push;
@@ -39,5 +40,10 @@ mod term;
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+
+// The fuzz target bodies (spec 20.1), for `fuzz/` and its replay test.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub mod fuzz;
 
 pub use api::*;

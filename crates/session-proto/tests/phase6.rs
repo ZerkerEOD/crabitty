@@ -688,6 +688,7 @@ fn the_cap_table_covers_every_phase6_kind_with_a_variable_field() {
         "BrokerLinkStatus",
         "JoinMint",
         "DeviceLeave",
+        "NotifyEpochAck",
     ];
     for (lane, k, name) in kind_table() {
         if lane != Lane::Control || k < 0x70 {
@@ -890,7 +891,7 @@ fn every_unassigned_kind_on_every_lane_closes() {
     // The gaps WIRE.md leaves between the Phase 6 groups stay free.
     for k in (0x63..=0x6F)
         .chain(0x99..=0x9F)
-        .chain(0xB6..=0xBF)
+        .chain(0xB7..=0xBF)
         .chain(0xC2..=0xFF)
     {
         assert!(free_control.contains(&k), "0x{k:02X}");
@@ -964,18 +965,20 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
         (features::DEVICES, features::SERVICES, features::SYNC),
         (1 << 10, 1 << 11, 1 << 12)
     );
-    // Phase 7 (mobile spec 18.1): bit 13, no new kind.
+    // Phase 7 (mobile spec 18.1): bit 13, no new kind; bit 14
+    // (supporter-services 10.2 as amended): `NotifyEpochAck`.
     assert_eq!(features::CHANNELS_UNATTACHED, 1 << 13);
+    assert_eq!(features::EPOCH_ACK, 1 << 14);
     assert_eq!(
         features::OFFERED,
-        features::ALL_V1 | (0b111 << 10) | features::CHANNELS_UNATTACHED
+        features::ALL_V1 | (0b111 << 10) | features::CHANNELS_UNATTACHED | features::EPOCH_ACK
     );
 }
 
 #[test]
 fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
     let samples = phase6_samples();
-    assert_eq!(samples.len(), 65);
+    assert_eq!(samples.len(), 66);
     for c in samples {
         let m = Message::Control(c.clone());
         let (_, k, name) = kind_of(&m);

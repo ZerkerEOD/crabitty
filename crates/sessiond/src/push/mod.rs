@@ -302,7 +302,8 @@ impl PushPort for PushService {
                 ));
                 continue;
             }
-            let k = match load_k_notify(&*self.o.key_store, &id, t.notify_epoch) {
+            // 10.2 as amended: the acknowledged epoch, else the previous.
+            let k = match load_k_notify(&*self.o.key_store, &id, t.sealing_epoch()) {
                 Ok(k) => k,
                 Err(e) => {
                     log(&format!("device {}: {e}", id.hex()));

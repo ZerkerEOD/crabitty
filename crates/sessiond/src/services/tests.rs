@@ -107,8 +107,9 @@ impl Exchanges for Grants {
     }
 }
 
+/// The registry; with a clock, a new epoch records when it began.
 #[derive(Default)]
-struct Directory(Mutex<Vec<DeviceEntry>>);
+struct Directory(Mutex<Vec<DeviceEntry>>, Mutex<Option<Arc<ManualClock>>>);
 
 impl DeviceDirectory for Directory {
     fn device(&self, id: &KeyId) -> Option<DeviceEntry> {
@@ -144,7 +145,23 @@ impl DeviceDirectory for Directory {
             return Err("epochs only move forward".into());
         }
         d.notify_epoch = epoch;
+        d.epoch_unacked = true;
+        if let Some(c) = self.1.lock().unwrap().as_ref() {
+            d.epoch_started_ms = c.wall_ms();
+        }
         Ok(())
+    }
+    fn ack_notify_epoch(&self, id: &KeyId, epoch: u32) -> Result<bool, String> {
+        let mut g = self.0.lock().unwrap();
+        let d = g
+            .iter_mut()
+            .find(|d| d.key_id() == *id)
+            .ok_or("no such device")?;
+        if epoch != d.notify_epoch || !d.epoch_unacked {
+            return Ok(false);
+        }
+        d.epoch_unacked = false;
+        Ok(true)
     }
 }
 
@@ -161,6 +178,7 @@ fn entry(key: PublicKey, epoch: u32, started_ms: u64) -> DeviceEntry {
         install_id: [3; 16],
         notify_epoch: epoch,
         epoch_started_ms: started_ms,
+        epoch_unacked: false,
         push: None,
         next_key: None,
     }
@@ -259,6 +277,7 @@ impl World {
         let clock = Arc::new(ManualClock::new(T0));
         let daemon = Arc::new(Identity::generate().unwrap());
         let devices = Arc::new(Directory::default());
+        *devices.1.lock().unwrap() = Some(clock.clone());
         let relay = Arc::new(Relay::default());
         let log = Arc::new(Log::default());
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -1157,15 +1176,29 @@ fn a_paired_watch_uses_the_devices_notify_key() {
     );
 }
 
-struct Exporter;
+/// A connection's exporter: the context, then the connection's tag (two
+/// connections give two keys for the same epoch, as TLS does).
+struct Exporter(u8);
 
 impl ExporterSource for Exporter {
     fn exporter(&self, label: &str, context: Option<&[u8]>) -> Option<[u8; 32]> {
         assert_eq!(label, "notify v1");
-        let mut k = [0u8; 32];
+        let mut k = [self.0; 32];
         k[..4].copy_from_slice(context.unwrap());
         Some(k)
     }
+}
+
+/// A connection (its exporter, alive while the connection is).
+fn conn(tag: u8) -> Arc<dyn ExporterSource> {
+    Arc::new(Exporter(tag))
+}
+
+/// What `conn(tag)` derives for `epoch`.
+fn key_of(tag: u8, epoch: u32) -> Vec<u8> {
+    let mut k = [tag; 32];
+    k[..4].copy_from_slice(&epoch.to_be_bytes());
+    k.to_vec()
 }
 
 /// 10.2: on the first attach more than 30 days after the epoch began, the
@@ -1184,26 +1217,149 @@ fn a_new_notify_epoch_on_the_first_attach_after_thirty_days() {
         w.store.put(&svc_name, &name(e), &[e as u8; 32]).unwrap();
     }
     let p = peer(PeerKind::Tls, Some(&id));
-    assert_eq!(w.svc.notify_epoch_on_attach(&p, &Exporter), None);
+    assert_eq!(w.svc.notify_epoch_on_attach(&p, &conn(0), false), None);
     w.clock.advance(30 * DAY + 1);
     assert_eq!(
-        w.svc.notify_epoch_on_attach(&local(), &Exporter),
+        w.svc.notify_epoch_on_attach(&local(), &conn(0), false),
         None,
         "local peers have no exporter"
     );
     assert_eq!(
-        w.svc.notify_epoch_on_attach(&p, &Exporter),
+        w.svc.notify_epoch_on_attach(&p, &conn(0), false),
         Some(ControlMsg::NotifyEpoch { epoch: 3 })
     );
-    let mut want = [0u8; 32];
-    want[..4].copy_from_slice(&3u32.to_be_bytes());
     assert_eq!(
         w.store.get(&svc_name, &name(3)).unwrap().unwrap(),
-        want.to_vec()
+        key_of(0, 3)
     );
     assert!(w.store.get(&svc_name, &name(2)).unwrap().is_some());
     assert!(w.store.get(&svc_name, &name(1)).unwrap().is_none());
-    assert_eq!(w.devices.device(&id).unwrap().notify_epoch, 3);
+    let e = w.devices.device(&id).unwrap();
+    assert_eq!(
+        (e.notify_epoch, e.epoch_unacked, e.sealing_epoch()),
+        (3, true, 2)
+    );
+}
+
+/// The epoch a `WatchPairedGranted` names and the key the relay link was
+/// given for it.
+fn watch_epoch(w: &World, p: &PeerInfo) -> (u32, [u8; 32]) {
+    let r = w.ask(p, ControlMsg::WatchPaired { push: true });
+    let ControlMsg::WatchPairedGranted { epoch, .. } = r else {
+        panic!("{r:?}");
+    };
+    let k = w.relay.watched.lock().unwrap().last().unwrap().2;
+    (epoch, k)
+}
+
+/// Supporter-services 10.2 as amended in Phase 7, a device that
+/// acknowledges (`EPOCH_ACK`): until it does, the watch is sealed with
+/// the previous epoch; the announcement is repeated on its next connection
+/// (not while another open connection carries one), its key derived anew
+/// from that connection; an acknowledgement counts only on the connection
+/// whose key is held; after it, the new epoch seals and nothing is
+/// announced again.
+#[test]
+fn an_unacknowledged_epoch_is_announced_again_until_the_device_acknowledges_it() {
+    let w = World::new("epoch-ack");
+    let dev = Identity::generate().unwrap();
+    let id = dev.key_id();
+    w.devices.0.lock().unwrap().push(entry(dev.public(), 2, T0));
+    let svc_name = crate::relay::watch_key_service();
+    let name = |e: u32| format!("pair-{}-{e}", id.hex());
+    for e in [1, 2] {
+        w.store.put(&svc_name, &name(e), &[e as u8; 32]).unwrap();
+    }
+    let p = peer(PeerKind::Broker, Some(&id));
+    w.clock.advance(30 * DAY + 1);
+    let a = conn(1);
+    assert_eq!(
+        w.svc.notify_epoch_on_attach(&p, &a, true),
+        Some(ControlMsg::NotifyEpoch { epoch: 3 })
+    );
+    // Not acknowledged: the watch stays on epoch 2's key.
+    assert_eq!(watch_epoch(&w, &p), (2, [2; 32]));
+    // Another connection while `a` is open: no second announcement.
+    let b = conn(2);
+    assert_eq!(w.svc.notify_epoch_on_attach(&p, &b, true), None);
+    // `a` closed without the device taking it up: `b`'s turn.
+    drop(a);
+    let c = conn(3);
+    assert_eq!(
+        w.svc.notify_epoch_on_attach(&p, &c, true),
+        Some(ControlMsg::NotifyEpoch { epoch: 3 })
+    );
+    assert_eq!(
+        w.store.get(&svc_name, &name(3)).unwrap().unwrap(),
+        key_of(3, 3)
+    );
+    assert!(w.store.get(&svc_name, &name(2)).unwrap().is_some(), "kept");
+    let e = w.devices.device(&id).unwrap();
+    assert_eq!((e.notify_epoch, e.epoch_unacked), (3, true));
+    // An acknowledgement from a connection whose key is not the one held,
+    // for another epoch, or from a local peer: ignored.
+    assert!(!w.svc.notify_epoch_ack(&p, 3, &Exporter(1)));
+    assert!(!w.svc.notify_epoch_ack(&p, 2, &Exporter(3)));
+    assert!(!w.svc.notify_epoch_ack(&local(), 3, &Exporter(3)));
+    assert!(w.devices.device(&id).unwrap().epoch_unacked);
+    // The connection that carried the held key.
+    assert!(w.svc.notify_epoch_ack(&p, 3, &Exporter(3)));
+    let e = w.devices.device(&id).unwrap();
+    assert_eq!((e.epoch_unacked, e.sealing_epoch()), (false, 3));
+    let mut k3 = [3u8; 32];
+    k3[..4].copy_from_slice(&3u32.to_be_bytes());
+    assert_eq!(watch_epoch(&w, &p), (3, k3));
+    drop(c);
+    assert_eq!(w.svc.notify_epoch_on_attach(&p, &conn(4), true), None);
+    // The following rollover: epoch 2's key goes, 3 stays, 4 is new and
+    // unacknowledged (3 seals until the device acknowledges 4).
+    w.clock.advance(30 * DAY + 1);
+    assert_eq!(
+        w.svc.notify_epoch_on_attach(&p, &conn(5), true),
+        Some(ControlMsg::NotifyEpoch { epoch: 4 })
+    );
+    assert!(w.store.get(&svc_name, &name(2)).unwrap().is_none());
+    assert!(w.store.get(&svc_name, &name(3)).unwrap().is_some());
+    assert_eq!(w.devices.device(&id).unwrap().sealing_epoch(), 3);
+}
+
+/// Supporter-services 10.2 as amended: a client without `EPOCH_ACK` (a
+/// Phase 6 desktop's dialler) gets the one announcement it always got,
+/// never a repeat (it would close on an epoch not above its own); the
+/// watch stays readable for it (it keeps the previous epoch too), and the
+/// following rollover still moves on and deletes the key before.
+#[test]
+fn a_client_that_never_acknowledges_gets_one_announcement_per_rollover() {
+    let w = World::new("epoch-old");
+    let dev = Identity::generate().unwrap();
+    let id = dev.key_id();
+    w.devices.0.lock().unwrap().push(entry(dev.public(), 2, T0));
+    let svc_name = crate::relay::watch_key_service();
+    let name = |e: u32| format!("pair-{}-{e}", id.hex());
+    for e in [1, 2] {
+        w.store.put(&svc_name, &name(e), &[e as u8; 32]).unwrap();
+    }
+    let p = peer(PeerKind::Tls, Some(&id));
+    w.clock.advance(30 * DAY + 1);
+    assert_eq!(
+        w.svc.notify_epoch_on_attach(&p, &conn(1), false),
+        Some(ControlMsg::NotifyEpoch { epoch: 3 })
+    );
+    for t in 2..5 {
+        assert_eq!(w.svc.notify_epoch_on_attach(&p, &conn(t), false), None);
+    }
+    // Sealed with epoch 2, which that client keeps besides 3.
+    assert_eq!(watch_epoch(&w, &p), (2, [2; 32]));
+    w.clock.advance(30 * DAY + 1);
+    assert_eq!(
+        w.svc.notify_epoch_on_attach(&p, &conn(6), false),
+        Some(ControlMsg::NotifyEpoch { epoch: 4 })
+    );
+    assert!(w.store.get(&svc_name, &name(2)).unwrap().is_none());
+    // Epoch 3 (held by the client: it took the first announcement) seals.
+    let mut k3 = [1u8; 32];
+    k3[..4].copy_from_slice(&3u32.to_be_bytes());
+    assert_eq!(watch_epoch(&w, &p), (3, k3));
 }
 
 /// 11.4 (J3): the sync agent's grant is the device subject's; a renewal

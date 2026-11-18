@@ -72,6 +72,12 @@ pub struct DeviceEntry {
     pub notify_epoch: u32,
     /// When that epoch began (Unix ms).
     pub epoch_started_ms: u64,
+    /// The daemon announced `notify_epoch` and the device has not
+    /// acknowledged it (`NotifyEpochAck`; supporter-services 10.2 as
+    /// amended in Phase 7): notices and pushes are sealed with the
+    /// previous epoch's key until it does. Written only when set, so a
+    /// file without it is byte-for-byte the earlier format.
+    pub epoch_unacked: bool,
     /// Its push target.
     pub push: Option<PushEntry>,
     /// Its announced next key (device key rotation, 7.7).
@@ -83,6 +89,19 @@ impl DeviceEntry {
     #[must_use]
     pub fn key_id(&self) -> KeyId {
         self.key.key_id()
+    }
+
+    /// The `K_notify` epoch notices and pushes to this device are sealed
+    /// with (supporter-services 10.2 as amended in Phase 7): the current
+    /// one once the device acknowledged it, else the previous one (both
+    /// ends keep it). 0: no `K_notify` (paired over SSH).
+    #[must_use]
+    pub fn sealing_epoch(&self) -> u32 {
+        if self.epoch_unacked && self.notify_epoch > 1 {
+            self.notify_epoch - 1
+        } else {
+            self.notify_epoch
+        }
     }
 
     /// Checks what the file format requires of an entry.
@@ -664,6 +683,14 @@ struct DeviceJson {
     epoch_started_ms: u64,
     push: Option<PushJson>,
     next_key: Option<String>,
+    // Added in Phase 7; absent in older files and while acknowledged.
+    #[serde(default, skip_serializing_if = "is_false")]
+    epoch_unacked: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's signature
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Serialize, Deserialize)]
@@ -757,6 +784,7 @@ impl DeviceJson {
                 enabled: p.enabled,
             }),
             next_key: d.next_key.as_ref().map(|k| b64(&k.sec1())),
+            epoch_unacked: d.epoch_unacked,
         }
     }
 
@@ -773,6 +801,7 @@ impl DeviceJson {
             install_id: unhex16(&self.install_id)?,
             notify_epoch: self.notify_epoch,
             epoch_started_ms: self.epoch_started_ms,
+            epoch_unacked: self.epoch_unacked,
             push: self
                 .push
                 .as_ref()
@@ -921,6 +950,7 @@ mod tests {
             install_id: [0; 16],
             notify_epoch: 1,
             epoch_started_ms: 1,
+            epoch_unacked: false,
             push: None,
             next_key: None,
         }
@@ -942,6 +972,31 @@ mod tests {
             r.add(entry()).unwrap();
         }
         assert!(r.add(entry()).is_err());
+    }
+
+    /// Supporter-services 10.2 as amended in Phase 7: an unacknowledged
+    /// epoch is written (and seals with the previous epoch); an
+    /// acknowledged one leaves the file as the earlier format wrote it.
+    #[test]
+    fn an_unacknowledged_epoch_is_kept_in_the_file_only_while_set() {
+        let mut r = Registry::default();
+        let mut e = entry();
+        e.notify_epoch = 3;
+        r.add(e.clone()).unwrap();
+        let plain = r.to_json().unwrap();
+        assert!(!String::from_utf8_lossy(&plain).contains("epoch_unacked"));
+        assert_eq!(e.sealing_epoch(), 3);
+        r.devices[0].epoch_unacked = true;
+        let b = r.to_json().unwrap();
+        assert!(String::from_utf8_lossy(&b).contains("\"epoch_unacked\": true"));
+        let back = Registry::from_json(&b).unwrap();
+        assert!(back.devices[0].epoch_unacked);
+        assert_eq!(back.devices[0].sealing_epoch(), 2);
+        assert!(!Registry::from_json(&plain).unwrap().devices[0].epoch_unacked);
+        // Epoch 1 has no previous epoch: it seals itself.
+        e.notify_epoch = 1;
+        e.epoch_unacked = true;
+        assert_eq!(e.sealing_epoch(), 1);
     }
 
     #[test]

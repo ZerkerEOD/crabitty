@@ -565,27 +565,37 @@ fn epochs_go_forward_with_k_notify_from_this_connection() {
         .connect(&a.key_id(), RoutePref::Auto, None, soon())
         .unwrap();
     let acc = fa.accepted.recv_timeout(T).unwrap();
-    // Not above the stored epoch: close.
-    assert_eq!(
-        t.agent
-            .on_notice(&a.key_id(), &c.exporter, DaemonNotice::NotifyEpoch(1)),
-        NoticeAction::Close { key_changed: false }
-    );
-    assert_eq!(
-        t.agent
-            .on_notice(&a.key_id(), &c.exporter, DaemonNotice::NotifyEpoch(2)),
-        NoticeAction::Forward
-    );
-    assert_eq!(
-        t.agent
-            .on_notice(&a.key_id(), &c.exporter, DaemonNotice::NotifyEpoch(3)),
-        NoticeAction::Forward
-    );
     let want = |e: u32| {
         acc.exporter
             .exporter("notify v1", Some(&e.to_be_bytes()))
             .unwrap()
     };
+    // Below the stored epoch: close.
+    assert_eq!(
+        t.agent
+            .on_notice(&a.key_id(), &c.exporter, DaemonNotice::NotifyEpoch(0)),
+        NoticeAction::Close { key_changed: false }
+    );
+    // The stored epoch again (10.2 as amended in Phase 7: a daemon repeats
+    // an epoch the device has not acknowledged): this connection's key
+    // replaces it and it is acknowledged.
+    assert_eq!(
+        t.agent
+            .on_notice(&a.key_id(), &c.exporter, DaemonNotice::NotifyEpoch(1)),
+        NoticeAction::AckEpoch { epoch: 1 }
+    );
+    assert_eq!(*t.agent.k_notify(&a.key_id(), 1).unwrap(), want(1));
+    assert_eq!(t.agent.known().unwrap().daemons[0].notify_epoch, 1);
+    assert_eq!(
+        t.agent
+            .on_notice(&a.key_id(), &c.exporter, DaemonNotice::NotifyEpoch(2)),
+        NoticeAction::AckEpoch { epoch: 2 }
+    );
+    assert_eq!(
+        t.agent
+            .on_notice(&a.key_id(), &c.exporter, DaemonNotice::NotifyEpoch(3)),
+        NoticeAction::AckEpoch { epoch: 3 }
+    );
     assert_eq!(*t.agent.k_notify(&a.key_id(), 3).unwrap(), want(3));
     assert_eq!(*t.agent.k_notify(&a.key_id(), 2).unwrap(), want(2));
     assert!(

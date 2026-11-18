@@ -992,6 +992,11 @@ impl Link {
                     self.control(ControlMsg::RotationAck { next_key_id });
                 }
             }
+            crate::NoticeReply::AckEpoch { epoch } => {
+                if crate::phase7::epoch_ack_granted(self.server.features) {
+                    self.control(ControlMsg::NotifyEpochAck { epoch });
+                }
+            }
             crate::NoticeReply::Close => {
                 self.close("closed after a notice from the daemon".into());
             }

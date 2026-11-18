@@ -123,6 +123,8 @@ pub struct State {
     reg: Mutex<Option<Option<Registration>>>,
     busy: Mutex<HashSet<String>>,
     keys: Mutex<()>,
+    /// Registering, withdrawing and following the setting, one at a time.
+    order: Mutex<()>,
     seqs: OnceLock<Arc<Sequencer>>,
     backend: Mutex<Option<Arc<dyn Backend>>>,
 }
@@ -364,6 +366,10 @@ fn ensure_relay(
 /// pending (tried again at the next connection); failures are recorded
 /// and raised as `PushFailed`.
 fn set_up_host(ctx: &Arc<Ctx>, host: &str) {
+    // 8.2: nothing is registered while push is off.
+    if !crate::hosts::push_enabled(ctx) {
+        return;
+    }
     let Some(reg) = registration(ctx) else { return };
     let Ok(file) = index::load(ctx) else { return };
     let Some(entry) = file.host(host) else { return };
@@ -519,6 +525,12 @@ pub fn on_signal(ctx: &Arc<Ctx>, s: &Signal) {
                 }
             });
         }
+        // 8.2: registration follows `Settings.push_enabled`.
+        Signal::SettingsChanged => {
+            let _ = ctx.pool.spawn(move || {
+                let _ = follow_setting(&c);
+            });
+        }
         // Broadcast by `forget_everything` on a pool thread while the device
         // key still exists (6.4): every relay registration is deleted now,
         // signed with that key (best effort, each request under its own
@@ -542,9 +554,78 @@ pub fn on_signal(ctx: &Arc<Ctx>, s: &Signal) {
         | Signal::MemoryWarning
         | Signal::Shutdown
         | Signal::ViewChanged { .. }
-        | Signal::KeyChanged { .. }
-        | Signal::SettingsChanged => {}
+        | Signal::KeyChanged { .. } => {}
     }
+}
+
+/// Registration follows `Settings.push_enabled` (8.2): turned on with a
+/// token kept, the token is registered and every host wanting push is set
+/// up; turned off, every host is told to stop and every relay
+/// registration is deleted (the token stays kept for the next time).
+fn follow_setting(ctx: &Arc<Ctx>) -> Result<(), CoreError> {
+    let _order = lock(&ctx.push.order);
+    let registered = index::load(ctx)?.current.is_some();
+    if crate::hosts::push_enabled(ctx) {
+        if !registered && let Some(reg) = registration(ctx) {
+            register_with(ctx, &reg)?;
+        }
+    } else if registered {
+        withdraw(ctx)?;
+        ctx.events.on_hosts_changed();
+    }
+    Ok(())
+}
+
+/// Registration steps 1 to 5 of 8.2 for `reg` (push enabled).
+fn register_with(c: &Arc<Ctx>, reg: &Registration) -> Result<(), CoreError> {
+    index::sync_hosts(c)?;
+    let current = reg.current();
+    let changed = index::load(c)?.current.as_ref() != Some(&current);
+    if changed {
+        // A token change deletes every registration (8.2 step 5).
+        let relays: Vec<String> = index::load(c)?
+            .relays
+            .iter()
+            .map(|r| r.url.clone())
+            .collect();
+        for r in relays {
+            delete_relay(c, &r);
+        }
+    }
+    keep_registration(c, Some(reg))?;
+    index::update(c, |f| {
+        f.current = Some(current);
+        for h in &mut f.hosts {
+            h.failure = None;
+        }
+    })?;
+    for host in hosts_wanting_push(c) {
+        set_up_host(c, &host);
+    }
+    c.events.on_hosts_changed();
+    Ok(())
+}
+
+/// Tells every host to stop and deletes every relay registration; the
+/// token kept in the key store is left alone.
+fn withdraw(c: &Arc<Ctx>) -> Result<(), CoreError> {
+    let file = index::load(c)?;
+    for r in &file.relays {
+        for host in &r.told {
+            tear_down_host(c, host);
+        }
+    }
+    for r in index::load(c)?.relays {
+        delete_relay(c, &r.url);
+    }
+    index::update(c, |f| {
+        f.current = None;
+        f.relays.clear();
+        for h in &mut f.hosts {
+            h.failure = None;
+        }
+    })?;
+    Ok(())
 }
 
 /// See `MobileCore::push_register`.
@@ -556,32 +637,20 @@ pub fn push_register(ctx: &Arc<Ctx>, registration: PushRegistration) -> Completi
             provider: registration.provider,
             token,
         };
-        index::sync_hosts(&c)?;
-        let current = reg.current();
-        let changed = index::load(&c)?.current.as_ref() != Some(&current);
-        if changed {
-            // A token change deletes every registration (8.2 step 5).
-            let relays: Vec<String> = index::load(&c)?
-                .relays
-                .iter()
-                .map(|r| r.url.clone())
-                .collect();
-            for r in relays {
-                delete_relay(&c, &r);
+        let _order = lock(&c.push.order);
+        if !crate::hosts::push_enabled(&c) {
+            // 8.2: push is off: the token is kept for when it is turned on
+            // and nothing reaches a relay or a host; a registration made
+            // while it was on is withdrawn.
+            index::sync_hosts(&c)?;
+            if index::load(&c)?.current.is_some() {
+                withdraw(&c)?;
             }
+            keep_registration(&c, Some(&reg))?;
+            c.events.on_hosts_changed();
+            return Ok(());
         }
-        keep_registration(&c, Some(&reg))?;
-        index::update(&c, |f| {
-            f.current = Some(current);
-            for h in &mut f.hosts {
-                h.failure = None;
-            }
-        })?;
-        for host in hosts_wanting_push(&c) {
-            set_up_host(&c, &host);
-        }
-        c.events.on_hosts_changed();
-        Ok(())
+        register_with(&c, &reg)
     })
 }
 
@@ -589,23 +658,9 @@ pub fn push_register(ctx: &Arc<Ctx>, registration: PushRegistration) -> Completi
 pub fn push_unregister(ctx: &Arc<Ctx>) -> Completion<()> {
     let c = Arc::clone(ctx);
     ctx.pool.run(move || {
-        let file = index::load(&c)?;
-        for r in &file.relays {
-            for host in &r.told {
-                tear_down_host(&c, host);
-            }
-        }
-        for r in index::load(&c)?.relays {
-            delete_relay(&c, &r.url);
-        }
+        let _order = lock(&c.push.order);
+        withdraw(&c)?;
         keep_registration(&c, None)?;
-        index::update(&c, |f| {
-            f.current = None;
-            f.relays.clear();
-            for h in &mut f.hosts {
-                h.failure = None;
-            }
-        })?;
         c.events.on_hosts_changed();
         Ok(())
     })

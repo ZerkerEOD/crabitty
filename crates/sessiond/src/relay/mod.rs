@@ -872,7 +872,9 @@ impl RelayService {
         let Some(store) = self.core.ids.store() else {
             return;
         };
-        let k = match crate::push::load_k_notify(&**store, &e.key_id(), e.notify_epoch) {
+        // 10.2 as amended: the epoch notices are sealed with (the
+        // acknowledged one, else the previous).
+        let k = match crate::push::load_k_notify(&**store, &e.key_id(), e.sealing_epoch()) {
             Ok(k) => k,
             Err(m) => {
                 log(&format!("cannot re-seal a paired watch: {m}"));

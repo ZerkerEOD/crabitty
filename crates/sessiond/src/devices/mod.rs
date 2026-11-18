@@ -734,17 +734,57 @@ impl DeviceService {
                 }
                 d.notify_epoch = epoch;
                 d.epoch_started_ms = now;
+                // 10.2 as amended in Phase 7: sealed with the previous
+                // epoch until the device acknowledges this one.
+                d.epoch_unacked = true;
                 Ok(d.clone())
             })
             .map_err(|e| refusal_text(&e))?
         };
-        // Mobile spec 18.3: the watch granted to it is re-sealed (off the
-        // lock: the relay is another thread's and the network's).
+        self.fire_epoch(&entry);
+        Ok(())
+    }
+
+    /// Records that a device acknowledged its current `K_notify` epoch
+    /// (`NotifyEpochAck`, checked by the caller against this connection's
+    /// exporter): from now on it is sealed with that epoch, and the watch
+    /// granted to it is re-sealed. `Ok(false)`: not its current epoch, or
+    /// already acknowledged (nothing changes).
+    ///
+    /// # Errors
+    /// No such device, or the file.
+    pub fn ack_notify_epoch(&self, id: &KeyId, epoch: u32) -> Result<bool, String> {
+        let entry = {
+            let mut st = self.state();
+            self.mutate(&mut st, |r| {
+                let d = r
+                    .devices
+                    .iter_mut()
+                    .find(|d| d.key_id() == *id)
+                    .ok_or_else(|| fail(ErrorCode::NotFound, "no such device"))?;
+                if epoch != d.notify_epoch || !d.epoch_unacked {
+                    return Ok(None);
+                }
+                d.epoch_unacked = false;
+                Ok(Some(d.clone()))
+            })
+            .map_err(|e| refusal_text(&e))?
+        };
+        let Some(entry) = entry else {
+            return Ok(false);
+        };
+        self.fire_epoch(&entry);
+        Ok(true)
+    }
+
+    /// Mobile spec 18.3: the watch granted to a device whose sealing epoch
+    /// may have changed is re-sealed (off the lock: the relay is another
+    /// thread's and the network's).
+    fn fire_epoch(&self, entry: &DeviceEntry) {
         let fs = lock(&self.inner.epochs).clone();
         for f in fs {
-            f(&entry);
+            f(entry);
         }
-        Ok(())
     }
 
     /// The broker routing id (8.3), created (128 random bits) and saved
@@ -1047,6 +1087,7 @@ impl DeviceService {
             install_id: [0; 16],
             notify_epoch: 0,
             epoch_started_ms: now,
+            epoch_unacked: false,
             push: None,
             next_key: None,
         };
@@ -1283,6 +1324,7 @@ impl DeviceService {
             // No exporter over SSH, so no `K_notify` (wave-2 notes).
             notify_epoch: 0,
             epoch_started_ms: now,
+            epoch_unacked: false,
             push: None,
             next_key: None,
         };

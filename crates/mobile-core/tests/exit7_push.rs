@@ -415,7 +415,6 @@ fn an_epoch_rollover_reseals_the_watch_and_the_next_notice_opens() {
 }
 
 #[test]
-#[ignore = "product defect (EXIT7): a NotifyEpoch the daemon sends on a phone connection without a notice sink (push registration link, agents channel, ticket renewal) is never handled; the daemon has already moved to the new epoch, the phone keeps the old K_notify and every later push is Unreadable; fix needs the phone's short connections to handle notices and the daemon to re-announce an epoch the device did not take up"]
 fn a_new_epoch_announced_on_the_push_link_reaches_the_phone() {
     let back = Arc::new(AtomicU64::new(0));
     let Some(s) = stack("exit7_push epoch on the push link", Some(back.clone())) else {
