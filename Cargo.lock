@@ -2022,8 +2022,11 @@ dependencies = [
 name = "hermitty-mobile-net"
 version = "0.0.0"
 dependencies = [
+ "aws-lc-rs",
  "hermitty-brand",
+ "hermitty-crypto",
  "hermitty-relay-client",
+ "rcgen",
  "rustls",
 ]
 

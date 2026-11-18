@@ -13,8 +13,18 @@ publish.workspace = true
 # `just mobile-guards`).
 [dependencies]
 hermitty-brand = { version = "0.0.0", path = "../brand" }
+# `zeroize` for the request's header values and encoded bytes (the
+# enrolment token and grants travel in them); already in the phone graph.
+hermitty-crypto = { version = "0.0.0", path = "../crypto" }
 hermitty-relay-client = { version = "0.0.0", path = "../relay-client" }
 rustls.workspace = true
+
+[dev-dependencies]
+# The test CA (spec 20.1: an `rcgen` test CA), without its C crypto
+# backends: certificates are signed with aws-lc-rs keys generated per run,
+# as in broker-client's tests.
+rcgen = { version = "0.14.10", default-features = false, features = ["pem"] }
+aws-lc-rs.workspace = true
 
 [lints]
 workspace = true
