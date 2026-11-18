@@ -100,6 +100,7 @@ pub const SETTINGS: &[Setting] = &[
     s("tabs.new_tab_position", Live),
     s("tabs.working_directory", Live),
     s("tabs.confirm_close", Live),
+    s("tabs.title", Live),
     s("splits.divider_width", Live),
     s("splits.inactive_dim", Live),
     s("splits.focus_follows_mouse", Live),

@@ -87,6 +87,10 @@ pub(crate) enum Kind {
     LineLimit,
     /// `scrollback.max_memory`: a size string, or `"unlimited"`.
     MemoryLimit,
+    /// `tabs.title`: `"auto"`, `"program"` or a template whose fields are
+    /// known and whose braces pair up
+    /// ([`tab_title_error`](crate::model::tab_title_error)).
+    TabTitle,
 }
 
 impl Kind {
@@ -116,6 +120,7 @@ impl Kind {
             Self::ListenAddress => "a string like \"192.168.1.5:7443\"".into(),
             Self::LineLimit => "a number of lines or \"unlimited\"".into(),
             Self::MemoryLimit => "a size like \"128MiB\" or \"unlimited\"".into(),
+            Self::TabTitle => "\"auto\", \"program\" or a pattern like \"{program} {dir}\"".into(),
             Self::HostTags | Self::Adopt => "an array of strings".into(),
             Self::Hosts => "a table of SSH host tables".into(),
             Self::PrefixKeys => "a table of keys to actions".into(),
@@ -290,6 +295,7 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
         "tabs.confirm_close",
         Kind::Enum(&["running", "always", "never"]),
     ),
+    ("tabs.title", Kind::TabTitle),
     ("splits.divider_width", Int { min: 1, max: 20 }),
     ("splits.inactive_dim", Float { min: 0.0, max: 0.8 }),
     ("splits.focus_follows_mouse", Bool),

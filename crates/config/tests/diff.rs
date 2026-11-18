@@ -71,6 +71,7 @@ const NON_DEFAULT: &[(&str, &str)] = &[
     ("tabs.new_tab_position", "\"after_current\""),
     ("tabs.working_directory", "\"home\""),
     ("tabs.confirm_close", "\"never\""),
+    ("tabs.title", "\"{dir}\""),
     ("splits.divider_width", "3"),
     ("splits.inactive_dim", "0.3"),
     ("splits.focus_follows_mouse", "true"),

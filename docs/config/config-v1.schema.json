@@ -2045,6 +2045,11 @@
           "default": "auto",
           "description": "When the tab bar is shown. Where the tab bar is also the title bar,\nas on Windows, it is always shown. Without it, switch tabs with keys\nor the command palette."
         },
+        "title": {
+          "default": "auto",
+          "description": "What each tab shows as its title. \"auto\" shows the program that is\nrunning and the folder it is in, such as \"vim · notes\", unless the\nprogram's own title says more. \"program\" shows exactly the title\nthe program sets. Anything else is a pattern that can use {title}\n(the program's own title), {program}, {shell}, {dir} (the folder),\n{cwd} (the full path) and {host}, such as \"{program} in {dir}\". A\ntab you renamed keeps its name.",
+          "type": "string"
+        },
         "working_directory": {
           "$ref": "#/$defs/NewWorkingDirectory",
           "default": "inherit",
@@ -2515,6 +2520,7 @@
         "confirm_close": "running",
         "new_tab_position": "end",
         "show": "auto",
+        "title": "auto",
         "working_directory": "inherit"
       },
       "description": "Tabs."
