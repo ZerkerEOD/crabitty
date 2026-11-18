@@ -467,6 +467,7 @@ impl DeviceService {
         });
         if let Err(e) = added {
             self.burn_locked(&mut st, &[claimed.id]);
+            drop(st);
             if let Some(store) = &self.inner.o.key_store {
                 let _ = store.delete(&crate::relay::watch_key_service(), &notify_name(&id, 1));
             }
@@ -483,8 +484,8 @@ impl DeviceService {
         }
         st.joins
             .retain(|j| j.paired.is_some() || !ct_eq(&j.inv_id, &claimed.id));
-        let ticket = self.ticket_for(&mut st, &id);
         drop(st);
+        let ticket = self.ticket_for(&id);
         let new_peer = device_peer(peer.kind, peer.bridge_addr.clone(), &entry);
         self.log(
             DeviceLogKind::Pair,

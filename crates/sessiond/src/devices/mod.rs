@@ -279,6 +279,14 @@ impl std::fmt::Debug for DeviceOptions {
     }
 }
 
+/// What a revocation leaves to do after the unlock.
+struct Revoked {
+    /// The device's live broker ticket ids.
+    tids: Vec<[u8; 16]>,
+    /// Its `K_notify` epoch.
+    epoch: u32,
+}
+
 /// A revocation listener (4.4).
 type RevokeFn = Arc<dyn Fn(KeyId) + Send + Sync>;
 
@@ -609,18 +617,37 @@ impl DeviceService {
     }
 
     /// A broker ticket for a device when the daemon has a registration,
-    /// remembered so a revocation can deny it (8.4, 8.5).
-    fn ticket_for(&self, st: &mut State, id: &KeyId) -> Option<Vec<u8>> {
+    /// remembered so a revocation can deny it (8.4, 8.5). Call it without
+    /// the state lock (the broker port is another package's).
+    fn ticket_for(&self, id: &KeyId) -> Option<Vec<u8>> {
         let b = self.broker()?;
         if !matches!(b.state(), BrokerState::Registered { .. }) {
             return None;
         }
         let (t, _) = b.ticket(id)?;
         let now = self.now();
+        let mut st = self.state();
         let list = st.tickets.entry(*id).or_default();
         list.retain(|(_, e)| *e > now);
         list.push((t.ticket_id, t.exp_ms));
         Some(t.to_bytes().to_vec())
+    }
+
+    /// What a revocation does after the state lock is released (4.4): the
+    /// broker's deny list and the `K_notify` purge (another package's port
+    /// and the key store, which may block on a locked keyring).
+    fn finish_revoke(&self, id: &KeyId, done: Revoked) {
+        if !done.tids.is_empty()
+            && let Some(b) = self.broker()
+        {
+            b.deny(done.tids);
+        }
+        if let Some(store) = &self.inner.o.key_store {
+            let service = crate::relay::watch_key_service();
+            for e in [done.epoch, done.epoch.saturating_sub(1)] {
+                let _ = store.delete(&service, &notify_name(id, e));
+            }
+        }
     }
 
     /// The device identity this daemon holds for its device (13.2).
@@ -687,8 +714,8 @@ impl DeviceService {
                     .map(DeviceEntry::key_id)
                     .collect();
                 for id in gone {
-                    if self.revoke_locked(&mut st, &id).is_ok() {
-                        expired.push(id);
+                    if let Ok(r) = self.revoke_locked(&mut st, &id) {
+                        expired.push((id, r));
                     }
                 }
             }
@@ -703,7 +730,8 @@ impl DeviceService {
                 st.last_summary_ms = now;
             }
         }
-        for id in expired {
+        for (id, r) in expired {
+            self.finish_revoke(&id, r);
             self.log(
                 DeviceLogKind::Revoke,
                 None,
@@ -859,8 +887,9 @@ impl DeviceService {
     }
 
     /// Removes a device and everything held for it (4.4), with the state
-    /// locked; the caller logs and runs the listeners after unlocking.
-    fn revoke_locked(&self, st: &mut State, id: &KeyId) -> Result<(), Fail> {
+    /// locked; the caller runs [`Self::finish_revoke`], logs and runs the
+    /// listeners after unlocking.
+    fn revoke_locked(&self, st: &mut State, id: &KeyId) -> Result<Revoked, Fail> {
         let now = self.now();
         let tickets: Vec<([u8; 16], u64)> = st
             .tickets
@@ -886,19 +915,12 @@ impl DeviceService {
         st.tickets.remove(id);
         st.rotation_acks.remove(id);
         st.joins.retain(|j| j.paired_by() != Some(*id));
-        if !tickets.is_empty()
-            && let Some(b) = self.broker()
-        {
-            b.deny(tickets.iter().map(|(t, _)| *t).collect());
-        }
-        // Stop sealing for it: its `K_notify` entries go (4.4).
-        if let Some(store) = &self.inner.o.key_store {
-            let service = crate::relay::watch_key_service();
-            for e in [entry.notify_epoch, entry.notify_epoch.saturating_sub(1)] {
-                let _ = store.delete(&service, &notify_name(id, e));
-            }
-        }
-        Ok(())
+        // Stop sealing for it: its `K_notify` entries go (4.4), after the
+        // unlock.
+        Ok(Revoked {
+            tids: tickets.iter().map(|(t, _)| *t).collect(),
+            epoch: entry.notify_epoch,
+        })
     }
 
     fn device_revoke(&self, peer: &PeerInfo, key_id: [u8; 16]) -> ControlMsg {
@@ -908,7 +930,8 @@ impl DeviceService {
             self.revoke_locked(&mut st, &id)
         };
         match r {
-            Ok(()) => {
+            Ok(done) => {
+                self.finish_revoke(&id, done);
                 self.log(DeviceLogKind::Revoke, Some(peer), id.hex());
                 // Before the answer: the actor closes every connection of
                 // that key (4.4).
@@ -1019,8 +1042,8 @@ impl DeviceService {
         if let Err(e) = r {
             return *e;
         }
-        let ticket = self.ticket_for(&mut st, &id);
         drop(st);
+        let ticket = self.ticket_for(&id);
         self.log(
             DeviceLogKind::Pair,
             Some(peer),
