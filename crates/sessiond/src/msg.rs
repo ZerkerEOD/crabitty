@@ -684,17 +684,25 @@ pub trait ServicesPort: Send + Sync {
     fn renew_sync_grant(&self) -> crate::sync::Renewal {
         crate::sync::Renewal::Unavailable("no grant agent in this daemon".into())
     }
-    /// A device connected over TLS or the broker (10.2; J3): the
-    /// `NotifyEpoch` to send on that connection when its `K_notify` epoch
-    /// rolled over (derived from this connection's exporter). Blocking (the
+    /// A device connected over TLS or the broker (10.2; J3; amended in
+    /// Phase 7): the `NotifyEpoch` to send on that connection when its
+    /// `K_notify` epoch rolled over (derived from this connection's
+    /// exporter), or, on a connection granted `EPOCH_ACK` (`acks`), when
+    /// the device has not acknowledged its current epoch. Blocking (the
     /// key store): never on the actor.
     fn notify_epoch_on_attach(
         &self,
         peer: &PeerInfo,
-        tls: &dyn ExporterSource,
+        tls: &std::sync::Arc<dyn ExporterSource>,
+        acks: bool,
     ) -> Option<ControlMsg> {
-        let _ = (peer, tls);
+        let _ = (peer, tls, acks);
         None
+    }
+    /// `NotifyEpochAck { epoch }` from a device (10.2 as amended in Phase
+    /// 7): no answer. Blocking (the key store): never on the actor.
+    fn notify_epoch_ack(&self, peer: &PeerInfo, epoch: u32, tls: &dyn ExporterSource) {
+        let _ = (peer, epoch, tls);
     }
     /// The configuration was reloaded.
     fn reconfigure(&self, cfg: &hermitty_config::Config);

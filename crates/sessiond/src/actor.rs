@@ -4611,6 +4611,7 @@ mod tests {
             install_id: [0; 16],
             notify_epoch: 1,
             epoch_started_ms: 1,
+            epoch_unacked: false,
             push: None,
             next_key: None,
         };

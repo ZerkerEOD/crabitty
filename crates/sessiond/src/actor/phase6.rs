@@ -199,6 +199,7 @@ fn device_only(c: &ControlMsg) -> bool {
         c,
         C::RotateDeviceKey { .. }
             | C::RotationAck { .. }
+            | C::NotifyEpochAck { .. }
             | C::WatchPaired { .. }
             | C::PushTarget { .. }
             | C::TicketRenew
@@ -528,6 +529,19 @@ impl Actor {
             self.device_leave(conn, info);
             return;
         }
+        // Phase 7 (supporter-services 10.2 as amended): no answer; only
+        // on a connection granted `EPOCH_ACK`, checked off the actor
+        // against this connection's exporter.
+        if let ControlMsg::NotifyEpochAck { epoch } = c {
+            if let (Some(s), Some(tls)) = (self.ports.services.clone(), info.exporter.clone())
+                && info.features & hermitty_session_proto::features::EPOCH_ACK != 0
+            {
+                let _ = std::thread::Builder::new()
+                    .name("epoch-ack".into())
+                    .spawn(move || s.notify_epoch_ack(&peer, epoch, &*tls));
+            }
+            return;
+        }
         let Some(r) = route(&c) else {
             return;
         };
@@ -722,8 +736,11 @@ impl Actor {
                 }
                 // 10.2 (J3): a new `K_notify` epoch on the first attach
                 // more than 30 days after the current one began.
-                if let (Some(s), Some(tls)) = (services, info.exporter.as_deref())
-                    && let Some(m) = s.notify_epoch_on_attach(&info.peer, tls)
+                // Phase 7: again until a device granted `EPOCH_ACK`
+                // acknowledges it.
+                let acks = info.features & hermitty_session_proto::features::EPOCH_ACK != 0;
+                if let (Some(s), Some(tls)) = (services, info.exporter.as_ref())
+                    && let Some(m) = s.notify_epoch_on_attach(&info.peer, tls, acks)
                 {
                     info.port.send(hermitty_session_proto::Message::Control(m));
                 }

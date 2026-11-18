@@ -531,6 +531,7 @@ fn a_paired_watch_is_resealed_when_its_notify_epoch_rolls_over() {
         install_id: [0; 16],
         notify_epoch: 2,
         epoch_started_ms: T0,
+        epoch_unacked: false,
         push: None,
         next_key: None,
     };

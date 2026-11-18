@@ -127,7 +127,10 @@ one of `read-only read-write admin`, `added_by` a key id or `local` or `ssh`, na
 64 bytes, `next_key` different from `key`; at most 256 `invitations_burned`, each
 `{ "id": <32 hex>, "at_ms": u64 }` (the time it was burned; on every load and every burn the
 daemon drops the entries older than one day, then the oldest beyond 256; J1), and 1 024
-`denied_tickets` (expired ones pruned; never dropped while live).
+`denied_tickets` (expired ones pruned; never dropped while live). Added in Phase 7: `epoch_unacked:
+true` on a device entry (supporter-services 10.2 "Hand-over": the device has not acknowledged
+its current `K_notify` epoch, which is sealed with the previous one until it does), written only
+while set, so a file without it stays the earlier format.
 
 `daemons.json` (device, `<state>/device/`), our layout (the spec fixes only the discipline):
 

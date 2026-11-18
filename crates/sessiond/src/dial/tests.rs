@@ -1374,7 +1374,12 @@ fn notify_epochs_are_derived_stored_and_only_go_forward() {
     l.store
         .put(&svc_name, &notify_name(&key.key_id(), 1), &[1; 32])
         .unwrap();
-    let mut c = raw_client(&l, &fr, features::OFFERED & !features::ZSTD);
+    // A client without `EPOCH_ACK` (as a Phase 6 one): no repeats.
+    let mut c = raw_client(
+        &l,
+        &fr,
+        features::OFFERED & !features::ZSTD & !features::EPOCH_ACK,
+    );
     match c.recv(T) {
         Some(ControlMsg::Ping { nonce: 1 }) => {}
         m => panic!("the epoch reached the client: {m:?}"),
@@ -1397,6 +1402,55 @@ fn notify_epochs_are_derived_stored_and_only_go_forward() {
     let _ = exp.recv_timeout(T);
     assert!(c.closed_within(T), "a stale epoch closes");
     assert!(l.wait_outcome(DialOutcome::EpochRefused));
+    fr.wait();
+}
+
+/// Supporter-services 10.2 as amended in Phase 7: with `EPOCH_ACK`
+/// granted the dialler acknowledges each epoch it stored, and the stored
+/// epoch announced again replaces its key with this connection's (and is
+/// acknowledged again); an epoch below the stored one still closes.
+#[test]
+fn with_epoch_ack_epochs_are_acknowledged_and_a_repeat_replaces_the_key() {
+    let key = Arc::new(Identity::generate().unwrap());
+    let (acks_tx, acks) = channel::<Vec<ControlMsg>>();
+    let fr = fake_remote(Arc::clone(&key), move |mut p, _| {
+        let mut got = Vec::new();
+        let until_ack = |p: &mut Peer, got: &mut Vec<ControlMsg>| {
+            while let Some(m) = p.recv(T) {
+                let ack = matches!(m, ControlMsg::NotifyEpochAck { .. });
+                got.push(m);
+                if ack {
+                    return;
+                }
+            }
+        };
+        p.send(ControlMsg::NotifyEpoch { epoch: 3 });
+        until_ack(&mut p, &mut got);
+        p.send(ControlMsg::NotifyEpoch { epoch: 3 });
+        until_ack(&mut p, &mut got);
+        p.send(ControlMsg::NotifyEpoch { epoch: 2 });
+        let _ = p.closed_within(T);
+        let _ = acks_tx.send(got);
+    });
+    let l = local();
+    l.svc
+        .known()
+        .add(known_entry(&key.public(), fr.addr))
+        .unwrap()
+        .unwrap();
+    let svc_name = crate::relay::watch_key_service();
+    let name3 = notify_name(&key.key_id(), 3);
+    let c = raw_client(&l, &fr, features::OFFERED & !features::ZSTD);
+    assert!(c.closed_within(T), "an epoch below the stored one closes");
+    assert!(l.wait_outcome(DialOutcome::EpochRefused));
+    let got = acks.recv_timeout(T).unwrap();
+    let n = got
+        .iter()
+        .filter(|m| matches!(m, ControlMsg::NotifyEpochAck { epoch: 3 }))
+        .count();
+    assert_eq!(n, 2, "{got:?}");
+    assert_eq!(l.svc.known().epoch(&key.public()).unwrap(), Some(3));
+    assert!(l.store.get(&svc_name, &name3).unwrap().is_some());
     fr.wait();
 }
 

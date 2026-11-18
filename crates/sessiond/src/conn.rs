@@ -528,8 +528,10 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::RotateOwnKey { .. }
             | ControlMsg::BrokerLinkStatus
             | ControlMsg::JoinMint { .. }
-            // Phase 7 (mobile spec 18.2).
-            | ControlMsg::DeviceLeave => true,
+            // Phase 7 (mobile spec 18.2; supporter-services 10.2 as
+            // amended).
+            | ControlMsg::DeviceLeave
+            | ControlMsg::NotifyEpochAck { .. } => true,
             ControlMsg::PairedVia { .. }
             | ControlMsg::PairViaCheck { .. }
             | ControlMsg::DaemonKeyRotation { .. }

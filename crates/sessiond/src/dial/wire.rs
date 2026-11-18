@@ -81,6 +81,7 @@ pub(crate) struct Kinds {
     pub daemon_rotation: u8,
     pub notify_epoch: u8,
     pub rotation_ack: u8,
+    pub notify_epoch_ack: u8,
     pub ticket_issued: u8,
     pub error: u8,
 }
@@ -131,6 +132,7 @@ pub(crate) fn kinds() -> &'static Kinds {
             rotation_ack: k(ControlMsg::RotationAck {
                 next_key_id: [0; 16],
             }),
+            notify_epoch_ack: k(ControlMsg::NotifyEpochAck { epoch: 0 }),
             ticket_issued: k(ControlMsg::TicketIssued {
                 ticket: Vec::new(),
                 broker_url: String::new(),
@@ -226,6 +228,7 @@ mod tests {
         let k = kinds();
         assert_eq!(k.daemon_rotation, 0x80);
         assert_eq!(k.notify_epoch, 0x85);
+        assert_eq!(k.notify_epoch_ack, 0xB6);
         assert_ne!(k.rotation_ack, k.daemon_rotation);
         let all = [
             k.client_hello,
@@ -235,6 +238,7 @@ mod tests {
             k.daemon_rotation,
             k.notify_epoch,
             k.rotation_ack,
+            k.notify_epoch_ack,
         ];
         for (i, a) in all.iter().enumerate() {
             assert!(!all[..i].contains(a), "kind {a:#x} twice");
