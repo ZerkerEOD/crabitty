@@ -168,6 +168,10 @@ pub struct TestOptions {
     /// instead of the platform's (a scripted host that asks for grants,
     /// supporter-services 13.3).
     pub plugin_factory: Option<Arc<dyn hermitty_core::plugins::BridgeFactory>>,
+    /// With [`services`](Self::services): the device registry's wall clock
+    /// (Unix ms) instead of the system's, so a test can let the daemon key
+    /// rotation window (7.7, 30 days) run out.
+    pub device_clock: Option<crate::devices::WallClock>,
 }
 
 impl Default for TestOptions {
@@ -200,6 +204,7 @@ impl Default for TestOptions {
             sync_grants: None,
             service_exchanges: None,
             plugin_factory: None,
+            device_clock: None,
         }
     }
 }
@@ -462,6 +467,7 @@ impl TestDaemon {
                     sync_grants: o.sync_grants.clone(),
                     service_exchanges: o.service_exchanges.clone(),
                     plugin_factory: o.plugin_factory.clone(),
+                    device_clock: o.device_clock.clone(),
                 },
             )?;
             (p, Some(s))

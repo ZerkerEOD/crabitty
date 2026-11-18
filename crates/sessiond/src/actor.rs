@@ -3739,6 +3739,9 @@ pub struct PortOptions {
     /// The plugin host's factory (`None`: the platform's; tests pass a
     /// scripted host to drive grant prompts, 13.3).
     pub plugin_factory: Option<Arc<dyn hermitty_core::plugins::BridgeFactory>>,
+    /// The device registry's wall clock (`None`: the system clock; tests
+    /// move a manual one past the daemon key rotation window, 7.7).
+    pub device_clock: Option<crate::devices::WallClock>,
 }
 
 impl std::fmt::Debug for PortOptions {
@@ -3756,6 +3759,7 @@ impl std::fmt::Debug for PortOptions {
             .field("service_exchanges", &self.service_exchanges.is_some())
             .field("sync_grants", &self.sync_grants.is_some())
             .field("plugin_factory", &self.plugin_factory.is_some())
+            .field("device_clock", &self.device_clock.is_some())
             .finish()
     }
 }
@@ -3980,6 +3984,9 @@ pub fn daemon_ports(
         d.app_version = cfg.info.app_version.clone();
         d.device_key = o.device_key.clone();
         d.listen = Some(Arc::new(phase6.listen_info.clone()));
+        if let Some(c) = &o.device_clock {
+            d.clock = Arc::clone(c);
+        }
         d.log = Some(Arc::new(crate::devices::PersistLog(
             files.clone() as Arc<dyn Persist>
         )));

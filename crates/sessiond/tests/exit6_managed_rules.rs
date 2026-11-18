@@ -27,7 +27,9 @@ use hermitty_session_proto::msg::{ControlMsg, DeviceRole, ErrorCode, SessionTarg
 use hermitty_sessiond::testing::{TestDaemon, TestOptions};
 
 /// The host's own `[notify]`: a `test` channel and a rule named `shared`
-/// for bells; `long_command` set explicitly.
+/// for bells; a `witness` rule that shows every `osc.notify` event was
+/// raised (the positive control for "the host's `shared` wins");
+/// `long_command` set explicitly.
 const HOST: &str = r#"
 notify.default_rules = false
 notify.long_command = "11s"
@@ -38,6 +40,13 @@ kind = "test"
 name = "shared"
 events = ["bell"]
 channels = ["host"]
+[[notify.channel]]
+name = "witness"
+kind = "test"
+[[notify.rule]]
+name = "witness"
+events = ["osc.notify"]
+channels = ["witness"]
 "#;
 
 /// The desktop's rules: a managed `test` channel, a rule for bells to it,
@@ -155,7 +164,9 @@ fn a_desktop_pushes_rules_and_the_host_keeps_its_own() {
     wait_channel(&state, "managed", "bell", 1, Duration::from_secs(10));
     wait_channel(&state, "host", "bell", 1, Duration::from_secs(10));
     // The managed `shared` (osc.notify) is left out: the host's rule of
-    // that name wins. The notification was raised before the bell.
+    // that name wins. The notification was raised (the host's `witness`
+    // rule delivered it), before the bell.
+    wait_channel(&state, "witness", "osc.notify", 1, Duration::from_secs(10));
     assert!(
         of_type(&state, "managed", "osc.notify").is_empty(),
         "{:#?}",
