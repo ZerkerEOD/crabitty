@@ -1,0 +1,414 @@
+//! The phone's dialler (mobile spec 7.1, 7.3, 7.5): [`MobileDialer`]
+//! implements `session_client::Dialer` over a [`Connector`] (the device
+//! agent in the product, a test daemon's socket in host tests), keeps the
+//! route that worked last, the current transport's shutdown handle (so a
+//! network change can drop it at once) and the current connection's notice
+//! handler (its exporter), and holds reconnects while there is no network.
+
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
+
+use hermitty_crypto::KeyId;
+use hermitty_device_agent::{AgentError, NoticeAction, Route};
+use hermitty_session_client::{DaemonNotice, Dialer, NoticeReply, NoticeSink};
+use hermitty_session_transport::{ShutdownHandle, Transport, TransportError};
+
+use crate::api::ctx::{Ctx, Signal};
+use crate::api::{CoreError, DeviceRole, RouteKind, RoutePref};
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The budget of one connect through the device agent (direct endpoints at
+/// 4 s each, then the broker; 7.1, 7.3).
+pub(crate) const CONNECT_BUDGET: Duration = Duration::from_secs(20);
+
+/// How long a reconnect waits for a network to return before it fails
+/// (the link then retries with its backoff; 7.5).
+pub(crate) const PAUSE_WAIT: Duration = Duration::from_secs(60);
+
+/// What the core knows of a paired host for connecting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HostInfo {
+    /// This device's role on the host (5.5).
+    pub role: DeviceRole,
+    /// The user's route preference (7.3).
+    pub pref: RoutePref,
+    /// The host has a hosted route (frames are capped at 64 KiB, 7.3).
+    pub hosted: bool,
+}
+
+/// Handles one `DaemonRotation` or `NotifyEpoch` of the current connection
+/// (`DeviceAgent::on_notice` with that connection's exporter, 7.3).
+pub(crate) type NoticeFn = dyn Fn(DaemonNotice) -> NoticeAction + Send + Sync;
+
+/// A connected transport and what goes with it.
+pub(crate) struct Dialed {
+    /// The transport, ready for the hello.
+    pub transport: Box<dyn Transport>,
+    /// The route that worked (tried first next time); `None` for a route
+    /// the device agent did not choose (tests).
+    pub route: Option<Route>,
+    /// Direct or hosted (the top bar, 5.5).
+    pub kind: RouteKind,
+    /// The notice handler of this connection.
+    pub notice: Option<Arc<NoticeFn>>,
+}
+
+/// How the term module reaches hosts. The product's is [`AgentConnector`];
+/// host tests connect to a test daemon's socket.
+pub(crate) trait Connector: Send + Sync {
+    /// The host's role and route preference; `NotPaired` or `KeyChanged`
+    /// refuse before any network use (5.4).
+    fn host_info(&self, host: &str) -> Result<HostInfo, CoreError>;
+    /// One connect.
+    fn connect(
+        &self,
+        host: &str,
+        pref: RoutePref,
+        prefer: Option<&Route>,
+        deadline: Instant,
+    ) -> Result<Dialed, CoreError>;
+    /// A connection to `host` succeeded (the hosts module renews tickets,
+    /// records the time; `Signal::HostConnected`).
+    fn connected(&self, host: &str) {
+        let _ = host;
+    }
+    /// A notice moved `host` to a new `K_notify` epoch.
+    fn epoch(&self, host: &str, epoch: u32) {
+        let _ = (host, epoch);
+    }
+}
+
+/// A host id (32 lowercase hex digits) as a key id.
+pub(crate) fn key_id(host: &str) -> Result<KeyId, CoreError> {
+    let b = host.as_bytes();
+    if b.len() != 32 {
+        return Err(CoreError::Invalid {
+            message: "a host id is 32 hex digits".into(),
+        });
+    }
+    let mut out = [0u8; 16];
+    for (i, o) in out.iter_mut().enumerate() {
+        let d = |c: u8| match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            _ => None,
+        };
+        match (d(b[2 * i]), d(b[2 * i + 1])) {
+            (Some(h), Some(l)) => *o = h << 4 | l,
+            _ => {
+                return Err(CoreError::Invalid {
+                    message: "a host id is 32 lowercase hex digits".into(),
+                });
+            }
+        }
+    }
+    Ok(KeyId(out))
+}
+
+/// The device agent's errors as the interface's (texts are the agent's own,
+/// never a daemon's).
+pub(crate) fn agent_error(host: &str, e: AgentError) -> CoreError {
+    match e {
+        AgentError::Invalid(m) => CoreError::Invalid { message: m },
+        AgentError::Unreachable(m) => CoreError::Unreachable { message: m },
+        AgentError::KeyChanged => CoreError::KeyChanged { host: host.into() },
+        AgentError::Expired => CoreError::Expired {
+            message: "the hosted route expired: connect once over a direct route, or pair again"
+                .into(),
+        },
+        AgentError::Refused(m) => CoreError::Refused { message: m },
+        AgentError::Exists => CoreError::Exists {
+            message: e.to_string(),
+        },
+        AgentError::Limited => CoreError::Limited {
+            message: e.to_string(),
+        },
+        AgentError::Storage(m) => CoreError::Storage { message: m },
+        AgentError::Platform(m) => CoreError::Platform { message: m },
+    }
+}
+
+/// The product's connector: the hosts module's summary for role and route
+/// preference, the device agent for the connect (7.5).
+pub(crate) struct AgentConnector {
+    pub ctx: Weak<Ctx>,
+}
+
+impl AgentConnector {
+    fn ctx(&self) -> Result<Arc<Ctx>, CoreError> {
+        self.ctx
+            .upgrade()
+            .ok_or_else(|| CoreError::internal("the core is shutting down"))
+    }
+}
+
+impl Connector for AgentConnector {
+    fn host_info(&self, host: &str) -> Result<HostInfo, CoreError> {
+        let ctx = self.ctx()?;
+        // The hosts module's own read (the same summary the shell sees):
+        // role, route preference and the key-changed mark of 6.5.
+        let h = crate::hosts::host(&ctx, host.to_owned()).ok_or_else(|| CoreError::NotPaired {
+            host: host.to_owned(),
+        })?;
+        if h.key_changed {
+            return Err(CoreError::KeyChanged {
+                host: host.to_owned(),
+            });
+        }
+        Ok(HostInfo {
+            role: h.role,
+            pref: h.route_pref,
+            hosted: h.hosted,
+        })
+    }
+
+    fn connect(
+        &self,
+        host: &str,
+        pref: RoutePref,
+        prefer: Option<&Route>,
+        deadline: Instant,
+    ) -> Result<Dialed, CoreError> {
+        let ctx = self.ctx()?;
+        let key = key_id(host)?;
+        let pref = match pref {
+            RoutePref::Auto => hermitty_device_agent::RoutePref::Auto,
+            RoutePref::DirectOnly => hermitty_device_agent::RoutePref::DirectOnly,
+            RoutePref::HostedOnly => hermitty_device_agent::RoutePref::HostedOnly,
+        };
+        let c = ctx
+            .agent()?
+            .connect(&key, pref, prefer, deadline)
+            .map_err(|e| agent_error(host, e))?;
+        let kind = match c.route {
+            Route::Direct(_) => RouteKind::Direct,
+            Route::Broker { .. } => RouteKind::Hosted,
+        };
+        let exporter = c.exporter;
+        let weak = self.ctx.clone();
+        let notice: Arc<NoticeFn> = Arc::new(move |n| {
+            weak.upgrade()
+                .and_then(|ctx| ctx.agent().ok().map(|a| a.on_notice(&key, &exporter, n)))
+                .unwrap_or(NoticeAction::Forward)
+        });
+        Ok(Dialed {
+            transport: c.transport,
+            route: Some(c.route),
+            kind,
+            notice: Some(notice),
+        })
+    }
+
+    fn connected(&self, host: &str) {
+        if let Ok(ctx) = self.ctx() {
+            ctx.broadcast(&Signal::HostConnected {
+                host: host.to_owned(),
+            });
+        }
+    }
+
+    fn epoch(&self, host: &str, epoch: u32) {
+        if let Ok(ctx) = self.ctx() {
+            ctx.broadcast(&Signal::NotifyEpoch {
+                host: host.to_owned(),
+                epoch,
+            });
+        }
+    }
+}
+
+// ------------------------------------------------------------ dial state
+
+#[derive(Default)]
+struct DialInner {
+    /// No network (`NetworkKind::None`): reconnects wait (7.5).
+    paused: bool,
+    /// The attachment is going away: a waiting reconnect gives up.
+    cancelled: bool,
+    /// The current transport's shutdown.
+    shutdown: Option<ShutdownHandle>,
+    /// The route that worked last.
+    route: Option<Route>,
+    /// Its kind.
+    kind: Option<RouteKind>,
+    /// The current connection's notice handler.
+    notice: Option<Arc<NoticeFn>>,
+    /// Successful dials (tests).
+    dials: u32,
+    /// The last connect's error (the first attach reports it as is).
+    last_error: Option<CoreError>,
+}
+
+/// One attachment's dialling state, shared by its dialler, its notice sink
+/// and the lifecycle (7.5).
+#[derive(Default)]
+pub(crate) struct DialState {
+    inner: Mutex<DialInner>,
+    changed: Condvar,
+}
+
+impl DialState {
+    /// Pauses or resumes reconnects (a network change to or from `None`).
+    pub(crate) fn set_paused(&self, paused: bool) {
+        lock(&self.inner).paused = paused;
+        self.changed.notify_all();
+    }
+
+    /// Whether reconnects wait for a network.
+    pub(crate) fn paused(&self) -> bool {
+        lock(&self.inner).paused
+    }
+
+    /// A waiting reconnect gives up (detach, shutdown); `false` undoes it
+    /// before a re-attach.
+    pub(crate) fn set_cancelled(&self, c: bool) {
+        lock(&self.inner).cancelled = c;
+        self.changed.notify_all();
+    }
+
+    /// Drops the current transport, so the link reconnects at once (7.5:
+    /// the old socket is bound to the previous interface).
+    pub(crate) fn kick(&self) {
+        let h = lock(&self.inner).shutdown.clone();
+        if let Some(h) = h {
+            h.shutdown();
+        }
+    }
+
+    /// The kind of the route in use.
+    pub(crate) fn kind(&self) -> RouteKind {
+        lock(&self.inner).kind.unwrap_or(RouteKind::Direct)
+    }
+
+    /// Successful dials so far.
+    #[cfg(test)]
+    pub(crate) fn dials(&self) -> u32 {
+        lock(&self.inner).dials
+    }
+
+    /// The last connect error, taken.
+    pub(crate) fn take_error(&self) -> Option<CoreError> {
+        lock(&self.inner).last_error.take()
+    }
+
+    /// Sets the current connection's notice handler (tests).
+    #[cfg(test)]
+    pub(crate) fn set_notice_for_tests(&self, f: Arc<NoticeFn>) {
+        lock(&self.inner).notice = Some(f);
+    }
+
+    fn notice(&self) -> Option<Arc<NoticeFn>> {
+        lock(&self.inner).notice.clone()
+    }
+
+    /// Waits while paused (at most `max`); `Err` when cancelled or still
+    /// paused.
+    fn wait_network(&self, max: Duration) -> Result<(), &'static str> {
+        let deadline = Instant::now() + max;
+        let mut g = lock(&self.inner);
+        loop {
+            if g.cancelled {
+                return Err("the attachment was detached");
+            }
+            if !g.paused {
+                return Ok(());
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Err("no network");
+            }
+            g = self
+                .changed
+                .wait_timeout(g, deadline - now)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+/// `session_client::Dialer` over a [`Connector`] (7.5): every reconnect
+/// of the link goes through the device agent with the host's route
+/// preference, the route that worked last first.
+pub(crate) struct MobileDialer {
+    pub host: String,
+    pub pref: RoutePref,
+    pub connector: Arc<dyn Connector>,
+    pub state: Arc<DialState>,
+}
+
+fn io(m: impl Into<String>) -> TransportError {
+    TransportError::Io(std::io::Error::other(m.into()))
+}
+
+impl Dialer for MobileDialer {
+    fn dial(&self) -> Result<Box<dyn Transport>, TransportError> {
+        self.state.wait_network(PAUSE_WAIT).map_err(io)?;
+        let prefer = lock(&self.state.inner).route.clone();
+        match self.connector.connect(
+            &self.host,
+            self.pref,
+            prefer.as_ref(),
+            Instant::now() + CONNECT_BUDGET,
+        ) {
+            Ok(d) => {
+                let mut g = lock(&self.state.inner);
+                g.shutdown = Some(d.transport.shutdown_handle());
+                if d.route.is_some() {
+                    g.route = d.route;
+                }
+                g.kind = Some(d.kind);
+                g.notice = d.notice;
+                g.dials += 1;
+                g.last_error = None;
+                drop(g);
+                Ok(d.transport)
+            }
+            Err(e) => {
+                let text = e.to_string();
+                lock(&self.state.inner).last_error = Some(e);
+                Err(io(text))
+            }
+        }
+    }
+}
+
+/// The connection's notice sink (18.4, 7.3): a rotation or an epoch goes
+/// to `DeviceAgent::on_notice` with the current connection's exporter; an
+/// invalid one closes the link for good.
+pub(crate) struct Sink {
+    pub host: String,
+    pub state: Arc<DialState>,
+    pub connector: Arc<dyn Connector>,
+    /// Set when a notice closed the link (the reason shown, 6.5).
+    pub closed: Arc<Mutex<Option<String>>>,
+}
+
+impl NoticeSink for Sink {
+    fn notice(&self, n: DaemonNotice) -> NoticeReply {
+        let epoch = match n {
+            DaemonNotice::NotifyEpoch(e) => Some(e),
+            DaemonNotice::Rotation { .. } => None,
+        };
+        let action = self.state.notice().map_or(NoticeAction::Forward, |f| f(n));
+        match action {
+            NoticeAction::Forward => {
+                if let Some(e) = epoch {
+                    self.connector.epoch(&self.host, e);
+                }
+                NoticeReply::Continue
+            }
+            NoticeAction::Ack { next_key_id } => NoticeReply::Ack { next_key_id },
+            NoticeAction::Close { key_changed } => {
+                *lock(&self.closed) = Some(if key_changed {
+                    "the host's key changed: pair again".into()
+                } else {
+                    "the host sent an invalid notice".into()
+                });
+                NoticeReply::Close
+            }
+        }
+    }
+}
