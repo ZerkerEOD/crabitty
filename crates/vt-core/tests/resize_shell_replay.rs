@@ -369,3 +369,36 @@ fn saved_cursor_in_the_live_prompt_keeps_its_row() {
     t.advance(b"\x1b[H\x1b8");
     assert_eq!((t.cursor().row, t.cursor().col), (2, 2));
 }
+
+/// A fastfetch box as the owner's configuration prints it (no logo, no
+/// cursor addressing: plain lines; values coloured with 256-colour indices
+/// 16, 17 and 18). Two rows; user and host replaced.
+const FASTFETCH: &str = "\x1b[m\x1b[1m\x1b[37m\u{2502} \x1b[38;5;16m\u{f473}\x1b[37m  kernel\x1b[m\x1b[m  \x1b[m\x1b[38;5;16m      7.3.4-zen2-1-zen\x1b[37m \u{2502}\x1b[m\r\n\x1b[m\x1b[1m\x1b[37m\u{2502} \x1b[38;5;17m\u{efc5}\x1b[37m  mem   \x1b[m\x1b[m  \x1b[m\x1b[38;5;17m 32.10 GiB / 92.12 GiB\x1b[37m \u{2502}\x1b[m\r\n";
+
+#[test]
+fn fastfetch_box_survives_a_drag_and_its_values_are_cube_colours() {
+    use hermitty_vt_core::Color;
+    let mut t = term(100, 8, FASTFETCH);
+    let before = active(&t);
+    for cols in [60, 30, 20, 45, 100] {
+        t.resize(Size::new(cols, 8));
+    }
+    assert_eq!(active(&t), before, "reflow keeps the box");
+    // The kernel value is drawn in palette index 16 (black in the xterm
+    // cube), the mem value in 17 (#00005f): not reflow damage.
+    let g = t.grid();
+    let row = g.active_row(0).unwrap();
+    let v = row.cells().find(|c| c.text() == "7").unwrap();
+    assert_eq!(v.style().fg, Color::Palette(16));
+    let row = g.active_row(1).unwrap();
+    let v = row.cells().find(|c| c.text() == "3").unwrap();
+    assert_eq!(v.style().fg, Color::Palette(17));
+    assert_eq!(
+        t.palette_color(16),
+        hermitty_vt_core::grid::Rgb::new(0, 0, 0)
+    );
+    assert_eq!(
+        t.palette_color(17),
+        hermitty_vt_core::grid::Rgb::new(0, 0, 0x5f)
+    );
+}
