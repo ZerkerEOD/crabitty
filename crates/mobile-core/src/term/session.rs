@@ -793,17 +793,17 @@ impl Inner {
                 }
             }
             ConnectionState::Closed(why) => {
-                let mut st = lock(&self.status);
-                if st.user_detached || st.grace_detached {
-                    // Our own detach: already `Detached`.
-                    return;
-                }
                 // A reconnect refused `Forbidden`: the host no longer knows
                 // this device's key (revoked or expired; supporter-services
                 // 7.3). Final for the host, not only for this link.
                 let revoked = lock(&self.link)
                     .as_ref()
                     .is_some_and(|l| l.refused() == Some(RefuseReason::Forbidden));
+                let mut st = lock(&self.status);
+                if st.user_detached || st.grace_detached {
+                    // Our own detach: already `Detached`.
+                    return;
+                }
                 let reason = if revoked {
                     super::dial::REVOKED.to_owned()
                 } else {

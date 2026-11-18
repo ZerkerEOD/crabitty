@@ -117,21 +117,21 @@ fn exchange<T: Read + Write>(
         Ok(Some(Message::Control(m))) => m,
         _ => return Err(Outcome::Closed("a malformed hello")),
     };
-    // A client resumes only a connection it had as a paired device (our
-    // pairing clients never set `resume`): refused before anything else.
-    if let ControlMsg::ClientHello { resume: true, .. } = msg {
-        let _ = send(
-            t,
-            ControlMsg::Refused {
-                reason: RefuseReason::Forbidden,
-                daemon_versions: [hermitty_session_proto::PROTO_VERSION.0; 2],
-                message: NOT_PAIRED.to_owned(),
-            },
-            hermitty_session_proto::MIN_MAX_FRAME,
-        );
-        return Err(Outcome::Closed("a resume from a key that is not paired"));
-    }
     let info = match negotiate(&msg, server, peer) {
+        // A client resumes only a connection it had as a paired device
+        // (our pairing clients never set `resume`): refused at the hello.
+        HelloOutcome::Accept(info, _) if info.resume => {
+            let _ = send(
+                t,
+                ControlMsg::Refused {
+                    reason: RefuseReason::Forbidden,
+                    daemon_versions: [hermitty_session_proto::PROTO_VERSION.0; 2],
+                    message: NOT_PAIRED.to_owned(),
+                },
+                hermitty_session_proto::MIN_MAX_FRAME,
+            );
+            return Err(Outcome::Closed("a resume from a key that is not paired"));
+        }
         HelloOutcome::Accept(info, reply) => {
             send(t, reply, info.max_frame)?;
             info
