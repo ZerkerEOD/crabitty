@@ -1995,6 +1995,7 @@ version = "0.0.0"
 dependencies = [
  "hermitty-brand",
  "hermitty-broker-client",
+ "hermitty-config",
  "hermitty-core",
  "hermitty-crypto",
  "hermitty-device-agent",
@@ -2008,6 +2009,8 @@ dependencies = [
  "hermitty-render",
  "hermitty-session-client",
  "hermitty-session-proto",
+ "hermitty-session-transport",
+ "hermitty-sessiond",
  "hermitty-sync",
  "hermitty-text",
  "hermitty-theme",
