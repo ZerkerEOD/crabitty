@@ -26,9 +26,8 @@ use hermitty_relay_client::{
 use serde::{Deserialize, Serialize};
 
 use super::Registration;
-use crate::api::ctx::Ctx;
 use crate::api::PushProvider;
-
+use crate::api::ctx::Ctx;
 
 fn check(r: &HttpResponse, want: u16) -> Result<(), RelayError> {
     match r.status {

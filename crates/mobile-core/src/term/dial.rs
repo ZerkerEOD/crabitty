@@ -256,13 +256,10 @@ impl Connector for AgentConnector {
         let Ok(key) = key_id(&ctx.term.current_id(host)) else {
             return;
         };
-        let renewed = ctx
-            .agent()
-            .map_err(|e| e.to_string())
-            .and_then(|a| {
-                a.renew_ticket_if_due(&key, conn, ctx.clock.now_ms())
-                    .map_err(|e| e.to_string())
-            });
+        let renewed = ctx.agent().map_err(|e| e.to_string()).and_then(|a| {
+            a.renew_ticket_if_due(&key, conn, ctx.clock.now_ms())
+                .map_err(|e| e.to_string())
+        });
         if renewed.is_err() {
             ctx.events.on_log(
                 crate::api::LogLevel::Info,

@@ -162,9 +162,10 @@ fn record_inner(
     };
     let cutoff = now_ms.saturating_sub(KEEP_MS);
     f.seen.retain(|e| e.at >= cutoff);
-    let dup = f.seen.iter().any(|e| {
-        e.id == id && repeat_ms.is_none_or(|w| e.at.abs_diff(at_ms) < w)
-    });
+    let dup = f
+        .seen
+        .iter()
+        .any(|e| e.id == id && repeat_ms.is_none_or(|w| e.at.abs_diff(at_ms) < w));
     if dup {
         return Seen::Duplicate;
     }

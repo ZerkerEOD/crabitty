@@ -211,23 +211,44 @@ mod tests {
             RENEW_BELOW_MS
         ));
         let twelve = 12 * 60 * 60 * 1000;
-        assert!(renewal_due_within(Some(&t(0, now + twelve - 1)), now, twelve));
-        assert!(!renewal_due_within(Some(&t(0, u64::MAX)), u64::MAX - 1, twelve));
+        assert!(renewal_due_within(
+            Some(&t(0, now + twelve - 1)),
+            now,
+            twelve
+        ));
+        assert!(!renewal_due_within(
+            Some(&t(0, u64::MAX)),
+            u64::MAX - 1,
+            twelve
+        ));
         let k = id.public();
         let other = Identity::generate().unwrap().public();
         let good = t(0, now + 24 * 60 * 60 * 1000);
         assert!(renewed_ticket_ok(&good, &[&k], now, None));
         assert!(renewed_ticket_ok(&good, &[&other, &k], now, Some(now + 1)));
         assert!(!renewed_ticket_ok(&good, &[&other], now, None), "unsigned");
-        assert!(!renewed_ticket_ok(&t(FLAG_SINGLE_USE, now + 1000), &[&k], now, None));
-        assert!(!renewed_ticket_ok(&t(0, now), &[&k], now, None), "not ahead");
+        assert!(!renewed_ticket_ok(
+            &t(FLAG_SINGLE_USE, now + 1000),
+            &[&k],
+            now,
+            None
+        ));
+        assert!(
+            !renewed_ticket_ok(&t(0, now), &[&k], now, None),
+            "not ahead"
+        );
         assert!(!renewed_ticket_ok(
             &t(0, now + TICKET_MAX_AHEAD_MS + 1),
             &[&k],
             now,
             None
         ));
-        assert!(renewed_ticket_ok(&t(0, now + TICKET_MAX_AHEAD_MS), &[&k], now, None));
+        assert!(renewed_ticket_ok(
+            &t(0, now + TICKET_MAX_AHEAD_MS),
+            &[&k],
+            now,
+            None
+        ));
         assert!(
             !renewed_ticket_ok(&good, &[&k], now, Some(good.exp_ms)),
             "not later than the stored one"

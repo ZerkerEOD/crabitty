@@ -129,10 +129,10 @@ pub(crate) fn connect(
     if matches!(connected.route, hermitty_device_agent::Route::Broker { .. }) {
         hello.max_frame = MAX_FRAME_HOSTED;
     }
-    let mut conn = Connection::open(connected.transport, hello)
-    .map_err(|e| CoreError::Unreachable {
-        detail: e.to_string(),
-    })?;
+    let mut conn =
+        Connection::open(connected.transport, hello).map_err(|e| CoreError::Unreachable {
+            detail: e.to_string(),
+        })?;
     let chan = conn
         .open_channel(AGENTS_PLUGIN, AGENTS_CHANNEL)
         .map_err(|e| CoreError::Refused {

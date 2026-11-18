@@ -53,8 +53,8 @@ use crate::api::{
 };
 
 use agent::{AgentOps, RealAgent, host_error, pairing_error, route_pref};
-pub(crate) use grants::device_grant as service_grant;
 use files::{FILE_CAP, Owner};
+pub(crate) use grants::device_grant as service_grant;
 use model::{HostsFile, LastViewFile, SettingsFile};
 
 /// The pairing budget (dial, TLS, proof, `JoinFetch`).
@@ -711,7 +711,10 @@ pub fn forget_everything(ctx: &Arc<Ctx>) -> Completion<()> {
         for (id, _, _) in &hosts {
             // Under its current id when the leave found a promoted rotation.
             let current = ctx.take_rekey(id).unwrap_or(*id);
-            keep(a.forget(ctx, &current).map_err(|e| host_error(e, &id.hex())));
+            keep(
+                a.forget(ctx, &current)
+                    .map_err(|e| host_error(e, &id.hex())),
+            );
         }
         ctx.discard_rekeys();
         // The modules act while the device key still exists (the push
@@ -776,7 +779,8 @@ pub fn forget_host(ctx: &Arc<Ctx>, id: String, tell_host: bool) -> Completion<()
         let forgot = a.forget(ctx, &current).map_err(|e| host_error(e, &id));
         {
             let mut i = inner(ctx);
-            i.known.retain(|d| d.key.key_id() != key && d.key.key_id() != current);
+            i.known
+                .retain(|d| d.key.key_id() != key && d.key.key_id() != current);
             i.tickets.remove(&key.0);
             i.tickets.remove(&current.0);
         }
@@ -1175,10 +1179,7 @@ pub fn set_sync_url(ctx: &Arc<Ctx>, url: Option<String>) -> Completion<()> {
     ctx.pool.run(move || {
         set_service_url(&c, Service::Sync, url.as_deref().map(String::as_str))?;
         // Theme sync rounds use the URL without its credential (10).
-        let base = inner(&c)
-            .settings
-            .ok()
-            .and_then(|s| s.sync_url.clone());
+        let base = inner(&c).settings.ok().and_then(|s| s.sync_url.clone());
         crate::sync::set_service_url(&c, base)?;
         c.broadcast(&Signal::SettingsChanged);
         Ok(())

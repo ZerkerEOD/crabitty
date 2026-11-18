@@ -856,5 +856,8 @@ fn failure_texts_are_fixed_and_distinct() {
     texts.sort_unstable();
     texts.dedup();
     assert_eq!(texts.len(), codes.len());
-    assert_eq!(failure_text("anything else"), failure_text(FAIL_RELAY_REFUSED));
+    assert_eq!(
+        failure_text("anything else"),
+        failure_text(FAIL_RELAY_REFUSED)
+    );
 }

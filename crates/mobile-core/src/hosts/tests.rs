@@ -1172,7 +1172,11 @@ fn foreground_reloads_and_renews_due_tickets_at_most_every_10_minutes() {
     // The agent's own 6-hour rule.
     assert_eq!(
         e.fake.calls(),
-        vec![format!("renew {} Auto {T0} {}", a.key.key_id().hex(), 6 * H)]
+        vec![format!(
+            "renew {} Auto {T0} {}",
+            a.key.key_id().hex(),
+            6 * H
+        )]
     );
     ticket(&e, &a, T0 + 2 * H);
     e.core.on_foreground();

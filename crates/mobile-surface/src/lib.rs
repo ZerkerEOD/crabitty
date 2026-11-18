@@ -167,7 +167,9 @@ impl HeldTarget {
     fn native(&self) -> NativeTarget {
         match &self.held {
             #[cfg(target_os = "android")]
-            Held::Android(w) => NativeTarget::Android { window: w.ptr().cast() },
+            Held::Android(w) => NativeTarget::Android {
+                window: w.ptr().cast(),
+            },
             #[cfg(not(target_os = "android"))]
             Held::Android(p) => NativeTarget::Android { window: *p },
             Held::Ios(p) => NativeTarget::Ios { layer: *p },
