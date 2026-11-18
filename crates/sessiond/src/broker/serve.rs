@@ -214,9 +214,19 @@ impl DataSink {
             return;
         };
         let deadline = Instant::now() + self.gates.limits.handshake_timeout;
-        let accepted = duplex(ws)
-            .map_err(TlsError::Io)
-            .and_then(|io| (self.accept)(io, deadline));
+        let Ok(io) = duplex(ws) else {
+            drop(place);
+            self.gates
+                .counters
+                .auth_failures
+                .fetch_add(1, Ordering::Relaxed);
+            return;
+        };
+        // One of the generation listener's live connections from the
+        // handshake on: its stop (the link's end, the daemon's stop) ends
+        // the handshake and waits for it.
+        let _live = self.listen.track(io.shutdown.clone());
+        let accepted = (self.accept)(io, deadline);
         drop(place);
         match accepted {
             Ok(a) => {

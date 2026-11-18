@@ -382,6 +382,34 @@ fn the_handshake_pool_is_bounded_and_stalled_handshakes_time_out() {
     rig.serve();
 }
 
+/// The stop ends a handshake and an unpaired connection in progress at
+/// once (neither runs to its deadline) and returns after their threads
+/// let go of them: the listener holds no socket afterwards.
+#[test]
+fn the_stop_ends_handshakes_and_unpaired_connections_in_progress() {
+    let rig = Rig::new(NetLimits {
+        handshake_timeout: Duration::from_secs(30),
+        unpaired_lifetime: Duration::from_secs(30),
+        ..NetLimits::default()
+    });
+    // A connection that never says anything: its handshake waits.
+    let stalled = TcpStream::connect(rig.addr).unwrap();
+    assert!(wait_until(T, || rig.listen.handshakes_running() == 1));
+    // An unknown key: the unpaired path waits for its hello.
+    let unpaired = rig.client(&identity()).unwrap();
+    // The stalled handshake, and the unpaired connection's handshake
+    // entry and its own.
+    assert!(wait_until(T, || rig.listen.live_connections() == 3));
+    let at = Instant::now();
+    rig.listen.stop();
+    assert!(at.elapsed() < Duration::from_secs(5), "{:?}", at.elapsed());
+    assert_eq!(rig.listen.handshakes_running(), 0);
+    assert_eq!(rig.listen.live_connections(), 0);
+    stalled.set_read_timeout(Some(T)).unwrap();
+    assert!(closed_within(stalled, T));
+    assert!(closed_within(unpaired, T));
+}
+
 #[test]
 fn a_client_hello_over_8_kib_is_closed() {
     let rig = Rig::new(NetLimits::default());
