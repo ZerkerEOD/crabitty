@@ -24,6 +24,14 @@ fn main() -> ExitCode {
     #[cfg(windows)]
     let start = Instant::now();
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // `<command> --help`: that command's usage (the Phase 6 commands'
+    // detailed usage is the session executable's, below).
+    if let Some(u) = launch::session_command_help(&args) {
+        #[cfg(windows)]
+        attach_console();
+        print!("{u}");
+        return ExitCode::SUCCESS;
+    }
     // Phase 6 commands (supporter-services spec 16): handed to the session
     // executable's `ctl` with their words unparsed.
     if let Some(argv) = hermitty_launch::phase6_ctl_argv(&args) {

@@ -48,14 +48,23 @@ fn main() -> ExitCode {
             );
             ExitCode::SUCCESS
         }
+        Some("--help" | "-h") => {
+            println!("{}", usage());
+            ExitCode::SUCCESS
+        }
         _ => {
-            eprintln!(
-                "usage: {} daemon|stdio|client|ctl …\n(normally run by {}; see `{} --help`)",
-                hermitty_brand::SESSION_BINARY_NAME,
-                hermitty_brand::BINARY_NAME,
-                hermitty_brand::BINARY_NAME
-            );
+            eprintln!("{}", usage());
             ExitCode::from(EXIT_USAGE)
         }
     }
+}
+
+/// This executable's own usage (its commands are run by the launcher).
+fn usage() -> String {
+    format!(
+        "usage: {} daemon|stdio|client|ctl …\n(normally run by {}; see `{} --help`)",
+        hermitty_brand::SESSION_BINARY_NAME,
+        hermitty_brand::BINARY_NAME,
+        hermitty_brand::BINARY_NAME
+    )
 }

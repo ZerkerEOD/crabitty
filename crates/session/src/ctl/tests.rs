@@ -924,3 +924,50 @@ fn the_nesting_check_before_an_attach() {
     let (r, _) = check(&["attach", "-t", "nope"], None);
     assert_eq!(r, Err(exit_code::NO_SESSION));
 }
+
+/// `<command> --help` or `-h`: the Phase 6 commands' own usage, the
+/// session commands' lines of the launcher's usage; not a help request
+/// without the option, after `--`, or among a hook's words.
+#[test]
+fn every_command_answers_help() {
+    let w = |a: &[&str]| -> Vec<OsString> { a.iter().map(OsString::from).collect() };
+    let b = hermitty_brand::BINARY_NAME;
+    for (args, want) in [
+        (
+            &["devices", "--help"][..],
+            format!("{b} devices role DEVICE"),
+        ),
+        (
+            &["devices", "role", "phone", "-h"],
+            format!("{b} devices role DEVICE"),
+        ),
+        (&["pair", "-h"], format!("{b} pair accept")),
+        (
+            &["remote", "add", "--help"],
+            format!("{b} remote add ALIAS"),
+        ),
+        (&["service", "--help"], format!("{b} service set")),
+        (&["sync", "join", "-h"], format!("{b} sync status")),
+        (
+            &["notify", "push", "--help"],
+            format!("{b} notify push -H HOST"),
+        ),
+        (&["relay", "--help"], format!("{b} relay enroll URL")),
+        (&["ls", "--help"], format!("usage: {b} ls")),
+        (&["sessiond", "-h"], format!("usage: {b} sessiond")),
+    ] {
+        let u = super::help(&w(args)).unwrap_or_else(|| panic!("{args:?}: no usage"));
+        assert!(u.contains(&want), "{args:?}: {u}");
+        assert!(u.ends_with('\n'));
+    }
+    for args in [
+        &["devices"][..],
+        &["devices", "ls"],
+        &["pair", "--role", "ro"],
+        &["new", "-d", "--", "prog", "--help"],
+        &["hook", "agents", "-h"],
+        &["notify", "test", "x"],
+    ] {
+        assert_eq!(super::help(&w(args)), None, "{args:?}");
+    }
+}

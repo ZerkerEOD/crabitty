@@ -32,7 +32,33 @@ mod sync;
 #[cfg(test)]
 mod tests;
 
+/// The usage of the command `args` names when its words ask for it with
+/// `--help` or `-h` (`launch::asks_for_help`): the Phase 6 commands' own
+/// usage, else the session command's lines of the launcher's usage.
+pub(crate) fn help(args: &[OsString]) -> Option<String> {
+    let rest = args.get(1..).unwrap_or_default();
+    let (usage, words): (fn() -> String, &[OsString]) = match args.first()?.to_str()? {
+        "pair" => (pair::usage, rest),
+        "remote" => (pair::remote_usage, rest),
+        "devices" => (devices::usage, rest),
+        "service" => (service::usage, rest),
+        "sync" => (sync::usage, rest),
+        "notify" if args.get(1).and_then(|a| a.to_str()) == Some("push") => {
+            (notify_push::usage, args.get(2..).unwrap_or_default())
+        }
+        "relay" => (relay::usage, rest),
+        _ => return hermitty_core::launch::session_command_help(args),
+    };
+    hermitty_core::launch::asks_for_help(words).then(|| format!("{}\n", usage()))
+}
+
 pub(crate) fn main(args: &[OsString]) -> ExitCode {
+    // `<command> --help`: its usage on standard output, before anything
+    // reads standard input or connects.
+    if let Some(u) = help(args) {
+        print!("{u}");
+        return ExitCode::SUCCESS;
+    }
     match args.first().and_then(|a| a.to_str()) {
         // Before any parsing: a hook fails open on anything (spec 16.3).
         Some("hook") => return hook::main(&args[1..]),

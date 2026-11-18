@@ -24,7 +24,7 @@ use hermitty_session_proto::text::sanitize;
 use super::pair::common::{self, Args, Connect, fail, req_fail};
 use super::run::Console;
 
-fn usage() -> String {
+pub(super) fn usage() -> String {
     format!(
         "usage: {} notify push -H HOST [--remove]",
         hermitty_brand::BINARY_NAME

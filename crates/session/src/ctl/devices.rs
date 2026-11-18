@@ -36,7 +36,7 @@ use super::pair::common::{
 };
 use super::run::Console;
 
-fn usage() -> String {
+pub(super) fn usage() -> String {
     format!(
         "usage: {0} devices [ls] [-H HOST]\n       \
          {0} devices rename DEVICE NAME [-H HOST]\n       \

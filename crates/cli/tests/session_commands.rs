@@ -243,6 +243,49 @@ fn usage_errors_exit_2_without_running_anything() {
     }
 }
 
+/// `<command> --help` (or `-h`): the command's usage on standard output,
+/// exit 0, nothing run; the Phase 6 commands' usage is the session
+/// executable's (`ctl <command> --help`).
+#[test]
+fn a_command_with_help_prints_its_usage() {
+    let sb = Sandbox::new("help");
+    let b = hermitty_brand::BINARY_NAME;
+    for (args, want) in [
+        (&["ls", "--help"][..], format!("usage: {b} ls")),
+        (&["kill", "-h"], format!("usage: {b} kill -t NAME")),
+        (
+            &["attach-session", "-t", "w", "--help"],
+            format!("usage: {b} attach"),
+        ),
+        (&["hook-env", "-h"], "hook-env".to_owned()),
+        (&["+terminfo", "--help"], format!("{b} +terminfo")),
+        (&["+import-theme", "-h"], format!("{b} +import-theme")),
+    ] {
+        sb.fake(session(), 0);
+        let out = sb.run(args);
+        assert!(out.status.success(), "{args:?}: {}", text(&out.stderr));
+        assert!(
+            text(&out.stdout).contains(&want),
+            "{args:?}: {}",
+            text(&out.stdout)
+        );
+        assert!(!text(&out.stdout).contains("unknown"), "{args:?}");
+        assert_eq!(
+            sb.args_of(session()),
+            None,
+            "{args:?} ran the session executable"
+        );
+    }
+    sb.fake(session(), 0);
+    let out = sb.run(&["devices", "--help"]);
+    assert!(out.status.success());
+    assert_eq!(
+        sb.args_of(session()).unwrap(),
+        ["ctl", "devices", "--help"],
+        "the session executable answers it"
+    );
+}
+
 #[test]
 fn the_in_terminal_client_needs_a_terminal() {
     let sb = Sandbox::new("tty");

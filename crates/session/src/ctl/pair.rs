@@ -45,7 +45,7 @@ use self::common::{Args, Connect, Wiped, fail, req_fail, role_name};
 use super::run::Console;
 
 /// `pair`'s usage.
-fn usage() -> String {
+pub(super) fn usage() -> String {
     format!(
         "usage: {0} pair [-H HOST] [--join] [--role ro|rw|admin] [--broker] [--ttl SECONDS] [--no-wait]\n       \
          {0} pair accept [--address ADDR] [--fingerprint SHA256:…] [--name NAME] [--file FILE]\n       \
@@ -54,7 +54,7 @@ fn usage() -> String {
     )
 }
 
-fn remote_usage() -> String {
+pub(super) fn remote_usage() -> String {
     format!(
         "usage: {} remote add ALIAS [--name NAME]",
         hermitty_brand::BINARY_NAME
