@@ -9,13 +9,23 @@
 //! broker tickets with their automatic renewal (7.4).
 //!
 //! The public signatures here are fixed by W0 (integration-owned, spec
-//! 23.1); DEVAGENT fills the bodies and adds private modules. Until then
-//! every fallible operation answers `AgentError::Platform` with
-//! [`NOT_IMPLEMENTED`] and nothing panics.
+//! 23.1); DEVAGENT filled the bodies in private modules: `connect` (routes,
+//! preference, pins), `dial` (one TCP or broker connection and the TLS
+//! handshake), `endpoint` (host names, 7.2), `known` (`daemons.json`),
+//! `pair` (both forms and `JoinFetch`), `notice` (rotation, epochs),
+//! `ticket` (renewal) and `store` (key-store names). They port the desktop
+//! dialler's logic (`sessiond::dial`) and link no sessiond.
+//!
+//! # Secrets
+//! The device key stays behind the signer; pairing secrets, proofs,
+//! tickets and `K_notify` live in the key store and never reach an error
+//! text, a log or a `Debug` output. Error texts are this crate's own.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use hermitty_broker_client::{AddressPolicy, BrokerUrl};
@@ -25,7 +35,20 @@ use hermitty_pairing::{KnownDaemon, KnownDaemons, Platform, Role, Secret};
 use hermitty_session_client::{Connection, DaemonNotice, SecretBytes};
 use hermitty_session_tls::ExporterHandle;
 
-/// The text of every stub error until DEVAGENT lands.
+mod connect;
+mod dial;
+mod endpoint;
+mod known;
+mod notice;
+mod pair;
+mod store;
+mod ticket;
+
+#[cfg(test)]
+mod testutil;
+
+/// The text of the W0 stubs' errors (kept for interface stability; no
+/// operation answers it any more).
 pub const NOT_IMPLEMENTED: &str = "not implemented";
 
 /// The device agent's configuration (11.6).
@@ -175,15 +198,53 @@ impl std::fmt::Display for AgentError {
 
 impl std::error::Error for AgentError {}
 
-fn not_implemented() -> AgentError {
-    AgentError::Platform(NOT_IMPLEMENTED.to_owned())
-}
-
-/// The device agent (11.6). One per app process.
+/// The device agent (11.6). One per app process; `Send + Sync`, its
+/// methods may run on several threads at once (one pairing at a time).
 pub struct DeviceAgent {
     config: AgentConfig,
     signer: Arc<dyn KeySigner>,
     keys: Arc<dyn KeyStore>,
+    /// `<state>/device/daemons.json`.
+    known: known::KnownStore,
+    /// A pairing runs.
+    pairing: AtomicBool,
+    /// The route that worked last per daemon in this process (7.3).
+    last: Mutex<HashMap<KeyId, Route>>,
+    /// The wall clock (Unix ms; invitation and ticket expiry).
+    clock: fn() -> u64,
+}
+
+fn system_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl DeviceAgent {
+    fn now_ms(&self) -> u64 {
+        (self.clock)()
+    }
+
+    /// `<state>/device`.
+    fn device_dir(&self) -> PathBuf {
+        self.config.state_dir.join("device")
+    }
+
+    fn last_route(&self, daemon: &KeyId) -> Option<Route> {
+        lock(&self.last).get(daemon).cloned()
+    }
+
+    fn remember_route(&self, daemon: KeyId, r: Route) {
+        lock(&self.last).insert(daemon, r);
+    }
+
+    fn forget_route(&self, daemon: &KeyId) {
+        lock(&self.last).remove(daemon);
+    }
 }
 
 impl std::fmt::Debug for DeviceAgent {
@@ -202,17 +263,23 @@ impl DeviceAgent {
         signer: Arc<dyn KeySigner>,
         keys: Arc<dyn KeyStore>,
     ) -> Result<Self, AgentError> {
+        let known = known::KnownStore::new(&c.state_dir.join("device"));
         Ok(Self {
             config: c,
             signer,
             keys,
+            known,
+            pairing: AtomicBool::new(false),
+            last: Mutex::new(HashMap::new()),
+            clock: system_ms,
         })
     }
 
     /// The known daemons (`<state>/device/daemons.json`).
     pub fn known(&self) -> Result<KnownDaemons, AgentError> {
-        let _ = (&self.signer, &self.keys);
-        Err(not_implemented())
+        self.known
+            .load()
+            .map_err(|e| AgentError::Storage(e.to_string()))
     }
 
     /// Pairs from a pairing URI (5.3 items 1, 2); with `join`, also fetches
@@ -223,8 +290,7 @@ impl DeviceAgent {
         join: bool,
         deadline: Instant,
     ) -> Result<PairOutcome, AgentError> {
-        let _ = (uri, join, deadline);
-        Err(not_implemented())
+        pair::by_uri(self, uri, join, deadline)
     }
 
     /// Short-code step 1 (5.3 item 3): dials `endpoint` unpinned, sends
@@ -235,8 +301,7 @@ impl DeviceAgent {
         short_code: &str,
         deadline: Instant,
     ) -> Result<[u8; 16], AgentError> {
-        let _ = (endpoint, short_code, deadline);
-        Err(not_implemented())
+        pair::check(self, endpoint, short_code, deadline)
     }
 
     /// Short-code step 2: dials again pinned to `expect` and sends the
@@ -248,8 +313,7 @@ impl DeviceAgent {
         expect: [u8; 16],
         deadline: Instant,
     ) -> Result<PairOutcome, AgentError> {
-        let _ = (endpoint, short_code, expect, deadline);
-        Err(not_implemented())
+        pair::by_short(self, endpoint, short_code, expect, deadline)
     }
 
     /// Dials a paired daemon (7.1, 7.3) under `pref`, trying `prefer`
@@ -261,8 +325,7 @@ impl DeviceAgent {
         prefer: Option<&Route>,
         deadline: Instant,
     ) -> Result<Connected, AgentError> {
-        let _ = (daemon, pref, prefer, deadline);
-        Err(not_implemented())
+        connect::connect(self, daemon, pref, prefer, deadline)
     }
 
     /// Handles a `DaemonRotation` or `NotifyEpoch` notice from a connection
@@ -273,14 +336,16 @@ impl DeviceAgent {
         exporter: &ExporterHandle,
         n: DaemonNotice,
     ) -> NoticeAction {
-        let _ = (daemon, exporter, n);
-        NoticeAction::Forward
+        notice::on_notice(self, daemon, exporter, n)
     }
 
     /// The stored ticket's expiry (ms), if any.
     pub fn ticket_expiry(&self, daemon: &KeyId) -> Option<u64> {
-        let _ = daemon;
-        None
+        let current = match self.known.lookup(daemon) {
+            Ok(Some(d)) => d.key.key_id(),
+            _ => *daemon,
+        };
+        store::ticket(&*self.keys, &current).map(|t| t.exp_ms)
     }
 
     /// Renews the stored ticket over `conn` when less than 6 h remain
@@ -291,45 +356,35 @@ impl DeviceAgent {
         conn: &mut Connection,
         now_ms: u64,
     ) -> Result<bool, AgentError> {
-        let _ = (daemon, conn, now_ms);
-        Err(not_implemented())
+        ticket::renew_if_due(self, daemon, conn, now_ms)
     }
 
     /// `K_notify` of `daemon` at `epoch`, from the key store.
     pub fn k_notify(&self, daemon: &KeyId, epoch: u32) -> Option<Zeroizing<[u8; 32]>> {
-        let _ = (daemon, epoch);
-        None
+        store::k_notify(&*self.keys, daemon, epoch)
     }
 
     /// Forgets `daemon`: its known-daemon entry, `K_notify` entries and
     /// ticket (6.4).
     pub fn forget(&self, daemon: &KeyId) -> Result<(), AgentError> {
-        let _ = daemon;
-        Err(not_implemented())
+        let removed = self
+            .known
+            .remove(daemon)
+            .map_err(|e| AgentError::Storage(e.to_string()))?;
+        match removed {
+            Some(d) => {
+                store::forget(&*self.keys, &d.key.key_id(), d.notify_epoch);
+                if let Some(n) = &d.next_key {
+                    store::forget(&*self.keys, &n.key_id(), d.notify_epoch);
+                }
+                self.forget_route(&d.key.key_id());
+            }
+            None => store::forget(&*self.keys, daemon, 0),
+        }
+        self.forget_route(daemon);
+        Ok(())
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stubs_answer_errors_not_panics() {
-        let id = hermitty_crypto::Identity::generate().unwrap();
-        let agent = DeviceAgent::new(
-            AgentConfig {
-                state_dir: PathBuf::from("/nonexistent"),
-                platform: Platform::Linux,
-                device_name: "t".into(),
-                broker_policy: AddressPolicy::default(),
-                connect_step: Duration::from_secs(4),
-            },
-            Arc::new(id),
-            Arc::new(hermitty_crypto::MemoryKeyStore::default()),
-        )
-        .unwrap();
-        assert!(agent.known().is_err());
-        assert_eq!(agent.ticket_expiry(&KeyId([0; 16])), None);
-        assert!(agent.k_notify(&KeyId([0; 16]), 1).is_none());
-    }
-}
+mod tests;
