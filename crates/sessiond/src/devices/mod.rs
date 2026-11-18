@@ -353,6 +353,14 @@ pub(crate) fn err(code: ErrorCode, message: &str) -> ControlMsg {
 /// A refusal inside a registry change (boxed: a `ControlMsg` is large).
 pub(crate) type Fail = Box<ControlMsg>;
 
+/// The message of a refusal (for the inherent methods that return text).
+fn refusal_text(e: &ControlMsg) -> String {
+    match e {
+        ControlMsg::Error { message, .. } => message.clone(),
+        _ => String::new(),
+    }
+}
+
 /// A boxed error answer.
 pub(crate) fn fail(code: ErrorCode, message: &str) -> Fail {
     Box::new(err(code, message))
@@ -558,6 +566,59 @@ impl DeviceService {
             .registry
             .lookup(id)
             .is_some_and(|e| e.expires_ms.is_none_or(|x| x > now))
+    }
+
+    /// Records a device's push target (10.3; `PushTarget`, answered by the
+    /// service agent, which cannot write `devices.json` itself). `None`
+    /// removes it.
+    ///
+    /// # Errors
+    /// No such device, a relay URL the file refuses (with a credential, or
+    /// not a service URL), or the file could not be written.
+    pub fn set_push(
+        &self,
+        id: &KeyId,
+        push: Option<hermitty_pairing::PushEntry>,
+    ) -> Result<(), String> {
+        let mut st = self.state();
+        self.mutate(&mut st, |r| {
+            let d = r
+                .devices
+                .iter_mut()
+                .find(|d| d.key_id() == *id)
+                .ok_or_else(|| fail(ErrorCode::NotFound, "no such device"))?;
+            d.push = push;
+            Ok(())
+        })
+        .map_err(|e| refusal_text(&e))?;
+        // `mutate` saved what `Registry::save` accepts; a refused URL
+        // fails there and nothing changed.
+        Ok(())
+    }
+
+    /// Records a device's new `K_notify` epoch and when it began (10.2: the
+    /// service agent derives the key on the first attach after 30 days and
+    /// announces `NotifyEpoch`). Epochs only move forward.
+    ///
+    /// # Errors
+    /// No such device, an epoch not above the current one, or the file.
+    pub fn set_notify_epoch(&self, id: &KeyId, epoch: u32) -> Result<(), String> {
+        let now = self.now();
+        let mut st = self.state();
+        self.mutate(&mut st, |r| {
+            let d = r
+                .devices
+                .iter_mut()
+                .find(|d| d.key_id() == *id)
+                .ok_or_else(|| fail(ErrorCode::NotFound, "no such device"))?;
+            if epoch <= d.notify_epoch {
+                return Err(fail(ErrorCode::Invalid, "epochs only move forward"));
+            }
+            d.notify_epoch = epoch;
+            d.epoch_started_ms = now;
+            Ok(())
+        })
+        .map_err(|e| refusal_text(&e))
     }
 
     fn state(&self) -> MutexGuard<'_, State> {

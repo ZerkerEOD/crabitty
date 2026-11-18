@@ -1523,6 +1523,52 @@ fn records_and_debug_carry_no_secret() {
     }
 }
 
+// ------------------------------------- writers for the service agent
+
+#[test]
+fn the_service_agent_records_push_targets_and_epochs_through_the_registry() {
+    let f = Fixture::new();
+    let k = Identity::generate().unwrap();
+    add(&f, &k, DeviceRole::ReadOnly);
+    let id = k.key_id();
+    let push = hermitty_pairing::PushEntry {
+        push_id: [4; 16],
+        relay_url: "https://relay.example".into(),
+        enabled: true,
+    };
+    f.svc.set_push(&id, Some(push.clone())).unwrap();
+    assert_eq!(f.svc.registry().lookup(&id).unwrap().push, Some(push));
+    // A credential in the URL is refused and nothing changes.
+    let bad = hermitty_pairing::PushEntry {
+        push_id: [5; 16],
+        relay_url: "https://key@relay.example".into(),
+        enabled: true,
+    };
+    assert!(f.svc.set_push(&id, Some(bad)).is_err());
+    assert_eq!(
+        f.svc
+            .registry()
+            .lookup(&id)
+            .unwrap()
+            .push
+            .clone()
+            .unwrap()
+            .push_id,
+        [4; 16]
+    );
+    f.svc.set_push(&id, None).unwrap();
+    assert!(f.svc.registry().lookup(&id).unwrap().push.is_none());
+    assert!(f.svc.set_push(&KeyId([0; 16]), None).is_err());
+    // Epochs only move forward, with their start time.
+    f.advance(5);
+    f.svc.set_notify_epoch(&id, 1).unwrap();
+    let e = f.svc.registry().lookup(&id).unwrap().clone();
+    assert_eq!((e.notify_epoch, e.epoch_started_ms), (1, T0 + 5));
+    assert!(f.svc.set_notify_epoch(&id, 1).is_err());
+    let on_disk = Registry::load(&f.dir.join(DEVICES_FILE)).unwrap();
+    assert_eq!(on_disk.lookup(&id).unwrap().notify_epoch, 1);
+}
+
 // ------------------------------------------------- over a real handshake
 
 /// The unpaired path and both proof forms over the 5.1 handshake
