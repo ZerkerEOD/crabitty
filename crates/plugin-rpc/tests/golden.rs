@@ -16,9 +16,10 @@ use hermitty_plugin_rpc::api::{
 };
 use hermitty_plugin_rpc::call::{Response, request_payload};
 use hermitty_plugin_rpc::remote::{
-    BusEvent, CapabilityUse, ChannelEvent, ChannelOpened, ClientRole, CloseReason, CommandStart,
-    Delivered, Delivery, DeliveryError, HookCall, HookReply, Kinds, Kinds2, Launch, LossReason,
-    LostDetail, PaneDetails, PaneInfo, RecordingResize, SessionInfo, TerminalEvent, names,
+    BusEvent, CapabilityUse, ChannelEvent, ChannelOpened, ChannelPeer, ClientRole, CloseReason,
+    CommandStart, Delivered, Delivery, DeliveryError, HookCall, HookReply, Kinds, Kinds2, Launch,
+    LossReason, LostDetail, PaneDetails, PaneInfo, RecordingResize, SessionInfo, TerminalEvent,
+    names,
 };
 use hermitty_plugin_rpc::value::{Bytes, Value};
 use hermitty_plugin_rpc::{Control, Frame, flags};
@@ -407,6 +408,18 @@ fn fixtures_1_1() -> Vec<(&'static str, &'static str, Vec<u8>, Back)> {
             req(
                 ON_CHANNEL,
                 (ChannelEvent::Closed(5, CloseReason::Detached),).to_bytes(),
+            ),
+        ),
+        (
+            "request-on-channel-peer",
+            "request payload: channels2-guest.on-channel-peer({chan: 5, admin: true})",
+            req(
+                ON_CHANNEL_PEER,
+                (ChannelPeer {
+                    chan: 5,
+                    admin: true,
+                },)
+                    .to_bytes(),
             ),
         ),
         (

@@ -284,6 +284,7 @@ pinned in `tests/fixtures/` (file names in the last column, without `.hex`).
 | `events2-guest.on-bus-events` | host | `batch: list<bus-event>`, `dropped: u64` | (none) | `request-on-bus-events`, `response-unit` |
 | `hooks-guest.on-hook` | host | `call: hook-call` | `hook-reply` | `request-on-hook`, `response-on-hook-done`, `-pending`, `-none` |
 | `channels-guest.on-channel` | host | `event: channel-event` | (none) | `request-on-channel-opened`, `-data`, `-closed`, `response-unit` |
+| `channels2-guest.on-channel-peer` | host | `peer: channel-peer` | (none) | `request-on-channel-peer`, `response-unit` |
 | `notify-channel.validate` | host | `kind: string`, `options-json: string` | `result<_, string>` | `request-notify-validate`, `response-notify-validate-err` |
 | `notify-channel.deliver` | host | `delivery: delivery` | `result<delivered, delivery-error>` | `request-notify-deliver`, `response-notify-deliver-ok`, `-err` |
 | `terminal2-guest.on-terminal-events` | host | `batch: list<terminal-event>` | (none) | `request-on-terminal-events`, `response-unit` |
@@ -292,6 +293,15 @@ The host-called functions are optional exports: a service that does not
 implement one answers status 1 (`failed`), and the host treats that as "not
 provided" (as for `links.on-uri`): no bus events, hook calls answered with no
 decision, channels refused, the channel kind unavailable.
+`channels2-guest.on-channel-peer` (mobile spec 18.3) tells a plugin in the
+session daemon whether the client of a channel is an admin peer of the
+daemon. The host calls it for a channel a client opened, **before** that
+channel's `on-channel(opened)`; a plugin that does not answer it `returned`
+treats the client as not admin. It is a function of its own, not a field of
+`channel-opened` or a case of `channel-event`, because a plugin built before
+it decodes those strictly (trailing bytes and unknown cases are errors) and
+would answer `failed`, which refuses the channel; an unknown function's
+`failed` is ignored, so such a plugin opens channels as before.
 `net-connect.connect` returns its socket exactly as `fs.open` returns a file
 (4.4: Linux `SCM_RIGHTS` with `END|HANDLE` and `ok(0)`; Windows the handle
 value in `ok(u32)`).
@@ -308,6 +318,7 @@ the *i*-th flag; a set bit beyond the type's flags is an error):
 | `close-reason` (enum) | 0 `normal`, 1 `refused`, 2 `plugin-gone`, 3 `limit`, 4 `detached` |
 | `channel-opened` | `chan: u64`, `client: u64`, `role: client-role`, `name: string` |
 | `channel-event` (variant) | 0 `opened(channel-opened)`, 1 `data(tuple<u64, list<u8>>)`, 2 `closed(tuple<u64, close-reason>)` |
+| `channel-peer` | `chan: u64`, `admin: bool` |
 | `delivery` | `event-id: string`, `channel: string`, `kind: string`, `options-json: string`, `secret: option<string>`, `text: string`, `envelope-json: string`, `attempt: u32` |
 | `delivered` | `receipt: option<string>` |
 | `delivery-error` | `retryable: bool`, `message: string` |
