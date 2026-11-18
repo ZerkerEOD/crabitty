@@ -236,6 +236,26 @@ pub fn phase6_ctl_argv(args: &[std::ffi::OsString]) -> Option<Vec<std::ffi::OsSt
     Some(v)
 }
 
+/// The session commands whose detailed usage is the session executable's
+/// `ctl` (remote-sessions spec 8.1): a help request for one is handed
+/// there, as the Phase 6 commands' are. The launcher's own table has only
+/// their short lines.
+pub const CTL_HELP_WORDS: &[&str] = &["relay"];
+
+/// The session executable's argument vector for a help request
+/// (`--help` or `-h`, [`hermitty_core::launch::asks_for_help`]) of a
+/// command in [`CTL_HELP_WORDS`], or `None`. Run it with
+/// [`run_phase6_command`].
+pub fn ctl_help_argv(args: &[std::ffi::OsString]) -> Option<Vec<std::ffi::OsString>> {
+    let first = args.first()?.to_str()?;
+    if !CTL_HELP_WORDS.contains(&first) || !hermitty_core::launch::asks_for_help(&args[1..]) {
+        return None;
+    }
+    let mut v: Vec<std::ffi::OsString> = vec!["ctl".into()];
+    v.extend(args.iter().cloned());
+    Some(v)
+}
+
 /// Runs a Phase 6 command ([`phase6_ctl_argv`]): `exec`s the session
 /// executable (Unix) or runs it and waits (Windows). The launcher links no
 /// session code and parses none of these words.
@@ -685,6 +705,35 @@ mod tests {
         for w in PHASE6_WORDS {
             assert!(
                 hermitty_core::launch::session_command_word(w).is_none(),
+                "{w}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_relay_help_request_goes_to_ctl() {
+        for w in [
+            &["relay", "--help"][..],
+            &["relay", "-h"],
+            &["relay", "enroll", "--help"],
+            &["relay", "watch", "-H", "box", "-h"],
+        ] {
+            let mut want = os(&["ctl"]);
+            want.extend(os(w));
+            assert_eq!(ctl_help_argv(&os(w)), Some(want), "{w:?}");
+        }
+        for w in [
+            &[][..],
+            &["relay", "status"],
+            &["ls", "--help"],
+            &["notify", "--help"],
+            &["relay", "--", "--help"],
+        ] {
+            assert_eq!(ctl_help_argv(&os(w)), None, "{w:?}");
+        }
+        for w in CTL_HELP_WORDS {
+            assert!(
+                hermitty_core::launch::session_command_word(w).is_some(),
                 "{w}"
             );
         }
