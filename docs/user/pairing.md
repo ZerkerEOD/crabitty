@@ -134,8 +134,8 @@ the sync server sees it.
 
 `hermitty devices revoke DEVICE` closes the device's connections at once ([Devices](devices.md)).
 The device learns why on its next try: the daemon answers that it does not know this device, the
-same answer a device that never paired gets, and closes. A terminal command on that device fails
-with "this device is not paired with this host". The phone app shows the host as "No longer
+same answer a device that never paired gets ("this device is not paired with this host"), and
+closes. The phone app shows the host as "No longer
 paired" and offers "Pair again" or "Remove host", and stops connecting to it until you choose.
 To use the daemon again, the device needs a new invitation.
 
