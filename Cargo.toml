@@ -71,3 +71,12 @@ wgpu = { version = "=30.0.2", default-features = false, features = ["std", "park
 windows = "0.62.2"
 windows-sys = "0.61.2"
 zeno = "0.3.3"
+
+# The phone library (docs/specs/mobile.md 19.1, `just mobile-lib release`):
+# size first; panics still unwind (UniFFI turns a panic into an error).
+[profile.mobile-release]
+inherits = "release"
+lto = true
+codegen-units = 1
+opt-level = "s"
+strip = "symbols"

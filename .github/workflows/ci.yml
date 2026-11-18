@@ -117,6 +117,10 @@ jobs:
       - name: no supporter wording in the crates a phone build links
         if: ${{ !cancelled() }}
         run: scripts/wording-guard.sh
+      # Phase 7 (docs/specs/mobile.md 4.3): `just mobile-guards`' second half.
+      - name: the phone libraries' dependency rules
+        if: ${{ !cancelled() }}
+        run: scripts/mobile/guards.sh
       - name: no numeric value assigned to a named limit
         if: ${{ !cancelled() }}
         run: scripts/limit-literal-guard.sh
