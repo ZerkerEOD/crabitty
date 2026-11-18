@@ -214,6 +214,26 @@ pub fn set_sync_enabled(path: &Path, on: bool) -> Result<(), String> {
     Err("the settings file kept changing; try again".to_owned())
 }
 
+/// The event the invitation dialog waits for (supporter-services 15).
+const PAIRED_EVENT: &str = "device.paired";
+
+/// The device name of a `device.paired` event's JSON (untrusted,
+/// sanitised); `None` for any other event or malformed JSON.
+#[must_use]
+pub fn paired_name(json: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    if v.get("type")?.as_str()? != PAIRED_EVENT {
+        return None;
+    }
+    let name = v.get("data")?.get("name")?.as_str()?;
+    let name = clean(name, 64);
+    Some(if name.is_empty() {
+        "A device".to_owned()
+    } else {
+        name
+    })
+}
+
 /// Runs one request on `conn`.
 pub fn run(conn: &mut Connection, ctx: &Context, r: Request) -> Answer {
     let kind = r.kind();
@@ -318,6 +338,26 @@ fn run_inner(conn: &mut Connection, ctx: &Context, r: Request) -> Result<Answer,
                 })
                 .collect(),
         ),
+        Request::WatchPaired => {
+            conn.watch_events(vec![PAIRED_EVENT.to_owned()])
+                .map_err(RequestError::from)?;
+            Answer::Done(kind)
+        }
+        Request::NextPaired { wait_ms } => {
+            let until =
+                std::time::Instant::now() + std::time::Duration::from_millis(u64::from(wait_ms));
+            loop {
+                let left = until.saturating_duration_since(std::time::Instant::now());
+                match conn.next_event(left).map_err(RequestError::from)? {
+                    Some(json) => {
+                        if let Some(name) = paired_name(&json) {
+                            break Answer::DevicePaired { name };
+                        }
+                    }
+                    None => break Answer::Done(kind),
+                }
+            }
+        }
         Request::RenameDevice { key_id, name } => {
             conn.device_set(
                 key_id,

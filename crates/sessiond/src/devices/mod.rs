@@ -998,6 +998,7 @@ impl DeviceService {
         };
         let id = e.key_id();
         let detail = format!("{} {} by {}", id.hex(), role_word(role), e.added_by);
+        let fired = e.clone();
         let mut st = self.state();
         let r = self.mutate(&mut st, |r| {
             if r.lookup(&id).is_some() {
@@ -1010,6 +1011,8 @@ impl DeviceService {
         match r {
             Ok(()) => {
                 self.log(DeviceLogKind::Pair, Some(peer), detail);
+                // `device.paired` (15), as for the other ways in.
+                self.fire_paired(&fired);
                 ControlMsg::Done
             }
             Err(e) => *e,
