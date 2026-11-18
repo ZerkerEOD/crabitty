@@ -26,6 +26,32 @@ fn applied(o: &IntentOutcome) -> bool {
     matches!(o, IntentOutcome::Applied { .. })
 }
 
+/// Asserts that client `c`'s layout document equals the daemon's at the
+/// same revision. The daemon publishes some changes after the output that
+/// caused them (activity markers, at most every preview interval), so the
+/// client may still have such an update in flight when its panes already
+/// match: wait for the client to reach the daemon's revision, and fetch the
+/// daemon's document again when it moved on meanwhile.
+fn assert_layout_equal(td: &TestDaemon, c: &mut Client, cols: u16, rows: u16, what: &str) {
+    let until = std::time::Instant::now() + support::T;
+    loop {
+        let d = daemon_doc(td, "exact", cols, rows);
+        let rev = d.rev;
+        c.wait(&format!("{what} at revision {rev}"), |c| {
+            c.view.as_ref().is_some_and(|v| v.rev >= rev)
+        });
+        if c.view().rev == rev {
+            assert_eq!(body(c.doc()), body(d), "{what}");
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "{what}: the daemon's revision kept moving (last {rev}, client {})",
+            c.view().rev
+        );
+    }
+}
+
 /// The wire id of the pane the daemon started last.
 fn last_started(td: &TestDaemon) -> PaneId {
     *td.scripts().started().last().expect("a pane")
@@ -103,11 +129,7 @@ fn reattach_is_exact_in_byte_mode() {
         assert_pane_equal(&td, &mut a, p, &format!("client A {w}"));
     }
     let size = a.size.expect("a session size");
-    assert_eq!(
-        body(a.doc()),
-        body(daemon_doc(&td, "exact", size.0, size.1)),
-        "client A's layout"
-    );
+    assert_layout_equal(&td, &mut a, size.0, size.1, "client A's layout");
 
     // A detaches; more output and a resize while nobody is attached.
     drop(a);
@@ -139,11 +161,7 @@ fn reattach_is_exact_in_byte_mode() {
     for (p, w) in [(p1, "p1"), (p2, "p2"), (p3, "p3"), (p4, "p4")] {
         assert_pane_equal(&td, &mut b, p, &format!("client B {w}"));
     }
-    assert_eq!(
-        body(b.doc()),
-        body(daemon_doc(&td, "exact", 120, 40)),
-        "client B's layout"
-    );
+    assert_layout_equal(&td, &mut b, 120, 40, "client B's layout");
     // The tray keeps the parked pane, and B does not stream it.
     assert_eq!(b.doc().tray.len(), 1);
     assert_eq!(b.doc().tray[0].pane, p5);
@@ -156,9 +174,5 @@ fn reattach_is_exact_in_byte_mode() {
     for (p, w) in [(p1, "p1"), (p2, "p2"), (p3, "p3"), (p4, "p4")] {
         assert_pane_equal(&td, &mut c, p, &format!("client C {w}"));
     }
-    assert_eq!(
-        body(c.doc()),
-        body(daemon_doc(&td, "exact", 120, 40)),
-        "client C's layout"
-    );
+    assert_layout_equal(&td, &mut c, 120, 40, "client C's layout");
 }

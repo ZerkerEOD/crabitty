@@ -441,18 +441,49 @@ impl FakeNotifications {
                     })
                     .build()
                     .unwrap();
+                // Queue for the name rather than give up when it is taken:
+                // the previous fake's owner may still hold it until the bus
+                // has processed that connection's close. Ready only once the
+                // bus names this connection as the owner.
+                let name = "org.freedesktop.Notifications";
                 conn.call_sync(
                     Some("org.freedesktop.DBus"),
                     "/org/freedesktop/DBus",
                     "org.freedesktop.DBus",
                     "RequestName",
-                    Some(&("org.freedesktop.Notifications", 4u32).to_variant()),
+                    Some(&(name, 0u32).to_variant()),
                     Some(glib::VariantTy::new("(u)").unwrap()),
                     gio::DBusCallFlags::NONE,
                     2000,
                     None::<&gio::Cancellable>,
                 )
                 .unwrap();
+                let me = conn.unique_name().map(|n| n.to_string());
+                let owned = Instant::now() + Duration::from_secs(10);
+                loop {
+                    let owner = conn
+                        .call_sync(
+                            Some("org.freedesktop.DBus"),
+                            "/org/freedesktop/DBus",
+                            "org.freedesktop.DBus",
+                            "GetNameOwner",
+                            Some(&(name,).to_variant()),
+                            Some(glib::VariantTy::new("(s)").unwrap()),
+                            gio::DBusCallFlags::NONE,
+                            2000,
+                            None::<&gio::Cancellable>,
+                        )
+                        .ok()
+                        .and_then(|v| v.child_value(0).get::<String>());
+                    if owner.is_some() && owner == me {
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < owned,
+                        "the fake notification server never owned its name (owner {owner:?})"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
                 tx.send(()).unwrap();
                 let end = Instant::now() + Duration::from_secs(300);
                 while !s.load(Ordering::SeqCst) && Instant::now() < end {
