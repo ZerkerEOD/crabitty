@@ -46,6 +46,13 @@ mod keys;
 mod menu;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod mouse;
+/// The Phase 6 page models (supporter-services spec 15), the same source as
+/// `crates/gui`'s (written in the core's tree; see that crate's `models`).
+#[allow(dead_code)]
+#[path = "../../../crates/gui/src/models.rs"]
+mod models;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod page_layout;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod plugin_view;
 #[cfg_attr(not(windows), allow(dead_code))]

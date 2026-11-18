@@ -43,6 +43,13 @@ mod connector;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../../crates/gui/src/events/mod.rs"]
 mod events;
+/// The Phase 6 pages' executor (supporter-services spec 15), the same
+/// source as `crates/gui`'s (see `connector`); its known-daemons reader
+/// is used only by the GUI crate so far.
+#[allow(dead_code)]
+#[path = "../../../../crates/gui/src/manage.rs"]
+mod manage;
+mod pages;
 mod plugin_dialogs;
 mod plugin_panel;
 mod plugins;
@@ -158,6 +165,9 @@ pub(crate) fn run_with_instance(
     // Session windows (remote-sessions spec 3.1, 10): the connector over
     // `session-client`; it connects to nothing until a window asks.
     connector::install(&options);
+    // The Phase 6 pages (supporter-services spec 15): installing the
+    // opener connects to nothing; a page connects when it opens.
+    pages::install(&options);
     // The local event bus (remote-sessions spec 12.3): local panes' events
     // with `[notify]`'s rules, channels and outbox, and the connector's
     // `transport.*` events. Installing it starts nothing; it loads at its

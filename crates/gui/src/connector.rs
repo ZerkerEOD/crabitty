@@ -337,6 +337,26 @@ impl Connector {
         HelloOptions::new(ClientKind::Gui, env!("CARGO_PKG_VERSION"))
     }
 
+    /// A control connection to a host's daemon for the Phase 6 pages
+    /// (`docs/specs/supporter-services.md` 15; `None`: the local daemon,
+    /// started when it does not run; an SSH alias otherwise). Blocks: call
+    /// it on a worker thread.
+    pub fn admin_connection(&self, alias: Option<&str>) -> Result<Connection, String> {
+        self.connection(alias, alias.is_none())
+    }
+
+    /// A dialer for a paired daemon reached through the local daemon
+    /// (`Dial`, supporter-services spec 6.5), never starting it.
+    pub fn paired_dialer(
+        &self,
+        target: hermitty_session_proto::msg::DialTarget,
+    ) -> Result<Arc<dyn Dialer>, String> {
+        Ok(Arc::new(hermitty_session_client::DialDialer {
+            local: self.local_endpoint()?,
+            target,
+        }))
+    }
+
     fn connection(&self, alias: Option<&str>, start: bool) -> Result<Connection, String> {
         let dialer = self.dialer(alias, start)?;
         let mut conn =

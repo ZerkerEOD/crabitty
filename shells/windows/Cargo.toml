@@ -77,6 +77,10 @@ serde_json.workspace = true
 toml.workspace = true
 getrandom = "0.2.17"
 hermitty-render-wgpu = { version = "0.0.0", path = "../../crates/render-wgpu" }
+# The Phase 6 pairing dialog's QR symbol (supporter-services spec 7.8, 15;
+# `crates/gui/src/manage.rs`, compiled here like the connector). No
+# cryptography; the one Phase 6 crate the GUI may link.
+hermitty-qr = { version = "0.0.0", path = "../../crates/qr" }
 windows = { workspace = true, features = [
   "Data_Xml_Dom",
   "Foundation",
