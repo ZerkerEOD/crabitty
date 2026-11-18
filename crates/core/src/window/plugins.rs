@@ -677,6 +677,8 @@ impl TerminalWindow {
                         chan,
                         client: 0,
                         read_only,
+                        // The local window is an admin peer (mobile spec 9).
+                        admin: true,
                         plugin: route.plugin,
                         name: route.name,
                     };

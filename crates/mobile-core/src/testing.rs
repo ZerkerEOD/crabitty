@@ -433,6 +433,25 @@ mod tests {
     }
 
     #[test]
+    fn the_device_agent_is_built_once_with_the_device_key() {
+        let dir = std::env::temp_dir().join(format!("w0-agent-{}", std::process::id()));
+        let signer = Arc::new(SoftwareSigner::default());
+        let core = MobileCore::with_clock(
+            config(&dir),
+            signer,
+            Arc::new(MemoryKeyStore::default()),
+            Arc::new(TestTrust::new(&[])),
+            Arc::new(RecordingCoreEvents::default()),
+            Arc::new(ManualClock::new(1_800_000_000_000)),
+        )
+        .unwrap();
+        let a = core.ctx().agent().unwrap() as *const _;
+        let b = core.ctx().agent().unwrap() as *const _;
+        assert_eq!(a, b);
+        core.shutdown();
+    }
+
+    #[test]
     fn the_memory_store_purges_one_service() {
         let s = MemoryKeyStore::default();
         s.set("a".into(), "1".into(), "x".into()).unwrap();

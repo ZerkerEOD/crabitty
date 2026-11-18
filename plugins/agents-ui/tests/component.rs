@@ -271,6 +271,7 @@ fn the_component_talks_to_the_daemon_plugin_over_the_channel() {
             chan,
             client: 1,
             read_only: false,
+            admin: false,
             plugin: "io.zerkersec.agents".into(),
             name: "agents".into(),
         })

@@ -5,17 +5,22 @@
 //! through [`Ctx::broadcast`]: every module's `on_signal` sees each
 //! [`Signal`], so no package calls into another package's module.
 
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
+use hermitty_broker_client::{AddressPolicy, TrustRoots};
 use hermitty_crypto::KeyStore;
-use hermitty_device_agent::DeviceAgent;
+use hermitty_device_agent::{AgentConfig, DeviceAgent};
 use hermitty_keychain::Keychain;
-use hermitty_mobile_net::ChainVerifier;
+use hermitty_mobile_net::{ChainVerifier, PlatformVerifier};
+use hermitty_pairing::Platform;
 
+use super::error::CoreError;
 use super::platform::DeviceSigner;
 use super::rt;
 use super::traits::{CoreEvents, PlatformKeyStore};
-use super::types::{CoreConfig, NetworkKind};
+use super::types::{CoreConfig, MobilePlatform, NetworkKind};
 
 /// Something every module may need to react to. `on_signal` runs on the
 /// caller's thread and must return quickly (11.1: under 5 ms); heavy work
@@ -109,7 +114,44 @@ impl std::fmt::Debug for Ctx {
     }
 }
 
+/// Each direct endpoint's connect step (7.1).
+pub const CONNECT_STEP: Duration = Duration::from_secs(4);
+
 impl Ctx {
+    /// The device agent, created on first use (W0 complete; MHOSTS and
+    /// MTERM both use it): `<state>` as its state directory, the device
+    /// key (created now if absent, 6.1), the key store, and the broker's
+    /// outer `wss` verified by the platform (`TrustRoots::Verifier`, 7.6).
+    pub fn agent(&self) -> Result<&DeviceAgent, CoreError> {
+        if let Some(a) = self.agent.get() {
+            return Ok(a);
+        }
+        let signer = self.signer.signer()?;
+        let platform = match self.config.platform {
+            MobilePlatform::Android => Platform::Android,
+            MobilePlatform::Ios => Platform::Ios,
+        };
+        let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> =
+            PlatformVerifier::new(Arc::clone(&self.trust));
+        let a = DeviceAgent::new(
+            AgentConfig {
+                state_dir: PathBuf::from(&self.config.state_dir),
+                platform,
+                device_name: self.config.device_name.clone(),
+                broker_policy: AddressPolicy {
+                    allow_plain_private: false,
+                    roots: TrustRoots::Verifier(verifier),
+                },
+                connect_step: CONNECT_STEP,
+            },
+            signer,
+            Arc::clone(&self.keys),
+        )
+        .map_err(|e| CoreError::internal(e.to_string()))?;
+        // A racing first use built an equal agent; either one is kept.
+        Ok(self.agent.get_or_init(|| a))
+    }
+
     /// Hands `s` to every module, hosts first.
     pub fn broadcast(self: &Arc<Self>, s: &Signal) {
         crate::hosts::on_signal(self, s);

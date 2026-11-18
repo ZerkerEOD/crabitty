@@ -696,6 +696,9 @@ impl PluginsPort for DaemonPlugins {
                         chan: id,
                         client: client.0,
                         read_only: role != Role::ReadWrite,
+                        // Mobile spec 18.3: W0 stub, fail closed; AGENTADM
+                        // passes the peer's `PeerInfo.admin`.
+                        admin: false,
                         plugin,
                         name,
                     }),
