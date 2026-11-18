@@ -573,6 +573,7 @@ impl TerminalWindow {
         let hit = self.chrome_hit(m.x, m.y);
         if hit == ChromeHit::Client {
             if self.chrome_state.hover.take().is_some() {
+                host.set_tooltip(None);
                 host.request_redraw();
             }
             return false;
@@ -581,6 +582,7 @@ impl TerminalWindow {
             MouseInputKind::Motion => {
                 if self.chrome_state.hover != Some(hit) {
                     self.chrome_state.hover = Some(hit);
+                    host.set_tooltip(self.chrome_tooltip(hit).as_deref());
                     host.request_redraw();
                 }
                 if self.pointer != PointerShape::Default {
@@ -590,6 +592,7 @@ impl TerminalWindow {
             }
             MouseInputKind::Leave => {
                 self.chrome_state.hover = None;
+                host.set_tooltip(None);
                 host.request_redraw();
             }
             MouseInputKind::Press(MouseButton::Left) => {

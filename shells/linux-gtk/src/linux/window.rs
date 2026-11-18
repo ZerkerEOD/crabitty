@@ -1327,6 +1327,11 @@ impl Host for HostRef<'_> {
         self.shell.window.set_title(Some(title));
     }
 
+    fn set_tooltip(&mut self, text: Option<&str>) {
+        // Program-set titles are plain text, never markup.
+        self.shell.area.set_tooltip_text(text);
+    }
+
     fn bell(&mut self) {
         if let Some(surface) = self.shell.window.surface() {
             surface.beep();

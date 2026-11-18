@@ -328,6 +328,13 @@ pub trait Host {
     /// non-client area; GTK redraws.
     fn chrome_changed(&mut self) {}
 
+    /// The tooltip for what the pointer is over in the strip (a tab's full
+    /// title), or none. GTK: the drawing area's tooltip text. Win32: not
+    /// shown yet (no tooltip control).
+    fn set_tooltip(&mut self, text: Option<&str>) {
+        let _ = text;
+    }
+
     /// Starts an interactive window move from the current pointer press
     /// (GTK `gdk_toplevel_begin_move`; Win32 uses `HTCAPTION` instead).
     fn begin_move(&mut self) {}

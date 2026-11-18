@@ -42,6 +42,7 @@ mod session_tests;
 mod sessions_ui;
 #[cfg(test)]
 mod strip_tests;
+mod title;
 
 pub use services::DetachedTab;
 
@@ -127,6 +128,10 @@ pub const VIEW_RETENTION: Duration = Duration::from_secs(30);
 /// with the debounce the shell draws once, for the size the engine has.
 /// (kitty documents the same choice, `resize_debounce_time`, 0.1 s.)
 pub const PTY_RESIZE_DEBOUNCE: Duration = Duration::from_millis(100);
+
+/// How often the foreground program of a pane whose shell sends no prompt
+/// marks is read for its tab title (our choice).
+const FOREGROUND_POLL: Duration = Duration::from_secs(2);
 
 /// The mouse grabs a divider within this many logical pixels (spec 3.3).
 const DIVIDER_GRAB: f64 = 3.0;
@@ -271,6 +276,14 @@ pub(crate) struct PaneState {
     /// The shell's job table and the typing gate
     /// (`docs/specs/background-tasks.md` 7).
     jobs: crate::jobs::PaneJobs,
+    /// The terminal's foreground program as the system reports it
+    /// (`argv`), for the tab title of shells that send no prompt marks.
+    foreground: Option<Vec<String>>,
+    /// When to read [`foreground`](Self::foreground) again.
+    foreground_due: Option<Instant>,
+    /// The shell sent an OSC 133 mark: its command lines name the
+    /// foreground program, so the system is not asked.
+    marks_seen: bool,
 }
 
 impl PaneState {
@@ -299,6 +312,9 @@ impl PaneState {
             clock: CommandClock::default(),
             program_pointer: None,
             jobs: crate::jobs::PaneJobs::with_token(launch.jobs_token),
+            foreground: None,
+            foreground_due: None,
+            marks_seen: false,
         }
     }
 
@@ -456,6 +472,8 @@ pub struct TerminalWindow {
     awaiting_surface: bool,
     /// [`PTY_RESIZE_DEBOUNCE`] unless a test changed it.
     pty_debounce: Duration,
+    /// How tab titles are made (`tabs.title`).
+    title_mode: title::TitleMode,
     caption: CaptionMode,
     maximized: bool,
     fullscreen: bool,
@@ -634,6 +652,7 @@ impl TerminalWindow {
             redraw_pending: false,
             awaiting_surface: false,
             pty_debounce: PTY_RESIZE_DEBOUNCE,
+            title_mode: title::TitleMode::Auto,
             caption: CaptionMode::System,
             maximized: false,
             fullscreen: false,
@@ -838,6 +857,13 @@ impl TerminalWindow {
         self.pty_debounce = debounce;
     }
 
+    /// How tab titles are made: `"auto"` (the default), `"program"`
+    /// (exactly what the program sets) or a template (the `tabs.title`
+    /// setting; `window::title`).
+    pub fn set_tab_title_mode(&mut self, setting: &str) {
+        self.title_mode = title::TitleMode::parse(setting);
+    }
+
     /// The focused pane's layout (hit testing, IME area, window sizing).
     /// With one pane and no strip this is the renderer's whole-surface
     /// geometry, as in Phase 2.
@@ -979,10 +1005,13 @@ impl TerminalWindow {
         self.panes.get(&id).and_then(|s| s.exited)
     }
 
-    /// A tab's title (spec section 3.7): the user's name for it, else its
-    /// focused pane's title, else the profile title, else the program's
-    /// file name, else `Tab N` (its position; a spawner that did not name
-    /// its program). Never empty for a tab of this window.
+    /// A tab's title (spec section 3.7): the user's name for it, else
+    /// what `window::title` makes of its focused pane under `tabs.title`
+    /// (by default: the program's title when it says more than a bare
+    /// directory, else the foreground program and the directory), else the
+    /// profile title, else the program's file name, else `Tab N` (its
+    /// position; a spawner that did not name its program). Never empty for
+    /// a tab of this window.
     pub fn tab_title(&self, tab: TabId) -> Option<String> {
         let index = self.model.index_of(tab)?;
         let t = &self.model.tabs()[index];
@@ -990,16 +1019,115 @@ impl TerminalWindow {
             return Some(n.to_owned());
         }
         let st = self.panes.get(&t.tree().focused());
-        let title = st.map(|st| st.title.trim()).filter(|s| !s.is_empty());
         let profile = st
             .and_then(|st| st.profile_title.as_deref())
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        let facts = st.map(Self::title_facts);
+        let program_title = facts
+            .as_ref()
+            .filter(|f| !f.program_title.trim().is_empty())
+            .filter(|f| !title::is_bare_directory(&f.program_title, &f.shell));
+        // An informative program title, then the profile's own title, then
+        // what is known about the pane.
+        let made = match (&self.title_mode, program_title, profile) {
+            (title::TitleMode::Auto, None, Some(p)) => Some(p.to_owned()),
+            _ => facts
+                .as_ref()
+                .and_then(|f| title::compose(f, &self.title_mode)),
+        };
         let program = st.map(|st| st.program.trim()).filter(|s| !s.is_empty());
-        Some(match title.or(profile).or(program) {
+        Some(match made.as_deref().or(profile).or(program) {
             Some(s) => s.to_owned(),
             None => format!("Tab {}", index + 1),
         })
+    }
+
+    /// Reads the foreground program of each tab's focused pane whose shell
+    /// sends no prompt marks (its tab title), at most every
+    /// [`FOREGROUND_POLL`]; returns whether one changed.
+    pub(super) fn foreground_wake(&mut self, host: &mut dyn Host, now: Instant) -> bool {
+        let focused: Vec<PaneId> = self
+            .model
+            .tabs()
+            .iter()
+            .map(|t| t.tree().focused())
+            .collect();
+        let mut changed = false;
+        let mut next: Option<Instant> = None;
+        for id in focused {
+            let Some(st) = self.panes.get_mut(&id) else {
+                continue;
+            };
+            if st.marks_seen || st.exited.is_some() {
+                st.foreground_due = None;
+                continue;
+            }
+            let Some(pid) = st.pane.process_id() else {
+                continue;
+            };
+            if st.foreground_due.is_none_or(|d| now >= d) {
+                let fg = crate::pane::proc_info::foreground_argv(pid);
+                if fg != st.foreground {
+                    st.foreground = fg;
+                    changed = true;
+                }
+                st.foreground_due = Some(now + FOREGROUND_POLL);
+            }
+            if let Some(d) = st.foreground_due {
+                next = Some(next.map_or(d, |n| n.min(d)));
+            }
+        }
+        if let Some(n) = next {
+            host.schedule_wake(n);
+        }
+        changed
+    }
+
+    /// What is known about a pane for its tab's title.
+    fn title_facts(st: &PaneState) -> title::TitleFacts {
+        let shell = title::program_name(&st.program);
+        let local = actions::local_host_name();
+        let remote_host = st
+            .cwd
+            .as_ref()
+            .and_then(|w| w.host.clone())
+            .filter(|h| !h.eq_ignore_ascii_case("localhost"))
+            .filter(|h| local.as_deref().is_none_or(|l| !h.eq_ignore_ascii_case(l)));
+        // The running command: from the prompt marks (the command line
+        // between B and C) when the shell sends them, else the system's
+        // foreground process group.
+        let argv: Option<Vec<String>> = if st.marks_seen {
+            st.prompt
+                .output
+                .and(st.prompt.command.as_deref())
+                .map(title::command_words)
+        } else {
+            st.foreground.clone()
+        };
+        let (foreground, ssh_destination) = match argv.as_deref() {
+            Some([program, args @ ..]) => {
+                let name = title::program_name(program);
+                if name.is_empty() || name == shell {
+                    (None, None)
+                } else {
+                    let dest = (name == "ssh")
+                        .then(|| title::ssh_destination(args))
+                        .flatten();
+                    (Some(name), dest)
+                }
+            }
+            _ => (None, None),
+        };
+        title::TitleFacts {
+            program_title: st.title.clone(),
+            shell,
+            cwd: st.cwd.as_ref().map(|w| w.path.clone()),
+            remote_host,
+            home: title::home_dir(),
+            foreground,
+            ssh_destination,
+        }
     }
 
     /// The grid geometry of a pane where its tab lays it out (`None` for an
@@ -1066,6 +1194,19 @@ impl TerminalWindow {
             },
             indicator: self.plugin_ui.indicator.clone(),
         }
+    }
+
+    /// The tooltip for a strip part: a tab's full title (with its pane
+    /// count in words), nothing elsewhere.
+    pub fn chrome_tooltip(&self, hit: ChromeHit) -> Option<String> {
+        let ChromeHit::Tab(id) = hit else {
+            return None;
+        };
+        self.chrome_model()
+            .tabs
+            .iter()
+            .find(|t| t.id == id)
+            .map(crate::chrome::tab_tooltip)
     }
 
     /// The strip's geometry for the current surface.
