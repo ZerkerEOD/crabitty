@@ -1875,6 +1875,8 @@ dependencies = [
  "hermitty-render",
  "hermitty-render-wgpu",
  "hermitty-session-proto",
+ "hermitty-session-transport",
+ "hermitty-sessiond",
  "hermitty-text",
  "hermitty-theme",
  "hermitty-vt-core",

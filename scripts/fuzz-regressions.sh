@@ -12,6 +12,8 @@ cargo test -p hermitty-plugin-tool --test plain_http_fuzz_replay
 cargo test -p hermitty-ipc --test hostile_bytes -- committed_seeds_and_regressions_replay
 cargo test -p hermitty-plugin-audit-log --test record_mutation -- --exact fuzz_seeds_and_regressions_replay
 cargo test -p hermitty-plugin-ssh-manager --test hostile -- --exact fuzz_seeds_and_regressions_replay
+# The bodies are behind the phone core's `testing` feature.
+cargo test -p hermitty-mobile-core --features testing --test fuzz_replay
 cargo test -p hermitty-session-proto -p hermitty-tui -p hermitty-tmux-cc -p hermitty-notify \
     -p hermitty-relay-client -p hermitty-sessiond -p hermitty-plugin-agents \
     -p hermitty-mobile-push \

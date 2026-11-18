@@ -1,0 +1,1 @@
+{"v":1,"hosts":[{"id":"0123456789abcdef0123456789abcdef","label":"build box","route":"auto","push":true,"key_changed_ms":null,"last_connected_ms":1800000000000,"last_session":"0a1b","last_pane":3},{"id":"fedcba9876543210fedcba9876543210","label":null,"route":"hosted_only","push":false,"key_changed_ms":1800000000001,"last_connected_ms":null,"last_session":null,"last_pane":null}]}
