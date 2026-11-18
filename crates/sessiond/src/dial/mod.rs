@@ -1,7 +1,608 @@
-//! Dialling for local clients (supporter-services spec 6.5, 13.2): the
-//! device identity, the TLS client handshake over TCP or the broker, the
-//! splice, the 16-connection bound and `DeviceProof`. It implements
+//! Dialling for local clients (supporter-services spec 6.5, 7.9, 13.2):
+//! the device identity, the TLS client handshake over TCP or the broker,
+//! the splice with the notice handling of 6.5, the 16-connection bound,
+//! `PairVia` and the known-daemons file. It implements
 //! `crate::msg::DialPort`; the connection layer hands it the local
 //! connection on `Dial` (wired at the J3 integration pass).
 //!
-//! Owner: WP-DIAL (wave 3); empty in the WP-0 skeleton.
+//! Owner: WP-DIAL (wave 3).
+//!
+//! # Shape
+//! [`DialService::dial`] takes the local connection over right after the
+//! connection layer read `Dial` (the outer hello is done). It answers on
+//! that connection itself: `Error{Forbidden}` for a peer that is not
+//! local (6.6), `Error{Limited}` beyond [`MAX_DIALLED`], `Error{Invalid}`
+//! for a malformed target, `Error{Failed}` for an unreachable daemon, a
+//! missing device identity or a "daemon key changed"; otherwise
+//! `Dialed { daemon_key_id }` and then the splice ([`splice`]) until either
+//! side ends. Each dial runs on its own thread and the splice adds one
+//! more; nothing blocks the caller.
+//!
+//! `DeviceProof` (7.4) is answered by the device registry
+//! (`crate::devices`), which loads the same device identity.
+//!
+//! # Pins
+//! A dial pins the key the client named, or, when the known-daemons file
+//! holds a verified next key for that daemon, both (`Rotating`); a
+//! handshake that presents the next key makes it the only pin (6.5 item
+//! 3). `Dialed` carries the key id the client named when the daemon
+//! presented that key's verified successor (the client holds no pins,
+//! 13.2; see the module report). A failed rotation verification marks the
+//! daemon: every later dial to it answers `Error{Failed, "daemon key
+//! changed"}` until the user pairs again (in memory: a restart forgets the
+//! mark, and the next connection to that daemon fails the same way).
+//!
+//! # Secrets
+//! The device key, pairing secrets, proofs, tickets and `K_notify` never
+//! reach a log, an answer, an error text or a `Debug` output. A `PairVia`
+//! answers `PairedVia` (never a secret, 7.9 step 4).
+
+mod connect;
+pub mod known;
+mod pair;
+pub mod splice;
+mod wire;
+
+#[cfg(all(test, unix))]
+mod tests;
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use hermitty_broker_client::{AddressPolicy, BrokerUrl, Ticket};
+use hermitty_crypto::{Identity, KeyId, KeySigner, KeyStore, PublicKey};
+use hermitty_session_proto::msg::{ControlMsg, DialTarget, ErrorCode};
+use hermitty_session_transport::{PeerInfo, PeerKind, Transport};
+
+use crate::msg::DialPort;
+
+pub use known::{KNOWN_FILE, KnownStore};
+pub use splice::SpliceEnd;
+
+/// The most dialled connections the local daemon serves at once (6.5;
+/// threat model G4 "D").
+pub const MAX_DIALLED: usize = 16;
+/// The device's state directory under `<state>` (17).
+pub const DEVICE_DIR: &str = "device";
+/// The device's install id file in `<state>/device` (4.1, 17).
+pub const INSTALL_ID_FILE: &str = "install-id";
+/// Each step of a dial (the TCP or broker connect, then the TLS handshake)
+/// gets at most this long; the client's own limit is 30 s
+/// (`session_client::DIAL_TIMEOUT`).
+pub const DIAL_STEP: Duration = Duration::from_secs(10);
+/// A whole `PairVia` (both connects, the hello, the proof's answer) ends
+/// within this.
+pub const PAIR_VIA_DEADLINE: Duration = Duration::from_secs(30);
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The key-store name of a daemon's `K_notify` on the device side (4.1):
+/// `pair-<daemon key id>-<epoch>` under `<APP_ID>.relay`.
+#[must_use]
+pub fn notify_name(daemon: &KeyId, epoch: u32) -> String {
+    format!("pair-{}-{epoch}", daemon.hex())
+}
+
+// ------------------------------------------------------------------ log
+
+/// The target kind of an access-log `dial` record (6.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TargetKind {
+    /// A direct endpoint.
+    Tls,
+    /// Through the broker.
+    Broker,
+}
+
+impl TargetKind {
+    /// The record's word.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tls => "tls",
+            Self::Broker => "broker",
+        }
+    }
+}
+
+/// The outcome of an access-log `dial` record (6.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialOutcome {
+    /// `Dialed` answered; the splice runs.
+    Dialed,
+    /// The splice ended.
+    Closed,
+    /// Refused before anything was dialled (a network peer, the bound, a
+    /// malformed target, no device identity).
+    Refused,
+    /// Not reachable.
+    Unreachable,
+    /// The daemon presented a key other than the pinned one(s).
+    KeyChanged,
+    /// A `DaemonRotation` failed verification (6.5 item 3).
+    RotationRefused,
+    /// A `NotifyEpoch` not above the stored one (6.5 item 4).
+    EpochRefused,
+    /// The inner hello did not offer `DEVICES` (6.5 item 1).
+    BadHello,
+    /// `PairVia` paired this device (7.9).
+    Paired,
+    /// `PairVia` was refused by the daemon or failed.
+    PairFailed,
+}
+
+impl DialOutcome {
+    /// The record's words.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dialed => "dialed",
+            Self::Closed => "closed",
+            Self::Refused => "refused",
+            Self::Unreachable => "unreachable",
+            Self::KeyChanged => "daemon key changed",
+            Self::RotationRefused => "rotation refused",
+            Self::EpochRefused => "notify epoch refused",
+            Self::BadHello => "inner hello without devices",
+            Self::Paired => "paired",
+            Self::PairFailed => "pairing failed",
+        }
+    }
+}
+
+/// One access-log `dial` record: target kind, daemon key id, outcome
+/// (6.5). Never a secret, a URL or an address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DialLogRecord {
+    /// Daemon wall clock (Unix ms).
+    pub time_ms: u64,
+    /// The local peer that asked.
+    pub peer: PeerInfo,
+    /// The target kind (`None` before the target parsed).
+    pub target: Option<TargetKind>,
+    /// The daemon key id (the pinned or presented one).
+    pub daemon_key_id: Option<KeyId>,
+    /// What happened.
+    pub outcome: DialOutcome,
+}
+
+impl DialLogRecord {
+    /// The record's detail text (at most 256 bytes).
+    #[must_use]
+    pub fn detail(&self) -> String {
+        format!(
+            "{} daemon {} {}",
+            self.target.map_or("-", TargetKind::as_str),
+            self.daemon_key_id
+                .map_or_else(|| "-".to_owned(), |k| k.hex()),
+            self.outcome.as_str()
+        )
+    }
+}
+
+/// Where the dialler writes its records (the daemon's access log as the
+/// action `dial`, at integration).
+pub trait DialLog: Send + Sync {
+    /// Appends a record (never blocks for long).
+    fn record(&self, r: DialLogRecord);
+}
+
+impl<F: Fn(DialLogRecord) + Send + Sync> DialLog for F {
+    fn record(&self, r: DialLogRecord) {
+        self(r);
+    }
+}
+
+// ------------------------------------------------------------------ options
+
+/// What the dialler needs.
+#[derive(Clone)]
+pub struct DialOptions {
+    /// `<state>/device` (`daemons.json`, `install-id`).
+    pub device_dir: PathBuf,
+    /// The key store (the device identity, `K_notify`).
+    pub key_store: Option<Arc<dyn KeyStore>>,
+    /// The device identity (13.2; `None`: loaded or created from the key
+    /// store at first need, as the device registry does).
+    pub device_key: Option<Arc<dyn KeySigner>>,
+    /// The access log.
+    pub log: Option<Arc<dyn DialLog>>,
+    /// The outer broker connection's address policy and roots (8.7).
+    pub broker_policy: AddressPolicy,
+    /// `broker.allow_plain_private` (`ws://` to private addresses).
+    pub allow_plain_private: bool,
+    /// The wall clock (invitation expiry).
+    pub clock: crate::devices::WallClock,
+    /// Each connect step's limit ([`DIAL_STEP`]).
+    pub step: Duration,
+}
+
+impl DialOptions {
+    /// The defaults for a daemon whose state directory is `state`.
+    #[must_use]
+    pub fn new(state: &Path, key_store: Option<Arc<dyn KeyStore>>) -> Self {
+        Self {
+            device_dir: state.join(DEVICE_DIR),
+            key_store,
+            device_key: None,
+            log: None,
+            broker_policy: AddressPolicy::default(),
+            allow_plain_private: false,
+            clock: crate::devices::system_clock(),
+            step: DIAL_STEP,
+        }
+    }
+}
+
+impl std::fmt::Debug for DialOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DialOptions")
+            .field("device_dir", &self.device_dir)
+            .field("key_store", &self.key_store.is_some())
+            .field("device_key", &self.device_key.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+// ------------------------------------------------------------------ service
+
+struct Inner {
+    o: DialOptions,
+    plain_private: AtomicBool,
+    device_key: Mutex<Option<Arc<dyn KeySigner>>>,
+    known: Arc<KnownStore>,
+    active: Arc<AtomicUsize>,
+    pairing: AtomicBool,
+    /// Daemons whose rotation statement failed verification (6.5 item 3).
+    refused: Mutex<HashSet<KeyId>>,
+}
+
+/// The dialler; implements [`DialPort`].
+pub struct DialService {
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for DialService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DialService")
+            .field("active", &self.active())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A dialled-connection slot (released on drop).
+struct Slot(Arc<AtomicUsize>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// What a dial target parsed into.
+struct Target {
+    kind: TargetKind,
+    route: connect::Route,
+    named: PublicKey,
+}
+
+impl DialService {
+    /// The dialler with these options.
+    #[must_use]
+    pub fn start(o: DialOptions) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Arc::new(Inner {
+                plain_private: AtomicBool::new(o.allow_plain_private),
+                device_key: Mutex::new(o.device_key.clone()),
+                known: Arc::new(KnownStore::new(o.device_dir.clone())),
+                active: Arc::new(AtomicUsize::new(0)),
+                pairing: AtomicBool::new(false),
+                refused: Mutex::new(HashSet::new()),
+                o,
+            }),
+        })
+    }
+
+    /// Dialled connections now (being dialled or spliced).
+    #[must_use]
+    pub fn active(&self) -> usize {
+        self.inner.active.load(Ordering::Acquire)
+    }
+
+    /// The known-daemons file.
+    #[must_use]
+    pub fn known(&self) -> &KnownStore {
+        &self.inner.known
+    }
+
+    /// Whether dials to the daemon with this key id answer "daemon key
+    /// changed" (a refused rotation statement, 6.5 item 3).
+    #[must_use]
+    pub fn key_changed(&self, id: &KeyId) -> bool {
+        lock(&self.inner.refused).contains(id)
+    }
+
+    /// The configuration was reloaded (`broker.allow_plain_private`).
+    pub fn reconfigure(&self, cfg: &hermitty_config::Config) {
+        self.inner
+            .plain_private
+            .store(cfg.broker.allow_plain_private, Ordering::Release);
+    }
+}
+
+impl Inner {
+    fn now(&self) -> u64 {
+        (self.o.clock)()
+    }
+
+    fn log(&self, peer: &PeerInfo, target: Option<TargetKind>, key: Option<KeyId>, o: DialOutcome) {
+        if let Some(l) = &self.o.log {
+            l.record(DialLogRecord {
+                time_ms: self.now(),
+                peer: peer.clone(),
+                target,
+                daemon_key_id: key,
+                outcome: o,
+            });
+        }
+    }
+
+    /// The device identity this daemon holds for its device (13.2), loaded
+    /// or created in the key store as the device registry does.
+    fn signer(&self) -> Result<Arc<dyn KeySigner>, String> {
+        let mut cell = lock(&self.device_key);
+        if let Some(k) = cell.as_ref() {
+            return Ok(Arc::clone(k));
+        }
+        let store = self
+            .o
+            .key_store
+            .as_ref()
+            .ok_or("this daemon has no key store for the device identity")?;
+        let service = crate::access_log::identity_service();
+        let name = crate::devices::DEVICE_IDENTITY_NAME;
+        let made = Identity::load_or_create(&**store, service, name).map_err(|e| e.to_string())?;
+        // Read back: when another loader created it at the same time, the
+        // stored key wins (one device identity).
+        let id = match store.get(service, name) {
+            Ok(Some(der)) => {
+                let der = hermitty_crypto::zeroize::Zeroizing::new(der);
+                Identity::from_pkcs8(&der).map_err(|e| e.to_string())?
+            }
+            _ => made,
+        };
+        let k: Arc<dyn KeySigner> = Arc::new(id);
+        *cell = Some(Arc::clone(&k));
+        Ok(k)
+    }
+
+    fn slot(&self) -> Option<Slot> {
+        let a = &self.active;
+        let mut n = a.load(Ordering::Acquire);
+        loop {
+            if n >= MAX_DIALLED {
+                return None;
+            }
+            match a.compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Some(Slot(Arc::clone(a))),
+                Err(m) => n = m,
+            }
+        }
+    }
+
+    fn broker_url(&self, url: &str) -> Result<BrokerUrl, String> {
+        BrokerUrl::parse(url, self.plain_private.load(Ordering::Acquire))
+    }
+
+    fn parse_target(&self, t: &DialTarget) -> Result<Target, &'static str> {
+        match t {
+            DialTarget::Tls { addr, daemon_key } => {
+                let a = hermitty_session_transport::parse_endpoint(addr)?;
+                let named = PublicKey::from_sec1(daemon_key)
+                    .map_err(|_| "the daemon key is not a P-256 key")?;
+                Ok(Target {
+                    kind: TargetKind::Tls,
+                    route: connect::Route::Tls(a),
+                    named,
+                })
+            }
+            DialTarget::Broker {
+                url,
+                routing_id,
+                daemon_key,
+                ticket,
+            } => {
+                let named = PublicKey::from_sec1(daemon_key)
+                    .map_err(|_| "the daemon key is not a P-256 key")?;
+                let url = self
+                    .broker_url(url)
+                    .map_err(|_| "the broker URL is not allowed")?;
+                let ticket = Ticket::from_bytes(ticket).map_err(|_| "the ticket is malformed")?;
+                if ticket.routing_id != *routing_id {
+                    return Err("the ticket is for another routing id");
+                }
+                Ok(Target {
+                    kind: TargetKind::Broker,
+                    route: connect::Route::Broker {
+                        url,
+                        routing_id: *routing_id,
+                        ticket,
+                    },
+                    named,
+                })
+            }
+        }
+    }
+
+    /// One dial, on its own thread: connect, answer, splice.
+    fn run_dial(&self, peer: &PeerInfo, target: &DialTarget, mut local: Box<dyn Transport>) {
+        let fail = |local: &mut Box<dyn Transport>, code, msg: &str| {
+            let _ = wire::send(&mut **local, wire::error(code, msg));
+            local.shutdown();
+        };
+        let t = match self.parse_target(target) {
+            Ok(t) => t,
+            Err(why) => {
+                fail(&mut local, ErrorCode::Invalid, why);
+                self.log(peer, None, None, DialOutcome::Refused);
+                return;
+            }
+        };
+        let named_id = t.named.key_id();
+        let pins = self.known.pins(&t.named);
+        let current = match &pins {
+            hermitty_session_tls::PinnedKeys::Rotating { current, .. } => current.key_id(),
+            _ => named_id,
+        };
+        if self.is_refused(&named_id) || self.is_refused(&current) {
+            fail(&mut local, ErrorCode::Failed, "daemon key changed");
+            self.log(peer, Some(t.kind), Some(named_id), DialOutcome::KeyChanged);
+            return;
+        }
+        let device = match self.signer() {
+            Ok(d) => d,
+            Err(_) => {
+                fail(
+                    &mut local,
+                    ErrorCode::Failed,
+                    "this daemon has no device identity",
+                );
+                self.log(peer, Some(t.kind), Some(named_id), DialOutcome::Refused);
+                return;
+            }
+        };
+        let tls = match connect::connect(
+            &t.route,
+            device,
+            pins.clone(),
+            &self.o.broker_policy,
+            self.o.step,
+        ) {
+            Ok(tls) => tls,
+            Err(connect::ConnectError::KeyChanged { .. }) => {
+                fail(&mut local, ErrorCode::Failed, "daemon key changed");
+                self.log(peer, Some(t.kind), Some(named_id), DialOutcome::KeyChanged);
+                return;
+            }
+            Err(e) => {
+                fail(
+                    &mut local,
+                    ErrorCode::Failed,
+                    &format!("the daemon is unreachable: {e}"),
+                );
+                self.log(peer, Some(t.kind), Some(named_id), DialOutcome::Unreachable);
+                return;
+            }
+        };
+        let presented = tls.peer_key();
+        if let hermitty_session_tls::PinnedKeys::Rotating { next, .. } = &pins
+            && *next == presented
+        {
+            // The daemon switched: its next key is the only pin from now on.
+            let _ = self.known.promote(&presented);
+        }
+        // The key the client named (13.2: the client holds no pin; the
+        // local daemon verified the successor itself).
+        if wire::send(
+            &mut *local,
+            ControlMsg::Dialed {
+                daemon_key_id: named_id.0,
+            },
+        )
+        .is_err()
+        {
+            local.shutdown();
+            Transport::shutdown(&tls);
+            self.log(
+                peer,
+                Some(t.kind),
+                Some(presented.key_id()),
+                DialOutcome::Closed,
+            );
+            return;
+        }
+        self.log(
+            peer,
+            Some(t.kind),
+            Some(presented.key_id()),
+            DialOutcome::Dialed,
+        );
+        let ctx = splice::SpliceCtx {
+            pinned: presented.clone(),
+            exporter: tls.exporter_handle(),
+            known: Arc::clone(&self.known),
+            key_store: self.o.key_store.clone(),
+        };
+        let end = splice::run(local, Box::new(tls), &ctx);
+        let outcome = match end {
+            SpliceEnd::Closed | SpliceEnd::Protocol(_) => DialOutcome::Closed,
+            SpliceEnd::BadHello(_) => DialOutcome::BadHello,
+            SpliceEnd::RotationRefused => {
+                let mut r = lock(&self.refused);
+                r.insert(presented.key_id());
+                r.insert(named_id);
+                DialOutcome::RotationRefused
+            }
+            SpliceEnd::EpochRefused => DialOutcome::EpochRefused,
+        };
+        self.log(peer, Some(t.kind), Some(presented.key_id()), outcome);
+    }
+
+    fn is_refused(&self, id: &KeyId) -> bool {
+        lock(&self.refused).contains(id)
+    }
+}
+
+impl DialPort for DialService {
+    fn dial(&self, peer: &PeerInfo, target: DialTarget, mut local: Box<dyn Transport>) {
+        let refuse = |local: &mut Box<dyn Transport>, code, msg: &str| {
+            let _ = wire::send(&mut **local, wire::error(code, msg));
+            local.shutdown();
+        };
+        // 6.6: a remote peer may not make this daemon dial out for it (no
+        // pivoting). The actor checks it too; this is the last word.
+        if peer.kind != PeerKind::Local {
+            refuse(
+                &mut local,
+                ErrorCode::Forbidden,
+                "Dial is for local clients only",
+            );
+            self.inner.log(peer, None, None, DialOutcome::Refused);
+            return;
+        }
+        let Some(slot) = self.inner.slot() else {
+            refuse(
+                &mut local,
+                ErrorCode::Limited,
+                "at most 16 dialled connections at once",
+            );
+            self.inner.log(peer, None, None, DialOutcome::Refused);
+            return;
+        };
+        let inner = Arc::clone(&self.inner);
+        let peer = peer.clone();
+        let spawned = std::thread::Builder::new()
+            .name("dial".into())
+            .spawn(move || {
+                let _slot = slot;
+                inner.run_dial(&peer, &target, local);
+            });
+        if spawned.is_err() {
+            // The closure (and the local connection with it) was dropped:
+            // the client reads the end of the stream.
+            eprintln!(
+                "{}: a dial thread did not start",
+                hermitty_brand::SESSION_BINARY_NAME
+            );
+        }
+    }
+
+    fn pair_via(&self, peer: &PeerInfo, c: ControlMsg) -> ControlMsg {
+        pair::pair_via(&self.inner, peer, c)
+    }
+}
