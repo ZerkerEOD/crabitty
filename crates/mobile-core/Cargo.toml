@@ -61,6 +61,8 @@ uniffi.workspace = true
 # with the test fonts. Host-only: the daemon never enters the phone graph
 # (`cargo tree -p hermitty-mobile-core -e normal`).
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+# The agents channel test's scripted plugin host (`ActionRef`).
+hermitty-config = { version = "0.0.0", path = "../config" }
 hermitty-sessiond = { version = "0.0.0", path = "../sessiond" }
 hermitty-text = { version = "0.0.0", path = "../text", features = ["test-fonts"] }
 

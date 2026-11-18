@@ -118,11 +118,13 @@ impl Backend for Live {
         // A promoted rotation changed the host's id (7.3).
         ctx.key_seen(host, &c.daemon_key);
         ctx.flush_rekeys();
-        let conn = Connection::open(
-            c.transport,
-            HelloOptions::new(ClientKind::Mobile, &ctx.config.app_version),
-        )
-        .map_err(|e| LinkError::Unreachable(e.to_string()))?;
+        let mut hello = HelloOptions::new(ClientKind::Mobile, &ctx.config.app_version);
+        // 7.3: frames through the broker are capped at 64 KiB.
+        if matches!(c.route, hermitty_device_agent::Route::Broker { .. }) {
+            hello.max_frame = 64 << 10;
+        }
+        let conn = Connection::open(c.transport, hello)
+            .map_err(|e| LinkError::Unreachable(e.to_string()))?;
         Ok(Box::new(LiveLink(conn)))
     }
 

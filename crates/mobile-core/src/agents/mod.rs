@@ -48,6 +48,10 @@ mod unattached;
 
 #[cfg(test)]
 mod tests;
+// The real path against the test daemon (host-only: sessiond is a Linux
+// dev-dependency).
+#[cfg(all(test, target_os = "linux"))]
+mod daemon_tests;
 
 use channel::Shared;
 

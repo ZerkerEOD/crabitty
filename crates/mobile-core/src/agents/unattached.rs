@@ -21,6 +21,8 @@ use crate::api::ctx::Ctx;
 
 /// The dial's deadline.
 const CONNECT_DEADLINE: Duration = Duration::from_secs(20);
+/// The frame cap through the broker (7.3).
+const MAX_FRAME_HOSTED: u32 = 64 << 10;
 /// How long the worker waits for a message before it looks at its queue.
 const POLL: Duration = Duration::from_millis(50);
 
@@ -105,9 +107,15 @@ pub(crate) fn connect(
             Instant::now() + CONNECT_DEADLINE,
         )
         .map_err(|e| match e {
-            hermitty_device_agent::AgentError::KeyChanged => CoreError::KeyChanged {
-                host: host.to_owned(),
-            },
+            hermitty_device_agent::AgentError::KeyChanged => {
+                // 6.5: the hosts module marks the host and tells the shell.
+                ctx.broadcast(&crate::api::ctx::Signal::KeyChanged {
+                    host: host.to_owned(),
+                });
+                CoreError::KeyChanged {
+                    host: host.to_owned(),
+                }
+            }
             other => CoreError::Unreachable {
                 detail: other.to_string(),
             },
@@ -115,10 +123,13 @@ pub(crate) fn connect(
     // A promoted rotation changed the host's id (7.3).
     ctx.key_seen(&id, &connected.daemon_key);
     ctx.flush_rekeys();
-    let mut conn = Connection::open(
-        connected.transport,
-        HelloOptions::new(ClientKind::Mobile, &ctx.config.app_version),
-    )
+    // 7.1, 7.3: every offered feature (`CHANNELS_UNATTACHED` among them)
+    // and the route's frame cap (64 KiB through the broker).
+    let mut hello = HelloOptions::new(ClientKind::Mobile, &ctx.config.app_version);
+    if matches!(connected.route, hermitty_device_agent::Route::Broker { .. }) {
+        hello.max_frame = MAX_FRAME_HOSTED;
+    }
+    let mut conn = Connection::open(connected.transport, hello)
     .map_err(|e| CoreError::Unreachable {
         detail: e.to_string(),
     })?;
