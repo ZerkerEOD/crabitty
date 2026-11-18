@@ -45,7 +45,7 @@ use super::run::Console;
 /// `pair`'s usage.
 fn usage() -> String {
     format!(
-        "usage: {0} pair [-H HOST] [--role ro|rw|admin] [--broker] [--ttl SECONDS]\n       \
+        "usage: {0} pair [-H HOST | --join] [--role ro|rw|admin] [--broker] [--ttl SECONDS]\n       \
          {0} pair accept [--address ADDR] [--fingerprint SHA256:…] [--name NAME] [--file FILE]\n       \
          (the pairing URI or short code is read from standard input or FILE, never an argument)",
         hermitty_brand::BINARY_NAME
@@ -68,6 +68,8 @@ pub(crate) enum Op {
         role: DeviceRole,
         broker: bool,
         ttl_s: u32,
+        /// With this device's sync key for the new device (7.5, 11.3).
+        join: bool,
     },
     /// Pair this device with the daemon a URI or short code names.
     Accept {
@@ -110,6 +112,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Op, String> {
         });
     }
     let (mut host, mut role, mut broker, mut ttl_s) = (None, DeviceRole::ReadWrite, false, 120);
+    let mut join = false;
     while let Some(a) = w.next() {
         match a.as_str() {
             "-H" => host = Some(w.host()?),
@@ -119,13 +122,10 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Op, String> {
                     .ok_or_else(|| format!("--role {r:?}: ro, rw or admin"))?;
             }
             "--broker" => broker = true,
-            "--join" => {
-                return Err(
-                    "pair --join is not available yet: the join secret needs this device's sync \
-                     key, which no control request hands out"
-                        .into(),
-                );
-            }
+            // 7.5, 11.3 (J3): the local daemon wraps its own sync key; a
+            // remote host's invitation cannot carry it yet (no request
+            // hands the local key's wrap to another daemon).
+            "--join" => join = true,
             "--ttl" => {
                 let v = w.value("--ttl")?;
                 ttl_s = v
@@ -137,11 +137,19 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Op, String> {
             o => return Err(common::unexpected(o)),
         }
     }
+    if join && host.is_some() {
+        return Err(
+            "pair --join works for this machine's own daemon only: another host's invitation \
+             cannot carry this device's sync key yet (use `sync invite` after pairing)"
+                .into(),
+        );
+    }
     Ok(Op::Show {
         host,
         role,
         broker,
         ttl_s,
+        join,
     })
 }
 
@@ -155,7 +163,6 @@ pub(crate) fn main(args: &[OsString]) -> ExitCode {
 
 /// `ctl remote …` (dispatched from `ctl/mod.rs`; see the integration note
 /// in the package report).
-#[allow(dead_code)] // until the dispatch line in `ctl/mod.rs` exists
 pub(crate) fn remote_main(args: &[OsString]) -> ExitCode {
     let (alias, name) = match parse_remote(args) {
         Ok(v) => v,
@@ -202,7 +209,8 @@ pub(crate) fn run(op: &Op, c: &dyn Connect, con: &mut Console<'_>) -> u8 {
             role,
             broker,
             ttl_s,
-        } => show(c, con, host.as_deref(), *role, *broker, *ttl_s),
+            join,
+        } => show(c, con, host.as_deref(), *role, *broker, *ttl_s, *join),
         Op::Accept {
             address,
             fingerprint,
@@ -226,6 +234,7 @@ fn show(
     role: DeviceRole,
     broker: bool,
     ttl_s: u32,
+    join: bool,
 ) -> u8 {
     let what = common::daemon_word(host);
     let mut d = match c.connect(host, host.is_none()) {
@@ -242,7 +251,7 @@ fn show(
         role,
         ttl_s,
         via: InviteVia { tls: true, broker },
-        join: false,
+        join,
     }) {
         Ok(i) => i,
         Err(e) => return req_fail(con, "the invitation", e),
@@ -516,7 +525,44 @@ pub(crate) fn remote_add(
         fingerprint(&daemon.key_id),
         role_name(paired.role)
     );
+    // The pin in the known-daemons file (7.4, 17; J3), through the
+    // dialler's writer. The enrolment stands if this fails.
+    if let Some(dir) = install_id_path.parent()
+        && let Err(e) = record_known(dir, &daemon.public, &paired)
+    {
+        let _ = writeln!(
+            con.err,
+            "{}: the known-daemons file was not updated: {e}",
+            hermitty_brand::BINARY_NAME
+        );
+    }
     exit_code::SUCCESS
+}
+
+/// Adds the daemon enrolled over SSH to `<device_dir>/daemons.json` (no
+/// endpoint: it is reached by its SSH alias until the user adds one).
+fn record_known(
+    device_dir: &Path,
+    public: &[u8; 65],
+    p: &hermitty_session_client::Paired,
+) -> Result<(), String> {
+    let key = hermitty_crypto::PublicKey::from_sec1(public)
+        .map_err(|_| "the daemon key is not a P-256 point".to_owned())?;
+    let store = hermitty_sessiond::dial::KnownStore::new(device_dir.to_path_buf());
+    let entry = hermitty_pairing::KnownDaemon {
+        key,
+        next_key: None,
+        name: sanitize(&p.daemon_name, hermitty_session_proto::text::HOST_LABEL_MAX),
+        endpoints: Vec::new(),
+        broker: None,
+        role: p.role,
+        notify_epoch: p.notify_epoch,
+    };
+    match store.add(entry) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) => Err("this daemon is already known with another key".into()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// What the Phase 6 commands share.
@@ -583,6 +629,9 @@ pub(crate) mod common {
         fn sync_now(&mut self) -> Result<(), RequestError>;
         fn sync_rotate(&mut self) -> Result<(), RequestError>;
         fn sync_recovery(&mut self) -> Result<SecretText, RequestError>;
+        fn sync_invite(&mut self) -> Result<SecretText, RequestError>;
+        fn sync_join(&mut self, uri: &SecretText) -> Result<(), RequestError>;
+        fn rotate_route(&mut self) -> Result<(), RequestError>;
         fn managed_apply(&mut self, doc: &str) -> Result<Vec<String>, RequestError>;
     }
 
@@ -655,6 +704,15 @@ pub(crate) mod common {
         }
         fn sync_recovery(&mut self) -> Result<SecretText, RequestError> {
             Connection::sync_recovery(self)
+        }
+        fn sync_invite(&mut self) -> Result<SecretText, RequestError> {
+            Connection::sync_invite(self)
+        }
+        fn sync_join(&mut self, uri: &SecretText) -> Result<(), RequestError> {
+            Connection::sync_join(self, uri)
+        }
+        fn rotate_route(&mut self) -> Result<(), RequestError> {
+            Connection::rotate_route(self)
         }
         fn managed_apply(&mut self, doc: &str) -> Result<Vec<String>, RequestError> {
             Connection::managed_apply(self, doc)
@@ -1301,6 +1359,18 @@ pub(crate) mod common {
                     .clone()
                     .map_or_else(|| missing("recovery"), |r| Ok(SecretText(r)))
             }
+            fn sync_invite(&mut self) -> Result<SecretText, RequestError> {
+                self.note("sync_invite")?;
+                Ok(SecretText("join-uri".into()))
+            }
+            fn sync_join(&mut self, uri: &SecretText) -> Result<(), RequestError> {
+                self.note("sync_join")?;
+                self.secrets.borrow_mut().push(uri.expose().to_owned());
+                Ok(())
+            }
+            fn rotate_route(&mut self) -> Result<(), RequestError> {
+                self.note("rotate_route")
+            }
             fn managed_apply(&mut self, doc: &str) -> Result<Vec<String>, RequestError> {
                 self.note(format!("managed_apply {}", doc.len()))?;
                 self.secrets.borrow_mut().push(doc.to_owned());
@@ -1502,7 +1572,8 @@ mod tests {
                 host: Some("box".into()),
                 role: DeviceRole::ReadOnly,
                 broker: true,
-                ttl_s: 300
+                ttl_s: 300,
+                join: false,
             }
         );
         assert_eq!(
@@ -1511,9 +1582,20 @@ mod tests {
                 host: None,
                 role: DeviceRole::ReadWrite,
                 broker: false,
-                ttl_s: 120
+                ttl_s: 120,
+                join: false,
             }
         );
+        // `--join` (J3): this machine's daemon only.
+        assert!(matches!(
+            parse(&words(&["--join"])).unwrap(),
+            Op::Show {
+                join: true,
+                host: None,
+                ..
+            }
+        ));
+        assert!(parse(&words(&["--join", "-H", "box"])).is_err());
         assert!(matches!(
             parse(&words(&["accept", "--address", "10.0.0.1:4433"])).unwrap(),
             Op::Accept {
@@ -1525,7 +1607,7 @@ mod tests {
             &["--ttl", "10"][..],
             &["--ttl", "601"],
             &["--role", "root"],
-            &["--join"],
+            &["--join", "-H", "box"],
             &["-H", "-oProxyCommand=x"],
             // The secret is never an argument.
             &["accept", "SCHEME:v1?d=x"],
@@ -1544,7 +1626,17 @@ mod tests {
         };
         let c = FakeConnect::new(fake.clone());
         let mut io = Io::new("");
-        let code = io.run(|con| show(&c, con, Some("box"), DeviceRole::ReadOnly, false, 120));
+        let code = io.run(|con| {
+            show(
+                &c,
+                con,
+                Some("box"),
+                DeviceRole::ReadOnly,
+                false,
+                120,
+                false,
+            )
+        });
         assert_eq!(code, exit_code::SUCCESS, "{}", io.err());
         let out = io.out();
         let uri = invitation().uri.0;
@@ -1580,7 +1672,7 @@ mod tests {
         let c = FakeConnect::new(fake);
         let mut io = Io::new("");
         assert_eq!(
-            io.run(|con| show(&c, con, None, DeviceRole::ReadWrite, false, 120)),
+            io.run(|con| show(&c, con, None, DeviceRole::ReadWrite, false, 120, false)),
             0
         );
         assert!(!io.out().contains('\u{2588}'));
@@ -1595,7 +1687,7 @@ mod tests {
         };
         let c = FakeConnect::new(fake);
         let mut io = Io::new("");
-        let code = io.run(|con| show(&c, con, None, DeviceRole::ReadWrite, false, 120));
+        let code = io.run(|con| show(&c, con, None, DeviceRole::ReadWrite, false, 120, false));
         assert_eq!(code, exit_code::FAILURE);
         assert!(io.err().contains("admin only"));
         assert!(!io.err().contains('\x1b'), "sanitised");
@@ -1731,10 +1823,11 @@ mod tests {
 
     #[test]
     fn remote_add_signs_locally_and_enrolls_over_ssh() {
+        let dk = hermitty_crypto::Identity::generate().unwrap().public();
         let fake = Fake {
             identity: Some(IdentityKey {
-                key_id: [8; 16],
-                public: [4; 65],
+                key_id: dk.key_id().0,
+                public: dk.sec1(),
             }),
             proof: Some(DeviceProofReply {
                 device_key: [4; 65],
@@ -1745,7 +1838,7 @@ mod tests {
                 daemon_name: "far".into(),
                 notify_epoch: 1,
                 ticket: None,
-                daemon_key_id: Some([8; 16]),
+                daemon_key_id: Some(dk.key_id().0),
                 host_label: "far".into(),
             }),
             ..Fake::default()
@@ -1756,6 +1849,14 @@ mod tests {
         let mut io = Io::new("");
         let code = io.run(|con| remote_add(&c, con, "far", Some("desk"), &path));
         assert_eq!(code, 0, "{}", io.err());
+        // The pin went into the known-daemons file (J3).
+        let known = hermitty_pairing::KnownDaemons::load(
+            &dir.join("device").join(hermitty_sessiond::dial::KNOWN_FILE),
+        )
+        .expect("daemons.json");
+        let e = known.lookup(&dk.key_id()).expect("the enrolled daemon");
+        assert_eq!((e.name.as_str(), e.role), ("far", DeviceRole::Admin));
+        assert!(e.endpoints.is_empty() && e.broker.is_none());
         assert_eq!(
             *c.hosts.borrow(),
             vec![Some("far".to_string()), None],
@@ -1784,7 +1885,7 @@ mod tests {
         };
         let c = DaemonConnect(td.endpoint());
         let mut io = Io::new("");
-        let code = io.run(|con| show(&c, con, None, DeviceRole::ReadWrite, false, 60));
+        let code = io.run(|con| show(&c, con, None, DeviceRole::ReadWrite, false, 60, false));
         assert_eq!(code, 0, "{}", io.err());
         let out = io.out();
         assert!(

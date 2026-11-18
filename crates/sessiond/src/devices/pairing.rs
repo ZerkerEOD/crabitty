@@ -189,6 +189,20 @@ impl DeviceService {
             return err(ErrorCode::Failed, "no random source");
         };
         let secret = Zeroizing::new(secret);
+        // 7.5, 11.3 (J3): with the sync key on this machine the wrap is
+        // made and deposited here and `j` goes into the URI only.
+        let join_material = match (join, self.join_source()) {
+            (true, Some(src)) => match src.join_material(&inv_id) {
+                Ok(m) => Some(m),
+                Err(e) => {
+                    return err(
+                        ErrorCode::Failed,
+                        &format!("no sync key to share with the new device: {e}"),
+                    );
+                }
+            },
+            _ => None,
+        };
         let uri = PairUri {
             daemon_key_id: daemon.key_id(),
             // At most 64 bytes, cut at a character boundary (6.4, J1).
@@ -199,7 +213,7 @@ impl DeviceService {
             secret: Secret::new(&*secret),
             expires_ms,
             role,
-            join: None,
+            join: join_material.as_ref().map(|(j, _)| Secret::new(&j[..])),
         }
         .to_string();
         if uri.len() > URI_BUILT_MAX || PairUri::parse(&uri).is_err() {
@@ -217,6 +231,14 @@ impl DeviceService {
             join,
             by: who(peer),
         });
+        if let Some((_, wrap)) = join_material {
+            st.joins.push(JoinSlot {
+                inv_id,
+                wrap: Zeroizing::new(wrap),
+                expires_ms: now + JOIN_TTL_MS,
+                paired: None,
+            });
+        }
         ControlMsg::Invitation {
             inv_id,
             secret: *secret,
@@ -497,6 +519,7 @@ impl DeviceService {
                 claimed.by
             ),
         );
+        self.fire_paired(&entry);
         (
             ControlMsg::Paired {
                 role: claimed.role,

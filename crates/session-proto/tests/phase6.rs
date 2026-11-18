@@ -472,6 +472,13 @@ fn capped() -> Vec<Capped> {
                 recovery_code: "R".repeat(n),
             }
         }),
+        // J3 additions.
+        c("SyncInviteUri.uri", 1024, false, |n| C::SyncInviteUri {
+            uri: "u".repeat(n),
+        }),
+        c("SyncJoin.uri", 1024, false, |n| C::SyncJoin {
+            uri: "u".repeat(n),
+        }),
     ]
 }
 
@@ -538,6 +545,8 @@ fn the_cap_table_covers_every_phase6_kind_with_a_variable_field() {
         "SyncNow",
         "SyncRotate",
         "SyncRecovery",
+        "SyncInvite",
+        "RotateRoute",
     ];
     for (lane, k, name) in kind_table() {
         if lane != Lane::Control || k < 0x70 {
@@ -740,8 +749,8 @@ fn every_unassigned_kind_on_every_lane_closes() {
     // The gaps WIRE.md leaves between the Phase 6 groups stay free.
     for k in (0x63..=0x6F)
         .chain(0x97..=0x9F)
-        .chain(0xAB..=0xAF)
-        .chain(0xB2..=0xFF)
+        .chain(0xAE..=0xAF)
+        .chain(0xB3..=0xFF)
     {
         assert!(free_control.contains(&k), "0x{k:02X}");
     }
@@ -790,6 +799,9 @@ fn feature_of(name: &str) -> u64 {
         "SyncRotate",
         "SyncRecovery",
         "RecoveryCode",
+        "SyncInvite",
+        "SyncInviteUri",
+        "SyncJoin",
     ];
     if SERVICES.contains(&name) {
         features::SERVICES
@@ -813,7 +825,7 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
 #[test]
 fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
     let samples = phase6_samples();
-    assert_eq!(samples.len(), 52);
+    assert_eq!(samples.len(), 56);
     for c in samples {
         let m = Message::Control(c.clone());
         let (_, k, name) = kind_of(&m);

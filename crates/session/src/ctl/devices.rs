@@ -11,10 +11,11 @@
 //!   `RotateDaemonKey` (7.7, J2). Without a flag it begins a rotation;
 //!   `--switch --force` cuts off every device that did not acknowledge, so
 //!   it asks first (threat model residual 20).
-//! - `rotate-key` and `rotate-route` have no request in the attach
-//!   protocol yet (the device key is rotated by the local daemon on its
-//!   own connections, 7.7; the routing id by the broker link, 8.3): they
-//!   say so and exit 1.
+//! - `rotate-route [-y]`: `RotateRoute` (8.3, 8.5; J3), after a
+//!   confirmation: every device then needs a ticket for the new route.
+//! - `rotate-key` has no request in the attach protocol yet (the local
+//!   daemon would rotate this device's key on every daemon it is paired
+//!   with, 7.7): it says so and exits 1.
 //!
 //! DEVICE is a name, a key fingerprint (`SHA256:…`), or the key id in hex
 //! (or a unique prefix of at least 8 hex digits).
@@ -39,6 +40,7 @@ fn usage() -> String {
          {0} devices role DEVICE ro|rw|admin [-H HOST]\n       \
          {0} devices revoke DEVICE [-H HOST] [-y]\n       \
          {0} devices rotate-daemon-key [--status | --switch [--force]] [-H HOST] [-y]\n       \
+         {0} devices rotate-route [-H HOST] [-y]\n       \
          (DEVICE: a name, a SHA256: fingerprint or a key id in hex)",
         hermitty_brand::BINARY_NAME
     )
@@ -62,6 +64,9 @@ pub(crate) enum Op {
     },
     RotateDaemonKey {
         step: RotationStep,
+        yes: bool,
+    },
+    RotateRoute {
         yes: bool,
     },
     /// A subcommand of spec 16 without a protocol request yet.
@@ -150,10 +155,10 @@ pub(crate) fn parse(args: &[OsString]) -> Result<(Op, Option<String>), String> {
             "devices rotate-key is not available yet: no control request asks the local \
              daemon to rotate this device's key on every daemon it is paired with",
         ),
-        "rotate-route" => Op::NotBuilt(
-            "devices rotate-route is not available yet: no control request asks the daemon \
-             for a new broker routing id",
-        ),
+        "rotate-route" => {
+            want(0)?;
+            Op::RotateRoute { yes }
+        }
         o => return Err(format!("unknown subcommand {o:?}")),
     };
     Ok((op, host))
@@ -250,6 +255,24 @@ pub(crate) fn run(op: &Op, host: Option<&str>, c: &dyn Connect, con: &mut Consol
             }
         }
         Op::RotateDaemonKey { step, yes } => rotate(&mut *d, con, *step, *yes, &what),
+        Op::RotateRoute { yes } => {
+            let q = "Use a new broker routing id? Every device must get a new ticket (over a \
+                     direct or SSH connection) before it can use the hosted channel again. [y/N] ";
+            if !common::confirm(con, *yes, q) {
+                return fail(
+                    con,
+                    exit_code::FAILURE,
+                    "not rotated (confirm on a terminal, or give -y)",
+                );
+            }
+            match d.rotate_route() {
+                Ok(()) => {
+                    let _ = writeln!(con.out, "{what} registers a new routing id");
+                    exit_code::SUCCESS
+                }
+                Err(e) => req_fail(con, "rotate-route", e),
+            }
+        }
         Op::NotBuilt(_) => unreachable!("handled above"),
     }
 }
@@ -624,6 +647,30 @@ mod tests {
     }
 
     #[test]
+    fn rotate_route_asks_first() {
+        assert_eq!(
+            parse(&words(&["rotate-route", "-y"])).unwrap().0,
+            Op::RotateRoute { yes: true }
+        );
+        let f = fake();
+        let c = FakeConnect::new(f.clone());
+        let mut io = Io::new("");
+        assert_eq!(
+            io.run(|con| run(&Op::RotateRoute { yes: false }, None, &c, con)),
+            1
+        );
+        assert!(!f.log.borrow().iter().any(|l| l == "rotate_route"));
+        let mut io = Io::new("");
+        assert_eq!(
+            io.run(|con| run(&Op::RotateRoute { yes: true }, None, &c, con)),
+            0,
+            "{}",
+            io.err()
+        );
+        assert_eq!(f.log.borrow().last().unwrap(), "rotate_route");
+    }
+
+    #[test]
     fn unbuilt_subcommands_say_so_without_connecting() {
         let (op, _) = parse(&words(&["rotate-key"])).unwrap();
         let c = FakeConnect::new(fake());
@@ -643,6 +690,14 @@ mod tests {
         let mut io = Io::new("");
         assert_eq!(io.run(|con| run(&Op::Ls, None, &c, con)), 0, "{}", io.err());
         assert!(io.out().contains("no paired devices"));
+        // `rotate-route` (J3): the request reaches the broker link, which is
+        // off in the test daemon, so it is refused with the reason.
+        let mut io = Io::new("");
+        assert_eq!(
+            io.run(|con| run(&Op::RotateRoute { yes: true }, None, &c, con)),
+            1
+        );
+        assert!(io.err().contains("broker link is off"), "{}", io.err());
         // Register this device over the bootstrap, then manage it.
         let dir = hermitty_sessiond::testing::private_root().expect("dir");
         let path = dir.join("device").join("install-id");

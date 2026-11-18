@@ -426,6 +426,13 @@ impl TestDaemon {
                     plugin_tool: o.plugin_tool.clone(),
                     plugin_service_home: o.plugin_service_home.clone(),
                     device_key: o.device_key.clone(),
+                    net_limits: o.net_limits,
+                    // The test's own private config file: the sync agent
+                    // and the managed rules read it (sync stays off unless
+                    // the test's config enables it).
+                    sources: Some(sources.clone()),
+                    sync_exchanges: None,
+                    sync_grants: None,
                 },
             )?;
             (p, Some(s))
@@ -446,23 +453,24 @@ impl TestDaemon {
         } else {
             Box::new(crate::panes::ConfigFactory::new(startup))
         };
-        let server: Arc<dyn crate::actor::ConnServer> = Arc::new(crate::actor::conn_server(
-            &cfg,
-            &startup_config,
-            ports.plugins.clone(),
-        ));
+        let server: Arc<dyn crate::actor::ConnServer> = Arc::new({
+            let mut s = crate::actor::conn_server(&cfg, &startup_config, ports.plugins.clone());
+            s.dial = ports.dial.clone();
+            s
+        });
         // As `run_daemon`: hot reload of the services' configuration.
-        let late_listen = services
+        let late_phase6 = services
             .as_ref()
-            .map_or_else(Default::default, |s| Arc::clone(&s.phase6.listen));
+            .map_or_else(crate::actor::Phase6Wiring::default, |s| s.phase6.clone());
         let watcher = if o.services {
             crate::actor::watch_config(
                 sources,
                 startup_config.clone(),
                 ports.events.clone(),
                 ports.relay.clone(),
+                ports.services.clone(),
                 &late,
-                &late_listen,
+                &late_phase6,
             )
         } else {
             None
@@ -474,6 +482,24 @@ impl TestDaemon {
         // Phase 6 (23.3): a loopback TLS endpoint, built directly (the
         // configuration cannot name port 0), with the daemon's registry and
         // its one identity loader.
+        // Phase 6 (23.3): the broker link, registering with `broker_url`
+        // (a local Go broker in tests) as `[broker]` with that tunnel URL
+        // would.
+        if let Some(b) = services.as_ref().and_then(|s| s.phase6.broker.clone()) {
+            let mut c = startup_config.clone();
+            if let Some(u) = &o.broker_url {
+                c.broker.enabled = true;
+                c.broker.allow_plain_private = true;
+                c.services.tunnel = u.clone();
+            }
+            b.attach(
+                Arc::new(crate::listen::ActorSink {
+                    handle: handle.clone(),
+                    server: Arc::clone(&server),
+                }),
+                &c,
+            );
+        }
         let tls = match o.tls_listen {
             Some(addr) => Some(Self::tls_listener(
                 addr,
@@ -575,6 +601,13 @@ impl TestDaemon {
         self.services
             .as_ref()
             .and_then(|s| s.phase6.devices.clone())
+    }
+
+    /// Phase 6: the daemon's wiring (its one identity loader, the broker
+    /// link, the sync agent; with [`TestOptions::services`]).
+    #[must_use]
+    pub fn phase6(&self) -> Option<&crate::actor::Phase6Wiring> {
+        self.services.as_ref().map(|s| &s.phase6)
     }
 
     /// The private endpoint.

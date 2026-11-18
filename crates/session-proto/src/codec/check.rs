@@ -219,6 +219,7 @@ fn phase6(c: &ControlMsg) -> Result<(), ProtoError> {
         }
         C::PairedVia { daemon_name, .. } => s("daemon name", daemon_name, HOST_LABEL_MAX),
         C::RecoveryCode { recovery_code } => s("recovery code", recovery_code, RECOVERY_CODE_MAX),
+        C::SyncInviteUri { uri } | C::SyncJoin { uri } => s("join URI", uri, PAIR_URI_MAX),
         C::DaemonInfoReply {
             app_version,
             listen,
@@ -637,6 +638,10 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
         | C::SyncRotate
         | C::SyncRecovery
         | C::RecoveryCode { .. }
+        | C::SyncInvite
+        | C::SyncInviteUri { .. }
+        | C::SyncJoin { .. }
+        | C::RotateRoute
         | C::ServiceSet { .. }
         | C::ServiceClear { .. }
         | C::ServiceStatus { .. }

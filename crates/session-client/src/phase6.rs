@@ -989,6 +989,19 @@ pub mod answer {
         }
     }
 
+    /// `SyncInviteUri` (for `SyncInvite`): printable ASCII, not empty.
+    pub fn sync_invite_uri(m: C) -> Result<super::SecretText, ProtoError> {
+        match m {
+            C::SyncInviteUri { uri }
+                if !uri.is_empty() && uri.bytes().all(|b| b.is_ascii_graphic()) =>
+            {
+                Ok(super::SecretText(uri))
+            }
+            C::SyncInviteUri { .. } => Err(ProtoError::Malformed("join URI")),
+            _ => Err(WRONG),
+        }
+    }
+
     /// `Done` (for the requests answered with it).
     pub fn done(m: &C) -> Result<(), ProtoError> {
         match m {
@@ -1370,6 +1383,27 @@ impl Connection {
     pub fn sync_recovery(&mut self) -> Result<SecretText, RequestError> {
         let r = self.request6(ControlMsg::SyncRecovery)?;
         self.answer(r, answer::recovery_code)
+    }
+
+    /// `SyncInvite` (11.3; `SYNC`; an admin on a local or SSH peer only;
+    /// J3): the re-join URI, a secret (show it once; never log it).
+    pub fn sync_invite(&mut self) -> Result<SecretText, RequestError> {
+        let r = self.request6(ControlMsg::SyncInvite)?;
+        self.answer(r, answer::sync_invite_uri)
+    }
+
+    /// `SyncJoin` (11.3; `SYNC`; an admin on a local or SSH peer only;
+    /// J3): adopts the sync key a re-join URI opens.
+    pub fn sync_join(&mut self, uri: &SecretText) -> Result<(), RequestError> {
+        self.done(ControlMsg::SyncJoin {
+            uri: uri.expose().to_owned(),
+        })
+    }
+
+    /// `RotateRoute` (8.3, 8.5; `DEVICES`; an admin on a local or SSH peer
+    /// only; J3): a new broker routing id.
+    pub fn rotate_route(&mut self) -> Result<(), RequestError> {
+        self.done(ControlMsg::RotateRoute)
     }
 
     /// The daemon's unprompted Phase 6 messages received while this

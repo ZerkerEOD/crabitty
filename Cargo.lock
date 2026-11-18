@@ -2083,6 +2083,7 @@ dependencies = [
  "hermitty-brand",
  "hermitty-config",
  "hermitty-core",
+ "hermitty-crypto",
  "hermitty-grant",
  "hermitty-pairing",
  "hermitty-plugin-agents",

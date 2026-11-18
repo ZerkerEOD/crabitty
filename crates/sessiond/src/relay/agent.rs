@@ -11,8 +11,8 @@ use std::time::Duration;
 use hermitty_crypto::PublicKey;
 use hermitty_relay_client::encoding::{b64_encode, hex_encode};
 use hermitty_relay_client::{
-    BeatResult, EnrollToken, Exchange, Notice, NoticeHost, NoticeKind, NotifyKey, RelayAgent,
-    RelayError, RelayUrl, seal_notice,
+    BeatResult, EnrollToken, Exchange, Notice, NoticeHost, NoticeKind, NotifyKey, PushOutcome,
+    RelayAgent, RelayError, RelayUrl, seal_notice,
 };
 use hermitty_session_proto::msg::{ErrorCode, HeartbeatResult, RelayEnrollment, WatchGranted};
 
@@ -35,6 +35,27 @@ pub(crate) enum Cmd {
     Unwatch {
         handle: [u8; 16],
         reply: SyncSender<Result<(), Refusal>>,
+    },
+    /// Supporter-services 10.2: a watch for a paired device sealed with
+    /// its exporter-derived `K_notify` (no key travels).
+    GrantKeyed {
+        device: PublicKey,
+        label: String,
+        key: NotifyKey,
+        reply: SyncSender<Result<WatchGranted, Refusal>>,
+    },
+    /// Supporter-services 10.3: a sealed push from the daemon key.
+    SendPush {
+        push_id: [u8; 16],
+        sealed: Vec<u8>,
+        collapse: Option<[u8; 16]>,
+        reply: SyncSender<Result<PushOutcome, RelayError>>,
+    },
+    /// Supporter-services 10.1: a fresh relay grant (renewal, or enrolment
+    /// with it at the configured relay).
+    PresentGrant {
+        grant: hermitty_crypto::zeroize::Zeroizing<String>,
+        reply: SyncSender<Result<(), RelayError>>,
     },
     Wake,
     Stop {
@@ -297,10 +318,33 @@ impl Agent {
                 label,
                 reply,
             } => {
-                let _ = reply.send(self.grant(&device, label));
+                let _ = reply.send(self.grant(&device, label, None));
             }
             Cmd::Unwatch { handle, reply } => {
                 let _ = reply.send(self.unwatch(&handle));
+            }
+            Cmd::GrantKeyed {
+                device,
+                label,
+                key,
+                reply,
+            } => {
+                let _ = reply.send(self.grant(&device, label, Some(key)));
+            }
+            Cmd::SendPush {
+                push_id,
+                sealed,
+                collapse,
+                reply,
+            } => {
+                let r = match self.agent.as_mut() {
+                    Some((a, ex)) => a.send_push(&**ex, &push_id, &sealed, collapse.as_ref()),
+                    None => Err(RelayError::NotEnrolled),
+                };
+                let _ = reply.send(r);
+            }
+            Cmd::PresentGrant { grant, reply } => {
+                let _ = reply.send(self.present_grant(&grant));
             }
             Cmd::Wake | Cmd::Stop { .. } => {}
         }
@@ -379,6 +423,48 @@ impl Agent {
         Ok(())
     }
 
+    /// Supporter-services 10.1: renews the relay grant when enrolled;
+    /// otherwise enrols with it at the configured relay (recorded as an
+    /// enrolment made with a token is).
+    fn present_grant(&mut self, grant: &str) -> Result<(), RelayError> {
+        if let Some((a, ex)) = self.agent.as_mut() {
+            return a.renew_grant(&**ex, grant);
+        }
+        let configured = self.core.config().url;
+        if configured.is_empty() {
+            return Err(RelayError::NotEnrolled);
+        }
+        let url = RelayUrl::parse(&configured)?;
+        let id = self
+            .core
+            .ids
+            .get(true)
+            .map_err(|_| RelayError::Invalid("the daemon identity (key store)"))?;
+        let (mut agent, ex) = self
+            .make_agent(url.clone(), id, false)
+            .map_err(|_| RelayError::Invalid("relay agent"))?;
+        let answer = agent.enroll_with_grant(&*ex, grant)?;
+        let iv = agent.intervals();
+        let key_id = hex_encode(&answer.daemon);
+        self.core
+            .state
+            .update(|s| {
+                s.enrollment = Some(Enrollment {
+                    url: url.origin().to_string(),
+                    key_id,
+                    interval_s: iv.interval_s,
+                    deadline_s: iv.deadline_s,
+                });
+            })
+            .map_err(RelayError::Seq)?;
+        self.agent = Some((agent, ex));
+        self.resealed = true;
+        self.retry_at = None;
+        self.set_problem(None);
+        refresh_with(&self.core, Some(HeartbeatResult::Never));
+        Ok(())
+    }
+
     fn seal_pair(
         &self,
         key: &NotifyKey,
@@ -411,10 +497,14 @@ impl Agent {
         hermitty_session_proto::text::sanitize(&self.core.opts.host.label, super::HOST_LABEL_MAX)
     }
 
+    /// A watch for `device`; `key` is its `K_notify` when the device
+    /// derived it with this daemon (supporter-services 10.2), else a new
+    /// random one is made and travels in the answer (15.2).
     fn grant(
         &mut self,
         device: &PublicKey,
         watcher_label: String,
+        key: Option<NotifyKey>,
     ) -> Result<WatchGranted, Refusal> {
         if self.agent.is_none() {
             return Err(Refusal::new(
@@ -440,11 +530,16 @@ impl Agent {
             None => hermitty_crypto::random::<16>()
                 .map_err(|e| Refusal::failed(format!("no random source: {e}")))?,
         };
-        let k = hermitty_crypto::zeroize::Zeroizing::new(
-            hermitty_crypto::random::<32>()
-                .map_err(|e| Refusal::failed(format!("no random source: {e}")))?,
-        );
-        let key = NotifyKey::from_bytes(*k);
+        let key = match key {
+            Some(k) => k,
+            None => {
+                let k = hermitty_crypto::zeroize::Zeroizing::new(
+                    hermitty_crypto::random::<32>()
+                        .map_err(|e| Refusal::failed(format!("no random source: {e}")))?,
+                );
+                NotifyKey::from_bytes(*k)
+            }
+        };
         let label = self.host_label();
         let tags = self.core.opts.host.tags.clone();
         let at = self.core.opts.clock.wall_ms();

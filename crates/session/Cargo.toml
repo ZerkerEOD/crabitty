@@ -23,6 +23,8 @@ hermitty-core = { version = "0.0.0", path = "../core" }
 # executable's graph through the daemon; the GUI rule of `session-guards`
 # is unaffected.
 hermitty-grant = { version = "0.0.0", path = "../grant" }
+# The daemon key of `remote add` for the known-daemons entry (J3).
+hermitty-crypto = { version = "0.0.0", path = "../crypto" }
 hermitty-pairing = { version = "0.0.0", path = "../pairing" }
 hermitty-qr = { version = "0.0.0", path = "../qr" }
 hermitty-session-client = { version = "0.0.0", path = "../session-client" }

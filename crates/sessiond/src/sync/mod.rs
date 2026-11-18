@@ -234,7 +234,11 @@ impl SyncService {
             device_dir.clone(),
         ))));
         let files = Self::file_set(&o.sources, o.plugin_files.as_ref());
-        let engine = Engine::new(Settings::of(&o.config), files, seq);
+        let settings = Settings::of(&o.config);
+        // A first round shortly after start (the debounce) when sync is
+        // on; while it is off nothing wakes the agent but a change.
+        let first = settings.enabled.then(Instant::now);
+        let engine = Engine::new(settings, files, seq);
         let inner = Arc::new(Inner {
             ctx: Ctx {
                 device_dir,
@@ -250,10 +254,8 @@ impl SyncService {
             debounce: o.debounce,
             engine: Mutex::new(engine),
             status: Mutex::new(Status::default()),
-            // A first round shortly after start (the debounce), then on
-            // the triggers.
             wake: Mutex::new(Wake {
-                changed: Some(Instant::now()),
+                changed: first,
                 now: false,
             }),
             cv: Condvar::new(),
@@ -452,10 +454,13 @@ fn run_round(inner: &Inner) -> Result<RoundReport, String> {
 fn timer(inner: &Arc<Inner>) {
     let mut last = Instant::now();
     loop {
-        let interval = lock(&inner.engine)
-            .settings
-            .interval
-            .max(Duration::from_secs(60));
+        let (interval, enabled) = {
+            let e = lock(&inner.engine);
+            (
+                e.settings.interval.max(Duration::from_secs(60)),
+                e.settings.enabled,
+            )
+        };
         let mut w = lock(&inner.wake);
         loop {
             if inner.stop.load(Ordering::SeqCst) {
@@ -463,18 +468,29 @@ fn timer(inner: &Arc<Inner>) {
             }
             let now = Instant::now();
             let due_change = w.changed.is_some_and(|c| now >= c + inner.debounce);
-            if w.now || due_change || now >= last + interval {
+            if w.now || due_change || (enabled && now >= last + interval) {
                 break;
             }
-            let mut until = last + interval;
+            // Sync off: no interval timer (an idle daemon does not wake for
+            // it); a configuration change or a request wakes the agent.
+            let mut until = enabled.then_some(last + interval);
             if let Some(c) = w.changed {
-                until = until.min(c + inner.debounce);
+                let d = c + inner.debounce;
+                until = Some(until.map_or(d, |u| u.min(d)));
             }
-            let wait = until.saturating_duration_since(now);
-            w = inner
-                .cv
-                .wait_timeout(w, wait)
-                .map_or_else(|p| p.into_inner().0, |(g, _)| g);
+            w = match until {
+                Some(u) => {
+                    let wait = u.saturating_duration_since(now);
+                    inner
+                        .cv
+                        .wait_timeout(w, wait)
+                        .map_or_else(|p| p.into_inner().0, |(g, _)| g)
+                }
+                None => inner
+                    .cv
+                    .wait(w)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            };
         }
         w.now = false;
         w.changed = None;
@@ -500,10 +516,33 @@ impl SyncPort for SyncService {
                 Ok(_) => ControlMsg::Done,
                 Err(m) => error(ErrorCode::Failed, clip(&m)),
             },
-            ControlMsg::SyncRotate | ControlMsg::SyncRecovery if network(peer) => error(
-                ErrorCode::Forbidden,
-                "only on this machine or over SSH: the sync key never crosses a network connection",
-            ),
+            ControlMsg::SyncRotate
+            | ControlMsg::SyncRecovery
+            | ControlMsg::SyncInvite
+            | ControlMsg::SyncJoin { .. }
+                if network(peer) =>
+            {
+                error(
+                    ErrorCode::Forbidden,
+                    "only on this machine or over SSH: the sync key never crosses a network connection",
+                )
+            }
+            // `sync invite` and `sync join` (11.3; J3): the URI is a secret
+            // (never logged).
+            ControlMsg::SyncInvite => match self.invite() {
+                Ok(u) => ControlMsg::SyncInviteUri { uri: u.to_string() },
+                Err(m) => error(ErrorCode::Failed, clip(&m)),
+            },
+            ControlMsg::SyncJoin { uri } => {
+                let uri = hermitty_crypto::zeroize::Zeroizing::new(uri);
+                match hermitty_pairing::JoinUri::parse(uri.trim()) {
+                    Ok(u) => match self.join(&u) {
+                        Ok(()) => ControlMsg::Done,
+                        Err(m) => error(ErrorCode::Failed, clip(&m)),
+                    },
+                    Err(_) => error(ErrorCode::Invalid, "a malformed join URI"),
+                }
+            }
             ControlMsg::SyncRotate => match self.rotate() {
                 Ok(()) => ControlMsg::Done,
                 Err(m) => error(ErrorCode::Failed, clip(&m)),

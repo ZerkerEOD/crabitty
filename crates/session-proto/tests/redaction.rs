@@ -177,6 +177,8 @@ fn secret_messages(c: &mut Canaries) -> Vec<ControlMsg> {
         C::RecoveryCode {
             recovery_code: c.t(17),
         },
+        C::SyncInviteUri { uri: c.t(23) },
+        C::SyncJoin { uri: c.t(24) },
         // Phase 5 secrets too.
         C::SecretSet {
             name: "webhook".into(),

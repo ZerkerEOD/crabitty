@@ -102,6 +102,8 @@ enum ActionJson {
     BindChange,
     GrantDeposit,
     AuthFailureSummary,
+    Dial,
+    ManagedApply,
 }
 
 impl From<AccessAction> for ActionJson {
@@ -125,6 +127,8 @@ impl From<AccessAction> for ActionJson {
             AccessAction::BindChange => Self::BindChange,
             AccessAction::GrantDeposit => Self::GrantDeposit,
             AccessAction::AuthFailureSummary => Self::AuthFailureSummary,
+            AccessAction::Dial => Self::Dial,
+            AccessAction::ManagedApply => Self::ManagedApply,
         }
     }
 }

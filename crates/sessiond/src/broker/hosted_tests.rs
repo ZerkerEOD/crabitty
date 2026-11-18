@@ -25,11 +25,9 @@ use hermitty_session_proto::{
 use hermitty_session_tls::{ConnPolicy, PinnedKeys, TlsTransport};
 use hermitty_session_transport::{PeerKind, ShutdownHandle, Transport as _};
 
-use super::testkit::{FakeRoutes, GoBroker, go_broker, skip_go};
-use super::{BrokerOptions, BrokerService, SystemConnector};
-use crate::devices::DaemonKeys as _;
+use super::testkit::{GoBroker, go_broker, skip_go};
 use crate::listen::{NetLimits, Rate};
-use crate::msg::{BrokerPort, BrokerState, DevicesPort};
+use crate::msg::{BrokerPort, BrokerState};
 use crate::testing::{TestDaemon, TestOptions, attach_params};
 
 const T: Duration = Duration::from_secs(10);
@@ -200,54 +198,20 @@ fn a_device_pairs_attaches_and_is_revoked_through_the_go_broker() {
         scripted: true,
         services: true,
         net_limits: Some(relaxed),
-        // Once the integration wiring is in, the daemon's own link uses it
-        // and the registry takes that link (its `set_broker` comes first);
-        // before, it is unused and this test's service is the registry's.
+        // The daemon's own broker link registers with this broker (J3).
         broker_url: Some(go.url()),
         ..TestOptions::default()
     })
     .expect("test daemon");
-    let devices = td.device_service().expect("registry");
-    // The daemon identity, from the daemon's own key store.
-    let keys = Arc::new(crate::devices::StoreKeys::new(td.ports().key_store.clone()));
-    let daemon_key = keys.current(true).expect("daemon key");
-    // Wired as `daemon_ports` and `run_daemon` wire it (the routing id
-    // store is the registry's after integration; a fake here).
-    let mut o = BrokerOptions::new(
-        {
-            let k = Arc::clone(&daemon_key);
-            Arc::new(move || {
-                let k: Arc<dyn KeySigner> = k.clone();
-                Ok(k)
-            })
-        },
-        Some(devices.clone() as Arc<dyn DevicesPort>),
-        Some(Arc::new(FakeRoutes::default())),
-        Arc::new(|_: &str| {}),
-    );
-    o.limits = relaxed;
-    o.connector = Arc::new(SystemConnector {
-        policy: AddressPolicy::default(),
-        timing: hermitty_broker_client::LinkTiming {
-            backoff_min: Duration::from_millis(50),
-            backoff_max: Duration::from_millis(400),
-            poll: Duration::from_millis(100),
-            ..hermitty_broker_client::LinkTiming::default()
-        },
-    });
-    o.tick = Duration::from_millis(50);
-    let broker = BrokerService::new(o);
-    devices.set_broker(broker.clone() as Arc<dyn BrokerPort>);
-    let mut c = hermitty_config::Config::default();
-    c.broker.enabled = true;
-    c.services.tunnel = go.url();
-    broker.attach(
-        Arc::new(crate::listen::ActorSink {
-            handle: td.handle().clone(),
-            server: Arc::new(crate::conn::StreamServer::new(64)),
-        }),
-        &c,
-    );
+    // The daemon identity, from the daemon's own loader (a second loader
+    // over the same key store could create a second key while the grant
+    // agent's thread creates the first).
+    let wiring = td.phase6().expect("wiring");
+    let daemon_key = (wiring.key_loader())().expect("daemon key");
+    // The daemon's own link, wired by `daemon_ports` and attached by the
+    // test daemon as `run_daemon` attaches it (J3): the registry's
+    // `BrokerPort`.
+    let broker = wiring.broker.clone().expect("the daemon's broker link");
     assert!(
         wait(|| matches!(broker.state(), BrokerState::Registered { .. })),
         "registered: {:?}",
@@ -377,13 +341,6 @@ fn a_device_pairs_attaches_and_is_revoked_through_the_go_broker() {
             );
             Ticket::from_bytes(&ticket).expect("ticket")
         }
-        // Until the integration pass puts this service into the actor's
-        // ports, the actor answers `Unsupported`; the renewal is then the
-        // call the actor makes (`BrokerPort::ticket` for the peer's key).
-        ControlMsg::Error {
-            code: hermitty_session_proto::msg::ErrorCode::Unsupported,
-            ..
-        } => broker.ticket(&dev.key_id()).expect("a renewed ticket").0,
         m => panic!("{m:?}"),
     };
 
@@ -409,6 +366,6 @@ fn a_device_pairs_attaches_and_is_revoked_through_the_go_broker() {
             "a revoked device's ticket still reaches the daemon"
         );
     }
-    broker.stop();
+    drop(td);
     drop(go);
 }

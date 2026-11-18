@@ -122,6 +122,23 @@ fn samples() -> Vec<Event> {
             with_pane(base(K::OscNotify, Origin::Daemon, &id(15))),
             json!({"title": "Build", "body": "done"}),
         ),
+        // Supporter-services 15 (J3).
+        data(
+            base(K::DevicePaired, Origin::Daemon, &id(17)),
+            json!({"name": "phone", "platform": "android", "role": "read-write"}),
+        ),
+        data(
+            base(K::ServiceGrantFailed, Origin::Daemon, &id(18)),
+            json!({"service": "relay", "reason": "503 unavailable"}),
+        ),
+        data(
+            base(K::ServiceEnding, Origin::Daemon, &id(19)),
+            json!({"service": "tunnel", "ends_ms": 1_763_800_000_000_u64}),
+        ),
+        data(
+            base(K::SyncConflict, Origin::Daemon, &id(20)),
+            json!({"file": "config", "copy": "/home/u/.config/app/config.conflict-1.toml"}),
+        ),
         data(
             with_pane(base(
                 K::Plugin {
@@ -430,7 +447,13 @@ fn caps_are_enforced() {
     };
     assert!(Event::from_json(&variant(|_| {}), &small).is_err());
     // Plugin data over 4 KiB, or nested too deeply, is refused.
-    let plugin = std::fs::read_to_string(fixture(&samples()[15])).unwrap();
+    let plugin = std::fs::read_to_string(fixture(
+        &samples()
+            .into_iter()
+            .find(|e| matches!(e.kind, EventKind::Plugin { .. }))
+            .unwrap(),
+    ))
+    .unwrap();
     let mut v: serde_json::Value = serde_json::from_str(&plugin).unwrap();
     v["data"] = json!({"x": "y".repeat(5000)});
     assert!(Event::from_json(&v.to_string(), &l).is_err());

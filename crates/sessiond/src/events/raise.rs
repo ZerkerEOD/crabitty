@@ -454,6 +454,23 @@ pub fn pane_event(
     e
 }
 
+/// A daemon-raised event about the host itself (supporter-services 15:
+/// `device.paired`, `service.*`, `sync.conflict`): no session; text fields
+/// are clipped and the kind's untrusted fields marked.
+#[must_use]
+pub fn host_event(host: &HostRef, kind: EventKind, data: Map<String, Value>, now_ms: u64) -> Event {
+    let mut e = Event::new(kind, Origin::Daemon, host.clone(), now_ms);
+    e.data = data
+        .into_iter()
+        .map(|(k, v)| match v {
+            Value::String(s) => (k, Value::String(clip(&s, TEXT_MAX))),
+            other => (k, other),
+        })
+        .collect();
+    e.untrusted = e.untrusted_paths();
+    e
+}
+
 fn session_event(host: &HostRef, s: &SessionRef, kind: EventKind, now_ms: u64) -> Event {
     let mut e = Event::new(kind, Origin::Daemon, host.clone(), now_ms);
     e.session = Some(SessionRef {

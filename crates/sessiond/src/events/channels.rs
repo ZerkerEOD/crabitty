@@ -41,6 +41,8 @@ pub struct Router {
     pub rules: Arc<RwLock<Arc<RuleSet>>>,
     /// Plugin channel kinds (WP-PHOST).
     pub plugins: RwLock<Option<Arc<dyn ChannelSink>>>,
+    /// The built-in `push` kind (supporter-services 10.3; WP-SERVICES).
+    pub push: RwLock<Option<Arc<dyn crate::msg::PushPort>>>,
 }
 
 impl std::fmt::Debug for Router {
@@ -144,6 +146,20 @@ impl ChannelSink for Router {
                 Ok(())
             }
             "test" => self.test(d),
+            "push" => {
+                let p = self
+                    .push
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                match p {
+                    Some(p) => p.deliver(d),
+                    None => Err(failed(
+                        false,
+                        "this daemon has no push channel (no relay agent or key store)",
+                    )),
+                }
+            }
             kind => {
                 let p = self
                     .plugins

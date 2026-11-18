@@ -315,6 +315,8 @@ struct Inner {
     state: Mutex<State>,
     revoke: Mutex<Vec<RevokeFn>>,
     switched: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
+    paired: Mutex<Vec<PairedFn>>,
+    join: OnceLock<Arc<dyn JoinSource>>,
     broker: OnceLock<Arc<dyn BrokerPort>>,
     device_key: Mutex<Option<Arc<dyn KeySigner>>>,
     stop: (Mutex<bool>, Condvar),
@@ -393,7 +395,34 @@ pub fn device_peer(kind: PeerKind, bridge_addr: Option<String>, e: &DeviceEntry)
     }
 }
 
-fn role_word(r: DeviceRole) -> &'static str {
+/// Who holds `K_sync` on this machine (11.3): a join wrap of it for an
+/// invitation (`(j, wrap)`; `j` goes only into the URI).
+pub trait JoinSource: Send + Sync {
+    /// The secret `j` and the wrap bound to `inv_id`.
+    ///
+    /// # Errors
+    /// No sync key here, or no randomness.
+    fn join_material(
+        &self,
+        inv_id: &[u8; 16],
+    ) -> Result<(hermitty_crypto::zeroize::Zeroizing<[u8; 32]>, Vec<u8>), String>;
+}
+
+impl JoinSource for crate::sync::SyncService {
+    fn join_material(
+        &self,
+        inv_id: &[u8; 16],
+    ) -> Result<(hermitty_crypto::zeroize::Zeroizing<[u8; 32]>, Vec<u8>), String> {
+        crate::sync::SyncService::join_material(self, inv_id)
+    }
+}
+
+/// What runs after a device paired ([`DeviceService::on_paired`]).
+pub type PairedFn = Arc<dyn Fn(&DeviceEntry) + Send + Sync>;
+
+/// The role as event data and log text say it.
+#[must_use]
+pub fn role_word(r: DeviceRole) -> &'static str {
     match r {
         DeviceRole::ReadOnly => "read-only",
         DeviceRole::ReadWrite => "read-write",
@@ -486,6 +515,8 @@ impl DeviceService {
             }),
             revoke: Mutex::new(Vec::new()),
             switched: Mutex::new(Vec::new()),
+            paired: Mutex::new(Vec::new()),
+            join: OnceLock::new(),
             broker: OnceLock::new(),
             stop: (Mutex::new(false), Condvar::new()),
         });
@@ -514,6 +545,20 @@ impl DeviceService {
     /// invitations, and the deny list on revocation. Set once.
     pub fn set_broker(&self, b: Arc<dyn BrokerPort>) {
         let _ = self.inner.broker.set(b);
+    }
+
+    /// Registers what runs after a device paired (15: the daemon raises
+    /// `device.paired`). Called on the pairing worker, after the entry is
+    /// saved.
+    pub fn on_paired(&self, f: PairedFn) {
+        lock(&self.inner.paired).push(f);
+    }
+
+    pub(crate) fn fire_paired(&self, e: &DeviceEntry) {
+        let fs = lock(&self.inner.paired).clone();
+        for f in fs {
+            f(e);
+        }
     }
 
     /// Registers what runs after the daemon key switched (7.7): the
@@ -619,6 +664,26 @@ impl DeviceService {
         .map_err(|e| refusal_text(&e))
     }
 
+    /// The broker routing id (8.3), created (128 random bits) and saved
+    /// at first need; with `rotate` always a new one (8.5 `deny_full`,
+    /// `devices rotate-route`).
+    ///
+    /// # Errors
+    /// A refused registry file, no randomness, or the file.
+    pub fn routing_id(&self, rotate: bool) -> Result<[u8; 16], String> {
+        let mut st = self.state();
+        if !rotate && let Some(r) = st.registry.routing_id {
+            return Ok(r);
+        }
+        let fresh: [u8; 16] = hermitty_crypto::random().map_err(|e| e.to_string())?;
+        self.mutate(&mut st, |r| {
+            r.routing_id = Some(fresh);
+            Ok(())
+        })
+        .map_err(|e| refusal_text(&e))?;
+        Ok(fresh)
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.inner.state)
     }
@@ -673,6 +738,17 @@ impl DeviceService {
 
     fn broker(&self) -> Option<&Arc<dyn BrokerPort>> {
         self.inner.broker.get()
+    }
+
+    /// The sync key's holder on this machine (7.5, 11.3; J3): with it, an
+    /// invitation with `join` carries `&j=` and its wrap is deposited at
+    /// once. Without it a client deposits with `JoinDeposit` itself.
+    pub fn set_join_source(&self, s: Arc<dyn JoinSource>) {
+        let _ = self.inner.join.set(s);
+    }
+
+    pub(crate) fn join_source(&self) -> Option<&Arc<dyn JoinSource>> {
+        self.inner.join.get()
     }
 
     /// A broker ticket for a device when the daemon has a registration,
@@ -1092,6 +1168,7 @@ impl DeviceService {
             next_key: None,
         };
         let added_by = e.added_by.clone();
+        let fired = e.clone();
         let mut st = self.state();
         let r = self.mutate(&mut st, |r| {
             // Enrolling a key again replaces its entry (it is admin either
@@ -1110,6 +1187,7 @@ impl DeviceService {
             Some(peer),
             format!("{} admin by {added_by}", id.hex()),
         );
+        self.fire_paired(&fired);
         ControlMsg::Paired {
             role: DeviceRole::Admin,
             daemon_name: sanitize(&self.inner.o.daemon_name, HOST_LABEL_MAX),
@@ -1181,6 +1259,12 @@ impl DeviceService {
         let (listen, broker, counters) = if admin {
             let mut c = o.listen.as_ref().map(|l| l.counters()).unwrap_or_default();
             c.auth_failures = c.auth_failures.saturating_add(failures);
+            // The brokered path's counters too (6.3; J3).
+            if let Some(b) = self.broker().map(|b| b.counters()) {
+                c.auth_failures = c.auth_failures.saturating_add(b.auth_failures);
+                c.rate_limited = c.rate_limited.saturating_add(b.rate_limited);
+                c.unpaired_closed = c.unpaired_closed.saturating_add(b.unpaired_closed);
+            }
             (
                 o.listen
                     .as_ref()
@@ -1480,6 +1564,18 @@ fn timer(weak: &Weak<Inner>, every: Duration) {
             }
         }
         DeviceService { inner }.tick();
+    }
+}
+
+/// The broker link's routing id lives in `devices.json` (8.3), which only
+/// the registry writes (27.4).
+impl crate::broker::RoutingIds for DeviceService {
+    fn routing_id(&self) -> Result<[u8; 16], String> {
+        DeviceService::routing_id(self, false)
+    }
+
+    fn rotate_routing_id(&self) -> Result<[u8; 16], String> {
+        DeviceService::routing_id(self, true)
     }
 }
 

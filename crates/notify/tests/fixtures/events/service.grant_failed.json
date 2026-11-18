@@ -1,0 +1,1 @@
+{"v":1,"id":"01JD3K7Q8W2N5X0V6B9C4M1R18","type":"service.grant_failed","time":"2025-11-16T14:03:07.412Z","origin":"daemon","host":{"id":"3f9c0a1e5b7d2c48","label":"prod1","tags":["prod"]},"data":{"reason":"503 unavailable","service":"relay"},"untrusted":["data.reason"]}

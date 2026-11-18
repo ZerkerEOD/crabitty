@@ -259,8 +259,12 @@ the daemon key rotation trigger); their numbers are as final as the rest.
 | 0xA8 | `SyncRotate` | C | — (`SYNC`) |
 | 0xA9 | `SyncRecovery` | C | — (`SYNC`) |
 | 0xAA | `RecoveryCode` | C | `recovery_code: String` (≤ 128; a secret) (`SYNC`) |
+| 0xAB | `SyncInvite` | C | — (`SYNC`) |
+| 0xAC | `SyncInviteUri` | C | `uri: String` (≤ 1024; a secret) (`SYNC`) |
+| 0xAD | `SyncJoin` | C | `uri: String` (≤ 1024; a secret) (`SYNC`) |
 | 0xB0 | `RotateDaemonKey` | C | `step: RotationStep` (`DEVICES`) |
 | 0xB1 | `DaemonKeyRotation` | C | `current_key_id: [u8; 16]`, `next_key_id: Option<[u8; 16]>`, `announced_ms: Option<u64>`, `acked: u32`, `devices: u32`, `due: bool` (`DEVICES`) |
+| 0xB2 | `RotateRoute` | C | — (`DEVICES`) |
 
 `ManagedApply` is a large control kind: its whole body, the document's
 length varint included, is at most 1 MiB, so the longest document that
@@ -322,6 +326,9 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `SyncNow` | admin | `Done` or `Error` |
 | `SyncRotate`, `SyncRecovery` | an admin on a local or SSH peer only | `Done` / `RecoveryCode`, or `Error` |
 | `RecoveryCode` | daemon | — |
+| `SyncInvite`, `SyncJoin` | an admin on a local or SSH peer only | `SyncInviteUri` / `Done`, or `Error` |
+| `SyncInviteUri` | daemon | — |
+| `RotateRoute` | an admin on a local or SSH peer only | `Done`, or `Error{Unsupported}` without a broker link |
 
 "Admin" is a local or SSH peer or an admin device (supporter-services 4.3).
 A kind received from the wrong side is a protocol error for its receiver.

@@ -260,9 +260,8 @@ channels = ["phone"]
         let c = DaemonConnect(td.endpoint());
         let mut io = Io::new("");
         let code = io.run(|con| run("self", true, None, &c, con));
-        // No managed-rules port is wired in this tree yet: an answer or a
-        // refusal that says so.
-        assert!(code == 0 || code == 1, "{code}: {}", io.err());
+        // The daemon's managed rules answer (J3): removing none is done.
+        assert_eq!(code, 0, "{}", io.err());
         let _ = td.stop();
     }
 }

@@ -99,6 +99,13 @@ impl BrokerPort for FakeBroker {
     fn deny(&self, tids: Vec<[u8; 16]>) {
         self.denied.lock().unwrap().extend(tids);
     }
+    fn counters(&self) -> hermitty_session_proto::msg::DaemonCounters {
+        hermitty_session_proto::msg::DaemonCounters {
+            auth_failures: 20,
+            rate_limited: 30,
+            unpaired_closed: 40,
+        }
+    }
     fn reconfigure(&self, _cfg: &hermitty_config::Config) {}
     fn stop(&self) {}
 }
@@ -641,6 +648,15 @@ fn minted_ids_never_have_the_short_shape() {
 #[test]
 fn pairing_with_the_full_form() {
     let f = Fixture::new();
+    // `device.paired` (15; J3): the hook sees the saved entry once.
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    {
+        let seen = Arc::clone(&seen);
+        f.svc
+            .on_paired(Arc::new(move |e: &hermitty_pairing::DeviceEntry| {
+                seen.lock().unwrap().push(e.name.clone());
+            }));
+    }
     let inv = invitation(&f.invite(DeviceRole::ReadWrite));
     let dev = Identity::generate().unwrap();
     assert_eq!(f.svc.lookup(&dev.public()), None, "unpaired before");
@@ -703,6 +719,7 @@ fn pairing_with_the_full_form() {
         .pair(&dev.public(), &unpaired(), full(inv2, &dev, &x), &x);
     assert!(refused(&m));
     assert!(f.log.kinds().contains(&DeviceLogKind::Pair));
+    assert_eq!(*seen.lock().unwrap(), vec!["newphone".to_owned()]);
 }
 
 #[test]
@@ -1025,6 +1042,97 @@ fn a_join_wrap_goes_once_to_the_device_on_its_pairing_connection() {
             ..
         }
     ));
+}
+
+/// 7.5, 11.3 (J3): with the sync key on this machine, an invitation with
+/// `join` carries `&j=` and its wrap is already deposited; the device
+/// fetches exactly that wrap on its pairing connection.
+#[test]
+fn an_invitation_with_join_carries_j_and_the_local_sync_keys_wrap() {
+    struct Src(std::sync::Mutex<Vec<[u8; 16]>>);
+    impl crate::devices::JoinSource for Src {
+        fn join_material(
+            &self,
+            inv_id: &[u8; 16],
+        ) -> Result<(hermitty_crypto::zeroize::Zeroizing<[u8; 32]>, Vec<u8>), String> {
+            self.0.lock().unwrap().push(*inv_id);
+            Ok((
+                hermitty_crypto::zeroize::Zeroizing::new([7; 32]),
+                vec![0xcd; hermitty_pairing::JOIN_WRAP_LEN],
+            ))
+        }
+    }
+    let f = Fixture::new();
+    let src = Arc::new(Src(std::sync::Mutex::new(Vec::new())));
+    f.svc.set_join_source(src.clone());
+    let m = f.ask(
+        &local(),
+        ControlMsg::InviteCreate {
+            role: DeviceRole::ReadWrite,
+            ttl_s: 120,
+            via: InviteVia {
+                tls: true,
+                broker: false,
+            },
+            join: true,
+        },
+    );
+    let ControlMsg::Invitation { uri, .. } = &m else {
+        panic!("{m:?}")
+    };
+    let parsed = hermitty_pairing::PairUri::parse(uri).unwrap();
+    assert_eq!(
+        parsed.join.as_ref().map(|j| j.as_bytes().to_vec()),
+        Some(vec![7; 32])
+    );
+    let inv = invitation(&m);
+    assert_eq!(
+        *src.0.lock().unwrap(),
+        vec![inv.0],
+        "bound to the invitation"
+    );
+    // Already deposited: a second deposit is refused.
+    assert!(matches!(
+        f.ask(
+            &local(),
+            ControlMsg::JoinDeposit {
+                inv_id: inv.0,
+                wrap: vec![1; 81]
+            }
+        ),
+        ControlMsg::Error {
+            code: ErrorCode::Exists,
+            ..
+        }
+    ));
+    let dev = Identity::generate().unwrap();
+    let x = FakeExporter::new();
+    let (_, p) = f
+        .svc
+        .pair(&dev.public(), &unpaired(), full(inv, &dev, &x), &x);
+    assert_eq!(
+        f.svc.answer(
+            &p.unwrap(),
+            ConnId(2),
+            ControlMsg::JoinFetch { inv_id: inv.0 },
+            Some(&x)
+        ),
+        ControlMsg::JoinWrap {
+            wrap: vec![0xcd; hermitty_pairing::JOIN_WRAP_LEN]
+        }
+    );
+    // Without `join`, no material is asked for and the URI has no `j`.
+    let m = f.invite(DeviceRole::ReadOnly);
+    let ControlMsg::Invitation { uri, .. } = &m else {
+        panic!("{m:?}")
+    };
+    assert!(
+        hermitty_pairing::PairUri::parse(uri)
+            .unwrap()
+            .join
+            .is_none()
+    );
+    assert_eq!(src.0.lock().unwrap().len(), 1);
 }
 
 // ----------------------------------------------------------- SSH bootstrap
@@ -1432,6 +1540,18 @@ fn daemon_info_shows_admin_fields_to_admins_only() {
     assert_eq!(listen.as_deref(), Some("100.64.0.7:7420"));
     assert_eq!(broker, Some(BrokerState::Off));
     assert_eq!(counters.unwrap().rate_limited, 3);
+    // With a broker link, its counters add to the listener's (6.3; J3).
+    f.svc.set_broker(Arc::new(FakeBroker::new()));
+    let ControlMsg::DaemonInfoReply { counters, .. } = f.ask(&local(), ControlMsg::DaemonInfo)
+    else {
+        panic!()
+    };
+    let c = counters.unwrap();
+    assert_eq!(
+        (c.rate_limited, c.unpaired_closed),
+        (33, 44),
+        "listener plus broker"
+    );
     let ControlMsg::DaemonInfoReply {
         install_id: again,
         listen,

@@ -370,6 +370,19 @@ pub const BUILTIN_ACTIONS: &[ActionSpec] = &[
         &[],
     ),
     a("show_about", "About", C::App, K::None, &[]),
+    // Phase 6 pages (docs/specs/supporter-services.md 15; WP-GUI6): in a
+    // session window they act on its host, elsewhere on the local daemon.
+    a("pair_device", "Pair a Device\u{2026}", C::App, K::None, &[]),
+    a(
+        "pair_host",
+        "Pair with a Host\u{2026}",
+        C::App,
+        K::None,
+        &[],
+    ),
+    a("manage_devices", "Devices\u{2026}", C::App, K::None, &[]),
+    a("manage_services", "Services\u{2026}", C::App, K::None, &[]),
+    a("manage_sync", "Settings Sync\u{2026}", C::App, K::None, &[]),
     // Background tasks (docs/specs/background-tasks.md section 10).
     a(
         "park_pane",

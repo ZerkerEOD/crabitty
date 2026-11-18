@@ -49,6 +49,7 @@ pub mod action;
 pub mod apply;
 pub mod cache;
 pub mod chrome;
+pub mod devices_ui;
 pub mod env;
 mod error;
 mod host;
@@ -63,6 +64,7 @@ pub mod layout;
 pub mod links;
 pub mod notify;
 pub mod osc52;
+pub mod pairing_ui;
 pub mod palette;
 mod pane;
 pub mod pane_access;
@@ -74,11 +76,13 @@ pub mod profile;
 pub mod restore;
 pub mod search;
 pub mod selection;
+pub mod services_page;
 pub mod session;
 pub mod session_layout;
 pub mod settings;
 pub mod startup;
 pub mod stream;
+pub mod sync_page;
 mod tap;
 pub mod trace;
 pub mod tray;
@@ -104,6 +108,9 @@ pub use startup::Startup;
 pub use hermitty_pty::ExitStatus;
 pub use hermitty_pty::WinSize;
 pub use hermitty_text::Scale;
+/// The session picker's entries for paired daemons (supporter-services
+/// spec 15; WP-GUI6).
+pub use window::session_picker;
 pub use window::{DetachedTab, RenderReport, TerminalWindow};
 
 /// The in-process event list of finished commands (daily-driver spec

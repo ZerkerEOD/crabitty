@@ -261,21 +261,22 @@ channels = ["desktop"]
         .into_iter()
         .map(|d| d.trigger)
         .collect();
-    assert_eq!(
-        d,
-        vec![
-            Trigger::Program {
-                title: "T".into(),
-                body: "B".into(),
-                urgency: None
-            },
-            Trigger::Bell,
-            Trigger::CommandFinished {
-                duration: Duration::from_secs(60),
-                exit_code: Some(1)
-            },
-        ]
-    );
+    // The outbox's workers deliver concurrently: the order is not part of
+    // the contract, the set is.
+    let want = [
+        Trigger::Program {
+            title: "T".into(),
+            body: "B".into(),
+            urgency: None,
+        },
+        Trigger::Bell,
+        Trigger::CommandFinished {
+            duration: Duration::from_secs(60),
+            exit_code: Some(1),
+        },
+    ];
+    assert_eq!(d.len(), want.len(), "{d:?}");
+    assert!(want.iter().all(|w| d.contains(w)), "{d:?}");
 }
 
 // ------------------------------------------------------- rules, channels

@@ -716,26 +716,43 @@ impl Inner {
             if !self.due(self.grant(s, &daemon.key_id()).as_ref()) {
                 continue;
             }
-            self.request(s, &url, &daemon);
+            let _ = self.request(s, &url, &daemon);
         }
     }
 
-    fn request(&self, s: Service, url: &ServiceUrl, daemon: &Identity) {
+    /// One grant request for every subject (9.6); the refusals, by
+    /// subject (code, reason).
+    fn request(
+        &self,
+        s: Service,
+        url: &ServiceUrl,
+        daemon: &Identity,
+    ) -> Vec<(KeyId, String, String)> {
+        let mut refused = Vec::new();
         let Some(exchanges) = &self.o.exchanges else {
-            return;
+            return refused;
         };
         let subjects = match self.subjects(daemon) {
             Ok(v) => v,
-            Err(e) => return self.failed(s, &e),
+            Err(e) => {
+                self.failed(s, &e);
+                return refused;
+            }
         };
         let origin = match RelayUrl::parse(&url.origin()) {
             Ok(o) => o,
-            Err(e) => return self.failed(s, &format!("the service address: {e}")),
+            Err(e) => {
+                self.failed(s, &format!("the service address: {e}"));
+                return refused;
+            }
         };
         let ex = exchanges.pinned(&origin, GRANT_TIMEOUT);
         let outcomes = match hermitty_grant::request_grants(&*ex, url, &subjects) {
             Ok(o) => o,
-            Err(e) => return self.failed(s, &e.to_string()),
+            Err(e) => {
+                self.failed(s, &e.to_string());
+                return refused;
+            }
         };
         let me = daemon.key_id();
         let mut ok = true;
@@ -759,6 +776,7 @@ impl Inner {
                 GrantOutcome::Refused {
                     code, reason: why, ..
                 } => {
+                    refused.push((sub, code.clone(), why.clone()));
                     if sub != me {
                         log(&format!(
                             "{}: the device's grant was refused ({code})",
@@ -783,6 +801,66 @@ impl Inner {
         if ok {
             let mut st = lock(&self.state);
             st[idx(s)] = SvcState::default();
+        }
+        refused
+    }
+
+    /// The device subject this daemon holds (13.2), if any.
+    fn device_key_id(&self) -> Option<KeyId> {
+        let f = self.o.device_key.as_ref()?;
+        f().map(|k| k.key_id())
+    }
+
+    /// The device subject's grant of `s` (memory, then the key store).
+    fn device_grant(&self, s: Service) -> Option<Grant> {
+        let dev = self.device_key_id()?;
+        if let Some(g) = self.grant(s, &dev) {
+            return Some(g);
+        }
+        let store = self.o.key_store.as_ref()?;
+        let v = Zeroizing::new(store.get(&grant_service(), &grant_name(s, &dev)).ok()??);
+        let g = Grant::parse(std::str::from_utf8(&v).ok()?).ok()?;
+        if g.svc != s || g.sub != dev {
+            return None;
+        }
+        lock(&self.grants).insert((s, dev), g.clone());
+        Some(g)
+    }
+
+    /// A grant request now for the device subject's grant of `s` (11.4:
+    /// after a sync `401`); `not_entitled` for that subject is reported as
+    /// such (the request-level outcome is the daemon subject's).
+    fn renew_device(&self, s: Service) -> crate::sync::Renewal {
+        use crate::sync::Renewal;
+        let Some(dev) = self.device_key_id() else {
+            return Renewal::Unavailable("this daemon holds no device identity".into());
+        };
+        let Some(url) = self.credential_url(s) else {
+            return Renewal::Unavailable(format!(
+                "no credential is set for the {} service here",
+                s.as_str()
+            ));
+        };
+        let daemon = match self.daemon_id(true) {
+            Ok(d) => d,
+            Err(e) => return Renewal::Unavailable(reason(&format!("the daemon identity: {e}"))),
+        };
+        let refused = self.request(s, &url, &daemon);
+        if let Some((_, code, why)) = refused.iter().find(|(k, ..)| *k == dev) {
+            return if code == "not_entitled" {
+                Renewal::NotEntitled(reason(why))
+            } else {
+                Renewal::Unavailable(reason(&format!("refused: {code}")))
+            };
+        }
+        match self.grant(s, &dev) {
+            Some(g) if self.valid(&g) => Renewal::Renewed(g),
+            _ => Renewal::Unavailable(
+                lock(&self.state)[idx(s)]
+                    .last_error
+                    .clone()
+                    .unwrap_or_else(|| "no grant was issued".into()),
+            ),
         }
     }
 
@@ -1231,6 +1309,23 @@ impl ServicesPort for ServicesService {
     fn tunnel_grant(&self) -> Option<Grant> {
         let g = self.inner.daemon_grant_cached(Service::Tunnel)?;
         self.inner.valid(&g).then_some(g)
+    }
+
+    fn sync_grant(&self) -> Option<Grant> {
+        let g = self.inner.device_grant(Service::Sync)?;
+        self.inner.valid(&g).then_some(g)
+    }
+
+    fn renew_sync_grant(&self) -> crate::sync::Renewal {
+        self.inner.renew_device(Service::Sync)
+    }
+
+    fn notify_epoch_on_attach(
+        &self,
+        peer: &PeerInfo,
+        tls: &dyn ExporterSource,
+    ) -> Option<ControlMsg> {
+        self.inner.epoch_on_attach(peer, tls)
     }
 
     fn reconfigure(&self, cfg: &hermitty_config::Config) {

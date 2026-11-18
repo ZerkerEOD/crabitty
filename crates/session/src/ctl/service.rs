@@ -415,16 +415,16 @@ mod tests {
     }
 
     #[test]
-    fn a_daemon_without_services_says_so() {
+    fn a_daemon_with_nothing_configured_shows_every_service() {
         let Some(td) = test_daemon(false) else {
             return;
         };
         let c = DaemonConnect(td.endpoint());
         let mut io = Io::new("");
         let code = io.run(|con| run(&Op::Show { kind: None }, None, &c, con));
-        // Today no services port is wired: an answer or a refusal, never a
-        // panic or a hang.
-        assert!(code == 0 || code == 1, "{code}: {}", io.err());
+        // The daemon's grant agent answers (J3): nothing is configured.
+        assert_eq!(code, 0, "{}", io.err());
+        assert!(io.out().contains("relay"), "{}", io.out());
         let _ = td.stop();
     }
 }
