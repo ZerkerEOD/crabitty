@@ -281,7 +281,7 @@ fn run(a: &DeviceAgent, plan: Plan, deadline: Instant) -> Result<PairOutcome, Ag
         Err(e) => return Err(close(AgentError::Storage(e.to_string()))),
     }
     let install_id = hermitty_grant::install_id(&a.device_dir().join(INSTALL_ID_FILE))
-        .map_err(|_| close(AgentError::Storage("the install id was refused".into())))?;
+        .map_err(|e| close(install_id_error(&e)))?;
     let exporter = tls.exporter_handle();
     let pair_x = Zeroizing::new(
         tls.exporter(hermitty_crypto::context::exporter::PAIR, None)
@@ -407,6 +407,12 @@ fn run(a: &DeviceAgent, plan: Plan, deadline: Instant) -> Result<PairOutcome, Ag
     })
 }
 
+/// The install id could not be read or stored on this device: a local
+/// storage failure, nothing the host said; the cause is kept.
+fn install_id_error(e: &std::io::Error) -> AgentError {
+    AgentError::Storage(format!("this device could not keep its install id: {e}"))
+}
+
 /// This crate's own text for a failed exchange (never the daemon's).
 fn pair_error(e: &RequestError) -> AgentError {
     match e {
@@ -505,6 +511,21 @@ mod tests {
             assert_eq!(got, want);
             assert!(!got.to_string().contains("DAEMON"));
         }
+    }
+
+    #[test]
+    fn an_install_id_failure_is_local_and_keeps_its_cause() {
+        let e = std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "install id /data/x/install-id: Permission denied (os error 13)",
+        );
+        let got = install_id_error(&e);
+        let AgentError::Storage(m) = &got else {
+            panic!("not a storage error: {got:?}");
+        };
+        assert!(m.contains("this device"), "{m}");
+        assert!(m.contains("Permission denied (os error 13)"), "{m}");
+        assert!(!got.to_string().contains("refused"), "{got}");
     }
 
     #[test]

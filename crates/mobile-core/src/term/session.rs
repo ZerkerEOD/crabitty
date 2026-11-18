@@ -23,7 +23,8 @@ use hermitty_session_client::{
 use hermitty_session_proto::ids::SessionId;
 use hermitty_session_proto::intent::{Intent, Launch};
 use hermitty_session_proto::msg::{
-    Area, AttachParams, ClientKind, ConfirmChoice, ControlMsg, Role, SessionTarget, Subscription,
+    Area, AttachParams, ClientKind, ConfirmChoice, ControlMsg, RefuseReason, Role, SessionTarget,
+    Subscription,
 };
 use hermitty_session_proto::{features, text};
 
@@ -792,18 +793,31 @@ impl Inner {
                 }
             }
             ConnectionState::Closed(why) => {
+                // A reconnect refused `Forbidden`: the host no longer knows
+                // this device's key (revoked or expired; supporter-services
+                // 7.3). Final for the host, not only for this link.
+                let revoked = lock(&self.link)
+                    .as_ref()
+                    .is_some_and(|l| l.refused() == Some(RefuseReason::Forbidden));
                 let mut st = lock(&self.status);
                 if st.user_detached || st.grace_detached {
                     // Our own detach: already `Detached`.
                     return;
                 }
-                let reason = lock(&self.notice_closed)
-                    .take()
-                    .or_else(|| st.end.take())
-                    .unwrap_or_else(|| text::sanitize(&why, text::MESSAGE_MAX));
+                let reason = if revoked {
+                    super::dial::REVOKED.to_owned()
+                } else {
+                    lock(&self.notice_closed)
+                        .take()
+                        .or_else(|| st.end.take())
+                        .unwrap_or_else(|| text::sanitize(&why, text::MESSAGE_MAX))
+                };
                 st.ended = true;
                 drop(st);
                 lock(&self.link).take();
+                if revoked {
+                    self.connector.revoked(&self.host);
+                }
                 for (_, f) in lock(&self.feeds).drain() {
                     f.closed("the session link closed");
                 }

@@ -29,7 +29,7 @@
 mod agent;
 mod files;
 mod grants;
-mod model;
+pub(crate) mod model;
 #[cfg(test)]
 mod tests;
 
@@ -375,8 +375,12 @@ pub fn on_signal(ctx: &Arc<Ctx>, s: &Signal) {
         Signal::ViewChanged { view, scroll } => {
             let (view, scroll) = (view.clone(), *scroll);
             spawn(ctx, move |c| {
-                if save_last_view(c, view.as_ref(), scroll).is_err() {
-                    log(c, LogLevel::Warn, "the last view was not saved");
+                if let Err(e) = save_last_view(c, view.as_ref(), scroll) {
+                    log(
+                        c,
+                        LogLevel::Warn,
+                        &format!("the last view was not saved: {e}"),
+                    );
                 }
             });
         }
@@ -392,6 +396,25 @@ pub fn on_signal(ctx: &Arc<Ctx>, s: &Signal) {
                     log(c, LogLevel::Warn, "the key change mark was not saved");
                 }
                 c.events.on_host_alert(host, HostAlert::KeyChanged);
+                c.events.on_hosts_changed();
+            });
+        }
+        Signal::HostRevoked { host } => {
+            let host = host.clone();
+            spawn(ctx, move |c| {
+                let known = parse_id(&host).is_some_and(|id| find(&inner(c), &id).is_some());
+                if !known {
+                    return;
+                }
+                let now = c.clock.now_ms();
+                if let Err(w) = modify_hosts(c, |f| f.entry(&host, false).revoked_ms = Some(now)) {
+                    log(
+                        c,
+                        LogLevel::Warn,
+                        &format!("the revoked mark was not saved: {w}"),
+                    );
+                }
+                c.events.on_host_alert(host, HostAlert::Revoked);
                 c.events.on_hosts_changed();
             });
         }
@@ -558,6 +581,17 @@ pub fn host(ctx: &Arc<Ctx>, id: String) -> Option<HostSummary> {
         find(&i, &id).map(|d| summary(&i, d))
     }?;
     Some(with_push(ctx, s))
+}
+
+/// Whether `id` refused this device as not paired (`revoked_ms`, set on
+/// `Signal::HostRevoked`, cleared by pairing again): connects are refused
+/// before any network use.
+pub(crate) fn is_revoked(ctx: &Ctx, id: &str) -> bool {
+    inner(ctx)
+        .hosts
+        .ok()
+        .and_then(|h| h.get(id))
+        .is_some_and(|e| e.revoked_ms.is_some())
 }
 
 /// A host's id changed after a promoted rotation (7.3): its `hosts.json`
@@ -837,6 +871,7 @@ fn finish_pairing(ctx: &Arc<Ctx>, out: PairOutcome) -> Result<HostSummary, CoreE
     if modify_hosts(ctx, |f| {
         let e = f.entry(&hex, push);
         e.key_changed_ms = None;
+        e.revoked_ms = None;
     })
     .is_err()
     {

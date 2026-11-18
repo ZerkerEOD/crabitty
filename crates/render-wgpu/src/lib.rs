@@ -136,11 +136,7 @@ impl GpuContext {
         instance: wgpu::Instance,
         adapter: wgpu::Adapter,
     ) -> Result<Self, BackendError> {
-        let max_2d = adapter.limits().max_texture_dimension_2d;
-        let limits = wgpu::Limits {
-            max_texture_dimension_2d: max_2d,
-            ..wgpu::Limits::downlevel_defaults()
-        };
+        let limits = required_limits(&adapter.limits());
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("terminal"),
             required_features: wgpu::Features::empty(),
@@ -156,6 +152,18 @@ impl GpuContext {
             queue,
         })
     }
+}
+
+/// The limits the device is requested with. The renderer draws instanced
+/// quads from one vertex buffer (stride at most [`IMAGE_STRIDE`]) with two
+/// bind groups (a 32-byte uniform buffer; a texture and a sampler): no
+/// compute, no storage buffers or textures. WebGL2-class limits are what
+/// every GLES 3.0 adapter grants (`downlevel_defaults` asks for compute
+/// and storage limits a GLES 3.0 adapter reports as 0, and the device is
+/// refused); the texture sizes are the adapter's own, as before, so a
+/// desktop adapter keeps its large atlas pages and surfaces.
+fn required_limits(adapter: &wgpu::Limits) -> wgpu::Limits {
+    wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.clone())
 }
 
 /// Runs a future to completion on this thread. wgpu's native futures are
@@ -1098,5 +1106,45 @@ impl Backend for WgpuBackend {
         if let Ok(mut e) = self.error.lock() {
             *e = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_gles_3_0_adapter_can_grant_the_limits() {
+        let gles30 = wgpu::Limits::downlevel_webgl2_defaults();
+        assert!(required_limits(&gles30).check_limits(&gles30));
+        // What was requested before: refused by such an adapter.
+        assert!(!wgpu::Limits::downlevel_defaults().check_limits(&gles30));
+    }
+
+    #[test]
+    fn a_desktop_adapter_keeps_its_texture_sizes() {
+        let desktop = wgpu::Limits {
+            max_texture_dimension_1d: 16384,
+            max_texture_dimension_2d: 16384,
+            max_texture_dimension_3d: 2048,
+            ..wgpu::Limits::default()
+        };
+        let req = required_limits(&desktop);
+        assert!(req.check_limits(&desktop));
+        assert_eq!(req.max_texture_dimension_2d, 16384);
+    }
+
+    #[test]
+    fn the_limits_cover_what_the_renderer_uses() {
+        let req = required_limits(&wgpu::Limits::downlevel_webgl2_defaults());
+        assert!(u64::from(req.max_vertex_buffer_array_stride) >= IMAGE_STRIDE.max(STRIDE));
+        assert!(req.max_vertex_attributes >= 4);
+        assert!(req.max_vertex_buffers >= 1);
+        assert!(req.max_bind_groups >= 2);
+        assert!(req.max_uniform_buffers_per_shader_stage >= 1);
+        assert!(req.max_uniform_buffer_binding_size >= 32);
+        assert!(req.max_sampled_textures_per_shader_stage >= 1);
+        assert!(req.max_samplers_per_shader_stage >= 1);
+        assert!(req.max_color_attachments >= 1);
     }
 }

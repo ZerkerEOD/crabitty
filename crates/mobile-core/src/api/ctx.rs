@@ -77,6 +77,14 @@ pub enum Signal {
         /// Daemon key id (hex).
         host: String,
     },
+    /// A host refused this device as not paired (its key was revoked or
+    /// expired there: a reconnect's hello refused `Forbidden`, or
+    /// `Forbidden` to a request no paired device is refused; term →
+    /// hosts: the `revoked_ms` mark and `on_host_alert(Revoked)`).
+    HostRevoked {
+        /// Daemon key id (hex).
+        host: String,
+    },
     /// A connection found that a host's announced next key became its
     /// only key (a promoted rotation, 7.3): the host's id changed from
     /// `old` to `new` (device agent → hosts, push, term: `hosts.json` and

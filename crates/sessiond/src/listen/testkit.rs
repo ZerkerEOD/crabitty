@@ -133,6 +133,14 @@ impl FakeDevices {
             .insert(key.key_id(), (role, admin));
     }
 
+    /// Removes `key` (a revocation: the registry no longer knows it).
+    pub fn remove(&self, key: &PublicKey) {
+        self.known
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key.key_id());
+    }
+
     /// The requests seen so far.
     #[must_use]
     pub fn seen(&self) -> Vec<PairSeen> {

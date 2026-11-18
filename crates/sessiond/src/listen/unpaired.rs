@@ -1,7 +1,12 @@
 //! The unpaired path (supporter-services spec 5.1, 6.3, 7.3): a TLS peer
 //! whose key is not in the registry may send its `ClientHello` and then
 //! exactly one `PairRequest`, within the unpaired lifetime (10 s); anything
-//! else closes the connection. The device registry answers the request
+//! else closes the connection, after a refusal that says the key is not
+//! paired: a hello that resumes is answered `Refused{Forbidden}` (no
+//! pairing resumes), and any first request other than `PairRequest`
+//! `Error{Forbidden}`, so a client stops instead of reconnecting forever.
+//! Unknown and revoked keys get the same answers (one code path, 5.1).
+//! The device registry answers the request
 //! (`DevicesPort::pair`, with the key the handshake proved and this
 //! connection's exporter); after `Paired` the connection goes on as an
 //! ordinary attach connection with the `PeerInfo` the registry returned
@@ -13,7 +18,7 @@
 use std::io::{Read, Write};
 
 use hermitty_crypto::PublicKey;
-use hermitty_session_proto::msg::ControlMsg;
+use hermitty_session_proto::msg::{ControlMsg, ErrorAbout, ErrorCode, RefuseReason};
 use hermitty_session_proto::{
     Decoder, Encoder, FRAME_HEADER_LEN, FrameHeader, Lane, Limits, Message, kind_of,
 };
@@ -21,6 +26,10 @@ use hermitty_session_transport::PeerInfo;
 
 use crate::conn::{HelloOutcome, ServerInfo, check_hello_header, negotiate};
 use crate::msg::{DevicesPort, ExporterSource};
+
+/// What a peer that is not pairing is told: its key is not (or no longer)
+/// in the registry. The same for a key never paired and a revoked one.
+pub(crate) const NOT_PAIRED: &str = "this device is not paired with this host";
 
 /// The largest `PairRequest` body accepted (its fields are at most about
 /// 140 bytes; our bound).
@@ -109,6 +118,20 @@ fn exchange<T: Read + Write>(
         _ => return Err(Outcome::Closed("a malformed hello")),
     };
     let info = match negotiate(&msg, server, peer) {
+        // A client resumes only a connection it had as a paired device
+        // (our pairing clients never set `resume`): refused at the hello.
+        HelloOutcome::Accept(info, _) if info.resume => {
+            let _ = send(
+                t,
+                ControlMsg::Refused {
+                    reason: RefuseReason::Forbidden,
+                    daemon_versions: [hermitty_session_proto::PROTO_VERSION.0; 2],
+                    message: NOT_PAIRED.to_owned(),
+                },
+                hermitty_session_proto::MIN_MAX_FRAME,
+            );
+            return Err(Outcome::Closed("a resume from a key that is not paired"));
+        }
         HelloOutcome::Accept(info, reply) => {
             send(t, reply, info.max_frame)?;
             info
@@ -127,6 +150,16 @@ fn exchange<T: Read + Write>(
         || h.kind != pair_request_kind()
         || h.len > PAIR_REQUEST_MAX
     {
+        // Not pairing: say so before closing (the frame is not read).
+        let _ = send(
+            t,
+            ControlMsg::Error {
+                code: ErrorCode::Forbidden,
+                message: NOT_PAIRED.to_owned(),
+                about: ErrorAbout::Request,
+            },
+            info.max_frame,
+        );
         return Err(Outcome::Closed(
             "only PairRequest on an unpaired connection",
         ));

@@ -49,15 +49,17 @@ pub(crate) fn backend_name(b: wgpu::Backend) -> &'static str {
 /// Why one backend could not be used.
 #[derive(Debug)]
 pub(crate) enum Attempt {
-    /// No adapter or device.
+    /// No adapter.
     Adapter,
+    /// An adapter, but no device on it (limits, features, driver).
+    Device(String),
     /// The adapter exists but the surface failed.
     Surface(String),
 }
 
 /// The first backend in `order` for which `attempt` succeeds. Fails with
 /// [`SurfaceError::NoAdapter`] when no backend had an adapter, otherwise
-/// with the last surface error.
+/// with the last device or surface error (its cause kept).
 pub(crate) fn first_working<T>(
     order: &[wgpu::Backends],
     mut attempt: impl FnMut(wgpu::Backends) -> Result<T, Attempt>,
@@ -67,7 +69,7 @@ pub(crate) fn first_working<T>(
         match attempt(b) {
             Ok(v) => return Ok(v),
             Err(Attempt::Adapter) => {}
-            Err(Attempt::Surface(m)) => surface_error = Some(m),
+            Err(Attempt::Device(m) | Attempt::Surface(m)) => surface_error = Some(m),
         }
     }
     Err(surface_error.map_or(SurfaceError::NoAdapter, SurfaceError::Surface))
@@ -106,7 +108,7 @@ fn context(b: wgpu::Backends) -> Result<GpuContext, Attempt> {
         apply_limit_buckets: false,
     }))
     .map_err(|_| Attempt::Adapter)?;
-    GpuContext::with_adapter(instance, adapter).map_err(|_| Attempt::Adapter)
+    GpuContext::with_adapter(instance, adapter).map_err(|e| Attempt::Device(e.to_string()))
 }
 
 /// The wgpu surface of a phone view.
@@ -276,6 +278,19 @@ mod tests {
             }
         });
         assert_eq!(r, Err(SurfaceError::Surface("vk".into())));
+        // A device refused on an adapter is reported with its cause, not
+        // as "no usable graphics adapter".
+        let r: Result<(), _> = first_working(&order, |b| {
+            if b == B::VULKAN {
+                Err(Attempt::Adapter)
+            } else {
+                Err(Attempt::Device("no GPU device: limits".into()))
+            }
+        });
+        assert_eq!(
+            r,
+            Err(SurfaceError::Surface("no GPU device: limits".into()))
+        );
         let r: Result<(), _> = first_working(&[], |_| Ok(()));
         assert_eq!(r, Err(SurfaceError::NoAdapter));
     }

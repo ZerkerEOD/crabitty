@@ -554,7 +554,8 @@ pub fn on_signal(ctx: &Arc<Ctx>, s: &Signal) {
         | Signal::MemoryWarning
         | Signal::Shutdown
         | Signal::ViewChanged { .. }
-        | Signal::KeyChanged { .. } => {}
+        | Signal::KeyChanged { .. }
+        | Signal::HostRevoked { .. } => {}
     }
 }
 

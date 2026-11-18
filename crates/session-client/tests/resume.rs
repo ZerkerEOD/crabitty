@@ -403,6 +403,30 @@ fn a_refused_reconnect_for_version_closes_and_shutting_down_retries() {
     );
 }
 
+/// A reconnect refused `Forbidden` (a network daemon that no longer knows
+/// this device's key) closes the link for good, and the link says why.
+#[test]
+fn a_reconnect_refused_forbidden_closes_and_names_the_reason() {
+    let s = setup(0, quick());
+    assert_eq!(s.link.refused(), None);
+    let mut d2 = next_daemon(&s.dialer);
+    s.d.close();
+    d2.recv(T).unwrap();
+    d2.control(ControlMsg::Refused {
+        reason: hermitty_session_proto::msg::RefuseReason::Forbidden,
+        daemon_versions: [1, 1],
+        message: "not paired".into(),
+    });
+    let mut seen = Vec::new();
+    wait_for(&s.link, &mut seen, T, |u| {
+        matches!(u, SessionUpdate::Connection(ConnectionState::Closed(_)))
+    });
+    assert_eq!(
+        s.link.refused(),
+        Some(hermitty_session_proto::msg::RefuseReason::Forbidden)
+    );
+}
+
 /// The reader thread blocks in `read` on a silent daemon; detaching ends
 /// it through the transport's shutdown handle (spec 26.2), so the daemon
 /// sees the connection close.

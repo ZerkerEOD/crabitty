@@ -12,7 +12,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use hermitty_crypto::Identity;
-use hermitty_session_proto::msg::{ClientKind, ControlMsg, Role as ProtoRole};
+use hermitty_session_proto::msg::{
+    ClientKind, ControlMsg, ErrorAbout, ErrorCode, RefuseReason, Role as ProtoRole,
+};
 use hermitty_session_proto::{FRAME_HEADER_LEN, features};
 use hermitty_session_transport::{PeerKind, Role, Transport, preamble};
 
@@ -213,6 +215,7 @@ fn an_unpaired_connection_may_send_only_pair_request() {
             Some(ControlMsg::ServerHello { .. })
         ));
         send(&mut c, &frame(m)).unwrap();
+        assert_eq!(read_control(&mut c), Some(not_paired_error()));
         assert_eq!(read_control(&mut c), None, "closed");
     }
     // A frame before the hello closes too.
@@ -221,6 +224,64 @@ fn an_unpaired_connection_may_send_only_pair_request() {
     send(&mut c, &frame(pair_request())).unwrap();
     assert_eq!(read_control(&mut c), None);
     assert!(wait_until(T, || rig.listen.counters().unpaired_closed == 3));
+    assert!(rig.devices.seen().is_empty());
+    assert!(rig.served.try_recv().is_err());
+}
+
+fn not_paired_error() -> ControlMsg {
+    ControlMsg::Error {
+        code: ErrorCode::Forbidden,
+        message: super::unpaired::NOT_PAIRED.into(),
+        about: ErrorAbout::Request,
+    }
+}
+
+/// A revoked key (removed from the registry) is told it is not paired, in
+/// the same words as a key that was never paired: a reconnect's resuming
+/// hello is refused `Forbidden`, and a fresh connection's first request
+/// other than `PairRequest` gets `Error{Forbidden}`; then the connection
+/// closes. Nothing reaches the connection layer.
+#[test]
+fn a_revoked_key_is_told_it_is_not_paired() {
+    let rig = Rig::new(NetLimits::default());
+    let dev = rig.paired();
+    {
+        let _c = rig.client(&dev).unwrap();
+        let s = rig.serve();
+        assert_eq!(s.t.peer().role_ceiling, Role::ReadWrite);
+    }
+    rig.devices.remove(&dev.public());
+    let never = identity();
+    for key in [&dev, &never] {
+        let mut c = rig.client(key).unwrap();
+        let _d = Deadline::arm(c.shutdown_handle(), T);
+        let mut hello = client_hello(ClientKind::Mobile);
+        if let ControlMsg::ClientHello { resume, .. } = &mut hello {
+            *resume = true;
+        }
+        send(&mut c, &frame(hello)).unwrap();
+        match read_control(&mut c) {
+            Some(ControlMsg::Refused {
+                reason: RefuseReason::Forbidden,
+                message,
+                ..
+            }) => assert_eq!(message, super::unpaired::NOT_PAIRED),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(read_control(&mut c), None, "closed");
+
+        let mut c = rig.client(key).unwrap();
+        let _d = Deadline::arm(c.shutdown_handle(), T);
+        send(&mut c, &frame(client_hello(ClientKind::Mobile))).unwrap();
+        assert!(matches!(
+            read_control(&mut c),
+            Some(ControlMsg::ServerHello { .. })
+        ));
+        send(&mut c, &frame(ControlMsg::ListSessions { dormant: true })).unwrap();
+        assert_eq!(read_control(&mut c), Some(not_paired_error()));
+        assert_eq!(read_control(&mut c), None, "closed");
+    }
+    assert!(wait_until(T, || rig.listen.counters().unpaired_closed == 4));
     assert!(rig.devices.seen().is_empty());
     assert!(rig.served.try_recv().is_err());
 }

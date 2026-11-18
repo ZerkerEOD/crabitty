@@ -1024,13 +1024,13 @@ fn the_last_view_is_saved_restored_and_dropped_with_its_host() {
     let id = e.pair_one("desk");
     let v = LastView {
         host: id.clone(),
-        session: "0a1b".into(),
+        session: "a1b".into(),
         pane: Some(3),
     };
     save_last_view(e.ctx(), Some(&v), Some(120)).unwrap();
     assert_eq!(e.core.last_view(), Some(v.clone()));
     let hosts = std::fs::read_to_string(e.state("mobile/hosts.json")).unwrap();
-    assert!(hosts.contains("0a1b"));
+    assert!(hosts.contains("\"a1b\""));
     let again = restart(&e);
     assert_eq!(again.last_view(), Some(v.clone()));
     again.shutdown();
@@ -1155,6 +1155,53 @@ fn failed_renewals_alert_and_a_changed_key_is_kept() {
     assert_eq!(r, RenewReport::default());
     forget_host(e.ctx(), id.clone(), true).wait(WAIT).unwrap();
     assert_eq!(&e.fake.calls()[n..], &[format!("forget {id}")]);
+}
+
+/// A host that refused this device as not paired (`Signal::HostRevoked`,
+/// raised by the term module) is marked in `hosts.json`, alerted, and not
+/// dialled again: a connect is refused locally with the core's sentence
+/// and the alert repeats, so the shell can offer pairing again or removing
+/// it. Pairing again clears the mark.
+#[test]
+fn a_revoked_host_is_marked_alerted_and_not_dialled_until_paired_again() {
+    let e = env("revoked");
+    let k = e.fake.add_key();
+    let uri = e.uri(&k, "desk", T0 + H, false);
+    let id = e.core.pair_sync(uri).unwrap().id;
+    let revoked = |e: &Env| {
+        e.alerts()
+            .iter()
+            .filter(|a| **a == (id.clone(), HostAlert::Revoked))
+            .count()
+    };
+    e.ctx().broadcast(&Signal::HostRevoked { host: id.clone() });
+    wait_until(|| revoked(&e) == 1);
+    assert!(is_revoked(e.ctx(), &id));
+    let hosts = std::fs::read_to_string(e.state("mobile/hosts.json")).unwrap();
+    assert!(hosts.contains("\"revoked_ms\""), "{hosts}");
+    let n = e.fake.calls().len();
+    match crate::term::sessions(e.ctx(), id.clone()).wait(WAIT) {
+        Err(CoreError::Refused { detail }) => assert!(detail.contains("pair again"), "{detail}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(e.fake.calls().len(), n, "no network use");
+    assert_eq!(revoked(&e), 2);
+    // The mark survives a restart.
+    let again = restart(&e);
+    assert!(is_revoked(again.ctx(), &id));
+    again.shutdown();
+    // An unknown host is not marked.
+    e.ctx().broadcast(&Signal::HostRevoked {
+        host: "cd".repeat(16),
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!is_revoked(e.ctx(), &"cd".repeat(16)));
+    // Pairing again clears it.
+    let uri = e.uri(&k, "desk", T0 + H, false);
+    assert_eq!(e.core.pair_sync(uri).unwrap().id, id);
+    assert!(!is_revoked(e.ctx(), &id));
+    let hosts = std::fs::read_to_string(e.state("mobile/hosts.json")).unwrap();
+    assert!(!hosts.contains("revoked_ms"), "{hosts}");
 }
 
 // ---------------------------------------------------------------- lifecycle
@@ -1457,7 +1504,7 @@ fn the_file_formats_round_trip_and_refuse_bad_values() {
     let v = LastViewFile {
         v: 1,
         host: "ab".repeat(16),
-        session: "00ff".into(),
+        session: "ff".into(),
         pane: None,
         scroll: Some(9),
     };

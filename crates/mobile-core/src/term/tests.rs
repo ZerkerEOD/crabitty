@@ -43,6 +43,32 @@ fn host_and_session_ids_cross_as_hex() {
     assert!(parse_session("11111111111111111").is_err());
 }
 
+/// What the term module writes is what `last-view.json` and `hosts.json`
+/// accept, for odd and even lengths alike (session 3 is `"3"`).
+#[test]
+fn session_ids_round_trip_through_the_last_view_file() {
+    use crate::hosts::model::{LastViewFile, is_session_id};
+    use hermitty_session_proto::ids::SessionId;
+    for n in [0, 1, 3, 0xf, 0x10, 0xabc, 0xff, 0x100, 0x1f2e, u64::MAX] {
+        let hex = session_hex(SessionId(n));
+        assert!(is_session_id(&hex), "{hex}");
+        let file = LastViewFile {
+            v: 1,
+            host: "ab".repeat(16),
+            session: hex.clone(),
+            pane: Some(2),
+            scroll: None,
+        };
+        let back = LastViewFile::from_json(&file.to_json().unwrap()).unwrap();
+        assert_eq!(back, file);
+        assert_eq!(parse_session(&back.session).unwrap(), SessionId(n));
+    }
+    // Not what the writer produces: refused.
+    for bad in ["", "00ff", "0a", "FF", "x", "11111111111111111", " 1"] {
+        assert!(!is_session_id(bad), "{bad:?}");
+    }
+}
+
 #[test]
 fn the_hello_is_a_phones_with_frames_by_route() {
     use hermitty_session_proto::features;

@@ -28,6 +28,19 @@ pub(crate) const CONNECT_BUDGET: Duration = Duration::from_secs(20);
 /// (the link then retries with its backoff; 7.5).
 pub(crate) const PAUSE_WAIT: Duration = Duration::from_secs(60);
 
+/// What the user sees when a host no longer knows this device (its key
+/// was revoked or expired there; the shell offers pairing again or
+/// removing the host on `HostAlert::Revoked`).
+pub(crate) const REVOKED: &str =
+    "this device is no longer paired with this host: pair again or remove it";
+
+/// The error for a host that refused this device as not paired.
+pub(crate) fn revoked_error() -> CoreError {
+    CoreError::Refused {
+        detail: REVOKED.to_owned(),
+    }
+}
+
 /// What the core knows of a paired host for connecting.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HostInfo {
@@ -81,6 +94,12 @@ pub(crate) trait Connector: Send + Sync {
     /// A connection found a key other than the pin, or a notice was an
     /// invalid rotation (6.5: the hosts module marks the host).
     fn key_changed(&self, host: &str) {
+        let _ = host;
+    }
+    /// `host` refused this device as not paired (a reconnect's hello
+    /// refused `Forbidden`, or `Forbidden` to `ListSessions`): the hosts
+    /// module marks it and raises `HostAlert::Revoked`.
+    fn revoked(&self, host: &str) {
         let _ = host;
     }
     /// Renews `host`'s broker ticket over `conn` when due (7.4: after each
@@ -169,6 +188,13 @@ impl Connector for AgentConnector {
                 host: host.to_owned(),
             });
         }
+        // Marked as revoked: no network use; the alert again, so the shell
+        // can offer pairing again or removing the host.
+        if crate::hosts::is_revoked(&ctx, host) {
+            ctx.events
+                .on_host_alert(host.to_owned(), crate::api::HostAlert::Revoked);
+            return Err(revoked_error());
+        }
         Ok(HostInfo {
             role: h.role,
             pref: h.route_pref,
@@ -245,6 +271,14 @@ impl Connector for AgentConnector {
     fn key_changed(&self, host: &str) {
         if let Ok(ctx) = self.ctx() {
             ctx.broadcast(&Signal::KeyChanged {
+                host: ctx.term.current_id(host),
+            });
+        }
+    }
+
+    fn revoked(&self, host: &str) {
+        if let Ok(ctx) = self.ctx() {
+            ctx.broadcast(&Signal::HostRevoked {
                 host: ctx.term.current_id(host),
             });
         }
