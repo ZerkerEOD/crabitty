@@ -187,13 +187,12 @@ fn service_plugin_end_to_end() {
         .unwrap();
     assert_eq!(kit.state(), Some(PluginState::Active));
     assert_eq!(processes_under(&root), vec![pid]);
-    assert!(
-        kit.log()
-            .iter()
-            .any(|l| l.contains("sandbox-exec: landlock")),
-        "{:#?}",
-        kit.log()
-    );
+    // The launcher's report comes through its standard error, which the
+    // host reads on a thread of its own: it can reach the log after the
+    // plugin's first answer.
+    kit.wait_for("the launcher's sandbox report", |k| {
+        k.log().iter().any(|l| l.contains("sandbox-exec: landlock"))
+    });
 
     // A plugin-world host call through the component host's code:
     // `ui.notify` reaches the UI queue attributed to the plugin.
