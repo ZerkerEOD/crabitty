@@ -159,6 +159,42 @@ fn one(which: u8, m: ControlMsg, admin: bool, via: InviteVia) {
                 assert!(u.expose().bytes().all(|b| b.is_ascii_graphic()));
             }
         }
+        // After Phase 6: `KnownDaemons` (mobile spec 18.2, kinds 0xB3 and
+        // 0xB4), `RotateOwnKey`, `BrokerLinkStatus`, `JoinMint`.
+        19 => {
+            if let Ok(d) = answer::known_daemons(m) {
+                assert!(d.len() <= 256);
+                for k in &d {
+                    assert!(text::is_clean(&k.name, 255));
+                    assert!(k.endpoints.len() <= 4);
+                    assert!(k.endpoints.iter().all(|e| text::is_clean(e, 255)));
+                    assert!(
+                        k.broker_url
+                            .as_ref()
+                            .is_none_or(|u| text::is_clean(u, 2048))
+                    );
+                }
+            }
+        }
+        20 => {
+            if let Ok(r) = answer::own_key_rotation(m) {
+                for (_, name, _) in &r.results {
+                    assert!(text::is_clean(name, 255));
+                }
+            }
+        }
+        21 => {
+            if let Ok(s) = answer::broker_link_status(m) {
+                assert!(s.limits.iter().all(|(n, _)| text::is_clean(n, 64)));
+                assert!(s.error.as_ref().is_none_or(|e| text::is_clean(e, 256)));
+            }
+        }
+        22 => {
+            if let Ok(j) = answer::join_minted(m) {
+                assert_eq!(j.secret.expose().len(), 32);
+                assert!(!j.wrap.expose().is_empty());
+            }
+        }
         _ => {
             let _ = answer::done(&m);
         }

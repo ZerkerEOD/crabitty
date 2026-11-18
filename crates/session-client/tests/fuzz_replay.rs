@@ -8,7 +8,8 @@ use std::path::Path;
 
 use hermitty_session_proto::msg::{
     BrokerRoute, BrokerState, ControlMsg, DaemonCounters, DeviceInfo, DeviceRole, ErrorAbout,
-    ErrorCode, LimitSummary, Platform, Role, ServiceKind, ServiceState, SyncStatusInfo,
+    ErrorCode, KnownDaemonInfo, LimitSummary, NamedLimit, OwnKeyOutcome, OwnKeyResult, Platform,
+    Role, ServiceKind, ServiceState, SyncStatusInfo,
 };
 use hermitty_session_proto::{Encoder, MIN_MAX_FRAME, Message, features};
 
@@ -77,7 +78,7 @@ fn device(k: u8, this: bool) -> DeviceInfo {
     }
 }
 
-/// One valid answer per selector of `fuzz::answers` (0 to 14).
+/// One valid answer per selector of `fuzz::answers` (0 to 22).
 fn answers() -> Vec<(u8, ControlMsg)> {
     let ticket: Vec<u8> = (0..106).map(|i| i as u8).collect();
     let k = key(7);
@@ -228,6 +229,70 @@ fn answers() -> Vec<(u8, ControlMsg)> {
             },
         ),
         (18, ControlMsg::Done),
+        // After Phase 6 (mobile spec 18.2 for `KnownDaemonsReply`).
+        (
+            19,
+            ControlMsg::KnownDaemonsReply {
+                daemons: vec![
+                    KnownDaemonInfo {
+                        key_id: [1; 16],
+                        name: "box".into(),
+                        endpoints: vec!["10.0.0.1:7000".into(), "[fd00::1]:7000".into()],
+                        broker_url: Some("https://b".into()),
+                        role: DeviceRole::Admin,
+                        notify_epoch: 3,
+                        rotating: true,
+                        key_changed: false,
+                        ticket_exp_ms: Some(9),
+                    },
+                    KnownDaemonInfo {
+                        key_id: [2; 16],
+                        name: "other".into(),
+                        endpoints: Vec::new(),
+                        broker_url: None,
+                        role: DeviceRole::ReadOnly,
+                        notify_epoch: 0,
+                        rotating: false,
+                        key_changed: true,
+                        ticket_exp_ms: None,
+                    },
+                ],
+            },
+        ),
+        (
+            20,
+            ControlMsg::OwnKeyRotation {
+                current_key_id: [1; 16],
+                next_key_id: Some([2; 16]),
+                results: vec![OwnKeyResult {
+                    daemon_key_id: [3; 16],
+                    name: "n".into(),
+                    outcome: OwnKeyOutcome::Refused { reason: "r".into() },
+                }],
+                finished: false,
+            },
+        ),
+        (
+            21,
+            ControlMsg::BrokerLinkStatusReply {
+                state: BrokerState::Registered {
+                    routing_id: [4; 16],
+                },
+                limits: vec![NamedLimit {
+                    name: "max_devices".into(),
+                    value: 64,
+                }],
+                last_refusal: Some(("busy".into(), None)),
+                error: None,
+            },
+        ),
+        (
+            22,
+            ControlMsg::JoinMinted {
+                secret: vec![5; 32],
+                wrap: vec![6; 61],
+            },
+        ),
     ]
 }
 
@@ -261,6 +326,10 @@ fn the_seed_answers_are_valid() {
             15 => a::daemon_key_rotation(m).is_ok(),
             16 => a::recovery_code(m).is_ok(),
             17 => a::sync_invite_uri(m).is_ok(),
+            19 => a::known_daemons(m).is_ok(),
+            20 => a::own_key_rotation(m).is_ok(),
+            21 => a::broker_link_status(m).is_ok(),
+            22 => a::join_minted(m).is_ok(),
             _ => a::done(&m).is_ok(),
         };
         assert!(ok, "selector {sel}");

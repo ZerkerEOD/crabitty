@@ -916,12 +916,11 @@ impl Link {
                 }
                 C::EventNotice { json } => self.shared.update(SessionUpdate::Event(json)),
                 // Unprompted Phase 6 notices (supporter-services spec 7.7,
-                // 10.2) are the device agent's business (the local daemon,
-                // 13.2), not an attached session's: dropped and counted,
-                // never a violation.
-                C::DaemonRotation { .. } | C::NotifyEpoch { .. } => {
-                    self.stats(|s| s.unknown_dropped += 1);
-                }
+                // 10.2) are the device agent's business: on the desktop the
+                // local daemon's (13.2), so without a notice sink they are
+                // dropped and counted, never a violation; a phone's link
+                // hands them to its sink (mobile spec 18.4).
+                n @ (C::DaemonRotation { .. } | C::NotifyEpoch { .. }) => self.notice(&n),
                 C::SessionList { mut sessions } if self.lists > 0 => {
                     self.lists -= 1;
                     for s in &mut sessions {
@@ -974,6 +973,27 @@ impl Link {
             Message::Plugin(p) => self.plugin(p),
             Message::Input(_) => {
                 self.violation(&ProtoError::Malformed("input from the daemon"));
+            }
+        }
+    }
+
+    /// A `DaemonRotation` or `NotifyEpoch`: to the connection's notice
+    /// sink, whose answer is carried out (18.4); without one, dropped and
+    /// counted as before.
+    fn notice(&mut self, m: &ControlMsg) {
+        let (Some(sink), Some(n)) = (self.opts.notices.clone(), crate::phase6::notice(m)) else {
+            self.stats(|s| s.unknown_dropped += 1);
+            return;
+        };
+        match sink.notice(n) {
+            crate::NoticeReply::Continue => {}
+            crate::NoticeReply::Ack { next_key_id } => {
+                if self.server.features & features::DEVICES != 0 {
+                    self.control(ControlMsg::RotationAck { next_key_id });
+                }
+            }
+            crate::NoticeReply::Close => {
+                self.close("closed after a notice from the daemon".into());
             }
         }
     }

@@ -20,6 +20,7 @@ use hermitty_session_proto::{
     features, text,
 };
 use hermitty_session_transport::{PeerInfo, ShutdownHandle, Transport, TransportError};
+use zeroize::Zeroize;
 
 use crate::{ClientError, HelloOptions};
 
@@ -73,6 +74,39 @@ impl Chan {
             tx,
             next_wid: 1,
         }
+    }
+
+    /// The receiving end alone (its own sender dropped, so the receiver
+    /// sees the end once the reader threads are gone).
+    pub(crate) fn into_rx(self) -> Receiver<Ev> {
+        self.rx
+    }
+}
+
+/// A second sending handle on a wire's writer (the channel pump and the
+/// unattached channels of mobile spec 18.1 send through it).
+#[derive(Clone)]
+pub(crate) struct WireTx(mpsc::Sender<WOut>);
+
+impl WireTx {
+    /// Queues a message.
+    pub(crate) fn send(&self, m: Message) {
+        let _ = self.0.send(WOut::Msg(Box::new(m)));
+    }
+
+    /// Ends the connection after the queued messages are written.
+    pub(crate) fn close(&self) {
+        let _ = self.0.send(WOut::Close);
+    }
+
+    /// `Error{Protocol}` for a violation by the daemon, then close.
+    pub(crate) fn violation(&self, e: &ProtoError) {
+        self.send(Message::Control(ControlMsg::Error {
+            code: ErrorCode::Protocol,
+            message: text::sanitize(&e.to_string(), text::MESSAGE_MAX),
+            about: ErrorAbout::Request,
+        }));
+        self.close();
     }
 }
 
@@ -169,6 +203,11 @@ impl Wire {
     /// Queues a control message.
     pub(crate) fn control(&mut self, c: ControlMsg) {
         self.send(Message::Control(c));
+    }
+
+    /// Another sending handle on this wire's writer.
+    pub(crate) fn tx(&self) -> WireTx {
+        WireTx(self.out.clone())
     }
 
     /// Ends the connection after the queued messages are written.
@@ -458,20 +497,31 @@ fn write_loop(mut w: Box<dyn Write + Send>, rx: &Receiver<WOut>, sd: &ShutdownHa
     let mut pending_cfg: Option<(u32, bool)> = None;
     let mut closing = false;
     let mut frame = Vec::new();
+    // A message with a secret was framed since the frame buffer was last
+    // overwritten.
+    let mut secret = false;
     let apply = |o: WOut,
                  enc: &mut Encoder,
                  pending_cfg: &mut Option<(u32, bool)>,
-                 closing: &mut bool| match o {
+                 closing: &mut bool,
+                 secret: &mut bool| match o {
         // A message over a cap is a bug of this crate; it is dropped
         // rather than sent to a daemon that would close the connection.
-        WOut::Msg(m) => {
+        // A secret the message carried is overwritten once the encoder
+        // holds its bytes (mobile spec 18.4).
+        WOut::Msg(mut m) => {
             let _ = enc.queue(&m);
+            *secret |= crate::secrets::wipe(&mut m);
         }
         WOut::Configure { max_frame, zstd } => *pending_cfg = Some((max_frame, zstd)),
         WOut::Close => *closing = true,
     };
     loop {
         if enc.is_idle() {
+            if secret {
+                frame.zeroize();
+                secret = false;
+            }
             if let Some((mf, z)) = pending_cfg.take() {
                 enc = Encoder::new(mf, z);
             }
@@ -481,12 +531,12 @@ fn write_loop(mut w: Box<dyn Write + Send>, rx: &Receiver<WOut>, sd: &ShutdownHa
                 return;
             }
             match rx.recv() {
-                Ok(o) => apply(o, &mut enc, &mut pending_cfg, &mut closing),
+                Ok(o) => apply(o, &mut enc, &mut pending_cfg, &mut closing, &mut secret),
                 Err(_) => closing = true,
             }
         }
         while let Ok(o) = rx.try_recv() {
-            apply(o, &mut enc, &mut pending_cfg, &mut closing);
+            apply(o, &mut enc, &mut pending_cfg, &mut closing, &mut secret);
         }
         frame.clear();
         if enc.next_frame(&mut frame).is_some()
