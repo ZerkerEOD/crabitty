@@ -445,11 +445,15 @@ fn a_drag_reaches_the_pty_once_with_its_last_size() {
     let before = h.sink.sizes.lock().unwrap().len();
     for cols in [38u16, 35, 31, 30] {
         let mut s = g.surface;
-        s.width = u32::from(g.cell_width) * u32::from(cols) + (g.surface.width
-            - u32::from(g.cell_width) * u32::from(g.grid.cols));
+        s.width = u32::from(g.cell_width) * u32::from(cols)
+            + (g.surface.width - u32::from(g.cell_width) * u32::from(g.grid.cols));
         h.window.surface_changed(&mut h.host, s);
         h.render();
-        assert_eq!(h.window.pane().lock().size().cols, cols, "the engine follows");
+        assert_eq!(
+            h.window.pane().lock().size().cols,
+            cols,
+            "the engine follows"
+        );
     }
     let mut img = hermitty_core::render::Image::new(1, 1);
     let report = h
@@ -457,7 +461,11 @@ fn a_drag_reaches_the_pty_once_with_its_last_size() {
         .render(&mut h.backend, &mut img, std::time::Instant::now())
         .unwrap();
     assert!(report.wake_at.is_some(), "a wake for the held size");
-    assert_eq!(h.sink.sizes.lock().unwrap().len(), before, "no SIGWINCH yet");
+    assert_eq!(
+        h.sink.sizes.lock().unwrap().len(),
+        before,
+        "no SIGWINCH yet"
+    );
     std::thread::sleep(std::time::Duration::from_millis(120));
     h.render();
     let sizes = h.sink.sizes.lock().unwrap().clone();
