@@ -1,0 +1,39 @@
+# Settings shared by every device.
+font.size = 13
+services.sync = "https://CANARY-01.example"
+
+[window]
+opacity = 0.9 # nearly opaque
+
+# hostonly_ the daemon on this machine, CANARY-02
+[sessiond]
+hostonly_max_sessions = 9
+
+[sessiond.listen]
+enabled = true
+address = "10.0.0.5:7777" # CANARY-03
+allow_public_bind = ""
+
+[session]
+scrollback = 5000
+# hostonly_ a host note CANARY-04
+host."prod-1".read_only = true
+default_mode = "attach"
+
+[session.host."db"]
+hostonly_read_only = false
+hostonly_note = "CANARY-05"
+
+[relay]
+url = "https://CANARY-06.example"
+
+[broker]
+enabled = true
+allow_plain_private = false
+
+[sync]
+enabled = true
+interval = "10m"
+
+[theme]
+dark = "solarized"

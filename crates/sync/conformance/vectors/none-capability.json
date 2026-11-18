@@ -1,0 +1,50 @@
+{
+ "v": 1,
+ "name": "none-capability",
+ "description": "under the none authorizer the namespace id is the only capability; grants are ignored",
+ "authorizer": "none",
+ "keys": {
+  "a": "0000000000000000000000000000000000000000000000000000000000000001",
+  "b": "0000000000000000000000000000000000000000000000000000000000000002",
+  "c": "0000000000000000000000000000000000000000000000000000000000000003"
+ },
+ "steps": [
+  {
+   "key": "a",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "if_version": 0,
+   "body_hex": "01010101010101010101010101010101010101010101010101010101010101010101010101010101",
+   "expect": {
+    "status": 204
+   }
+  },
+  {
+   "key": "b",
+   "method": "GET",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "expect": {
+    "status": 200,
+    "body_hex": "01010101010101010101010101010101010101010101010101010101010101010101010101010101"
+   }
+  },
+  {
+   "key": "b",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "if_version": 1,
+   "body_hex": "01020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202",
+   "expect": {
+    "status": 204
+   }
+  },
+  {
+   "key": "c",
+   "method": "DELETE",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff",
+   "expect": {
+    "status": 204
+   }
+  }
+ ]
+}

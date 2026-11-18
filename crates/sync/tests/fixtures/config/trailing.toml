@@ -1,0 +1,6 @@
+[window]
+opacity = 0.5
+
+[services]
+sync = "https://CANARY-14.example"
+tunnel = "https://CANARY-15.example"

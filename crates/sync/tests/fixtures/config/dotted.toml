@@ -1,0 +1,9 @@
+sessiond.listen.enabled = true
+sessiond.listen.address = "CANARY-08:1"
+font.size = 11
+relay = { url = "https://CANARY-09.example" }
+
+[session]
+host.alpha.read_only = true
+host.beta = { read_only = false, hostonly_tag = "CANARY-10" }
+scrollback = 100
