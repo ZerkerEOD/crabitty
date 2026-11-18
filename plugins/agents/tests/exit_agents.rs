@@ -8,10 +8,12 @@
 //! `channel_close`, `take_remote_requests`).
 //!
 //! Covered: hook calls raise status events and channel updates; a
-//! permission request with a watching read-write client is held and
-//! answered allow and deny; without a watcher it is "no decision" at
-//! once; the timeout is "no decision"; a read-only client's answer never
-//! reaches the plugin; transcripts tail and normalise from the fixtures.
+//! permission request with a watching read-write admin client (the
+//! desktop window) is held and answered allow and deny; without a watcher
+//! it is "no decision" at once; the timeout is "no decision"; a read-only
+//! client's answer never reaches the plugin; a read-write client that is
+//! not an admin (mobile spec 18.3) is refused and holds nothing;
+//! transcripts tail and normalise from the fixtures.
 //!
 //! Not covered here (needs the daemon to start service plugins in a test,
 //! see the plugin's README): the hook process inside a real pane and the
@@ -240,7 +242,14 @@ impl Harness {
         self.remote.extend(self.host.take_remote_requests());
     }
 
+    /// A channel of the local desktop window: an admin peer (mobile spec
+    /// 18.3; the daemon passes `PeerInfo.admin`, true for local peers).
     fn open(&mut self, read_only: bool) -> u64 {
+        self.open_as(read_only, true).0
+    }
+
+    /// A channel and its `hello.can_decide`.
+    fn open_as(&mut self, read_only: bool, admin: bool) -> (u64, bool) {
         let chan = self.next_chan;
         self.next_chan += 1;
         self.host
@@ -248,14 +257,16 @@ impl Harness {
                 chan,
                 client: chan,
                 read_only,
-                admin: false,
+                admin,
                 plugin: ID.into(),
                 name: "agents".into(),
             })
             .unwrap();
         // The plugin greets every channel.
-        self.wait_msg(chan, "hello", |m| matches!(m, ServerMsg::Hello { .. }));
-        chan
+        match self.wait_msg(chan, "hello", |m| matches!(m, ServerMsg::Hello { .. })) {
+            ServerMsg::Hello { can_decide, .. } => (chan, can_decide),
+            _ => unreachable!(),
+        }
     }
 
     fn say(&mut self, chan: u64, m: &ClientMsg) {
@@ -466,6 +477,67 @@ fn exit_agents_status_permissions_and_transcripts() {
     let rx = h.hook("claude-permission-request.json", true);
     assert_eq!(answer(&rx, Duration::from_secs(10)), None);
     assert!(start.elapsed() < Duration::from_secs(5), "at once");
+    let d = h.wait_event("permission-decided");
+    assert_eq!(d["outcome"], "no-watcher");
+}
+
+/// Mobile spec 9 and 18.3 through the real headless host: the admin flag
+/// of a channel open reaches the plugin; the desktop window (admin) may
+/// decide and holds requests as in Phase 5; a phone paired read-write sees
+/// the request, is told it may not decide, its answer is refused with a
+/// clear message and changes nothing, and alone it holds nothing.
+#[test]
+fn only_admin_peers_answer_through_the_real_host() {
+    let Some(mut h) = Harness::start(&[("permission_timeout", "120")]) else {
+        return;
+    };
+    let rx = h.hook("claude-session-start.json", true);
+    answer(&rx, SLOW);
+    let (desktop, desktop_decides) = h.open_as(false, true);
+    let (phone, phone_decides) = h.open_as(false, false);
+    assert!(desktop_decides, "the desktop window stays an admin");
+    assert!(!phone_decides, "a read-write phone is not an admin");
+    for chan in [desktop, phone] {
+        h.say(
+            chan,
+            &ClientMsg::Subscribe {
+                agent_session: KEY.into(),
+                from: Some(1_000),
+            },
+        );
+    }
+    let rx = h.hook("claude-permission-request.json", true);
+    let id = h.permission(desktop);
+    assert_eq!(h.permission(phone), id, "the phone sees the request");
+    h.say(phone, &ClientMsg::Decide { id, allow: true });
+    let r = h.wait_msg(
+        phone,
+        "decide result",
+        |m| matches!(m, ServerMsg::Result { op, .. } if op == "decide"),
+    );
+    let ServerMsg::Result { ok, message, .. } = r else {
+        unreachable!()
+    };
+    assert!(!ok);
+    assert_eq!(message, "answering needs an admin device");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(rx.try_recv().is_err(), "the phone's answer decided nothing");
+    h.say(desktop, &ClientMsg::Decide { id, allow: true });
+    assert_eq!(behavior(&answer(&rx, SLOW).unwrap()), "allow");
+    let d = h.wait_event("permission-decided");
+    assert_eq!(d["outcome"], "allow");
+
+    // Only the phone watches now: nothing is held.
+    h.say(
+        desktop,
+        &ClientMsg::Unsubscribe {
+            agent_session: KEY.into(),
+        },
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    h.events();
+    let rx = h.hook("claude-permission-request.json", true);
+    assert_eq!(answer(&rx, Duration::from_secs(10)), None);
     let d = h.wait_event("permission-decided");
     assert_eq!(d["outcome"], "no-watcher");
 }
