@@ -81,4 +81,11 @@ for p in hermitty-session hermitty-sessiond hermitty-gui hermitty; do
         echo "$p enables session-tls/insecure-test-plaintext"; exit 1
     fi
 done
+# The check's positive control: exit test 2's plaintext control enables the
+# feature through sessiond's dev-dependency, so the same query with dev
+# edges must see it (the check above is not vacuous).
+if ! cargo tree -p hermitty-sessiond -e normal,build,dev --prefix none --format '{p} {f}' --target all \
+    | grep -qE '^hermitty-session-tls .*insecure-test-plaintext'; then
+    echo 'the plaintext check cannot see the feature in sessiond test builds (its positive control)'; exit 1
+fi
 echo "session guards ok (aws-lc-rs users: ${users:-none}; rustls linked by: ${direct:-none})"
