@@ -155,6 +155,39 @@ fn a_sink_set_later_gets_the_notices_kept_so_far() {
     assert!(acked(&h.join().unwrap()));
 }
 
+/// `AckEpoch` for an epoch, `Continue` otherwise.
+fn ack_epoch(n: &DaemonNotice) -> NoticeReply {
+    match n {
+        DaemonNotice::NotifyEpoch(epoch) => NoticeReply::AckEpoch { epoch: *epoch },
+        DaemonNotice::Rotation { .. } => NoticeReply::Continue,
+    }
+}
+
+fn epoch_acked(seen: &[ControlMsg]) -> bool {
+    seen.iter()
+        .any(|c| matches!(c, ControlMsg::NotifyEpochAck { epoch: 4 }))
+}
+
+/// Supporter-services 10.2 as amended: `AckEpoch` sends `NotifyEpochAck`
+/// on a connection granted `EPOCH_ACK`, and nothing on one without it (a
+/// daemon that would close on the unknown kind).
+#[test]
+fn an_epoch_ack_is_sent_only_when_the_daemon_granted_it() {
+    for (granted, want) in [(ALL6 | features::EPOCH_ACK, true), (ALL6, false)] {
+        let (mut c, h) = serving6(granted, true, notices_then_reply);
+        let sink = Recorder::new(ack_epoch);
+        c.set_notice_sink(sink.clone());
+        assert_eq!(c.known_daemons().unwrap().len(), 1);
+        assert!(sink.seen().contains(&DaemonNotice::NotifyEpoch(4)));
+        drop(c);
+        assert_eq!(
+            epoch_acked(&h.join().unwrap()),
+            want,
+            "granted {granted:#x}"
+        );
+    }
+}
+
 #[test]
 fn a_sink_that_closes_ends_the_connection() {
     let (t, mut d) = pair();

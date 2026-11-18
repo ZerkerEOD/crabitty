@@ -45,8 +45,21 @@ pub enum NoticeReply {
         /// The verified next key's id.
         next_key_id: [u8; 16],
     },
+    /// Send `NotifyEpochAck { epoch }`: the device stored `K_notify` of
+    /// that epoch (supporter-services 10.2 as amended; sent only when the
+    /// daemon granted `EPOCH_ACK`).
+    AckEpoch {
+        /// The epoch now held.
+        epoch: u32,
+    },
     /// End the link for good.
     Close,
+}
+
+/// Whether a connection granted `features` may send `NotifyEpochAck`.
+pub(crate) const fn epoch_ack_granted(granted: u64) -> bool {
+    let need = features::DEVICES | features::EPOCH_ACK;
+    granted & need == need
 }
 
 /// Receives the `DaemonRotation` and `NotifyEpoch` notices of a
@@ -198,6 +211,8 @@ struct PumpLoop {
     hub: Arc<Hub>,
     timing: Timing,
     devices: bool,
+    /// `EPOCH_ACK` was granted (`NotifyEpochAck` may be sent).
+    epoch_ack: bool,
     last_recv: Instant,
     next_ping: Instant,
     nonce: u64,
@@ -281,6 +296,11 @@ impl PumpLoop {
                             if self.devices {
                                 self.tx
                                     .send(Message::Control(C::RotationAck { next_key_id }));
+                            }
+                        }
+                        NoticeReply::AckEpoch { epoch } => {
+                            if self.epoch_ack {
+                                self.tx.send(Message::Control(C::NotifyEpochAck { epoch }));
                             }
                         }
                         NoticeReply::Close => {
@@ -506,6 +526,12 @@ impl Connection {
                 }
                 Ok(())
             }
+            NoticeReply::AckEpoch { epoch } => {
+                if epoch_ack_granted(self.server.features) {
+                    self.wire.control(ControlMsg::NotifyEpochAck { epoch });
+                }
+                Ok(())
+            }
             NoticeReply::Close => {
                 self.wire.close();
                 self.wire.ended = true;
@@ -661,6 +687,7 @@ impl Connection {
             hub: hub.clone(),
             timing: self.opts.timing.clone(),
             devices: self.server.features & features::DEVICES != 0,
+            epoch_ack: epoch_ack_granted(self.server.features),
             last_recv: now,
             next_ping: now + self.opts.timing.ping_after,
             nonce: 0,

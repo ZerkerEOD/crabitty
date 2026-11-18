@@ -225,6 +225,8 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0xB4, "KnownDaemonsReply", Cap::LargeControl),
     // Phase 7 (mobile spec 18.2; feature DEVICES).
     (0xB5, "DeviceLeave", Cap::Control),
+    // Phase 7 (feature DEVICES; sent only when `EPOCH_ACK` was granted).
+    (0xB6, "NotifyEpochAck", Cap::Control),
     // After Phase 6 (feature DEVICES; `devices rotate-key`).
     (0xC0, "RotateOwnKey", Cap::Control),
     (0xC1, "OwnKeyRotation", Cap::Control),
