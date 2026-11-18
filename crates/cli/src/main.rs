@@ -24,20 +24,23 @@ fn main() -> ExitCode {
     #[cfg(windows)]
     let start = Instant::now();
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    // `<command> --help`: that command's usage (the Phase 6 commands'
-    // detailed usage is the session executable's, below).
+    // Phase 6 commands (supporter-services spec 16), `notify push` among
+    // them: handed to the session executable's `ctl` with their words
+    // unparsed (a help request too: their detailed usage is there). So is
+    // a help request for `relay`, whose detailed usage is there as well.
+    if let Some(argv) =
+        hermitty_launch::phase6_ctl_argv(&args).or_else(|| hermitty_launch::ctl_help_argv(&args))
+    {
+        #[cfg(windows)]
+        attach_console();
+        return hermitty_launch::run_phase6_command(&argv);
+    }
+    // `<command> --help`: that command's usage.
     if let Some(u) = launch::session_command_help(&args) {
         #[cfg(windows)]
         attach_console();
         print!("{u}");
         return ExitCode::SUCCESS;
-    }
-    // Phase 6 commands (supporter-services spec 16): handed to the session
-    // executable's `ctl` with their words unparsed.
-    if let Some(argv) = hermitty_launch::phase6_ctl_argv(&args) {
-        #[cfg(windows)]
-        attach_console();
-        return hermitty_launch::run_phase6_command(&argv);
     }
     // Session commands (remote-sessions spec 8): bare words first.
     if let Some(parsed) = launch::parse_session_command(&args) {

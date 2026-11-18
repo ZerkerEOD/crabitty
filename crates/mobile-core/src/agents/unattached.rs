@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use hermitty_device_agent::RoutePref;
-use hermitty_pairing::Role;
 use hermitty_session_client::{Connection, UnattachedChannel};
 
 use super::channel::Shared;
@@ -78,7 +77,7 @@ impl ChannelPipe for Pipe {
 pub(crate) type Start = Box<dyn FnOnce(Arc<Shared>) + Send>;
 
 /// Dials `host` and opens the agents channel on the connection: the pipe,
-/// whether this device was paired as an admin, and the worker's start.
+/// whether the host's hello made this device an admin, and the worker's start.
 pub(crate) fn connect(
     ctx: &Arc<Ctx>,
     host: &str,
@@ -88,18 +87,11 @@ pub(crate) fn connect(
     let known = agent
         .known()
         .map_err(|e| CoreError::internal(e.to_string()))?;
-    let daemon = known
-        .daemons
-        .iter()
-        .find(|d| d.key.key_id() == id)
-        .ok_or_else(|| CoreError::NotPaired {
+    if !known.daemons.iter().any(|d| d.key.key_id() == id) {
+        return Err(CoreError::NotPaired {
             host: host.to_owned(),
-        })?;
-    let paired = match daemon.role {
-        Role::ReadOnly => DeviceRole::ReadOnly,
-        Role::ReadWrite => DeviceRole::ReadWrite,
-        Role::Admin => DeviceRole::Admin,
-    };
+        });
+    }
     let connected = agent
         .connect(
             &id,
@@ -134,11 +126,11 @@ pub(crate) fn connect(
         })?;
     // 7.3: what the host allows this device now (the channel opened, so
     // the host knows this device); the hosts module keeps it, and
-    // approvals follow it (never more than the pairing gave).
+    // approvals follow it (the host is authoritative).
     let server = conn.server();
     let now = crate::conn::hello_role(server.admin, server.role_ceiling);
     crate::hosts::role_reported(ctx, host, now);
-    let admin = crate::conn::lower(paired, now) == DeviceRole::Admin;
+    let admin = now == DeviceRole::Admin;
     let (tx, rx) = mpsc::channel();
     let pipe = Arc::new(Pipe {
         tx: Mutex::new(tx),

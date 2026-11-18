@@ -12,6 +12,12 @@
 //!   read-write and an admin phone are attached: only the admin phone's
 //!   `on_prompt` fires; the others' answers count for nothing; the admin's
 //!   answer reaches the plugin.
+//! - `a_stale_read_only_role_does_not_pin_the_first_fresh_attach` and
+//!   `a_role_raised_above_the_pairing_shows_and_admin_prompts_arrive`:
+//!   the host is authoritative over the role (supporter-services 7.3): a
+//!   stale stored read-only role does not pin the first fresh attach
+//!   after the host raised it, and a role raised above the pairing's is
+//!   shown and used (admin prompts after a fresh attach).
 //! - `osc52_writes_follow_the_policy_and_reads_are_never_answered`: under
 //!   Ask the shell is asked (`allowed` false), under Allow it is told to
 //!   write (`allowed` true), under Never nothing; a program's clipboard
@@ -285,6 +291,55 @@ fn a_role_lowered_after_pairing_reaches_the_phone_and_raised_again_too() {
     });
 }
 
+/// The host is authoritative (7.3): a phone paired read-write whose
+/// stored role is a stale read-only (recorded before the host raised it
+/// again) types on its first fresh attach, without a second one.
+#[test]
+fn a_stale_read_only_role_does_not_pin_the_first_fresh_attach() {
+    let td = tls_daemon(|_| {});
+    let local = td.connect();
+    let sid = session(&local, "stale");
+    let pane = last_pane(&td);
+    let inv = invite(&local, DeviceRole::ReadWrite, true, false, false);
+    let phone = Phone::new("e6 stale");
+    let host = phone.pair(&inv.uri);
+    assert_eq!(host.role, DeviceRole::ReadWrite);
+    // Lowered: a connection (the session list) records read-only.
+    set_role(&local, &phone, DeviceRole::ReadOnly);
+    until("the host list says read-only", T, || {
+        let _ = wait(phone.core.sessions(host.id.clone()));
+        phone.core.host(host.id.clone()).unwrap().role == DeviceRole::ReadOnly
+    });
+    // Raised again on the host; the phone has not connected since.
+    set_role(&local, &phone, DeviceRole::ReadWrite);
+    assert_eq!(
+        phone.core.host(host.id.clone()).unwrap().role,
+        DeviceRole::ReadOnly,
+        "stale until a connection says otherwise"
+    );
+    let (t, _) = phone
+        .attach(
+            &host.id,
+            AttachTarget::Existing {
+                id: format!("{:x}", sid.0),
+            },
+            false,
+        )
+        .expect("attached");
+    assert_eq!(t.layout().role, DeviceRole::ReadWrite);
+    td.scripts().output(pane, b"ready\r\n");
+    until("on screen", T, || t.visible_text().contains("ready"));
+    t.text("first".into());
+    until("typed on the first attach", T, || {
+        written(&td, pane).contains("first")
+    });
+    assert_eq!(
+        phone.core.host(host.id.clone()).unwrap().role,
+        DeviceRole::ReadWrite,
+        "the attach recorded what the host said"
+    );
+}
+
 /// Item 2 of the second emulator run: a host that no longer knows this
 /// device (revoked there) refuses its first request `Forbidden`; an
 /// attach straight to a session marks the host revoked
@@ -498,6 +553,59 @@ fn grant_prompts_reach_only_the_admin_phone() {
     phones[2].1.answer_prompt(1, true);
     until("the admin's answer reached the plugin", T, || {
         host.answers() == [(1, true)]
+    });
+}
+
+/// The host is authoritative (7.3): a phone paired read-write that the
+/// host raises to admin (`devices role PHONE admin`) shows admin after
+/// its next connection (the host list), and after a fresh attach its
+/// layout says admin and the grant prompts reach it; its answer reaches
+/// the plugin.
+#[test]
+fn a_role_raised_above_the_pairing_shows_and_admin_prompts_arrive() {
+    let plugin = ScriptedHost::default();
+    let td = tls_daemon(|o| o.plugin_factory = Some(Arc::new(plugin.clone())));
+    let local = td.connect();
+    session(&local, "raised");
+    let pane = last_pane(&td);
+    let inv = invite(&local, DeviceRole::ReadWrite, true, false, false);
+    let phone = Phone::new("e6 raised");
+    let host = phone.pair(&inv.uri);
+    assert_eq!(host.role, DeviceRole::ReadWrite);
+    let id = wait(phone.core.sessions(host.id.clone()))
+        .unwrap()
+        .into_iter()
+        .find(|s| s.name == "raised")
+        .expect("listed")
+        .id;
+    let (t, _) = phone
+        .attach(&host.id, AttachTarget::Existing { id: id.clone() }, false)
+        .expect("attached");
+    assert_eq!(t.layout().role, DeviceRole::ReadWrite);
+
+    set_role(&local, &phone, DeviceRole::Admin);
+    until("the host list says admin", T, || {
+        let _ = wait(phone.core.sessions(host.id.clone()));
+        phone.core.host(host.id.clone()).unwrap().role == DeviceRole::Admin
+    });
+    // A fresh attach is the host's admin.
+    t.detach();
+    let (t, ev) = phone
+        .attach(&host.id, AttachTarget::Existing { id }, false)
+        .expect("attached again");
+    assert_eq!(t.layout().role, DeviceRole::Admin);
+    td.scripts().output(pane, b"ready\r\n");
+    until("on screen", T, || t.visible_text().contains("ready"));
+    t.text("x".into());
+    until("typed", T, || written(&td, pane).contains('x'));
+    until("the plugin host started", T, || {
+        plugin.state().waker.is_some()
+    });
+    plugin.ask(1);
+    until("the raised phone is asked", T, || prompts(&ev) == [1]);
+    t.answer_prompt(1, true);
+    until("its answer reached the plugin", T, || {
+        plugin.answers() == [(1, true)]
     });
 }
 

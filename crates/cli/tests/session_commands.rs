@@ -244,8 +244,10 @@ fn usage_errors_exit_2_without_running_anything() {
 }
 
 /// `<command> --help` (or `-h`): the command's usage on standard output,
-/// exit 0, nothing run; the Phase 6 commands' usage is the session
-/// executable's (`ctl <command> --help`).
+/// exit 0, nothing run; the detailed usage of the Phase 6 commands,
+/// `notify push` and `relay` is the session executable's
+/// (`ctl <command> --help`); `notify --help` is the launcher's short lines
+/// of every `notify` command.
 #[test]
 fn a_command_with_help_prints_its_usage() {
     let sb = Sandbox::new("help");
@@ -258,6 +260,8 @@ fn a_command_with_help_prints_its_usage() {
             format!("usage: {b} attach"),
         ),
         (&["hook-env", "-h"], "hook-env".to_owned()),
+        (&["notify", "--help"], format!("{b} notify push")),
+        (&["notify", "test", "-h"], format!("{b} notify test")),
         (&["+terminfo", "--help"], format!("{b} +terminfo")),
         (&["+import-theme", "-h"], format!("{b} +import-theme")),
     ] {
@@ -276,14 +280,23 @@ fn a_command_with_help_prints_its_usage() {
             "{args:?} ran the session executable"
         );
     }
-    sb.fake(session(), 0);
-    let out = sb.run(&["devices", "--help"]);
-    assert!(out.status.success());
-    assert_eq!(
-        sb.args_of(session()).unwrap(),
-        ["ctl", "devices", "--help"],
-        "the session executable answers it"
-    );
+    for args in [
+        &["devices", "--help"][..],
+        &["relay", "--help"],
+        &["relay", "enroll", "-h"],
+        &["notify", "push", "--help"],
+    ] {
+        sb.fake(session(), 0);
+        let out = sb.run(args);
+        assert!(out.status.success(), "{args:?}");
+        let mut want = vec!["ctl"];
+        want.extend_from_slice(args);
+        assert_eq!(
+            sb.args_of(session()).unwrap(),
+            want,
+            "{args:?}: the session executable answers it"
+        );
+    }
 }
 
 #[test]

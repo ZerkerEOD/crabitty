@@ -533,11 +533,9 @@ fn summary(i: &Inner, d: &KnownDaemon) -> HostSummary {
         name: d.name.clone(),
         label: entry.and_then(|e| e.label.clone()),
         fingerprint: hermitty_session_client::fingerprint(&id.0),
-        // 7.3: never more than the pairing gave, never more than the host
-        // last allowed (a lowered role shows after a restart too).
-        role: entry
-            .and_then(|e| e.role)
-            .map_or(role(d.role), |r| crate::conn::lower(role(d.role), r.into())),
+        // 7.3: the host is authoritative: what it last reported (raised or
+        // lowered, after a restart too), else the pairing's role.
+        role: entry.and_then(|e| e.role).map_or(role(d.role), Into::into),
         endpoints: d.endpoints.clone(),
         hosted: d.broker.is_some(),
         route_pref: entry.map_or(RoutePref::Auto, |e| e.route.into()),
@@ -599,8 +597,9 @@ pub(crate) fn is_revoked(ctx: &Ctx, id: &str) -> bool {
         .is_some_and(|e| e.revoked_ms.is_some())
 }
 
-/// The role this device was paired with on `id` (`daemons.json`), not
-/// lowered: what a new connection asks for at most (the term module).
+/// The role this device was paired with on `id` (`daemons.json`), as
+/// opposed to the role the host last reported (the summary's).
+#[cfg(test)]
 pub(crate) fn paired_role(ctx: &Ctx, id: &str) -> Option<DeviceRole> {
     let id = parse_id(id)?;
     find(&inner(ctx), &id).map(|d| role(d.role))

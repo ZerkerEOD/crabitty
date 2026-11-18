@@ -24,7 +24,8 @@ needs; you can change it later ([Devices](devices.md)).
 A changed role applies from the device's next connection. Lowering it closes the device's open
 connections, so it reconnects at once with the new role; a session it resumes never gets more
 than it had, so after a role is raised again the device attaches again to use it. The phone app
-never goes above the role it was paired with: to give a phone more, pair it again.
+follows the role the host gives it, also one raised above the role it was paired with: there is
+no need to pair it again.
 
 ## Let devices reach the daemon
 
