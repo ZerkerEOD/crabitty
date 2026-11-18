@@ -248,7 +248,9 @@ mod tests {
         );
         assert!(ANDROID_PACKAGE.ends_with(&format!(".{BINARY_NAME}")));
         assert!(ANDROID_PACKAGE.split('.').all(|s| {
-            !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         }));
         assert!(PALETTE.iter().all(|(_, v)| *v <= 0xFF_FF_FF));
         assert_eq!(PALETTE[1], ("crimsonBright", 0xE5_24_3B));

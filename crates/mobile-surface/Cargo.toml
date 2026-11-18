@@ -1,0 +1,33 @@
+[package]
+name = "hermitty-mobile-surface"
+description = "Attaches the renderer to an Android ANativeWindow or an iOS CAMetalLayer; owns the render thread and frame pacing."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# docs/specs/mobile.md 4.1, 11.4, 11.7, 13; ADR 0134. The only Phase 7
+# crate with a local `unsafe` opt-in (AGENTS.md): a safety argument on
+# every block. wgpu gains `gles` on Android and `metal` on Apple targets
+# here (target-specific features, spec 4.3); the desktop graph is
+# unchanged.
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-render = { version = "0.0.0", path = "../render" }
+hermitty-render-wgpu = { version = "0.0.0", path = "../render-wgpu" }
+hermitty-text = { version = "0.0.0", path = "../text" }
+raw-window-handle.workspace = true
+wgpu.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true
+ndk.workspace = true
+wgpu = { workspace = true, features = ["gles"] }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+wgpu = { workspace = true, features = ["metal"] }
+
+[lints]
+workspace = true

@@ -48,7 +48,8 @@ pub fn mobile_files() -> Vec<GeneratedFile> {
 }
 
 fn android_values() -> String {
-    let mut s = format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- {HEADER} -->\n<resources>\n");
+    let mut s =
+        format!("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- {HEADER} -->\n<resources>\n");
     for (name, value) in [
         ("app_name", PRODUCT_NAME),
         ("credit_intro", CREDIT_INTRO),
@@ -69,6 +70,13 @@ fn android_values() -> String {
     }
     s.push_str("</resources>\n");
     s
+}
+
+/// The sibling mobile repository's directory name (`<BINARY_NAME>-mobile`,
+/// AGENTS.md "Layout").
+#[must_use]
+pub fn mobile_repo_name() -> String {
+    format!("{BINARY_NAME}-mobile")
 }
 
 /// Which UniFFI namespace a `uniffi.toml` is for (mobile spec 11.1).
@@ -100,7 +108,9 @@ impl UniffiCrate {
 }
 
 /// The `uniffi.toml` of one crate (mobile spec 19.2): package and module
-/// names and the library name the Kotlin bindings load.
+/// names and the library name the Kotlin bindings load. Both namespaces
+/// load the core's library: on Android it holds the push crate too (4.1);
+/// the iOS extension links `MobilePush` statically and loads nothing.
 #[must_use]
 pub fn uniffi_toml(c: UniffiCrate) -> GeneratedFile {
     let (suffix, module) = match c {
@@ -113,7 +123,7 @@ pub fn uniffi_toml(c: UniffiCrate) -> GeneratedFile {
             "# {HEADER}\n[bindings.kotlin]\npackage_name = \"{ANDROID_PACKAGE}.{suffix}\"\n\
              cdylib_name = \"{lib}\"\n\n[bindings.swift]\nmodule_name = \"{module}\"\n\
              ffi_module_name = \"{module}FFI\"\nffi_module_filename = \"{module}FFI\"\n",
-            lib = c.library(),
+            lib = UniffiCrate::Core.library(),
         ),
     }
 }
@@ -169,7 +179,11 @@ mod tests {
                 "ios/Brand.xcconfig"
             ]
         );
-        assert!(files[0].contents.contains(&format!("applicationId={ANDROID_PACKAGE}\n")));
+        assert!(
+            files[0]
+                .contents
+                .contains(&format!("applicationId={ANDROID_PACKAGE}\n"))
+        );
         let xml = &files[1].contents;
         assert!(xml.contains(&format!(">{PRODUCT_NAME}</string>")));
         assert!(xml.contains(&format!(">{CREDIT_HANDLE}</string>")));
@@ -203,6 +217,11 @@ mod tests {
                 .contains(&format!("package_name = \"{ANDROID_PACKAGE}.push\""))
         );
         assert!(push.contents.contains("module_name = \"MobilePush\""));
+        assert!(
+            push.contents
+                .contains(&format!("cdylib_name = \"{BINARY_NAME}_mobile_core\""))
+        );
+        assert_eq!(mobile_repo_name(), format!("{BINARY_NAME}-mobile"));
     }
 
     #[test]

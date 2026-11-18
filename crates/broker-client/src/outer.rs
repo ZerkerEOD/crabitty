@@ -57,6 +57,9 @@ pub(crate) fn client_config(roots: &TrustRoots) -> Result<Arc<ClientConfig>, Str
             }
             build(store)
         }
+        // Phase 7 (mobile spec 18.6): W0 stub; MNET builds the config with
+        // this verifier.
+        TrustRoots::Verifier(_) => Err("the platform verifier is not implemented yet".into()),
     }
 }
 

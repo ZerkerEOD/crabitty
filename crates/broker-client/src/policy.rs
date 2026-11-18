@@ -19,7 +19,7 @@ use crate::BrokerUrl;
 use crate::url::{canonical, is_private};
 
 /// The trust anchors of the outer `wss` connection (8.7).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub enum TrustRoots {
     /// The system's roots (`rustls-native-certs`): the product's only
     /// setting.
@@ -27,7 +27,25 @@ pub enum TrustRoots {
     System,
     /// Exactly these roots (tests: an `rcgen` test CA; threat model 25).
     Only(Arc<Vec<CertificateDer<'static>>>),
+    /// A whole verifier (Phase 7, mobile spec 7.6, 18.6): the phone's
+    /// platform-trust verifier (`hermitty_mobile_net::PlatformVerifier`).
+    /// Interface fixed by W0; MNET implements it in `outer.rs`.
+    Verifier(Arc<dyn rustls::client::danger::ServerCertVerifier>),
 }
+
+/// Equal when both name the same roots, or the same verifier object.
+impl PartialEq for TrustRoots {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::System, Self::System) => true,
+            (Self::Only(a), Self::Only(b)) => a == b,
+            (Self::Verifier(a), Self::Verifier(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for TrustRoots {}
 
 /// Which broker addresses may be dialled, and what the outer TLS trusts.
 /// Construct with `AddressPolicy { allow_plain_private, ..Default::default() }`.

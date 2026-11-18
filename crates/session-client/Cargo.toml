@@ -11,7 +11,9 @@ publish.workspace = true
 # The GUI links this crate (spec 3.2): no TLS, no cryptography, no daemon.
 [dependencies]
 hermitty-brand = { version = "0.0.0", path = "../brand" }
-hermitty-core = { version = "0.0.0", path = "../core" }
+# Without `desktop` (mobile spec 19.5): the phone links this crate, and the
+# GUI turns the feature on for itself.
+hermitty-core = { version = "0.0.0", path = "../core", default-features = false }
 # `WinSize`, in the signature of the remote `PaneSource` (already in the
 # graph through the core).
 hermitty-pty = { version = "0.0.0", path = "../pty" }

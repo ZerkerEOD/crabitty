@@ -1,0 +1,27 @@
+[package]
+name = "hermitty-device-agent"
+description = "The device side of the Phase 6 protocols without a local daemon: dialling, pairing, known daemons, notices, K_notify, tickets and their renewal."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# docs/specs/mobile.md 4.1, 7, 11.6; ADR 0134. The phone links it now; the
+# desktop dialler uses its ticket renewal from wave 2 (DIALREN). It links no
+# sessiond. rustls only through session-tls and broker-client, with
+# aws-lc-rs (`just session-guards`, `just mobile-guards`).
+[dependencies]
+hermitty-brand = { version = "0.0.0", path = "../brand" }
+hermitty-broker-client = { version = "0.0.0", path = "../broker-client" }
+hermitty-crypto = { version = "0.0.0", path = "../crypto" }
+hermitty-pairing = { version = "0.0.0", path = "../pairing" }
+hermitty-session-client = { version = "0.0.0", path = "../session-client" }
+hermitty-session-proto = { version = "0.0.0", path = "../session-proto" }
+hermitty-session-tls = { version = "0.0.0", path = "../session-tls" }
+hermitty-session-transport = { version = "0.0.0", path = "../session-transport" }
+hermitty-ws = { version = "0.0.0", path = "../ws" }
+
+[lints]
+workspace = true
