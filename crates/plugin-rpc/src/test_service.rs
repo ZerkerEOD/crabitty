@@ -17,6 +17,13 @@
 //!   answered and reported with a `log.write` line (`on-events <hex>`,
 //!   `on-timer <id>`, `on-ui <hex>`, `on-uri <uri>`); `save-state` returns
 //!   `saved`.
+//! - `channels-guest.on-channel` is answered as a plugin built before the
+//!   admin flag of mobile spec 18.3 answers it: `opened`, `data` and
+//!   `closed` are reported with a `log.write` line (`on-channel opened
+//!   <chan> <role>`, `on-channel data <chan> <hex>`, `on-channel closed
+//!   <chan>`) and data is echoed back with `channels.send`; it does not
+//!   export `channels2-guest.on-channel-peer` (answered `failed`, as every
+//!   unknown function), which is what the compatibility tests rely on.
 //! - Its file name selects a misbehaviour for the handshake tests: a name
 //!   containing `silent` never answers the hello, `bad-nonce` answers with
 //!   another nonce, `old-protocol` with protocol 9, `garbage` sends bytes
@@ -250,6 +257,33 @@ fn host_log(conn: &mut PluginConn, line: &str) -> Result<(), ConnError> {
         .map(|_| ())
 }
 
+/// `channels-guest.on-channel` as an API 1.1 plugin without the admin
+/// flag handles it (see the module docs).
+fn on_channel(conn: &mut PluginConn, args: &[u8]) -> Result<Response, ConnError> {
+    use crate::remote::{ChannelEvent, ChannelsSendArgs, ClientRole, OnChannelArgs};
+    let Ok((event,)) = OnChannelArgs::from_bytes(args) else {
+        return Ok(Response::Failed("bad arguments".into()));
+    };
+    match event {
+        ChannelEvent::Opened(o) => {
+            let role = match o.role {
+                ClientRole::ReadWrite => "read-write",
+                ClientRole::ReadOnly => "read-only",
+            };
+            host_log(conn, &format!("on-channel opened {} {role}", o.chan))?;
+        }
+        ChannelEvent::Data(chan, bytes) => {
+            host_log(conn, &format!("on-channel data {chan} {}", tohex(&bytes)))?;
+            let send: ChannelsSendArgs = (chan, Bytes(bytes));
+            conn.call(crate::remote::names::CHANNELS_SEND, &send.to_bytes())?;
+        }
+        ChannelEvent::Closed(chan, _) => {
+            host_log(conn, &format!("on-channel closed {chan}"))?;
+        }
+    }
+    Ok(Response::Returned(Vec::new()))
+}
+
 fn misbehave(name: &str) -> Option<ExitCode> {
     if name.contains("silent") {
         std::thread::sleep(std::time::Duration::from_secs(60));
@@ -371,6 +405,13 @@ pub fn main() -> ExitCode {
                 }
                 Response::Returned(GuestResult::Ok(()).to_bytes())
             }
+            crate::remote::names::ON_CHANNEL => match on_channel(&mut conn, &args) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("test service: {e}");
+                    return ExitCode::from(1);
+                }
+            },
             names::GUEST_SAVE_STATE => {
                 Response::Returned(Some(Bytes(b"saved".to_vec())).to_bytes())
             }

@@ -9,8 +9,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use hermitty_plugin_agents::fake::FakeHost;
 use hermitty_plugin_agents::schema::{Agent, ClientMsg, Outcome, ServerMsg, State};
-use hermitty_plugin_agents::service::Service;
+use hermitty_plugin_agents::service::{DECIDE_NEEDS_ADMIN, Service};
+use hermitty_plugin_rpc::call::Response;
 use hermitty_plugin_rpc::remote as rr;
+use hermitty_plugin_rpc::value::Value;
 
 const SID: &str = "5f2c1d7e-8a9b-4c3d-9e0f-1a2b3c4d5e6f";
 const KEY: &str = "claude:5f2c1d7e-8a9b-4c3d-9e0f-1a2b3c4d5e6f";
@@ -114,7 +116,31 @@ impl World {
         (self.next_call, r)
     }
 
+    /// A channel of the local desktop window: an admin peer, which the
+    /// host says before `opened` (mobile spec 18.3), so everything the
+    /// Phase 5 desktop could do it still can.
     fn open(&mut self, chan: u64, rw: bool) {
+        self.open_as(chan, rw, Some(true));
+    }
+
+    /// `admin: None`: a host that never calls `on-channel-peer` (older).
+    fn open_as(&mut self, chan: u64, rw: bool, admin: Option<bool>) {
+        if let Some(admin) = admin {
+            self.peer(chan, admin);
+        }
+        self.opened(chan, rw);
+    }
+
+    /// `channels2-guest.on-channel-peer` through the plugin's RPC dispatch.
+    fn peer(&mut self, chan: u64, admin: bool) {
+        let args = (rr::ChannelPeer { chan, admin },).to_bytes();
+        let r = self
+            .svc
+            .handle(&mut self.h, rr::names::ON_CHANNEL_PEER, &args);
+        assert_eq!(r, Response::Returned(Vec::new()));
+    }
+
+    fn opened(&mut self, chan: u64, rw: bool) {
         self.svc.on_channel(
             &mut self.h,
             rr::ChannelEvent::Opened(rr::ChannelOpened {
@@ -721,4 +747,222 @@ fn junk_on_the_channel_is_answered_not_acted_on() {
         rr::ChannelEvent::Data(55, ClientMsg::Demo { on: true }.encode()),
     );
     assert!(!w.svc.registry().sessions.keys().any(|k| k.contains("demo")));
+}
+
+/// The `hello` of a channel, flushed by the next call.
+fn hello_of(w: &mut World, chan: u64) -> (bool, bool) {
+    w.tick(0);
+    w.h.take(chan)
+        .into_iter()
+        .rev()
+        .find_map(|m| match m {
+            ServerMsg::Hello {
+                read_only,
+                can_decide,
+                ..
+            } => Some((read_only, can_decide)),
+            _ => None,
+        })
+        .expect("a hello")
+}
+
+/// Mobile spec 9 and 18.3: `hello.can_decide` is true only for a
+/// read-write admin peer; a host that never says leaves it false; a flag
+/// told late greets the client again.
+#[test]
+fn hello_says_whether_the_client_may_decide() {
+    let mut w = World::new();
+    // The desktop window (admin, read-write) may decide.
+    w.open_as(1, true, Some(true));
+    assert_eq!(hello_of(&mut w, 1), (false, true));
+    // An admin observing read-only may not.
+    w.open_as(2, false, Some(true));
+    assert_eq!(hello_of(&mut w, 2), (true, false));
+    // A phone paired read-write is not an admin.
+    w.open_as(3, true, Some(false));
+    assert_eq!(hello_of(&mut w, 3), (false, false));
+    // An older host never says: not an admin.
+    w.open_as(4, true, None);
+    assert_eq!(hello_of(&mut w, 4), (false, false));
+    // Told after `opened` (a host that orders it so): greeted again.
+    w.peer(4, true);
+    assert_eq!(hello_of(&mut w, 4), (false, true));
+    // The same flag again changes nothing and sends nothing.
+    w.peer(4, true);
+    w.tick(0);
+    assert!(
+        !w.h.take(4)
+            .iter()
+            .any(|m| matches!(m, ServerMsg::Hello { .. }))
+    );
+}
+
+/// Flags told ahead of `opened` are bounded; the oldest goes first, and
+/// a channel whose flag was dropped is not an admin.
+#[test]
+fn flags_told_ahead_are_bounded() {
+    let mut w = World::new();
+    for chan in 1..=65 {
+        w.peer(chan, true);
+    }
+    w.opened(1, true);
+    assert_eq!(hello_of(&mut w, 1), (false, false));
+    w.opened(65, true);
+    assert_eq!(hello_of(&mut w, 65), (false, true));
+    // A flag for a channel that closed before `opened` is forgotten.
+    w.peer(70, true);
+    w.close(70);
+    w.opened(70, true);
+    assert_eq!(hello_of(&mut w, 70), (false, false));
+    // Malformed arguments are refused, not acted on.
+    let r = w
+        .svc
+        .handle(&mut w.h, rr::names::ON_CHANNEL_PEER, &[1, 2, 3]);
+    assert!(matches!(r, Response::Failed(_)), "{r:?}");
+}
+
+/// Mobile spec 9 and 18.3: only a read-write admin peer holds a request
+/// and answers it. A read-write client that is not an admin (a phone
+/// paired read-write) sees the request, but its answer is refused with a
+/// clear error and changes nothing.
+#[test]
+fn only_admin_peers_hold_and_answer_permission_requests() {
+    let mut w = World::new();
+    w.hook("claude-session-start.json", true);
+    // Only a non-admin read-write watcher: no decision at once.
+    w.open_as(1, true, Some(false));
+    w.subscribe(1);
+    let (_, r) = w.hook("claude-permission-request.json", true);
+    assert_eq!(r, rr::HookReply::None);
+    assert_eq!(decided(&w.h), ["no-watcher"]);
+    // An admin watches too: held, and both see the request.
+    w.open_as(2, true, Some(true));
+    w.subscribe(2);
+    w.h.take(1);
+    w.h.take(2);
+    let (call, r) = w.hook("claude-permission-request.json", true);
+    assert_eq!(r, rr::HookReply::Pending);
+    let id = w.permission_id(1);
+    w.h.take(1);
+    assert_eq!(w.permission_id(2), id);
+    // The non-admin answers: refused, clearly, and nothing changes.
+    w.say(1, &ClientMsg::Decide { id, allow: true });
+    let msgs = w.h.take(1);
+    assert_eq!(
+        result_of(&msgs, "decide"),
+        Some((false, DECIDE_NEEDS_ADMIN.to_owned()))
+    );
+    assert_eq!(DECIDE_NEEDS_ADMIN, "answering needs an admin device");
+    assert!(
+        !msgs
+            .iter()
+            .any(|m| matches!(m, ServerMsg::PermissionClosed { .. }))
+    );
+    assert!(w.h.replies.is_empty() && !w.h.released.contains(&call));
+    assert_eq!(w.svc.broker().pending().count(), 1);
+    assert_eq!(decided(&w.h), ["no-watcher"]);
+    assert_eq!(w.svc.registry().sessions[KEY].state, State::Permission);
+    // An unknown id gets the same refusal: nothing is revealed.
+    w.say(
+        1,
+        &ClientMsg::Decide {
+            id: 999,
+            allow: false,
+        },
+    );
+    assert_eq!(
+        result_of(&w.h.take(1), "decide"),
+        Some((false, DECIDE_NEEDS_ADMIN.to_owned()))
+    );
+    // The admin answers: decided.
+    w.say(2, &ClientMsg::Decide { id, allow: false });
+    let (got, bytes) = w.h.replies.last().unwrap().clone();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        (
+            got,
+            v["hookSpecificOutput"]["decision"]["behavior"].as_str()
+        ),
+        (call, Some("deny"))
+    );
+    assert_eq!(decided(&w.h), ["no-watcher", "deny"]);
+    // Held again; the admin leaves while the non-admin still watches: the
+    // request ends with no decision.
+    let (call, r) = w.hook("claude-permission-request.json", true);
+    assert_eq!(r, rr::HookReply::Pending);
+    w.close(2);
+    assert!(w.h.released.contains(&call));
+    assert_eq!(decided(&w.h), ["no-watcher", "deny", "no-watcher"]);
+}
+
+/// An admin flag taken back while a request is held (a host that tells it
+/// late) ends what only that client held.
+#[test]
+fn losing_the_admin_flag_ends_what_only_it_held() {
+    let mut w = World::new();
+    w.hook("claude-session-start.json", true);
+    w.open(1, true);
+    w.subscribe(1);
+    let (call, r) = w.hook("claude-permission-request.json", true);
+    assert_eq!(r, rr::HookReply::Pending);
+    w.peer(1, false);
+    assert!(w.h.released.contains(&call));
+    assert_eq!(decided(&w.h), ["no-watcher"]);
+    assert_eq!(hello_of(&mut w, 1), (false, false));
+}
+
+/// The demo request follows the same rule (it is inert, but a client that
+/// may not decide is told so the same way).
+#[test]
+fn the_demo_request_needs_an_admin_too() {
+    let mut w = World::new();
+    w.open(1, true);
+    w.say(1, &ClientMsg::Demo { on: true });
+    w.open_as(2, true, Some(false));
+    let key = w
+        .svc
+        .registry()
+        .sessions
+        .keys()
+        .find(|k| k.contains("demo-claude"))
+        .cloned()
+        .expect("the demo session");
+    w.say(
+        2,
+        &ClientMsg::Subscribe {
+            agent_session: key,
+            from: None,
+        },
+    );
+    let id =
+        w.h.take(2)
+            .into_iter()
+            .find_map(|m| match m {
+                ServerMsg::Permission { id, .. } => Some(id),
+                _ => None,
+            })
+            .expect("the demo request");
+    w.say(2, &ClientMsg::Decide { id, allow: true });
+    assert_eq!(
+        result_of(&w.h.take(2), "decide"),
+        Some((false, DECIDE_NEEDS_ADMIN.to_owned()))
+    );
+    w.say(1, &ClientMsg::Decide { id, allow: true });
+    let r = result_of(&w.h.take(1), "decide").unwrap();
+    assert!(r.0 && r.1.contains("demo"), "{r:?}");
+}
+
+/// Schema 1 stays compatible both ways: a `hello` without `can_decide`
+/// (an older plugin) reads as false.
+#[test]
+fn an_old_hello_reads_as_cannot_decide() {
+    let m = ServerMsg::decode(br#"{"type":"hello","schema":1,"read_only":false,"demo":false}"#)
+        .expect("an old hello");
+    assert!(matches!(
+        m,
+        ServerMsg::Hello {
+            can_decide: false,
+            ..
+        }
+    ));
 }

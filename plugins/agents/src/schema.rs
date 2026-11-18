@@ -235,7 +235,8 @@ pub enum ClientMsg {
     List,
     /// Watch an agent session: `transcript` from `from` (default: the last
     /// entries), `status` and held `permission`s; then updates as they
-    /// happen. A read-write watcher makes permission requests wait.
+    /// happen. A watcher that may decide (`hello.can_decide`) makes
+    /// permission requests wait.
     Subscribe {
         /// The session's key.
         agent_session: String,
@@ -248,7 +249,10 @@ pub enum ClientMsg {
         /// The session's key.
         agent_session: String,
     },
-    /// Answer a permission request (read-write only).
+    /// Answer a permission request (read-write admin peers only:
+    /// `hello.can_decide`; from a read-write client that is not an admin it
+    /// is refused with `result{op: "decide", ok: false}` and changes
+    /// nothing).
     Decide {
         /// The request.
         id: u64,
@@ -301,7 +305,8 @@ pub enum ClientMsg {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {
-    /// Sent first on every channel.
+    /// Sent first on every channel (again if the plugin learns the
+    /// client's admin flag after it greeted it).
     Hello {
         /// [`SCHEMA`].
         schema: u16,
@@ -309,6 +314,12 @@ pub enum ServerMsg {
         read_only: bool,
         /// Demo mode is on.
         demo: bool,
+        /// This client may answer permission requests: it is read-write
+        /// and an admin peer of the daemon (mobile spec 9, 18.3). Additive
+        /// in schema 1: absent (an older plugin) reads as false, and an
+        /// older client ignores it.
+        #[serde(default)]
+        can_decide: bool,
     },
     /// Every agent session (at most [`MAX_SESSIONS`], most recent first).
     Sessions {

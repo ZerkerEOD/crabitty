@@ -58,6 +58,11 @@ pub const MAX_CHANNEL_MESSAGE: usize = 64 << 10;
 /// Longest plugin id.
 pub const MAX_PLUGIN_ID: usize = 255;
 
+/// Whether a connection is an admin peer of the daemon (its
+/// `PeerInfo.admin`; mobile spec 18.3). Called on the connection's thread
+/// when it opens a plugin channel, so it must not wait for the actor.
+pub type PeerAdmin = Arc<dyn Fn(ConnId) -> bool + Send + Sync>;
+
 /// What the plugins need from the daemon's actor (implemented by it; all
 /// calls are made from [`DaemonPlugins::serve`] on the actor's thread, so
 /// none may block).
@@ -190,6 +195,8 @@ pub struct DaemonPlugins {
     denied_prompts: AtomicU64,
     dropped_channel_messages: AtomicU64,
     tree: Box<dyn verify::ProcTree + Send + Sync>,
+    /// [`DaemonPlugins::set_peer_admin`]; unset: nobody is admin.
+    peer_admin: Mutex<Option<PeerAdmin>>,
 }
 
 impl std::fmt::Debug for DaemonPlugins {
@@ -226,7 +233,23 @@ impl DaemonPlugins {
             denied_prompts: AtomicU64::new(0),
             dropped_channel_messages: AtomicU64::new(0),
             tree,
+            peer_admin: Mutex::new(None),
         }
+    }
+
+    /// Sets how a channel open learns whether its connection is an admin
+    /// peer (mobile spec 18.3: the host passes it to the serving plugin,
+    /// which may reserve actions for admins, as the agents plugin does for
+    /// answering permission requests). The daemon's composition point sets
+    /// it from the connection registry's `PeerInfo.admin`; until it is set,
+    /// every channel's client counts as not admin (fail closed).
+    pub fn set_peer_admin(&self, f: PeerAdmin) {
+        *lock(&self.peer_admin) = Some(f);
+    }
+
+    fn peer_is_admin(&self, conn: ConnId) -> bool {
+        let f = lock(&self.peer_admin).clone();
+        f.is_some_and(|f| f(conn))
     }
 
     /// Whether the host runs.
@@ -691,14 +714,16 @@ impl PluginsPort for DaemonPlugins {
                     c.by_client.insert((conn, chan), id);
                     id
                 };
+                // Asked before the host's lock is taken (the lookup reads
+                // the connection registry).
+                let admin = self.peer_is_admin(conn);
                 let r = match self.host().as_mut() {
                     Some(h) => h.channel_open(ChannelOpen {
                         chan: id,
                         client: client.0,
                         read_only: role != Role::ReadWrite,
-                        // Mobile spec 18.3: W0 stub, fail closed; AGENTADM
-                        // passes the peer's `PeerInfo.admin`.
-                        admin: false,
+                        // Mobile spec 18.3: the connection's `PeerInfo.admin`.
+                        admin,
                         plugin,
                         name,
                     }),

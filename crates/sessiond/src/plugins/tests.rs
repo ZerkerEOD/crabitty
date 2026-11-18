@@ -344,6 +344,40 @@ fn hooks_are_rate_limited_per_daemon() {
     assert!((100..=102).contains(&answered), "{answered}");
 }
 
+/// Mobile spec 18.3: every channel open carries its connection's
+/// `PeerInfo.admin` to the host. The local desktop window's connection is
+/// an admin peer (as every local and SSH peer), so its channels stay admin;
+/// a device paired read-write is not; without the lookup nobody is.
+#[test]
+fn channel_opens_carry_the_peers_admin_flag() {
+    let fake = Fake::default();
+    let p = plugins(&fake);
+    p.channel(open(1, 1, Role::ReadWrite));
+    // Connection 1: the local window (admin); 2: a phone paired read-write.
+    p.set_peer_admin(Arc::new(|conn: ConnId| conn == ConnId(1)));
+    p.channel(open(1, 2, Role::ReadWrite));
+    p.channel(open(2, 1, Role::ReadWrite));
+    p.channel(open(1, 3, Role::ReadOnly));
+    let s = fake.seen.lock().unwrap();
+    let flags: Vec<(u64, bool, bool)> = s
+        .opens
+        .iter()
+        .map(|o| (o.client, o.read_only, o.admin))
+        .collect();
+    assert_eq!(
+        flags,
+        vec![
+            // Before the lookup is set: fail closed.
+            (1, false, false),
+            (1, false, true),
+            (2, false, false),
+            // Admin and read-only are separate facts; the plugin decides
+            // what needs both.
+            (1, true, true),
+        ]
+    );
+}
+
 fn open(conn: u64, chan: u32, role: Role) -> ChannelMsg {
     ChannelMsg::Open {
         conn: ConnId(conn),
