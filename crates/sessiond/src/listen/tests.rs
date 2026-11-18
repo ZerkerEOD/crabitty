@@ -782,3 +782,59 @@ fn the_service_loads_the_key_only_when_enabled_and_applies_changes_live() {
         .is_some_and(|s| s.contains("registry"))));
     assert_eq!(svc.local_addr(), None);
 }
+
+/// A key that did not load (a locked key store at start) and a taken
+/// address (a live-upgraded daemon whose predecessor still holds the port)
+/// are tried again on the retry timer.
+#[test]
+fn a_failed_key_load_and_a_taken_port_are_retried() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use hermitty_config::services::{PublicBind, SessiondListen};
+
+    use super::{ListenService, ServiceDeps};
+
+    let daemon = identity();
+    let (sink, _served) = FakeSink::new();
+    let devices = FakeDevices::accepting();
+    let blocker = TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken = blocker.local_addr().unwrap();
+    let loads = Arc::new(AtomicUsize::new(0));
+    let l = Arc::clone(&loads);
+    let d = daemon.clone();
+    let svc = ListenService::start_with_retry(
+        Arc::new(move || {
+            // The first load fails (the key store was locked).
+            if l.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err("the key store is locked".into());
+            }
+            let k: Arc<dyn hermitty_crypto::KeySigner> = d.clone();
+            Ok(k)
+        }),
+        ServiceDeps {
+            devices: Some(devices),
+            sink,
+            access: None,
+            log: Arc::new(|_: &str| {}),
+        },
+        &SessiondListen {
+            enabled: true,
+            address: taken.to_string(),
+            allow_public_bind: PublicBind::Refuse,
+        },
+        Duration::from_millis(100),
+    );
+    assert!(
+        wait_until(T, || loads.load(Ordering::SeqCst) >= 2),
+        "the key load was retried"
+    );
+    // Loaded, but the port is taken: not listening yet.
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(svc.local_addr(), None);
+    drop(blocker);
+    assert!(
+        wait_until(T, || svc.local_addr() == Some(taken)),
+        "bound once free"
+    );
+    svc.stop();
+}

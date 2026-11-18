@@ -583,6 +583,10 @@ impl std::fmt::Debug for ListenService {
     }
 }
 
+/// How often a listener that could not start (its key did not load, its
+/// address was taken) tries again on its own.
+pub const LISTEN_RETRY: Duration = Duration::from_secs(30);
+
 impl ListenService {
     /// The service with the configuration at start.
     #[must_use]
@@ -590,6 +594,17 @@ impl ListenService {
         key: KeyLoader,
         deps: ServiceDeps,
         initial: &hermitty_config::services::SessiondListen,
+    ) -> Self {
+        Self::start_with_retry(key, deps, initial, LISTEN_RETRY)
+    }
+
+    /// [`ListenService::start`] with the retry interval (tests).
+    #[must_use]
+    pub fn start_with_retry(
+        key: KeyLoader,
+        deps: ServiceDeps,
+        initial: &hermitty_config::services::SessiondListen,
+        retry: Duration,
     ) -> Self {
         let log = Arc::clone(&deps.log);
         let s = Self {
@@ -602,7 +617,62 @@ impl ListenService {
             log,
         };
         s.reconfigure(initial);
+        s.spawn_retry(retry);
         s
+    }
+
+    /// Tries again every `every` while the listener is wanted but not
+    /// listening: a key that did not load (a locked key store at start)
+    /// is loaded again, an address that was taken (a live-upgraded daemon
+    /// whose predecessor still holds the port) is bound again. Ends with
+    /// the service.
+    fn spawn_retry(&self, every: Duration) {
+        let weak = Arc::downgrade(&self.state);
+        let log = Arc::clone(&self.log);
+        let _ = std::thread::Builder::new()
+            .name("listen-retry".into())
+            .spawn(move || {
+                let step = every.min(Duration::from_millis(200)).max(Duration::from_millis(10));
+                let mut waited = Duration::ZERO;
+                loop {
+                    std::thread::sleep(step);
+                    waited += step;
+                    let Some(state) = weak.upgrade() else {
+                        return;
+                    };
+                    if matches!(lock(&state).phase, Phase::Stopped) {
+                        return;
+                    }
+                    if waited < every {
+                        continue;
+                    }
+                    waited = Duration::ZERO;
+                    let mut s = lock(&state);
+                    let wanted = s.wanted;
+                    if wanted.address.is_none() {
+                        continue;
+                    }
+                    match &s.phase {
+                        Phase::Failed(_) => {
+                            s.phase = Phase::Starting;
+                            let (key, deps) = (Arc::clone(&s.key), s.deps.clone());
+                            drop(s);
+                            spawn_start_on(&state, &log, key, deps);
+                        }
+                        // A taken address, not one the policy refuses
+                        // (that needs a configuration change).
+                        Phase::Ready(l)
+                            if l.local_addr().is_none()
+                                && wanted
+                                    .address
+                                    .is_some_and(|a| check_bind(a, wanted.allow_public).is_ok()) =>
+                        {
+                            let _ = l.reconfigure(&wanted);
+                        }
+                        _ => {}
+                    }
+                }
+            });
     }
 
     /// Applies `[sessiond.listen]` (live). Errors are logged and kept
@@ -665,9 +735,62 @@ impl ListenService {
     }
 
     fn spawn_start(&self, key: KeyLoader, deps: ServiceDeps) {
-        let state = Arc::clone(&self.state);
-        let log = Arc::clone(&self.log);
-        let run = move || {
+        spawn_start_on(&self.state, &self.log, key, deps);
+    }
+
+    /// The bound address (`DaemonInfoReply.listen`).
+    #[must_use]
+    pub fn local_addr(&self) -> Option<SocketAddr> {
+        match &lock(&self.state).phase {
+            Phase::Ready(l) => l.local_addr(),
+            _ => None,
+        }
+    }
+
+    /// Why the listener is not listening as configured, if it is not.
+    #[must_use]
+    pub fn status(&self) -> Option<String> {
+        match &lock(&self.state).phase {
+            Phase::Ready(l) => l.last_error(),
+            Phase::Failed(e) => Some(e.clone()),
+            Phase::Starting => Some("starting".into()),
+            Phase::Idle | Phase::Stopped => None,
+        }
+    }
+
+    /// The failure counters (`DaemonInfoReply.counters`, `doctor`).
+    #[must_use]
+    pub fn counters(&self) -> DaemonCounters {
+        match &lock(&self.state).phase {
+            Phase::Ready(l) => l.counters(),
+            _ => DaemonCounters::default(),
+        }
+    }
+
+    /// Stops the listener and closes its connections. Idempotent.
+    pub fn stop(&self) {
+        let old = std::mem::replace(&mut lock(&self.state).phase, Phase::Stopped);
+        if let Phase::Ready(l) = old {
+            l.stop();
+        }
+    }
+}
+
+
+/// Builds the listener on a thread of its own (the key may wait on a
+/// keyring) and records the outcome in `state`.
+fn spawn_start_on(
+    state: &Arc<Mutex<ServiceState>>,
+    log: &LogSink,
+    key: KeyLoader,
+    deps: ServiceDeps,
+) {
+    let st = Arc::clone(state);
+    let lg = Arc::clone(log);
+    let run = move || {
+        let state = st;
+        let log = lg;
+
             let made = deps
                 .devices
                 .ok_or_else(|| "no device registry; it stays off".to_owned())
@@ -710,48 +833,10 @@ impl ListenService {
             .spawn(run);
         if let Err(e) = spawned {
             let why = format!("cannot start: {e}");
-            (self.log)(&format!("network listener: {why}"));
-            lock(&self.state).phase = Phase::Failed(why);
+            log(&format!("network listener: {why}"));
+            lock(state).phase = Phase::Failed(why);
         }
     }
-
-    /// The bound address (`DaemonInfoReply.listen`).
-    #[must_use]
-    pub fn local_addr(&self) -> Option<SocketAddr> {
-        match &lock(&self.state).phase {
-            Phase::Ready(l) => l.local_addr(),
-            _ => None,
-        }
-    }
-
-    /// Why the listener is not listening as configured, if it is not.
-    #[must_use]
-    pub fn status(&self) -> Option<String> {
-        match &lock(&self.state).phase {
-            Phase::Ready(l) => l.last_error(),
-            Phase::Failed(e) => Some(e.clone()),
-            Phase::Starting => Some("starting".into()),
-            Phase::Idle | Phase::Stopped => None,
-        }
-    }
-
-    /// The failure counters (`DaemonInfoReply.counters`, `doctor`).
-    #[must_use]
-    pub fn counters(&self) -> DaemonCounters {
-        match &lock(&self.state).phase {
-            Phase::Ready(l) => l.counters(),
-            _ => DaemonCounters::default(),
-        }
-    }
-
-    /// Stops the listener and closes its connections. Idempotent.
-    pub fn stop(&self) {
-        let old = std::mem::replace(&mut lock(&self.state).phase, Phase::Stopped);
-        if let Phase::Ready(l) = old {
-            l.stop();
-        }
-    }
-}
 
 impl Drop for ListenService {
     fn drop(&mut self) {
