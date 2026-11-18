@@ -1045,8 +1045,7 @@ pub mod half_b {
                             return;
                         }
                         while let Ok(Some(m)) = dec.next() {
-                            if let Message::Control(ControlMsg::ServerHello { features, .. }) = &m
-                            {
+                            if let Message::Control(ControlMsg::ServerHello { features, .. }) = &m {
                                 dec.set_features(*features);
                             }
                             if tx.send(m).is_err() {

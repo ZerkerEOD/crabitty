@@ -297,7 +297,9 @@ fn a_gui_client_dials_through_its_local_daemon() {
     assert_ne!(f & hermitty_session_proto::features::DEVICES, 0);
     let pane = w.attach(SessionTarget::Id(sid));
     w.type_into(pane, b"echo dialled\r");
-    assert!(wait_until(|| td.scripts().written(pane) == b"echo dialled\r"));
+    assert!(wait_until(
+        || td.scripts().written(pane) == b"echo dialled\r"
+    ));
     // The splice is a network connection at the remote daemon: no `Dial`
     // from there (6.6).
     w.control(ControlMsg::Dial { target });

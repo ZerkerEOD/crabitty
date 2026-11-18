@@ -501,13 +501,23 @@ fn an_invitation_with_join_hands_the_sync_key_to_the_new_desktop() {
     );
     // The joiner holds the same key epoch, and its round brings the
     // showing device's settings.
+    // (`SyncStatus` answers the last look's facts while a round runs, so
+    // the check waits for the joiner's round to end.)
     let local = joiner.connect();
-    local.send(ControlMsg::SyncStatus);
-    match local.expect("SyncStatusReply", |m| {
-        matches!(m, ControlMsg::SyncStatusReply(_))
-    }) {
-        ControlMsg::SyncStatusReply(s) => assert_eq!(s.epoch, Some(epoch), "{s:?}"),
-        _ => unreachable!(),
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        local.send(ControlMsg::SyncStatus);
+        let s = match local.expect("SyncStatusReply", |m| {
+            matches!(m, ControlMsg::SyncStatusReply(_))
+        }) {
+            ControlMsg::SyncStatusReply(s) => s,
+            _ => unreachable!(),
+        };
+        if s.epoch == Some(epoch) {
+            break;
+        }
+        assert!(std::time::Instant::now() < end, "{s:?}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
     local.send(ControlMsg::SyncNow);
     let m = local.expect("SyncNow answer", |m| {
@@ -515,5 +525,8 @@ fn an_invitation_with_join_hands_the_sync_key_to_the_new_desktop() {
     });
     assert_eq!(m, ControlMsg::Done);
     let text = std::fs::read_to_string(joiner.root.join("config.toml")).unwrap();
-    assert!(text.contains("17s"), "the shower's settings arrived: {text}");
+    assert!(
+        text.contains("17s"),
+        "the shower's settings arrived: {text}"
+    );
 }
