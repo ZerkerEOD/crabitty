@@ -9,8 +9,8 @@
 
 use crate::intent::{Intent, IntentOutcome, Launch};
 use crate::msg::{
-    AttachParams, BrokerState, BulkMsg, ControlMsg, DialTarget, InputMsg, Message, PairTarget,
-    PluginMsg, Presence, SessionTarget, StreamMsg, WatchGranted,
+    AttachParams, BrokerState, BulkMsg, ControlMsg, DialTarget, InputMsg, Message,
+    OwnKeyOutcome, PairTarget, PluginMsg, Presence, SessionTarget, StreamMsg, WatchGranted,
 };
 use crate::text::{ARG_MAX, ARGV_MAX, HOST_LABEL_MAX, MESSAGE_MAX, NAME_MAX, PATH_MAX, TITLE_MAX};
 use crate::{Limits, MAX_MAX_FRAME, MIN_MAX_FRAME, ProtoError};
@@ -71,6 +71,10 @@ const SERVICES_MAX: usize = 3;
 const SHORT_CODE_MAX: usize = 64;
 /// A recovery code (11.3: 85 symbols with separators; our bound).
 const RECOVERY_CODE_MAX: usize = 128;
+/// Named limits in `BrokerLinkStatusReply`.
+const LIMITS_MAX: usize = 64;
+/// The join secret `j` (11.3).
+const JOIN_SECRET_LEN: usize = 32;
 
 fn exact(what: &'static str, v: &[u8], len: usize) -> Result<(), ProtoError> {
     if v.len() == len {
@@ -220,6 +224,55 @@ fn phase6(c: &ControlMsg) -> Result<(), ProtoError> {
         C::PairedVia { daemon_name, .. } => s("daemon name", daemon_name, HOST_LABEL_MAX),
         C::RecoveryCode { recovery_code } => s("recovery code", recovery_code, RECOVERY_CODE_MAX),
         C::SyncInviteUri { uri } | C::SyncJoin { uri } => s("join URI", uri, PAIR_URI_MAX),
+        C::KnownDaemonList { daemons } => {
+            n("known daemons", daemons.len(), LIST_MAX)?;
+            for d in daemons {
+                exact("daemon key", &d.daemon_key, SEC1_LEN)?;
+                s("daemon name", &d.name, HOST_LABEL_MAX)?;
+                n("endpoints", d.endpoints.len(), ENDPOINTS_MAX)?;
+                for e in &d.endpoints {
+                    s("endpoint", e, ADDR_MAX)?;
+                }
+                if let Some(b) = &d.broker {
+                    s("broker URL", &b.url, URL_MAX)?;
+                }
+            }
+            Ok(())
+        }
+        C::OwnKeyRotation { results, .. } => {
+            n("rotation results", results.len(), LIST_MAX)?;
+            for r in results {
+                s("daemon name", &r.name, HOST_LABEL_MAX)?;
+                match &r.outcome {
+                    OwnKeyOutcome::Unreachable { reason } | OwnKeyOutcome::Refused { reason } => {
+                        s("rotation reason", reason, REASON_MAX)?;
+                    }
+                    OwnKeyOutcome::Rotated | OwnKeyOutcome::Already => {}
+                }
+            }
+            Ok(())
+        }
+        C::BrokerLinkStatusReply {
+            state,
+            limits,
+            last_refusal,
+            error,
+        } => {
+            broker_state(state)?;
+            n("limits", limits.len(), LIMITS_MAX)?;
+            for l in limits {
+                s("limit name", &l.name, ID_TEXT_MAX)?;
+            }
+            if let Some((reason, limit)) = last_refusal {
+                s("broker reason", reason, REASON_MAX)?;
+                opt("limit name", limit.as_ref(), NAME_MAX)?;
+            }
+            opt("broker error", error.as_ref(), REASON_MAX)
+        }
+        C::JoinMinted { secret, wrap } => {
+            exact("join secret", secret, JOIN_SECRET_LEN)?;
+            n("join wrap", wrap.len(), WRAP_MAX)
+        }
         C::DaemonInfoReply {
             app_version,
             listen,
@@ -642,6 +695,14 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
         | C::SyncInviteUri { .. }
         | C::SyncJoin { .. }
         | C::RotateRoute
+        | C::KnownDaemons
+        | C::KnownDaemonList { .. }
+        | C::RotateOwnKey { .. }
+        | C::OwnKeyRotation { .. }
+        | C::BrokerLinkStatus
+        | C::BrokerLinkStatusReply { .. }
+        | C::JoinMint { .. }
+        | C::JoinMinted { .. }
         | C::ServiceSet { .. }
         | C::ServiceClear { .. }
         | C::ServiceStatus { .. }

@@ -179,6 +179,11 @@ fn secret_messages(c: &mut Canaries) -> Vec<ControlMsg> {
         },
         C::SyncInviteUri { uri: c.t(23) },
         C::SyncJoin { uri: c.t(24) },
+        // After Phase 6: the join secret and wrap handed to `pair -H --join`.
+        C::JoinMinted {
+            secret: c.b(25, 32),
+            wrap: c.b(26, 61),
+        },
         // Phase 5 secrets too.
         C::SecretSet {
             name: "webhook".into(),

@@ -789,6 +789,105 @@ fn phase6() -> Vec<ControlMsg> {
             uri: "pair:v1?k=join&m=https%3A%2F%2Fsync.example&i=AAAAAAAAAAAAAAAAAAAAAA".into(),
         },
         C::RotateRoute,
+        // After Phase 6.
+        C::KnownDaemons,
+        C::KnownDaemonList {
+            daemons: vec![KnownDaemonInfo {
+                daemon_key: key(41),
+                next_key_id: Some([42; 16]),
+                name: "build box".into(),
+                endpoints: vec!["100.64.0.7:7420".into()],
+                broker: Some(KnownRoute {
+                    url: "https://broker.example".into(),
+                    routing_id: [43; 16],
+                }),
+                role: DeviceRole::ReadWrite,
+                key_changed: Some(KeyChange {
+                    presented_key_id: Some([44; 16]),
+                    at_ms: 1_763_300_000_000,
+                }),
+            }],
+        },
+        C::RotateOwnKey { finish: false },
+        C::OwnKeyRotation {
+            current_key_id: [45; 16],
+            next_key_id: Some([46; 16]),
+            results: vec![OwnKeyResult {
+                daemon_key_id: [47; 16],
+                name: "build box".into(),
+                outcome: OwnKeyOutcome::Rotated,
+            }],
+            finished: false,
+        },
+        C::BrokerLinkStatus,
+        C::BrokerLinkStatusReply {
+            state: BrokerState::Registered {
+                routing_id: [48; 16],
+            },
+            limits: vec![NamedLimit {
+                name: "max_devices".into(),
+                value: 64,
+            }],
+            last_refusal: Some(("too many connections".into(), Some("max_conns".into()))),
+            error: None,
+        },
+        C::JoinMint { inv_id: [49; 16] },
+        C::JoinMinted {
+            secret: vec![50; 32],
+            wrap: vec![51; 61],
+        },
+    ]
+}
+
+/// The nested values of the kinds added after Phase 6 not covered by
+/// `all` (pinned by `tests/fixtures/nested-post6.bin`).
+#[allow(dead_code)] // the golden test does not use it
+pub fn post6_nested() -> Vec<ControlMsg> {
+    use ControlMsg as C;
+    let result = |outcome| OwnKeyResult {
+        daemon_key_id: [1; 16],
+        name: "h".into(),
+        outcome,
+    };
+    vec![
+        C::KnownDaemonList {
+            daemons: vec![KnownDaemonInfo {
+                daemon_key: key(2),
+                next_key_id: None,
+                name: String::new(),
+                endpoints: Vec::new(),
+                broker: None,
+                role: DeviceRole::Admin,
+                key_changed: Some(KeyChange {
+                    presented_key_id: None,
+                    at_ms: 0,
+                }),
+            }],
+        },
+        C::OwnKeyRotation {
+            current_key_id: [3; 16],
+            next_key_id: None,
+            results: vec![
+                result(OwnKeyOutcome::Already),
+                result(OwnKeyOutcome::Unreachable {
+                    reason: "unreachable".into(),
+                }),
+                result(OwnKeyOutcome::Refused {
+                    reason: "refused".into(),
+                }),
+            ],
+            finished: true,
+        },
+        C::RotateOwnKey { finish: true },
+        C::BrokerLinkStatusReply {
+            state: BrokerState::Refused {
+                reason: "r".into(),
+                limit: Some("l".into()),
+            },
+            limits: Vec::new(),
+            last_refusal: Some(("r".into(), None)),
+            error: Some("e".into()),
+        },
     ]
 }
 

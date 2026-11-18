@@ -192,6 +192,9 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0x94, "GrantDeposit", Cap::Control),
     (0x95, "GrantNeeds", Cap::Control),
     (0x96, "GrantNeedsReply", Cap::Control),
+    // After Phase 6 (feature SERVICES).
+    (0x97, "BrokerLinkStatus", Cap::Control),
+    (0x98, "BrokerLinkStatusReply", Cap::Control),
     // Feature SYNC.
     (0xA0, "JoinDeposit", Cap::Control),
     (0xA1, "SyncStatus", Cap::Control),
@@ -209,11 +212,19 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0xAB, "SyncInvite", Cap::Control),
     (0xAC, "SyncInviteUri", Cap::Control),
     (0xAD, "SyncJoin", Cap::Control),
+    // After Phase 6 (feature SYNC).
+    (0xAE, "JoinMint", Cap::Control),
+    (0xAF, "JoinMinted", Cap::Control),
     // J2 additions (feature DEVICES).
     (0xB0, "RotateDaemonKey", Cap::Control),
     (0xB1, "DaemonKeyRotation", Cap::Control),
     // J3 addition (feature DEVICES).
     (0xB2, "RotateRoute", Cap::Control),
+    // After Phase 6 (feature DEVICES).
+    (0xB3, "KnownDaemons", Cap::Control),
+    (0xB4, "KnownDaemonList", Cap::LargeControl),
+    (0xB5, "RotateOwnKey", Cap::Control),
+    (0xB6, "OwnKeyRotation", Cap::Control),
 ];
 
 /// Lane 1.
@@ -551,6 +562,7 @@ mod tests {
                 "ClipboardWrite",
                 "ClipboardAnswer",
                 "ManagedApply",
+                "KnownDaemonList",
             ]
             .contains(name);
             assert_eq!(*cap == Cap::LargeControl, large, "{name}");

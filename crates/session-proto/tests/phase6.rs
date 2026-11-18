@@ -14,8 +14,9 @@ use std::path::Path;
 
 use hermitty_session_proto::msg::{
     BrokerRoute, BrokerState, ControlMsg, DaemonCounters, DeviceInfo, DeviceRole, DialTarget,
-    IdentityWhich, InviteVia, PairTarget, Platform, ProofPurpose, RotationStep, ServiceKind,
-    ServiceState, SyncStatusInfo,
+    IdentityWhich, InviteVia, KnownDaemonInfo, KnownRoute, NamedLimit, OwnKeyOutcome,
+    OwnKeyResult, PairTarget, Platform, ProofPurpose, RotationStep, ServiceKind, ServiceState,
+    SyncStatusInfo,
 };
 use hermitty_session_proto::{
     Decoder, Encoder, FLAG_MORE, FrameHeader, Lane, Limits, MAX_MAX_FRAME, MIN_MAX_FRAME, Message,
@@ -479,7 +480,150 @@ fn capped() -> Vec<Capped> {
         c("SyncJoin.uri", 1024, false, |n| C::SyncJoin {
             uri: "u".repeat(n),
         }),
+        // After Phase 6.
+        c("KnownDaemonList.daemons", 256, false, |n| {
+            C::KnownDaemonList {
+                daemons: vec![known(); n],
+            }
+        }),
+        c("KnownDaemonList.daemons[].name", 255, false, |n| {
+            C::KnownDaemonList {
+                daemons: vec![KnownDaemonInfo {
+                    name: "h".repeat(n),
+                    ..known()
+                }],
+            }
+        }),
+        c("KnownDaemonList.daemons[].endpoints", 4, false, |n| {
+            C::KnownDaemonList {
+                daemons: vec![KnownDaemonInfo {
+                    endpoints: vec!["192.0.2.1:7420".into(); n],
+                    ..known()
+                }],
+            }
+        }),
+        c("KnownDaemonList.daemons[].endpoints[]", 255, false, |n| {
+            C::KnownDaemonList {
+                daemons: vec![KnownDaemonInfo {
+                    endpoints: vec!["e".repeat(n)],
+                    ..known()
+                }],
+            }
+        }),
+        c("KnownDaemonList.daemons[].broker.url", 2048, false, |n| {
+            C::KnownDaemonList {
+                daemons: vec![KnownDaemonInfo {
+                    broker: Some(KnownRoute {
+                        url: "u".repeat(n),
+                        routing_id: [1; 16],
+                    }),
+                    ..known()
+                }],
+            }
+        }),
+        c("KnownDaemonList.daemons[].daemon_key", 65, true, |n| {
+            C::KnownDaemonList {
+                daemons: vec![KnownDaemonInfo {
+                    daemon_key: vec![4; n],
+                    ..known()
+                }],
+            }
+        }),
+        c("OwnKeyRotation.results", 256, false, |n| C::OwnKeyRotation {
+            current_key_id: [1; 16],
+            next_key_id: None,
+            results: vec![own_result(String::new()); n],
+            finished: false,
+        }),
+        c("OwnKeyRotation.results[].name", 255, false, |n| {
+            C::OwnKeyRotation {
+                current_key_id: [1; 16],
+                next_key_id: None,
+                results: vec![OwnKeyResult {
+                    name: "h".repeat(n),
+                    ..own_result(String::new())
+                }],
+                finished: false,
+            }
+        }),
+        c("OwnKeyRotation.results[].outcome.reason", 256, false, |n| {
+            C::OwnKeyRotation {
+                current_key_id: [1; 16],
+                next_key_id: None,
+                results: vec![own_result("r".repeat(n))],
+                finished: true,
+            }
+        }),
+        c("BrokerLinkStatusReply.limits", 64, false, |n| {
+            C::BrokerLinkStatusReply {
+                state: BrokerState::Off,
+                limits: vec![
+                    NamedLimit {
+                        name: "l".into(),
+                        value: 1
+                    };
+                    n
+                ],
+                last_refusal: None,
+                error: None,
+            }
+        }),
+        c("BrokerLinkStatusReply.limits[].name", 64, false, |n| {
+            C::BrokerLinkStatusReply {
+                state: BrokerState::Off,
+                limits: vec![NamedLimit {
+                    name: "l".repeat(n),
+                    value: 1,
+                }],
+                last_refusal: None,
+                error: None,
+            }
+        }),
+        c("BrokerLinkStatusReply.last_refusal.0", 256, false, |n| {
+            C::BrokerLinkStatusReply {
+                state: BrokerState::Off,
+                limits: Vec::new(),
+                last_refusal: Some(("r".repeat(n), None)),
+                error: None,
+            }
+        }),
+        c("BrokerLinkStatusReply.error", 256, false, |n| {
+            C::BrokerLinkStatusReply {
+                state: BrokerState::Off,
+                limits: Vec::new(),
+                last_refusal: None,
+                error: Some("e".repeat(n)),
+            }
+        }),
+        c("JoinMinted.secret", 32, true, |n| C::JoinMinted {
+            secret: vec![1; n],
+            wrap: Vec::new(),
+        }),
+        c("JoinMinted.wrap", 256, false, |n| C::JoinMinted {
+            secret: vec![1; 32],
+            wrap: vec![2; n],
+        }),
     ]
+}
+
+fn known() -> KnownDaemonInfo {
+    KnownDaemonInfo {
+        daemon_key: vec![4; 65],
+        next_key_id: None,
+        name: String::new(),
+        endpoints: Vec::new(),
+        broker: None,
+        role: DeviceRole::ReadOnly,
+        key_changed: None,
+    }
+}
+
+fn own_result(reason: String) -> OwnKeyResult {
+    OwnKeyResult {
+        daemon_key_id: [2; 16],
+        name: String::new(),
+        outcome: OwnKeyOutcome::Unreachable { reason },
+    }
 }
 
 // ------------------------------------------------------------------ caps
@@ -547,6 +691,10 @@ fn the_cap_table_covers_every_phase6_kind_with_a_variable_field() {
         "SyncRecovery",
         "SyncInvite",
         "RotateRoute",
+        "KnownDaemons",
+        "RotateOwnKey",
+        "BrokerLinkStatus",
+        "JoinMint",
     ];
     for (lane, k, name) in kind_table() {
         if lane != Lane::Control || k < 0x70 {
@@ -748,9 +896,8 @@ fn every_unassigned_kind_on_every_lane_closes() {
     }
     // The gaps WIRE.md leaves between the Phase 6 groups stay free.
     for k in (0x63..=0x6F)
-        .chain(0x97..=0x9F)
-        .chain(0xAE..=0xAF)
-        .chain(0xB3..=0xFF)
+        .chain(0x99..=0x9F)
+        .chain(0xB7..=0xFF)
     {
         assert!(free_control.contains(&k), "0x{k:02X}");
     }
@@ -786,6 +933,8 @@ fn feature_of(name: &str) -> u64 {
         "GrantDeposit",
         "GrantNeeds",
         "GrantNeedsReply",
+        "BrokerLinkStatus",
+        "BrokerLinkStatusReply",
     ];
     const SYNC: &[&str] = &[
         "JoinDeposit",
@@ -802,6 +951,8 @@ fn feature_of(name: &str) -> u64 {
         "SyncInvite",
         "SyncInviteUri",
         "SyncJoin",
+        "JoinMint",
+        "JoinMinted",
     ];
     if SERVICES.contains(&name) {
         features::SERVICES
@@ -825,7 +976,7 @@ fn the_phase6_bits_extend_version_1_without_changing_it() {
 #[test]
 fn each_phase6_kind_needs_its_feature_bit_in_the_decoder() {
     let samples = phase6_samples();
-    assert_eq!(samples.len(), 56);
+    assert_eq!(samples.len(), 64);
     for c in samples {
         let m = Message::Control(c.clone());
         let (_, k, name) = kind_of(&m);
@@ -1021,6 +1172,30 @@ fn nested_j2_enums_are_pinned_and_round_trip() {
     let mut d = decoder(features::OFFERED);
     d.push(&want).unwrap();
     for c in samples::j2_nested() {
+        assert_eq!(d.next(), Ok(Some(Message::Control(c))));
+    }
+    assert_eq!(d.next(), Ok(None));
+}
+
+/// The nested enums of the kinds added after Phase 6 (`OwnKeyOutcome`,
+/// `KeyChange`, `BrokerState` in `BrokerLinkStatusReply`), pinned by a
+/// fixture of their own so the earlier fixtures stay as they were.
+#[test]
+fn nested_post6_enums_are_pinned_and_round_trip() {
+    let mut bytes = Vec::new();
+    let mut e = Encoder::new(MIN_MAX_FRAME, false);
+    for c in samples::post6_nested() {
+        e.encode(&Message::Control(c), &mut bytes).unwrap();
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/nested-post6.bin");
+    if std::env::var_os("SESSION_PROTO_BLESS").is_some() {
+        std::fs::write(&path, &bytes).unwrap();
+    }
+    let want = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert!(want == bytes, "{} differs", path.display());
+    let mut d = decoder(features::OFFERED);
+    d.push(&want).unwrap();
+    for c in samples::post6_nested() {
         assert_eq!(d.next(), Ok(Some(Message::Control(c))));
     }
     assert_eq!(d.next(), Ok(None));

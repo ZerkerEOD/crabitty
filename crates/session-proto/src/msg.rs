@@ -720,6 +720,88 @@ pub enum ServiceState {
     Ending,
 }
 
+/// A daemon this device paired with, as the local daemon's known-daemons
+/// file holds it (`KnownDaemonList`; supporter-services 6.5, 7.3 step 5,
+/// 15 "Connect"). Never a secret: the broker ticket stays in the key
+/// store.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct KnownDaemonInfo {
+    /// The pinned daemon key (65-byte SEC1 point).
+    pub daemon_key: Vec<u8>,
+    /// The announced next key's id while the daemon rotates its key (7.7).
+    pub next_key_id: Option<[u8; 16]>,
+    /// Its name (at most 255 B; untrusted).
+    pub name: String,
+    /// Its direct endpoints (at most 4, each at most 255 B).
+    pub endpoints: Vec<String>,
+    /// Its hosted route (broker URL without credential, routing id).
+    pub broker: Option<KnownRoute>,
+    /// The role this device has there.
+    pub role: DeviceRole,
+    /// "Daemon key changed" (6.5 item 3, 7.7): dials to it fail until
+    /// this device pairs with it again.
+    pub key_changed: Option<KeyChange>,
+}
+
+/// A paired daemon's hosted route (`KnownDaemonInfo`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct KnownRoute {
+    /// The broker URL, without credential (at most 2 KiB).
+    pub url: String,
+    /// The daemon's routing id.
+    pub routing_id: [u8; 16],
+}
+
+/// A "daemon key changed" mark (6.5 item 3, 7.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct KeyChange {
+    /// The key the daemon presented, when the failure named one.
+    pub presented_key_id: Option<[u8; 16]>,
+    /// When it was seen (daemon wall clock, ms).
+    pub at_ms: u64,
+}
+
+/// What rotating this device's own key did at one paired daemon
+/// (`OwnKeyRotation`, 7.7).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct OwnKeyResult {
+    /// The daemon's key id.
+    pub daemon_key_id: [u8; 16],
+    /// Its name (at most 255 B; untrusted).
+    pub name: String,
+    /// The outcome.
+    pub outcome: OwnKeyOutcome,
+}
+
+/// One daemon's outcome of `RotateOwnKey`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum OwnKeyOutcome {
+    /// The daemon took the new key in this run.
+    Rotated,
+    /// It had taken the new key in an earlier run.
+    Already,
+    /// Not reached; the old key stays valid for it until a later run.
+    Unreachable {
+        /// Why (sanitised, at most 256 B).
+        reason: String,
+    },
+    /// It answered with an error (sanitised, at most 256 B).
+    Refused {
+        /// Why.
+        reason: String,
+    },
+}
+
+/// A named limit and its value as the broker announced it (9.4; shown,
+/// never interpreted).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct NamedLimit {
+    /// The limit's name (at most 64 B).
+    pub name: String,
+    /// Its value.
+    pub value: u64,
+}
+
 /// The device's sync state (`SyncStatusReply`, spec 11).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SyncStatusInfo {
@@ -1598,6 +1680,71 @@ pub enum ControlMsg {
     /// or SSH peer only; 8.3, 8.5; J3). Every device then needs a ticket
     /// for the new route. Answered `Done`, or `Error`.
     RotateRoute,
+
+    // -------------------------------------------------- after Phase 6
+    /// The daemons this device paired with (a local peer only; the local
+    /// daemon's known-daemons file, 6.5, 15 "Connect"). Answered
+    /// `KnownDaemonList`, or `Error`.
+    KnownDaemons,
+    /// The answer to `KnownDaemons` (at most 256 daemons; a large control
+    /// kind).
+    KnownDaemonList {
+        /// The daemons.
+        daemons: Vec<KnownDaemonInfo>,
+    },
+    /// `devices rotate-key` (7.7; a local peer only): the local daemon
+    /// creates the device's next key when none is pending, dials every
+    /// known daemon not yet moved to it and sends `RotateDeviceKey` there.
+    /// When every daemon moved (or `finish`), the next key replaces the
+    /// device identity. Answered `OwnKeyRotation`, or `Error`.
+    RotateOwnKey {
+        /// Replace the identity even when some daemons were not reached
+        /// (those then fail and must pair again).
+        finish: bool,
+    },
+    /// The answer to `RotateOwnKey`.
+    OwnKeyRotation {
+        /// The device key in use for daemons not yet moved.
+        current_key_id: [u8; 16],
+        /// The pending next key (`None` once the rotation finished).
+        next_key_id: Option<[u8; 16]>,
+        /// Per known daemon (at most 256).
+        results: Vec<OwnKeyResult>,
+        /// The next key replaced the identity in this run.
+        finished: bool,
+    },
+    /// The broker link's state, its named limits and its last refusal
+    /// (admin; 8.6, 9.4; `service show tunnel`). Answered
+    /// `BrokerLinkStatusReply`.
+    BrokerLinkStatus,
+    /// The answer to `BrokerLinkStatus`.
+    BrokerLinkStatusReply {
+        /// The link's state.
+        state: BrokerState,
+        /// The named limits the broker announced (at most 64).
+        limits: Vec<NamedLimit>,
+        /// The latest refusal that did not end the registration: reason
+        /// (at most 256 B) and named limit.
+        last_refusal: Option<(String, Option<String>)>,
+        /// Why the link does not run as configured (at most 256 B).
+        error: Option<String>,
+    },
+    /// A join wrap of this desktop's sync key for an invitation another
+    /// host's daemon made (`pair -H HOST --join`; a local peer only;
+    /// 7.5, 11.3). Answered `JoinMinted`, or `Error`.
+    JoinMint {
+        /// The remote invitation's id (the wrap's binding).
+        inv_id: [u8; 16],
+    },
+    /// The answer to `JoinMint`: the join secret `j` (exactly 32 bytes;
+    /// goes only into the URI) and the wrap (at most 256 B) for
+    /// `JoinDeposit` on the inviting daemon. Both secrets.
+    JoinMinted {
+        /// `j`.
+        secret: Vec<u8>,
+        /// The wrap.
+        wrap: Vec<u8>,
+    },
 }
 
 /// What `PairVia` pairs with (supporter-services 7.2, 7.6; J2).
@@ -1883,6 +2030,7 @@ impl ControlMsg {
                 | Self::HookCall { .. }
                 | Self::HookReply { .. }
                 | Self::ManagedApply { .. }
+                | Self::KnownDaemonList { .. }
         )
     }
 
@@ -1925,7 +2073,12 @@ impl ControlMsg {
             | Self::PairViaCheck { .. }
             | Self::RotateDaemonKey { .. }
             | Self::DaemonKeyRotation { .. }
-            | Self::RotateRoute => features::DEVICES,
+            | Self::RotateRoute
+            | Self::KnownDaemons
+            | Self::KnownDaemonList { .. }
+            | Self::RotateOwnKey { .. }
+            | Self::OwnKeyRotation { .. } => features::DEVICES,
+            Self::BrokerLinkStatus | Self::BrokerLinkStatusReply { .. } => features::SERVICES,
             Self::ServiceSet { .. }
             | Self::ServiceClear { .. }
             | Self::ServiceStatus { .. }
@@ -1946,7 +2099,9 @@ impl ControlMsg {
             | Self::RecoveryCode { .. }
             | Self::SyncInvite
             | Self::SyncInviteUri { .. }
-            | Self::SyncJoin { .. } => features::SYNC,
+            | Self::SyncJoin { .. }
+            | Self::JoinMint { .. }
+            | Self::JoinMinted { .. } => features::SYNC,
             _ => 0,
         }
     }

@@ -202,10 +202,13 @@ behind its feature bit of section 10; no version-1 struct changes). Keys
 are 65-byte SEC1 points, signatures 64 bytes `r ‖ s` and tickets 106 bytes
 (supporter-services 8.4), each refused at any other length; names ≤ 64,
 URLs ≤ 2048, addresses and endpoints ≤ 255. Free control kinds, never to be
-reused by accident: 0x63 to 0x6F, 0x97 to 0x9F, 0xAB to 0xAF, 0xB2 to 0xFF.
+reused by accident: 0x63 to 0x6F, 0x99 to 0x9F, 0xB7 to 0xFF.
 The kinds 0x8D to 0x8F, 0xA7 to 0xAA and 0xB0 to 0xB1 were added at the J2
 integration pass (pairing through the local daemon, the sync commands and
 the daemon key rotation trigger); their numbers are as final as the rest.
+The kinds 0x97 to 0x98, 0xAE to 0xAF and 0xB3 to 0xB6 were added after
+Phase 6 (the paired-daemon list, the device's own key rotation, the
+broker link's status and the join wrap for another host's invitation).
 
 | Kind | Message | Cap | Body fields (in order) |
 |---|---|---|---|
@@ -248,6 +251,8 @@ the daemon key rotation trigger); their numbers are as final as the rest.
 | 0x94 | `GrantDeposit` | C | `service: ServiceKind`, `grant: String` (≤ 2048) (`SERVICES`) |
 | 0x95 | `GrantNeeds` | C | — (`SERVICES`) |
 | 0x96 | `GrantNeedsReply` | C | `install_id: [u8; 16]`, `daemon_key: Vec<u8>` (65), `platform: Platform`, `wanted: Vec<ServiceKind>` (≤ 3) (`SERVICES`) |
+| 0x97 | `BrokerLinkStatus` | C | — (`SERVICES`) |
+| 0x98 | `BrokerLinkStatusReply` | C | `state: BrokerState`, `limits: Vec<NamedLimit>` (≤ 64; `NamedLimit` = `name: String` (≤ 64), `value: u64`), `last_refusal: Option<(String, Option<String>)>` (reason ≤ 256, limit name ≤ 64), `error: Option<String>` (≤ 256) (`SERVICES`) |
 | 0xA0 | `JoinDeposit` | C | `inv_id: [u8; 16]`, `wrap: Vec<u8>` (≤ 256) (`SYNC`) |
 | 0xA1 | `SyncStatus` | C | — (`SYNC`) |
 | 0xA2 | `SyncStatusReply` | C | `SyncStatusInfo` (`SYNC`) |
@@ -262,9 +267,15 @@ the daemon key rotation trigger); their numbers are as final as the rest.
 | 0xAB | `SyncInvite` | C | — (`SYNC`) |
 | 0xAC | `SyncInviteUri` | C | `uri: String` (≤ 1024; a secret) (`SYNC`) |
 | 0xAD | `SyncJoin` | C | `uri: String` (≤ 1024; a secret) (`SYNC`) |
+| 0xAE | `JoinMint` | C | `inv_id: [u8; 16]` (`SYNC`) |
+| 0xAF | `JoinMinted` | C | `secret: Vec<u8>` (32; a secret), `wrap: Vec<u8>` (≤ 256; a secret) (`SYNC`) |
 | 0xB0 | `RotateDaemonKey` | C | `step: RotationStep` (`DEVICES`) |
 | 0xB1 | `DaemonKeyRotation` | C | `current_key_id: [u8; 16]`, `next_key_id: Option<[u8; 16]>`, `announced_ms: Option<u64>`, `acked: u32`, `devices: u32`, `due: bool` (`DEVICES`) |
 | 0xB2 | `RotateRoute` | C | — (`DEVICES`) |
+| 0xB3 | `KnownDaemons` | C | — (`DEVICES`) |
+| 0xB4 | `KnownDaemonList` | L | `daemons: Vec<KnownDaemonInfo>` (≤ 256; `KnownDaemonInfo` = `daemon_key: Vec<u8>` (65), `next_key_id: Option<[u8; 16]>`, `name: String` (≤ 255), `endpoints: Vec<String>` (≤ 4 of ≤ 255), `broker: Option<KnownRoute>` (`url: String` ≤ 2048, `routing_id: [u8; 16]`), `role: DeviceRole`, `key_changed: Option<KeyChange>` (`presented_key_id: Option<[u8; 16]>`, `at_ms: u64`)) (`DEVICES`) |
+| 0xB5 | `RotateOwnKey` | C | `finish: bool` (`DEVICES`) |
+| 0xB6 | `OwnKeyRotation` | C | `current_key_id: [u8; 16]`, `next_key_id: Option<[u8; 16]>`, `results: Vec<OwnKeyResult>` (≤ 256; `OwnKeyResult` = `daemon_key_id: [u8; 16]`, `name: String` (≤ 255), `outcome: OwnKeyOutcome`), `finished: bool` (`DEVICES`) |
 
 `ManagedApply` is a large control kind: its whole body, the document's
 length varint included, is at most 1 MiB, so the longest document that
@@ -329,6 +340,14 @@ daemon enforces it from `PeerInfo`, the codec is direction-blind):
 | `SyncInvite`, `SyncJoin` | an admin on a local or SSH peer only | `SyncInviteUri` / `Done`, or `Error` |
 | `SyncInviteUri` | daemon | — |
 | `RotateRoute` | an admin on a local or SSH peer only | `Done`, or `Error{Unsupported}` without a broker link |
+| `KnownDaemons` | a local peer only (the desktop's own clients) | `KnownDaemonList`, or `Error` (the known-daemons file refused) |
+| `KnownDaemonList` | daemon | — |
+| `RotateOwnKey` | a local peer only | `OwnKeyRotation`, or `Error` (no key store, no device identity) |
+| `OwnKeyRotation` | daemon | — |
+| `BrokerLinkStatus` | admin | `BrokerLinkStatusReply` (state `Off` without a broker link) |
+| `BrokerLinkStatusReply` | daemon | — |
+| `JoinMint` | a local peer only | `JoinMinted`, or `Error` (no sync key here) |
+| `JoinMinted` | daemon | — |
 
 "Admin" is a local or SSH peer or an admin device (supporter-services 4.3).
 A kind received from the wrong side is a protocol error for its receiver.
@@ -421,6 +440,7 @@ Structs list their fields in order; enums list `index: Variant(fields)`.
 - `SizePolicy`: 0 `Smallest`, 1 `Active`, 2 `Largest`, 3 `Fixed { cols: u16, rows: u16 }`
 - `TaskSelector`: 0 `Last`, 1 `Position(u16)`, 2 `Pane(PaneId)`
 - `HeartbeatResult`: 0 `Never`, 1 `Ok { at_ms: u64 }`, 2 `Failed { at_ms: u64, message: String ≤ 1024 }`
+- `OwnKeyOutcome` (after Phase 6): 0 `Rotated`, 1 `Already`, 2 `Unreachable { reason: String ≤ 256 }`, 3 `Refused { reason: String ≤ 256 }`
 - `IntentOutcome`: 0 `Applied { rev: u64 }`, 1 `NeedsConfirm(String ≤ 4096)`, 2 `Stale`, 3 `Forbidden`, 4 `Limited`, 5 `Failed(String ≤ 4096)`
 - `Node`: 0 `Leaf(PaneId)`, 1 `Split { axis: Axis, ratio_bits: u32, first: Node, second: Node }` (pre-order)
 - `Progress`: 0 `None`, 1 `Normal(u8)`, 2 `Error(u8)`, 3 `Indeterminate`, 4 `Paused(u8)`
