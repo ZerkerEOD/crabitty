@@ -4,6 +4,8 @@ Hermitty can keep your shells running in a per-user **session daemon**. You can 
 reattach later, from the GUI or from a plain terminal, on this machine or on a server you
 reach over SSH. Several clients can show one session at the same time.
 
+Installing from source on Linux: [Installing](install.md).
+
 | Page | What it covers |
 |---|---|
 | [Sessions from a terminal](sessions-terminal.md) | `new`, `attach`, `ls`, `kill`, detaching, the prefix keys, copy mode, mouse |
