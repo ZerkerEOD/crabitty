@@ -1668,7 +1668,10 @@ impl DeviceService {
     /// or the 30-day window passed, or when forced (the devices that did not
     /// acknowledge then fail closed with "daemon key changed" and pair
     /// again).
-    pub fn rotate_daemon_step(&self, step: hermitty_session_proto::msg::RotationStep) -> ControlMsg {
+    pub fn rotate_daemon_step(
+        &self,
+        step: hermitty_session_proto::msg::RotationStep,
+    ) -> ControlMsg {
         use hermitty_session_proto::msg::RotationStep as S;
         match step {
             S::Status => {}

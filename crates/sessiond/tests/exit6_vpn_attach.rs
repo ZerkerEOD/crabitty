@@ -54,7 +54,10 @@ fn roles_from_the_registry_bind_every_network_connection() {
         intent: Intent::ToggleTraySeen,
     });
     match n.expect("IntentResult", |m| {
-        matches!(m, ControlMsg::IntentResult { .. } | ControlMsg::Error { .. })
+        matches!(
+            m,
+            ControlMsg::IntentResult { .. } | ControlMsg::Error { .. }
+        )
     }) {
         ControlMsg::IntentResult { outcome, .. } => assert_eq!(
             outcome,
@@ -63,7 +66,10 @@ fn roles_from_the_registry_bind_every_network_connection() {
         m => assert!(forbidden(&m), "{m:?}"),
     }
     std::thread::sleep(std::time::Duration::from_millis(300));
-    assert!(td.scripts().written(pane).is_empty(), "no input from read-only");
+    assert!(
+        td.scripts().written(pane).is_empty(),
+        "no input from read-only"
+    );
     // Its own registry entry only (4.3).
     n.control(ControlMsg::DevicesList);
     match n.expect("Devices", |m| matches!(m, ControlMsg::Devices { .. })) {
@@ -189,10 +195,6 @@ fn the_listener_refuses_public_addresses_without_the_opt_in() {
     let w = ListenConfig::from_config(&c);
     assert!(
         w.is_err()
-            || hermitty_session_transport::check_bind(
-                w.unwrap().address.unwrap(),
-                false
-            )
-            .is_err()
+            || hermitty_session_transport::check_bind(w.unwrap().address.unwrap(), false).is_err()
     );
 }

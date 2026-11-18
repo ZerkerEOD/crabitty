@@ -10,8 +10,7 @@
 use crate::intent::{Intent, IntentOutcome, Launch};
 use crate::msg::{
     AttachParams, BrokerState, BulkMsg, ControlMsg, DialTarget, InputMsg, Message, PairTarget,
-    PluginMsg,
-    Presence, SessionTarget, StreamMsg, WatchGranted,
+    PluginMsg, Presence, SessionTarget, StreamMsg, WatchGranted,
 };
 use crate::text::{ARG_MAX, ARGV_MAX, HOST_LABEL_MAX, MESSAGE_MAX, NAME_MAX, PATH_MAX, TITLE_MAX};
 use crate::{Limits, MAX_MAX_FRAME, MIN_MAX_FRAME, ProtoError};
@@ -219,9 +218,7 @@ fn phase6(c: &ControlMsg) -> Result<(), ProtoError> {
             }
         }
         C::PairedVia { daemon_name, .. } => s("daemon name", daemon_name, HOST_LABEL_MAX),
-        C::RecoveryCode { recovery_code } => {
-            s("recovery code", recovery_code, RECOVERY_CODE_MAX)
-        }
+        C::RecoveryCode { recovery_code } => s("recovery code", recovery_code, RECOVERY_CODE_MAX),
         C::DaemonInfoReply {
             app_version,
             listen,

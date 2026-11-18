@@ -604,9 +604,7 @@ impl ListenService {
         let old = {
             let mut s = lock(&self.state);
             match s.phase {
-                Phase::Ready(_) | Phase::Failed(_) => {
-                    std::mem::replace(&mut s.phase, Phase::Idle)
-                }
+                Phase::Ready(_) | Phase::Failed(_) => std::mem::replace(&mut s.phase, Phase::Idle),
                 Phase::Idle | Phase::Starting | Phase::Stopped => return,
             }
         };

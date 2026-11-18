@@ -195,9 +195,7 @@ fn transport_refusal(c: &ControlMsg, p: &PeerInfo) -> Option<&'static str> {
         {
             Some("not over a network connection")
         }
-        C::DeviceProof { .. } | C::Dial { .. } | C::PairVia { .. }
-            if p.kind != PeerKind::Local =>
-        {
+        C::DeviceProof { .. } | C::Dial { .. } | C::PairVia { .. } if p.kind != PeerKind::Local => {
             Some("only from this machine's own clients")
         }
         _ => None,

@@ -99,7 +99,10 @@ impl fmt::Debug for Node {
                 s.finish()
             }
             Self::List(v) => f.debug_list().entries(v).finish(),
-            Self::Map(v) => f.debug_map().entries(v.iter().map(|(k, x)| (k, x))).finish(),
+            Self::Map(v) => f
+                .debug_map()
+                .entries(v.iter().map(|(k, x)| (k, x)))
+                .finish(),
         }
     }
 }

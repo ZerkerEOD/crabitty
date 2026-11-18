@@ -925,7 +925,9 @@ pub mod answer {
                 role,
             } => {
                 if expect_key_id.is_some_and(|e| e != daemon_key_id) {
-                    return Err(ProtoError::Malformed("paired with another key than confirmed"));
+                    return Err(ProtoError::Malformed(
+                        "paired with another key than confirmed",
+                    ));
                 }
                 Ok(super::PairedVia::Paired {
                     daemon_key_id,

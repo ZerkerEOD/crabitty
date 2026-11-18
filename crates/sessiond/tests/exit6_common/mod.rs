@@ -232,7 +232,10 @@ impl Net {
             resume: false,
         });
         match self.expect("ServerHello", |m| {
-            matches!(m, ControlMsg::ServerHello { .. } | ControlMsg::Refused { .. })
+            matches!(
+                m,
+                ControlMsg::ServerHello { .. } | ControlMsg::Refused { .. }
+            )
         }) {
             ControlMsg::ServerHello {
                 admin,
@@ -283,11 +286,13 @@ impl Net {
     /// Types `bytes` into `pane`.
     pub fn type_into(&mut self, pane: hermitty_session_proto::ids::PaneId, bytes: &[u8]) {
         self.input_seq += 1;
-        self.send(Message::Input(hermitty_session_proto::msg::InputMsg::Input {
-            pane,
-            input_seq: self.input_seq,
-            bytes: bytes.to_vec(),
-        }));
+        self.send(Message::Input(
+            hermitty_session_proto::msg::InputMsg::Input {
+                pane,
+                input_seq: self.input_seq,
+                bytes: bytes.to_vec(),
+            },
+        ));
     }
 }
 
@@ -300,11 +305,18 @@ pub fn pair_by_uri(td: &TestDaemon, inv: &Inv, dev: &Arc<Identity>) -> (Net, Dev
     assert_eq!(uri.inv_id, inv.inv_id);
     assert_eq!(uri.endpoints, inv.endpoints);
     let addr: SocketAddr = uri.endpoints[0].parse().expect("endpoint");
-    assert_eq!(Some(addr), td.tls_addr(), "the invitation offers the listener");
+    assert_eq!(
+        Some(addr),
+        td.tls_addr(),
+        "the invitation offers the listener"
+    );
     let mut n = connect(addr, dev, PinnedKeys::KeyId(uri.daemon_key_id)).expect("TLS");
     assert_eq!(n.peer_key.key_id(), uri.daemon_key_id);
     let (admin, ceiling, f) = n.hello(ClientKind::Mobile);
-    assert!(!admin && ceiling == Role::ReadOnly, "unpaired grants nothing");
+    assert!(
+        !admin && ceiling == Role::ReadOnly,
+        "unpaired grants nothing"
+    );
     assert_ne!(f & features::DEVICES, 0);
     let proof = hermitty_pairing::pair_proof(
         uri.secret.as_bytes(),

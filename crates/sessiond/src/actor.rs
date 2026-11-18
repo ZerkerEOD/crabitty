@@ -3799,17 +3799,19 @@ pub fn daemon_ports(
     // One loader of the daemon identity (13.4, J2): the relay agent's when
     // it runs, so the relay, the registry and the listener use one key and
     // a key switch (7.7) reloads it once.
-    let (keys, reload): (Arc<dyn crate::devices::DaemonKeys>, Arc<dyn Fn() + Send + Sync>) =
-        match &relay {
-            Some(r) => {
-                let ids = r.identities();
-                (ids.clone(), Arc::new(move || ids.reload()))
-            }
-            None => {
-                let k = Arc::new(crate::devices::StoreKeys::new(key_store.clone()));
-                (k.clone(), Arc::new(move || k.reload()))
-            }
-        };
+    let (keys, reload): (
+        Arc<dyn crate::devices::DaemonKeys>,
+        Arc<dyn Fn() + Send + Sync>,
+    ) = match &relay {
+        Some(r) => {
+            let ids = r.identities();
+            (ids.clone(), Arc::new(move || ids.reload()))
+        }
+        None => {
+            let k = Arc::new(crate::devices::StoreKeys::new(key_store.clone()));
+            (k.clone(), Arc::new(move || k.reload()))
+        }
+    };
     let mut phase6 = Phase6Wiring {
         keys: Some(Arc::clone(&keys)),
         ..Phase6Wiring::default()

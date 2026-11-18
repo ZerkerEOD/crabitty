@@ -230,7 +230,11 @@ impl DevicesPort for FakeDevices {
         None
     }
 
-    fn set_push(&self, _id: &KeyId, _push: Option<hermitty_pairing::PushEntry>) -> Result<(), String> {
+    fn set_push(
+        &self,
+        _id: &KeyId,
+        _push: Option<hermitty_pairing::PushEntry>,
+    ) -> Result<(), String> {
         Err("fake registry".into())
     }
 

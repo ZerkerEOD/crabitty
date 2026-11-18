@@ -234,8 +234,9 @@ fn the_ssh_bootstrap_registers_an_admin_device() {
     let dev = fresh_device();
     let mut s = UnixStream::connect(&td.socket).unwrap();
     s.set_read_timeout(Some(T)).unwrap();
-    let mut out = hermitty_session_transport::preamble::encode(Some("203.0.113.5 50000 192.0.2.1 22"))
-        .to_vec();
+    let mut out =
+        hermitty_session_transport::preamble::encode(Some("203.0.113.5 50000 192.0.2.1 22"))
+            .to_vec();
     let mut enc = Encoder::new(hermitty_session_proto::DEFAULT_MAX_FRAME, false);
     enc.encode(
         &Message::Control(ControlMsg::ClientHello {

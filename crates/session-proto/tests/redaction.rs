@@ -258,9 +258,7 @@ fn the_canary_search_finds_what_it_looks_for() {
     let mut c = Canaries::new();
     let b = c.b(1, 32);
     let t = c.t(2);
-    let found = |out: &str| {
-        std::panic::catch_unwind(|| c.assert_absent("probe", out)).is_err()
-    };
+    let found = |out: &str| std::panic::catch_unwind(|| c.assert_absent("probe", out)).is_err();
     assert!(found(&format!("{:?}", &b[3..11])));
     assert!(found(&t[5..13]));
     let hex: String = b[10..18].iter().map(|x| format!("{x:02x}")).collect();

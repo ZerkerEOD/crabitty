@@ -798,7 +798,11 @@ fn the_key_id_and_learning_pins() {
     let learn = crate::config::PinnedServer::new(&PinnedKeys::Learn);
     let good = CertificateDer::from(spki(&daemon));
     let wrong = CertificateDer::from(spki(&other));
-    assert!(by_id.verify_server_cert(&good, &[], &name, &[], now).is_ok());
+    assert!(
+        by_id
+            .verify_server_cert(&good, &[], &name, &[], now)
+            .is_ok()
+    );
     let e = by_id
         .verify_server_cert(&wrong, &[], &name, &[], now)
         .unwrap_err();

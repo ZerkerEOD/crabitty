@@ -242,11 +242,16 @@ pub struct TestDaemon {
 }
 
 /// The loopback TLS listener of a test daemon and the key it presents.
-struct TlsEndpoint(Arc<crate::listen::Listen>, Arc<dyn hermitty_crypto::KeySigner>);
+struct TlsEndpoint(
+    Arc<crate::listen::Listen>,
+    Arc<dyn hermitty_crypto::KeySigner>,
+);
 
 impl std::fmt::Debug for TlsEndpoint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("TlsEndpoint").field(&self.0).finish_non_exhaustive()
+        f.debug_tuple("TlsEndpoint")
+            .field(&self.0)
+            .finish_non_exhaustive()
     }
 }
 
@@ -567,7 +572,9 @@ impl TestDaemon {
     /// [`TestOptions::services`]).
     #[must_use]
     pub fn device_service(&self) -> Option<Arc<crate::devices::DeviceService>> {
-        self.services.as_ref().and_then(|s| s.phase6.devices.clone())
+        self.services
+            .as_ref()
+            .and_then(|s| s.phase6.devices.clone())
     }
 
     /// The private endpoint.
