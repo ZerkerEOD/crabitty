@@ -76,8 +76,7 @@ fn ws_err(e: WsError) -> BrokerError {
 pub(crate) fn token_ok(t: &str) -> bool {
     !t.is_empty()
         && t.len() <= MAX_TOKEN
-        && t
-            .bytes()
+        && t.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
@@ -132,7 +131,8 @@ pub(crate) fn open(
     let left = deadline.saturating_duration_since(Instant::now());
     sock.set_read_timeout(outer::timeout(left.min(HANDSHAKE_POLL)))
         .map_err(io_err)?;
-    sock.set_write_timeout(outer::timeout(left)).map_err(io_err)?;
+    sock.set_write_timeout(outer::timeout(left))
+        .map_err(io_err)?;
     let keep = sock.try_clone().map_err(io_err)?;
     let io: Box<dyn ReadWrite> = if url.is_tls() {
         let cfg = outer::client_config(&policy.roots).map_err(BrokerError::Tls)?;
@@ -158,7 +158,13 @@ pub(crate) fn open(
     if auth.is_some() {
         headers.push(("Authorization".to_owned(), value.as_str().to_owned()));
     }
-    let r = client_handshake(io, &url.host_header(), &url.endpoint(path), &headers, deadline);
+    let r = client_handshake(
+        io,
+        &url.host_header(),
+        &url.endpoint(path),
+        &headers,
+        deadline,
+    );
     // The copy in `headers` holds the token too.
     for (_, v) in &mut headers {
         hermitty_crypto::zeroize::Zeroize::zeroize(v);
@@ -174,5 +180,6 @@ pub(crate) fn open(
 pub(crate) fn data_timeouts(sock: &TcpStream, write: Duration) -> Result<(), BrokerError> {
     let io_err = |e: io::Error| BrokerError::Ws(WsError::Io(e));
     sock.set_read_timeout(None).map_err(io_err)?;
-    sock.set_write_timeout(outer::timeout(write)).map_err(io_err)
+    sock.set_write_timeout(outer::timeout(write))
+        .map_err(io_err)
 }

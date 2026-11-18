@@ -22,7 +22,9 @@ pub(crate) fn connect(
 ) -> Result<WsStream, BrokerError> {
     if ticket.routing_id != routing_id {
         // The broker would answer the same 401; say why locally.
-        return Err(BrokerError::Malformed("the ticket is for another routing id"));
+        return Err(BrokerError::Malformed(
+            "the ticket is for another routing id",
+        ));
     }
     let path = format!("/v1/r/{}", hex(&routing_id));
     let token = hermitty_crypto::zeroize::Zeroizing::new(ticket.to_base64());

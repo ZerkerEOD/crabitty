@@ -111,9 +111,9 @@ impl BrokerUrl {
         }
         let path = path.trim_end_matches('/');
         if path.len() > MAX_PATH
-            || !path.bytes().all(|b| {
-                b.is_ascii_alphanumeric() || b"/-._~".contains(&b) || b == b'%'
-            })
+            || !path
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/-._~".contains(&b) || b == b'%')
             || path.contains("//")
             || path.split('/').any(|seg| seg == "." || seg == "..")
         {

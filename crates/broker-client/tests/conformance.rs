@@ -27,8 +27,8 @@ use hermitty_session_tls::{ConnPolicy, PinnedKeys, TlsTransport, client_config, 
 use hermitty_session_transport::{PeerKind, Transport};
 use hermitty_ws::WsStream;
 use support::{
-    FakeBroker, GoBroker, GoOptions, Script, TestCa, WAIT, eventually, go_broker_binary,
-    now_ms, quick_timing, skip_go,
+    FakeBroker, GoBroker, GoOptions, Script, TestCa, WAIT, eventually, go_broker_binary, now_ms,
+    quick_timing, skip_go,
 };
 
 /// A broker under test.
@@ -58,7 +58,12 @@ impl Server {
 }
 
 /// The fake, then the Go broker when present.
-fn servers(test: &str, ca: Option<Arc<TestCa>>, grant_seed: Option<[u8; 32]>, fake: Script) -> Vec<Server> {
+fn servers(
+    test: &str,
+    ca: Option<Arc<TestCa>>,
+    grant_seed: Option<[u8; 32]>,
+    fake: Script,
+) -> Vec<Server> {
     let mut v = vec![Server::Fake(FakeBroker::start(
         ca.as_ref().map(|c| c.server_config()),
         fake,
@@ -161,10 +166,7 @@ fn daemon(url: &BrokerUrl, policy: &AddressPolicy) -> Daemon {
 
 fn registered(d: &Daemon) {
     eventually("the daemon link registers", || {
-        d.link.state()
-            == BrokerState::Registered {
-                routing_id: d.rid,
-            }
+        d.link.state() == BrokerState::Registered { routing_id: d.rid }
     });
 }
 
@@ -179,7 +181,8 @@ fn attach(
     d: &Daemon,
     t: &Ticket,
 ) -> Result<TlsTransport, String> {
-    let ws = connect_client(url, d.rid, t, policy, Instant::now() + WAIT).map_err(|e| e.to_string())?;
+    let ws =
+        connect_client(url, d.rid, t, policy, Instant::now() + WAIT).map_err(|e| e.to_string())?;
     let io = duplex(ws).map_err(|e| e.to_string())?;
     let device = Arc::new(Identity::generate().unwrap());
     let cfg = client_config(device, PinnedKeys::One(d.key.public())).unwrap();
@@ -236,7 +239,10 @@ fn registration_rendezvous_and_inner_tls_through_the_broker() {
         assert_eq!((regs, failures), (1, 0));
         // The broker's log holds no token (8.9; threat model).
         let log = s.go_log();
-        assert!(!log.contains(&t.to_base64()), "the ticket is in the broker's log");
+        assert!(
+            !log.contains(&t.to_base64()),
+            "the ticket is in the broker's log"
+        );
         d.link.stop();
         assert_eq!(d.link.state(), BrokerState::Off);
     }
@@ -428,7 +434,10 @@ fn grants_needed_deposited_and_named_limits() {
             acct: [7; 16],
             iat: now_s,
             exp: now_s + 3600,
-            lim: BTreeMap::from([("tunnel.clients".to_owned(), 1), ("other.name".to_owned(), 5)]),
+            lim: BTreeMap::from([
+                ("tunnel.clients".to_owned(), 1),
+                ("other.name".to_owned(), 5),
+            ]),
         })
     };
     let good = mint(&gk, Service::Tunnel);

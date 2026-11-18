@@ -38,7 +38,9 @@ use hermitty_ws::{WsError, WsStream, WsText};
 use crate::client::DATA_WRITE_TIMEOUT;
 use crate::control::{b64, hex};
 use crate::dial::{self, data_timeouts};
-use crate::{AddressPolicy, BrokerError, BrokerState, BrokerUrl, CloseReason, ControlMsg, MAX_DENY};
+use crate::{
+    AddressPolicy, BrokerError, BrokerState, BrokerUrl, CloseReason, ControlMsg, MAX_DENY,
+};
 
 /// Data sockets being opened at once (the broker's technical bound of
 /// clients per routing id, 8.6).
@@ -299,7 +301,13 @@ impl Shared {
 fn sanitise(s: &str) -> String {
     s.chars()
         .take(256)
-        .map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { '?' })
+        .map(|c| {
+            if c.is_ascii_graphic() || c == ' ' {
+                c
+            } else {
+                '?'
+            }
+        })
         .collect()
 }
 
@@ -462,7 +470,13 @@ fn run(o: &LinkOptions, sink: &Arc<dyn RendezvousSink>, sh: &Arc<Shared>) {
             (g.grant.clone(), g.grant_epoch)
         };
         sh.set_state(BrokerState::Connecting);
-        let end = session(o, sink, sh, grant.as_deref().map(String::as_str), &mut backoff);
+        let end = session(
+            o,
+            sink,
+            sh,
+            grant.as_deref().map(String::as_str),
+            &mut backoff,
+        );
         let delay = match end {
             End::Stopped => break,
             End::NeedsGrant => {
@@ -507,7 +521,11 @@ fn is_timeout(e: &WsError) -> bool {
 
 /// The next control message before `deadline` (a timed-out read is
 /// retried), or how the connection ended.
-fn recv_until(text: &mut WsText, sh: &Shared, deadline: Instant) -> Result<String, Result<u16, ()>> {
+fn recv_until(
+    text: &mut WsText,
+    sh: &Shared,
+    deadline: Instant,
+) -> Result<String, Result<u16, ()>> {
     loop {
         if sh.stopped() || Instant::now() >= deadline {
             return Err(Err(()));
@@ -672,7 +690,12 @@ fn serve(
                 break;
             }
             if text
-                .send(&ControlMsg::Deny { tids: chunk.clone() }.to_json())
+                .send(
+                    &ControlMsg::Deny {
+                        tids: chunk.clone(),
+                    }
+                    .to_json(),
+                )
                 .is_err()
             {
                 let mut g = sh.lock();

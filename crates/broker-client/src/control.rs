@@ -574,7 +574,10 @@ mod tests {
             accept: [0x5a; 16],
         };
         let d = format!("{m:?}");
-        assert!(!d.contains(&b64(&[0x5a; 16])) && !d.contains("90, 90"), "{d}");
+        assert!(
+            !d.contains(&b64(&[0x5a; 16])) && !d.contains("90, 90"),
+            "{d}"
+        );
         assert!(!d.contains(&hex(&[0x5a; 16])), "{d}");
     }
 }

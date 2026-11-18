@@ -25,7 +25,11 @@ impl RendezvousSink for NoSink {
     fn data_socket(&self, _ws: WsStream) {}
 }
 
-fn link(b: &FakeBroker, timing: LinkTiming, clock: Option<Arc<FakeClock>>) -> (DaemonLink, [u8; 16]) {
+fn link(
+    b: &FakeBroker,
+    timing: LinkTiming,
+    clock: Option<Arc<FakeClock>>,
+) -> (DaemonLink, [u8; 16]) {
     let rid: [u8; 16] = hermitty_crypto::random().unwrap();
     let mut o = LinkOptions::new(
         b.url(),
@@ -50,7 +54,10 @@ fn reconnect_backoff_follows_the_schedule_with_a_fake_clock() {
             ..Script::default()
         },
     );
-    let clock = Arc::new(FakeClock::new(vec![0.0, 1.0, -1.0, 0.5, 0.0, 0.0, 0.0, 1.0, -1.0], 9));
+    let clock = Arc::new(FakeClock::new(
+        vec![0.0, 1.0, -1.0, 0.5, 0.0, 0.0, 0.0, 1.0, -1.0],
+        9,
+    ));
     let (l, _) = link(&b, LinkTiming::default(), Some(clock.clone()));
     eventually("nine sleeps", || clock.sleeps.lock().unwrap().len() >= 9);
     let s = clock.sleeps.lock().unwrap().clone();
@@ -75,7 +82,10 @@ fn reconnect_backoff_follows_the_schedule_with_a_fake_clock() {
     assert_eq!(b.observed(|o| o.daemon_upgrades), 9);
     let t = Instant::now();
     l.stop();
-    assert!(t.elapsed() < Duration::from_secs(2), "stop waits for the sleep");
+    assert!(
+        t.elapsed() < Duration::from_secs(2),
+        "stop waits for the sleep"
+    );
     assert_eq!(l.state(), BrokerState::Off);
 }
 
@@ -91,7 +101,11 @@ fn a_401_waits_for_a_grant_deposit_without_retrying() {
     let (l, rid) = link(&b, quick_timing(), None);
     eventually("needs a grant", || l.state() == BrokerState::NeedsGrant);
     thread::sleep(Duration::from_millis(500));
-    assert_eq!(b.observed(|o| o.daemon_upgrades), 1, "retried without a grant");
+    assert_eq!(
+        b.observed(|o| o.daemon_upgrades),
+        1,
+        "retried without a grant"
+    );
     l.set_grant(Some("good.grant".into()));
     eventually("registered with the grant", || {
         l.state() == BrokerState::Registered { routing_id: rid }
@@ -107,7 +121,10 @@ fn grant_expired_after_ok_waits_for_a_fresh_grant() {
     let b = FakeBroker::start(
         None,
         Script {
-            end_after_ok: Some((Some(r#"{"t":"refused","reason":"grant_expired"}"#.into()), 4401)),
+            end_after_ok: Some((
+                Some(r#"{"t":"refused","reason":"grant_expired"}"#.into()),
+                4401,
+            )),
             ..Script::default()
         },
     );
@@ -135,7 +152,9 @@ fn replaced_waits_the_full_backoff() {
     );
     let clock = Arc::new(FakeClock::new(vec![0.0, 0.0], 2));
     let (l, _) = link(&b, LinkTiming::default(), Some(clock.clone()));
-    eventually("a sleep after 4409", || !clock.sleeps.lock().unwrap().is_empty());
+    eventually("a sleep after 4409", || {
+        !clock.sleeps.lock().unwrap().is_empty()
+    });
     assert_eq!(clock.sleeps.lock().unwrap()[0], Duration::from_secs(60));
     eventually("refused: replaced", || {
         l.state()
@@ -263,7 +282,13 @@ fn plain_ws_only_where_the_policy_allows() {
     // Parsed with the opt-in, dialled without it: refused before any
     // connection.
     let u = BrokerUrl::parse("ws://192.168.77.1:9", true).unwrap();
-    match connect_client(&u, rid, &t, &AddressPolicy::default(), Instant::now() + WAIT) {
+    match connect_client(
+        &u,
+        rid,
+        &t,
+        &AddressPolicy::default(),
+        Instant::now() + WAIT,
+    ) {
         Err(BrokerError::Policy(_)) => {}
         r => panic!("{:?}", r.err()),
     }
@@ -271,13 +296,25 @@ fn plain_ws_only_where_the_policy_allows() {
     assert!(BrokerUrl::parse("ws://broker.example", true).is_err());
     // A ticket for another route is refused locally.
     let b = FakeBroker::start(None, Script::default());
-    match connect_client(&b.url(), [2; 16], &t, &AddressPolicy::default(), Instant::now() + WAIT) {
+    match connect_client(
+        &b.url(),
+        [2; 16],
+        &t,
+        &AddressPolicy::default(),
+        Instant::now() + WAIT,
+    ) {
         Err(BrokerError::Malformed(_)) => {}
         r => panic!("{:?}", r.err()),
     }
     // `ws://localhost` resolves to loopback and is dialled.
     let by_name = BrokerUrl::parse(&format!("ws://localhost:{}", b.addr.port()), false).unwrap();
-    match connect_client(&by_name, rid, &t, &AddressPolicy::default(), Instant::now() + WAIT) {
+    match connect_client(
+        &by_name,
+        rid,
+        &t,
+        &AddressPolicy::default(),
+        Instant::now() + WAIT,
+    ) {
         Err(BrokerError::Refused(401)) => {}
         r => panic!("{:?}", r.err()),
     }
@@ -288,14 +325,26 @@ fn secrets_stay_out_of_debug_and_errors() {
     let id = Arc::new(Identity::generate().unwrap());
     let b = FakeBroker::start(None, Script::default());
     let grant = "secret-grant-token".to_owned();
-    let o = LinkOptions::new(b.url(), id.clone(), [3; 16], Some(grant.clone()), AddressPolicy::default());
+    let o = LinkOptions::new(
+        b.url(),
+        id.clone(),
+        [3; 16],
+        Some(grant.clone()),
+        AddressPolicy::default(),
+    );
     assert!(!format!("{o:?}").contains(&grant));
     let t = Ticket::sign(&*id, 0, [3; 16], now_ms() + 60_000).unwrap();
     let b64 = t.to_base64();
     assert!(!format!("{t:?}").contains(&b64[..20]));
-    let e = connect_client(&b.url(), [3; 16], &t, &AddressPolicy::default(), Instant::now() + WAIT)
-        .err()
-        .unwrap();
+    let e = connect_client(
+        &b.url(),
+        [3; 16],
+        &t,
+        &AddressPolicy::default(),
+        Instant::now() + WAIT,
+    )
+    .err()
+    .unwrap();
     assert!(!format!("{e} {e:?}").contains(&b64[..20]));
     let l = DaemonLink::start(o, Arc::new(NoSink));
     assert!(!format!("{l:?}").contains(&grant));

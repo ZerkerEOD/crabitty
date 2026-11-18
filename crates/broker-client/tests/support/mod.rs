@@ -426,9 +426,7 @@ impl Conn {
                 self.buf.extend_from_slice(&b[..n]);
                 Ok(true)
             }
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                Ok(false)
-            }
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => Ok(false),
             Err(e) => Err(e),
         }
     }
@@ -644,10 +642,7 @@ fn daemon(sh: &Arc<FShared>, mut c: Conn, req: &Request) -> io::Result<()> {
             && d.key != pk
         {
             drop(st);
-            c.send(
-                Opcode::Text,
-                br#"{"t":"refused","reason":"conflict"}"#,
-            )?;
+            c.send(Opcode::Text, br#"{"t":"refused","reason":"conflict"}"#)?;
             c.close(1008);
             return Ok(());
         }
@@ -690,12 +685,7 @@ fn remove_daemon(sh: &FShared, rid: [u8; 16], id: u64) {
     }
 }
 
-fn serve_daemon(
-    sh: &FShared,
-    c: &mut Conn,
-    rx: &Receiver<Msg>,
-    rid: [u8; 16],
-) -> io::Result<()> {
+fn serve_daemon(sh: &FShared, c: &mut Conn, rx: &Receiver<Msg>, rid: [u8; 16]) -> io::Result<()> {
     let _ = rid;
     loop {
         if sh.stop.load(Ordering::Relaxed) {
@@ -751,12 +741,7 @@ fn serve_daemon(
     }
 }
 
-fn client(
-    sh: &Arc<FShared>,
-    mut c: Conn,
-    req: &Request,
-    rid: Option<[u8; 16]>,
-) -> io::Result<()> {
+fn client(sh: &Arc<FShared>, mut c: Conn, req: &Request, rid: Option<[u8; 16]>) -> io::Result<()> {
     let now = now_ms();
     // Every failure: the same empty 401 (8.4).
     let ok = (|| {
@@ -799,9 +784,7 @@ fn client(
         st.live.entry(t.ticket_id).or_default().push(to_client);
     }
     if !drop_rv {
-        let _ = dtx.send(Msg::Text(
-            ControlMsg::Rendezvous { conn, accept }.to_json(),
-        ));
+        let _ = dtx.send(Msg::Text(ControlMsg::Rendezvous { conn, accept }.to_json()));
     }
     splice(sh, &mut c, &rx, &peer, Some(conn))
 }
@@ -1030,11 +1013,8 @@ impl GoBroker {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         #[cfg(unix)]
-        std::fs::set_permissions(
-            &dir,
-            std::os::unix::fs::PermissionsExt::from_mode(0o700),
-        )
-        .unwrap();
+        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
         let key = dir.join("grant.key");
         let ready = dir.join("ready");
         let mut args: Vec<String> = vec![
