@@ -2230,9 +2230,18 @@ dependencies = [
 name = "hermitty-sync"
 version = "0.0.0"
 dependencies = [
+ "hermitty-brand",
+ "hermitty-config",
  "hermitty-crypto",
  "hermitty-grant",
+ "hermitty-pairing",
+ "hermitty-plugin-api",
  "hermitty-relay-client",
+ "rustix",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "toml_edit",
 ]
 
 [[package]]

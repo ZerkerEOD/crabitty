@@ -1,0 +1,22 @@
+[shell]
+# A multi-line string that looks like tables must not confuse the cut.
+motd = """
+[sessiond]
+this is text, not a table
+"""
+program = "/bin/sh"
+
+[sessiond]
+hostonly_banner = """
+CANARY-11
+[window]
+still the banner
+"""
+hostonly_list = [
+  "CANARY-12",
+  # a comment inside an array
+  "CANARY-13",
+]
+
+[window]
+title = "x"

@@ -1,0 +1,241 @@
+{
+ "v": 1,
+ "name": "client-flow",
+ "description": "the requests the client sends, in its order (authorizer static): tombstones and re-creation, grants on every route but mailbox GET and DELETE, a refused request consuming its seq, binding, the join mailbox, namespace deletion",
+ "authorizer": "static",
+ "keys": {
+  "a": "0000000000000000000000000000000000000000000000000000000000000001",
+  "b": "0000000000000000000000000000000000000000000000000000000000000002",
+  "c": "0000000000000000000000000000000000000000000000000000000000000003"
+ },
+ "steps": [
+  {
+   "key": "a",
+   "grant": "11111111111111111111111111111111",
+   "method": "PUT",
+   "target": "/v1/ns/5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/blobs/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "if_version": 0,
+   "body_hex": "01030303030303030303030303030303030303030303030303030303030303030303030303030303",
+   "expect": {
+    "status": 204,
+    "headers": {
+     "Version": "1"
+    }
+   }
+  },
+  {
+   "key": "a",
+   "grant": "11111111111111111111111111111111",
+   "method": "DELETE",
+   "target": "/v1/ns/5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/blobs/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "if_version": 1,
+   "expect": {
+    "status": 204,
+    "headers": {
+     "Version": "2"
+    }
+   }
+  },
+  {
+   "key": "a",
+   "grant": "11111111111111111111111111111111",
+   "method": "GET",
+   "target": "/v1/ns/5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/blobs/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "expect": {
+    "status": 404,
+    "error": "not_found"
+   }
+  },
+  {
+   "key": "a",
+   "grant": "11111111111111111111111111111111",
+   "method": "PUT",
+   "target": "/v1/ns/5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/blobs/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "if_version": 0,
+   "body_hex": "01040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404",
+   "expect": {
+    "status": 409,
+    "json": {
+     "error": "conflict",
+     "version": 2
+    }
+   }
+  },
+  {
+   "key": "a",
+   "grant": "11111111111111111111111111111111",
+   "method": "PUT",
+   "target": "/v1/ns/5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/blobs/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "if_version": 2,
+   "body_hex": "01040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404",
+   "expect": {
+    "status": 204,
+    "headers": {
+     "Version": "3"
+    }
+   }
+  },
+  {
+   "key": "a",
+   "grant": "11111111111111111111111111111111",
+   "method": "GET",
+   "target": "/v1/ns/5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/blobs/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "expect": {
+    "status": 200,
+    "headers": {
+     "Version": "3"
+    },
+    "body_hex": "01040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404040404"
+   }
+  },
+  {
+   "key": "a",
+   "method": "GET",
+   "target": "/v1/ns/5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/blobs",
+   "expect": {
+    "status": 401,
+    "error": "unauthorized"
+   }
+  },
+  {
+   "key": "a",
+   "grant": "11111111111111111111111111111111",
+   "method": "GET",
+   "target": "/v1/ns/5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/blobs/b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+   "seq": 50,
+   "expect": {
+    "status": 404,
+    "error": "not_found"
+   }
+  },
+  {
+   "key": "a",
+   "grant": "11111111111111111111111111111111",
+   "method": "GET",
+   "target": "/v1/ns/5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/blobs",
+   "seq": 50,
+   "expect": {
+    "status": 409,
+    "error": "replay"
+   }
+  },
+  {
+   "key": "a",
+   "grant": "11111111111111111111111111111111",
+   "method": "GET",
+   "target": "/v1/ns/5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/blobs",
+   "seq": 51,
+   "expect": {
+    "status": 200,
+    "json": {
+     "blobs": [
+      {
+       "id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+       "version": 3,
+       "size": 64,
+       "sha256": "42ecc70e46ea6c5e6d206c8522722ffa1ad8cdd75ca71a3e530f139d8023337a"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "key": "c",
+   "grant": "22222222222222222222222222222222",
+   "method": "GET",
+   "target": "/v1/ns/5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/blobs/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "expect": {
+    "status": 403,
+    "error": "forbidden"
+   }
+  },
+  {
+   "key": "b",
+   "method": "GET",
+   "target": "/v1/ns/00000000000000000000000000000000/mailbox/c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+   "expect": {
+    "status": 404,
+    "error": "not_found"
+   }
+  },
+  {
+   "key": "b",
+   "method": "PUT",
+   "target": "/v1/ns/00000000000000000000000000000000/mailbox/c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+   "body_hex": "015a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+   "expect": {
+    "status": 401,
+    "error": "unauthorized"
+   }
+  },
+  {
+   "key": "a",
+   "grant": "11111111111111111111111111111111",
+   "method": "PUT",
+   "target": "/v1/ns/00000000000000000000000000000000/mailbox/c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+   "body_hex": "015a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+   "expect": {
+    "status": 204
+   }
+  },
+  {
+   "key": "b",
+   "method": "GET",
+   "target": "/v1/ns/00000000000000000000000000000000/mailbox/c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+   "expect": {
+    "status": 200,
+    "body_hex": "015a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+   }
+  },
+  {
+   "key": "a",
+   "grant": "11111111111111111111111111111111",
+   "method": "PUT",
+   "target": "/v1/ns/5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/mailbox/d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+   "body_hex": "015a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+   "expect": {
+    "status": 204
+   }
+  },
+  {
+   "key": "b",
+   "method": "DELETE",
+   "target": "/v1/ns/00000000000000000000000000000000/mailbox/d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+   "expect": {
+    "status": 204
+   }
+  },
+  {
+   "key": "b",
+   "method": "GET",
+   "target": "/v1/ns/00000000000000000000000000000000/mailbox/d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+   "expect": {
+    "status": 404,
+    "error": "not_found"
+   }
+  },
+  {
+   "key": "a",
+   "grant": "11111111111111111111111111111111",
+   "method": "DELETE",
+   "target": "/v1/ns/5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+   "expect": {
+    "status": 204
+   }
+  },
+  {
+   "key": "a",
+   "grant": "11111111111111111111111111111111",
+   "method": "PUT",
+   "target": "/v1/ns/5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/blobs/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+   "if_version": 0,
+   "body_hex": "01030303030303030303030303030303030303030303030303030303030303030303030303030303",
+   "expect": {
+    "status": 204,
+    "headers": {
+     "Version": "1"
+    }
+   }
+  }
+ ]
+}

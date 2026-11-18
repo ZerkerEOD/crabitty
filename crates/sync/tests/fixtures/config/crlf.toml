@@ -1,0 +1,8 @@
+﻿# A BOM and CRLF line endings.
+font.size = 12
+
+[relay]
+url = "https://CANARY-07.example"
+
+[window]
+opacity = 1.0

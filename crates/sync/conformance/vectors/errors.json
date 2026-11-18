@@ -1,0 +1,187 @@
+{
+ "v": 1,
+ "name": "errors",
+ "description": "request validation (authorizer none)",
+ "authorizer": "none",
+ "keys": {
+  "a": "0000000000000000000000000000000000000000000000000000000000000001",
+  "b": "0000000000000000000000000000000000000000000000000000000000000002",
+  "c": "0000000000000000000000000000000000000000000000000000000000000003"
+ },
+ "steps": [
+  {
+   "key": "a",
+   "method": "GET",
+   "target": "/v1/ns/00000000000000000000000000000000/blobs",
+   "expect": {
+    "status": 400,
+    "error": "bad_request"
+   }
+  },
+  {
+   "key": "a",
+   "method": "PUT",
+   "target": "/v1/ns/00000000000000000000000000000000/blobs/0123456789abcdef0123456789abcdef",
+   "if_version": 0,
+   "body_hex": "01010101010101010101010101010101010101010101010101010101010101010101010101010101",
+   "expect": {
+    "status": 400,
+    "error": "bad_request"
+   }
+  },
+  {
+   "key": "a",
+   "method": "DELETE",
+   "target": "/v1/ns/00000000000000000000000000000000",
+   "expect": {
+    "status": 400,
+    "error": "bad_request"
+   }
+  },
+  {
+   "key": "a",
+   "method": "GET",
+   "target": "/v1/ns/00112233445566778899AABBCCDDEEFF/blobs",
+   "expect": {
+    "status": 400,
+    "error": "bad_request"
+   }
+  },
+  {
+   "key": "a",
+   "method": "GET",
+   "target": "/v1/ns/00112233445566778899aabbccddee/blobs",
+   "expect": {
+    "status": 400,
+    "error": "bad_request"
+   }
+  },
+  {
+   "key": "a",
+   "method": "GET",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs?after=1",
+   "expect": {
+    "status": 400,
+    "error": "bad_request"
+   }
+  },
+  {
+   "key": "a",
+   "method": "GET",
+   "target": "/v1/nope",
+   "expect": {
+    "status": 404,
+    "error": "not_found"
+   }
+  },
+  {
+   "key": "a",
+   "method": "POST",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs",
+   "expect": {
+    "status": 404,
+    "error": "not_found"
+   }
+  },
+  {
+   "key": "a",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "body_hex": "01010101010101010101010101010101010101010101010101010101010101010101010101010101",
+   "expect": {
+    "status": 400,
+    "error": "bad_request"
+   }
+  },
+  {
+   "key": "a",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "if_version": 0,
+   "body_hex": "01010101010101010101010101010101010101010101010101010101",
+   "expect": {
+    "status": 400,
+    "error": "bad_request"
+   }
+  },
+  {
+   "key": "a",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "if_version": 0,
+   "body_hex": "02000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "expect": {
+    "status": 400,
+    "error": "bad_request"
+   }
+  },
+  {
+   "key": "a",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "if_version": 0,
+   "body_sealed_len": 1048606,
+   "expect": {
+    "status": 413,
+    "error": "too_large"
+   }
+  },
+  {
+   "key": "a",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/fedcba9876543210fedcba9876543210",
+   "if_version": 0,
+   "body_sealed_len": 1048605,
+   "expect": {
+    "status": 204,
+    "headers": {
+     "Version": "1"
+    }
+   }
+  },
+  {
+   "key": "a",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "if_version": 0,
+   "body_hex": "01010101010101010101010101010101010101010101010101010101010101010101010101010101",
+   "content_type": "application/json",
+   "expect": {
+    "status": 400,
+    "error": "bad_request"
+   }
+  },
+  {
+   "key": "a",
+   "method": "GET",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs",
+   "body_hex": "00",
+   "expect": {
+    "status": 400,
+    "error": "bad_request"
+   }
+  },
+  {
+   "key": "a",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "if_version": "01",
+   "body_hex": "01010101010101010101010101010101010101010101010101010101010101010101010101010101",
+   "expect": {
+    "status": 400,
+    "error": "bad_request"
+   }
+  },
+  {
+   "key": "a",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "if_version": 9223372036854775807,
+   "body_hex": "01010101010101010101010101010101010101010101010101010101010101010101010101010101",
+   "expect": {
+    "status": 400,
+    "error": "bad_request"
+   }
+  }
+ ]
+}

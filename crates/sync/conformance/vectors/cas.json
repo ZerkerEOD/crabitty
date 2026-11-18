@@ -1,0 +1,265 @@
+{
+ "v": 1,
+ "name": "cas",
+ "description": "compare-and-swap, tombstones and the list answer (authorizer none)",
+ "authorizer": "none",
+ "keys": {
+  "a": "0000000000000000000000000000000000000000000000000000000000000001",
+  "b": "0000000000000000000000000000000000000000000000000000000000000002",
+  "c": "0000000000000000000000000000000000000000000000000000000000000003"
+ },
+ "steps": [
+  {
+   "key": "a",
+   "method": "GET",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs",
+   "expect": {
+    "status": 200,
+    "json": {
+     "blobs": []
+    }
+   }
+  },
+  {
+   "key": "a",
+   "method": "GET",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "expect": {
+    "status": 404,
+    "error": "not_found"
+   }
+  },
+  {
+   "key": "a",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "if_version": 1,
+   "body_hex": "01010101010101010101010101010101010101010101010101010101010101010101010101010101",
+   "expect": {
+    "status": 409,
+    "json": {
+     "error": "conflict",
+     "version": 0
+    }
+   }
+  },
+  {
+   "key": "a",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "if_version": 0,
+   "body_hex": "01010101010101010101010101010101010101010101010101010101010101010101010101010101",
+   "expect": {
+    "status": 204,
+    "headers": {
+     "Version": "1"
+    }
+   }
+  },
+  {
+   "key": "a",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "if_version": 0,
+   "body_hex": "01020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202",
+   "expect": {
+    "status": 409,
+    "json": {
+     "error": "conflict",
+     "version": 1
+    }
+   }
+  },
+  {
+   "key": "a",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "if_version": 1,
+   "body_hex": "01020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202",
+   "expect": {
+    "status": 204,
+    "headers": {
+     "Version": "2"
+    }
+   }
+  },
+  {
+   "key": "a",
+   "method": "GET",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "expect": {
+    "status": 200,
+    "headers": {
+     "Version": "2"
+    },
+    "body_hex": "01020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202020202"
+   }
+  },
+  {
+   "key": "a",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/fedcba9876543210fedcba9876543210",
+   "if_version": 0,
+   "body_hex": "01010101010101010101010101010101010101010101010101010101010101010101010101010101",
+   "expect": {
+    "status": 204,
+    "headers": {
+     "Version": "1"
+    }
+   }
+  },
+  {
+   "key": "a",
+   "method": "GET",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs",
+   "expect": {
+    "status": 200,
+    "json": {
+     "blobs": [
+      {
+       "id": "0123456789abcdef0123456789abcdef",
+       "version": 2,
+       "size": 64,
+       "sha256": "d8d2b0eef8f8e811413fa1a8be35b806a379dfa65ba1ad9779c7b2d34f5591c3"
+      },
+      {
+       "id": "fedcba9876543210fedcba9876543210",
+       "version": 1,
+       "size": 40,
+       "sha256": "2432dbb70926df292595fa1c2dee4933cf81130572a2e29a27256d3bdb8e07e5"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "key": "a",
+   "method": "DELETE",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "if_version": 1,
+   "expect": {
+    "status": 409,
+    "json": {
+     "error": "conflict",
+     "version": 2
+    }
+   }
+  },
+  {
+   "key": "a",
+   "method": "DELETE",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "if_version": 2,
+   "expect": {
+    "status": 204,
+    "headers": {
+     "Version": "3"
+    }
+   }
+  },
+  {
+   "key": "a",
+   "method": "GET",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "expect": {
+    "status": 404,
+    "error": "not_found"
+   }
+  },
+  {
+   "key": "a",
+   "method": "DELETE",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "if_version": 3,
+   "expect": {
+    "status": 404,
+    "error": "not_found"
+   }
+  },
+  {
+   "key": "a",
+   "method": "GET",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs",
+   "expect": {
+    "status": 200,
+    "json": {
+     "blobs": [
+      {
+       "id": "fedcba9876543210fedcba9876543210",
+       "version": 1,
+       "size": 40,
+       "sha256": "2432dbb70926df292595fa1c2dee4933cf81130572a2e29a27256d3bdb8e07e5"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "key": "a",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "if_version": 0,
+   "body_hex": "01010101010101010101010101010101010101010101010101010101010101010101010101010101",
+   "expect": {
+    "status": 409,
+    "json": {
+     "error": "conflict",
+     "version": 3
+    }
+   }
+  },
+  {
+   "key": "a",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "if_version": 3,
+   "body_hex": "01010101010101010101010101010101010101010101010101010101010101010101010101010101",
+   "expect": {
+    "status": 204,
+    "headers": {
+     "Version": "4"
+    }
+   }
+  },
+  {
+   "key": "a",
+   "method": "DELETE",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff",
+   "expect": {
+    "status": 204
+   }
+  },
+  {
+   "key": "a",
+   "method": "GET",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs",
+   "expect": {
+    "status": 200,
+    "json": {
+     "blobs": []
+    }
+   }
+  },
+  {
+   "key": "a",
+   "method": "PUT",
+   "target": "/v1/ns/00112233445566778899aabbccddeeff/blobs/0123456789abcdef0123456789abcdef",
+   "if_version": 0,
+   "body_hex": "01010101010101010101010101010101010101010101010101010101010101010101010101010101",
+   "expect": {
+    "status": 204,
+    "headers": {
+     "Version": "1"
+    }
+   }
+  },
+  {
+   "key": "a",
+   "method": "DELETE",
+   "target": "/v1/ns/ffeeddccbbaa99887766554433221100",
+   "expect": {
+    "status": 204
+   }
+  }
+ ]
+}

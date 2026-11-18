@@ -3,11 +3,28 @@
 //! server never learns a logical name, versions and epochs bound in the
 //! AAD, rollback refused.
 //!
-//! # Ownership (spec 27)
-//! WP-0 wrote [`SyncKey`], [`blob_id`] (the derivation of 11.1) and the
-//! types; sealing, the client, the state file and the TOML editing are
-//! stubs answering [`SyncError::NotBuilt`] until WP-SYNCC implements them.
-//! The black-box server conformance suite lives in `conformance/`.
+//! - [`seal_blob`] / [`open_blob`]: the blob format of 11.1.
+//! - [`SyncClient`]: the sync server's API (11.4 as amended at J1; the
+//!   services' `internal/sync/WIRE.md` is normative for the bytes) over the
+//!   relay client's [`Exchange`](hermitty_relay_client::Exchange) seam: no
+//!   TLS or socket here.
+//! - [`SyncState`]: `sync.json` (11.2) with the file discipline of 4.2.
+//! - [`plan`], [`resolve_fetched`], [`conflict_copy_name`]: the conflict
+//!   rules of 11.5 as pure functions.
+//! - [`strip_excluded`] / [`merge_excluded`]: the synced form of the user
+//!   config (host-only tables never leave the device).
+//! - [`Logical`]: the names of 11.5 and the size caps of each kind.
+//! - [`testing`]: an in-process sync server written from the `WIRE.md`, for
+//!   this crate's tests and the daemon's.
+//!
+//! The join wrap and the recovery code (11.3) are the pairing crate's
+//! (`join_wrap`, `join_unwrap`, `recovery_code_*`); this crate carries the
+//! wrap through the mailbox and turns the unwrapped parts into a
+//! [`SyncKey`]. The pairing crate is not a dependency here because it
+//! reaches a TLS stack (spec 3.5); the daemon's sync agent composes the two.
+//!
+//! Keys, namespace ids, grants and credentials never appear in `Debug`
+//! output or in an error.
 
 #![forbid(unsafe_code)]
 
@@ -18,17 +35,27 @@ use hermitty_crypto::zeroize::Zeroizing;
 use hermitty_crypto::{context, hmac_sha256};
 
 mod client;
+mod conflict;
+#[doc(hidden)]
+pub mod fuzz;
+mod logical;
 mod seal;
 mod state;
+pub mod testing;
 mod toml_set;
 
-pub use client::{BlobInfo, SyncClient};
-pub use seal::{open_blob, seal_blob};
-pub use state::SyncState;
-pub use toml_set::{merge_excluded, strip_excluded};
+pub use client::{
+    BlobInfo, MAX_BLOB, MAX_LIST_ANSWER, MAX_MAILBOX, MIN_BLOB, RESERVED_NS, SyncClient,
+    header_name, parse_list,
+};
+pub use conflict::{Plan, Resolution, conflict_copy_name, plan, resolve_fetched};
+pub use logical::{Logical, MAX_THEME_FILE_BYTES, MAX_THEME_FILES, check_synced_file};
+pub use seal::{MAX_PLAINTEXT, MAX_RATIO, open_blob, seal_blob, seal_blob_with_nonce};
+pub use state::{BlobRecord, MAX_RECORDS, STATE_FILE_MAX, SyncState};
+pub use toml_set::{merge_excluded, strip_excluded, try_merge_excluded, try_strip_excluded};
 
 /// `K_sync` with its epoch and the namespace id (11.1). Wiped on drop;
-/// `Debug` never shows the key.
+/// `Debug` never shows the key or the namespace id.
 pub struct SyncKey {
     k: Zeroizing<[u8; 32]>,
     /// The key epoch.
@@ -38,7 +65,8 @@ pub struct SyncKey {
 }
 
 impl SyncKey {
-    /// A key from its parts.
+    /// A key from its parts (as `join_unwrap` and `recovery_code_decode`
+    /// return them, 11.3).
     #[must_use]
     pub fn new(k: [u8; 32], epoch: u32, ns: [u8; 16]) -> Self {
         Self {
@@ -46,6 +74,21 @@ impl SyncKey {
             epoch,
             ns,
         }
+    }
+
+    /// A new random key and namespace (the first device that enables sync,
+    /// 11.1) at `epoch`.
+    pub fn generate(epoch: u32) -> Result<Self, SyncError> {
+        let k = Zeroizing::new(
+            hermitty_crypto::random::<32>().map_err(|_| SyncError::Invalid("random source"))?,
+        );
+        let mut ns: [u8; 16] =
+            hermitty_crypto::random().map_err(|_| SyncError::Invalid("random source"))?;
+        // The reserved namespace 0…0 is the mailbox's (11.4).
+        if ns == RESERVED_NS {
+            ns[15] = 1;
+        }
+        Ok(Self::new(*k, epoch, ns))
     }
 
     /// The key bytes (for sealing and the join wrap).
@@ -107,7 +150,98 @@ pub trait FileSet {
     fn apply(&self, f: &SyncedFile, bytes: &[u8]) -> Result<Applied, String>;
 }
 
-/// Why a sync operation failed.
+/// The sync server's error codes (11.4; `WIRE.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ServerCode {
+    /// `bad_request` (400).
+    BadRequest,
+    /// `unauthorized` (401): a missing or bad signature, public key or
+    /// grant.
+    Unauthorized,
+    /// `stale` (401): the request time is outside ±300 s of the server's.
+    Stale,
+    /// `replay` (409): the seq was not above the last accepted one.
+    Replay,
+    /// `forbidden` (403): the namespace is bound to another account.
+    Forbidden,
+    /// `not_found` (404).
+    NotFound,
+    /// `conflict` (409) on a mailbox id (a blob conflict is
+    /// [`SyncError::Conflict`]).
+    Conflict,
+    /// `too_large` (413).
+    TooLarge,
+    /// `limited` (429): a cap or a rate, never named.
+    Limited,
+    /// `internal` (500).
+    Internal,
+    /// No parsable code, or one this client does not know (never echoed).
+    Unknown,
+}
+
+impl ServerCode {
+    /// The wire spelling (`unknown` for [`ServerCode::Unknown`]).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BadRequest => "bad_request",
+            Self::Unauthorized => "unauthorized",
+            Self::Stale => "stale",
+            Self::Replay => "replay",
+            Self::Forbidden => "forbidden",
+            Self::NotFound => "not_found",
+            Self::Conflict => "conflict",
+            Self::TooLarge => "too_large",
+            Self::Limited => "limited",
+            Self::Internal => "internal",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// The code of a wire spelling.
+    #[must_use]
+    pub fn from_wire(s: &str) -> Self {
+        [
+            Self::BadRequest,
+            Self::Unauthorized,
+            Self::Stale,
+            Self::Replay,
+            Self::Forbidden,
+            Self::NotFound,
+            Self::Conflict,
+            Self::TooLarge,
+            Self::Limited,
+            Self::Internal,
+        ]
+        .into_iter()
+        .find(|c| c.as_str() == s)
+        .unwrap_or(Self::Unknown)
+    }
+
+    /// The HTTP status the server answers this code with.
+    #[must_use]
+    pub fn status(self) -> u16 {
+        match self {
+            Self::BadRequest => 400,
+            Self::Unauthorized | Self::Stale => 401,
+            Self::Forbidden => 403,
+            Self::NotFound => 404,
+            Self::Replay | Self::Conflict => 409,
+            Self::TooLarge => 413,
+            Self::Limited => 429,
+            Self::Internal | Self::Unknown => 500,
+        }
+    }
+}
+
+impl std::fmt::Display for ServerCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Why a sync operation failed. Every text is this crate's own: nothing a
+/// server sent, and no key, namespace id, grant or credential.
 #[derive(Debug)]
 pub enum SyncError {
     /// A blob, answer or state file was malformed or failed to open.
@@ -121,10 +255,41 @@ pub enum SyncError {
     },
     /// A compare-and-swap lost: the server's current version.
     Conflict(u64),
-    /// The exchange or the server failed.
+    /// The exchange or the sequencer failed (no answer).
     Service(String),
-    /// Not built yet (the WP-0 skeleton; WP-SYNCC).
+    /// The server answered an error status.
+    Server {
+        /// HTTP status.
+        status: u16,
+        /// Error code.
+        code: ServerCode,
+    },
+    /// A state file was refused (planted, linked, another owner, too
+    /// open); it is never repaired.
+    Refused(String),
+    /// Reading or writing a state file failed.
+    Io(io::Error),
+    /// Not built yet (the WP-0 skeleton). No longer returned.
     NotBuilt,
+}
+
+impl SyncError {
+    /// The server's error code, if it answered one ([`ServerCode::Conflict`]
+    /// for a blob conflict too).
+    #[must_use]
+    pub fn code(&self) -> Option<ServerCode> {
+        match self {
+            Self::Server { code, .. } => Some(*code),
+            Self::Conflict(_) => Some(ServerCode::Conflict),
+            _ => None,
+        }
+    }
+
+    /// Whether the server said the blob or mailbox entry is absent.
+    #[must_use]
+    pub fn is_not_found(&self) -> bool {
+        self.code() == Some(ServerCode::NotFound)
+    }
 }
 
 impl std::fmt::Display for SyncError {
@@ -137,12 +302,27 @@ impl std::fmt::Display for SyncError {
             ),
             Self::Conflict(v) => write!(f, "conflict with the server's version {v}"),
             Self::Service(m) => write!(f, "sync server: {m}"),
+            Self::Server {
+                code: ServerCode::Stale,
+                ..
+            } => f.write_str(
+                "the sync server refused the request time: this clock and the server's differ by more than 300 s",
+            ),
+            Self::Server { status, code } => write!(f, "the sync server refused ({status}): {code}"),
+            Self::Refused(m) => write!(f, "sync state refused: {m}"),
+            Self::Io(e) => write!(f, "sync state: {e}"),
             Self::NotBuilt => f.write_str("sync is not built yet"),
         }
     }
 }
 
 impl std::error::Error for SyncError {}
+
+impl From<io::Error> for SyncError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -159,5 +339,34 @@ mod tests {
             blob_id(&SyncKey::new([9; 32], 1, [2; 16]), "config")
         );
         assert!(!format!("{k:?}").contains("[1"));
+    }
+
+    #[test]
+    fn keys_and_namespaces_stay_out_of_debug() {
+        let k = SyncKey::new([0xab; 32], 7, [0xcd; 16]);
+        let d = format!("{k:?}");
+        assert!(!d.contains("171") && !d.contains("205") && !d.contains("ab"));
+        let g = SyncKey::generate(1).unwrap();
+        assert_ne!(g.ns, RESERVED_NS);
+        assert_ne!(g.key(), &[0; 32]);
+    }
+
+    #[test]
+    fn server_codes_round_trip() {
+        for c in [
+            ServerCode::BadRequest,
+            ServerCode::Unauthorized,
+            ServerCode::Stale,
+            ServerCode::Replay,
+            ServerCode::Forbidden,
+            ServerCode::NotFound,
+            ServerCode::Conflict,
+            ServerCode::TooLarge,
+            ServerCode::Limited,
+            ServerCode::Internal,
+        ] {
+            assert_eq!(ServerCode::from_wire(c.as_str()), c);
+        }
+        assert_eq!(ServerCode::from_wire("nope"), ServerCode::Unknown);
     }
 }
