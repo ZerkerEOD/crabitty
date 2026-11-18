@@ -14,7 +14,7 @@ use std::path::Path;
 
 use hermitty_session_proto::msg::{
     BrokerRoute, BrokerState, ControlMsg, DaemonCounters, DeviceInfo, DeviceRole, DialTarget,
-    IdentityWhich, InviteVia, KnownDaemonInfo, KnownRoute, NamedLimit, OwnKeyOutcome,
+    IdentityWhich, InviteVia, KnownDaemonInfo, NamedLimit, OwnKeyOutcome,
     OwnKeyResult, PairTarget, Platform, ProofPurpose, RotationStep, ServiceKind, ServiceState,
     SyncStatusInfo,
 };
@@ -481,50 +481,39 @@ fn capped() -> Vec<Capped> {
             uri: "u".repeat(n),
         }),
         // After Phase 6.
-        c("KnownDaemonList.daemons", 256, false, |n| {
-            C::KnownDaemonList {
+        c("KnownDaemonsReply.daemons", 256, false, |n| {
+            C::KnownDaemonsReply {
                 daemons: vec![known(); n],
             }
         }),
-        c("KnownDaemonList.daemons[].name", 255, false, |n| {
-            C::KnownDaemonList {
+        c("KnownDaemonsReply.daemons[].name", 255, false, |n| {
+            C::KnownDaemonsReply {
                 daemons: vec![KnownDaemonInfo {
                     name: "h".repeat(n),
                     ..known()
                 }],
             }
         }),
-        c("KnownDaemonList.daemons[].endpoints", 4, false, |n| {
-            C::KnownDaemonList {
+        c("KnownDaemonsReply.daemons[].endpoints", 4, false, |n| {
+            C::KnownDaemonsReply {
                 daemons: vec![KnownDaemonInfo {
                     endpoints: vec!["192.0.2.1:7420".into(); n],
                     ..known()
                 }],
             }
         }),
-        c("KnownDaemonList.daemons[].endpoints[]", 255, false, |n| {
-            C::KnownDaemonList {
+        c("KnownDaemonsReply.daemons[].endpoints[]", 255, false, |n| {
+            C::KnownDaemonsReply {
                 daemons: vec![KnownDaemonInfo {
                     endpoints: vec!["e".repeat(n)],
                     ..known()
                 }],
             }
         }),
-        c("KnownDaemonList.daemons[].broker.url", 2048, false, |n| {
-            C::KnownDaemonList {
+        c("KnownDaemonsReply.daemons[].broker_url", 2048, false, |n| {
+            C::KnownDaemonsReply {
                 daemons: vec![KnownDaemonInfo {
-                    broker: Some(KnownRoute {
-                        url: "u".repeat(n),
-                        routing_id: [1; 16],
-                    }),
-                    ..known()
-                }],
-            }
-        }),
-        c("KnownDaemonList.daemons[].daemon_key", 65, true, |n| {
-            C::KnownDaemonList {
-                daemons: vec![KnownDaemonInfo {
-                    daemon_key: vec![4; n],
+                    broker_url: Some("u".repeat(n)),
                     ..known()
                 }],
             }
@@ -608,13 +597,15 @@ fn capped() -> Vec<Capped> {
 
 fn known() -> KnownDaemonInfo {
     KnownDaemonInfo {
-        daemon_key: vec![4; 65],
-        next_key_id: None,
+        key_id: [4; 16],
         name: String::new(),
         endpoints: Vec::new(),
-        broker: None,
+        broker_url: None,
         role: DeviceRole::ReadOnly,
-        key_changed: None,
+        notify_epoch: 0,
+        rotating: false,
+        key_changed: false,
+        ticket_exp_ms: None,
     }
 }
 
@@ -897,7 +888,8 @@ fn every_unassigned_kind_on_every_lane_closes() {
     // The gaps WIRE.md leaves between the Phase 6 groups stay free.
     for k in (0x63..=0x6F)
         .chain(0x99..=0x9F)
-        .chain(0xB7..=0xFF)
+        .chain(0xB5..=0xBF)
+        .chain(0xC2..=0xFF)
     {
         assert!(free_control.contains(&k), "0x{k:02X}");
     }

@@ -982,10 +982,10 @@ fn a_bad_rotation_closes_both_and_marks_the_daemon() {
     let restarted = DialService::start(DialOptions::new(&l.root.join("state"), None));
     assert!(restarted.key_changed(&key.key_id()));
     match crate::msg::DialPort::known_daemons(&*restarted) {
-        ControlMsg::KnownDaemonList { daemons } => {
+        ControlMsg::KnownDaemonsReply { daemons } => {
             assert_eq!(daemons.len(), 1);
-            assert_eq!(daemons[0].daemon_key, key.public().sec1().to_vec());
-            assert!(daemons[0].key_changed.is_some());
+            assert_eq!(daemons[0].key_id, key.key_id().0);
+            assert!(daemons[0].key_changed);
         }
         m => panic!("{m:?}"),
     }
@@ -1018,10 +1018,7 @@ fn a_presented_stranger_key_is_marked_in_the_file() {
     let mark = d.key_changed.expect("marked");
     assert!(mark.presented.is_some_and(|p| p != pinned.key_id()));
     match crate::msg::DialPort::known_daemons(&*l.svc) {
-        ControlMsg::KnownDaemonList { daemons } => {
-            let k = daemons[0].key_changed.expect("reported");
-            assert_eq!(k.presented_key_id, mark.presented.map(|p| p.0));
-        }
+        ControlMsg::KnownDaemonsReply { daemons } => assert!(daemons[0].key_changed),
         m => panic!("{m:?}"),
     }
 }
@@ -1092,6 +1089,17 @@ fn an_expiring_ticket_is_renewed_inside_the_dialled_connection() {
             .map(|b| b.1),
         Some([0x55; 16])
     );
+    // `KnownDaemons` reports the new ticket's expiry, never the ticket.
+    match crate::msg::DialPort::known_daemons(&*l.svc) {
+        ControlMsg::KnownDaemonsReply { daemons } => {
+            let fresh = hermitty_broker_client::Ticket::from_bytes(&fresh.lock().unwrap())
+                .unwrap()
+                .exp_ms;
+            assert_eq!(daemons[0].ticket_exp_ms, Some(fresh));
+            assert_eq!(daemons[0].broker_url.as_deref(), Some("https://broker.example"));
+        }
+        m => panic!("{m:?}"),
+    }
     drop(c);
     fr.wait();
 }

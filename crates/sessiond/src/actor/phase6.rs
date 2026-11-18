@@ -145,7 +145,7 @@ fn daemon_to_client(c: &ControlMsg) -> bool {
             | C::DaemonKeyRotation { .. }
             | C::RecoveryCode { .. }
             | C::SyncInviteUri { .. }
-            | C::KnownDaemonList { .. }
+            | C::KnownDaemonsReply { .. }
             | C::OwnKeyRotation { .. }
             | C::BrokerLinkStatusReply { .. }
             | C::JoinMinted { .. }
@@ -851,7 +851,7 @@ mod tests {
         }
         assert!(admin_only(&status) && route(&status).is_some());
         for c in [
-            ControlMsg::KnownDaemonList {
+            ControlMsg::KnownDaemonsReply {
                 daemons: Vec::new(),
             },
             ControlMsg::OwnKeyRotation {

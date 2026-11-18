@@ -6,14 +6,15 @@
 //! form, 11.3): the page asks before fetching it, shows it until the user
 //! closes it, then forgets it and does not offer it again in this window.
 //!
-//! "Invite a device" (the re-join link of 11.3) is not on this page: the
-//! join wrap needs `K_sync` and the pairing crate's sealing, which the GUI
-//! does not link (3.5), and no request asks the local daemon to build it
-//! (reported by WP-GUI6; the command line's `sync invite` does it).
+//! "Invite a device" asks the local daemon for a re-join link (11.3,
+//! `SyncInvite`: the daemon seals the key and puts it in the sync
+//! service's mailbox) and shows it as a QR symbol and as text once; it is
+//! forgotten when the user closes it or the window. Each press makes a
+//! new link (valid 10 minutes).
 
 use super::pairing_ui::{
-    Answer, Button, Confirm, Item, ItemId, Page, PageView, Request, RequestKind, SecretString,
-    SyncStatus, Tone, ago, clean, failure_text,
+    Answer, Button, Confirm, Item, ItemId, Page, PageView, QrModules, Request, RequestKind,
+    SecretString, SyncStatus, Tone, ago, clean, failure_text,
 };
 
 const TOGGLE: ItemId = ItemId(1);
@@ -22,6 +23,9 @@ const ROTATE: ItemId = ItemId(3);
 const RECOVERY: ItemId = ItemId(4);
 const COPY: ItemId = ItemId(5);
 const HIDE: ItemId = ItemId(6);
+const INVITE: ItemId = ItemId(7);
+const INVITE_COPY: ItemId = ItemId(8);
+const INVITE_HIDE: ItemId = ItemId(9);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ask {
@@ -38,6 +42,15 @@ enum Code {
     Shown,
 }
 
+/// A re-join link while the page shows it.
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Invite {
+    #[default]
+    None,
+    Fetching,
+    Showing(SecretString, Option<QrModules>),
+}
+
 /// The sync page of this desktop's local daemon.
 #[derive(Debug, Default)]
 pub struct SyncPage {
@@ -45,6 +58,7 @@ pub struct SyncPage {
     busy: bool,
     ask: Option<Ask>,
     code: Code,
+    invite: Invite,
     error: Option<String>,
     note: Option<String>,
 }
@@ -127,6 +141,43 @@ impl Page for SyncPage {
             Button::new(ROTATE, "Rotate key\u{2026}", Tone::Destructive)
                 .enabled(!self.busy && s.epoch.is_some()),
         ]));
+        items.push(Item::Heading("Invite a device".to_owned()));
+        match &self.invite {
+            Invite::None => {
+                items.push(Item::Text(
+                    "Another computer that already uses this sync service joins with a link \
+                     made here. The link opens your synced settings for 10 minutes and is \
+                     shown once."
+                        .to_owned(),
+                ));
+                items.push(Item::Buttons(vec![
+                    Button::new(INVITE, "Invite a device\u{2026}", Tone::Normal)
+                        .enabled(!self.busy && s.enabled && s.epoch.is_some()),
+                ]));
+            }
+            Invite::Fetching => items.push(Item::Text("Making a link\u{2026}".to_owned())),
+            Invite::Showing(uri, qr) => {
+                items.push(Item::Text(
+                    "Scan the code or paste the link on the other device (its sync page, or \
+                     `sync join` on its command line). It works once, for 10 minutes, and is \
+                     not shown again."
+                        .to_owned(),
+                ));
+                if let Some(q) = qr {
+                    items.push(Item::Qr(q.clone()));
+                }
+                items.push(Item::Reveal {
+                    id: INVITE_COPY,
+                    label: "Join link".to_owned(),
+                    value: uri.clone(),
+                });
+                items.push(Item::Buttons(vec![Button::new(
+                    INVITE_HIDE,
+                    "Done",
+                    Tone::Suggested,
+                )]));
+            }
+        }
         items.push(Item::Heading("Recovery code".to_owned()));
         match &self.code {
             Code::Never => {
@@ -195,7 +246,7 @@ impl Page for SyncPage {
         let Some(s) = &self.status else {
             return Vec::new();
         };
-        if self.busy && id != HIDE {
+        if self.busy && id != HIDE && id != INVITE_HIDE {
             return Vec::new();
         }
         match id {
@@ -219,6 +270,16 @@ impl Page for SyncPage {
             }
             HIDE if matches!(self.code, Code::Showing(_)) => {
                 self.code = Code::Shown;
+                Vec::new()
+            }
+            INVITE if self.invite == Invite::None && s.enabled && s.epoch.is_some() => {
+                self.busy = true;
+                self.invite = Invite::Fetching;
+                self.note = None;
+                vec![Request::SyncInvite]
+            }
+            INVITE_HIDE if matches!(self.invite, Invite::Showing(..)) => {
+                self.invite = Invite::None;
                 Vec::new()
             }
             _ => Vec::new(),
@@ -246,6 +307,12 @@ impl Page for SyncPage {
             Answer::Sync(s) => {
                 self.busy = false;
                 self.status = Some(s);
+            }
+            Answer::SyncInvite { uri, qr } => {
+                self.busy = false;
+                if self.invite == Invite::Fetching {
+                    self.invite = Invite::Showing(uri, qr);
+                }
             }
             Answer::RecoveryCode(c) => {
                 self.busy = false;
@@ -275,6 +342,9 @@ impl Page for SyncPage {
                 if k == RequestKind::SyncRecovery {
                     self.code = Code::Never;
                 }
+                if k == RequestKind::SyncInvite {
+                    self.invite = Invite::None;
+                }
                 self.error = Some(failure_text(&f));
                 if self.status.is_none() {
                     self.status = Some(SyncStatus::default());
@@ -293,6 +363,7 @@ impl Page for SyncPage {
         if matches!(self.code, Code::Showing(_)) {
             self.code = Code::Shown;
         }
+        self.invite = Invite::None;
         Vec::new()
     }
 
@@ -372,6 +443,56 @@ mod tests {
         assert!(!v.items.iter().any(|i| matches!(i, Item::Reveal { .. })));
         assert!(p.activate(RECOVERY, 0).is_empty());
         assert!(p.view(0).confirm.is_none(), "not offered again");
+    }
+
+    #[test]
+    fn invite_shows_the_link_as_qr_and_text_once() {
+        let mut p = SyncPage::new();
+        p.start(0);
+        p.answer(Answer::Sync(on()), 0);
+        assert_eq!(p.activate(INVITE, 0), vec![Request::SyncInvite]);
+        assert!(p.activate(INVITE, 0).is_empty(), "one at a time");
+        let qr = QrModules::new(21, vec![false; 21 * 21]);
+        p.answer(
+            Answer::SyncInvite {
+                uri: SecretString::new("join-link-text".into()),
+                qr: qr.clone(),
+            },
+            0,
+        );
+        let v = p.view(0);
+        assert!(v.items.iter().any(|i| matches!(i, Item::Qr(_))));
+        assert!(
+            v.items.iter().any(
+                |i| matches!(i, Item::Reveal { value, .. } if value.expose() == "join-link-text")
+            )
+        );
+        assert!(!format!("{v:?}").contains("join-link"));
+        p.activate(INVITE_HIDE, 0);
+        let v = p.view(0);
+        assert!(!v.items.iter().any(|i| matches!(i, Item::Reveal { .. } | Item::Qr(_))));
+        // A new link can be made; closing the window forgets a shown one.
+        assert_eq!(p.activate(INVITE, 0), vec![Request::SyncInvite]);
+        p.answer(
+            Answer::SyncInvite {
+                uri: SecretString::new("second".into()),
+                qr: None,
+            },
+            0,
+        );
+        p.close();
+        assert!(!p.view(0).items.iter().any(|i| matches!(i, Item::Reveal { .. })));
+        // Off: no invitation.
+        let mut q = SyncPage::new();
+        q.start(0);
+        q.answer(
+            Answer::Sync(SyncStatus {
+                enabled: false,
+                ..on()
+            }),
+            0,
+        );
+        assert!(q.activate(INVITE, 0).is_empty());
     }
 
     #[test]

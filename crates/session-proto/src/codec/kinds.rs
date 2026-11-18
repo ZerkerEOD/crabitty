@@ -222,9 +222,10 @@ pub(crate) const CONTROL: &[(u8, &str, Cap)] = &[
     (0xB2, "RotateRoute", Cap::Control),
     // After Phase 6 (feature DEVICES).
     (0xB3, "KnownDaemons", Cap::Control),
-    (0xB4, "KnownDaemonList", Cap::LargeControl),
-    (0xB5, "RotateOwnKey", Cap::Control),
-    (0xB6, "OwnKeyRotation", Cap::Control),
+    (0xB4, "KnownDaemonsReply", Cap::LargeControl),
+    // After Phase 6 (feature DEVICES; `devices rotate-key`).
+    (0xC0, "RotateOwnKey", Cap::Control),
+    (0xC1, "OwnKeyRotation", Cap::Control),
 ];
 
 /// Lane 1.
@@ -562,7 +563,7 @@ mod tests {
                 "ClipboardWrite",
                 "ClipboardAnswer",
                 "ManagedApply",
-                "KnownDaemonList",
+                "KnownDaemonsReply",
             ]
             .contains(name);
             assert_eq!(*cap == Cap::LargeControl, large, "{name}");

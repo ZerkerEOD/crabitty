@@ -576,9 +576,10 @@ pub(crate) mod common {
 
     use hermitty_core::launch::exit_code;
     use hermitty_session_client::{
-        ClientError, Connection, DaemonInfo, DaemonKeyRotation, DeviceChange, DeviceProofReply,
-        EnrollArgs, GrantNeeds, HelloOptions, IdentityKey, Invitation, InviteParams, PairTarget,
-        Paired, PairedVia, RequestError, SecretText, ServiceStatus,
+        BrokerLinkStatus, ClientError, Connection, DaemonInfo, DaemonKeyRotation, DeviceChange,
+        DeviceProofReply, EnrollArgs, Feature, GrantNeeds, HelloOptions, IdentityKey, Invitation,
+        InviteParams, JoinMaterial, OwnKeyRotation, PairTarget, Paired, PairedVia, RequestError,
+        SecretText, ServiceStatus,
     };
     use hermitty_session_proto::features;
     use hermitty_session_proto::msg::{
@@ -635,6 +636,22 @@ pub(crate) mod common {
         fn sync_join(&mut self, uri: &SecretText) -> Result<(), RequestError>;
         fn rotate_route(&mut self) -> Result<(), RequestError>;
         fn managed_apply(&mut self, doc: &str) -> Result<Vec<String>, RequestError>;
+        // After Phase 6.
+        fn broker_link_status(&mut self) -> Result<BrokerLinkStatus, RequestError> {
+            Err(RequestError::Unsupported(Feature::Services))
+        }
+        fn rotate_own_key(&mut self, finish: bool) -> Result<OwnKeyRotation, RequestError> {
+            let _ = finish;
+            Err(RequestError::Unsupported(Feature::Devices))
+        }
+        fn join_mint(&mut self, inv_id: [u8; 16]) -> Result<JoinMaterial, RequestError> {
+            let _ = inv_id;
+            Err(RequestError::Unsupported(Feature::Sync))
+        }
+        fn join_deposit(&mut self, inv_id: [u8; 16], wrap: &[u8]) -> Result<(), RequestError> {
+            let _ = (inv_id, wrap);
+            Err(RequestError::Unsupported(Feature::Sync))
+        }
     }
 
     impl Daemon for Connection {
@@ -718,6 +735,18 @@ pub(crate) mod common {
         }
         fn managed_apply(&mut self, doc: &str) -> Result<Vec<String>, RequestError> {
             Connection::managed_apply(self, doc)
+        }
+        fn broker_link_status(&mut self) -> Result<BrokerLinkStatus, RequestError> {
+            Connection::broker_link_status(self)
+        }
+        fn rotate_own_key(&mut self, finish: bool) -> Result<OwnKeyRotation, RequestError> {
+            Connection::rotate_own_key(self, finish)
+        }
+        fn join_mint(&mut self, inv_id: [u8; 16]) -> Result<JoinMaterial, RequestError> {
+            Connection::join_mint(self, inv_id)
+        }
+        fn join_deposit(&mut self, inv_id: [u8; 16], wrap: &[u8]) -> Result<(), RequestError> {
+            Connection::join_deposit(self, inv_id, wrap)
         }
     }
 
@@ -1226,6 +1255,10 @@ pub(crate) mod common {
             pub paired: Option<Paired>,
             /// Secrets the fake was handed (to check where they went).
             pub secrets: Rc<RefCell<Vec<String>>>,
+            // After Phase 6.
+            pub link: Option<hermitty_session_client::BrokerLinkStatus>,
+            pub own_key: Option<hermitty_session_client::OwnKeyRotation>,
+            pub join: Option<hermitty_session_client::JoinMaterial>,
         }
 
         impl Fake {

@@ -22,7 +22,8 @@ use hermitty_session_client::{
 use hermitty_session_proto::msg::{self as m, ErrorCode, InviteVia};
 
 use crate::models::pairing_ui::{
-    Answer, DeviceRole, DeviceRow, FailCode, Failure, Invitation, PairInput, Platform, QrModules,
+    Answer, BrokerLink, DeviceRole, DeviceRow, FailCode, Failure, Invitation, PairInput, Platform,
+    QrModules,
     Request, RequestKind, RotationState, RotationStep, SecretString, Service, ServiceState,
     ServiceStatus, SyncStatus, clean, short_code,
 };
@@ -396,7 +397,35 @@ fn run_inner(conn: &mut Connection, ctx: &Context, r: Request) -> Result<Answer,
             let c = conn.sync_recovery()?;
             Answer::RecoveryCode(SecretString::new(c.expose().to_owned()))
         }
+        Request::SyncInvite => {
+            let uri = conn.sync_invite()?;
+            Answer::SyncInvite {
+                qr: qr_for(uri.expose()),
+                uri: SecretString::new(uri.expose().to_owned()),
+            }
+        }
+        Request::BrokerStatus => Answer::Broker(broker_link(&conn.broker_link_status()?)),
     })
+}
+
+/// The Tunnel service link as the services page shows it (8.6, 9.4).
+#[must_use]
+pub fn broker_link(s: &hermitty_session_client::BrokerLinkStatus) -> BrokerLink {
+    BrokerLink {
+        state: match &s.state {
+            m::BrokerState::Off => "off".to_owned(),
+            m::BrokerState::Connecting => "connecting".to_owned(),
+            m::BrokerState::Registered { .. } => "registered".to_owned(),
+            m::BrokerState::NeedsGrant => "waiting for access from the service".to_owned(),
+            m::BrokerState::Refused { reason, limit } => match limit {
+                Some(l) => format!("refused: \u{201c}{reason}\u{201d} (limit {l})"),
+                None => format!("refused: \u{201c}{reason}\u{201d}"),
+            },
+        },
+        limits: s.limits.clone(),
+        last_refusal: s.last_refusal.clone(),
+        error: s.error.clone(),
+    }
 }
 
 /// Makes the executor's connection (on its thread).
@@ -505,17 +534,190 @@ fn sync_enable(ctx: &Context, on: bool) -> Answer {
 
 // ----------------------------------------------------------- known daemons
 
-/// A paired daemon as the session picker shows it (supporter-services
-/// 6.5, 15 "Connect"), from the local daemon's `KnownDaemons` answer:
-/// fingerprints computed here (the core holds no hash), texts already
-/// sanitised by the session client.
+/// What a `Dial` to a paired daemon needs beyond `KnownDaemonsReply`
+/// (mobile spec 18.2 carries no key and no routing id): the pinned key,
+/// the routing id and the key the daemon presented when its key changed,
+/// read from the local daemon's known-daemons file (`<state>/device/
+/// daemons.json`, the pairing crate's `WIRE.md` layout). The local daemon
+/// owns the file; this is a reader only, and an entry whose key does not
+/// hash to its id is left out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownPins {
+    /// The key id.
+    pub key_id: [u8; 16],
+    /// The pinned key (65-byte SEC1 point).
+    pub key: Vec<u8>,
+    /// The hosted route's routing id.
+    pub routing_id: Option<[u8; 16]>,
+    /// The key presented when the daemon's key changed, if recorded.
+    pub presented: Option<[u8; 16]>,
+}
+
+/// A paired daemon: the local daemon's answer joined with its pins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paired {
+    /// The `KnownDaemons` entry (texts sanitised by the session client).
+    pub info: m::KnownDaemonInfo,
+    /// Its pins from the file (`None`: not readable; it cannot be dialled).
+    pub pins: Option<KnownPins>,
+}
+
+impl Paired {
+    /// The `Dial` target of its first direct endpoint.
+    #[must_use]
+    pub fn direct(&self) -> Option<m::DialTarget> {
+        let pins = self.pins.as_ref()?;
+        self.info.endpoints.first().map(|e| m::DialTarget::Tls {
+            addr: e.clone(),
+            daemon_key: pins.key.clone(),
+        })
+    }
+
+    /// The `Dial` target of its hosted route (an empty ticket: the local
+    /// daemon uses the one it keeps).
+    #[must_use]
+    pub fn hosted(&self) -> Option<m::DialTarget> {
+        let pins = self.pins.as_ref()?;
+        Some(m::DialTarget::Broker {
+            url: self.info.broker_url.clone()?,
+            routing_id: pins.routing_id?,
+            daemon_key: pins.key.clone(),
+            ticket: Vec::new(),
+        })
+    }
+}
+
+/// The known-daemons file: `<state>/device/daemons.json`.
 #[must_use]
-pub fn picker_daemon(k: &hermitty_session_client::KnownDaemon) -> KnownDaemon {
+pub fn known_daemons_path() -> Option<PathBuf> {
+    hermitty_config::dirs::AppDirs::from_env().map(|d| d.state.join("device").join("daemons.json"))
+}
+
+/// The largest `daemons.json` read.
+pub const KNOWN_DAEMONS_MAX: u64 = 1 << 20;
+
+fn b64url(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut n) = (0u32, 0u32);
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u32::from(v);
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            out.push((acc >> n) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn hex16(s: &str) -> Option<[u8; 16]> {
+    if s.len() != 32 {
+        return None;
+    }
+    let mut out = [0u8; 16];
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(s.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Parses `daemons.json` for the pins of each entry.
+pub fn parse_known_pins(text: &str) -> Result<Vec<KnownPins>, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(text).map_err(|_| "the known-daemons file is damaged".to_owned())?;
+    if v.get("v").and_then(serde_json::Value::as_u64) != Some(1) {
+        return Err("the known-daemons file has an unknown version".to_owned());
+    }
+    let list = v
+        .get("daemons")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("the known-daemons file is damaged")?;
+    let mut out = Vec::new();
+    for d in list.iter().take(256) {
+        let s = |k: &str| d.get(k).and_then(serde_json::Value::as_str);
+        let (Some(key), Some(key_id)) = (s("key").and_then(b64url), s("key_id").and_then(hex16))
+        else {
+            continue;
+        };
+        if key.len() != 65 || hermitty_session_client::key_id(&key) != key_id {
+            continue;
+        }
+        out.push(KnownPins {
+            key_id,
+            key,
+            routing_id: d
+                .get("broker")
+                .and_then(|b| b.get("routing_id"))
+                .and_then(serde_json::Value::as_str)
+                .and_then(hex16),
+            presented: d
+                .get("key_changed")
+                .and_then(|c| c.get("presented_key_id"))
+                .and_then(serde_json::Value::as_str)
+                .and_then(hex16),
+        });
+    }
+    Ok(out)
+}
+
+/// Reads the pins at `path`: a missing file is an empty list; a link, a
+/// non-regular, foreign-readable or oversized file is refused (the file
+/// discipline of 17, as a reader).
+pub fn read_known_pins(path: &Path) -> Result<Vec<KnownPins>, String> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err("the known-daemons file cannot be read".to_owned()),
+    };
+    if !meta.file_type().is_file() || meta.len() > KNOWN_DAEMONS_MAX {
+        return Err("the known-daemons file is not a plain file of ours".to_owned());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if meta.mode() & 0o077 != 0 {
+            return Err("the known-daemons file is readable by others".to_owned());
+        }
+    }
+    let bytes = std::fs::read(path).map_err(|_| "the known-daemons file cannot be read")?;
+    if bytes.len() as u64 > KNOWN_DAEMONS_MAX {
+        return Err("the known-daemons file is too large".to_owned());
+    }
+    let text = String::from_utf8(bytes).map_err(|_| "the known-daemons file is damaged")?;
+    parse_known_pins(&text)
+}
+
+/// Joins the local daemon's answer with the file's pins.
+#[must_use]
+pub fn join_paired(infos: Vec<m::KnownDaemonInfo>, pins: &[KnownPins]) -> Vec<Paired> {
+    infos
+        .into_iter()
+        .map(|info| Paired {
+            pins: pins.iter().find(|p| p.key_id == info.key_id).cloned(),
+            info,
+        })
+        .collect()
+}
+
+/// A paired daemon as the session picker shows it (supporter-services
+/// 6.5, 15 "Connect"): fingerprints computed here (the core holds no
+/// hash); the presented key's fingerprint when the file recorded it.
+#[must_use]
+pub fn picker_daemon(p: &Paired) -> KnownDaemon {
+    let k = &p.info;
     KnownDaemon {
         key_id: k.key_id,
         name: clean(&k.name, 255),
         endpoints: k.endpoints.iter().take(4).map(|e| clean(e, 255)).collect(),
-        hosted: k.broker.is_some(),
+        hosted: p.hosted().is_some(),
         role: match k.role {
             m::DeviceRole::ReadOnly => "read-only",
             m::DeviceRole::ReadWrite => "read-write",
@@ -523,9 +725,12 @@ pub fn picker_daemon(k: &hermitty_session_client::KnownDaemon) -> KnownDaemon {
         }
         .to_owned(),
         fingerprint: fingerprint(&k.key_id),
-        key_changed: k
-            .key_changed
-            .map(|(presented, _)| presented.map(|p| fingerprint(&p))),
+        key_changed: k.key_changed.then(|| {
+            p.pins
+                .as_ref()
+                .and_then(|x| x.presented)
+                .map(|x| fingerprint(&x))
+        }),
     }
 }
 
@@ -557,25 +762,87 @@ mod tests {
     }
 
     #[test]
-    fn picker_daemons_carry_fingerprints_and_the_key_changed_mark() {
-        let mut key = [4u8; 65];
-        key[1] = 9;
-        let k = hermitty_session_client::KnownDaemon {
-            key_id: hermitty_session_client::key_id(&key),
-            daemon_key: key,
-            next_key_id: None,
+    fn picker_daemons_join_the_answer_with_the_file() {
+        let mut key = vec![4u8];
+        key.extend((0..64).map(|i| i as u8));
+        let id = hermitty_session_client::key_id(&key);
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let json = format!(
+            r#"{{"v":1,"daemons":[
+              {{"key":"{k}","key_id":"{id}","next_key":null,"name":"server","endpoints":["192.0.2.1:7000"],
+                "broker":{{"url":"https://broker.example","routing_id":"{rid}"}},"role":"admin","notify_epoch":1,
+                "key_changed":{{"presented_key_id":"{p}","at_ms":5}}}},
+              {{"key":"{k}","key_id":"00000000000000000000000000000000","next_key":null,"name":"forged",
+                "endpoints":[],"broker":null,"role":"admin","notify_epoch":1}}]}}"#,
+            k = b64(&key),
+            id = hex(&id),
+            rid = hex(&[3; 16]),
+            p = hex(&[7; 16]),
+        );
+        let pins = parse_known_pins(&json).expect("parses");
+        assert_eq!(pins.len(), 1, "the entry whose id does not match is left out");
+        assert!(parse_known_pins("{\"v\":2,\"daemons\":[]}").is_err());
+        let info = m::KnownDaemonInfo {
+            key_id: id,
             name: "server".into(),
             endpoints: vec!["192.0.2.1:7000".into()],
-            broker: Some(("https://broker.example".into(), [1; 16])),
+            broker_url: Some("https://broker.example".into()),
             role: m::DeviceRole::Admin,
-            key_changed: Some((Some([7; 16]), 5)),
+            notify_epoch: 1,
+            rotating: false,
+            key_changed: true,
+            ticket_exp_ms: None,
         };
-        let d = picker_daemon(&k);
-        assert_eq!(d.fingerprint, fingerprint(&k.key_id));
+        let joined = join_paired(vec![info.clone()], &pins);
+        let d = picker_daemon(&joined[0]);
+        assert_eq!(d.fingerprint, fingerprint(&id));
         assert_eq!(d.key_changed, Some(Some(fingerprint(&[7; 16]))));
         assert!(d.hosted);
-        assert_eq!(d.role, "admin");
+        assert!(matches!(
+            joined[0].hosted(),
+            Some(m::DialTarget::Broker { routing_id, ref ticket, .. }) if routing_id == [3; 16] && ticket.is_empty()
+        ));
+        // Without the file's pins: listed, not dialled.
+        let lone = join_paired(vec![info], &[]);
+        assert!(lone[0].direct().is_none() && lone[0].hosted().is_none());
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn known_pins_file_discipline() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("gui6-known-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let p = dir.join("daemons.json");
+        assert_eq!(read_known_pins(&p), Ok(Vec::new()));
+        std::fs::write(&p, "{\"v\":1,\"daemons\":[]}").expect("write");
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).expect("mode");
+        assert!(read_known_pins(&p).is_err());
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).expect("mode");
+        assert_eq!(read_known_pins(&p), Ok(Vec::new()));
+        let link = dir.join("link.json");
+        std::os::unix::fs::symlink(&p, &link).expect("link");
+        assert!(read_known_pins(&link).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn b64(b: &[u8]) -> String {
+        let a = URL_SAFE;
+        let mut out = String::new();
+        for c in b.chunks(3) {
+            let n = (u32::from(c[0]) << 16)
+                | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+                | u32::from(*c.get(2).unwrap_or(&0));
+            for i in 0..=c.len() {
+                out.push(char::from(a[((n >> (18 - 6 * i)) & 63) as usize]));
+            }
+        }
+        out
+    }
+
+    const URL_SAFE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
     #[test]
     fn sync_enable_writes_the_setting() {

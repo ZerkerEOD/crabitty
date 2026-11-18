@@ -721,44 +721,30 @@ pub enum ServiceState {
 }
 
 /// A daemon this device paired with, as the local daemon's known-daemons
-/// file holds it (`KnownDaemonList`; supporter-services 6.5, 7.3 step 5,
-/// 15 "Connect"). Never a secret: the broker ticket stays in the key
-/// store.
+/// file and its dialler hold it (`KnownDaemonsReply`; mobile spec 18.2;
+/// supporter-services 6.5, 7.3 step 5, 15 "Connect"). Never the ticket,
+/// never `K_notify`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct KnownDaemonInfo {
-    /// The pinned daemon key (65-byte SEC1 point).
-    pub daemon_key: Vec<u8>,
-    /// The announced next key's id while the daemon rotates its key (7.7).
-    pub next_key_id: Option<[u8; 16]>,
-    /// Its name (at most 255 B; untrusted).
+    /// The pinned daemon key's id.
+    pub key_id: [u8; 16],
+    /// Its name (at most 255 B, sanitised).
     pub name: String,
     /// Its direct endpoints (at most 4, each at most 255 B).
     pub endpoints: Vec<String>,
-    /// Its hosted route (broker URL without credential, routing id).
-    pub broker: Option<KnownRoute>,
+    /// Its broker URL, without credential (at most 2 KiB).
+    pub broker_url: Option<String>,
     /// The role this device has there.
     pub role: DeviceRole,
+    /// The current `K_notify` epoch (10.2).
+    pub notify_epoch: u32,
+    /// The daemon announced a next key (7.7).
+    pub rotating: bool,
     /// "Daemon key changed" (6.5 item 3, 7.7): dials to it fail until
     /// this device pairs with it again.
-    pub key_changed: Option<KeyChange>,
-}
-
-/// A paired daemon's hosted route (`KnownDaemonInfo`).
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct KnownRoute {
-    /// The broker URL, without credential (at most 2 KiB).
-    pub url: String,
-    /// The daemon's routing id.
-    pub routing_id: [u8; 16],
-}
-
-/// A "daemon key changed" mark (6.5 item 3, 7.7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct KeyChange {
-    /// The key the daemon presented, when the failure named one.
-    pub presented_key_id: Option<[u8; 16]>,
-    /// When it was seen (daemon wall clock, ms).
-    pub at_ms: u64,
+    pub key_changed: bool,
+    /// The kept broker ticket's expiry (ms), if one is kept.
+    pub ticket_exp_ms: Option<u64>,
 }
 
 /// What rotating this device's own key did at one paired daemon
@@ -1683,12 +1669,13 @@ pub enum ControlMsg {
 
     // -------------------------------------------------- after Phase 6
     /// The daemons this device paired with (a local peer only; the local
-    /// daemon's known-daemons file, 6.5, 15 "Connect"). Answered
-    /// `KnownDaemonList`, or `Error`.
+    /// daemon's known-daemons file, 6.5, 15 "Connect"; mobile spec 18.2).
+    /// Answered `KnownDaemonsReply`, or `Error{Unsupported}` without a
+    /// dialler.
     KnownDaemons,
     /// The answer to `KnownDaemons` (at most 256 daemons; a large control
     /// kind).
-    KnownDaemonList {
+    KnownDaemonsReply {
         /// The daemons.
         daemons: Vec<KnownDaemonInfo>,
     },
@@ -2030,7 +2017,7 @@ impl ControlMsg {
                 | Self::HookCall { .. }
                 | Self::HookReply { .. }
                 | Self::ManagedApply { .. }
-                | Self::KnownDaemonList { .. }
+                | Self::KnownDaemonsReply { .. }
         )
     }
 
@@ -2075,7 +2062,7 @@ impl ControlMsg {
             | Self::DaemonKeyRotation { .. }
             | Self::RotateRoute
             | Self::KnownDaemons
-            | Self::KnownDaemonList { .. }
+            | Self::KnownDaemonsReply { .. }
             | Self::RotateOwnKey { .. }
             | Self::OwnKeyRotation { .. } => features::DEVICES,
             Self::BrokerLinkStatus | Self::BrokerLinkStatusReply { .. } => features::SERVICES,

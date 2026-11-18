@@ -399,7 +399,7 @@ impl DialService {
             || matches!(self.inner.known.lookup(id), Ok(Some(d)) if d.key_changed.is_some())
     }
 
-    /// The known daemons as `KnownDaemonList` reports them (6.5, 15
+    /// The known daemons as `KnownDaemonsReply` reports them (6.5, 15
     /// "Connect"): the file's entries, each with its "daemon key changed"
     /// mark (from the file, or held in memory for a refused rotation).
     ///
@@ -408,35 +408,35 @@ impl DialService {
     pub fn known_list(
         &self,
     ) -> Result<Vec<hermitty_session_proto::msg::KnownDaemonInfo>, String> {
-        use hermitty_session_proto::msg::{KeyChange, KnownDaemonInfo, KnownRoute};
+        use hermitty_session_proto::msg::KnownDaemonInfo;
+        use hermitty_session_proto::text::sanitize;
         let k = self.inner.known.load().map_err(|e| e.to_string())?;
         let refused = lock(&self.inner.refused).clone();
+        let store = self.inner.o.key_store.clone();
         Ok(k.daemons
             .into_iter()
             .map(|d| {
                 let id = d.key.key_id();
-                let key_changed = d
-                    .key_changed
-                    .map(|c| KeyChange {
-                        presented_key_id: c.presented.map(|k| k.0),
-                        at_ms: c.at_ms,
+                // The kept ticket's expiry only, never the ticket.
+                let ticket_exp_ms = store
+                    .as_ref()
+                    .and_then(|s| {
+                        s.get(&crate::relay::watch_key_service(), &ticket_name(&id))
+                            .ok()
+                            .flatten()
                     })
-                    .or_else(|| {
-                        refused.contains(&id).then_some(KeyChange {
-                            presented_key_id: None,
-                            at_ms: 0,
-                        })
-                    });
+                    .and_then(|b| hermitty_broker_client::Ticket::from_bytes(&b).ok())
+                    .map(|t| t.exp_ms);
                 KnownDaemonInfo {
-                    daemon_key: d.key.sec1().to_vec(),
-                    next_key_id: d.next_key.as_ref().map(|k| k.key_id().0),
-                    name: d.name,
+                    key_id: id.0,
+                    name: sanitize(&d.name, 255),
                     endpoints: d.endpoints,
-                    broker: d
-                        .broker
-                        .map(|(url, routing_id)| KnownRoute { url, routing_id }),
+                    broker_url: d.broker.map(|(url, _)| url),
                     role: d.role,
-                    key_changed,
+                    notify_epoch: d.notify_epoch,
+                    rotating: d.next_key.is_some(),
+                    key_changed: d.key_changed.is_some() || refused.contains(&id),
+                    ticket_exp_ms,
                 }
             })
             .collect())
@@ -924,7 +924,7 @@ impl DialPort for DialService {
 
     fn known_daemons(&self) -> ControlMsg {
         match self.known_list() {
-            Ok(daemons) => ControlMsg::KnownDaemonList { daemons },
+            Ok(daemons) => ControlMsg::KnownDaemonsReply { daemons },
             Err(e) => wire::error(
                 ErrorCode::Failed,
                 &hermitty_session_proto::text::sanitize(&e, 256),

@@ -568,6 +568,10 @@ pub enum Request {
     SyncRotate,
     /// `SyncRecovery`.
     SyncRecovery,
+    /// `SyncInvite` (11.3): a re-join link for another device.
+    SyncInvite,
+    /// `BrokerLinkStatus` (8.6, 9.4): the Tunnel service link's state.
+    BrokerStatus,
 }
 
 /// A request without its arguments, for [`Answer::Done`] and
@@ -608,6 +612,10 @@ pub enum RequestKind {
     SyncRotate,
     /// [`Request::SyncRecovery`].
     SyncRecovery,
+    /// [`Request::SyncInvite`].
+    SyncInvite,
+    /// [`Request::BrokerStatus`].
+    BrokerStatus,
 }
 
 impl Request {
@@ -632,6 +640,8 @@ impl Request {
             Self::SyncNow => RequestKind::SyncNow,
             Self::SyncRotate => RequestKind::SyncRotate,
             Self::SyncRecovery => RequestKind::SyncRecovery,
+            Self::SyncInvite => RequestKind::SyncInvite,
+            Self::BrokerStatus => RequestKind::BrokerStatus,
         }
     }
 }
@@ -728,6 +738,22 @@ pub struct ServiceStatus {
     pub reason: Option<String>,
 }
 
+/// The Tunnel service link of a daemon (`BrokerLinkStatusReply`; 8.6,
+/// 9.4): texts sanitised by the session client. Limits are shown as the
+/// service named them, never interpreted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BrokerLink {
+    /// The link's state in words.
+    pub state: String,
+    /// Named limits and their values.
+    pub limits: Vec<(String, u64)>,
+    /// The latest refusal that did not end the registration, with its
+    /// named limit.
+    pub last_refusal: Option<(String, Option<String>)>,
+    /// Why the link does not run as configured.
+    pub error: Option<String>,
+}
+
 /// `SyncStatusReply`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SyncStatus {
@@ -812,6 +838,16 @@ pub enum Answer {
     Sync(SyncStatus),
     /// To [`Request::SyncRecovery`].
     RecoveryCode(SecretString),
+    /// To [`Request::SyncInvite`]: the re-join link (a secret) and its QR
+    /// symbol when it fits one.
+    SyncInvite {
+        /// The link.
+        uri: SecretString,
+        /// The QR symbol.
+        qr: Option<QrModules>,
+    },
+    /// To [`Request::BrokerStatus`].
+    Broker(BrokerLink),
     /// A request that answers `Done`.
     Done(RequestKind),
     /// A failed request.

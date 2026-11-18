@@ -7,39 +7,28 @@ mod support;
 
 use hermitty_session_client::RequestError;
 use hermitty_session_proto::msg::{
-    BrokerState, ControlMsg, DeviceRole, KeyChange, KnownDaemonInfo, KnownRoute, NamedLimit,
-    OwnKeyOutcome, OwnKeyResult,
+    BrokerState, ControlMsg, DeviceRole, KnownDaemonInfo, NamedLimit, OwnKeyOutcome, OwnKeyResult,
 };
 use phase6_support::{ALL6, is_protocol, serving6, wire};
 
-fn key(b: u8) -> Vec<u8> {
-    let mut k = vec![b; 65];
-    k[0] = 4;
-    k
-}
-
 fn known() -> KnownDaemonInfo {
     KnownDaemonInfo {
-        daemon_key: key(9),
-        next_key_id: None,
+        key_id: [9; 16],
         name: "build\u{1b}box".into(),
         endpoints: vec!["100.64.0.7:7420".into()],
-        broker: Some(KnownRoute {
-            url: "https://broker.example".into(),
-            routing_id: [3; 16],
-        }),
+        broker_url: Some("https://broker.example".into()),
         role: DeviceRole::ReadWrite,
-        key_changed: Some(KeyChange {
-            presented_key_id: Some([4; 16]),
-            at_ms: 5,
-        }),
+        notify_epoch: 2,
+        rotating: false,
+        key_changed: true,
+        ticket_exp_ms: Some(5),
     }
 }
 
 fn cooperative(c: &ControlMsg) -> Option<Vec<u8>> {
     use ControlMsg as C;
     let r = match c {
-        C::KnownDaemons => C::KnownDaemonList {
+        C::KnownDaemons => C::KnownDaemonsReply {
             daemons: vec![known()],
         },
         C::RotateOwnKey { finish } => C::OwnKeyRotation {
@@ -79,23 +68,9 @@ fn the_post6_wrappers_get_their_typed_answers() {
     let (mut c, h) = serving6(ALL6, true, cooperative);
     let k = c.known_daemons().unwrap();
     assert_eq!(k.len(), 1);
-    let d = &k[0];
-    assert_eq!(d.key_id, hermitty_session_client::key_id(&key(9)));
-    assert_eq!(d.name, "buildbox");
-    assert_eq!(d.key_changed, Some((Some([4; 16]), 5)));
-    assert!(matches!(
-        d.direct(),
-        Some(hermitty_session_proto::msg::DialTarget::Tls { .. })
-    ));
-    match d.hosted() {
-        Some(hermitty_session_proto::msg::DialTarget::Broker {
-            routing_id, ticket, ..
-        }) => {
-            assert_eq!(routing_id, [3; 16]);
-            assert!(ticket.is_empty());
-        }
-        t => panic!("{t:?}"),
-    }
+    assert_eq!(k[0].name, "buildbox");
+    assert!(k[0].key_changed);
+    assert_eq!(k[0].ticket_exp_ms, Some(5));
     let r = c.rotate_own_key(false).unwrap();
     assert_eq!(r.next_key_id, Some([2; 16]));
     assert_eq!(r.results[0].1, "ab");
@@ -125,20 +100,6 @@ fn the_post6_wrappers_get_their_typed_answers() {
     ] {
         assert!(seen.contains(&m), "{m:?}");
     }
-}
-
-#[test]
-fn a_known_daemon_whose_key_is_not_a_point_closes() {
-    let (mut c, _h) = serving6(ALL6, true, |c| match c {
-        ControlMsg::KnownDaemons => {
-            let mut d = known();
-            d.daemon_key[0] = 2;
-            Some(wire(&ControlMsg::KnownDaemonList { daemons: vec![d] }))
-        }
-        _ => None,
-    });
-    let r = c.known_daemons();
-    assert!(r.as_ref().is_err_and(is_protocol), "{r:?}");
 }
 
 #[test]

@@ -357,11 +357,16 @@ impl Connector {
         }))
     }
 
-    /// The local daemon's known daemons (`KnownDaemons`), never starting
-    /// it.
-    fn known(&self) -> Result<Vec<hermitty_session_client::KnownDaemon>, String> {
+    /// The local daemon's known daemons (`KnownDaemons`, never starting
+    /// it) joined with their pins from its file.
+    fn known(&self) -> Result<Vec<crate::manage::Paired>, String> {
         let mut c = self.connection(None, false)?;
-        c.known_daemons().map_err(|e| e.to_string())
+        let infos = c.known_daemons().map_err(|e| e.to_string())?;
+        let pins = crate::manage::known_daemons_path()
+            .map(|p| crate::manage::read_known_pins(&p))
+            .transpose()?
+            .unwrap_or_default();
+        Ok(crate::manage::join_paired(infos, &pins))
     }
 
     /// The dial target of the paired daemon `daemon` names (its key id in
@@ -566,7 +571,7 @@ fn paired_label(daemon: &str) -> String {
 /// when it has an endpoint, else hosted). A daemon whose key changed is
 /// refused with both fingerprints (7.7): it must be paired again.
 pub fn resolve_paired(
-    known: &[hermitty_session_client::KnownDaemon],
+    known: &[crate::manage::Paired],
     daemon: &str,
     via: Option<hermitty_core::launch::PairedVia>,
 ) -> Result<(hermitty_session_proto::msg::DialTarget, String), String> {
@@ -574,14 +579,15 @@ pub fn resolve_paired(
     let d = if is_key_id(daemon) {
         let id = daemon.to_ascii_lowercase();
         known.iter().find(|k| {
-            k.key_id
+            k.info
+                .key_id
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>()
                 == id
         })
     } else {
-        let mut hits = known.iter().filter(|k| k.name == daemon);
+        let mut hits = known.iter().filter(|k| k.info.name == daemon);
         let first = hits.next();
         if hits.next().is_some() {
             return Err(format!("more than one paired host is named {daemon:?}"));
@@ -589,11 +595,13 @@ pub fn resolve_paired(
         first
     }
     .ok_or_else(|| format!("no paired host is named {daemon:?} (pair with it first)"))?;
-    if let Some((presented, _)) = d.key_changed {
+    let name = &d.info.name;
+    if d.info.key_changed {
+        let presented = d.pins.as_ref().and_then(|p| p.presented);
         return Err(format!(
             "the key of {} changed (known key {}, presented key {}): check the host's fingerprint on the host itself, then pair again",
-            d.name,
-            hermitty_session_client::fingerprint(&d.key_id),
+            name,
+            hermitty_session_client::fingerprint(&d.info.key_id),
             presented.map_or_else(
                 || "not reported".to_owned(),
                 |p| hermitty_session_client::fingerprint(&p)
@@ -603,18 +611,15 @@ pub fn resolve_paired(
     let target = match via {
         Some(PairedVia::Direct) => d
             .direct()
-            .ok_or_else(|| format!("{:?} has no direct address", d.name))?,
+            .ok_or_else(|| format!("{name:?} has no direct address"))?,
         Some(PairedVia::Hosted) => d
             .hosted()
-            .ok_or_else(|| format!("{:?} has no Tunnel service route", d.name))?,
+            .ok_or_else(|| format!("{name:?} has no Tunnel service route"))?,
         None => d.direct().or_else(|| d.hosted()).ok_or_else(|| {
-            format!(
-                "{:?} has neither a direct address nor a Tunnel service route",
-                d.name
-            )
+            format!("{name:?} has neither a direct address nor a Tunnel service route")
         })?,
     };
-    Ok((target, d.name.clone()))
+    Ok((target, name.clone()))
 }
 
 #[cfg(test)]
@@ -623,22 +628,32 @@ mod paired_tests {
     use hermitty_core::launch::PairedVia;
     use hermitty_session_proto::msg::{DeviceRole, DialTarget};
 
-    fn known(name: &str, b: u8, direct: bool, hosted: bool) -> hermitty_session_client::KnownDaemon {
+    fn known(name: &str, b: u8, direct: bool, hosted: bool) -> crate::manage::Paired {
         let mut key = [b; 65];
         key[0] = 4;
-        hermitty_session_client::KnownDaemon {
-            key_id: hermitty_session_client::key_id(&key),
-            daemon_key: key,
-            next_key_id: None,
-            name: name.into(),
-            endpoints: if direct {
-                vec!["192.0.2.1:7420".into()]
-            } else {
-                Vec::new()
+        let key_id = hermitty_session_client::key_id(&key);
+        crate::manage::Paired {
+            info: hermitty_session_proto::msg::KnownDaemonInfo {
+                key_id,
+                name: name.into(),
+                endpoints: if direct {
+                    vec!["192.0.2.1:7420".into()]
+                } else {
+                    Vec::new()
+                },
+                broker_url: hosted.then(|| "https://broker.example".to_owned()),
+                role: DeviceRole::ReadWrite,
+                notify_epoch: 0,
+                rotating: false,
+                key_changed: false,
+                ticket_exp_ms: None,
             },
-            broker: hosted.then(|| ("https://broker.example".to_owned(), [b; 16])),
-            role: DeviceRole::ReadWrite,
-            key_changed: None,
+            pins: Some(crate::manage::KnownPins {
+                key_id,
+                key: key.to_vec(),
+                routing_id: hosted.then_some([b; 16]),
+                presented: None,
+            }),
         }
     }
 
@@ -662,7 +677,7 @@ mod paired_tests {
         ));
         assert!(resolve_paired(&k, "phone-only", Some(PairedVia::Direct)).is_err());
         assert!(resolve_paired(&k, "twin", None).is_err());
-        let id: String = k[3].key_id.iter().map(|b| format!("{b:02x}")).collect();
+        let id: String = k[3].info.key_id.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(resolve_paired(&k, &id, None).unwrap().1, "twin");
         assert!(resolve_paired(&k, "nobody", None).is_err());
         assert_eq!(paired_label(&id), format!("paired host {}", &id[..8]));
@@ -671,10 +686,13 @@ mod paired_tests {
     #[test]
     fn a_key_changed_daemon_is_not_dialled() {
         let mut d = known("box", 1, true, true);
-        d.key_changed = Some((Some([9; 16]), 1));
+        d.info.key_changed = true;
+        if let Some(p) = d.pins.as_mut() {
+            p.presented = Some([9; 16]);
+        }
         let e = resolve_paired(&[d.clone()], "box", None).unwrap_err();
         assert!(e.contains("changed") && e.contains("pair again"), "{e}");
-        assert!(e.contains(&hermitty_session_client::fingerprint(&d.key_id)));
+        assert!(e.contains(&hermitty_session_client::fingerprint(&d.info.key_id)));
         assert!(e.contains(&hermitty_session_client::fingerprint(&[9; 16])));
     }
 }

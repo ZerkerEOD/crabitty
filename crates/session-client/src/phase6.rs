@@ -574,55 +574,6 @@ pub struct GrantNeeds {
     pub wanted: Vec<ServiceKind>,
 }
 
-/// A daemon this device paired with (`KnownDaemons`; 6.5, 15 "Connect").
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct KnownDaemon {
-    /// Its key id (of `daemon_key`).
-    pub key_id: [u8; 16],
-    /// The pinned key.
-    pub daemon_key: [u8; SEC1_LEN],
-    /// The announced next key's id while it rotates (7.7).
-    pub next_key_id: Option<[u8; 16]>,
-    /// Its name (sanitised; untrusted).
-    pub name: String,
-    /// Its direct endpoints.
-    pub endpoints: Vec<String>,
-    /// Its hosted route: broker URL (without credential) and routing id.
-    pub broker: Option<(String, [u8; 16])>,
-    /// This device's role there.
-    pub role: DeviceRole,
-    /// "Daemon key changed": the presented key's id when known, and when
-    /// (ms; 0 when the local daemon held the mark in memory only).
-    pub key_changed: Option<(Option<[u8; 16]>, u64)>,
-}
-
-impl KnownDaemon {
-    /// The `Dial` target of its first direct endpoint.
-    #[must_use]
-    pub fn direct(&self) -> Option<hermitty_session_proto::msg::DialTarget> {
-        self.endpoints
-            .first()
-            .map(|e| hermitty_session_proto::msg::DialTarget::Tls {
-                addr: e.clone(),
-                daemon_key: self.daemon_key.to_vec(),
-            })
-    }
-
-    /// The `Dial` target of its hosted route (the ticket the local daemon
-    /// stored at pairing: an empty one).
-    #[must_use]
-    pub fn hosted(&self) -> Option<hermitty_session_proto::msg::DialTarget> {
-        self.broker
-            .as_ref()
-            .map(|(url, rid)| hermitty_session_proto::msg::DialTarget::Broker {
-                url: url.clone(),
-                routing_id: *rid,
-                daemon_key: self.daemon_key.to_vec(),
-                ticket: Vec::new(),
-            })
-    }
-}
-
 /// The answer to `RotateOwnKey` (7.7; `devices rotate-key`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnKeyRotation {
@@ -1092,32 +1043,23 @@ pub mod answer {
         }
     }
 
-    /// `KnownDaemonList` (for `KnownDaemons`): SEC1 keys, texts
+    /// `KnownDaemonsReply` (for `KnownDaemons`; mobile spec 18.2): texts
     /// sanitised.
-    pub fn known_daemons(m: C) -> Result<Vec<super::KnownDaemon>, ProtoError> {
-        let C::KnownDaemonList { daemons } = m else {
+    pub fn known_daemons(
+        m: C,
+    ) -> Result<Vec<hermitty_session_proto::msg::KnownDaemonInfo>, ProtoError> {
+        let C::KnownDaemonsReply { daemons } = m else {
             return Err(WRONG);
         };
-        daemons
+        Ok(daemons
             .into_iter()
-            .map(|d| {
-                let daemon_key = point("daemon key", &d.daemon_key)?;
-                Ok(super::KnownDaemon {
-                    key_id: key_id(&daemon_key),
-                    daemon_key,
-                    next_key_id: d.next_key_id,
-                    name: text::sanitize(&d.name, 255),
-                    endpoints: d
-                        .endpoints
-                        .iter()
-                        .map(|e| text::sanitize(e, 255))
-                        .collect(),
-                    broker: d.broker.map(|b| (text::sanitize(&b.url, 2048), b.routing_id)),
-                    role: d.role,
-                    key_changed: d.key_changed.map(|k| (k.presented_key_id, k.at_ms)),
-                })
+            .map(|mut d| {
+                d.name = text::sanitize(&d.name, 255);
+                d.endpoints = d.endpoints.iter().map(|e| text::sanitize(e, 255)).collect();
+                d.broker_url = d.broker_url.map(|u| text::sanitize(&u, 2048));
+                d
             })
-            .collect()
+            .collect())
     }
 
     /// `OwnKeyRotation` (for `RotateOwnKey`); texts sanitised.
@@ -1606,7 +1548,9 @@ impl Connection {
 
     /// `KnownDaemons` (6.5, 15; `DEVICES`; a local peer only): the daemons
     /// this desktop paired with, from its local daemon's file.
-    pub fn known_daemons(&mut self) -> Result<Vec<KnownDaemon>, RequestError> {
+    pub fn known_daemons(
+        &mut self,
+    ) -> Result<Vec<hermitty_session_proto::msg::KnownDaemonInfo>, RequestError> {
         let r = self.request6(ControlMsg::KnownDaemons)?;
         self.answer(r, answer::known_daemons)
     }

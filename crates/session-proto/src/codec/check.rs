@@ -224,18 +224,15 @@ fn phase6(c: &ControlMsg) -> Result<(), ProtoError> {
         C::PairedVia { daemon_name, .. } => s("daemon name", daemon_name, HOST_LABEL_MAX),
         C::RecoveryCode { recovery_code } => s("recovery code", recovery_code, RECOVERY_CODE_MAX),
         C::SyncInviteUri { uri } | C::SyncJoin { uri } => s("join URI", uri, PAIR_URI_MAX),
-        C::KnownDaemonList { daemons } => {
+        C::KnownDaemonsReply { daemons } => {
             n("known daemons", daemons.len(), LIST_MAX)?;
             for d in daemons {
-                exact("daemon key", &d.daemon_key, SEC1_LEN)?;
                 s("daemon name", &d.name, HOST_LABEL_MAX)?;
                 n("endpoints", d.endpoints.len(), ENDPOINTS_MAX)?;
                 for e in &d.endpoints {
                     s("endpoint", e, ADDR_MAX)?;
                 }
-                if let Some(b) = &d.broker {
-                    s("broker URL", &b.url, URL_MAX)?;
-                }
+                opt("broker URL", d.broker_url.as_ref(), URL_MAX)?;
             }
             Ok(())
         }
@@ -696,7 +693,7 @@ fn control(c: &ControlMsg, l: &Limits) -> Result<(), ProtoError> {
         | C::SyncJoin { .. }
         | C::RotateRoute
         | C::KnownDaemons
-        | C::KnownDaemonList { .. }
+        | C::KnownDaemonsReply { .. }
         | C::RotateOwnKey { .. }
         | C::OwnKeyRotation { .. }
         | C::BrokerLinkStatus

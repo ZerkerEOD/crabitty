@@ -533,7 +533,7 @@ pub fn client_may_send(m: &Message) -> bool {
             | ControlMsg::DaemonKeyRotation { .. }
             | ControlMsg::RecoveryCode { .. }
             | ControlMsg::SyncInviteUri { .. }
-            | ControlMsg::KnownDaemonList { .. }
+            | ControlMsg::KnownDaemonsReply { .. }
             | ControlMsg::OwnKeyRotation { .. }
             | ControlMsg::BrokerLinkStatusReply { .. }
             | ControlMsg::JoinMinted { .. } => false,

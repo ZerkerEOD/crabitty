@@ -791,21 +791,17 @@ fn phase6() -> Vec<ControlMsg> {
         C::RotateRoute,
         // After Phase 6.
         C::KnownDaemons,
-        C::KnownDaemonList {
+        C::KnownDaemonsReply {
             daemons: vec![KnownDaemonInfo {
-                daemon_key: key(41),
-                next_key_id: Some([42; 16]),
+                key_id: [41; 16],
                 name: "build box".into(),
                 endpoints: vec!["100.64.0.7:7420".into()],
-                broker: Some(KnownRoute {
-                    url: "https://broker.example".into(),
-                    routing_id: [43; 16],
-                }),
+                broker_url: Some("https://broker.example".into()),
                 role: DeviceRole::ReadWrite,
-                key_changed: Some(KeyChange {
-                    presented_key_id: Some([44; 16]),
-                    at_ms: 1_763_300_000_000,
-                }),
+                notify_epoch: 3,
+                rotating: true,
+                key_changed: false,
+                ticket_exp_ms: Some(1_763_300_000_000),
             }],
         },
         C::RotateOwnKey { finish: false },
@@ -850,18 +846,17 @@ pub fn post6_nested() -> Vec<ControlMsg> {
         outcome,
     };
     vec![
-        C::KnownDaemonList {
+        C::KnownDaemonsReply {
             daemons: vec![KnownDaemonInfo {
-                daemon_key: key(2),
-                next_key_id: None,
+                key_id: [2; 16],
                 name: String::new(),
                 endpoints: Vec::new(),
-                broker: None,
+                broker_url: None,
                 role: DeviceRole::Admin,
-                key_changed: Some(KeyChange {
-                    presented_key_id: None,
-                    at_ms: 0,
-                }),
+                notify_epoch: 0,
+                rotating: false,
+                key_changed: true,
+                ticket_exp_ms: None,
             }],
         },
         C::OwnKeyRotation {

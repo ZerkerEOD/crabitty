@@ -15,8 +15,8 @@
 //! them yet (reported by WP-GUI6).
 
 use super::pairing_ui::{
-    Answer, Button, Confirm, Item, ItemId, Page, PageView, Request, RequestKind, SecretString,
-    Service, ServiceState, ServiceStatus, Tone, clean, failure_text, within,
+    Answer, BrokerLink, Button, Confirm, Item, ItemId, Page, PageView, Request, RequestKind,
+    SecretString, Service, ServiceState, ServiceStatus, Tone, clean, failure_text, within,
 };
 
 const URL: u32 = 1000;
@@ -48,6 +48,8 @@ pub struct ServicesPage {
     host: String,
     slots: [Slot; 3],
     ask_clear: Option<Service>,
+    /// The Tunnel service link (`BrokerLinkStatus`), once read.
+    link: Option<Result<BrokerLink, String>>,
 }
 
 impl ServicesPage {
@@ -58,7 +60,36 @@ impl ServicesPage {
             host: clean(host, 255),
             slots: Default::default(),
             ask_clear: None,
+            link: None,
         }
+    }
+
+    /// The Tunnel service link's lines (8.6, 9.4): its state, the named
+    /// limits as the service announced them, the last refusal and why
+    /// the link does not run, each sanitised.
+    #[must_use]
+    pub fn link_lines(l: &BrokerLink) -> Vec<String> {
+        let mut out = vec![format!("Link: {}", clean(&l.state, 300))];
+        if !l.limits.is_empty() {
+            let named: Vec<String> = l
+                .limits
+                .iter()
+                .take(64)
+                .map(|(n, v)| format!("{} {v}", clean(n, 64)))
+                .collect();
+            out.push(format!("Limits the service announced: {}", named.join(", ")));
+        }
+        if let Some((reason, limit)) = &l.last_refusal {
+            let mut line = format!("Last refusal: \u{201c}{}\u{201d}", clean(reason, 256));
+            if let Some(n) = limit {
+                line.push_str(&format!(" (limit {})", clean(n, 64)));
+            }
+            out.push(line);
+        }
+        if let Some(e) = &l.error {
+            out.push(format!("Not running: {}", clean(e, 256)));
+        }
+        out
     }
 
     /// The status line of `s` (9.6, 9.8).
@@ -125,6 +156,17 @@ impl Page for ServicesPage {
                     }
                 }
                 Some(Err(e)) => items.push(Item::Error(e.clone())),
+            }
+            if s == Service::Tunnel {
+                match &self.link {
+                    Some(Ok(l)) => {
+                        for line in Self::link_lines(l) {
+                            items.push(Item::Text(line));
+                        }
+                    }
+                    Some(Err(e)) => items.push(Item::Error(e.clone())),
+                    None => {}
+                }
             }
             if let Some(e) = &slot.error {
                 items.push(Item::Error(e.clone()));
@@ -217,6 +259,13 @@ impl Page for ServicesPage {
                 let slot = &mut self.slots[index(s)];
                 slot.busy = false;
                 slot.status = Some(Ok(st));
+                if s == Service::Tunnel {
+                    return vec![Request::BrokerStatus];
+                }
+            }
+            Answer::Broker(l) => self.link = Some(Ok(l)),
+            Answer::Failed(RequestKind::BrokerStatus, f) => {
+                self.link = Some(Err(failure_text(&f)));
             }
             Answer::Done(RequestKind::ServiceSet(s) | RequestKind::ServiceClear(s)) => {
                 self.slots[index(s)].error = None;
@@ -334,6 +383,49 @@ mod tests {
         assert!(p.view(0).items.iter().any(
             |i| matches!(i, Item::Error(e) if e == "Not allowed for this connection: local or SSH only")
         ));
+    }
+
+    #[test]
+    fn the_tunnel_status_brings_the_link_state_limits_and_last_refusal() {
+        let mut p = ServicesPage::new("desk");
+        p.start(0);
+        assert!(
+            p.answer(Answer::Service(Service::Relay, status(ServiceState::Ready)), 0)
+                .is_empty()
+        );
+        assert_eq!(
+            p.answer(Answer::Service(Service::Tunnel, status(ServiceState::Ready)), 0),
+            vec![Request::BrokerStatus]
+        );
+        p.answer(
+            Answer::Broker(BrokerLink {
+                state: "registered".into(),
+                limits: vec![("max_devices".into(), 64), ("max_conns".into(), 8)],
+                last_refusal: Some(("too many\u{1b}[31m".into(), Some("max_conns".into()))),
+                error: None,
+            }),
+            0,
+        );
+        let v = p.view(0);
+        let texts: Vec<&str> = v
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains(&"Link: registered"), "{texts:?}");
+        assert!(
+            texts.contains(&"Limits the service announced: max_devices 64, max_conns 8"),
+            "{texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("Last refusal: \u{201c}too many[31m") && t.ends_with("(limit max_conns)")),
+            "{texts:?}"
+        );
     }
 
     #[test]

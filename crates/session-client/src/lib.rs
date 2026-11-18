@@ -62,7 +62,7 @@ pub use mirror::{GateVerdict, Mirror, MirrorRequest, MirrorSetup, ScreenReason, 
 pub use phase6::{
     BrokerLinkStatus, DaemonInfo, DaemonKeyRotation, DaemonNotice, DeviceChange,
     DeviceProofReply, EnrollArgs, Feature, GrantNeeds, IdentityKey, Invitation, InviteParams,
-    JoinMaterial, KnownDaemon, OwnKeyRotation, PairArgs, PairTarget, Paired, PairedVia,
+    JoinMaterial, OwnKeyRotation, PairArgs, PairTarget, Paired, PairedVia,
     RequestError, Route, Secret, SecretBytes, SecretText, ServiceStatus, TicketIssued,
     WatchPairedGrant, fingerprint, key_id,
 };
@@ -640,7 +640,7 @@ pub(crate) fn reply_of(c: &ControlMsg) -> Option<fn(&ControlMsg) -> bool> {
         | C::RotateRoute => |m| matches!(m, C::Done),
         C::SyncInvite => |m| matches!(m, C::SyncInviteUri { .. }),
         // After Phase 6.
-        C::KnownDaemons => |m| matches!(m, C::KnownDaemonList { .. }),
+        C::KnownDaemons => |m| matches!(m, C::KnownDaemonsReply { .. }),
         C::RotateOwnKey { .. } => |m| matches!(m, C::OwnKeyRotation { .. }),
         C::BrokerLinkStatus => |m| matches!(m, C::BrokerLinkStatusReply { .. }),
         C::JoinMint { .. } => |m| matches!(m, C::JoinMinted { .. }),
@@ -702,7 +702,7 @@ fn is_reply(m: &ControlMsg) -> bool {
             | C::DaemonKeyRotation { .. }
             | C::RecoveryCode { .. }
             | C::SyncInviteUri { .. }
-            | C::KnownDaemonList { .. }
+            | C::KnownDaemonsReply { .. }
             | C::OwnKeyRotation { .. }
             | C::BrokerLinkStatusReply { .. }
             | C::JoinMinted { .. }
