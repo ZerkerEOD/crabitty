@@ -33,6 +33,11 @@ const MAX_NAME: usize = 1024;
 /// The plaintext framing's version byte.
 const FRAME_V1: u8 = 0x01;
 
+/// Told of each conflict copy: the logical name and the copy's path.
+pub type ConflictFn = Arc<dyn Fn(&str, &std::path::Path) + Send + Sync>;
+/// A key's parts: namespace id, epoch, `K_sync`.
+pub type KeyParts = ([u8; 16], u32, Zeroizing<[u8; 32]>);
+
 /// The key-store service of `K_sync` (spec 4.1: `<APP_ID>.sync`).
 #[must_use]
 pub fn key_service() -> String {
@@ -143,7 +148,7 @@ pub struct Ctx {
     /// The clock that signs and names conflict copies.
     pub clock: Arc<dyn Clock>,
     /// Told of every conflict copy written (the `sync.conflict` event).
-    pub on_conflict: Option<Arc<dyn Fn(&str, &std::path::Path) + Send + Sync>>,
+    pub on_conflict: Option<ConflictFn>,
 }
 
 /// What one round did.
@@ -408,7 +413,7 @@ impl Engine {
 
     /// The parts of the current key, for the join wrap and the recovery
     /// code: `(ns, epoch, K_sync)`.
-    pub fn key_parts(&self) -> Result<([u8; 16], u32, Zeroizing<[u8; 32]>), String> {
+    pub fn key_parts(&self) -> Result<KeyParts, String> {
         let k = self
             .key
             .as_ref()
@@ -416,8 +421,11 @@ impl Engine {
         Ok((k.ns, k.epoch, Zeroizing::new(*k.key())))
     }
 
+    /// Before each operation: loaded, enabled, a client and a key; one
+    /// grant renewal allowed again.
     fn ready(&mut self, ctx: &Ctx) -> Result<(), String> {
         self.load(ctx);
+        self.renewed = false;
         if !self.settings.enabled {
             return Err("sync is not enabled on this device (sync.enabled)".into());
         }
@@ -428,7 +436,6 @@ impl Engine {
     /// One round over every synced file (11.5).
     pub fn round(&mut self, ctx: &Ctx) -> Result<RoundReport, String> {
         self.ready(ctx)?;
-        self.renewed = false;
         let mut report = RoundReport::default();
         let r = self.round_inner(ctx, &mut report);
         if let Some(st) = &self.state {
@@ -792,6 +799,7 @@ impl Engine {
     /// key. The URI's sync service must be the configured one.
     pub fn join(&mut self, ctx: &Ctx, uri: &hermitty_pairing::JoinUri) -> Result<(), String> {
         self.load(ctx);
+        self.renewed = false;
         if !self.settings.enabled {
             return Err("sync is not enabled on this device (sync.enabled)".into());
         }

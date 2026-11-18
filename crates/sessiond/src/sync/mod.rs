@@ -56,7 +56,7 @@ use hermitty_relay_client::{Clock, Sequencer, SystemClock};
 use hermitty_session_proto::msg::{ControlMsg, ErrorAbout, ErrorCode, SyncStatusInfo};
 use hermitty_session_transport::{PeerInfo, PeerKind};
 
-pub use engine::{Ctx, Engine, RoundReport, Settings, key_name, key_service};
+pub use engine::{ConflictFn, Ctx, Engine, KeyParts, RoundReport, Settings, key_name, key_service};
 pub use files::{ConfigFiles, PluginSync};
 
 use crate::msg::SyncPort;
@@ -116,7 +116,7 @@ pub struct SyncOptions {
     pub clock: Arc<dyn Clock>,
     /// Told of each conflict copy (logical name, copy path): the
     /// `sync.conflict` event (15).
-    pub on_conflict: Option<Arc<dyn Fn(&str, &std::path::Path) + Send + Sync>>,
+    pub on_conflict: Option<ConflictFn>,
     /// The plugin files (`None`: none; no bundled plugin declares any).
     pub plugin_files: Option<PluginFilesFn>,
     /// Run the timer thread (`false` in unit tests that drive rounds).
@@ -152,11 +152,21 @@ impl SyncOptions {
     }
 }
 
+/// The engine's facts as last seen.
+#[derive(Clone, Default)]
+struct Facts {
+    enabled: bool,
+    epoch: Option<u32>,
+    blobs: u32,
+    refused: Option<String>,
+}
+
 #[derive(Default)]
 struct Status {
     last_sync_ms: Option<u64>,
     conflicts: u32,
     error: Option<String>,
+    facts: Facts,
 }
 
 #[derive(Default)]
@@ -297,19 +307,41 @@ impl SyncService {
 
     /// The status for `SyncStatus`; the conflict count restarts ("since
     /// the last look", 6.4).
+    /// While a round runs (it may wait on the network), the engine's facts
+    /// come from the last look instead of waiting for it.
     #[must_use]
     pub fn status(&self) -> SyncStatusInfo {
-        let (enabled, epoch, blobs, refused) = {
-            let mut e = lock(&self.inner.engine);
-            e.load(&self.inner.ctx);
-            (
-                e.settings.enabled,
-                e.epoch(),
-                u32::try_from(e.blobs()).unwrap_or(u32::MAX),
-                e.refused().map(str::to_owned),
-            )
+        let fresh = match self.inner.engine.try_lock() {
+            Ok(mut e) => {
+                e.load(&self.inner.ctx);
+                Some(Facts {
+                    enabled: e.settings.enabled,
+                    epoch: e.epoch(),
+                    blobs: u32::try_from(e.blobs()).unwrap_or(u32::MAX),
+                    refused: e.refused().map(str::to_owned),
+                })
+            }
+            Err(std::sync::TryLockError::Poisoned(p)) => {
+                let e = p.into_inner();
+                Some(Facts {
+                    enabled: e.settings.enabled,
+                    epoch: e.epoch(),
+                    blobs: u32::try_from(e.blobs()).unwrap_or(u32::MAX),
+                    refused: e.refused().map(str::to_owned),
+                })
+            }
+            Err(std::sync::TryLockError::WouldBlock) => None,
         };
         let mut s = lock(&self.inner.status);
+        if let Some(f) = fresh {
+            s.facts = f;
+        }
+        let Facts {
+            enabled,
+            epoch,
+            blobs,
+            refused,
+        } = s.facts.clone();
         let conflicts = std::mem::take(&mut s.conflicts);
         SyncStatusInfo {
             enabled,

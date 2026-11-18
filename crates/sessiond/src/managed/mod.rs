@@ -73,6 +73,11 @@ pub struct ManagedAudit {
     pub removed: bool,
 }
 
+/// Told the `[notify]` in force after a change.
+pub type OnChange = Arc<dyn Fn(&Notify) + Send + Sync>;
+/// Told each apply, for the access log.
+pub type AuditFn = Arc<dyn Fn(&ManagedAudit) + Send + Sync>;
+
 /// How the service is built.
 pub struct ManagedOptions {
     /// `<state>/sessiond`.
@@ -87,9 +92,9 @@ pub struct ManagedOptions {
     pub host_set: BTreeSet<String>,
     /// Called after the stored document changed, with the `[notify]` now
     /// in force ([`ManagedService::effective`]; the bus reloads it).
-    pub on_change: Option<Arc<dyn Fn(&Notify) + Send + Sync>>,
+    pub on_change: Option<OnChange>,
     /// Called for every apply (the access log).
-    pub audit: Option<Arc<dyn Fn(&ManagedAudit) + Send + Sync>>,
+    pub audit: Option<AuditFn>,
 }
 
 struct Stored {
