@@ -101,7 +101,8 @@ pub fn engine_config(config: &Config, size: Size) -> hermitty_vt_core::Config {
     hermitty_vt_core::Config {
         size,
         limits: Limits {
-            scrollback_rows: config.scrollback.lines,
+            scrollback_rows: config.scrollback.lines.as_engine_rows(),
+            scrollback_max_bytes: config.scrollback.max_memory.as_engine_bytes(),
             ..Limits::default()
         },
         clipboard: ClipboardPolicy {
@@ -158,7 +159,9 @@ mod tests {
         c.colors.cursor = Some(ColorValue::new(9, 9, 9));
         c.colors.cursor_text = Some(ColorValue::new(8, 8, 8));
         c.window.padding = 7;
-        c.scrollback.lines = 123;
+        c.scrollback.lines = 123.into();
+        c.scrollback.max_memory =
+            hermitty_config::model::MemoryLimit::size(hermitty_config::model::ByteSize::mib(3));
         let f = font_config(&c, None);
         assert_eq!(f.size_pt, 13.0);
         assert_eq!(f.features.len(), 2);
@@ -175,6 +178,20 @@ mod tests {
         let e = engine_config(&c, Size::new(100, 30));
         assert_eq!(e.size, Size::new(100, 30));
         assert_eq!(e.limits.scrollback_rows, 123);
+        assert_eq!(e.limits.scrollback_max_bytes, 3 << 20);
+        // No limit reaches the engine as its own "no limit" values, kept
+        // by `sanitized`.
+        c.scrollback.lines = hermitty_config::model::LineLimit::UNLIMITED;
+        c.scrollback.max_memory = hermitty_config::model::MemoryLimit::UNLIMITED;
+        let e = engine_config(&c, Size::new(100, 30));
+        assert_eq!(
+            e.limits.scrollback_rows,
+            hermitty_vt_core::config::UNLIMITED_SCROLLBACK_ROWS
+        );
+        assert_eq!(
+            e.limits.scrollback_max_bytes,
+            hermitty_vt_core::config::UNLIMITED_SCROLLBACK_BYTES
+        );
         assert_eq!(e.clipboard.read, ClipboardAccess::Ask);
         assert_eq!(e.clipboard.write, ClipboardAccess::Allow);
         assert_eq!(e.identity.terminal_name, "xterm-256color");

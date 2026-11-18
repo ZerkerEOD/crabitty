@@ -289,6 +289,71 @@ fn paths_are_kept_verbatim_never_expanded() {
     assert_eq!(c.shell.program.as_deref(), Some("$(rm -rf /)"));
 }
 
+// ---- scrollback limits ----
+
+/// `scrollback.lines` takes any number of lines or "unlimited";
+/// `scrollback.max_memory` a size or "unlimited". Both forms survive the
+/// lossless editor, and a file written before `max_memory` existed still
+/// loads, with the memory limit at its default.
+#[test]
+fn scrollback_limits_accept_unlimited_and_large_values() {
+    use hermitty_config::edit::{Edit, apply_edits};
+    use hermitty_config::model::{ByteSize, LineLimit, MemoryLimit};
+    let old = "[scrollback]\nlines = 5000\n";
+    let c = parse_str(old, Layer::User).unwrap().config;
+    assert_eq!(c.scrollback.lines, LineLimit::lines(5000));
+    assert_eq!(
+        c.scrollback.max_memory,
+        MemoryLimit::size(ByteSize::mib(128))
+    );
+
+    let c = parse_str("scrollback.lines = 2500000", Layer::User)
+        .unwrap()
+        .config;
+    assert_eq!(c.scrollback.lines.get(), Some(2_500_000));
+
+    let text = apply_edits(
+        old,
+        &[
+            Edit::set("scrollback.lines", "unlimited"),
+            Edit::set("scrollback.max_memory", "unlimited"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        text,
+        "[scrollback]\nlines = \"unlimited\"\nmax_memory = \"unlimited\"\n"
+    );
+    let c = parse_str(&text, Layer::User).unwrap().config;
+    assert!(c.scrollback.lines.is_unlimited());
+    assert!(c.scrollback.max_memory.is_unlimited());
+    assert_eq!(hermitty_config::validate(&c), Ok(()));
+    let back = apply_edits(
+        &text,
+        &[
+            Edit::set("scrollback.lines", 20_000),
+            Edit::set("scrollback.max_memory", "3GiB"),
+        ],
+    )
+    .unwrap();
+    let c = parse_str(&back, Layer::User).unwrap().config;
+    assert_eq!(c.scrollback.lines.get(), Some(20_000));
+    assert_eq!(c.scrollback.max_memory.get(), Some(ByteSize::gib(3)));
+
+    // Wrong forms are refused with the position and what is expected.
+    for (bad, col) in [
+        ("scrollback.lines = \"lots\"", 20),
+        ("scrollback.lines = -5", 20),
+        ("scrollback.lines = 4294967296", 20),
+        ("scrollback.max_memory = \"huge\"", 25),
+        ("scrollback.max_memory = 1024", 25),
+    ] {
+        let d = only_error(parse_str(bad, Layer::User));
+        assert_eq!(at(&d), (1, col), "{bad}: {d}");
+    }
+    assert!(apply_edits(old, &[Edit::set("scrollback.lines", "lots")]).is_err());
+}
+
 // ---- the documented example ----
 
 const EXAMPLE: &str = include_str!("../example-config.toml");

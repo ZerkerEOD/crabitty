@@ -144,7 +144,7 @@ fn version5_snapshot(fingerprint: u64) -> Vec<u8> {
 
 #[test]
 fn a_version_5_snapshot_loads_with_the_new_keys_at_their_defaults() {
-    assert_eq!(hermitty_config::SNAPSHOT_VERSION, 7);
+    assert_eq!(hermitty_config::SNAPSHOT_VERSION, 8);
     let want = parse_str(include_str!("fixtures/snapshot-v5.toml"), Layer::User)
         .unwrap()
         .config;

@@ -18,7 +18,7 @@ use support::{Harness, config};
 /// A window whose panes are published (one wake does it).
 fn harness(cols: u16, rows: u16) -> (Harness, Arc<PaneRegistry>) {
     let mut c = config();
-    c.scrollback.lines = 5000;
+    c.scrollback.lines = 5000.into();
     let mut h = Harness::with_config(cols, rows, c);
     h.wake();
     let reg = h.window.process_state().plugin_panes();

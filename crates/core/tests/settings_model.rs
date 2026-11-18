@@ -16,19 +16,25 @@ fn model() -> SettingsModel {
 }
 
 #[test]
-fn one_row_per_key_in_table_order() {
+fn one_row_per_key_in_screen_order() {
     let m = model();
     let rows: Vec<_> = m.rows.iter().map(|r| r.path).collect();
     // `[plugin."<id>"]` tables have no row of their own: each plugin with
     // settings gets a page (tests/plugin_settings.rs).
     let settings: Vec<_> = SETTINGS.iter().filter(|s| s.path != "plugin").collect();
-    let table: Vec<_> = settings.iter().map(|s| s.path).collect();
-    assert_eq!(rows, table);
-    let unique: BTreeSet<_> = rows.iter().collect();
+    let table: BTreeSet<_> = settings.iter().map(|s| s.path).collect();
+    let unique: BTreeSet<_> = rows.iter().copied().collect();
     assert_eq!(unique.len(), rows.len());
-    for (row, s) in m.rows.iter().zip(settings) {
+    assert_eq!(unique, table);
+    // Screen order is the layout's, not the config table's.
+    let layout: Vec<_> = hermitty_core::settings::LAYOUT
+        .iter()
+        .map(|(p, _, _)| *p)
+        .collect();
+    assert_eq!(rows, layout);
+    for s in settings {
+        let row = m.row(s.path).unwrap();
         assert_eq!(row.scope, s.scope, "{}", row.path);
-        assert_eq!(m.row(row.path), Some(row));
     }
     assert_eq!(m.row("font.nope"), None);
 }
@@ -246,41 +252,49 @@ fn scope_hints() {
     assert_eq!(m.row("font.size").unwrap().scope_hint(), None);
     assert_eq!(
         m.row("shell.program").unwrap().scope_hint(),
-        Some("Applies to new tabs and windows")
+        Some("Applies to new tabs, windows and panes")
     );
     assert_eq!(
         m.row("instance.mode").unwrap().scope_hint(),
-        Some("Applies after a restart")
+        Some("Applies after the application restarts")
     );
 }
 
 #[test]
-fn pages_are_the_top_level_sections() {
+fn pages_group_keys_by_task() {
     let m = model();
     let pages = m.pages();
     let ids: Vec<_> = pages.iter().map(|p| p.id).collect();
-    assert_eq!(ids[0], "general");
-    assert!(ids.contains(&"font") && ids.contains(&"keybinds") && ids.contains(&"profile"));
+    assert_eq!(ids[0], "appearance");
+    assert_eq!(ids.last(), Some(&"advanced"));
+    assert!(ids.contains(&"text") && ids.contains(&"keybinds") && ids.contains(&"shell"));
     let unique: BTreeSet<_> = ids.iter().collect();
     assert_eq!(unique.len(), ids.len());
-    assert_eq!(m.row("theme").unwrap().page, "general");
-    assert_eq!(m.row("font.size").unwrap().page, "font");
-    assert_eq!(
-        m.row("shell_integration.enabled").unwrap().page,
-        "shell_integration"
-    );
+    let page = |k: &str| m.row(k).unwrap().page;
+    assert_eq!(page("theme"), "appearance");
+    assert_eq!(page("font.size"), "text");
+    assert_eq!(page("shell_integration.enabled"), "shell");
+    assert_eq!(page("profile"), "shell");
+    assert_eq!(page("colors.cursor"), "cursor");
+    assert_eq!(page("scrollback.max_memory"), "scrollback");
+    // Tuning knobs and safety limits are under Advanced.
+    for k in [
+        "sessiond.limits.sessions",
+        "sessiond.limits.image_budget",
+        "sessiond.output_ring",
+        "session.snapshot_history_rows",
+        "plugins.memory_limit_mb",
+        "version",
+    ] {
+        assert_eq!(page(k), "advanced", "{k}");
+    }
     for p in &pages {
         assert!(!p.title.is_empty());
         assert!(m.rows.iter().any(|r| r.page == p.id));
     }
-    assert_eq!(
-        pages
-            .iter()
-            .find(|p| p.id == "shell_integration")
-            .unwrap()
-            .title,
-        "Shell integration"
-    );
+    let title = |id: &str| pages.iter().find(|p| p.id == id).unwrap().title.clone();
+    assert_eq!(title("text"), "Text and font");
+    assert_eq!(title("remote"), "Remote access and devices");
 }
 
 // ------------------------------------------------------------ search
@@ -463,6 +477,19 @@ fn sample(path: &str, kind: &ValueKind) -> Vec<Value> {
         }
         // Rejected by the loader until work package WP-P.
         ValueKind::Profiles => Vec::new(),
+        // Above the former 1,000,000 cap, the type's largest finite value,
+        // and no limit.
+        ValueKind::LineLimit => vec![
+            Value::Integer(0),
+            Value::Integer(3_000_000),
+            Value::Integer(i64::from(u32::MAX) - 1),
+            Value::from("unlimited"),
+        ],
+        ValueKind::MemoryLimit => vec![
+            Value::from("1MiB"),
+            Value::from("64GiB"),
+            Value::from("unlimited"),
+        ],
         #[allow(unreachable_patterns)]
         other => panic!("{path}: no sample for {other:?}"),
     }

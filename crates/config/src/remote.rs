@@ -28,23 +28,24 @@ use crate::units::{ByteSize, Cap, Duration};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Session {
-    /// With nothing received from the daemon for this long, the connection
-    /// counts as lost: input is paused, a banner shows and reconnecting
-    /// starts. "5s" to "300s".
+    /// If nothing arrives from a session for this long, the connection
+    /// counts as lost: typing pauses, a banner appears and reconnecting
+    /// starts. From "5s" to "300s".
     pub lost_after: Duration,
-    /// Scrollback rows sent with each pane when attaching, 0 to 10000;
-    /// older rows are fetched when you scroll to them.
+    /// Lines of scrollback sent with each pane when you attach to a
+    /// session, from 0 to 10000. Older lines are fetched when you scroll up
+    /// to them.
     #[schemars(range(min = 0, max = 10_000))]
     pub snapshot_history_rows: u32,
-    /// Which panes stream their output: "all" panes of the session, or only
-    /// the "visible" ones (others are refreshed when shown). Applies at the
-    /// next attach.
+    /// Which panes of an attached session receive output as it happens.
+    /// With visible panes only, the others are brought up to date when
+    /// shown, which saves bandwidth. Applies the next time you attach.
     pub subscribe: Subscribe,
-    /// Offer to reattach the local daemon's detached sessions when the
-    /// application starts.
+    /// When the application starts, offer to reattach sessions that kept
+    /// running.
     pub reattach_banner: bool,
-    /// Per SSH host alias (`[session.host."<alias>"]`): how to reach and use
-    /// sessions on that host. At most 256 hosts.
+    /// Settings for sessions on other computers reached over SSH, one entry
+    /// per host alias. At most 256.
     pub host: BTreeMap<String, SessionHost>,
 }
 
@@ -91,39 +92,42 @@ pub struct SessionHost {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Sessiond {
-    /// How a session is sized when several clients show it: "smallest"
-    /// fits every client, "active" follows the client that last typed or
-    /// gained focus, "largest" fits the biggest one. Applies to new
-    /// sessions.
+    /// How a session is sized when it is shown on several screens at once.
+    /// Fitting the largest screen shows smaller screens only part of it.
+    /// Applies to new sessions.
     pub size_policy: SizePolicy,
-    /// The daemon exits after having no sessions and no clients for this
-    /// long; "0s" never exits. "0s" to "24h".
+    /// Stop the background session service when it has had no sessions and
+    /// no connections for this long, such as "60s", up to "24h". "0s" keeps
+    /// it running.
     pub exit_when_idle: Duration,
-    /// Output kept per pane for clients that reconnect, "64KiB" to "64MiB".
-    /// Applies to new panes.
+    /// Output each pane keeps for windows and devices that reconnect, from
+    /// "64KiB" to "64MiB". More lets an interrupted connection catch up
+    /// without a full refresh.
     pub output_ring: ByteSize,
-    /// Save each pane's screen and scrollback to disk (unencrypted) so a
-    /// resurrected session shows them.
+    /// Save each session's screen and recent scrollback to disk,
+    /// unencrypted, so a session brought back after a restart shows them.
     pub persist_scrollback: bool,
-    /// After a daemon restart: "shells" brings saved sessions back with
-    /// fresh shells when attached, "ask" only lists them, "never" discards
-    /// them. Applies after the daemon restarts.
+    /// What happens to saved sessions after a restart, such as a reboot.
+    /// Programs other than the shell cannot be brought back; a new shell
+    /// starts in their place.
     pub resurrect: Resurrect,
-    /// Days a saved session stays available after a daemon restart, 0 to
-    /// 365.
+    /// How many days a saved session stays available after a restart, from
+    /// 0 to 365.
     #[schemars(range(min = 0, max = 365))]
     pub dormant_days: u32,
-    /// New windows are sessions of the local daemon, so they survive the
-    /// application closing (a profile can also set `persistent`).
+    /// Open new windows as sessions that keep running after the application
+    /// closes, so you can attach to them again. A profile can turn this on
+    /// for its own windows.
     pub default_persistent: bool,
-    /// The name this host shows to clients and in notifications, at most
-    /// 255 bytes; empty uses the host name.
+    /// The name this computer shows to other devices and in notifications,
+    /// up to 255 bytes. When empty, the system's host name is used.
     pub host_label: String,
-    /// Tags for notification rules (`host_tag`), at most 32 of 1 to 64
-    /// bytes without spaces.
+    /// Tags that notification rules can match, up to 32, each 1 to 64 bytes
+    /// without spaces.
     pub host_tags: Vec<String>,
-    /// Run plugins in the daemon (agents, notification channels, audit
-    /// log).
+    /// Run plugins alongside sessions that keep running, so plugin agents,
+    /// notification channels and the audit log work while no window is
+    /// open.
     pub plugins: bool,
     /// Daemon-wide limits; each has a hard maximum. Applies after the
     /// daemon restarts.
@@ -183,31 +187,35 @@ pub enum Resurrect {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct SessiondLimits {
-    /// Most sessions, 1 to 1024.
+    /// The most sessions that can run at once, from 1 to 1024. A new
+    /// session past the limit is refused; running ones are never closed.
     #[schemars(range(min = 1, max = 1024))]
     pub sessions: u32,
-    /// Most panes in one session (tabs and parked), 1 to 1024.
+    /// The most panes in one session, parked panes included, from 1 to
+    /// 1024.
     #[schemars(range(min = 1, max = 1024))]
     pub panes_per_session: u32,
-    /// Most panes in the whole daemon, 1 to 4096.
+    /// The most panes in all sessions together, from 1 to 4096.
     #[schemars(range(min = 1, max = 4096))]
     pub panes: u32,
-    /// Most tabs in one session, 1 to 512.
+    /// The most tabs in one session, from 1 to 512.
     #[schemars(range(min = 1, max = 512))]
     pub tabs_per_session: u32,
-    /// Most clients attached to one session, 1 to 64.
+    /// The most windows and devices attached to one session at once, from 1
+    /// to 64.
     #[schemars(range(min = 1, max = 64))]
     pub clients_per_session: u32,
-    /// Most clients connected to the daemon, 1 to 256.
+    /// The most windows and devices connected at once, from 1 to 256.
     #[schemars(range(min = 1, max = 256))]
     pub clients: u32,
-    /// Most connections still in their handshake, 1 to 64.
+    /// The most connections still being set up at once, from 1 to 64.
     #[schemars(range(min = 1, max = 64))]
     pub pending_connections: u32,
-    /// Memory for decoded images in the whole daemon, "16MiB" to "4GiB".
+    /// Memory for images in all sessions together, from "16MiB" to "4GiB".
+    /// Images past the limit are not shown.
     pub image_budget: ByteSize,
-    /// Events per second into the notification bus (more are coalesced),
-    /// 1 to 1000.
+    /// How many events per second notification rules handle, from 1 to
+    /// 1000. Events past the limit are combined.
     #[schemars(range(min = 1, max = 1000))]
     pub event_rate: u32,
 }
@@ -235,25 +243,25 @@ impl Default for SessiondLimits {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Client {
-    /// The prefix key: after it, one key picks an action from
-    /// `prefix_keys`. A key chord such as "ctrl+b", or "none" to turn the
-    /// prefix off. Pressing it twice sends it to the program.
+    /// The key you press before a command key, such as "ctrl+b", or "none"
+    /// for no prefix. Press it twice to send it to the program.
     pub prefix: String,
-    /// Where the status line is: "top", "bottom" or "off".
+    /// Where the status line appears. When hidden, important notices still
+    /// appear.
     pub status: StatusPosition,
-    /// Your `[keybinds]` chords also work without the prefix when the outer
+    /// Let your key bindings work without the prefix key when the outer
     /// terminal reports keys precisely (Kitty keyboard protocol).
     pub direct_bindings: bool,
-    /// Copy to the clipboard when a selection ends.
+    /// Copy text to the clipboard as soon as you finish selecting it.
     pub copy_on_select: bool,
-    /// A bell in a pane: "forward" rings the outer terminal, "ignore" does
-    /// nothing.
+    /// What a bell in a pane does.
     pub bell: Bell,
-    /// Show desktop notifications through the outer terminal when no
-    /// window of the application is attached.
+    /// Show desktop notifications through the outer terminal while no
+    /// application window is attached to the session.
     pub desktop_notifications: bool,
-    /// Keys after the prefix to actions, for example `"d" = "detach"`;
-    /// merged over the built-in table, `"none"` removes a key. At most 256.
+    /// Keys you press after the prefix and the actions they run, such as
+    /// "d" to detach. Your entries add to or replace the built-in ones;
+    /// "none" removes one. At most 256.
     pub prefix_keys: BTreeMap<String, ClientAction>,
     /// Outer-terminal capabilities: "auto" detects, true or false forces.
     pub caps: ClientCaps,
@@ -305,16 +313,24 @@ pub enum Bell {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct ClientCaps {
-    /// Direct (24-bit) colour.
+    /// Whether the outer terminal shows 24-bit colour. Detect asks the
+    /// terminal; choose On or Off if detection gets it wrong.
     pub truecolor: Cap,
-    /// The Kitty keyboard protocol.
+    /// Whether the outer terminal supports the Kitty keyboard protocol,
+    /// which reports keys precisely. Detect asks the terminal; choose On or
+    /// Off if detection gets it wrong.
     pub kitty_keyboard: Cap,
-    /// Kitty graphics (inline images).
+    /// Whether the outer terminal can show images with the Kitty graphics
+    /// protocol. Detect asks the terminal; choose On or Off if detection
+    /// gets it wrong.
     pub kitty_graphics: Cap,
-    /// Hyperlinks (OSC 8).
+    /// Whether the outer terminal supports links that programs mark (OSC
+    /// 8). Detect asks the terminal; choose On or Off if detection gets it
+    /// wrong.
     pub hyperlinks: Cap,
-    /// Copying to the clipboard through the outer terminal (OSC 52). No
-    /// terminal reports it, so "auto" counts as on.
+    /// Whether copied text can reach your clipboard through the outer
+    /// terminal (OSC 52). Terminals do not report this, so Detect counts as
+    /// On.
     pub osc52: Cap,
 }
 
@@ -486,29 +502,30 @@ impl JsonSchema for ClientAction {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Notify {
-    /// A command that ran at least this long raises "command finished"
-    /// (needs shell integration); "0s" turns it off. "0s" to "24h".
+    /// How long a command must run before its end counts as a "command
+    /// finished" event for notification rules, such as "30s", up to "24h".
+    /// "0s" turns these events off. Needs shell integration.
     pub long_command: Duration,
-    /// Built-in rules that keep the earlier behaviour: a finished command
-    /// or a bell while you look elsewhere, and notifications from programs,
-    /// go to the desktop (following `[notifications]`).
+    /// Keep the standard notifications: a finished command or a bell in a
+    /// pane you are not looking at, and notifications from programs, go to
+    /// the desktop as the settings above say.
     pub default_rules: bool,
-    /// Write event text (titles, matched output) into the event log; off,
-    /// the log holds only the event types and times.
+    /// Also record the text of each event, such as titles and matched
+    /// output, in the event log. When off, the log holds only the kind and
+    /// time of each event.
     pub log_text: bool,
-    /// Accept notification rules and channels that an administrator's
-    /// device sends to this host (they apply after this host's own; a
-    /// rule of the same name here wins). Channel secrets are never sent
-    /// with them.
+    /// Accept notification rules and channels sent to this computer by an
+    /// administrator's device. They apply after your own, and a rule of
+    /// yours with the same name wins. Channel secrets are never sent.
     pub accept_managed: bool,
-    /// Notification rules (`[[notify.rule]]`), at most 256. Checked when
-    /// loaded; problems are listed on this page.
+    /// Rules that decide which events notify you, and how. At most 256.
     #[schemars(length(max = 256))]
     pub rule: RawTables,
-    /// Notification channels (`[[notify.channel]]`), at most 64.
+    /// Places notifications can be sent besides the desktop. At most 64.
     #[schemars(length(max = 64))]
     pub channel: RawTables,
-    /// Output triggers (`[[notify.trigger]]`), at most 32.
+    /// Text patterns in a pane's output that raise an event for
+    /// notification rules. At most 32.
     #[schemars(length(max = 32))]
     pub trigger: RawTables,
 }
@@ -850,22 +867,23 @@ impl JsonSchema for RawTables {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Relay {
-    /// The relay's address (`https://...`; `http://` only to this machine,
-    /// or to private addresses with `allow_http_private`). Empty: not
-    /// enrolled, and no request is ever made to a relay.
+    /// Address of your relay server, which alerts you when this computer
+    /// stops reporting in. It starts with "https://"; "http://" works only
+    /// for this computer, or for a private network when allowed below. When
+    /// empty, no request is ever made to a relay.
     pub url: String,
-    /// How often this host reports that it is alive, "1s" to "1h" (a relay
-    /// accepts less than "10s" only in its test mode).
+    /// How often this computer tells the relay that it is running, from
+    /// "1s" to "1h". Relays usually need at least "10s".
     pub interval: Duration,
-    /// Watchers are alerted after no report for this long; at least twice
-    /// `interval`, at most "24h".
+    /// How long the relay waits without a report before it alerts you: at
+    /// least twice the report interval, at most "24h".
     pub deadline: Duration,
-    /// Alert watchers even when the daemon stops cleanly (planned
-    /// reboots).
+    /// Also alert when reporting stops normally, for example when this
+    /// computer restarts for updates.
     pub alert_on_clean_stop: bool,
-    /// Allow plain `http` to private and link-local addresses (a LAN relay
-    /// without a trusted certificate). Risk: the enrolment token and
-    /// heartbeats cross the network unencrypted.
+    /// Allow an unencrypted "http://" relay address on a private or
+    /// link-local network, for a relay without a trusted certificate. The
+    /// enrolment token and the reports then cross that network unencrypted.
     pub allow_http_private: bool,
 }
 
@@ -901,14 +919,14 @@ impl Default for Relay {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Tmux {
-    /// The tmux program: a bare name looked up on PATH, or a path. Resolved
-    /// to an absolute path when the daemon starts.
+    /// The tmux program to use: a name found on PATH, or a full path.
     pub path: String,
-    /// tmux sessions the daemon adopts (shows as its own sessions): their
-    /// names, or `["*"]` for all. At most 64.
+    /// Names of tmux sessions to show and use like your own sessions, or
+    /// "*" for all. At most 64.
     pub adopt: Vec<String>,
-    /// tmux pauses a pane whose output is this far behind and resumes it
-    /// with a fresh capture, "1s" to "1h" (whole seconds).
+    /// When a tmux pane's output falls this far behind, tmux pauses it and
+    /// the pane is redrawn from a fresh copy, from "1s" to "1h" in whole
+    /// seconds.
     pub pause_after: Duration,
 }
 

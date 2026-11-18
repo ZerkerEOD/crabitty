@@ -34,7 +34,7 @@ pub use crate::remote::{
     Session, SessionHost, Sessiond, SessiondLimits, SizePolicy, StatusPosition, Subscribe, Tmux,
 };
 pub use crate::services::{Broker, PublicBind, Services, SessiondListen, SettingsSync};
-pub use crate::units::{ByteSize, Cap, Duration};
+pub use crate::units::{ByteSize, Cap, Duration, LineLimit, MemoryLimit};
 use crate::{ActionRef, ColorValue};
 
 /// The schema version this build reads and writes.
@@ -44,22 +44,22 @@ pub const SCHEMA_VERSION: u32 = 1;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Config {
-    /// Schema version of the file. Missing means 1. A file with a larger
-    /// version than this build understands is rejected with a diagnostic.
+    /// The version of the config file format. A file without it is read as
+    /// version 1; a file from a newer version of the application is refused
+    /// with an explanation.
     #[schemars(range(min = 1, max = 1))]
     pub version: u32,
-    /// Colour theme: a theme name, or `{ dark = "...", light = "..." }` to
-    /// follow the system's light or dark preference. Explicit `[colors]`
-    /// keys override the theme. Phase 3.
+    /// The colour theme. To follow the system's light or dark mode, name a
+    /// dark and a light theme in the config file. Colours you set one by
+    /// one override the theme's.
     pub theme: ThemeSetting,
-    /// The profile new tabs and windows use when none is named; unset uses
-    /// `[shell]`. Phase 3.
+    /// The profile new tabs and windows use when you do not choose one.
+    /// When not set, the shell settings on this page are used.
     pub default_profile: Option<String>,
-    /// Named profiles: each overrides `[shell]`, `[font]`, `[colors]`,
-    /// `[cursor]`, `[scrollback]`, `theme` and shell integration for the
-    /// tabs it opens. Phase 3.
+    /// Named sets of shell, font, colour, cursor and scrollback settings
+    /// that you can open new tabs with.
     pub profile: BTreeMap<String, Profile>,
-    /// Detected shells offered as profiles. Phase 3.
+    /// Detected shells offered as profiles.
     pub profile_detection: ProfileDetection,
     /// Fonts.
     pub font: Font,
@@ -77,57 +77,53 @@ pub struct Config {
     pub clipboard: Clipboard,
     /// Mouse.
     pub mouse: Mouse,
-    /// Selection. Phase 3.
+    /// Selection.
     pub selection: Selection,
-    /// Tabs. Phase 3.
+    /// Tabs.
     pub tabs: Tabs,
-    /// Splits. Phase 3.
+    /// Splits.
     pub splits: Splits,
-    /// Search in scrollback. Phase 3.
+    /// Search in scrollback.
     pub search: Search,
-    /// Shell integration scripts. Phase 3.
+    /// Shell integration scripts.
     pub shell_integration: ShellIntegration,
-    /// Local desktop notifications. Phase 3.
+    /// Local desktop notifications.
     pub notifications: Notifications,
-    /// Hyperlinks (OSC 8) and detected URLs. Phase 3.
+    /// Hyperlinks (OSC 8) and detected URLs.
     pub links: Links,
-    /// Single-instance mode. Phase 3.
+    /// Single-instance mode.
     pub instance: Instance,
     /// Parked panes and their tray (`docs/specs/background-tasks.md`).
-    /// Phase 4.
     pub parking: Parking,
     /// The shell jobs list (`docs/specs/background-tasks.md` section 7).
-    /// Phase 4.
     pub jobs: Jobs,
-    /// Plugins (`docs/specs/plugins.md` section 9.3). Phase 4.
+    /// Plugins (`docs/specs/plugins.md` section 9.3).
     pub plugins: Plugins,
     /// Each plugin's settings, `[plugin."<plugin id>"]`: the keys its
     /// manifest declares, edited on the plugin's settings page. Tables of
-    /// plugins that are not installed are kept. Phase 4.
+    /// plugins that are not installed are kept.
     pub plugin: BTreeMap<String, crate::plugin::PluginTable>,
-    /// Key chords to actions, for example `"ctrl+shift+c" = "copy"` or
-    /// `"ctrl+alt+1" = "new_tab:Ubuntu"`. Merged over the built-in defaults;
-    /// `"none"` removes a default binding.
+    /// Key combinations and the actions they run, such as "ctrl+shift+c" =
+    /// "copy". Your entries add to or replace the built-in ones; "none"
+    /// removes one.
     pub keybinds: BTreeMap<String, ActionRef>,
     /// Attaching to sessions: session windows and the in-terminal client.
-    /// Phase 5.
     pub session: Session,
-    /// The session daemon on this host. Phase 5.
+    /// The session daemon on this host.
     pub sessiond: Sessiond,
-    /// The in-terminal client. Phase 5.
+    /// The in-terminal client.
     pub client: Client,
-    /// Events and notification rules. Phase 5.
+    /// Events and notification rules.
     pub notify: Notify,
-    /// The self-hosted relay (alerts when this host goes silent). Phase 5.
+    /// The self-hosted relay (alerts when this host goes silent).
     pub relay: Relay,
-    /// tmux control mode. Phase 5.
+    /// tmux control mode.
     pub tmux: Tmux,
-    /// This daemon's link to a hosted channel. Phase 6.
+    /// This daemon's link to a hosted channel.
     pub broker: Broker,
     /// Addresses of the sync and tunnel services (never a credential).
-    /// Phase 6.
     pub services: Services,
-    /// Encrypted settings sync on this device. Phase 6.
+    /// Encrypted settings sync on this device.
     pub sync: SettingsSync,
 }
 
@@ -177,19 +173,26 @@ impl Default for Config {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Font {
-    /// Families in preference order. Empty means the platform's default
-    /// monospace face.
+    /// Fonts to use, in order of preference. When empty, the system's
+    /// monospace font is used.
     pub family: Vec<String>,
-    /// Size in points (1 pt = 96/72 logical pixels). 4..=200.
+    /// Text size in points, from 4 to 200.
     #[schemars(range(min = 4.0, max = 200.0))]
     pub size: f32,
-    /// Extra OpenType features: `"ss01"`, `"-calt"`, `"cv05=2"`.
+    /// Extra OpenType features to turn on or off, such as "ss01" for a
+    /// stylistic set, "-calt" to turn off contextual alternates, or
+    /// "cv05=2".
     pub features: Vec<String>,
-    /// Programming ligatures (`calt`, `liga`).
+    /// Join character sequences such as -> and >= into single symbols when
+    /// the font provides them.
     pub ligatures: bool,
-    /// Outline hinting.
+    /// How letter outlines are fitted to screen pixels. Automatic uses
+    /// light hinting on standard screens and none on high-resolution
+    /// screens.
     pub hinting: Hinting,
-    /// Draw box-drawing and block characters procedurally.
+    /// Draw line and block characters, such as borders and progress bars,
+    /// with built-in shapes that join without gaps, instead of taking them
+    /// from the font.
     pub builtin_box_drawing: bool,
 }
 
@@ -225,47 +228,61 @@ pub enum Hinting {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Colors {
-    /// Default foreground.
+    /// Colour of ordinary text.
     pub foreground: ColorValue,
-    /// Default background.
+    /// Colour behind ordinary text.
     pub background: ColorValue,
-    /// Cursor colour; unset uses the foreground of the cell under it.
+    /// Colour of the cursor. When not set, it takes the colour of the text
+    /// under it.
     pub cursor: Option<ColorValue>,
-    /// Text colour under a block cursor; unset uses the cell background.
+    /// Colour of the character under a block cursor. When not set, it takes
+    /// the background colour.
     pub cursor_text: Option<ColorValue>,
-    /// Selection background.
+    /// Background of selected text.
     pub selection_background: ColorValue,
-    /// Selection foreground; unset keeps each cell's colour.
+    /// Colour of selected text. When not set, selected text keeps its own
+    /// colour.
     pub selection_foreground: Option<ColorValue>,
-    /// Palette entries 0 upwards (at most 256). Missing entries keep the
-    /// xterm defaults.
+    /// The numbered colours programs choose from, starting at colour 0, up
+    /// to 256. Colours you leave out keep their standard values.
     #[schemars(length(max = 256))]
     pub palette: Vec<ColorValue>,
-    /// Draw bold text in the bright variant of palette colours 0-7.
+    /// Show bold text in the bright version of the first eight palette
+    /// colours, as many older programs expect.
     pub bold_is_bright: bool,
-    /// Accent: active tab marker, focused-pane border, palette selection.
-    /// Unset takes the theme's. Phase 3.
+    /// Colour of the active tab marker, the focused pane's border and the
+    /// highlighted entry in the command palette. When not set, the theme's
+    /// colour is used.
     pub accent: Option<ColorValue>,
-    /// Split dividers. Unset takes the theme's. Phase 3.
+    /// Colour of the lines between split panes. When not set, the theme's
+    /// colour is used.
     pub divider: Option<ColorValue>,
-    /// Tab strip background. Unset takes the theme's. Phase 3.
+    /// Background of the tab bar. When not set, the theme's colour is used.
     pub tab_bar_background: Option<ColorValue>,
-    /// Active tab background. Unset takes the theme's. Phase 3.
+    /// Background of the selected tab. When not set, the theme's colour is
+    /// used.
     pub tab_active_background: Option<ColorValue>,
-    /// Active tab text. Unset takes the theme's. Phase 3.
+    /// Text colour of the selected tab. When not set, the theme's colour is
+    /// used.
     pub tab_active_foreground: Option<ColorValue>,
-    /// Inactive tab text. Unset takes the theme's. Phase 3.
+    /// Text colour of the other tabs. When not set, the theme's colour is
+    /// used.
     pub tab_inactive_foreground: Option<ColorValue>,
-    /// Search match background. Unset takes the theme's. Phase 3.
+    /// Background of text that matches a search. When not set, the theme's
+    /// colour is used.
     pub search_match_background: Option<ColorValue>,
-    /// Search match text. Unset keeps each cell's colour. Phase 3.
+    /// Colour of text that matches a search. When not set, matched text
+    /// keeps its own colour.
     pub search_match_foreground: Option<ColorValue>,
-    /// Current search match background. Unset takes the theme's. Phase 3.
+    /// Background of the search match you are on. When not set, the theme's
+    /// colour is used.
     pub search_current_background: Option<ColorValue>,
-    /// Current search match text. Unset keeps each cell's colour. Phase 3.
+    /// Colour of the search match you are on. When not set, it keeps its
+    /// own colour.
     pub search_current_foreground: Option<ColorValue>,
-    /// Area of a session window beyond the session's size. Unset: the
-    /// background mixed 8 % towards the foreground. Phase 5.
+    /// Colour of the part of a window that a session does not fill, which
+    /// happens when a smaller screen shows the same session. When not set,
+    /// a shade between the background and text colours is used.
     pub letterbox: Option<ColorValue>,
 }
 
@@ -321,13 +338,13 @@ impl Default for Colors {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Cursor {
-    /// The shape used until the program chooses one with DECSCUSR 1-6
-    /// (and again after DECSCUSR 0 or a full reset).
+    /// The cursor's shape until a program asks for another.
     pub shape: CursorShape,
-    /// The cursor blinks unless the program chose a steady shape; false
-    /// never blinks, whatever the program asks.
+    /// Let the cursor blink unless a program asks for a steady one. When
+    /// off, the cursor never blinks, whatever a program asks.
     pub blink: bool,
-    /// Half period of the blink, in milliseconds. 100..=5000.
+    /// How long the cursor stays on, and then off, when it blinks, in
+    /// milliseconds, from 100 to 5000.
     #[schemars(range(min = 100, max = 5000))]
     pub blink_interval_ms: u32,
 }
@@ -359,27 +376,29 @@ pub enum CursorShape {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Window {
-    /// Initial columns. 2..=4096.
+    /// Width of a new window in characters, from 2 to 4096.
     #[schemars(range(min = 2, max = 4096))]
     pub columns: u16,
-    /// Initial rows. 1..=4096.
+    /// Height of a new window in lines, from 1 to 4096.
     #[schemars(range(min = 1, max = 4096))]
     pub rows: u16,
-    /// Padding around the grid in logical pixels. 0..=200.
+    /// Space between the window's edge and the text, in pixels before
+    /// display scaling, from 0 to 200.
     #[schemars(range(min = 0, max = 200))]
     pub padding: u16,
-    /// Window decorations.
+    /// Show the window's title bar and frame. Hiding them suits tiling
+    /// window managers.
     pub decorations: Decorations,
-    /// Opacity of the default background, 0.05..=1. Text and coloured
-    /// cells stay opaque. Phase 3.
+    /// How opaque the window's background is, from 0.05 (almost clear) to 1
+    /// (opaque). Text and coloured areas stay opaque.
     #[schemars(range(min = 0.05, max = 1.0))]
     pub opacity: f32,
-    /// Ask the compositor to blur what is behind a translucent window
-    /// (Wayland `ext-background-effect` through GTK; Windows Acrylic).
-    /// Phase 3.
+    /// Blur what shows through a see-through background. On Linux this
+    /// needs a compositor that supports it.
     pub blur: bool,
-    /// Windows 11 system backdrop behind the caption and translucent
-    /// areas. Ignored elsewhere. Phase 3.
+    /// The Windows 11 material behind the title bar and see-through areas.
+    /// Automatic uses Mica Alt, or Acrylic when blur is on. Has no effect
+    /// on other systems.
     pub backdrop: Backdrop,
 }
 
@@ -401,12 +420,15 @@ impl Default for Window {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Decorations {
-    /// Linux: server-side when the compositor offers them, else our
-    /// renderer-drawn caption (ADR 0126; Phase 2 used GTK's header bar).
-    /// Windows: our drawn caption (ADR 0110).
+    /// A title bar and frame: the system's where it offers them,
+    /// otherwise the terminal's own.
+    // Linux: server-side when the compositor offers them, else the
+    // renderer-drawn caption (ADR 0126). Windows: the drawn caption (ADR
+    // 0110).
     #[default]
     Auto,
-    /// No title bar or frame (tiling users, spec 5.3).
+    /// No title bar or frame, for tiling window managers.
+    // Spec 5.3.
     None,
 }
 
@@ -414,22 +436,32 @@ pub enum Decorations {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Shell {
-    /// Program; unset uses `$SHELL` then `/bin/sh` on Unix, and `pwsh.exe`,
-    /// `powershell.exe`, then `%COMSPEC%` on Windows.
+    /// The program new terminals run. When not set: on Linux the SHELL
+    /// environment variable, then /bin/sh; on Windows PowerShell 7, then
+    /// Windows PowerShell, then Command Prompt.
     pub program: Option<String>,
-    /// Arguments.
+    /// Arguments passed to the shell program.
     pub args: Vec<String>,
-    /// Unix: start as a login shell (`argv[0]` prefixed with `-`).
+    /// Start the shell as a login shell, so it reads your login files.
+    /// Linux only.
     pub login: bool,
-    /// Working directory; unset uses the home directory.
+    /// The directory new terminals start in. When not set, your home
+    /// directory.
     pub working_directory: Option<String>,
-    /// Extra environment variables for the child.
+    /// Extra environment variables for programs started in new terminals.
     pub env: BTreeMap<String, String>,
-    /// `TERM` for the child; unset uses our own terminfo name (`hermitty_brand::TERM_NAME`) when that terminfo
-    /// entry is installed where the child can find it, else
-    /// `xterm-256color` (spec 5.5; daily-driver spec section 14.1).
+    /// The TERM environment variable programs see. When not set, the
+    /// terminal's own name is used if its terminfo entry is installed,
+    /// otherwise xterm-256color.
+    // `hermitty_brand::TERM_NAME` when its terminfo entry is installed where
+    // the child can find it (spec 5.5; daily-driver spec 14.1).
+    // `hermitty_brand::TERM_NAME` when its terminfo entry is installed where
+    // the child can find it (spec 5.5; daily-driver spec 14.1).
+    // `hermitty_brand::TERM_NAME` when its terminfo entry is installed where
+    // the child can find it (spec 5.5; daily-driver spec 14.1).
     pub term: Option<String>,
-    /// What happens when the program exits.
+    /// What happens to a terminal when its program ends. Keeping it open
+    /// shows how the program ended until you press a key.
     pub on_exit: OnExit,
 }
 
@@ -450,14 +482,28 @@ pub enum OnExit {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Scrollback {
-    /// Lines kept per terminal. 0..=1000000 (vt-core's hard cap).
-    #[schemars(range(min = 0, max = 1_000_000))]
-    pub lines: u32,
+    /// How many lines each terminal keeps for scrolling back: a number, or
+    /// "unlimited". History is kept in memory; when it reaches this limit
+    /// or the memory limit, whichever comes first, the oldest lines are
+    /// removed. Default 10,000.
+    // The engine's row limit (`Limits::scrollback_rows`), fixed when a
+    // terminal is created; any `u32` is honoured, `u32::MAX` is none.
+    pub lines: LineLimit,
+    /// How much memory each terminal may use for its history, such as
+    /// "128MiB" or "2GiB", or "unlimited". When history reaches this limit
+    /// or the line limit, whichever comes first, the oldest lines are
+    /// removed. Default 128 MiB.
+    // The engine's byte limit (`Limits::scrollback_max_bytes`), fixed when
+    // a terminal is created; `u64::MAX` is none.
+    pub max_memory: MemoryLimit,
 }
 
 impl Default for Scrollback {
     fn default() -> Self {
-        Self { lines: 10_000 }
+        Self {
+            lines: LineLimit::lines(10_000),
+            max_memory: MemoryLimit::size(ByteSize::mib(128)),
+        }
     }
 }
 
@@ -465,17 +511,19 @@ impl Default for Scrollback {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Clipboard {
-    /// OSC 52 writes from programs (spec 5.5: allowed by default).
+    /// Whether programs in the terminal, including programs on other
+    /// computers over SSH, may put text on your clipboard.
     pub osc52_write: Osc52Write,
-    /// OSC 52 reads from programs (spec 5.5, 7: prompt by default).
+    /// Whether programs in the terminal may read your clipboard. Copied
+    /// text can include passwords, so the default is to ask each time.
     pub osc52_read: Osc52Read,
-    /// Copy to the clipboard when a selection ends. The primary selection
-    /// (Linux) is always set.
+    /// Copy text to the clipboard as soon as you finish selecting it. On
+    /// Linux the primary selection is always set.
     pub copy_on_select: bool,
-    /// Strip trailing spaces from copied lines.
+    /// Remove spaces from the end of each copied line.
     pub trim_trailing_spaces: bool,
-    /// Ask before pasting text with a line break while the program has not
-    /// enabled bracketed paste. Phase 3.
+    /// Ask before pasting text that contains a line break into a program
+    /// that would run each line at once.
     pub confirm_multiline_paste: bool,
 }
 
@@ -519,9 +567,9 @@ pub enum Osc52Read {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Mouse {
-    /// Hide the pointer while typing.
+    /// Hide the mouse pointer while you type.
     pub hide_while_typing: bool,
-    /// Lines scrolled per wheel notch. 1..=100.
+    /// How many lines one step of the mouse wheel scrolls, from 1 to 100.
     #[schemars(range(min = 1, max = 100))]
     pub scroll_lines: u16,
 }
@@ -726,9 +774,8 @@ pub struct Profile {
     pub opacity: Option<f32>,
     /// `cursor.shape`.
     pub cursor_shape: Option<CursorShape>,
-    /// `scrollback.lines`, 0..=1000000.
-    #[schemars(range(min = 0, max = 1_000_000))]
-    pub scrollback_lines: Option<u32>,
+    /// `scrollback.lines`: a number, or "unlimited".
+    pub scrollback_lines: Option<LineLimit>,
     /// `shell_integration.enabled`.
     pub shell_integration: Option<bool>,
     /// New windows of this profile are sessions of the local daemon, which
@@ -743,11 +790,12 @@ pub struct Profile {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct ProfileDetection {
-    /// Offer detected shells (Linux: `/etc/shells` and the login shell;
-    /// Windows: PowerShell 7, Windows PowerShell, cmd, Git Bash, WSL
-    /// distributions) as profiles.
+    /// List the shells found on this computer as profiles: on Linux those
+    /// in /etc/shells and your login shell; on Windows PowerShell, Command
+    /// Prompt, Git Bash and WSL distributions.
     pub enabled: bool,
-    /// Detected profile ids to leave out, for example `["auto:cmd"]`.
+    /// Found shells to leave out of that list, by profile id, such as
+    /// "auto:cmd".
     pub hidden: Vec<String>,
 }
 
@@ -764,8 +812,9 @@ impl Default for ProfileDetection {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Backdrop {
-    /// Mica Alt where available (ADR 0110), Acrylic when `window.blur` is
-    /// set, otherwise opaque.
+    /// Mica Alt where available, Acrylic when blur is on, otherwise
+    /// opaque.
+    // ADR 0110.
     #[default]
     Auto,
     /// Mica.
@@ -782,8 +831,8 @@ pub enum Backdrop {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Selection {
-    /// Characters that end a word for double-click selection, besides
-    /// white space.
+    /// Characters that end a word when you double-click to select, in
+    /// addition to spaces.
     pub word_separators: String,
 }
 
@@ -856,13 +905,17 @@ pub enum ConfirmClose {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Tabs {
-    /// When the tab strip is shown.
+    /// When the tab bar is shown. Where the tab bar is also the title bar,
+    /// as on Windows, it is always shown. Without it, switch tabs with keys
+    /// or the command palette.
     pub show: TabBarMode,
-    /// Where new tabs go.
+    /// Where a new tab is placed.
     pub new_tab_position: NewTabPosition,
-    /// Working directory of a new tab.
+    /// The directory a new tab starts in. When the current pane's directory
+    /// is not known, the profile's start directory is used.
     pub working_directory: NewWorkingDirectory,
-    /// When closing a tab, pane or window asks first.
+    /// When to ask before closing a tab, pane or window. A program counts
+    /// as running when something other than the shell is running in it.
     pub confirm_close: ConfirmClose,
 }
 
@@ -870,15 +923,18 @@ pub struct Tabs {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Splits {
-    /// Divider width in logical pixels, 1..=20.
+    /// Width of the line between split panes, in pixels before display
+    /// scaling, from 1 to 20.
     #[schemars(range(min = 1, max = 20))]
     pub divider_width: u16,
-    /// Dim inactive panes by this much, 0..=0.8 (0 = off).
+    /// How much to darken panes that do not have focus, from 0 (not at all)
+    /// to 0.8.
     #[schemars(range(min = 0.0, max = 0.8))]
     pub inactive_dim: f32,
-    /// Focus the pane under the pointer.
+    /// Give focus to the pane under the mouse pointer without clicking.
     pub focus_follows_mouse: bool,
-    /// Working directory of a new split.
+    /// The directory a new split pane starts in. When the current pane's
+    /// directory is not known, the profile's start directory is used.
     pub working_directory: NewWorkingDirectory,
 }
 
@@ -909,20 +965,21 @@ pub enum RestoreReplaces {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Parking {
-    /// Show a live preview of each parked pane's last lines in the tray.
+    /// Show the last lines of each parked pane in the tray, updated as
+    /// output arrives. Parked panes keep running out of view.
     pub preview: bool,
-    /// Lines of preview per parked pane, 1..=20.
+    /// How many lines each preview in the tray shows, from 1 to 20.
     #[schemars(range(min = 1, max = 20))]
     pub preview_rows: u16,
-    /// What restoring into the focused pane's place does with that pane:
-    /// "close_idle" closes it when it is an idle shell, else parks it;
-    /// "park" always parks it.
+    /// What happens to the focused pane when a parked pane is restored in
+    /// its place.
     pub restore_replaces: RestoreReplaces,
-    /// Notify when a parked task finishes or its program ends.
+    /// Notify when a command in a parked pane finishes or its program ends.
     pub notify: bool,
-    /// Ctrl+Z on a running command parks the pane instead of suspending
-    /// the program (needs shell integration; full-screen programs always
-    /// get the key; a second Ctrl+Z within a second suspends as usual).
+    /// Pressing Ctrl+Z while a command runs parks the pane instead of
+    /// suspending the command. Full-screen programs still get Ctrl+Z, and
+    /// pressing it twice within a second suspends as usual. Needs shell
+    /// integration.
     pub ctrl_z: bool,
 }
 
@@ -942,11 +999,12 @@ impl Default for Parking {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Jobs {
-    /// Let the shell integration report the shell's job table (bash, zsh,
-    /// fish) for the jobs indicator and the foreground/background actions.
+    /// Let shell integration report background jobs in bash, zsh and fish,
+    /// for the jobs indicator and the actions that move a job to the
+    /// foreground or background.
     pub enabled: bool,
-    /// Notify when a background job finishes while another command runs,
-    /// the pane is not focused or the window is unfocused.
+    /// Notify when a background job finishes while another command runs, or
+    /// while its pane or window does not have focus.
     pub notify: bool,
 }
 
@@ -976,13 +1034,16 @@ pub enum SearchCase {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Search {
-    /// Case rule.
+    /// Whether searches tell upper and lower case apart.
     pub case: SearchCase,
-    /// Treat the query as a regular expression (per logical line).
+    /// Treat the search text as a regular expression. A line that wraps on
+    /// screen counts as one line.
     pub regex: bool,
-    /// Wrap around at the oldest and newest match.
+    /// After the last match, continue from the first, and the other way
+    /// round.
     pub wrap: bool,
-    /// Stop counting after this many matches, 1..=1000000.
+    /// Stop counting matches after this many, from 1 to 1,000,000. Each
+    /// match found uses a little memory.
     #[schemars(range(min = 1, max = 1_000_000))]
     pub max_matches: u32,
 }
@@ -1002,9 +1063,10 @@ impl Default for Search {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct ShellIntegration {
-    /// Inject our scripts into bash, zsh, fish, PowerShell and nushell (and
-    /// set prompt marks for cmd) when the program is one of them, without
-    /// editing the user's files.
+    /// Load the terminal's helper scripts into bash, zsh, fish, PowerShell
+    /// and nushell, and mark prompts in Command Prompt, without changing
+    /// your own files. Notifications for long commands, parking with Ctrl+Z
+    /// and the jobs list need it.
     pub enabled: bool,
 }
 
@@ -1030,16 +1092,20 @@ pub enum NotifyWhen {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Notifications {
-    /// Show local desktop notifications at all.
+    /// Show desktop notifications. When off, none are shown, whatever the
+    /// other notification settings say.
     pub enabled: bool,
-    /// When.
+    /// Whether to notify about every pane, or only about panes you are not
+    /// looking at: in another tab, or in a window without focus.
     pub when: NotifyWhen,
-    /// Programs may notify with OSC 9, OSC 99 and OSC 777.
+    /// Let programs show desktop notifications through the terminal, with
+    /// the OSC 9, 99 and 777 escape sequences.
     pub osc: bool,
-    /// A bell in a pane the user is not looking at notifies.
+    /// Notify when a pane you are not looking at rings the bell.
     pub bell: bool,
-    /// Notify when a command that ran at least this many seconds finishes
-    /// (needs shell integration), 0..=86400; 0 turns it off.
+    /// Notify when a command that ran for at least this many seconds
+    /// finishes, from 0 to 86400. 0 turns this off. Needs shell
+    /// integration.
     #[schemars(range(min = 0, max = 86_400))]
     pub command_finished_seconds: u32,
 }
@@ -1089,11 +1155,14 @@ pub enum LinkConfirm {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Links {
-    /// Also treat URLs in plain text as links.
+    /// Make web addresses in plain text clickable, as well as links that
+    /// programs mark.
     pub detect_urls: bool,
-    /// Modifier for opening a link with the mouse.
+    /// How you click to open a link. A plain click does not open links
+    /// while a program uses the mouse.
     pub modifier: LinkModifier,
-    /// When opening asks first.
+    /// When to ask before opening a link. A link whose visible text shows a
+    /// different address than it opens always asks.
     pub confirm: LinkConfirm,
 }
 
@@ -1133,9 +1202,12 @@ pub enum InstanceOpen {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Instance {
-    /// Single-instance mode.
+    /// Whether launching the application again uses the copy that is
+    /// already running or starts another one. One copy for all windows uses
+    /// less memory.
     pub mode: InstanceMode,
-    /// What a second launch opens.
+    /// What launching the application again opens while a copy is running.
+    /// Applies when one copy serves all windows.
     pub open: InstanceOpen,
 }
 
@@ -1145,26 +1217,27 @@ pub struct Instance {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct Plugins {
-    /// Load plugins at all. `false` runs no plugin code, bundled ones
-    /// included; their contributions disappear.
+    /// Load plugins. When off, no plugin code runs, including the bundled
+    /// plugins, and everything they add disappears.
     pub enabled: bool,
-    /// Allow plugins without an endorsed signature ("untrusted": unsigned
-    /// or signed by a key the project has not endorsed). `false` blocks
-    /// installing them and disables installed ones.
+    /// Allow plugins that are unsigned or signed by a key the project has
+    /// not endorsed. When off, they cannot be installed and installed ones
+    /// are turned off.
     pub allow_untrusted: bool,
-    /// Ids of installed plugins that are switched off.
+    /// Ids of installed plugins that are turned off.
     pub disabled: Vec<String>,
-    /// Developer mode: load unpacked plugins from directories added with
-    /// `+plugin dev`, and reload them when their files change.
+    /// Load unpacked plugins from directories added with "+plugin dev", and
+    /// reload them when their files change.
     pub developer_mode: bool,
-    /// Base URL of the plugin registry (`https://...`). Empty: no registry,
-    /// and no network request is ever made for plugins.
+    /// Address of the plugin registry, starting with "https://". When
+    /// empty, there is no registry and no network request is made for
+    /// plugins.
     pub registry_url: String,
-    /// Memory limit per plugin, in MiB.
+    /// Memory each plugin may use, in MiB, from 8 to 1024.
     #[schemars(range(min = 8, max = 1024))]
     pub memory_limit_mb: u32,
-    /// Longest a plugin may run for one call before it is stopped, in
-    /// milliseconds.
+    /// The longest a plugin may run for one call before it is stopped, in
+    /// milliseconds, from 50 to 10000.
     #[schemars(range(min = 50, max = 10000))]
     pub call_timeout_ms: u32,
 }

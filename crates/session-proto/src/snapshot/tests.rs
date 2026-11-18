@@ -36,6 +36,42 @@ fn round_trip_restores() {
     );
 }
 
+/// The scrollback limits travel as varints: large values and the engine's
+/// "no limit" values round-trip unchanged, and a mirror adopts them as
+/// they are (no wire change was needed for unlimited scrollback).
+#[test]
+fn scrollback_limits_round_trip_large_and_unlimited() {
+    use hermitty_vt_core::config::{UNLIMITED_SCROLLBACK_BYTES, UNLIMITED_SCROLLBACK_ROWS};
+    for (rows, bytes) in [
+        (5_000_000, 64 << 30),
+        (UNLIMITED_SCROLLBACK_ROWS, 1 << 20),
+        (25, UNLIMITED_SCROLLBACK_BYTES),
+        (UNLIMITED_SCROLLBACK_ROWS, UNLIMITED_SCROLLBACK_BYTES),
+    ] {
+        let mut c = Config {
+            size: Size::new(20, 5),
+            ..Config::default()
+        };
+        c.limits.scrollback_rows = rows;
+        c.limits.scrollback_max_bytes = bytes;
+        let mut t = Terminal::new(c);
+        t.advance(&b"line\r\n".repeat(40));
+        let d = decode(&snap(&t), &Limits::default()).unwrap();
+        assert_eq!(d.params, t.engine_params());
+        assert_eq!(
+            (
+                d.params.limits.scrollback_rows,
+                d.params.limits.scrollback_max_bytes
+            ),
+            (rows, bytes)
+        );
+        let (mirror, adopted) = Config::default().with_engine_params(&d.params);
+        assert!(adopted, "{rows} rows, {bytes} bytes");
+        assert_eq!(mirror.limits.scrollback_rows, rows);
+        assert_eq!(mirror.limits.scrollback_max_bytes, bytes);
+    }
+}
+
 #[test]
 fn history_selection_counts_omitted_rows() {
     let t = term(&b"line\r\n".repeat(30));

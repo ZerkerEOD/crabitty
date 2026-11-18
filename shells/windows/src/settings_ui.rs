@@ -25,6 +25,8 @@ pub(crate) enum Control {
     Choice {
         /// Values written to the file.
         options: Vec<String>,
+        /// What the list shows for each value, in the same order.
+        labels: Vec<String>,
         /// Index of the value in force.
         selected: Option<usize>,
     },
@@ -202,6 +204,13 @@ pub(crate) fn parse_input(kind: &ValueKind, text: &str) -> Result<Option<Value>,
                 Ok(Some(Value::String(t.to_owned())))
             }
         }
+        ValueKind::LineLimit | ValueKind::MemoryLimit => {
+            if t.is_empty() {
+                Err("enter a number or unlimited".into())
+            } else {
+                Ok(Some(kind.value_from_text(t)))
+            }
+        }
         ValueKind::KeyChordMap | ValueKind::StringMap | ValueKind::Profiles => {
             Err("edit this in the config file".into())
         }
@@ -223,10 +232,12 @@ pub(crate) fn row_view(row: &SettingRow, themes: &[String]) -> RowView {
             }
             (Widget::Choice(_), ValueKind::Enum(choices)) => {
                 let options: Vec<String> = choices.iter().map(|c| c.value.clone()).collect();
+                let labels: Vec<String> = choices.iter().map(|c| c.label.clone()).collect();
                 let cur = current.and_then(Value::as_str);
                 Control::Choice {
                     selected: cur.and_then(|c| options.iter().position(|o| o == c)),
                     options,
+                    labels,
                 }
             }
             (Widget::Theme, _) => match current {
@@ -240,6 +251,7 @@ pub(crate) fn row_view(row: &SettingRow, themes: &[String]) -> RowView {
                     }
                     Control::Choice {
                         selected: name.and_then(|n| options.iter().position(|o| o == n)),
+                        labels: options.clone(),
                         options,
                     }
                 }
@@ -487,7 +499,10 @@ mod tests {
                     (c, p) => panic!("{}: {c:?} -> {p:?}", row.path),
                 }
             }
-            if let Control::Choice { options, selected } = &v.control {
+            if let Control::Choice {
+                options, selected, ..
+            } = &v.control
+            {
                 assert!(!options.is_empty(), "{}", row.path);
                 if row.current.is_some() {
                     assert!(selected.is_some(), "{}", row.path);

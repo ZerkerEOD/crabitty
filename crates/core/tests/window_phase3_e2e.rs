@@ -315,7 +315,9 @@ fn set_theme_changes_colours_and_survives_a_reload_of_the_files() {
     l.until("the theme", |l| bg(l) == coral);
     // A change to the file reloads it; the chosen theme stays above it.
     std::fs::write(&user, format!("{base}[scrollback]\nlines = 1234\n")).unwrap();
-    l.until("the reload", |l| l.window.config().scrollback.lines == 1234);
+    l.until("the reload", |l| {
+        l.window.config().scrollback.lines.get() == Some(1234)
+    });
     assert_eq!(bg(&l), coral, "survives the reload");
     // An explicit colour in the file still wins over the theme.
     std::fs::write(

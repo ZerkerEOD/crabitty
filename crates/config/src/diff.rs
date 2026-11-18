@@ -178,6 +178,7 @@ fn differs(path: &str, a: &Config, b: &Config) -> Option<bool> {
         "shell.term" => field!(shell.term),
         "shell.on_exit" => field!(shell.on_exit),
         "scrollback.lines" => field!(scrollback.lines),
+        "scrollback.max_memory" => field!(scrollback.max_memory),
         "clipboard.osc52_write" => field!(clipboard.osc52_write),
         "clipboard.osc52_read" => field!(clipboard.osc52_read),
         "clipboard.copy_on_select" => field!(clipboard.copy_on_select),

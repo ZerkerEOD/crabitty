@@ -71,17 +71,17 @@ impl ServicesPage {
             .filter(|r| !r.is_empty());
         let mut line = match s.state {
             ServiceState::Unconfigured => "Not configured".to_owned(),
-            ServiceState::NoGrant => "Configured; waiting for a grant".to_owned(),
+            ServiceState::NoGrant => "Set up; waiting for access from the service".to_owned(),
             ServiceState::Ready => "Ready".to_owned(),
-            ServiceState::Renewing => "Renewing the grant".to_owned(),
+            ServiceState::Renewing => "Renewing access".to_owned(),
             ServiceState::Failed => "The last request failed".to_owned(),
             ServiceState::Ending => "The service ended access for this host".to_owned(),
         };
         if let Some(exp) = s.grant_exp_ms {
             if exp > now_ms {
-                line.push_str(&format!(" \u{b7} grant expires {}", within(now_ms, exp)));
+                line.push_str(&format!(" \u{b7} access expires {}", within(now_ms, exp)));
             } else {
-                line.push_str(" \u{b7} grant expired");
+                line.push_str(" \u{b7} access expired");
             }
         }
         if let Some(r) = reason {
@@ -106,9 +106,8 @@ impl Page for ServicesPage {
         let mut items = vec![
             Item::Heading(format!("Services of {}", self.host)),
             Item::Text(
-                "Each service's address comes from the service's own instructions. An address \
-                 may include a credential: it goes to the host's key store and is never shown \
-                 again."
+                "Enter each address as the service gave it to you. An address may include an \
+                 access key: the key goes to the host's key store and is not shown again."
                     .to_owned(),
             ),
         ];
@@ -147,14 +146,14 @@ impl Page for ServicesPage {
         }
         let confirm = self.ask_clear.map(|s| Confirm {
             text: format!(
-                "Remove the {} address and its credential from this host?",
+                "Remove the {} address and its access key from this host?",
                 s.label().to_lowercase()
             ),
             accept: "Remove".to_owned(),
             destructive: true,
         });
         PageView {
-            title: format!("Services \u{2014} {}", self.host),
+            title: format!("Services of {}", self.host),
             items,
             confirm,
         }
@@ -273,14 +272,14 @@ mod tests {
         let l = ServicesPage::status_line(&status(ServiceState::Ending), 86_400_000);
         assert_eq!(
             l,
-            "The service ended access for this host \u{b7} grant expires in 1 d \u{b7} the \
+            "The service ended access for this host \u{b7} access expires in 1 d \u{b7} the \
              service said: \u{201c}lapsed[2J\u{201d}"
         );
         let mut s = status(ServiceState::Ready);
         s.reason = None;
         assert_eq!(
             ServicesPage::status_line(&s, 3 * 86_400_000),
-            "Ready \u{b7} grant expired"
+            "Ready \u{b7} access expired"
         );
     }
 

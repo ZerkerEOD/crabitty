@@ -122,10 +122,20 @@ pub fn grid(t: &Terminal, g: &Grid, kind: Screen, origin: Origin) {
         // Spec 5: the alternate grid has no scrollback.
         Screen::Alternate => assert_eq!(h, 0, "alternate grid has scrollback"),
         // Spec 5 "Caps".
-        Screen::Primary => assert!(
-            h as u64 <= u64::from(t.config().limits.scrollback_rows),
-            "{h} history rows exceed the cap"
-        ),
+        Screen::Primary => {
+            assert!(
+                h as u64 <= u64::from(t.config().limits.scrollback_rows),
+                "{h} history rows exceed the cap"
+            );
+            // Whichever limit is reached first evicts: the byte cap holds
+            // too, also when the row limit is unlimited.
+            let (_, max_bytes) = g.history_limits();
+            assert!(
+                g.history_bytes() <= max_bytes,
+                "{} history bytes exceed the cap {max_bytes}",
+                g.history_bytes()
+            );
+        }
     }
     let span = g.active_row_id(0).0.checked_sub(g.oldest_row_id().0);
     assert_eq!(span, Some(h as u64), "row ids do not match history length");

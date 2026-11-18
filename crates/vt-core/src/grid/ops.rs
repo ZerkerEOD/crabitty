@@ -573,12 +573,12 @@ impl Grid {
         self.first_id = next_id;
     }
 
-    /// Applies new scrollback caps (clamped to the hard maxima of
-    /// [`Limits::sanitized`](crate::config::Limits::sanitized)), evicting
-    /// the oldest rows if needed.
+    /// Applies new scrollback caps, evicting the oldest rows if needed.
+    /// `u32::MAX` rows or `u64::MAX` bytes set no limit of that kind
+    /// ([`Limits`](crate::config::Limits)); nothing is allocated ahead.
     pub(crate) fn set_history_limits(&mut self, rows: u32, bytes: u64) {
-        self.max_history_rows = rows.min(1_000_000);
-        self.max_history_bytes = bytes.min(4 << 30);
+        self.max_history_rows = rows;
+        self.max_history_bytes = bytes;
         let _ = self.enforce_history_caps();
     }
 

@@ -805,6 +805,31 @@ mod tests {
         assert_ne!(a, b);
     }
 
+    /// A daemon pane's scrollback limits are the host's configuration (a
+    /// client sends none: `SpawnRequest` and the attach protocol carry no
+    /// limit), including "unlimited" and values above 1 000 000 lines.
+    #[test]
+    fn scrollback_limits_come_from_the_hosts_configuration() {
+        use hermitty_config::model::{ByteSize, LineLimit, MemoryLimit};
+        let mut c = hermitty_config::Config::default();
+        c.scrollback.lines = LineLimit::UNLIMITED;
+        c.scrollback.max_memory = MemoryLimit::size(ByteSize::mib(2));
+        let e = daemon_engine_config(&c, hermitty_vt_core::Size::new(80, 24));
+        assert_eq!(
+            e.limits.scrollback_rows,
+            hermitty_vt_core::config::UNLIMITED_SCROLLBACK_ROWS
+        );
+        assert_eq!(e.limits.scrollback_max_bytes, 2 << 20);
+        c.scrollback.lines = LineLimit::lines(2_000_000);
+        c.scrollback.max_memory = MemoryLimit::UNLIMITED;
+        let e = daemon_engine_config(&c, hermitty_vt_core::Size::new(80, 24));
+        assert_eq!(e.limits.scrollback_rows, 2_000_000);
+        assert_eq!(
+            e.limits.scrollback_max_bytes,
+            hermitty_vt_core::config::UNLIMITED_SCROLLBACK_BYTES
+        );
+    }
+
     #[test]
     fn spawn_request_size_and_pixels() {
         let r = SpawnRequest {

@@ -172,7 +172,7 @@ impl Service {
         match self {
             Self::Relay => "Relay",
             Self::Sync => "Settings sync",
-            Self::Tunnel => "Hosted channel",
+            Self::Tunnel => "Tunnel service",
         }
     }
 }
@@ -875,11 +875,11 @@ impl PageKind {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::PairDevice => "Pair a device\u{2026}",
-            Self::PairHost => "Pair with a host\u{2026}",
+            Self::PairDevice => "Pair a Device\u{2026}",
+            Self::PairHost => "Pair with a Host\u{2026}",
             Self::Devices => "Devices\u{2026}",
             Self::Services => "Services\u{2026}",
-            Self::Sync => "Settings sync\u{2026}",
+            Self::Sync => "Settings Sync\u{2026}",
         }
     }
 }
@@ -972,9 +972,9 @@ pub fn within(now_ms: u64, at_ms: u64) -> String {
 pub fn failure_text(f: &Failure) -> String {
     let what = match f.code {
         FailCode::Forbidden => "Not allowed for this connection",
-        FailCode::Unsupported => "The daemon does not offer this",
-        FailCode::Timeout => "The daemon did not answer in time",
-        FailCode::Connection => "The daemon could not be reached",
+        FailCode::Unsupported => "The background session service does not offer this",
+        FailCode::Timeout => "The background session service did not answer in time",
+        FailCode::Connection => "The background session service could not be reached",
         FailCode::Limited => "Too many requests; try again shortly",
         _ => "",
     };
@@ -1199,7 +1199,7 @@ impl InviteDialog {
     fn fingerprint_items(&self, items: &mut Vec<Item>) {
         if let Some(fp) = &self.fingerprint {
             items.push(Item::Text(
-                "This host's fingerprint (a device that types the short code compares it):"
+                "Fingerprint of this host, for a device that pairs with the short code to compare:"
                     .to_owned(),
             ));
             items.push(Item::Mono(fp.clone()));
@@ -1281,7 +1281,7 @@ impl Page for InviteDialog {
                 }
                 if inv.hosted {
                     items.push(Item::Text(
-                        "Also reachable through the hosted channel.".into(),
+                        "Also reachable through the tunnel service.".into(),
                     ));
                 }
                 self.fingerprint_items(&mut items);
@@ -1552,7 +1552,7 @@ impl PairHostDialog {
                 }
             }
             FailCode::Failed => {
-                "The host could not be reached, or this computer's session daemon has no \
+                "The host could not be reached, or this computer's session service has no \
                  device identity."
             }
             FailCode::Forbidden => {
@@ -1564,7 +1564,7 @@ impl PairHostDialog {
                  it first, then pair again."
             }
             FailCode::Limited => "Another pairing is running. Try again in a moment.",
-            FailCode::Unsupported => "This computer's session daemon cannot pair with hosts.",
+            FailCode::Unsupported => "This computer's session service cannot pair with hosts.",
             _ => return failure_text(f),
         };
         t.to_owned()
@@ -1780,7 +1780,9 @@ impl Page for PairHostDialog {
                 // A link pins the key: a check answer is the daemon's
                 // mistake; nothing was sent to the host.
                 self.state = HostState::Entry;
-                self.error = Some("The local daemon answered out of turn.".to_owned());
+                self.error = Some(
+                    "The session service on this computer sent an unexpected answer.".to_owned(),
+                );
             }
             Answer::Failed(RequestKind::PairVia, f) => {
                 self.error = Some(self.refusal(&f));

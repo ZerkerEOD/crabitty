@@ -164,8 +164,13 @@ env = {}
 on_exit = "close"
 
 [scrollback]
-# Lines kept per terminal, 0 to 1000000. (new-surface)
+# History is kept in memory. When it reaches either limit, whichever
+# comes first, the oldest lines are removed.
+# Lines each terminal keeps: a number, or "unlimited". (new-surface)
 lines = 10000
+# Memory each terminal may use for history, such as "128MiB" or "2GiB",
+# or "unlimited". (new-surface)
+max_memory = "128MiB"
 
 [clipboard]
 # Programs may set the clipboard (OSC 52): "allow" or "deny". (live)

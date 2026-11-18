@@ -69,7 +69,7 @@ theme = "hermit-crimson"
         font_size: Some(13.0),
         opacity: Some(0.9),
         cursor_shape: Some(CursorShape::Bar),
-        scrollback_lines: Some(50_000),
+        scrollback_lines: Some(50_000.into()),
         shell_integration: Some(false),
         persistent: true,
         monitor: hermitty_config::remote::ProfileMonitor {
@@ -87,6 +87,26 @@ theme = "hermit-crimson"
     let r = hermitty_config::profile::resolve(&c, "work").unwrap();
     assert_eq!(r.font.size, 13.0);
     assert!(!r.shell_integration.enabled);
+    assert_eq!(r.scrollback.lines.get(), Some(50_000));
+}
+
+/// A profile's `scrollback_lines` takes any number of lines, or
+/// "unlimited", like `scrollback.lines`.
+#[test]
+fn a_profile_may_keep_unlimited_or_many_lines() {
+    let c = parse_str(
+        "[profile.big]\nscrollback_lines = \"unlimited\"\n[profile.huge]\nscrollback_lines = 3000000\n",
+        Layer::User,
+    )
+    .unwrap()
+    .config;
+    assert_eq!(validate(&c), Ok(()));
+    let big = hermitty_config::profile::resolve(&c, "big").unwrap();
+    assert!(big.scrollback.lines.is_unlimited());
+    let huge = hermitty_config::profile::resolve(&c, "huge").unwrap();
+    assert_eq!(huge.scrollback.lines.get(), Some(3_000_000));
+    let d = only_error("[profile.w]\nscrollback_lines = \"lots\"\n");
+    assert!(d.message.contains("unlimited"), "{d}");
 }
 
 #[test]
@@ -227,7 +247,6 @@ fn validate_checks_profiles_of_a_decoded_snapshot() {
         Box::new(|c| c.profile.get_mut("w").unwrap().font_size = Some(3.0)),
         Box::new(|c| c.profile.get_mut("w").unwrap().font_size = Some(f32::NAN)),
         Box::new(|c| c.profile.get_mut("w").unwrap().opacity = Some(0.0)),
-        Box::new(|c| c.profile.get_mut("w").unwrap().scrollback_lines = Some(1_000_001)),
         Box::new(|c| c.profile.get_mut("w").unwrap().program = Some("a\0".into())),
         Box::new(|c| c.profile.get_mut("w").unwrap().title = Some("a\0".into())),
         Box::new(|c| c.profile.get_mut("w").unwrap().args = Some(vec!["a\0".into()])),
