@@ -4012,6 +4012,28 @@ pub fn daemon_ports(
         }));
     }
     phase6.devices = Some(Arc::clone(&devices));
+    // `device.paired` (supporter-services 15): admin clients' pairing
+    // dialogs close on it.
+    if let Some(bus) = events.clone() {
+        devices.on_paired(Arc::new(move |e: &hermitty_pairing::DeviceEntry| {
+            let mut data = serde_json::Map::new();
+            data.insert("name".into(), e.name.clone().into());
+            data.insert(
+                "platform".into(),
+                format!("{:?}", e.platform).to_lowercase().into(),
+            );
+            data.insert(
+                "role".into(),
+                crate::devices::role_word(e.role).into(),
+            );
+            bus.raise(crate::events::host_event(
+                bus.host(),
+                hermitty_notify::EventKind::DevicePaired,
+                data,
+                now_ms(),
+            ));
+        }));
+    }
     // The dialler (WP-DIAL): the device identity, `<state>/device`, the
     // access log's `dial` records.
     let dial = {
@@ -4056,12 +4078,30 @@ pub fn daemon_ports(
             let k = Arc::clone(k);
             so.device_key = Some(Arc::new(move || Some(Arc::clone(&k))));
         }
-        // Until `hermitty_notify::EventKind` has `service.ending` and
-        // `service.grant_failed` (spec 15), they reach clients as the
-        // relay's diagnostics do.
+        // `service.ending` and `service.grant_failed` (spec 15) on the
+        // bus; without one they reach clients as the relay's diagnostics
+        // do.
         so.events = Some({
             let late = Arc::clone(late);
+            let bus = events.clone();
             Arc::new(move |e: crate::services::ServiceEvent| {
+                if let Some(b) = &bus {
+                    let mut data = serde_json::Map::new();
+                    let kind = match &e {
+                        crate::services::ServiceEvent::Ending { service, ends_ms } => {
+                            data.insert("service".into(), service.as_str().into());
+                            data.insert("ends_ms".into(), (*ends_ms).into());
+                            hermitty_notify::EventKind::ServiceEnding
+                        }
+                        crate::services::ServiceEvent::GrantFailed { service, reason } => {
+                            data.insert("service".into(), service.as_str().into());
+                            data.insert("reason".into(), reason.clone().into());
+                            hermitty_notify::EventKind::ServiceGrantFailed
+                        }
+                    };
+                    b.raise(crate::events::host_event(b.host(), kind, data, now_ms()));
+                    return;
+                }
                 let m = match e {
                     crate::services::ServiceEvent::Ending { service, ends_ms } => format!(
                         "the hosted {} service refused this host; what it granted ends {}",
@@ -4141,14 +4181,26 @@ pub fn daemon_ports(
                 services.clone() as Arc<dyn crate::msg::ServicesPort>
             )) as Arc<dyn crate::sync::SyncGrants>)
         });
-        // Until a `sync.conflict` event kind exists (spec 15), the daemon
-        // log says it; `SyncStatus` counts it.
-        so.on_conflict = Some(Arc::new(|logical: &str, copy: &std::path::Path| {
+        // `sync.conflict` (spec 15) on the bus and in the daemon log;
+        // `SyncStatus` counts it.
+        let bus = events.clone();
+        so.on_conflict = Some(Arc::new(move |logical: &str, copy: &std::path::Path| {
             eprintln!(
                 "{}: sync: {logical}: changed here and on another device; this device's version was kept as {}",
                 hermitty_brand::SESSION_BINARY_NAME,
                 copy.display()
             );
+            if let Some(b) = &bus {
+                let mut data = serde_json::Map::new();
+                data.insert("file".into(), logical.into());
+                data.insert("copy".into(), copy.display().to_string().into());
+                b.raise(crate::events::host_event(
+                    b.host(),
+                    hermitty_notify::EventKind::SyncConflict,
+                    data,
+                    now_ms(),
+                ));
+            }
         }));
         crate::sync::SyncService::start(so)
     });

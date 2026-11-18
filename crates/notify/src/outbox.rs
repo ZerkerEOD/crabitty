@@ -103,6 +103,10 @@ fn key_field(k: &EventKind) -> Option<&'static str> {
         EventKind::Activity => "quiet_ms",
         EventKind::Silence => "seconds",
         EventKind::OscNotify => "body",
+        EventKind::DevicePaired => "name",
+        EventKind::ServiceGrantFailed => "reason",
+        EventKind::ServiceEnding => "service",
+        EventKind::SyncConflict => "file",
         EventKind::Bell | EventKind::Plugin { .. } => return None,
     })
 }

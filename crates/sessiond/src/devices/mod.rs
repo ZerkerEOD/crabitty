@@ -315,6 +315,7 @@ struct Inner {
     state: Mutex<State>,
     revoke: Mutex<Vec<RevokeFn>>,
     switched: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
+    paired: Mutex<Vec<PairedFn>>,
     broker: OnceLock<Arc<dyn BrokerPort>>,
     device_key: Mutex<Option<Arc<dyn KeySigner>>>,
     stop: (Mutex<bool>, Condvar),
@@ -393,7 +394,12 @@ pub fn device_peer(kind: PeerKind, bridge_addr: Option<String>, e: &DeviceEntry)
     }
 }
 
-fn role_word(r: DeviceRole) -> &'static str {
+/// What runs after a device paired ([`DeviceService::on_paired`]).
+pub type PairedFn = Arc<dyn Fn(&DeviceEntry) + Send + Sync>;
+
+/// The role as event data and log text say it.
+#[must_use]
+pub fn role_word(r: DeviceRole) -> &'static str {
     match r {
         DeviceRole::ReadOnly => "read-only",
         DeviceRole::ReadWrite => "read-write",
@@ -486,6 +492,7 @@ impl DeviceService {
             }),
             revoke: Mutex::new(Vec::new()),
             switched: Mutex::new(Vec::new()),
+            paired: Mutex::new(Vec::new()),
             broker: OnceLock::new(),
             stop: (Mutex::new(false), Condvar::new()),
         });
@@ -514,6 +521,20 @@ impl DeviceService {
     /// invitations, and the deny list on revocation. Set once.
     pub fn set_broker(&self, b: Arc<dyn BrokerPort>) {
         let _ = self.inner.broker.set(b);
+    }
+
+    /// Registers what runs after a device paired (15: the daemon raises
+    /// `device.paired`). Called on the pairing worker, after the entry is
+    /// saved.
+    pub fn on_paired(&self, f: PairedFn) {
+        lock(&self.inner.paired).push(f);
+    }
+
+    pub(crate) fn fire_paired(&self, e: &DeviceEntry) {
+        let fs = lock(&self.inner.paired).clone();
+        for f in fs {
+            f(e);
+        }
     }
 
     /// Registers what runs after the daemon key switched (7.7): the
@@ -1112,6 +1133,7 @@ impl DeviceService {
             next_key: None,
         };
         let added_by = e.added_by.clone();
+        let fired = e.clone();
         let mut st = self.state();
         let r = self.mutate(&mut st, |r| {
             // Enrolling a key again replaces its entry (it is admin either
@@ -1130,6 +1152,7 @@ impl DeviceService {
             Some(peer),
             format!("{} admin by {added_by}", id.hex()),
         );
+        self.fire_paired(&fired);
         ControlMsg::Paired {
             role: DeviceRole::Admin,
             daemon_name: sanitize(&self.inner.o.daemon_name, HOST_LABEL_MAX),

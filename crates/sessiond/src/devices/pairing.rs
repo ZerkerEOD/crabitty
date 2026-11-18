@@ -497,6 +497,7 @@ impl DeviceService {
                 claimed.by
             ),
         );
+        self.fire_paired(&entry);
         (
             ControlMsg::Paired {
                 role: claimed.role,

@@ -641,6 +641,14 @@ fn minted_ids_never_have_the_short_shape() {
 #[test]
 fn pairing_with_the_full_form() {
     let f = Fixture::new();
+    // `device.paired` (15; J3): the hook sees the saved entry once.
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    {
+        let seen = Arc::clone(&seen);
+        f.svc.on_paired(Arc::new(move |e: &hermitty_pairing::DeviceEntry| {
+            seen.lock().unwrap().push(e.name.clone());
+        }));
+    }
     let inv = invitation(&f.invite(DeviceRole::ReadWrite));
     let dev = Identity::generate().unwrap();
     assert_eq!(f.svc.lookup(&dev.public()), None, "unpaired before");
@@ -703,6 +711,7 @@ fn pairing_with_the_full_form() {
         .pair(&dev.public(), &unpaired(), full(inv2, &dev, &x), &x);
     assert!(refused(&m));
     assert!(f.log.kinds().contains(&DeviceLogKind::Pair));
+    assert_eq!(*seen.lock().unwrap(), vec!["newphone".to_owned()]);
 }
 
 #[test]

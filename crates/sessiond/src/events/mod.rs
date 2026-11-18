@@ -76,8 +76,8 @@ pub use facts::FactStore;
 pub use log::{EventLog, KEEP_FILES, ROTATE_BYTES};
 pub use raise::{
     BELL_INTERVAL, DetachReason, LongCommand, OutputClock, PaneInfo, PaneSignal, PaneTracker,
-    QUIET_FOR, SessionExitReason, client_detached, client_reattached, host_ref, pane_event,
-    session_created, session_exited,
+    QUIET_FOR, SessionExitReason, client_detached, client_reattached, host_event, host_ref,
+    pane_event, session_created, session_exited,
 };
 pub use tail::{TailFilter, tail_line};
 pub use workers::{WORKERS, Work};

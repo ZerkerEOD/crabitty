@@ -34,6 +34,17 @@ pub enum EventKind {
     Bell,
     /// `osc.notify`.
     OscNotify,
+    /// `device.paired` (supporter-services 15: a device paired with this
+    /// daemon).
+    DevicePaired,
+    /// `service.grant_failed` (supporter-services 9.6, 15).
+    ServiceGrantFailed,
+    /// `service.ending` (supporter-services 9.8, 15: a service refused this
+    /// daemon's subject; what it granted runs out).
+    ServiceEnding,
+    /// `sync.conflict` (supporter-services 11, 15: a synced file changed on
+    /// two devices; this device's version was kept as a copy).
+    SyncConflict,
     /// `plugin:<id>/<name>`.
     Plugin {
         /// Plugin id.
@@ -45,7 +56,7 @@ pub enum EventKind {
 
 impl EventKind {
     /// Every built-in kind (not `Plugin`), in spec 12.2's order.
-    pub const BUILTIN: [Self; 15] = [
+    pub const BUILTIN: [Self; 19] = [
         Self::ClientReattached,
         Self::ClientDetached,
         Self::TransportLost,
@@ -61,6 +72,10 @@ impl EventKind {
         Self::Silence,
         Self::Bell,
         Self::OscNotify,
+        Self::DevicePaired,
+        Self::ServiceGrantFailed,
+        Self::ServiceEnding,
+        Self::SyncConflict,
     ];
 
     /// The `type` string.
@@ -82,6 +97,10 @@ impl EventKind {
             Self::Silence => "silence",
             Self::Bell => "bell",
             Self::OscNotify => "osc.notify",
+            Self::DevicePaired => "device.paired",
+            Self::ServiceGrantFailed => "service.grant_failed",
+            Self::ServiceEnding => "service.ending",
+            Self::SyncConflict => "sync.conflict",
             Self::Plugin { id, name } => return format!("plugin:{id}/{name}"),
         };
         s.to_string()
@@ -367,6 +386,11 @@ fn data_schema(k: &EventKind) -> &'static [(&'static str, Ty)] {
         EventKind::Activity => &[("quiet_ms", Uint)],
         EventKind::Silence => &[("seconds", Uint)],
         EventKind::OscNotify => &[("title", Str), ("body", Str)],
+        // Supporter-services 15 (J3).
+        EventKind::DevicePaired => &[("name", Str), ("platform", Str), ("role", Str)],
+        EventKind::ServiceGrantFailed => &[("service", Str), ("reason", Str)],
+        EventKind::ServiceEnding => &[("service", Str), ("ends_ms", Uint)],
+        EventKind::SyncConflict => &[("file", Str), ("copy", Str)],
         EventKind::Bell | EventKind::Plugin { .. } => &[],
     }
 }
@@ -377,6 +401,9 @@ fn untrusted_data(k: &EventKind) -> &'static [&'static str] {
         EventKind::OutputMatched => &["excerpt"],
         EventKind::OscNotify => &["title", "body"],
         EventKind::CommandFinished => &["command"],
+        // Supporter-services 15: the device name and a service's reason.
+        EventKind::DevicePaired => &["name"],
+        EventKind::ServiceGrantFailed => &["reason"],
         _ => &[],
     }
 }
