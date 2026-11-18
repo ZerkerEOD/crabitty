@@ -515,7 +515,44 @@ pub(crate) fn remote_add(
         fingerprint(&daemon.key_id),
         role_name(paired.role)
     );
+    // The pin in the known-daemons file (7.4, 17; J3), through the
+    // dialler's writer. The enrolment stands if this fails.
+    if let Some(dir) = install_id_path.parent()
+        && let Err(e) = record_known(dir, &daemon.public, &paired)
+    {
+        let _ = writeln!(
+            con.err,
+            "{}: the known-daemons file was not updated: {e}",
+            hermitty_brand::BINARY_NAME
+        );
+    }
     exit_code::SUCCESS
+}
+
+/// Adds the daemon enrolled over SSH to `<device_dir>/daemons.json` (no
+/// endpoint: it is reached by its SSH alias until the user adds one).
+fn record_known(
+    device_dir: &Path,
+    public: &[u8; 65],
+    p: &hermitty_session_client::Paired,
+) -> Result<(), String> {
+    let key = hermitty_crypto::PublicKey::from_sec1(public)
+        .map_err(|_| "the daemon key is not a P-256 point".to_owned())?;
+    let store = hermitty_sessiond::dial::KnownStore::new(device_dir.to_path_buf());
+    let entry = hermitty_pairing::KnownDaemon {
+        key,
+        next_key: None,
+        name: sanitize(&p.daemon_name, hermitty_session_proto::text::HOST_LABEL_MAX),
+        endpoints: Vec::new(),
+        broker: None,
+        role: p.role,
+        notify_epoch: p.notify_epoch,
+    };
+    match store.add(entry) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) => Err("this daemon is already known with another key".into()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// What the Phase 6 commands share.
@@ -1730,10 +1767,11 @@ mod tests {
 
     #[test]
     fn remote_add_signs_locally_and_enrolls_over_ssh() {
+        let dk = hermitty_crypto::Identity::generate().unwrap().public();
         let fake = Fake {
             identity: Some(IdentityKey {
-                key_id: [8; 16],
-                public: [4; 65],
+                key_id: dk.key_id().0,
+                public: dk.sec1(),
             }),
             proof: Some(DeviceProofReply {
                 device_key: [4; 65],
@@ -1744,7 +1782,7 @@ mod tests {
                 daemon_name: "far".into(),
                 notify_epoch: 1,
                 ticket: None,
-                daemon_key_id: Some([8; 16]),
+                daemon_key_id: Some(dk.key_id().0),
                 host_label: "far".into(),
             }),
             ..Fake::default()
@@ -1755,6 +1793,14 @@ mod tests {
         let mut io = Io::new("");
         let code = io.run(|con| remote_add(&c, con, "far", Some("desk"), &path));
         assert_eq!(code, 0, "{}", io.err());
+        // The pin went into the known-daemons file (J3).
+        let known = hermitty_pairing::KnownDaemons::load(
+            &dir.join("device").join(hermitty_sessiond::dial::KNOWN_FILE),
+        )
+        .expect("daemons.json");
+        let e = known.lookup(&dk.key_id()).expect("the enrolled daemon");
+        assert_eq!((e.name.as_str(), e.role), ("far", DeviceRole::Admin));
+        assert!(e.endpoints.is_empty() && e.broker.is_none());
         assert_eq!(
             *c.hosts.borrow(),
             vec![Some("far".to_string()), None],
